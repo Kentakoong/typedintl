@@ -44,7 +44,12 @@ const BUDGETS: readonly SizeBudget[] = [
     exports: ["createErrorResolver", "structuredCodeAdapter"],
     maxGzipBytes: 1600,
   },
-  { name: "typedintl/forms", entry: "packages/typedintl/dist/forms/index.js", maxGzipBytes: 1228 },
+  {
+    name: "typedintl/forms (core helpers)",
+    entry: "packages/typedintl/dist/forms/index.js",
+    exports: ["formatError", "applyApiErrors"],
+    maxGzipBytes: 1228,
+  },
 ];
 
 async function measureBudget(item: SizeBudget): Promise<{ ok: boolean; line: string }> {

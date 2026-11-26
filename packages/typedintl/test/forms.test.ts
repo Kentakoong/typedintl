@@ -1,0 +1,466 @@
+import { describe, expect, it, vi } from "vitest";
+import * as z from "zod/v4";
+import * as zm from "zod/mini";
+import { createIntl, msg } from "../src/core/index.js";
+import { createErrorResolver, structuredCodeAdapter } from "../src/errors/index.js";
+import {
+  applyApiErrors,
+  applyApiErrorsRHF,
+  applyRHFError,
+  createFormErrorFormatter,
+  createZodMiniErrorMap,
+  createZodV4ErrorMap,
+  decodeError,
+  encodeError,
+  formatConformErrors,
+  formatError,
+  formatFieldError,
+  formatPath,
+  mapStandardIssue,
+  mapValibotIssue,
+  mapZodV4Issue,
+  parseFieldPath,
+  tiError,
+  toServerValidateResult,
+  typedResolver,
+} from "../src/forms/index.js";
+
+const en = {
+  fields: {
+    email: "Email",
+  },
+  validation: {
+    required: "This field is required",
+    too_small: "Must be at least {minimum} characters",
+    too_big: "Must be at most {maximum} characters",
+    invalid_email: "Invalid email address",
+    invalid_type: "Expected {expected}",
+    not_multiple_of: "Must be a multiple of {divisor}",
+    min_length: "Minimum length is {requirement}",
+    string: "Must be a string (got {received})",
+    custom: "Custom error",
+    invalid: "Invalid value",
+  },
+  auth: {
+    email_taken: "Email {email} is already taken",
+    password_weak: "Password needs entropy >= {minEntropy}",
+  },
+  errors: {
+    validation: {
+      failed: "Validation failed",
+      invalid_email: "{field} is invalid",
+    },
+    unknown: "Unknown error",
+  },
+} as const;
+
+const th = {
+  fields: {
+    email: "อีเมล",
+  },
+  validation: {
+    required: "กรุณากรอกข้อมูล",
+    too_small: "ต้องมีอย่างน้อย {minimum} ตัวอักษร",
+    too_big: "ต้องไม่เกิน {maximum} ตัวอักษร",
+    invalid_email: "รูปแบบอีเมลไม่ถูกต้อง",
+    invalid_type: "ต้องเป็น {expected}",
+    not_multiple_of: "ต้องหารด้วย {divisor} ลงตัว",
+    min_length: "ความยาวขั้นต่ำคือ {requirement}",
+    string: "ต้องเป็นข้อความ (ได้รับ {received})",
+    custom: "ข้อผิดพลาดแบบกำหนดเอง",
+    invalid: "ข้อมูลไม่ถูกต้อง",
+  },
+  auth: {
+    email_taken: "อีเมล {email} ถูกใช้งานแล้ว",
+    password_weak: "รหัสผ่านต้องมีความซับซ้อน >= {minEntropy}",
+  },
+  errors: {
+    validation: {
+      failed: "การตรวจสอบไม่ผ่าน",
+      invalid_email: "{field} ไม่ถูกต้อง",
+    },
+    unknown: "เกิดข้อผิดพลาด",
+  },
+} as const;
+
+describe("typedintl/forms codec & path normalization", () => {
+  it("creates typed errors and losslessly round-trips \\u001Eti: strings", () => {
+    const simple = tiError<typeof en>("validation.required");
+    expect(simple).toEqual({ code: "validation.required" });
+
+    const paramErr = tiError<typeof en>("auth.email_taken", { email: "a@b.com" });
+    expect(paramErr).toEqual({ code: "auth.email_taken", params: { email: "a@b.com" } });
+
+    const encodedSimple = encodeError(simple);
+    expect(encodedSimple.startsWith("\u001Eti:")).toBe(true);
+    expect(decodeError(encodedSimple)).toEqual(simple);
+
+    const tricky = tiError("ns:key/with\u001Especial", {
+      minimum: 3,
+      nested: { tags: ["a", "b"], ok: true, zero: 0, empty: null },
+    });
+    expect(decodeError(encodeError(tricky))).toEqual(tricky);
+    expect(decodeError(encodeError({ code: "empty.params", params: {} }))).toEqual({
+      code: "empty.params",
+      params: {},
+    });
+
+    expect(decodeError("Plain error message")).toBeUndefined();
+    expect(decodeError("\u001Eti:")).toBeUndefined();
+    expect(decodeError("\u001Eti:validation.required")).toEqual({ code: "validation.required" });
+  });
+
+  it("normalizes bracket, dot, and Standard Schema paths", () => {
+    expect(parseFieldPath("items[0].email")).toEqual(["items", 0, "email"]);
+    expect(parseFieldPath("items.0.email")).toEqual(["items", 0, "email"]);
+    expect(parseFieldPath([{ key: "items" }, { key: 0 }, { key: "email" }])).toEqual([
+      "items",
+      0,
+      "email",
+    ]);
+
+    expect(formatPath(["items", 0, "email"], "bracket")).toBe("items[0].email");
+    expect(formatPath(["items", 0, "email"], "dot")).toBe("items.0.email");
+    expect(formatPath("items.0.email", "bracket")).toBe("items[0].email");
+    expect(formatPath("items[0].email", "dot")).toBe("items.0.email");
+    expect(formatPath(["matrix", 0, 1, "value"], "bracket")).toBe("matrix[0][1].value");
+    expect(formatPath([0, "name"], "bracket")).toBe("[0].name");
+  });
+});
+
+describe("typedintl/forms Standard Schema, Zod v4, zod/mini, and Valibot mappers", () => {
+  it("maps real zod/v4 issues including custom tiError params", () => {
+    const schema = z.object({
+      email: z.email(),
+      password: z
+        .string()
+        .min(8)
+        .refine(() => false, {
+          params: tiError<typeof en>("auth.password_weak", { minEntropy: 60 }),
+        }),
+      qty: z.number().multipleOf(5),
+    });
+
+    const res = schema["~standard"].validate({ email: "bad", password: "short", qty: 7 });
+    expect("issues" in res && res.issues).toBeTruthy();
+    if (!("issues" in res) || !res.issues) return;
+
+    const mapped = res.issues.map((i) => mapZodV4Issue(i));
+    expect(mapped[0]).toMatchObject({
+      code: "validation.invalid_email",
+      params: { format: "email" },
+    });
+    expect(mapped[1]).toMatchObject({
+      code: "validation.too_small",
+      params: { minimum: 8, origin: "string" },
+    });
+    expect(mapped[2]).toEqual({
+      code: "auth.password_weak",
+      params: { minEntropy: 60 },
+      message: "Invalid input",
+    });
+    expect(mapped[3]).toMatchObject({
+      code: "validation.not_multiple_of",
+      params: { divisor: 5 },
+    });
+  });
+
+  it("maps real zod/mini issues and supports createZodMiniErrorMap / createZodV4ErrorMap", () => {
+    const miniSchema = zm.object({
+      email: zm.email(),
+      name: zm.string().check(zm.minLength(3)),
+    });
+
+    const std = miniSchema["~standard"].validate({ email: "nope", name: "a" });
+    expect("issues" in std && std.issues).toBeTruthy();
+    if (!("issues" in std) || !std.issues) return;
+
+    expect(mapStandardIssue(std.issues[0])).toMatchObject({
+      code: "validation.invalid_email",
+      params: { format: "email" },
+    });
+    expect(mapStandardIssue(std.issues[1])).toMatchObject({
+      code: "validation.too_small",
+      params: { minimum: 3, origin: "string" },
+    });
+
+    const parsed = miniSchema.safeParse(
+      { email: "nope", name: "a" },
+      { error: createZodMiniErrorMap() },
+    );
+    expect(parsed.success).toBe(false);
+    if (!parsed.success) {
+      expect(parsed.error.issues[0]?.message.startsWith("\u001Eti:")).toBe(true);
+      expect(decodeError(parsed.error.issues[0]?.message)).toMatchObject({
+        code: "validation.invalid_email",
+      });
+    }
+
+    const intl = createIntl({ defaultLocale: "en", locales: { en, th } });
+    const v4Schema = z.object({ name: z.string().min(4) });
+    const eager = v4Schema.safeParse({ name: "ab" }, { error: createZodV4ErrorMap({ t: intl.t }) });
+    expect(eager.success).toBe(false);
+    if (!eager.success) {
+      expect(eager.error.issues[0]?.message).toBe("Must be at least 4 characters");
+    }
+  });
+
+  it("maps Valibot v1 BaseIssue and generic Standard Schema issues", () => {
+    const valibotMin = {
+      kind: "validation",
+      type: "min_length",
+      input: "ab",
+      expected: ">=4",
+      received: "2",
+      requirement: 4,
+      message: "Invalid length",
+    };
+    expect(mapValibotIssue(valibotMin)).toEqual({
+      code: "validation.min_length",
+      params: { expected: ">=4", received: "2", requirement: 4 },
+      message: "Invalid length",
+    });
+
+    const valibotSchema = {
+      kind: "schema",
+      type: "string",
+      input: 123,
+      expected: "string",
+      received: "number",
+      message: "Invalid type",
+    };
+    expect(mapStandardIssue(valibotSchema)).toEqual({
+      code: "validation.string",
+      params: { expected: "string", received: "number" },
+      message: "Invalid type",
+    });
+
+    expect(mapStandardIssue({ message: "Custom standard issue", path: ["x"] })).toEqual({
+      code: "validation.invalid",
+      message: "Custom standard issue",
+    });
+  });
+});
+
+describe("typedintl/forms TanStack Form & live EN -> TH retranslation", () => {
+  it("formats mixed errors and live-retranslates EN -> TH without re-validation", async () => {
+    const intl = createIntl({ defaultLocale: "en", locales: { en, th } });
+    const miniSchema = zm.object({
+      email: zm.email(),
+      items: zm.array(zm.object({ name: zm.string().check(zm.minLength(3)) })),
+    });
+
+    const validation = miniSchema["~standard"].validate({
+      email: "bad",
+      items: [{ name: "a" }],
+    });
+    expect("issues" in validation && validation.issues).toBeTruthy();
+    if (!("issues" in validation) || !validation.issues) return;
+
+    const rawZodIssue = validation.issues[0]!;
+    const rawMiniMinIssue = validation.issues[1]!;
+    const rawValibotIssue = {
+      kind: "validation",
+      type: "min_length",
+      requirement: 5,
+      message: "Too short",
+    };
+    const typedErr = tiError<typeof en>("auth.email_taken", { email: "a@b.com" });
+    const encodedStr = encodeError(tiError<typeof en>("validation.required"));
+    const descriptor = msg("validation.too_big", { maximum: 10 });
+    const serverTranslated = { message: "Gateway refused request #42", translated: true as const };
+    const plainStr = "Raw fallback message";
+
+    const fmt = createFormErrorFormatter(intl.t);
+
+    expect(fmt(rawZodIssue)).toBe("Invalid email address");
+    expect(fmt(rawMiniMinIssue)).toBe("Must be at least 3 characters");
+    expect(fmt(rawValibotIssue)).toBe("Minimum length is 5");
+    expect(fmt(typedErr)).toBe("Email a@b.com is already taken");
+    expect(fmt(encodedStr)).toBe("This field is required");
+    expect(fmt(descriptor)).toBe("Must be at most 10 characters");
+    expect(fmt(serverTranslated)).toBe("Gateway refused request #42");
+    expect(fmt(plainStr)).toBe("Raw fallback message");
+    expect(fmt([typedErr])).toBe("Email a@b.com is already taken");
+    expect(fmt(undefined)).toBe("");
+
+    await intl.setLocale("th");
+
+    // Re-formatting the exact same error objects without re-running validation yields Thai!
+    expect(formatError(rawZodIssue, intl.t)).toBe("รูปแบบอีเมลไม่ถูกต้อง");
+    expect(formatError(rawMiniMinIssue, intl.t)).toBe("ต้องมีอย่างน้อย 3 ตัวอักษร");
+    expect(formatError(rawValibotIssue, intl.t)).toBe("ความยาวขั้นต่ำคือ 5");
+    expect(formatError(typedErr, intl.t)).toBe("อีเมล a@b.com ถูกใช้งานแล้ว");
+    expect(formatError(encodedStr, intl.t)).toBe("กรุณากรอกข้อมูล");
+    expect(formatError(descriptor, intl.t)).toBe("ต้องไม่เกิน 10 ตัวอักษร");
+    expect(formatError(serverTranslated, intl.t)).toBe("Gateway refused request #42");
+    expect(formatError(plainStr, intl.t)).toBe("Raw fallback message");
+  });
+
+  it("applies API errors to TanStack Form with fieldMap, channel, ResolvedError, and serverValidate", async () => {
+    const intl = createIntl({ defaultLocale: "en", locales: { en, th } });
+    const setErrorMap = vi.fn();
+    const form = { setErrorMap };
+
+    const payload = {
+      code: "validation.invalid",
+      fields: [
+        { path: ["user", "email_address"], code: "auth.email_taken", params: { email: "x@y.io" } },
+        { path: "line_items.0.name", code: "validation.too_small", params: { minimum: 4 } },
+        { path: "notes", message: "Locked by admin", translated: true },
+      ],
+    };
+
+    const map = applyApiErrors(form, payload, {
+      channel: "onSubmit",
+      fieldMap: {
+        "user.email_address": "email",
+        "line_items[0].name": "items[0].name",
+      },
+    });
+
+    expect(setErrorMap).toHaveBeenCalledWith({ onSubmit: map });
+    expect(map.form).toEqual({ code: "validation.invalid" });
+    expect(formatError(map.fields["email"], intl.t)).toBe("Email x@y.io is already taken");
+    expect(formatError(map.fields["items[0].name"], intl.t)).toBe("Must be at least 4 characters");
+    expect(formatError(map.fields["notes"], intl.t)).toBe("Locked by admin");
+
+    await intl.setLocale("th");
+    expect(formatError(map.fields["email"], intl.t)).toBe("อีเมล x@y.io ถูกใช้งานแล้ว");
+    expect(formatError(map.fields["items[0].name"], intl.t)).toBe("ต้องมีอย่างน้อย 4 ตัวอักษร");
+
+    const svResult = toServerValidateResult(
+      {
+        fields: { "api.email": encodeError(tiError<typeof en>("validation.required")) },
+      },
+      { fieldMap: (dot) => (dot === "api.email" ? "email" : undefined) },
+    );
+    expect(svResult).toEqual({
+      fields: { email: encodeError(tiError<typeof en>("validation.required")) },
+    });
+
+    // Also works directly with ResolvedError from typedintl/errors
+    const resolver = createErrorResolver({ intl, adapters: [structuredCodeAdapter] });
+    const resolved = resolver.resolve({
+      code: "validation.failed",
+      fields: [{ path: "email", code: "invalid_email" }],
+    });
+    const resolvedMap = toServerValidateResult(resolved);
+    expect(formatError(resolvedMap.fields["email"], intl.t)).toBe("อีเมล ไม่ถูกต้อง");
+  });
+});
+
+describe("typedintl/forms React Hook Form & Conform helpers", () => {
+  it("resolves Standard Schema (zod/v4 + zod/mini) with criteriaMode and live EN -> TH retranslation", async () => {
+    const intl = createIntl({ defaultLocale: "en", locales: { en, th } });
+    const schema = z.object({
+      email: z.email(),
+      password: z
+        .string()
+        .min(8)
+        .refine(() => false, {
+          params: tiError<typeof en>("auth.password_weak", { minEntropy: 50 }),
+        }),
+      items: z.array(z.object({ email: z.email() })),
+    });
+
+    const resolver = typedResolver(schema);
+
+    const ok = await resolver({
+      email: "a@b.com",
+      password: "longenough",
+      items: [{ email: "c@d.com" }],
+    });
+    // .refine(() => false) always fails on password; test clean object too
+    expect(ok.values).toEqual({});
+
+    const cleanResolver = typedResolver(
+      zm.object({
+        email: zm.email(),
+        items: zm.array(zm.object({ name: zm.string().check(zm.minLength(3)) })),
+      }),
+    );
+    const valid = await cleanResolver({ email: "a@b.com", items: [{ name: "abc" }] });
+    expect(valid).toEqual({
+      values: { email: "a@b.com", items: [{ name: "abc" }] },
+      errors: {},
+    });
+
+    const invalid = await resolver(
+      { email: "bad", password: "short", items: [{ email: "bad2" }] },
+      undefined,
+      { criteriaMode: "all" },
+    );
+    expect(invalid.values).toEqual({});
+    const errs = invalid.errors as {
+      email: { type: string; message: string };
+      password: { type: string; message: string; types: Record<string, string | string[]> };
+      items: Array<{ email: { type: string; message: string } }>;
+    };
+
+    expect(formatFieldError(errs.email, intl.t)).toBe("Invalid email address");
+    expect(formatFieldError(errs.items[0]?.email, intl.t)).toBe("Invalid email address");
+    expect(Object.keys(errs.password.types)).toEqual([
+      "validation.too_small",
+      "auth.password_weak",
+    ]);
+    expect(formatFieldError(errs.password.types["auth.password_weak"] as string, intl.t)).toBe(
+      "Password needs entropy >= 50",
+    );
+
+    await intl.setLocale("th");
+    expect(formatFieldError(errs.email, intl.t)).toBe("รูปแบบอีเมลไม่ถูกต้อง");
+    expect(formatFieldError(errs.items[0]?.email, intl.t)).toBe("รูปแบบอีเมลไม่ถูกต้อง");
+    expect(formatFieldError(errs.password.types["auth.password_weak"] as string, intl.t)).toBe(
+      "รหัสผ่านต้องมีความซับซ้อน >= 50",
+    );
+  });
+
+  it("applies single and payload RHF errors with fieldMap and formats Conform errors", async () => {
+    const intl = createIntl({ defaultLocale: "en", locales: { en, th } });
+    const calls: Array<[string, { type?: string; message?: string }]> = [];
+    const setError = (name: string, err: { type?: string; message?: string }) => {
+      calls.push([name, err]);
+    };
+
+    applyRHFError(setError as never, "api[0].mail", tiError<typeof en>("validation.required"), {
+      fieldMap: { "api[0].mail": "items[0].email" },
+    });
+    expect(calls[0]?.[0]).toBe("items.0.email");
+    expect(formatFieldError(calls[0]?.[1], intl.t)).toBe("This field is required");
+
+    calls.length = 0;
+    applyApiErrorsRHF(setError as never, {
+      code: "validation.invalid",
+      fields: [
+        { path: "items[0].email", code: "auth.email_taken", params: { email: "z@y.com" } },
+        { path: "note", message: "Manual block", translated: true },
+      ],
+    });
+    expect(calls.map((c) => c[0])).toEqual(["items.0.email", "note", "root"]);
+    expect(formatFieldError(calls[0]?.[1], intl.t)).toBe("Email z@y.com is already taken");
+    expect(formatFieldError(calls[1]?.[1], intl.t)).toBe("Manual block");
+
+    const conformFieldErrors = [encodeError(tiError<typeof en>("validation.required")), "Extra"];
+    expect(formatConformErrors(conformFieldErrors, intl.t)).toEqual([
+      "This field is required",
+      "Extra",
+    ]);
+
+    const conformSubmission = {
+      email: [encodeError(tiError<typeof en>("validation.invalid_email"))],
+      password: null,
+    };
+    expect(formatConformErrors(conformSubmission, intl.t)).toEqual({
+      email: ["Invalid email address"],
+      password: [],
+    });
+
+    await intl.setLocale("th");
+    expect(formatFieldError(calls[0]?.[1], intl.t)).toBe("อีเมล z@y.com ถูกใช้งานแล้ว");
+    expect(formatConformErrors(conformSubmission, intl.t)).toEqual({
+      email: ["รูปแบบอีเมลไม่ถูกต้อง"],
+      password: [],
+    });
+  });
+});
