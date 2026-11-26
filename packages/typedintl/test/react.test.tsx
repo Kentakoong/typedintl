@@ -1,0 +1,511 @@
+import React, { Suspense, createElement } from "react";
+import { renderToReadableStream, renderToString } from "react-dom/server";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createIntl, msg } from "../src/core/index.js";
+import {
+  IntlProvider,
+  T,
+  useLocale,
+  useNow,
+  useOnLocaleChange,
+  useTranslations,
+} from "../src/providers/react/index.js";
+
+// Minimal in-memory DOM shim so react-dom/client + React.act work without jsdom.
+class MockNode {
+  nodeType: number;
+  childNodes: MockNode[] = [];
+  parentNode: MockNode | null = null;
+  constructor(nodeType: number) {
+    this.nodeType = nodeType;
+  }
+  appendChild(child: MockNode): MockNode {
+    if (child.parentNode) child.parentNode.removeChild(child);
+    child.parentNode = this;
+    this.childNodes.push(child);
+    return child;
+  }
+  insertBefore(child: MockNode, ref: MockNode | null): MockNode {
+    if (!ref) return this.appendChild(child);
+    if (child.parentNode) child.parentNode.removeChild(child);
+    child.parentNode = this;
+    const idx = this.childNodes.indexOf(ref);
+    this.childNodes.splice(idx >= 0 ? idx : this.childNodes.length, 0, child);
+    return child;
+  }
+  removeChild(child: MockNode): MockNode {
+    const idx = this.childNodes.indexOf(child);
+    if (idx >= 0) this.childNodes.splice(idx, 1);
+    child.parentNode = null;
+    return child;
+  }
+  get firstChild(): MockNode | null {
+    return this.childNodes[0] ?? null;
+  }
+  get nextSibling(): MockNode | null {
+    if (!this.parentNode) return null;
+    const siblings = this.parentNode.childNodes;
+    return siblings[siblings.indexOf(this) + 1] ?? null;
+  }
+  get textContent(): string {
+    if (this instanceof MockText) return this.data;
+    return this.childNodes.map((c) => c.textContent).join("");
+  }
+  set textContent(v: string) {
+    this.childNodes = v ? [new MockText(String(v))] : [];
+  }
+}
+
+class MockText extends MockNode {
+  data: string;
+  constructor(data: string) {
+    super(3);
+    this.data = data;
+  }
+  get nodeValue(): string {
+    return this.data;
+  }
+  set nodeValue(v: string) {
+    this.data = v;
+  }
+}
+
+class MockComment extends MockNode {
+  data: string;
+  constructor(data: string) {
+    super(8);
+    this.data = data;
+  }
+}
+
+class MockElement extends MockNode {
+  tagName: string;
+  attributes: Record<string, string> = {};
+  style: Record<string, string> = {};
+  constructor(tag: string) {
+    super(1);
+    this.tagName = tag.toUpperCase();
+  }
+  setAttribute(k: string, v: string): void {
+    this.attributes[k] = String(v);
+  }
+  removeAttribute(k: string): void {
+    delete this.attributes[k];
+  }
+  addEventListener(): void {}
+  removeEventListener(): void {}
+  get ownerDocument(): unknown {
+    return globalThis.document;
+  }
+  toHTML(): string {
+    const tag = this.tagName.toLowerCase();
+    const attrs = Object.entries(this.attributes)
+      .map(([k, v]) => ` ${k}="${v}"`)
+      .join("");
+    const inner = this.childNodes
+      .map((c) => (c instanceof MockElement ? c.toHTML() : c instanceof MockText ? c.data : ""))
+      .join("");
+    return `<${tag}${attrs}>${inner}</${tag}>`;
+  }
+}
+
+class MockIFrameElement extends MockElement {}
+
+function installMockDom(): {
+  container: MockElement;
+  cleanup: () => void;
+} {
+  const g = globalThis as Record<string, unknown>;
+  const prev = {
+    actEnv: g["IS_REACT_ACT_ENVIRONMENT"],
+    document: g["document"],
+    window: g["window"],
+    Node: g["Node"],
+    Element: g["Element"],
+    HTMLElement: g["HTMLElement"],
+    HTMLIFrameElement: g["HTMLIFrameElement"],
+    Text: g["Text"],
+  };
+  const doc = {
+    nodeType: 9,
+    activeElement: null,
+    defaultView: globalThis,
+    createElement: (t: string) => new MockElement(t),
+    createElementNS: (_ns: string, t: string) => new MockElement(t),
+    createTextNode: (t: string) => new MockText(t),
+    createComment: (t: string) => new MockComment(t),
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  };
+  Object.assign(globalThis, {
+    IS_REACT_ACT_ENVIRONMENT: true,
+    document: doc,
+    window: globalThis,
+    Node: MockNode,
+    Element: MockElement,
+    HTMLElement: MockElement,
+    HTMLIFrameElement: MockIFrameElement,
+    Text: MockText,
+  });
+  return {
+    container: new MockElement("div"),
+    cleanup: () => {
+      Object.assign(globalThis, {
+        IS_REACT_ACT_ENVIRONMENT: prev.actEnv,
+        document: prev.document,
+        window: prev.window,
+        Node: prev.Node,
+        Element: prev.Element,
+        HTMLElement: prev.HTMLElement,
+        HTMLIFrameElement: prev.HTMLIFrameElement,
+        Text: prev.Text,
+      });
+    },
+  };
+}
+
+const en = {
+  greeting: "Hello {name}",
+  rich: "Read <b>{topic}</b> at <link>docs</link>",
+  auth: {
+    title: "Sign in",
+    note: "Use <em>SSO</em>",
+  },
+  toast: {
+    saved: "Saved {count} items",
+  },
+  status: {
+    idle: "Idle",
+    busy: "Working <b>now</b>",
+  },
+} as const;
+
+const fr = {
+  greeting: "Bonjour {name}",
+  rich: "Lisez <b>{topic}</b> sur <link>docs</link>",
+  auth: {
+    title: "Connexion",
+    note: "Utilisez <em>SSO</em>",
+  },
+  toast: {
+    saved: "{count} éléments enregistrés",
+  },
+  status: {
+    idle: "Inactif",
+    busy: "En cours <b>maintenant</b>",
+  },
+} as const;
+
+function OrphanHookConsumer() {
+  useTranslations();
+  return null;
+}
+
+describe("typedintl/providers/react", () => {
+  let dom: ReturnType<typeof installMockDom>;
+  let errorSpy: ReturnType<typeof vi.spyOn>;
+  let warnSpy: ReturnType<typeof vi.spyOn>;
+
+  beforeEach(() => {
+    dom = installMockDom();
+    errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+  });
+
+  afterEach(() => {
+    errorSpy.mockRestore();
+    warnSpy.mockRestore();
+    dom.cleanup();
+    vi.useRealTimers();
+  });
+
+  it("renders translations, selector API, scoped namespaces, and rich text via Fragment with zero key warnings", async () => {
+    const { createRoot } = await import("react-dom/client");
+    const intl = createIntl({ defaultLocale: "en", locales: { en, fr } });
+
+    function View() {
+      const t = useTranslations<typeof en>();
+      const tAuth = useTranslations<typeof en, "simple", "auth">("auth");
+      const [locale] = useLocale();
+      return createElement(
+        "section",
+        null,
+        createElement("p", { id: "g" }, t("greeting", { name: "Ada" })),
+        createElement(
+          "p",
+          { id: "sel" },
+          t(($) => $.greeting, { name: "Grace" }),
+        ),
+        createElement(
+          "p",
+          { id: "rich" },
+          t("rich", {
+            topic: "i18n",
+            b: (c) => createElement("strong", null, c),
+            link: (c) => createElement("a", { href: "/docs" }, c),
+          }),
+        ),
+        createElement("p", { id: "auth" }, `${locale}:${tAuth("title")}`),
+        createElement(
+          "p",
+          { id: "auth-rich" },
+          tAuth("note", { em: (c) => createElement("em", null, c) }),
+        ),
+        createElement(
+          "p",
+          { id: "match" },
+          t.match("status", "busy", { b: (c) => createElement("b", null, c) }),
+        ),
+      );
+    }
+
+    const root = createRoot(dom.container as unknown as HTMLElement);
+    await React.act(async () => {
+      root.render(createElement(IntlProvider, { intl }, createElement(View)));
+    });
+
+    expect(dom.container.toHTML()).toContain('<p id="g">Hello Ada</p>');
+    expect(dom.container.toHTML()).toContain('<p id="sel">Hello Grace</p>');
+    expect(dom.container.toHTML()).toContain(
+      '<p id="rich">Read <strong>i18n</strong> at <a href="/docs">docs</a></p>',
+    );
+    expect(dom.container.toHTML()).toContain('<p id="auth">en:Sign in</p>');
+    expect(dom.container.toHTML()).toContain('<p id="auth-rich">Use <em>SSO</em></p>');
+    expect(dom.container.toHTML()).toContain('<p id="match">Working <b>now</b></p>');
+    expect(errorSpy).not.toHaveBeenCalled();
+    expect(warnSpy).not.toHaveBeenCalled();
+
+    await React.act(async () => {
+      root.unmount();
+    });
+  });
+
+  it("re-renders tear-free on live locale switching via useSyncExternalStore and <T />", async () => {
+    const { createRoot } = await import("react-dom/client");
+    const intl = createIntl({ defaultLocale: "en", locales: { en, fr } });
+    const toastMsg = msg<typeof en>(($) => $.toast.saved, { count: 3 });
+
+    let triggerSwitch: ((loc: "en" | "fr") => Promise<void>) | undefined;
+
+    function Header() {
+      const [locale, setLocale] = useLocale<"en" | "fr">();
+      triggerSwitch = setLocale;
+      const t = useTranslations<typeof en>();
+      return createElement("h1", null, `${locale}:${t("greeting", { name: "Ada" })}`);
+    }
+
+    function ToastArea() {
+      return createElement(
+        "aside",
+        null,
+        createElement(T, { msg: toastMsg }),
+        "|",
+        createElement(T<typeof en, "rich">, {
+          id: "rich",
+          params: {
+            topic: "React",
+            b: (c) => createElement("strong", null, c),
+            link: (c) => createElement("span", null, c),
+          },
+        }),
+      );
+    }
+
+    const root = createRoot(dom.container as unknown as HTMLElement);
+    await React.act(async () => {
+      root.render(
+        createElement(IntlProvider, { intl }, createElement(Header), createElement(ToastArea)),
+      );
+    });
+
+    expect(dom.container.textContent).toBe("en:Hello AdaSaved 3 items|Read React at docs");
+
+    await React.act(async () => {
+      await triggerSwitch?.("fr");
+    });
+
+    expect(dom.container.textContent).toBe(
+      "fr:Bonjour Ada3 éléments enregistrés|Lisez React sur docs",
+    );
+    expect(errorSpy).not.toHaveBeenCalled();
+
+    await React.act(async () => {
+      root.unmount();
+    });
+  });
+
+  it("supports <IntlProvider locale={...}> controlled updates, useOnLocaleChange, and useNow", async () => {
+    const { createRoot } = await import("react-dom/client");
+    vi.useFakeTimers();
+    const fixed = new Date("2026-05-01T12:00:00.000Z");
+    const intl = createIntl({ defaultLocale: "en", locales: { en, fr } });
+    const changes: string[] = [];
+    const seenDates: number[] = [];
+
+    function Monitor() {
+      const t = useTranslations<typeof en>();
+      const now = useNow({ updateInterval: 1000 });
+      seenDates.push(now.getTime());
+      useOnLocaleChange((l) => changes.push(l));
+      return createElement("div", null, `${t("auth.title")}:${now.getTime()}`);
+    }
+
+    const root = createRoot(dom.container as unknown as HTMLElement);
+    await React.act(async () => {
+      root.render(createElement(IntlProvider, { intl, now: fixed }, createElement(Monitor)));
+    });
+
+    expect(changes).toEqual([]);
+    expect(seenDates[0]).toBe(fixed.getTime());
+    expect(dom.container.textContent).toBe(`Sign in:${fixed.getTime()}`);
+
+    await React.act(async () => {
+      root.render(
+        createElement(IntlProvider, { intl, locale: "fr", now: fixed }, createElement(Monitor)),
+      );
+    });
+
+    expect(changes).toEqual(["fr"]);
+    expect(dom.container.textContent).toContain("Connexion:");
+
+    await React.act(async () => {
+      vi.advanceTimersByTime(1000);
+    });
+    expect(seenDates.length).toBeGreaterThanOrEqual(3);
+
+    await React.act(async () => {
+      root.unmount();
+    });
+
+    await intl.setLocale("en");
+    expect(changes).toEqual(["fr"]);
+  });
+
+  it("supports Suspense when an async namespace promise is passed to useTranslations", async () => {
+    const { createRoot } = await import("react-dom/client");
+    let resolveNs!: (v: Record<string, unknown>) => void;
+    const intl = createIntl({
+      defaultLocale: "en",
+      locales: { en: {} as typeof en },
+      load: () =>
+        new Promise((r) => {
+          resolveNs = r;
+        }),
+    });
+
+    const pending = intl.loadNamespace("auth");
+
+    function AsyncAuth() {
+      const t = useTranslations<typeof en, "simple", "auth">("auth", pending);
+      return createElement("span", null, t("title"));
+    }
+
+    const root = createRoot(dom.container as unknown as HTMLElement);
+    await React.act(async () => {
+      root.render(
+        createElement(
+          IntlProvider,
+          { intl },
+          createElement(
+            Suspense,
+            { fallback: createElement("span", null, "Loading...") },
+            createElement(AsyncAuth),
+          ),
+        ),
+      );
+    });
+
+    expect(dom.container.textContent).toBe("Loading...");
+
+    await React.act(async () => {
+      resolveNs({ title: "Loaded Sign In", note: "OK" });
+      await pending;
+    });
+
+    expect(dom.container.textContent).toBe("Loaded Sign In");
+    expect(errorSpy).not.toHaveBeenCalled();
+
+    await React.act(async () => {
+      root.unmount();
+    });
+  });
+
+  it("supports Suspense when a promise resolving to a namespace string is passed directly", async () => {
+    const { createRoot } = await import("react-dom/client");
+    let resolveNs!: (ns: "auth") => void;
+    const intl = createIntl({ defaultLocale: "en", locales: { en, fr } });
+    const nsPromise = new Promise<"auth">((r) => {
+      resolveNs = r;
+    });
+
+    function AsyncDirect() {
+      const t = useTranslations<typeof en>(nsPromise);
+      return createElement("span", null, t("title" as never));
+    }
+
+    const root = createRoot(dom.container as unknown as HTMLElement);
+    await React.act(async () => {
+      root.render(
+        createElement(
+          IntlProvider,
+          { intl },
+          createElement(
+            Suspense,
+            { fallback: createElement("span", null, "Pending...") },
+            createElement(AsyncDirect),
+          ),
+        ),
+      );
+    });
+
+    expect(dom.container.textContent).toBe("Pending...");
+
+    await React.act(async () => {
+      resolveNs("auth");
+      await nsPromise;
+    });
+
+    expect(dom.container.textContent).toBe("Sign in");
+    expect(errorSpy).not.toHaveBeenCalled();
+
+    await React.act(async () => {
+      root.unmount();
+    });
+  });
+
+  it("supports SSR renderToString and renderToReadableStream without getServerSnapshot errors", async () => {
+    const intl = createIntl({ defaultLocale: "fr", locales: { en, fr } });
+    const fixedNow = new Date("2026-01-01T00:00:00.000Z");
+
+    function SsrPage() {
+      const t = useTranslations<typeof en>();
+      const [locale] = useLocale();
+      const now = useNow();
+      return createElement(
+        "main",
+        null,
+        `${locale}|${t("greeting", { name: "Luc" })}|${now.toISOString()}`,
+        createElement(T, { msg: msg("auth.title") }),
+      );
+    }
+
+    const html = renderToString(
+      createElement(IntlProvider, { intl, now: fixedNow }, createElement(SsrPage)),
+    );
+    expect(html).toContain("fr|Bonjour Luc|2026-01-01T00:00:00.000Z");
+    expect(html).toContain("Connexion");
+
+    const stream = await renderToReadableStream(
+      createElement(IntlProvider, { intl, now: fixedNow }, createElement(SsrPage)),
+    );
+    await stream.allReady;
+    const streamedHtml = await new Response(stream).text();
+    expect(streamedHtml).toContain("fr|Bonjour Luc|2026-01-01T00:00:00.000Z");
+  });
+
+  it("throws when hooks are called outside <IntlProvider>", () => {
+    expect(() => renderToString(createElement(OrphanHookConsumer))).toThrow(
+      "Missing <IntlProvider>",
+    );
+  });
+});
