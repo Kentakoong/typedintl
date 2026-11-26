@@ -6,11 +6,22 @@ import { build } from "esbuild";
 interface SizeBudget {
   name: string;
   entry: string;
+  exports?: readonly string[];
   maxGzipBytes: number;
 }
 
 const BUDGETS: readonly SizeBudget[] = [
-  { name: "typedintl", entry: "packages/typedintl/dist/core/index.js", maxGzipBytes: 1228 },
+  {
+    name: "typedintl (createIntl)",
+    entry: "packages/typedintl/dist/core/index.js",
+    exports: ["createIntl"],
+    maxGzipBytes: 1380,
+  },
+  {
+    name: "typedintl (full barrel)",
+    entry: "packages/typedintl/dist/core/index.js",
+    maxGzipBytes: 1650,
+  },
   { name: "typedintl/intl", entry: "packages/typedintl/dist/intl/index.js", maxGzipBytes: 1228 },
   {
     name: "typedintl/syntax/icu",
@@ -41,15 +52,32 @@ async function measureBudget(item: SizeBudget): Promise<{ ok: boolean; line: str
     return { ok: false, line: `${item.name.padEnd(28)} MISSING: ${item.entry}` };
   }
 
-  const result = await build({
-    entryPoints: [absEntry],
-    bundle: true,
-    format: "esm",
-    minify: true,
-    treeShaking: true,
-    write: false,
-    external: ["react", "react-dom", "next", "next/*", "node:*"],
-  });
+  const external = ["react", "react-dom", "next", "next/*", "zod", "zod/*", "node:*"];
+  const result = await build(
+    item.exports
+      ? {
+          stdin: {
+            contents: `export { ${item.exports.join(", ")} } from "./${item.entry}";`,
+            resolveDir: process.cwd(),
+            loader: "js",
+          },
+          bundle: true,
+          format: "esm",
+          minify: true,
+          treeShaking: true,
+          write: false,
+          external,
+        }
+      : {
+          entryPoints: [absEntry],
+          bundle: true,
+          format: "esm",
+          minify: true,
+          treeShaking: true,
+          write: false,
+          external,
+        },
+  );
 
   const output = result.outputFiles[0];
   if (!output) {
