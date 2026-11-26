@@ -1,0 +1,208 @@
+type WS = " " | "\t" | "\n" | "\r";
+
+type TrimLeft<S extends string> = S extends `${WS}${infer R}` ? TrimLeft<R> : S;
+type TrimRight<S extends string> = S extends `${infer L}${WS}` ? TrimRight<L> : S;
+type Trim<S extends string> = TrimLeft<TrimRight<S>>;
+
+type QuoteTrigger = "{" | "}" | "<";
+
+type ConsumeQuoted<S extends string, Depth extends 1[] = []> = Depth["length"] extends 40
+  ? ""
+  : S extends `${string}'${infer After}`
+    ? After extends `'${infer Rest}`
+      ? ConsumeQuoted<Rest, [...Depth, 1]>
+      : After
+    : "";
+
+type StripQuoted<
+  S extends string,
+  Acc extends string = "",
+  Depth extends 1[] = [],
+> = Depth["length"] extends 40
+  ? `${Acc}${S}`
+  : S extends `${infer Before}'${infer After}`
+    ? After extends `'${infer Rest}`
+      ? StripQuoted<Rest, `${Acc}${Before}`, [...Depth, 1]>
+      : After extends `${QuoteTrigger}${string}`
+        ? StripQuoted<ConsumeQuoted<After>, `${Acc}${Before}`, [...Depth, 1]>
+        : StripQuoted<After, `${Acc}${Before}'`, [...Depth, 1]>
+    : `${Acc}${S}`;
+
+type IsValidTagName<T extends string> = T extends ""
+  ? false
+  : T extends
+        | `${string}${WS}${string}`
+        | `${string}<${string}`
+        | `${string}>${string}`
+        | `${string}/${string}`
+    ? false
+    : T extends `${"0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9"}${string}`
+      ? false
+      : true;
+
+type ExtractTagsChunked<
+  S extends string,
+  Acc extends string = never,
+  Depth extends 1[] = [],
+> = Depth["length"] extends 64
+  ? Acc
+  : S extends `${string}<${infer AfterLt}`
+    ? AfterLt extends `${infer Tag}>${infer Rest}`
+      ? Tag extends `${infer Name}/`
+        ? IsValidTagName<TrimRight<Name>> extends true
+          ? ExtractTagsChunked<Rest, Acc | TrimRight<Name>, [...Depth, 1]>
+          : ExtractTagsChunked<AfterLt, Acc, [...Depth, 1]>
+        : IsValidTagName<Tag> extends true
+          ? Rest extends `${string}</${Tag}>${string}`
+            ? ExtractTagsChunked<Rest, Acc | Tag, [...Depth, 1]>
+            : ExtractTagsChunked<Rest, Acc, [...Depth, 1]>
+          : ExtractTagsChunked<AfterLt, Acc, [...Depth, 1]>
+      : Acc
+    : Acc;
+
+type TakeBraceBlock<
+  S extends string,
+  Acc extends string = "",
+  Stack extends 1[] = [1],
+  Guard extends 1[] = [],
+> = Guard["length"] extends 64
+  ? readonly [Acc, ""]
+  : S extends `${infer BeforeOpen}{${infer AfterOpen}`
+    ? BeforeOpen extends `${infer BeforeClose}}${infer AfterClose}`
+      ? Stack extends [1]
+        ? readonly [`${Acc}${BeforeClose}`, `${AfterClose}{${AfterOpen}`]
+        : Stack extends [1, ...infer NextStack extends 1[]]
+          ? TakeBraceBlock<
+              `${AfterClose}{${AfterOpen}`,
+              `${Acc}${BeforeClose}}`,
+              NextStack,
+              [...Guard, 1]
+            >
+          : readonly [Acc, ""]
+      : TakeBraceBlock<AfterOpen, `${Acc}${BeforeOpen}{`, [1, ...Stack], [...Guard, 1]>
+    : S extends `${infer BeforeClose}}${infer AfterClose}`
+      ? Stack extends [1]
+        ? readonly [`${Acc}${BeforeClose}`, AfterClose]
+        : Stack extends [1, ...infer NextStack extends 1[]]
+          ? TakeBraceBlock<AfterClose, `${Acc}${BeforeClose}}`, NextStack, [...Guard, 1]>
+          : readonly [Acc, ""]
+      : readonly [`${Acc}${S}`, ""];
+
+type ParseCases<
+  S extends string,
+  Keys extends string = never,
+  Bodies extends readonly string[] = [],
+  Guard extends 1[] = [],
+> = Guard["length"] extends 40
+  ? readonly [Keys, Bodies]
+  : S extends `${infer RawHeader}{${infer AfterOpen}`
+    ? TakeBraceBlock<AfterOpen> extends readonly [
+        infer Body extends string,
+        infer Rest extends string,
+      ]
+      ? Trim<RawHeader> extends `offset:${string}${WS}${infer RealKey}`
+        ? ParseCases<Rest, Keys | Trim<RealKey>, [...Bodies, Body], [...Guard, 1]>
+        : ParseCases<Rest, Keys | Trim<RawHeader>, [...Bodies, Body], [...Guard, 1]>
+      : readonly [Keys, Bodies]
+    : readonly [Keys, Bodies];
+
+type ParseArgBlock<Block extends string> = Block extends `${infer RawName},${infer AfterComma}`
+  ? Trim<RawName> extends ""
+    ? readonly [never, []]
+    : TrimLeft<AfterComma> extends `${infer RawType},${infer Rest}`
+      ? Trim<RawType> extends "number"
+        ? readonly [[Trim<RawName>, number], []]
+        : Trim<RawType> extends "date" | "time"
+          ? readonly [[Trim<RawName>, Date | number], []]
+          : Trim<RawType> extends "plural" | "selectordinal"
+            ? ParseCases<Rest> extends readonly [
+                infer _Keys extends string,
+                infer Bodies extends readonly string[],
+              ]
+              ? readonly [[Trim<RawName>, number], Bodies]
+              : readonly [[Trim<RawName>, number], []]
+            : Trim<RawType> extends "select"
+              ? ParseCases<Rest> extends readonly [
+                  infer Keys extends string,
+                  infer Bodies extends readonly string[],
+                ]
+                ? readonly [[Trim<RawName>, [Keys] extends [never] ? string : Keys], Bodies]
+                : readonly [[Trim<RawName>, string], []]
+              : readonly [never, []]
+      : Trim<AfterComma> extends "number"
+        ? readonly [[Trim<RawName>, number], []]
+        : Trim<AfterComma> extends "date" | "time"
+          ? readonly [[Trim<RawName>, Date | number], []]
+          : readonly [never, []]
+  : Trim<Block> extends ""
+    ? readonly [never, []]
+    : readonly [[Trim<Block>, string | number], []];
+
+type ScanQueue<
+  Queue extends readonly string[],
+  Entries = never,
+  Tags extends string = never,
+  Depth extends 1[] = [],
+> = Depth["length"] extends 80
+  ? { readonly __bailout: true }
+  : Queue extends readonly [infer Head extends string, ...infer Tail extends readonly string[]]
+    ? Head extends `${string}{${infer AfterOpen}`
+      ? TakeBraceBlock<AfterOpen> extends readonly [
+          infer Block extends string,
+          infer Rest extends string,
+        ]
+        ? ParseArgBlock<Block> extends readonly [
+            infer Entry,
+            infer SubBodies extends readonly string[],
+          ]
+          ? ScanQueue<
+              [...SubBodies, Rest, ...Tail],
+              Entries | Entry,
+              Tags | ExtractTagsChunked<Head>,
+              [...Depth, 1]
+            >
+          : ScanQueue<[Rest, ...Tail], Entries, Tags | ExtractTagsChunked<Head>, [...Depth, 1]>
+        : ScanQueue<Tail, Entries, Tags | ExtractTagsChunked<Head>, [...Depth, 1]>
+      : ScanQueue<Tail, Entries, Tags | ExtractTagsChunked<Head>, [...Depth, 1]>
+    : readonly [Entries, Tags];
+
+type UnionToIntersection<U> = (U extends unknown ? (k: U) => void : never) extends (
+  k: infer I,
+) => void
+  ? I
+  : never;
+
+type MergeEntryValue<Entries, K extends string> =
+  UnionToIntersection<Entries extends readonly [K, infer V] ? { readonly v: V } : never> extends {
+    readonly v: infer R;
+  }
+    ? R
+    : unknown;
+
+type Prettify<T> = { [K in keyof T]: T[K] } & {};
+
+type BuildICUParams<Entries, Tags extends string> = [Entries] extends [never]
+  ? [Tags] extends [never]
+    ? Record<never, never>
+    : { readonly [T in Tags]: (children: string) => unknown }
+  : Prettify<
+      {
+        readonly [
+          K in Entries extends readonly [infer N extends string, unknown] ? N : never
+        ]: MergeEntryValue<Entries, K>;
+      } & ([Tags] extends [never]
+        ? unknown
+        : { readonly [T in Tags]: (children: string) => unknown })
+    >;
+
+export type ParseICUParams<S extends string> = string extends S
+  ? { readonly [key: string]: unknown }
+  : ScanQueue<[StripQuoted<S>]> extends readonly [infer Entries, infer Tags extends string]
+    ? BuildICUParams<Entries, Tags>
+    : { readonly [key: string]: unknown };
+
+declare module "typedintl" {
+  interface SyntaxParamMap<S extends string> {
+    icu: ParseICUParams<S>;
+  }
+}
