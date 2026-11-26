@@ -21,6 +21,7 @@
   },
   "dependencies": {
     "oxc-parser": "^0.160.0",
-    "typedintl": "workspace:*"
+    "typedintl": "workspace:*",
+    "zod": "^4.6.7"
   }
 }

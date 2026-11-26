@@ -61,13 +61,17 @@
   },
   "peerDependencies": {
     "next": ">=14 || >=15 || >=16",
-    "react": ">=18 || >=19"
+    "react": ">=18 || >=19",
+    "zod": ">=4"
   },
   "peerDependenciesMeta": {
     "next": {
       "optional": true
     },
     "react": {
+      "optional": true
+    },
+    "zod": {
       "optional": true
     }
   }
