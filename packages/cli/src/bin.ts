@@ -1,6 +1,8 @@
 #!/usr/bin/env node
-import { TYPEDINTL_CLI_VERSION } from "./index.js";
+import { isMainThread } from "node:worker_threads";
+import { runCli } from "./cli.js";
 
-if (process.argv.includes("--version")) {
-  console.log(TYPEDINTL_CLI_VERSION);
+if (isMainThread) {
+  const exitCode = await runCli(process.argv.slice(2));
+  process.exitCode = exitCode;
 }

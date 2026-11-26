@@ -1,0 +1,58 @@
+name: "typedintl check"
+description: "Run stateless typedintl i18n checks with GitHub annotations"
+inputs:
+  config:
+    description: "Optional path to typedintl config file"
+    required: false
+    default: ""
+  format:
+    description: "Diagnostic output format (pretty | json | github | sarif)"
+    required: false
+    default: "github"
+  working-directory:
+    description: "Working directory to run typedintl check in"
+    required: false
+    default: "."
+  fail-on-warnings:
+    description: "Fail the action if warnings are reported"
+    required: false
+    default: "false"
+  args:
+    description: "Additional arguments passed to typedintl check"
+    required: false
+    default: ""
+outputs:
+  exit-code:
+    description: "Exit code returned by typedintl check"
+    value: ${{ steps.check.outputs.exit-code }}
+runs:
+  using: "composite"
+  steps:
+    - id: check
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      run: |
+        set +e
+        CMD_ARGS=("check" "--format" "${{ inputs.format }}")
+        if [ -n "${{ inputs.config }}" ]; then
+          CMD_ARGS+=("--config" "${{ inputs.config }}")
+        fi
+        if [ "${{ inputs.fail-on-warnings }}" = "true" ]; then
+          CMD_ARGS+=("--fail-on-warnings")
+        fi
+        if [ -n "${{ inputs.args }}" ]; then
+          # shellcheck disable=SC2206
+          EXTRA_ARGS=(${{ inputs.args }})
+          CMD_ARGS+=("${EXTRA_ARGS[@]}")
+        fi
+
+        if [ -x "./node_modules/.bin/typedintl" ]; then
+          ./node_modules/.bin/typedintl "${CMD_ARGS[@]}"
+        elif command -v pnpm >/dev/null 2>&1 && [ -f "pnpm-lock.yaml" ]; then
+          pnpm exec typedintl "${CMD_ARGS[@]}"
+        else
+          npx --yes @typedintl/cli "${CMD_ARGS[@]}"
+        fi
+        STATUS=$?
+        echo "exit-code=${STATUS}" >> "$GITHUB_OUTPUT"
+        exit "${STATUS}"

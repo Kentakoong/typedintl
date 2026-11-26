@@ -10,6 +10,6 @@ export default defineConfig({
   clean: true,
   fixedExtension: false,
   deps: {
-    neverBundle: ["oxc-parser", "typedintl", /^typedintl\//, /^node:/],
+    neverBundle: ["@typedintl/shared", "oxc-parser", "typedintl", /^typedintl\//, /^node:/],
   },
 });

@@ -1,0 +1,186 @@
+import { describe, expect, it } from "vitest";
+import { parseICU } from "typedintl/syntax/icu";
+import { runCli } from "../src/cli.js";
+import { TYPEDINTL_CLI_VERSION } from "../src/index.js";
+import { migrateCatalogObject, migrateCatalogs } from "../src/migrate.js";
+import { createMemorySourceProvider } from "../src/source-provider.js";
+import { exportCatalog, importCatalog } from "../src/tms.js";
+
+describe("migrateCatalogs", () => {
+  it("converts i18next {{var}} and _zero/_one/_other suffixes into valid ICU", () => {
+    const migrated = migrateCatalogObject(
+      {
+        greeting: "Hello {{name}}!",
+        items_zero: "No items",
+        items_one: "{{count}} item",
+        items_other: "{{count}} items",
+        nested: {
+          welcome: "Welcome to {{app}}",
+        },
+      },
+      "i18next",
+    );
+
+    expect(migrated["greeting"]).toBe("Hello {name}!");
+    expect(migrated["items"]).toBe(
+      "{count, plural, =0 {No items} one {{count} item} other {{count} items}}",
+    );
+    expect((migrated["nested"] as Record<string, unknown>)["welcome"]).toBe("Welcome to {app}");
+    // Ensure generated ICU parses cleanly with typedintl/syntax/icu
+    expect(() => parseICU(migrated["items"] as string)).not.toThrow();
+  });
+
+  it("migrates .json catalogs to .ts with as const satisfies LocaleShape<typeof en>", async () => {
+    const sources = createMemorySourceProvider({
+      "locales/en.json": JSON.stringify({ auth: { login: "Sign in" } }),
+      "locales/fr.json": JSON.stringify({ auth: { login: "Connexion" } }),
+    });
+
+    const res = await migrateCatalogs({ from: "json", to: "ts", defaultLocale: "en" }, sources);
+    expect(res.files).toHaveLength(2);
+
+    const enTs = await sources.readFile("locales/en.ts");
+    const frTs = await sources.readFile("locales/fr.ts");
+    expect(enTs).toContain("export const en =");
+    expect(enTs).toContain("as const;");
+    expect(frTs).toContain('import type { LocaleShape } from "typedintl";');
+    expect(frTs).toContain("as const satisfies LocaleShape<typeof en>;");
+  });
+
+  it("supports next-intl migration to .ts", async () => {
+    const sources = createMemorySourceProvider({
+      "locales/en.json": JSON.stringify({ count: "{n, plural, one {# item} other {# items}}" }),
+    });
+    const res = await migrateCatalogs({ from: "next-intl", to: "ts" }, sources);
+    expect(res.files[0]!.targetPath).toBe("locales/en.ts");
+    expect(res.files[0]!.content).toContain("{n, plural, one {# item} other {# items}}");
+  });
+});
+
+describe("stateless TMS exportCatalog & importCatalog", () => {
+  const sample = {
+    auth: {
+      login: "Sign in",
+      greeting: "Hello, <bold>{name}</bold>!",
+    },
+    steps: ["First step", "Second step"],
+  };
+
+  it("round-trips JSON cleanly", () => {
+    const exported = exportCatalog({ locale: "en", messages: sample, format: "json" });
+    const imported = importCatalog(exported, "json");
+    expect(imported.messages).toEqual(sample);
+  });
+
+  it("round-trips Gettext PO cleanly", () => {
+    const exported = exportCatalog({
+      locale: "fr",
+      defaultLocale: "en",
+      messages: {
+        auth: {
+          login: "Connexion",
+          greeting: "Bonjour, <bold>{name}</bold> !",
+        },
+        steps: ["Première étape", "Deuxième étape"],
+      },
+      sourceMessages: sample,
+      format: "po",
+    });
+
+    expect(exported).toContain("#. source: Sign in");
+    const imported = importCatalog(exported, "po");
+    expect(imported.locale).toBe("fr");
+    expect(imported.messages).toEqual({
+      auth: {
+        login: "Connexion",
+        greeting: "Bonjour, <bold>{name}</bold> !",
+      },
+      steps: ["Première étape", "Deuxième étape"],
+    });
+  });
+
+  it("round-trips XLIFF 1.2 cleanly including ICU markup tags", () => {
+    const exported = exportCatalog({
+      locale: "de",
+      defaultLocale: "en",
+      messages: {
+        auth: {
+          login: "Anmelden",
+          greeting: "Hallo, <bold>{name}</bold>!",
+        },
+        steps: ["Erster Schritt", "Zweiter Schritt"],
+      },
+      sourceMessages: sample,
+      format: "xliff",
+    });
+
+    expect(exported).toContain('target-language="de"');
+    expect(exported).toContain("&lt;bold&gt;{name}&lt;/bold&gt;");
+    const imported = importCatalog(exported, "xliff");
+    expect(imported.locale).toBe("de");
+    expect(imported.messages).toEqual({
+      auth: {
+        login: "Anmelden",
+        greeting: "Hallo, <bold>{name}</bold>!",
+      },
+      steps: ["Erster Schritt", "Zweiter Schritt"],
+    });
+  });
+});
+
+describe("runCli commands", () => {
+  it("handles --version and check/migrate/export/import subcommands", async () => {
+    const stdout: string[] = [];
+    const stderr: string[] = [];
+    const memory = createMemorySourceProvider({
+      "locales/en.json": JSON.stringify({ hello: "Hello {{name}}" }),
+      "src/app.ts": `t("hello");`,
+    });
+
+    const io = {
+      stdout: (m: string) => stdout.push(m),
+      stderr: (m: string) => stderr.push(m),
+      createProvider: () => memory,
+    };
+
+    expect(await runCli(["--version"], io)).toBe(0);
+    expect(stdout.at(-1)).toBe(TYPEDINTL_CLI_VERSION);
+
+    // Check fails before migration because {{name}} is not valid ICU
+    expect(await runCli(["check", "--format", "json"], io)).toBe(1);
+
+    // Migrate i18next -> icu
+    expect(await runCli(["migrate", "--from", "i18next", "--to", "icu"], io)).toBe(0);
+    expect(JSON.parse(await memory.readFile("locales/en.json"))).toEqual({
+      hello: "Hello {name}",
+    });
+
+    // Check passes after migration
+    expect(await runCli(["check", "--format", "json"], io)).toBe(0);
+
+    // Export PO & import back
+    expect(
+      await runCli(
+        [
+          "export",
+          "--format",
+          "po",
+          "--locale",
+          "en",
+          "--in",
+          "locales/en.json",
+          "--out",
+          "out.po",
+        ],
+        io,
+      ),
+    ).toBe(0);
+    expect(
+      await runCli(["import", "--format", "po", "--in", "out.po", "--out", "roundtrip.json"], io),
+    ).toBe(0);
+    expect(JSON.parse(await memory.readFile("roundtrip.json"))).toEqual({
+      hello: "Hello {name}",
+    });
+    expect(stderr).toEqual([]);
+  });
+});
