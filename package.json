@@ -1,0 +1,35 @@
+{
+  "name": "typedintl-monorepo",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "pnpm -r build",
+    "clean": "rm -rf packages/*/dist packages/*/.tsbuild packages/*/tsconfig.tsbuildinfo *.tsbuildinfo coverage .tmp",
+    "format": "oxfmt --check .",
+    "format:fix": "oxfmt --write .",
+    "lint": "oxlint .",
+    "lint:fix": "oxlint --fix .",
+    "typecheck": "tsc -b --pretty false",
+    "test": "vitest run",
+    "test:types": "vitest run --typecheck",
+    "bench": "vitest bench --run",
+    "check:sizes": "tsx scripts/check-sizes.ts",
+    "verify": "pnpm format && pnpm lint && pnpm build && pnpm typecheck && pnpm test && pnpm test:types && pnpm check:sizes"
+  },
+  "devDependencies": {
+    "@tsconfig/node24": "^24.0.6",
+    "@tsconfig/strictest": "^2.0.9",
+    "@types/node": "^26.6.10",
+    "esbuild": "^0.28.2",
+    "oxfmt": "^0.80.0",
+    "oxlint": "^1.95.0",
+    "tsdown": "^0.23.7",
+    "tsx": "^4.23.15",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2"
+  },
+  "engines": {
+    "node": ">=24",
+    "pnpm": ">=10"
+  }
+}

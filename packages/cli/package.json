@@ -1,0 +1,26 @@
+{
+  "name": "@typedintl/cli",
+  "version": "0.0.0",
+  "description": "Stateless CI validator, migrator, and TMS bridge for typedintl.",
+  "license": "MIT",
+  "bin": {
+    "typedintl": "./dist/bin.js"
+  },
+  "files": [
+    "dist"
+  ],
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsdown"
+  },
+  "dependencies": {
+    "oxc-parser": "^0.160.0",
+    "typedintl": "workspace:*"
+  }
+}

@@ -1,0 +1,15 @@
+{
+  "semi": true,
+  "singleQuote": false,
+  "tabWidth": 2,
+  "trailingComma": "all",
+  "ignorePatterns": [
+    ".agents",
+    "dist",
+    ".tsbuild",
+    "node_modules",
+    ".scratch",
+    "coverage",
+    "pnpm-lock.yaml"
+  ]
+}
