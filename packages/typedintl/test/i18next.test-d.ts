@@ -1,0 +1,91 @@
+import { describe, expectTypeOf, it } from "vitest";
+import { createIntl, type InferSyntaxParams, type LocalizedString } from "typedintl";
+import { i18nextSyntax, type ParseI18nextParams } from "typedintl/syntax/i18next";
+
+const en = {
+  plain: "Welcome",
+  singleBrace: "Literal {notAParam}",
+  emptyBrace: "Empty {{   }}",
+  greeting: "Hello {{name}}!",
+  spaced: "Hi {{ name }}, you have {{ count }} items ({{ name }})",
+  nested: {
+    item_one: "{{count}} item for {{user}}",
+    item_other: "{{count}} items for {{user}}",
+  },
+  steps: ["Step {{n}}"],
+  status: {
+    open: "Open for {{who}}",
+    closed: "Closed",
+  },
+} as const;
+
+describe("typedintl/syntax/i18next types", () => {
+  it("parses {{var}} placeholders via ParseI18nextParams and SyntaxParamMap", () => {
+    expectTypeOf<ParseI18nextParams<"Hello {{name}}!">>().toEqualTypeOf<{
+      readonly name: string | number;
+    }>();
+
+    expectTypeOf<ParseI18nextParams<"Hi {{ name }} & {{count}}">>().toEqualTypeOf<{
+      readonly name: string | number;
+      readonly count: string | number;
+    }>();
+
+    expectTypeOf<ParseI18nextParams<"No params {single} {{}} {{  }}">>().toEqualTypeOf<
+      Record<never, never>
+    >();
+
+    expectTypeOf<ParseI18nextParams<string>>().toEqualTypeOf<{
+      readonly [key: string]: unknown;
+    }>();
+
+    expectTypeOf<InferSyntaxParams<"i18next", "Hello {{who}}!">>().toEqualTypeOf<{
+      readonly who: string | number;
+    }>();
+  });
+
+  it("enforces {{var}} parameters in createIntl with i18nextSyntax", () => {
+    const intl = createIntl({
+      defaultLocale: "en",
+      locales: { en },
+      syntax: i18nextSyntax(),
+    });
+
+    expectTypeOf(intl.t("plain")).toEqualTypeOf<LocalizedString>();
+    expectTypeOf(intl.t("singleBrace")).toEqualTypeOf<LocalizedString>();
+    expectTypeOf(intl.t("emptyBrace")).toEqualTypeOf<LocalizedString>();
+    expectTypeOf(intl.t("greeting", { name: "Ada" })).toEqualTypeOf<LocalizedString>();
+    expectTypeOf(intl.t("greeting", { name: 42 })).toEqualTypeOf<LocalizedString>();
+    expectTypeOf(intl.t("spaced", { name: "Ada", count: 3 })).toEqualTypeOf<LocalizedString>();
+    expectTypeOf(
+      intl.t(($) => $.nested.item_one, { count: 1, user: "Ada" }),
+    ).toEqualTypeOf<LocalizedString>();
+    expectTypeOf(
+      intl.t.scope("nested")("item_other", { count: 2, user: "Ada" }),
+    ).toEqualTypeOf<LocalizedString>();
+    const steps = intl.t.list("steps", { n: 1 });
+    expectTypeOf(steps[0]).toEqualTypeOf<LocalizedString>();
+    expectTypeOf(intl.t.match("status", "open", { who: "Ada" })).toEqualTypeOf<LocalizedString>();
+    expectTypeOf(intl.t.match("status", "closed")).toEqualTypeOf<LocalizedString>();
+
+    // @ts-expect-error missing required {{n}} in list item
+    intl.t.list("steps");
+
+    // @ts-expect-error missing required {{name}}
+    intl.t("greeting");
+
+    // @ts-expect-error wrong param name
+    intl.t("greeting", { wrong: "Ada" });
+
+    // @ts-expect-error missing one of two params
+    intl.t("spaced", { name: "Ada" });
+
+    // @ts-expect-error extra param on zero-param message
+    intl.t("plain", { extra: 1 });
+
+    // @ts-expect-error single-brace text does not create a parameter
+    intl.t("singleBrace", { notAParam: "x" });
+
+    // @ts-expect-error empty {{   }} does not create a parameter
+    intl.t("emptyBrace", { "": "x" });
+  });
+});
