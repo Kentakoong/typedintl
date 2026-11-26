@@ -24,4 +24,4 @@ export type {
   ToastError,
   VerifyErrorMessages,
 } from "./types.js";
-export { parseFieldPath, toBracketPath, toDotPath } from "./utils.js";
+export { parseFieldPath, toBracketPath, toDotPath } from "@typedintl/shared";

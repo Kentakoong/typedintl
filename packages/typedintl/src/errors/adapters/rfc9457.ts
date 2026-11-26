@@ -1,5 +1,6 @@
+import { isObj, parseFieldPath } from "@typedintl/shared";
 import type { ErrorWireAdapter, NormalizedFieldError } from "../types.js";
-import { isObj, normalizeFields, parseFieldPath } from "../utils.js";
+import { normalizeFields } from "../utils.js";
 
 export interface Rfc9457AdapterOptions {
   readonly typeMap?: Readonly<Record<string, string>> | undefined;

@@ -19,6 +19,15 @@ export default defineConfig({
   clean: true,
   fixedExtension: false,
   deps: {
-    neverBundle: ["react", "react-dom", "next", /^next\//, "zod", /^zod\//, /^node:/],
+    neverBundle: [
+      "@typedintl/shared",
+      "react",
+      "react-dom",
+      "next",
+      /^next\//,
+      "zod",
+      /^zod\//,
+      /^node:/,
+    ],
   },
 });

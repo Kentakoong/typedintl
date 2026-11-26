@@ -1,4 +1,5 @@
-import { isObj, keyOf, mergeObj } from "./helpers.js";
+import { isObj, mergeObj } from "@typedintl/shared";
+import { keyOf } from "./helpers.js";
 import { simpleSyntax } from "./syntax.js";
 import type {
   CreateIntlOptions,

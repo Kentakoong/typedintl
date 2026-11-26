@@ -1,5 +1,5 @@
 import type { ParamFormatterFn } from "./types.js";
-import { isObj } from "./utils.js";
+import { isObj } from "@typedintl/shared";
 
 const BYTE_UNITS = ["byte", "kilobyte", "megabyte", "gigabyte", "terabyte"] as const;
 

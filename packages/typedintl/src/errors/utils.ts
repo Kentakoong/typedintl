@@ -1,9 +1,5 @@
-import type { FieldPath, NormalizedFieldError } from "./types.js";
-
-export const isObj = (v: unknown): v is Record<string, unknown> =>
-  typeof v === "object" && v !== null && !Array.isArray(v);
-
-export const str = (v: unknown): string | undefined => (typeof v === "string" ? v : undefined);
+import { isObj, parseFieldPath, str, type FieldPath } from "@typedintl/shared";
+import type { NormalizedFieldError } from "./types.js";
 
 export function coerceParams(raw: unknown): Record<string, unknown> {
   const out: Record<string, unknown> = {};
@@ -24,16 +20,6 @@ export function coerceParams(raw: unknown): Record<string, unknown> {
   }
   return out;
 }
-
-export const parseFieldPath = (p: string | FieldPath): FieldPath =>
-  (Array.isArray(p) ? p : typeof p === "string" ? p.split(/[.[\]]/) : [])
-    .filter((s) => s !== "")
-    .map((s) => (typeof s === "number" ? s : /^\d+$/.test(s) ? +s : s));
-
-export const toDotPath = (path: FieldPath): string => path.join(".");
-
-export const toBracketPath = (path: FieldPath): string =>
-  path.join(".").replace(/(^|\.)(\d+)(?=\.|$)/g, "[$2]");
 
 export function normalizeFields(raw: unknown): NormalizedFieldError[] | undefined {
   const out: NormalizedFieldError[] = [];

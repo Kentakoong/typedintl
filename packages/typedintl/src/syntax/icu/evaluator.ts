@@ -1,5 +1,6 @@
+import { createBoundedCache } from "@typedintl/shared";
 import type { MessagePart, SyntaxAdapter } from "../../core/types.js";
-import { createBoundedCache, getDateTimeFormat, getNumberFormat } from "../../intl/cache.js";
+import { getDateTimeFormat, getNumberFormat } from "../../intl/cache.js";
 import type { IRMessage, IRPart } from "./ir.js";
 import { parseICU } from "./parser.js";
 import { type ICUNamedStyles, resolveDateTimeStyle, resolveNumberStyle } from "./skeletons.js";

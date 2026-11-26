@@ -1,5 +1,5 @@
+import { isObj } from "@typedintl/shared";
 import type { ErrorWireAdapter, NormalizedError } from "../types.js";
-import { isObj } from "../utils.js";
 
 /** Wire adapter for `{ code, params?, fields?, status?, requestId?, supportId? }` payloads. */
 export const structuredCodeAdapter: ErrorWireAdapter = {

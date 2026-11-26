@@ -1,5 +1,6 @@
+import { isObj, parseFieldPath } from "@typedintl/shared";
 import type { ErrorWireAdapter, NormalizedFieldError } from "../types.js";
-import { coerceParams, isObj, parseFieldPath } from "../utils.js";
+import { coerceParams } from "../utils.js";
 
 const GRPC_TO_HTTP: Record<number, number> = {
   1: 499,

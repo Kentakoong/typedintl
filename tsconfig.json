@@ -1,4 +1,8 @@
 {
   "files": [],
-  "references": [{ "path": "./packages/typedintl" }, { "path": "./packages/cli" }]
+  "references": [
+    { "path": "./packages/shared" },
+    { "path": "./packages/typedintl" },
+    { "path": "./packages/cli" }
+  ]
 }

@@ -1,5 +1,6 @@
+import { isObj, parseFieldPath } from "@typedintl/shared";
 import type { ErrorWireAdapter, NormalizedFieldError } from "../types.js";
-import { isObj, normalizeFields, parseFieldPath } from "../utils.js";
+import { normalizeFields } from "../utils.js";
 
 function parseGqlFields(errors: readonly unknown[]): NormalizedFieldError[] | undefined {
   const first = errors[0];

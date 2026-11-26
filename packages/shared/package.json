@@ -1,0 +1,20 @@
+{
+  "name": "@typedintl/shared",
+  "version": "0.0.0",
+  "description": "Shared dependency-free internal utilities for typedintl packages.",
+  "license": "MIT",
+  "files": [
+    "dist"
+  ],
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsdown"
+  }
+}

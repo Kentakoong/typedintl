@@ -1,17 +1,7 @@
+import { isObj, parseFieldPath, type FieldPath } from "@typedintl/shared";
 import type { ErrorWireAdapter, NormalizedFieldError } from "../types.js";
-import { isObj, parseFieldPath } from "../utils.js";
 
 const ISSUE_META_SKIP = new Set(["path", "code", "type", "kind", "message", "input"]);
-
-function extractIssuePath(rawPath: unknown): (string | number)[] {
-  if (!Array.isArray(rawPath)) return [];
-  const out: (string | number)[] = [];
-  for (const seg of rawPath) {
-    const k = isObj(seg) && "key" in seg ? seg["key"] : seg;
-    if (typeof k === "string" || typeof k === "number") out.push(k);
-  }
-  return out;
-}
 
 function parseIssues(issues: readonly unknown[]): NormalizedFieldError[] {
   const out: NormalizedFieldError[] = [];
@@ -28,7 +18,7 @@ function parseIssues(issues: readonly unknown[]): NormalizedFieldError[] {
           ? item["type"]
           : undefined;
     out.push({
-      path: extractIssuePath(item["path"]),
+      path: parseFieldPath(item["path"] as FieldPath),
       code,
       message: typeof item["message"] === "string" ? item["message"] : undefined,
       params: Object.keys(params).length ? params : undefined,

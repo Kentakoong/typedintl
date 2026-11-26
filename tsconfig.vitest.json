@@ -3,6 +3,7 @@
   "compilerOptions": {
     "noEmit": true,
     "paths": {
+      "@typedintl/shared": ["./packages/shared/src/index.ts"],
       "typedintl": ["./packages/typedintl/src/core/index.ts"],
       "typedintl/*": ["./packages/typedintl/src/*/index.ts"]
     }

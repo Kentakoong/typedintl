@@ -1,3 +1,4 @@
+import { isObj, parseFieldPath, toBracketPath, toDotPath } from "@typedintl/shared";
 import type {
   CreateErrorResolverOptions,
   ErrorResolver,
@@ -6,7 +7,7 @@ import type {
   ResolvedError,
   ResolvedFieldError,
 } from "./types.js";
-import { coerceParams, isObj, parseFieldPath } from "./utils.js";
+import { coerceParams } from "./utils.js";
 
 const SEP = /[.:/_]/;
 
@@ -111,7 +112,7 @@ export function createErrorResolver<
         : [];
     return list.map((f) => {
       const pt = parseFieldPath(f["path"] as FieldPath);
-      const dp = pt.join(".");
+      const dp = toDotPath(pt);
       const lb = t(`fields.${pt.filter((x) => typeof x === "string").join(".")}`) || undefined;
       const code = f["code"] as string | undefined;
       const [message, key] = pick(
@@ -128,7 +129,7 @@ export function createErrorResolver<
       return {
         path: pt,
         dotPath: dp,
-        bracketPath: dp.replace(/(^|\.)(\d+)(?=\.|$)/g, "[$2]"),
+        bracketPath: toBracketPath(pt),
         label: lb,
         code,
         message,

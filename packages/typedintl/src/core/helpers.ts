@@ -1,3 +1,4 @@
+import { mergeObj } from "@typedintl/shared";
 import type {
   LeafPaths,
   MessageDescriptor,
@@ -5,19 +6,6 @@ import type {
   SelectorNode,
   VariableList,
 } from "./types.js";
-
-export const isObj = (v: unknown): v is Record<string, unknown> =>
-  typeof v === "object" && !!v && !Array.isArray(v);
-
-export function mergeObj(
-  t: Record<string, unknown>,
-  s: Record<string, unknown>,
-): Record<string, unknown> {
-  for (const k in s) {
-    t[k] = isObj(s[k]) && isObj(t[k]) ? mergeObj({ ...t[k] }, s[k]) : s[k];
-  }
-  return t;
-}
 
 export function keyOf(arg: unknown): string {
   if (typeof arg !== "function") return ((arg as { key?: string } | null)?.key ?? arg) as string;

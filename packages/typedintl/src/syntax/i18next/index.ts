@@ -1,5 +1,5 @@
+import { createBoundedCache } from "@typedintl/shared";
 import type { SyntaxAdapter } from "typedintl";
-import { createBoundedCache } from "../../intl/cache.js";
 
 type Trim<S extends string> = S extends ` ${infer R}`
   ? Trim<R>
