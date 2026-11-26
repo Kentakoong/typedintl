@@ -1,5 +1,3 @@
-export const TYPEDINTL_CLI_VERSION = "0.0.0" as const;
-
 export {
   inferLocaleAndNamespace,
   loadCatalogs,
@@ -8,7 +6,7 @@ export {
   type LocaleCatalog,
 } from "./catalog.js";
 export { checkProject } from "./checker.js";
-export { runCli, type CliIo } from "./cli.js";
+export { runCli, TYPEDINTL_CLI_VERSION, type CliIo } from "./cli.js";
 export {
   CliConfigSchema,
   getRuleSeverity,

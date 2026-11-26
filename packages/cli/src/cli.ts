@@ -2,11 +2,12 @@ import { parseArgs } from "node:util";
 import { checkProject } from "./checker.js";
 import { loadCliConfig, type CliConfigInput } from "./config.js";
 import { formatDiagnostics } from "./formatters.js";
-import { TYPEDINTL_CLI_VERSION } from "./index.js";
 import { migrateCatalogs, type MigrateSource, type MigrateTarget } from "./migrate.js";
 import { createDiskSourceProvider } from "./source-provider.js";
 import { exportCatalog, importCatalog, type TmsFormat } from "./tms.js";
 import type { DiagnosticFormat, SourceProvider } from "./types.js";
+
+export const TYPEDINTL_CLI_VERSION = "0.0.0" as const;
 
 export interface CliIo {
   readonly stdout: (msg: string) => void;

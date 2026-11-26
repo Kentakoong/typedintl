@@ -14,6 +14,7 @@
     "test:types": "vitest run --typecheck",
     "bench": "vitest bench --run",
     "check:sizes": "tsx scripts/check-sizes.ts",
+    "pack:smoke": "tsx scripts/pack-smoke.ts",
     "verify": "pnpm format && pnpm lint && pnpm build && pnpm typecheck && pnpm test && pnpm test:types && pnpm check:sizes"
   },
   "devDependencies": {
