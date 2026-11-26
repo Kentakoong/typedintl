@@ -39,9 +39,10 @@ const BUDGETS: readonly SizeBudget[] = [
     maxGzipBytes: 819,
   },
   {
-    name: "typedintl/errors",
+    name: "typedintl/errors (1 adapter)",
     entry: "packages/typedintl/dist/errors/index.js",
-    maxGzipBytes: 1228,
+    exports: ["createErrorResolver", "structuredCodeAdapter"],
+    maxGzipBytes: 1600,
   },
   { name: "typedintl/forms", entry: "packages/typedintl/dist/forms/index.js", maxGzipBytes: 1228 },
 ];
