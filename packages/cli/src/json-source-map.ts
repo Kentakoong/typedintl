@@ -170,6 +170,10 @@ function parsePrimitive(cur: JsonCursor, loc: Loc): ParsedValueNode {
     cur.pos++;
   }
   const raw = cur.source.slice(primStart, cur.pos);
+  if (raw.length === 0) {
+    const ch = cur.source[cur.pos];
+    throw new SyntaxError(ch === undefined ? "Unexpected end of JSON" : `Unexpected "${ch}"`);
+  }
   if (!JSON_PRIMITIVE_RE.test(raw)) {
     throw new SyntaxError(`Unexpected JSON token "${raw}"`);
   }
@@ -186,14 +190,37 @@ function parseVal(cur: JsonCursor): ParsedValueNode {
   return parsePrimitive(cur, loc);
 }
 
-/** Parse JSON into a value tree that records the line/column of every value. */
-export function parseJsonWithLocations(source: string): ParsedValueNode {
-  const cur: JsonCursor = { source, starts: buildLineStarts(source), pos: 0 };
-  const root = parseVal(cur);
-  skipWs(cur);
-  if (cur.pos < source.length) {
-    // Validate trailing garbage using native JSON.parse
-    JSON.parse(source);
+/** A JSON syntax error with the 1-based position where parsing stopped. */
+export class JsonLocationError extends SyntaxError {
+  /** 1-based line. */
+  readonly line: number;
+  /** 1-based column. */
+  readonly column: number;
+
+  constructor(message: string, loc: Loc) {
+    super(`${message} (at ${loc.line}:${loc.column})`);
+    this.name = "JsonLocationError";
+    this.line = loc.line;
+    this.column = loc.column;
   }
-  return root;
+}
+
+/**
+ * Parse JSON into a value tree that records the line/column of every value. A leading UTF-8 BOM
+ * is ignored.
+ *
+ * @throws {JsonLocationError} On invalid JSON.
+ */
+export function parseJsonWithLocations(input: string): ParsedValueNode {
+  const source = input.startsWith("\uFEFF") ? input.slice(1) : input;
+  const cur: JsonCursor = { source, starts: buildLineStarts(source), pos: 0 };
+  try {
+    const root = parseVal(cur);
+    skipWs(cur);
+    if (cur.pos < source.length) throw new SyntaxError("Unexpected content after JSON value");
+    return root;
+  } catch (error) {
+    if (!(error instanceof SyntaxError) || error instanceof JsonLocationError) throw error;
+    throw new JsonLocationError(error.message, offsetToLineCol(cur.starts, cur.pos));
+  }
 }

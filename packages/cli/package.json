@@ -49,11 +49,14 @@
     "dset": "^3.1.4",
     "fast-xml-parser": "^5.12.1",
     "oxc-parser": "^0.160.0",
-    "typedintl": "workspace:*",
     "zod": "^4.6.7"
   },
   "devDependencies": {
-    "@typedintl/shared": "workspace:*"
+    "@typedintl/shared": "workspace:*",
+    "typedintl": "workspace:*"
+  },
+  "peerDependencies": {
+    "typedintl": "workspace:^"
   },
   "engines": {
     "node": ">=22.12"

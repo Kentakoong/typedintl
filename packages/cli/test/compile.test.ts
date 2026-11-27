@@ -1,4 +1,5 @@
 import { isObj } from "@typedintl/shared";
+import { TYPEDINTL_VERSION } from "typedintl";
 import { icuSyntax } from "typedintl/syntax/icu";
 import {
   ICU_COMPILED_VERSION,
@@ -152,7 +153,7 @@ describe("typedintl compile", () => {
     const sources = project();
     const { io, stdout, stderr } = captureIo(sources);
     expect(await runCli(["compile", "--check"], io)).toBe(1);
-    expect(stderr.at(-1)).toContain("stale");
+    expect(stderr.at(-1)).toContain("missing: src/i18n/icu.compiled.ts");
     await expect(sources.readFile("src/i18n/icu.compiled.ts")).rejects.toThrow(
       /Virtual file not found/u,
     );
@@ -164,8 +165,38 @@ describe("typedintl compile", () => {
     await sources.writeFile("locales/en.json", JSON.stringify({ ...EN, added: "New {thing}" }));
     const before = await sources.readFile("src/i18n/icu.compiled.ts");
     expect(await runCli(["compile", "--check"], io)).toBe(1);
-    expect(stderr.at(-1)).toContain("src/i18n/icu.compiled.ts");
+    expect(stderr.at(-1)).toContain("stale: src/i18n/icu.compiled.ts");
     expect(await sources.readFile("src/i18n/icu.compiled.ts")).toBe(before);
+  });
+
+  it("--check ignores CRLF line endings and a missing trailing newline", async () => {
+    const sources = project();
+    const { io, stdout } = captureIo(sources);
+    expect(await runCli(["compile"], io)).toBe(0);
+    const lf = await sources.readFile("src/i18n/icu.compiled.ts");
+    await sources.writeFile("src/i18n/icu.compiled.ts", lf.replaceAll("\n", "\r\n"));
+    expect(await runCli(["compile", "--check"], io)).toBe(0);
+    await sources.writeFile("src/i18n/icu.compiled.ts", lf.trimEnd());
+    expect(await runCli(["compile", "--check"], io)).toBe(0);
+    expect(stdout.at(-1)).toContain("up to date");
+  });
+
+  it("prints the typedintl version and IR version it compiled with", async () => {
+    const { io, stdout } = captureIo(project());
+    expect(await runCli(["compile"], io)).toBe(0);
+    expect(stdout.at(-1)).toContain(
+      `(typedintl ${TYPEDINTL_VERSION}, IR v${ICU_COMPILED_VERSION})`,
+    );
+  });
+
+  it("reports an unparsable catalog with its path and writes nothing", async () => {
+    const sources = project({ "locales/de.json": '{ "a": "x", }' });
+    const { io, stderr } = captureIo(sources);
+    expect(await runCli(["compile"], io)).toBe(1);
+    expect(stderr.join("\n")).toMatch(/locales\/de\.json:1:\d+ Cannot parse catalog/u);
+    await expect(sources.readFile("src/i18n/icu.compiled.ts")).rejects.toThrow(
+      /Virtual file not found/u,
+    );
   });
 
   it("honours --out and config compileOut, emitting .d.ts next to .js output", async () => {
@@ -196,6 +227,7 @@ describe("typedintl compile", () => {
     expect(stderr.join("\n")).toMatch(
       /locales\/de\.json:1:\d+ Invalid ICU syntax in "broken" \(de\)/u,
     );
+    expect(stderr.join("\n").match(/\[typedintl\]/gu)).toHaveLength(1);
     await expect(sources.readFile("src/i18n/icu.compiled.ts")).rejects.toThrow(
       /Virtual file not found/u,
     );

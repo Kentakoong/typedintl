@@ -1,8 +1,9 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { checkProject } from "../src/checker.js";
+import { scanSourceFiles } from "../src/scan-worker.js";
 import { createDiskSourceProvider, createMemorySourceProvider } from "../src/source-provider.js";
 import type { Diagnostic } from "../src/types.js";
 
@@ -199,6 +200,47 @@ describe("checkProject (9-point stateless validator)", () => {
     expect(pluralErr.locale).toBe("ar");
     expect(pluralErr.message).toContain("zero");
     expect(pluralErr.message).toContain("few");
+    expect(pluralErr.severity).toBe("warning");
+  });
+
+  it("7. plural-completeness: missing CLDR `many` is a warning, missing `other` an error", async () => {
+    const sources = createMemorySourceProvider({
+      "locales/en.json": JSON.stringify({ items_one: "{{count}} item", items_other: "items" }),
+      "locales/fr.json": JSON.stringify({ items_one: "{{count}} article", items_other: "x" }),
+      "locales/de.json": JSON.stringify({ items_one: "{{count}} Artikel" }),
+      "src/app.ts": `t("items", { count: 1 });`,
+    });
+    const result = await checkProject(sources, { syntax: "i18next", workers: false });
+    const plural = result.diagnostics.filter((d) => d.rule === "plural-completeness");
+    expect(plural.map((d) => `${d.locale}:${d.severity}`).toSorted()).toEqual([
+      "de:error",
+      "fr:warning",
+    ]);
+    expect(result.passed).toBe(false);
+
+    const overridden = await checkProject(sources, {
+      syntax: "i18next",
+      workers: false,
+      rules: { "plural-completeness": "error" },
+    });
+    expect(
+      overridden.diagnostics.find((d) => d.rule === "plural-completeness" && d.locale === "fr")
+        ?.severity,
+    ).toBe("error");
+  });
+
+  it("reads catalogs with a UTF-8 BOM and reports unparsable catalogs as invalid-catalog", async () => {
+    const sources = createMemorySourceProvider({
+      "locales/en.json": `\uFEFF${JSON.stringify({ title: "Title" })}`,
+      "locales/fr.json": '{\n  "title": "Titre",\n}',
+      "src/app.ts": `t("title");`,
+    });
+    const result = await checkProject(sources, { workers: false });
+    const invalid = onlyDiagnostic(result.diagnostics, "invalid-catalog");
+    expect(invalid).toMatchObject({ severity: "error", file: "locales/fr.json", line: 3 });
+    expect(invalid.message).toContain("locales/fr.json");
+    expect(result.diagnostics.filter((d) => d.rule !== "invalid-catalog")).toEqual([]);
+    expect(result.stats.totalKeys).toBe(1);
   });
 
   it("8. detects duplicate source values with configurable minLength and severity", async () => {
@@ -314,9 +356,38 @@ describe("checkProject (9-point stateless validator)", () => {
       }
       await Promise.all(writes);
 
-      const result = await checkProject(disk, { workers: 2 });
+      const debug: string[] = [];
+      const result = await checkProject(
+        disk,
+        { workers: 2 },
+        {
+          onDebug: (message) => {
+            debug.push(message);
+          },
+        },
+      );
       expect(result.passed).toBe(true);
       expect(result.stats.filesScanned).toBe(18);
+      // Small batches stay in-thread: worker start-up costs more than it saves.
+      expect(debug).toEqual(["Scanning 18 files in-thread (below the 500-file worker threshold)."]);
+
+      const items = Array.from({ length: 18 }, (_, i) => ({ file: `src/Page${i}.tsx` }));
+      const pooled = await scanSourceFiles(items, {
+        root: dir,
+        useWorkers: true,
+        maxWorkers: 2,
+        workerThreshold: 1,
+        translationFunctions: ["custom"],
+        onDebug: (message) => {
+          debug.push(message);
+        },
+      });
+      // From src the bootstrap cannot load the TS scanner, so this exercises the logged fallback;
+      // the pool itself runs from the built dist.
+      expect(debug).toContain("Scanning 18 files on 2 worker threads.");
+      expect(pooled.map((scan) => scan.references[0]?.key)).toEqual(
+        Array.from({ length: 18 }, () => "title"),
+      );
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
@@ -334,13 +405,21 @@ describe("disk source provider listing", () => {
         "src/nested/b.ts",
         ".next/c.ts",
         "src/build/d.ts",
+        "src/node_modules/f.ts",
+        "build/g.ts",
         "other/e.ts",
         "locales/en.json",
       ];
       await Promise.all(files.map((file) => disk.writeFile(file, "x")));
-      expect(await disk.listFiles(["src/**/*.ts"])).toEqual(["src/a.ts", "src/nested/b.ts"]);
+      // build/out/dist are pruned only at the root; nested src/build is source code.
+      expect(await disk.listFiles(["src/**/*.ts"])).toEqual([
+        "src/a.ts",
+        "src/build/d.ts",
+        "src/nested/b.ts",
+      ]);
       expect(await disk.listFiles(["**/*.ts"], ["**/other/**"])).toEqual([
         "src/a.ts",
+        "src/build/d.ts",
         "src/nested/b.ts",
       ]);
       expect(await disk.listFiles(["locales/*.json", "src/a.ts"])).toEqual([
@@ -351,4 +430,40 @@ describe("disk source provider listing", () => {
       await rm(dir, { recursive: true, force: true });
     }
   });
+
+  it.skipIf(process.platform === "win32")(
+    "follows symlinks inside the root, skips escaping ones with a warning, survives cycles",
+    async () => {
+      const dir = await mkdtemp(path.join(tmpdir(), "typedintl-links-"));
+      const outside = await mkdtemp(path.join(tmpdir(), "typedintl-outside-"));
+      try {
+        const warnings: string[] = [];
+        const disk = createDiskSourceProvider(dir, {
+          onWarning: (message) => {
+            warnings.push(message);
+          },
+        });
+        await disk.writeFile("packages/ui/Button.tsx", "x");
+        await disk.writeFile("src/real.ts", "x");
+        await mkdir(path.join(outside, "lib"), { recursive: true });
+        await disk.writeFile(path.join(outside, "lib", "secret.ts"), "x");
+        await symlink(path.join(dir, "packages/ui"), path.join(dir, "src/ui"), "dir");
+        await symlink(path.join(dir, "src/real.ts"), path.join(dir, "src/alias.ts"), "file");
+        await symlink(path.join(outside, "lib"), path.join(dir, "src/external"), "dir");
+        await symlink(path.join(dir, "src"), path.join(dir, "src/ui/loop"), "dir");
+
+        expect(await disk.listFiles(["src/**/*.{ts,tsx}"])).toEqual([
+          "src/alias.ts",
+          "src/real.ts",
+          "src/ui/Button.tsx",
+        ]);
+        expect(warnings).toEqual([
+          "Skipping symlink src/external: it points outside the project root.",
+        ]);
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+        await rm(outside, { recursive: true, force: true });
+      }
+    },
+  );
 });

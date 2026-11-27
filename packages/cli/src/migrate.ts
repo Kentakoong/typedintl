@@ -37,18 +37,51 @@ export interface MigratedFile {
 export interface MigrateResult {
   /** Every migrated catalog, in input order. */
   readonly files: readonly MigratedFile[];
+  /** Conversions to review, e.g. renamed placeholders (`{{user.name}}` → `{user_name}`). */
+  readonly warnings: readonly string[];
 }
 
 const PLURAL_SUFFIX_RE = /^(.+)_(zero|one|two|few|many|other)$/u;
-const I18NEXT_INTERPOLATION_RE = /\{\{\s*([a-zA-Z0-9_.-]+)(?:\s*,[^}]+)?\s*\}\}/gu;
+// `{{name}}`, `{{- name}}` (unescaped), `{{user.name}}`, `{{value, number}}`.
+const I18NEXT_INTERPOLATION_RE = /\{\{\s*(?:-\s*)?([^\s,{}]+)\s*(?:,\s*([^{}]*?))?\s*\}\}/gu;
+const NON_ICU_ARG_RE = /[^a-zA-Z0-9_]/gu;
+/** i18next formats with an ICU equivalent; others (`currency(EUR)`, `relativetime`, …) are dropped. */
+const I18NEXT_TO_ICU_FORMAT: Readonly<Record<string, string>> = {
+  number: "number",
+  date: "date",
+  datetime: "date",
+  time: "time",
+};
 const ICU_VAR_RE = /\{([a-zA-Z0-9_]+)\}/u;
 const NON_IDENT_RE = /[^a-zA-Z0-9_$]/gu;
 const IDENT_START_RE = /^[a-zA-Z_$]/u;
 const JSON_EXT_RE = /\.json$/iu;
 const PLURAL_ORDER = ["zero", "one", "two", "few", "many", "other"] as const;
 
-function convertI18nextMessage(value: string): string {
-  return value.replaceAll(I18NEXT_INTERPOLATION_RE, (_, name: string) => `{${name}}`);
+/** Collects conversions worth reviewing; each distinct note is reported once. */
+type MigrateNotes = Set<string>;
+
+function convertI18nextMessage(value: string, notes?: MigrateNotes): string {
+  return value.replaceAll(
+    I18NEXT_INTERPOLATION_RE,
+    (_, rawName: string, rawFormat: string | undefined) => {
+      // ICU argument names cannot contain `.` or `-`: `{{user.name}}` becomes `{user_name}`.
+      const name = rawName.replaceAll(NON_ICU_ARG_RE, "_");
+      if (name !== rawName) {
+        notes?.add(
+          `placeholder "${rawName}" renamed to "${name}" (ICU argument names allow only letters, digits and "_"); pass { ${name}: … } at call sites.`,
+        );
+      }
+      const format = rawFormat?.trim();
+      if (format === undefined || format.length === 0) return `{${name}}`;
+      const icuFormat = I18NEXT_TO_ICU_FORMAT[format];
+      if (icuFormat !== undefined) return `{${name}, ${icuFormat}}`;
+      notes?.add(
+        `format "${format}" on "${rawName}" has no ICU equivalent and was dropped; use an ICU number/date skeleton instead.`,
+      );
+      return `{${name}}`;
+    },
+  );
 }
 
 function cloneJsonRecord(catalog: Record<string, unknown>): Record<string, unknown> {
@@ -75,9 +108,10 @@ interface OrderedEntry {
 function collectPlural(
   key: string,
   rawValue: string,
-  pluralGroups: Map<string, Map<string, string>>,
-  orderedEntries: OrderedEntry[],
+  groups: { plural: Map<string, Map<string, string>>; ordered: OrderedEntry[] },
+  notes?: MigrateNotes,
 ): boolean {
+  const { plural: pluralGroups, ordered: orderedEntries } = groups;
   const pluralMatch = PLURAL_SUFFIX_RE.exec(key);
   const base = pluralMatch?.[1];
   const category = pluralMatch?.[2];
@@ -88,7 +122,7 @@ function collectPlural(
     pluralGroups.set(base, group);
     orderedEntries.push({ key: base, value: null, pluralBase: base });
   }
-  group.set(category, convertI18nextMessage(rawValue));
+  group.set(category, convertI18nextMessage(rawValue, notes));
   return true;
 }
 
@@ -116,19 +150,32 @@ function buildPluralMessage(group: Map<string, string>): string {
   return `{${countVar}, plural, ${parts.join(" ")}}`;
 }
 
-function migrateValue(value: unknown, from: MigrateSource): unknown {
-  if (typeof value === "string") return from === "i18next" ? convertI18nextMessage(value) : value;
-  if (Array.isArray(value)) {
-    return value.map((item: unknown) => (Array.isArray(item) ? item : migrateValue(item, from)));
+function migrateValue(value: unknown, from: MigrateSource, notes?: MigrateNotes): unknown {
+  if (typeof value === "string") {
+    return from === "i18next" ? convertI18nextMessage(value, notes) : value;
   }
-  if (isObj(value)) return migrateCatalogObject(value, from);
+  if (Array.isArray(value)) {
+    return value.map((item: unknown) =>
+      Array.isArray(item) ? item : migrateValue(item, from, notes),
+    );
+  }
+  if (isObj(value)) return migrateCatalogObject(value, from, notes);
   return value;
 }
 
-/** Migrate a parsed catalog object from `i18next`, `next-intl`, or `json` to `typedintl` ICU structure. */
+/**
+ * Migrate a parsed catalog object from `i18next`, `next-intl`, or `json` to `typedintl` ICU
+ * structure.
+ *
+ * @param catalog - Parsed source catalog.
+ * @param from - Source format.
+ * @param notes - Receives conversions to review (renamed placeholders, dropped formats).
+ * @returns The migrated catalog.
+ */
 export function migrateCatalogObject(
   catalog: Record<string, unknown>,
   from: MigrateSource,
+  notes?: Set<string>,
 ): Record<string, unknown> {
   if (from === "json") {
     return cloneJsonRecord(catalog);
@@ -142,7 +189,7 @@ export function migrateCatalogObject(
     if (
       from === "i18next" &&
       typeof rawValue === "string" &&
-      collectPlural(key, rawValue, pluralGroups, orderedEntries)
+      collectPlural(key, rawValue, { plural: pluralGroups, ordered: orderedEntries }, notes)
     ) {
       continue;
     }
@@ -151,7 +198,7 @@ export function migrateCatalogObject(
 
   for (const entry of orderedEntries) {
     if (entry.pluralBase === undefined) {
-      result[entry.key] = migrateValue(entry.value, from);
+      result[entry.key] = migrateValue(entry.value, from, notes);
       continue;
     }
     const group = pluralGroups.get(entry.pluralBase);
@@ -224,12 +271,15 @@ export async function migrateCatalogs(
 
   const outFiles: MigratedFile[] = [];
   const writes: Promise<void>[] = [];
+  const warnings: string[] = [];
 
   for (const [i, filePath] of jsonFiles.entries()) {
     const rawContent = rawContents[i] ?? "{}";
     const parsed: unknown = JSON.parse(rawContent);
     if (!isObj(parsed)) continue;
-    const migrated = migrateCatalogObject(parsed, options.from);
+    const notes: MigrateNotes = new Set();
+    const migrated = migrateCatalogObject(parsed, options.from, notes);
+    for (const note of notes) warnings.push(`${filePath}: ${note}`);
     const locale = inferLocaleFromPath(filePath);
 
     const ext = targetFormat === "ts" ? ".ts" : ".json";
@@ -251,5 +301,5 @@ export async function migrateCatalogs(
   }
 
   await Promise.all(writes);
-  return { files: outFiles };
+  return { files: outFiles, warnings };
 }

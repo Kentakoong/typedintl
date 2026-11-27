@@ -1,6 +1,6 @@
 import { isArr, isObj, isSafeKey, primitiveStr } from "@typedintl/shared";
 import { XMLBuilder, XMLParser } from "fast-xml-parser";
-import { flattenMessages, unflattenMessages } from "./flatten.js";
+import { unflattenMessages } from "./flatten.js";
 
 /** Translation-management exchange format. */
 export type TmsFormat = "json" | "po" | "xliff";
@@ -30,6 +30,52 @@ export interface ImportCatalogResult {
 const LINE_BREAK_RE = /[\r\n]/gu;
 const LINE_SPLIT_RE = /\r?\n/u;
 const PO_LANG_RE = /^Language:\s*([^\n\\]+)/mu;
+const KEY_ESCAPE_RE = /[\\.]/gu;
+
+/**
+ * Exchange keys join path segments with `.`; a literal `.` or `\\` inside a segment is escaped with
+ * `\\`, so a flat key `"a.b"` (`a\\.b`) and a nested `{ a: { b } }` (`a.b`) stay distinct and
+ * import restores the original shape.
+ */
+function escapeKeySegment(segment: string): string {
+  return segment.replaceAll(KEY_ESCAPE_RE, (ch) => `\\${ch}`);
+}
+
+/** Split an exchange key on unescaped dots, unescaping each segment. */
+function splitExchangeKey(key: string): string[] {
+  const parts: string[] = [];
+  let current = "";
+  for (let i = 0; i < key.length; i++) {
+    const ch = key[i] ?? "";
+    if (ch === "\\" && i + 1 < key.length) {
+      current += key[++i] ?? "";
+    } else if (ch === ".") {
+      parts.push(current);
+      current = "";
+    } else {
+      current += ch;
+    }
+  }
+  parts.push(current);
+  return parts;
+}
+
+/** Flatten a catalog to exchange keys (escaped segments); arrays use numeric segments. */
+function flattenForExchange(
+  input: Record<string, unknown> | readonly unknown[],
+  prefix = "",
+  out: Record<string, string> = {},
+): Record<string, string> {
+  const entries = isArr(input)
+    ? input.map((v, i) => [String(i), v] as const)
+    : Object.entries(input);
+  for (const [k, v] of entries) {
+    const key = prefix.length > 0 ? `${prefix}.${escapeKeySegment(k)}` : escapeKeySegment(k);
+    if (typeof v === "string") out[key] = v;
+    else if (isArr(v) || isObj(v)) flattenForExchange(v, key, out);
+  }
+  return out;
+}
 
 function sanitizeCatalog(node: unknown): unknown {
   if (isArr(node)) return node.map((item) => sanitizeCatalog(item));
@@ -121,8 +167,8 @@ export function exportCatalog(options: ExportCatalogOptions): string {
     return `${JSON.stringify(messages, null, 2)}\n`;
   }
 
-  const flat = flattenMessages(messages);
-  const flatSource = sourceMessages ? flattenMessages(sourceMessages) : undefined;
+  const flat = flattenForExchange(messages);
+  const flatSource = sourceMessages ? flattenForExchange(sourceMessages) : undefined;
 
   if (format === "po") {
     const lines: string[] = [
@@ -269,7 +315,7 @@ function parseXliff(content: string): {
  *
  * @param content - File contents.
  * @param format - Format of `content`.
- * @param options - `unflatten: false` keeps dotted keys flat.
+ * @param options - `unflatten: false` returns flat dotted keys instead of the original nesting.
  * @returns The locale (when the file declares one) and the messages.
  * @example
  * ```ts
@@ -291,8 +337,17 @@ export function importCatalog(
   const parsed = format === "po" ? parsePo(content) : parseXliff(content);
   return {
     ...(parsed.locale === undefined ? {} : { locale: parsed.locale }),
-    messages: unflatten ? unflattenMessages(parsed.flat) : sanitizeRecord(parsed.flat),
+    messages: unflatten
+      ? unflattenMessages(parsed.flat, splitExchangeKey)
+      : sanitizeRecord(flatDottedKeys(parsed.flat)),
   };
+}
+
+/** Exchange keys to plain dotted keys (`a\\.b` → `a.b`), for `unflatten: false`. */
+function flatDottedKeys(flat: Record<string, string>): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [key, value] of Object.entries(flat)) out[splitExchangeKey(key).join(".")] = value;
+  return out;
 }
 
 /**

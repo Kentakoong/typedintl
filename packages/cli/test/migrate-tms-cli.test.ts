@@ -41,6 +41,39 @@ describe("migrateCatalogs", () => {
     expect(() => parseICU(itemsMsg)).not.toThrow();
   });
 
+  it("converts unescaped, dotted and formatted i18next placeholders to valid ICU, with notes", () => {
+    const notes = new Set<string>();
+    const migrated = migrateCatalogObject(
+      {
+        raw: "Hi {{- name}}",
+        dotted: "By {{user.name}} and {{user.name}}",
+        num: "{{x, number}} at {{d, datetime}}",
+        money: "{{v, currency(EUR)}}",
+      },
+      "i18next",
+      notes,
+    );
+    expect(migrated).toEqual({
+      raw: "Hi {name}",
+      dotted: "By {user_name} and {user_name}",
+      num: "{x, number} at {d, date}",
+      money: "{v}",
+    });
+    for (const value of Object.values(migrated)) expect(() => parseICU(asStr(value))).not.toThrow();
+    expect([...notes]).toEqual([
+      'placeholder "user.name" renamed to "user_name" (ICU argument names allow only letters, digits and "_"); pass { user_name: … } at call sites.',
+      'format "currency(EUR)" on "v" has no ICU equivalent and was dropped; use an ICU number/date skeleton instead.',
+    ]);
+  });
+
+  it("prints migrate notes as warnings with the file path", async () => {
+    const { io, stderr } = makeIo({ "locales/en.json": JSON.stringify({ a: "{{user.name}}" }) });
+    expect(await runCli(["migrate", "--from", "i18next", "--dry-run"], io)).toBe(0);
+    expect(stderr).toEqual([
+      expect.stringMatching(/^\[typedintl\] warning: locales\/en\.json: placeholder "user\.name"/u),
+    ]);
+  });
+
   it("migrates .json catalogs to .ts with as const satisfies LocaleShape<typeof en>", async () => {
     const sources = createMemorySourceProvider({
       "locales/en.json": JSON.stringify({ auth: { login: "Sign in" } }),
@@ -111,6 +144,28 @@ describe("stateless TMS exportCatalog & importCatalog", () => {
       steps: ["Première étape", "Deuxième étape"],
     });
   });
+
+  it.each(["po", "xliff"] as const)(
+    "round-trips flat dotted keys and nested keys losslessly through %s",
+    (format) => {
+      const mixed = {
+        "dot.key": "Flat",
+        nested: { key: "Nested", "inner.dot": "Mixed" },
+        "back\\slash": "B",
+        list: ["a", "b"],
+      };
+      const exported = exportCatalog({ locale: "fr", messages: mixed, format });
+      expect(importCatalog(exported, format).messages).toEqual(mixed);
+      expect(importCatalog(exported, format, { unflatten: false }).messages).toEqual({
+        "dot.key": "Flat",
+        "nested.key": "Nested",
+        "nested.inner.dot": "Mixed",
+        "back\\slash": "B",
+        "list.0": "a",
+        "list.1": "b",
+      });
+    },
+  );
 
   it("round-trips XLIFF 1.2 cleanly including ICU markup tags", () => {
     const exported = exportCatalog({
@@ -233,6 +288,41 @@ describe("runCli UX", () => {
     expect(stderr).toEqual([
       '[typedintl] Unknown option "--bogus" for "check". Run "typedintl check --help".',
     ]);
+  });
+
+  it("prints one prefixed line per invalid config field and exits 2", async () => {
+    const { io, stderr } = makeIo({
+      "typedintl.config.json": JSON.stringify({ syntax: "yaml", workers: "many" }),
+    });
+    expect(await runCli(["check"], io)).toBe(2);
+    const lines = stderr.join("\n").split("\n");
+    expect(lines).toHaveLength(2);
+    for (const line of lines) {
+      expect(line).toMatch(/^\[typedintl\] Invalid config typedintl\.config\.json: \w+: /u);
+    }
+  });
+
+  it("export and migrate default to the config defaultLocale", async () => {
+    const { io, stdout } = makeIo({
+      "typedintl.config.json": JSON.stringify({ defaultLocale: "de" }),
+      "locales/de.json": JSON.stringify({ a: "A" }),
+    });
+    expect(await runCli(["export", "--format", "xliff", "--in", "locales/de.json"], io)).toBe(0);
+    expect(stdout.at(-1)).toContain('source-language="de"');
+    expect(stdout.at(-1)).toContain('target-language="de"');
+    expect(
+      await runCli(["export", "--format", "po", "--in", "locales/de.json", "-l", "fr"], io),
+    ).toBe(0);
+    expect(stdout.at(-1)).toContain("Language: fr");
+
+    const migrate = makeIo({
+      "typedintl.config.json": JSON.stringify({ defaultLocale: "de" }),
+      "locales/de.json": JSON.stringify({ a: "A" }),
+      "locales/fr.json": JSON.stringify({ a: "A" }),
+    });
+    expect(await runCli(["migrate", "--from", "json", "--to", "ts"], migrate.io)).toBe(0);
+    const fr = await migrate.io.createProvider().readFile("locales/fr.ts");
+    expect(fr).toContain("satisfies LocaleShape<typeof de>");
   });
 
   it("prefixes validation errors", async () => {
