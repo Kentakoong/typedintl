@@ -5,10 +5,32 @@ typedintl keeps the shapes you already know (a `t` function, dotted keys, ICU me
 Plan for any migration:
 
 1. Convert catalogs. `typedintl migrate` converts i18next and next-intl JSON to ICU, and can emit `as const` TypeScript modules (see [CLI](reference/cli.md#typedintl-migrate)).
-2. Create the instance and the bound provider and hooks.
+2. Create the instance and the bound provider and hooks with `defineI18n` (see [Simplified setup](#simplified-setup-from-createintl--register) and [Getting started](getting-started.md#hello-world)).
 3. Replace call sites, then run `tsc` and `typedintl check`: the compiler finds missing keys and parameter mismatches, and the checker finds unused keys, hardcoded text and parity problems.
 
 Examples of the old libraries below are shown as plain text because they depend on packages this repository does not install. Every typedintl snippet is type-checked.
+
+## Simplified setup (from `createIntl` + `Register`)
+
+If you already use typedintl with `createIntl`, `createReactIntl` and a `Register` augmentation, you can move to `defineI18n` one piece at a time. Everything below is additive: `createIntl`, `createReactIntl`, `Register` and `LocaleShape` keep working.
+
+| Before                                                                                              | After                                                                                |
+| --------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
+| `typedintl.config.json` for the CLI, locales repeated in the app                                    | One `typedintl.config.ts` (`defineConfig`), imported by the app and read by the CLI  |
+| `createIntl({ defaultLocale, locales: { en, de: undefined }, syntax: icuSyntax })`                  | `defineI18n({ config, messages: en, load, syntax: icuSyntax })`                      |
+| `declare module "typedintl" { interface Register { intl: typeof intl } }` + `createReactIntl(intl)` | Hooks returned by `defineI18n` from `typedintl/providers/react`, already typed       |
+| A hand-written loader map per locale and namespace                                                  | `load: glob(import.meta.glob(["./locales/*/*.ts", "!./locales/en/**"]))` plus `lazy` |
+| `locale-storage.ts` (read storage, `navigator.languages`, write back, `<html lang>`)                | `await i18n.ready()` with `persist: "localStorage"` (the default)                    |
+| `createRequestIntl(locale)` creating an instance per request                                        | `i18n.forLocale(locale)`: one cached, immutable instance per locale                  |
+| `locales.includes(value)` checks and `type Locale = ...`                                            | `i18n.isLocale(value)` and `type Locale = LocaleOf<typeof i18n>`                     |
+| Hono locale middleware, Next `proxy.ts`, TanStack `start.ts` middleware                             | `i18nMiddleware(i18n)`, `createProxy(i18n, { routes })`, `localeMiddleware(i18n)`    |
+
+Steps:
+
+1. Rename `typedintl.config.json` to `typedintl.config.ts` and wrap it in `defineConfig` (every CLI option is accepted). The first entry of `locales` becomes the default locale unless `defaultLocale` is set. A `catalogs` pattern such as `"src/i18n/locales/{locale}/{namespace}.ts"` replaces the glob, and the CLI skips `index` barrels in that position. Node.js 22.18 or newer loads it; on older Node, keep the JSON file.
+2. Replace `createIntl` with `defineI18n({ config, messages: en, load })`. Note the default syntax: `defineI18n` uses ICU, `createIntl` uses `simpleSyntax`. Pass `syntax: "simple"` (or set it in the config) to keep simple placeholders.
+3. Delete the `Register` augmentation and `createReactIntl` call, and export the hooks from the `defineI18n` result instead. Keep `Register` only if you use the unbound helpers of `typedintl/forms`.
+4. Replace the bootstrap code with `i18n.ready()`, and server-side instance factories with `i18n.forLocale(locale)` (or `await i18n.preload(locale)` when that locale is loaded lazily; the presets do this for you).
 
 ## From next-intl
 

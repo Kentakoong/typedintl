@@ -1,6 +1,6 @@
 # Getting started
 
-This page covers installing typedintl, writing a first catalog, calling `t()`, the one typing rule that matters (`as const`), and what happens at runtime when something is missing. For where catalog files live and how to split them, read [Organizing translations](guides/organizing-translations.md) next.
+This page starts with a complete React app in a dozen lines, then grows it one step at a time: a shared config, catalogs split by locale and namespace, SPA persistence, and servers. The second half covers the lower-level `createIntl` API, the typing rules for catalogs, how to call `t()`, and what happens at runtime when something is missing. For where catalog files live and how to split them, read [Organizing translations](guides/organizing-translations.md) next.
 
 ## Install
 
@@ -8,9 +8,165 @@ This page covers installing typedintl, writing a first catalog, calling `t()`, t
 pnpm add typedintl
 ```
 
-typedintl is ESM only and needs Node.js 22.12 or newer, TypeScript 5.0 or newer (verified on 5.6 to 7.0) and a `lib` of `es2022` or newer. React 18/19, Next.js 14 to 16 and Zod 4 are optional peers.
+typedintl is ESM only and needs Node.js 22.12 or newer (22.18 or newer to load a `typedintl.config.ts` in the CLI), TypeScript 5.0 or newer (verified on 5.6 to 7.0) and a `lib` of `es2022` or newer. React 18/19, Next.js 14 to 16 and Zod 4 are optional peers.
 
-## Create an instance
+## Hello world
+
+<!-- prettier-ignore -->
+```tsx
+// i18n.ts
+import { defineI18n } from "typedintl/providers/react";
+export const { IntlProvider, useTranslations, useLocale } = defineI18n({
+  messages: { hello: "Hello, {name}!" }, // default locale "en", built-in simple syntax
+  load: { de: { hello: "Hallo, {name}!" } },
+});
+// App.tsx
+import { IntlProvider, useTranslations } from "./i18n";
+function Hello() { const t = useTranslations(); return <p>{t("hello", { name: "Ada" })}</p>; }
+export const App = () => <IntlProvider><Hello /></IntlProvider>;
+```
+
+That is the whole setup. `defineI18n` returns hooks that are already bound to your catalog, so there is no `Register` augmentation and no generics at call sites:
+
+- `t("hello")` without `name` is a compile error, and so is a misspelled key.
+- `useLocale()` returns `["en" | "de", setLocale]`. The locales are `"en"` plus the keys of `load`.
+- `messages` is the default-locale catalog. It types every `t()` call, and the other locales must match its shape.
+- The built-in syntax is simple: `{name}` placeholders and `<b>rich text</b>`. For ICU plurals and number formats, opt in below. Nothing else is bundled, so the hello world stays at a few kilobytes.
+
+### Opt into ICU
+
+Pass the ICU adapter as `syntax` (the parser is only bundled when you do):
+
+```ts
+import { defineI18n } from "typedintl";
+import { icuSyntax } from "typedintl/syntax/icu";
+
+export const i18n = defineI18n({
+  messages: { inbox: "{count, plural, one {# message} other {# messages}}" },
+  syntax: icuSyntax,
+});
+i18n.intl.t("inbox", { count: 2 }); // "2 messages"
+```
+
+To skip the parser in production too, precompile the catalogs with `typedintl compile` and pass `syntax: createICURuntimeSyntax({ compiled })` from `typedintl/syntax/icu/runtime` (see [Message syntax](guides/message-syntax.md)). When the config says `syntax: "icu"` (or `"i18next"`), the `syntax` option is required: leaving it out is a compile error that names the import, and a runtime error in development.
+
+ICU is named in two places, each for its own reader, and the types keep them in sync:
+
+| Where                                                                           | Who reads it                 | Why it is not inferred                                                                                     |
+| ------------------------------------------------------------------------------- | ---------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| `syntax: "icu"` in `typedintl.config.ts`                                        | the CLI (`check`, `compile`) | The CLI never runs your app code.                                                                          |
+| `syntax: icuSyntax` (or `createICURuntimeSyntax({ compiled })`) in `defineI18n` | the runtime                  | Importing the adapter is what bundles the parser (or the compiled messages); the config only holds a name. |
+
+An `errors` section needs no third step: `defineI18n({ errors: bindErrors(registry) })` checks it with the instance's syntax, so a plain `as const` object is enough. `errorMessages(registry, "icu")` in the catalog file is optional; it reports a problem at the line that has it, and takes the syntax because it cannot see the instance. With the precompiled runtime, `typedintl compile` (and `compile --check` in CI) is one more step until a bundler plugin does it for you.
+
+## Add a config
+
+Once the app has more than a couple of locales, move them into `typedintl.config.ts`. The app imports it, and the [CLI](reference/cli.md) reads the same file, so both always agree.
+
+```ts
+// typedintl.config.ts
+import { defineConfig } from "typedintl/config";
+
+export default defineConfig({
+  locales: ["en", "de", "fr"], // the first is the default (or set defaultLocale)
+  catalogs: "src/i18n/locales/{locale}/{namespace}.ts",
+  lazy: ["checkout"], // namespaces left out of the base bundle
+});
+```
+
+```ts
+// src/i18n/index.ts
+import { defineI18n, glob, type LocaleOf } from "typedintl/providers/react";
+import config from "../../typedintl.config";
+import * as en from "./locales/en"; // the default locale: a barrel of its namespaces
+
+export const i18n = defineI18n({
+  config,
+  messages: en,
+  load: glob(import.meta.glob(["./locales/*/*.ts", "!./locales/en/**"])), // the other locales
+});
+export const { IntlProvider, useTranslations, useLocale, T } = i18n;
+export type Locale = LocaleOf<typeof i18n>; // "en" | "de" | "fr"
+```
+
+- `defineConfig` keeps the literal locale types, and rejects a `defaultLocale` that is not one of `locales`.
+- `glob()` wraps the bundler's `import.meta.glob` (Vite, Rspack, Rolldown). It splits each path into `{locale}` and `{namespace}` with the `catalogs` pattern. Namespaces listed in `lazy` load on `i18n.intl.loadNamespace("checkout")`, every other namespace loads with its locale, and `index` files are skipped.
+- A namespace module can `export const checkout = {...}` (the export named like the namespace), `export default {...}`, or export its keys directly.
+- The default-locale barrel stays explicit (`locales/en/index.ts` re-exports its namespaces) because glob imports carry no types. The `!./locales/en/**` pattern keeps the default locale, which the barrel already bundles, out of the glob; without it Vite warns that those dynamic imports are ineffective (`glob()` skips them at runtime either way).
+- Without a bundler, pass the catalogs directly: `load: { de, fr }`, or lazily: `load: { de: () => import("./locales/de/index.ts") }`, or a function `(locale, namespace?) => catalog`.
+
+The config must use erasable TypeScript only (no `enum` or `namespace`), because the CLI loads it with Node's built-in type stripping. On Node.js older than 22.18, keep a `typedintl.config.json` instead.
+
+### Checking other locales without annotations
+
+`typedintl check` already enforces key and placeholder parity between locales. For editor errors too, add one type-only line next to the instance:
+
+```ts
+// src/i18n/parity.ts
+import type { AssertLocales } from "typedintl";
+import type * as en from "./locales/en";
+
+type _ = AssertLocales<
+  typeof en,
+  { de: typeof import("./locales/de"); fr: typeof import("./locales/fr") }
+>;
+```
+
+When a locale drifts, the error at that line names the locale, its missing keys and its unknown keys. Nothing is bundled. Annotating each file with `LocaleShape<typeof en>` (below) still works if you prefer the errors in the file itself.
+
+## Start a single-page app
+
+In the browser, call `ready()` before the first render:
+
+```tsx
+// src/main.tsx
+import { createRoot } from "react-dom/client";
+import { App } from "./App";
+import { i18n, IntlProvider } from "./i18n";
+
+void i18n.ready().then(() => {
+  createRoot(document.getElementById("root")!).render(
+    <IntlProvider>
+      <App />
+    </IntlProvider>,
+  );
+});
+```
+
+`ready()` picks the stored locale, else the best match for `navigator.languages` (`de-CH` matches `de`), else the default. It loads that locale and resolves once it is active, so the default language never flashes. From then on, every locale change is stored and `<html lang>` follows it.
+
+The `persist` option chooses the storage: `"localStorage"` (default), `"cookie"` (readable by your server's locale detection, which uses the same `locale` cookie name), `false`, or `{ storage, key, maxAge }`. Storage access is wrapped in `try`/`catch`, so a blocked `localStorage` keeps the choice in memory.
+
+## Use it on a server
+
+On a server, one instance is shared by every request. `forLocale(locale)` returns an immutable instance fixed to one locale, cached per locale, for request handlers, emails and jobs:
+
+```ts
+// src/i18n/server.ts
+import { defineI18n } from "typedintl";
+import config from "../../typedintl.config.ts";
+import * as de from "./locales/de/index.ts";
+import * as en from "./locales/en/index.ts";
+
+export const i18n = defineI18n({ config, messages: en, load: { de } });
+
+const t = i18n.forLocale("de").t;
+t("hello", { name: "Ada" }); // "Hallo, Ada!"
+
+export function greeting(requested: string): string {
+  // isLocale is a type guard for "en" | "de" | "fr"
+  const locale = i18n.isLocale(requested) ? requested : i18n.defaultLocale;
+  return i18n.forLocale(locale).t("hello", { name: "Ada" });
+}
+```
+
+Presets wire this into frameworks: `i18nMiddleware(i18n)` for [Hono](reference/server.md#typedintlserverhono), `createProxy(i18n, { routes })` for the [Next.js proxy](reference/next.md#createproxyi18n-options), and `localeMiddleware(i18n)` for [TanStack Start](reference/react.md#tanstack-start). `defineI18n` from `"typedintl"` is the same function without the React hooks.
+
+## The lower-level API
+
+`defineI18n` is built on `createIntl`, which stays available for full control (one instance per test or tenant, a different default syntax, `Register` for unbound hooks). The rest of this page uses it.
+
+## Create an instance with `createIntl`
 
 `createIntl` returns an isolated instance. There is no global state, so you can create one per test, per request or per tenant.
 

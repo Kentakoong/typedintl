@@ -13,10 +13,10 @@ The code below is copied from [`examples/nextjs-app-router`](../../examples/next
 
 ```text
 src/
-  proxy.ts                 locale detection, redirects and rewrites (Next 16; `middleware.ts` before)
+  proxy.ts                 createProxy(i18n, { routes }) (Next 16; `middleware.ts` before)
   i18n/
-    index.ts               the ONE module that creates the instance (server and client)
-    catalogs.ts            composes the namespaces of each locale
+    index.ts               the ONE module: defineI18n + createNextIntl (server and client)
+    locales/<locale>/index.ts      barrel of the locale's namespaces
     locales/<locale>/<namespace>.ts
   app/
     [locale]/layout.tsx    <html lang dir>, generateStaticParams, setRequestLocale
@@ -24,7 +24,7 @@ src/
     [locale]/page.tsx, checkout/page.tsx, products/[id]/page.tsx
     api/greet/route.ts     route handler with runWithLocale
   components/              Client Components using useTranslations
-typedintl.config.json      catalog and source globs for `typedintl check`
+typedintl.config.ts        locales, syntax, catalog pattern (read by the app and the CLI)
 ```
 
 **Why `.ts` catalogs, one file per namespace.** TypeScript infers keys and ICU parameters from `as const` objects, which JSON imports cannot give you. One file per feature (`common`, `home`, `checkout`, `product`) keeps diffs small and lets the CLI derive the namespace from the path. `common` holds what every page shares, the other files belong to one feature each.
@@ -80,48 +80,33 @@ export const checkout: LocaleShape<typeof enCheckout> = {
 };
 ```
 
-```ts title="src/i18n/catalogs.ts"
-import type { LocaleShape } from "typedintl";
-import { checkout as deCheckout } from "./locales/de/checkout";
-import { common as deCommon } from "./locales/de/common";
-import { home as deHome } from "./locales/de/home";
-import { product as deProduct } from "./locales/de/product";
-import { checkout as enCheckout } from "./locales/en/checkout";
-import { common as enCommon } from "./locales/en/common";
-import { home as enHome } from "./locales/en/home";
-import { product as enProduct } from "./locales/en/product";
+Each locale folder has a barrel that re-exports its namespaces:
 
-/** One catalog per locale: shared namespace (`common`) plus one per feature. */
-export const en = {
-  common: enCommon,
-  home: enHome,
-  checkout: enCheckout,
-  product: enProduct,
-} as const;
-
-/** Checked against the default locale: a missing or extra key anywhere is a compile error. */
-export const de = {
-  common: deCommon,
-  home: deHome,
-  checkout: deCheckout,
-  product: deProduct,
-} satisfies LocaleShape<typeof en>;
+```ts title="src/i18n/locales/en/index.ts"
+export { checkout } from "./checkout";
+export { common } from "./common";
+export { home } from "./home";
+export { product } from "./product";
 ```
-
-`satisfies LocaleShape<typeof en>` on the composed `de` object checks the whole locale in one place.
 
 ## 2. Create the instance once
 
 ```ts title="src/i18n/index.ts"
 import NextLink from "next/link";
+import { defineI18n, type LocaleOf } from "typedintl";
 import { createNextIntl } from "typedintl/providers/next";
 import { icuSyntax } from "typedintl/syntax/icu";
-import { de, en } from "./catalogs";
+import config from "../../typedintl.config";
+import * as de from "./locales/de";
+import * as en from "./locales/en";
+
+// Locales, catalogs and syntax, shared with the CLI through `typedintl.config.ts`.
+export const i18n = defineI18n({ config, messages: en, load: { de }, syntax: icuSyntax });
 
 /**
- * The single place that creates the instance. The same module is imported by Server Components
- * (it resolves to the server build through the `react-server` export condition) and by Client
- * Components (client build), and both return the same shape.
+ * The single place that creates the Next.js integration. The same module is imported by Server
+ * Components (it resolves to the server build through the `react-server` export condition) and by
+ * Client Components (client build), and both return the same shape.
  */
 export const {
   routes,
@@ -134,10 +119,7 @@ export const {
   Link,
   usePathname: useLocalizedPathname,
   getPathname,
-} = createNextIntl({
-  defaultLocale: "en",
-  locales: { en, de },
-  syntax: icuSyntax,
+} = createNextIntl(i18n, {
   // "always": every URL names its locale (`/en/checkout`, `/de/kasse`). There is no unprefixed
   // default-locale URL for a cookie to fight with, and every page has one canonical URL.
   prefixMode: "always",
@@ -150,10 +132,12 @@ export const {
   navigation: { Link: NextLink },
 });
 
-export type Locale = (typeof routes.locales)[number];
+export type Locale = LocaleOf<typeof i18n>;
 
 export const SITE_ORIGIN = process.env["NEXT_PUBLIC_SITE_ORIGIN"] ?? "http://localhost:3000";
 ```
+
+`defineI18n` takes the locales and the syntax from `typedintl.config.ts` (the file the CLI reads) and types every key from the `en` barrel; `load: { de }` is checked against it. `createNextIntl(i18n, options)` reuses its catalogs, loaders and syntax and adds the routing: `prefixMode`, `pathnames` (or a prebuilt `routes`), `navigation` and, on the server, `getRootParamLocale` / `resolveLocale`. Turbopack has no `import.meta.glob`, so locales are a map here; `load: { de: () => import("./locales/de") }` loads one lazily. The config form, `createNextIntl({ defaultLocale, locales: { en, de }, syntax, ... })`, works too.
 
 Both Server and Client Components import this module. The package resolves `typedintl/providers/next` to a server build in the `react-server` graph and to a client build everywhere else, and both return the same shape.
 
@@ -164,58 +148,13 @@ Both Server and Client Components import this module. The package resolves `type
 ## 3. Detect the locale in the proxy
 
 ```ts title="src/proxy.ts"
-import { NextResponse, type NextRequest } from "next/server";
-import { applyVaryHeader, detectLocaleDetails } from "typedintl/server";
-import { routes } from "./i18n";
+import { createProxy } from "typedintl/next";
+import { i18n, routes } from "./i18n";
 
-const ONE_YEAR = 31_536_000;
-
-/**
- * Next.js 16 calls this file `proxy.ts` (it was `middleware.ts` before; the body is the same).
- *
- * 1. A URL that names a locale (`/de/kasse`) is rewritten to the internal `[locale]` route
- *    (`/de/checkout`) and the locale is remembered in a cookie.
- * 2. The internal slug under a locale (`/de/checkout`) is redirected (308) to its public URL.
- * 3. Any other URL (`/`, `/checkout`) is redirected to the canonical URL for the detected
- *    locale: `locale` cookie, then Accept-Language, then the default.
- */
-export function proxy(request: NextRequest): NextResponse {
-  const { pathname, search } = request.nextUrl;
-  const match = routes.match(pathname);
-
-  let response: NextResponse;
-  if (match === null) {
-    const { locale } = detectLocaleDetails(request, {
-      locales: routes.locales,
-      defaultLocale: routes.defaultLocale,
-    });
-    const target = routes.withLocale.unsafe(pathname, locale);
-    response =
-      target === pathname
-        ? NextResponse.next() // already canonical but not a known route: let Next render the 404
-        : NextResponse.redirect(new URL(`${target}${search}`, request.url));
-  } else {
-    const localized = routes.withLocale.unsafe(match.pathname, match.locale);
-    if (localized !== pathname) {
-      // The internal slug under a locale (`/de/checkout`) is not the public URL (`/de/kasse`):
-      // redirect so the page has one canonical URL. `/de/kasse` is already localized: no loop.
-      response = NextResponse.redirect(new URL(`${localized}${search}`, request.url), 308);
-    } else {
-      response = NextResponse.rewrite(
-        new URL(`/${match.locale}${match.pathname}${search}`, request.url),
-      );
-      response.cookies.set("locale", match.locale, {
-        path: "/",
-        maxAge: ONE_YEAR,
-        sameSite: "lax",
-      });
-    }
-  }
-
-  // The response depends on Accept-Language and the locale cookie: tell shared caches.
-  applyVaryHeader(response.headers);
-  return response;
-}
+// Next.js 16 calls this file `proxy.ts` (`middleware.ts` before). It detects the locale (cookie,
+// then Accept-Language), rewrites `/de/kasse` to the `[locale]/checkout` route, redirects
+// `/` and `/checkout` to the localized URL, and sets the locale cookie and `Vary`.
+export const proxy = createProxy(i18n, { routes });
 
 export const config = {
   // Everything except API routes, Next internals and files with an extension.
@@ -223,10 +162,12 @@ export const config = {
 };
 ```
 
+`createProxy` from `typedintl/next` builds the whole proxy from the route table. Its options are `routes` (required), `cookie` (default `"locale"`, `false` to disable) and `maxAge`. Its behavior:
+
 - A URL that names its locale is rewritten to the internal route. `/de/kasse` becomes `/de/checkout`, because there is no `app/[locale]/kasse` folder. Passing such a URL through with `NextResponse.next()` would 404.
 - The internal slug under a locale (`/de/checkout`) is redirected with a 308 to its public URL (`/de/kasse`), so a page has one canonical URL. `/de/kasse` is already public, so it is rewritten and there is no loop.
 - Any other URL is redirected to the canonical URL for the detected locale: `/checkout` with `Accept-Language: de` becomes `/de/kasse`, and a visitor with a `locale=de` cookie who opens `/` lands on `/de`.
-- `applyVaryHeader` adds `Vary: Accept-Language, Cookie`, so shared caches never serve one visitor's language to another.
+- Every response gets `Vary: Accept-Language, Cookie`, so shared caches never serve one visitor's language to another.
 
 The detection order is the first path segment, then the `locale` cookie, then `Accept-Language`, then `defaultLocale`.
 
@@ -503,24 +444,29 @@ The proxy detects the locale (cookie, then `Accept-Language`, then the default) 
 
 ```ts title="src/i18n/index.no-prefix.ts"
 import NextLink from "next/link";
+import { defineI18n, type LocaleOf } from "typedintl";
 import { createNextIntl } from "typedintl/providers/next";
 import { icuSyntax } from "typedintl/syntax/icu";
-import { de, en } from "./catalogs";
+import config from "../../typedintl.config";
+import * as de from "./locales/de";
+import * as en from "./locales/en";
 
-export const { getTranslations, getLocale, IntlProvider, useLocale, useRouter } = createNextIntl({
-  defaultLocale: "en",
-  locales: { en, de },
-  syntax: icuSyntax,
-  prefixMode: "never",
-  navigation: { Link: NextLink },
-  // Server only (ignored by the client entry). Unsupported values fall back to `defaultLocale`.
-  resolveLocale: async () => {
-    const { headers } = await import("next/headers");
-    return (await headers()).get("x-locale") ?? undefined;
+export const i18n = defineI18n({ config, messages: en, load: { de }, syntax: icuSyntax });
+
+export const { getTranslations, getLocale, IntlProvider, useLocale, useRouter } = createNextIntl(
+  i18n,
+  {
+    prefixMode: "never",
+    navigation: { Link: NextLink },
+    // Server only (ignored by the client entry). Unsupported values fall back to `defaultLocale`.
+    resolveLocale: async () => {
+      const { headers } = await import("next/headers");
+      return (await headers()).get("x-locale") ?? undefined;
+    },
   },
-});
+);
 
-export type Locale = Awaited<ReturnType<typeof getLocale>>;
+export type Locale = LocaleOf<typeof i18n>;
 ```
 
 ```ts title="src/proxy.no-prefix.ts"
@@ -606,15 +552,17 @@ Trade-offs: reading `headers()` makes every page dynamic (no static rendering an
 
 ## Checks and CI
 
-```json title="typedintl.config.json"
-{
-  "defaultLocale": "en",
-  "locales": ["en", "de"],
-  "syntax": "icu",
-  "catalogs": ["src/i18n/locales/**/*.ts"],
-  "include": ["src/**/*.{ts,tsx}"],
-  "dynamicPrefixes": ["common.language."]
-}
+```ts title="typedintl.config.ts"
+import { defineConfig } from "typedintl/config";
+
+// Read by the app (`defineI18n({ config })` in src/i18n/index.ts) and by the CLI (`typedintl check`).
+export default defineConfig({
+  locales: ["en", "de"], // the first is the default
+  syntax: "icu",
+  catalogs: "src/i18n/locales/{locale}/{namespace}.ts",
+  include: ["src/**/*.{ts,tsx}"],
+  dynamicPrefixes: ["common.language."],
+});
 ```
 
 ```json title="package.json (scripts)"
