@@ -7,5 +7,5 @@
   "access": "public",
   "baseBranch": "main",
   "updateInternalDependencies": "patch",
-  "ignore": ["@typedintl/shared"]
+  "ignore": ["@typedintl/shared", "@typedintl-examples/*"]
 }
