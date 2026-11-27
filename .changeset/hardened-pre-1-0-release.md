@@ -45,7 +45,7 @@ typedintl:
 - ICU: `icuSyntax` and `createICUSyntax` with named styles; the i18next syntax types plural base keys (`t("item", { count })`).
 - CLI: per-command `--help`, `--allow-empty`, a JSON config file (`typedintl.config.json` or `.typedintlrc.json`), SARIF output for code scanning, and `export` / `import` for PO, XLIFF and JSON.
 - GitHub Action: new `cli-version` input pinning the `@typedintl/cli` version used by the `npx` fallback.
-- User documentation in `docs/`, a glossary and architecture decision records.
+- User documentation in `docs/`.
 - **`Register` augmentation:** `declare module "typedintl" { interface Register { intl: typeof intl } }` types the unbound React `useTranslations`, `T`, `useLocale` and `useOnLocaleChange`, Next's `GetTranslationsFn`, and the `createErrorResolver` / `tiError` defaults against that instance (catalog, locales and syntax). Without the augmentation they keep accepting any key and locale. Helper types `RegisteredCatalog`, `RegisteredLocale` and `RegisteredSyntax` are exported.
 - Extra or misspelled params report `not assignable to type '"[typedintl] unknown param — not used by this message"'` (exported as `UnknownParam`) instead of `not assignable to type 'never'`.
 
