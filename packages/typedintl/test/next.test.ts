@@ -1,5 +1,4 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import { resolve } from "node:path";
 import { build } from "esbuild";
 import { createElement } from "react";
 import type * as ReactModule from "react";
@@ -9,6 +8,7 @@ import { createIntl } from "../src/core/index.js";
 import * as ClientNext from "../src/providers/next/client.js";
 import * as ServerNext from "../src/providers/next/server.js";
 import { defineLocalizedRoutes } from "../src/seo/index.js";
+import { runWithLocale } from "../src/server/context.js";
 
 function firstOutputText(res: {
   readonly outputFiles?: readonly { readonly text: string }[];
@@ -72,11 +72,11 @@ function pickCatalog(locale: "en" | "fr"): typeof en | typeof fr {
 
 describe("typedintl/providers/next", () => {
   describe("RSC / Client bundle isolation & conditional export parity", () => {
-    it("bundles client.ts and server.ts with zero node:async_hooks leakage", async () => {
+    it("keeps node:async_hooks out of the client bundle and client-only React APIs out of the server bundle", async () => {
       const cwd = process.cwd();
       const [clientRes, serverRes] = await Promise.all([
         build({
-          entryPoints: [resolve(cwd, "packages/typedintl/src/providers/next/client.ts")],
+          entryPoints: [`${cwd}/packages/typedintl/src/providers/next/client.ts`],
           bundle: true,
           format: "esm",
           minify: true,
@@ -84,7 +84,7 @@ describe("typedintl/providers/next", () => {
           external: ["react", "react-dom", "next", "next/*", "node:*"],
         }),
         build({
-          entryPoints: [resolve(cwd, "packages/typedintl/src/providers/next/server.ts")],
+          entryPoints: [`${cwd}/packages/typedintl/src/providers/next/server.ts`],
           bundle: true,
           format: "esm",
           minify: true,
@@ -98,8 +98,9 @@ describe("typedintl/providers/next", () => {
 
       expect(clientCode).not.toContain("async_hooks");
       expect(clientCode).not.toContain("AsyncLocalStorage");
-      expect(serverCode).not.toContain("async_hooks");
-      expect(serverCode).not.toContain("AsyncLocalStorage");
+      // The server entry reads the runWithLocale() AsyncLocalStorage scope (and nothing else
+      // from typedintl/server, e.g. no `cookie`).
+      expect(serverCode).not.toContain("cookie");
       expect(serverCode).not.toContain("useSyncExternalStore");
       expect(serverCode).not.toContain("createContext");
     });
@@ -139,29 +140,143 @@ describe("typedintl/providers/next", () => {
       const tEn = await getTranslations();
       expect(tEn("home.title")).toBe("Home");
 
-      setRequestLocale("fr");
-      expect(await getLocale()).toBe("fr");
-      const tFr = await getTranslations();
-      const tNavFr = await getTranslations("nav");
-      expect(tFr("home.title")).toBe("Accueil");
-      expect(tNavFr("about")).toBe("À propos");
-
-      // Explicit locale override (for 'use cache' / generateMetadata) does not overwrite request locale
-      const tExplicitEn = await getTranslations({ locale: "en", namespace: "nav" });
-      expect(tExplicitEn("about")).toBe("About");
-      expect(await getLocale()).toBe("fr");
-
-      // Rich-text rendering in RSC returns Fragment with zero dangerouslySetInnerHTML
-      const richHtml = renderToString(
-        createElement("p", null, tFr("home.rich", { b: (c) => createElement("strong", null, c) })),
+      // Outside any request scope there is no global fallback to mutate.
+      expect(() => {
+        setRequestLocale("fr");
+      }).toThrow(
+        "[typedintl] setRequestLocale() called outside a React Server Component request scope; wrap the handler with runWithLocale()",
       );
-      expect(richHtml).toBe("<p>Bienvenue <strong>chez vous</strong></p>");
 
-      // Server Link renders localized href and strips internal props
-      const linkHtml = renderToString(
-        createElement(Link, { href: "/about", prefetch: true, replace: false }, "About"),
+      await runWithLocale("fr", async () => {
+        // Same locale as the scope is a no-op; a conflicting one throws.
+        setRequestLocale("fr");
+        expect(() => {
+          setRequestLocale("en");
+        }).toThrow('conflicts with the enclosing runWithLocale("fr") scope');
+
+        expect(await getLocale()).toBe("fr");
+        const tFr = await getTranslations();
+        const tNavFr = await getTranslations("nav");
+        expect(tFr("home.title")).toBe("Accueil");
+        expect(tNavFr("about")).toBe("À propos");
+
+        // Explicit locale override (for 'use cache' / generateMetadata) does not overwrite request locale
+        const tExplicitEn = await getTranslations({ locale: "en", namespace: "nav" });
+        expect(tExplicitEn("about")).toBe("About");
+        expect(await getLocale()).toBe("fr");
+
+        // Rich-text rendering in RSC returns Fragment with zero dangerouslySetInnerHTML
+        const richHtml = renderToString(
+          createElement(
+            "p",
+            null,
+            tFr("home.rich", { b: (c) => createElement("strong", null, c) }),
+          ),
+        );
+        expect(richHtml).toBe("<p>Bienvenue <strong>chez vous</strong></p>");
+
+        // Server Link renders localized href and strips internal props
+        const linkHtml = renderToString(
+          createElement(Link, { href: "/about", prefetch: true, replace: false }, "About"),
+        );
+        expect(linkHtml).toBe('<a href="/fr/a-propos">About</a>');
+      });
+    });
+
+    it("rejects unconfigured getTranslations locales like the client", async () => {
+      const { getTranslations } = ServerNext.createNextIntl({
+        defaultLocale: "en",
+        locales: { en, fr },
+      });
+      await expect(
+        // @ts-expect-error "de" is not a configured locale
+        getTranslations({ locale: "de" }),
+      ).rejects.toThrow(
+        '[typedintl] getTranslations(): unsupported locale "de". Expected one of: en, fr.',
       );
-      expect(linkHtml).toBe('<a href="/fr/a-propos">About</a>');
+      await runWithLocale("fr", async () => {
+        const t = await getTranslations({ locale: "en" });
+        expect(t("home.title")).toBe("Home");
+      });
+    });
+
+    it("isolates the request locale across interleaved runWithLocale() requests without React.cache", async () => {
+      const { getLocale, getTranslations, Link } = ServerNext.createNextIntl({
+        defaultLocale: "en",
+        locales: { en, fr },
+      });
+      const routes = defineLocalizedRoutes(routesConfig);
+      const simulateRequest = (locale: "en" | "fr", delayMs: number) =>
+        runWithLocale(locale, async () => {
+          await new Promise<void>((done) => {
+            setTimeout(done, delayMs);
+          });
+          const active = await getLocale();
+          const t = await getTranslations("nav");
+          const boundHref = renderToString(createElement(Link, { href: "/about" }));
+          const standaloneHref = renderToString(
+            createElement(ServerNext.Link, { href: "/about", routes }),
+          );
+          return `${active}:${t("about")}:${boundHref}:${standaloneHref}`;
+        });
+
+      const results = await Promise.all([
+        simulateRequest("fr", 8),
+        simulateRequest("en", 1),
+        simulateRequest("fr", 4),
+      ]);
+      expect(results).toEqual([
+        'fr:À propos:<a href="/fr/about"></a>:<a href="/fr/a-propos"></a>',
+        'en:About:<a href="/about"></a>:<a href="/about"></a>',
+        'fr:À propos:<a href="/fr/about"></a>:<a href="/fr/a-propos"></a>',
+      ]);
+      // Nothing leaks once the requests finish.
+      expect(await getLocale()).toBe("en");
+    });
+
+    it("resolves the locale from getRootParamLocale (next/root-params) before resolveLocale", async () => {
+      const resolveLocale = vi.fn<() => string>(() => "en");
+      const { getLocale } = ServerNext.createNextIntl({
+        defaultLocale: "en",
+        locales: { en, fr },
+        getRootParamLocale: () => Promise.resolve("fr"),
+        resolveLocale,
+      });
+      expect(await getLocale()).toBe("fr");
+      expect(resolveLocale).not.toHaveBeenCalled();
+      expect(await runWithLocale("en", () => getLocale())).toBe("en");
+
+      const unsupported = ServerNext.createNextIntl({
+        defaultLocale: "en",
+        locales: { en, fr },
+        getRootParamLocale: () => "de",
+        resolveLocale,
+      });
+      expect(await unsupported.getLocale()).toBe("en");
+      expect(resolveLocale).toHaveBeenCalledTimes(1);
+    });
+
+    it("renders unsafe-scheme hrefs without navigating and passes hash/query hrefs through", () => {
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      const { Link } = ServerNext.createNextIntl({ defaultLocale: "en", locales: { en, fr } });
+      const html = renderToString(
+        createElement(
+          "div",
+          null,
+          createElement(Link, { href: "javascript:alert(1)" }, "a"),
+          createElement(ServerNext.Link, { href: " java\tscript:alert(1)" }, "b"),
+          createElement(Link, { href: "DATA:text/html,x" }, "c"),
+          createElement(Link, { href: "mailto:hi@example.com" }, "d"),
+          createElement(Link, { href: "#top" }, "e"),
+          createElement(ServerNext.Link, { href: "?page=2", locale: "fr" }, "f"),
+        ),
+      );
+      expect(html).toBe(
+        '<div><a>a</a><a>b</a><a>c</a><a href="mailto:hi@example.com">d</a><a href="#top">e</a><a href="?page=2">f</a></div>',
+      );
+      expect(warn).toHaveBeenCalledTimes(3);
+      expect(warn.mock.calls[0]?.[0]).toContain("[typedintl] Refusing to navigate");
+      warn.mockRestore();
     });
 
     it("supports async resolveLocale (next/root-params style) and lazy catalog loading", async () => {
@@ -212,11 +327,12 @@ describe("typedintl/providers/next", () => {
       const load = vi.fn<(locale: "en" | "fr") => Promise<typeof en | typeof fr>>((locale) =>
         Promise.resolve(pickCatalog(locale)),
       );
-      const { setRequestLocale, getTranslations, getLocale } = MockedServerNext.createNextIntl({
-        defaultLocale: "en",
-        locales: { en: unloadedEn(), fr: unloadedFr() },
-        load,
-      });
+      const { setRequestLocale, getTranslations, getLocale, Link } =
+        MockedServerNext.createNextIntl({
+          defaultLocale: "en",
+          locales: { en: unloadedEn(), fr: unloadedFr() },
+          load,
+        });
 
       const results = await Promise.all(
         (["en", "fr", "en", "fr"] as const).map((loc, idx) =>
@@ -228,16 +344,17 @@ describe("typedintl/providers/next", () => {
             const active = await getLocale();
             const t1 = await getTranslations("home");
             const t2 = await getTranslations("nav");
-            return `${active}:${t1("title")}:${t2("about")}`;
+            const linkHtml = renderToString(createElement(Link, { href: "/" }));
+            return `${active}:${t1("title")}:${t2("about")}:${linkHtml}`;
           }),
         ),
       );
 
       expect(results).toEqual([
-        "en:Home:About",
-        "fr:Accueil:À propos",
-        "en:Home:About",
-        "fr:Accueil:À propos",
+        'en:Home:About:<a href="/"></a>',
+        'fr:Accueil:À propos:<a href="/fr"></a>',
+        'en:Home:About:<a href="/"></a>',
+        'fr:Accueil:À propos:<a href="/fr"></a>',
       ]);
       // Only 1 load per request (4 requests total, not 8 despite 2 getTranslations calls per request)
       expect(load).toHaveBeenCalledTimes(4);
@@ -351,6 +468,61 @@ describe("typedintl/providers/next", () => {
         createElement(ClientNext.Link, { href: "/pricing", locale: "fr" }, "Pricing"),
       );
       expect(standaloneHtml).toBe('<a href="/fr/pricing">Pricing</a>');
+    });
+
+    it("rejects getTranslations for unconfigured locales instead of caching them", async () => {
+      const nextIntl = ClientNext.createNextIntl({ defaultLocale: "en", locales: { en, fr } });
+      // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Simulates an unvalidated request locale
+      const untrusted = "zz-attacker" as "fr";
+      await expect(nextIntl.getTranslations({ locale: untrusted })).rejects.toThrow(
+        '[typedintl] getTranslations(): unsupported locale "zz-attacker"',
+      );
+    });
+
+    it("ignores unsafe-scheme hrefs in Link and the router, and passes hash/query hrefs through", () => {
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      const push = vi.fn<(...args: unknown[]) => void>();
+      const nav = ClientNext.createLocalizedNavigation(defineLocalizedRoutes(routesConfig), {
+        Link: CustomLink,
+        useRouter: () => ({ push, replace: push }),
+      });
+      let router: ReturnType<typeof nav.useRouter> | undefined;
+      function Probe() {
+        router = nav.useRouter();
+        return createElement(
+          "div",
+          null,
+          createElement(nav.Link, { href: "javascript:alert(1)" }, "a"),
+          createElement(ClientNext.Link, { href: "vbscript:x" }, "b"),
+          createElement(ClientNext.Link, { href: "#top", locale: "fr" }, "c"),
+          createElement(ClientNext.Link, { href: "?page=2", locale: "fr" }, "d"),
+        );
+      }
+      const html = renderToString(createElement(Probe));
+      expect(html).toBe('<div><a>a</a><a>b</a><a href="#top">c</a><a href="?page=2">d</a></div>');
+      router?.push("javascript:alert(1)");
+      router?.replace("data:text/html,x");
+      expect(push).not.toHaveBeenCalled();
+      router?.push("#section");
+      expect(push).toHaveBeenCalledWith("#section", {});
+      expect(warn).toHaveBeenCalledTimes(4);
+      warn.mockRestore();
+    });
+
+    it("reports a failed client setRequestLocale via console.error, never an unhandled rejection", async () => {
+      const error = vi.spyOn(console, "error").mockImplementation(() => {});
+      const unhandled = vi.fn<(reason: unknown) => void>();
+      process.on("unhandledRejection", unhandled);
+      const nextIntl = ClientNext.createNextIntl({ defaultLocale: "en", locales: { en, fr } });
+      // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Unknown locale makes core setLocale() reject
+      nextIntl.setRequestLocale("de" as "fr");
+      await new Promise<void>((done) => {
+        setTimeout(done, 0);
+      });
+      expect(error.mock.calls[0]?.[0]).toBe("[typedintl] Failed to switch locale:");
+      expect(unhandled).not.toHaveBeenCalled();
+      process.off("unhandledRejection", unhandled);
+      error.mockRestore();
     });
   });
 });

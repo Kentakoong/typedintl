@@ -3,6 +3,7 @@ import { renderToReadableStream, renderToString } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
 import { createIntl, msg, type MessageDescriptor } from "../src/core/index.js";
 import {
+  createReactIntl,
   IntlProvider,
   T,
   useLocale,
@@ -114,7 +115,10 @@ class MockElement extends MockNode {
       .map(([k, v]) => ` ${k}="${v}"`)
       .join("");
     const inner = this.childNodes
-      .map((c) => (c instanceof MockElement ? c.toHTML() : c instanceof MockText ? c.data : ""))
+      .map((c) => {
+        if (c instanceof MockElement) return c.toHTML();
+        return c instanceof MockText ? c.data : "";
+      })
       .join("");
     return `<${tag}${attrs}>${inner}</${tag}>`;
   }
@@ -236,6 +240,11 @@ function renderBold(c: string) {
 
 function renderSpan(c: string) {
   return createElement("span", null, c);
+}
+
+function OrphanSafeView() {
+  const [locale] = useLocale();
+  return createElement("span", null, locale);
 }
 
 function OrphanHookConsumer() {
@@ -570,9 +579,150 @@ describe("typedintl/providers/react", () => {
     expect(streamedHtml).toContain("fr|Bonjour Luc|2026-01-01T00:00:00.000Z");
   });
 
+  it("binds hooks and components to an intl instance via createReactIntl", () => {
+    const intl = createIntl({ defaultLocale: "fr", locales: { en, fr } });
+    const bound = createReactIntl(intl);
+    function BoundView() {
+      const t = bound.useTranslations();
+      const tAuth = bound.useTranslations("auth");
+      const [locale] = bound.useLocale();
+      return createElement(
+        "main",
+        null,
+        `${locale}|${t("greeting", { name: "Luc" })}|${tAuth("title")}`,
+        createElement(bound.T<"greeting">, { id: "greeting", params: { name: "Ada" } }),
+      );
+    }
+    const html = renderToString(createElement(bound.IntlProvider, null, createElement(BoundView)));
+    expect(html).toContain("fr|Bonjour Luc|Connexion");
+    expect(html).toContain("Bonjour Ada");
+  });
+
+  it("keeps t and useLocale identity stable across unrelated re-renders and changes them on setLocale", async () => {
+    const { createRoot } = await import("react-dom/client");
+    const intl = createIntl({ defaultLocale: "en", locales: { en, fr } });
+    const seenT: unknown[] = [];
+    const seenLocaleTuples: unknown[] = [];
+    const seenSetters: unknown[] = [];
+    function IdentityProbe({ tick }: { readonly tick: number }) {
+      const t = useTranslations<typeof en>();
+      const tAuth = useTranslations<typeof en, "simple", "auth">("auth");
+      const localeTuple = useLocale();
+      seenT.push(t, tAuth);
+      seenLocaleTuples.push(localeTuple);
+      seenSetters.push(localeTuple[1]);
+      return createElement("p", null, `${tick}:${tAuth("title")}`);
+    }
+
+    const root = createRoot(asRootContainer(dom.container));
+    const renderTick = (tick: number) => {
+      React.act(() => {
+        root.render(createElement(IntlProvider, { intl }, createElement(IdentityProbe, { tick })));
+      });
+    };
+    renderTick(1);
+    renderTick(2);
+    expect(dom.container.textContent).toBe("2:Sign in");
+    expect(seenT[2]).toBe(seenT[0]);
+    expect(seenT[3]).toBe(seenT[1]);
+    expect(seenLocaleTuples[1]).toBe(seenLocaleTuples[0]);
+    expect(seenSetters[1]).toBe(seenSetters[0]);
+
+    await React.act(async () => {
+      await intl.setLocale("fr");
+    });
+    expect(dom.container.textContent).toBe("2:Connexion");
+    const afterSwitch = seenT.length - 2;
+    expect(seenT[afterSwitch]).not.toBe(seenT[0]);
+    expect(seenT[afterSwitch + 1]).not.toBe(seenT[1]);
+    expect(seenLocaleTuples.at(-1)).not.toBe(seenLocaleTuples[0]);
+    expect(seenSetters.at(-1)).toBe(seenSetters[0]);
+
+    React.act(() => {
+      root.unmount();
+    });
+  });
+
+  it("re-renders memoized consumers when a namespace finishes loading, without firing useOnLocaleChange", async () => {
+    const { createRoot } = await import("react-dom/client");
+    let resolveNamespace!: (value: Record<string, unknown>) => void;
+    const intl = createIntl({
+      defaultLocale: "en",
+      locales: { en: emptyEnCatalog() },
+      load: () =>
+        new Promise((resolve) => {
+          resolveNamespace = resolve;
+        }),
+    });
+    const changes: string[] = [];
+    const MemoTitle = React.memo(function MemoTitle({
+      translate,
+    }: {
+      readonly translate: (key: "title") => unknown;
+    }) {
+      return createElement("span", null, String(translate("title")));
+    });
+    function NamespaceConsumer() {
+      const tAuth = useTranslations<typeof en, "simple", "auth">("auth");
+      useOnLocaleChange((locale) => {
+        changes.push(locale);
+      });
+      return createElement(MemoTitle, { translate: tAuth });
+    }
+
+    const root = createRoot(asRootContainer(dom.container));
+    React.act(() => {
+      root.render(createElement(IntlProvider, { intl }, createElement(NamespaceConsumer)));
+    });
+    expect(dom.container.textContent).not.toContain("Loaded");
+
+    await React.act(async () => {
+      const pending = intl.loadNamespace("auth");
+      resolveNamespace({ title: "Loaded Sign In", note: "OK" });
+      await pending;
+    });
+    expect(dom.container.textContent).toBe("Loaded Sign In");
+    expect(changes).toEqual([]);
+
+    React.act(() => {
+      root.unmount();
+    });
+  });
+
+  it("reports a failed controlled locale switch via console.error instead of an unhandled rejection", async () => {
+    const { createRoot } = await import("react-dom/client");
+    const failure = new Error("catalog down");
+    const intl = createIntl({
+      defaultLocale: "en",
+      locales: { en, fr: undefined },
+      load: () => Promise.reject(failure),
+    });
+    const unhandled = vi.fn<(reason: unknown) => void>();
+    process.on("unhandledRejection", unhandled);
+
+    const root = createRoot(asRootContainer(dom.container));
+    await React.act(async () => {
+      root.render(
+        createElement(IntlProvider, { intl, locale: "fr" }, createElement(OrphanSafeView)),
+      );
+      await new Promise<void>((resolve) => {
+        setTimeout(resolve, 0);
+      });
+    });
+
+    expect(errorSpy).toHaveBeenCalledWith("[typedintl] Failed to switch locale:", failure);
+    expect(unhandled).not.toHaveBeenCalled();
+    expect(intl.getLocale()).toBe("en");
+    process.off("unhandledRejection", unhandled);
+
+    React.act(() => {
+      root.unmount();
+    });
+  });
+
   it("throws when hooks are called outside <IntlProvider>", () => {
     expect(() => renderToString(createElement(OrphanHookConsumer))).toThrow(
-      "Missing <IntlProvider>",
+      "[typedintl] Missing <IntlProvider>",
     );
   });
 });

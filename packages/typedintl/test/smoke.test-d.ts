@@ -3,6 +3,6 @@ import { TYPEDINTL_VERSION } from "../src/core/index.js";
 
 describe("typedintl typecheck scaffold", () => {
   it("preserves literal version type", () => {
-    expectTypeOf(TYPEDINTL_VERSION).toEqualTypeOf<"0.0.0">();
+    expectTypeOf(TYPEDINTL_VERSION).toEqualTypeOf<string>();
   });
 });

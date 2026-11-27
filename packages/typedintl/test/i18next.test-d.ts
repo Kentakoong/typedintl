@@ -65,7 +65,7 @@ describe("typedintl/syntax/i18next types", () => {
       intl.t.scope("nested")("item_other", { count: 2, user: "Ada" }),
     ).toEqualTypeOf<LocalizedString>();
     const steps = intl.t.list("steps", { n: 1 });
-    expectTypeOf(steps[0]).toEqualTypeOf<LocalizedString>();
+    expectTypeOf(steps).toEqualTypeOf<readonly LocalizedString[]>();
     expectTypeOf(intl.t.match("status", "open", { who: "Ada" })).toEqualTypeOf<LocalizedString>();
     expectTypeOf(intl.t.match("status", "closed")).toEqualTypeOf<LocalizedString>();
 
@@ -89,5 +89,43 @@ describe("typedintl/syntax/i18next types", () => {
 
     // @ts-expect-error empty {{   }} does not create a parameter
     intl.t("emptyBrace", { "": "x" });
+  });
+
+  it("accepts plural base keys with count: number and the variants' params", () => {
+    const plurals = {
+      item_one: "{{count}} item",
+      item_other: "{{count}} items",
+      cart: {
+        line_one: "{{count}} line for {{user}}",
+        line_other: "{{count}} lines for {{user}}",
+      },
+    } as const;
+    const intl = createIntl({
+      defaultLocale: "en",
+      locales: { en: plurals },
+      syntax: i18nextSyntax(),
+    });
+
+    expectTypeOf(intl.t("item", { count: 5 })).toEqualTypeOf<LocalizedString>();
+    expectTypeOf(intl.t("cart.line", { count: 2, user: "Ada" })).toEqualTypeOf<LocalizedString>();
+    expectTypeOf(
+      intl.t.scope("cart")("line", { count: 1, user: "Ada" }),
+    ).toEqualTypeOf<LocalizedString>();
+    expectTypeOf(intl.t("item_one", { count: 1 })).toEqualTypeOf<LocalizedString>();
+
+    // @ts-expect-error plural base key requires count
+    intl.t("item");
+
+    // @ts-expect-error plural count must be a number
+    intl.t("item", { count: "5" });
+
+    // @ts-expect-error variant params are required on the base key
+    intl.t("cart.line", { count: 2 });
+
+    // @ts-expect-error unknown params are rejected on the base key
+    intl.t("item", { count: 1, extra: 1 });
+
+    // @ts-expect-error base key without plural variants is not a key
+    intl.t("cart");
   });
 });

@@ -8,66 +8,105 @@ import type {
   TanStackFormLike,
 } from "./types.js";
 
-const toVal = (x: Record<string, unknown>, root?: boolean): unknown => {
-  const m = str(x["message"]);
-  if ((x["translated"] === true || x["bracketPath"] !== undefined) && m !== undefined) {
-    return { message: m, translated: true };
+/**
+ * Converts one API error record into the value stored in the error map: a final
+ * `{ message, translated }`, a `{ code, params }` descriptor, or the raw record.
+ * `isRoot` selects the form-level shape, which never keeps the raw record.
+ */
+const toErrorValue = (record: Record<string, unknown>, isRoot?: boolean): unknown => {
+  const message = str(record["message"]);
+  if (
+    (record["translated"] === true || record["bracketPath"] !== undefined) &&
+    message !== undefined
+  ) {
+    return { message, translated: true };
   }
-  const c = str(x["code"]);
-  if (root === true) {
-    if (c !== undefined && c.length > 0) {
-      return isObj(x["params"]) ? { code: c, params: x["params"] } : { code: c };
+  const code = str(record["code"]);
+  if (isRoot === true) {
+    if (code !== undefined && code.length > 0) {
+      return isObj(record["params"]) ? { code, params: record["params"] } : { code };
     }
-    return m;
+    return message;
   }
-  return (c !== undefined && c.length > 0) || (x["kind"] !== undefined && x["type"] !== undefined)
-    ? x
-    : (m ?? x);
+  return (code !== undefined && code.length > 0) ||
+    (record["kind"] !== undefined && record["type"] !== undefined)
+    ? record
+    : (message ?? record);
 };
 
+/**
+ * Splits an API payload into a form-level error and per-field errors.
+ *
+ * @param payload - API error payload.
+ * @param style - Field name style: `"bracket"` for TanStack, `"dot"` for React Hook Form.
+ * @param options - Optional `fieldMap`.
+ * @returns The form error (when any) and field errors keyed by field name.
+ */
 export function extractPayload(
-  p: ApiErrorPayload,
+  payload: ApiErrorPayload,
   style: PathStyle,
-  opts?: ServerValidateOptions,
+  options?: ServerValidateOptions,
 ): TanStackErrorMap {
   const fields: Record<string, unknown> = {};
-  const flds = p.fields ?? p.issues;
-  const put = (raw: unknown, v: unknown) => {
-    const k = remapPath(raw, style, opts?.fieldMap);
-    if (k.length > 0 && v !== undefined) fields[k] = v;
+  const rawFields = payload.fields ?? payload.issues;
+  let pathForm: unknown;
+  // Empty-path errors (e.g. tRPC formErrors) are form-level; first error per path wins.
+  const put = (rawPath: unknown, value: unknown) => {
+    if (value === undefined) return;
+    const name = remapPath(rawPath, style, options?.fieldMap);
+    if (name.length === 0) pathForm ??= value;
+    else if (!Object.hasOwn(fields, name)) fields[name] = value;
   };
-  if (Array.isArray(flds)) {
-    for (const f of flds) {
-      if (isObj(f)) put(f["path"] ?? f["bracketPath"], toVal(f));
+  if (Array.isArray(rawFields)) {
+    for (const field of rawFields) {
+      if (isObj(field)) put(field["path"] ?? field["bracketPath"], toErrorValue(field));
     }
-  } else if (isObj(flds)) {
-    for (const k of Object.keys(flds)) {
-      if (isSafeKey(k)) put(k, flds[k]);
+  } else if (isObj(rawFields)) {
+    for (const path of Object.keys(rawFields)) {
+      if (isSafeKey(path)) put(path, rawFields[path]);
     }
   }
   const rootRecord: Record<string, unknown> = {
-    code: p.code,
-    params: p.params,
-    message: p.message,
-    translated: p.translated,
+    code: payload.code,
+    params: payload.params,
+    message: payload.message,
+    translated: payload.translated,
   };
-  const form = p.form ?? toVal(rootRecord, true);
+  const form = payload.form ?? toErrorValue(rootRecord, true) ?? pathForm;
   return form === undefined ? { fields } : { form, fields };
 }
 
-/** Convert an API error payload into a TanStack Start `createServerValidate` error map. */
+/**
+ * Convert an API error payload into a TanStack Start `createServerValidate` error map.
+ *
+ * @param payload - API error payload.
+ * @param options - Optional `fieldMap`.
+ * @returns `{ form?, fields }` with bracket-notation field names.
+ */
 export const toServerValidateResult = (
   payload: ApiErrorPayload,
   options?: ServerValidateOptions,
 ): TanStackErrorMap => extractPayload(payload, "bracket", options);
 
-/** Apply API field and form errors to a TanStack Form instance via `setErrorMap`. */
+/**
+ * Apply API field and form errors to a TanStack Form instance via `setErrorMap`.
+ *
+ * @param form - TanStack Form instance (anything with `setErrorMap`).
+ * @param payload - API error payload.
+ * @param options - `fieldMap` and the target `channel`.
+ * @returns The error map that was applied.
+ * @example
+ * ```ts
+ * const response = await fetch("/api/signup", { method: "POST", body });
+ * if (!response.ok) applyApiErrors(form, await response.json(), { fieldMap: { user_email: "email" } });
+ * ```
+ */
 export function applyApiErrors(
   form: TanStackFormLike,
   payload: ApiErrorPayload,
   options?: ApplyApiErrorsOptions,
 ): TanStackErrorMap {
-  const map = extractPayload(payload, "bracket", options);
-  form.setErrorMap({ [options?.channel ?? "onServer"]: map });
-  return map;
+  const errorMap = extractPayload(payload, "bracket", options);
+  form.setErrorMap({ [options?.channel ?? "onServer"]: errorMap });
+  return errorMap;
 }

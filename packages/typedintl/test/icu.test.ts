@@ -1,5 +1,6 @@
 import { createIntl } from "typedintl";
 import { describe, expect, it } from "vitest";
+import { createIntl as createSrcIntl } from "../src/core/index.js";
 import { ICUSyntaxError, createICUSyntax, icuSyntax, parseICU } from "../src/syntax/icu/index.js";
 
 function captureSyntaxError(fn: () => unknown): ICUSyntaxError {
@@ -250,5 +251,76 @@ describe("typedintl/syntax/icu", () => {
         { tag: "a", c: "details" },
       ]);
     });
+  });
+});
+
+describe("typedintl/syntax/icu robustness", () => {
+  it("treats stray braces consistently: both forms throw from the adapter", () => {
+    expect(() => icuSyntax.format("Done }", {}, "en")).toThrow(ICUSyntaxError);
+    expect(() => icuSyntax.format("Done } {x}", { x: 1 }, "en")).toThrow(ICUSyntaxError);
+    expect(() => parseICU("Done }")).toThrow(/^\[typedintl\] /u);
+  });
+
+  it("formats Date values in plain {var} placeholders with the locale default", () => {
+    const d = new Date(Date.UTC(2026, 0, 2, 12));
+    expect(icuSyntax.format("On {d}", { d }, "en-US")).toBe(
+      `On ${new Intl.DateTimeFormat("en-US").format(d)}`,
+    );
+  });
+
+  it("treats non-numeric plural values as missing (other branch)", () => {
+    const tpl = "{n, plural, =0 {zero} one {one} other {other}}";
+    expect(icuSyntax.format(tpl, { n: "" }, "en")).toBe("other");
+    expect(icuSyntax.format(tpl, { n: "  " }, "en")).toBe("other");
+    expect(icuSyntax.format(tpl, { n: "abc" }, "en")).toBe("other");
+    expect(icuSyntax.format(tpl, { n: "0" }, "en")).toBe("zero");
+    expect(icuSyntax.format(tpl, { n: true }, "en")).toBe("other");
+  });
+
+  it("never throws from t(): reports format-error and falls back", () => {
+    const events: { key: string; reason?: string | undefined; error?: unknown }[] = [];
+    const intl = createSrcIntl({
+      defaultLocale: "en",
+      locales: {
+        en: {
+          sp: "{n, spellout}",
+          brace: "Done }",
+          braceVar: "Done } {x}",
+          when: "{d, date, short}",
+          ok: "{n, number}",
+        },
+      },
+      syntax: createICUSyntax(),
+      onMissing: (e) => {
+        events.push(e);
+      },
+    });
+    const call = (key: string, params?: Record<string, unknown>): unknown =>
+      Reflect.apply(intl.t, undefined, [key, params]);
+    expect(call("sp", { n: 1 })).toBe("sp");
+    expect(call("brace")).toBe("brace");
+    expect(call("braceVar", { x: 1 })).toBe("braceVar");
+    expect(call("when", { d: new Date(Number.NaN) })).toBe("when");
+    expect(call("when", { d: "not a date" })).toBe("when");
+    expect(call("ok", { n: Number.NaN })).toBe("NaN");
+    expect(events.map((e) => e.reason)).toEqual([
+      "format-error",
+      undefined,
+      "format-error",
+      undefined,
+      "format-error",
+      undefined,
+      "format-error",
+      undefined,
+      "format-error",
+      undefined,
+    ]);
+    expect(events[0]?.error).toBeInstanceOf(ICUSyntaxError);
+  });
+
+  it("compiles each template once per adapter even beyond 256 messages", () => {
+    const syntax = createICUSyntax();
+    for (let i = 0; i < 600; i++) syntax.format(`m${i} {x}`, { x: i }, "en");
+    expect(syntax.format("m0 {x}", { x: "again" }, "en")).toBe("m0 again");
   });
 });

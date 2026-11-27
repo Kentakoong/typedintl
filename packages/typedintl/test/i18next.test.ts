@@ -124,9 +124,12 @@ describe("typedintl/syntax/i18next", () => {
     const target = "k_other";
     const has = (k: string) => k === target;
 
-    expect(syntax.resolveKey?.("k", "ru", { count: 2 }, has)).toBe("k_other");
-    expect(syntax.resolveKey?.("k", "ru", { count: 5 }, has)).toBe("k_other");
-    expect(syntax.resolveKey?.("k", "en", { count: 1 }, has)).toBe("k_other");
+    // PluralRules are cached module-wide (shared with the ICU adapter), so use locales no earlier
+    // test in this file has touched.
+    expect(syntax.resolveKey?.("k", "uk", { count: 2 }, has)).toBe("k_other");
+    expect(syntax.resolveKey?.("k", "uk", { count: 5 }, has)).toBe("k_other");
+    expect(i18nextSyntax().resolveKey?.("k", "uk", { count: 3 }, has)).toBe("k_other");
+    expect(syntax.resolveKey?.("k", "sv", { count: 1 }, has)).toBe("k_other");
     expect(spy).toHaveBeenCalledTimes(2);
     spy.mockRestore();
   });

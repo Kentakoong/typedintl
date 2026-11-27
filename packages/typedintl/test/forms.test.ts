@@ -27,6 +27,7 @@ import {
   type RHFFieldError,
   type RHFSetErrorFn,
 } from "../src/forms/index.js";
+import { extractPayload } from "../src/forms/tanstack.js";
 
 function expectValidationIssues<TIssue>(
   res:
@@ -159,7 +160,7 @@ describe("typedintl/forms codec & path normalization", () => {
 
     expect(decodeError("Plain error message")).toBeUndefined();
     expect(decodeError("\u001Eti:")).toBeUndefined();
-    expect(decodeError("\u001Eti:validation.required")).toEqual({ code: "validation.required" });
+    expect(decodeError("\u001Eti:validation.required")).toBeUndefined();
   });
 
   it("normalizes bracket, dot, and Standard Schema paths", () => {
@@ -480,7 +481,7 @@ describe("typedintl/forms React Hook Form & Conform helpers", () => {
         { path: "note", message: "Manual block", translated: true },
       ],
     });
-    expect(calls.map((c) => c[0])).toEqual(["items.0.email", "note", "root"]);
+    expect(calls.map((c) => c[0])).toEqual(["items.0.email", "note", "root.serverError"]);
     expect(formatFieldError(calls[0]?.[1], intl.t)).toBe("Email z@y.com is already taken");
     expect(formatFieldError(calls[1]?.[1], intl.t)).toBe("Manual block");
 
@@ -505,5 +506,85 @@ describe("typedintl/forms React Hook Form & Conform helpers", () => {
       email: ["รูปแบบอีเมลไม่ถูกต้อง"],
       password: [],
     });
+  });
+});
+
+const mkSchema = (issues: { path: (string | number)[]; message: string }[]) => ({
+  "~standard": {
+    version: 1 as const,
+    vendor: "t",
+    validate: () => ({ issues }),
+  },
+});
+
+function parentAndChildMessages(errors: Record<string, unknown>): boolean[] {
+  const ea = errors["a"];
+  const eb = isObj(ea) ? ea["b"] : undefined;
+  return [
+    isObj(ea) && typeof ea["message"] === "string",
+    isObj(eb) && typeof eb["message"] === "string",
+  ];
+}
+
+describe("typedintl/forms review fixes", () => {
+  it("tanstack: routes empty-path errors to form and keeps first error per path", () => {
+    const map = extractPayload(
+      {
+        fields: [
+          { path: [], message: "Form bad" },
+          { path: ["a"], message: "first" },
+          { path: ["a"], message: "second" },
+        ],
+      },
+      "bracket",
+    );
+    expect(map.form).toBe("Form bad");
+    expect(map.fields).toEqual({ a: "first" });
+  });
+
+  it("rhf: parent/child errors are order independent; empty path goes to root.serverError", async () => {
+    const a = await typedResolver(
+      mkSchema([
+        { path: ["a", "b"], message: "child" },
+        { path: ["a"], message: "parent" },
+      ]),
+    )({});
+    const b = await typedResolver(
+      mkSchema([
+        { path: ["a"], message: "parent" },
+        { path: ["a", "b"], message: "child" },
+      ]),
+    )({});
+    for (const r of [a, b]) {
+      expect(parentAndChildMessages(r.errors)).toEqual([true, true]);
+    }
+    const calls: unknown[][] = [];
+    applyApiErrorsRHF(
+      (...args: unknown[]) => {
+        calls.push(args);
+      },
+      {
+        fields: [{ path: [], message: "form-level" }],
+      },
+    );
+    expect(calls[0]?.[0]).toBe("root.serverError");
+  });
+
+  it("codec: BigInt/Date encode explicitly and malformed payloads decode to undefined", () => {
+    const e = encodeError({
+      code: "x",
+      params: { n: 10n, d: new Date("2020-01-02T03:04:05.000Z") },
+    });
+    expect(decodeError(e)).toEqual({
+      code: "x",
+      params: { n: "10", d: "2020-01-02T03:04:05.000Z" },
+    });
+    expect(decodeError("\u001Eti:{garbage")).toBeUndefined();
+  });
+
+  it("path: unsafe segment rejects the whole path; dotted canonical indices stay indices", () => {
+    expect(parseFieldPath("user.__proto__.isAdmin")).toEqual([]);
+    expect(parseFieldPath("items.0.x")).toEqual(["items", 0, "x"]);
+    expect(parseFieldPath("items[0].x")).toEqual(["items", 0, "x"]);
   });
 });
