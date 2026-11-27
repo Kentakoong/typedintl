@@ -1,5 +1,7 @@
 # React
 
+This page covers the React bindings in isolation: the provider, hooks, `T`, rich text and Suspense. For a complete app, follow a framework guide: [React with Vite](react-vite.md), [Next.js App Router](nextjs.md) or [TanStack Start](tanstack-start.md). Where the catalog files live is covered in [Organizing translations](../guides/organizing-translations.md).
+
 `typedintl/providers/react` binds a typedintl instance to React 18 or 19 with `useSyncExternalStore`, so components re-render exactly when the locale changes or a catalog finishes loading. The module is marked `"use client"`.
 
 ## Set up with `createReactIntl`
@@ -63,11 +65,11 @@ export function App() {
 
 ## Provider props
 
-| Prop     | Purpose                                                                                                                                                                                              |
-| -------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `intl`   | The instance (only on the unbound `IntlProvider`; `createReactIntl` binds it for you).                                                                                                               |
-| `locale` | Controlled locale. When it differs from `intl.getLocale()`, the provider calls `setLocale` after render. Load failures are never thrown; they are logged with `console.error` in development builds. |
-| `now`    | A fixed "current time" returned by `useNow()`, so server and client render the same relative dates.                                                                                                  |
+| Prop     | Purpose                                                                                                                                                                                                                                                                                       |
+| -------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `intl`   | The instance (only on the unbound `IntlProvider`; `createReactIntl` binds it for you).                                                                                                                                                                                                        |
+| `locale` | Controlled locale. The subtree renders in it from the first render, including server rendering and hydration. After mount the provider calls `intl.setLocale(locale)` so the instance catches up. Load failures are never thrown; they are logged with `console.error` in development builds. |
+| `now`    | A fixed "current time" returned by `useNow()`, so server and client render the same relative dates.                                                                                                                                                                                           |
 
 ```tsx
 import { IntlProvider } from "./i18n";
@@ -89,6 +91,19 @@ export function Page({
 }
 ```
 
+### Controlled locale and server rendering
+
+When `locale` differs from the instance's active locale, the provider renders the subtree with a locale-pinned view of the same instance. The view shares catalogs, loads and subscriptions, and keeps the normal fallback chain, so a key missing in `fr` still renders the `defaultLocale` text. This means:
+
+- `renderToString` and Next.js server rendering output the controlled locale, not the instance's initial `defaultLocale`.
+- The client's first render matches the server HTML, so hydration has no mismatch.
+- After mount the shared instance switches with `setLocale` and the provider stops pinning. Nothing re-renders in the old locale in between, so there is no flash.
+- Rendering never mutates the instance. A module-level instance shared by concurrent server requests stays on its initial locale.
+
+The pinned render can only show catalogs that are already in memory. With a lazy `load`, preload the locale before rendering on the server (for example `await intl.preloadLocale(locale)`). Until it loads, keys fall back along the chain.
+
+Once the instance has reached the controlled locale, a later `setLocale()` from `useLocale()` takes effect and holds until the `locale` prop changes again.
+
 The context value is `IntlContextValue = { intl, now }`. Read it only if you build your own hooks; prefer the hooks below.
 
 ## Hooks and components
@@ -99,7 +114,7 @@ The context value is `IntlContextValue = { intl, now }`. Read it only if you bui
 | `useTranslations(ns)`        | `t` scoped to the namespace `ns`; only the keys under `ns` type-check.                                                                                                                                                       |
 | `useTranslations(promise)`   | Suspends until the promise settles (React 19 `use`), for example `intl.loadNamespace("checkout")`.                                                                                                                           |
 | `useLocale()`                | `[locale, setLocale]`.                                                                                                                                                                                                       |
-| `useOnLocaleChange(cb)`      | Runs `cb(locale)` after each locale change. It does not run on mount or on namespace loads. The latest `cb` is always used, so it need not be memoized.                                                                      |
+| `useOnLocaleChange(cb)`      | Runs `cb(locale)` after each change of the rendered locale is committed, including a new controlled `locale`. It does not run on mount or on namespace loads. The latest `cb` is always used, so it need not be memoized.    |
 | `useNow({ updateInterval })` | The provider's `now` (hydration safe), or the mount time. With `updateInterval` in ms it re-renders with a fresh `Date` on that interval.                                                                                    |
 | `<T id params />`            | Renders one message. With `id` it is typed against the catalog; `params` is required exactly when the message has required params. Alternatively pass `msg={msg(...)}` for a descriptor.                                     |
 
@@ -160,13 +175,17 @@ const en = { home: { title: "Home" }, checkout: { title: "Checkout", pay: "Pay n
 const intl = createIntl({
   defaultLocale: "en",
   locales: { en, fr: undefined },
-  load: (locale, namespace) => import(`./locales/${locale}/${namespace ?? "index"}.json`),
+  // Node ESM needs the JSON import attribute; bundlers accept it too.
+  load: (locale, namespace) =>
+    import(`./locales/${locale}/${namespace ?? "index"}.json`, { with: { type: "json" } }),
 });
-const { IntlProvider, useTranslations } = createReactIntl(intl);
+const { IntlProvider, useTranslations, useLocale } = createReactIntl(intl);
 
 function Checkout() {
-  // Suspends until fr/checkout is merged into the "fr" catalog.
-  const t = useTranslations("checkout", intl.loadNamespace("checkout"));
+  // Load for the rendered locale. Under a controlled `locale` it can differ from intl.getLocale().
+  const [locale] = useLocale();
+  // Suspends until <locale>/checkout is merged into that locale's catalog.
+  const t = useTranslations("checkout", intl.loadNamespace("checkout", locale));
   return <button>{t("pay")}</button>;
 }
 
@@ -177,7 +196,7 @@ export const App = () => (
 );
 ```
 
-Create the promise outside render or cache it. A new promise on every render never settles from React's point of view.
+Create the promise outside render or cache it. A new promise on every render never settles from React's point of view. `intl.loadNamespace(namespace, locale)` already returns the same promise for the same pair, so calling it during render is safe.
 
 ## Without `createReactIntl`
 
@@ -213,41 +232,7 @@ Using any hook without a provider throws `[typedintl] Missing <IntlProvider>`.
 
 ### Register the instance once
 
-If the app has a single instance, augment the `Register` interface instead of passing generics. The unbound `useTranslations`, `T`, `useLocale` and `useOnLocaleChange` (and Next's `GetTranslationsFn`, `createErrorResolver` and `tiError`) then take their catalog, locales and syntax from it:
-
-```ts title="src/i18n.ts"
-import { createIntl } from "typedintl";
-
-const en = { greeting: "Hello {name}", auth: { title: "Sign in" } } as const;
-
-export const intl = createIntl({ defaultLocale: "en", locales: { en, fr: en } });
-
-declare module "typedintl" {
-  interface Register {
-    intl: typeof intl;
-  }
-}
-```
-
-```tsx title="src/title.tsx"
-import { T, useLocale, useTranslations } from "typedintl/providers/react";
-
-export function Title() {
-  const t = useTranslations();
-  const tAuth = useTranslations("auth");
-  const [locale, setLocale] = useLocale(); // locale: "en" | "fr"
-  return (
-    <>
-      <h1>{t("greeting", { name: "Ada" })}</h1>
-      <h2>{tAuth("title")}</h2>
-      <T id="greeting" params={{ name: "Ada" }} />
-      <button onClick={() => void setLocale(locale === "en" ? "fr" : "en")}>{locale}</button>
-    </>
-  );
-}
-```
-
-A misspelled key (`t("greting")`) or locale (`setLocale("de")`) is now a type error. Without the augmentation the unbound exports accept any key and locale, as before. Augmentation is global to the TypeScript program, so register at most one instance; use `createReactIntl` when an app has several.
+If the app has a single instance, augment the `Register` interface instead of passing generics. The unbound hooks and `T` then take their catalog, locales and syntax from it. See [Type safety](../guides/type-safety.md#registering-one-instance).
 
 ## Testing components
 

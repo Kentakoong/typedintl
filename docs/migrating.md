@@ -4,7 +4,7 @@ typedintl keeps the shapes you already know (a `t` function, dotted keys, ICU me
 
 Plan for any migration:
 
-1. Convert catalogs. `typedintl migrate` converts i18next and next-intl JSON to ICU, and can emit `as const` TypeScript modules (see [CLI](cli.md#typedintl-migrate)).
+1. Convert catalogs. `typedintl migrate` converts i18next and next-intl JSON to ICU, and can emit `as const` TypeScript modules (see [CLI](reference/cli.md#typedintl-migrate)).
 2. Create the instance and the bound provider and hooks.
 3. Replace call sites, then run `tsc` and `typedintl check`: the compiler finds missing keys and parameter mismatches, and the checker finds unused keys, hardcoded text and parity problems.
 
@@ -21,8 +21,8 @@ next-intl uses ICU messages, so keep your catalogs and use `icuSyntax`. The API 
 | `defineRouting({ locales, defaultLocale, localePrefix, pathnames })` | `prefixMode` and `pathnames` options of `createNextIntl`, or `defineLocalizedRoutes`. `localePrefix: "as-needed" \| "always" \| "never"` is `prefixMode`. |
 | `createNavigation(routing)`                                          | `Link`, `usePathname`, `useRouter` and `getPathname` come from `createNextIntl`.                                                                          |
 | `redirect`, `permanentRedirect` from navigation                      | Use Next's `redirect(getPathname({ href, locale }))`.                                                                                                     |
-| `createMiddleware(routing)`                                          | `detectLocaleDetails` plus a few lines of middleware ([Next.js](nextjs.md#2-middleware)). The `NEXT_LOCALE` cookie is `cookieName: "NEXT_LOCALE"`.        |
-| `<NextIntlClientProvider locale messages>`                           | A `"use client"` wrapper around the bound `IntlProvider` ([Next.js](nextjs.md#3-layout-pin-the-locale-and-mount-the-client-provider)).                    |
+| `createMiddleware(routing)`                                          | `detectLocaleDetails` plus a few lines of middleware ([Next.js](integrations/nextjs.md)). The `NEXT_LOCALE` cookie is `cookieName: "NEXT_LOCALE"`.        |
+| `<NextIntlClientProvider locale messages>`                           | A `"use client"` wrapper around the bound `IntlProvider` ([Next.js](integrations/nextjs.md)).                                                             |
 | `useTranslations("ns")` (client)                                     | `useTranslations("ns")`: same name, scoped and typed.                                                                                                     |
 | `await getTranslations("ns")` (server)                               | `await getTranslations("ns")`: same name; also `({ locale, namespace })`.                                                                                 |
 | `useLocale()` returns a string                                       | `useLocale()` returns `[locale, setLocale]`. `await getLocale()` on the server.                                                                           |
@@ -75,7 +75,7 @@ export const { useTranslations, getTranslations, Link } = createNextIntl({
   defaultLocale: "en",
   locales: { en, fr: undefined },
   syntax: icuSyntax,
-  load: (locale) => import(`./messages/${locale}.json`),
+  load: (locale) => import(`./messages/${locale}.json`, { with: { type: "json" } }),
 });
 ```
 

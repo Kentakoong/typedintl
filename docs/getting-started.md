@@ -1,6 +1,6 @@
 # Getting started
 
-This page covers installing typedintl, writing catalogs so TypeScript can check them, and what happens at runtime when something is missing.
+This page covers installing typedintl, writing a first catalog, calling `t()`, the one typing rule that matters (`as const`), and what happens at runtime when something is missing. For where catalog files live and how to split them, read [Organizing translations](guides/organizing-translations.md) next.
 
 ## Install
 
@@ -38,15 +38,16 @@ intl.t("greeting", { name: "Ada" }); // "Bonjour Ada"
 
 The options are:
 
-| Option           | Type                                        | Purpose                                                                            |
-| ---------------- | ------------------------------------------- | ---------------------------------------------------------------------------------- |
-| `defaultLocale`  | a key of `locales`                          | Initial locale and last step of the fallback chain. Its catalog types `t()`.       |
-| `locales`        | `Record<string, object \| undefined>`       | Every supported locale. Use `undefined` for locales that `load` fetches on demand. |
-| `fallbackLocale` | a key of `locales` (optional)               | Tried after the active locale and its BCP 47 parents, before `defaultLocale`.      |
-| `syntax`         | a `SyntaxAdapter` (default `simpleSyntax`)  | Message syntax. See [Message syntax](syntax.md).                                   |
-| `load`           | `(locale, namespace?) => catalog`           | Loads catalogs and namespaces lazily.                                              |
-| `onMissing`      | `(event) => void`                           | Called for every miss, fallback and format error.                                  |
-| `missing`        | `"key"` \| `"empty"` \| `(event) => string` | What `t()` returns when no locale can produce the message. Default `"key"`.        |
+| Option           | Type                                        | Purpose                                                                                                                                              |
+| ---------------- | ------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `defaultLocale`  | a key of `locales`                          | Initial locale and last step of the fallback chain. Its catalog types `t()`.                                                                         |
+| `locales`        | `Record<string, object \| undefined>`       | Every supported locale. Use `undefined` for locales that `load` fetches on demand.                                                                   |
+| `locale`         | a key of `locales` (optional)               | Initial active locale, when it differs from `defaultLocale` (for example one instance per request). Missing keys still fall back to `defaultLocale`. |
+| `fallbackLocale` | a key of `locales` (optional)               | Tried after the active locale and its BCP 47 parents, before `defaultLocale`.                                                                        |
+| `syntax`         | a `SyntaxAdapter` (default `simpleSyntax`)  | Message syntax. See [Message syntax](guides/message-syntax.md).                                                                                      |
+| `load`           | `(locale, namespace?) => catalog`           | Loads catalogs and namespaces lazily.                                                                                                                |
+| `onMissing`      | `(event) => void`                           | Called for every miss, fallback and format error.                                                                                                    |
+| `missing`        | `"key"` \| `"empty"` \| `(event) => string` | What `t()` returns when no locale can produce the message. Default `"key"`.                                                                          |
 
 The instance exposes `t`, `getLocale()`, `setLocale()`, `preloadLocale()`, `loadNamespace()`, `has(key)`, `getSnapshot()` and `subscribe()`. `getLocale`, `has`, `getSnapshot` and `subscribe` are bound functions, so you can pass them around detached (for example to `useSyncExternalStore`).
 
@@ -73,7 +74,7 @@ strictIntl.t("greeting", { nope: 1 });
 strictIntl.t("greeting");
 ```
 
-If your catalogs live in JSON files, import them with `resolveJsonModule`. JSON imports are widened to `string`, so for parameter checking declare the catalog in a `.ts` file with `as const` (the CLI can convert JSON to a `.ts` module: `typedintl migrate --from json --to ts`).
+If your catalogs live in JSON files, JSON imports are widened to `string` by TypeScript, so keys are checked but parameters are not. Declare the catalog in a `.ts` file with `as const` for parameter checking, or let `typedintl check` verify call-site params. See [JSON or TypeScript catalogs](guides/organizing-translations.md#json-or-typescript-catalogs).
 
 ### Type every other locale with `LocaleShape`
 
@@ -102,29 +103,7 @@ export const de: LocaleShape<typeof en> = {
 };
 ```
 
-`LocaleShape` widens each string to `string` (translations are free to differ in text) but keeps the keys and the tuple lengths. It does not check that a translation uses the same placeholders as the default locale. That is the job of `typedintl check` (the `icu-parity` rule), see [CLI](cli.md).
-
-### Locale parity
-
-Parity means every locale has the same keys. typedintl gives you two layers:
-
-1. `LocaleShape<typeof en>` catches missing and extra keys at compile time.
-2. `typedintl check` catches missing and extra keys in JSON catalogs, and placeholder, tag and plural-category mismatches in ICU messages, in CI.
-
-Arrays are the one place where lengths may legitimately differ. Wrap such an array with `variableList` and the shape allows any length:
-
-```ts
-import { variableList, type LocaleShape } from "typedintl";
-
-const en = { tips: variableList(["Save often", "Use shortcuts"]) } as const;
-type Shape = LocaleShape<typeof en>;
-
-export const fr: Shape = { tips: ["Enregistrez souvent", "Utilisez les raccourcis", "Respirez"] };
-```
-
-### Nesting limit
-
-Path and selector types expand up to 8 levels of nesting. A string at the eighth segment is fine, an object below it is not typed. See [Troubleshooting](troubleshooting.md#nesting-deeper-than-8-levels-is-not-typed).
+`LocaleShape` widens each string to `string` (translations are free to differ in text) but keeps the keys and the tuple lengths. Use `variableList` for arrays whose length may differ per locale (see [Organizing translations](guides/organizing-translations.md#keeping-locales-in-parity)). It does not check that a translation uses the same placeholders as the default locale. That is the job of `typedintl check` (the `icu-parity` rule), see [CLI](reference/cli.md).
 
 ## Calling `t`
 
@@ -169,67 +148,22 @@ A param the message does not use is rejected with a readable error: `intl.t("hom
 
 `t()` returns a `LocalizedString`: a `string` that is branded at the type level, so APIs can require translated text and refuse raw strings.
 
-## Compose catalogs
-
-`composeCatalogs` deep-merges catalog fragments left to right and keeps a precise merged type. Later fragments win, arrays are replaced rather than concatenated, and the keys `__proto__`, `constructor` and `prototype` are dropped.
-
-```ts
-import { composeCatalogs, createIntl } from "typedintl";
-
-const common = { actions: { save: "Save", cancel: "Cancel" } } as const;
-const checkout = { checkout: { title: "Checkout", pay: "Pay now" } } as const;
-
-const en = composeCatalogs(common, checkout);
-const intl = createIntl({ defaultLocale: "en", locales: { en } });
-
-intl.t("checkout.pay");
-intl.t("actions.save");
-```
-
-## Load catalogs lazily
-
-Put `undefined` in `locales` for a locale and give `load` a function. The catalog is fetched the first time that locale is activated or preloaded. The default locale must have an inline catalog, because it types `t()` and ends every fallback chain.
-
-```ts
-import { createIntl } from "typedintl";
-
-const en = { greeting: "Hello", checkout: { pay: "Pay now" } } as const;
-
-const intl = createIntl({
-  defaultLocale: "en",
-  locales: { en, fr: undefined, de: undefined },
-  load: (locale, namespace) =>
-    import(`./locales/${locale}${namespace ? `/${namespace}` : ""}.json`),
-});
-
-await intl.preloadLocale("fr"); // fetch without activating
-await intl.setLocale("fr"); // fetch if needed, then activate
-await intl.loadNamespace("checkout", "fr"); // merge ./locales/fr/checkout.json at "checkout"
-```
-
-Details worth knowing:
-
-- Concurrent loads of the same locale or namespace share one request.
-- If you call `setLocale` twice quickly, the later call wins even if the earlier load finishes last.
-- A failed load rejects the promise and is not cached, so a later call retries.
-- `load` may return an ES module namespace object. Its `default` export is used.
-- `getSnapshot()` increases on every locale switch and every catalog or namespace load, which is what `useSyncExternalStore` needs.
-
 ## Defaults at a glance
 
-| Situation                                                     | What happens                                                                                                                     |
-| ------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
-| A key is missing from every locale in the chain               | `t()` returns the key itself (`missing: "key"`) and calls `onMissing({ locale, key })`.                                          |
-| `missing: "empty"`                                            | `t()` returns `""`.                                                                                                              |
-| `missing: (event) => string`                                  | `t()` returns whatever the function returns.                                                                                     |
-| `t.list()` or `t.map()` finds nothing                         | Returns `[]` or `{}` regardless of `missing`.                                                                                    |
-| The key is found only in a fallback locale                    | The fallback message is returned and `onMissing` is called with `fallbackLocale` set.                                            |
-| The fallback chain                                            | Active locale, then its BCP 47 parents that exist in `locales` (`fr-CA` then `fr`), then `fallbackLocale`, then `defaultLocale`. |
-| A syntax adapter throws while formatting                      | `t()` does not throw. `onMissing` gets `reason: "format-error"` and the next locale in the chain is tried.                       |
-| `setLocale("xx")` for a locale not in `locales`               | Rejects with `[typedintl] Unknown locale "xx"`. The active locale is unchanged.                                                  |
-| `setLocale` for a locale without a catalog and without `load` | Same rejection.                                                                                                                  |
-| `onMissing` itself throws                                     | The error propagates out of `t()`. Keep the callback safe.                                                                       |
-| `has(key)`                                                    | Checks the chain for a string at `key`. It does not format and does not call `onMissing`.                                        |
+| Situation                                                     | What happens                                                                                                                         |
+| ------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| A key is missing from every locale in the chain               | `t()` returns the key itself (`missing: "key"`) and calls `onMissing({ locale, key })`.                                              |
+| `missing: "empty"`                                            | `t()` returns `""`.                                                                                                                  |
+| `missing: (event) => string`                                  | `t()` returns whatever the function returns.                                                                                         |
+| `t.list()` or `t.map()` finds nothing                         | Returns `[]` or `{}` regardless of `missing`.                                                                                        |
+| The key is found only in a fallback locale                    | The fallback message is returned and `onMissing` is called with `fallbackLocale` set.                                                |
+| The fallback chain                                            | Active locale, then its BCP 47 parents that exist in `locales` (`fr-CA` then `fr`), then `fallbackLocale`, then `defaultLocale`.     |
+| A syntax adapter throws while formatting                      | `t()` does not throw. `onMissing` gets `reason: "format-error"` and the next locale in the chain is tried.                           |
+| A syntax adapter throws while picking a key                   | Same as a format error. For example, `i18nextSyntax` with a non-BCP 47 locale key such as `en_US`, which `Intl.PluralRules` rejects. |
+| `setLocale("xx")` for a locale not in `locales`               | Rejects with `[typedintl] Unknown locale "xx"`. The active locale is unchanged.                                                      |
+| `setLocale` for a locale without a catalog and without `load` | Same rejection.                                                                                                                      |
+| `onMissing` itself throws                                     | The error propagates out of `t()`. Keep the callback safe.                                                                           |
+| `has(key)`                                                    | Checks the chain for a string at `key`. It does not format and does not call `onMissing`.                                            |
 
 `t()` never throws on bad data. The one exception is a throwing `onMissing` or `missing` callback.
 
@@ -273,28 +207,15 @@ intl.t("nope");
 console.log(intl.missing.length); // 1: the "nope" lookup was recorded
 ```
 
-## Register the instance (optional)
-
-`intl.t` is always typed. Exports that are not bound to an instance, such as the React hooks from `typedintl/providers/react`, accept any key unless you pass the catalog as a generic. If your app has one instance, register it once and they pick up its catalog, locales and syntax:
-
-```ts title="src/i18n.ts"
-import { createIntl } from "typedintl";
-
-const en = { greeting: "Hello {name}" } as const;
-
-export const intl = createIntl({ defaultLocale: "en", locales: { en } });
-
-declare module "typedintl" {
-  interface Register {
-    intl: typeof intl;
-  }
-}
-```
-
-See [React](react.md#register-the-instance-once) for what the registration types.
+See [Testing](guides/testing.md) for components, missing-key assertions and snapshots.
 
 ## Next steps
 
-- [Message syntax](syntax.md) for ICU plurals, i18next compatibility and rich text
-- [React](react.md) or [Next.js](nextjs.md) for providers and hooks
-- [CLI](cli.md) to check catalogs in CI
+- [Organizing translations](guides/organizing-translations.md): file layout, nesting depth, namespaces, lazy loading
+- [Message syntax](guides/message-syntax.md): ICU plurals, i18next compatibility, rich text
+- [Type safety](guides/type-safety.md): exact params, `Register`, reading type errors
+- [Formatting](guides/formatting.md) and [Testing](guides/testing.md)
+- [Integrations](README.md#integrations): React, Next.js, TanStack Start, Node servers, forms, API errors
+- [Reference](README.md#reference): every entry point, option and default
+- [CLI](reference/cli.md) and [CI](tooling/ci.md) to check catalogs on every pull request
+- [FAQ](faq.md) and [Troubleshooting](troubleshooting.md)
