@@ -1,13 +1,22 @@
 import { isFn, isObj } from "@typedintl/shared";
 import { createElement, type ReactNode } from "react";
+import type { ErrorBindingLike } from "../../core/define-types.js";
+import type { SyntaxAdapter } from "../../core/index.js";
+import type { ErrorRegistry } from "../../errors/registry/types.js";
 import type {
   DefineLocalizedRoutesConfig,
   LocalizedRouteHelpers,
   LocalizedRoutes,
   PathnameEntry,
 } from "../../seo/index.js";
-import { isDevelopment } from "../react/internal.js";
-import type { LocalizedLinkProps, NextNavigationAdapter } from "./types.js";
+import {
+  isDevelopment,
+  retypeAtBoundary,
+  toReactTranslationFn,
+  type ErasedIntl,
+  type ErasedReactTranslationFn,
+} from "../react/internal.js";
+import type { LocalizedLinkProps, NextIntlConfig, NextNavigationAdapter } from "./types.js";
 
 const EXTERNAL_HREF_RE = /^(?:[a-z][a-z\d+.-]*:|\/\/)/iu;
 const URL_SCHEME_RE = /^[a-z][a-z\d+.-]*$/u;
@@ -140,4 +149,81 @@ export function renderLocalizedLink<TLocale extends string>(
     });
   }
   return createElement("a", { ...anchorProps, href: resolvedHref });
+}
+
+/** Same well-known symbol as `core/define.ts`: the `createIntl` options of a `defineI18n` result. */
+const I18N_SETUP = Symbol.for("typedintl.i18nSetup");
+
+/** `createNextIntl` config with its generics erased. */
+export type ErasedNextIntlConfig = NextIntlConfig<
+  Record<string, object | undefined>,
+  string,
+  SyntaxAdapter
+>;
+
+/**
+ * Normalize the two `createNextIntl` call forms: a config object, or a `defineI18n` result plus
+ * routing options (its catalogs, `load`, syntax and fallbacks become the config).
+ */
+export function toNextIntlConfig(
+  input: unknown,
+  options: object | undefined,
+): ErasedNextIntlConfig {
+  const setup: unknown = isObj(input) ? Reflect.get(input, I18N_SETUP) : undefined;
+  // The two overloads type both forms; `setup` is the createIntl options defineI18n stored.
+  return retypeAtBoundary<ErasedNextIntlConfig>(isObj(setup) ? { ...setup, ...options } : input);
+}
+
+/** Same well-known symbol as `core/define.ts`: the `errors` binding of a `defineI18n` result. */
+const ERROR_BINDING = Symbol.for("typedintl.errorBinding");
+
+const isErrorBinding = (value: unknown): value is ErrorBindingLike =>
+  isObj(value) && isObj(value["registry"]) && isFn(value["create"]);
+
+/** The `errors` binding of a `defineI18n` result passed to `createNextIntl`, if any. */
+export function errorBindingOf(input: unknown): ErrorBindingLike | undefined {
+  const binding: unknown = isObj(input) ? Reflect.get(input, ERROR_BINDING) : undefined;
+  return isErrorBinding(binding) ? binding : undefined;
+}
+
+export type { ErrorBindingLike, ErrorRegistry };
+
+/** The instance for a requested locale (`undefined`: the active or request locale), loaded. */
+export type IntlFor = (requested: string | undefined) => Promise<ErasedIntl>;
+
+type TranslationsArg =
+  | string
+  | { readonly locale?: string | undefined; readonly namespace?: string | undefined };
+
+/** `getTranslations` for both entries: the instance from `intlFor`, scoped to the namespace. */
+export const createGetTranslations =
+  (intlFor: IntlFor) =>
+  async (arg?: TranslationsArg): Promise<ErasedReactTranslationFn> => {
+    const options = typeof arg === "object" ? arg : undefined;
+    const namespace = typeof arg === "string" ? arg : options?.namespace;
+    const intl = await intlFor(options?.locale);
+    return toReactTranslationFn(
+      namespace !== undefined && namespace.length > 0 ? intl.t.scope(namespace) : intl.t,
+    );
+  };
+
+/**
+ * `getErrorClient` and `useErrorClient` for an `errors` binding (nothing without one).
+ *
+ * @param binding - The binding of the `defineI18n` result.
+ * @param intlFor - Instance resolver of the entry.
+ * @param useErrorClient - The entry's hook (the server one throws).
+ * @returns The members to spread into the `createNextIntl` result.
+ */
+export function createErrorClients(
+  binding: ErrorBindingLike | undefined,
+  intlFor: IntlFor,
+  useErrorClient: (binding: ErrorBindingLike) => unknown,
+): object {
+  if (binding === undefined) return {};
+  return {
+    getErrorClient: async (options?: { readonly locale?: string | undefined }) =>
+      binding.create(await intlFor(options?.locale)),
+    useErrorClient: () => useErrorClient(binding),
+  };
 }

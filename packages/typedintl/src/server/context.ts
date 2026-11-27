@@ -187,7 +187,12 @@ const SAME_SITE_MAP = {
   None: "none",
 } as const;
 
-function serializeCookie(name: string, value: string, options: SetLocaleCookieOptions): string {
+/** Locale `Set-Cookie` value (internal: shared with the framework presets). */
+export function serializeCookie(
+  name: string,
+  value: string,
+  options: SetLocaleCookieOptions,
+): string {
   return stringifySetCookie({
     name,
     value,

@@ -139,17 +139,37 @@ function evalObject(
   return { kind: "object", value: map, ...loc };
 }
 
+/** Library helpers that return their (curried) argument unchanged: `errorMessages(registry)({...})`. */
+const CURRIED_IDENTITY_HELPERS: ReadonlySet<string> = new Set(["errorMessages"]);
+/** Library helpers that return their first argument unchanged. */
+const IDENTITY_HELPERS: ReadonlySet<string> = new Set(["variableList"]);
+
+function evalFirstArgument(
+  node: Extract<Expression, { type: "CallExpression" }>,
+  env: EvalEnv,
+): ParsedValueNode | undefined {
+  const first = node.arguments[0];
+  return first && first.type !== "SpreadElement" ? evalAstExpression(first, env) : undefined;
+}
+
+/** `errorMessages(registry)`, inline or bound to a local (`const check = errorMessages(r)`). */
+function isCurriedIdentityCall(callee: Expression, env: EvalEnv): boolean {
+  const bound = callee.type === "Identifier" ? env.vars.get(callee.name) : undefined;
+  const call = bound === undefined ? callee : unwrapExpression(bound);
+  if (call.type !== "CallExpression") return false;
+  const factory = unwrapExpression(call.callee);
+  return factory.type === "Identifier" && CURRIED_IDENTITY_HELPERS.has(factory.name);
+}
+
 function evalCall(
   node: Extract<Expression, { type: "CallExpression" }>,
   env: EvalEnv,
   loc: { line: number; column: number },
 ): ParsedValueNode | undefined {
   const callee = unwrapExpression(node.callee);
+  if (isCurriedIdentityCall(callee, env)) return evalFirstArgument(node, env);
   if (callee.type !== "Identifier") return undefined;
-  if (callee.name === "variableList") {
-    const first = node.arguments[0];
-    return first && first.type !== "SpreadElement" ? evalAstExpression(first, env) : undefined;
-  }
+  if (IDENTITY_HELPERS.has(callee.name)) return evalFirstArgument(node, env);
   if (callee.name !== "composeCatalogs") return undefined;
   const merged = new Map<string, ParsedValueNode>();
   for (const arg of node.arguments) {

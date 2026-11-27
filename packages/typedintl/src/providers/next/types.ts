@@ -9,6 +9,8 @@ import type {
   ScopePaths,
   SyntaxAdapter,
 } from "../../core/index.js";
+import type { ErrorClient } from "../../errors/client-types.js";
+import type { ErrorRegistry } from "../../errors/registry/types.js";
 import type {
   LocalizedRouteHelpers,
   LocalizedRoutes,
@@ -190,6 +192,60 @@ export interface NextIntlConfig<
   /** Next.js primitives for `Link`, `usePathname`, and `useRouter`. */
   readonly navigation?: NextNavigationAdapter<keyof TLocales & string> | undefined;
 }
+
+/**
+ * A `defineI18n` result (from `"typedintl"` or `"typedintl/providers/react"`) passed to
+ * `createNextIntl(i18n, options)`: its catalogs, loaders, syntax and locales are reused.
+ */
+export interface NextI18nSource<
+  TCatalog,
+  TLocale extends string,
+  TSyntaxId extends string,
+  TRegistry extends ErrorRegistry = never,
+> {
+  /** The intl instance; its types carry the catalog, locales and syntax. */
+  readonly intl: IntlInstance<TCatalog, TLocale, TSyntaxId>;
+  /** Supported locales. */
+  readonly locales: readonly TLocale[];
+  /** Error client of a `defineI18n({ errors })` result; its binding is carried over. */
+  readonly errors?: ErrorClient<TRegistry> | undefined;
+}
+
+/**
+ * `getErrorClient` and `useErrorClient` when the `defineI18n` result passed to `createNextIntl`
+ * has an `errors` binding, else `unknown`.
+ */
+export type NextErrorsPart<TRegistry, TLocale extends string> = [TRegistry] extends [never]
+  ? unknown
+  : TRegistry extends ErrorRegistry
+    ? {
+        /**
+         * Error client in the request locale (server) or the client instance's locale (client),
+         * or in an explicit `locale`; its catalog is loaded first. For Server Components,
+         * route handlers and server actions.
+         */
+        readonly getErrorClient: (options?: {
+          readonly locale?: TLocale | undefined;
+        }) => Promise<ErrorClient<TRegistry>>;
+        /**
+         * Client-only: the error client of the nearest `IntlProvider`'s locale, recreated when the
+         * locale changes (throws on the server; use `getErrorClient()` there).
+         */
+        readonly useErrorClient: () => ErrorClient<TRegistry>;
+      }
+    : unknown;
+
+/** Routing and locale options of `createNextIntl(i18n, options)`. */
+export type NextIntlOptions<
+  TLocale extends string,
+  TPathnames extends Record<string, PathnameEntry<TLocale>> = Record<
+    string,
+    PathnameEntry<TLocale>
+  >,
+> = Pick<
+  NextIntlConfig<Record<TLocale, object | undefined>, TLocale, SyntaxAdapter, TPathnames>,
+  "routes" | "prefixMode" | "pathnames" | "getRootParamLocale" | "resolveLocale" | "navigation"
+>;
 
 /** What `createNextIntl` returns; the same shape on the client and the server. */
 export interface NextIntlInstance<

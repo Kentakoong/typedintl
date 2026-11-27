@@ -27,10 +27,13 @@ Usage:
   typedintl migrate --from <i18next|next-intl|json> [--to <icu|ts>] [options]
   typedintl export --format <json|po|xliff> --in <file> [--locale <loc>] [--out <file>]
   typedintl import --format <json|po|xliff> --in <file> [--out <file>] [--flat]
+  typedintl gen errors --lang <ts|json> --registry <file> [--out <file>] [--public]
 
 Global options:
-  -v, --version   Print CLI version
-  -h, --help      Print help
+  -v, --version          Print CLI version
+  -h, --help             Print help
+  --allow-outside-root   Load a config or errors.registry module that resolves outside the
+                         workspace (or project) root (the CLI imports and runs those modules)
 `;
 
 const CHECK_HELP = `Usage: typedintl check [options]
@@ -38,7 +41,7 @@ const CHECK_HELP = `Usage: typedintl check [options]
 Validate catalogs and source code (missing/unused keys, ICU syntax, parity, hardcoded text).
 
 Options:
-  -c, --config <file>       Config file (default: typedintl.config.json or .typedintlrc.json)
+  -c, --config <file>       Config file (default: typedintl.config.{ts,mts,json} or .typedintlrc.json)
   -f, --format <format>     Output format: pretty | json | github | sarif (default: pretty)
       --cwd <dir>           Project root (default: current directory)
       --default-locale <l>  Override the default locale from config
@@ -57,7 +60,7 @@ const COMPILE_HELP = `Usage: typedintl compile [options]
 Precompile ICU messages for typedintl/syntax/icu/runtime (keeps the ICU parser out of bundles).
 
 Options:
-  -c, --config <file>       Config file (default: typedintl.config.json or .typedintlrc.json)
+  -c, --config <file>       Config file (default: typedintl.config.{ts,mts,json} or .typedintlrc.json)
   -o, --out <file>          Output module: .ts | .mts | .cts | .js | .mjs (default: config
                             "compileOut", else src/i18n/icu.compiled.ts)
       --check               Do not write; exit 1 when the output is missing or stale (for CI)
@@ -121,12 +124,33 @@ Example:
   typedintl import --format po --in fr.po --out locales/fr.json
 `;
 
+const GEN_HELP = `Usage: typedintl gen errors --lang <ts|json> --registry <file> [options]
+
+Project an error registry (typedintl/errors-registry@1). The registry is validated first.
+
+Options:
+      --lang <lang>         ts: an "as const" data module wrapped in defineErrors (for JSON-first
+                            projects); json: the canonical sorted projection (required)
+      --registry <file>     Registry: .json, or a module exporting a defineErrors registry (required)
+      --out <file>          Write to a file instead of stdout
+      --public              Strip descriptions, owners, extensions and internal codes
+      --name <identifier>   Constant name for --lang ts (default: apiErrors)
+      --export <name>       Export to read from a module registry (default: the first registry)
+      --cwd <dir>           Project root (default: current directory)
+  -h, --help                Print this help
+
+Example:
+  typedintl gen errors --lang ts --registry errors.registry.json --out src/errors.registry.ts
+  typedintl gen errors --lang json --public --registry src/contract/errors.ts --out public/errors.registry.json
+`;
+
 const COMMAND_HELP: Readonly<Record<string, string>> = {
   check: CHECK_HELP,
   compile: COMPILE_HELP,
   migrate: MIGRATE_HELP,
   export: EXPORT_HELP,
   import: IMPORT_HELP,
+  gen: GEN_HELP,
 };
 
 const ERROR_PREFIX = "[typedintl]";
@@ -145,6 +169,10 @@ function isMigrateSource(value: string | undefined): value is MigrateSource {
 
 function isMigrateTarget(value: string | undefined): value is MigrateTarget {
   return value === "icu" || value === "ts";
+}
+
+function isGenErrorsLang(value: string | undefined): value is "ts" | "json" {
+  return value === "ts" || value === "json";
 }
 
 function isTmsFormat(value: string | undefined): value is TmsFormat {
@@ -233,7 +261,15 @@ async function runCheck(ctx: CommandContext): Promise<number> {
   const result = await checkProject(sources, merged, { onDebug });
   // SARIF needs a location for every result; project-level findings point at the config file.
   const configFile =
-    values.config ?? (await sources.listFiles(["typedintl.config.json", ".typedintlrc.json"]))[0];
+    values.config ??
+    (
+      await sources.listFiles([
+        "typedintl.config.ts",
+        "typedintl.config.mts",
+        "typedintl.config.json",
+        ".typedintlrc.json",
+      ])
+    )[0];
   const rendered = formatDiagnostics(result, format, {
     fallbackFile: configFile ?? "package.json",
   });
@@ -433,16 +469,68 @@ async function runImport(ctx: CommandContext): Promise<number> {
   return 0;
 }
 
+async function runGen(ctx: CommandContext): Promise<number> {
+  const { values, positionals } = withArgsErrors("gen", () =>
+    parseArgs({
+      args: [...ctx.args],
+      options: {
+        lang: { type: "string" },
+        registry: { type: "string" },
+        out: { type: "string" },
+        public: { type: "boolean", default: false },
+        name: { type: "string" },
+        export: { type: "string" },
+        cwd: { type: "string" },
+      },
+      allowPositionals: true,
+    }),
+  );
+  if (positionals[0] !== "errors") {
+    return ctx.fail('Unknown generator. Expected: "typedintl gen errors".');
+  }
+  if (!isGenErrorsLang(values.lang))
+    return ctx.fail('Missing or invalid --lang. Expected: "ts" | "json".');
+  if (values.registry === undefined || values.registry.length === 0) {
+    return ctx.fail("Missing required --registry <file> argument.");
+  }
+  const sources = ctx.getProvider(values.cwd);
+  // Loaded on demand so other commands never import typedintl/errors.
+  const { generateErrors } = await import("./gen-errors.js");
+  const result = await generateErrors(sources, {
+    lang: values.lang,
+    registry: values.registry,
+    public: values.public,
+    name: values.name,
+    exportName: values.export,
+  });
+  if (result.issues.length > 0) {
+    const lines = result.issues.map(
+      (issue) => `${ERROR_PREFIX} ${values.registry}: ${issue.path}: ${issue.message}`,
+    );
+    ctx.io.stderr(lines.join("\n"));
+    return 1;
+  }
+  await emitOutput(ctx, sources, values.out, result.content);
+  if (values.out !== undefined && values.out.length > 0) {
+    ctx.io.stdout(`Generated ${values.out} (${result.codes} codes, --lang ${values.lang})`);
+  }
+  return 0;
+}
+
+/** Global flag letting config and registry modules resolve outside the project root. */
+const ALLOW_OUTSIDE_ROOT = "--allow-outside-root";
+
 const COMMAND_RUNNERS: Readonly<Record<string, (ctx: CommandContext) => Promise<number>>> = {
   check: runCheck,
   compile: runCompile,
   migrate: runMigrate,
   export: runExport,
   import: runImport,
+  gen: runGen,
 };
 
 /**
- * Run a `typedintl` CLI command (`check`, `compile`, `migrate`, `export`, `import`) in-process.
+ * Run a `typedintl` CLI command (`check`, `compile`, `migrate`, `export`, `import`, `gen`) in-process.
  *
  * @param argv - Arguments after the binary name, e.g. `["check", "--format", "json"]`.
  * @param io - Output sinks and provider factory; defaults to `process.stdout` / `stderr` and disk.
@@ -469,7 +557,9 @@ export async function runCli(argv: readonly string[], io: CliIo = DEFAULT_IO): P
     return 0;
   }
 
-  const [command, ...rest] = argv;
+  const [command, ...flags] = argv;
+  const allowOutsideRoot = flags.includes(ALLOW_OUTSIDE_ROOT);
+  const rest = flags.filter((arg) => arg !== ALLOW_OUTSIDE_ROOT);
   if (rest.includes("--help") || rest.includes("-h")) {
     io.stdout(COMMAND_HELP[String(command)] ?? HELP_TEXT);
     return 0;
@@ -488,7 +578,8 @@ export async function runCli(argv: readonly string[], io: CliIo = DEFAULT_IO): P
     io.stderr(`${ERROR_PREFIX} warning: ${message}`);
   };
   const getProvider =
-    io.createProvider ?? ((cwd?: string) => createDiskSourceProvider(cwd, { onWarning }));
+    io.createProvider ??
+    ((cwd?: string) => createDiskSourceProvider(cwd, { onWarning, allowOutsideRoot }));
   const runner = Object.hasOwn(COMMAND_RUNNERS, String(command))
     ? COMMAND_RUNNERS[String(command)]
     : undefined;
