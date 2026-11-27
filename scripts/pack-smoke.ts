@@ -27,6 +27,14 @@ function run(invocation: Invocation, args: readonly string[], cwd: string): stri
 const NODE: Invocation = { file: process.execPath, args: [] };
 
 /**
+ * A `file:` dependency spec with forward slashes: pnpm accepts them on every platform, and they
+ * avoid Windows backslashes being read as escape sequences in YAML or JSON.
+ */
+function fileSpec(tarballPath: string): string {
+  return `file:${tarballPath.replaceAll("\\", "/")}`;
+}
+
+/**
  * pnpm sets `npm_execpath` for scripts it runs: a JS entry (run it with node) or, for the
  * standalone build, the pnpm executable itself.
  */
@@ -111,8 +119,8 @@ function installFixture(appDir: string, tarballs: PackedTarballs): void {
         name: "typedintl-pack-smoke-consumer",
         private: true,
         type: "module",
-        dependencies: { typedintl: `file:${tarballs.typedintlTarball}` },
-        devDependencies: { "@typedintl/cli": `file:${tarballs.cliTarball}` },
+        dependencies: { typedintl: fileSpec(tarballs.typedintlTarball) },
+        devDependencies: { "@typedintl/cli": fileSpec(tarballs.cliTarball) },
       },
       null,
       2,
@@ -120,7 +128,7 @@ function installFixture(appDir: string, tarballs: PackedTarballs): void {
   );
   writeFileSync(
     join(appDir, "pnpm-workspace.yaml"),
-    `overrides:\n  typedintl: "file:${tarballs.typedintlTarball}"\n`,
+    `overrides:\n  typedintl: ${JSON.stringify(fileSpec(tarballs.typedintlTarball))}\n`,
   );
   run(PNPM, ["install", "--no-lockfile"], appDir);
 }
@@ -221,7 +229,7 @@ async function checkBundles(appDir: string): Promise<void> {
     const text = result.outputFiles?.[0]?.text ?? "";
     const inputs = Object.keys(result.metafile?.inputs ?? {});
     for (const forbidden of check.forbidInputs ?? []) {
-      if (inputs.some((input) => input.includes(forbidden))) {
+      if (inputs.some((input) => input.replaceAll("\\", "/").includes(forbidden))) {
         throw new Error(
           `[typedintl] pack-smoke: Unexpected module '${forbidden}' bundled in '${check.label}'`,
         );
