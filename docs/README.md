@@ -1,0 +1,66 @@
+# typedintl documentation
+
+typedintl is a type-safe i18n library for TypeScript with no code generation: your catalogs are plain objects and TypeScript infers every key and parameter from them. These docs are for developers adding typedintl to an application (React, Next.js, TanStack Start or a Node server) and for teams that keep translations in files and work with translators.
+
+New here? Read [Getting started](getting-started.md), then the guide for the thing you are building. Coming from another library? Start with [Migrating](migrating.md).
+
+## Getting started
+
+- [Getting started](getting-started.md): install, first catalog, first `t()`, the `as const` rule and the runtime defaults
+
+## Guides
+
+- [Organizing translations](guides/organizing-translations.md): file layouts, JSON versus TypeScript catalogs, nesting depth, key naming, plurals, namespaces, `composeCatalogs`, locale parity, lazy loading, dynamic keys, TMS workflow, ICU precompilation
+- [Message syntax](guides/message-syntax.md): simple, ICU and i18next syntax, parameter inference, plurals per locale, rich text
+- [Type safety](guides/type-safety.md): exact params, `Register`, typed routes, `msg` descriptors, reading type errors
+- [Formatting](guides/formatting.md): dates, numbers, currency, relative time, lists, plurals per locale and rich text
+- [Locale detection and routing](guides/locale-detection-and-routing.md): detecting the locale, cookies and `Vary`, localized routes, `hreflang`, sitemaps
+- [Testing](guides/testing.md): `createTestIntl`, components with providers, missing-key assertions, snapshots, the CLI in CI
+
+## Integrations
+
+Frameworks:
+
+- [React](integrations/react.md): `createReactIntl`, hooks, `T`, Suspense (framework independent)
+- [React with Vite](integrations/react-vite.md): a client-rendered SPA
+- [Next.js](integrations/nextjs.md): the App Router with server and client components, a proxy, localized `Link`, and routing without a locale prefix
+- [TanStack Start](integrations/tanstack-start.md): SSR, server functions and routing
+- [Node servers](integrations/node-servers.md): Hono, Express and plain Node
+
+Libraries and protocols:
+
+- [Forms](integrations/forms.md): React Hook Form, TanStack Form, Conform, Zod and Valibot
+- [API errors](integrations/api-errors.md): RFC 9457, tRPC, GraphQL, gRPC-Web and the message-key convention
+
+## Reference
+
+One page per entry point: signatures, option tables with defaults and short examples.
+
+| Import                                                   | Page                                                                                                          |
+| -------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| `typedintl`                                              | [Core](reference/typedintl.md): `createIntl`, `IntlInstance`, `t`, `msg`, `composeCatalogs`, `createTestIntl` |
+| `typedintl/intl`                                         | [Formatters](reference/intl.md)                                                                               |
+| `typedintl/server`                                       | [Server](reference/server.md): locale detection, request scope, `Vary`                                        |
+| `typedintl/seo`                                          | [SEO](reference/seo.md): localized routes, `hreflang`, sitemaps, `lang` and `dir`                             |
+| `typedintl/syntax/icu`, `.../icu/runtime`, `.../i18next` | [Syntaxes](reference/syntax.md)                                                                               |
+| `typedintl/providers/react`                              | [React](reference/react.md)                                                                                   |
+| `typedintl/providers/next`                               | [Next.js](reference/next.md): client and server entries                                                       |
+| `typedintl/errors`                                       | [Errors](reference/errors.md)                                                                                 |
+| `typedintl/forms`                                        | [Forms](reference/forms.md)                                                                                   |
+| `@typedintl/cli`                                         | [CLI](reference/cli.md): commands, flags, config schema, rules, exit codes                                    |
+
+## Tooling
+
+- [CI](tooling/ci.md): running the checker in CI, SARIF and `compile --check`
+- [CLI reference](reference/cli.md): `check`, `compile`, `migrate`, `export`, `import`
+
+## Examples
+
+Runnable apps live in the repository's `examples/` folder: `nextjs-app-router`, `tanstack-start`, `react-vite` and `node-hono`. See the [repository README](../README.md#examples). The integration guides above are generated from them, so every snippet is type-checked.
+
+## Help and background
+
+- [FAQ](faq.md): why `as const`, JSON versus TypeScript, bundle size, SSR, comparisons with other libraries
+- [Troubleshooting](troubleshooting.md): limits, runtime messages, slow type-checking, module setup
+- [Migrating](migrating.md): from next-intl, i18next and react-i18next, react-intl
+- Decision records: [no codegen](adr/0001-no-codegen-types-from-as-const-catalogs.md), [bundled shared package](adr/0002-bundle-shared-internal-package.md), [in-house locale matcher](adr/0003-in-house-locale-matcher.md), [a missing key returns the key](adr/0004-missing-key-returns-the-key.md), [ESM only, Node 22](adr/0005-esm-only-node-22.md), [errors and forms as subpaths](adr/0006-keep-errors-and-forms-as-subpaths.md)

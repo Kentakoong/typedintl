@@ -12,7 +12,7 @@ error TS2769: No overload matches this call.
 - **No codegen.** No `.d.ts` generation, no build plugin, no watch process. Types come from your catalog objects.
 - **Pluggable message syntax.** Simple `{name}` placeholders by default, ICU MessageFormat 1.0 through `typedintl/syntax/icu`, or i18next-style `{{name}}` and plural suffixes through `typedintl/syntax/i18next`.
 - **Rich text** with typed tag renderers: `"Read the <a>terms</a>"` requires an `a` renderer.
-- **Small.** The core is about 2.5 KB gzipped, and every feature is a separate subpath import.
+- **Small.** The core is about 2.8 KB gzipped, and every feature is a separate subpath import.
 - **Framework providers.** React hooks, a Next.js App Router integration with a server and a client entry, localized `Link` and navigation.
 - **Server utilities.** Locale detection from the path, cookie and `Accept-Language`, `Vary` headers, localized routes, `hreflang` metadata and sitemap entries.
 - **Typed errors.** Turn RFC 9457, GraphQL, gRPC-Web, tRPC/Zod and plain `{ code }` API errors into translated messages and form errors.
@@ -39,85 +39,78 @@ pnpm add -D @typedintl/cli
 | Next.js     | 14, 15 or 16 (optional)                                           |
 | Zod         | 4 (optional, only for the Zod error maps)                         |
 
-## Quickstart
+## Quick example
 
 ```ts
 import { createIntl, type LocaleShape } from "typedintl";
-import {
-  createErrorResolver,
-  structuredCodeAdapter,
-  type VerifyErrorMessages,
-} from "typedintl/errors";
 import { icuSyntax } from "typedintl/syntax/icu";
 
 const en = {
+  greeting: "Hello, {name}!",
   inbox: "{count, plural, =0 {No messages} one {# message} other {# messages}}",
-  errors: {
-    auth: { expired: "Your session expired {minutes} minutes ago." },
-    unknown: "Something went wrong.",
-  },
 } as const;
 const fr: LocaleShape<typeof en> = {
+  greeting: "Bonjour, {name} !",
   inbox: "{count, plural, =0 {Aucun message} one {# message} other {# messages}}",
-  errors: {
-    auth: { expired: "Votre session a expiré il y a {minutes} minutes." },
-    unknown: "Une erreur est survenue.",
-  },
 };
 
 const intl = createIntl({ defaultLocale: "en", locales: { en, fr }, syntax: icuSyntax });
+
+intl.t("greeting", { name: "Ada" }); // "Hello, Ada!"
 intl.t("inbox", { count: 3 }); // "3 messages"
 // @ts-expect-error count must be a number
 intl.t("inbox", { count: "3" });
+
 await intl.setLocale("fr");
 intl.t("inbox", { count: 1 }); // "1 message"
-
-// Compile-time check: the catalog translates every error code the API can return.
-const covered: VerifyErrorMessages<typeof en, { "auth.expired": { minutes: number } }> = true;
-const resolver = createErrorResolver({ intl, adapters: [structuredCodeAdapter] });
-resolver.resolve({ code: "auth.expired", params: { minutes: 5 } }).message; // "Votre session a expiré il y a 5 minutes."
 ```
 
-Two rules make the types work: write the default catalog with `as const`, and type every other locale with `LocaleShape<typeof en>`. See Getting started ([docs/getting-started.md](https://github.com/Kentakoong/typedintl/blob/main/docs/getting-started.md)).
+Two rules make the types work: write the default catalog with `as const`, and type every other locale with `LocaleShape<typeof en>` so a missing or extra key is a compile error. See [Getting started](https://github.com/Kentakoong/typedintl/blob/main/docs/getting-started.md) and the [FAQ](https://github.com/Kentakoong/typedintl/blob/main/docs/faq.md#why-do-i-have-to-write-as-const).
 
 ## Subpath exports
 
 Sizes are minified plus gzip, measured by `pnpm check:sizes` on the built output, and enforced as budgets in CI. A dash means the entry is not part of the size budget.
 
-| Import                      | What it gives you                                                                                              | Gzip                         |
-| --------------------------- | -------------------------------------------------------------------------------------------------------------- | ---------------------------- |
-| `typedintl`                 | `createIntl` (2.5 KB alone), `createTestIntl`, `msg`, `composeCatalogs`, `variableList`, `simpleSyntax`, types | 2.8 KB                       |
-| `typedintl/intl`            | Locale-bound formatters (numbers, dates, relative time, lists, collation, graphemes)                           | 1.9 KB                       |
-| `typedintl/server`          | `detectLocale`, `createLocaleMiddleware`, `runWithLocale`, `Vary` and cookie helpers                           | 3.4 KB                       |
-| `typedintl/seo`             | `defineLocalizedRoutes`, `getSeoMetadata`, `getSitemapEntries`, `getLocaleInfo`                                | 2.6 KB                       |
-| `typedintl/syntax/icu`      | `icuSyntax`, `createICUSyntax`, `parseICU`                                                                     | 11.2 KB                      |
-| `typedintl/syntax/i18next`  | `i18nextSyntax`                                                                                                | 0.7 KB                       |
-| `typedintl/providers/react` | `createReactIntl`, `IntlProvider`, `useTranslations`, `useLocale`, `T`, `useNow`                               | 1.1 KB                       |
-| `typedintl/providers/next`  | `createNextIntl`, localized `Link` and navigation (server and client entries)                                  | 6.1 KB client, 5.7 KB server |
-| `typedintl/errors`          | `createErrorResolver` and the five wire adapters (2.2 KB with one adapter)                                     | 2.2 KB                       |
-| `typedintl/forms`           | Error maps and helpers for Zod, Valibot, TanStack Form, React Hook Form, Conform (core helpers)                | 1.7 KB                       |
+| Import                         | What it gives you                                                                                              | Gzip                         |
+| ------------------------------ | -------------------------------------------------------------------------------------------------------------- | ---------------------------- |
+| `typedintl`                    | `createIntl` (2.8 KB alone), `createTestIntl`, `msg`, `composeCatalogs`, `variableList`, `simpleSyntax`, types | 3.0 KB                       |
+| `typedintl/intl`               | Locale-bound formatters (numbers, dates, relative time, lists, collation, graphemes)                           | 2.0 KB                       |
+| `typedintl/server`             | `detectLocale`, `createLocaleMiddleware`, `runWithLocale`, `Vary` and cookie helpers                           | 3.4 KB                       |
+| `typedintl/seo`                | `defineLocalizedRoutes`, `getSeoMetadata`, `getSitemapEntries`, `getLocaleInfo`                                | 2.8 KB                       |
+| `typedintl/syntax/icu`         | `icuSyntax`, `createICUSyntax`, `parseICU`                                                                     | 11.2 KB                      |
+| `typedintl/syntax/icu/runtime` | `createICURuntimeSyntax` for messages precompiled by `typedintl compile` (no ICU parser)                       | 2.9 KB                       |
+| `typedintl/syntax/i18next`     | `i18nextSyntax`                                                                                                | 0.6 KB                       |
+| `typedintl/providers/react`    | `createReactIntl`, `IntlProvider`, `useTranslations`, `useLocale`, `T`, `useNow`                               | 1.2 KB                       |
+| `typedintl/providers/next`     | `createNextIntl`, localized `Link` and navigation (server and client entries)                                  | 6.7 KB client, 6.3 KB server |
+| `typedintl/errors`             | `createErrorResolver` and the five wire adapters (2.4 KB with one adapter)                                     | 2.4 KB                       |
+| `typedintl/forms`              | Error maps and helpers for Zod, Valibot, TanStack Form, React Hook Form, Conform (core helpers)                | 1.8 KB                       |
 
 `typedintl/providers/next` resolves to a server build under the `react-server` export condition and to a client build everywhere else. Both return the same shape, so one shared `i18n.ts` works in both module graphs.
 
 ## Documentation
 
-- Getting started ([docs/getting-started.md](https://github.com/Kentakoong/typedintl/blob/main/docs/getting-started.md)): catalogs, `as const` and `LocaleShape`, defaults, lazy loading, testing
-- Message syntax ([docs/syntax.md](https://github.com/Kentakoong/typedintl/blob/main/docs/syntax.md)): simple, ICU and i18next syntax, parameter inference, rich text
-- React ([docs/react.md](https://github.com/Kentakoong/typedintl/blob/main/docs/react.md)): `createReactIntl`, hooks, `T`, Suspense
-- Next.js ([docs/nextjs.md](https://github.com/Kentakoong/typedintl/blob/main/docs/nextjs.md)): App Router server and client split, middleware, `setRequestLocale`, root params, `Link`
-- Server and SEO ([docs/server-and-seo.md](https://github.com/Kentakoong/typedintl/blob/main/docs/server-and-seo.md)): locale detection, cookies, `Vary`, localized routes, `hreflang`, sitemaps
-- Typed errors ([docs/errors.md](https://github.com/Kentakoong/typedintl/blob/main/docs/errors.md)): adapters and the message-key convention
-- Forms ([docs/forms.md](https://github.com/Kentakoong/typedintl/blob/main/docs/forms.md)): Zod, Valibot, TanStack Form, React Hook Form, Conform
-- CLI ([docs/cli.md](https://github.com/Kentakoong/typedintl/blob/main/docs/cli.md)) and CI ([docs/ci.md](https://github.com/Kentakoong/typedintl/blob/main/docs/ci.md)): `typedintl check`, `migrate`, `export`, `import`, and the GitHub Action
-- Migrating ([docs/migrating.md](https://github.com/Kentakoong/typedintl/blob/main/docs/migrating.md)): from next-intl, i18next and react-i18next, react-intl
-- Troubleshooting ([docs/troubleshooting.md](https://github.com/Kentakoong/typedintl/blob/main/docs/troubleshooting.md)): type errors, the depth limit, slow type-checking
-- [Glossary](https://github.com/Kentakoong/typedintl/blob/main/GLOSSARY.md) and [architecture decisions](https://github.com/Kentakoong/typedintl/tree/main/docs/adr)
+Start with [Getting started](https://github.com/Kentakoong/typedintl/blob/main/docs/getting-started.md). The full index is [docs/README.md](https://github.com/Kentakoong/typedintl/blob/main/docs/README.md).
+
+- **Guides:** [Organizing translations](https://github.com/Kentakoong/typedintl/blob/main/docs/guides/organizing-translations.md), [Message syntax](https://github.com/Kentakoong/typedintl/blob/main/docs/guides/message-syntax.md), [Type safety](https://github.com/Kentakoong/typedintl/blob/main/docs/guides/type-safety.md), [Formatting](https://github.com/Kentakoong/typedintl/blob/main/docs/guides/formatting.md), [Locale detection and routing](https://github.com/Kentakoong/typedintl/blob/main/docs/guides/locale-detection-and-routing.md), [Testing](https://github.com/Kentakoong/typedintl/blob/main/docs/guides/testing.md)
+- **Integrations:** [React](https://github.com/Kentakoong/typedintl/blob/main/docs/integrations/react.md), [React with Vite](https://github.com/Kentakoong/typedintl/blob/main/docs/integrations/react-vite.md), [Next.js](https://github.com/Kentakoong/typedintl/blob/main/docs/integrations/nextjs.md), [TanStack Start](https://github.com/Kentakoong/typedintl/blob/main/docs/integrations/tanstack-start.md), [Node servers](https://github.com/Kentakoong/typedintl/blob/main/docs/integrations/node-servers.md), [Forms](https://github.com/Kentakoong/typedintl/blob/main/docs/integrations/forms.md), [API errors](https://github.com/Kentakoong/typedintl/blob/main/docs/integrations/api-errors.md)
+- **Reference:** [Core](https://github.com/Kentakoong/typedintl/blob/main/docs/reference/typedintl.md), [Formatters](https://github.com/Kentakoong/typedintl/blob/main/docs/reference/intl.md), [Server](https://github.com/Kentakoong/typedintl/blob/main/docs/reference/server.md), [SEO](https://github.com/Kentakoong/typedintl/blob/main/docs/reference/seo.md), [Syntaxes](https://github.com/Kentakoong/typedintl/blob/main/docs/reference/syntax.md), [React](https://github.com/Kentakoong/typedintl/blob/main/docs/reference/react.md), [Next.js](https://github.com/Kentakoong/typedintl/blob/main/docs/reference/next.md), [Errors](https://github.com/Kentakoong/typedintl/blob/main/docs/reference/errors.md), [Forms](https://github.com/Kentakoong/typedintl/blob/main/docs/reference/forms.md), [CLI](https://github.com/Kentakoong/typedintl/blob/main/docs/reference/cli.md)
+- **Tooling:** [CI](https://github.com/Kentakoong/typedintl/blob/main/docs/tooling/ci.md) and the [GitHub Action](https://github.com/Kentakoong/typedintl-action)
+- **Help:** [FAQ](https://github.com/Kentakoong/typedintl/blob/main/docs/faq.md), [Troubleshooting](https://github.com/Kentakoong/typedintl/blob/main/docs/troubleshooting.md), [Migrating](https://github.com/Kentakoong/typedintl/blob/main/docs/migrating.md) from next-intl, i18next and react-i18next, react-intl
+
+## Examples
+
+| Example                                                                                                      | What it shows                                                                         |
+| ------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------- |
+| [`examples/nextjs-app-router`](https://github.com/Kentakoong/typedintl/tree/main/examples/nextjs-app-router) | Next.js App Router with localized routes, middleware and server and client components |
+| [`examples/tanstack-start`](https://github.com/Kentakoong/typedintl/tree/main/examples/tanstack-start)       | TanStack Start with SSR, server functions and typed routes                            |
+| [`examples/react-vite`](https://github.com/Kentakoong/typedintl/tree/main/examples/react-vite)               | A client-rendered React app with lazy-loaded locales                                  |
+| [`examples/node-hono`](https://github.com/Kentakoong/typedintl/tree/main/examples/node-hono)                 | A Hono API with locale detection and translated errors                                |
 
 ## Related packages
 
-| Package                    | Description                                                          |
-| -------------------------- | -------------------------------------------------------------------- |
-| [`@typedintl/cli`](../cli) | `typedintl check`, `migrate`, `export`, `import` and a GitHub Action |
+| Package                                                                            | Description                                                                     |
+| ---------------------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
+| [`@typedintl/cli`](https://github.com/Kentakoong/typedintl/tree/main/packages/cli) | `typedintl check`, `compile`, `migrate`, `export`, `import` and a GitHub Action |
 
 ## License
 

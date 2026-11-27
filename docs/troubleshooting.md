@@ -1,169 +1,8 @@
 # Troubleshooting
 
-## Reading typedintl type errors
+## Type errors
 
-`t` is an overloaded function (selector, descriptor and string-key forms). When no overload matches, TypeScript prints "No overload matches this call" and shows the complaint of one overload. Read the lines after **"The last overload gave the following error"**. The string-key overload is declared last on purpose, so a mistyped key reports against the union of valid keys.
-
-The examples below compile as written: each error is marked with `// @ts-expect-error`, and the text of the real compiler message follows.
-
-### A misspelled key
-
-```ts
-import { createIntl } from "typedintl";
-
-const en = { greeting: "Hello {name}", nav: { home: "Home" } } as const;
-const intl = createIntl({ defaultLocale: "en", locales: { en } });
-
-// @ts-expect-error "nav.hom" is not a key
-intl.t("nav.hom");
-```
-
-```text
-Argument of type '"nav.hom"' is not assignable to parameter of type '"greeting" | "nav.home"'.
-```
-
-Fix the key. Keys are dotted paths to string leaves; a path to an object (`"nav"`) is not a message. For objects use `t.scope("nav")`, `t.map("nav")` or `t.list`.
-
-### A missing required parameter
-
-```ts
-import { createIntl } from "typedintl";
-
-const en = { greeting: "Hello {name}" } as const;
-const intl = createIntl({ defaultLocale: "en", locales: { en } });
-
-// @ts-expect-error "name" is required
-intl.t("greeting");
-```
-
-```text
-Argument of type 'string' is not assignable to parameter of type 'MessageDescriptor<"greeting", undefined> & { readonly params?: undefined; }'.
-```
-
-This message is misleading: it comes from the descriptor overload. When a string key is "not assignable to a `MessageDescriptor`", the actual problem is almost always a missing params argument. Pass `{ name: "Ada" }`.
-
-### An extra or misspelled parameter
-
-```ts
-import { createIntl } from "typedintl";
-
-const en = { greeting: "Hello {name}" } as const;
-const intl = createIntl({ defaultLocale: "en", locales: { en } });
-
-// @ts-expect-error "nam" is not a parameter of "greeting"
-intl.t("greeting", { nam: "Ada" });
-// @ts-expect-error "other" is an extra parameter
-intl.t("greeting", { name: "Ada", other: 1 });
-```
-
-```text
-Object literal may only specify known properties, but 'nam' does not exist in type 'Exact<Prettify<{ readonly name: string | number; }>, ...>'. Did you mean to write 'name'?
-Type 'number' is not assignable to type 'never'.
-```
-
-Parameters are exact. An unused parameter is an error on purpose: it usually means the message and the call site drifted apart.
-
-### The wrong type for a parameter
-
-```ts
-import { createIntl } from "typedintl";
-import { icuSyntax } from "typedintl/syntax/icu";
-
-const en = { inbox: "{count, plural, one {# message} other {# messages}}" } as const;
-const intl = createIntl({ defaultLocale: "en", locales: { en }, syntax: icuSyntax });
-
-// @ts-expect-error count must be a number
-intl.t("inbox", { count: "3" });
-```
-
-```text
-Type 'string' is not assignable to type 'number'.
-```
-
-See the [parameter table](syntax.md#parameter-inference) for the type each argument kind requires.
-
-### Parameters are not checked at all
-
-If `t("greeting", { anything: 1 })` compiles, the catalog was not declared `as const`, so its messages were widened to `string`. Add `as const` to the default-locale catalog. For catalogs loaded from JSON, `resolveJsonModule` widens strings too: generate `.ts` catalogs with `typedintl migrate --from json --to ts`.
-
-### A locale is missing a key
-
-```ts
-import type { LocaleShape } from "typedintl";
-
-const en = { nav: { home: "Home", about: "About" } } as const;
-
-export const de: LocaleShape<typeof en> = {
-  // @ts-expect-error property 'about' is missing
-  nav: { home: "Startseite" },
-};
-```
-
-```text
-Property 'about' is missing in type '{ home: string; }' but required in type '{ readonly home: string; readonly about: string; }'.
-```
-
-Add the key. If an array may legitimately have a different length in some locale, declare it with `variableList([...])` in the default catalog.
-
-### `setLocale` rejects a locale
-
-```ts
-import { createIntl } from "typedintl";
-
-const en = { hi: "Hi" } as const;
-const intl = createIntl({ defaultLocale: "en", locales: { en, fr: { hi: "Salut" } } });
-
-// @ts-expect-error "de" is not configured
-void intl.setLocale("de");
-```
-
-```text
-Argument of type '"de"' is not assignable to parameter of type '"en" | "fr"'.
-```
-
-At runtime, `setLocale` with a locale that is not in `locales` rejects with `[typedintl] Unknown locale "de"` and leaves the active locale unchanged. Locales that come from user input (a cookie, a URL) should be validated first with `detectLocale` or `isValidLocale(value, supported)`, which narrows `value` to the supported union only when it matches one exactly.
-
-### Rich text: a renderer is required
-
-```ts
-import { createIntl } from "typedintl";
-
-const en = { terms: "Accept the <link>terms</link>" } as const;
-const intl = createIntl({ defaultLocale: "en", locales: { en } });
-
-// @ts-expect-error the "link" renderer is required
-intl.t("terms");
-
-// Assigning rich text to a string fails when a renderer returns a non-string.
-// @ts-expect-error the result is a list of parts
-const text: string = intl.t("terms", { link: (children) => ({ children }) });
-```
-
-```text
-Type 'readonly (string | { children: string; })[]' is not assignable to type 'string'.
-```
-
-A message with tags needs one renderer per tag name. If every renderer returns a string, the result is a plain string. If one returns anything else, the result is a list of parts, which React renders directly. See [Rich text](syntax.md#rich-text).
-
-### `msg` with a selector and ICU
-
-```ts
-import { msg } from "typedintl";
-
-const en = { inbox: "{count, plural, one {#} other {#}}" } as const;
-
-// @ts-expect-error without "icu", params are checked as simple-syntax placeholders
-msg<typeof en>(($) => $.inbox, { count: 2 });
-
-// Correct: name the syntax.
-msg<typeof en, "icu">(($) => $.inbox, { count: 2 });
-```
-
-```text
-Object literal may only specify known properties, and 'count' does not exist in type 'Prettify<{ readonly "#": string | number; }>'.
-```
-
-`msg("key", params)` with a string key does not need the syntax argument. A selector does, because the params must be typed from the message text.
+The catalog of common type errors (a misspelled key, a missing or extra parameter, a wrong parameter type, a missing locale key, rich-text renderers, `msg` with ICU) and how to read them lives in [Type safety](guides/type-safety.md#reading-type-errors). The sections below cover the limits and runtime problems.
 
 ## Nesting deeper than 8 levels is not typed
 
@@ -226,7 +65,26 @@ Object literal may only specify known properties, and 'n' does not exist in type
 
 For spelled-out numbers, format in code (for example with `Intl.NumberFormat` and a locale-specific library) and pass the result as a string argument. At runtime such a template throws `ICUSyntaxError`, which `createIntl` reports as a `format-error` to `onMissing` before it tries the next locale.
 
-Other ICU errors you may meet at runtime, all reported the same way and found earlier by `typedintl check` (`icu-syntax` rule): an unbalanced or stray `}` (always an error), a `plural` or `select` with no `other` case, and an apostrophe that quotes more than you intended (`'{'` is a literal brace; write `''` for a literal apostrophe).
+## ICU: `select` or `plural` without `other`
+
+ICU requires an `other` case in every `select`, `plural` and `selectordinal`. Without one the message fails to type-check, through a required ``[typedintl] select/plural needs an `other` case`` key that names the argument:
+
+```ts
+import { createIntl } from "typedintl";
+import { icuSyntax } from "typedintl/syntax/icu";
+
+const en = { pronoun: "{who, select, male {He} female {She}}" } as const;
+const intl = createIntl({ defaultLocale: "en", locales: { en }, syntax: icuSyntax });
+
+// @ts-expect-error add an `other {They}` case
+intl.t("pronoun", { who: "male" });
+```
+
+At runtime such a template fails to parse (`MISSING_OTHER_CLAUSE`), and `createIntl` reports a `format-error` and tries the next locale.
+
+## Other ICU runtime errors
+
+Other ICU errors you may meet at runtime, all reported the same way and found earlier by `typedintl check` (`icu-syntax` rule): an unbalanced or stray `}` (always an error), and an apostrophe that quotes more than you intended (`'{'` is a literal brace; write `''` for a literal apostrophe).
 
 ## Type-checking is slow
 
@@ -243,21 +101,24 @@ If a single call reports "Type instantiation is excessively deep and possibly in
 
 ## Runtime messages
 
-| Message                                                                             | Cause and fix                                                                                                                                                              |
-| ----------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `[typedintl] Unknown locale "xx"`                                                   | `setLocale` called with a locale that is not in `locales` (or has no catalog and no `load`).                                                                               |
-| `[typedintl] Missing <IntlProvider>`                                                | A React hook ran outside a provider. Wrap the tree, and in Next.js use the client wrapper from [Next.js](nextjs.md#3-layout-pin-the-locale-and-mount-the-client-provider). |
-| `setRequestLocale() called outside a React Server Component request scope`          | You called it in a route handler, Server Action or script. Use `runWithLocale(locale, fn)` from `typedintl/server`.                                                        |
-| `setRequestLocale("x") conflicts with the enclosing runWithLocale("y") scope`       | Two different locales for one request. Pass the right one to `runWithLocale`.                                                                                              |
-| `useTranslations() is client-only and cannot be called in a React Server Component` | Use `await getTranslations()` in Server Components.                                                                                                                        |
-| `getTranslations(): unsupported locale "x"` (`RangeError`, client build)            | The explicit `locale` is not in `locales`. (The server build ignores it and uses the request locale.)                                                                      |
-| `Missing route param "id" for pattern "/users/[id]"`                                | A localized route with a dynamic segment was built without a value. Pass `params`, or a concrete path.                                                                     |
-| `Maximum ICU nesting depth (32) exceeded`, `Unexpected '}'`                         | Malformed ICU message; fix the catalog string.                                                                                                                             |
-| A key is returned instead of text                                                   | The key is missing from the whole fallback chain. Check `onMissing`, or run `typedintl check`.                                                                             |
+| Message                                                                         | Cause and fix                                                                                                                                                                                                                       |
+| ------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `[typedintl] Unknown locale "xx"`                                               | `setLocale` called with a locale that is not in `locales` (or has no catalog and no `load`).                                                                                                                                        |
+| `[typedintl] Missing <IntlProvider>`                                            | A React hook ran outside a provider. Wrap the tree, and in Next.js use the client wrapper from [Next.js](integrations/nextjs.md).                                                                                                   |
+| `setRequestLocale() called outside a React Server Component request scope`      | You called it in a route handler, Server Action or script. Use `runWithLocale(locale, fn)` from `typedintl/server`.                                                                                                                 |
+| `setRequestLocale("x") conflicts with the enclosing runWithLocale("y") scope`   | Two different locales for one request. Pass the right one to `runWithLocale`.                                                                                                                                                       |
+| `useTranslations is a client API; use it in a "use client" component`           | A client-only export (`useTranslations`, `useLocale`, `IntlProvider`, `T`, ...) ran in the React Server Components graph. Use `await getTranslations()` / `await getLocale()` there, or move the code into a `"use client"` module. |
+| `getPathname(): refusing "javascript:..."`                                      | `getPathname` only passes through http(s), mailto and tel URLs. Other schemes throw (in any letter case) instead of producing a URL for `redirect()`.                                                                               |
+| `Route param "slug" must not contain "." or ".." path segments`                 | An explicit route param would have escaped its segment (`/docs/../admin`). Validate or slugify user input before building the URL.                                                                                                  |
+| `getTranslations(): unsupported locale "x"` (`RangeError`, client and server)   | The explicit `locale` is not in `locales`. Both builds reject it; omit it (or pass `""`) to use the active locale.                                                                                                                  |
+| `Missing route param "id" for pattern "/users/[id]"`                            | A localized route with a dynamic segment was built without a value. Pass `params`, or a concrete path.                                                                                                                              |
+| `Maximum ICU nesting depth (32) exceeded`, `Unexpected '}'`                     | Malformed ICU message; fix the catalog string.                                                                                                                                                                                      |
+| `Compiled ICU messages have IR version 2, but this typedintl runtime expects 1` | `createICURuntimeSyntax` got output of `typedintl compile` from a different typedintl version. Install matching versions of `typedintl` and `@typedintl/cli`, then re-run `typedintl compile`.                                      |
+| A key is returned instead of text                                               | The key is missing from the whole fallback chain. Check `onMissing`, or run `typedintl check`.                                                                                                                                      |
 
 ## Module and compiler setup
 
-**`Cannot find module 'typedintl/server' or its corresponding type declarations`.** Subpath exports need a modern resolver. Use `"moduleResolution": "bundler"` (apps with a bundler) or `"node16"` / `"nodenext"` (Node ESM). The legacy `"node"` (node10) resolver ignores `exports` and cannot find any subpath.
+**`Cannot find module 'typedintl/server' or its corresponding type declarations`.** Subpath exports need a modern resolver. Use `"moduleResolution": "bundler"` (apps with a bundler) or `"node16"` / `"nodenext"` (Node ESM). Message params are typed the same under all three. The legacy `"node"` (node10) resolver ignores `exports` and cannot find any subpath.
 
 **`require() of ES Module` or `Cannot use import statement outside a module`.** typedintl is ESM only; there is no CommonJS build. Use `"type": "module"` or a bundler, and `import` it. (Node 22.12+ can `require()` synchronous ES modules, but the supported way to consume typedintl is `import`.)
 
