@@ -1,0 +1,10 @@
+{
+  "name": "broken",
+  "version": "1.0.0",
+  "domains": ["auth"],
+  "codes": {
+    "auth.email": { "status": 409 },
+    "auth.email.taken": { "status": 409 },
+    "billing.x": { "status": 402 }
+  }
+}

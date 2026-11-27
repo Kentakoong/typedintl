@@ -190,6 +190,12 @@ export interface IssueMapOptions {
 export interface ErrorMapOptions extends IssueMapOptions {
   /** Translator; when omitted, the issue is encoded for later translation with `formatError`. */
   readonly t?: FormTranslator | undefined;
+  /**
+   * Error-contract registry: issues map onto its codes (`validation.min_length`, ...) through the
+   * same table `problems.validation()` uses on the server, and custom issues may carry a registry
+   * code via `tiError(registry, code, params)`.
+   */
+  readonly registry?: { readonly codes: object } | undefined;
 }
 
 /** A field error as sent by an API. */

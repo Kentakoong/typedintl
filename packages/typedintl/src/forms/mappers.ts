@@ -1,4 +1,5 @@
 import { isFn, isObj, isSafeKey, str } from "@typedintl/shared";
+import { mapIssueToCode } from "../errors/zod-codes.js";
 import { decodeError, encodeError } from "./codec.js";
 import type {
   ErrorMapOptions,
@@ -137,16 +138,28 @@ export const mapValibotIssue = (
 export const mapStandardIssue = (issue: unknown, options?: IssueMapOptions): TypedIntlError =>
   mapIssue(issue, options);
 
+/** Maps an issue onto a registry code with the shared table (see `mapIssueToCode`). */
+function mapRegistryIssue(issue: unknown, registry: { readonly codes: object }): TypedIntlError {
+  const decoded = isObj(issue) ? decodeError(issue["message"]) : undefined;
+  if (decoded) return decoded;
+  const isCode = (code: string): boolean => Object.hasOwn(registry.codes, code);
+  const { code, params } = mapIssueToCode(issue, isCode);
+  return Object.keys(params).length > 0 ? { code, params } : { code };
+}
+
 /**
  * Create a zero-dependency Zod v4 `$ZodErrorMap` encoding issues for live retranslation.
+ * With `registry`, issues map onto the registry's codes (`validation.min_length`, ...).
  *
- * @param options - `prefix` and an optional translator `t`; without `t` the issue is encoded.
+ * @param options - `prefix`, an optional translator `t` and an optional error-contract `registry`;
+ *   without `t` the issue is encoded.
  * @returns An error map for `z.config({ customError })` or per-schema `error`.
  */
 export const createZodV4ErrorMap =
   (options?: ErrorMapOptions): ZodV4ErrorMap =>
   (issue) => {
-    const mapped = mapIssue(issue, options, "zod");
+    const registry = options?.registry;
+    const mapped = registry ? mapRegistryIssue(issue, registry) : mapIssue(issue, options, "zod");
     const translate: unknown = options?.t;
     const translated = isFn(translate) ? translate(mapped.code, mapped.params) : undefined;
     return {

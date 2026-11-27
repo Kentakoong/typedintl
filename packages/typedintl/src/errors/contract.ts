@@ -1,0 +1,279 @@
+import { isObj } from "@typedintl/shared";
+import { TRANSPORT_CODES, TRANSPORT_DOMAINS, type TransportCodes } from "./registry/transport.js";
+import type {
+  CodesRecord,
+  DomainDef,
+  EnumsRecord,
+  ErrorRegistry,
+  RegistryInput,
+  RetiredCode,
+} from "./registry/types.js";
+import { assertValidRegistry, DEFAULT_SURFACES } from "./registry/validate.js";
+
+type Flatten<TType> = { [TKey in keyof TType]: TType[TKey] };
+// oxlint-disable-next-line typescript/no-generated-empty-object-type -- Neutral element of the code/enum intersections below.
+type Empty = Record<never, never>;
+
+type ExtendsField<TExtends, TField extends "codes" | "enums"> = TExtends extends readonly [
+  infer THead,
+  ...infer Rest,
+]
+  ? (THead extends { readonly [TProp in TField]: infer TValue } ? TValue : Empty) &
+      ExtendsField<Rest, TField>
+  : Empty;
+
+type ExtendsOf<TRegistry> = TRegistry extends { readonly extends: infer TExtends } ? TExtends : [];
+type OwnEnums<TRegistry> = TRegistry extends { readonly enums: infer TExtends } ? TExtends : Empty;
+type OmitKeys<TType, TKey> = {
+  [TProp in keyof TType as TProp extends TKey ? never : TProp]: TType[TProp];
+};
+
+/** Codes of `defineErrors(TRegistry)`: own codes, then `extends` codes, then transport codes. */
+export type MergedCodes<TRegistry extends RegistryInput> = Flatten<
+  TRegistry["codes"] &
+    OmitKeys<ExtendsField<ExtendsOf<TRegistry>, "codes">, keyof TRegistry["codes"]> &
+    OmitKeys<
+      TransportCodes,
+      keyof TRegistry["codes"] | keyof ExtendsField<ExtendsOf<TRegistry>, "codes">
+    >
+>;
+
+/** Enums of `defineErrors(TRegistry)`: own enums plus `extends` enums. */
+export type MergedEnums<TRegistry extends RegistryInput> = Flatten<
+  OwnEnums<TRegistry> &
+    OmitKeys<ExtendsField<ExtendsOf<TRegistry>, "enums">, keyof OwnEnums<TRegistry>>
+>;
+
+type DefaultSurface = "toast" | "field" | "form" | "screen";
+type SurfacesOf<TRegistry, TFallback> = TRegistry extends {
+  readonly surfaces: readonly (infer TSurface extends string)[];
+}
+  ? TSurface
+  : TFallback;
+
+/** Surfaces of `defineErrors(TRegistry)`: its own (else the default set) plus those of `extends`. */
+export type MergedSurfaces<TRegistry extends RegistryInput> =
+  | SurfacesOf<TRegistry, DefaultSurface>
+  | SurfacesOf<ExtendsOf<TRegistry>[number], never>;
+
+/** Registry type produced by `defineErrors(TRegistry)`. */
+export type DefinedRegistry<TRegistry extends RegistryInput> = ErrorRegistry<
+  MergedCodes<TRegistry> extends CodesRecord ? MergedCodes<TRegistry> : CodesRecord,
+  MergedEnums<TRegistry> extends EnumsRecord ? MergedEnums<TRegistry> : EnumsRecord,
+  MergedSurfaces<TRegistry>
+>;
+
+type DomainId<TDomain> = TDomain extends string
+  ? TDomain
+  : TDomain extends { readonly id: infer TId extends string }
+    ? TId
+    : never;
+type FirstSegment<TCode> = TCode extends `${infer Head}.${string}` ? Head : never;
+type DeclaredDomains<TRegistry extends RegistryInput> =
+  | DomainId<TRegistry["domains"][number]>
+  | FirstSegment<keyof ExtendsField<ExtendsOf<TRegistry>, "codes">>
+  | (typeof TRANSPORT_DOMAINS)[number]["id"];
+
+type ReservedSegment = "enums" | "generic" | "support" | "fields";
+type BadChar = " " | "-" | "/" | ":" | "@" | "#" | "$" | "*" | "+" | "," | "'" | '"';
+// prettier-ignore
+type LowerLetter = "a" | "b" | "c" | "d" | "e" | "f" | "g" | "h" | "i" | "j" | "k" | "l" | "m"
+  | "n" | "o" | "p" | "q" | "r" | "s" | "t" | "u" | "v" | "w" | "x" | "y" | "z";
+/** `true` when a dot-separated segment of `TCode` does not start with a lowercase letter. */
+type HasBadSegment<TCode extends string> = TCode extends `${infer Head}.${infer Rest}`
+  ? Head extends `${LowerLetter}${string}`
+    ? HasBadSegment<Rest>
+    : true
+  : TCode extends `${LowerLetter}${string}`
+    ? false
+    : true;
+type Retired<TRegistry> = TRegistry extends { readonly retired: readonly (infer TExtends)[] }
+  ? TExtends extends { readonly code: infer TCode extends string }
+    ? TCode
+    : never
+  : never;
+
+/**
+ * Type-level naming issue of code `TKey`, or `never`. Characters outside `[a-z0-9_]` that are not
+ * in `BadChar` and the no-prefix rule are runtime/CLI only (`validateRegistry`).
+ */
+type CodeIssue<TKey extends string, TDomain extends string, Ret extends string> = TKey extends Ret
+  ? `[typedintl] code "${TKey}" is retired and can never be redefined`
+  : TKey extends Lowercase<TKey>
+    ? TKey extends `${infer Head}.${infer Rest}`
+      ? Head extends ReservedSegment
+        ? `[typedintl] code "${TKey}": "${Head}" is reserved for catalog sections`
+        : Head extends TDomain
+          ? Rest extends `${string}.${string}.${string}.${string}`
+            ? `[typedintl] code "${TKey}" has more than 4 segments`
+            : TKey extends `${string}${BadChar}${string}`
+              ? `[typedintl] code "${TKey}" must match ^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*){1,3}$`
+              : HasBadSegment<TKey> extends true
+                ? `[typedintl] code "${TKey}": every segment must start with a lowercase letter`
+                : never
+          : `[typedintl] code "${TKey}": first segment "${Head}" is not a declared domain`
+      : `[typedintl] code "${TKey}" needs 2 to 4 dot-separated segments`
+    : `[typedintl] code "${TKey}" must be lowercase`;
+
+/** Params of `TDef` declared as top-level objects. */
+type ObjectParams<TDef> = TDef extends { readonly params: infer TParams }
+  ? {
+      [TName in keyof TParams & string]: TParams[TName] extends { readonly type: "object" }
+        ? TName
+        : never;
+    }[keyof TParams & string]
+  : never;
+
+/** Type-level definition issues of code `TKey`: status, surface, top-level objects. */
+type DefIssue<TKey extends string, TDef, TSurface extends string> =
+  | (TDef extends { readonly status: number }
+      ? never
+      : TDef extends { readonly origin: "client" }
+        ? never
+        : `[typedintl] code "${TKey}" needs a status (required unless origin is "client")`)
+  | (TDef extends { readonly surface: infer TValue extends string }
+      ? TValue extends TSurface
+        ? never
+        : `[typedintl] code "${TKey}": surface "${TValue}" is not one of the registry surfaces`
+      : never)
+  | (ObjectParams<TDef> extends infer TName extends string
+      ? TName extends unknown
+        ? `[typedintl] code "${TKey}": param "${TName}" is an object; objects are only allowed as list items`
+        : never
+      : never);
+
+type CodeIssues<TRegistry extends RegistryInput> = {
+  [TKey in keyof TRegistry["codes"] & string]:
+    | CodeIssue<TKey, DeclaredDomains<TRegistry>, Retired<TRegistry>>
+    | DefIssue<TKey, TRegistry["codes"][TKey], MergedSurfaces<TRegistry>>;
+};
+
+type BadCodes<TRegistry extends RegistryInput> = {
+  [TKey in keyof CodeIssues<TRegistry>]: [CodeIssues<TRegistry>[TKey]] extends [never]
+    ? never
+    : TKey;
+}[keyof CodeIssues<TRegistry>];
+
+/**
+ * Type-level registry check: code pattern, declared domain, reserved segments, retired reuse,
+ * required status, closed surfaces and objects outside lists.
+ * Resolves to `unknown` when valid; otherwise each offending code requires a `[typedintl] …`
+ * property, so the error names the problem at that code.
+ */
+export type ValidateRegistry<TRegistry extends RegistryInput> = [BadCodes<TRegistry>] extends [
+  never,
+]
+  ? unknown
+  : {
+      readonly codes: {
+        readonly [TKey in BadCodes<TRegistry>]: {
+          readonly [TMessage in CodeIssues<TRegistry>[TKey]]: true;
+        };
+      };
+    };
+
+function toDomain(entry: string | DomainDef): DomainDef {
+  return typeof entry === "string" ? { id: entry } : entry;
+}
+
+function mergeDomains(lists: readonly (readonly (string | DomainDef)[])[]): DomainDef[] {
+  const byId = new Map<string, DomainDef>();
+  for (const list of lists) {
+    for (const entry of list) {
+      const domain = toDomain(entry);
+      if (!byId.has(domain.id)) byId.set(domain.id, domain);
+    }
+  }
+  return [...byId.values()];
+}
+
+function unique(values: readonly string[]): string[] {
+  return [...new Set(values)];
+}
+
+/** Builds the merged runtime registry: own definitions win over `extends`, which win over transport codes. */
+export function buildRegistry(input: RegistryInput): ErrorRegistry {
+  const parents = input.extends ?? [];
+  const codes: Record<string, CodesRecord[string]> = { ...TRANSPORT_CODES };
+  const enums: Record<string, readonly string[]> = {};
+  for (const parent of parents) {
+    Object.assign(codes, parent.codes);
+    Object.assign(enums, parent.enums);
+  }
+  Object.assign(codes, input.codes);
+  Object.assign(enums, input.enums);
+  const surfaces = unique([
+    ...(input.surfaces ?? DEFAULT_SURFACES),
+    ...parents.flatMap((parent) => parent.surfaces),
+  ]);
+  const retired: RetiredCode[] = [
+    ...(input.retired ?? []),
+    ...parents.flatMap((parent) => parent.retired),
+  ];
+  return {
+    name: input.name,
+    version: input.version,
+    ...(input.typeBase === undefined ? {} : { typeBase: input.typeBase }),
+    surfaces,
+    domains: mergeDomains([
+      input.domains,
+      ...parents.map((parent) => parent.domains),
+      TRANSPORT_DOMAINS,
+    ]),
+    enums,
+    codes,
+    retired,
+    ...(isObj(input.extensions) ? { extensions: input.extensions } : {}),
+  };
+}
+
+/** Options for {@link defineErrors}. */
+export interface DefineErrorsOptions {
+  /**
+   * `false` skips the development-time validation. To validate in production (or in a browser
+   * without a bundler, where `process` is missing), call `assertValidRegistry(registry)`.
+   */
+  readonly validate?: false | undefined;
+}
+
+/**
+ * Define the error contract of an API. The registry object *is* the type: `CodeOf`, `ParamsOf`
+ * and friends read it, so there is nothing to generate. `extends` presets (such as
+ * `validationCodes`) and the transport codes (`network.*`, `response.invalid`,
+ * `internal.unexpected`) are merged in. In development (`process.env.NODE_ENV` is not
+ * `"production"`) the registry is validated at runtime (naming, domains, the no-prefix rule,
+ * retired reuse, param types) and invalid registries throw. Production builds drop the validator;
+ * call `assertValidRegistry(registry)` to validate there.
+ *
+ * @param registry - The registry definition. Codes are checked at the type level for their
+ *   pattern, domain, reserved segments, retired reuse, status, surface and top-level objects.
+ * @param options - `validate: false` skips the development-time validation.
+ * @returns The merged registry.
+ * @example
+ * ```ts
+ * export const apiErrors = defineErrors({
+ *   name: "example-api",
+ *   version: "1.0.0",
+ *   extends: [validationCodes],
+ *   domains: ["auth"],
+ *   codes: { "auth.email_taken": { status: 409, surface: "field", params: { email: p.string() } } },
+ * });
+ * ```
+ */
+export function defineErrors<const TRegistry extends RegistryInput>(
+  registry: TRegistry & ValidateRegistry<TRegistry>,
+  options: DefineErrorsOptions = {},
+): DefinedRegistry<TRegistry> {
+  const merged = buildRegistry(registry);
+  // The dev check comes first and reads `process.env.NODE_ENV` literally, so bundlers fold it to
+  // `false` in production builds and drop the validator.
+  if (
+    typeof process !== "undefined" &&
+    process.env.NODE_ENV !== "production" &&
+    options.validate !== false
+  ) {
+    assertValidRegistry(merged);
+  }
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- The merged runtime object is exactly what DefinedRegistry<TRegistry> computes at the type level.
+  return merged as DefinedRegistry<TRegistry>;
+}

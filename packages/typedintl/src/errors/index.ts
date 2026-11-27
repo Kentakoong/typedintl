@@ -25,3 +25,105 @@ export type {
   VerifyErrorMessages,
 } from "./types.js";
 export { formatPath, parseFieldPath, toBracketPath, toDotPath } from "@typedintl/shared";
+export { bindErrors, createErrorClient } from "./client.js";
+export type {
+  ClientProblemError,
+  CreateErrorClientOptions,
+  DegradedProblem,
+  ErrorBinding,
+  ErrorClient,
+  ErrorClientIntl,
+  ErrorClientIssue,
+  ErrorTranslator,
+  FieldProblem,
+  KnownProblem,
+  Presentation,
+  Problem,
+  ProblemMeta,
+  ResponseLike,
+  ToFormErrorsOptions,
+  UnknownProblem,
+} from "./client-types.js";
+export {
+  defineErrors,
+  type DefinedRegistry,
+  type DefineErrorsOptions,
+  type MergedCodes,
+  type MergedEnums,
+  type MergedSurfaces,
+  type ValidateRegistry,
+} from "./contract.js";
+export {
+  errorMessages,
+  type CatalogHasErrorMessages,
+  type CheckErrorCatalog,
+  type CheckErrorMessages,
+  type ErrorCatalogBase,
+  type ErrorCatalogIssues,
+  type ErrorMessageEntry,
+  type ExcessErrorKeys,
+} from "./messages.js";
+export {
+  ProblemError,
+  type ProblemDocument,
+  type ServerFieldProblem,
+  type ServerProblem,
+  type WireFieldError,
+} from "./problem-error.js";
+export {
+  createProblems,
+  type CreateProblemsOptions,
+  type FieldArgs,
+  type FieldProblemOf,
+  type NoParams,
+  type ProblemArgs,
+  type ProblemBody,
+  type ProblemContext,
+  type ProblemOptions,
+  type Problems,
+  type SchemaIssueLike,
+  type ServerProblemOf,
+} from "./problems.js";
+export {
+  REGISTRY_SCHEMA_URL,
+  toRegistryJson,
+  type JsonValue,
+  type RegistryJson,
+  type RegistryJsonOptions,
+} from "./registry/canonical.js";
+export { p, type OptionalParam, type Param } from "./registry/param.js";
+export { validationCodes, type ValidationCodes } from "./registry/presets.js";
+export { TRANSPORT_CODES, type TransportCodes } from "./registry/transport.js";
+export type {
+  CodeDef,
+  CodeDeprecation,
+  CodeOf,
+  CodesRecord,
+  CurrencyCode,
+  DateTimeString,
+  DomainDef,
+  EnumOf,
+  EnumsRecord,
+  ErrorOrigin,
+  ErrorRegistry,
+  FieldCodeOf,
+  HasRequiredParams,
+  MessageArg,
+  MessageArgsOf,
+  Money,
+  OriginOf,
+  ParamDef,
+  ParamDefsOf,
+  ParamsInputOf,
+  ParamsOf,
+  ParamType,
+  PlainDateString,
+  RegistryInput,
+  RegistryLike,
+  RetiredCode,
+  SurfaceOf,
+  UnknownEnumValue,
+} from "./registry/types.js";
+export { assertValidRegistry, validateRegistry, type RegistryIssue } from "./registry/validate.js";
+export { problemSerializer, type SerializedProblemError } from "./serializer.js";
+export { mapIssueToCode, type MappedIssueCode } from "./zod-codes.js";

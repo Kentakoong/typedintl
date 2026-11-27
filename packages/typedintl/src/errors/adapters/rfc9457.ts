@@ -99,6 +99,11 @@ function collectExtensionParams(raw: Record<string, unknown>): Record<string, un
   return extensionParams;
 }
 
+/** A non-negative finite `retryAfter` in seconds, else `undefined`. */
+function readRetryAfter(raw: unknown): number | undefined {
+  return typeof raw === "number" && Number.isFinite(raw) && raw >= 0 ? raw : undefined;
+}
+
 /**
  * Create a configurable RFC 9457 (`application/problem+json`) wire adapter.
  *
@@ -136,6 +141,10 @@ export function createRfc9457Adapter(options: Rfc9457AdapterOptions = {}): Error
         serverMessage: str(raw["detail"]) ?? str(raw["title"]),
         requestId: str(raw["requestId"]) ?? str(raw["instance"]),
         supportId: str(raw["supportId"]),
+        retryable: typeof raw["retryable"] === "boolean" ? raw["retryable"] : undefined,
+        retryAfterSeconds: readRetryAfter(raw["retryAfter"]),
+        instance: str(raw["instance"]),
+        detail: str(raw["detail"]),
       };
     },
   };

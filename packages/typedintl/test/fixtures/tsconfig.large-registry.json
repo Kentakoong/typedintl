@@ -1,0 +1,10 @@
+{
+  // Program for the 900-code type-performance budget (error-contract-perf.test.ts).
+  "extends": "../../../../tsconfig.vitest.json",
+  "compilerOptions": { "noEmit": true },
+  "include": [
+    "../error-contract-perf.test-d.ts",
+    "../../src/env.d.ts",
+    "../../src/providers/env.d.ts"
+  ]
+}

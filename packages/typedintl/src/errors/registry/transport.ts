@@ -1,0 +1,45 @@
+/**
+ * Transport codes merged into every registry: the client produces them for failures that never
+ * reached the API contract (offline, timeout, abort, unreadable body), and the server uses
+ * `internal.unexpected` for every unhandled error.
+ */
+export const TRANSPORT_CODES = {
+  "network.offline": {
+    origin: "client",
+    surface: "toast",
+    retryable: true,
+    title: "Network unavailable",
+  },
+  "network.timeout": {
+    origin: "client",
+    surface: "toast",
+    retryable: true,
+    title: "Request timed out",
+  },
+  "network.aborted": { origin: "client", surface: "toast", title: "Request aborted" },
+  "response.invalid": {
+    origin: "client",
+    surface: "toast",
+    retryable: true,
+    title: "Unreadable response",
+  },
+  "internal.unexpected": {
+    origin: "server",
+    status: 500,
+    surface: "toast",
+    title: "Unexpected error",
+  },
+} as const;
+
+/** Domains of the transport codes. */
+export const TRANSPORT_DOMAINS = [
+  { id: "network", description: "Client-side network failures" },
+  { id: "response", description: "Responses the client cannot read" },
+  { id: "internal", description: "Unhandled server errors" },
+] as const;
+
+/** Transport codes as a type. */
+export type TransportCodes = typeof TRANSPORT_CODES;
+
+/** The fallback code for every unhandled error. */
+export const INTERNAL_UNEXPECTED = "internal.unexpected";

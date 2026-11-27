@@ -99,18 +99,29 @@ export const plainDate: ParamFormatterFn = (value, locale) => {
     : value;
 };
 
-/** Param formatter: date and time in the system time zone. Unparseable values are returned unchanged. */
-export const datetime: ParamFormatterFn = (value, locale) => {
+/**
+ * Date and time in `timeZone` (the system time zone when omitted). Unparseable values and invalid
+ * time zones return the input unchanged.
+ */
+export function formatDateTime(value: unknown, locale: string, timeZone?: string): unknown {
   const date = toDate(value);
-  return date
-    ? new Intl.DateTimeFormat(locale, {
-        dateStyle: "medium",
-        timeStyle: "short",
-        calendar: "gregory",
-        numberingSystem: "latn",
-      }).format(date)
-    : value;
-};
+  if (!date) return value;
+  try {
+    return new Intl.DateTimeFormat(locale, {
+      dateStyle: "medium",
+      timeStyle: "short",
+      calendar: "gregory",
+      numberingSystem: "latn",
+      ...(timeZone === undefined ? {} : { timeZone }),
+    }).format(date);
+  } catch {
+    // An invalid `timeZone` throws a RangeError; fall back to the raw value.
+    return value;
+  }
+}
+
+/** Param formatter: date and time in the system time zone. Unparseable values are returned unchanged. */
+export const datetime: ParamFormatterFn = (value, locale) => formatDateTime(value, locale);
 
 type DurationCtor = new (
   locale: string,
