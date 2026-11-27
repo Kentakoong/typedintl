@@ -30,6 +30,8 @@ The type of `t`'s second argument is computed from the message string. Parameter
 | `"Hello {{name}}"`                                     | i18next | `{ name: string \| number }`                                                           |
 | `item_one` and `item_other` keys                       | i18next | key `item` takes `{ count: number }` plus the variants' placeholders                   |
 
+The type level accepts a `select` without an `other` case (its params narrow to the listed cases), but the ICU parser rejects such a message at runtime with `MISSING_OTHER_CLAUSE`, and `typedintl check` reports it under `icu-syntax`. Always write `other`.
+
 A name used in two places must satisfy both: `{x, number}` together with plain `{x}` requires a `number`, and a name used as `plural` in one place and `select` in another becomes unsatisfiable (`never`), which is a signal that the message is wrong.
 
 ## Simple syntax
@@ -153,7 +155,7 @@ import { compiled } from "./icu.compiled.js";
 export const syntax = createICURuntimeSyntax({ compiled, parse: parseICU });
 ```
 
-Run `typedintl compile --check` in CI to catch a stale file ([CI](ci.md#keep-precompiled-icu-messages-fresh)). See [CLI](cli.md#typedintl-compile) for options.
+Run `typedintl compile --check` in CI to catch a stale file ([CI](../tooling/ci.md#keep-precompiled-icu-messages-fresh)). See [CLI](../reference/cli.md#typedintl-compile) for options.
 
 ### `msg` with ICU
 
@@ -182,7 +184,27 @@ The type-level ICU parser is bounded so that checking stays fast. Beyond these l
 | Arguments plus branches in one message | 80    |
 | Nested braces inside one argument      | 128   |
 
-See [Troubleshooting](troubleshooting.md#message-too-complex).
+See [Troubleshooting](../troubleshooting.md#message-too-complex).
+
+## Plurals per locale
+
+Languages have different plural categories, and the message must supply the ones its locale uses. The categories come from CLDR through `Intl.PluralRules`:
+
+| Locale           | Categories                                   |
+| ---------------- | -------------------------------------------- |
+| `en`, `de`       | `one`, `other`                               |
+| `fr`, `es`       | `one`, `many`, `other`                       |
+| `pl`, `ru`       | `one`, `few`, `many`, `other`                |
+| `ar`             | `zero`, `one`, `two`, `few`, `many`, `other` |
+| `ja`, `th`, `zh` | `other`                                      |
+
+The list depends on your runtime's CLDR version (`new Intl.PluralRules("fr").resolvedOptions().pluralCategories` shows it). `other` is required in every ICU `plural` and `select`. `=0`, `=1` exact matches are checked before categories, so `=0 {Empty}` works in every language.
+
+- **ICU:** write all of a locale's categories in that locale's message, as in the Polish example in [Organizing translations](organizing-translations.md#plurals-and-selects). The `plural-completeness` rule of `typedintl check` reports a missing category for each locale ([CLI](../reference/cli.md#rules)). A catalog entry that only defines `one` and `other` for French is flagged for `many`.
+- **i18next:** provide one key per category (`item_one`, `item_few`, `item_many`, `item_other`). The adapter selects by `Intl.PluralRules`, falling back to `_other`.
+- **Simple:** no plural logic. Choose the variant in code with `t.match`, as shown in [Simple syntax](#simple-syntax), or move to ICU.
+
+Translators should receive the whole message so they can add the categories their language needs. See [Working with translators](organizing-translations.md#working-with-translators).
 
 ## i18next syntax
 
@@ -207,7 +229,7 @@ intl.t("item", { count: 5, cart: "your cart" }); // "5 items in your cart"
 intl.t("hello", { name: "Ada" });
 ```
 
-i18next features beyond this (nesting `$t(...)`, context suffixes, formatting functions inside `{{value, format}}`) are not supported. Run `typedintl migrate --from i18next --to icu` to convert a catalog to ICU instead. See [Migrating](migrating.md).
+i18next features beyond this (nesting `$t(...)`, context suffixes, formatting functions inside `{{value, format}}`) are not supported. Run `typedintl migrate --from i18next --to icu` to convert a catalog to ICU instead. See [Migrating](../migrating.md).
 
 ## Rich text
 
@@ -257,7 +279,7 @@ Details:
 - Unknown tags in the message are left as text. A renderer you do not use in the message is a type error (extra param), so the types and the catalogs stay in sync.
 - The simple syntax scans tags in linear time even for unbalanced or deeply nested input.
 
-In React, see [React](react.md) for returning JSX from renderers.
+In React, see [React](../integrations/react.md) for returning JSX from renderers.
 
 ## Formatting outside messages
 

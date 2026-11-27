@@ -1,4 +1,6 @@
-# Typed errors
+# API errors
+
+This guide shows how to turn the errors your backend returns, whichever protocol it speaks, into translated messages and field errors. Pick the adapters for your backend, keep one `errors` namespace in your catalog, and call `resolve` where you display errors. For form libraries see [Forms](forms.md).
 
 `typedintl/errors` turns whatever an API sends back into a translated message, an error code and a list of field errors, in the active locale. It is a pure function over your typedintl instance: no state, no I/O, and it never throws.
 
@@ -20,10 +22,124 @@ const { message, code, key } = resolver.resolve({ code: "auth.expired", params: 
 // message: "Your session expired 5 minutes ago.", code: "auth.expired", key: "errors.auth.expired"
 ```
 
+## Which adapter for which backend
+
+| Your backend                                    | Adapter                     | Error code lives in                |
+| ----------------------------------------------- | --------------------------- | ---------------------------------- |
+| REST with `application/problem+json` (RFC 9457) | `rfc9457Adapter`            | `code` member or the `type` URI    |
+| REST with your own `{ code, params }` body      | `structuredCodeAdapter`     | `code`                             |
+| GraphQL                                         | `graphqlAdapter`            | `errors[0].extensions.code`        |
+| tRPC (with or without Zod)                      | `trpcZodAdapter`            | `data.appCode`, else the tRPC code |
+| gRPC-Web or Connect                             | `grpcWebAdapter`            | `ErrorInfo.reason`                 |
+| Something else                                  | your own `ErrorWireAdapter` | whatever you extract               |
+
+Several backends in one app are fine: pass all adapters, most specific first, `structuredCodeAdapter` last.
+
+### The message-key convention at a glance
+
+Whatever the protocol, the resolver turns an error into a code and looks it up under `errors.` in the catalog. Define the keys once and every backend uses them:
+
+| Backend sends                                     | Code             | Catalog key tried first        |
+| ------------------------------------------------- | ---------------- | ------------------------------ |
+| `{ "code": "auth.expired" }`                      | `auth.expired`   | `errors.auth.expired`          |
+| RFC 9457 `type: ".../errors/not-found"`           | `not_found`      | `errors.not_found`             |
+| GraphQL `extensions: { code: "AUTH_EXPIRED" }`    | `AUTH_EXPIRED`   | `errors.AUTH_EXPIRED`          |
+| tRPC `data: { appCode: "billing.out_of_credit" }` | as sent          | `errors.billing.out_of_credit` |
+| gRPC `ErrorInfo.reason: "QUOTA_EXCEEDED"`         | `QUOTA_EXCEEDED` | `errors.QUOTA_EXCEEDED`        |
+| Only an HTTP status (404)                         | none             | `errors.http.404`              |
+| Field error with code `too_small`                 | `too_small`      | `errors.validation.too_small`  |
+| Nothing recognized                                | `unknown`        | `errors.unknown`               |
+
+Agree on codes with the backend team (dotted lowercase works best because it nests naturally), put the params the message needs in the payload, and let the catalog own all wording. The full lookup order is [below](#message-key-convention).
+
+### Examples per protocol
+
+Each adapter reads the raw value your client library gives you. Pass the error object itself, there is nothing to unwrap.
+
+```ts
+import { createIntl } from "typedintl";
+import {
+  createErrorResolver,
+  graphqlAdapter,
+  grpcWebAdapter,
+  rfc9457Adapter,
+  structuredCodeAdapter,
+  trpcZodAdapter,
+} from "typedintl/errors";
+
+const en = {
+  errors: {
+    unknown: "Something went wrong.",
+    auth: { expired: "Your session expired." },
+    billing: { out_of_credit: "You need {price} more credit." },
+    QUOTA_EXCEEDED: "You hit your plan limit.",
+    AUTH_EXPIRED: "Please sign in again.",
+    http: { "404": "Not found." },
+    validation: { failed: "Please fix the highlighted fields.", too_small: "Too short." },
+  },
+} as const;
+
+const resolver = createErrorResolver({
+  intl: createIntl({ defaultLocale: "en", locales: { en } }),
+  adapters: [rfc9457Adapter, graphqlAdapter, grpcWebAdapter, trpcZodAdapter, structuredCodeAdapter],
+});
+
+// REST: await response.json() of an `application/problem+json` response.
+resolver.resolve({ type: "about:blank", status: 404, title: "Not Found" }).message; // "Not found."
+
+// GraphQL: the parsed response body, or an Apollo/urql error carrying `graphQLErrors`.
+resolver.resolve({
+  errors: [{ message: "expired", extensions: { code: "AUTH_EXPIRED" } }],
+}).message; // "Please sign in again."
+
+// tRPC: the `TRPCClientError` (its `data` is read), or `error.shape` on the server.
+resolver.resolve({ data: { appCode: "auth.expired", httpStatus: 401 }, message: "UNAUTHORIZED" })
+  .message; // "Your session expired."
+
+// tRPC input validation: Zod issues arrive under `data.zodError` or `data.issues`.
+resolver.resolve({
+  data: { code: "BAD_REQUEST", issues: [{ path: ["name"], code: "too_small", minimum: 3 }] },
+}).fields[0]?.message; // "Too short."
+
+// gRPC-Web / Connect: an error with a numeric `code` and `details`.
+resolver.resolve({
+  code: 8,
+  rawMessage: "quota",
+  details: [{ "@type": "type.googleapis.com/google.rpc.ErrorInfo", reason: "QUOTA_EXCEEDED" }],
+}).message; // "You hit your plan limit."
+
+// Anything else: unknown fails safe.
+resolver.resolve(new Error("network down")).key; // "errors.unknown"
+```
+
+#### tRPC: return the Zod issues
+
+tRPC's default error formatter puts `zodError: error.flatten()` in `data`. `flatten()` keeps only the message strings, not the issue codes. Every field then resolves through `errors.validation.default` (or `errors.unknown`, often "Invalid value.") instead of your `errors.validation.too_small` message. Return the issues from your `errorFormatter`, so `trpcZodAdapter` gets the codes and params:
+
+```ts
+import { initTRPC } from "@trpc/server";
+import { ZodError } from "zod";
+
+export const t = initTRPC.create({
+  errorFormatter({ shape, error }) {
+    return {
+      ...shape,
+      data: {
+        ...shape.data,
+        // Codes and params (`too_small`, `minimum`) survive; flatten() would keep only messages.
+        issues: error.cause instanceof ZodError ? error.cause.issues : undefined,
+      },
+    };
+  },
+});
+```
+
+Use the resolver at the edge of your data layer, for example in a TanStack Query `onError`, an Apollo `onError` link, a tRPC `onError` handler or a `catch` around `fetch`, and keep raw server text out of the UI. `allowServerMessage` is off by default so a backend never leaks untranslated or untrusted text.
+
 ## How resolution works
 
 1. **Normalize.** Each adapter in `adapters` is tried in order. The first one that recognizes the input and produces something (a code, a status, a server message or field errors) wins. An adapter that throws is skipped. If none match but the input has a string `message`, that becomes the server message.
-2. **Build params.** Wire params, then any `contextParams`, are merged, then `paramFormatters` run. Numeric strings that round-trip exactly (`"5"`, `"-12"`, `"3.5"`, not `"007"` or very long ids) become numbers so ICU `plural` and `number` arguments work. Booleans, dates and other strings are left as they are.
+2. **Build params.** Wire params, then any `contextParams`, are merged, then `paramFormatters` run. Values keep their wire types: `{ orderId: "1234567" }` renders as `1234567`, not `1,234,567`. Where a number is required, canonical numeric strings (`"5"`, `"-12"`, `"3.5"`, not `"007"` or `"1e3"`) are accepted: ICU `plural`, `selectordinal` and `number` arguments, and the `bytes`, `money` and `duration` formatters.
 3. **Find a message.** Candidate keys under the `errors` namespace are tried from most specific to least (table below). A candidate is used only if the key exists and every `{placeholder}` in it has a param. A candidate with a missing param is skipped and reported through `onIssue`. When nothing matches, the instance's `onMissing` is called once: for the first key that exists but lacked params, with `reason: "missing-params"`; otherwise for the code's natural key, the code under the namespace (`errors.AUTH_EXPIRED` for `{ code: "AUTH_EXPIRED" }`, `errors.validation.min` for a field error with code `min`).
 4. **Fall back.** If `allowServerMessage` is on, the server's message is used. Otherwise `errors.unknown`. If that is missing too, the message is `""` and `key` is `""`.
 
@@ -77,7 +193,7 @@ Field **labels** come from a root-level `fields` object in your catalog (note: n
 
 ```ts
 import { createIntl } from "typedintl";
-import { createErrorResolver, rfc9457Adapter } from "typedintl/errors";
+import { createErrorResolver, rfc9457Adapter, structuredCodeAdapter } from "typedintl/errors";
 
 const en = {
   errors: {
@@ -93,7 +209,8 @@ const en = {
 
 const resolver = createErrorResolver({
   intl: createIntl({ defaultLocale: "en", locales: { en } }),
-  adapters: [rfc9457Adapter],
+  // structuredCodeAdapter reads plain `{ code, fields }` objects, like the toast example below.
+  adapters: [rfc9457Adapter, structuredCodeAdapter],
 });
 
 const resolved = resolver.resolve({
@@ -249,7 +366,7 @@ export const icuCovered: VerifyErrorMessages<
 > = true;
 ```
 
-Syntaxes without type-level param inference only check that each code is translated. To run the same check in CI against plain JSON, use `typedintl check` (see [CLI](cli.md)).
+Syntaxes without type-level param inference only check that each code is translated. To run the same check in CI against plain JSON, use `typedintl check` (see [CLI](../reference/cli.md)).
 
 ## The `ErrorResolver` interface
 

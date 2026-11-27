@@ -1,4 +1,6 @@
-# Server and SEO
+# Locale detection and routing
+
+This guide covers how to pick the locale of a request, tell caches about it, build localized URLs and publish `hreflang` metadata and sitemaps. Framework wiring is in the integration guides: [Next.js App Router](../integrations/nextjs.md), [TanStack Start](../integrations/tanstack-start.md), [React with Vite](../integrations/react-vite.md) and [Node servers](../integrations/node-servers.md).
 
 Two framework-independent subpaths cover everything between an incoming request and a localized page:
 
@@ -106,7 +108,7 @@ export function handler(request: Request): Promise<Response> {
 
 It also accepts every detection option. The cookie is serialized with the `cookie` package.
 
-For Next.js, see [Next.js](nextjs.md#2-middleware).
+For Next.js middleware, see the [Next.js guide](../integrations/nextjs.md). For Hono, Express and plain Node, see [Node servers](../integrations/node-servers.md).
 
 ## Request-scoped locale
 
@@ -128,7 +130,7 @@ export async function render(locale: "en" | "fr"): Promise<string> {
 }
 ```
 
-Create an instance per request (they are cheap), or use `getTranslations` from the Next.js integration, which does this for you.
+Create an instance per request (they are cheap), or use `getTranslations` from the [Next.js integration](../integrations/nextjs.md), which does this for you.
 
 ## `lang` and `dir`
 
