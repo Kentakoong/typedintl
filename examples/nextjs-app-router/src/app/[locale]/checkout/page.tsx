@@ -1,0 +1,34 @@
+import type { Metadata } from "next";
+import { getSeoMetadata } from "typedintl/seo";
+import { CheckoutForm } from "../../../components/checkout-form";
+import { SITE_ORIGIN, getTranslations, routes, setRequestLocale } from "../../../i18n";
+
+type Props = { params: Promise<{ locale: string }> };
+
+const toLocale = (raw: string) =>
+  routes.locales.find((candidate) => candidate === raw) ?? routes.defaultLocale;
+
+export async function generateMetadata({ params }: Props): Promise<Metadata> {
+  const locale = toLocale((await params).locale);
+  setRequestLocale(locale);
+  const t = await getTranslations("checkout");
+  // `pathname` is a key of the typed route table; a typo is a compile error.
+  const seo = getSeoMetadata({ origin: SITE_ORIGIN, locale, pathname: "/checkout", routes });
+  return {
+    title: t("title"),
+    alternates: { canonical: seo.canonical, languages: seo.languages },
+  };
+}
+
+export default async function CheckoutPage({ params }: Props) {
+  setRequestLocale(toLocale((await params).locale));
+  const t = await getTranslations("checkout");
+  return (
+    <>
+      <h1>{t("title")}</h1>
+      <p>{t("summary.items", { count: 3 })}</p>
+      <p>{t("summary.total", { amount: 59.9 })}</p>
+      <CheckoutForm />
+    </>
+  );
+}

@@ -1,0 +1,9 @@
+{
+  "defaultLocale": "en",
+  "locales": ["en", "de"],
+  "syntax": "icu",
+  "catalogs": ["src/i18n/locales/**/*.ts"],
+  "include": ["src/**/*.{ts,tsx}"],
+  "exclude": ["**/node_modules/**", "**/dist/**", "src/routeTree.gen.ts"],
+  "dynamicPrefixes": ["common.language."]
+}
