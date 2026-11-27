@@ -2,7 +2,7 @@
 
 Stateless CI checker, catalog migrator and translation-tool bridge for [typedintl](https://github.com/Kentakoong/typedintl/tree/main/packages/typedintl). It validates catalogs and source code (missing and unused keys, ICU syntax, locale parity, plural categories, hardcoded text), converts i18next and next-intl catalogs to ICU, and exports and imports PO and XLIFF files.
 
-Requires Node.js 22.12 or newer. ESM only.
+Requires Node.js 22.12 or newer (22.18 or newer to load a `typedintl.config.ts` or TypeScript registry, through type stripping). ESM only.
 
 ## Install
 
