@@ -15,15 +15,21 @@
     "bench": "vitest bench --run",
     "check:sizes": "tsx scripts/check-sizes.ts",
     "pack:smoke": "tsx scripts/pack-smoke.ts",
-    "verify": "pnpm format && pnpm lint && pnpm build && pnpm typecheck && pnpm test && pnpm test:types && pnpm check:sizes"
+    "verify": "pnpm format && pnpm build && pnpm lint && pnpm typecheck && pnpm test && pnpm test:types && pnpm check:sizes",
+    "test:coverage": "vitest run --coverage",
+    "changeset": "changeset",
+    "version-packages": "changeset version",
+    "release": "pnpm build && changeset publish"
   },
   "devDependencies": {
+    "@changesets/cli": "^3.0.3",
     "@tsconfig/node24": "^24.0.6",
     "@tsconfig/strictest": "^2.0.9",
     "@typedintl/shared": "workspace:*",
     "@types/node": "^26.6.10",
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
+    "@vitest/coverage-v8": "^5.1.2",
     "esbuild": "^0.28.2",
     "oxfmt": "^0.80.0",
     "oxlint": "^1.95.0",
@@ -37,7 +43,7 @@
     "zod": "^4.6.7"
   },
   "engines": {
-    "node": ">=24",
-    "pnpm": ">=10"
-  }
+    "node": ">=24"
+  },
+  "packageManager": "pnpm@12.13.0"
 }

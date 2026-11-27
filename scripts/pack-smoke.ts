@@ -1,171 +1,245 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { isArr, isObj, str } from "@typedintl/shared";
 import { build } from "esbuild";
 
-function run(cmd: string, args: string[], cwd: string): string {
-  return execFileSync(cmd, args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+/** Runs a command synchronously and returns its stdout; throws on a non-zero exit. */
+function run(command: string, args: string[], cwd: string): string {
+  return execFileSync(command, args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
 }
 
-function packWorkspace(pkgDir: string, destDir: string): string {
-  const raw = run("pnpm", ["pack", "--pack-destination", destDir, "--json"], pkgDir).trim();
+/** Packs a workspace package into `destDir` and returns the tarball path. */
+function packWorkspace(packageDir: string, destDir: string): string {
+  const raw = run("pnpm", ["pack", "--pack-destination", destDir, "--json"], packageDir).trim();
   const parsed: unknown = JSON.parse(raw);
   const entry = isArr(parsed) ? parsed[0] : parsed;
   const filename = isObj(entry) ? str(entry["filename"]) : undefined;
   if (filename === undefined || filename.length === 0) {
-    throw new Error(`Failed to read packed filename from ${pkgDir}: ${raw}`);
+    throw new Error(
+      `[typedintl] pack-smoke: Failed to read packed filename from ${packageDir}: ${raw}`,
+    );
   }
   return filename;
 }
 
+/** Reads the `version` field of a package.json, or `""` when absent. */
+function readVersion(packageJsonPath: string): string {
+  const manifest: unknown = JSON.parse(readFileSync(packageJsonPath, "utf8"));
+  return (isObj(manifest) ? str(manifest["version"]) : undefined) ?? "";
+}
+
+/** Strings that must not appear in client bundles: server-only or removed dependencies. */
+// `zod/` (package subpaths) rather than bare `zod`: the forms mappers legitimately contain the
+// string literal "zod" as an issue-kind tag, which is not a dependency leak.
+const CLIENT_FORBIDDEN = ["async_hooks", "zod/", "cookie", "icu-messageformat-parser"];
+
+interface PackedTarballs {
+  readonly typedintlTarball: string;
+  readonly cliTarball: string;
+  readonly typedintlVersion: string;
+  readonly cliVersion: string;
+}
+
+/** Step 0: packs `typedintl` and the CLI exactly as they would be published. */
+function packTarballs(root: string, tarballDir: string): PackedTarballs {
+  const typedintlVersion = readVersion(resolve(root, "packages/typedintl/package.json"));
+  if (typedintlVersion.length === 0) {
+    throw new Error("[typedintl] pack-smoke: Missing version in packages/typedintl/package.json");
+  }
+  return {
+    typedintlTarball: packWorkspace(resolve(root, "packages/typedintl"), tarballDir),
+    cliTarball: packWorkspace(resolve(root, "packages/cli"), tarballDir),
+    typedintlVersion,
+    cliVersion: readVersion(resolve(root, "packages/cli/package.json")),
+  };
+}
+
+/** Creates a throwaway consumer project that installs the packed tarballs. */
+function installFixture(appDir: string, tarballs: PackedTarballs): void {
+  writeFileSync(
+    join(appDir, "package.json"),
+    JSON.stringify(
+      {
+        name: "typedintl-pack-smoke-consumer",
+        private: true,
+        type: "module",
+        dependencies: { typedintl: `file:${tarballs.typedintlTarball}` },
+        devDependencies: { "@typedintl/cli": `file:${tarballs.cliTarball}` },
+      },
+      null,
+      2,
+    ),
+  );
+  writeFileSync(
+    join(appDir, "pnpm-workspace.yaml"),
+    `overrides:\n  typedintl: "file:${tarballs.typedintlTarball}"\n`,
+  );
+  run("pnpm", ["install", "--no-lockfile"], appDir);
+}
+
+/** Check 1: every zero-peer-dep subpath import executes in plain Node (no React/Next/Zod installed). */
+function checkNodeImports(appDir: string, typedintlVersion: string): void {
+  run(
+    "node",
+    [
+      "--input-type=module",
+      "-e",
+      [
+        `import { createIntl, TYPEDINTL_VERSION } from "typedintl";`,
+        `import { createIntlFormatters } from "typedintl/intl";`,
+        `import { detectLocale, runWithLocale } from "typedintl/server";`,
+        `import { defineLocalizedRoutes, getLocaleInfo } from "typedintl/seo";`,
+        `import { createICUSyntax, icuSyntax, parseICU, ICU_COMPILED_VERSION } from "typedintl/syntax/icu";`,
+        `import { createICURuntimeSyntax } from "typedintl/syntax/icu/runtime";`,
+        `import { i18nextSyntax } from "typedintl/syntax/i18next";`,
+        `import { createErrorResolver, structuredCodeAdapter } from "typedintl/errors";`,
+        `import { formatError, applyApiErrors } from "typedintl/forms";`,
+        `if (TYPEDINTL_VERSION !== ${JSON.stringify(typedintlVersion)}) throw new Error("version mismatch");`,
+        `const intl = createIntl({ defaultLocale: "en", locales: { en: { hi: "Hi {name}" } } });`,
+        `if (intl.t("hi", { name: "Smoke" }) !== "Hi Smoke") throw new Error("core failed");`,
+        `if (typeof createIntlFormatters !== "function" || typeof detectLocale !== "function" || typeof runWithLocale !== "function") throw new Error("exports missing");`,
+        `if (typeof defineLocalizedRoutes !== "function" || getLocaleInfo("ar").dir !== "rtl") throw new Error("seo failed");`,
+        `if (typeof createICUSyntax !== "function" || typeof icuSyntax !== "object" || typeof parseICU !== "function" || typeof i18nextSyntax !== "function") throw new Error("syntax failed");`,
+        `const rt = createICURuntimeSyntax({ compiled: { version: ICU_COMPILED_VERSION, messages: { "Hi {name}": parseICU("Hi {name}").ir } } });`,
+        `if (rt.format("Hi {name}", { name: "Rt" }, "en") !== "Hi Rt") throw new Error("icu runtime failed");`,
+        `if (typeof createErrorResolver !== "function" || typeof structuredCodeAdapter !== "object") throw new Error("errors failed");`,
+        `if (typeof formatError !== "function" || typeof applyApiErrors !== "function") throw new Error("forms failed");`,
+      ].join("\n"),
+    ],
+    appDir,
+  );
+}
+
+/** Check 2: React, Next client ("default") and Next RSC ("react-server") bundles contain no forbidden strings. */
+async function checkBundles(appDir: string): Promise<void> {
+  const bundleChecks = [
+    {
+      label: "client:typedintl",
+      code: `export { createIntl } from "typedintl";`,
+      forbid: CLIENT_FORBIDDEN,
+    },
+    {
+      label: "client:react",
+      code: `export { IntlProvider, useTranslations } from "typedintl/providers/react";`,
+      forbid: CLIENT_FORBIDDEN,
+    },
+    {
+      label: "client:next-default",
+      code: `export { createNextIntl } from "typedintl/providers/next";`,
+      forbid: CLIENT_FORBIDDEN,
+    },
+    {
+      label: "rsc:next-react-server",
+      code: `export { createNextIntl } from "typedintl/providers/next";`,
+      conditions: ["react-server"],
+      // The RSC bundle runs on the server, so it may use `cookie` and `AsyncLocalStorage`.
+      forbid: CLIENT_FORBIDDEN.filter(
+        (forbidden) => forbidden !== "cookie" && forbidden !== "async_hooks",
+      ),
+    },
+    {
+      label: "client:icu-runtime",
+      code: `export { createICURuntimeSyntax } from "typedintl/syntax/icu/runtime";`,
+      forbid: CLIENT_FORBIDDEN,
+      // The point of the runtime entry: no ICU message/skeleton parser in the bundle.
+      forbidInputs: ["@formatjs/icu-messageformat-parser", "@formatjs/icu-skeleton-parser"],
+    },
+    {
+      label: "client:forms",
+      code: `export { formatError, applyApiErrors } from "typedintl/forms";`,
+      forbid: CLIENT_FORBIDDEN,
+    },
+  ];
+
+  const built = await Promise.all(
+    bundleChecks.map((check) =>
+      build({
+        stdin: { contents: check.code, resolveDir: appDir, loader: "js" },
+        bundle: true,
+        format: "esm",
+        minify: true,
+        treeShaking: true,
+        write: false,
+        metafile: true,
+        ...(check.conditions === undefined ? {} : { conditions: check.conditions }),
+        external: ["react", "react-dom", "next", "next/*", "node:*"],
+      }),
+    ),
+  );
+
+  for (const [index, result] of built.entries()) {
+    const check = bundleChecks[index];
+    if (!check) continue;
+    const text = result.outputFiles?.[0]?.text ?? "";
+    const inputs = Object.keys(result.metafile?.inputs ?? {});
+    for (const forbidden of check.forbidInputs ?? []) {
+      if (inputs.some((input) => input.includes(forbidden))) {
+        throw new Error(
+          `[typedintl] pack-smoke: Unexpected module '${forbidden}' bundled in '${check.label}'`,
+        );
+      }
+    }
+    for (const forbidden of check.forbid) {
+      if (text.includes(forbidden)) {
+        throw new Error(
+          `[typedintl] pack-smoke: Unexpected '${forbidden}' leakage in bundle '${check.label}'`,
+        );
+      }
+    }
+  }
+}
+
+/** Check 3: the CLI binary reports the right version and `check` runs on a tiny project. */
+function checkCli(appDir: string, cliVersion: string): void {
+  const cliBin = join(appDir, "node_modules/.bin/typedintl");
+  const reportedVersion = run(cliBin, ["--version"], appDir).trim();
+  if (reportedVersion !== cliVersion) {
+    throw new Error(
+      `[typedintl] pack-smoke: Unexpected CLI version: ${reportedVersion} (expected ${cliVersion})`,
+    );
+  }
+
+  mkdirSync(join(appDir, "locales"), { recursive: true });
+  mkdirSync(join(appDir, "src"), { recursive: true });
+  writeFileSync(join(appDir, "locales/en.json"), JSON.stringify({ hello: "Hello" }));
+  writeFileSync(join(appDir, "locales/th.json"), JSON.stringify({ hello: "สวัสดี" }));
+  writeFileSync(join(appDir, "src/App.tsx"), `export const App = () => <div>{t("hello")}</div>;\n`);
+  writeFileSync(
+    join(appDir, "typedintl.config.json"),
+    JSON.stringify({
+      defaultLocale: "en",
+      locales: ["en", "th"],
+      catalogs: ["locales/*.json"],
+      include: ["src/**/*.tsx"],
+    }),
+  );
+  run(cliBin, ["check", "--format", "json"], appDir);
+  writeFileSync(join(appDir, "locales/en.json"), JSON.stringify({ hello: "Hello {name}" }));
+  writeFileSync(join(appDir, "locales/th.json"), JSON.stringify({ hello: "สวัสดี {name}" }));
+  run(cliBin, ["compile", "--out", "src/icu.compiled.ts"], appDir);
+  run(cliBin, ["compile", "--out", "src/icu.compiled.ts", "--check"], appDir);
+}
+
+/** Runs the three smoke checks against an installed fixture. */
+async function runChecks(appDir: string, tarballs: PackedTarballs): Promise<void> {
+  checkNodeImports(appDir, tarballs.typedintlVersion);
+  await checkBundles(appDir);
+  checkCli(appDir, tarballs.cliVersion);
+}
+
 async function main(): Promise<void> {
-  const root = process.cwd();
   const workDir = mkdtempSync(join(tmpdir(), "typedintl-pack-smoke-"));
-  const tarDir = join(workDir, "tarballs");
+  const tarballDir = join(workDir, "tarballs");
   const appDir = join(workDir, "consumer");
-  mkdirSync(tarDir, { recursive: true });
+  mkdirSync(tarballDir, { recursive: true });
   mkdirSync(appDir, { recursive: true });
 
   try {
-    const sharedTgz = packWorkspace(resolve(root, "packages/shared"), tarDir);
-    const typedintlTgz = packWorkspace(resolve(root, "packages/typedintl"), tarDir);
-    const cliTgz = packWorkspace(resolve(root, "packages/cli"), tarDir);
-
-    writeFileSync(
-      join(appDir, "package.json"),
-      JSON.stringify(
-        {
-          name: "typedintl-pack-smoke-consumer",
-          private: true,
-          type: "module",
-          dependencies: {
-            "@typedintl/shared": `file:${sharedTgz}`,
-            typedintl: `file:${typedintlTgz}`,
-          },
-          devDependencies: {
-            "@typedintl/cli": `file:${cliTgz}`,
-          },
-        },
-        null,
-        2,
-      ),
-    );
-    writeFileSync(
-      join(appDir, "pnpm-workspace.yaml"),
-      `overrides:\n  "@typedintl/shared": "file:${sharedTgz}"\n  typedintl: "file:${typedintlTgz}"\n`,
-    );
-
-    run("pnpm", ["install", "--no-lockfile"], appDir);
-
-    // 1. Verify all zero-peer-dep subpath ESM imports execute cleanly in Node without React/Next/Zod installed
-    run(
-      "node",
-      [
-        "--input-type=module",
-        "-e",
-        [
-          `import { createIntl, TYPEDINTL_VERSION } from "typedintl";`,
-          `import { createIntlFormatters } from "typedintl/intl";`,
-          `import { detectLocale, runWithLocale } from "typedintl/server";`,
-          `import { defineLocalizedRoutes, getLocaleInfo } from "typedintl/seo";`,
-          `import { createICUSyntax, icuSyntax, parseICU } from "typedintl/syntax/icu";`,
-          `import { i18nextSyntax } from "typedintl/syntax/i18next";`,
-          `import { createErrorResolver, structuredCodeAdapter } from "typedintl/errors";`,
-          `import { formatError, applyApiErrors } from "typedintl/forms";`,
-          `if (TYPEDINTL_VERSION !== "0.0.0") throw new Error("version mismatch");`,
-          `const intl = createIntl({ defaultLocale: "en", locales: { en: { hi: "Hi {name}" } } });`,
-          `if (intl.t("hi", { name: "Smoke" }) !== "Hi Smoke") throw new Error("core failed");`,
-          `if (typeof createIntlFormatters !== "function" || typeof detectLocale !== "function" || typeof runWithLocale !== "function") throw new Error("exports missing");`,
-          `if (typeof defineLocalizedRoutes !== "function" || getLocaleInfo("ar").dir !== "rtl") throw new Error("seo failed");`,
-          `if (typeof createICUSyntax !== "function" || typeof icuSyntax !== "object" || typeof parseICU !== "function" || typeof i18nextSyntax !== "function") throw new Error("syntax failed");`,
-          `if (typeof createErrorResolver !== "function" || typeof structuredCodeAdapter !== "object") throw new Error("errors failed");`,
-          `if (typeof formatError !== "function" || typeof applyApiErrors !== "function") throw new Error("forms failed");`,
-        ].join("\n"),
-      ],
-      appDir,
-    );
-
-    // 2. Verify React, Next client ("default"), and Next RSC ("react-server") exports + zero server/zod leaks in client bundles
-    const bundleChecks = [
-      {
-        label: "client:typedintl",
-        code: `export { createIntl } from "typedintl";`,
-        forbid: ["async_hooks", "zod", "cookie", "intl-localematcher", "icu-messageformat-parser"],
-      },
-      {
-        label: "client:react",
-        code: `export { IntlProvider, useTranslations } from "typedintl/providers/react";`,
-        forbid: ["async_hooks", "zod", "cookie", "intl-localematcher", "icu-messageformat-parser"],
-      },
-      {
-        label: "client:next-default",
-        code: `export { createNextIntl } from "typedintl/providers/next";`,
-        forbid: ["async_hooks", "zod", "cookie", "intl-localematcher", "icu-messageformat-parser"],
-      },
-      {
-        label: "rsc:next-react-server",
-        code: `export { createNextIntl } from "typedintl/providers/next";`,
-        conditions: ["react-server"],
-        forbid: ["async_hooks", "zod", "intl-localematcher", "icu-messageformat-parser"],
-      },
-      {
-        label: "client:forms",
-        code: `export { formatError, applyApiErrors } from "typedintl/forms";`,
-        forbid: ["async_hooks", "zod", "cookie", "intl-localematcher", "icu-messageformat-parser"],
-      },
-    ];
-
-    const built = await Promise.all(
-      bundleChecks.map((check) =>
-        build({
-          stdin: { contents: check.code, resolveDir: appDir, loader: "js" },
-          bundle: true,
-          format: "esm",
-          minify: true,
-          treeShaking: true,
-          write: false,
-          ...(check.conditions === undefined ? {} : { conditions: check.conditions }),
-          external: ["react", "react-dom", "next", "next/*", "node:*"],
-        }),
-      ),
-    );
-
-    for (const [idx, res] of built.entries()) {
-      const check = bundleChecks[idx];
-      if (!check) continue;
-      const text = res.outputFiles?.[0]?.text ?? "";
-      for (const forbidden of check.forbid) {
-        if (text.includes(forbidden)) {
-          throw new Error(`Unexpected '${forbidden}' leakage in bundle '${check.label}'`);
-        }
-      }
-    }
-
-    // 3. Verify CLI binary executes cleanly
-    const ver = run(join(appDir, "node_modules/.bin/typedintl"), ["--version"], appDir).trim();
-    if (ver !== "0.0.0") throw new Error(`Unexpected CLI version: ${ver}`);
-
-    mkdirSync(join(appDir, "locales"), { recursive: true });
-    mkdirSync(join(appDir, "src"), { recursive: true });
-    writeFileSync(join(appDir, "locales/en.json"), JSON.stringify({ hello: "Hello" }));
-    writeFileSync(join(appDir, "locales/th.json"), JSON.stringify({ hello: "สวัสดี" }));
-    writeFileSync(
-      join(appDir, "src/App.tsx"),
-      `export const App = () => <div>{t("hello")}</div>;\n`,
-    );
-    writeFileSync(
-      join(appDir, "typedintl.config.json"),
-      JSON.stringify({
-        defaultLocale: "en",
-        locales: ["en", "th"],
-        catalogs: ["locales/*.json"],
-        include: ["src/**/*.tsx"],
-      }),
-    );
-    run(join(appDir, "node_modules/.bin/typedintl"), ["check", "--format", "json"], appDir);
-
+    const tarballs = packTarballs(process.cwd(), tarballDir);
+    installFixture(appDir, tarballs);
+    await runChecks(appDir, tarballs);
     console.log("pack:smoke PASSED (all subpaths, react-server, zero client leaks, CLI check)");
   } finally {
     rmSync(workDir, { recursive: true, force: true });

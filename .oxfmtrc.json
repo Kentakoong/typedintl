@@ -24,6 +24,7 @@
     "node_modules",
     ".scratch",
     "coverage",
+    ".claude",
     "pnpm-lock.yaml"
   ]
 }

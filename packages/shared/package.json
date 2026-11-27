@@ -1,6 +1,7 @@
 {
   "name": "@typedintl/shared",
   "version": "0.0.0",
+  "private": true,
   "description": "Shared dependency-free internal utilities for typedintl packages.",
   "license": "MIT",
   "files": [
@@ -18,8 +19,6 @@
     "build": "tsdown"
   },
   "dependencies": {
-    "dset": "^3.1.4",
-    "es-toolkit": "^1.53.2",
-    "quick-lru": "^8.0.0"
+    "dset": "^3.1.4"
   }
 }

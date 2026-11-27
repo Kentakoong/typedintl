@@ -1,4 +1,4 @@
-export { createBoundedCache, type BoundedCache } from "./cache.js";
+export { createBoundedCache, DEFAULT_CACHE_SIZE, type BoundedCache } from "./cache.js";
 export {
   isArr,
   isFn,
