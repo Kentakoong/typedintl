@@ -63,7 +63,7 @@ export function createICURuntimeSyntax(options: ICURuntimeSyntaxOptions): Syntax
   const version = readVersion(options.compiled);
   if (version !== ICU_COMPILED_VERSION) {
     throw new Error(
-      `[typedintl] Compiled ICU messages have version ${String(version)}, expected ${ICU_COMPILED_VERSION}. Re-run \`typedintl compile\`.`,
+      `[typedintl] Compiled ICU messages have IR version ${String(version)}, but this typedintl runtime expects ${ICU_COMPILED_VERSION}: they were compiled with a different typedintl version than the app uses. Install matching versions of typedintl and @typedintl/cli and re-run \`typedintl compile\`.`,
     );
   }
   const known = new Map<string, IRMessage>(Object.entries(options.compiled.messages));

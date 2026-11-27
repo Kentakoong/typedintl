@@ -1,35 +1,22 @@
 import { isObj, isSafeKey, parseFieldPath, str } from "@typedintl/shared";
 import type { NormalizedFieldError } from "./types.js";
 
-/** Matches canonical decimal numbers: optional minus, no leading zeros, optional fraction ("-12", "3.5"). */
-const NUM_STR_RE = /^-?(?:0|[1-9]\d*)(?:\.\d+)?$/u;
-
 /**
- * Copies safe, non-function entries from a wire `params` object, coercing lossless numeric strings
- * to numbers so ICU plural/number placeholders work.
+ * Copies safe, non-function entries from a wire `params` object. Values keep their wire types:
+ * numeric strings stay strings (an `orderId` of `"1234567"` must not render as `1,234,567`); the
+ * ICU syntax converts canonical numeric strings where a number is needed (plural, number).
  *
  * @param raw - Untrusted params value from the wire; non-objects yield `{}`.
  * @returns A fresh params object without prototype-polluting keys.
  */
-export function coerceParams(raw: unknown): Record<string, unknown> {
+export function copyParams(raw: unknown): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   if (isObj(raw)) {
     for (const key of Object.keys(raw)) {
       // Skip `__proto__` / `constructor` style keys so wire data cannot pollute prototypes.
       if (!isSafeKey(key)) continue;
-      let value = raw[key];
-      if (typeof value === "function") continue;
-      // Only coerce numeric strings that round-trip losslessly (ICU plural needs a number);
-      // booleans, dates, long ids, and padded values like "007" stay strings.
-      if (
-        typeof value === "string" &&
-        NUM_STR_RE.test(value) &&
-        String(+value) === value &&
-        (!Number.isInteger(+value) || Number.isSafeInteger(+value))
-      ) {
-        value = +value;
-      }
-      out[key] = value;
+      const value = raw[key];
+      if (typeof value !== "function") out[key] = value;
     }
   }
   return out;

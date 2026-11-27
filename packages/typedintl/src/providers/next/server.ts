@@ -10,13 +10,22 @@ import {
   type PathnameEntry,
 } from "../../seo/index.js";
 import { getRequestLocale } from "../../server/context.js";
+import type {
+  IntlContext as ClientIntlContext,
+  IntlProvider as ClientIntlProvider,
+  T as ClientT,
+  useLocale as ClientUseLocale,
+  useNow as ClientUseNow,
+  useOnLocaleChange as ClientUseOnLocaleChange,
+  useTranslations as ClientUseTranslations,
+} from "../react/index.js";
 import {
   retypeAtBoundary,
   toReactTranslationFn,
   type ErasedIntl,
   type ErasedReactTranslationFn,
 } from "../react/internal.js";
-import { isExternalHref, isLocalizedRoutes, renderLocalizedLink } from "./shared.js";
+import { isLocalizedRoutes, localizePathname, renderLocalizedLink } from "./shared.js";
 import type {
   GetTranslationsFn,
   LocalizedLinkProps,
@@ -25,6 +34,15 @@ import type {
   NextIntlInstance,
   NextNavigationAdapter,
 } from "./types.js";
+
+export type {
+  IntlContextValue,
+  IntlProviderProps,
+  ReactIntl,
+  ReactTranslationFn,
+  TProps,
+  UseNowOptions,
+} from "../react/index.js";
 
 export type {
   GetTranslationsFn,
@@ -52,10 +70,37 @@ const OUTSIDE_REQUEST_SCOPE_MESSAGE =
   "[typedintl] setRequestLocale() called outside a React Server Component request scope; wrap the handler with runWithLocale()";
 
 const throwClientOnly = (name: string): never => {
-  throw new Error(
-    `[typedintl] ${name}() is client-only and cannot be called in a React Server Component.`,
-  );
+  throw new Error(`[typedintl] ${name} is a client API; use it in a "use client" component`);
 };
+
+/** A stub for a client-only export that throws a clear error when used in the server graph. */
+const clientOnly = (name: string) => (): never => throwClientOnly(name);
+
+// Same export names as the client entry (TypeScript only sees the client `.d.ts`), as stubs that
+// throw instead of pulling client-only React code into the react-server bundle.
+/** Client API: throws in React Server Components. Render it from a `"use client"` module. */
+export const IntlProvider: typeof ClientIntlProvider = clientOnly("IntlProvider");
+/** Client API: throws in React Server Components. Use `getTranslations()` instead. */
+export const useTranslations: typeof ClientUseTranslations = clientOnly("useTranslations");
+/** Client API: throws in React Server Components. Use `getLocale()` instead. */
+export const useLocale: typeof ClientUseLocale = clientOnly("useLocale");
+/** Client API: throws in React Server Components. */
+export const useNow: typeof ClientUseNow = clientOnly("useNow");
+/** Client API: throws in React Server Components. */
+export const useOnLocaleChange: typeof ClientUseOnLocaleChange = clientOnly("useOnLocaleChange");
+/** Client API: throws in React Server Components. Use `getTranslations()` instead. */
+// oxlint-disable-next-line id-length -- `T` is the public component name
+export const T: typeof ClientT = clientOnly("T");
+/** Client API: reading `Provider` / `Consumer` throws in React Server Components. */
+export const IntlContext: typeof ClientIntlContext = retypeAtBoundary(
+  Object.defineProperties(
+    {},
+    {
+      Provider: { get: clientOnly("IntlContext") },
+      Consumer: { get: clientOnly("IntlContext") },
+    },
+  ),
+);
 
 /** `React.cache(() => new RequestScope())`, `null` when React has no `cache`. Built lazily. */
 let cachedScopeFactory: (() => unknown) | null | undefined;
@@ -156,8 +201,7 @@ export function createLocalizedNavigation<
     Link: BoundLink,
     usePathname: () => throwClientOnly("usePathname"),
     useRouter: () => throwClientOnly("useRouter"),
-    getPathname: ({ href, locale, params }) =>
-      isExternalHref(href) ? href : routes.withLocale.unsafe(href, locale, params),
+    getPathname: (options) => localizePathname(routes, options),
   };
 }
 
@@ -306,7 +350,7 @@ export function createNextIntl<
     const intls = getIntlCacheFor(config, sharedIntls);
     let intl = intls.get(locale);
     if (!intl) {
-      intl = retypeAtBoundary<ErasedIntl>(createIntl({ ...config, defaultLocale: locale }));
+      intl = retypeAtBoundary<ErasedIntl>(createIntl({ ...config, locale }));
       intls.set(locale, intl);
     }
 
@@ -341,3 +385,9 @@ export function createNextIntl<
 
 /** Alias of the server {@link createNextIntl}, for call sites that want to be explicit. */
 export const createNextServerIntl = createNextIntl;
+
+/**
+ * Alias of the server {@link createNextIntl}: both entries export both names, so one import works
+ * in either graph and resolves to the implementation for the graph it runs in.
+ */
+export const createNextClientIntl = createNextIntl;

@@ -34,6 +34,9 @@ class MockNode {
     this.childNodes.push(child);
     return child;
   }
+  append(...children: MockNode[]): void {
+    for (const child of children) this.insertBefore(child, null);
+  }
   insertBefore(child: MockNode, ref: MockNode | null): MockNode {
     detachFromParent(child);
     child.parentNode = this;
@@ -70,6 +73,7 @@ class MockNode {
 
 class MockText extends MockNode {
   data: string;
+  readonly nodeName = "#text";
   constructor(data: string) {
     super(3);
     this.data = data;
@@ -97,6 +101,9 @@ class MockElement extends MockNode {
   constructor(tag: string) {
     super(1);
     this.tagName = tag.toUpperCase();
+  }
+  get nodeName(): string {
+    return this.tagName;
   }
   setAttribute(k: string, v: string): void {
     this.attributes[k] = v;
@@ -425,6 +432,47 @@ describe("typedintl/providers/react", () => {
 
     React.act(() => {
       root.unmount();
+    });
+  });
+
+  it("hydrates a controlled locale without a mismatch or a flash of the instance's locale", async () => {
+    const { hydrateRoot } = await import("react-dom/client");
+    const seen: string[] = [];
+    function Probe(): React.ReactNode {
+      const t = useTranslations<typeof en>();
+      const text = `${useLocale()[0]}:${t("auth.title")}`;
+      seen.push(text);
+      return createElement("p", null, text);
+    }
+    const serverIntl = createIntl({ defaultLocale: "en", locales: { en, fr } });
+    const tree = (intl: typeof serverIntl) =>
+      createElement(IntlProvider, { intl, locale: "fr" }, createElement(Probe));
+    expect(renderToString(tree(serverIntl))).toBe("<p>fr:Connexion</p>");
+    expect(serverIntl.getLocale()).toBe("en");
+
+    const p = new MockElement("p");
+    p.append(new MockText("fr:Connexion"));
+    dom.container.append(p);
+    seen.length = 0;
+    const clientIntl = createIntl({ defaultLocale: "en", locales: { en, fr } });
+    const recoverable: unknown[] = [];
+    let root: ReturnType<typeof hydrateRoot> | undefined;
+    React.act(() => {
+      root = hydrateRoot(asRootContainer(dom.container), tree(clientIntl), {
+        onRecoverableError: (error) => {
+          recoverable.push(error);
+        },
+      });
+    });
+
+    expect(clientIntl.getLocale()).toBe("fr");
+    expect(dom.container.toHTML()).toContain("<p>fr:Connexion</p>");
+    expect(seen.length).toBeGreaterThan(0);
+    expect(seen.every((text) => text === "fr:Connexion")).toBe(true);
+    expect(recoverable).toEqual([]);
+    expect(errorSpy).not.toHaveBeenCalled();
+    React.act(() => {
+      root?.unmount();
     });
   });
 

@@ -69,7 +69,9 @@ describe("typedintl/syntax/icu/runtime", () => {
     const stale = { version: 0, messages: {} };
     expect(() => {
       Reflect.apply(createICURuntimeSyntax, undefined, [{ compiled: stale }]);
-    }).toThrow(/Re-run `typedintl compile`/u);
+    }).toThrow(
+      `[typedintl] Compiled ICU messages have IR version 0, but this typedintl runtime expects ${ICU_COMPILED_VERSION}: they were compiled with a different typedintl version than the app uses. Install matching versions of typedintl and @typedintl/cli and re-run \`typedintl compile\`.`,
+    );
   });
 
   it("bundles without the ICU message parser", async () => {

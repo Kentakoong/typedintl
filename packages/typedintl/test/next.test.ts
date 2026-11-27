@@ -305,10 +305,10 @@ describe("typedintl/providers/next", () => {
         locales: { en, fr },
       });
 
-      expect(() => useTranslations()).toThrow("client-only");
-      expect(() => useLocale()).toThrow("client-only");
-      expect(() => usePathname()).toThrow("client-only");
-      expect(() => useRouter()).toThrow("client-only");
+      expect(() => useTranslations()).toThrow("is a client API");
+      expect(() => useLocale()).toThrow("is a client API");
+      expect(() => usePathname()).toThrow("is a client API");
+      expect(() => useRouter()).toThrow("is a client API");
     });
 
     it("isolates per-request state across concurrent requests when React.cache is active", async () => {

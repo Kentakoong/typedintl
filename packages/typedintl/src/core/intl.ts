@@ -26,6 +26,12 @@ const FORMAT_FAILED = Symbol("failed");
  * through the instance's `onMissing`. `Symbol.for` keeps it identical across bundled entry points.
  */
 const REPORT_MISSING = Symbol.for("typedintl.reportMissing");
+/**
+ * Internal hook: `instance[PIN_LOCALE](locale)` returns a sibling instance whose locale is fixed to
+ * `locale` (sharing catalogs, loads and subscriptions), or `undefined` for an unknown locale. Used by
+ * `<IntlProvider locale>` to render the controlled locale from the first (server) render.
+ */
+const PIN_LOCALE = Symbol.for("typedintl.pinLocale");
 const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/u;
 
 const MATCHES: Readonly<Record<Expect, (value: unknown) => boolean>> = {
@@ -101,7 +107,7 @@ interface Engine {
 }
 
 interface EngineDeps {
-  readonly catalogs: Readonly<Record<string, Catalog | undefined>>;
+  readonly catalogs: ReadonlyMap<string, Catalog>;
   readonly syntax: SyntaxAdapter;
   readonly getLocale: () => string;
   readonly chainFor: (locale: string) => readonly string[];
@@ -112,16 +118,6 @@ interface EngineDeps {
 const createEngine = (deps: EngineDeps): Engine => {
   const { catalogs, syntax, getLocale, chainFor, onMissing, missing } = deps;
 
-  const findIn = (locale: string, key: string, params: Params, expect: Expect): unknown => {
-    const catalog = catalogs[locale];
-    if (!catalog) return undefined;
-    const resolvedKey =
-      syntax.resolveKey?.(key, locale, params, (candidate) => getVal(catalog, candidate) != null) ??
-      key;
-    const value = getVal(catalog, resolvedKey);
-    return MATCHES[expect](value) ? value : undefined;
-  };
-
   const reportMissing = (
     key: string,
     detail?: Partial<MissingTranslationEvent>,
@@ -129,6 +125,27 @@ const createEngine = (deps: EngineDeps): Engine => {
     const event: MissingTranslationEvent = { locale: getLocale(), key, ...detail };
     onMissing?.(event);
     return event;
+  };
+
+  const findIn = (locale: string, key: string, params: Params, expect: Expect): unknown => {
+    const catalog = catalogs.get(locale);
+    if (!catalog) return undefined;
+    let resolvedKey = key;
+    try {
+      resolvedKey =
+        syntax.resolveKey?.(
+          key,
+          locale,
+          params,
+          (candidate) => getVal(catalog, candidate) != null,
+        ) ?? key;
+    } catch (error) {
+      // e.g. `Intl.PluralRules` rejecting a non-BCP 47 locale key: skip this locale, never throw.
+      reportMissing(key, { reason: "format-error", error });
+      return undefined;
+    }
+    const value = getVal(catalog, resolvedKey);
+    return MATCHES[expect](value) ? value : undefined;
   };
 
   const missingValue = (key: string): string => resolveMissing(missing, reportMissing(key));
@@ -293,40 +310,84 @@ const createChainResolver = (
 const createNamespaceLoader = <TLocale extends string>(
   load: CatalogLoader<TLocale> | undefined,
   locales: Readonly<Record<string, unknown>>,
-  catalogs: Record<string, Catalog | undefined>,
+  catalogs: Map<string, Catalog>,
   notify: () => void,
 ): ((locale: TLocale, namespace?: string) => Promise<void>) => {
-  const inflight: Record<string, Promise<void>> = {};
+  const inflight = new Map<string, Promise<void>>();
   return (locale, namespace = "") => {
-    if (!load || (namespace.length === 0 && locales[locale] !== undefined)) return RESOLVED;
+    if (!load || (namespace.length === 0 && own(locales, locale) !== undefined)) return RESOLVED;
     const requestKey = `${locale}\0${namespace}`;
-    const pending = inflight[requestKey];
+    const pending = inflight.get(requestKey);
     if (pending !== undefined) return pending;
     const request = (async () => {
       const data = unwrapModuleDefault(await load(locale, namespace || undefined));
       if (isObj(data)) {
         const path = namespace.length > 0 ? namespace.split(".") : [];
-        catalogs[locale] = mergeAtPath(catalogs[locale], path, 0, data);
+        catalogs.set(locale, mergeAtPath(catalogs.get(locale), path, 0, data));
         notify();
       }
     })().catch((error: unknown) => {
-      delete inflight[requestKey];
+      inflight.delete(requestKey);
       throw error;
     });
-    inflight[requestKey] = request;
+    inflight.set(requestKey, request);
     return request;
   };
 };
 
-/** Attaches the non-enumerable internal `onMissing` reporter used by `typedintl/errors`. */
-const attachReporter = <TInstance extends object>(engine: Engine, instance: TInstance): TInstance =>
-  Object.defineProperty(instance, REPORT_MISSING, { value: engine.reportMissing });
+/** State shared by an instance and its locale-pinned views. */
+interface ViewDeps<TLocale extends string> {
+  readonly engine: Omit<EngineDeps, "getLocale">;
+  readonly setLocale: (locale: TLocale) => Promise<void>;
+  readonly loadNamespaceInto: (locale: TLocale, namespace?: string) => Promise<void>;
+  readonly getSnapshot: () => number;
+  readonly subscribe: (listener: (locale: TLocale) => void) => () => void;
+  readonly pinned: Map<string, IntlInstance<unknown, TLocale, string>>;
+  readonly isKnown: (locale: string) => locale is TLocale;
+}
+
+/** One instance view over the shared state, reading its locale through `getLocale`. */
+function createView<TLocale extends string>(
+  deps: ViewDeps<TLocale>,
+  getLocale: () => TLocale,
+): IntlInstance<unknown, TLocale, string> {
+  const { chainFor } = deps.engine;
+  const engine = createEngine({ ...deps.engine, getLocale });
+  const pin = (locale: string): IntlInstance<unknown, TLocale, string> | undefined => {
+    if (!deps.isKnown(locale)) return undefined;
+    let view = deps.pinned.get(locale);
+    if (!view) {
+      view = createView(deps, () => locale);
+      deps.pinned.set(locale, view);
+    }
+    return view;
+  };
+  const instance: IntlInstance<unknown, TLocale, string> = {
+    t: createT<string>(engine, ""),
+    getLocale,
+    setLocale: deps.setLocale,
+    preloadLocale: (locale) => deps.loadNamespaceInto(locale),
+    loadNamespace: (namespace, locale = getLocale()) => deps.loadNamespaceInto(locale, namespace),
+    has: (key, locale = getLocale()) =>
+      chainFor(locale).some(
+        (candidate) => engine.findIn(candidate, key, undefined, "string") !== undefined,
+      ),
+    getSnapshot: deps.getSnapshot,
+    subscribe: deps.subscribe,
+  };
+  // Non-enumerable internal hooks: the `onMissing` reporter for `typedintl/errors`, and `pin`.
+  return Object.defineProperties(instance, {
+    [REPORT_MISSING]: { value: engine.reportMissing },
+    [PIN_LOCALE]: { value: pin },
+  });
+}
 
 /**
  * Create a lightweight, isolated translation instance with zero global mutable state.
  *
  * Lookups walk the chain: active locale → its BCP 47 parents present in `locales` (`fr-CA` → `fr`)
  * → `fallbackLocale` → `defaultLocale`. `t()` never throws (unless `onMissing` / `missing` do).
+ * The active locale starts at `options.locale` (when it is a key of `locales`), else `defaultLocale`.
  *
  * @param options - Locales, syntax, loader and missing-message behaviour.
  * @returns An instance with a typed `t`, locale switching, lazy loading and change subscription.
@@ -335,7 +396,7 @@ const attachReporter = <TInstance extends object>(engine: Engine, instance: TIns
  * const intl = createIntl({
  *   defaultLocale: "en",
  *   locales: { en: { hello: "Hello {name}" }, th: undefined },
- *   load: (locale) => import(`./locales/${locale}.json`),
+ *   load: (locale) => import(`./locales/${locale}.json`, { with: { type: "json" } }),
  * });
  * intl.t("hello", { name: "Ada" }); // "Hello Ada"
  * await intl.setLocale("th");
@@ -349,6 +410,7 @@ export function createIntl<
   options: CreateIntlOptions<TLocales, TDefaultLocale, TSyntax>,
 ): IntlInstance<NonNullable<TLocales[TDefaultLocale]>, keyof TLocales & string, TSyntax["id"]> {
   type TLocale = keyof TLocales & string;
+  type Instance = IntlInstance<NonNullable<TLocales[TDefaultLocale]>, TLocale, TSyntax["id"]>;
   const {
     syntax = simpleSyntax,
     fallbackLocale,
@@ -358,12 +420,15 @@ export function createIntl<
     locales,
     missing = "key",
   } = options;
+  const isKnown = (locale: string): locale is TLocale => Object.hasOwn(locales, locale);
 
-  let activeLocale: TLocale = defaultLocale;
-  const catalogs: Record<string, Catalog | undefined> = {};
+  let activeLocale: TLocale =
+    options.locale !== undefined && isKnown(options.locale) ? options.locale : defaultLocale;
+  // A Map, not a plain object: locale keys like `constructor` / `__proto__` must not hit the prototype.
+  const catalogs = new Map<string, Catalog>();
   for (const locale of Object.keys(locales)) {
     const entry: unknown = locales[locale];
-    if (isObj(entry)) catalogs[locale] = entry;
+    if (isObj(entry)) catalogs.set(locale, entry);
   }
   let snapshot = 0;
   const listeners = new Set<(locale: TLocale) => void>();
@@ -375,45 +440,29 @@ export function createIntl<
   let switchSeq = 0;
   const loadNamespaceInto = createNamespaceLoader<TLocale>(load, locales, catalogs, notify);
   const chainFor = createChainResolver(locales, fallbackLocale, defaultLocale);
-  const engine = createEngine({
-    catalogs,
-    syntax,
-    getLocale: () => activeLocale,
-    chainFor,
-    onMissing,
-    missing,
-  });
 
-  return attachReporter(engine, {
-    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Narrow root TranslationFn<unknown, ...> to default locale catalog type
-    t: createT<TSyntax["id"]>(engine, "") as TranslationFn<
-      NonNullable<TLocales[TDefaultLocale]>,
-      TSyntax["id"]
-    >,
-    getLocale: () => activeLocale,
-    setLocale(locale) {
-      if (!Object.hasOwn(locales, locale) || (!load && catalogs[locale] === undefined)) {
-        return Promise.reject(new Error(`[typedintl] Unknown locale "${locale}"`));
+  const setLocale = (locale: TLocale): Promise<void> => {
+    if (!isKnown(locale) || (!load && !catalogs.has(locale))) {
+      return Promise.reject(new Error(`[typedintl] Unknown locale "${locale}"`));
+    }
+    const id = ++switchSeq;
+    const activate = (): void => {
+      if (id === switchSeq && activeLocale !== locale) {
+        activeLocale = locale;
+        notify();
       }
-      const id = ++switchSeq;
-      const activate = (): void => {
-        if (id === switchSeq && activeLocale !== locale) {
-          activeLocale = locale;
-          notify();
-        }
-      };
-      if (!load || locales[locale] !== undefined) {
-        activate();
-        return RESOLVED;
-      }
-      return loadNamespaceInto(locale).then(activate);
-    },
-    preloadLocale: (locale) => loadNamespaceInto(locale),
-    loadNamespace: (namespace, locale = activeLocale) => loadNamespaceInto(locale, namespace),
-    has: (key, locale = activeLocale) =>
-      chainFor(locale).some(
-        (candidate) => engine.findIn(candidate, key, undefined, "string") !== undefined,
-      ),
+    };
+    if (!load || locales[locale] !== undefined) {
+      activate();
+      return RESOLVED;
+    }
+    return loadNamespaceInto(locale).then(activate);
+  };
+
+  const shared: ViewDeps<TLocale> = {
+    engine: { catalogs, syntax, chainFor, onMissing, missing },
+    setLocale,
+    loadNamespaceInto,
     getSnapshot: () => snapshot,
     subscribe: (listener) => {
       listeners.add(listener);
@@ -421,7 +470,12 @@ export function createIntl<
         listeners.delete(listener);
       };
     },
-  });
+    // Bounded: only keys of `locales` are ever pinned.
+    pinned: new Map(),
+    isKnown,
+  };
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Narrow the erased view to the default locale catalog and syntax types
+  return createView(shared, () => activeLocale) as Instance;
 }
 
 /** Options for `createTestIntl`; every field is optional. */

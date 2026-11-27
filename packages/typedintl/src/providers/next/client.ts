@@ -1,5 +1,6 @@
 "use client";
 
+import { usePathname as useNextPathname, useRouter as useNextRouter } from "next/navigation.js";
 import { createElement, useContext, useSyncExternalStore, type ReactNode } from "react";
 import { createIntl, type SyntaxAdapter } from "../../core/index.js";
 import {
@@ -17,8 +18,8 @@ import {
   type ErasedReactTranslationFn,
 } from "../react/internal.js";
 import {
-  isExternalHref,
   isLocalizedRoutes,
+  localizePathname,
   renderLocalizedLink,
   resolveLocalizedHref,
 } from "./shared.js";
@@ -64,8 +65,21 @@ export type {
 
 const noopSubscribe = (): (() => void) => () => {};
 
-const defaultPathname = (): string =>
-  typeof window === "undefined" ? "/" : window.location.pathname;
+/** `usePathname` from `next/navigation`; `window.location` outside a Next.js router. */
+const useDefaultPathname = (): string =>
+  useNextPathname() ?? (typeof window === "undefined" ? "/" : window.location.pathname);
+
+/** `useRouter` from `next/navigation`; `undefined` outside a Next.js router (where it throws). */
+const useDefaultRouter = (): NextRouterLike | undefined => {
+  try {
+    // Called unconditionally on every render; the try only catches its "app router not mounted"
+    // invariant, so hook order is unaffected.
+    // oxlint-disable-next-line react/hooks, react-hooks/rules-of-hooks -- see above
+    return useNextRouter();
+  } catch {
+    return undefined;
+  }
+};
 
 /** Locale of the nearest `<IntlProvider>`, or `fallback()` when there is none. */
 const useActiveLocale = <TLocale extends string>(
@@ -149,15 +163,18 @@ const createRouterMethods = <TLocale extends string>(
  * table (client entry). Locale comes from the nearest `<IntlProvider>`, else
  * `adapter.getLocale()`, else the routes' default locale.
  *
+ * `usePathname` / `useRouter` default to the ones from `next/navigation` (falling back to
+ * `window.location` / `window.history` outside a Next.js router), so a shared config module needs
+ * no client-only imports. Pass them in `adapter` only to override.
+ *
  * @param routesOrConfig - A `defineLocalizedRoutes()` result or its config.
- * @param adapter - Optional Next.js primitives (`next/link`, `usePathname`, `useRouter`).
+ * @param adapter - Optional Next.js primitives (`next/link`, or `usePathname` / `useRouter` overrides).
  * @returns The bound navigation helpers.
  * @example
  * ```tsx
  * import NextLink from "next/link";
- * import { usePathname, useRouter } from "next/navigation";
  * export const { Link, useRouter: useLocalizedRouter } = createLocalizedNavigation(routes, {
- *   Link: NextLink, usePathname, useRouter,
+ *   Link: NextLink,
  * });
  * ```
  */
@@ -178,8 +195,8 @@ export function createLocalizedNavigation<
     : defineLocalizedRoutes(routesOrConfig);
 
   const getFallbackLocale = (): TLocale => adapter?.getLocale?.() ?? routes.defaultLocale;
-  const useAdapterPathname = adapter?.usePathname ?? defaultPathname;
-  const useAdapterRouter = adapter?.useRouter ?? (() => undefined);
+  const useAdapterPathname = adapter?.usePathname ?? useDefaultPathname;
+  const useAdapterRouter = adapter?.useRouter ?? useDefaultRouter;
 
   const BoundLink = (props: LocalizedLinkProps<TLocale>): ReactNode => {
     const { locale: activeLocale } = useActiveLocale(getFallbackLocale);
@@ -224,8 +241,7 @@ export function createLocalizedNavigation<
     Link: BoundLink,
     usePathname: useNavPathname,
     useRouter: useNavRouter,
-    getPathname: ({ href, locale, params }) =>
-      isExternalHref(href) ? href : routes.withLocale.unsafe(href, locale, params),
+    getPathname: (options) => localizePathname(routes, options),
   };
 }
 
@@ -328,8 +344,9 @@ export function createNextIntl<
   type TLocale = keyof TLocales & string;
   type TCatalog = NonNullable<TLocales[TDefaultLocale]>;
 
-  const createLocaleIntl = (defaultLocale: TLocale): ErasedIntl =>
-    retypeAtBoundary<ErasedIntl>(createIntl({ ...config, defaultLocale }));
+  // `locale`, not `defaultLocale`: the pinned instance must still fall back to the default locale.
+  const createLocaleIntl = (locale: TLocale): ErasedIntl =>
+    retypeAtBoundary<ErasedIntl>(createIntl({ ...config, locale }));
 
   const clientIntl = createIntl(config);
   const erasedClientIntl = retypeAtBoundary<ErasedIntl>(clientIntl);
@@ -393,3 +410,10 @@ export function createNextIntl<
 
 /** Alias of the client {@link createNextIntl}, for call sites that want to be explicit. */
 export const createNextClientIntl = createNextIntl;
+
+/**
+ * Alias of the client {@link createNextIntl}: both entries export both names, so one import works
+ * in either graph and resolves to the implementation for the graph it runs in (the server
+ * implementation under the `react-server` condition).
+ */
+export const createNextServerIntl = createNextIntl;

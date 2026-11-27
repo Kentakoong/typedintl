@@ -1,3 +1,4 @@
+import { isObj } from "@typedintl/shared";
 import type {
   InferSyntaxParams,
   LeafPaths,
@@ -59,17 +60,27 @@ export function tiError(code: string, params?: Record<string, unknown>): TypedIn
 }
 
 /**
+ * Alias of {@link tiError}, named after the {@link TypedIntlError} it returns.
+ *
+ * @see tiError
+ */
+export const typedIntlError: typeof tiError = tiError;
+
+/**
  * Make params JSON-safe: BigInt becomes a decimal string and Date becomes an ISO string
  * (invalid Date becomes null). NaN/Infinity become null and `undefined` object values are
- * dropped, per JSON semantics.
+ * dropped, per JSON semantics. Own `__proto__` keys are dropped.
  */
 function toJsonSafe(value: unknown): unknown {
   if (typeof value === "bigint") return value.toString();
   if (value instanceof Date) return Number.isNaN(value.getTime()) ? null : value.toISOString();
   if (Array.isArray(value)) return value.map((item) => toJsonSafe(item));
-  if (isPlainRecord(value)) {
+  if (isObj(value)) {
     const out: Record<string, unknown> = {};
-    for (const key of Object.keys(value)) out[key] = toJsonSafe(value[key]);
+    for (const key of Object.keys(value)) {
+      // Assigning an own `__proto__` key would swap `out`'s prototype instead of copying it.
+      if (key !== "__proto__") out[key] = toJsonSafe(value[key]);
+    }
     return out;
   }
   return value;
@@ -86,10 +97,6 @@ export const encodeError = (error: TypedIntlError): string =>
   TI_PREFIX +
   JSON.stringify(error.params === undefined ? error.code : [error.code, toJsonSafe(error.params)]);
 
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
 /**
  * Decode a `\u001Eti:`-encoded string back into a TypedIntlError, or undefined for plain strings.
  *
@@ -103,9 +110,7 @@ export function decodeError(raw: unknown): TypedIntlError | undefined {
     const parsed: unknown = JSON.parse(json);
     if (typeof parsed === "string") return { code: parsed };
     if (Array.isArray(parsed) && typeof parsed[0] === "string") {
-      return isPlainRecord(parsed[1])
-        ? { code: parsed[0], params: parsed[1] }
-        : { code: parsed[0] };
+      return isObj(parsed[1]) ? { code: parsed[0], params: parsed[1] } : { code: parsed[0] };
     }
     return undefined;
   } catch {

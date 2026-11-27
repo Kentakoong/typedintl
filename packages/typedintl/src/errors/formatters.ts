@@ -1,4 +1,4 @@
-import { isFn, isObj } from "@typedintl/shared";
+import { isFn, isObj, toFiniteNumber } from "@typedintl/shared";
 import type { ParamFormatterFn } from "./types.js";
 
 const BYTE_UNITS = ["byte", "kilobyte", "megabyte", "gigabyte", "terabyte"] as const;
@@ -25,16 +25,17 @@ const toDate = (value: unknown, plain?: boolean): Date | undefined => {
 };
 
 /**
- * Param formatter: byte count to a short size, e.g. `1536` becomes "1.5 kB".
- * Non-numbers are returned unchanged.
+ * Param formatter: byte count to a short size, e.g. `1536` (or `"1536"`) becomes "1.5 kB".
+ * Anything else is returned unchanged.
  *
  * @example
  * ```ts
  * createErrorResolver({ intl, adapters, paramFormatters: { size: bytes } });
  * ```
  */
-export const bytes: ParamFormatterFn = (value, locale) => {
-  if (typeof value !== "number" || !Number.isFinite(value)) return value;
+export const bytes: ParamFormatterFn = (raw, locale) => {
+  const value = toFiniteNumber(raw);
+  if (value === undefined) return raw;
   let size = Math.abs(value);
   let unitIndex = 0;
   while (size >= BYTES_PER_UNIT && unitIndex < BYTE_UNITS.length - 1) {
@@ -51,7 +52,7 @@ export const bytes: ParamFormatterFn = (value, locale) => {
 };
 
 /**
- * Param formatter: minor-unit amount to currency. Accepts a number (with a sibling `currency`
+ * Param formatter: minor-unit amount to currency. Accepts a number or numeric string (with a sibling `currency`
  * param) or `{ minorUnits | amount, currency }`. Anything else is returned unchanged.
  *
  * @example
@@ -60,19 +61,14 @@ export const bytes: ParamFormatterFn = (value, locale) => {
  * ```
  */
 export const money: ParamFormatterFn = (value, locale, params) => {
-  let minorUnits: unknown = value;
+  let rawUnits: unknown = value;
   let currency: unknown = params["currency"];
   if (isObj(value)) {
-    minorUnits = value["minorUnits"] ?? value["amount"];
+    rawUnits = value["minorUnits"] ?? value["amount"];
     currency = value["currency"] ?? currency;
   }
-  if (
-    typeof minorUnits !== "number" ||
-    !Number.isFinite(minorUnits) ||
-    typeof currency !== "string"
-  ) {
-    return value;
-  }
+  const minorUnits = toFiniteNumber(rawUnits);
+  if (minorUnits === undefined || typeof currency !== "string") return value;
   try {
     const currencyOptions: Intl.NumberFormatOptions = { style: "currency", currency };
     const fractionDigits =
@@ -132,7 +128,7 @@ function getDurationFormat(): DurationCtor | undefined {
 }
 
 /**
- * Param formatter: duration from seconds (number) or an `Intl.DurationFormat` object.
+ * Param formatter: duration from seconds (number or numeric string) or an `Intl.DurationFormat` object.
  * Falls back to plain seconds when `Intl.DurationFormat` is unavailable.
  */
 export const duration: ParamFormatterFn = (value, locale) => {
@@ -144,8 +140,9 @@ export const duration: ParamFormatterFn = (value, locale) => {
       return value;
     }
   }
-  if (typeof value !== "number" || !Number.isFinite(value)) return value;
-  const totalSeconds = Math.round(value);
+  const amount = toFiniteNumber(value);
+  if (amount === undefined) return value;
+  const totalSeconds = Math.round(amount);
   if (DurationFormat && Math.abs(totalSeconds) >= SECONDS_PER_MINUTE) {
     const absolute = Math.abs(totalSeconds);
     const sign = totalSeconds < 0 ? -1 : 1;
@@ -162,7 +159,7 @@ export const duration: ParamFormatterFn = (value, locale) => {
     style: "unit",
     unit: "second",
     unitDisplay: "short",
-  }).format(value);
+  }).format(amount);
 };
 
 function isIterableValue(value: unknown): value is Iterable<unknown> {

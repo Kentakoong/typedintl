@@ -74,6 +74,28 @@ export const resolveLocalizedHref = (
     : localize(href);
 };
 
+/**
+ * `getPathname()` for both entries: external hrefs pass through, others are localized, and unsafe
+ * schemes (`javascript:`, `data:`, ... in any case) throw, since the result is typically handed to
+ * `redirect()` or rendered.
+ */
+export const localizePathname = <TLocale extends string>(
+  routes: LocalizedRouteHelpers<TLocale>,
+  options: {
+    readonly href: string;
+    readonly locale: TLocale;
+    readonly params?: Record<string, string> | undefined;
+  },
+): string => {
+  const { href, locale, params } = options;
+  if (isUnsafeHref(href)) {
+    throw new Error(
+      `[typedintl] getPathname(): refusing "${href}": only http(s), mailto, and tel URLs are allowed`,
+    );
+  }
+  return isExternalHref(href) ? href : routes.withLocale.unsafe(href, locale, params);
+};
+
 /** Distinguish a built `LocalizedRoutes` object from its config. */
 export const isLocalizedRoutes = <
   TLocale extends string,

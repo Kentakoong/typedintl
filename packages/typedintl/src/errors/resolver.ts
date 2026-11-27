@@ -3,6 +3,7 @@ import {
   isObj,
   own,
   parseFieldPath,
+  PLACEHOLDER_RE,
   primitiveStr,
   str,
   toBracketPath,
@@ -17,12 +18,10 @@ import type {
   ResolvedError,
   ResolvedFieldError,
 } from "./types.js";
-import { coerceParams } from "./utils.js";
+import { copyParams } from "./utils.js";
 
 /** Splits error codes into segments on `.`, `:`, `/` and `_`. */
 const CODE_SEPARATOR_RE = /[.:/_]/u;
-/** Matches `{name}` placeholders in a translated message. */
-const PLACEHOLDER_RE = /\{([^{}]+)\}/gu;
 /** Matches `validation.failed`, `validation:failed`, `validation_failed`, `validationfailed`. */
 const VALIDATION_FAILED_RE = /^validation[.:/_]?failed$/iu;
 /** Matches the `.`, `:` and `/` separators that are normalized to `.` in catalog keys. */
@@ -288,7 +287,7 @@ function buildParams(
 ): Record<string, unknown> {
   const { contextParams, paramFormatters } = env;
   const params: Record<string, unknown> = {
-    ...coerceParams(wireParams),
+    ...copyParams(wireParams),
     ...extraParams,
     ...(typeof contextParams === "function" ? contextParams(error) : contextParams),
   };

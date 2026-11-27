@@ -21,6 +21,7 @@ import type {
   RHFSetErrorFn,
   StandardSchemaV1,
   TypedResolverOptions,
+  TypedResolverResult,
 } from "./types.js";
 
 /** RHF convention for server/form-level errors. */
@@ -116,7 +117,8 @@ function invokeTranslator(t: FormTranslator, key: string): string {
  *
  * @param schema - Any Standard Schema v1 schema (Zod, Valibot, ArkType, ...).
  * @param options - Issue mapping options and an optional translator `t`.
- * @returns An RHF `resolver` function.
+ * @returns An RHF `resolver` function (its result matches RHF's `ResolverResult`, so `useForm`
+ *   infers the form values from the schema input and `handleSubmit` values from its output).
  * @example
  * ```ts
  * const form = useForm({ resolver: typedResolver(schema, { t: intl.t }) });
@@ -130,7 +132,7 @@ export function typedResolver<TInput = unknown, TOutput = TInput>(
     values: TInput,
     _context?: unknown,
     resolverOptions?: { readonly criteriaMode?: "firstError" | "all" | undefined },
-  ): Promise<{ values: TOutput | Record<string, never>; errors: Record<string, unknown> }> => {
+  ): Promise<TypedResolverResult<TOutput>> => {
     const result = await schema["~standard"].validate(values);
     if (!("issues" in result) || !result.issues) {
       return { values: result.value, errors: {} };
@@ -138,7 +140,7 @@ export function typedResolver<TInput = unknown, TOutput = TInput>(
     if (result.issues.length === 0) {
       return { values: {}, errors: {} };
     }
-    const errors: Record<string, unknown> = {};
+    const errors: Record<string, object | undefined> = {};
     const collectAllTypes = resolverOptions?.criteriaMode === "all";
     for (const issue of result.issues) {
       const mapped = mapStandardIssue(issue, options);
@@ -210,6 +212,13 @@ export function applyApiErrorsRHF(
 }
 
 /**
+ * Alias of {@link applyApiErrorsRHF}, matching the `apply<Library>ApiErrors` naming.
+ *
+ * @see applyApiErrorsRHF
+ */
+export const applyRHFApiErrors: typeof applyApiErrorsRHF = applyApiErrorsRHF;
+
+/**
  * Format a React Hook Form `FieldError` (or encoded message) using the active translator.
  *
  * @param fieldError - RHF field error, an encoded string, or nothing.
@@ -235,7 +244,6 @@ export function formatFieldError(
   ) {
     return formatError(fieldError.message, t, options);
   }
-  return fieldError.type !== undefined && fieldError.type.length > 0
-    ? invokeTranslator(t, fieldError.type)
-    : "";
+  const type = fieldError.type === undefined ? "" : String(fieldError.type);
+  return type.length > 0 ? invokeTranslator(t, type) : "";
 }

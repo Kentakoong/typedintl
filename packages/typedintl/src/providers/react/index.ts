@@ -63,8 +63,10 @@ export interface IntlProviderProps<
   /** The intl instance (from `createIntl`) whose translations and locale descendants use. */
   readonly intl: IntlInstance<TCatalog, TLocale, TSyntaxId>;
   /**
-   * Controlled locale. When it differs from `intl.getLocale()`, the provider calls
-   * `intl.setLocale(locale)` after render; load failures are reported, never thrown.
+   * Controlled locale. When it differs from `intl.getLocale()`, the subtree renders in it right
+   * away (also on the server) and the provider calls `intl.setLocale(locale)` after mount; load
+   * failures are reported, never thrown. A lazily loaded catalog must be preloaded for the
+   * server render; until it loads, missing keys fall back along the chain.
    */
   readonly locale?: TLocale | undefined;
   /**
@@ -133,8 +135,21 @@ function getReactUse(): ((promise: PromiseLike<unknown>) => unknown) | undefined
 const toDate = (value: Date | number | undefined): Date =>
   value instanceof Date ? value : new Date(value ?? Date.now());
 
+/** Same well-known symbol as `core/intl.ts`: returns the instance's sibling pinned to a locale. */
+const PIN_LOCALE = Symbol.for("typedintl.pinLocale");
+
+/** `intl`'s sibling instance fixed to `locale` (sharing its catalogs), or `undefined`. */
+const pinLocale = (intl: object, locale: string): ErasedIntl | undefined => {
+  const pin: unknown = Reflect.get(intl, PIN_LOCALE);
+  return isFn(pin) ? retypeAtBoundary<ErasedIntl | undefined>(pin(locale)) : undefined;
+};
+
 /**
  * Provide an intl instance to a React subtree.
+ *
+ * With a controlled `locale` that differs from the instance's, the subtree renders in `locale`
+ * from the first render (including server rendering and hydration) through a locale-pinned view
+ * of the instance; after mount the instance itself is switched with `setLocale`, without a flash.
  *
  * @param props - See {@link IntlProviderProps}.
  * @returns The provider element.
@@ -152,15 +167,26 @@ export function IntlProvider<
   TSyntaxId extends string = "simple",
 >(props: IntlProviderProps<TCatalog, TLocale, TSyntaxId>): ReactNode {
   const { intl, locale, now, children } = props;
+  const erased = retypeAtBoundary<ErasedIntl>(intl);
+  const active = useSyncExternalStore(intl.subscribe, intl.getLocale, intl.getLocale);
+  const wanted = locale !== undefined && locale.length > 0 ? locale : undefined;
+  // Once the instance has reached the controlled locale, stop pinning: a later `setLocale()`
+  // (e.g. from `useLocale()`) then takes effect until the `locale` prop changes again.
+  const [synced, setSynced] = useState<string | undefined>(undefined);
+  if (wanted !== undefined && wanted === active && synced !== wanted) setSynced(wanted);
+  const pinned =
+    wanted !== undefined && wanted !== active && wanted !== synced
+      ? pinLocale(intl, wanted)
+      : undefined;
   useEffect(() => {
-    if (locale !== undefined && locale.length > 0 && locale !== intl.getLocale()) {
-      reportRejection(intl.setLocale(locale));
+    if (wanted !== undefined && wanted !== intl.getLocale()) {
+      reportRejection(intl.setLocale(wanted));
     }
-  }, [intl, locale]);
+  }, [intl, wanted]);
   // Stable value: consumers re-render only when the instance or `now` actually changes.
   const value = useMemo(
-    (): IntlContextValue => ({ intl: retypeAtBoundary<ErasedIntl>(intl), now }),
-    [intl, now],
+    (): IntlContextValue => ({ intl: pinned ?? erased, now }),
+    [pinned, erased, now],
   );
   return createElement(IntlContext.Provider, { value }, children);
 }
@@ -204,7 +230,7 @@ export function useTranslations<
 export function useTranslations<
   TCatalog = RegisteredCatalog,
   TSyntaxId extends string = RegisteredSyntax,
-  TScope extends ScopePaths<TCatalog> = ScopePaths<TCatalog>,
+  const TScope extends ScopePaths<TCatalog> = ScopePaths<TCatalog>,
 >(namespace: TScope): ReactTranslationFn<LookupPath<TCatalog, TScope>, TSyntaxId>;
 /**
  * Suspend until `promise` settles (React 19 `use`), then read the translation function.
@@ -235,7 +261,7 @@ export function useTranslations<
 export function useTranslations<
   TCatalog = RegisteredCatalog,
   TSyntaxId extends string = RegisteredSyntax,
-  TScope extends ScopePaths<TCatalog> = ScopePaths<TCatalog>,
+  const TScope extends ScopePaths<TCatalog> = ScopePaths<TCatalog>,
 >(
   namespace: TScope,
   promise: Promise<unknown>,
@@ -333,8 +359,8 @@ export function T(props: TProps<CatalogObject, string, string>): ReactNode {
 }
 
 /**
- * Run a callback after each locale change (not on mount, and not on namespace loads).
- * The latest callback is always used; it does not need to be memoized.
+ * Run a callback after each change of the rendered locale, once it is committed (not on mount,
+ * and not on namespace loads). The latest callback is always used; it does not need to be memoized.
  *
  * @param callback - Receives the new locale.
  * @example
@@ -349,21 +375,19 @@ export function useOnLocaleChange<TLocale extends string = RegisteredLocale>(
   callback: (locale: TLocale) => void,
 ): void {
   const { intl } = useIntlContext();
+  // The rendered locale, which also changes when `<IntlProvider locale>` pins a new one.
+  const locale = useSyncExternalStore(intl.subscribe, intl.getLocale, intl.getLocale);
   const callbackRef = useRef(callback);
+  const previousRef = useRef(locale);
   useEffect(() => {
     callbackRef.current = callback;
   }, [callback]);
   useEffect(() => {
-    let previousLocale = intl.getLocale();
-    // subscribe() also fires on namespace loads, so filter to real locale changes.
-    return intl.subscribe(() => {
-      const currentLocale = intl.getLocale();
-      if (currentLocale !== previousLocale) {
-        previousLocale = currentLocale;
-        callbackRef.current(retypeAtBoundary<TLocale>(currentLocale));
-      }
-    });
-  }, [intl]);
+    if (locale !== previousRef.current) {
+      previousRef.current = locale;
+      callbackRef.current(retypeAtBoundary<TLocale>(locale));
+    }
+  }, [locale]);
 }
 
 /**
