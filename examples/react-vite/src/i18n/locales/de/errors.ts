@@ -1,11 +1,51 @@
-import type { LocaleShape } from "typedintl";
-import type { errors as enErrors } from "../en/errors";
+import { apiErrors } from "@typedintl-examples/api-contract";
+import { errorMessages } from "typedintl/errors";
 
-export const errors: LocaleShape<typeof enErrors> = {
-  unknown: "Etwas ist schiefgelaufen.",
-  http: { "500": "Unser Server hatte ein Problem. Bitte versuche es erneut." },
-  validation: {
-    failed: "Bitte korrigiere die markierten Felder.",
-    email_taken: "{field} ist bereits registriert.",
+// Checked against the contract like the English catalog: a missing or stale code, an undeclared
+// {param} or a wrong placeholder type is a compile error naming the key.
+export const errors = errorMessages(
+  apiErrors,
+  "icu",
+)({
+  auth: {
+    email_taken: {
+      message: "{email} ist bereits registriert.",
+      title: "E-Mail bereits registriert",
+    },
   },
-};
+  credits: {
+    not_found: { message: "Wir haben das Guthabenkonto {id} nicht gefunden." },
+    insufficient: {
+      message:
+        "Du brauchst {required, plural, one {# Guthaben} other {# Guthaben}}, hast aber {balance}.",
+    },
+  },
+  validation: {
+    failed: { message: "Bitte korrigiere die markierten Felder." },
+    required: { message: "Dieses Feld ist erforderlich." },
+    min: { message: "Muss mindestens {min, number} sein." },
+    max: { message: "Darf höchstens {max, number} sein." },
+    min_length: {
+      message: "Muss mindestens {min, plural, one {# Zeichen} other {# Zeichen}} lang sein.",
+    },
+    max_length: {
+      message: "Darf höchstens {max, plural, one {# Zeichen} other {# Zeichen}} lang sein.",
+    },
+    length: { message: "Muss genau {length} lang sein." },
+    one_of: { message: "Wähle eines von {values}." },
+    format: { message: "Gib {format} im richtigen Format ein." },
+    type: { message: "Erwartet wurde {expected}." },
+  },
+  request: {
+    malformed: { message: "Die Anfrage war fehlerhaft." },
+    not_found: { message: "Nicht gefunden." },
+    body_too_large: { message: "Die Anfrage ist zu groß." },
+  },
+  enums: { length_unit: { characters: "Zeichen", items: "Einträge" } },
+  generic: {
+    client: "Das hat nicht geklappt. Prüfe die Eingaben und versuche es erneut.",
+    server: "Auf unserer Seite ist etwas schiefgelaufen.",
+    network: "Du scheinst offline zu sein.",
+  },
+  support: "Fehler-ID: {id}",
+});

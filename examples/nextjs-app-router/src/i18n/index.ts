@@ -1,12 +1,18 @@
 import NextLink from "next/link";
+import { defineI18n, type LocaleOf } from "typedintl";
 import { createNextIntl } from "typedintl/providers/next";
 import { icuSyntax } from "typedintl/syntax/icu";
-import { de, en } from "./catalogs";
+import config from "../../typedintl.config";
+import * as de from "./locales/de";
+import * as en from "./locales/en";
+
+// Locales, catalogs and syntax, shared with the CLI through `typedintl.config.ts`.
+export const i18n = defineI18n({ config, messages: en, load: { de }, syntax: icuSyntax });
 
 /**
- * The single place that creates the instance. The same module is imported by Server Components
- * (it resolves to the server build through the `react-server` export condition) and by Client
- * Components (client build), and both return the same shape.
+ * The single place that creates the Next.js integration. The same module is imported by Server
+ * Components (it resolves to the server build through the `react-server` export condition) and by
+ * Client Components (client build), and both return the same shape.
  */
 export const {
   routes,
@@ -19,10 +25,7 @@ export const {
   Link,
   usePathname: useLocalizedPathname,
   getPathname,
-} = createNextIntl({
-  defaultLocale: "en",
-  locales: { en, de },
-  syntax: icuSyntax,
+} = createNextIntl(i18n, {
   // "always": every URL names its locale (`/en/checkout`, `/de/kasse`). There is no unprefixed
   // default-locale URL for a cookie to fight with, and every page has one canonical URL.
   prefixMode: "always",
@@ -35,6 +38,6 @@ export const {
   navigation: { Link: NextLink },
 });
 
-export type Locale = (typeof routes.locales)[number];
+export type Locale = LocaleOf<typeof i18n>;
 
 export const SITE_ORIGIN = process.env["NEXT_PUBLIC_SITE_ORIGIN"] ?? "http://localhost:3000";
