@@ -122,6 +122,96 @@ export const Greeting = () => (
 );
 ```
 
+## `defineI18n(options)`
+
+The [core `defineI18n`](typedintl.md#definei18noptions) plus `IntlProvider`, `useTranslations`, `useLocale`, `useOnLocaleChange`, `T` and `useNow` bound to its instance, like `createReactIntl`. No `Register` augmentation is needed. `glob`, `LocaleOf` and `AssertLocales` are re-exported.
+
+```tsx
+// i18n.ts
+import { defineI18n } from "typedintl/providers/react";
+
+export const i18n = defineI18n({
+  messages: { hello: "Hello, {name}!" },
+  load: { de: { hello: "Hallo, {name}!" } },
+});
+export const { IntlProvider, useTranslations, useLocale } = i18n;
+// main.tsx
+// Activate the stored or browser locale before the first render.
+import { createRoot } from "react-dom/client";
+import { App } from "./App";
+import { i18n, IntlProvider } from "./i18n";
+
+void i18n.ready().then(() =>
+  createRoot(document.getElementById("root")!).render(
+    <IntlProvider>
+      <App />
+    </IntlProvider>,
+  ),
+);
+```
+
+The options are those of the core function, including `syntax` (only the simple syntax is built in; pass `icuSyntax` for ICU) and `errors`.
+
+### `useErrorClient()`
+
+With `errors: bindErrors(registry)` (see the [error contract](../guides/error-contract.md#with-definei18n)), the result also has `errors`, an error client bound to the instance, and `useErrorClient()`. The hook returns the error client of the nearest `IntlProvider`'s instance. It re-renders on locale change and returns a new client then, so `present()` and `message()` results memoized on the client recompute in the new language.
+
+```tsx
+// errors-i18n.ts
+import { bindErrors, defineErrors, errorMessages } from "typedintl/errors";
+import { defineI18n } from "typedintl/providers/react";
+
+const apiErrors = defineErrors({
+  name: "shop-api",
+  version: "1.0.0",
+  domains: ["cart"],
+  codes: { "cart.empty": { status: 409 } },
+});
+const errors = errorMessages(apiErrors)({
+  cart: { empty: { message: "Your cart is empty." } },
+  generic: {
+    client: "That didn't work.",
+    server: "Something went wrong.",
+    network: "You are offline.",
+  },
+  support: "Error ID: {id}",
+});
+
+export const { IntlProvider, useErrorClient } = defineI18n({
+  messages: { errors },
+  errors: bindErrors(apiErrors),
+});
+// ProblemBanner.tsx
+import { useMemo } from "react";
+import { useErrorClient } from "./errors-i18n";
+
+export function ProblemBanner({ body }: { readonly body: unknown }) {
+  const errors = useErrorClient();
+  const { message } = useMemo(() => errors.present(errors.from(body)), [errors, body]);
+  return <p role="alert">{message}</p>;
+}
+```
+
+## TanStack Start
+
+`typedintl/providers/tanstack-start` exports `localeMiddleware(i18n, options?)`, a request middleware for `createStart`. It detects the locale (path, then the `locale` cookie, then `Accept-Language`, then the default), loads its catalog, runs the request inside `runWithLocale` (so `getRequestLocale()` works in loaders and server functions) and adds `Vary: Accept-Language, Cookie`.
+
+```ts
+// src/start.ts
+import { createStart } from "@tanstack/react-start";
+import { localeMiddleware } from "typedintl/providers/tanstack-start";
+import { i18n } from "./i18n";
+
+export const startInstance = createStart(() => ({ requestMiddleware: [localeMiddleware(i18n)] }));
+```
+
+| Option   | Default    | Description                                      |
+| -------- | ---------- | ------------------------------------------------ |
+| `cookie` | `"locale"` | Locale cookie name; `false` ignores cookies.     |
+| `path`   | `true`     | Detect from the first path segment (`/$locale`). |
+
+The middleware is typed structurally, so `@tanstack/react-start` is not a dependency, and its server-only code is imported on the first request, so `start.ts` stays safe to bundle for the browser.
+
 ## `createReactIntl(intl)`
 
 ```typescript
