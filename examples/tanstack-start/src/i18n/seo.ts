@@ -1,12 +1,12 @@
 import { defineLocalizedRoutes, getSeoMetadata } from "typedintl/seo";
-import { defaultLocale, locales, type Locale } from "./catalogs";
+import { i18n, type Locale } from "./index";
 
 export const SITE_ORIGIN = "http://localhost:3000";
 
 /** The route table behind canonical URLs and hreflang. Keys are typed. */
 export const routes = defineLocalizedRoutes({
-  locales,
-  defaultLocale,
+  locales: i18n.locales,
+  defaultLocale: i18n.defaultLocale,
   prefixMode: "always",
   pathnames: { "/": "/", "/checkout": "/checkout" },
 });

@@ -1,7 +1,7 @@
 import { HeadContent, Outlet, Scripts, createRootRoute, useParams } from "@tanstack/react-router";
 import type { ReactNode } from "react";
 import { getLocaleInfo } from "typedintl/seo";
-import { defaultLocale, toLocale } from "../i18n/catalogs";
+import { i18n } from "../i18n";
 
 export const Route = createRootRoute({
   head: () => ({
@@ -19,7 +19,7 @@ export const Route = createRootRoute({
 
 function RootDocument({ children }: { children: ReactNode }) {
   const { locale } = useParams({ strict: false });
-  const { lang, dir } = getLocaleInfo(toLocale(locale) ?? defaultLocale);
+  const { lang, dir } = getLocaleInfo(i18n.isLocale(locale) ? locale : i18n.defaultLocale);
   return (
     <html lang={lang} dir={dir}>
       <head>
