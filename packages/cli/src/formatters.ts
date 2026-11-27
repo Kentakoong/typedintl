@@ -14,23 +14,29 @@ function escapeGithubMessage(val: string): string {
   return val.replaceAll("%", "%25").replaceAll("\r", "%0D").replaceAll("\n", "%0A");
 }
 
-function formatLocation(d: Diagnostic): string {
-  if (d.file === undefined || d.file.length === 0) {
-    return d.locale !== undefined && d.locale.length > 0 ? `[${d.locale}]` : "<project>";
+function formatLocation(diag: Diagnostic): string {
+  if (diag.file === undefined || diag.file.length === 0) {
+    return diag.locale !== undefined && diag.locale.length > 0 ? `[${diag.locale}]` : "<project>";
   }
-  if (d.line !== undefined && d.column !== undefined) return `${d.file}:${d.line}:${d.column}`;
-  if (d.line !== undefined) return `${d.file}:${d.line}`;
-  return d.file;
+  if (diag.line !== undefined && diag.column !== undefined) {
+    return `${diag.file}:${diag.line}:${diag.column}`;
+  }
+  if (diag.line !== undefined) return `${diag.file}:${diag.line}`;
+  return diag.file;
 }
 
+const severityTo = (severity: Diagnostic["severity"], infoName: string): string =>
+  severity === "info" ? infoName : severity;
+
+/** Human-readable terminal report. */
 export const prettyFormatter: DiagnosticFormatter = {
   format: "pretty",
   render(result) {
     const lines: string[] = [];
-    for (const d of result.diagnostics) {
-      const tag = d.severity.toUpperCase().padEnd(7);
-      const loc = formatLocation(d);
-      lines.push(`${tag} ${loc} (${d.rule}) ${d.message}`);
+    for (const diag of result.diagnostics) {
+      const tag = diag.severity.toUpperCase().padEnd(7);
+      const loc = formatLocation(diag);
+      lines.push(`${tag} ${loc} (${diag.rule}) ${diag.message}`);
     }
     if (lines.length > 0) lines.push("");
     lines.push(
@@ -40,6 +46,7 @@ export const prettyFormatter: DiagnosticFormatter = {
   },
 };
 
+/** The full {@link CheckResult} as indented JSON. */
 export const jsonFormatter: DiagnosticFormatter = {
   format: "json",
   render(result) {
@@ -47,29 +54,31 @@ export const jsonFormatter: DiagnosticFormatter = {
   },
 };
 
+/** GitHub Actions workflow commands (`::error file=...::`), shown as PR annotations. */
 export const githubFormatter: DiagnosticFormatter = {
   format: "github",
   render(result) {
     const lines: string[] = [];
-    for (const d of result.diagnostics) {
-      const cmd =
-        d.severity === "error" ? "error" : d.severity === "warning" ? "warning" : "notice";
+    for (const diag of result.diagnostics) {
+      const cmd = severityTo(diag.severity, "notice");
       const props: string[] = [];
-      if (d.file !== undefined && d.file.length > 0) props.push(`file=${escapeGithubProp(d.file)}`);
-      if (d.line !== undefined) props.push(`line=${d.line}`);
-      if (d.column !== undefined) props.push(`col=${d.column}`);
+      if (diag.file !== undefined && diag.file.length > 0)
+        props.push(`file=${escapeGithubProp(diag.file)}`);
+      if (diag.line !== undefined) props.push(`line=${diag.line}`);
+      if (diag.column !== undefined) props.push(`col=${diag.column}`);
       const propPart = props.length > 0 ? ` ${props.join(",")}` : "";
-      const msg = escapeGithubMessage(`[${d.rule}] ${d.message}`);
+      const msg = escapeGithubMessage(`[${diag.rule}] ${diag.message}`);
       lines.push(`::${cmd}${propPart}::${msg}`);
     }
     return lines.join("\n");
   },
 };
 
+/** SARIF 2.1.0 log for GitHub code scanning and other SARIF consumers. */
 export const sarifFormatter: DiagnosticFormatter = {
   format: "sarif",
   render(result) {
-    const ruleIds = Array.from(new Set(result.diagnostics.map((d) => d.rule)));
+    const ruleIds = Array.from(new Set(result.diagnostics.map((diag) => diag.rule)));
     const sarif = {
       $schema: "https://json.schemastore.org/sarif-2.1.0.json",
       version: "2.1.0",
@@ -82,22 +91,22 @@ export const sarifFormatter: DiagnosticFormatter = {
               rules: ruleIds.map((id) => ({ id })),
             },
           },
-          results: result.diagnostics.map((d) => ({
-            ruleId: d.rule,
-            level: d.severity === "error" ? "error" : d.severity === "warning" ? "warning" : "note",
-            message: { text: d.message },
-            ...(d.file !== undefined && d.file.length > 0
+          results: result.diagnostics.map((diag) => ({
+            ruleId: diag.rule,
+            level: severityTo(diag.severity, "note"),
+            message: { text: diag.message },
+            ...(diag.file !== undefined && diag.file.length > 0
               ? {
                   locations: [
                     {
                       physicalLocation: {
-                        artifactLocation: { uri: d.file },
-                        ...(d.line === undefined
+                        artifactLocation: { uri: diag.file },
+                        ...(diag.line === undefined
                           ? {}
                           : {
                               region: {
-                                startLine: d.line,
-                                ...(d.column === undefined ? {} : { startColumn: d.column }),
+                                startLine: diag.line,
+                                ...(diag.column === undefined ? {} : { startColumn: diag.column }),
                               },
                             }),
                       },

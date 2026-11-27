@@ -2,25 +2,40 @@ import path from "node:path";
 import { isArr, isObj } from "@typedintl/shared";
 import type { SourceProvider } from "./types.js";
 
+/** Catalog format to migrate from. */
 export type MigrateSource = "i18next" | "next-intl" | "json";
+/** Output format: ICU JSON catalogs, or typed `.ts` catalog modules. */
 export type MigrateTarget = "icu" | "ts";
 
+/** Options for {@link migrateCatalogs}. */
 export interface MigrateOptions {
+  /** Source catalog format. */
   readonly from: MigrateSource;
+  /** Output format; defaults to `"ts"` for `json` sources and `"icu"` otherwise. */
   readonly to?: MigrateTarget | undefined;
+  /** Locale whose catalog types the others in `.ts` output. @default "en" */
   readonly defaultLocale?: string | undefined;
+  /** Globs of JSON catalogs to migrate. @default ["locales/**\/*.json"] */
   readonly inputPatterns?: readonly string[] | undefined;
+  /** Directory for outputs; next to each input when omitted. */
   readonly outDir?: string | undefined;
+  /** Compute outputs without writing them. */
   readonly dryRun?: boolean | undefined;
 }
 
+/** One migrated catalog. */
 export interface MigratedFile {
+  /** Input catalog path. */
   readonly sourcePath: string;
+  /** Output path (written unless `dryRun`). */
   readonly targetPath: string;
+  /** Output file contents. */
   readonly content: string;
 }
 
+/** Result of {@link migrateCatalogs}. */
 export interface MigrateResult {
+  /** Every migrated catalog, in input order. */
   readonly files: readonly MigratedFile[];
 }
 
@@ -50,6 +65,66 @@ function cloneJsonRecord(catalog: Record<string, unknown>): Record<string, unkno
   return copy;
 }
 
+interface OrderedEntry {
+  readonly key: string;
+  readonly value: unknown;
+  readonly pluralBase?: string;
+}
+
+/** Record an i18next plural-suffixed key into its group; returns false when the key is not plural. */
+function collectPlural(
+  key: string,
+  rawValue: string,
+  pluralGroups: Map<string, Map<string, string>>,
+  orderedEntries: OrderedEntry[],
+): boolean {
+  const pluralMatch = PLURAL_SUFFIX_RE.exec(key);
+  const base = pluralMatch?.[1];
+  const category = pluralMatch?.[2];
+  if (base === undefined || category === undefined) return false;
+  let group = pluralGroups.get(base);
+  if (!group) {
+    group = new Map();
+    pluralGroups.set(base, group);
+    orderedEntries.push({ key: base, value: null, pluralBase: base });
+  }
+  group.set(category, convertI18nextMessage(rawValue));
+  return true;
+}
+
+/** Build the ICU plural message for a group of category branches (mutates `group` to add `other`). */
+function buildPluralMessage(group: Map<string, string>): string {
+  // Infer plural variable name (prefer first `{var}` if present or default to `count`)
+  let countVar = "count";
+  for (const branch of group.values()) {
+    const varMatch = ICU_VAR_RE.exec(branch);
+    if (varMatch?.[1] !== undefined && varMatch[1].length > 0) {
+      countVar = varMatch[1];
+      break;
+    }
+  }
+  if (!group.has("other")) {
+    group.set("other", group.get("one") ?? Array.from(group.values())[0] ?? "");
+  }
+  const parts: string[] = [];
+  for (const category of PLURAL_ORDER) {
+    const branch = group.get(category);
+    if (branch === undefined) continue;
+    const selector = category === "zero" ? "=0" : category;
+    parts.push(`${selector} {${branch}}`);
+  }
+  return `{${countVar}, plural, ${parts.join(" ")}}`;
+}
+
+function migrateValue(value: unknown, from: MigrateSource): unknown {
+  if (typeof value === "string") return from === "i18next" ? convertI18nextMessage(value) : value;
+  if (Array.isArray(value)) {
+    return value.map((item: unknown) => (Array.isArray(item) ? item : migrateValue(item, from)));
+  }
+  if (isObj(value)) return migrateCatalogObject(value, from);
+  return value;
+}
+
 /** Migrate a parsed catalog object from `i18next`, `next-intl`, or `json` to `typedintl` ICU structure. */
 export function migrateCatalogObject(
   catalog: Record<string, unknown>,
@@ -61,75 +136,27 @@ export function migrateCatalogObject(
 
   const result: Record<string, unknown> = {};
   const pluralGroups = new Map<string, Map<string, string>>();
-  const orderedEntries: Array<{ key: string; value: unknown; pluralBase?: string }> = [];
+  const orderedEntries: OrderedEntry[] = [];
 
   for (const [key, rawValue] of Object.entries(catalog)) {
-    if (from === "i18next" && typeof rawValue === "string") {
-      const m = PLURAL_SUFFIX_RE.exec(key);
-      const base = m?.[1];
-      const cat = m?.[2];
-      if (base !== undefined && cat !== undefined) {
-        let group = pluralGroups.get(base);
-        if (!group) {
-          group = new Map();
-          pluralGroups.set(base, group);
-          orderedEntries.push({ key: base, value: null, pluralBase: base });
-        }
-        group.set(cat, convertI18nextMessage(rawValue));
-        continue;
-      }
+    if (
+      from === "i18next" &&
+      typeof rawValue === "string" &&
+      collectPlural(key, rawValue, pluralGroups, orderedEntries)
+    ) {
+      continue;
     }
     orderedEntries.push({ key, value: rawValue });
   }
 
   for (const entry of orderedEntries) {
-    if (entry.pluralBase !== undefined) {
-      const group = pluralGroups.get(entry.pluralBase);
-      if (!group) continue;
-      // Infer plural variable name (prefer first `{var}` if present or default to `count`)
-      let countVar = "count";
-      for (const branch of group.values()) {
-        const varMatch = ICU_VAR_RE.exec(branch);
-        if (varMatch?.[1] !== undefined && varMatch[1].length > 0) {
-          countVar = varMatch[1];
-          break;
-        }
-      }
-
-      if (!group.has("other")) {
-        const fallback = group.get("one") ?? Array.from(group.values())[0] ?? "";
-        group.set("other", fallback);
-      }
-
-      const parts: string[] = [];
-      for (const cat of PLURAL_ORDER) {
-        const branch = group.get(cat);
-        if (branch === undefined) continue;
-        const selector = cat === "zero" ? "=0" : cat;
-        parts.push(`${selector} {${branch}}`);
-      }
-      result[entry.key] = `{${countVar}, plural, ${parts.join(" ")}}`;
+    if (entry.pluralBase === undefined) {
+      result[entry.key] = migrateValue(entry.value, from);
       continue;
     }
-
-    const v = entry.value;
-    if (typeof v === "string") {
-      result[entry.key] = from === "i18next" ? convertI18nextMessage(v) : v;
-    } else if (Array.isArray(v)) {
-      result[entry.key] = v.map((item: unknown) => {
-        if (typeof item === "string") {
-          return from === "i18next" ? convertI18nextMessage(item) : item;
-        }
-        if (isObj(item)) return migrateCatalogObject(item, from);
-        return item;
-      });
-    } else if (isObj(v)) {
-      result[entry.key] = migrateCatalogObject(v, from);
-    } else {
-      result[entry.key] = v;
-    }
+    const group = pluralGroups.get(entry.pluralBase);
+    if (group) result[entry.key] = buildPluralMessage(group);
   }
-
   return result;
 }
 
@@ -169,7 +196,20 @@ function inferLocaleFromPath(filePath: string): string {
   return base === "index" ? path.posix.basename(path.posix.dirname(filePath)) || "en" : base;
 }
 
-/** Migrate JSON catalogs via a `SourceProvider`, writing `.json` or `.ts` outputs. */
+/**
+ * Migrate i18next, next-intl or plain JSON catalogs to typedintl ICU JSON or typed `.ts` modules.
+ *
+ * @param options - Source/target formats, input globs, output directory and `dryRun`.
+ * @param sources - Provider catalogs are read from and written to.
+ * @returns The migrated files (also written unless `dryRun`).
+ * @example
+ * ```ts
+ * const { files } = await migrateCatalogs(
+ *   { from: "i18next", to: "icu", outDir: "locales-icu", dryRun: true },
+ *   createDiskSourceProvider(),
+ * );
+ * ```
+ */
 export async function migrateCatalogs(
   options: MigrateOptions,
   sources: SourceProvider,
