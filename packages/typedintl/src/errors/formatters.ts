@@ -2,79 +2,118 @@ import { isFn, isObj } from "@typedintl/shared";
 import type { ParamFormatterFn } from "./types.js";
 
 const BYTE_UNITS = ["byte", "kilobyte", "megabyte", "gigabyte", "terabyte"] as const;
+/** Matches a date-only string such as `2025-01-31`. */
 const PLAIN_DATE_RE = /^\d{4}-\d{2}-\d{2}$/u;
+const BYTES_PER_UNIT = 1024;
+const SECONDS_PER_MINUTE = 60;
+const SECONDS_PER_HOUR = 3600;
 
-const toDate = (v: unknown, plain?: boolean): Date | undefined => {
-  if (v instanceof Date) return Number.isNaN(v.getTime()) ? undefined : v;
-  if (typeof v === "number") {
-    const d = new Date(v);
-    return Number.isNaN(d.getTime()) ? undefined : d;
+/** Parses a `Date`, epoch or string; `plain` anchors `YYYY-MM-DD` at UTC midnight to avoid time zone shifts. */
+const toDate = (value: unknown, plain?: boolean): Date | undefined => {
+  if (value instanceof Date) return Number.isNaN(value.getTime()) ? undefined : value;
+  if (typeof value === "number") {
+    const date = new Date(value);
+    return Number.isNaN(date.getTime()) ? undefined : date;
   }
-  if (typeof v === "string") {
-    const d = new Date(plain === true && PLAIN_DATE_RE.test(v) ? `${v}T00:00:00Z` : v);
-    return Number.isNaN(d.getTime()) ? undefined : d;
+  if (typeof value === "string") {
+    const date = new Date(
+      plain === true && PLAIN_DATE_RE.test(value) ? `${value}T00:00:00Z` : value,
+    );
+    return Number.isNaN(date.getTime()) ? undefined : date;
   }
   return undefined;
 };
 
-export const bytes: ParamFormatterFn = (v, locale) => {
-  if (typeof v !== "number" || !Number.isFinite(v)) return v;
-  let n = Math.abs(v);
-  let i = 0;
-  while (n >= 1024 && i < 4) {
-    n /= 1024;
-    i++;
+/**
+ * Param formatter: byte count to a short size, e.g. `1536` becomes "1.5 kB".
+ * Non-numbers are returned unchanged.
+ *
+ * @example
+ * ```ts
+ * createErrorResolver({ intl, adapters, paramFormatters: { size: bytes } });
+ * ```
+ */
+export const bytes: ParamFormatterFn = (value, locale) => {
+  if (typeof value !== "number" || !Number.isFinite(value)) return value;
+  let size = Math.abs(value);
+  let unitIndex = 0;
+  while (size >= BYTES_PER_UNIT && unitIndex < BYTE_UNITS.length - 1) {
+    size /= BYTES_PER_UNIT;
+    unitIndex++;
   }
-  const unit = BYTE_UNITS[i] ?? "terabyte";
+  const unit = BYTE_UNITS[unitIndex] ?? "terabyte";
   return new Intl.NumberFormat(locale, {
     style: "unit",
     unit,
     unitDisplay: "short",
     maximumFractionDigits: 1,
-  }).format(v < 0 ? -n : n);
+  }).format(value < 0 ? -size : size);
 };
 
-export const money: ParamFormatterFn = (v, locale, params) => {
-  let minor: unknown = v;
+/**
+ * Param formatter: minor-unit amount to currency. Accepts a number (with a sibling `currency`
+ * param) or `{ minorUnits | amount, currency }`. Anything else is returned unchanged.
+ *
+ * @example
+ * ```ts
+ * createErrorResolver({ intl, adapters, paramFormatters: { price: money } });
+ * ```
+ */
+export const money: ParamFormatterFn = (value, locale, params) => {
+  let minorUnits: unknown = value;
   let currency: unknown = params["currency"];
-  if (isObj(v)) {
-    minor = v["minorUnits"] ?? v["amount"];
-    currency = v["currency"] ?? currency;
+  if (isObj(value)) {
+    minorUnits = value["minorUnits"] ?? value["amount"];
+    currency = value["currency"] ?? currency;
   }
-  if (typeof minor !== "number" || !Number.isFinite(minor) || typeof currency !== "string") {
-    return v;
+  if (
+    typeof minorUnits !== "number" ||
+    !Number.isFinite(minorUnits) ||
+    typeof currency !== "string"
+  ) {
+    return value;
   }
   try {
-    const cur: Intl.NumberFormatOptions = { style: "currency", currency };
-    const dec = new Intl.NumberFormat(locale, cur).resolvedOptions().maximumFractionDigits ?? 2;
-    return new Intl.NumberFormat(locale, cur).format(minor / 10 ** dec + 0);
+    const currencyOptions: Intl.NumberFormatOptions = { style: "currency", currency };
+    const fractionDigits =
+      new Intl.NumberFormat(locale, currencyOptions).resolvedOptions().maximumFractionDigits ?? 2;
+    // `+ 0` turns -0 into 0.
+    return new Intl.NumberFormat(locale, currencyOptions).format(
+      minorUnits / 10 ** fractionDigits + 0,
+    );
   } catch {
-    return v;
+    // Invalid currency codes throw a RangeError; fall back to the raw value.
+    return value;
   }
 };
 
-export const plainDate: ParamFormatterFn = (v, locale) => {
-  const d = toDate(v, true);
-  return d
+/**
+ * Param formatter: calendar date (`YYYY-MM-DD`, `Date` or epoch) in UTC, so it never shifts a day.
+ * Unparseable values are returned unchanged.
+ */
+export const plainDate: ParamFormatterFn = (value, locale) => {
+  const date = toDate(value, true);
+  return date
     ? new Intl.DateTimeFormat(locale, {
         dateStyle: "medium",
         timeZone: "UTC",
         calendar: "gregory",
         numberingSystem: "latn",
-      }).format(d)
-    : v;
+      }).format(date)
+    : value;
 };
 
-export const datetime: ParamFormatterFn = (v, locale) => {
-  const d = toDate(v);
-  return d
+/** Param formatter: date and time in the system time zone. Unparseable values are returned unchanged. */
+export const datetime: ParamFormatterFn = (value, locale) => {
+  const date = toDate(value);
+  return date
     ? new Intl.DateTimeFormat(locale, {
         dateStyle: "medium",
         timeStyle: "short",
         calendar: "gregory",
         numberingSystem: "latn",
-      }).format(d)
-    : v;
+      }).format(date)
+    : value;
 };
 
 type DurationCtor = new (
@@ -82,33 +121,38 @@ type DurationCtor = new (
   options?: { style?: string },
 ) => { format(duration: unknown): string };
 
-function isDurationCtor(val: unknown): val is DurationCtor {
-  return typeof val === "function";
+function isDurationCtor(value: unknown): value is DurationCtor {
+  return typeof value === "function";
 }
 
+/** `Intl.DurationFormat` is not in every runtime or in the TS lib yet, so it is looked up dynamically. */
 function getDurationFormat(): DurationCtor | undefined {
   const candidate: unknown = Reflect.get(Intl, "DurationFormat");
   return isDurationCtor(candidate) ? candidate : undefined;
 }
 
-export const duration: ParamFormatterFn = (v, locale) => {
-  const DurationFmt = getDurationFormat();
-  if (isObj(v) && DurationFmt) {
+/**
+ * Param formatter: duration from seconds (number) or an `Intl.DurationFormat` object.
+ * Falls back to plain seconds when `Intl.DurationFormat` is unavailable.
+ */
+export const duration: ParamFormatterFn = (value, locale) => {
+  const DurationFormat = getDurationFormat();
+  if (isObj(value) && DurationFormat) {
     try {
-      return new DurationFmt(locale, { style: "short" }).format(v);
+      return new DurationFormat(locale, { style: "short" }).format(value);
     } catch {
-      return v;
+      return value;
     }
   }
-  if (typeof v !== "number" || !Number.isFinite(v)) return v;
-  const s = Math.round(v);
-  if (DurationFmt && Math.abs(s) >= 60) {
-    const abs = Math.abs(s);
-    const sign = s < 0 ? -1 : 1;
-    const hours = Math.trunc(abs / 3600) * sign;
-    const minutes = Math.trunc((abs % 3600) / 60) * sign;
-    const seconds = (abs % 60) * sign;
-    return new DurationFmt(locale, { style: "short" }).format({
+  if (typeof value !== "number" || !Number.isFinite(value)) return value;
+  const totalSeconds = Math.round(value);
+  if (DurationFormat && Math.abs(totalSeconds) >= SECONDS_PER_MINUTE) {
+    const absolute = Math.abs(totalSeconds);
+    const sign = totalSeconds < 0 ? -1 : 1;
+    const hours = Math.trunc(absolute / SECONDS_PER_HOUR) * sign;
+    const minutes = Math.trunc((absolute % SECONDS_PER_HOUR) / SECONDS_PER_MINUTE) * sign;
+    const seconds = (absolute % SECONDS_PER_MINUTE) * sign;
+    return new DurationFormat(locale, { style: "short" }).format({
       ...(hours !== 0 && { hours }),
       ...(minutes !== 0 && { minutes }),
       ...(seconds !== 0 && { seconds }),
@@ -118,28 +162,30 @@ export const duration: ParamFormatterFn = (v, locale) => {
     style: "unit",
     unit: "second",
     unitDisplay: "short",
-  }).format(v);
+  }).format(value);
 };
 
-function isIterableValue(val: unknown): val is Iterable<unknown> {
-  if (val == null || typeof val !== "object") return false;
-  return Symbol.iterator in val && isFn(Reflect.get(val, Symbol.iterator));
+function isIterableValue(value: unknown): value is Iterable<unknown> {
+  if (value == null || typeof value !== "object") return false;
+  return Symbol.iterator in value && isFn(Reflect.get(value, Symbol.iterator));
 }
 
-export const list: ParamFormatterFn = (v, locale) => {
-  if (!isIterableValue(v)) {
-    return v;
+/** Param formatter: iterable to a localized "a, b, and c" list. Non-iterables are returned unchanged. */
+export const list: ParamFormatterFn = (value, locale) => {
+  if (!isIterableValue(value)) {
+    return value;
   }
   return new Intl.ListFormat(locale, { style: "long", type: "conjunction" }).format(
-    Array.from(v, String),
+    Array.from(value, String),
   );
 };
 
-export const currencyName: ParamFormatterFn = (v, locale) => {
-  if (typeof v !== "string" || v.length === 0) return v;
+/** Param formatter: ISO 4217 code to a localized currency name, e.g. `USD` becomes "US Dollar". */
+export const currencyName: ParamFormatterFn = (value, locale) => {
+  if (typeof value !== "string" || value.length === 0) return value;
   try {
-    return new Intl.DisplayNames(locale, { type: "currency" }).of(v) ?? v;
+    return new Intl.DisplayNames(locale, { type: "currency" }).of(value) ?? value;
   } catch {
-    return v;
+    return value;
   }
 };

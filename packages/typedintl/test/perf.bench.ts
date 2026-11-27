@@ -63,3 +63,43 @@ describe("typedintl performance benchmarks", () => {
     }).run({ time: 150 });
   });
 });
+
+const thousand: Record<string, string> = {};
+for (let i = 0; i < 1000; i++) thousand[`m${i}`] = `Hello {name} number ${i}`;
+const icuThousand = createIntl({
+  defaultLocale: "en",
+  locales: { en: thousand },
+  syntax: createICUSyntax(),
+});
+const namespaceData = (i: number): Record<string, string> =>
+  Object.fromEntries(Array.from({ length: 200 }, (_, k) => [`k${k}`, `v${i}-${k}`]));
+const hoistedSelector = ($: { nested: { deep: { label: unknown } } }): unknown =>
+  $.nested.deep.label;
+
+describe("core runtime scaling", () => {
+  it("benchmarks ICU t() across 1000 distinct messages (beyond the old 256-entry LRU)", async ({
+    bench,
+  }) => {
+    let i = 0;
+    await bench("ICU t() over 1000 messages", () => {
+      Reflect.apply(icuThousand.t, undefined, [`m${i++ % 1000}`, { name: "Ada" }]);
+    }).run({ time: 100 });
+  });
+
+  it("benchmarks loading 80 namespaces of 200 keys (linear merge)", async ({ bench }) => {
+    await bench("loadNamespace x80", async () => {
+      const intl = createIntl({
+        defaultLocale: "en",
+        locales: { en: {} },
+        load: (_l, ns) => namespaceData(Number(ns?.slice(2))),
+      });
+      await Promise.all(Array.from({ length: 80 }, (_, n) => intl.loadNamespace(`ns${n}`)));
+    }).run({ time: 150 });
+  });
+
+  it("benchmarks a hoisted selector (memoized key)", async ({ bench }) => {
+    await bench("hoisted selector lookup", () => {
+      Reflect.apply(simpleIntl.t, undefined, [hoistedSelector, { id: 42 }]);
+    }).run({ time: 100 });
+  });
+});

@@ -5,6 +5,8 @@ import {
   structuredCodeAdapter,
   type ResolvedError,
   type ResolvedFieldError,
+  type ErrorWireAdapter,
+  type NormalizedError,
   type ToastError,
   type VerifyErrorMessages,
 } from "../src/errors/index.js";
@@ -105,5 +107,64 @@ describe("typedintl/errors type-level guards", () => {
 
     const toast = resolver.toToastError({});
     expectTypeOf(toast).toEqualTypeOf<ToastError>();
+  });
+
+  it("checks placeholders with the instance's syntax (ICU plural, i18next)", () => {
+    const icuEn = {
+      errors: {
+        cart: { too_many: "{count, plural, one {# item} other {# items}} is too many" },
+        quota: { exceeded: "Used {used, number} of {limit, number}" },
+      },
+    } as const;
+    type IcuOk = VerifyErrorMessages<
+      typeof icuEn,
+      { "cart.too_many": { count: number }; "quota.exceeded": { used: number; limit: number } },
+      "errors",
+      "icu"
+    >;
+    expectTypeOf<IcuOk>().toEqualTypeOf<true>();
+    type IcuBad = VerifyErrorMessages<
+      typeof icuEn,
+      { "cart.too_many": { total: number } },
+      "errors",
+      "icu"
+    >;
+    expectTypeOf<IcuBad>().toEqualTypeOf<'Invalid placeholder "count" for error code "cart.too_many"'>();
+
+    const i18nEn = { errors: { auth: { locked: "Locked for {{minutes}} minutes" } } } as const;
+    type I18nOk = VerifyErrorMessages<
+      typeof i18nEn,
+      { "auth.locked": { minutes: number } },
+      "errors",
+      "i18next"
+    >;
+    expectTypeOf<I18nOk>().toEqualTypeOf<true>();
+
+    // Unknown syntaxes cannot be checked, so only missing translations are reported.
+    type Unknown = VerifyErrorMessages<
+      typeof icuEn,
+      { "cart.too_many": { total: number } },
+      "errors",
+      "custom"
+    >;
+    expectTypeOf<Unknown>().toEqualTypeOf<true>();
+  });
+
+  it("rejects adapters that only accept a narrow input", () => {
+    const intl = createIntl({ defaultLocale: "en", locales: { en } });
+    const narrow: ErrorWireAdapter<{ readonly code: string }> = {
+      parse: (raw): NormalizedError => ({ code: raw.code }),
+    };
+    // @ts-expect-error -- the resolver feeds adapters `unknown`, so they must accept it
+    createErrorResolver({ intl, adapters: [narrow] });
+    const safe: ErrorWireAdapter = {
+      parse: (raw) =>
+        typeof raw === "object" && raw !== null && "code" in raw && typeof raw.code === "string"
+          ? { code: raw.code }
+          : undefined,
+    };
+    expectTypeOf(
+      createErrorResolver({ intl, adapters: [safe, structuredCodeAdapter] }),
+    ).toHaveProperty("resolve");
   });
 });

@@ -23,48 +23,75 @@ import type {
   TypedResolverOptions,
 } from "./types.js";
 
+/** RHF convention for server/form-level errors. */
+const ROOT_SERVER_ERROR = "root.serverError";
+
+/** Reads the object at `path` inside an RHF errors tree without following prototype keys. */
 function readNested(
   root: Record<string, unknown>,
   path: readonly (string | number)[],
 ): Record<string, unknown> | undefined {
-  let cur: unknown = root;
-  for (const seg of path) {
-    const key = String(seg);
+  let current: unknown = root;
+  for (const segment of path) {
+    const key = String(segment);
     if (!isSafeKey(key)) return undefined;
-    if (Array.isArray(cur) && typeof seg === "number") cur = cur[seg];
-    else if (isObj(cur)) cur = own(cur, key);
+    if (Array.isArray(current) && typeof segment === "number") current = current[segment];
+    else if (isObj(current)) current = own(current, key);
     else return undefined;
   }
-  return isObj(cur) ? cur : undefined;
+  return isObj(current) ? current : undefined;
 }
 
+/** Records another message under `types[error.type]`, promoting a single value to a list. */
+function appendType(
+  typesMap: Record<string, unknown>,
+  error: { type: string; message: string },
+): void {
+  const previous = own(typesMap, error.type);
+  if (typeof previous === "string") {
+    typesMap[error.type] = [previous, error.message];
+  } else if (isArr(previous)) {
+    typesMap[error.type] = [...previous, error.message];
+  } else {
+    typesMap[error.type] = error.message;
+  }
+}
+
+/** The error, plus a `types` map seeded with its message when collecting all types. */
+function withTypes(
+  error: { type: string; message: string },
+  collectAllTypes: boolean,
+): Record<string, unknown> {
+  if (!collectAllTypes || !isSafeKey(error.type)) return error;
+  return { ...error, types: { [error.type]: error.message } };
+}
+
+/** Writes an error at `path`, merging with parents/children and collecting `types` for `criteriaMode: "all"`. */
 function setNested(
   root: Record<string, unknown>,
   path: readonly (string | number)[],
-  err: { type: string; message: string },
-  all: boolean,
+  error: { type: string; message: string },
+  collectAllTypes: boolean,
 ): void {
   if (path.length === 0) {
-    root["root"] ??= { type: err.type, message: err.message };
+    root["root"] ??= { type: error.type, message: error.message };
     return;
   }
-  for (const seg of path) {
-    if (!isSafeKey(String(seg))) return;
+  for (const segment of path) {
+    if (!isSafeKey(String(segment))) return;
   }
   const existing = readNested(root, path);
-  if (!existing) {
-    const entry = all && isSafeKey(err.type) ? { ...err, types: { [err.type]: err.message } } : err;
-    safeSet(root, path, entry);
-  } else if (all && isObj(existing["types"]) && isSafeKey(err.type)) {
-    const typesMap = existing["types"];
-    const prev = own(typesMap, err.type);
-    if (typeof prev === "string") {
-      typesMap[err.type] = [prev, err.message];
-    } else if (isArr(prev)) {
-      typesMap[err.type] = [...prev, err.message];
-    } else {
-      typesMap[err.type] = err.message;
+  if (existing && existing["message"] === undefined && existing["type"] === undefined) {
+    // A child error was set first: attach the parent error alongside the children.
+    existing["type"] = error.type;
+    existing["message"] = error.message;
+    if (collectAllTypes && isSafeKey(error.type)) {
+      existing["types"] = { [error.type]: error.message };
     }
+  } else if (!existing) {
+    safeSet(root, path, withTypes(error, collectAllTypes));
+  } else if (collectAllTypes && isObj(existing["types"]) && isSafeKey(error.type)) {
+    appendType(existing["types"], error);
   }
 }
 
@@ -73,98 +100,140 @@ function invokeSetError(
   name: string,
   error: { type: string; message: string },
 ): void {
-  const fn: unknown = setError;
-  if (isFn(fn)) fn(name, error);
+  const callback: unknown = setError;
+  if (isFn(callback)) callback(name, error);
 }
 
 function invokeTranslator(t: FormTranslator, key: string): string {
-  const fn: unknown = t;
-  if (!isFn(fn)) return "";
-  const out = fn(key);
-  return typeof out === "string" ? out : "";
+  const translate: unknown = t;
+  if (!isFn(translate)) return "";
+  const result = translate(key);
+  return typeof result === "string" ? result : "";
 }
 
-/** Standard Schema resolver for React Hook Form with zero `@hookform/resolvers` dependency. */
+/**
+ * Standard Schema resolver for React Hook Form with zero `@hookform/resolvers` dependency.
+ *
+ * @param schema - Any Standard Schema v1 schema (Zod, Valibot, ArkType, ...).
+ * @param options - Issue mapping options and an optional translator `t`.
+ * @returns An RHF `resolver` function.
+ * @example
+ * ```ts
+ * const form = useForm({ resolver: typedResolver(schema, { t: intl.t }) });
+ * ```
+ */
 export function typedResolver<TInput = unknown, TOutput = TInput>(
   schema: StandardSchemaV1<TInput, TOutput>,
-  opts?: TypedResolverOptions,
+  options?: TypedResolverOptions,
 ) {
   return async (
     values: TInput,
     _context?: unknown,
-    options?: { readonly criteriaMode?: "firstError" | "all" | undefined },
+    resolverOptions?: { readonly criteriaMode?: "firstError" | "all" | undefined },
   ): Promise<{ values: TOutput | Record<string, never>; errors: Record<string, unknown> }> => {
-    const res = await schema["~standard"].validate(values);
-    if (!("issues" in res) || !res.issues) {
-      return { values: res.value, errors: {} };
+    const result = await schema["~standard"].validate(values);
+    if (!("issues" in result) || !result.issues) {
+      return { values: result.value, errors: {} };
     }
-    if (res.issues.length === 0) {
+    if (result.issues.length === 0) {
       return { values: {}, errors: {} };
     }
     const errors: Record<string, unknown> = {};
-    const all = options?.criteriaMode === "all";
-    for (const issue of res.issues) {
-      const ti = mapStandardIssue(issue, opts);
-      const message = opts?.t ? formatError(ti, opts.t, opts) : encodeError(ti);
-      setNested(errors, parseFieldPath(issue.path), { type: ti.code, message }, all);
+    const collectAllTypes = resolverOptions?.criteriaMode === "all";
+    for (const issue of result.issues) {
+      const mapped = mapStandardIssue(issue, options);
+      const message = options?.t ? formatError(mapped, options.t, options) : encodeError(mapped);
+      setNested(
+        errors,
+        parseFieldPath(issue.path),
+        { type: mapped.code, message },
+        collectAllTypes,
+      );
     }
     return { values: {}, errors };
   };
 }
 
-/** Apply a single typed or encoded error to a React Hook Form `setError` function. */
+/**
+ * Apply a single typed or encoded error to a React Hook Form `setError` function.
+ *
+ * @param setError - RHF `setError`.
+ * @param path - Field path as a string or segment array; empty targets the root error.
+ * @param error - Typed error, encoded string, translated error or raw schema issue.
+ * @param options - `fieldMap`, `rootName`, `prefix` and translator `t`.
+ */
 export function applyRHFError(
   setError: RHFSetErrorFn,
   path: string | readonly (string | number)[],
   error: unknown,
-  opts?: ApplyRHFErrorsOptions,
+  options?: ApplyRHFErrorsOptions,
 ): void {
-  const remapped = remapPath(path, "dot", opts?.fieldMap);
-  const name = remapped.length > 0 ? remapped : (opts?.rootName ?? "root");
+  const remapped = remapPath(path, "dot", options?.fieldMap);
+  const name = remapped.length > 0 ? remapped : (options?.rootName ?? ROOT_SERVER_ERROR);
   let type = "server";
   let message = "";
   if (typeof error === "string") {
     type = decodeError(error)?.code ?? "server";
-    message = opts?.t ? formatError(error, opts.t, opts) : error;
+    message = options?.t ? formatError(error, options.t, options) : error;
   } else if (isObj(error) && error["translated"] === true && typeof error["message"] === "string") {
     message = error["message"];
   } else {
-    const ti = mapStandardIssue(error, opts);
-    type = ti.code;
-    message = opts?.t ? formatError(ti, opts.t, opts) : encodeError(ti);
+    const mapped = mapStandardIssue(error, options);
+    type = mapped.code;
+    message = options?.t ? formatError(mapped, options.t, options) : encodeError(mapped);
   }
   invokeSetError(setError, name, { type, message });
 }
 
-/** Apply an API error payload to React Hook Form via `setError`. */
+/**
+ * Apply an API error payload to React Hook Form via `setError`.
+ *
+ * @param setError - RHF `setError`.
+ * @param payload - API error payload with field and/or form-level errors.
+ * @param options - `fieldMap`, `rootName`, `prefix` and translator `t`.
+ * @example
+ * ```ts
+ * const response = await fetch("/api/signup", { method: "POST", body });
+ * if (!response.ok) applyApiErrorsRHF(form.setError, await response.json(), { t: intl.t });
+ * ```
+ */
 export function applyApiErrorsRHF(
   setError: RHFSetErrorFn,
   payload: ApiErrorPayload,
-  opts?: ApplyRHFErrorsOptions,
+  options?: ApplyRHFErrorsOptions,
 ): void {
-  const { form, fields } = extractPayload(payload, "dot", opts);
-  for (const [k, v] of Object.entries(fields)) applyRHFError(setError, k, v, opts);
-  if (form !== undefined) applyRHFError(setError, opts?.rootName ?? "root", form, opts);
+  const { form, fields } = extractPayload(payload, "dot", options);
+  for (const [path, error] of Object.entries(fields)) applyRHFError(setError, path, error, options);
+  if (form !== undefined) {
+    applyRHFError(setError, options?.rootName ?? ROOT_SERVER_ERROR, form, options);
+  }
 }
 
-/** Format a React Hook Form `FieldError` (or encoded message) using the active translator. */
+/**
+ * Format a React Hook Form `FieldError` (or encoded message) using the active translator.
+ *
+ * @param fieldError - RHF field error, an encoded string, or nothing.
+ * @param t - Translator used for codes.
+ * @param options - Issue mapping options (`prefix`).
+ * @returns The display message, or `""` when there is no error.
+ */
 export function formatFieldError(
   fieldError: RHFFieldError | string | undefined,
   t: FormTranslator,
-  opts?: TypedResolverOptions,
+  options?: TypedResolverOptions,
 ): string {
   if (fieldError == null || fieldError === "") return "";
-  if (typeof fieldError === "string") return formatError(fieldError, t, opts);
-  const msg = str(fieldError.message);
-  if (msg !== undefined && msg.length > 0) {
-    return formatError(msg, t, opts);
+  if (typeof fieldError === "string") return formatError(fieldError, t, options);
+  const message = str(fieldError.message);
+  if (message !== undefined && message.length > 0) {
+    return formatError(message, t, options);
   }
   if (
     fieldError.message !== undefined &&
     fieldError.message !== null &&
     fieldError.message !== ""
   ) {
-    return formatError(fieldError.message, t, opts);
+    return formatError(fieldError.message, t, options);
   }
   return fieldError.type !== undefined && fieldError.type.length > 0
     ? invokeTranslator(t, fieldError.type)

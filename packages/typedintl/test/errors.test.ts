@@ -228,9 +228,10 @@ describe("typedintl/errors resolver & fallback chain", () => {
       code: "test.msg",
       params: { ...wireParams, isDate: wireParams["date"] },
     });
-    expect(dateCapture.getValue()).toBeInstanceOf(Date);
+    // Date strings are no longer coerced to Date objects
+    expect(dateCapture.getValue()).toBe("2026-01-15T10:30:00Z");
     expect(out.message).toBe(
-      "n=42, bool=true, date=DATE, zip=007, badDate=2026-02-30, ctx=TypedApp",
+      "n=42, bool=true, date=NOT_DATE, zip=007, badDate=2026-02-30, ctx=TypedApp",
     );
     expect(Reflect.get({}, "polluted")).toBeUndefined();
 
@@ -531,8 +532,8 @@ describe("built-in ErrorWireAdapter implementations", () => {
       errors: [
         {
           message: "Invalid email",
-          path: ["items", 0, "email"],
-          extensions: { code: "validation.invalid_email" },
+          path: ["createItem"],
+          extensions: { code: "validation.invalid_email", field: "items[0].email" },
         },
       ],
     });
@@ -588,5 +589,128 @@ describe("built-in ErrorWireAdapter implementations", () => {
         ],
       }).message,
     ).toBe("Email address is required");
+  });
+  it("passes ISO dates and long numeric ids through unchanged and detects any missing placeholder", () => {
+    const intl = createIntl({
+      defaultLocale: "en",
+      locales: {
+        en: {
+          errors: {
+            unknown: "Oops",
+            validation: { min: "Must be after {since}", two: "{a} and {b}", id: "id={id}" },
+          },
+        },
+      },
+    });
+    const issues: ErrorResolverIssue[] = [];
+    const r = createErrorResolver({
+      intl,
+      adapters: [structuredCodeAdapter],
+      onIssue: (i) => {
+        issues.push(i);
+      },
+    });
+    expect(r.resolve({ code: "validation.min", params: { since: "2024-01-05" } }).message).toBe(
+      "Must be after 2024-01-05",
+    );
+    expect(
+      r.resolve({ code: "validation.id", params: { id: "12345678901234567890" } }).message,
+    ).toBe("id=12345678901234567890");
+    expect(r.resolve({ code: "validation.two", params: { a: "x" } }).message).toBe("Oops");
+    expect(issues.some((i) => i.kind === "missing-param")).toBe(true);
+  });
+
+  it("does not let greedy adapters swallow other payloads", () => {
+    const intl = createIntl({
+      defaultLocale: "en",
+      locales: { en: { errors: { unknown: "Oops", validation: { min: "Too small" } } } },
+    });
+    const r = createErrorResolver({
+      intl,
+      adapters: [trpcZodAdapter, structuredCodeAdapter],
+    });
+    expect(r.resolve({ data: { foo: 1 }, code: "validation.min" }).code).toBe("validation.min");
+    expect(rfc9457Adapter.parse({ type: "x" })).toBeUndefined();
+    expect(grpcWebAdapter.parse({ code: 5 })).toBeUndefined();
+  });
+
+  it("ignores GraphQL top-level response path as a field path", () => {
+    const r = makeResolver();
+    expect(
+      r.resolveFields({
+        errors: [{ path: ["createUser"], message: "boom", extensions: { code: "INTERNAL" } }],
+      }),
+    ).toEqual([]);
+  });
+});
+
+describe("rfc9457 adapter ReDoS", () => {
+  it("handles pathological type values in linear time", () => {
+    const adapter = createRfc9457Adapter();
+    const type = `a${"/".repeat(80000)}b`;
+    const start = performance.now();
+    const out = adapter.parse({ type, status: 400, title: "x" });
+    expect(performance.now() - start).toBeLessThan(50);
+    expect(out?.code).toBeUndefined();
+  });
+
+  it("fires onMissing at most once when resolving a code", () => {
+    const missing: string[] = [];
+    const intl = createIntl({
+      defaultLocale: "en",
+      locales: { en: { errors: { auth: { default: "Auth failed" }, unknown: "Oops" } } },
+      onMissing: (event) => {
+        missing.push(event.key);
+      },
+    });
+    const resolver = createErrorResolver({ intl, adapters: [structuredCodeAdapter] });
+    expect(resolver.resolve({ code: "AUTH_EXPIRED" }).message).toBe("Auth failed");
+    expect(missing.length).toBeLessThanOrEqual(1);
+  });
+
+  it("fires onMissing exactly once for the most specific candidate when nothing matches", () => {
+    const missing: string[] = [];
+    const intl = createIntl({
+      defaultLocale: "en",
+      locales: { en: { errors: { unknown: "Oops" } } },
+      onMissing: (event) => {
+        missing.push(event.key);
+      },
+    });
+    const resolver = createErrorResolver({ intl, adapters: [structuredCodeAdapter] });
+    const resolved = resolver.resolve({ code: "AUTH_EXPIRED" });
+    expect(resolved.message).toBe("Oops");
+    expect(resolved.key).toBe("errors.unknown");
+    expect(missing).toEqual(["errors.AUTH_EXPIRED"]);
+  });
+
+  it("reports the code under the namespace (or the explicit domain) when nothing matches", () => {
+    const intl = createTestIntl({ locales: { en: { errors: { unknown: "Oops" } } } });
+    const resolver = createErrorResolver({ intl, adapters: [structuredCodeAdapter] });
+    resolver.resolve({ code: "auth.expired" });
+    resolver.resolve({ code: "expired", domain: "auth" });
+    resolver.resolve({ code: "auth.expired", domain: "auth" });
+    expect(intl.missing.map((event) => event.key)).toEqual([
+      "errors.auth.expired",
+      "errors.auth.expired",
+      "errors.auth.expired",
+    ]);
+  });
+
+  it("reports an existing key with reason missing-params instead of a nonexistent key", () => {
+    const intl = createTestIntl({
+      locales: {
+        en: { errors: { validation: { min: "At least {min} characters" }, unknown: "Oops" } },
+      },
+    });
+    const resolver = createErrorResolver({ intl, adapters: [structuredCodeAdapter] });
+    const [field] = resolver.resolveFields({
+      code: "validation.failed",
+      fields: [{ path: ["name"], code: "validation.min" }],
+    });
+    expect(field?.message).toBe("Oops");
+    expect(intl.missing).toEqual([
+      { locale: "en", key: "errors.validation.min", reason: "missing-params" },
+    ]);
   });
 });

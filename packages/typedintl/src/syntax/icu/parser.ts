@@ -9,39 +9,23 @@ import {
   type MessageFormatElement,
 } from "@formatjs/icu-messageformat-parser";
 import { isObj, isSafeKey } from "@typedintl/shared";
+import { ICUSyntaxError } from "./errors.js";
 import type { IRMatch, IRMessage, IRPart } from "./ir.js";
 
+/**
+ * Maximum `{…}` / tag nesting. Real messages rarely nest beyond 3-4 levels; the cap bounds parser
+ * and evaluator recursion so hostile catalogs cannot overflow the stack.
+ */
 const MAX_DEPTH = 32;
 const SELF_CLOSING_TAG_RE = /^<([A-Za-z_][\w-]*)\s*\/>$/u;
 
-/** Structured ICU 1.0 syntax error with source offset, 1-based line, and column. */
-export class ICUSyntaxError extends SyntaxError {
-  readonly offset: number;
-  readonly line: number;
-  readonly column: number;
-
-  constructor(message: string, source: string, offset: number) {
-    let line = 1;
-    let column = 1;
-    for (let i = 0; i < offset && i < source.length; i++) {
-      if (source.codePointAt(i) === 10) {
-        line++;
-        column = 1;
-      } else {
-        column++;
-      }
-    }
-    super(`${message} (at ${line}:${column})`);
-    this.name = "ICUSyntaxError";
-    this.offset = offset;
-    this.line = line;
-    this.column = column;
-  }
-}
-
+/** Result of `parseICU`. */
 export interface ParseICUResult {
+  /** Compiled intermediate representation evaluated by the ICU adapter. */
   readonly ir: IRMessage;
+  /** Argument names in first-use order. */
   readonly params: readonly string[];
+  /** Tag names in first-use order. */
   readonly tags: readonly string[];
 }
 
@@ -82,12 +66,12 @@ function checkBraceLimits(source: string): void {
 
 function isUnquotedSelfClosingTag(el: LiteralElement): string | undefined {
   if (el.rawValue !== undefined) return undefined;
-  const m = SELF_CLOSING_TAG_RE.exec(el.value);
-  if (!m) return undefined;
+  const match = SELF_CLOSING_TAG_RE.exec(el.value);
+  if (!match) return undefined;
   if (el.location && el.location.end.offset - el.location.start.offset !== el.value.length) {
     return undefined;
   }
-  return m[1];
+  return match[1];
 }
 
 function toNumberFormatOptions(opts: ExtendedNumberFormatOptions): Intl.NumberFormatOptions {
@@ -188,7 +172,121 @@ function getErrorOffset(err: unknown): number {
   return typeof offset === "number" ? offset : 0;
 }
 
-/** Parse an ICU MessageFormat 1.0 template using `@formatjs/icu-messageformat-parser`. */
+/** Mutable state shared by the per-node converters of one `parseICU` call. */
+interface ConvertContext {
+  readonly source: string;
+  readonly params: Set<string>;
+  readonly tags: Set<string>;
+  hasMarkup: boolean;
+}
+
+type MatchElement = Extract<MessageFormatElement, { type: TYPE.select | TYPE.plural }>;
+type TagElement = Extract<MessageFormatElement, { type: TYPE.tag }>;
+
+function convertLiteral(
+  ctx: ConvertContext,
+  el: LiteralElement,
+  inPlural: boolean,
+  out: IRPart[],
+): void {
+  const selfTag = isUnquotedSelfClosingTag(el);
+  if (selfTag !== undefined) {
+    ctx.hasMarkup = true;
+    ctx.tags.add(selfTag);
+    out.push({ type: "tag", name: selfTag, selfClosing: true, children: [] });
+  } else if (inPlural && (el.rawValue ?? el.value).includes("#")) {
+    pushPluralLiteral(el.rawValue ?? el.value, out);
+  } else if (el.value.length > 0) {
+    out.push({ type: "text", value: el.value });
+  }
+}
+
+function convertMatch(
+  ctx: ConvertContext,
+  el: MatchElement,
+  depth: number,
+  inPlural: boolean,
+): IRMatch {
+  ctx.params.add(el.value);
+  const plural = isPluralElement(el);
+  const cases: Record<string, readonly IRPart[]> = {};
+  for (const [key, option] of Object.entries(el.options)) {
+    if (isSafeKey(key))
+      cases[key] = convertElements(ctx, option.value, depth + 1, plural || inPlural);
+  }
+  let kind: IRMatch["kind"] = "select";
+  if (plural) kind = el.pluralType === "ordinal" ? "selectordinal" : "plural";
+  return {
+    type: "match",
+    kind,
+    name: el.value,
+    offset: plural && el.offset !== 0 ? el.offset : undefined,
+    cases,
+  };
+}
+
+function convertTag(ctx: ConvertContext, el: TagElement, depth: number, inPlural: boolean): IRPart {
+  ctx.hasMarkup = true;
+  ctx.tags.add(el.value);
+  return {
+    type: "tag",
+    name: el.value,
+    children: convertElements(ctx, el.children, depth + 1, inPlural),
+  };
+}
+
+function convertElements(
+  ctx: ConvertContext,
+  elements: readonly MessageFormatElement[],
+  depth: number,
+  inPlural: boolean,
+): IRPart[] {
+  if (depth > MAX_DEPTH) {
+    throw new ICUSyntaxError(`Maximum ICU nesting depth (${MAX_DEPTH}) exceeded`, ctx.source, 0);
+  }
+  const out: IRPart[] = [];
+  for (const el of elements) {
+    switch (el.type) {
+      case TYPE.literal:
+        convertLiteral(ctx, el, inPlural, out);
+        break;
+      case TYPE.argument:
+        ctx.params.add(el.value);
+        out.push({ type: "var", name: el.value });
+        break;
+      case TYPE.pound:
+        out.push({ type: "pound" });
+        break;
+      case TYPE.number:
+      case TYPE.date:
+      case TYPE.time:
+        ctx.params.add(el.value);
+        out.push(convertFormat(el));
+        break;
+      case TYPE.select:
+      case TYPE.plural:
+        out.push(convertMatch(ctx, el, depth, inPlural));
+        break;
+      case TYPE.tag:
+        out.push(convertTag(ctx, el, depth, inPlural));
+        break;
+    }
+  }
+  return out;
+}
+
+/**
+ * Parse an ICU MessageFormat 1.0 template using `@formatjs/icu-messageformat-parser`.
+ *
+ * @param source - ICU template.
+ * @returns The compiled IR plus argument and tag names.
+ * @throws ICUSyntaxError for malformed templates, a missing `other` case, unsupported argument
+ * types (e.g. `spellout`), or nesting deeper than 32 levels.
+ * @example
+ * ```ts
+ * parseICU("{n, plural, one {# item} other {# items}}").params; // ["n"]
+ * ```
+ */
 export function parseICU(source: string): ParseICUResult {
   checkBraceLimits(source);
 
@@ -205,88 +303,11 @@ export function parseICU(source: string): ParseICUResult {
     throw new ICUSyntaxError(msg, source, getErrorOffset(err));
   }
 
-  const params = new Set<string>();
-  const tags = new Set<string>();
-  let hasMarkup = false;
-
-  const convert = (
-    elements: readonly MessageFormatElement[],
-    depth: number,
-    inPlural: boolean,
-  ): IRPart[] => {
-    if (depth > MAX_DEPTH) {
-      throw new ICUSyntaxError(`Maximum ICU nesting depth (${MAX_DEPTH}) exceeded`, source, 0);
-    }
-    const out: IRPart[] = [];
-    for (const el of elements) {
-      switch (el.type) {
-        case TYPE.literal: {
-          const selfTag = isUnquotedSelfClosingTag(el);
-          if (selfTag !== undefined) {
-            hasMarkup = true;
-            tags.add(selfTag);
-            out.push({ type: "tag", name: selfTag, selfClosing: true, children: [] });
-          } else if (inPlural && (el.rawValue ?? el.value).includes("#")) {
-            pushPluralLiteral(el.rawValue ?? el.value, out);
-          } else if (el.value.length > 0) {
-            out.push({ type: "text", value: el.value });
-          }
-          break;
-        }
-        case TYPE.argument: {
-          params.add(el.value);
-          out.push({ type: "var", name: el.value });
-          break;
-        }
-        case TYPE.pound: {
-          out.push({ type: "pound" });
-          break;
-        }
-        case TYPE.number:
-        case TYPE.date:
-        case TYPE.time: {
-          params.add(el.value);
-          out.push(convertFormat(el));
-          break;
-        }
-        case TYPE.select:
-        case TYPE.plural: {
-          params.add(el.value);
-          const plural = isPluralElement(el);
-          const childInPlural = plural ? true : inPlural;
-          const cases: Record<string, readonly IRPart[]> = {};
-          for (const [key, opt] of Object.entries(el.options)) {
-            if (!isSafeKey(key)) continue;
-            cases[key] = convert(opt.value, depth + 1, childInPlural);
-          }
-          const matchPart: IRMatch = {
-            type: "match",
-            kind: plural ? (el.pluralType === "ordinal" ? "selectordinal" : "plural") : "select",
-            name: el.value,
-            offset: plural && el.offset !== 0 ? el.offset : undefined,
-            cases,
-          };
-          out.push(matchPart);
-          break;
-        }
-        case TYPE.tag: {
-          hasMarkup = true;
-          tags.add(el.value);
-          out.push({
-            type: "tag",
-            name: el.value,
-            children: convert(el.children, depth + 1, inPlural),
-          });
-          break;
-        }
-      }
-    }
-    return out;
-  };
-
+  const ctx: ConvertContext = { source, params: new Set(), tags: new Set(), hasMarkup: false };
+  const parts = convertElements(ctx, ast, 0, false);
   return {
-    ir: { parts: convert(ast, 0, false), meta: { hasMarkup } },
-    params: [...params],
-    tags: [...tags],
+    ir: { parts, meta: { hasMarkup: ctx.hasMarkup } },
+    params: [...ctx.params],
+    tags: [...ctx.tags],
   };
 }

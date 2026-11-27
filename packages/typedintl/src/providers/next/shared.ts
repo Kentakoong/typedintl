@@ -1,17 +1,46 @@
 import { isFn, isObj } from "@typedintl/shared";
-import { createElement, Fragment, type ReactNode } from "react";
-import type { CatalogObject, TranslationFn } from "../../core/index.js";
+import { createElement, type ReactNode } from "react";
 import type {
   DefineLocalizedRoutesConfig,
+  LocalizedRouteHelpers,
   LocalizedRoutes,
   PathnameEntry,
 } from "../../seo/index.js";
+import { isDevelopment } from "../react/internal.js";
 import type { LocalizedLinkProps, NextNavigationAdapter } from "./types.js";
 
 const EXTERNAL_HREF_RE = /^(?:[a-z][a-z\d+.-]*:|\/\/)/iu;
+const URL_SCHEME_RE = /^[a-z][a-z\d+.-]*$/u;
+const NAVIGABLE_SCHEMES: ReadonlySet<string> = new Set(["http", "https", "mailto", "tel"]);
 
+/** True for absolute (`scheme:`) and protocol-relative (`//host`) hrefs. */
 export const isExternalHref = (href: string): boolean => EXTERNAL_HREF_RE.test(href);
 
+/**
+ * True when `href` uses a scheme other than http(s)/mailto/tel (e.g. `javascript:`, `data:`).
+ * Browsers ignore ASCII whitespace and control characters inside a scheme
+ * (`"java\tscript:"`), so those are stripped before checking.
+ */
+export const isUnsafeHref = (href: string): boolean => {
+  const colonIndex = href.indexOf(":");
+  if (colonIndex === -1) return false;
+  let scheme = "";
+  for (const char of href.slice(0, colonIndex)) {
+    if (char > " ") scheme += char;
+  }
+  scheme = scheme.toLowerCase();
+  return URL_SCHEME_RE.test(scheme) && !NAVIGABLE_SCHEMES.has(scheme);
+};
+
+const warnUnsafeHref = (href: string): void => {
+  if (isDevelopment()) {
+    console.warn(
+      `[typedintl] Refusing to navigate to "${href}": only http(s), mailto, and tel URLs are allowed. The link was rendered without an href.`,
+    );
+  }
+};
+
+/** Prefix a root-relative `href` with `/{locale}` when no route table is available. */
 export const prefixFallback = (href: string, locale?: string): string => {
   if (
     locale === undefined ||
@@ -24,69 +53,63 @@ export const prefixFallback = (href: string, locale?: string): string => {
   return href === "/" ? `/${locale}` : `/${locale}${href}`;
 };
 
-function isReactNodeList(v: unknown): v is readonly ReactNode[] {
-  return Array.isArray(v);
-}
-
-const wrapOut = (v: unknown): unknown =>
-  isReactNodeList(v) ? createElement(Fragment, null, ...v) : v;
-
-type UntypedTranslationFn = ((...args: unknown[]) => unknown) & {
-  match: (...args: unknown[]) => unknown;
-  scope: (s: string) => unknown;
+/**
+ * Resolve the href a localized link or router call should use.
+ *
+ * - Unsafe schemes (`javascript:`, `data:`, ...) return `undefined` (and warn in development):
+ *   React 18 does not block them, so the link renders without navigating.
+ * - Other external, hash-only (`#top`), and query-only (`?page=2`) hrefs pass through unchanged.
+ * - Everything else is localized with `localize`.
+ */
+export const resolveLocalizedHref = (
+  href: string,
+  localize: (pathname: string) => string,
+): string | undefined => {
+  if (isUnsafeHref(href)) {
+    warnUnsafeHref(href);
+    return undefined;
+  }
+  return isExternalHref(href) || href.startsWith("#") || href.startsWith("?")
+    ? href
+    : localize(href);
 };
 
-export const wrapT = (
-  fn: TranslationFn<CatalogObject, string>,
-): TranslationFn<CatalogObject, string> => {
-  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Wrapping overloaded TranslationFn to intercept rich-text arrays
-  const raw = fn as unknown as UntypedTranslationFn;
-  const wrapped = Object.assign((...args: unknown[]) => wrapOut(raw(...args)), raw, {
-    match: (...args: unknown[]) => wrapOut(raw.match(...args)),
-    scope: (s: string) => {
-      // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Re-wrap scoped TranslationFn overload
-      return wrapT(raw.scope(s) as TranslationFn<CatalogObject, string>);
-    },
-  });
-  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Preserve overloaded TranslationFn signature after Proxy/assign wrapping
-  return wrapped as unknown as TranslationFn<CatalogObject, string>;
-};
-
+/** Distinguish a built `LocalizedRoutes` object from its config. */
 export const isLocalizedRoutes = <
   TLocale extends string,
   TPathnames extends Record<string, PathnameEntry<TLocale>>,
 >(
-  v: LocalizedRoutes<TLocale, TPathnames> | DefineLocalizedRoutesConfig<TLocale, TPathnames>,
-): v is LocalizedRoutes<TLocale, TPathnames> => isObj(v) && isFn(v["withLocale"]);
+  value: LocalizedRoutes<TLocale, TPathnames> | DefineLocalizedRoutesConfig<TLocale, TPathnames>,
+): value is LocalizedRoutes<TLocale, TPathnames> => isObj(value) && isFn(value["withLocale"]);
 
-export function renderBoundLink<
-  TLocale extends string,
-  TPathnames extends Record<string, PathnameEntry<TLocale>>,
->(
+/**
+ * Render a localized `<a>` (or the adapter's `Link`) for both the client and server entries.
+ *
+ * @param props - Link props; `props.routes` overrides `boundRoutes`.
+ * @param boundRoutes - Route table of a `createLocalizedNavigation` instance, if any.
+ * @param activeLocale - Locale used when `props.locale` is omitted.
+ * @param adapter - Optional Next.js adapter supplying a `Link` component.
+ */
+export function renderLocalizedLink<TLocale extends string>(
   props: LocalizedLinkProps<TLocale>,
-  routes: LocalizedRoutes<TLocale, TPathnames>,
-  activeLocale: TLocale,
+  boundRoutes: LocalizedRouteHelpers<TLocale> | undefined,
+  activeLocale: TLocale | undefined,
   adapter?: NextNavigationAdapter<TLocale>,
 ): ReactNode {
-  const {
-    href,
-    locale,
-    params,
-    routes: overrideRoutes,
-    prefetch,
-    replace,
-    scroll,
-    shallow,
-    ...rest
-  } = props;
-  const activeRoutes = overrideRoutes ?? routes;
-  const resolvedHref = isExternalHref(href)
-    ? href
-    : activeRoutes.withLocale(href, locale ?? activeLocale, params);
+  const { href, locale, params, routes, prefetch, replace, scroll, shallow, ...anchorProps } =
+    props;
+  const activeRoutes = routes ?? boundRoutes;
+  const requested = locale ?? activeLocale;
+  const targetLocale = requested !== undefined && requested.length > 0 ? requested : undefined;
+  const resolvedHref = resolveLocalizedHref(href, (pathname) =>
+    activeRoutes && targetLocale !== undefined
+      ? activeRoutes.withLocale.unsafe(pathname, targetLocale, params)
+      : prefixFallback(pathname, targetLocale),
+  );
 
-  if (adapter?.Link) {
+  if (adapter?.Link && resolvedHref !== undefined) {
     return createElement(adapter.Link, {
-      ...rest,
+      ...anchorProps,
       href: resolvedHref,
       ...(prefetch !== undefined && { prefetch }),
       ...(replace !== undefined && { replace }),
@@ -94,5 +117,5 @@ export function renderBoundLink<
       ...(shallow !== undefined && { shallow }),
     });
   }
-  return createElement("a", { ...rest, href: resolvedHref });
+  return createElement("a", { ...anchorProps, href: resolvedHref });
 }

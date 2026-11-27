@@ -3,18 +3,23 @@ declare const VARIABLE_LIST_BRAND: unique symbol;
 declare const SELECTOR_PATH: unique symbol;
 declare const SELECTOR_VAL: unique symbol;
 
+/** A translated string; branded so untranslated strings are distinguishable at the type level. */
 export type LocalizedString = string & { readonly [LOCALIZED_BRAND]: true };
 
+/** Array message whose length may differ between locales (see `variableList`). */
 export type VariableList = readonly string[] & { readonly [VARIABLE_LIST_BRAND]: true };
 
+/** Structured output of `formatToParts`: text or a tag with child parts. */
 export type MessagePart =
   | { readonly type: "text"; readonly value: string }
   | { readonly type: "tag"; readonly name: string; readonly children: readonly MessagePart[] };
 
+/** Any value allowed in a catalog: strings, arrays and nested objects of them. */
 export type CatalogValue =
   | string
   | readonly CatalogValue[]
   | { readonly [key: string]: CatalogValue };
+/** A catalog (or sub-tree) object. */
 export type CatalogObject = { readonly [key: string]: CatalogValue };
 
 type Trim<S extends string> = S extends ` ${infer R}`
@@ -39,25 +44,55 @@ type ExtractPlaceholders<S extends string> = string extends S
     ? (K extends "" | `${string}{${string}` ? never : Trim<K>) | ExtractPlaceholders<Rest>
     : never;
 
-type ExtractTags<S extends string> = string extends S
-  ? never
-  : S extends `${string}<${infer Tag}/>${infer Rest}`
-    ? (IsValidTagName<Tag> extends true ? Tag : never) | ExtractTags<Rest>
-    : S extends `${string}<${infer Tag}>${infer Inner}</${infer Close}>${infer Rest}`
-      ? Tag extends Close
-        ? (IsValidTagName<Tag> extends true ? Tag : never) | ExtractTags<Inner> | ExtractTags<Rest>
-        : ExtractTags<`${Inner}</${Close}>${Rest}`>
-      : never;
+/**
+ * Scans tag names. A tag whose content contains nested markup is emitted as `<name>` so its
+ * renderer receives `string | readonly unknown[]` children (the runtime passes a part list when
+ * a nested renderer returns a non-string).
+ */
+type ExtractTags<
+  S extends string,
+  Acc extends string = never,
+  Depth extends 1[] = [],
+> = Depth["length"] extends 64
+  ? Acc
+  : S extends `${string}<${infer After}`
+    ? After extends `${infer Tag}>${infer Rest}`
+      ? Tag extends `${infer Name}/`
+        ? ExtractTags<Rest, IsValidTagName<Name> extends true ? Acc | Name : Acc, [...Depth, 1]>
+        : IsValidTagName<Tag> extends true
+          ? Rest extends `${infer Inner}</${Tag}>${string}`
+            ? ExtractTags<
+                Rest,
+                | Acc
+                | (Inner extends `${string}</${string}` | `${string}/>${string}`
+                    ? `<${Tag}>`
+                    : Tag),
+                [...Depth, 1]
+              >
+            : ExtractTags<Rest, Acc, [...Depth, 1]>
+          : ExtractTags<After, Acc, [...Depth, 1]>
+      : Acc
+    : Acc;
+
+/** Children passed to a tag renderer: a string, or a part list when nested markup rendered non-strings. */
+export type TagChildren = string | readonly unknown[];
+
+type TagRenderers<Tags extends string> = {
+  readonly [N in Tags extends `<${infer Name}>` ? Name : Tags]: (
+    children: `<${N}>` extends Tags ? TagChildren : string,
+  ) => unknown;
+};
 
 type BuildSimpleParams<Placeholders extends string, Tags extends string> = ([Placeholders] extends [
   never,
 ]
   ? unknown
   : { readonly [K in Placeholders]: string | number }) &
-  ([Tags] extends [never] ? unknown : { readonly [T in Tags]: (children: string) => unknown });
+  ([Tags] extends [never] ? unknown : TagRenderers<Tags>);
 
 type Prettify<T> = { [K in keyof T]: T[K] };
 
+/** Params of a `simpleSyntax` message: `{name}` placeholders and `<tag>` renderers. */
 export type ParseSimpleParams<S extends string> = string extends S
   ? { readonly [key: string]: unknown }
   : [ExtractPlaceholders<S> | ExtractTags<S>] extends [never]
@@ -65,12 +100,24 @@ export type ParseSimpleParams<S extends string> = string extends S
       Record<never, never>
     : Prettify<BuildSimpleParams<ExtractPlaceholders<S>, ExtractTags<S>>>;
 
+/** Syntax id → params of message `S`. Syntax adapters augment this interface. */
 export interface SyntaxParamMap<S extends string> {
   simple: ParseSimpleParams<S>;
 }
 
+/**
+ * Syntax-specific virtual keys (e.g. i18next plural base keys) mapped to their params. Syntax
+ * adapters augment this interface; syntaxes without virtual keys map to an empty object.
+ */
+export interface SyntaxKeyMap<TCatalog> {
+  // oxlint-disable-next-line typescript/no-generated-empty-object-type -- Empty key map requires keyof = never; TCatalog is referenced for augmentations.
+  simple: TCatalog extends unknown ? Record<never, never> : never;
+}
+
+/** Ids of every registered syntax. */
 export type SyntaxId = Extract<keyof SyntaxParamMap<string>, string>;
 
+/** Params of message `S` under syntax `TId` (an index signature for unknown syntaxes). */
 export type InferSyntaxParams<
   TId extends string,
   S extends string,
@@ -78,19 +125,55 @@ export type InferSyntaxParams<
   ? SyntaxParamMap<S>[TId]
   : { readonly [key: string]: unknown };
 
+/**
+ * Pluggable message syntax used by `createIntl` (simple `{var}`, ICU, i18next, or your own).
+ *
+ * @example
+ * ```ts
+ * const upper: SyntaxAdapter<"upper"> = { id: "upper", format: (template) => template.toUpperCase() };
+ * ```
+ */
 export interface SyntaxAdapter<TId extends string = string> {
+  /** Identifier keyed into `SyntaxParamMap` / `SyntaxKeyMap` to type message params. */
   readonly id: TId;
+  /**
+   * Optionally rewrite a requested key before lookup (e.g. i18next `item` → `item_one`).
+   *
+   * @param key - Requested key.
+   * @param locale - Locale being searched.
+   * @param params - Call params.
+   * @param has - Checks whether a key exists in that locale's catalog.
+   * @returns The key to look up, or `undefined` to use `key` unchanged.
+   */
   resolveKey?(
     key: string,
     locale: string,
     params: Record<string, unknown> | undefined,
     has: (key: string) => boolean,
   ): string | undefined;
+  /**
+   * Format a template. May throw on malformed templates or unformattable params: `createIntl`
+   * catches the error, reports it as a `"format-error"` event and falls back along the locale chain.
+   *
+   * @param template - Catalog message.
+   * @param params - Call params.
+   * @param locale - Locale whose catalog supplied `template`.
+   * @returns A string, or a part list when tag renderers return non-strings.
+   * @throws Whatever the adapter considers a formatting error (never escapes `t()`).
+   */
   format(
     template: string,
     params: Record<string, unknown> | undefined,
     locale: string,
   ): string | readonly unknown[];
+  /**
+   * Optional structured formatting used by rich-text providers.
+   *
+   * @param template - Catalog message.
+   * @param params - Call params.
+   * @param locale - Locale whose catalog supplied `template`.
+   * @returns Text and tag parts.
+   */
   formatToParts?(
     template: string,
     params: Record<string, unknown> | undefined,
@@ -98,6 +181,10 @@ export interface SyntaxAdapter<TId extends string = string> {
   ): MessagePart[];
 }
 
+/**
+ * Shape a translation must have to match a default-locale catalog: same keys, any strings, equal
+ * tuple lengths (except `VariableList`s).
+ */
 export type LocaleShape<T> = T extends VariableList
   ? readonly string[]
   : T extends string
@@ -110,30 +197,44 @@ export type LocaleShape<T> = T extends VariableList
         ? { readonly [K in keyof T]: LocaleShape<T[K]> }
         : never;
 
+/** Selector result pointing at a message (or array); carries its path and value type. */
 export interface SelectorLeaf<TPath extends string = string, TVal = string> {
   readonly [SELECTOR_PATH]: TPath;
   readonly [SELECTOR_VAL]: TVal;
 }
 
+/** Selector result pointing at an object of messages. */
 export interface SelectorBranch<TPath extends string = string, TVal = CatalogObject> {
   readonly [SELECTOR_PATH]: TPath;
   readonly [SELECTOR_VAL]: TVal;
+}
+
+/** Maximum catalog nesting depth that path and selector types expand. */
+type MaxDepth = 8;
+
+/**
+ * Placed in key unions where a catalog nests deeper than `MaxDepth`, so the limit shows up in
+ * "not assignable" errors instead of keys silently disappearing.
+ */
+type TooDeepPath<P extends string> =
+  `${P}.[typedintl] nesting deeper than ${MaxDepth} levels is not typed`;
+
+/** Selector node past `MaxDepth`: not a `SelectorLeaf`, so selecting below it fails to type-check. */
+interface TooDeepSelector<P extends string> {
+  readonly "[typedintl] nesting deeper than 8 levels is not typed": P;
 }
 
 type JoinKey<Prefix extends string, K extends string | number> = Prefix extends ""
   ? `${K}`
   : `${Prefix}.${K}`;
 
-export type SelectorNode<
-  T,
-  Path extends string = "",
-  Depth extends 1[] = [],
-> = Depth["length"] extends 8
-  ? SelectorLeaf<Path>
-  : T extends string
+/** Proxy-like type passed to selectors (`$ => $.a.b`); expands up to `MaxDepth` levels. */
+export type SelectorNode<T, Path extends string = "", Depth extends 1[] = []> = T extends string
+  ? SelectorLeaf<Path, T>
+  : T extends readonly unknown[]
     ? SelectorLeaf<Path, T>
-    : T extends readonly unknown[]
-      ? SelectorLeaf<Path, T>
+    : Depth["length"] extends MaxDepth
+      ? TooDeepSelector<Path>
       : SelectorBranch<Path, T> & {
           readonly [K in keyof T]: K extends string | number
             ? SelectorNode<T[K], JoinKey<Path, K>, [...Depth, 1]>
@@ -148,6 +249,7 @@ type LookupSegment<T, K extends string> = K extends keyof T
       : never
     : never;
 
+/** Value at dotted path `P` of `T` (numeric segments index arrays and numeric keys). */
 export type LookupPath<T, P extends string> = P extends ""
   ? T
   : P extends keyof T
@@ -156,32 +258,30 @@ export type LookupPath<T, P extends string> = P extends ""
       ? LookupPath<LookupSegment<T, Head>, Tail>
       : LookupSegment<T, P>;
 
-export type LeafPaths<
-  T,
-  Prefix extends string = "",
-  Depth extends 1[] = [],
-> = Depth["length"] extends 8
-  ? never
-  : T extends string
-    ? Prefix
-    : T extends readonly unknown[]
-      ? never
+/** Dotted paths of every string message in `T`, up to `MaxDepth` segments. */
+export type LeafPaths<T, Prefix extends string = "", Depth extends 1[] = []> = T extends string
+  ? Prefix
+  : T extends readonly unknown[]
+    ? never
+    : Depth["length"] extends MaxDepth
+      ? TooDeepPath<Prefix>
       : T extends object
         ? {
             [K in keyof T & (string | number)]: LeafPaths<T[K], JoinKey<Prefix, K>, [...Depth, 1]>;
           }[keyof T & (string | number)]
         : never;
 
+/** Dotted paths of string arrays (usable with `t.list`). */
 export type ListPaths<
   T,
   Prefix extends string = "",
   Depth extends 1[] = [],
-> = Depth["length"] extends 8
-  ? never
-  : T extends readonly string[]
-    ? Prefix
-    : T extends string | readonly unknown[]
-      ? never
+> = T extends readonly string[]
+  ? Prefix
+  : T extends string | readonly unknown[]
+    ? never
+    : Depth["length"] extends MaxDepth
+      ? TooDeepPath<Prefix>
       : T extends object
         ? {
             [K in keyof T & (string | number)]: ListPaths<T[K], JoinKey<Prefix, K>, [...Depth, 1]>;
@@ -196,25 +296,23 @@ type IsObjectArray<T> = T extends readonly (infer Elem)[]
       : false
   : false;
 
-export type ArrayMapPaths<
-  T,
-  Prefix extends string = "",
-  Depth extends 1[] = [],
-> = Depth["length"] extends 8
-  ? never
-  : IsObjectArray<T> extends true
+/** Dotted paths of arrays of message objects (usable with `t.map(key, cb)`). */
+export type ArrayMapPaths<T, Prefix extends string = "", Depth extends 1[] = []> =
+  IsObjectArray<T> extends true
     ? Prefix
     : T extends string | readonly unknown[]
       ? never
-      : T extends object
-        ? {
-            [K in keyof T & (string | number)]: ArrayMapPaths<
-              T[K],
-              JoinKey<Prefix, K>,
-              [...Depth, 1]
-            >;
-          }[keyof T & (string | number)]
-        : never;
+      : Depth["length"] extends MaxDepth
+        ? TooDeepPath<Prefix>
+        : T extends object
+          ? {
+              [K in keyof T & (string | number)]: ArrayMapPaths<
+                T[K],
+                JoinKey<Prefix, K>,
+                [...Depth, 1]
+              >;
+            }[keyof T & (string | number)]
+          : never;
 
 type IsFlatStringMap<T> = T extends readonly unknown[]
   ? false
@@ -226,14 +324,13 @@ type IsFlatStringMap<T> = T extends readonly unknown[]
         : false
     : false;
 
-export type MapPaths<
-  T,
-  Prefix extends string = "",
-  Depth extends 1[] = [],
-> = Depth["length"] extends 8
+/** Dotted paths of flat string maps (usable with `t.map(key)` / `t.match`). */
+export type MapPaths<T, Prefix extends string = "", Depth extends 1[] = []> = T extends
+  | string
+  | readonly string[]
   ? never
-  : T extends string | readonly string[]
-    ? never
+  : Depth["length"] extends MaxDepth
+    ? TooDeepPath<Prefix>
     : T extends object
       ? | (IsFlatStringMap<T> extends true ? (Prefix extends "" ? never : Prefix) : never)
         | {
@@ -241,14 +338,13 @@ export type MapPaths<
           }[keyof T & (string | number)]
       : never;
 
-export type ScopePaths<
-  T,
-  Prefix extends string = "",
-  Depth extends 1[] = [],
-> = Depth["length"] extends 8
+/** Dotted paths of objects (usable with `t.scope`). */
+export type ScopePaths<T, Prefix extends string = "", Depth extends 1[] = []> = T extends
+  | string
+  | readonly string[]
   ? never
-  : T extends string | readonly string[]
-    ? never
+  : Depth["length"] extends MaxDepth
+    ? TooDeepPath<Prefix>
     : T extends object
       ? | (Prefix extends "" ? never : Prefix)
         | {
@@ -256,6 +352,7 @@ export type ScopePaths<
           }[keyof T & (string | number)]
       : never;
 
+/** JSON-serializable reference to a message plus its params (see `msg`). */
 export interface MessageDescriptor<
   TKey extends string = string,
   TParams = Record<string, unknown> | undefined,
@@ -265,28 +362,87 @@ export interface MessageDescriptor<
   readonly params?: TParams;
 }
 
+/**
+ * Loads a locale catalog, or one namespace of it, on demand. May return an ES module namespace
+ * object (its `default` export is used).
+ */
 export type CatalogLoader<TLocale extends string = string> = (
   locale: TLocale,
   namespace?: string,
 ) => Record<string, unknown> | Promise<Record<string, unknown>>;
 
+/**
+ * Reported through `onMissing` when a message is not found in the active locale. Four cases:
+ * served from a fallback locale (`fallbackLocale` set), a syntax adapter threw while formatting
+ * (`reason: "format-error"`), the message exists but `typedintl/errors` could not supply all of
+ * its params (`reason: "missing-params"`), or nothing in the chain had it (none set).
+ */
 export interface MissingTranslationEvent {
+  /** Active locale when the lookup happened. */
   readonly locale: string;
+  /** Full dotted key that was requested, including any `t.scope()` prefix. */
   readonly key: string;
+  /** Locale in the fallback chain that supplied the message instead. */
   readonly fallbackLocale?: string | undefined;
+  /**
+   * `"format-error"` when the syntax adapter threw; `"missing-params"` when an error message exists
+   * but its params were not supplied; absent for plain misses and fallbacks.
+   */
+  readonly reason?: "format-error" | "missing-params" | undefined;
+  /** The error the syntax adapter threw (only with `reason: "format-error"`). */
+  readonly error?: unknown;
 }
 
+/**
+ * What `t()` returns when no locale in the chain can produce a message: `"key"` returns the
+ * requested key, `"empty"` returns `""`, a function returns its result.
+ */
+export type MissingBehavior = "key" | "empty" | ((event: MissingTranslationEvent) => string);
+
+/** Options for `createIntl`. */
 export interface CreateIntlOptions<
   TLocales extends Record<string, object | undefined>,
   TDefaultLocale extends keyof TLocales & string = keyof TLocales & string,
   TSyntax extends SyntaxAdapter = SyntaxAdapter<"simple">,
 > {
+  /** Initial active locale; also the last step of the fallback chain. Its catalog types `t()`. */
   readonly defaultLocale: TDefaultLocale;
+  /**
+   * Locale tried after the active locale and its BCP 47 parents, before `defaultLocale`.
+   *
+   * @default undefined
+   */
   readonly fallbackLocale?: (keyof TLocales & string) | undefined;
+  /**
+   * Every supported locale. Use `undefined` for catalogs that `load` fetches on demand; locales
+   * missing from this map are rejected by `setLocale`.
+   */
   readonly locales: TLocales;
+  /**
+   * Message syntax.
+   *
+   * @default simpleSyntax
+   */
   readonly syntax?: TSyntax | undefined;
+  /**
+   * Fetches locale catalogs and namespaces on demand.
+   *
+   * @default undefined
+   */
   readonly load?: CatalogLoader<keyof TLocales & string> | undefined;
+  /**
+   * Called for every fallback, miss and format error. Must not throw if `t()` must never throw.
+   *
+   * @default undefined
+   */
   readonly onMissing?: ((event: MissingTranslationEvent) => void) | undefined;
+  /**
+   * Result of `t()` / `t.match()` when no locale can produce the message. `t.list()` returns `[]`
+   * and `t.map()` returns `{}` regardless.
+   *
+   * @default "key"
+   */
+  readonly missing?: MissingBehavior | undefined;
 }
 
 type HasRequiredKeys<T> = [T] extends [never]
@@ -299,6 +455,7 @@ type HasRequiredKeys<T> = [T] extends [never]
         ? false
         : true;
 
+/** Rest-args tuple for params: none, optional, or required depending on the message. */
 export type ParamsArgs<TParams> = [TParams] extends [never]
   ? []
   : [keyof TParams] extends [never]
@@ -307,24 +464,73 @@ export type ParamsArgs<TParams> = [TParams] extends [never]
       ? [params: TParams]
       : [params?: TParams];
 
-type TupleToLocalized<T extends readonly string[]> = number extends T["length"]
-  ? readonly LocalizedString[]
-  : { readonly [K in keyof T]: LocalizedString };
+/**
+ * Type assigned to params a message does not use, so excess or misspelled keys fail with a
+ * self-explaining error instead of `not assignable to type 'never'`.
+ */
+export type UnknownParam = "[typedintl] unknown param — not used by this message";
 
-type ResolveResult<TParams> =
-  TParams extends Record<string, unknown>
-    ? {
-        [K in keyof TParams]: TParams[K] extends (...args: never[]) => infer R
-          ? string extends R
-            ? never
-            : R
-          : never;
-      }[keyof TParams] extends infer TNonString
-      ? [TNonString] extends [never]
-        ? LocalizedString
-        : readonly (string | TNonString)[]
-      : LocalizedString
-    : LocalizedString;
+/** Rejects keys of an inferred params object `P` that the message does not declare. */
+type Exact<P, TParams> = { [K in keyof P]: K extends keyof TParams ? P[K] : UnknownParam };
+
+/** `ParamsArgs` over an inferred params type `P`, with excess-property rejection. */
+export type ExactParamsArgs<TParams, P> = [TParams] extends [never]
+  ? []
+  : [keyof TParams] extends [never]
+    ? []
+    : HasRequiredKeys<TParams> extends true
+      ? [params: Exact<P, TParams>]
+      : [params?: Exact<P, TParams>];
+
+type TagKeysOf<TParams, P> = string extends keyof TParams
+  ? 0 extends 1 & P
+    ? never
+    : keyof P
+  : {
+      [K in keyof TParams]-?: TParams[K] extends (...args: never[]) => unknown ? K : never;
+    }[keyof TParams];
+
+type TagReturns<TParams, P> = {
+  [K in TagKeysOf<TParams, P> & keyof P]-?: P[K] extends (...args: never[]) => infer R ? R : never;
+}[TagKeysOf<TParams, P> & keyof P];
+
+/**
+ * Formatted message type. Messages without tags (per the syntax's type-level parse) and tagged
+ * messages whose renderers all return strings yield `LocalizedString`; otherwise the runtime part
+ * list, or `TRich` when a provider wraps part lists (e.g. `ReactNode` in React).
+ */
+export type RichResult<TParams, P, TRich = never> = [TagKeysOf<TParams, P>] extends [never]
+  ? LocalizedString
+  : TagReturns<TParams, P> extends infer R
+    ? [R] extends [string]
+      ? LocalizedString
+      : [TRich] extends [never]
+        ? unknown extends R
+          ? LocalizedString | readonly unknown[]
+          : [Extract<R, string>] extends [never]
+            ? readonly (string | R)[]
+            : LocalizedString | readonly (string | R)[]
+        : TRich
+    : never;
+
+/** Narrow a looked-up value without intersecting (intersections would add index signatures). */
+type ListAt<TCatalog, TPath extends string> =
+  LookupPath<TCatalog, TPath> extends infer V extends readonly string[] ? V : readonly string[];
+
+type MapAt<TCatalog, TPath extends string> =
+  LookupPath<TCatalog, TPath> extends infer V extends Record<string | number, string>
+    ? V
+    : Record<string, string>;
+
+/**
+ * `t.list()` result: always an array (never a tuple) because other locales may hold a different
+ * number of entries than the default-locale catalog that types `t`.
+ */
+type RichList<T extends readonly string[], TSyntaxId extends string, P> = number extends T["length"]
+  ? readonly RichResult<InferSyntaxParams<TSyntaxId, T[number]>, P>[]
+  : readonly {
+      [K in keyof T]: RichResult<InferSyntaxParams<TSyntaxId, T[K] & string>, P>;
+    }[number][];
 
 type UnionToIntersection<U> = (U extends unknown ? (k: U) => void : never) extends (
   k: infer I,
@@ -341,6 +547,14 @@ type MapEntryParams<
   }[keyof TMap]
 >;
 
+/**
+ * `t.map(key)` result: every entry is optional because the active locale's object (or `{}` when
+ * missing) may lack keys of the default-locale catalog that types `t`.
+ */
+type RichMap<TMap extends Record<string | number, string>, TSyntaxId extends string, P> = {
+  readonly [K in keyof TMap]?: RichResult<InferSyntaxParams<TSyntaxId, TMap[K]>, P>;
+};
+
 type ListEntryParams<
   TList extends readonly string[],
   TSyntaxId extends string,
@@ -351,6 +565,10 @@ type ListEntryParams<
 >;
 
 type SafeStringAt<T, K> = K extends keyof T ? (T[K] extends string ? T[K] : string) : string;
+
+type MatchParams<TMap, TVal, TSyntaxId extends string> = UnionToIntersection<
+  TVal extends unknown ? InferSyntaxParams<TSyntaxId, SafeStringAt<TMap, TVal>> : never
+>;
 
 type ArrayItemKeys<TArr extends readonly object[]> = keyof TArr[number] & (string | number);
 
@@ -366,64 +584,117 @@ type ArrayFieldParams<
     : never
 >;
 
+/** Item passed to a `t.map(key, cb)` callback: one formatter per field of the array element. */
 export type MappedObjectItem<TArr extends readonly object[], TSyntaxId extends string> = {
   readonly [K in ArrayItemKeys<TArr>]: <
-    TArgs extends ParamsArgs<ArrayFieldParams<TArr, K, TSyntaxId>>,
+    P extends ArrayFieldParams<TArr, K, TSyntaxId> = ArrayFieldParams<TArr, K, TSyntaxId>,
   >(
-    ...args: TArgs
-  ) => ResolveResult<TArgs[0]>;
+    ...args: ExactParamsArgs<ArrayFieldParams<TArr, K, TSyntaxId>, P>
+  ) => RichResult<ArrayFieldParams<TArr, K, TSyntaxId>, P>;
 };
 
+/** Params a descriptor must carry: `undefined` for messages without params. */
 export type DescriptorParamContract<TParams> = [TParams] extends [never]
   ? undefined
   : [keyof TParams] extends [never]
     ? undefined
     : TParams;
 
-export interface TranslationFn<TCatalog, TSyntaxId extends string = "simple"> {
+type DescriptorParams<TParams, P> =
+  DescriptorParamContract<TParams> extends undefined ? undefined : Exact<P, TParams> & TParams;
+
+type ExtraKeys<TCatalog, TSyntaxId extends string> = TSyntaxId extends keyof SyntaxKeyMap<TCatalog>
+  ? SyntaxKeyMap<TCatalog>[TSyntaxId]
+  : // oxlint-disable-next-line typescript/no-generated-empty-object-type -- Unknown syntaxes contribute no virtual keys.
+    Record<never, never>;
+
+/** Translatable string keys: catalog leaves plus syntax-specific virtual keys. */
+export type KeyPaths<TCatalog, TSyntaxId extends string = "simple"> =
+  | LeafPaths<TCatalog>
+  | (keyof ExtraKeys<TCatalog, TSyntaxId> & string);
+
+/** Params accepted by the message (or virtual key) at `TPath`. */
+export type KeyParams<
+  TCatalog,
+  TSyntaxId extends string,
+  TPath extends string,
+> = TPath extends keyof ExtraKeys<TCatalog, TSyntaxId>
+  ? ExtraKeys<TCatalog, TSyntaxId>[TPath]
+  : InferSyntaxParams<TSyntaxId, LookupPath<TCatalog, TPath> & string>;
+
+/**
+ * Typed translation function. `TRich` replaces the rich-text part list in the return type when a
+ * provider wraps it (React providers use `ReactNode`). String-key overloads are declared last so a
+ * mistyped key reports against the key union.
+ */
+export interface TranslationFn<TCatalog, TSyntaxId extends string = "simple", TRich = never> {
+  /**
+   * Translate the message chosen by a selector, e.g. `t(($) => $.home.title)`. Selectors must be
+   * pure: the key is computed once per selector function and cached.
+   */
   <
-    TPath extends LeafPaths<TCatalog>,
-    TArgs extends ParamsArgs<InferSyntaxParams<TSyntaxId, LookupPath<TCatalog, TPath> & string>>,
+    TPath extends string,
+    TVal extends string,
+    P extends InferSyntaxParams<TSyntaxId, TVal> = InferSyntaxParams<TSyntaxId, TVal>,
+  >(
+    selector: (root: SelectorNode<TCatalog>) => SelectorLeaf<TPath, TVal>,
+    ...args: ExactParamsArgs<InferSyntaxParams<TSyntaxId, TVal>, P>
+  ): RichResult<InferSyntaxParams<TSyntaxId, TVal>, P, TRich>;
+
+  /** Translate a serializable `msg()` descriptor. */
+  <TKey extends LeafPaths<TCatalog>, P = undefined>(
+    descriptor: MessageDescriptor<TKey, P> & {
+      readonly params?: DescriptorParams<KeyParams<TCatalog, TSyntaxId, TKey>, P>;
+    },
+  ): RichResult<KeyParams<TCatalog, TSyntaxId, TKey>, P, TRich>;
+
+  /** Translate a dotted string key. Never throws; misses follow the `missing` option. */
+  <
+    TPath extends LeafPaths<TCatalog> | (keyof ExtraKeys<TCatalog, TSyntaxId> & string),
+    P extends KeyParams<TCatalog, TSyntaxId, TPath> = KeyParams<TCatalog, TSyntaxId, TPath>,
   >(
     key: TPath,
-    ...args: TArgs
-  ): ResolveResult<TArgs[0]>;
+    ...args: ExactParamsArgs<KeyParams<TCatalog, TSyntaxId, TPath>, P>
+  ): RichResult<KeyParams<TCatalog, TSyntaxId, TPath>, P, TRich>;
 
-  <TPath extends string, TVal extends string>(
+  /** Format every string of an array message; `[]` when missing. */
+  list<
+    TPath extends string,
+    TVal extends readonly string[],
+    P extends ListEntryParams<TVal, TSyntaxId> = ListEntryParams<TVal, TSyntaxId>,
+  >(
     selector: (root: SelectorNode<TCatalog>) => SelectorLeaf<TPath, TVal>,
-    ...args: ParamsArgs<InferSyntaxParams<TSyntaxId, TVal>>
-  ): LocalizedString;
+    ...args: ExactParamsArgs<ListEntryParams<TVal, TSyntaxId>, P>
+  ): RichList<TVal, TSyntaxId, P>;
 
-  <TKey extends LeafPaths<TCatalog>>(
-    descriptor: MessageDescriptor<
-      TKey,
-      DescriptorParamContract<InferSyntaxParams<TSyntaxId, LookupPath<TCatalog, TKey> & string>>
+  list<
+    TPath extends ListPaths<TCatalog>,
+    P extends ListEntryParams<ListAt<TCatalog, TPath>, TSyntaxId> = ListEntryParams<
+      ListAt<TCatalog, TPath>,
+      TSyntaxId
     >,
-  ): LocalizedString;
-
-  list<TPath extends ListPaths<TCatalog>>(
+  >(
     key: TPath,
-    ...args: ParamsArgs<ListEntryParams<LookupPath<TCatalog, TPath> & readonly string[], TSyntaxId>>
-  ): TupleToLocalized<LookupPath<TCatalog, TPath> & readonly string[]>;
+    ...args: ExactParamsArgs<ListEntryParams<ListAt<TCatalog, TPath>, TSyntaxId>, P>
+  ): RichList<ListAt<TCatalog, TPath>, TSyntaxId, P>;
 
-  list<TPath extends string, TVal extends readonly string[]>(
-    selector: (root: SelectorNode<TCatalog>) => SelectorLeaf<TPath, TVal>,
-    ...args: ParamsArgs<ListEntryParams<TVal, TSyntaxId>>
-  ): TupleToLocalized<TVal>;
-
-  map<TPath extends MapPaths<TCatalog>>(
-    key: TPath,
-    ...args: ParamsArgs<
-      MapEntryParams<LookupPath<TCatalog, TPath> & Record<string | number, string>, TSyntaxId>
-    >
-  ): {
-    readonly [K in keyof LookupPath<TCatalog, TPath>]: LocalizedString;
-  };
-
-  map<TPath extends string, TMap extends Record<string | number, string>>(
+  /**
+   * Format every message of a flat object (`{}` when missing), or map an array of message objects
+   * through a callback receiving one formatter per field.
+   */
+  map<
+    TPath extends string,
+    TMap extends Record<string | number, string>,
+    P extends MapEntryParams<TMap, TSyntaxId> = MapEntryParams<TMap, TSyntaxId>,
+  >(
     selector: (root: SelectorNode<TCatalog>) => SelectorBranch<TPath, TMap>,
-    ...args: ParamsArgs<MapEntryParams<TMap, TSyntaxId>>
-  ): { readonly [K in keyof TMap]: LocalizedString };
+    ...args: ExactParamsArgs<MapEntryParams<TMap, TSyntaxId>, P>
+  ): RichMap<TMap, TSyntaxId, P>;
+
+  map<TPath extends string, TArr extends readonly object[], TResult>(
+    selector: (root: SelectorNode<TCatalog>) => SelectorLeaf<TPath, TArr>,
+    cb: (item: MappedObjectItem<TArr, TSyntaxId>, index: number) => TResult,
+  ): readonly TResult[];
 
   map<TPath extends ArrayMapPaths<TCatalog>, TResult>(
     key: TPath,
@@ -433,54 +704,160 @@ export interface TranslationFn<TCatalog, TSyntaxId extends string = "simple"> {
     ) => TResult,
   ): readonly TResult[];
 
-  map<TPath extends string, TArr extends readonly object[], TResult>(
-    selector: (root: SelectorNode<TCatalog>) => SelectorLeaf<TPath, TArr>,
-    cb: (item: MappedObjectItem<TArr, TSyntaxId>, index: number) => TResult,
-  ): readonly TResult[];
-
-  match<
+  map<
     TPath extends MapPaths<TCatalog>,
-    TVal extends keyof LookupPath<TCatalog, TPath> & (string | number),
+    P extends MapEntryParams<MapAt<TCatalog, TPath>, TSyntaxId> = MapEntryParams<
+      MapAt<TCatalog, TPath>,
+      TSyntaxId
+    >,
   >(
     key: TPath,
-    value: TVal,
-    ...args: ParamsArgs<
-      UnionToIntersection<
-        TVal extends unknown
-          ? InferSyntaxParams<TSyntaxId, SafeStringAt<LookupPath<TCatalog, TPath>, TVal>>
-          : never
-      >
-    >
-  ): LocalizedString;
+    ...args: ExactParamsArgs<MapEntryParams<MapAt<TCatalog, TPath>, TSyntaxId>, P>
+  ): RichMap<MapAt<TCatalog, TPath>, TSyntaxId, P>;
 
+  /** Translate the entry of a flat object selected by `value` (e.g. an HTTP status). */
   match<
     TPath extends string,
     TMap extends Record<string | number, string>,
     TVal extends keyof TMap & (string | number),
+    P extends MatchParams<TMap, TVal, TSyntaxId> = MatchParams<TMap, TVal, TSyntaxId>,
   >(
     selector: (root: SelectorNode<TCatalog>) => SelectorBranch<TPath, TMap>,
     value: TVal,
-    ...args: ParamsArgs<
-      UnionToIntersection<
-        TVal extends unknown ? InferSyntaxParams<TSyntaxId, SafeStringAt<TMap, TVal>> : never
-      >
-    >
-  ): LocalizedString;
+    ...args: ExactParamsArgs<MatchParams<TMap, TVal, TSyntaxId>, P>
+  ): RichResult<MatchParams<TMap, TVal, TSyntaxId>, P, TRich>;
 
+  match<
+    TPath extends MapPaths<TCatalog>,
+    TVal extends keyof LookupPath<TCatalog, TPath> & (string | number),
+    P extends MatchParams<LookupPath<TCatalog, TPath>, TVal, TSyntaxId> = MatchParams<
+      LookupPath<TCatalog, TPath>,
+      TVal,
+      TSyntaxId
+    >,
+  >(
+    key: TPath,
+    value: TVal,
+    ...args: ExactParamsArgs<MatchParams<LookupPath<TCatalog, TPath>, TVal, TSyntaxId>, P>
+  ): RichResult<MatchParams<LookupPath<TCatalog, TPath>, TVal, TSyntaxId>, P, TRich>;
+
+  /** Return a translation function whose keys are relative to `namespace`. */
   scope<TScope extends ScopePaths<TCatalog>>(
     namespace: TScope,
-  ): TranslationFn<LookupPath<TCatalog, TScope>, TSyntaxId>;
+  ): TranslationFn<LookupPath<TCatalog, TScope>, TSyntaxId, TRich>;
 }
 
+/** An isolated translation instance returned by `createIntl`. */
 export interface IntlInstance<
   TCatalog,
   TLocale extends string,
   TSyntaxId extends string = "simple",
 > {
+  /** Typed translation function for the active locale. */
   readonly t: TranslationFn<TCatalog, TSyntaxId>;
-  getLocale(): TLocale;
+  /**
+   * Bound reader of the active locale; safe to pass around detached (e.g. `useSyncExternalStore`).
+   *
+   * @returns The active locale.
+   */
+  readonly getLocale: () => TLocale;
+  /**
+   * Switch the active locale, loading its catalog first when needed. A newer call wins over a
+   * slower older one.
+   *
+   * @param locale - Target locale.
+   * @returns Resolves once the locale is active (or superseded).
+   * @throws Rejects with `[typedintl] Unknown locale "<locale>"` when `locale` is not in `locales`
+   * or has no catalog and no `load`; the active locale is unchanged. Rejects with the loader's
+   * error when loading fails.
+   */
   setLocale(locale: TLocale): Promise<void>;
+  /**
+   * Load a locale catalog without activating it.
+   *
+   * @param locale - Locale to load.
+   * @returns Resolves when loaded. Concurrent calls share one request.
+   * @throws Rejects with the loader's error; a later call retries.
+   */
   preloadLocale(locale: TLocale): Promise<void>;
+  /**
+   * Load a namespace (dotted path, e.g. `"checkout.cart"`) and merge it into the catalog.
+   *
+   * @param namespace - Namespace passed to `load` and used as the merge path.
+   * @param locale - Locale to load into.
+   * @default locale The active locale
+   * @returns Resolves when merged. Concurrent calls share one request.
+   * @throws Rejects with the loader's error; a later call retries.
+   */
   loadNamespace(namespace: string, locale?: TLocale): Promise<void>;
-  subscribe(listener: (locale: TLocale) => void): () => void;
+  /**
+   * Check whether a string message exists for `locale` or its fallback chain. Does not format and
+   * does not call `onMissing`.
+   *
+   * @param key - Dotted key.
+   * @param locale - Locale whose chain is searched.
+   * @default locale The active locale
+   * @returns `true` when some locale in the chain has a string at `key`.
+   */
+  readonly has: (key: string, locale?: string) => boolean;
+  /**
+   * Version counter for `useSyncExternalStore`: increases whenever anything visible to `t()`
+   * changes (locale switch, catalog or namespace load).
+   *
+   * @returns The current version.
+   */
+  readonly getSnapshot: () => number;
+  /**
+   * Listen for changes; called with the active locale on every `getSnapshot()` increment. A bound
+   * arrow function with a stable identity, so it can be passed unbound (e.g. to
+   * `useSyncExternalStore(intl.subscribe, intl.getSnapshot)`).
+   *
+   * @param listener - Change callback.
+   * @returns Unsubscribe function.
+   */
+  readonly subscribe: (listener: (locale: TLocale) => void) => () => void;
 }
+
+/**
+ * Opt-in registry that types the unbound React hooks (`useTranslations`, `T`, `useLocale`,
+ * `useOnLocaleChange`), Next's `GetTranslationsFn`, `createErrorResolver` and `tiError` against
+ * one app-wide intl instance. Leave it empty to keep the untyped defaults.
+ *
+ * @example
+ * ```ts
+ * export const intl = createIntl({ defaultLocale: "en", locales: { en, fr } });
+ *
+ * declare module "typedintl" {
+ *   interface Register {
+ *     intl: typeof intl;
+ *   }
+ * }
+ * ```
+ */
+export interface Register {}
+
+/** Catalog, locale and syntax of `Register["intl"]`; `never` when nothing is registered. */
+type RegisteredParts = Register extends {
+  readonly intl: IntlInstance<
+    infer TCatalog,
+    infer TLocale extends string,
+    infer TSyntaxId extends string
+  >;
+}
+  ? { readonly catalog: TCatalog; readonly locale: TLocale; readonly syntax: TSyntaxId }
+  : never;
+
+/** Catalog of the registered intl instance, or `TFallback` when {@link Register} is empty. */
+export type RegisteredCatalog<TFallback = CatalogObject> = [RegisteredParts] extends [never]
+  ? TFallback
+  : RegisteredParts["catalog"];
+
+/** Locale union of the registered intl instance, or `string` when {@link Register} is empty. */
+export type RegisteredLocale = [RegisteredParts] extends [never]
+  ? string
+  : RegisteredParts["locale"];
+
+/** Syntax id of the registered intl instance, or `"simple"` when {@link Register} is empty. */
+export type RegisteredSyntax = [RegisteredParts] extends [never]
+  ? "simple"
+  : RegisteredParts["syntax"];

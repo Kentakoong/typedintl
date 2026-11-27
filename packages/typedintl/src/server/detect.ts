@@ -1,42 +1,75 @@
-import { match } from "@formatjs/intl-localematcher";
-import { isSafeKey } from "@typedintl/shared";
+import {
+  createBoundedCache,
+  DEFAULT_CACHE_SIZE,
+  isSafeKey,
+  type BoundedCache,
+} from "@typedintl/shared";
 import { parseCookie } from "cookie";
 
+/** One parsed `Accept-Language` entry. */
 export interface AcceptLanguageEntry {
+  /** Canonicalized BCP 47 tag, e.g. `"en-US"`. */
   locale: string;
+  /** Quality factor in `(0, 1]`. */
   quality: number;
 }
 
+/** Where a detected locale came from. */
 export type LocaleSource = "preferred" | "path" | "cookie" | "accept-language" | "default";
 
+/** Configuration for {@link detectLocale} and {@link detectLocaleDetails}. */
 export interface DetectLocaleConfig<TLocale extends string = string> {
+  /** Supported locales; the result is always one of these. */
   locales: readonly TLocale[];
-  defaultLocale: TLocale;
+  /** Locale returned when nothing else matches; must be one of `locales`. */
+  defaultLocale: NoInfer<TLocale>;
+  /** Explicit user choice (e.g. from account settings); checked first. */
   preferred?: string | null | undefined;
+  /**
+   * Name of the cookie holding the locale.
+   * @default "locale"
+   */
   cookieName?: string | undefined;
+  /**
+   * Pathname to inspect instead of the one parsed from `request.url`.
+   * @default undefined (parsed from `request.url`)
+   */
   pathname?: string | undefined;
+  /**
+   * Skip detection from the first path segment.
+   * @default false
+   */
   ignorePath?: boolean | undefined;
+  /**
+   * Skip detection from the cookie.
+   * @default false
+   */
   ignoreCookie?: boolean | undefined;
+  /**
+   * Skip detection from the `Accept-Language` header.
+   * @default false
+   */
   ignoreAcceptLanguage?: boolean | undefined;
 }
 
+/** Result of {@link detectLocaleDetails}. */
 export interface DetectLocaleResult<TLocale extends string = string> {
+  /** The detected locale, one of `config.locales`. */
   locale: TLocale;
+  /** The step of the priority chain that produced `locale`. */
   source: LocaleSource;
 }
 
-interface CanonicalLocaleEntry<TLocale extends string> {
-  original: TLocale;
-  canonical: string;
-  lower: string;
-  language: string;
-}
-
+/** Matches a BCP 47 tag: a 2-3 letter language followed by dash-separated alphanumeric subtags of up to 8 chars. */
 const BCP47_SUBTAG_RE = /^[a-zA-Z]{2,3}(?:-[a-zA-Z0-9]{1,8})*$/u;
+const canonicalCache = createBoundedCache<string>(DEFAULT_CACHE_SIZE);
 
 /**
  * Normalizes a BCP-47 locale tag to canonical casing, or returns `undefined`
  * if the tag is syntactically invalid.
+ *
+ * @param locale - Raw tag, e.g. `"EN-us"`.
+ * @returns The canonical tag (`"en-US"`), or `undefined` for invalid tags, `"*"` and `_` separators.
  */
 export function canonicalizeLocale(locale: string): string | undefined {
   const trimmed = locale.trim();
@@ -48,128 +81,254 @@ export function canonicalizeLocale(locale: string): string | undefined {
   ) {
     return undefined;
   }
-  try {
-    const canonical = Intl.getCanonicalLocales(trimmed)[0];
-    return canonical !== undefined && canonical.length > 0 ? canonical : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-function getPrimaryLanguage(canonical: string): string {
-  const dashIdx = canonical.indexOf("-");
-  const base = dashIdx === -1 ? canonical : canonical.slice(0, dashIdx);
-  return base.toLowerCase();
-}
-
-function buildLocaleIndex<TLocale extends string>(
-  locales: readonly TLocale[],
-): CanonicalLocaleEntry<TLocale>[] {
-  const entries: CanonicalLocaleEntry<TLocale>[] = [];
-  for (const locale of locales) {
-    const canonical = canonicalizeLocale(locale) ?? locale;
-    entries.push({
-      original: locale,
-      canonical,
-      lower: canonical.toLowerCase(),
-      language: getPrimaryLanguage(canonical),
-    });
-  }
-  return entries;
-}
-
-function matchExactOrAncestor<TLocale extends string>(
-  candidate: string,
-  index: readonly CanonicalLocaleEntry<TLocale>[],
-  allowAncestorStrip: boolean,
-): TLocale | undefined {
-  const canonical = canonicalizeLocale(candidate);
-  if (canonical === undefined) {
-    return undefined;
-  }
-  let current = canonical;
-  while (current.length > 0) {
-    const lower = current.toLowerCase();
-    for (const entry of index) {
-      if (entry.lower === lower) {
-        return entry.original;
-      }
+  // "" marks a memoized invalid tag; ICU canonicalization costs 1-6 µs per call.
+  const canonical = canonicalCache.get(trimmed, () => {
+    try {
+      return Intl.getCanonicalLocales(trimmed)[0] ?? "";
+    } catch {
+      return "";
     }
-    if (!allowAncestorStrip) {
-      return undefined;
-    }
-    const lastDash = current.lastIndexOf("-");
-    if (lastDash === -1) {
-      break;
-    }
-    current = current.slice(0, lastDash);
-  }
-  return undefined;
+  });
+  return canonical.length > 0 ? canonical : undefined;
 }
 
-function matchPrimaryLanguage<TLocale extends string>(
-  candidate: string,
-  index: readonly CanonicalLocaleEntry<TLocale>[],
-  defaultLocale: TLocale,
-): TLocale | undefined {
-  const canonical = canonicalizeLocale(candidate);
-  if (canonical === undefined) {
-    return undefined;
-  }
-  const lang = getPrimaryLanguage(canonical);
-  let firstMatch: TLocale | undefined;
-  for (const entry of index) {
-    if (entry.language === lang) {
-      if (entry.original === defaultLocale) {
-        return entry.original;
-      }
-      firstMatch ??= entry.original;
-    }
-  }
-  return firstMatch;
+interface LocaleInfo {
+  lower: string;
+  language: string;
+  script: string | undefined;
+  region: string | undefined;
 }
 
-function matchCandidate<TLocale extends string>(
-  candidate: string,
-  index: readonly CanonicalLocaleEntry<TLocale>[],
-  defaultLocale: TLocale,
-  allowPrimaryFallback: boolean,
-): TLocale | undefined {
-  const direct = matchExactOrAncestor(candidate, index, true);
-  if (direct !== undefined) {
-    return direct;
+interface LocaleIndexEntry extends LocaleInfo {
+  canonical: string;
+}
+
+interface LocaleIndex {
+  entries: readonly LocaleIndexEntry[];
+  /** Memoized `defaultLocale + Accept-Language header` -> matched index (-1 = no match). */
+  negotiated: BoundedCache<number>;
+}
+
+/** Header length cap: bounds parsing and cache-key size for hostile requests. */
+const MAX_ACCEPT_LANGUAGE_LENGTH = 4096;
+/** Entry cap: bounds per-request work for hostile `Accept-Language` headers. */
+const MAX_ACCEPT_LANGUAGE_ENTRIES = 32;
+/** Separates the parts of a composite cache key; cannot occur in a locale tag or header. */
+const KEY_SEPARATOR = "\0";
+
+const infoCache = createBoundedCache<LocaleInfo>(DEFAULT_CACHE_SIZE);
+const indexCache = new WeakMap<readonly string[], LocaleIndex>();
+
+/** Language plus likely script/region (via `Intl.Locale#maximize`) of a canonical tag. */
+function getLocaleInfo(canonical: string): LocaleInfo {
+  return infoCache.get(canonical, () => {
+    const lower = canonical.toLowerCase();
+    try {
+      const maximized = new Intl.Locale(canonical).maximize();
+      return {
+        lower,
+        language: maximized.language,
+        script: maximized.script,
+        region: maximized.region,
+      };
+    } catch {
+      const dashIdx = lower.indexOf("-");
+      return {
+        lower,
+        language: dashIdx === -1 ? lower : lower.slice(0, dashIdx),
+        script: undefined,
+        region: undefined,
+      };
+    }
+  });
+}
+
+/** Builds (once per `locales` array identity) the canonical index used for matching. */
+function getLocaleIndex(locales: readonly string[]): LocaleIndex {
+  let index = indexCache.get(locales);
+  if (index === undefined) {
+    index = {
+      entries: locales.map((locale) => {
+        const canonical = canonicalizeLocale(locale) ?? locale;
+        return { ...getLocaleInfo(canonical), canonical };
+      }),
+      negotiated: createBoundedCache<number>(64),
+    };
+    indexCache.set(locales, index);
   }
-  if (allowPrimaryFallback) {
-    return matchPrimaryLanguage(candidate, index, defaultLocale);
-  }
-  return undefined;
+  return index;
 }
 
 /**
- * Checks whether `locale` is a valid BCP-47 locale tag, and optionally whether
- * it matches one of `supportedLocales` canonically.
+ * RFC 4647 lookup: exact match, then progressively truncated subtags, never
+ * crossing the requested tag's likely script (`zh-TW` never matches `zh`/`zh-Hans`).
  */
+function lookupLocale(
+  canonical: string,
+  entries: readonly LocaleIndexEntry[],
+  allowTruncation: boolean,
+): number {
+  const { script } = getLocaleInfo(canonical);
+  const sameScript = entries.filter((entry) => entry.script === script);
+  let current = canonical.toLowerCase();
+  for (;;) {
+    const target = current;
+    const hit = sameScript.find((entry) => entry.lower === target);
+    if (hit !== undefined) return entries.indexOf(hit);
+    if (!allowTruncation) return -1;
+    const lastDash = current.lastIndexOf("-");
+    if (lastDash === -1) return -1;
+    current = current.slice(0, lastDash);
+    // Drop dangling singleton subtags (e.g. `-x`, `-u`) per RFC 4647 §3.4.
+    if (current.length >= 2 && current.at(-2) === "-") current = current.slice(0, -2);
+  }
+}
+
+/**
+ * Closest supported locale sharing the language and likely script, preferring
+ * the same likely region, then `defaultLocale`, then declaration order.
+ */
+function closestLocale(
+  canonical: string,
+  entries: readonly LocaleIndexEntry[],
+  defaultLocale: string,
+): number {
+  const requested = getLocaleInfo(canonical);
+  let best = -1;
+  let bestScore = -1;
+  for (const [index, entry] of entries.entries()) {
+    if (entry.language !== requested.language || entry.script !== requested.script) continue;
+    const score =
+      (entry.region !== undefined && entry.region === requested.region ? 2 : 0) +
+      (entry.canonical === defaultLocale ? 1 : 0);
+    if (score > bestScore) {
+      best = index;
+      bestScore = score;
+    }
+  }
+  return best;
+}
+
+/** Negotiate canonical requested tags (in preference order) against the index. */
+function negotiate(
+  requested: readonly string[],
+  entries: readonly LocaleIndexEntry[],
+  defaultLocale: string,
+): number {
+  // Skip languages with no supported locale before paying for `Intl.Locale#maximize`.
+  const relevant = requested.filter((tag) => {
+    const dashIdx = tag.indexOf("-");
+    const language = (dashIdx === -1 ? tag : tag.slice(0, dashIdx)).toLowerCase();
+    return entries.some((entry) => entry.language === language);
+  });
+  for (const [index, tag] of relevant.entries()) {
+    const hit = lookupLocale(tag, entries, true);
+    if (hit !== -1) return hit;
+    const near = closestLocale(tag, entries, defaultLocale);
+    if (near === -1) continue;
+    // Prefer a lower-ranked but explicitly requested variant of the same language/script.
+    const { language, script } = getLocaleInfo(tag);
+    for (const later of relevant.slice(index + 1)) {
+      const info = getLocaleInfo(later);
+      if (info.language !== language || info.script !== script) continue;
+      const explicit = lookupLocale(later, entries, true);
+      if (explicit !== -1) return explicit;
+    }
+    return near;
+  }
+  return -1;
+}
+
+function negotiateOne(
+  candidate: string,
+  entries: readonly LocaleIndexEntry[],
+  defaultLocale: string,
+): number {
+  const canonical = canonicalizeLocale(candidate);
+  return canonical === undefined ? -1 : negotiate([canonical], entries, defaultLocale);
+}
+
+/**
+ * Checks whether `locale` is a valid BCP-47 locale tag and, when
+ * `supportedLocales` is given, whether it is exactly one of them.
+ *
+ * With a literal `supportedLocales` union the value narrows to that union;
+ * matching is exact (`"FR"` is not `"fr"`), so the narrowed type is sound.
+ * Use {@link detectLocale} for case-insensitive negotiation.
+ *
+ * @param locale - Value to check.
+ * @param supportedLocales - When given, the tag must also equal one of these exactly.
+ * @returns `true` when valid (and supported, if a list was given).
+ * @example
+ * ```ts
+ * if (isValidLocale(cookieValue, ["en", "th"])) cookieValue; // "en" | "th"
+ * ```
+ */
+export function isValidLocale<const TLocale extends string>(
+  locale: unknown,
+  supportedLocales: readonly TLocale[] & (string extends TLocale ? never : unknown),
+): locale is TLocale;
+export function isValidLocale(locale: string, supportedLocales?: readonly string[]): boolean;
 export function isValidLocale(
   locale: unknown,
   supportedLocales?: readonly string[],
-): locale is string {
-  if (typeof locale !== "string") {
+): locale is string;
+export function isValidLocale(locale: unknown, supportedLocales?: readonly string[]): boolean {
+  if (typeof locale !== "string" || canonicalizeLocale(locale) === undefined) {
     return false;
   }
-  const canonical = canonicalizeLocale(locale);
-  if (canonical === undefined) {
-    return false;
+  return supportedLocales === undefined || supportedLocales.includes(locale);
+}
+
+/** Case-insensitive dedupe keeping the first (highest-quality) entry per locale. */
+function dedupeByLocale(entries: readonly AcceptLanguageEntry[]): AcceptLanguageEntry[] {
+  const seen = new Set<string>();
+  const deduped: AcceptLanguageEntry[] = [];
+  for (const entry of entries) {
+    const key = entry.locale.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      deduped.push(entry);
+    }
   }
-  if (!supportedLocales) {
-    return true;
+  return deduped;
+}
+
+/** Reads one `q=` value; `undefined` means the value is invalid or not acceptable (q=0). */
+function parseQValue(rawQuality: string): number | undefined {
+  if (rawQuality.length === 0) return undefined;
+  const parsedQuality = Number(rawQuality);
+  // q=0 means "not acceptable" (RFC 9110), so the entry is dropped like an invalid one.
+  if (!Number.isFinite(parsedQuality) || parsedQuality <= 0 || parsedQuality > 1) return undefined;
+  return parsedQuality;
+}
+
+/** Quality from the `;`-separated parameters after the tag (default 1); `undefined` when invalid. */
+function parseQuality(segments: readonly string[]): number | undefined {
+  let quality = 1;
+  for (const segment of segments.slice(1)) {
+    const param = segment.trim();
+    const eqIdx = param.indexOf("=");
+    if (eqIdx === -1) continue;
+    if (param.slice(0, eqIdx).trim().toLowerCase() !== "q") continue;
+    const parsedQuality = parseQValue(param.slice(eqIdx + 1).trim());
+    if (parsedQuality === undefined) return undefined;
+    quality = parsedQuality;
   }
-  const index = buildLocaleIndex(supportedLocales);
-  return matchExactOrAncestor(canonical, index, false) !== undefined;
+  return quality;
 }
 
 /**
  * Parses an HTTP `Accept-Language` header into canonicalized BCP-47 entries
  * sorted by descending `q` quality factor (ignoring `q=0` and invalid tags).
+ * Input is capped at 4096 characters and 32 entries to bound per-request work.
+ *
+ * @param header - Raw `Accept-Language` header value.
+ * @returns Deduplicated entries, best quality first; `[]` for empty or missing headers.
+ * @example
+ * ```ts
+ * parseAcceptLanguage("fr;q=0.5, en-US"); // [{ locale: "en-US", quality: 1 }, { locale: "fr", quality: 0.5 }]
+ * ```
  */
 export function parseAcceptLanguage(header: string | null | undefined): AcceptLanguageEntry[] {
   if (header == null || typeof header !== "string" || header.length === 0) {
@@ -177,7 +336,7 @@ export function parseAcceptLanguage(header: string | null | undefined): AcceptLa
   }
 
   const parsed: AcceptLanguageEntry[] = [];
-  const parts = header.split(",");
+  const parts = header.slice(0, MAX_ACCEPT_LANGUAGE_LENGTH).split(",", MAX_ACCEPT_LANGUAGE_ENTRIES);
 
   for (const rawPart of parts) {
     const segments = rawPart.split(";");
@@ -191,56 +350,20 @@ export function parseAcceptLanguage(header: string | null | undefined): AcceptLa
       continue;
     }
 
-    let quality = 1;
-    let validQuality = true;
-
-    for (let i = 1; i < segments.length; i++) {
-      const param = segments[i]?.trim();
-      if (param === undefined || param.length === 0) {
-        continue;
-      }
-      const eqIdx = param.indexOf("=");
-      if (eqIdx === -1) {
-        continue;
-      }
-      const key = param.slice(0, eqIdx).trim().toLowerCase();
-      if (key === "q") {
-        const rawVal = param.slice(eqIdx + 1).trim();
-        if (rawVal.length === 0) {
-          validQuality = false;
-          break;
-        }
-        const q = Number(rawVal);
-        if (!Number.isFinite(q) || q <= 0 || q > 1) {
-          validQuality = false;
-          break;
-        }
-        quality = q;
-      }
-    }
-
-    if (!validQuality) {
+    const quality = parseQuality(segments);
+    if (quality === undefined) {
       continue;
     }
 
     parsed.push({ locale: canonical, quality });
   }
 
-  parsed.sort((a, b) => b.quality - a.quality);
+  parsed.sort((first, second) => second.quality - first.quality);
 
-  const seen = new Set<string>();
-  const deduped: AcceptLanguageEntry[] = [];
-  for (const entry of parsed) {
-    const key = entry.locale.toLowerCase();
-    if (!seen.has(key)) {
-      seen.add(key);
-      deduped.push(entry);
-    }
-  }
-
-  return deduped;
+  return dedupeByLocale(parsed);
 }
 
+/** First path segment of the request URL (or of `explicitPathname`), e.g. `fr` for `/fr/about`. */
 function getPathFirstSegment(request: Request, explicitPathname?: string): string | undefined {
   let pathname = explicitPathname;
   if (pathname === undefined) {
@@ -258,76 +381,88 @@ function getPathFirstSegment(request: Request, explicitPathname?: string): strin
   return slashIdx === -1 ? trimmed : trimmed.slice(0, slashIdx);
 }
 
+/** Reads one cookie; own-property check plus `isSafeKey` stop `__proto__`-style names from hitting the prototype. */
 function readCookie(header: string | null, name: string): string | undefined {
   if (header === null || header.length === 0 || !isSafeKey(name)) {
     return undefined;
   }
   const cookies = parseCookie(header);
-  let val = Object.hasOwn(cookies, name) ? cookies[name] : undefined;
-  if (val === undefined) {
+  let value = Object.hasOwn(cookies, name) ? cookies[name] : undefined;
+  if (value === undefined) {
     return undefined;
   }
-  if (val.startsWith('"') && val.endsWith('"') && val.length >= 2) {
-    val = val.slice(1, -1);
+  if (value.startsWith('"') && value.endsWith('"') && value.length >= 2) {
+    value = value.slice(1, -1);
   }
-  return val;
+  return value;
 }
 
 /**
  * Detects the request locale along with the matched source using the priority
  * chain: `preferred -> path -> cookie -> Accept-Language -> defaultLocale`.
+ *
+ * @param request - Web-Standard request.
+ * @param config - Supported locales, default and per-source switches.
+ * @returns The locale (always one of `config.locales`) and the source that produced it.
+ * @example
+ * ```ts
+ * const { locale, source } = detectLocaleDetails(request, {
+ *   locales: ["en", "fr"],
+ *   defaultLocale: "en",
+ * });
+ * ```
  */
-export function detectLocaleDetails<TLocale extends string = string>(
+export function detectLocaleDetails<const TLocale extends string = string>(
   request: Request,
   config: DetectLocaleConfig<TLocale>,
 ): DetectLocaleResult<TLocale> {
-  const index = buildLocaleIndex(config.locales);
+  const { locales, defaultLocale } = config;
+  const index = getLocaleIndex(locales);
+  const { entries } = index;
+  const localeAt = (matchIndex: number): TLocale | undefined =>
+    matchIndex === -1 ? undefined : locales[matchIndex];
+  const matchOne = (value: string | undefined): TLocale | undefined =>
+    value === undefined || value.length === 0
+      ? undefined
+      : localeAt(negotiateOne(value, entries, defaultLocale));
 
-  if (config.preferred != null && config.preferred.length > 0) {
-    const matched = matchCandidate(config.preferred, index, config.defaultLocale, true);
-    if (matched !== undefined) {
-      return { locale: matched, source: "preferred" };
-    }
-  }
-
-  if (config.ignorePath !== true) {
+  const fromPath = (): TLocale | undefined => {
     const segment = getPathFirstSegment(request, config.pathname);
-    if (segment !== undefined && segment.length > 0) {
-      const matched = matchExactOrAncestor(segment, index, true);
-      if (matched !== undefined) {
-        return { locale: matched, source: "path" };
-      }
-    }
-  }
+    const canonical = segment === undefined ? undefined : canonicalizeLocale(segment);
+    return canonical === undefined ? undefined : localeAt(lookupLocale(canonical, entries, true));
+  };
+  const fromCookie = (): TLocale | undefined =>
+    matchOne(readCookie(request.headers.get("cookie"), config.cookieName ?? "locale"));
+  const fromAcceptLanguage = (): TLocale | undefined => {
+    const header = request.headers.get("accept-language");
+    if (header === null || header.length === 0) return undefined;
+    const cacheKey = `${defaultLocale}${KEY_SEPARATOR}${header.slice(0, MAX_ACCEPT_LANGUAGE_LENGTH)}`;
+    return localeAt(
+      index.negotiated.get(cacheKey, () =>
+        negotiate(
+          parseAcceptLanguage(header).map((entry) => entry.locale),
+          entries,
+          defaultLocale,
+        ),
+      ),
+    );
+  };
 
-  if (config.ignoreCookie !== true) {
-    const cookieName = config.cookieName ?? "locale";
-    const cookieVal = readCookie(request.headers.get("cookie"), cookieName);
-    if (cookieVal !== undefined && cookieVal.length > 0) {
-      const matched = matchCandidate(cookieVal, index, config.defaultLocale, true);
-      if (matched !== undefined) {
-        return { locale: matched, source: "cookie" };
-      }
-    }
-  }
-
-  if (config.ignoreAcceptLanguage !== true) {
-    const accepted = parseAcceptLanguage(request.headers.get("accept-language"));
-    if (accepted.length > 0 && index.length > 0) {
-      const requested = accepted.map((e) => e.locale);
-      const supported = index.map((e) => e.canonical);
-      try {
-        const matchedCanonical = match(requested, supported, "und");
-        if (matchedCanonical !== "und") {
-          const hit = index.find((e) => e.lower === matchedCanonical.toLowerCase());
-          if (hit) {
-            return { locale: hit.original, source: "accept-language" };
-          }
-        }
-      } catch {
-        // Ignore malformed custom supported locale entries
-      }
-    }
+  const attempts: readonly (readonly [LocaleSource, () => TLocale | undefined])[] = [
+    ["preferred", () => matchOne(config.preferred ?? undefined)],
+    ["path", () => (config.ignorePath === true ? undefined : fromPath())],
+    ["cookie", () => (config.ignoreCookie === true ? undefined : fromCookie())],
+    [
+      "accept-language",
+      () =>
+        config.ignoreAcceptLanguage === true || entries.length === 0
+          ? undefined
+          : fromAcceptLanguage(),
+    ],
+  ];
+  for (const [source, attempt] of attempts) {
+    const locale = attempt();
+    if (locale !== undefined) return { locale, source };
   }
 
   return { locale: config.defaultLocale, source: "default" };
@@ -336,8 +471,16 @@ export function detectLocaleDetails<TLocale extends string = string>(
 /**
  * Detects the best locale for a Web-Standard `Request` following the SSR-safe
  * priority chain: `preferred -> path -> cookie -> Accept-Language -> defaultLocale`.
+ *
+ * @param request - Web-Standard request.
+ * @param config - Supported locales, default and per-source switches.
+ * @returns The detected locale, always one of `config.locales`.
+ * @example
+ * ```ts
+ * const locale = detectLocale(request, { locales: ["en", "fr"], defaultLocale: "en" });
+ * ```
  */
-export function detectLocale<TLocale extends string = string>(
+export function detectLocale<const TLocale extends string = string>(
   request: Request,
   config: DetectLocaleConfig<TLocale>,
 ): TLocale {

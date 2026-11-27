@@ -1,26 +1,22 @@
 import { isFn } from "@typedintl/shared";
 import * as React from "react";
 import { createElement, Fragment, type ReactNode } from "react";
-import {
-  createIntl,
-  type CatalogObject,
-  type IntlInstance,
-  type SyntaxAdapter,
-  type TranslationFn,
-} from "../../core/index.js";
+import { createIntl, type SyntaxAdapter } from "../../core/index.js";
 import {
   defineLocalizedRoutes,
   type DefineLocalizedRoutesConfig,
+  type LocalizedRouteHelpers,
   type LocalizedRoutes,
   type PathnameEntry,
 } from "../../seo/index.js";
+import { getRequestLocale } from "../../server/context.js";
 import {
-  isExternalHref,
-  isLocalizedRoutes,
-  prefixFallback,
-  renderBoundLink,
-  wrapT,
-} from "./shared.js";
+  retypeAtBoundary,
+  toReactTranslationFn,
+  type ErasedIntl,
+  type ErasedReactTranslationFn,
+} from "../react/internal.js";
+import { isExternalHref, isLocalizedRoutes, renderLocalizedLink } from "./shared.js";
 import type {
   GetTranslationsFn,
   LocalizedLinkProps,
@@ -42,45 +38,95 @@ export type {
   NextRouterLike,
 } from "./types.js";
 
-interface RequestBox<TLocale extends string> {
-  locale?: TLocale | undefined;
-  readonly intls: Map<TLocale, IntlInstance<CatalogObject, TLocale, string>>;
+/** State for one React Server Components request, memoized by `React.cache`. */
+class RequestScope {
+  /** Locale set by `setRequestLocale()` or resolved once by `getLocale()`. */
+  locale: string | undefined = undefined;
+  /** Whether `React.cache` was confirmed to memoize this scope (i.e. we are inside a request). */
+  isVerified = false;
+  /** Locale-pinned intl instances per `createNextIntl()` config, for this request only. */
+  readonly intlsByConfig = new WeakMap<object, Map<string, ErasedIntl>>();
 }
 
-const serverHookError = (name: string): never => {
-  throw new Error(`${name}() is client-only and cannot be called in a React Server Component.`);
+const OUTSIDE_REQUEST_SCOPE_MESSAGE =
+  "[typedintl] setRequestLocale() called outside a React Server Component request scope; wrap the handler with runWithLocale()";
+
+const throwClientOnly = (name: string): never => {
+  throw new Error(
+    `[typedintl] ${name}() is client-only and cannot be called in a React Server Component.`,
+  );
 };
 
-function getReactCache(): (<T extends (...args: never[]) => unknown>(fn: T) => T) | undefined {
-  if (!("cache" in React)) return undefined;
-  const candidate: unknown = React.cache;
-  if (!isFn(candidate)) return undefined;
-  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Narrow React.cache runtime feature detection to cache HOC type
-  return candidate as <T extends (...args: never[]) => unknown>(fn: T) => T;
+/** `React.cache(() => new RequestScope())`, `null` when React has no `cache`. Built lazily. */
+let cachedScopeFactory: (() => unknown) | null | undefined;
+
+/**
+ * The current RSC request scope, or `undefined` outside one (route handlers, server actions,
+ * plain Node). `React.cache` only memoizes during an RSC render; elsewhere it returns a fresh
+ * value per call, so each new scope is probed once with a second call to tell the two apart.
+ */
+function getRequestScope(): RequestScope | undefined {
+  if (cachedScopeFactory === undefined) {
+    const reactCache: unknown = "cache" in React ? React.cache : undefined;
+    const factory: unknown = isFn(reactCache) ? reactCache(() => new RequestScope()) : undefined;
+    cachedScopeFactory = isFn(factory) ? factory : null;
+  }
+  if (!cachedScopeFactory) return undefined;
+  const scope = cachedScopeFactory();
+  if (!(scope instanceof RequestScope)) return undefined;
+  if (scope.isVerified) return scope;
+  if (cachedScopeFactory() !== scope) return undefined;
+  scope.isVerified = true;
+  return scope;
 }
 
+/** Locale of the current request: `setRequestLocale()` first, then `runWithLocale()`. */
+const getCurrentRequestLocale = (): string | undefined =>
+  getRequestScope()?.locale ?? getRequestLocale();
+
+/** The current request locale when `routes` supports it, else `undefined`. */
+const getRequestLocaleFor = <TLocale extends string>(
+  routes: LocalizedRouteHelpers<TLocale> | undefined,
+): TLocale | undefined => {
+  const requestLocale = getCurrentRequestLocale();
+  if (requestLocale === undefined) return undefined;
+  if (!routes) return retypeAtBoundary<TLocale>(requestLocale);
+  return routes.locales.find((locale) => locale === requestLocale);
+};
+
+/**
+ * Standalone localized link for Server Components (no route table bound).
+ *
+ * The locale is `props.locale`, else the current request locale (`setRequestLocale()` or
+ * `runWithLocale()`), else `props.routes.defaultLocale`. Unsafe schemes (`javascript:`,
+ * `data:`, ...) render without an `href`; hash-only and query-only hrefs pass through.
+ *
+ * @param props - See {@link LocalizedLinkProps}.
+ * @returns An `<a>` element.
+ * @example
+ * ```tsx
+ * <Link href="/about" routes={routes}>About</Link>
+ * ```
+ */
 export function Link<TLocale extends string = string>(
   props: LocalizedLinkProps<TLocale>,
 ): ReactNode {
-  const {
-    href,
-    locale,
-    params,
-    routes,
-    prefetch: _p,
-    replace: _r,
-    scroll: _s,
-    shallow: _sh,
-    ...rest
-  } = props;
-  const resolvedHref = isExternalHref(href)
-    ? href
-    : routes
-      ? routes.withLocale(href, locale ?? routes.defaultLocale, params)
-      : prefixFallback(href, locale);
-  return createElement("a", { ...rest, href: resolvedHref });
+  const activeLocale = getRequestLocaleFor(props.routes) ?? props.routes?.defaultLocale;
+  return renderLocalizedLink(props, undefined, activeLocale);
 }
 
+/**
+ * Create a `Link` and `getPathname` bound to a localized route table (server entry).
+ * `usePathname` / `useRouter` throw: they are client-only.
+ *
+ * @param routesOrConfig - A `defineLocalizedRoutes()` result or its config.
+ * @param adapter - Optional Next.js primitives; `getLocale` overrides the request locale.
+ * @returns The bound navigation helpers.
+ * @example
+ * ```tsx
+ * const { Link, getPathname } = createLocalizedNavigation(routes);
+ * ```
+ */
 export function createLocalizedNavigation<
   const TLocale extends string,
   const TPathnames extends Record<string, PathnameEntry<TLocale>> = Record<
@@ -98,18 +144,110 @@ export function createLocalizedNavigation<
     : defineLocalizedRoutes(routesOrConfig);
 
   const BoundLink = (props: LocalizedLinkProps<TLocale>): ReactNode =>
-    renderBoundLink(props, routes, adapter?.getLocale?.() ?? routes.defaultLocale, adapter);
+    renderLocalizedLink(
+      props,
+      routes,
+      adapter?.getLocale?.() ?? getRequestLocaleFor(routes) ?? routes.defaultLocale,
+      adapter,
+    );
 
   return {
     routes,
     Link: BoundLink,
-    usePathname: () => serverHookError("usePathname"),
-    useRouter: () => serverHookError("useRouter"),
+    usePathname: () => throwClientOnly("usePathname"),
+    useRouter: () => throwClientOnly("useRouter"),
     getPathname: ({ href, locale, params }) =>
-      isExternalHref(href) ? href : routes.withLocale(href, locale, params),
+      isExternalHref(href) ? href : routes.withLocale.unsafe(href, locale, params),
   };
 }
 
+/** Sets the per-request locale; outside a request scope it only accepts the enclosing `runWithLocale` locale. */
+const setScopedRequestLocale = (locale: string): void => {
+  const scope = getRequestScope();
+  if (scope) {
+    scope.locale = locale;
+    return;
+  }
+  // No module-global fallback: it would leak one request's locale into concurrent ones.
+  const scopedLocale = getRequestLocale();
+  if (scopedLocale === locale) return;
+  throw new Error(
+    scopedLocale === undefined
+      ? OUTSIDE_REQUEST_SCOPE_MESSAGE
+      : `[typedintl] setRequestLocale("${locale}") conflicts with the enclosing runWithLocale("${scopedLocale}") scope; pass "${locale}" to runWithLocale() instead`,
+  );
+};
+
+/** The per-request intl cache for `config`, or `shared` outside an RSC request scope. */
+const getIntlCacheFor = (
+  config: object,
+  shared: Map<string, ErasedIntl>,
+): Map<string, ErasedIntl> => {
+  const scope = getRequestScope();
+  if (!scope) return shared;
+  let intls = scope.intlsByConfig.get(config);
+  if (!intls) {
+    intls = new Map();
+    scope.intlsByConfig.set(config, intls);
+  }
+  return intls;
+};
+
+interface LocaleResolvers<TLocale extends string> {
+  readonly isSupported: (locale: unknown) => locale is TLocale;
+  readonly defaultLocale: TLocale;
+  readonly getRootParamLocale: (() => string | undefined | Promise<string | undefined>) | undefined;
+  readonly resolveLocale: (() => string | undefined | Promise<string | undefined>) | undefined;
+}
+
+function throwUnsupportedLocale(requested: string, locales: object): never {
+  throw new RangeError(
+    `[typedintl] getTranslations(): unsupported locale "${requested}". Expected one of: ${Object.keys(locales).join(", ")}.`,
+  );
+}
+
+/** Request locale: request scope, then root params, then `resolveLocale`, then the default. */
+const resolveRequestLocale = async <TLocale extends string>({
+  isSupported,
+  defaultLocale,
+  getRootParamLocale,
+  resolveLocale,
+}: LocaleResolvers<TLocale>): Promise<TLocale> => {
+  const scope = getRequestScope();
+  const requestLocale = scope?.locale ?? getRequestLocale();
+  if (isSupported(requestLocale)) return requestLocale;
+  const rootParamLocale = await getRootParamLocale?.();
+  const resolved = isSupported(rootParamLocale) ? rootParamLocale : await resolveLocale?.();
+  if (isSupported(resolved)) {
+    if (scope) scope.locale = resolved;
+    return resolved;
+  }
+  return defaultLocale;
+};
+
+/**
+ * Create the Next.js integration for **React Server Components** (the `react-server`
+ * export condition).
+ *
+ * Why it differs from the client `createNextIntl`: there is no long-lived intl instance on
+ * the server. The request locale lives in a per-request `React.cache` scope (or the
+ * `runWithLocale()` AsyncLocalStorage scope from `typedintl/server` in route handlers and
+ * server actions), `getTranslations()` builds locale-pinned instances, and client hooks throw.
+ * Both versions return the same {@link NextIntlInstance} shape. `createNextServerIntl` is an alias.
+ *
+ * Locale resolution for `getLocale()` / `getTranslations()`: `setRequestLocale()` →
+ * `runWithLocale()` → `config.getRootParamLocale()` (Next 15+ `next/root-params`) →
+ * `config.resolveLocale()` → `config.defaultLocale`.
+ *
+ * @param config - Catalogs, locales, syntax, routing, and locale resolvers.
+ * @returns `getTranslations`, `getLocale`, `setRequestLocale`, `Link`, and navigation helpers.
+ * @example
+ * ```tsx
+ * // app/[locale]/layout.tsx
+ * setRequestLocale(params.locale);
+ * const t = await getTranslations("home");
+ * ```
+ */
 export function createNextIntl<
   TLocales extends Record<string, object | undefined>,
   TDefaultLocale extends keyof TLocales & string = keyof TLocales & string,
@@ -138,95 +276,68 @@ export function createNextIntl<
       pathnames: config.pathnames,
     });
 
-  const reactCache = getReactCache();
-  const getCacheBox = reactCache
-    ? reactCache((): RequestBox<TLocale> => ({ intls: new Map() }))
-    : undefined;
-  const fallbackBox: RequestBox<TLocale> = { intls: new Map() };
+  // Used outside an RSC request scope. Bounded: keys are validated configured locales.
+  const sharedIntls = new Map<string, ErasedIntl>();
 
-  const getBox = (): RequestBox<TLocale> => {
-    if (getCacheBox) {
-      const a = getCacheBox();
-      const b = getCacheBox();
-      if (a === b) return a;
-    }
-    return fallbackBox;
-  };
+  const isSupported = (locale: unknown): locale is TLocale =>
+    typeof locale === "string" && Object.hasOwn(config.locales, locale);
 
-  const isSupported = (l: unknown): l is TLocale =>
-    typeof l === "string" && Object.hasOwn(config.locales, l);
-
-  const setRequestLocale = (locale: TLocale): void => {
-    getBox().locale = locale;
-  };
-
-  const getLocale = async (): Promise<TLocale> => {
-    const box = getBox();
-    if (box.locale !== undefined && isSupported(box.locale)) {
-      return box.locale;
-    }
-    const resolved = await config.resolveLocale?.();
-    if (isSupported(resolved)) {
-      box.locale = resolved;
-      return resolved;
-    }
-    return config.defaultLocale;
-  };
+  const getLocale = (): Promise<TLocale> =>
+    resolveRequestLocale<TLocale>({
+      isSupported,
+      defaultLocale: config.defaultLocale,
+      getRootParamLocale: config.getRootParamLocale,
+      resolveLocale: config.resolveLocale,
+    });
 
   const getTranslationsImpl = async (
     arg?:
       | string
       | { readonly locale?: TLocale | undefined; readonly namespace?: string | undefined },
-  ): Promise<TranslationFn<CatalogObject, string>> => {
-    const opts = typeof arg === "object" && arg !== null ? arg : undefined;
-    const ns = typeof arg === "string" ? arg : opts?.namespace;
-    const locale =
-      opts?.locale !== undefined && isSupported(opts.locale) ? opts.locale : await getLocale();
+  ): Promise<ErasedReactTranslationFn> => {
+    const options = typeof arg === "object" && arg !== null ? arg : undefined;
+    const namespace = typeof arg === "string" ? arg : options?.namespace;
+    const requested: string | undefined = options?.locale;
+    if (requested !== undefined && requested.length > 0 && !isSupported(requested)) {
+      throwUnsupportedLocale(requested, config.locales);
+    }
+    const locale = isSupported(requested) ? requested : await getLocale();
 
-    const box = getBox();
-    let intl = box.intls.get(locale);
+    const intls = getIntlCacheFor(config, sharedIntls);
+    let intl = intls.get(locale);
     if (!intl) {
-      // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Create per-request IntlInstance stored in typed cache map
-      intl = createIntl({
-        defaultLocale: locale,
-        fallbackLocale: config.fallbackLocale,
-        locales: config.locales,
-        syntax: config.syntax,
-        load: config.load,
-        onMissing: config.onMissing,
-      }) as unknown as IntlInstance<CatalogObject, TLocale, string>;
-      box.intls.set(locale, intl);
+      intl = retypeAtBoundary<ErasedIntl>(createIntl({ ...config, defaultLocale: locale }));
+      intls.set(locale, intl);
     }
 
     if (config.load && !config.locales[locale]) {
       await intl.preloadLocale(locale);
     }
 
-    return wrapT(
-      ns !== undefined && ns.length > 0
-        ? // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Normalize scoped TranslationFn signature
-          (intl.t.scope(ns) as TranslationFn<CatalogObject, string>)
-        : intl.t,
+    return toReactTranslationFn(
+      namespace !== undefined && namespace.length > 0 ? intl.t.scope(namespace) : intl.t,
     );
   };
 
   const nav = createLocalizedNavigation(routes, {
     ...config.navigation,
-    getLocale: () => getBox().locale ?? config.defaultLocale,
+    getLocale: () => {
+      const requestLocale = getCurrentRequestLocale();
+      return isSupported(requestLocale) ? requestLocale : config.defaultLocale;
+    },
   });
 
   return {
     ...nav,
-    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Conditional overload signature for GetTranslationsFn
-    getTranslations: getTranslationsImpl as unknown as GetTranslationsFn<
-      TCatalog,
-      TLocale,
-      TSyntax["id"]
-    >,
+    getTranslations:
+      retypeAtBoundary<GetTranslationsFn<TCatalog, TLocale, TSyntax["id"]>>(getTranslationsImpl),
     getLocale,
-    setRequestLocale,
+    setRequestLocale: setScopedRequestLocale,
     IntlProvider: ({ children }) => createElement(Fragment, null, children),
-    useTranslations: () => serverHookError("useTranslations"),
-    useLocale: () => serverHookError("useLocale"),
+    useTranslations: () => throwClientOnly("useTranslations"),
+    useLocale: () => throwClientOnly("useLocale"),
   };
 }
+
+/** Alias of the server {@link createNextIntl}, for call sites that want to be explicit. */
+export const createNextServerIntl = createNextIntl;

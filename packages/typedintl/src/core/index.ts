@@ -1,4 +1,5 @@
-export const TYPEDINTL_VERSION = "0.0.0" as const;
+/** Library version. */
+export const TYPEDINTL_VERSION: string = __TYPEDINTL_VERSION__;
 
 export { composeCatalogs, msg, variableList } from "./helpers.js";
 export { createIntl, createTestIntl, type TestIntlOptions } from "./intl.js";
@@ -9,8 +10,11 @@ export type {
   CatalogObject,
   CatalogValue,
   CreateIntlOptions,
+  ExactParamsArgs,
   InferSyntaxParams,
   IntlInstance,
+  KeyParams,
+  KeyPaths,
   LeafPaths,
   ListPaths,
   LocaleShape,
@@ -20,16 +24,25 @@ export type {
   MappedObjectItem,
   MessageDescriptor,
   MessagePart,
+  MissingBehavior,
   MissingTranslationEvent,
   ParamsArgs,
   ParseSimpleParams,
+  Register,
+  RegisteredCatalog,
+  RegisteredLocale,
+  RegisteredSyntax,
+  RichResult,
   ScopePaths,
   SelectorBranch,
   SelectorLeaf,
   SelectorNode,
   SyntaxAdapter,
   SyntaxId,
+  SyntaxKeyMap,
   SyntaxParamMap,
+  TagChildren,
   TranslationFn,
+  UnknownParam,
   VariableList,
 } from "./types.js";

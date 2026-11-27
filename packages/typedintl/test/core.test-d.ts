@@ -6,8 +6,12 @@ import {
   msg,
   variableList,
   type InferSyntaxParams,
+  type LeafPaths,
   type LocaleShape,
   type LocalizedString,
+  type ExactParamsArgs,
+  type TagChildren,
+  type UnknownParam,
 } from "../src/core/index.js";
 
 const en = {
@@ -37,7 +41,7 @@ const en = {
 
 describe("typedintl core types", () => {
   it("preserves version and LocalizedString brand", () => {
-    expectTypeOf(TYPEDINTL_VERSION).toEqualTypeOf<"0.0.0">();
+    expectTypeOf(TYPEDINTL_VERSION).toEqualTypeOf<string>();
     const intl = createIntl({ defaultLocale: "en", locales: { en } });
 
     const s = intl.t("plain");
@@ -167,18 +171,19 @@ describe("typedintl core types", () => {
   it("enforces t.list, t.map, and t.match exhaustiveness", () => {
     const intl = createIntl({ defaultLocale: "en", locales: { en } });
 
+    // Other locales may hold a different number of entries, so lists are arrays, not tuples.
     const steps = intl.t.list(($) => $.common.steps);
-    expectTypeOf(steps).toEqualTypeOf<
-      readonly [LocalizedString, LocalizedString, LocalizedString]
-    >();
+    expectTypeOf(steps).toEqualTypeOf<readonly LocalizedString[]>();
+    expectTypeOf(intl.t.list("common.steps")).toEqualTypeOf<readonly LocalizedString[]>();
 
     const tips = intl.t.list(($) => $.common.tips);
     expectTypeOf(tips).toEqualTypeOf<readonly LocalizedString[]>();
 
+    // The active locale's object may lack keys of the default locale's, so entries are optional.
     const statusMap = intl.t.map(($) => $.common.status, { reason: "done" });
     expectTypeOf(statusMap).toEqualTypeOf<{
-      readonly open: LocalizedString;
-      readonly closed: LocalizedString;
+      readonly open?: LocalizedString;
+      readonly closed?: LocalizedString;
     }>();
 
     type ValidStatus = "open" | "closed";
@@ -220,5 +225,180 @@ describe("typedintl core types", () => {
     const intl = createIntl({ defaultLocale: "en", locales: { en: combined } });
     expectTypeOf(intl.t("common.a")).toEqualTypeOf<LocalizedString>();
     expectTypeOf(intl.t("auth.login")).toEqualTypeOf<LocalizedString>();
+  });
+});
+
+const holes = {
+  hello: "Hi {name}",
+  plain: "Plain",
+  rich: "Click <b>{label}</b>",
+  nested: "A <b><i>x</i></b>",
+  steps: ["Step {n}", "Done <b>now</b>"],
+  status: { open: "Open {who}", closed: "Closed" },
+  richStatus: { on: "<b>On</b>", off: "Off" },
+  faq: [{ q: "Q {plan}", a: "See <b>docs</b>" }],
+  a: { b: "B", hello: "Hello {name}" },
+} as const;
+
+describe("type-safety holes", () => {
+  const intl = createIntl({ defaultLocale: "en", locales: { en: holes } });
+
+  it("rejects extra and misspelled params on every params-accepting overload", () => {
+    intl.t("hello", { name: "Ada" });
+
+    // @ts-expect-error extra param on string key
+    intl.t("hello", { name: "Ada", extra: 1 });
+
+    // @ts-expect-error misspelled param plus correct one
+    intl.t("hello", { name: "Ada", nmae: "x" });
+
+    // @ts-expect-error extra param on selector
+    intl.t(($) => $.hello, { name: "Ada", extra: 1 });
+
+    // @ts-expect-error extra param on scoped t
+    intl.t.scope("a")("hello", { name: "Ada", extra: 1 });
+
+    // @ts-expect-error extra param on list
+    intl.t.list("steps", { n: 1, b: (c) => c, extra: 1 });
+
+    // @ts-expect-error extra param on map
+    intl.t.map("status", { who: "Ada", extra: 1 });
+
+    // @ts-expect-error extra param on match
+    intl.t.match("status", "open", { who: "Ada", extra: 1 });
+
+    intl.t.map("faq", (item) => {
+      // @ts-expect-error extra param on mapped array item
+      item.q({ plan: "Pro", extra: 1 });
+      return item.q({ plan: "Pro" });
+    });
+  });
+
+  it("types unknown params as a self-explaining literal instead of never", () => {
+    expectTypeOf<
+      ExactParamsArgs<{ name: string }, { name: string; extra: number }>
+    >().toEqualTypeOf<[params: { name: string; extra: UnknownParam }]>();
+    expectTypeOf<UnknownParam>().toEqualTypeOf<"[typedintl] unknown param — not used by this message">();
+    const params = { name: "Ada", count: 2 };
+    // @ts-expect-error count: Type 'number' is not assignable to type '"[typedintl] unknown param — not used by this message"'
+    intl.t("hello", params);
+  });
+
+  it("checks msg() params for selector and string forms", () => {
+    intl.t(msg<typeof holes>(($) => $.hello, { name: "Ada" }));
+    intl.t(msg<typeof holes>(($) => $.plain));
+
+    // @ts-expect-error unknown param on selector-form msg
+    msg<typeof holes>(($) => $.hello, { bogus: 1 });
+
+    // @ts-expect-error missing required params on selector-form msg
+    msg<typeof holes>(($) => $.hello);
+
+    // @ts-expect-error params on a zero-param message
+    msg<typeof holes>(($) => $.plain, { bogus: 1 });
+
+    // @ts-expect-error extra param on string-form msg is rejected at t()
+    intl.t(msg("hello", { name: "Ada", extra: 1 }));
+
+    // @ts-expect-error misspelled param on string-form msg is rejected at t()
+    intl.t(msg("hello", { nmae: "Ada" }));
+  });
+
+  it("derives rich-text results from the message and renderer return types", () => {
+    type El = { readonly el: string };
+
+    expectTypeOf(intl.t("plain")).toEqualTypeOf<LocalizedString>();
+    expectTypeOf(
+      intl.t("rich", { label: "x", b: (c) => `[${c}]` }),
+    ).toEqualTypeOf<LocalizedString>();
+
+    const objOnly = intl.t("rich", { label: "x", b: (c): El => ({ el: c }) });
+    expectTypeOf(objOnly).toEqualTypeOf<readonly (string | El)[]>();
+    // @ts-expect-error part list is not a string
+    objOnly.toUpperCase(); // oxlint-disable-line typescript/no-unsafe-call -- Intentional invalid string method in negative type test
+
+    const mixed = intl.t("rich", { label: "x", b: (c): string | El => ({ el: c }) });
+    expectTypeOf(mixed).toEqualTypeOf<LocalizedString | readonly (string | El)[]>();
+    // @ts-expect-error renderer may return a non-string, so the result may be a part list
+    mixed.toUpperCase(); // oxlint-disable-line typescript/no-unsafe-call -- Intentional invalid string method in negative type test
+
+    expectTypeOf(intl.t(($) => $.rich, { label: "x", b: (c): El => ({ el: c }) })).toEqualTypeOf<
+      readonly (string | El)[]
+    >();
+
+    expectTypeOf(
+      intl.t(msg("rich", { label: "x", b: (c: string): El => ({ el: c }) })),
+    ).toEqualTypeOf<readonly (string | El)[]>();
+
+    expectTypeOf(intl.t.match("richStatus", "on", { b: (c): El => ({ el: c }) })).toEqualTypeOf<
+      readonly (string | El)[]
+    >();
+    expectTypeOf(intl.t.match("richStatus", "off")).toEqualTypeOf<LocalizedString>();
+
+    expectTypeOf(intl.t.list("steps", { n: 1, b: (c): El => ({ el: c }) })).toEqualTypeOf<
+      readonly (LocalizedString | readonly (string | El)[])[]
+    >();
+
+    expectTypeOf(intl.t.map("richStatus", { b: (c): El => ({ el: c }) })).toEqualTypeOf<{
+      readonly on?: readonly (string | El)[];
+      readonly off?: LocalizedString;
+    }>();
+
+    intl.t.map("faq", (item) => {
+      expectTypeOf(item.a({ b: (c): El => ({ el: c }) })).toEqualTypeOf<readonly (string | El)[]>();
+      return null;
+    });
+  });
+
+  it("types nested tag children as the runtime part list", () => {
+    intl.t("nested", {
+      b: (c) => {
+        expectTypeOf(c).toEqualTypeOf<TagChildren>();
+        return c;
+      },
+      i: (c) => {
+        expectTypeOf(c).toEqualTypeOf<string>();
+        return { el: c };
+      },
+    });
+  });
+
+  it("reports wrong string keys against the key union", () => {
+    // @ts-expect-error unknown key; error names the key union
+    intl.t("a.helo");
+    // @ts-expect-error unknown list key
+    intl.t.list("nope");
+    // @ts-expect-error unknown map key
+    intl.t.map("nope");
+    // @ts-expect-error unknown match key
+    intl.t.match("nope", "x");
+  });
+});
+
+describe("path depth limit", () => {
+  it("keeps 8-segment keys and brands deeper nesting instead of dropping it", () => {
+    const deep = {
+      a: { b: { c: { d: { e: { f: { g: { h: "eight" } } } } } } },
+      x: { b: { c: { d: { e: { f: { g: { h: { i: "nine" } } } } } } } },
+    } as const;
+    const intl = createIntl({ defaultLocale: "en", locales: { en: deep } });
+    expectTypeOf(intl.t("a.b.c.d.e.f.g.h")).toEqualTypeOf<LocalizedString>();
+    expectTypeOf(intl.t(($) => $.a.b.c.d.e.f.g.h)).toEqualTypeOf<LocalizedString>();
+    expectTypeOf<
+      Extract<LeafPaths<typeof deep>, `x.${string}`>
+    >().toEqualTypeOf<"x.b.c.d.e.f.g.h.[typedintl] nesting deeper than 8 levels is not typed">();
+    // @ts-expect-error selecting below the depth limit is a type error, not a silent string
+    // oxlint-disable-next-line typescript/no-unsafe-return -- the selected path is intentionally an error type
+    intl.t(($) => $.x.b.c.d.e.f.g.h.i);
+  });
+});
+
+describe("IntlInstance members", () => {
+  it("exposes getLocale as a readonly bound function property", () => {
+    const intl = createIntl({ defaultLocale: "en", locales: { en, th: undefined } });
+    const { getLocale } = intl;
+    expectTypeOf(getLocale).toEqualTypeOf<() => "en" | "th">();
+    // @ts-expect-error -- getLocale is readonly
+    intl.getLocale = getLocale;
   });
 });

@@ -8,6 +8,7 @@ import {
   toBracketPath,
   toDotPath,
 } from "@typedintl/shared";
+import type { RegisteredCatalog, RegisteredLocale, RegisteredSyntax } from "../core/types.js";
 import type {
   CreateErrorResolverOptions,
   ErrorResolver,
@@ -18,202 +19,405 @@ import type {
 } from "./types.js";
 import { coerceParams } from "./utils.js";
 
-const SEP = /[.:/_]/u;
-const PLACEHOLDER_RE = /\{([^{}]+)\}/u;
+/** Splits error codes into segments on `.`, `:`, `/` and `_`. */
+const CODE_SEPARATOR_RE = /[.:/_]/u;
+/** Matches `{name}` placeholders in a translated message. */
+const PLACEHOLDER_RE = /\{([^{}]+)\}/gu;
+/** Matches `validation.failed`, `validation:failed`, `validation_failed`, `validationfailed`. */
 const VALIDATION_FAILED_RE = /^validation[.:/_]?failed$/iu;
+/** Matches the `.`, `:` and `/` separators that are normalized to `.` in catalog keys. */
+const KEY_SEPARATOR_RE = /[.:/]/gu;
+/** Same well-known symbol as `core/intl.ts`: the instance's internal `onMissing` reporter. */
+const REPORT_MISSING = Symbol.for("typedintl.reportMissing");
+/** `formatKey` result for a message that exists but references a param that was not supplied. */
+const INCOMPLETE = Symbol("incomplete");
 
-function invokeT(tFn: unknown, key: string, params?: Record<string, unknown>): string {
-  if (!isFn(tFn)) return "";
-  const out = tFn(key, params);
-  return typeof out === "string" ? out : "";
+/** Calls an untyped translate function and coerces any non-string result to `""`. */
+function invokeTranslate(
+  translate: unknown,
+  key: string,
+  params?: Record<string, unknown>,
+): string {
+  if (!isFn(translate)) return "";
+  const result = translate(key, params);
+  return typeof result === "string" ? result : "";
 }
 
-function isNormalizedError(val: unknown): val is NormalizedError {
-  return isObj(val);
+function isNormalizedError(value: unknown): value is NormalizedError {
+  return isObj(value);
 }
 
+/** True when an adapter produced anything worth resolving (otherwise try the next adapter). */
+function hasContent(error: NormalizedError): boolean {
+  return (
+    error.code !== undefined ||
+    error.status !== undefined ||
+    error.serverMessage !== undefined ||
+    (error.fields?.length ?? 0) > 0
+  );
+}
+
+/** Accepts both `[{ path, ... }]` and `{ "a.b": "message" | { ... } }` field shapes. */
 function toFieldList(fields: unknown): Record<string, unknown>[] {
   if (Array.isArray(fields)) {
-    const out: Record<string, unknown>[] = [];
+    const list: Record<string, unknown>[] = [];
     for (const item of fields) {
-      if (isObj(item)) out.push(item);
+      if (isObj(item)) list.push(item);
     }
-    return out;
+    return list;
   }
   if (!isObj(fields)) return [];
-  const out: Record<string, unknown>[] = [];
-  for (const [pt, v] of Object.entries(fields)) {
-    out.push(isObj(v) ? { ...v, path: pt } : { path: pt, message: v });
+  const list: Record<string, unknown>[] = [];
+  for (const [path, value] of Object.entries(fields)) {
+    list.push(isObj(value) ? { ...value, path } : { path, message: value });
   }
-  return out;
+  return list;
 }
 
-/** Create a pure, non-throwing error resolver over a typedintl instance and wire adapters. */
-export function createErrorResolver<
-  TCatalog = Record<string, unknown>,
-  TLocale extends string = string,
-  TSyntaxId extends string = "simple",
->(options: CreateErrorResolverOptions<TCatalog, TLocale, TSyntaxId>): ErrorResolver {
-  const {
-    intl,
-    adapters,
-    namespace = "errors",
-    allowServerMessage,
-    onIssue,
-    paramFormatters,
-    contextParams,
-  } = options;
-  const p = namespace.length > 0 ? `${namespace}.` : "";
-  const uk = `${p}unknown`;
-  const tFn: unknown = intl.t;
+interface CandidateKeyInput {
+  readonly code?: string | undefined;
+  readonly domain?: string | undefined;
+  readonly status?: number | undefined;
+}
 
-  const fmt = (k: string, pr: Record<string, unknown>, c?: string): string | undefined => {
-    const s = invokeT(tFn, k, pr);
-    if (s.length === 0) return undefined;
-    const m = PLACEHOLDER_RE.exec(s);
-    const paramName = m?.[1];
-    if (paramName !== undefined && own(pr, paramName) == null) {
-      onIssue?.({ kind: "missing-param", key: k, param: paramName, code: c });
-      return undefined;
-    }
-    return s;
-  };
+/** The explicit domain, else the first segment of a multi-segment code ("auth.expired"). */
+function resolveDomain(domain: string | undefined, segments: readonly string[]): string {
+  if (domain !== undefined && domain.length > 0) return domain;
+  return segments.length > 1 ? (segments[0] ?? "") : "";
+}
 
-  const pick = (
-    pr: Record<string, unknown>,
-    c?: string,
-    d?: string,
-    st?: number,
-    srv?: string,
-  ): readonly [string, string] => {
-    const u = c !== undefined && c.length > 0 ? c.split(SEP).filter(Boolean) : [];
-    const dom = d !== undefined && d.length > 0 ? d : u[1] === undefined ? "" : (u[0] ?? "");
-    const d0 = dom.split(SEP)[0] ?? "";
-    const candidates = [
-      c !== undefined && c.length > 0 && d !== undefined && d.length > 0 ? `${d}.${c}` : "",
-      c !== undefined && c.length > 0 && d0.length > 0 && d0 !== d ? `${d0}.${c}` : "",
-      c === undefined ? "" : c.replaceAll(/[.:/]/gu, "."),
-      u[1] !== undefined && u[0] !== undefined ? `${u[0]}.${u.slice(1).join("_")}` : "",
-      u[1] === undefined ? "" : u.join("."),
-      dom.length > 0 ? `${dom}.default` : "",
-      d0.length > 0 && d0 !== dom ? `${d0}.default` : "",
-      st !== undefined && st !== 0 ? `http.${st}` : "",
-    ];
-    for (const r of candidates) {
-      if (r.length === 0) continue;
-      const k = p + r;
-      const l = k.toLowerCase();
-      const exact = fmt(k, pr, c);
-      if (exact !== undefined) return [exact, k];
-      if (l !== k) {
-        const lower = fmt(l, pr, c);
-        if (lower !== undefined) return [lower, l];
-      }
-    }
-    if (allowServerMessage === true && srv !== undefined && srv.length > 0) return [srv, ""];
-    const m = fmt(uk, pr, c) ?? "";
-    if (c !== undefined && c.length > 0) {
-      onIssue?.({ kind: "missing-translation", code: c, fallbackKey: uk });
-    }
-    return [m, m.length > 0 ? uk : ""];
-  };
+/** Keys derived from the code itself: normalized, `a.b_c` and `a.b.c` forms. */
+function codeKeys(code: string | undefined, segments: readonly string[]): string[] {
+  const normalized = code === undefined ? "" : code.replaceAll(KEY_SEPARATOR_RE, ".");
+  if (segments.length < 2) return [normalized, "", ""];
+  return [normalized, `${segments[0]}.${segments.slice(1).join("_")}`, segments.join(".")];
+}
 
-  const norm = (raw: unknown): NormalizedError => {
+/**
+ * Builds catalog keys (without namespace prefix) to try, most specific first.
+ *
+ * Precedence: `domain.code`, `domainRoot.code`, normalized `code`, `a.b_c` form, `a.b.c` form,
+ * `domain.default`, `domainRoot.default`, then `http.<status>`. Empty entries are skipped by the caller.
+ */
+function candidateKeys({ code, domain, status }: CandidateKeyInput): string[] {
+  const hasCode = code !== undefined && code.length > 0;
+  const hasDomain = domain !== undefined && domain.length > 0;
+  const segments = hasCode ? code.split(CODE_SEPARATOR_RE).filter(Boolean) : [];
+  const effectiveDomain = resolveDomain(domain, segments);
+  const domainRoot = effectiveDomain.split(CODE_SEPARATOR_RE)[0] ?? "";
+  const hasDomainRoot = domainRoot.length > 0;
+
+  return [
+    hasCode && hasDomain ? `${domain}.${code}` : "",
+    hasCode && hasDomainRoot && domainRoot !== domain ? `${domainRoot}.${code}` : "",
+    ...codeKeys(code, segments),
+    effectiveDomain.length > 0 ? `${effectiveDomain}.default` : "",
+    hasDomainRoot && domainRoot !== effectiveDomain ? `${domainRoot}.default` : "",
+    status !== undefined && status !== 0 ? `http.${status}` : "",
+  ];
+}
+
+/**
+ * The key a reader expects for a code: the normalized code, under the explicit domain unless the
+ * code already starts with it (`AUTH_EXPIRED` -> `AUTH_EXPIRED`, `min` + `validation` -> `validation.min`).
+ */
+function naturalKey(code: string, domain: string | undefined): string {
+  const normalized = code.replaceAll(KEY_SEPARATOR_RE, ".");
+  if (domain === undefined || domain.length === 0 || normalized.startsWith(`${domain}.`)) {
+    return normalized;
+  }
+  return `${domain}.${normalized}`;
+}
+
+interface ResolveMessageInput {
+  readonly params: Record<string, unknown>;
+  readonly code?: string | undefined;
+  readonly domain?: string | undefined;
+  readonly status?: number | undefined;
+  readonly serverMessage?: string | undefined;
+}
+
+/** Everything the resolver's helpers need, with the instance generics erased. */
+interface ResolverEnv extends Pick<
+  CreateErrorResolverOptions,
+  "adapters" | "allowServerMessage" | "onIssue" | "paramFormatters" | "contextParams"
+> {
+  readonly intl: object;
+  readonly getLocale: () => string;
+  readonly translate: unknown;
+  /** `intl.has(key)` probes a key without formatting or firing `onMissing`; older instances lack it. */
+  readonly hasMethod: unknown;
+  /** The instance's internal `onMissing` reporter; absent on instances not built by `createIntl`. */
+  readonly reportMissing: unknown;
+  readonly keyPrefix: string;
+  readonly unknownKey: string;
+}
+
+/** Translates `key`, returning `""` when it is missing (probing with `has` when available). */
+function translateIfPresent(
+  env: ResolverEnv,
+  key: string,
+  params?: Record<string, unknown>,
+): string {
+  const { hasMethod, intl, translate } = env;
+  if (isFn(hasMethod)) {
+    return hasMethod.call(intl, key) === true ? invokeTranslate(translate, key, params) : "";
+  }
+  // Without `has`, a plain `t` signals a missing key with "" or by echoing the key back.
+  const text = invokeTranslate(translate, key, params);
+  return text === key ? "" : text;
+}
+
+/** Translates `key`; `undefined` when missing, `INCOMPLETE` when a `{placeholder}` has no param. */
+function formatKey(
+  env: ResolverEnv,
+  key: string,
+  params: Record<string, unknown>,
+  code?: string,
+): string | typeof INCOMPLETE | undefined {
+  const text = translateIfPresent(env, key, params);
+  if (text.length === 0) return undefined;
+  for (const match of text.matchAll(PLACEHOLDER_RE)) {
+    const paramName = match[1];
+    if (paramName !== undefined && own(params, paramName) == null) {
+      env.onIssue?.({ kind: "missing-param", key, param: paramName, code });
+      return INCOMPLETE;
+    }
+  }
+  return text;
+}
+
+/** Outcome of one candidate: `text` is `undefined` when the key exists but params are missing. */
+interface CandidateHit {
+  readonly key: string;
+  readonly text: string | undefined;
+}
+
+/** Tries `key`, then its lower-cased form; `undefined` when neither exists. */
+function formatCandidate(
+  env: ResolverEnv,
+  key: string,
+  params: Record<string, unknown>,
+  code: string | undefined,
+): CandidateHit | undefined {
+  const exact = formatKey(env, key, params, code);
+  const lowerKey = key.toLowerCase();
+  if (exact === INCOMPLETE) return { key, text: undefined };
+  if (exact !== undefined) return { key, text: exact };
+  if (lowerKey === key) return undefined;
+  const lower = formatKey(env, lowerKey, params, code);
+  if (lower === undefined) return undefined;
+  return { key: lowerKey, text: lower === INCOMPLETE ? undefined : lower };
+}
+
+/**
+ * Fires the instance's `onMissing` once when no candidate matched: for the first key that exists
+ * but lacked params (`reason: "missing-params"`), else for the code's natural key. Candidates are
+ * probed with `has()`, which never reports misses, so without this a missing error translation
+ * would be invisible to `onMissing` / `createTestIntl`.
+ */
+function reportMissingCandidate(env: ResolverEnv, natural: string, incomplete?: string): void {
+  const { hasMethod, intl, translate, reportMissing } = env;
+  if (incomplete !== undefined) {
+    if (isFn(reportMissing)) reportMissing(incomplete, { reason: "missing-params" });
+    return;
+  }
+  // Without `has`, every candidate already went through `t()` (and its `onMissing`).
+  if (!isFn(hasMethod) || hasMethod.call(intl, natural) === true) return;
+  invokeTranslate(translate, natural);
+}
+
+/** First translatable candidate as `[message, key]`; reports through `onMissing` when none is. */
+function resolveCandidates(
+  env: ResolverEnv,
+  { params, code, domain, status }: ResolveMessageInput,
+): readonly [string, string] | undefined {
+  let incomplete: string | undefined;
+  for (const candidate of candidateKeys({ code, domain, status })) {
+    if (candidate.length === 0) continue;
+    const hit = formatCandidate(env, env.keyPrefix + candidate, params, code);
+    if (hit?.text !== undefined) return [hit.text, hit.key];
+    incomplete ??= hit?.key;
+  }
+  if (code !== undefined && code.length > 0) {
+    reportMissingCandidate(env, env.keyPrefix + naturalKey(code, domain), incomplete);
+  }
+  return undefined;
+}
+
+/** Returns `[message, key]` for the first translatable candidate, else the server message or `unknown`. */
+function resolveMessage(env: ResolverEnv, input: ResolveMessageInput): readonly [string, string] {
+  const hit = resolveCandidates(env, input);
+  if (hit !== undefined) return hit;
+  const { params, code, serverMessage } = input;
+  if (env.allowServerMessage === true && serverMessage !== undefined && serverMessage.length > 0) {
+    return [serverMessage, ""];
+  }
+  const unknownText = formatKey(env, env.unknownKey, params, code);
+  const fallback = typeof unknownText === "string" ? unknownText : "";
+  if (code !== undefined && code.length > 0) {
+    env.onIssue?.({ kind: "missing-translation", code, fallbackKey: env.unknownKey });
+  }
+  return [fallback, fallback.length > 0 ? env.unknownKey : ""];
+}
+
+function normalizeError(env: ResolverEnv, raw: unknown): NormalizedError {
+  for (const adapter of env.adapters) {
     try {
-      for (const a of adapters) {
-        const parseFn: unknown = a.parse;
-        if (!isFn(parseFn)) continue;
-        const r = parseFn(raw);
-        if (isNormalizedError(r)) return r;
-      }
-      if (isObj(raw) && typeof raw["message"] === "string") {
-        return { serverMessage: raw["message"] };
-      }
+      const parse: unknown = adapter.parse;
+      if (!isFn(parse)) continue;
+      const parsed = parse(raw);
+      if (isNormalizedError(parsed) && hasContent(parsed)) return parsed;
     } catch {
-      return {};
+      // A throwing adapter must never break resolution; fall through to the next one.
+      continue;
     }
-    return {};
-  };
+  }
+  if (isObj(raw) && typeof raw["message"] === "string") {
+    return { serverMessage: raw["message"] };
+  }
+  return {};
+}
 
-  const par = (
-    raw: Record<string, unknown> | undefined,
-    n: NormalizedError,
-    ex?: Record<string, unknown>,
-  ): Record<string, unknown> => {
-    const out: Record<string, unknown> = {
-      ...coerceParams(raw),
-      ...ex,
-      ...(typeof contextParams === "function" ? contextParams(n) : contextParams),
-    };
-    if (paramFormatters) {
-      const l = intl.getLocale();
-      for (const [k, formatter] of Object.entries(paramFormatters)) {
-        if (Object.hasOwn(out, k)) {
-          out[k] = formatter(out[k], l, out);
-        }
+/** Merges wire params, extra params and `contextParams`, then applies `paramFormatters`. */
+function buildParams(
+  env: ResolverEnv,
+  wireParams: Record<string, unknown> | undefined,
+  error: NormalizedError,
+  extraParams?: Record<string, unknown>,
+): Record<string, unknown> {
+  const { contextParams, paramFormatters } = env;
+  const params: Record<string, unknown> = {
+    ...coerceParams(wireParams),
+    ...extraParams,
+    ...(typeof contextParams === "function" ? contextParams(error) : contextParams),
+  };
+  if (paramFormatters) {
+    const locale = env.getLocale();
+    for (const [name, formatter] of Object.entries(paramFormatters)) {
+      if (Object.hasOwn(params, name)) {
+        params[name] = formatter(params[name], locale, params);
       }
     }
-    return out;
-  };
+  }
+  return params;
+}
 
-  const mapF = (n: NormalizedError): ResolvedFieldError[] => {
-    const rawFields: readonly NormalizedFieldError[] | undefined = n.fields;
-    return toFieldList(rawFields).map((f) => {
-      const pt = parseFieldPath(f["path"]);
-      const dp = toDotPath(pt);
-      const labelKey = `fields.${pt.filter((x) => typeof x === "string").join(".")}`;
-      const rawLb = invokeT(tFn, labelKey);
-      const lb = rawLb.length > 0 ? rawLb : undefined;
-      const code = str(f["code"]);
-      const rawParams = isObj(f["params"]) ? f["params"] : undefined;
-      const [message, key] = pick(
-        par(rawParams, n, lb === undefined ? undefined : { field: lb, label: lb }),
-        code,
-        "validation",
-        0,
-        primitiveStr(f["message"]),
-      );
-      return {
-        path: pt,
-        dotPath: dp,
-        bracketPath: toBracketPath(pt),
-        label: lb,
-        code,
-        message,
-        key,
-      };
-    });
+function mapFieldError(
+  env: ResolverEnv,
+  error: NormalizedError,
+  field: Record<string, unknown>,
+): ResolvedFieldError {
+  const path = parseFieldPath(field["path"]);
+  const labelKey = `fields.${path.filter((segment) => typeof segment === "string").join(".")}`;
+  const rawLabel = translateIfPresent(env, labelKey);
+  const label = rawLabel.length > 0 ? rawLabel : undefined;
+  const code = str(field["code"]);
+  const rawParams = isObj(field["params"]) ? field["params"] : undefined;
+  const [message, key] = resolveMessage(env, {
+    params: buildParams(
+      env,
+      rawParams,
+      error,
+      label === undefined ? undefined : { field: label, label },
+    ),
+    code,
+    domain: "validation",
+    status: 0,
+    serverMessage: primitiveStr(field["message"]),
+  });
+  return {
+    path,
+    dotPath: toDotPath(path),
+    bracketPath: toBracketPath(path),
+    label,
+    code,
+    message,
+    key,
   };
+}
 
-  const resolve = (raw: unknown): ResolvedError => {
-    const n = norm(raw);
-    const [message, key] = pick(par(n.params, n), n.code, n.domain, n.status, n.serverMessage);
-    return {
-      message,
-      code: n.code ?? "unknown",
-      key,
-      status: n.status,
-      requestId: n.requestId,
-      supportId: n.supportId,
-      fields: mapF(n),
-    };
+function mapFieldErrors(env: ResolverEnv, error: NormalizedError): ResolvedFieldError[] {
+  const rawFields: readonly NormalizedFieldError[] | undefined = error.fields;
+  return toFieldList(rawFields).map((field) => mapFieldError(env, error, field));
+}
+
+function resolveError(env: ResolverEnv, raw: unknown): ResolvedError {
+  const error = normalizeError(env, raw);
+  const [message, key] = resolveMessage(env, {
+    params: buildParams(env, error.params, error),
+    code: error.code,
+    domain: error.domain,
+    status: error.status,
+    serverMessage: error.serverMessage,
+  });
+  return {
+    message,
+    code: error.code ?? "unknown",
+    key,
+    status: error.status,
+    requestId: error.requestId,
+    supportId: error.supportId,
+    fields: mapFieldErrors(env, error),
   };
+}
+
+/**
+ * Create a pure, non-throwing error resolver over a typedintl instance and wire adapters.
+ *
+ * Adapters are tried in order; the first one that returns a non-empty normalized error wins.
+ * The resolver never throws: unknown shapes resolve to `{ code: "unknown", message: "" }` or
+ * `<namespace>.unknown` when that key is translated.
+ *
+ * @param options - Instance, adapters and optional resolution tweaks.
+ * @returns An {@link ErrorResolver} with `resolve`, `resolveFields` and `toToastError`.
+ * @example
+ * ```ts
+ * const resolver = createErrorResolver({
+ *   intl,
+ *   adapters: [rfc9457Adapter, structuredCodeAdapter],
+ * });
+ * const { message, code } = resolver.resolve(await response.json());
+ * ```
+ */
+export function createErrorResolver<
+  TCatalog = RegisteredCatalog<Record<string, unknown>>,
+  TLocale extends string = RegisteredLocale,
+  TSyntaxId extends string = RegisteredSyntax,
+>(options: CreateErrorResolverOptions<TCatalog, TLocale, TSyntaxId>): ErrorResolver {
+  const { intl, namespace = "errors" } = options;
+  const keyPrefix = namespace.length > 0 ? `${namespace}.` : "";
+  const env: ResolverEnv = {
+    intl,
+    getLocale: intl.getLocale,
+    translate: intl.t,
+    hasMethod: Reflect.get(intl, "has"),
+    reportMissing: Reflect.get(intl, REPORT_MISSING),
+    keyPrefix,
+    unknownKey: `${keyPrefix}unknown`,
+    adapters: options.adapters,
+    allowServerMessage: options.allowServerMessage,
+    onIssue: options.onIssue,
+    paramFormatters: options.paramFormatters,
+    contextParams: options.contextParams,
+  };
+  const resolve = (raw: unknown): ResolvedError => resolveError(env, raw);
 
   return {
     resolve,
-    resolveFields: (raw) => mapF(norm(raw)),
+    resolveFields: (raw) => mapFieldErrors(env, normalizeError(env, raw)),
     toToastError(raw) {
-      const { fields, ...r } = resolve(raw);
-      const f = VALIDATION_FAILED_RE.test(r.code) ? fields[0] : undefined;
-      return f
+      const { fields, ...resolved } = resolve(raw);
+      const firstField = VALIDATION_FAILED_RE.test(resolved.code) ? fields[0] : undefined;
+      return firstField
         ? {
-            ...r,
-            message: f.message,
-            code: f.code ?? r.code,
-            key: f.key.length > 0 ? f.key : r.key,
-            field: f,
+            ...resolved,
+            message: firstField.message,
+            code: firstField.code ?? resolved.code,
+            key: firstField.key.length > 0 ? firstField.key : resolved.key,
+            field: firstField,
           }
-        : r;
+        : resolved;
     },
   };
 }

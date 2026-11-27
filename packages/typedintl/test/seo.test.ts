@@ -42,15 +42,17 @@ describe("typedintl/seo", () => {
       expect(routes.withLocale("/", "fr")).toBe("/fr");
       expect(routes.withLocale("/about", "en")).toBe("/about");
       expect(routes.withLocale("/about", "fr")).toBe("/fr/a-propos");
-      expect(routes.withLocale("/about?ref=nav#team", "fr")).toBe("/fr/a-propos?ref=nav#team");
+      expect(routes.withLocale.unsafe("/about?ref=nav#team", "fr")).toBe(
+        "/fr/a-propos?ref=nav#team",
+      );
 
       // Idempotent switching from an already localized path
-      expect(routes.withLocale("/fr/a-propos", "en")).toBe("/about");
+      expect(routes.withLocale.unsafe("/fr/a-propos", "en")).toBe("/about");
       expect(routes.build("/blog/[slug]", "fr", { slug: "hello-v1" })).toBe(
         "/fr/articles/hello-v1",
       );
-      expect(routes.withLocale("/blog/hello-v1", "fr")).toBe("/fr/articles/hello-v1");
-      expect(routes.withLocale("/docs/guides/getting-started", "fr")).toBe(
+      expect(routes.withLocale.unsafe("/blog/hello-v1", "fr")).toBe("/fr/articles/hello-v1");
+      expect(routes.withLocale.unsafe("/docs/guides/getting-started", "fr")).toBe(
         "/fr/documentation/guides/getting-started",
       );
 
@@ -358,5 +360,52 @@ describe("typedintl/seo", () => {
         restoreGetTextInfo(descriptor);
       }
     });
+  });
+});
+
+describe("seo metadata hardening", () => {
+  it("uses language_REGION for OG locales and stays on origin", () => {
+    const routes = defineLocalizedRoutes({
+      locales: ["zh-Hant-TW", "en"],
+      defaultLocale: "en",
+      prefixMode: "always",
+    });
+    const meta = getSeoMetadata({
+      origin: "https://example.com",
+      locale: "zh-Hant-TW",
+      pathname: "/",
+      routes,
+    });
+    expect(meta.openGraph.locale).toBe("zh_TW");
+    expect(meta.openGraph.alternateLocale).toEqual(["en"]);
+    for (const a of meta.alternates) expect(new URL(a.href).origin).toBe("https://example.com");
+  });
+});
+
+describe("optional catch-all routes", () => {
+  const routes = defineLocalizedRoutes({
+    locales: ["en", "de"],
+    defaultLocale: "en",
+    prefixMode: "as-needed",
+    pathnames: { "/shop/[[...filters]]": { de: "/laden/[[...filters]]" } },
+  });
+
+  it("omits a missing optional catch-all and fills a given one", () => {
+    expect(routes.withLocale("/shop/[[...filters]]", "de")).toBe("/de/laden");
+    expect(routes.withLocale("/shop/[[...filters]]", "de", { filters: "red/xl" })).toBe(
+      "/de/laden/red/xl",
+    );
+  });
+
+  it("matches zero or more trailing segments", () => {
+    expect(routes.match("/de/laden")).toMatchObject({
+      routeKey: "/shop/[[...filters]]",
+      params: {},
+    });
+    expect(routes.match("/de/laden/red/xl")).toMatchObject({
+      routeKey: "/shop/[[...filters]]",
+      params: { filters: "red/xl" },
+    });
+    expect(routes.withLocale.unsafe("/de/laden/red", "en")).toBe("/shop/red");
   });
 });

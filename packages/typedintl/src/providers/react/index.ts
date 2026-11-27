@@ -5,9 +5,10 @@ import * as React from "react";
 import {
   createContext,
   createElement,
-  Fragment,
+  useCallback,
   useContext,
   useEffect,
+  useMemo,
   useRef,
   useState,
   useSyncExternalStore,
@@ -20,84 +21,108 @@ import type {
   LeafPaths,
   LookupPath,
   MessageDescriptor,
+  ParamsArgs,
+  RegisteredCatalog,
+  RegisteredLocale,
+  RegisteredSyntax,
   ScopePaths,
   TranslationFn,
 } from "../../core/index.js";
+import {
+  reportRejection,
+  retypeAtBoundary,
+  toReactTranslationFn,
+  type ErasedIntl,
+  type ErasedReactTranslationFn,
+} from "./internal.js";
 
+/** Translation function whose rich-text results are rendered to a `ReactNode`. */
+export type ReactTranslationFn<TCatalog, TSyntaxId extends string = "simple"> = TranslationFn<
+  TCatalog,
+  TSyntaxId,
+  ReactNode
+>;
+
+/** Value carried by {@link IntlContext}. Generics are erased at the context boundary. */
 export interface IntlContextValue {
-  readonly i: IntlInstance<CatalogObject, string, string>;
-  readonly n?: Date | number | undefined;
+  /** The intl instance provided by the nearest `<IntlProvider>`. */
+  readonly intl: ErasedIntl;
+  /** Fixed "current time" for `useNow()`, so server and client render the same date. */
+  readonly now?: Date | number | undefined;
 }
 
+/** React context holding the active intl instance. Prefer the hooks over reading it directly. */
 export const IntlContext = createContext<IntlContextValue | null>(null);
 
+/** Props for {@link IntlProvider}. */
 export interface IntlProviderProps<
   TCatalog = CatalogObject,
   TLocale extends string = string,
   TSyntaxId extends string = "simple",
 > {
+  /** The intl instance (from `createIntl`) whose translations and locale descendants use. */
   readonly intl: IntlInstance<TCatalog, TLocale, TSyntaxId>;
+  /**
+   * Controlled locale. When it differs from `intl.getLocale()`, the provider calls
+   * `intl.setLocale(locale)` after render; load failures are reported, never thrown.
+   */
   readonly locale?: TLocale | undefined;
+  /**
+   * Fixed "current time" returned by `useNow()` (without `updateInterval`). Pass the
+   * server's request time to keep relative dates hydration-safe.
+   */
   readonly now?: Date | number | undefined;
+  /** The subtree that can use the translation hooks. */
   readonly children?: ReactNode;
 }
 
+/** Props for {@link T}: either a typed catalog `id` or a pre-built message descriptor `msg`. */
 export type TProps<
-  TCatalog = CatalogObject,
+  TCatalog = RegisteredCatalog,
   TKey extends LeafPaths<TCatalog> = LeafPaths<TCatalog>,
-  TSyntaxId extends string = "simple",
+  TSyntaxId extends string = RegisteredSyntax,
 > =
   | {
+      /** A message descriptor created with `msg()`; it carries its own params. */
       readonly msg: MessageDescriptor<string, unknown>;
+      /** Not allowed together with `msg`. */
       readonly id?: never;
+      /** Overrides for the descriptor's params. */
       readonly params?: Record<string, unknown> | undefined;
     }
-  | {
+  | ({
+      /** Catalog key to translate. */
       readonly id: TKey;
+      /** Not allowed together with `id`. */
       readonly msg?: never;
-      readonly params?:
-        | InferSyntaxParams<TSyntaxId, LookupPath<TCatalog, TKey> & string>
-        | undefined;
-    };
+    } & TParamsProp<InferSyntaxParams<TSyntaxId, LookupPath<TCatalog, TKey> & string>>);
 
+/** `params` is required exactly when the message has required params. */
+type TParamsProp<TParams> =
+  ParamsArgs<TParams> extends readonly [params: infer TRequired]
+    ? {
+        /** Message params (interpolations and rich-text tag renderers). */
+        readonly params: TRequired;
+      }
+    : {
+        /** Message params (interpolations and rich-text tag renderers). */
+        readonly params?: TParams | undefined;
+      };
+
+/** Options for {@link useNow}. */
 export interface UseNowOptions {
+  /** Re-render with a fresh `Date` every `updateInterval` milliseconds. Omit or 0 to disable. */
   readonly updateInterval?: number | undefined;
 }
 
-const useCtx = (): IntlContextValue => {
-  const c = useContext(IntlContext);
-  if (!c) throw new Error("Missing <IntlProvider>");
-  return c;
+const useIntlContext = (): IntlContextValue => {
+  const context = useContext(IntlContext);
+  if (!context) throw new Error("[typedintl] Missing <IntlProvider>");
+  return context;
 };
 
-function isReactNodeList(v: unknown): v is readonly ReactNode[] {
-  return Array.isArray(v);
-}
-
-const wrapOut = (v: unknown): unknown =>
-  isReactNodeList(v) ? createElement(Fragment, null, ...v) : v;
-
-type UntypedT = ((...args: unknown[]) => unknown) & {
-  match: (...args: unknown[]) => unknown;
-  scope: (s: string) => unknown;
-};
-
-const wrapT = (fn: TranslationFn<CatalogObject, string>): TranslationFn<CatalogObject, string> => {
-  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Wrap overloaded TranslationFn to wrap rich-text arrays
-  const raw = fn as unknown as UntypedT;
-  const wrapped = Object.assign((...args: unknown[]) => wrapOut(raw(...args)), raw, {
-    match: (...args: unknown[]) => wrapOut(raw.match(...args)),
-    scope: (s: string) => {
-      // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Preserve TranslationFn signature for nested scopes
-      return wrapT(raw.scope(s) as TranslationFn<CatalogObject, string>);
-    },
-  });
-  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Preserve overloaded TranslationFn signature after wrapping
-  return wrapped as unknown as TranslationFn<CatalogObject, string>;
-};
-
-const isThenable = (v: unknown): v is PromiseLike<unknown> =>
-  (isObj(v) || isFn(v)) && isFn(Reflect.get(v, "then"));
+const isThenable = (value: unknown): value is PromiseLike<unknown> =>
+  (isObj(value) || isFn(value)) && isFn(Reflect.get(value, "then"));
 
 function getReactUse(): ((promise: PromiseLike<unknown>) => unknown) | undefined {
   if (!("use" in React)) return undefined;
@@ -105,9 +130,22 @@ function getReactUse(): ((promise: PromiseLike<unknown>) => unknown) | undefined
   return isFn(candidate) ? candidate : undefined;
 }
 
-const toDate = (v: Date | number | undefined): Date =>
-  v instanceof Date ? v : new Date(v ?? Date.now());
+const toDate = (value: Date | number | undefined): Date =>
+  value instanceof Date ? value : new Date(value ?? Date.now());
 
+/**
+ * Provide an intl instance to a React subtree.
+ *
+ * @param props - See {@link IntlProviderProps}.
+ * @returns The provider element.
+ * @example
+ * ```tsx
+ * const intl = createIntl({ defaultLocale: "en", locales: { en, fr } });
+ * <IntlProvider intl={intl} locale={params.locale}>
+ *   <App />
+ * </IntlProvider>
+ * ```
+ */
 export function IntlProvider<
   TCatalog = CatalogObject,
   TLocale extends string = string,
@@ -116,127 +154,301 @@ export function IntlProvider<
   const { intl, locale, now, children } = props;
   useEffect(() => {
     if (locale !== undefined && locale.length > 0 && locale !== intl.getLocale()) {
-      void intl.setLocale(locale);
+      reportRejection(intl.setLocale(locale));
     }
   }, [intl, locale]);
-  return createElement(
-    IntlContext.Provider,
-    {
-      value: {
-        // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Erase generic catalog/locale variance inside React Context boundary
-        i: intl as unknown as IntlInstance<CatalogObject, string, string>,
-        n: now,
-      },
-    },
-    children,
+  // Stable value: consumers re-render only when the instance or `now` actually changes.
+  const value = useMemo(
+    (): IntlContextValue => ({ intl: retypeAtBoundary<ErasedIntl>(intl), now }),
+    [intl, now],
   );
+  return createElement(IntlContext.Provider, { value }, children);
 }
 
+/**
+ * Read the translation function for the nearest `<IntlProvider>`.
+ *
+ * The returned function keeps its identity across unrelated re-renders and changes only
+ * when its output can change (locale switch, namespace loaded), so it is safe in
+ * dependency arrays and as a prop to memoized children.
+ *
+ * Pass a namespace to scope keys, and/or a promise (e.g. from `intl.loadNamespace()`) to
+ * suspend until it settles (requires React 19 `use`).
+ *
+ * @param namespace - Optional key prefix, or a promise resolving to one.
+ * @param promise - Optional promise to suspend on before translating.
+ * @returns A typed `t` function whose rich-text results render as `ReactNode`.
+ * @example
+ * ```tsx
+ * const t = useTranslations(); // keys typed by `Register` when it is augmented
+ * const tEn = useTranslations<typeof en>(); // or pass the catalog explicitly
+ * const tAuth = useTranslations<typeof en, "simple", "auth">("auth");
+ * return <h1>{tEn("greeting", { name: "Ada" })} {tAuth("title")}</h1>;
+ * ```
+ */
 export function useTranslations<
-  TCatalog = CatalogObject,
-  TSyntaxId extends string = "simple",
->(): TranslationFn<TCatalog, TSyntaxId>;
+  TCatalog = RegisteredCatalog,
+  TSyntaxId extends string = RegisteredSyntax,
+>(): ReactTranslationFn<TCatalog, TSyntaxId>;
+/**
+ * Read the translation function scoped to `namespace` (keys are relative to it).
+ *
+ * @param namespace - Key prefix, e.g. `"auth"`.
+ * @returns A `t` function typed against the scoped part of the catalog.
+ * @example
+ * ```tsx
+ * const t = useTranslations("auth"); // typed when `Register` is augmented
+ * return <h1>{t("title")}</h1>;
+ * ```
+ */
 export function useTranslations<
-  TCatalog = CatalogObject,
-  TSyntaxId extends string = "simple",
+  TCatalog = RegisteredCatalog,
+  TSyntaxId extends string = RegisteredSyntax,
   TScope extends ScopePaths<TCatalog> = ScopePaths<TCatalog>,
->(namespace: TScope): TranslationFn<LookupPath<TCatalog, TScope>, TSyntaxId>;
-export function useTranslations<TCatalog = CatalogObject, TSyntaxId extends string = "simple">(
-  promise: Promise<unknown>,
-): TranslationFn<TCatalog, TSyntaxId>;
+>(namespace: TScope): ReactTranslationFn<LookupPath<TCatalog, TScope>, TSyntaxId>;
+/**
+ * Suspend until `promise` settles (React 19 `use`), then read the translation function.
+ *
+ * @param promise - Typically `intl.loadNamespace(...)`.
+ * @returns A typed `t` function for the whole catalog.
+ * @example
+ * ```tsx
+ * const t = useTranslations(intl.loadNamespace("settings"));
+ * ```
+ */
 export function useTranslations<
-  TCatalog = CatalogObject,
-  TSyntaxId extends string = "simple",
+  TCatalog = RegisteredCatalog,
+  TSyntaxId extends string = RegisteredSyntax,
+>(promise: Promise<unknown>): ReactTranslationFn<TCatalog, TSyntaxId>;
+/**
+ * Suspend until `promise` settles (React 19 `use`), then read the translation function
+ * scoped to `namespace`.
+ *
+ * @param namespace - Key prefix, e.g. `"settings"`.
+ * @param promise - Typically `intl.loadNamespace(namespace)`.
+ * @returns A `t` function typed against the scoped part of the catalog.
+ * @example
+ * ```tsx
+ * const t = useTranslations("settings", intl.loadNamespace("settings"));
+ * ```
+ */
+export function useTranslations<
+  TCatalog = RegisteredCatalog,
+  TSyntaxId extends string = RegisteredSyntax,
   TScope extends ScopePaths<TCatalog> = ScopePaths<TCatalog>,
 >(
   namespace: TScope,
   promise: Promise<unknown>,
-): TranslationFn<LookupPath<TCatalog, TScope>, TSyntaxId>;
+): ReactTranslationFn<LookupPath<TCatalog, TScope>, TSyntaxId>;
 export function useTranslations(
-  nsOrPromise?: string | Promise<unknown>,
+  namespaceOrPromise?: string | Promise<unknown>,
   pending?: Promise<unknown>,
-): TranslationFn<CatalogObject, string> {
-  const { i } = useCtx();
-  useSyncExternalStore(
-    (cb) => i.subscribe(cb),
-    () => i.getLocale(),
-    () => i.getLocale(),
-  );
-  const rUse = getReactUse();
-  if (isThenable(pending) && rUse) rUse(pending);
-  let ns: string | undefined;
-  if (isThenable(nsOrPromise)) {
-    const resolved = rUse?.(nsOrPromise);
-    if (typeof resolved === "string") ns = resolved;
+): ErasedReactTranslationFn {
+  const { intl } = useIntlContext();
+  // Bumps on every change visible to t(): locale switch or namespace loaded.
+  const snapshot = useSyncExternalStore(intl.subscribe, intl.getSnapshot, intl.getSnapshot);
+  const reactUse = getReactUse();
+  if (isThenable(pending) && reactUse) reactUse(pending);
+  let namespace: string | undefined;
+  if (isThenable(namespaceOrPromise)) {
+    const resolved = reactUse?.(namespaceOrPromise);
+    if (typeof resolved === "string") namespace = resolved;
   } else {
-    ns = nsOrPromise;
+    namespace = namespaceOrPromise;
   }
-  return wrapT(
-    ns !== undefined && ns.length > 0
-      ? // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Erase generic scope return inside context consumer
-        (i.t.scope(ns) as TranslationFn<CatalogObject, string>)
-      : i.t,
+  // `snapshot` is a deliberate extra dependency: `intl.t` itself is stable, but its output
+  // changes on locale switch / namespace load, so a new identity is what lets memoized
+  // children (and effects depending on `t`) update. Otherwise the identity stays stable.
+  return useMemo(
+    () =>
+      toReactTranslationFn(
+        namespace !== undefined && namespace.length > 0 ? intl.t.scope(namespace) : intl.t,
+      ),
+    // oxlint-disable-next-line react-hooks/exhaustive-deps, react/memo-dependencies -- see above
+    [intl, namespace, snapshot],
   );
 }
 
-export function useLocale<TLocale extends string = string>(): readonly [
+/**
+ * Read the active locale and a setter that switches it (loading its catalog if needed).
+ *
+ * The tuple and setter are referentially stable until the locale changes.
+ *
+ * @returns `[locale, setLocale]`.
+ * @example
+ * ```tsx
+ * const [locale, setLocale] = useLocale<"en" | "fr">();
+ * <button onClick={() => setLocale(locale === "en" ? "fr" : "en")}>{locale}</button>
+ * ```
+ */
+export function useLocale<TLocale extends string = RegisteredLocale>(): readonly [
   TLocale,
   (locale: TLocale) => Promise<void>,
 ] {
-  const { i } = useCtx();
-  const locale = useSyncExternalStore(
-    (cb) => i.subscribe(cb),
-    () => i.getLocale(),
-    () => i.getLocale(),
+  const { intl } = useIntlContext();
+  const locale = useSyncExternalStore(intl.subscribe, intl.getLocale, intl.getLocale);
+  const setLocale = useCallback((next: TLocale) => intl.setLocale(next), [intl]);
+  return useMemo(
+    () => [retypeAtBoundary<TLocale>(locale), setLocale] as const,
+    [locale, setLocale],
   );
-  return [
-    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Context stores string locale, narrowed to caller TLocale
-    locale as TLocale,
-    (next: TLocale) => i.setLocale(next),
-  ];
 }
 
+/**
+ * Render one translated message as a component.
+ *
+ * Without type arguments, `id` is checked against the catalog in {@link Register} (any string
+ * when nothing is registered). Pass the catalog explicitly to check against another one.
+ *
+ * @param props - A typed catalog `id` (plus `params` when required) or a `msg` descriptor.
+ * @returns The translated text, or a `Fragment` for rich text.
+ * @example
+ * ```tsx
+ * <T id="greeting" params={{ name: "Ada" }} /> // typed when `Register` is augmented
+ * <T<typeof en, "greeting"> id="greeting" params={{ name: "Ada" }} />
+ * <T msg={msg("auth.title")} />
+ * ```
+ */
+// oxlint-disable-next-line id-length -- `T` is the public component name
+export function T<TKey extends LeafPaths<RegisteredCatalog> = LeafPaths<RegisteredCatalog>>(
+  props: TProps<RegisteredCatalog, TKey>,
+): ReactNode;
+/**
+ * Render one translated message, checked against an explicit catalog and syntax.
+ *
+ * @param props - A typed catalog `id` (plus `params` when required) or a `msg` descriptor.
+ * @returns The translated text, or a `Fragment` for rich text.
+ */
+// oxlint-disable-next-line id-length -- `T` is the public component name
 export function T<
-  TCatalog = CatalogObject,
+  TCatalog = RegisteredCatalog,
   TKey extends LeafPaths<TCatalog> = LeafPaths<TCatalog>,
-  TSyntaxId extends string = "simple",
->(props: TProps<TCatalog, TKey, TSyntaxId>): ReactNode {
-  const t: unknown = useTranslations();
-  if (!isFn(t)) return null;
-  const out = t(props.msg ?? props.id, props.params);
-  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Output is string or ReactNode array from wrapT
-  return out as ReactNode;
+  TSyntaxId extends string = RegisteredSyntax,
+>(props: TProps<TCatalog, TKey, TSyntaxId>): ReactNode;
+// oxlint-disable-next-line id-length -- `T` is the public component name
+export function T(props: TProps<CatalogObject, string, string>): ReactNode {
+  const translate =
+    retypeAtBoundary<(key: unknown, params: unknown) => ReactNode>(useTranslations());
+  return translate(props.msg ?? props.id, props.params);
 }
 
+/**
+ * Run a callback after each locale change (not on mount, and not on namespace loads).
+ * The latest callback is always used; it does not need to be memoized.
+ *
+ * @param callback - Receives the new locale.
+ * @example
+ * ```tsx
+ * useOnLocaleChange((locale) => {
+ *   document.documentElement.lang = locale;
+ * });
+ * ```
+ */
 // oxlint-disable-next-line typescript/no-unnecessary-type-parameters -- Generic lets callers narrow subscribed locale type
-export function useOnLocaleChange<TLocale extends string = string>(
-  cb: (locale: TLocale) => void,
+export function useOnLocaleChange<TLocale extends string = RegisteredLocale>(
+  callback: (locale: TLocale) => void,
 ): void {
-  const { i } = useCtx();
-  const r = useRef(cb);
+  const { intl } = useIntlContext();
+  const callbackRef = useRef(callback);
   useEffect(() => {
-    r.current = cb;
-  }, [cb]);
+    callbackRef.current = callback;
+  }, [callback]);
   useEffect(() => {
-    return i.subscribe((l) => {
-      // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Narrow subscribed locale string to caller TLocale
-      r.current(l as TLocale);
+    let previousLocale = intl.getLocale();
+    // subscribe() also fires on namespace loads, so filter to real locale changes.
+    return intl.subscribe(() => {
+      const currentLocale = intl.getLocale();
+      if (currentLocale !== previousLocale) {
+        previousLocale = currentLocale;
+        callbackRef.current(retypeAtBoundary<TLocale>(currentLocale));
+      }
     });
-  }, [i]);
+  }, [intl]);
 }
 
+/**
+ * Read the current time for relative-date formatting.
+ *
+ * Without `updateInterval`, returns the provider's `now` (hydration-safe) or the mount time.
+ * With it, re-renders on that interval with a fresh `Date`.
+ *
+ * @param options - See {@link UseNowOptions}.
+ * @returns The current `Date`.
+ * @example
+ * ```tsx
+ * const now = useNow({ updateInterval: 60_000 });
+ * ```
+ */
 export function useNow(options?: UseNowOptions): Date {
-  const c = useContext(IntlContext);
-  const iv = options?.updateInterval;
-  const [now, setNow] = useState(() => toDate(c?.n));
+  const context = useContext(IntlContext);
+  const updateInterval = options?.updateInterval;
+  const [now, setNow] = useState(() => toDate(context?.now));
   useEffect(() => {
-    if (iv === undefined || iv === 0) return undefined;
-    const id = setInterval(() => {
+    if (updateInterval === undefined || updateInterval === 0) return undefined;
+    const intervalId = setInterval(() => {
       setNow(new Date());
-    }, iv);
+    }, updateInterval);
     return () => {
-      clearInterval(id);
+      clearInterval(intervalId);
     };
-  }, [iv]);
-  return (iv === undefined || iv === 0) && c?.n != null ? toDate(c.n) : now;
+  }, [updateInterval]);
+  return (updateInterval === undefined || updateInterval === 0) && context?.now != null
+    ? toDate(context.now)
+    : now;
+}
+
+/** Hooks and components bound to one intl instance's catalog, locale, and syntax types. */
+export interface ReactIntl<TCatalog, TLocale extends string, TSyntaxId extends string = "simple"> {
+  /** {@link IntlProvider} with `intl` pre-bound. */
+  readonly IntlProvider: (
+    props: Omit<IntlProviderProps<TCatalog, TLocale, TSyntaxId>, "intl">,
+  ) => ReactNode;
+  /** {@link useTranslations} typed against the bound catalog. */
+  readonly useTranslations: {
+    (): ReactTranslationFn<TCatalog, TSyntaxId>;
+    <TScope extends ScopePaths<TCatalog>>(
+      namespace: TScope,
+    ): ReactTranslationFn<LookupPath<TCatalog, TScope>, TSyntaxId>;
+    (promise: Promise<unknown>): ReactTranslationFn<TCatalog, TSyntaxId>;
+    <TScope extends ScopePaths<TCatalog>>(
+      namespace: TScope,
+      promise: Promise<unknown>,
+    ): ReactTranslationFn<LookupPath<TCatalog, TScope>, TSyntaxId>;
+  };
+  /** {@link useLocale} typed against the bound locales. */
+  readonly useLocale: () => readonly [TLocale, (locale: TLocale) => Promise<void>];
+  /** {@link T} typed against the bound catalog. */
+  readonly T: <TKey extends LeafPaths<TCatalog>>(
+    props: TProps<TCatalog, TKey, TSyntaxId>,
+  ) => ReactNode;
+  /** {@link useOnLocaleChange} typed against the bound locales. */
+  readonly useOnLocaleChange: (callback: (locale: TLocale) => void) => void;
+  /** {@link useNow}. */
+  readonly useNow: (options?: UseNowOptions) => Date;
+}
+
+/**
+ * Bind the React hooks and components to `intl` so keys, params, scopes, and locales are
+ * typed without passing generics at every call site.
+ *
+ * @param intl - The intl instance from `createIntl`.
+ * @returns Bound `IntlProvider`, `useTranslations`, `useLocale`, `T`, `useOnLocaleChange`, `useNow`.
+ * @example
+ * ```tsx
+ * export const { IntlProvider, useTranslations, T } = createReactIntl(intl);
+ * const t = useTranslations("auth"); // keys of `auth` only
+ * ```
+ */
+export function createReactIntl<TCatalog, TLocale extends string, TSyntaxId extends string>(
+  intl: IntlInstance<TCatalog, TLocale, TSyntaxId>,
+): ReactIntl<TCatalog, TLocale, TSyntaxId> {
+  return {
+    IntlProvider: (props) =>
+      createElement(IntlProvider<TCatalog, TLocale, TSyntaxId>, { ...props, intl }),
+    useTranslations,
+    useLocale,
+    T,
+    useOnLocaleChange,
+    useNow,
+  };
 }
