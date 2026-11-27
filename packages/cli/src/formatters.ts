@@ -1,4 +1,11 @@
-import type { CheckResult, Diagnostic, DiagnosticFormat, DiagnosticFormatter } from "./types.js";
+import type {
+  CheckResult,
+  CheckRuleId,
+  Diagnostic,
+  DiagnosticFormat,
+  DiagnosticFormatter,
+  FormatOptions,
+} from "./types.js";
 import { TYPEDINTL_CLI_VERSION } from "./version.js";
 
 function escapeGithubProp(val: string): string {
@@ -74,10 +81,62 @@ export const githubFormatter: DiagnosticFormatter = {
   },
 };
 
+const RULES_HELP_URI =
+  "https://github.com/Kentakoong/typedintl/blob/main/docs/tooling/cli.md#rules";
+const SRCROOT = "%SRCROOT%";
+
+const RULE_DESCRIPTIONS: Readonly<Record<CheckRuleId, string>> = {
+  "missing-key": "A default-locale key is missing in another locale.",
+  "extra-key": "A key exists in another locale but not in the default locale.",
+  "undefined-key": "Source code uses a key the default-locale catalog does not define.",
+  "unused-key": "A default-locale key is not referenced from source code.",
+  "icu-syntax": "A message is not valid ICU MessageFormat.",
+  "icu-parity": "A translation's placeholders or tags differ from the default locale.",
+  "plural-completeness": "A plural message lacks CLDR categories the locale uses.",
+  "duplicate-value": "Several default-locale keys share the same text.",
+  "hardcoded-text": "User-visible text is written inline instead of through a catalog.",
+  "missing-param": "A call does not pass a param the message uses.",
+  "unknown-param": "A call passes a param the message does not use.",
+  "invalid-catalog": "A catalog file could not be parsed.",
+  "no-files": "No source files matched the include patterns.",
+};
+
+/** Percent-encode a relative path for a SARIF `uri` (spaces, `#`, `%`), keeping `/`. */
+function toSarifUri(file: string): string {
+  return file
+    .replaceAll("\\", "/")
+    .split("/")
+    .map((segment) => encodeURIComponent(segment))
+    .join("/");
+}
+
+function sarifLocation(diag: Diagnostic, fallbackFile: string) {
+  const hasFile = diag.file !== undefined && diag.file.length > 0;
+  const region =
+    hasFile && diag.line !== undefined
+      ? {
+          region: {
+            startLine: diag.line,
+            ...(diag.column === undefined ? {} : { startColumn: diag.column }),
+          },
+        }
+      : {};
+  return {
+    physicalLocation: {
+      artifactLocation: {
+        uri: toSarifUri(hasFile ? (diag.file ?? fallbackFile) : fallbackFile),
+        uriBaseId: SRCROOT,
+      },
+      ...region,
+    },
+  };
+}
+
 /** SARIF 2.1.0 log for GitHub code scanning and other SARIF consumers. */
 export const sarifFormatter: DiagnosticFormatter = {
   format: "sarif",
-  render(result) {
+  render(result, options) {
+    const fallbackFile = options?.fallbackFile ?? "typedintl.config.json";
     const ruleIds = Array.from(new Set(result.diagnostics.map((diag) => diag.rule)));
     const sarif = {
       $schema: "https://json.schemastore.org/sarif-2.1.0.json",
@@ -88,32 +147,22 @@ export const sarifFormatter: DiagnosticFormatter = {
             driver: {
               name: "@typedintl/cli",
               version: TYPEDINTL_CLI_VERSION,
-              rules: ruleIds.map((id) => ({ id })),
+              informationUri: "https://github.com/Kentakoong/typedintl",
+              rules: ruleIds.map((id) => ({
+                id,
+                shortDescription: { text: RULE_DESCRIPTIONS[id] },
+                helpUri: RULES_HELP_URI,
+              })),
             },
+          },
+          originalUriBaseIds: {
+            [SRCROOT]: { description: { text: "The project root typedintl ran in (--cwd)." } },
           },
           results: result.diagnostics.map((diag) => ({
             ruleId: diag.rule,
             level: severityTo(diag.severity, "note"),
             message: { text: diag.message },
-            ...(diag.file !== undefined && diag.file.length > 0
-              ? {
-                  locations: [
-                    {
-                      physicalLocation: {
-                        artifactLocation: { uri: diag.file },
-                        ...(diag.line === undefined
-                          ? {}
-                          : {
-                              region: {
-                                startLine: diag.line,
-                                ...(diag.column === undefined ? {} : { startColumn: diag.column }),
-                              },
-                            }),
-                      },
-                    },
-                  ],
-                }
-              : {}),
+            locations: [sarifLocation(diag, fallbackFile)],
           })),
         },
       ],
@@ -138,6 +187,7 @@ export function getDiagnosticFormatter(format: DiagnosticFormat): DiagnosticForm
 export function formatDiagnostics(
   result: CheckResult,
   format: DiagnosticFormat = "pretty",
+  options?: FormatOptions,
 ): string {
-  return FORMATTERS[format].render(result);
+  return FORMATTERS[format].render(result, options);
 }

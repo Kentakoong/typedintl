@@ -12,12 +12,19 @@ export interface ScanItem {
 
 /** Options for {@link scanSourceFiles}. */
 export interface ScanBatchOptions extends ScanOptions {
-  /** Use a `worker_threads` pool for batches of 16+ files (falls back to in-process on failure). */
+  /**
+   * Use a `worker_threads` pool for batches of at least `workerThreshold` files (falls back to
+   * in-process scanning on failure). Below it, thread start-up costs more than it saves.
+   */
   readonly useWorkers?: boolean | undefined;
-  /** Upper bound on pool size; `1` disables workers. @default availableParallelism() */
+  /** Upper bound on pool size; `1` disables workers. @default min(availableParallelism() - 1, 8) */
   readonly maxWorkers?: number | undefined;
+  /** Smallest batch scanned on workers. @default 500 */
+  readonly workerThreshold?: number | undefined;
   /** Directory that relative `file` paths resolve against when `content` is omitted. */
   readonly root?: string | undefined;
+  /** Receives debug lines (pool size, fallbacks), e.g. for `typedintl check --verbose`. */
+  readonly onDebug?: ((message: string) => void) | undefined;
 }
 
 interface WorkerResponse {
@@ -26,7 +33,8 @@ interface WorkerResponse {
   readonly error?: string;
 }
 
-const WORKER_THRESHOLD = 16;
+const WORKER_THRESHOLD = 500;
+const MAX_DEFAULT_WORKERS = 8;
 
 /** Maximum number of files read from disk at the same time. */
 export const FILE_READ_CONCURRENCY = 64;
@@ -117,13 +125,17 @@ async function runWorkerPool(
           }
         });
         worker.on("error", fail);
+        // A worker that dies without an error event (OOM, process.exit) must not hang the run.
+        worker.on("exit", (code) => {
+          fail(new Error(`Scan worker exited with code ${code} before finishing`));
+        });
         dispatchNext(worker);
       };
 
       for (let workerIndex = 0; workerIndex < poolSize; workerIndex++) {
         const worker = new Worker(WORKER_BOOTSTRAP, {
           eval: true,
-          workerData: { moduleUrl, options, root },
+          workerData: { moduleUrl, options: workerScanOptions(options), root },
         });
         workers.push(worker);
         attachWorker(worker);
@@ -134,6 +146,21 @@ async function runWorkerPool(
   }
 
   return results;
+}
+
+/** Only the scanner's options cross the thread boundary (callbacks cannot be cloned). */
+function workerScanOptions(options: ScanOptions): ScanOptions {
+  return {
+    allowedStrings: options.allowedStrings,
+    ignoreComponents: options.ignoreComponents,
+    translationFunctions: options.translationFunctions,
+  };
+}
+
+/** Explicit `maxWorkers`, else one thread per CPU minus the main one, at most 8. */
+function resolvePoolSize(options: ScanBatchOptions, itemCount: number): number {
+  const limit = options.maxWorkers ?? Math.min(availableParallelism() - 1, MAX_DEFAULT_WORKERS);
+  return Math.min(limit, itemCount);
 }
 
 async function scanDirect(item: ScanItem, options: ScanBatchOptions): Promise<FileScanResult> {
@@ -166,19 +193,31 @@ export async function scanSourceFiles(
   options: ScanBatchOptions = {},
 ): Promise<FileScanResult[]> {
   if (items.length === 0) return [];
+  const debug = (message: string): void => {
+    options.onDebug?.(message);
+  };
+  const threshold = options.workerThreshold ?? WORKER_THRESHOLD;
+  const count = resolvePoolSize(options, items.length);
+  const belowThreshold = items.length < threshold;
   const shouldUseWorkers =
     options.useWorkers === true &&
-    items.length >= WORKER_THRESHOLD &&
-    (options.maxWorkers ?? 2) > 1 &&
+    !belowThreshold &&
+    count > 1 &&
     (options.root !== undefined || items.every((item) => item.content !== undefined));
 
   if (shouldUseWorkers) {
-    const count = Math.max(2, Math.min(options.maxWorkers ?? availableParallelism(), items.length));
+    debug(`Scanning ${items.length} files on ${count} worker threads.`);
     try {
       return await runWorkerPool(items, options, options.root, count);
-    } catch {
-      // Fall back to the direct path if worker thread bootstrap is unavailable
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      debug(`Worker pool failed (${reason}); falling back to in-thread scanning.`);
     }
+  } else {
+    const why = options.useWorkers === true && belowThreshold;
+    debug(
+      `Scanning ${items.length} files in-thread${why ? ` (below the ${threshold}-file worker threshold)` : ""}.`,
+    );
   }
 
   return mapWithConcurrency(items, FILE_READ_CONCURRENCY, (item) => scanDirect(item, options));

@@ -2,10 +2,11 @@ export {
   inferLocaleAndNamespace,
   loadCatalogs,
   type CatalogLeaf,
+  type CatalogLoadError,
   type LoadedCatalogs,
   type LocaleCatalog,
 } from "./catalog.js";
-export { checkProject } from "./checker.js";
+export { checkProject, type CheckOptions } from "./checker.js";
 export {
   compileProject,
   type CompileError,
@@ -55,6 +56,7 @@ export {
 export {
   compileGlobs,
   createDiskSourceProvider,
+  type DiskSourceProviderOptions,
   createMemorySourceProvider,
   matchesAnyGlob,
 } from "./source-provider.js";
@@ -74,6 +76,7 @@ export type {
   DiagnosticFormat,
   DiagnosticFormatter,
   DiagnosticSeverity,
+  FormatOptions,
   RuleSeverity,
   SourceProvider,
   SyntaxKind,

@@ -125,11 +125,20 @@ function finalizeUnflatten(node: Record<string, unknown>): Record<string, unknow
   return out;
 }
 
-/** Reconstruct a nested catalog object (and numeric arrays) from dotted keys safely. */
-export function unflattenMessages(flat: Record<string, string>): Record<string, unknown> {
+/**
+ * Reconstruct a nested catalog object (and numeric arrays) from dotted keys safely.
+ *
+ * @param flat - Messages by dotted key.
+ * @param splitKey - Splits a key into path segments. @default key.split(".")
+ * @returns The nested catalog; unsafe keys (`__proto__`, …) are dropped.
+ */
+export function unflattenMessages(
+  flat: Record<string, string>,
+  splitKey: (key: string) => readonly string[] = (key) => key.split("."),
+): Record<string, unknown> {
   const root: Record<string, unknown> = {};
   for (const [fullKey, value] of Object.entries(flat)) {
-    const parts = fullKey.split(".");
+    const parts = [...splitKey(fullKey)];
     if (parts.some((part) => !isSafeKey(part))) continue;
     safeSet(root, parts, value);
   }

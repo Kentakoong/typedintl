@@ -1,5 +1,10 @@
 import { ICUSyntaxError, parseICU, type IRPart } from "typedintl/syntax/icu";
-import { loadCatalogs, type CatalogLeaf, type LocaleCatalog } from "./catalog.js";
+import {
+  loadCatalogs,
+  type CatalogLeaf,
+  type CatalogLoadError,
+  type LocaleCatalog,
+} from "./catalog.js";
 import { getRuleSeverity, parseCliConfig, type CliConfig, type CliConfigInput } from "./config.js";
 import {
   FILE_READ_CONCURRENCY,
@@ -16,6 +21,13 @@ const I18NEXT_PLACEHOLDER_RE = /\{\{\s*-?\s*([a-zA-Z0-9_.-]+)\s*(?:,[^}]*)?\}\}/
 const TAG_RE = /<\/?([A-Za-z_][\w-]*)\s*\/?>/gu;
 const I18NEXT_PLURAL_SUFFIX_RE = /^(.+)_(zero|one|two|few|many|other)$/u;
 const TAG_TRIM_RE = /^missing '|unexpected '|'$/gu;
+const LIBRARY_PREFIX_RE = /^\[typedintl\]\s*/u;
+
+/** Parser message of an ICU error, without the library's `[typedintl]` prefix. */
+export function icuErrorReason(error: unknown): string {
+  const message = error instanceof ICUSyntaxError ? error.message : String(error);
+  return message.replace(LIBRARY_PREFIX_RE, "");
+}
 
 interface ParsedMessageMeta {
   readonly params: ReadonlySet<string>;
@@ -200,6 +212,7 @@ async function scanCode(
   sources: SourceProvider,
   config: CliConfig,
   codeFiles: readonly string[],
+  onDebug: CheckOptions["onDebug"],
 ): Promise<readonly FileScanResult[]> {
   const workerOption = config.workers;
   const useWorkers = sources.kind === "disk" && workerOption !== false && workerOption !== 0;
@@ -217,8 +230,10 @@ async function scanCode(
     root: sources.root,
     allowedStrings: config.allowedStrings,
     ignoreComponents: config.ignoreComponents,
+    translationFunctions: config.translationFunctions,
     useWorkers,
     maxWorkers,
+    onDebug,
   });
 }
 
@@ -395,6 +410,13 @@ function requiredPluralCategories(locale: string, type: "ordinal" | "cardinal"):
   }
 }
 
+/**
+ * A missing `other` breaks formatting (error); other missing CLDR categories (French `many`)
+ * fall back to `other` at runtime, so they are a warning. `rules` overrides both.
+ */
+const pluralSeverity = (missing: readonly string[]): "error" | "warning" =>
+  missing.includes("other") ? "error" : "warning";
+
 /** Check 7: CLDR plural category completeness for one ICU plural node. */
 function checkIcuPlural(ctx: CheckContext, site: MessageSite, plural: PluralNode): void {
   const type = plural.kind === "selectordinal" ? "ordinal" : "cardinal";
@@ -402,7 +424,7 @@ function checkIcuPlural(ctx: CheckContext, site: MessageSite, plural: PluralNode
     (cat) => !plural.cases.has(cat),
   );
   if (missing.length === 0) return;
-  ctx.emit("plural-completeness", "error", {
+  ctx.emit("plural-completeness", pluralSeverity(missing), {
     locale: site.locale,
     key: site.key,
     ...positionOf(site.leaf),
@@ -420,7 +442,7 @@ function analyzeIcuLeaf(
   try {
     parsed = parseICU(site.leaf.value);
   } catch (error) {
-    const reason = error instanceof ICUSyntaxError ? error.message : String(error);
+    const reason = icuErrorReason(error);
     ctx.emit("icu-syntax", "error", {
       locale: site.locale,
       key: site.key,
@@ -467,7 +489,7 @@ function checkI18nextPlurals(
   for (const [baseKey, group] of groups) {
     const missing = required.filter((cat) => !group.categories.has(cat));
     if (missing.length === 0) continue;
-    ctx.emit("plural-completeness", "error", {
+    ctx.emit("plural-completeness", pluralSeverity(missing), {
       locale,
       key: baseKey,
       ...positionOf(group.firstLeaf),
@@ -621,6 +643,17 @@ function checkParity(
   }
 }
 
+function reportInvalidCatalogs(emit: Emit, errors: readonly CatalogLoadError[]): void {
+  for (const error of errors) {
+    emit("invalid-catalog", "error", {
+      file: error.file,
+      line: error.line,
+      column: error.column,
+      message: `Cannot parse catalog ${error.file}: ${error.message}. Its messages were skipped.`,
+    });
+  }
+}
+
 async function discoverCodeFiles(
   sources: SourceProvider,
   config: CliConfig,
@@ -637,12 +670,19 @@ async function discoverCodeFiles(
   return codeFiles;
 }
 
+/** Runtime options for {@link checkProject} that are not part of the config file. */
+export interface CheckOptions {
+  /** Receives debug lines (worker pool size, fallbacks), e.g. for `typedintl check --verbose`. */
+  readonly onDebug?: ((message: string) => void) | undefined;
+}
+
 /**
  * Run the stateless `typedintl` project check: missing, extra, undefined and unused keys, ICU
  * syntax and parity, plural completeness, call-site params, duplicate values and hardcoded text.
  *
  * @param sources - Where catalogs and source files are read from.
  * @param rawConfig - CLI config (same shape as `typedintl.config.json`); defaults apply.
+ * @param options - Runtime options such as a debug sink.
  * @returns Diagnostics and counts; `passed` is `false` when any error was reported.
  * @example
  * ```ts
@@ -654,17 +694,19 @@ async function discoverCodeFiles(
 export async function checkProject(
   sources: SourceProvider,
   rawConfig?: CliConfigInput,
+  options: CheckOptions = {},
 ): Promise<CheckResult> {
   const config = parseCliConfig(rawConfig ?? {});
-  const { catalogs, catalogFiles } = await loadCatalogs(sources, config);
+  const { catalogs, catalogFiles, errors: catalogErrors } = await loadCatalogs(sources, config);
 
   const diagnostics: Diagnostic[] = [];
   const emit = createEmitter(config, diagnostics);
+  reportInvalidCatalogs(emit, catalogErrors);
   const locales = Array.from(catalogs.keys()).toSorted();
   const ctx: CheckContext = { config, catalogs, locales, emit };
 
   const codeFiles = await discoverCodeFiles(sources, config, catalogFiles, emit);
-  const usage = collectUsage(ctx, await scanCode(sources, config, codeFiles));
+  const usage = collectUsage(ctx, await scanCode(sources, config, codeFiles, options.onDebug));
 
   const baseCatalog = catalogs.get(config.defaultLocale);
   if (baseCatalog) {

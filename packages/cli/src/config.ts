@@ -26,6 +26,7 @@ export const CliConfigSchema = zod.object({
   ignoreUnused: zod.prefault(zod.array(zod.string()), []),
   allowedStrings: zod.prefault(zod.array(zod.string()), []),
   ignoreComponents: zod.prefault(zod.array(zod.string()), ["Code", "Pre", "Icon", "Svg"]),
+  translationFunctions: zod.prefault(zod.array(zod.string()), []),
   duplicateSeverity: zod.prefault(RuleSeveritySchema, "warning"),
   duplicateMinLength: zod.prefault(zod.number(), 4),
   hardcodedSeverity: zod.prefault(RuleSeveritySchema, "warning"),
@@ -65,6 +66,41 @@ export function getRuleSeverity(
 
 const DEFAULT_CONFIG_PATHS = ["typedintl.config.json", ".typedintlrc.json"] as const;
 
+type ConfigIssue = zod.core.$ZodIssue;
+
+/** `zod/mini` ships without locale messages ("Invalid input"), so describe the common issues here. */
+function describeIssue(issue: ConfigIssue): string {
+  if (issue.code === "invalid_value") {
+    return `expected one of ${issue.values.map((value) => JSON.stringify(value)).join(" | ")}`;
+  }
+  if (issue.code === "invalid_type") return `expected ${issue.expected}`;
+  if (issue.code === "invalid_union") {
+    const expected = issue.errors
+      .flat()
+      .flatMap((inner) => (inner.code === "invalid_type" ? [inner.expected] : []));
+    if (expected.length > 0) return `expected ${expected.join(" or ")}`;
+  }
+  return issue.message;
+}
+
+/** Parse and validate one config file, with errors naming the file and each invalid field. */
+function parseConfigFile(file: string, raw: string): CliConfig {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw.startsWith("\uFEFF") ? raw.slice(1) : raw);
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    throw new Error(`Invalid config ${file}: ${reason}`, { cause: error });
+  }
+  const result = safeParseCliConfig(parsed);
+  if (result.success) return result.data;
+  const lines = result.error.issues.map((issue) => {
+    const fieldPath = issue.path.map(String).join(".");
+    return `Invalid config ${file}: ${fieldPath.length > 0 ? fieldPath : "(root)"}: ${describeIssue(issue)}`;
+  });
+  throw new Error(lines.join("\n"));
+}
+
 /**
  * Load and validate the CLI config: `configPath` when given, else the first of
  * `typedintl.config.json` / `.typedintlrc.json`, else the defaults.
@@ -72,7 +108,8 @@ const DEFAULT_CONFIG_PATHS = ["typedintl.config.json", ".typedintlrc.json"] as c
  * @param sources - Provider the config file is read from.
  * @param configPath - Explicit config path relative to the provider root.
  * @returns The validated config with defaults applied.
- * @throws When the file is not valid JSON or fails schema validation.
+ * @throws When the file is not valid JSON or fails schema validation; the message has one
+ * `Invalid config <file>: <field>: <problem>` line per issue.
  * @example
  * ```ts
  * const config = await loadCliConfig(createDiskSourceProvider("./apps/web"));
@@ -84,16 +121,12 @@ export async function loadCliConfig(
   configPath?: string,
 ): Promise<CliConfig> {
   if (configPath !== undefined && configPath.length > 0) {
-    const raw = await sources.readFile(configPath);
-    const parsed: unknown = JSON.parse(raw);
-    return parseCliConfig(parsed);
+    return parseConfigFile(configPath, await sources.readFile(configPath));
   }
   const found = await sources.listFiles(DEFAULT_CONFIG_PATHS);
   const first = found[0];
   if (first !== undefined && first.length > 0) {
-    const raw = await sources.readFile(first);
-    const parsed: unknown = JSON.parse(raw);
-    return parseCliConfig(parsed);
+    return parseConfigFile(first, await sources.readFile(first));
   }
   return parseCliConfig({});
 }

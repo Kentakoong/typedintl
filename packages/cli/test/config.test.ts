@@ -57,4 +57,24 @@ describe("CLI config schema (zod/mini)", () => {
     expect(cfg.syntax).toBe("simple");
     expect(cfg.allowedStrings).toEqual(["OK"]);
   });
+
+  it("names the file and each invalid field, and the file on JSON syntax errors", async () => {
+    const invalid = createMemorySourceProvider({
+      "typedintl.config.json": JSON.stringify({ syntax: "yaml", rules: { "unused-key": "loud" } }),
+    });
+    const error = await loadCliConfig(invalid).catch((err: unknown) => err);
+    expect(error).toBeInstanceOf(Error);
+    const lines = error instanceof Error ? error.message.split("\n") : [];
+    expect(lines).toHaveLength(2);
+    expect(lines[0]).toMatch(/^Invalid config typedintl\.config\.json: syntax: /u);
+    expect(lines[1]).toMatch(/^Invalid config typedintl\.config\.json: rules\.unused-key: /u);
+
+    const broken = createMemorySourceProvider({ ".typedintlrc.json": "{ nope" });
+    await expect(loadCliConfig(broken)).rejects.toThrow(/^Invalid config \.typedintlrc\.json: /u);
+
+    const bom = createMemorySourceProvider({
+      "typedintl.config.json": '\uFEFF{"defaultLocale":"fr"}',
+    });
+    expect((await loadCliConfig(bom)).defaultLocale).toBe("fr");
+  });
 });
