@@ -114,6 +114,7 @@ describe("typedintl/syntax/i18next", () => {
         expect(tDyn("nested.msg", { count: 2 })).toBe("2 сообщения");
         expect(tDyn("nested.msg", { count: 5 })).toBe("5 сообщений");
         expect(tDyn("nested.msg", { count: 1.5 })).toBe("1.5 сообщения (др.)");
+        return undefined;
       });
   });
 

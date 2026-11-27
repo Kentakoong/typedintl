@@ -1,5 +1,15 @@
-import { describe, expect, it } from "vitest";
+import { isObj } from "@typedintl/shared";
 import { parseICU } from "typedintl/syntax/icu";
+
+function readNestedStr(val: unknown, key: string): unknown {
+  return isObj(val) ? val[key] : undefined;
+}
+
+function asStr(val: unknown): string {
+  if (typeof val !== "string") throw new TypeError("Expected string");
+  return val;
+}
+import { describe, expect, it } from "vitest";
 import { runCli } from "../src/cli.js";
 import { TYPEDINTL_CLI_VERSION } from "../src/index.js";
 import { migrateCatalogObject, migrateCatalogs } from "../src/migrate.js";
@@ -22,12 +32,13 @@ describe("migrateCatalogs", () => {
     );
 
     expect(migrated["greeting"]).toBe("Hello {name}!");
-    expect(migrated["items"]).toBe(
+    const itemsMsg = asStr(migrated["items"]);
+    expect(itemsMsg).toBe(
       "{count, plural, =0 {No items} one {{count} item} other {{count} items}}",
     );
-    expect((migrated["nested"] as Record<string, unknown>)["welcome"]).toBe("Welcome to {app}");
+    expect(readNestedStr(migrated["nested"], "welcome")).toBe("Welcome to {app}");
     // Ensure generated ICU parses cleanly with typedintl/syntax/icu
-    expect(() => parseICU(migrated["items"] as string)).not.toThrow();
+    expect(() => parseICU(itemsMsg)).not.toThrow();
   });
 
   it("migrates .json catalogs to .ts with as const satisfies LocaleShape<typeof en>", async () => {
@@ -52,8 +63,10 @@ describe("migrateCatalogs", () => {
       "locales/en.json": JSON.stringify({ count: "{n, plural, one {# item} other {# items}}" }),
     });
     const res = await migrateCatalogs({ from: "next-intl", to: "ts" }, sources);
-    expect(res.files[0]!.targetPath).toBe("locales/en.ts");
-    expect(res.files[0]!.content).toContain("{n, plural, one {# item} other {# items}}");
+    expect(res.files).toHaveLength(1);
+    const first = res.files[0];
+    expect(first?.targetPath).toBe("locales/en.ts");
+    expect(first?.content).toContain("{n, plural, one {# item} other {# items}}");
   });
 });
 

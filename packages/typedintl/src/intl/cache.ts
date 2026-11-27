@@ -4,14 +4,26 @@ export { createBoundedCache, type BoundedCache };
 
 const pool = createBoundedCache<object>();
 
-function getIntl<O, R extends object>(
+function formatLocaleKey(locale: Intl.LocalesArgument): string {
+  if (typeof locale === "string") return locale;
+  if (Array.isArray(locale)) return locale.map(String).join(",");
+  return String(locale);
+}
+
+function getIntl<O extends object | undefined, R extends object>(
   Ctor: new (locale: Intl.LocalesArgument, options: O) => R,
   locale: Intl.LocalesArgument,
   options: O,
   cache: BoundedCache<object> = pool,
 ): R {
-  const k = `${Ctor.name}\0${locale as string}${options ? JSON.stringify(options, Object.keys(options).toSorted()) : ""}`;
-  return cache.get(k, () => new Ctor(locale, options)) as R;
+  const optsKey =
+    options === undefined ? "" : JSON.stringify(options, Object.keys(options).toSorted());
+  const k = `${Ctor.name}\0${formatLocaleKey(locale)}${optsKey}`;
+  const hit = cache.get(k);
+  if (hit instanceof Ctor) return hit;
+  const created = new Ctor(locale, options);
+  cache.set(k, created);
+  return created;
 }
 
 export const getDateTimeFormat = (

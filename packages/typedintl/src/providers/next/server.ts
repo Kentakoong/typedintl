@@ -1,3 +1,4 @@
+import { isFn } from "@typedintl/shared";
 import * as React from "react";
 import { createElement, Fragment, type ReactNode } from "react";
 import {
@@ -49,6 +50,14 @@ interface RequestBox<TLocale extends string> {
 const serverHookError = (name: string): never => {
   throw new Error(`${name}() is client-only and cannot be called in a React Server Component.`);
 };
+
+function getReactCache(): (<T extends (...args: never[]) => unknown>(fn: T) => T) | undefined {
+  if (!("cache" in React)) return undefined;
+  const candidate: unknown = React.cache;
+  if (!isFn(candidate)) return undefined;
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Narrow React.cache runtime feature detection to cache HOC type
+  return candidate as <T extends (...args: never[]) => unknown>(fn: T) => T;
+}
 
 export function Link<TLocale extends string = string>(
   props: LocalizedLinkProps<TLocale>,
@@ -123,14 +132,13 @@ export function createNextIntl<
   const routes =
     config.routes ??
     defineLocalizedRoutes<TLocale, TPathnames>({
-      locales: Object.keys(config.locales) as TLocale[],
+      locales: Object.keys(config.locales),
       defaultLocale: config.defaultLocale,
       prefixMode: config.prefixMode ?? "as-needed",
       pathnames: config.pathnames,
     });
 
-  const reactCache = (React as { cache?: <T extends (...args: never[]) => unknown>(fn: T) => T })
-    .cache;
+  const reactCache = getReactCache();
   const getCacheBox = reactCache
     ? reactCache((): RequestBox<TLocale> => ({ intls: new Map() }))
     : undefined;
@@ -178,6 +186,7 @@ export function createNextIntl<
     const box = getBox();
     let intl = box.intls.get(locale);
     if (!intl) {
+      // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Create per-request IntlInstance stored in typed cache map
       intl = createIntl({
         defaultLocale: locale,
         fallbackLocale: config.fallbackLocale,
@@ -193,7 +202,12 @@ export function createNextIntl<
       await intl.preloadLocale(locale);
     }
 
-    return wrapT(ns ? (intl.t.scope(ns) as TranslationFn<CatalogObject, string>) : intl.t);
+    return wrapT(
+      ns !== undefined && ns.length > 0
+        ? // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Normalize scoped TranslationFn signature
+          (intl.t.scope(ns) as TranslationFn<CatalogObject, string>)
+        : intl.t,
+    );
   };
 
   const nav = createLocalizedNavigation(routes, {
@@ -203,6 +217,7 @@ export function createNextIntl<
 
   return {
     ...nav,
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Conditional overload signature for GetTranslationsFn
     getTranslations: getTranslationsImpl as unknown as GetTranslationsFn<
       TCatalog,
       TLocale,

@@ -79,12 +79,18 @@ interface LocaleWithTextInfo extends Intl.Locale {
   textInfo?: { direction?: string };
 }
 
+function hasTextInfo(loc: Intl.Locale): loc is LocaleWithTextInfo {
+  return "getTextInfo" in loc || "textInfo" in loc;
+}
+
 function inferDirectionFallback(language: string, script: string | undefined): TextDirection {
-  if (script) {
+  if (script !== undefined && script.length > 0) {
     return RTL_SCRIPTS.has(script) ? "rtl" : "ltr";
   }
   return RTL_LANGUAGES.has(language.toLowerCase()) ? "rtl" : "ltr";
 }
+
+const LOCALE_SEP_RE = /[-_]/u;
 
 /**
  * Returns canonical language tag and text direction (`"ltr"` or `"rtl"`) for
@@ -95,9 +101,12 @@ export function getLocaleInfo(locale: string): LocaleInfo {
   const trimmed = locale.trim();
 
   try {
-    const parsed = new Intl.Locale(trimmed) as LocaleWithTextInfo;
-    const textInfo =
-      typeof parsed.getTextInfo === "function" ? parsed.getTextInfo() : parsed.textInfo;
+    const parsed = new Intl.Locale(trimmed);
+    const textInfo = hasTextInfo(parsed)
+      ? typeof parsed.getTextInfo === "function"
+        ? parsed.getTextInfo()
+        : parsed.textInfo
+      : undefined;
 
     const dir: TextDirection =
       textInfo?.direction === "rtl" || textInfo?.direction === "ltr"
@@ -109,12 +118,13 @@ export function getLocaleInfo(locale: string): LocaleInfo {
       dir,
     };
   } catch {
-    const parts = trimmed.split(/[-_]/);
+    const parts = trimmed.split(LOCALE_SEP_RE);
     const language = parts[0] ?? trimmed;
     const maybeScript = parts.find((p) => p.length === 4);
-    const script = maybeScript
-      ? maybeScript.charAt(0).toUpperCase() + maybeScript.slice(1).toLowerCase()
-      : undefined;
+    const script =
+      maybeScript === undefined
+        ? undefined
+        : maybeScript.charAt(0).toUpperCase() + maybeScript.slice(1).toLowerCase();
 
     return {
       lang: trimmed,

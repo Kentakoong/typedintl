@@ -6,6 +6,12 @@ import {
   getSitemapEntries,
 } from "../src/seo/index.js";
 
+function restoreGetTextInfo(descriptor: PropertyDescriptor | undefined): void {
+  if (descriptor) {
+    Object.defineProperty(Intl.Locale.prototype, "getTextInfo", descriptor);
+  }
+}
+
 describe("typedintl/seo", () => {
   describe("defineLocalizedRoutes", () => {
     it("handles prefixMode: 'as-needed' with localized pathnames and dynamic params", () => {
@@ -326,11 +332,12 @@ describe("typedintl/seo", () => {
     });
 
     it("uses the built-in RTL language/script fallback table when Intl.Locale.getTextInfo is unavailable", () => {
-      const proto = Intl.Locale.prototype as unknown as {
-        getTextInfo?: (() => { direction?: string }) | undefined;
-      };
-      const original = proto.getTextInfo;
-      proto.getTextInfo = undefined;
+      const descriptor = Object.getOwnPropertyDescriptor(Intl.Locale.prototype, "getTextInfo");
+      Object.defineProperty(Intl.Locale.prototype, "getTextInfo", {
+        value: undefined,
+        configurable: true,
+        writable: true,
+      });
 
       try {
         expect(getLocaleInfo("en-US")).toEqual({ lang: "en-US", dir: "ltr" });
@@ -348,7 +355,7 @@ describe("typedintl/seo", () => {
           dir: "ltr",
         });
       } finally {
-        proto.getTextInfo = original;
+        restoreGetTextInfo(descriptor);
       }
     });
   });

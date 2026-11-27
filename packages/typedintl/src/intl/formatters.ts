@@ -10,7 +10,11 @@ import {
   getSegmenter,
 } from "./cache.js";
 
-export type PlainDateInput = Date | number | `${number}-${number}-${number}` | (string & {});
+export type PlainDateInput =
+  | Date
+  | number
+  | `${number}-${number}-${number}`
+  | (string & NonNullable<unknown>);
 
 export interface IntlFormattersConfig {
   locale: string;
@@ -41,15 +45,17 @@ export interface IntlFormatters {
   truncateGraphemes(text: string, maxGraphemes: number, ellipsis?: string): string;
 }
 
-const UNITS: Record<string, number> = {
-  year: 31536e3,
-  month: 2592e3,
-  week: 604800,
-  day: 86400,
-  hour: 3600,
-  minute: 60,
-  second: 1,
-};
+const UNITS: readonly (readonly [Intl.RelativeTimeFormatUnit, number])[] = [
+  ["year", 31536e3],
+  ["month", 2592e3],
+  ["week", 604800],
+  ["day", 86400],
+  ["hour", 3600],
+  ["minute", 60],
+  ["second", 1],
+];
+
+const DT_OVERRIDE_RE = /^(calendar|numberingSystem|timeZone|hour12|hourCycle)$/u;
 
 /** Create locale-bound formatters backed by an isolated bounded Intl cache. */
 export function createIntlFormatters(config: IntlFormattersConfig): IntlFormatters {
@@ -62,6 +68,12 @@ export function createIntlFormatters(config: IntlFormattersConfig): IntlFormatte
     cacheSize,
   } = config;
   const cache = createBoundedCache<object>(cacheSize);
+  let rtfLocale = l;
+  try {
+    rtfLocale = new Intl.Locale(l, { numberingSystem }).toString();
+  } catch {
+    rtfLocale = l;
+  }
 
   const getNow = (): number => Number(typeof now === "function" ? now() : (now ?? Date.now()));
 
@@ -70,22 +82,23 @@ export function createIntlFormatters(config: IntlFormattersConfig): IntlFormatte
     o: Intl.DateTimeFormatOptions | undefined,
     z: string | undefined,
     tm?: number,
-  ): string =>
-    getDateTimeFormat(
+  ): string => {
+    const hasFormatField = o !== undefined && Object.keys(o).some((k) => !DT_OVERRIDE_RE.test(k));
+    const baseOpts: Intl.DateTimeFormatOptions = hasFormatField
+      ? { calendar, numberingSystem, ...o }
+      : {
+          calendar,
+          numberingSystem,
+          dateStyle: "medium",
+          ...(tm === undefined ? {} : { timeStyle: "short" }),
+          ...o,
+        };
+    return getDateTimeFormat(
       l,
-      {
-        calendar,
-        numberingSystem,
-        ...(o &&
-        Object.keys(o).some(
-          (k) => !/^(calendar|numberingSystem|timeZone|hour12|hourCycle)$/.test(k),
-        )
-          ? o
-          : { dateStyle: "medium", ...(tm ? { timeStyle: "short" } : {}), ...o }),
-        ...(z ? { timeZone: z } : {}),
-      },
+      z !== undefined && z.length > 0 ? { ...baseOpts, timeZone: z } : baseOpts,
       cache,
     ).format(d);
+  };
 
   const nf = (v: number, o?: Intl.NumberFormatOptions): string =>
     getNumberFormat(l, { numberingSystem, signDisplay: "negative", ...o }, cache).format(v + 0);
@@ -111,11 +124,8 @@ export function createIntlFormatters(config: IntlFormattersConfig): IntlFormatte
 
     money(m, currency, o) {
       const cur: Intl.NumberFormatOptions = { style: "currency", currency };
-      return nf(
-        m /
-          10 ** (getNumberFormat(l, cur, cache).resolvedOptions().maximumFractionDigits as number),
-        { ...o, ...cur },
-      );
+      const frac = getNumberFormat(l, cur, cache).resolvedOptions().maximumFractionDigits ?? 2;
+      return nf(m / 10 ** frac, { ...o, ...cur });
     },
 
     relativeTime(
@@ -123,23 +133,29 @@ export function createIntlFormatters(config: IntlFormattersConfig): IntlFormatte
       u?: Intl.RelativeTimeFormatUnit | Intl.RelativeTimeFormatOptions,
       o?: Intl.RelativeTimeFormatOptions,
     ) {
-      if (typeof u !== "string") {
+      let amount: number;
+      let unit: Intl.RelativeTimeFormatUnit;
+      let opts: Intl.RelativeTimeFormatOptions | undefined;
+      if (typeof u === "string" && typeof v === "number") {
+        amount = v;
+        unit = u;
+        opts = o;
+      } else {
         const diff = (Number(v) - getNow()) / 1e3;
-        o = u;
-        for (const k in UNITS) {
-          const s = UNITS[k]!;
+        opts = typeof u === "string" ? o : u;
+        let chosenUnit: Intl.RelativeTimeFormatUnit = "second";
+        let chosenAmount = Math.round(diff);
+        for (const [k, s] of UNITS) {
           if (Math.abs(diff) >= s || s === 1) {
-            v = Math.round(diff / s);
-            u = k as Intl.RelativeTimeFormatUnit;
+            chosenAmount = Math.round(diff / s);
+            chosenUnit = k;
             break;
           }
         }
+        amount = chosenAmount;
+        unit = chosenUnit;
       }
-      return getRelativeTimeFormat(
-        l,
-        { numberingSystem, ...o } as Intl.RelativeTimeFormatOptions,
-        cache,
-      ).format((v as number) + 0, u as Intl.RelativeTimeFormatUnit);
+      return getRelativeTimeFormat(rtfLocale, opts, cache).format(amount + 0, unit);
     },
 
     formatList: (i, o) => getListFormat(l, o, cache).format(i),
@@ -152,7 +168,8 @@ export function createIntlFormatters(config: IntlFormattersConfig): IntlFormatte
       const a = seg(t);
       if (a.length <= max) return t;
       const cut = max - seg(el).length;
-      return (cut > 0 ? t.slice(0, a[cut]!.index) : "") + el;
+      const boundary = cut > 0 ? a[cut] : undefined;
+      return (boundary === undefined ? "" : t.slice(0, boundary.index)) + el;
     },
   };
 }

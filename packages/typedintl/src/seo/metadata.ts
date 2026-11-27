@@ -99,7 +99,7 @@ export function getSeoMetadata<TLocale extends string = string>(
     languages["x-default"] = defaultHref;
   }
 
-  const alternateLocale = available.filter((loc) => loc !== locale).map(toOgLocale);
+  const alternateLocale = available.filter((loc) => loc !== locale).map((loc) => toOgLocale(loc));
 
   return {
     canonical,

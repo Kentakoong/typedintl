@@ -1,6 +1,6 @@
-import { describe, expectTypeOf, it } from "vitest";
 import { createIntl, type InferSyntaxParams, type LocalizedString } from "typedintl";
 import { i18nextSyntax, type ParseI18nextParams } from "typedintl/syntax/i18next";
+import { describe, expectTypeOf, it } from "vitest";
 
 const en = {
   plain: "Welcome",
@@ -30,9 +30,11 @@ describe("typedintl/syntax/i18next types", () => {
       readonly count: string | number;
     }>();
 
+    /* oxlint-disable typescript/no-generated-empty-object-type -- Verifies empty param map has keyof = never */
     expectTypeOf<ParseI18nextParams<"No params {single} {{}} {{  }}">>().toEqualTypeOf<
       Record<never, never>
     >();
+    /* oxlint-enable typescript/no-generated-empty-object-type */
 
     expectTypeOf<ParseI18nextParams<string>>().toEqualTypeOf<{
       readonly [key: string]: unknown;

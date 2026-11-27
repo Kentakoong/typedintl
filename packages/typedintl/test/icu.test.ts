@@ -1,6 +1,18 @@
-import { describe, expect, it } from "vitest";
 import { createIntl } from "typedintl";
+import { describe, expect, it } from "vitest";
 import { ICUSyntaxError, createICUSyntax, icuSyntax, parseICU } from "../src/syntax/icu/index.js";
+
+function captureSyntaxError(fn: () => unknown): ICUSyntaxError {
+  try {
+    fn();
+  } catch (err) {
+    if (!(err instanceof ICUSyntaxError)) {
+      throw new TypeError("Expected ICUSyntaxError", { cause: err });
+    }
+    return err;
+  }
+  throw new Error("Expected error to be thrown");
+}
 
 describe("typedintl/syntax/icu", () => {
   describe("parseICU & IR", () => {
@@ -61,16 +73,10 @@ describe("typedintl/syntax/icu", () => {
       expect(() => parseICU("unopened</a>")).toThrow(ICUSyntaxError);
       expect(() => parseICU("{n, plural, one {<a>#} other {#}}")).toThrow(ICUSyntaxError);
 
-      try {
-        parseICU("line 1\n  <a><b></a></b>");
-        expect.unreachable();
-      } catch (err) {
-        expect(err).toBeInstanceOf(ICUSyntaxError);
-        const synErr = err as ICUSyntaxError;
-        expect(synErr.line).toBe(2);
-        expect(synErr.column).toBe(11);
-        expect(synErr.offset).toBe(17);
-      }
+      const synErr = captureSyntaxError(() => parseICU("line 1\n  <a><b></a></b>"));
+      expect(synErr.line).toBe(2);
+      expect(synErr.column).toBe(11);
+      expect(synErr.offset).toBe(17);
     });
   });
 
@@ -166,7 +172,7 @@ describe("typedintl/syntax/icu", () => {
       const d = new Date("2025-03-15T14:30:00Z");
       expect(icuSyntax.format("{d, date, short}", { d }, "en-US")).toBeTruthy();
       expect(icuSyntax.format("{d, date, ::yyyyMMMd}", { d }, "en-US")).toContain("2025");
-      expect(icuSyntax.format("{d, date, ::EEEE}", { d }, "en-US")).toMatch(/Friday|Saturday/);
+      expect(icuSyntax.format("{d, date, ::EEEE}", { d }, "en-US")).toMatch(/Friday|Saturday/u);
       expect(icuSyntax.format("{d, time, ::jm}", { d }, "en-US")).toBeTruthy();
       expect(icuSyntax.format("{d, time, ::z}", { d }, "en-US")).toBeTruthy();
       expect(icuSyntax.format("{d, date, ::yyyy'年'M'月'd'日'}", { d }, "ja-JP")).toContain("2025");

@@ -32,7 +32,7 @@ interface CanonicalLocaleEntry<TLocale extends string> {
   language: string;
 }
 
-const BCP47_SUBTAG_RE = /^[a-zA-Z]{2,3}(?:-[a-zA-Z0-9]{1,8})*$/;
+const BCP47_SUBTAG_RE = /^[a-zA-Z]{2,3}(?:-[a-zA-Z0-9]{1,8})*$/u;
 
 /**
  * Normalizes a BCP-47 locale tag to canonical casing, or returns `undefined`
@@ -50,7 +50,7 @@ export function canonicalizeLocale(locale: string): string | undefined {
   }
   try {
     const canonical = Intl.getCanonicalLocales(trimmed)[0];
-    return canonical && canonical.length > 0 ? canonical : undefined;
+    return canonical !== undefined && canonical.length > 0 ? canonical : undefined;
   } catch {
     return undefined;
   }
@@ -84,7 +84,7 @@ function matchExactOrAncestor<TLocale extends string>(
   allowAncestorStrip: boolean,
 ): TLocale | undefined {
   const canonical = canonicalizeLocale(candidate);
-  if (!canonical) {
+  if (canonical === undefined) {
     return undefined;
   }
   let current = canonical;
@@ -113,7 +113,7 @@ function matchPrimaryLanguage<TLocale extends string>(
   defaultLocale: TLocale,
 ): TLocale | undefined {
   const canonical = canonicalizeLocale(candidate);
-  if (!canonical) {
+  if (canonical === undefined) {
     return undefined;
   }
   const lang = getPrimaryLanguage(canonical);
@@ -123,9 +123,7 @@ function matchPrimaryLanguage<TLocale extends string>(
       if (entry.original === defaultLocale) {
         return entry.original;
       }
-      if (firstMatch === undefined) {
-        firstMatch = entry.original;
-      }
+      firstMatch ??= entry.original;
     }
   }
   return firstMatch;
@@ -159,7 +157,7 @@ export function isValidLocale(
     return false;
   }
   const canonical = canonicalizeLocale(locale);
-  if (!canonical) {
+  if (canonical === undefined) {
     return false;
   }
   if (!supportedLocales) {
@@ -174,7 +172,7 @@ export function isValidLocale(
  * sorted by descending `q` quality factor (ignoring `q=0` and invalid tags).
  */
 export function parseAcceptLanguage(header: string | null | undefined): AcceptLanguageEntry[] {
-  if (!header || typeof header !== "string") {
+  if (header == null || typeof header !== "string" || header.length === 0) {
     return [];
   }
 
@@ -184,12 +182,12 @@ export function parseAcceptLanguage(header: string | null | undefined): AcceptLa
   for (const rawPart of parts) {
     const segments = rawPart.split(";");
     const rawTag = segments[0]?.trim();
-    if (!rawTag) {
+    if (rawTag === undefined || rawTag.length === 0) {
       continue;
     }
 
     const canonical = canonicalizeLocale(rawTag);
-    if (!canonical) {
+    if (canonical === undefined) {
       continue;
     }
 
@@ -198,7 +196,7 @@ export function parseAcceptLanguage(header: string | null | undefined): AcceptLa
 
     for (let i = 1; i < segments.length; i++) {
       const param = segments[i]?.trim();
-      if (!param) {
+      if (param === undefined || param.length === 0) {
         continue;
       }
       const eqIdx = param.indexOf("=");
@@ -261,7 +259,7 @@ function getPathFirstSegment(request: Request, explicitPathname?: string): strin
 }
 
 function readCookie(header: string | null, name: string): string | undefined {
-  if (!header || !isSafeKey(name)) {
+  if (header === null || header.length === 0 || !isSafeKey(name)) {
     return undefined;
   }
   const cookies = parseCookie(header);
@@ -285,16 +283,16 @@ export function detectLocaleDetails<TLocale extends string = string>(
 ): DetectLocaleResult<TLocale> {
   const index = buildLocaleIndex(config.locales);
 
-  if (config.preferred) {
+  if (config.preferred != null && config.preferred.length > 0) {
     const matched = matchCandidate(config.preferred, index, config.defaultLocale, true);
     if (matched !== undefined) {
       return { locale: matched, source: "preferred" };
     }
   }
 
-  if (!config.ignorePath) {
+  if (config.ignorePath !== true) {
     const segment = getPathFirstSegment(request, config.pathname);
-    if (segment) {
+    if (segment !== undefined && segment.length > 0) {
       const matched = matchExactOrAncestor(segment, index, true);
       if (matched !== undefined) {
         return { locale: matched, source: "path" };
@@ -302,10 +300,10 @@ export function detectLocaleDetails<TLocale extends string = string>(
     }
   }
 
-  if (!config.ignoreCookie) {
+  if (config.ignoreCookie !== true) {
     const cookieName = config.cookieName ?? "locale";
     const cookieVal = readCookie(request.headers.get("cookie"), cookieName);
-    if (cookieVal) {
+    if (cookieVal !== undefined && cookieVal.length > 0) {
       const matched = matchCandidate(cookieVal, index, config.defaultLocale, true);
       if (matched !== undefined) {
         return { locale: matched, source: "cookie" };
@@ -313,7 +311,7 @@ export function detectLocaleDetails<TLocale extends string = string>(
     }
   }
 
-  if (!config.ignoreAcceptLanguage) {
+  if (config.ignoreAcceptLanguage !== true) {
     const accepted = parseAcceptLanguage(request.headers.get("accept-language"));
     if (accepted.length > 0 && index.length > 0) {
       const requested = accepted.map((e) => e.locale);

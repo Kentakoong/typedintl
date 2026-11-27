@@ -66,15 +66,17 @@ export async function loadCliConfig(
   sources: SourceProvider,
   configPath?: string,
 ): Promise<CliConfig> {
-  if (configPath) {
+  if (configPath !== undefined && configPath.length > 0) {
     const raw = await sources.readFile(configPath);
-    return parseCliConfig(JSON.parse(raw) as unknown);
+    const parsed: unknown = JSON.parse(raw);
+    return parseCliConfig(parsed);
   }
   const found = await sources.listFiles(DEFAULT_CONFIG_PATHS);
   const first = found[0];
-  if (first) {
+  if (first !== undefined && first.length > 0) {
     const raw = await sources.readFile(first);
-    return parseCliConfig(JSON.parse(raw) as unknown);
+    const parsed: unknown = JSON.parse(raw);
+    return parseCliConfig(parsed);
   }
   return parseCliConfig({});
 }

@@ -2,13 +2,16 @@ import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { SourceProvider } from "./types.js";
 
+const LEADING_DOT_SLASH_RE = /^\.\//u;
+const LEADING_SLASHES_RE = /^\/+/u;
+const BRACE_GROUP_RE = /\{([^{}]+)\}/u;
+
 function normalizePosixPath(p: string): string {
-  const posix = p.replaceAll("\\", "/").replace(/^\.\//, "").replace(/^\/+/, "");
-  return posix;
+  return p.replaceAll("\\", "/").replace(LEADING_DOT_SLASH_RE, "").replace(LEADING_SLASHES_RE, "");
 }
 
 function expandBraces(pattern: string): string[] {
-  const match = /\{([^{}]+)\}/.exec(pattern);
+  const match = BRACE_GROUP_RE.exec(pattern);
   if (!match) return [pattern];
   const full = match[0];
   const inner = match[1] ?? "";
@@ -27,7 +30,7 @@ function globToRegExp(glob: string): RegExp {
   let re = "^";
   let i = 0;
   while (i < norm.length) {
-    const ch = norm[i]!;
+    const ch = norm[i] ?? "";
     if (ch === "*") {
       if (norm[i + 1] === "*") {
         if (norm[i + 2] === "/") {
@@ -53,7 +56,7 @@ function globToRegExp(glob: string): RegExp {
     }
   }
   re += "$";
-  return new RegExp(re);
+  return new RegExp(re, "u");
 }
 
 /** Compile a list of glob patterns (including brace expansion) into matchers. */
@@ -87,7 +90,7 @@ export function createMemorySourceProvider(
 
   return {
     kind: "memory",
-    async listFiles(patterns, ignore = []) {
+    listFiles(patterns, ignore = []) {
       const includeMatchers = compileGlobs(patterns);
       const excludeMatchers = compileGlobs(ignore);
       const matched: string[] = [];
@@ -100,18 +103,19 @@ export function createMemorySourceProvider(
         }
       }
       matched.sort();
-      return matched;
+      return Promise.resolve(matched);
     },
-    async readFile(filePath) {
+    readFile(filePath) {
       const norm = normalizePosixPath(filePath);
       const content = files.get(norm);
       if (content === undefined) {
-        throw new Error(`Virtual file not found: ${filePath}`);
+        return Promise.reject(new Error(`Virtual file not found: ${filePath}`));
       }
-      return content;
+      return Promise.resolve(content);
     },
-    async writeFile(filePath, content) {
+    writeFile(filePath, content) {
       files.set(normalizePosixPath(filePath), content);
+      return Promise.resolve();
     },
   };
 }
@@ -156,7 +160,7 @@ export function createDiskSourceProvider(cwd: string = process.cwd()): SourcePro
       matched.sort();
       return matched;
     },
-    async readFile(filePath) {
+    readFile(filePath) {
       const resolved = path.isAbsolute(filePath) ? filePath : path.resolve(root, filePath);
       return readFile(resolved, "utf8");
     },

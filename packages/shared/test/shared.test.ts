@@ -14,6 +14,12 @@ import {
   toDotPath,
 } from "../src/index.js";
 
+function parseJsonObject(json: string): Record<string, unknown> {
+  const parsed: unknown = JSON.parse(json);
+  if (!isObj(parsed)) throw new Error("expected object payload");
+  return parsed;
+}
+
 describe("@typedintl/shared", () => {
   it("guards plain objects/strings and merges catalogs immutably at nested levels", () => {
     expect(isObj({ a: 1 })).toBe(true);
@@ -39,20 +45,21 @@ describe("@typedintl/shared", () => {
     expect(own(obj, "toString")).toBeUndefined();
     expect(own(obj, "constructor")).toBeUndefined();
 
-    const payload = JSON.parse(
+    const rawPayload = parseJsonObject(
       '{"__proto__":{"polluted":"yes"},"constructor":{"prototype":{"polluted2":"yes"}},"a":{"y":2}}',
-    ) as Record<string, unknown>;
-    const merged = mergeObj({ a: { x: 1 } }, payload);
+    );
+    const merged = mergeObj({ a: { x: 1 } }, rawPayload);
     expect(merged).toEqual({ a: { x: 1, y: 2 } });
-    expect(({} as Record<string, unknown>)["polluted"]).toBeUndefined();
-    expect(({} as Record<string, unknown>)["polluted2"]).toBeUndefined();
+    const probe: Record<string, unknown> = {};
+    expect(probe["polluted"]).toBeUndefined();
+    expect(probe["polluted2"]).toBeUndefined();
 
     const target: Record<string, unknown> = {};
     expect(safeSet(target, ["__proto__", "polluted"], "bad")).toBe(false);
     expect(safeSet(target, ["constructor", "prototype", "polluted"], "bad")).toBe(false);
     expect(safeSet(target, ["nested", "key"], "ok")).toBe(true);
     expect(target).toEqual({ nested: { key: "ok" } });
-    expect(({} as Record<string, unknown>)["polluted"]).toBeUndefined();
+    expect(probe["polluted"]).toBeUndefined();
   });
 
   it("evicts LRU entries cleanly in createBoundedCache and handles maxSize <= 0", () => {

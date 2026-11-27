@@ -1,5 +1,5 @@
-import { TYPEDINTL_CLI_VERSION } from "./index.js";
 import type { CheckResult, Diagnostic, DiagnosticFormat, DiagnosticFormatter } from "./types.js";
+import { TYPEDINTL_CLI_VERSION } from "./version.js";
 
 function escapeGithubProp(val: string): string {
   return val
@@ -15,7 +15,9 @@ function escapeGithubMessage(val: string): string {
 }
 
 function formatLocation(d: Diagnostic): string {
-  if (!d.file) return d.locale ? `[${d.locale}]` : "<project>";
+  if (d.file === undefined || d.file.length === 0) {
+    return d.locale !== undefined && d.locale.length > 0 ? `[${d.locale}]` : "<project>";
+  }
   if (d.line !== undefined && d.column !== undefined) return `${d.file}:${d.line}:${d.column}`;
   if (d.line !== undefined) return `${d.file}:${d.line}`;
   return d.file;
@@ -53,7 +55,7 @@ export const githubFormatter: DiagnosticFormatter = {
       const cmd =
         d.severity === "error" ? "error" : d.severity === "warning" ? "warning" : "notice";
       const props: string[] = [];
-      if (d.file) props.push(`file=${escapeGithubProp(d.file)}`);
+      if (d.file !== undefined && d.file.length > 0) props.push(`file=${escapeGithubProp(d.file)}`);
       if (d.line !== undefined) props.push(`line=${d.line}`);
       if (d.column !== undefined) props.push(`col=${d.column}`);
       const propPart = props.length > 0 ? ` ${props.join(",")}` : "";
@@ -84,20 +86,20 @@ export const sarifFormatter: DiagnosticFormatter = {
             ruleId: d.rule,
             level: d.severity === "error" ? "error" : d.severity === "warning" ? "warning" : "note",
             message: { text: d.message },
-            ...(d.file
+            ...(d.file !== undefined && d.file.length > 0
               ? {
                   locations: [
                     {
                       physicalLocation: {
                         artifactLocation: { uri: d.file },
-                        ...(d.line !== undefined
-                          ? {
+                        ...(d.line === undefined
+                          ? {}
+                          : {
                               region: {
                                 startLine: d.line,
-                                ...(d.column !== undefined ? { startColumn: d.column } : {}),
+                                ...(d.column === undefined ? {} : { startColumn: d.column }),
                               },
-                            }
-                          : {}),
+                            }),
                       },
                     },
                   ],

@@ -15,7 +15,7 @@ const BUDGETS: readonly SizeBudget[] = [
     name: "typedintl (createIntl)",
     entry: "packages/typedintl/dist/core/index.js",
     exports: ["createIntl"],
-    maxGzipBytes: 3400,
+    maxGzipBytes: 3500,
   },
   {
     name: "typedintl (full barrel)",
@@ -36,19 +36,19 @@ const BUDGETS: readonly SizeBudget[] = [
   {
     name: "typedintl/providers/react",
     entry: "packages/typedintl/dist/providers/react/index.js",
-    maxGzipBytes: 819,
+    maxGzipBytes: 950,
   },
   {
     name: "typedintl/errors (1 adapter)",
     entry: "packages/typedintl/dist/errors/index.js",
     exports: ["createErrorResolver", "structuredCodeAdapter"],
-    maxGzipBytes: 1800,
+    maxGzipBytes: 2150,
   },
   {
     name: "typedintl/forms (core helpers)",
     entry: "packages/typedintl/dist/forms/index.js",
     exports: ["formatError", "applyApiErrors"],
-    maxGzipBytes: 1450,
+    maxGzipBytes: 1600,
   },
 ];
 
@@ -60,13 +60,9 @@ async function measureBudget(item: SizeBudget): Promise<{ ok: boolean; line: str
 
   const external = ["react", "react-dom", "next", "next/*", "zod", "zod/*", "node:*"];
   const result = await build(
-    item.exports
+    item.exports === undefined
       ? {
-          stdin: {
-            contents: `export { ${item.exports.join(", ")} } from "./${item.entry}";`,
-            resolveDir: process.cwd(),
-            loader: "js",
-          },
+          entryPoints: [absEntry],
           bundle: true,
           format: "esm",
           minify: true,
@@ -75,7 +71,11 @@ async function measureBudget(item: SizeBudget): Promise<{ ok: boolean; line: str
           external,
         }
       : {
-          entryPoints: [absEntry],
+          stdin: {
+            contents: `export { ${item.exports.join(", ")} } from "./${item.entry}";`,
+            resolveDir: process.cwd(),
+            loader: "js",
+          },
           bundle: true,
           format: "esm",
           minify: true,
@@ -115,7 +115,7 @@ async function main(): Promise<void> {
   );
   console.log("-".repeat(74));
 
-  const results = await Promise.all(BUDGETS.map(measureBudget));
+  const results = await Promise.all(BUDGETS.map((budget) => measureBudget(budget)));
   for (const res of results) {
     console.log(res.line);
   }
@@ -125,4 +125,4 @@ async function main(): Promise<void> {
   }
 }
 
-void main();
+await main();

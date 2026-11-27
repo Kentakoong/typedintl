@@ -1,7 +1,8 @@
+import { isFn, isObj } from "@typedintl/shared";
 import type { ParamFormatterFn } from "./types.js";
-import { isObj } from "@typedintl/shared";
 
 const BYTE_UNITS = ["byte", "kilobyte", "megabyte", "gigabyte", "terabyte"] as const;
+const PLAIN_DATE_RE = /^\d{4}-\d{2}-\d{2}$/u;
 
 const toDate = (v: unknown, plain?: boolean): Date | undefined => {
   if (v instanceof Date) return Number.isNaN(v.getTime()) ? undefined : v;
@@ -10,7 +11,7 @@ const toDate = (v: unknown, plain?: boolean): Date | undefined => {
     return Number.isNaN(d.getTime()) ? undefined : d;
   }
   if (typeof v === "string") {
-    const d = new Date(plain && /^\d{4}-\d{2}-\d{2}$/.test(v) ? `${v}T00:00:00Z` : v);
+    const d = new Date(plain === true && PLAIN_DATE_RE.test(v) ? `${v}T00:00:00Z` : v);
     return Number.isNaN(d.getTime()) ? undefined : d;
   }
   return undefined;
@@ -24,9 +25,10 @@ export const bytes: ParamFormatterFn = (v, locale) => {
     n /= 1024;
     i++;
   }
+  const unit = BYTE_UNITS[i] ?? "terabyte";
   return new Intl.NumberFormat(locale, {
     style: "unit",
-    unit: BYTE_UNITS[i]!,
+    unit,
     unitDisplay: "short",
     maximumFractionDigits: 1,
   }).format(v < 0 ? -n : n);
@@ -75,12 +77,22 @@ export const datetime: ParamFormatterFn = (v, locale) => {
     : v;
 };
 
+type DurationCtor = new (
+  locale: string,
+  options?: { style?: string },
+) => { format(duration: unknown): string };
+
+function isDurationCtor(val: unknown): val is DurationCtor {
+  return typeof val === "function";
+}
+
+function getDurationFormat(): DurationCtor | undefined {
+  const candidate: unknown = Reflect.get(Intl, "DurationFormat");
+  return isDurationCtor(candidate) ? candidate : undefined;
+}
+
 export const duration: ParamFormatterFn = (v, locale) => {
-  const DurationFmt = (
-    Intl as unknown as {
-      DurationFormat?: new (l: string, o?: { style?: string }) => { format(d: unknown): string };
-    }
-  ).DurationFormat;
+  const DurationFmt = getDurationFormat();
   if (isObj(v) && DurationFmt) {
     try {
       return new DurationFmt(locale, { style: "short" }).format(v);
@@ -97,9 +109,9 @@ export const duration: ParamFormatterFn = (v, locale) => {
     const minutes = Math.trunc((abs % 3600) / 60) * sign;
     const seconds = (abs % 60) * sign;
     return new DurationFmt(locale, { style: "short" }).format({
-      ...(hours && { hours }),
-      ...(minutes && { minutes }),
-      ...(seconds && { seconds }),
+      ...(hours !== 0 && { hours }),
+      ...(minutes !== 0 && { minutes }),
+      ...(seconds !== 0 && { seconds }),
     });
   }
   return new Intl.NumberFormat(locale, {
@@ -109,21 +121,22 @@ export const duration: ParamFormatterFn = (v, locale) => {
   }).format(v);
 };
 
+function isIterableValue(val: unknown): val is Iterable<unknown> {
+  if (val == null || typeof val !== "object") return false;
+  return Symbol.iterator in val && isFn(Reflect.get(val, Symbol.iterator));
+}
+
 export const list: ParamFormatterFn = (v, locale) => {
-  if (
-    !v ||
-    typeof v === "string" ||
-    typeof (v as Iterable<unknown>)[Symbol.iterator] !== "function"
-  ) {
+  if (!isIterableValue(v)) {
     return v;
   }
   return new Intl.ListFormat(locale, { style: "long", type: "conjunction" }).format(
-    Array.from(v as Iterable<unknown>, String),
+    Array.from(v, String),
   );
 };
 
 export const currencyName: ParamFormatterFn = (v, locale) => {
-  if (typeof v !== "string" || !v) return v;
+  if (typeof v !== "string" || v.length === 0) return v;
   try {
     return new Intl.DisplayNames(locale, { type: "currency" }).of(v) ?? v;
   } catch {

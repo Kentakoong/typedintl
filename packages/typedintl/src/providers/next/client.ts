@@ -62,18 +62,22 @@ export type {
 const noopSub = () => () => {};
 
 const defaultPathname = (): string =>
-  typeof window !== "undefined" ? window.location.pathname : "/";
+  typeof window === "undefined" ? "/" : window.location.pathname;
 
 const useActiveLocale = <TLocale extends string>(
   fallback: () => TLocale,
 ): { readonly locale: TLocale; readonly setLocale?: (locale: TLocale) => Promise<void> } => {
   const ctx = useContext(IntlContext);
   const locale = useSyncExternalStore(
-    ctx ? ctx.i.subscribe : noopSub,
-    ctx ? ctx.i.getLocale : fallback,
-    ctx ? ctx.i.getLocale : fallback,
-  ) as TLocale;
-  return ctx ? { locale, setLocale: ctx.i.setLocale } : { locale };
+    ctx ? (cb) => ctx.i.subscribe(cb) : noopSub,
+    ctx ? () => ctx.i.getLocale() : fallback,
+    ctx ? () => ctx.i.getLocale() : fallback,
+  );
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Context stores string locale, narrowed to TLocale
+  const typedLocale = locale as TLocale;
+  return ctx
+    ? { locale: typedLocale, setLocale: (l: TLocale) => ctx.i.setLocale(l) }
+    : { locale: typedLocale };
 };
 
 export function Link<TLocale extends string = string>(
@@ -92,14 +96,17 @@ export function Link<TLocale extends string = string>(
   } = props;
   const ctx = useContext(IntlContext);
   const current = useSyncExternalStore(
-    ctx ? ctx.i.subscribe : noopSub,
-    ctx ? ctx.i.getLocale : () => routes?.defaultLocale ?? "",
-    ctx ? ctx.i.getLocale : () => routes?.defaultLocale ?? "",
+    ctx ? (cb) => ctx.i.subscribe(cb) : noopSub,
+    ctx ? () => ctx.i.getLocale() : () => routes?.defaultLocale ?? "",
+    ctx ? () => ctx.i.getLocale() : () => routes?.defaultLocale ?? "",
   );
-  const targetLocale = (locale ?? (current || undefined)) as TLocale | undefined;
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Narrow store locale string to TLocale
+  const targetLocale = (locale ?? (current.length > 0 ? current : undefined)) as
+    | TLocale
+    | undefined;
   const resolvedHref = isExternalHref(href)
     ? href
-    : routes && targetLocale
+    : routes && targetLocale !== undefined && targetLocale.length > 0
       ? routes.withLocale(href, targetLocale, params)
       : prefixFallback(href, targetLocale);
   return createElement("a", { ...rest, href: resolvedHref });
@@ -121,21 +128,20 @@ export function createLocalizedNavigation<
     ? routesOrConfig
     : defineLocalizedRoutes(routesOrConfig);
 
-  const useFallbackLocale = () => adapter?.getLocale?.() ?? routes.defaultLocale;
+  const getFallbackLocale = (): TLocale => adapter?.getLocale?.() ?? routes.defaultLocale;
+  const useAdapterPathname = adapter?.usePathname ?? defaultPathname;
+  const useAdapterRouter = adapter?.useRouter ?? (() => undefined);
 
   const BoundLink = (props: LocalizedLinkProps<TLocale>): ReactNode => {
-    const { locale: activeLocale } = useActiveLocale(useFallbackLocale);
+    const { locale: activeLocale } = useActiveLocale(getFallbackLocale);
     return renderBoundLink(props, routes, activeLocale, adapter);
   };
 
-  const useNavPathname = (): string => {
-    const raw = adapter?.usePathname ? adapter.usePathname() : defaultPathname();
-    return routes.withoutLocale(raw);
-  };
+  const useNavPathname = (): string => routes.withoutLocale(useAdapterPathname());
 
   const useNavRouter = (): LocalizedRouter<TLocale> => {
-    const { locale: activeLocale, setLocale } = useActiveLocale(useFallbackLocale);
-    const baseRouter = adapter?.useRouter?.();
+    const { locale: activeLocale, setLocale } = useActiveLocale(getFallbackLocale);
+    const baseRouter = useAdapterRouter();
 
     const buildTarget = (
       href: string,
@@ -146,7 +152,11 @@ export function createLocalizedNavigation<
         ? href
         : routes.withLocale(href, targetLocale, options?.params);
       const { locale: _l, params: _p, ...rest } = options ?? {};
-      if (options?.locale && options.locale !== activeLocale) {
+      if (
+        options?.locale !== undefined &&
+        options.locale.length > 0 &&
+        options.locale !== activeLocale
+      ) {
         void setLocale?.(options.locale);
         adapter?.onLocaleChange?.(options.locale);
       }
@@ -225,7 +235,7 @@ export function createNextIntl<
   const routes =
     config.routes ??
     defineLocalizedRoutes<TLocale, TPathnames>({
-      locales: Object.keys(config.locales) as TLocale[],
+      locales: Object.keys(config.locales),
       defaultLocale: config.defaultLocale,
       prefixMode: config.prefixMode ?? "as-needed",
       pathnames: config.pathnames,
@@ -233,7 +243,7 @@ export function createNextIntl<
 
   const nav = createLocalizedNavigation(routes, {
     ...config.navigation,
-    getLocale: () => clientIntl.getLocale() as TLocale,
+    getLocale: () => clientIntl.getLocale(),
     onLocaleChange: (l) => {
       void clientIntl.setLocale(l);
       config.navigation?.onLocaleChange?.(l);
@@ -246,12 +256,15 @@ export function createNextIntl<
     TSyntax["id"],
     TPathnames
   >["IntlProvider"] = (props) =>
-    createElement(IntlProvider<TCatalog, TLocale, TSyntax["id"]>, {
-      intl: props.intl ?? clientIntl,
-      locale: props.locale,
-      now: props.now,
-      children: props.children,
-    });
+    createElement(
+      IntlProvider<TCatalog, TLocale, TSyntax["id"]>,
+      {
+        intl: props.intl ?? clientIntl,
+        locale: props.locale,
+        now: props.now,
+      },
+      props.children,
+    );
 
   const getTranslationsImpl = async (
     arg?:
@@ -261,10 +274,16 @@ export function createNextIntl<
     const opts = typeof arg === "object" && arg !== null ? arg : undefined;
     const ns = typeof arg === "string" ? arg : opts?.namespace;
     const targetLocale = opts?.locale;
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Normalize catalog/syntax generics for internal cache lookup
     let targetIntl = clientIntl as unknown as IntlInstance<CatalogObject, TLocale, string>;
-    if (targetLocale && targetLocale !== clientIntl.getLocale()) {
+    if (
+      targetLocale !== undefined &&
+      targetLocale.length > 0 &&
+      targetLocale !== clientIntl.getLocale()
+    ) {
       let cached = scopedIntls.get(targetLocale);
       if (!cached) {
+        // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Create locale-pinned IntlInstance normalized for internal Map
         cached = createIntl({
           defaultLocale: targetLocale,
           fallbackLocale: config.fallbackLocale,
@@ -283,33 +302,27 @@ export function createNextIntl<
       await clientIntl.preloadLocale(clientIntl.getLocale());
     }
     return wrapT(
-      ns ? (targetIntl.t.scope(ns) as TranslationFn<CatalogObject, string>) : targetIntl.t,
+      ns !== undefined && ns.length > 0
+        ? // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Normalize scoped TranslationFn signature
+          (targetIntl.t.scope(ns) as TranslationFn<CatalogObject, string>)
+        : targetIntl.t,
     );
   };
 
   return {
     ...nav,
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Conditional overload signature for GetTranslationsFn
     getTranslations: getTranslationsImpl as unknown as GetTranslationsFn<
       TCatalog,
       TLocale,
       TSyntax["id"]
     >,
-    getLocale: () => Promise.resolve(clientIntl.getLocale() as TLocale),
+    getLocale: () => Promise.resolve(clientIntl.getLocale()),
     setRequestLocale: (locale) => {
       void clientIntl.setLocale(locale);
     },
     IntlProvider: BoundProvider,
-    useTranslations: useTranslations as NextIntlInstance<
-      TCatalog,
-      TLocale,
-      TSyntax["id"],
-      TPathnames
-    >["useTranslations"],
-    useLocale: useLocale as NextIntlInstance<
-      TCatalog,
-      TLocale,
-      TSyntax["id"],
-      TPathnames
-    >["useLocale"],
+    useTranslations,
+    useLocale,
   };
 }

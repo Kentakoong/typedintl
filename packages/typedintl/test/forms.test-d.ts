@@ -1,6 +1,6 @@
 import { describe, expectTypeOf, it } from "vitest";
-import * as z from "zod/v4";
 import * as zm from "zod/mini";
+import * as z from "zod/v4";
 import { createIntl } from "../src/core/index.js";
 import {
   createFormErrorFormatter,
@@ -27,10 +27,10 @@ const en = {
 describe("typedintl/forms type-level guarantees", () => {
   it("type-checks 0-arg and parameterized tiError against catalog", () => {
     const okZero = tiError<typeof en>("validation.required");
-    expectTypeOf(okZero).toMatchTypeOf<TypedIntlError>();
+    expectTypeOf(okZero).toExtend<TypedIntlError>();
 
     const okParams = tiError<typeof en>("validation.too_small", { minimum: 3 });
-    expectTypeOf(okParams).toMatchTypeOf<TypedIntlError>();
+    expectTypeOf(okParams).toExtend<TypedIntlError>();
 
     // @ts-expect-error missing required params
     tiError<typeof en>("validation.too_small");
@@ -59,11 +59,11 @@ describe("typedintl/forms type-level guarantees", () => {
     const v4Resolver = typedResolver(z.object({ email: z.email(), age: z.number() }));
     const miniResolver = typedResolver(zm.object({ name: zm.string() }));
 
-    expectTypeOf(v4Resolver).returns.resolves.toMatchTypeOf<{
+    expectTypeOf(v4Resolver).returns.resolves.toExtend<{
       values: { email: string; age: number } | Record<string, never>;
       errors: Record<string, unknown>;
     }>();
-    expectTypeOf(miniResolver).returns.resolves.toMatchTypeOf<{
+    expectTypeOf(miniResolver).returns.resolves.toExtend<{
       values: { name: string } | Record<string, never>;
       errors: Record<string, unknown>;
     }>();

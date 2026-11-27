@@ -11,16 +11,16 @@ describe("@typedintl/cli security hardening", () => {
     });
 
     expect(res).toEqual({ common: { greeting: "Hello" } });
-    expect(({} as Record<string, unknown>)["polluted"]).toBeUndefined();
-    expect(({} as Record<string, unknown>)["polluted2"]).toBeUndefined();
-    expect(({} as Record<string, unknown>)["polluted3"]).toBeUndefined();
+    expect(Reflect.get({}, "polluted")).toBeUndefined();
+    expect(Reflect.get({}, "polluted2")).toBeUndefined();
+    expect(Reflect.get({}, "polluted3")).toBeUndefined();
 
     const importedJson = importCatalog(
       '{"__proto__":{"polluted":"yes"},"constructor":{"prototype":{"polluted2":"yes"}},"ok":"fine"}',
       "json",
     );
     expect(importedJson.messages).toEqual({ ok: "fine" });
-    expect(({} as Record<string, unknown>)["polluted"]).toBeUndefined();
+    expect(Reflect.get({}, "polluted")).toBeUndefined();
   });
 
   it("disables external entity / DTD expansion (XXE) in XLIFF import while keeping XML roundtrip", () => {

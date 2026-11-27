@@ -56,19 +56,20 @@ type BuildSimpleParams<Placeholders extends string, Tags extends string> = ([Pla
   : { readonly [K in Placeholders]: string | number }) &
   ([Tags] extends [never] ? unknown : { readonly [T in Tags]: (children: string) => unknown });
 
-type Prettify<T> = { [K in keyof T]: T[K] } & {};
+type Prettify<T> = { [K in keyof T]: T[K] };
 
 export type ParseSimpleParams<S extends string> = string extends S
   ? { readonly [key: string]: unknown }
   : [ExtractPlaceholders<S> | ExtractTags<S>] extends [never]
-    ? Record<never, never>
+    ? // oxlint-disable-next-line typescript/no-generated-empty-object-type -- Empty parameter map requires keyof = never for HasRequiredParams.
+      Record<never, never>
     : Prettify<BuildSimpleParams<ExtractPlaceholders<S>, ExtractTags<S>>>;
 
 export interface SyntaxParamMap<S extends string> {
   simple: ParseSimpleParams<S>;
 }
 
-export type SyntaxId = keyof SyntaxParamMap<string> & string;
+export type SyntaxId = Extract<keyof SyntaxParamMap<string>, string>;
 
 export type InferSyntaxParams<
   TId extends string,
@@ -128,7 +129,7 @@ export type SelectorNode<
   Path extends string = "",
   Depth extends 1[] = [],
 > = Depth["length"] extends 8
-  ? SelectorLeaf<Path, string>
+  ? SelectorLeaf<Path>
   : T extends string
     ? SelectorLeaf<Path, T>
     : T extends readonly unknown[]

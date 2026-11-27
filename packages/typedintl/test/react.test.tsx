@@ -1,7 +1,7 @@
 import React, { Suspense, createElement } from "react";
 import { renderToReadableStream, renderToString } from "react-dom/server";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createIntl, msg } from "../src/core/index.js";
+import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
+import { createIntl, msg, type MessageDescriptor } from "../src/core/index.js";
 import {
   IntlProvider,
   T,
@@ -10,6 +10,14 @@ import {
   useOnLocaleChange,
   useTranslations,
 } from "../src/providers/react/index.js";
+
+function detachFromParent(node: MockNode): void {
+  const parent = node.parentNode;
+  if (!parent) return;
+  const idx = parent.childNodes.indexOf(node);
+  if (idx >= 0) parent.childNodes.splice(idx, 1);
+  node.parentNode = null;
+}
 
 // Minimal in-memory DOM shim so react-dom/client + React.act work without jsdom.
 class MockNode {
@@ -20,15 +28,18 @@ class MockNode {
     this.nodeType = nodeType;
   }
   appendChild(child: MockNode): MockNode {
-    if (child.parentNode) child.parentNode.removeChild(child);
+    detachFromParent(child);
     child.parentNode = this;
     this.childNodes.push(child);
     return child;
   }
   insertBefore(child: MockNode, ref: MockNode | null): MockNode {
-    if (!ref) return this.appendChild(child);
-    if (child.parentNode) child.parentNode.removeChild(child);
+    detachFromParent(child);
     child.parentNode = this;
+    if (!ref) {
+      this.childNodes.push(child);
+      return child;
+    }
     const idx = this.childNodes.indexOf(ref);
     this.childNodes.splice(idx >= 0 ? idx : this.childNodes.length, 0, child);
     return child;
@@ -52,7 +63,7 @@ class MockNode {
     return this.childNodes.map((c) => c.textContent).join("");
   }
   set textContent(v: string) {
-    this.childNodes = v ? [new MockText(String(v))] : [];
+    this.childNodes = v ? [new MockText(v)] : [];
   }
 }
 
@@ -87,7 +98,7 @@ class MockElement extends MockNode {
     this.tagName = tag.toUpperCase();
   }
   setAttribute(k: string, v: string): void {
-    this.attributes[k] = String(v);
+    this.attributes[k] = v;
   }
   removeAttribute(k: string): void {
     delete this.attributes[k];
@@ -196,15 +207,141 @@ const fr = {
   },
 } as const;
 
+function asRootContainer(el: MockElement): HTMLElement {
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Minimal MockElement test shim for ReactDOM createRoot
+  return el as unknown as HTMLElement;
+}
+
+function emptyEnCatalog(): typeof en {
+  const empty: Record<string, unknown> = {};
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Empty initial catalog for async loadNamespace() Suspense test
+  return empty as typeof en;
+}
+
+function renderStrong(c: string) {
+  return createElement("strong", null, c);
+}
+
+function renderDocsLink(c: string) {
+  return createElement("a", { href: "/docs" }, c);
+}
+
+function renderEm(c: string) {
+  return createElement("em", null, c);
+}
+
+function renderBold(c: string) {
+  return createElement("b", null, c);
+}
+
+function renderSpan(c: string) {
+  return createElement("span", null, c);
+}
+
 function OrphanHookConsumer() {
   useTranslations();
   return null;
 }
 
+function TranslationView() {
+  const t = useTranslations<typeof en>();
+  const tAuth = useTranslations<typeof en, "simple", "auth">("auth");
+  const [locale] = useLocale();
+  return createElement(
+    "section",
+    null,
+    createElement("p", { id: "g" }, t("greeting", { name: "Ada" })),
+    createElement(
+      "p",
+      { id: "sel" },
+      t(($) => $.greeting, { name: "Grace" }),
+    ),
+    createElement(
+      "p",
+      { id: "rich" },
+      t("rich", {
+        topic: "i18n",
+        b: renderStrong,
+        link: renderDocsLink,
+      }),
+    ),
+    createElement("p", { id: "auth" }, `${locale}:${tAuth("title")}`),
+    createElement("p", { id: "auth-rich" }, tAuth("note", { em: renderEm })),
+    createElement("p", { id: "match" }, t.match("status", "busy", { b: renderBold })),
+  );
+}
+
+function LocaleHeader({
+  onSetterReady,
+}: {
+  readonly onSetterReady: (fn: (loc: "en" | "fr") => Promise<void>) => void;
+}) {
+  const [locale, setLocale] = useLocale<"en" | "fr">();
+  onSetterReady(setLocale);
+  const t = useTranslations<typeof en>();
+  return createElement("h1", null, `${locale}:${t("greeting", { name: "Ada" })}`);
+}
+
+function LocaleToastArea({ toastMsg }: { readonly toastMsg: MessageDescriptor<string, unknown> }) {
+  return createElement(
+    "aside",
+    null,
+    createElement(T, { msg: toastMsg }),
+    "|",
+    createElement(T<typeof en, "rich">, {
+      id: "rich",
+      params: {
+        topic: "React",
+        b: renderStrong,
+        link: renderSpan,
+      },
+    }),
+  );
+}
+
+function LocaleMonitor({
+  changes,
+  seenDates,
+}: {
+  readonly changes: string[];
+  readonly seenDates: number[];
+}) {
+  const t = useTranslations<typeof en>();
+  const now = useNow({ updateInterval: 1000 });
+  seenDates.push(now.getTime());
+  useOnLocaleChange((l) => {
+    changes.push(l);
+  });
+  return createElement("div", null, `${t("auth.title")}:${now.getTime()}`);
+}
+
+function AsyncAuthConsumer({ pending }: { readonly pending: Promise<unknown> }) {
+  const t = useTranslations<typeof en, "simple", "auth">("auth", pending);
+  return createElement("span", null, t("title"));
+}
+
+function AsyncDirectConsumer({ nsPromise }: { readonly nsPromise: Promise<"auth"> }) {
+  const t = useTranslations<typeof en>(nsPromise);
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Runtime scoped key after Suspense promise resolves to "auth"
+  return createElement("span", null, t("title" as never));
+}
+
+function SsrPageView() {
+  const t = useTranslations<typeof en>();
+  const [locale] = useLocale();
+  const now = useNow();
+  return createElement(
+    "main",
+    null,
+    `${locale}|${t("greeting", { name: "Luc" })}|${now.toISOString()}`,
+    createElement(T, { msg: msg("auth.title") }),
+  );
+}
+
 describe("typedintl/providers/react", () => {
   let dom: ReturnType<typeof installMockDom>;
-  let errorSpy: ReturnType<typeof vi.spyOn>;
-  let warnSpy: ReturnType<typeof vi.spyOn>;
+  let errorSpy: MockInstance;
+  let warnSpy: MockInstance;
 
   beforeEach(() => {
     dom = installMockDom();
@@ -223,45 +360,9 @@ describe("typedintl/providers/react", () => {
     const { createRoot } = await import("react-dom/client");
     const intl = createIntl({ defaultLocale: "en", locales: { en, fr } });
 
-    function View() {
-      const t = useTranslations<typeof en>();
-      const tAuth = useTranslations<typeof en, "simple", "auth">("auth");
-      const [locale] = useLocale();
-      return createElement(
-        "section",
-        null,
-        createElement("p", { id: "g" }, t("greeting", { name: "Ada" })),
-        createElement(
-          "p",
-          { id: "sel" },
-          t(($) => $.greeting, { name: "Grace" }),
-        ),
-        createElement(
-          "p",
-          { id: "rich" },
-          t("rich", {
-            topic: "i18n",
-            b: (c) => createElement("strong", null, c),
-            link: (c) => createElement("a", { href: "/docs" }, c),
-          }),
-        ),
-        createElement("p", { id: "auth" }, `${locale}:${tAuth("title")}`),
-        createElement(
-          "p",
-          { id: "auth-rich" },
-          tAuth("note", { em: (c) => createElement("em", null, c) }),
-        ),
-        createElement(
-          "p",
-          { id: "match" },
-          t.match("status", "busy", { b: (c) => createElement("b", null, c) }),
-        ),
-      );
-    }
-
-    const root = createRoot(dom.container as unknown as HTMLElement);
-    await React.act(async () => {
-      root.render(createElement(IntlProvider, { intl }, createElement(View)));
+    const root = createRoot(asRootContainer(dom.container));
+    React.act(() => {
+      root.render(createElement(IntlProvider, { intl }, createElement(TranslationView)));
     });
 
     expect(dom.container.toHTML()).toContain('<p id="g">Hello Ada</p>');
@@ -275,7 +376,7 @@ describe("typedintl/providers/react", () => {
     expect(errorSpy).not.toHaveBeenCalled();
     expect(warnSpy).not.toHaveBeenCalled();
 
-    await React.act(async () => {
+    React.act(() => {
       root.unmount();
     });
   });
@@ -286,35 +387,19 @@ describe("typedintl/providers/react", () => {
     const toastMsg = msg<typeof en>(($) => $.toast.saved, { count: 3 });
 
     let triggerSwitch: ((loc: "en" | "fr") => Promise<void>) | undefined;
+    const setTriggerSwitch = (fn: (loc: "en" | "fr") => Promise<void>): void => {
+      triggerSwitch = fn;
+    };
 
-    function Header() {
-      const [locale, setLocale] = useLocale<"en" | "fr">();
-      triggerSwitch = setLocale;
-      const t = useTranslations<typeof en>();
-      return createElement("h1", null, `${locale}:${t("greeting", { name: "Ada" })}`);
-    }
-
-    function ToastArea() {
-      return createElement(
-        "aside",
-        null,
-        createElement(T, { msg: toastMsg }),
-        "|",
-        createElement(T<typeof en, "rich">, {
-          id: "rich",
-          params: {
-            topic: "React",
-            b: (c) => createElement("strong", null, c),
-            link: (c) => createElement("span", null, c),
-          },
-        }),
-      );
-    }
-
-    const root = createRoot(dom.container as unknown as HTMLElement);
-    await React.act(async () => {
+    const root = createRoot(asRootContainer(dom.container));
+    React.act(() => {
       root.render(
-        createElement(IntlProvider, { intl }, createElement(Header), createElement(ToastArea)),
+        createElement(
+          IntlProvider,
+          { intl },
+          createElement(LocaleHeader, { onSetterReady: setTriggerSwitch }),
+          createElement(LocaleToastArea, { toastMsg }),
+        ),
       );
     });
 
@@ -329,7 +414,7 @@ describe("typedintl/providers/react", () => {
     );
     expect(errorSpy).not.toHaveBeenCalled();
 
-    await React.act(async () => {
+    React.act(() => {
       root.unmount();
     });
   });
@@ -342,38 +427,40 @@ describe("typedintl/providers/react", () => {
     const changes: string[] = [];
     const seenDates: number[] = [];
 
-    function Monitor() {
-      const t = useTranslations<typeof en>();
-      const now = useNow({ updateInterval: 1000 });
-      seenDates.push(now.getTime());
-      useOnLocaleChange((l) => changes.push(l));
-      return createElement("div", null, `${t("auth.title")}:${now.getTime()}`);
-    }
-
-    const root = createRoot(dom.container as unknown as HTMLElement);
-    await React.act(async () => {
-      root.render(createElement(IntlProvider, { intl, now: fixed }, createElement(Monitor)));
+    const root = createRoot(asRootContainer(dom.container));
+    React.act(() => {
+      root.render(
+        createElement(
+          IntlProvider,
+          { intl, now: fixed },
+          createElement(LocaleMonitor, { changes, seenDates }),
+        ),
+      );
     });
 
     expect(changes).toEqual([]);
     expect(seenDates[0]).toBe(fixed.getTime());
     expect(dom.container.textContent).toBe(`Sign in:${fixed.getTime()}`);
 
-    await React.act(async () => {
+    React.act(() => {
       root.render(
-        createElement(IntlProvider, { intl, locale: "fr", now: fixed }, createElement(Monitor)),
+        createElement(
+          IntlProvider,
+          { intl, locale: "fr", now: fixed },
+          createElement(LocaleMonitor, { changes, seenDates }),
+        ),
       );
     });
 
     expect(changes).toEqual(["fr"]);
     expect(dom.container.textContent).toContain("Connexion:");
 
-    await React.act(async () => {
+    React.act(() => {
       vi.advanceTimersByTime(1000);
     });
     expect(seenDates.length).toBeGreaterThanOrEqual(3);
 
-    await React.act(async () => {
+    React.act(() => {
       root.unmount();
     });
 
@@ -386,7 +473,7 @@ describe("typedintl/providers/react", () => {
     let resolveNs!: (v: Record<string, unknown>) => void;
     const intl = createIntl({
       defaultLocale: "en",
-      locales: { en: {} as typeof en },
+      locales: { en: emptyEnCatalog() },
       load: () =>
         new Promise((r) => {
           resolveNs = r;
@@ -395,12 +482,7 @@ describe("typedintl/providers/react", () => {
 
     const pending = intl.loadNamespace("auth");
 
-    function AsyncAuth() {
-      const t = useTranslations<typeof en, "simple", "auth">("auth", pending);
-      return createElement("span", null, t("title"));
-    }
-
-    const root = createRoot(dom.container as unknown as HTMLElement);
+    const root = createRoot(asRootContainer(dom.container));
     await React.act(async () => {
       root.render(
         createElement(
@@ -409,10 +491,11 @@ describe("typedintl/providers/react", () => {
           createElement(
             Suspense,
             { fallback: createElement("span", null, "Loading...") },
-            createElement(AsyncAuth),
+            createElement(AsyncAuthConsumer, { pending }),
           ),
         ),
       );
+      await Promise.resolve();
     });
 
     expect(dom.container.textContent).toBe("Loading...");
@@ -425,7 +508,7 @@ describe("typedintl/providers/react", () => {
     expect(dom.container.textContent).toBe("Loaded Sign In");
     expect(errorSpy).not.toHaveBeenCalled();
 
-    await React.act(async () => {
+    React.act(() => {
       root.unmount();
     });
   });
@@ -438,12 +521,7 @@ describe("typedintl/providers/react", () => {
       resolveNs = r;
     });
 
-    function AsyncDirect() {
-      const t = useTranslations<typeof en>(nsPromise);
-      return createElement("span", null, t("title" as never));
-    }
-
-    const root = createRoot(dom.container as unknown as HTMLElement);
+    const root = createRoot(asRootContainer(dom.container));
     await React.act(async () => {
       root.render(
         createElement(
@@ -452,10 +530,11 @@ describe("typedintl/providers/react", () => {
           createElement(
             Suspense,
             { fallback: createElement("span", null, "Pending...") },
-            createElement(AsyncDirect),
+            createElement(AsyncDirectConsumer, { nsPromise }),
           ),
         ),
       );
+      await Promise.resolve();
     });
 
     expect(dom.container.textContent).toBe("Pending...");
@@ -468,7 +547,7 @@ describe("typedintl/providers/react", () => {
     expect(dom.container.textContent).toBe("Sign in");
     expect(errorSpy).not.toHaveBeenCalled();
 
-    await React.act(async () => {
+    React.act(() => {
       root.unmount();
     });
   });
@@ -477,26 +556,14 @@ describe("typedintl/providers/react", () => {
     const intl = createIntl({ defaultLocale: "fr", locales: { en, fr } });
     const fixedNow = new Date("2026-01-01T00:00:00.000Z");
 
-    function SsrPage() {
-      const t = useTranslations<typeof en>();
-      const [locale] = useLocale();
-      const now = useNow();
-      return createElement(
-        "main",
-        null,
-        `${locale}|${t("greeting", { name: "Luc" })}|${now.toISOString()}`,
-        createElement(T, { msg: msg("auth.title") }),
-      );
-    }
-
     const html = renderToString(
-      createElement(IntlProvider, { intl, now: fixedNow }, createElement(SsrPage)),
+      createElement(IntlProvider, { intl, now: fixedNow }, createElement(SsrPageView)),
     );
     expect(html).toContain("fr|Bonjour Luc|2026-01-01T00:00:00.000Z");
     expect(html).toContain("Connexion");
 
     const stream = await renderToReadableStream(
-      createElement(IntlProvider, { intl, now: fixedNow }, createElement(SsrPage)),
+      createElement(IntlProvider, { intl, now: fixedNow }, createElement(SsrPageView)),
     );
     await stream.allReady;
     const streamedHtml = await new Response(stream).text();

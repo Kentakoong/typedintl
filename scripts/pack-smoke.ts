@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { isArr, isObj, str } from "@typedintl/shared";
 import { build } from "esbuild";
 
 function run(cmd: string, args: string[], cwd: string): string {
@@ -10,9 +11,12 @@ function run(cmd: string, args: string[], cwd: string): string {
 
 function packWorkspace(pkgDir: string, destDir: string): string {
   const raw = run("pnpm", ["pack", "--pack-destination", destDir, "--json"], pkgDir).trim();
-  const parsed = JSON.parse(raw) as { filename?: string } | Array<{ filename?: string }>;
-  const filename = Array.isArray(parsed) ? parsed[0]?.filename : parsed.filename;
-  if (!filename) throw new Error(`Failed to read packed filename from ${pkgDir}: ${raw}`);
+  const parsed: unknown = JSON.parse(raw);
+  const entry = isArr(parsed) ? parsed[0] : parsed;
+  const filename = isObj(entry) ? str(entry["filename"]) : undefined;
+  if (filename === undefined || filename.length === 0) {
+    throw new Error(`Failed to read packed filename from ${pkgDir}: ${raw}`);
+  }
   return filename;
 }
 
@@ -122,15 +126,16 @@ async function main(): Promise<void> {
           minify: true,
           treeShaking: true,
           write: false,
-          conditions: check.conditions,
+          ...(check.conditions === undefined ? {} : { conditions: check.conditions }),
           external: ["react", "react-dom", "next", "next/*", "node:*"],
         }),
       ),
     );
 
     for (const [idx, res] of built.entries()) {
-      const check = bundleChecks[idx]!;
-      const text = res.outputFiles[0]?.text ?? "";
+      const check = bundleChecks[idx];
+      if (!check) continue;
+      const text = res.outputFiles?.[0]?.text ?? "";
       for (const forbidden of check.forbid) {
         if (text.includes(forbidden)) {
           throw new Error(`Unexpected '${forbidden}' leakage in bundle '${check.label}'`);
@@ -167,4 +172,4 @@ async function main(): Promise<void> {
   }
 }
 
-void main();
+await main();

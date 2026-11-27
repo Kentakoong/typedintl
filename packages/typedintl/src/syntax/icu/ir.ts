@@ -23,11 +23,18 @@ export type IRPart =
   | {
       readonly type: "format";
       readonly name: string;
-      readonly kind: "number" | "date" | "time";
+      readonly kind: "number";
       readonly style?: string | undefined;
-      readonly parsedOptions?: Intl.NumberFormatOptions | Intl.DateTimeFormatOptions | undefined;
+      readonly parsedOptions?: Intl.NumberFormatOptions | undefined;
       readonly skeletonPercent?: boolean | undefined;
       readonly skeletonScale?: number | undefined;
+    }
+  | {
+      readonly type: "format";
+      readonly name: string;
+      readonly kind: "date" | "time";
+      readonly style?: string | undefined;
+      readonly parsedOptions?: Intl.DateTimeFormatOptions | undefined;
     }
   | IRMatch
   | {

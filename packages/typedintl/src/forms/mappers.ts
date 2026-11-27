@@ -1,4 +1,4 @@
-import { isObj, str } from "@typedintl/shared";
+import { isFn, isObj, isSafeKey, str } from "@typedintl/shared";
 import { decodeError, encodeError } from "./codec.js";
 import type {
   ErrorMapOptions,
@@ -9,19 +9,24 @@ import type {
   ZodV4IssueLike,
 } from "./types.js";
 
-const SKIP = /^(code|kind|type|path|message|input|inst|schema|continue|errors|issues|pattern)$/;
-const ZOD_CODE = /^(invalid_|too_|not_m|unrec|custom$)/;
+const SKIP = /^(code|kind|type|path|message|input|inst|schema|continue|errors|issues|pattern)$/u;
+const ZOD_CODE = /^(invalid_|too_|not_m|unrec|custom$)/u;
 
 function pick(src: Record<string, unknown>): Record<string, unknown> | undefined {
   let out: Record<string, unknown> | undefined;
-  for (const k in src) if (!SKIP.test(k) && src[k] !== undefined) (out ??= {})[k] = src[k];
+  for (const k of Object.keys(src)) {
+    if (isSafeKey(k) && !SKIP.test(k) && src[k] !== undefined) {
+      out ??= {};
+      out[k] = src[k];
+    }
+  }
   return out;
 }
 
 function mk(code: string, params?: Record<string, unknown>, message?: string): TypedIntlError {
   const r: { code: string; params?: Record<string, unknown>; message?: string } = { code };
   if (params) r.params = params;
-  if (message) r.message = message;
+  if (message !== undefined && message.length > 0) r.message = message;
   return r;
 }
 
@@ -32,27 +37,31 @@ function mapIssue(issue: unknown, opts?: IssueMapOptions, kind?: 1 | 2): TypedIn
   const msg = str(issue["message"]);
   const d = decodeError(msg);
   if (d) return d;
-  if (kind === 2 || (issue["kind"] && str(issue["type"]))) {
-    return mk(`${p}.${str(issue["type"]) ?? "invalid"}`, pick(issue), msg);
+  const valibotType = str(issue["type"]);
+  if (kind === 2 || (issue["kind"] !== undefined && valibotType !== undefined)) {
+    return mk(`${p}.${valibotType ?? "invalid"}`, pick(issue), msg);
   }
   const code = str(issue["code"]);
-  if (kind === 1 || (code && Array.isArray(issue["path"]) && ZOD_CODE.test(code))) {
+  if (kind === 1 || (code !== undefined && Array.isArray(issue["path"]) && ZOD_CODE.test(code))) {
     if (code === "custom") {
       const pr = isObj(issue["params"]) ? issue["params"] : undefined;
-      const pc = pr && str(pr["code"]);
-      return pc
+      const pc = pr ? str(pr["code"]) : undefined;
+      return pc !== undefined && pr
         ? mk(pc, isObj(pr["params"]) ? pr["params"] : pick(pr), msg)
         : mk(`${p}.custom`, pr, msg);
     }
     const fmt = str(issue["format"]);
     return mk(
-      code === "invalid_format" && fmt ? `${p}.invalid_${fmt}` : `${p}.${code ?? "invalid"}`,
+      code === "invalid_format" && fmt !== undefined && fmt.length > 0
+        ? `${p}.invalid_${fmt}`
+        : `${p}.${code ?? "invalid"}`,
       pick(issue),
       msg,
     );
   }
-  return code
-    ? mk(code, issue["params"] as Record<string, unknown> | undefined, msg)
+  const rawParams = isObj(issue["params"]) ? issue["params"] : undefined;
+  return code !== undefined && code.length > 0
+    ? mk(code, rawParams, msg)
     : mk(`${p}.invalid`, undefined, msg);
 }
 
@@ -77,8 +86,12 @@ export const createZodV4ErrorMap =
   (opts?: ErrorMapOptions): ZodV4ErrorMap =>
   (issue) => {
     const ti = mapIssue(issue, opts, 1);
-    const t = opts?.t as ((k: string, p?: Record<string, unknown>) => string) | undefined;
-    return { message: t?.(ti.code, ti.params) || encodeError(ti) };
+    const tFn: unknown = opts?.t;
+    const translated = isFn(tFn) ? tFn(ti.code, ti.params) : undefined;
+    return {
+      message:
+        typeof translated === "string" && translated.length > 0 ? translated : encodeError(ti),
+    };
   };
 
 /** Create a zero-dependency `zod/mini` `$ZodErrorMap` encoding issues for live retranslation. */

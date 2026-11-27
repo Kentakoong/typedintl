@@ -1,5 +1,6 @@
 import { availableParallelism } from "node:os";
 import { Worker } from "node:worker_threads";
+import { isArr, isObj } from "@typedintl/shared";
 import {
   parseSync,
   visitorKeys,
@@ -8,10 +9,7 @@ import {
   type Comment,
   type Expression,
   type JSXAttribute,
-  type JSXElement,
   type JSXElementName,
-  type JSXExpressionContainer,
-  type JSXText,
   type Node,
 } from "oxc-parser";
 
@@ -60,10 +58,29 @@ const DEFAULT_IGNORE_COMPONENTS = new Set(["Code", "Pre", "Icon", "Svg"]);
 const TRANSLATION_HOOKS = new Set(["useTranslations", "getTranslations"]);
 const WORKER_THRESHOLD = 16;
 
+const TEST_FILE_RE = /\.(test|spec)\.[^/]+$/iu;
+const TESTS_DIR_RE = /(^|\/)__tests__(\/|$)/iu;
+const MULTI_WS_RE = /\s+/gu;
+const LETTER_RE = /\p{L}/u;
+const URL_OR_PATH_RE =
+  /^(?:(?:https?:\/\/|mailto:|tel:|\/\/)\S+|[./]{1,2}[a-z0-9._~:/?#[\]@!$&'()*+,;=-]+)$/iu;
+const HEX_COLOR_RE = /^#[0-9a-f]{3,8}$/iu;
+const CSS_UNIT_RE =
+  /^-?\d+(?:\.\d+)?(?:px|rem|em|vh|vw|vmin|vmax|ch|ex|pt|pc|cm|mm|in|deg|rad|turn|ms|s|fr|%)$/iu;
+const CSS_FN_RE = /^(?:rgb|rgba|hsl|hsla|oklch|oklab|lab|lch|var|calc|clamp|min|max|minmax)\(/iu;
+const MIME_TYPE_RE = /^[a-z]+\/[a-z0-9.+-]+$/iu;
+const HAS_WS_RE = /\s/u;
+const SNAKE_CASE_RE = /^[a-zA-Z0-9]+(?:_[a-zA-Z0-9]+)+$/u;
+const KEBAB_CASE_RE = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)+$/u;
+const CAMEL_CASE_RE = /^[a-z][a-zA-Z0-9]*[A-Z][a-zA-Z0-9]*$/u;
+const DOTTED_IDENT_RE = /^[a-zA-Z_$][\w$-]*(?:\.[a-zA-Z_$][\w$-]*)+$/u;
+const IGNORE_COMMENT_RE = /\btypedintl-ignore-next-line\b/u;
+const LEADING_WS_RE = /^\s*/u;
+
 function buildLineStarts(source: string): number[] {
   const starts = [0];
   for (let i = 0; i < source.length; i++) {
-    if (source.charCodeAt(i) === 10) starts.push(i + 1);
+    if (source.codePointAt(i) === 10) starts.push(i + 1);
   }
   return starts;
 }
@@ -76,16 +93,17 @@ function offsetToLineCol(
   let hi = starts.length - 1;
   while (lo <= hi) {
     const mid = (lo + hi) >> 1;
-    if (starts[mid]! <= offset) lo = mid + 1;
+    const midStart = starts[mid] ?? 0;
+    if (midStart <= offset) lo = mid + 1;
     else hi = mid - 1;
   }
   const idx = Math.max(0, hi);
-  return { line: idx + 1, column: offset - starts[idx]! + 1 };
+  return { line: idx + 1, column: offset - (starts[idx] ?? 0) + 1 };
 }
 
 function isTestFile(file: string): boolean {
   const norm = file.replaceAll("\\", "/");
-  return /\.(test|spec)\.[^/]+$/i.test(norm) || /(^|\/)__tests__(\/|$)/i.test(norm);
+  return TEST_FILE_RE.test(norm) || TESTS_DIR_RE.test(norm);
 }
 
 /** Check whether a static UI string contains reportable human-facing text. */
@@ -93,34 +111,20 @@ export function isReportableStaticWording(
   raw: string,
   allowedSet: ReadonlySet<string>,
 ): string | undefined {
-  const text = raw.replace(/\s+/g, " ").trim();
-  if (!text) return undefined;
+  const text = raw.replaceAll(MULTI_WS_RE, " ").trim();
+  if (text.length === 0) return undefined;
   if (allowedSet.has(text)) return undefined;
-  if (!/\p{L}/u.test(text)) return undefined;
-  if (
-    /^(?:(?:https?:\/\/|mailto:|tel:|\/\/)\S+|[./]{1,2}[a-z0-9._~:/?#[\]@!$&'()*+,;=-]+)$/i.test(
-      text,
-    )
-  ) {
-    return undefined;
-  }
-  if (/^#[0-9a-f]{3,8}$/i.test(text)) return undefined;
-  if (
-    /^-?\d+(\.\d+)?(px|rem|em|vh|vw|vmin|vmax|ch|ex|pt|pc|cm|mm|in|deg|rad|turn|ms|s|fr|%)$/i.test(
-      text,
-    )
-  ) {
-    return undefined;
-  }
-  if (/^(rgb|rgba|hsl|hsla|oklch|oklab|lab|lch|var|calc|clamp|min|max|minmax)\(/i.test(text)) {
-    return undefined;
-  }
-  if (/^[a-z]+\/[a-z0-9.+-]+$/i.test(text)) return undefined;
-  if (!/\s/.test(text)) {
-    if (/^[a-zA-Z0-9]+(_[a-zA-Z0-9]+)+$/.test(text)) return undefined;
-    if (/^[a-z][a-z0-9]*(-[a-z0-9]+)+$/.test(text)) return undefined;
-    if (/^[a-z][a-zA-Z0-9]*[A-Z][a-zA-Z0-9]*$/.test(text)) return undefined;
-    if (/^[a-zA-Z_$][\w$-]*(\.[a-zA-Z_$][\w$-]*)+$/.test(text)) return undefined;
+  if (!LETTER_RE.test(text)) return undefined;
+  if (URL_OR_PATH_RE.test(text)) return undefined;
+  if (HEX_COLOR_RE.test(text)) return undefined;
+  if (CSS_UNIT_RE.test(text)) return undefined;
+  if (CSS_FN_RE.test(text)) return undefined;
+  if (MIME_TYPE_RE.test(text)) return undefined;
+  if (!HAS_WS_RE.test(text)) {
+    if (SNAKE_CASE_RE.test(text)) return undefined;
+    if (KEBAB_CASE_RE.test(text)) return undefined;
+    if (CAMEL_CASE_RE.test(text)) return undefined;
+    if (DOTTED_IDENT_RE.test(text)) return undefined;
   }
   return text;
 }
@@ -157,13 +161,21 @@ function extractSelectorPath(
     return undefined;
   }
   const param = arg.params[0];
-  if (!param || param.type !== "Identifier") return undefined;
+  if (param?.type !== "Identifier") return undefined;
   const rootName = param.name;
 
   let bodyExpr: Expression | undefined;
   if (arg.type === "ArrowFunctionExpression" && arg.expression) {
-    bodyExpr = arg.body as Expression;
-  } else if (arg.body && arg.body.type === "BlockStatement") {
+    const arrowBody = arg.body;
+    if (arrowBody.type === "BlockStatement") {
+      const firstStmt = arrowBody.body[0];
+      if (firstStmt?.type === "ExpressionStatement") {
+        bodyExpr = firstStmt.expression;
+      }
+    } else {
+      bodyExpr = arrowBody;
+    }
+  } else if (arg.body?.type === "BlockStatement") {
     for (const stmt of arg.body.body) {
       if (stmt.type === "ReturnStatement" && stmt.argument) {
         bodyExpr = stmt.argument;
@@ -178,13 +190,7 @@ function extractSelectorPath(
   let curr: Expression = unwrapExpr(bodyExpr);
 
   while (curr.type === "MemberExpression") {
-    if (!curr.computed) {
-      if (curr.property.type === "Identifier") {
-        segments.unshift(curr.property.name);
-      } else {
-        return undefined;
-      }
-    } else {
+    if (curr.computed) {
       const prop = unwrapExpr(curr.property);
       if (prop.type === "Literal" && typeof prop.value === "string") {
         segments.unshift(prop.value);
@@ -195,6 +201,10 @@ function extractSelectorPath(
         segments.length = 0;
         hasDynamicSegment = true;
       }
+    } else if (curr.property.type === "Identifier") {
+      segments.unshift(curr.property.name);
+    } else {
+      return undefined;
     }
     curr = unwrapExpr(curr.object);
   }
@@ -218,20 +228,24 @@ function extractKeyArg(
       return { staticKey: expr.quasis.map((q) => q.value.cooked ?? q.value.raw).join("") };
     }
     const lead = expr.quasis[0]?.value.cooked ?? expr.quasis[0]?.value.raw ?? "";
-    if (lead) return { dynamicPrefix: lead };
+    if (lead.length > 0) return { dynamicPrefix: lead };
     return undefined;
   }
   if (expr.type === "BinaryExpression" && expr.operator === "+") {
     const left = unwrapExpr(expr.left);
-    if (left.type === "Literal" && typeof left.value === "string" && left.value) {
+    if (left.type === "Literal" && typeof left.value === "string" && left.value.length > 0) {
       return { dynamicPrefix: left.value };
     }
     return undefined;
   }
   if (expr.type === "ArrowFunctionExpression" || expr.type === "FunctionExpression") {
     const sel = extractSelectorPath(expr);
-    if (sel?.staticPath) return { staticKey: sel.staticPath };
-    if (sel?.dynamicPrefix) return { dynamicPrefix: sel.dynamicPrefix };
+    if (sel?.staticPath !== undefined && sel.staticPath.length > 0) {
+      return { staticKey: sel.staticPath };
+    }
+    if (sel?.dynamicPrefix !== undefined && sel.dynamicPrefix.length > 0) {
+      return { dynamicPrefix: sel.dynamicPrefix };
+    }
   }
   return undefined;
 }
@@ -254,7 +268,7 @@ function extractStaticLiterals(
     } else {
       for (const q of node.quasis) {
         const text = q.value.cooked ?? q.value.raw;
-        if (text) out.push({ text, start: q.start });
+        if (text.length > 0) out.push({ text, start: q.start });
       }
     }
     return;
@@ -275,7 +289,7 @@ function extractStaticLiterals(
 function collectIgnoreLines(comments: readonly Comment[], starts: readonly number[]): Set<number> {
   const ignored = new Set<number>();
   for (const c of comments) {
-    if (/\btypedintl-ignore-next-line\b/.test(c.value)) {
+    if (IGNORE_COMMENT_RE.test(c.value)) {
       const endLoc = offsetToLineCol(starts, c.end);
       ignored.add(endLoc.line + 1);
     }
@@ -311,8 +325,8 @@ function getScopeBindingFromInit(
     if (basePrefix === undefined) return undefined;
     const arg0 = expr.arguments[0];
     const extracted = extractKeyArg(arg0);
-    if (!extracted?.staticKey) return undefined;
-    return basePrefix ? `${basePrefix}.${extracted.staticKey}` : extracted.staticKey;
+    if (extracted?.staticKey === undefined || extracted.staticKey.length === 0) return undefined;
+    return basePrefix.length > 0 ? `${basePrefix}.${extracted.staticKey}` : extracted.staticKey;
   }
 
   return undefined;
@@ -325,7 +339,7 @@ function resolveCalleePrefix(
   const node = unwrapExpr(expr);
   if (node.type === "Identifier") {
     for (let i = scopes.length - 1; i >= 0; i--) {
-      const found = scopes[i]!.get(node.name);
+      const found = scopes[i]?.get(node.name);
       if (found !== undefined) return found;
     }
     return node.name === "t" ? "" : undefined;
@@ -341,11 +355,15 @@ function resolveCalleePrefix(
       const parentPrefix = resolveCalleePrefix(callee.object, scopes);
       if (parentPrefix === undefined) return undefined;
       const arg0 = extractKeyArg(node.arguments[0]);
-      if (!arg0?.staticKey) return undefined;
-      return parentPrefix ? `${parentPrefix}.${arg0.staticKey}` : arg0.staticKey;
+      if (arg0?.staticKey === undefined || arg0.staticKey.length === 0) return undefined;
+      return parentPrefix.length > 0 ? `${parentPrefix}.${arg0.staticKey}` : arg0.staticKey;
     }
   }
   return undefined;
+}
+
+function isAstNode(val: unknown): val is Node {
+  return isObj(val) && typeof val["type"] === "string";
 }
 
 /** Scan a single source file in one AST pass using `oxc-parser`. */
@@ -367,11 +385,11 @@ export function scanSourceFile(
   const references: ExtractedKeyRef[] = [];
   const dynamicPrefixes = new Set<string>();
   const hardcodedTexts: HardcodedTextFinding[] = [];
-  const scopes: Map<string, string>[] = [new Map()];
+  const scopes: Map<string, string>[] = [new Map<string, string>()];
 
   const pushHardcoded = (raw: string, offset: number): void => {
     const text = isReportableStaticWording(raw, allowedSet);
-    if (!text) return;
+    if (text === undefined || text.length === 0) return;
     const loc = offsetToLineCol(starts, offset);
     if (ignoreLines.has(loc.line)) return;
     hardcodedTexts.push({ text, file, line: loc.line, column: loc.column });
@@ -384,7 +402,7 @@ export function scanSourceFile(
     // msg(...)
     if (callee.type === "Identifier" && callee.name === "msg") {
       const extracted = extractKeyArg(arg0);
-      if (extracted?.staticKey) {
+      if (extracted?.staticKey !== undefined && extracted.staticKey.length > 0) {
         const loc = offsetToLineCol(starts, (arg0 ?? node).start);
         references.push({
           kind: "key",
@@ -393,7 +411,7 @@ export function scanSourceFile(
           line: loc.line,
           column: loc.column,
         });
-      } else if (extracted?.dynamicPrefix) {
+      } else if (extracted?.dynamicPrefix !== undefined && extracted.dynamicPrefix.length > 0) {
         dynamicPrefixes.add(extracted.dynamicPrefix);
       }
       return;
@@ -405,25 +423,24 @@ export function scanSourceFile(
       // Avoid double-recording t(msg(...))
       if (arg0 && arg0.type !== "SpreadElement") {
         const u = unwrapExpr(arg0);
-        if (
-          u.type === "CallExpression" &&
-          unwrapExpr(u.callee).type === "Identifier" &&
-          (unwrapExpr(u.callee) as { name: string }).name === "msg"
-        ) {
-          return;
+        if (u.type === "CallExpression") {
+          const innerCallee = unwrapExpr(u.callee);
+          if (innerCallee.type === "Identifier" && innerCallee.name === "msg") {
+            return;
+          }
         }
       }
       const extracted = extractKeyArg(arg0);
-      if (extracted?.staticKey) {
-        const fullKey = directPrefix
-          ? `${directPrefix}.${extracted.staticKey}`
-          : extracted.staticKey;
+      if (extracted?.staticKey !== undefined && extracted.staticKey.length > 0) {
+        const fullKey =
+          directPrefix.length > 0 ? `${directPrefix}.${extracted.staticKey}` : extracted.staticKey;
         const loc = offsetToLineCol(starts, (arg0 ?? node).start);
         references.push({ kind: "key", key: fullKey, file, line: loc.line, column: loc.column });
-      } else if (extracted?.dynamicPrefix) {
-        const fullPrefix = directPrefix
-          ? `${directPrefix}.${extracted.dynamicPrefix}`
-          : extracted.dynamicPrefix;
+      } else if (extracted?.dynamicPrefix !== undefined && extracted.dynamicPrefix.length > 0) {
+        const fullPrefix =
+          directPrefix.length > 0
+            ? `${directPrefix}.${extracted.dynamicPrefix}`
+            : extracted.dynamicPrefix;
         dynamicPrefixes.add(fullPrefix);
       }
       return;
@@ -442,30 +459,30 @@ export function scanSourceFile(
       const basePrefix = resolveCalleePrefix(callee.object, scopes);
       if (basePrefix === undefined) return;
       const extracted = extractKeyArg(arg0);
-      if (extracted?.dynamicPrefix) {
-        const fullPrefix = basePrefix
-          ? `${basePrefix}.${extracted.dynamicPrefix}`
-          : extracted.dynamicPrefix;
+      if (extracted?.dynamicPrefix !== undefined && extracted.dynamicPrefix.length > 0) {
+        const fullPrefix =
+          basePrefix.length > 0
+            ? `${basePrefix}.${extracted.dynamicPrefix}`
+            : extracted.dynamicPrefix;
         dynamicPrefixes.add(fullPrefix);
         return;
       }
-      if (!extracted?.staticKey) return;
-      const fullKey = basePrefix ? `${basePrefix}.${extracted.staticKey}` : extracted.staticKey;
+      if (extracted?.staticKey === undefined || extracted.staticKey.length === 0) return;
+      const fullKey =
+        basePrefix.length > 0 ? `${basePrefix}.${extracted.staticKey}` : extracted.staticKey;
       const loc = offsetToLineCol(starts, (arg0 ?? node).start);
 
       if (method === "match") {
         const arg1 = node.arguments[1];
         const unwrappedArg1 = arg1 && arg1.type !== "SpreadElement" ? unwrapExpr(arg1) : undefined;
         const matchLiteral =
-          unwrappedArg1 &&
-          unwrappedArg1.type === "Literal" &&
-          typeof unwrappedArg1.value === "string"
+          unwrappedArg1?.type === "Literal" && typeof unwrappedArg1.value === "string"
             ? unwrappedArg1.value
             : undefined;
         references.push({
           kind: "match",
           key: fullKey,
-          ...(matchLiteral !== undefined ? { matchValue: matchLiteral } : {}),
+          ...(matchLiteral === undefined ? {} : { matchValue: matchLiteral }),
           file,
           line: loc.line,
           column: loc.column,
@@ -497,7 +514,7 @@ export function scanSourceFile(
 
     let enteredIgnoredComponent = false;
     if (node.type === "JSXElement") {
-      const name = getJSXElementBaseName((node as JSXElement).openingElement.name);
+      const name = getJSXElementBaseName(node.openingElement.name);
       if (ignoreComponents.has(name)) {
         ignoredComponentDepth++;
         enteredIgnoredComponent = true;
@@ -507,39 +524,36 @@ export function scanSourceFile(
     if (node.type === "VariableDeclarator" && node.id.type === "Identifier" && node.init) {
       const boundPrefix = getScopeBindingFromInit(node.init, scopes);
       if (boundPrefix !== undefined) {
-        scopes[scopes.length - 1]!.set(node.id.name, boundPrefix);
+        scopes.at(-1)?.set(node.id.name, boundPrefix);
       }
     } else if (node.type === "CallExpression") {
       recordKeyCall(node);
     } else if (!skipUiSinks && ignoredComponentDepth === 0) {
       if (node.type === "JSXText") {
-        const jsxText = node as JSXText;
-        const leadingWs = jsxText.value.match(/^\s*/)?.[0].length ?? 0;
-        pushHardcoded(jsxText.value, jsxText.start + leadingWs);
+        const leadingWs = LEADING_WS_RE.exec(node.value)?.[0].length ?? 0;
+        pushHardcoded(node.value, node.start + leadingWs);
       } else if (
         node.type === "JSXExpressionContainer" &&
         (parentType === "JSXElement" || parentType === "JSXFragment")
       ) {
-        const container = node as JSXExpressionContainer;
-        if (container.expression.type !== "JSXEmptyExpression") {
+        if (node.expression.type !== "JSXEmptyExpression") {
           const literals: Array<{ text: string; start: number }> = [];
-          extractStaticLiterals(container.expression, literals);
+          extractStaticLiterals(node.expression, literals);
           for (const lit of literals) {
             pushHardcoded(lit.text, lit.start);
           }
         }
       } else if (node.type === "JSXAttribute") {
-        const attr = node as JSXAttribute;
-        const propName = getJSXAttrName(attr);
-        if (ALLOWED_VISIBLE_PROPS.has(propName) && attr.value) {
-          if (attr.value.type === "Literal" && typeof attr.value.value === "string") {
-            pushHardcoded(attr.value.value, attr.value.start);
+        const propName = getJSXAttrName(node);
+        if (ALLOWED_VISIBLE_PROPS.has(propName) && node.value) {
+          if (node.value.type === "Literal" && typeof node.value.value === "string") {
+            pushHardcoded(node.value.value, node.value.start);
           } else if (
-            attr.value.type === "JSXExpressionContainer" &&
-            attr.value.expression.type !== "JSXEmptyExpression"
+            node.value.type === "JSXExpressionContainer" &&
+            node.value.expression.type !== "JSXEmptyExpression"
           ) {
             const literals: Array<{ text: string; start: number }> = [];
-            extractStaticLiterals(attr.value.expression, literals);
+            extractStaticLiterals(node.value.expression, literals);
             for (const lit of literals) {
               pushHardcoded(lit.text, lit.start);
             }
@@ -550,18 +564,16 @@ export function scanSourceFile(
 
     const keys = visitorKeys[node.type];
     if (keys) {
-      const record = node as unknown as Record<string, unknown>;
+      const props = new Map<string, unknown>(Object.entries(node));
       for (const key of keys) {
-        const child = record[key];
-        if (!child) continue;
-        if (Array.isArray(child)) {
+        const child = props.get(key);
+        if (child == null) continue;
+        if (isArr(child)) {
           for (const item of child) {
-            if (item && typeof item === "object" && "type" in item) {
-              visit(item as Node, node.type);
-            }
+            if (isAstNode(item)) visit(item, node.type);
           }
-        } else if (typeof child === "object" && "type" in child) {
-          visit(child as Node, node.type);
+        } else if (isAstNode(child)) {
+          visit(child, node.type);
         }
       }
     }
@@ -609,59 +621,58 @@ async function runWorkerPool(
 
   const poolSize = Math.min(workerCount, items.length);
   const results = Array.from<FileScanResult>({ length: items.length });
-  let nextIdx = 0;
+  const workers: Worker[] = [];
+  const state = { nextIdx: 0, completed: 0, settled: false };
+  const dispatchNext = (worker: Worker): void => {
+    if (state.settled) return;
+    const idx = state.nextIdx++;
+    if (idx >= items.length) return;
+    const item = items[idx];
+    if (!item) return;
+    worker.postMessage({ id: idx, file: item.file, content: item.content }, []);
+  };
 
-  await new Promise<void>((resolve, reject) => {
-    const workers: Worker[] = [];
-    let completed = 0;
-    let settled = false;
-
-    const cleanup = async () => {
-      await Promise.all(workers.map((w) => w.terminate()));
-    };
-
-    const fail = (err: unknown) => {
-      if (settled) return;
-      settled = true;
-      void cleanup().finally(() => {
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const fail = (err: unknown): void => {
+        if (state.settled) return;
+        state.settled = true;
         reject(err instanceof Error ? err : new Error(String(err)));
-      });
-    };
-
-    for (let i = 0; i < poolSize; i++) {
-      const worker = new Worker(WORKER_BOOTSTRAP, {
-        eval: true,
-        workerData: { moduleUrl, options },
-      });
-      workers.push(worker);
-
-      const dispatchNext = () => {
-        if (settled) return;
-        const idx = nextIdx++;
-        if (idx >= items.length) return;
-        const item = items[idx]!;
-        worker.postMessage({ id: idx, file: item.file, content: item.content }, []);
       };
 
-      worker.on("message", (msg: { id: number; result?: FileScanResult; error?: string }) => {
-        if (msg.error !== undefined) {
-          fail(new Error(msg.error));
-          return;
-        }
-        results[msg.id] = msg.result!;
-        completed++;
-        if (completed === items.length) {
-          settled = true;
-          void cleanup().then(() => resolve());
-        } else {
-          dispatchNext();
-        }
-      });
+      const attachWorker = (worker: Worker): void => {
+        worker.on("message", (msg: { id: number; result?: FileScanResult; error?: string }) => {
+          if (msg.error !== undefined) {
+            fail(new Error(msg.error));
+            return;
+          }
+          if (msg.result) {
+            results[msg.id] = msg.result;
+          }
+          state.completed++;
+          if (state.completed === items.length) {
+            state.settled = true;
+            resolve();
+          } else {
+            dispatchNext(worker);
+          }
+        });
+        worker.on("error", fail);
+        dispatchNext(worker);
+      };
 
-      worker.on("error", fail);
-      dispatchNext();
-    }
-  });
+      for (let i = 0; i < poolSize; i++) {
+        const worker = new Worker(WORKER_BOOTSTRAP, {
+          eval: true,
+          workerData: { moduleUrl, options },
+        });
+        workers.push(worker);
+        attachWorker(worker);
+      }
+    });
+  } finally {
+    await Promise.all(workers.map((w) => w.terminate()));
+  }
 
   return results;
 }

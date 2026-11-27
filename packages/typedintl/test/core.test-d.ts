@@ -62,7 +62,7 @@ describe("typedintl core types", () => {
     intl.t("common.nonexistent");
 
     // @ts-expect-error invalid selector key
-    intl.t(($) => $.common.nonexistent);
+    intl.t(($) => $.common.nonexistent); // oxlint-disable-line typescript/no-unsafe-return -- Intentional invalid property access in negative type test
 
     // @ts-expect-error incomplete branch key cannot be translated directly
     intl.t(($) => $.common);

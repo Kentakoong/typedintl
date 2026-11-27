@@ -4,7 +4,7 @@
   "type": "module",
   "scripts": {
     "build": "pnpm -r build",
-    "clean": "rm -rf packages/*/dist packages/*/.tsbuild packages/*/tsconfig.tsbuildinfo *.tsbuildinfo coverage .tmp",
+    "clean": "rm -rf .tsbuild packages/*/dist packages/*/.tsbuild packages/*/.tsbuild-test packages/*/tsconfig*.tsbuildinfo *.tsbuildinfo coverage .tmp",
     "format": "oxfmt --check .",
     "format:fix": "oxfmt --write .",
     "lint": "oxlint .",
@@ -20,12 +20,14 @@
   "devDependencies": {
     "@tsconfig/node24": "^24.0.6",
     "@tsconfig/strictest": "^2.0.9",
+    "@typedintl/shared": "workspace:*",
     "@types/node": "^26.6.10",
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
     "esbuild": "^0.28.2",
     "oxfmt": "^0.80.0",
     "oxlint": "^1.95.0",
+    "oxlint-tsgolint": "^7.0.2008",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "tsdown": "^0.23.7",

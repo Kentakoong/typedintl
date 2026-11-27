@@ -41,7 +41,7 @@ export interface StandardSchemaV1<TInput = unknown, TOutput = TInput> {
     readonly vendor: string;
     readonly validate: (
       value: unknown,
-      options?: { readonly libraryOptions?: Record<string, unknown> | undefined } | undefined,
+      options?: { readonly libraryOptions?: Record<string, unknown> | undefined },
     ) =>
       | { readonly value: TOutput; readonly issues?: undefined }
       | { readonly issues: readonly StandardSchemaIssue[] }

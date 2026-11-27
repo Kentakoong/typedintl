@@ -179,11 +179,12 @@ type MergeEntryValue<Entries, K extends string> =
     ? R
     : unknown;
 
-type Prettify<T> = { [K in keyof T]: T[K] } & {};
+type Prettify<T> = { [K in keyof T]: T[K] };
 
 type BuildICUParams<Entries, Tags extends string> = [Entries] extends [never]
   ? [Tags] extends [never]
-    ? Record<never, never>
+    ? // oxlint-disable-next-line typescript/no-generated-empty-object-type -- Empty parameter map requires keyof = never for HasRequiredParams.
+      Record<never, never>
     : { readonly [T in Tags]: (children: string) => unknown }
   : Prettify<
       {

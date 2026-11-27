@@ -1,3 +1,4 @@
+import { isFn, isObj } from "@typedintl/shared";
 import { createElement, Fragment, type ReactNode } from "react";
 import type { CatalogObject, TranslationFn } from "../../core/index.js";
 import type {
@@ -7,28 +8,48 @@ import type {
 } from "../../seo/index.js";
 import type { LocalizedLinkProps, NextNavigationAdapter } from "./types.js";
 
-export const isExternalHref = (href: string): boolean => /^(?:[a-z][a-z\d+.-]*:|\/\/)/i.test(href);
+const EXTERNAL_HREF_RE = /^(?:[a-z][a-z\d+.-]*:|\/\/)/iu;
+
+export const isExternalHref = (href: string): boolean => EXTERNAL_HREF_RE.test(href);
 
 export const prefixFallback = (href: string, locale?: string): string => {
-  if (!locale || isExternalHref(href) || !href.startsWith("/")) return href;
+  if (
+    locale === undefined ||
+    locale.length === 0 ||
+    isExternalHref(href) ||
+    !href.startsWith("/")
+  ) {
+    return href;
+  }
   return href === "/" ? `/${locale}` : `/${locale}${href}`;
 };
 
-const wrapOut = (v: unknown) => (Array.isArray(v) ? createElement(Fragment, null, ...v) : v);
+function isReactNodeList(v: unknown): v is readonly ReactNode[] {
+  return Array.isArray(v);
+}
+
+const wrapOut = (v: unknown): unknown =>
+  isReactNodeList(v) ? createElement(Fragment, null, ...v) : v;
 
 type UntypedTranslationFn = ((...args: unknown[]) => unknown) & {
   match: (...args: unknown[]) => unknown;
-  scope: (s: string) => UntypedTranslationFn;
+  scope: (s: string) => unknown;
 };
 
 export const wrapT = (
   fn: TranslationFn<CatalogObject, string>,
 ): TranslationFn<CatalogObject, string> => {
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Wrapping overloaded TranslationFn to intercept rich-text arrays
   const raw = fn as unknown as UntypedTranslationFn;
-  return Object.assign((...args: unknown[]) => wrapOut(raw(...args)), raw, {
+  const wrapped = Object.assign((...args: unknown[]) => wrapOut(raw(...args)), raw, {
     match: (...args: unknown[]) => wrapOut(raw.match(...args)),
-    scope: (s: string) => wrapT(raw.scope(s) as unknown as TranslationFn<CatalogObject, string>),
-  }) as unknown as TranslationFn<CatalogObject, string>;
+    scope: (s: string) => {
+      // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Re-wrap scoped TranslationFn overload
+      return wrapT(raw.scope(s) as TranslationFn<CatalogObject, string>);
+    },
+  });
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Preserve overloaded TranslationFn signature after Proxy/assign wrapping
+  return wrapped as unknown as TranslationFn<CatalogObject, string>;
 };
 
 export const isLocalizedRoutes = <
@@ -36,8 +57,7 @@ export const isLocalizedRoutes = <
   TPathnames extends Record<string, PathnameEntry<TLocale>>,
 >(
   v: LocalizedRoutes<TLocale, TPathnames> | DefineLocalizedRoutesConfig<TLocale, TPathnames>,
-): v is LocalizedRoutes<TLocale, TPathnames> =>
-  typeof (v as LocalizedRoutes).withLocale === "function";
+): v is LocalizedRoutes<TLocale, TPathnames> => isObj(v) && isFn(v["withLocale"]);
 
 export function renderBoundLink<
   TLocale extends string,

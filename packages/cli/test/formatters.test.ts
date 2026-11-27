@@ -1,8 +1,24 @@
 import { readFile } from "node:fs/promises";
 import path from "node:path";
+import { isArr, isObj } from "@typedintl/shared";
 import { describe, expect, it } from "vitest";
 import { formatDiagnostics } from "../src/formatters.js";
 import type { CheckResult } from "../src/types.js";
+
+function expectObj(val: unknown): Record<string, unknown> {
+  if (!isObj(val)) throw new Error("Expected object");
+  return val;
+}
+
+function expectArr(val: unknown): readonly unknown[] {
+  if (!isArr(val)) throw new Error("Expected array");
+  return val;
+}
+
+function parseJson(raw: string): Record<string, unknown> {
+  const parsed: unknown = JSON.parse(raw);
+  return expectObj(parsed);
+}
 
 const SAMPLE_RESULT: CheckResult = {
   diagnostics: [
@@ -46,9 +62,9 @@ describe("DiagnosticFormatter (pretty, json, github, sarif)", () => {
   });
 
   it("renders valid JSON format", () => {
-    const parsed = JSON.parse(formatDiagnostics(SAMPLE_RESULT, "json")) as CheckResult;
-    expect(parsed.errors).toBe(1);
-    expect(parsed.diagnostics).toHaveLength(2);
+    const parsed = parseJson(formatDiagnostics(SAMPLE_RESULT, "json"));
+    expect(parsed["errors"]).toBe(1);
+    expect(expectArr(parsed["diagnostics"])).toHaveLength(2);
   });
 
   it("renders GitHub workflow commands", () => {
@@ -62,27 +78,21 @@ describe("DiagnosticFormatter (pretty, json, github, sarif)", () => {
   });
 
   it("renders valid SARIF 2.1.0 output", () => {
-    const sarif = JSON.parse(formatDiagnostics(SAMPLE_RESULT, "sarif")) as {
-      version: string;
-      runs: Array<{
-        tool: { driver: { name: string; rules: Array<{ id: string }> } };
-        results: Array<{
-          ruleId: string;
-          level: string;
-          locations: Array<{ physicalLocation: { artifactLocation: { uri: string } } }>;
-        }>;
-      }>;
-    };
-    expect(sarif.version).toBe("2.1.0");
-    expect(sarif.runs[0]!.tool.driver.name).toBe("@typedintl/cli");
-    expect(sarif.runs[0]!.tool.driver.rules.map((r) => r.id)).toEqual([
+    const sarif = parseJson(formatDiagnostics(SAMPLE_RESULT, "sarif"));
+    expect(sarif["version"]).toBe("2.1.0");
+    const run = expectObj(expectArr(sarif["runs"])[0]);
+    const driver = expectObj(expectObj(run["tool"])["driver"]);
+    expect(driver["name"]).toBe("@typedintl/cli");
+    expect(expectArr(driver["rules"]).map((r) => expectObj(r)["id"])).toEqual([
       "missing-key",
       "hardcoded-text",
     ]);
-    expect(sarif.runs[0]!.results[0]!.level).toBe("error");
-    expect(sarif.runs[0]!.results[0]!.locations[0]!.physicalLocation.artifactLocation.uri).toBe(
-      "locales/fr.json",
-    );
+    const firstResult = expectObj(expectArr(run["results"])[0]);
+    expect(firstResult["level"]).toBe("error");
+    const firstLoc = expectObj(expectArr(firstResult["locations"])[0]);
+    const physLoc = expectObj(firstLoc["physicalLocation"]);
+    const artifactLoc = expectObj(physLoc["artifactLocation"]);
+    expect(artifactLoc["uri"]).toBe("locales/fr.json");
   });
 
   it("ships a valid composite GitHub action.yml using --format github", async () => {

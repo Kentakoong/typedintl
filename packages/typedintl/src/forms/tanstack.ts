@@ -1,4 +1,4 @@
-import { isObj, remapPath, str } from "@typedintl/shared";
+import { isObj, isSafeKey, remapPath, str } from "@typedintl/shared";
 import type {
   ApiErrorPayload,
   ApplyApiErrorsOptions,
@@ -10,19 +10,19 @@ import type {
 
 const toVal = (x: Record<string, unknown>, root?: boolean): unknown => {
   const m = str(x["message"]);
-  if ((x["translated"] || x["bracketPath"]) && m !== undefined) {
+  if ((x["translated"] === true || x["bracketPath"] !== undefined) && m !== undefined) {
     return { message: m, translated: true };
   }
   const c = str(x["code"]);
-  return root
-    ? c
-      ? isObj(x["params"])
-        ? { code: c, params: x["params"] }
-        : { code: c }
-      : m
-    : c || (x["kind"] && x["type"])
-      ? x
-      : (m ?? x);
+  if (root === true) {
+    if (c !== undefined && c.length > 0) {
+      return isObj(x["params"]) ? { code: c, params: x["params"] } : { code: c };
+    }
+    return m;
+  }
+  return (c !== undefined && c.length > 0) || (x["kind"] !== undefined && x["type"] !== undefined)
+    ? x
+    : (m ?? x);
 };
 
 export function extractPayload(
@@ -33,16 +33,26 @@ export function extractPayload(
   const fields: Record<string, unknown> = {};
   const flds = p.fields ?? p.issues;
   const put = (raw: unknown, v: unknown) => {
-    const k = remapPath(raw as string, style, opts?.fieldMap);
-    if (k && v !== undefined) fields[k] = v;
+    const k = remapPath(raw, style, opts?.fieldMap);
+    if (k.length > 0 && v !== undefined) fields[k] = v;
   };
   if (Array.isArray(flds)) {
-    for (const f of flds) if (isObj(f)) put(f["path"] ?? f["bracketPath"], toVal(f));
+    for (const f of flds) {
+      if (isObj(f)) put(f["path"] ?? f["bracketPath"], toVal(f));
+    }
   } else if (isObj(flds)) {
-    for (const k in flds) put(k, flds[k]);
+    for (const k of Object.keys(flds)) {
+      if (isSafeKey(k)) put(k, flds[k]);
+    }
   }
-  const form = p.form ?? toVal(p as Record<string, unknown>, true);
-  return form !== undefined ? { form, fields } : { fields };
+  const rootRecord: Record<string, unknown> = {
+    code: p.code,
+    params: p.params,
+    message: p.message,
+    translated: p.translated,
+  };
+  const form = p.form ?? toVal(rootRecord, true);
+  return form === undefined ? { fields } : { form, fields };
 }
 
 /** Convert an API error payload into a TanStack Start `createServerValidate` error map. */

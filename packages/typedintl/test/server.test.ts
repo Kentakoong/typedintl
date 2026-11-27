@@ -12,7 +12,16 @@ import {
   runWithLocale,
 } from "../src/server/index.js";
 
-const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+const delay = (ms: number): Promise<void> =>
+  new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
+
+function pickAtMod(items: readonly string[], idx: number): string {
+  const item = items[idx % items.length];
+  if (item === undefined) throw new Error("Expected non-empty locale pool");
+  return item;
+}
 
 describe("typedintl/server", () => {
   describe("canonicalizeLocale & isValidLocale", () => {
@@ -226,7 +235,7 @@ describe("typedintl/server", () => {
 
       const results = await Promise.all(
         Array.from({ length: 100 }, (_, i) => {
-          const expected = locales[i % locales.length]!;
+          const expected = pickAtMod(locales, i);
           const waitA = ((i * 7) % 13) + 1;
           const waitB = ((i * 11) % 9) + 1;
 
@@ -286,7 +295,7 @@ describe("typedintl/server", () => {
 
       const responses = await Promise.all(
         Array.from({ length: 100 }, async (_, i) => {
-          const expected = pool[i % pool.length]!;
+          const expected = pickAtMod(pool, i);
           const req = new Request(`https://example.com/${expected}/page-${i}`);
           const res = await withLocale(req, async (_r, loc) => {
             await delay((i % 7) + 1);

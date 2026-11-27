@@ -1,4 +1,5 @@
 import { parseArgs } from "node:util";
+import { isObj } from "@typedintl/shared";
 import { checkProject } from "./checker.js";
 import { loadCliConfig, type CliConfigInput } from "./config.js";
 import { formatDiagnostics } from "./formatters.js";
@@ -6,8 +7,7 @@ import { migrateCatalogs, type MigrateSource, type MigrateTarget } from "./migra
 import { createDiskSourceProvider } from "./source-provider.js";
 import { exportCatalog, importCatalog, type TmsFormat } from "./tms.js";
 import type { DiagnosticFormat, SourceProvider } from "./types.js";
-
-export const TYPEDINTL_CLI_VERSION = "0.0.0" as const;
+import { TYPEDINTL_CLI_VERSION } from "./version.js";
 
 export interface CliIo {
   readonly stdout: (msg: string) => void;
@@ -28,6 +28,8 @@ Global options:
   -h, --help      Print help
 `;
 
+const TRAILING_SLASHES_RE = /\/+$/u;
+
 function isDiagnosticFormat(v: string | undefined): v is DiagnosticFormat {
   return v === "pretty" || v === "json" || v === "github" || v === "sarif";
 }
@@ -44,14 +46,25 @@ function isTmsFormat(v: string | undefined): v is TmsFormat {
   return v === "json" || v === "po" || v === "xliff";
 }
 
-/** Execute the `@typedintl/cli` command dispatcher and return an exit code. */
-export async function runCli(
-  argv: readonly string[],
-  io: CliIo = {
-    stdout: (m) => console.log(m),
-    stderr: (m) => console.error(m),
+function parseJsonObject(raw: string, label: string): Record<string, unknown> {
+  const parsed: unknown = JSON.parse(raw);
+  if (!isObj(parsed)) {
+    throw new Error(`Expected JSON object in ${label}`);
+  }
+  return parsed;
+}
+
+const DEFAULT_IO: CliIo = {
+  stdout: (m) => {
+    console.log(m);
   },
-): Promise<number> {
+  stderr: (m) => {
+    console.error(m);
+  },
+};
+
+/** Execute the `@typedintl/cli` command dispatcher and return an exit code. */
+export async function runCli(argv: readonly string[], io: CliIo = DEFAULT_IO): Promise<number> {
   if (argv.includes("--version") || argv.includes("-v")) {
     io.stdout(TYPEDINTL_CLI_VERSION);
     return 0;
@@ -86,7 +99,7 @@ export async function runCli(
 
       const format = values.format;
       if (!isDiagnosticFormat(format)) {
-        io.stderr(`Invalid format "${format}". Expected: pretty | json | github | sarif.`);
+        io.stderr(`Invalid format "${format ?? ""}". Expected: pretty | json | github | sarif.`);
         return 2;
       }
 
@@ -94,14 +107,16 @@ export async function runCli(
       const loaded = await loadCliConfig(sources, values.config);
       const merged: CliConfigInput = {
         ...loaded,
-        ...(values["default-locale"] ? { defaultLocale: values["default-locale"] } : {}),
+        ...(values["default-locale"] === undefined
+          ? {}
+          : { defaultLocale: values["default-locale"] }),
         ...(values["fail-on-warnings"] ? { failOnWarnings: true } : {}),
         ...(values["no-workers"] ? { workers: false } : {}),
       };
 
       const result = await checkProject(sources, merged);
       const rendered = formatDiagnostics(result, format);
-      if (rendered) io.stdout(rendered);
+      if (rendered.length > 0) io.stdout(rendered);
       return result.passed ? 0 : 1;
     }
 
@@ -130,9 +145,15 @@ export async function runCli(
       }
 
       const sources = getProvider(values.cwd);
-      const inputPatterns = values.in
-        ? [values.in.endsWith(".json") ? values.in : `${values.in.replace(/\/+$/, "")}/**/*.json`]
-        : undefined;
+      const inVal = values.in;
+      const inputPatterns =
+        inVal !== undefined && inVal.length > 0
+          ? [
+              inVal.endsWith(".json")
+                ? inVal
+                : `${inVal.replace(TRAILING_SLASHES_RE, "")}/**/*.json`,
+            ]
+          : undefined;
 
       const result = await migrateCatalogs(
         {
@@ -173,26 +194,27 @@ export async function runCli(
         io.stderr('Invalid --format. Expected: "json" | "po" | "xliff".');
         return 2;
       }
-      if (!values.in) {
+      if (values.in === undefined || values.in.length === 0) {
         io.stderr("Missing required --in <file> argument.");
         return 2;
       }
 
       const sources = getProvider(values.cwd);
-      const messages = JSON.parse(await sources.readFile(values.in)) as Record<string, unknown>;
-      const sourceMessages = values.source
-        ? (JSON.parse(await sources.readFile(values.source)) as Record<string, unknown>)
-        : undefined;
+      const messages = parseJsonObject(await sources.readFile(values.in), values.in);
+      const sourceMessages =
+        values.source !== undefined && values.source.length > 0
+          ? parseJsonObject(await sources.readFile(values.source), values.source)
+          : undefined;
 
       const exported = exportCatalog({
-        locale: values.locale,
+        locale: values.locale ?? "en",
         defaultLocale: values["default-locale"],
         messages,
         sourceMessages,
         format: values.format,
       });
 
-      if (values.out) {
+      if (values.out !== undefined && values.out.length > 0) {
         await sources.writeFile(values.out, exported);
       } else {
         io.stdout(exported);
@@ -217,7 +239,7 @@ export async function runCli(
         io.stderr('Invalid --format. Expected: "json" | "po" | "xliff".');
         return 2;
       }
-      if (!values.in) {
+      if (values.in === undefined || values.in.length === 0) {
         io.stderr("Missing required --in <file> argument.");
         return 2;
       }
@@ -227,7 +249,7 @@ export async function runCli(
       const imported = importCatalog(content, values.format, { unflatten: !values.flat });
       const output = `${JSON.stringify(imported.messages, null, 2)}\n`;
 
-      if (values.out) {
+      if (values.out !== undefined && values.out.length > 0) {
         await sources.writeFile(values.out, output);
       } else {
         io.stdout(output);
@@ -235,7 +257,7 @@ export async function runCli(
       return 0;
     }
 
-    io.stderr(`Unknown command "${command}". Run "typedintl --help" for usage.`);
+    io.stderr(`Unknown command "${String(command)}". Run "typedintl --help" for usage.`);
     return 2;
   } catch (err) {
     io.stderr(err instanceof Error ? err.message : String(err));

@@ -22,7 +22,7 @@ export interface NormalizedError {
 
 export interface ErrorWireAdapter<TInput = unknown> {
   readonly name?: string | undefined;
-  parse(rawError: TInput): NormalizedError | undefined;
+  parse(this: void, rawError: TInput): NormalizedError | undefined;
 }
 
 export type ParamFormatterFn = (

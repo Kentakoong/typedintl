@@ -6,7 +6,8 @@ export {
   type LocaleCatalog,
 } from "./catalog.js";
 export { checkProject } from "./checker.js";
-export { runCli, TYPEDINTL_CLI_VERSION, type CliIo } from "./cli.js";
+export { runCli, type CliIo } from "./cli.js";
+export { TYPEDINTL_CLI_VERSION } from "./version.js";
 export {
   CliConfigSchema,
   getRuleSeverity,

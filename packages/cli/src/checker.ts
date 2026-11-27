@@ -1,14 +1,15 @@
 import { ICUSyntaxError, parseICU, type IRPart } from "typedintl/syntax/icu";
 import { loadCatalogs, type CatalogLeaf, type LocaleCatalog } from "./catalog.js";
 import { getRuleSeverity, parseCliConfig, type CliConfig, type CliConfigInput } from "./config.js";
-import { compileGlobs, matchesAnyGlob } from "./source-provider.js";
 import { scanSourceFiles, type ExtractedKeyRef } from "./scanner.js";
+import { compileGlobs, matchesAnyGlob } from "./source-provider.js";
 import type { CheckResult, CheckRuleId, Diagnostic, SourceProvider } from "./types.js";
 
-const SIMPLE_PLACEHOLDER_RE = /\{\s*([a-zA-Z0-9_]+)\s*\}/g;
-const I18NEXT_PLACEHOLDER_RE = /\{\{\s*([a-zA-Z0-9_.-]+)\s*\}\}/g;
-const TAG_RE = /<\/?([A-Za-z_][\w-]*)\s*\/?>/g;
-const I18NEXT_PLURAL_SUFFIX_RE = /^(.+)_(zero|one|two|few|many|other)$/;
+const SIMPLE_PLACEHOLDER_RE = /\{\s*([a-zA-Z0-9_]+)\s*\}/gu;
+const I18NEXT_PLACEHOLDER_RE = /\{\{\s*([a-zA-Z0-9_.-]+)\s*\}\}/gu;
+const TAG_RE = /<\/?([A-Za-z_][\w-]*)\s*\/?>/gu;
+const I18NEXT_PLURAL_SUFFIX_RE = /^(.+)_(zero|one|two|few|many|other)$/u;
+const TAG_TRIM_RE = /^missing '|unexpected '|'$/gu;
 
 interface ParsedMessageMeta {
   readonly params: ReadonlySet<string>;
@@ -50,11 +51,11 @@ function extractSimpleOrI18nextMeta(
   const tags = new Set<string>();
   const re = syntax === "i18next" ? I18NEXT_PLACEHOLDER_RE : SIMPLE_PLACEHOLDER_RE;
   for (const m of value.matchAll(re)) {
-    if (m[1]) params.add(m[1]);
+    if (m[1] !== undefined && m[1].length > 0) params.add(m[1]);
   }
   if (syntax === "simple") {
     for (const m of value.matchAll(TAG_RE)) {
-      if (m[1]) tags.add(m[1]);
+      if (m[1] !== undefined && m[1].length > 0) tags.add(m[1]);
     }
   }
   return { params, tags, pluralCases: [] };
@@ -216,7 +217,8 @@ export async function checkProject(
   if (baseCatalog) {
     for (const locale of locales) {
       if (locale === config.defaultLocale) continue;
-      const target = catalogs.get(locale)!;
+      const target = catalogs.get(locale);
+      if (!target) continue;
       const targetFile = target.files[0];
 
       for (const [key, baseLeaf] of baseCatalog.leaves) {
@@ -225,7 +227,7 @@ export async function checkProject(
             locale,
             key,
             file: targetFile ?? baseLeaf.file,
-            ...(targetFile ? {} : { line: baseLeaf.line, column: baseLeaf.column }),
+            ...(targetFile === undefined ? { line: baseLeaf.line, column: baseLeaf.column } : {}),
             message: `Missing key "${key}" in locale "${locale}" (present in "${config.defaultLocale}").`,
           });
         }
@@ -308,7 +310,8 @@ export async function checkProject(
 
       for (const [value, entries] of valueGroups) {
         if (entries.length < 2) continue;
-        const first = entries[0]!;
+        const first = entries[0];
+        if (!first) continue;
         const others = entries
           .slice(1)
           .map((e) => `"${e.key}"`)
@@ -340,7 +343,8 @@ export async function checkProject(
   const parsedByLocale = new Map<string, Map<string, ParsedMessageMeta>>();
 
   for (const locale of locales) {
-    const catalog = catalogs.get(locale)!;
+    const catalog = catalogs.get(locale);
+    if (!catalog) continue;
     const localeMeta = new Map<string, ParsedMessageMeta>();
     parsedByLocale.set(locale, localeMeta);
 
@@ -403,9 +407,9 @@ export async function checkProject(
         localeMeta.set(key, extractSimpleOrI18nextMeta(leaf.value, config.syntax));
         if (config.syntax === "i18next") {
           const m = I18NEXT_PLURAL_SUFFIX_RE.exec(key);
-          if (m) {
-            const baseKey = m[1]!;
-            const cat = m[2]!;
+          const baseKey = m?.[1];
+          const cat = m?.[2];
+          if (baseKey !== undefined && cat !== undefined) {
             let group = i18nextPluralGroups.get(baseKey);
             if (!group) {
               group = { categories: new Set(), firstLeaf: leaf };
@@ -445,8 +449,9 @@ export async function checkProject(
   if (baseCatalog && baseMeta) {
     for (const locale of locales) {
       if (locale === config.defaultLocale) continue;
-      const targetCatalog = catalogs.get(locale)!;
-      const targetMeta = parsedByLocale.get(locale)!;
+      const targetCatalog = catalogs.get(locale);
+      const targetMeta = parsedByLocale.get(locale);
+      if (!targetCatalog || !targetMeta) continue;
 
       for (const [key, expected] of baseMeta) {
         const actual = targetMeta.get(key);
@@ -462,7 +467,7 @@ export async function checkProject(
         if (!setsEqual(expected.tags, actual.tags)) {
           for (const d of formatDiff(expected.tags, actual.tags)) {
             diffs.push(
-              `tag <${d.replace(/^missing '|unexpected '|'$/g, "")}> (${d.startsWith("missing") ? "missing" : "unexpected"})`,
+              `tag <${d.replaceAll(TAG_TRIM_RE, "")}> (${d.startsWith("missing") ? "missing" : "unexpected"})`,
             );
           }
         }

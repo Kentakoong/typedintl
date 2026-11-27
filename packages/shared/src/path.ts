@@ -16,17 +16,21 @@ export type FieldMap =
   | Readonly<Record<string, string | FieldPath>>
   | ((dotPath: string, bracketPath: string) => string | FieldPath | undefined);
 
+const DIGITS_RE = /^\d+$/u;
+const PATH_SPLIT_RE = /[.[\]]/u;
+
 /** Parse a dot/bracket path string or Standard Schema path array into canonical segments. */
-export function parseFieldPath(path: FieldPathInput): (string | number)[] {
+export function parseFieldPath(path: unknown): (string | number)[] {
+  if (path == null) return [];
+  const rawItems: readonly unknown[] =
+    typeof path === "string" ? path.split(PATH_SPLIT_RE) : Array.isArray(path) ? path : [];
   const out: (string | number)[] = [];
-  for (const item of Array.isArray(path)
-    ? path
-    : typeof path === "string"
-      ? path.split(/[.[\]]/)
-      : []) {
-    const s = isObj(item) ? own<PropertyKey>(item, "key") : item;
-    if ((typeof s === "number" || typeof s === "string") && s !== "" && isSafeKey(String(s))) {
-      out.push(/^\d+$/.test(String(s)) ? +s : s);
+  for (const item of rawItems) {
+    const s = isObj(item) ? own(item, "key") : item;
+    if (typeof s === "number" && isSafeKey(s)) {
+      out.push(s);
+    } else if (typeof s === "string" && s.length > 0 && isSafeKey(s)) {
+      out.push(DIGITS_RE.test(s) ? Number(s) : s);
     }
   }
   return out;
@@ -35,7 +39,7 @@ export function parseFieldPath(path: FieldPathInput): (string | number)[] {
 export const toDotPath = (path: FieldPath): string => path.join(".");
 
 export const toBracketPath = (path: FieldPath): string =>
-  path.join(".").replace(/(^|\.)(\d+)(?=\.|$)/g, "[$2]");
+  path.join(".").replaceAll(/(^|\.)(\d+)(?=\.|$)/gu, "[$2]");
 
 /** Format canonical path segments into `"bracket"` (`items[0].email`) or `"dot"` (`items.0.email`). */
 export const formatPath = (
@@ -46,14 +50,19 @@ export const formatPath = (
   return style === "dot" ? toDotPath(p) : toBracketPath(p);
 };
 
-export function remapPath(raw: FieldPathInput, style: PathStyle, fm?: FieldMap): string {
+function isFieldPathTarget(val: unknown): val is string | FieldPath {
+  return typeof val === "string" || Array.isArray(val);
+}
+
+export function remapPath(raw: unknown, style: PathStyle, fm?: FieldMap): string {
   const p = parseFieldPath(raw);
   const dot = toDotPath(p);
   const brk = toBracketPath(p);
   const hit =
-    fm &&
-    (typeof fm === "function"
-      ? fm(dot, brk)
-      : (own<string | FieldPath>(fm, brk) ?? own<string | FieldPath>(fm, dot)));
-  return hit !== undefined ? formatPath(hit, style) : style === "dot" ? dot : brk;
+    fm === undefined
+      ? undefined
+      : typeof fm === "function"
+        ? fm(dot, brk)
+        : (own(fm, brk) ?? own(fm, dot));
+  return isFieldPathTarget(hit) ? formatPath(hit, style) : style === "dot" ? dot : brk;
 }

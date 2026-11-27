@@ -9,6 +9,6 @@ export default defineConfig({
   clean: true,
   fixedExtension: false,
   deps: {
-    neverBundle: ["quick-lru", "dset", "es-toolkit", /^es-toolkit\//],
+    neverBundle: ["quick-lru", "dset", "es-toolkit", /^es-toolkit\//u],
   },
 });

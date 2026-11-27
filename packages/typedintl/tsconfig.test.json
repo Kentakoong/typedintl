@@ -1,0 +1,13 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "composite": true,
+    "noEmit": false,
+    "emitDeclarationOnly": true,
+    "jsx": "react-jsx",
+    "rootDir": "test",
+    "outDir": "./.tsbuild-test"
+  },
+  "references": [{ "path": "../shared" }, { "path": "." }, { "path": "../cli" }],
+  "include": ["test/**/*"]
+}

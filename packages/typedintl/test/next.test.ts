@@ -2,12 +2,42 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { resolve } from "node:path";
 import { build } from "esbuild";
 import { createElement } from "react";
+import type * as ReactModule from "react";
 import { renderToString } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import { createIntl } from "../src/core/index.js";
 import * as ClientNext from "../src/providers/next/client.js";
 import * as ServerNext from "../src/providers/next/server.js";
 import { defineLocalizedRoutes } from "../src/seo/index.js";
+
+function firstOutputText(res: {
+  readonly outputFiles?: readonly { readonly text: string }[];
+}): string {
+  return res.outputFiles?.[0]?.text ?? "";
+}
+
+function unloadedEn(): typeof en {
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Deliberate unloaded slot to exercise lazy load()
+  return undefined as unknown as typeof en;
+}
+
+function unloadedFr(): typeof fr {
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Deliberate unloaded slot to exercise lazy load()
+  return undefined as unknown as typeof fr;
+}
+
+function wrapRequestCache<T extends (...args: unknown[]) => unknown>(
+  requestScope: AsyncLocalStorage<Map<unknown, unknown>>,
+  fn: T,
+): T {
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Matches React.cache generic wrapper signature in test mock
+  return ((...args: unknown[]) => {
+    const store = requestScope.getStore();
+    if (!store) return fn(...args);
+    if (!store.has(fn)) store.set(fn, fn(...args));
+    return store.get(fn);
+  }) as T;
+}
 
 const en = {
   home: { title: "Home", rich: "Welcome <b>home</b>" },
@@ -32,9 +62,13 @@ const routesConfig = {
 
 const CustomLink = (props: Record<string, unknown>) =>
   createElement("a", {
-    href: props["href"] as string,
+    href: typeof props["href"] === "string" ? props["href"] : "",
     "data-prefetch": String(props["prefetch"]),
   });
+
+function pickCatalog(locale: "en" | "fr"): typeof en | typeof fr {
+  return locale === "fr" ? fr : en;
+}
 
 describe("typedintl/providers/next", () => {
   describe("RSC / Client bundle isolation & conditional export parity", () => {
@@ -59,8 +93,8 @@ describe("typedintl/providers/next", () => {
         }),
       ]);
 
-      const clientCode = clientRes.outputFiles[0]?.text ?? "";
-      const serverCode = serverRes.outputFiles[0]?.text ?? "";
+      const clientCode = firstOutputText(clientRes);
+      const serverCode = firstOutputText(serverRes);
 
       expect(clientCode).not.toContain("async_hooks");
       expect(clientCode).not.toContain("AsyncLocalStorage");
@@ -131,12 +165,14 @@ describe("typedintl/providers/next", () => {
     });
 
     it("supports async resolveLocale (next/root-params style) and lazy catalog loading", async () => {
-      const load = vi.fn(async (locale: "en" | "fr") => (locale === "fr" ? fr : en));
+      const load = vi.fn<(locale: "en" | "fr") => Promise<typeof en | typeof fr>>((locale) =>
+        Promise.resolve(pickCatalog(locale)),
+      );
       const { getTranslations, getLocale } = ServerNext.createNextIntl({
         defaultLocale: "en",
-        locales: { en, fr: undefined as unknown as typeof fr },
+        locales: { en, fr: unloadedFr() },
         load,
-        resolveLocale: async () => "fr",
+        resolveLocale: () => Promise.resolve("fr"),
       });
 
       expect(await getLocale()).toBe("fr");
@@ -164,25 +200,21 @@ describe("typedintl/providers/next", () => {
       const requestScope = new AsyncLocalStorage<Map<unknown, unknown>>();
       vi.resetModules();
       vi.doMock("react", async () => {
-        const actual = await vi.importActual<typeof import("react")>("react");
+        const actual = await vi.importActual<typeof ReactModule>("react");
         return {
           ...actual,
-          cache: <T extends (...args: unknown[]) => unknown>(fn: T): T => {
-            return ((...args: unknown[]) => {
-              const store = requestScope.getStore();
-              if (!store) return fn(...args);
-              if (!store.has(fn)) store.set(fn, fn(...args));
-              return store.get(fn);
-            }) as T;
-          },
+          cache: <T extends (...args: unknown[]) => unknown>(fn: T): T =>
+            wrapRequestCache(requestScope, fn),
         };
       });
 
       const MockedServerNext = await import("../src/providers/next/server.js");
-      const load = vi.fn(async (locale: "en" | "fr") => (locale === "fr" ? fr : en));
+      const load = vi.fn<(locale: "en" | "fr") => Promise<typeof en | typeof fr>>((locale) =>
+        Promise.resolve(pickCatalog(locale)),
+      );
       const { setRequestLocale, getTranslations, getLocale } = MockedServerNext.createNextIntl({
         defaultLocale: "en",
-        locales: { en: undefined as unknown as typeof en, fr: undefined as unknown as typeof fr },
+        locales: { en: unloadedEn(), fr: unloadedFr() },
         load,
       });
 
@@ -190,7 +222,9 @@ describe("typedintl/providers/next", () => {
         (["en", "fr", "en", "fr"] as const).map((loc, idx) =>
           requestScope.run(new Map(), async () => {
             setRequestLocale(loc);
-            await new Promise((r) => setTimeout(r, (4 - idx) * 2));
+            await new Promise<void>((r) => {
+              setTimeout(r, (4 - idx) * 2);
+            });
             const active = await getLocale();
             const t1 = await getTranslations("home");
             const t2 = await getTranslations("nav");
@@ -241,12 +275,12 @@ describe("typedintl/providers/next", () => {
     });
 
     it("delegates to custom Next Link / usePathname / useRouter and switches locale on router navigation", async () => {
-      const push = vi.fn();
-      const replace = vi.fn();
-      const prefetch = vi.fn();
-      const back = vi.fn();
-      const forward = vi.fn();
-      const refresh = vi.fn();
+      const push = vi.fn<(...args: unknown[]) => void>();
+      const replace = vi.fn<(...args: unknown[]) => void>();
+      const prefetch = vi.fn<(...args: unknown[]) => void>();
+      const back = vi.fn<() => void>();
+      const forward = vi.fn<() => void>();
+      const refresh = vi.fn<() => void>();
 
       const nextIntl = ClientNext.createNextIntl({
         defaultLocale: "en",

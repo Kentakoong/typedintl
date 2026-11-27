@@ -28,6 +28,7 @@ const en = {
 describe("typedintl/errors type-level guards", () => {
   it("passes VerifyErrorMessages when all backend codes and placeholders match", () => {
     type ValidBackend = {
+      // oxlint-disable-next-line typescript/no-generated-empty-object-type -- Tests zero-param error code contract
       "auth.invalid_token": Record<never, never>;
       "auth.rate_limited": { readonly seconds: number };
       "billing.out_of_credit": { readonly balance: number; readonly cost: number };
@@ -50,7 +51,9 @@ describe("typedintl/errors type-level guards", () => {
 
   it("fails VerifyErrorMessages when a backend error code is missing a translation", () => {
     type MissingCodeBackend = {
+      // oxlint-disable-next-line typescript/no-generated-empty-object-type -- Tests zero-param error code contract
       "auth.invalid_token": Record<never, never>;
+      // oxlint-disable-next-line typescript/no-generated-empty-object-type -- Tests zero-param error code contract
       "auth.non_existent": Record<never, never>;
     };
 

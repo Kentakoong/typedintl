@@ -1,4 +1,4 @@
-import { isObj, parseFieldPath, type FieldPath } from "@typedintl/shared";
+import { isObj, parseFieldPath, str } from "@typedintl/shared";
 import type { ErrorWireAdapter, NormalizedFieldError } from "../types.js";
 
 const ISSUE_META_SKIP = new Set(["path", "code", "type", "kind", "message", "input"]);
@@ -11,17 +11,12 @@ function parseIssues(issues: readonly unknown[]): NormalizedFieldError[] {
     for (const k of Object.keys(item)) {
       if (!ISSUE_META_SKIP.has(k) && item[k] !== undefined) params[k] = item[k];
     }
-    const code =
-      typeof item["code"] === "string"
-        ? item["code"]
-        : typeof item["type"] === "string"
-          ? item["type"]
-          : undefined;
+    const code = str(item["code"]) ?? str(item["type"]);
     out.push({
-      path: parseFieldPath(item["path"] as FieldPath),
+      path: parseFieldPath(item["path"]),
       code,
-      message: typeof item["message"] === "string" ? item["message"] : undefined,
-      params: Object.keys(params).length ? params : undefined,
+      message: str(item["message"]),
+      params: Object.keys(params).length > 0 ? params : undefined,
     });
   }
   return out;
@@ -40,7 +35,7 @@ function parseFlattenedZodError(zodErr: Record<string, unknown>): NormalizedFiel
       }
     }
   }
-  if (!out.length && Array.isArray(zodErr["formErrors"])) {
+  if (out.length === 0 && Array.isArray(zodErr["formErrors"])) {
     for (const m of zodErr["formErrors"]) {
       if (typeof m === "string") out.push({ path: [], message: m });
     }
@@ -53,10 +48,11 @@ export const trpcZodAdapter: ErrorWireAdapter = {
   name: "trpcZod",
   parse(raw) {
     if (!isObj(raw)) return undefined;
+    const shape = isObj(raw["shape"]) ? raw["shape"] : undefined;
     const data = isObj(raw["data"])
       ? raw["data"]
-      : isObj(raw["shape"]) && isObj(raw["shape"]["data"])
-        ? raw["shape"]["data"]
+      : shape && isObj(shape["data"])
+        ? shape["data"]
         : undefined;
     const cause = isObj(raw["cause"]) ? raw["cause"] : undefined;
     const rawIssues = Array.isArray(raw["issues"])
@@ -75,20 +71,22 @@ export const trpcZodAdapter: ErrorWireAdapter = {
       : zodErr
         ? parseFlattenedZodError(zodErr)
         : [];
-    const dataCode = data && typeof data["code"] === "string" ? data["code"] : undefined;
-    const appCode = data && typeof data["appCode"] === "string" ? data["appCode"] : undefined;
+    const dataCode = data ? str(data["code"]) : undefined;
+    const appCode = data ? str(data["appCode"]) : undefined;
     const code =
       appCode ??
-      (fields.length && (!dataCode || dataCode === "BAD_REQUEST") ? "validation.failed" : dataCode);
+      (fields.length > 0 && (dataCode === undefined || dataCode === "BAD_REQUEST")
+        ? "validation.failed"
+        : dataCode);
 
     return {
       code,
       status: data && typeof data["httpStatus"] === "number" ? data["httpStatus"] : undefined,
       params: data && isObj(data["params"]) ? data["params"] : undefined,
-      fields: fields.length ? fields : undefined,
-      serverMessage: typeof raw["message"] === "string" ? raw["message"] : undefined,
-      requestId: data && typeof data["requestId"] === "string" ? data["requestId"] : undefined,
-      supportId: data && typeof data["supportId"] === "string" ? data["supportId"] : undefined,
+      fields: fields.length > 0 ? fields : undefined,
+      serverMessage: str(raw["message"]),
+      requestId: data ? str(data["requestId"]) : undefined,
+      supportId: data ? str(data["supportId"]) : undefined,
     };
   },
 };

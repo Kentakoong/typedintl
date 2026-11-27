@@ -1,0 +1,12 @@
+{
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "composite": true,
+    "noEmit": false,
+    "emitDeclarationOnly": true,
+    "rootDir": "scripts",
+    "outDir": "./.tsbuild"
+  },
+  "include": ["scripts/**/*"],
+  "references": [{ "path": "./packages/shared" }]
+}

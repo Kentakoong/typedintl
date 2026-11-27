@@ -1,17 +1,18 @@
 import {
-  SKELETON_TYPE,
-  TYPE,
+  isDateTimeSkeleton,
+  isNumberSkeleton,
+  isPluralElement,
   parse,
-  type DateTimeSkeleton,
+  TYPE,
+  type ExtendedNumberFormatOptions,
   type LiteralElement,
   type MessageFormatElement,
-  type NumberSkeleton,
 } from "@formatjs/icu-messageformat-parser";
-import { isSafeKey } from "@typedintl/shared";
+import { isObj, isSafeKey } from "@typedintl/shared";
 import type { IRMatch, IRMessage, IRPart } from "./ir.js";
 
 const MAX_DEPTH = 32;
-const SELF_CLOSING_TAG_RE = /^<([A-Za-z_][\w-]*)\s*\/>$/;
+const SELF_CLOSING_TAG_RE = /^<([A-Za-z_][\w-]*)\s*\/>$/u;
 
 /** Structured ICU 1.0 syntax error with source offset, 1-based line, and column. */
 export class ICUSyntaxError extends SyntaxError {
@@ -23,7 +24,7 @@ export class ICUSyntaxError extends SyntaxError {
     let line = 1;
     let column = 1;
     for (let i = 0; i < offset && i < source.length; i++) {
-      if (source.charCodeAt(i) === 10) {
+      if (source.codePointAt(i) === 10) {
         line++;
         column = 1;
       } else {
@@ -52,7 +53,7 @@ function checkBraceLimits(source: string): void {
   let depth = 0;
   let quoted = false;
   for (let i = 0; i < source.length; i++) {
-    const ch = source[i]!;
+    const ch = source[i];
     if (quoted) {
       if (ch === "'") {
         if (source[i + 1] === "'") i++;
@@ -89,49 +90,62 @@ function isUnquotedSelfClosingTag(el: LiteralElement): string | undefined {
   return m[1];
 }
 
+function toNumberFormatOptions(opts: ExtendedNumberFormatOptions): Intl.NumberFormatOptions {
+  const { scale: _scale, ...rest } = opts;
+  return { ...rest };
+}
+
 function convertFormat(
   el: Extract<MessageFormatElement, { type: TYPE.number | TYPE.date | TYPE.time }>,
 ): Extract<IRPart, { type: "format" }> {
-  const kind = el.type === TYPE.number ? "number" : el.type === TYPE.date ? "date" : "time";
-  const style = el.style;
-  if (!style || typeof style === "string") {
+  const { style } = el;
+  if (el.type === TYPE.number) {
+    if (style == null || typeof style === "string") {
+      return { type: "format", name: el.value, kind: "number", style: style ?? undefined };
+    }
+    if (isNumberSkeleton(style)) {
+      const skeletonPercent = style.tokens.some((t) => t.stem === "percent");
+      const skeletonScale =
+        typeof style.parsedOptions.scale === "number" ? style.parsedOptions.scale : 1;
+      return {
+        type: "format",
+        name: el.value,
+        kind: "number",
+        parsedOptions: toNumberFormatOptions(style.parsedOptions),
+        skeletonPercent,
+        skeletonScale,
+      };
+    }
+    return { type: "format", name: el.value, kind: "number" };
+  }
+
+  const kind = el.type === TYPE.date ? "date" : "time";
+  if (style == null || typeof style === "string") {
     return { type: "format", name: el.value, kind, style: style ?? undefined };
   }
-  if (style.type === SKELETON_TYPE.number) {
-    const numSkel = style as NumberSkeleton;
-    const skeletonPercent = numSkel.tokens.some((t) => t.stem === "percent");
-    const skeletonScale =
-      typeof numSkel.parsedOptions.scale === "number" ? numSkel.parsedOptions.scale : 1;
+  if (isDateTimeSkeleton(style)) {
     return {
       type: "format",
       name: el.value,
       kind,
-      parsedOptions: numSkel.parsedOptions as Intl.NumberFormatOptions,
-      skeletonPercent,
-      skeletonScale,
+      style: `::${style.pattern}`,
+      parsedOptions: style.parsedOptions,
     };
   }
-  const dtSkel = style as DateTimeSkeleton;
-  return {
-    type: "format",
-    name: el.value,
-    kind,
-    style: `::${dtSkel.pattern}`,
-    parsedOptions: dtSkel.parsedOptions,
-  };
+  return { type: "format", name: el.value, kind };
 }
 
 function pushPluralLiteral(raw: string, out: IRPart[]): void {
   let buf = "";
   let quoted = false;
   const flush = (): void => {
-    if (buf) {
+    if (buf.length > 0) {
       out.push({ type: "text", value: buf });
       buf = "";
     }
   };
   for (let i = 0; i < raw.length; i++) {
-    const ch = raw[i]!;
+    const ch = raw[i] ?? "";
     if (quoted) {
       if (ch === "'") {
         if (raw[i + 1] === "'") {
@@ -164,6 +178,16 @@ function pushPluralLiteral(raw: string, out: IRPart[]): void {
   flush();
 }
 
+function getErrorOffset(err: unknown): number {
+  if (!isObj(err)) return 0;
+  const loc = err["location"];
+  if (!isObj(loc)) return 0;
+  const start = loc["start"];
+  if (!isObj(start)) return 0;
+  const offset = start["offset"];
+  return typeof offset === "number" ? offset : 0;
+}
+
 /** Parse an ICU MessageFormat 1.0 template using `@formatjs/icu-messageformat-parser`. */
 export function parseICU(source: string): ParseICUResult {
   checkBraceLimits(source);
@@ -177,9 +201,8 @@ export function parseICU(source: string): ParseICUResult {
       captureEscapes: true,
     });
   } catch (err) {
-    const loc = (err as { location?: { start?: { offset?: number } } })?.location?.start?.offset;
     const msg = err instanceof Error ? err.message : String(err);
-    throw new ICUSyntaxError(msg, source, loc ?? 0);
+    throw new ICUSyntaxError(msg, source, getErrorOffset(err));
   }
 
   const params = new Set<string>();
@@ -199,13 +222,13 @@ export function parseICU(source: string): ParseICUResult {
       switch (el.type) {
         case TYPE.literal: {
           const selfTag = isUnquotedSelfClosingTag(el);
-          if (selfTag) {
+          if (selfTag !== undefined) {
             hasMarkup = true;
             tags.add(selfTag);
             out.push({ type: "tag", name: selfTag, selfClosing: true, children: [] });
           } else if (inPlural && (el.rawValue ?? el.value).includes("#")) {
             pushPluralLiteral(el.rawValue ?? el.value, out);
-          } else if (el.value) {
+          } else if (el.value.length > 0) {
             out.push({ type: "text", value: el.value });
           }
           break;
@@ -229,22 +252,18 @@ export function parseICU(source: string): ParseICUResult {
         case TYPE.select:
         case TYPE.plural: {
           params.add(el.value);
-          const childInPlural = el.type === TYPE.plural ? true : inPlural;
+          const plural = isPluralElement(el);
+          const childInPlural = plural ? true : inPlural;
           const cases: Record<string, readonly IRPart[]> = {};
-          for (const key of Object.keys(el.options)) {
+          for (const [key, opt] of Object.entries(el.options)) {
             if (!isSafeKey(key)) continue;
-            cases[key] = convert(el.options[key]!.value, depth + 1, childInPlural);
+            cases[key] = convert(opt.value, depth + 1, childInPlural);
           }
           const matchPart: IRMatch = {
             type: "match",
-            kind:
-              el.type === TYPE.select
-                ? "select"
-                : el.pluralType === "ordinal"
-                  ? "selectordinal"
-                  : "plural",
+            kind: plural ? (el.pluralType === "ordinal" ? "selectordinal" : "plural") : "select",
             name: el.value,
-            offset: el.type === TYPE.plural ? el.offset || undefined : undefined,
+            offset: plural && el.offset !== 0 ? el.offset : undefined,
             cases,
           };
           out.push(matchPart);

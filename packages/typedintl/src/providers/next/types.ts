@@ -19,7 +19,7 @@ export interface NextRouterLike {
 }
 
 export interface NextNavigationAdapter<TLocale extends string = string> {
-  readonly Link?: ComponentType<any> | undefined;
+  readonly Link?: ComponentType<{ readonly href: string } & Record<string, unknown>> | undefined;
   readonly usePathname?: (() => string) | undefined;
   readonly useRouter?: (() => NextRouterLike) | undefined;
   readonly getLocale?: (() => TLocale | undefined) | undefined;

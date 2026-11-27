@@ -1,4 +1,4 @@
-import { isObj, parseFieldPath } from "@typedintl/shared";
+import { isObj, own, parseFieldPath, str } from "@typedintl/shared";
 import type { ErrorWireAdapter, NormalizedFieldError } from "../types.js";
 import { normalizeFields } from "../utils.js";
 
@@ -20,24 +20,28 @@ const RESERVED = new Set([
   "supportId",
 ]);
 
+const ORIGIN_RE = /^[a-z]+:\/\/[^/]+/iu;
+const EDGE_SLASH_RE = /^\/+|\/+$/gu;
+const PREFIX_PATH_RE = /^(?:errors|probs|problems)\//iu;
+
 function mapTypeUri(
   typeUri: string,
   typeMap?: Readonly<Record<string, string>>,
 ): string | undefined {
-  if (!typeUri || typeUri === "about:blank") return undefined;
-  const mapped = typeMap?.[typeUri];
-  if (mapped) return mapped;
+  if (typeUri.length === 0 || typeUri === "about:blank") return undefined;
+  const mapped = str(own(typeMap, typeUri));
+  if (mapped !== undefined && mapped.length > 0) return mapped;
   if (typeUri.startsWith("urn:")) {
     const parts = typeUri.split(":").slice(2).filter(Boolean);
-    return parts.length ? parts.join(".").replace(/-/g, "_") : undefined;
+    return parts.length > 0 ? parts.join(".").replaceAll("-", "_") : undefined;
   }
-  const path = typeUri.replace(/^[a-z]+:\/\/[^/]+/i, "").replace(/^\/+|\/+$/g, "");
+  const path = typeUri.replace(ORIGIN_RE, "").replaceAll(EDGE_SLASH_RE, "");
   const segs = path
-    .replace(/^(?:errors|probs|problems)\//i, "")
+    .replace(PREFIX_PATH_RE, "")
     .split("/")
     .filter(Boolean)
-    .map((s) => s.replace(/-/g, "_"));
-  return segs.length ? segs.join(".") : undefined;
+    .map((s) => s.replaceAll("-", "_"));
+  return segs.length > 0 ? segs.join(".") : undefined;
 }
 
 function parseInvalidParams(raw: unknown): NormalizedFieldError[] | undefined {
@@ -47,18 +51,13 @@ function parseInvalidParams(raw: unknown): NormalizedFieldError[] | undefined {
     if (!isObj(item)) continue;
     const p = item["name"] ?? item["path"] ?? item["field"];
     out.push({
-      path: parseFieldPath(Array.isArray(p) || typeof p === "string" ? p : []),
-      code: typeof item["code"] === "string" ? item["code"] : undefined,
-      message:
-        typeof item["reason"] === "string"
-          ? item["reason"]
-          : typeof item["message"] === "string"
-            ? item["message"]
-            : undefined,
+      path: parseFieldPath(p),
+      code: str(item["code"]),
+      message: str(item["reason"]) ?? str(item["message"]),
       params: isObj(item["params"]) ? item["params"] : undefined,
     });
   }
-  return out.length ? out : undefined;
+  return out.length > 0 ? out : undefined;
 }
 
 /** Create a configurable RFC 9457 (`application/problem+json`) wire adapter. */
@@ -68,12 +67,12 @@ export function createRfc9457Adapter(options: Rfc9457AdapterOptions = {}): Error
     name: "rfc9457",
     parse(raw) {
       if (!isObj(raw)) return undefined;
-      const hasType = typeof raw["type"] === "string";
+      const rawType = str(raw["type"]);
       const hasInvalid = Array.isArray(raw["invalid-params"]);
       const hasProblem =
         typeof raw["status"] === "number" &&
         (typeof raw["title"] === "string" || typeof raw["detail"] === "string");
-      if (!hasType && !hasInvalid && !hasProblem) return undefined;
+      if (rawType === undefined && !hasInvalid && !hasProblem) return undefined;
 
       const ext: Record<string, unknown> = {};
       for (const k of Object.keys(raw)) {
@@ -82,32 +81,18 @@ export function createRfc9457Adapter(options: Rfc9457AdapterOptions = {}): Error
       if (isObj(raw["params"])) Object.assign(ext, raw["params"]);
 
       const code =
-        typeof raw["code"] === "string"
-          ? raw["code"]
-          : hasType
-            ? mapTypeUri(raw["type"] as string, typeMap)
-            : undefined;
+        str(raw["code"]) ?? (rawType === undefined ? undefined : mapTypeUri(rawType, typeMap));
       const fields = parseInvalidParams(raw["invalid-params"] ?? raw["errors"]);
       const resolvedCode = code ?? (fields ? "validation.failed" : undefined);
 
       return {
         code: resolvedCode,
         status: typeof raw["status"] === "number" ? raw["status"] : undefined,
-        params: Object.keys(ext).length ? ext : undefined,
+        params: Object.keys(ext).length > 0 ? ext : undefined,
         fields,
-        serverMessage:
-          typeof raw["detail"] === "string"
-            ? raw["detail"]
-            : typeof raw["title"] === "string"
-              ? raw["title"]
-              : undefined,
-        requestId:
-          typeof raw["requestId"] === "string"
-            ? raw["requestId"]
-            : typeof raw["instance"] === "string"
-              ? raw["instance"]
-              : undefined,
-        supportId: typeof raw["supportId"] === "string" ? raw["supportId"] : undefined,
+        serverMessage: str(raw["detail"]) ?? str(raw["title"]),
+        requestId: str(raw["requestId"]) ?? str(raw["instance"]),
+        supportId: str(raw["supportId"]),
       };
     },
   };

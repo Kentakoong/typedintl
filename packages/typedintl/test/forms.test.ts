@@ -1,6 +1,7 @@
+import { isArr, isObj, own } from "@typedintl/shared";
 import { describe, expect, it, vi } from "vitest";
-import * as z from "zod/v4";
 import * as zm from "zod/mini";
+import * as z from "zod/v4";
 import { createIntl, msg } from "../src/core/index.js";
 import { createErrorResolver, structuredCodeAdapter } from "../src/errors/index.js";
 import {
@@ -23,7 +24,58 @@ import {
   tiError,
   toServerValidateResult,
   typedResolver,
+  type RHFFieldError,
+  type RHFSetErrorFn,
 } from "../src/forms/index.js";
+
+function expectValidationIssues<TIssue>(
+  res:
+    | Promise<{ readonly issues?: readonly TIssue[] | undefined }>
+    | { readonly issues?: readonly TIssue[] | undefined },
+): readonly TIssue[] {
+  if (res instanceof Promise) throw new TypeError("Expected synchronous validation result");
+  expect(res.issues).toBeTruthy();
+  if (!res.issues) throw new Error("Expected validation issues");
+  return res.issues;
+}
+
+function expectSafeParseFailure<TIssue>(
+  res: { success: true } | { success: false; error: { issues: TIssue[] } },
+): readonly TIssue[] {
+  expect(res.success).toBe(false);
+  if (res.success) throw new Error("Expected safeParse failure");
+  return res.error.issues;
+}
+
+function expectRecord(val: unknown): Record<string, unknown> {
+  if (!isObj(val)) throw new Error("Expected object");
+  return val;
+}
+
+function expectArr(val: unknown): readonly unknown[] {
+  if (!isArr(val)) throw new Error("Expected array");
+  return val;
+}
+
+function expectStr(val: unknown): string {
+  if (typeof val !== "string") throw new TypeError("Expected string");
+  return val;
+}
+
+function expectRHFFieldError(val: unknown): RHFFieldError {
+  const obj = expectRecord(val);
+  const typeVal = own(obj, "type");
+  const typesVal = own(obj, "types");
+  return {
+    ...(typeof typeVal === "string" ? { type: typeVal } : {}),
+    message: own(obj, "message"),
+    ...(isObj(typesVal) ? { types: typesVal } : {}),
+  };
+}
+
+function mapApiEmailField(dot: string): string | undefined {
+  return dot === "api.email" ? "email" : undefined;
+}
 
 const en = {
   fields: {
@@ -142,10 +194,9 @@ describe("typedintl/forms Standard Schema, Zod v4, zod/mini, and Valibot mappers
     });
 
     const res = schema["~standard"].validate({ email: "bad", password: "short", qty: 7 });
-    expect("issues" in res && res.issues).toBeTruthy();
-    if (!("issues" in res) || !res.issues) return;
+    const issues = expectValidationIssues(res);
 
-    const mapped = res.issues.map((i) => mapZodV4Issue(i));
+    const mapped = issues.map((i) => mapZodV4Issue(i));
     expect(mapped[0]).toMatchObject({
       code: "validation.invalid_email",
       params: { format: "email" },
@@ -172,14 +223,13 @@ describe("typedintl/forms Standard Schema, Zod v4, zod/mini, and Valibot mappers
     });
 
     const std = miniSchema["~standard"].validate({ email: "nope", name: "a" });
-    expect("issues" in std && std.issues).toBeTruthy();
-    if (!("issues" in std) || !std.issues) return;
+    const stdIssues = expectValidationIssues(std);
 
-    expect(mapStandardIssue(std.issues[0])).toMatchObject({
+    expect(mapStandardIssue(stdIssues[0])).toMatchObject({
       code: "validation.invalid_email",
       params: { format: "email" },
     });
-    expect(mapStandardIssue(std.issues[1])).toMatchObject({
+    expect(mapStandardIssue(stdIssues[1])).toMatchObject({
       code: "validation.too_small",
       params: { minimum: 3, origin: "string" },
     });
@@ -188,21 +238,17 @@ describe("typedintl/forms Standard Schema, Zod v4, zod/mini, and Valibot mappers
       { email: "nope", name: "a" },
       { error: createZodMiniErrorMap() },
     );
-    expect(parsed.success).toBe(false);
-    if (!parsed.success) {
-      expect(parsed.error.issues[0]?.message.startsWith("\u001Eti:")).toBe(true);
-      expect(decodeError(parsed.error.issues[0]?.message)).toMatchObject({
-        code: "validation.invalid_email",
-      });
-    }
+    const miniIssues = expectSafeParseFailure(parsed);
+    expect(miniIssues[0]?.message.startsWith("\u001Eti:")).toBe(true);
+    expect(decodeError(miniIssues[0]?.message)).toMatchObject({
+      code: "validation.invalid_email",
+    });
 
     const intl = createIntl({ defaultLocale: "en", locales: { en, th } });
     const v4Schema = z.object({ name: z.string().min(4) });
     const eager = v4Schema.safeParse({ name: "ab" }, { error: createZodV4ErrorMap({ t: intl.t }) });
-    expect(eager.success).toBe(false);
-    if (!eager.success) {
-      expect(eager.error.issues[0]?.message).toBe("Must be at least 4 characters");
-    }
+    const eagerIssues = expectSafeParseFailure(eager);
+    expect(eagerIssues[0]?.message).toBe("Must be at least 4 characters");
   });
 
   it("maps Valibot v1 BaseIssue and generic Standard Schema issues", () => {
@@ -254,11 +300,10 @@ describe("typedintl/forms TanStack Form & live EN -> TH retranslation", () => {
       email: "bad",
       items: [{ name: "a" }],
     });
-    expect("issues" in validation && validation.issues).toBeTruthy();
-    if (!("issues" in validation) || !validation.issues) return;
+    const issues = expectValidationIssues(validation);
 
-    const rawZodIssue = validation.issues[0]!;
-    const rawMiniMinIssue = validation.issues[1]!;
+    const rawZodIssue = issues[0];
+    const rawMiniMinIssue = issues[1];
     const rawValibotIssue = {
       kind: "validation",
       type: "min_length",
@@ -299,7 +344,7 @@ describe("typedintl/forms TanStack Form & live EN -> TH retranslation", () => {
 
   it("applies API errors to TanStack Form with fieldMap, channel, ResolvedError, and serverValidate", async () => {
     const intl = createIntl({ defaultLocale: "en", locales: { en, th } });
-    const setErrorMap = vi.fn();
+    const setErrorMap = vi.fn<(...args: unknown[]) => void>();
     const form = { setErrorMap };
 
     const payload = {
@@ -333,7 +378,7 @@ describe("typedintl/forms TanStack Form & live EN -> TH retranslation", () => {
       {
         fields: { "api.email": encodeError(tiError<typeof en>("validation.required")) },
       },
-      { fieldMap: (dot) => (dot === "api.email" ? "email" : undefined) },
+      { fieldMap: mapApiEmailField },
     );
     expect(svResult).toEqual({
       fields: { email: encodeError(tiError<typeof en>("validation.required")) },
@@ -392,26 +437,24 @@ describe("typedintl/forms React Hook Form & Conform helpers", () => {
       { criteriaMode: "all" },
     );
     expect(invalid.values).toEqual({});
-    const errs = invalid.errors as {
-      email: { type: string; message: string };
-      password: { type: string; message: string; types: Record<string, string | string[]> };
-      items: Array<{ email: { type: string; message: string } }>;
-    };
+    const errs = expectRecord(invalid.errors);
+    const emailErr = expectRHFFieldError(errs["email"]);
+    const item0 = expectRecord(expectArr(errs["items"])[0]);
+    const itemEmailErr = expectRHFFieldError(item0["email"]);
+    const passwordErr = expectRHFFieldError(errs["password"]);
+    const passwordTypes = expectRecord(passwordErr.types);
 
-    expect(formatFieldError(errs.email, intl.t)).toBe("Invalid email address");
-    expect(formatFieldError(errs.items[0]?.email, intl.t)).toBe("Invalid email address");
-    expect(Object.keys(errs.password.types)).toEqual([
-      "validation.too_small",
-      "auth.password_weak",
-    ]);
-    expect(formatFieldError(errs.password.types["auth.password_weak"] as string, intl.t)).toBe(
+    expect(formatFieldError(emailErr, intl.t)).toBe("Invalid email address");
+    expect(formatFieldError(itemEmailErr, intl.t)).toBe("Invalid email address");
+    expect(Object.keys(passwordTypes)).toEqual(["validation.too_small", "auth.password_weak"]);
+    expect(formatFieldError(expectStr(passwordTypes["auth.password_weak"]), intl.t)).toBe(
       "Password needs entropy >= 50",
     );
 
     await intl.setLocale("th");
-    expect(formatFieldError(errs.email, intl.t)).toBe("รูปแบบอีเมลไม่ถูกต้อง");
-    expect(formatFieldError(errs.items[0]?.email, intl.t)).toBe("รูปแบบอีเมลไม่ถูกต้อง");
-    expect(formatFieldError(errs.password.types["auth.password_weak"] as string, intl.t)).toBe(
+    expect(formatFieldError(emailErr, intl.t)).toBe("รูปแบบอีเมลไม่ถูกต้อง");
+    expect(formatFieldError(itemEmailErr, intl.t)).toBe("รูปแบบอีเมลไม่ถูกต้อง");
+    expect(formatFieldError(expectStr(passwordTypes["auth.password_weak"]), intl.t)).toBe(
       "รหัสผ่านต้องมีความซับซ้อน >= 50",
     );
   });
@@ -419,18 +462,18 @@ describe("typedintl/forms React Hook Form & Conform helpers", () => {
   it("applies single and payload RHF errors with fieldMap and formats Conform errors", async () => {
     const intl = createIntl({ defaultLocale: "en", locales: { en, th } });
     const calls: Array<[string, { type?: string; message?: string }]> = [];
-    const setError = (name: string, err: { type?: string; message?: string }) => {
+    const setError: RHFSetErrorFn = (name: string, err: { type?: string; message?: string }) => {
       calls.push([name, err]);
     };
 
-    applyRHFError(setError as never, "api[0].mail", tiError<typeof en>("validation.required"), {
+    applyRHFError(setError, "api[0].mail", tiError<typeof en>("validation.required"), {
       fieldMap: { "api[0].mail": "items[0].email" },
     });
     expect(calls[0]?.[0]).toBe("items.0.email");
     expect(formatFieldError(calls[0]?.[1], intl.t)).toBe("This field is required");
 
     calls.length = 0;
-    applyApiErrorsRHF(setError as never, {
+    applyApiErrorsRHF(setError, {
       code: "validation.invalid",
       fields: [
         { path: "items[0].email", code: "auth.email_taken", params: { email: "z@y.com" } },

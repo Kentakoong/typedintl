@@ -1,3 +1,4 @@
+import { isFn, isObj, own } from "@typedintl/shared";
 import { describe, expect, it } from "vitest";
 import {
   TYPEDINTL_VERSION,
@@ -17,6 +18,81 @@ function deferred() {
     resolve = r;
   });
   return { promise, resolve };
+}
+
+function invokeFn(fn: unknown, ...args: unknown[]): unknown {
+  if (!isFn(fn)) throw new TypeError("Expected callable translation function");
+  return fn(...args);
+}
+
+function invokePropFn(target: object, prop: string, ...args: unknown[]): unknown {
+  return invokeFn(Reflect.get(target, prop), ...args);
+}
+
+function roundTripGreetingDescriptor(raw: string): {
+  readonly $typedintl: 1;
+  readonly key: "greeting";
+  readonly params: { readonly name: string };
+} {
+  const parsed: unknown = JSON.parse(raw);
+  if (
+    !isObj(parsed) ||
+    parsed["$typedintl"] !== 1 ||
+    parsed["key"] !== "greeting" ||
+    !isObj(parsed["params"]) ||
+    typeof parsed["params"]["name"] !== "string"
+  ) {
+    throw new Error("Expected serialized greeting descriptor");
+  }
+  return {
+    $typedintl: 1,
+    key: "greeting",
+    params: { name: parsed["params"]["name"] },
+  };
+}
+
+function loadAsyncTestCatalog(
+  loadCalls: string[],
+  locale: string,
+  ns: string | undefined,
+  dNs: Promise<Record<string, unknown>>,
+  dFr: Promise<Record<string, unknown>>,
+  dTh: Promise<Record<string, unknown>>,
+): Promise<Record<string, unknown>> {
+  loadCalls.push(`${locale}:${ns ?? ""}`);
+  if (ns === "checkout.cart") return dNs;
+  return locale === "fr" ? dFr : dTh;
+}
+
+function createRetryingLoader() {
+  let attempts = 0;
+  return {
+    getAttempts: () => attempts,
+    load: (): Promise<Record<string, unknown>> => {
+      attempts++;
+      if (attempts === 1) return Promise.reject(new Error("network"));
+      return Promise.resolve({ hi: "Salut" });
+    },
+  };
+}
+
+function missingStringSlot(): string {
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Deliberate missing slot in fallback locale test
+  return undefined as unknown as string;
+}
+
+function resolveCountPluralKey(
+  key: string,
+  _locale: string,
+  params: Record<string, unknown> | undefined,
+  has: (k: string) => boolean,
+): string | undefined {
+  const count = own(params, "count");
+  if (typeof count === "number") {
+    const cand = `${key}_${count === 1 ? "one" : "other"}`;
+    if (has(cand)) return cand;
+  }
+  return undefined;
 }
 
 const en = {
@@ -137,7 +213,7 @@ describe("typedintl core", () => {
     const intl = createIntl({ defaultLocale: "en", locales: { en, th } });
     const d1 = msg("greeting", { name: "Grace" });
     expect(d1).toEqual({ $typedintl: 1, key: "greeting", params: { name: "Grace" } });
-    const roundTripped = JSON.parse(JSON.stringify(d1)) as typeof d1;
+    const roundTripped = roundTripGreetingDescriptor(JSON.stringify(d1));
     expect(intl.t(roundTripped)).toBe("Hello Grace!");
 
     const d2 = msg<typeof en>(($) => $.common.something[123].aaaa, { val: 99 });
@@ -201,16 +277,14 @@ describe("typedintl core", () => {
         fr: undefined as { hello: string; default?: string } | undefined,
         th: undefined as { hello: string } | undefined,
       },
-      load: (locale, ns) => {
-        loadCalls.push(`${locale}:${ns ?? ""}`);
-        if (ns === "checkout.cart") return dNs.promise;
-        if (locale === "fr") return dFr.promise;
-        return dTh.promise;
-      },
+      load: (locale, ns) =>
+        loadAsyncTestCatalog(loadCalls, locale, ns, dNs.promise, dFr.promise, dTh.promise),
     });
 
     const seenLocales: string[] = [];
-    const unsub = intl.subscribe((l) => seenLocales.push(l));
+    const unsub = intl.subscribe((l) => {
+      seenLocales.push(l);
+    });
 
     // Concurrent preloadLocale deduplication and no locale activation
     const pPre1 = intl.preloadLocale("th");
@@ -251,7 +325,7 @@ describe("typedintl core", () => {
     dNs.resolve({ total: "Total" });
     await Promise.all([n1, n2]);
     expect(loadCalls).toEqual(["th:", "fr:", "en:checkout.cart"]);
-    expect((intl.t as (k: string) => string)("checkout.cart.total")).toBe("Total");
+    expect(invokeFn(intl.t, "checkout.cart.total")).toBe("Total");
 
     unsub();
     await intl.setLocale("th");
@@ -259,22 +333,18 @@ describe("typedintl core", () => {
   });
 
   it("allows retry if load rejects", async () => {
-    let attempts = 0;
+    const retry = createRetryingLoader();
     const intl = createIntl({
       defaultLocale: "en",
       locales: { en: { hi: "Hi" }, fr: undefined as { hi: string } | undefined },
-      load: async () => {
-        attempts++;
-        if (attempts === 1) throw new Error("network");
-        return { hi: "Salut" };
-      },
+      load: () => retry.load(),
     });
 
     await expect(intl.preloadLocale("fr")).rejects.toThrow("network");
     await intl.preloadLocale("fr");
     await intl.setLocale("fr");
     expect(intl.t("hi")).toBe("Salut");
-    expect(attempts).toBe(2);
+    expect(retry.getAttempts()).toBe(2);
   });
 
   it("never throws on runtime misses, falls back, and emits onMissing", () => {
@@ -284,21 +354,18 @@ describe("typedintl core", () => {
       fallbackLocale: "en",
       locales: {
         en: { onlyEn: "From EN", listEn: ["A", "B"] },
-        th: { onlyEn: undefined as unknown as string },
+        th: { onlyEn: missingStringSlot() },
       },
-      onMissing: (e) => events.push(e),
+      onMissing: (e) => {
+        events.push(e);
+      },
     });
 
     expect(intl.t("onlyEn")).toBe("From EN");
-    expect((intl.t as (k: string) => string)("missing.key")).toBe("");
-    expect((intl.t.list as unknown as (k: string) => readonly string[])("listEn")).toEqual([
-      "A",
-      "B",
-    ]);
-    expect((intl.t.list as unknown as (k: string) => readonly string[])("missing.list")).toEqual(
-      [],
-    );
-    expect((intl.t.map as (k: string) => Record<string, string>)("missing.map")).toEqual({});
+    expect(invokeFn(intl.t, "missing.key")).toBe("");
+    expect(invokePropFn(intl.t, "list", "listEn")).toEqual(["A", "B"]);
+    expect(invokePropFn(intl.t, "list", "missing.list")).toEqual([]);
+    expect(invokePropFn(intl.t, "map", "missing.map")).toEqual({});
 
     expect(events).toEqual([
       { locale: "th", key: "onlyEn", fallbackLocale: "en" },
@@ -312,13 +379,7 @@ describe("typedintl core", () => {
   it("supports custom SyntaxAdapter resolveKey", () => {
     const pluralSyntax: SyntaxAdapter<"plural"> = {
       id: "plural",
-      resolveKey: (key, _locale, params, has) => {
-        if (typeof params?.["count"] === "number") {
-          const cand = `${key}_${params["count"] === 1 ? "one" : "other"}`;
-          if (has(cand)) return cand;
-        }
-        return undefined;
-      },
+      resolveKey: resolveCountPluralKey,
       format: (t, p) => simpleSyntax.format(t, p, "en"),
     };
 
@@ -327,12 +388,8 @@ describe("typedintl core", () => {
       locales: { en: { items_one: "1 item", items_other: "{count} items" } },
       syntax: pluralSyntax,
     });
-    expect((intl.t as (k: string, p: { count: number }) => string)("items", { count: 1 })).toBe(
-      "1 item",
-    );
-    expect((intl.t as (k: string, p: { count: number }) => string)("items", { count: 5 })).toBe(
-      "5 items",
-    );
+    expect(invokeFn(intl.t, "items", { count: 1 })).toBe("1 item");
+    expect(invokeFn(intl.t, "items", { count: 5 })).toBe("5 items");
   });
 
   it("provides isolated instances and createTestIntl helper", () => {

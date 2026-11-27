@@ -1,5 +1,15 @@
 export { createBoundedCache, type BoundedCache } from "./cache.js";
-export { isObj, isSafeKey, mergeObj, own, safeSet, str } from "./object.js";
+export {
+  isArr,
+  isFn,
+  isObj,
+  isSafeKey,
+  mergeObj,
+  own,
+  primitiveStr,
+  safeSet,
+  str,
+} from "./object.js";
 export {
   formatPath,
   parseFieldPath,

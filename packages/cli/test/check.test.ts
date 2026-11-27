@@ -4,6 +4,24 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { checkProject } from "../src/checker.js";
 import { createDiskSourceProvider, createMemorySourceProvider } from "../src/source-provider.js";
+import type { Diagnostic } from "../src/types.js";
+
+function hasDiagnostic(
+  diagnostics: readonly Diagnostic[],
+  rule: string,
+  key: string,
+  locale: string,
+): boolean {
+  return diagnostics.some((d) => d.rule === rule && d.key === key && d.locale === locale);
+}
+
+function onlyDiagnostic(diagnostics: readonly Diagnostic[], rule: string): Diagnostic {
+  const matched = diagnostics.filter((d) => d.rule === rule);
+  expect(matched).toHaveLength(1);
+  const first = matched[0];
+  if (!first) throw new Error(`Expected 1 diagnostic for rule ${rule}`);
+  return first;
+}
 
 describe("checkProject (9-point stateless validator)", () => {
   it("passes cleanly on valid multi-locale TS/JSON catalogs and code", async () => {
@@ -66,16 +84,8 @@ describe("checkProject (9-point stateless validator)", () => {
 
     const result = await checkProject(sources);
     expect(result.passed).toBe(false);
-    expect(
-      result.diagnostics.some(
-        (d) => d.rule === "missing-key" && d.key === "save" && d.locale === "es",
-      ),
-    ).toBe(true);
-    expect(
-      result.diagnostics.some(
-        (d) => d.rule === "extra-key" && d.key === "legacy" && d.locale === "es",
-      ),
-    ).toBe(true);
+    expect(hasDiagnostic(result.diagnostics, "missing-key", "save", "es")).toBe(true);
+    expect(hasDiagnostic(result.diagnostics, "extra-key", "legacy", "es")).toBe(true);
   });
 
   it("3. detects undefined keys across t(), t.scope(), t.list(), t.map(), t.match(), msg(), and selectors", async () => {
@@ -163,10 +173,9 @@ describe("checkProject (9-point stateless validator)", () => {
     });
 
     const result = await checkProject(sources);
-    const parity = result.diagnostics.filter((d) => d.rule === "icu-parity");
-    expect(parity).toHaveLength(1);
-    expect(parity[0]!.message).toContain("user");
-    expect(parity[0]!.message).toContain("bold");
+    const parity = onlyDiagnostic(result.diagnostics, "icu-parity");
+    expect(parity.message).toContain("user");
+    expect(parity.message).toContain("bold");
   });
 
   it("7. checks CLDR plural category completeness via Intl.PluralRules", async () => {
@@ -186,11 +195,10 @@ describe("checkProject (9-point stateless validator)", () => {
     });
 
     const result = await checkProject(sources);
-    const pluralErrs = result.diagnostics.filter((d) => d.rule === "plural-completeness");
-    expect(pluralErrs).toHaveLength(1);
-    expect(pluralErrs[0]!.locale).toBe("ar");
-    expect(pluralErrs[0]!.message).toContain("zero");
-    expect(pluralErrs[0]!.message).toContain("few");
+    const pluralErr = onlyDiagnostic(result.diagnostics, "plural-completeness");
+    expect(pluralErr.locale).toBe("ar");
+    expect(pluralErr.message).toContain("zero");
+    expect(pluralErr.message).toContain("few");
   });
 
   it("8. detects duplicate source values with configurable minLength and severity", async () => {
@@ -208,9 +216,8 @@ describe("checkProject (9-point stateless validator)", () => {
       duplicateMinLength: 4,
       duplicateSeverity: "warning",
     });
-    const dupes = result.diagnostics.filter((d) => d.rule === "duplicate-value");
-    expect(dupes).toHaveLength(1);
-    expect(dupes[0]!.message).toContain("Save changes");
+    const dupe = onlyDiagnostic(result.diagnostics, "duplicate-value");
+    expect(dupe.message).toContain("Save changes");
   });
 
   it("9. detects UI-sink hardcoded static wordings while respecting all ignore rules and pragmas", async () => {

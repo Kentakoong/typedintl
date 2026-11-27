@@ -21,6 +21,20 @@ import {
   type ErrorResolverIssue,
 } from "../src/errors/index.js";
 
+function createCaptureDateFormatter(): {
+  readonly getValue: () => unknown;
+  readonly format: (v: unknown) => string;
+} {
+  let captured: unknown;
+  return {
+    getValue: () => captured,
+    format: (v: unknown) => {
+      captured = v;
+      return v instanceof Date ? "DATE" : "NOT_DATE";
+    },
+  };
+}
+
 const en = {
   fields: {
     email: "Email address",
@@ -196,18 +210,17 @@ describe("typedintl/errors resolver & fallback chain", () => {
     };
     Object.defineProperty(wireParams, "__proto__", { value: { polluted: true }, enumerable: true });
 
-    let capturedDate: unknown;
+    const dateCapture = createCaptureDateFormatter();
     const issues: ErrorResolverIssue[] = [];
     const rCheck = createErrorResolver({
       intl,
       adapters: [structuredCodeAdapter],
-      onIssue: (i) => issues.push(i),
+      onIssue: (i) => {
+        issues.push(i);
+      },
       contextParams: { app: "TypedApp" },
       paramFormatters: {
-        isDate: (v) => {
-          capturedDate = v;
-          return v instanceof Date ? "DATE" : "NOT_DATE";
-        },
+        isDate: dateCapture.format,
       },
     });
 
@@ -215,11 +228,11 @@ describe("typedintl/errors resolver & fallback chain", () => {
       code: "test.msg",
       params: { ...wireParams, isDate: wireParams["date"] },
     });
-    expect(capturedDate).toBeInstanceOf(Date);
+    expect(dateCapture.getValue()).toBeInstanceOf(Date);
     expect(out.message).toBe(
       "n=42, bool=true, date=DATE, zip=007, badDate=2026-02-30, ctx=TypedApp",
     );
-    expect(({} as Record<string, unknown>)["polluted"]).toBeUndefined();
+    expect(Reflect.get({}, "polluted")).toBeUndefined();
 
     // Function params are stripped from untrusted wire payloads so rich-text fns cannot be injected
     const tagOut = rCheck.resolve({
@@ -252,7 +265,11 @@ describe("typedintl/errors resolver & fallback chain", () => {
 
   it("emits onIssue and safely falls back when required param is missing", () => {
     const issues: ErrorResolverIssue[] = [];
-    const r = makeResolver({ onIssue: (i) => issues.push(i) });
+    const r = makeResolver({
+      onIssue: (i) => {
+        issues.push(i);
+      },
+    });
 
     const res = r.resolve({ code: "auth.rate_limited", status: 429 });
     expect(res.message).toBe("Authentication error");
@@ -280,7 +297,7 @@ describe("typedintl/errors resolver & fallback chain", () => {
       code: "upload.too_large",
       params: { maxSize: "5242880" },
     });
-    expect(upload.message).toMatch(/5\s*MB/i);
+    expect(upload.message).toMatch(/5\s*MB/iu);
 
     const order = r.resolve({
       code: "order.summary",

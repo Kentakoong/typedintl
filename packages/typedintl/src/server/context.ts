@@ -63,7 +63,7 @@ export function createVaryHeader(options: VaryHeaderOptions = {}): string {
     }
   };
 
-  if (options.existing) {
+  if (options.existing != null && options.existing.length > 0) {
     for (const part of options.existing.split(",")) {
       const trimmed = part.trim();
       if (trimmed === "*") {
@@ -103,15 +103,21 @@ export function applyVaryHeader(headers: Headers, options: VaryHeaderOptions = {
   return headers;
 }
 
+const SAME_SITE_MAP = {
+  Lax: "lax",
+  Strict: "strict",
+  None: "none",
+} as const;
+
 function serializeCookie(name: string, value: string, opts: SetLocaleCookieOptions): string {
   return stringifySetCookie({
     name,
     value,
     path: opts.path ?? "/",
-    ...(opts.maxAge !== undefined ? { maxAge: Math.trunc(opts.maxAge) } : {}),
-    sameSite: (opts.sameSite ?? "Lax").toLowerCase() as "lax" | "strict" | "none",
-    ...(opts.httpOnly ? { httpOnly: true } : {}),
-    ...(opts.secure ? { secure: true } : {}),
+    ...(opts.maxAge === undefined ? {} : { maxAge: Math.trunc(opts.maxAge) }),
+    sameSite: SAME_SITE_MAP[opts.sameSite ?? "Lax"],
+    ...(opts.httpOnly === true ? { httpOnly: true } : {}),
+    ...(opts.secure === true ? { secure: true } : {}),
   });
 }
 
@@ -145,11 +151,11 @@ export function createLocaleMiddleware<TLocale extends string = string>(
       applyVaryHeader(headers, varyOpts);
     }
 
-    if (config.headerName) {
+    if (config.headerName !== undefined && config.headerName.length > 0) {
       headers.set(config.headerName, locale);
     }
 
-    if (config.setCookie) {
+    if (config.setCookie !== undefined && config.setCookie !== false) {
       const cookieOpts = typeof config.setCookie === "object" ? config.setCookie : {};
       const cookieName = cookieOpts.name ?? config.cookieName ?? "locale";
       headers.append("Set-Cookie", serializeCookie(cookieName, locale, cookieOpts));

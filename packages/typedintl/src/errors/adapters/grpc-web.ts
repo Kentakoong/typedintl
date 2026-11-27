@@ -1,4 +1,4 @@
-import { isObj, parseFieldPath } from "@typedintl/shared";
+import { isObj, parseFieldPath, primitiveStr, str } from "@typedintl/shared";
 import type { ErrorWireAdapter, NormalizedFieldError } from "../types.js";
 import { coerceParams } from "../utils.js";
 
@@ -28,7 +28,7 @@ export const grpcWebAdapter: ErrorWireAdapter = {
     if (!isObj(raw) || typeof raw["code"] !== "number") return undefined;
     const details = Array.isArray(raw["details"]) ? raw["details"] : [];
     const topMeta = isObj(raw["metadata"]) ? raw["metadata"] : undefined;
-    if (!details.length && !topMeta && !(raw["code"] in GRPC_TO_HTTP)) return undefined;
+    if (details.length === 0 && !topMeta && !(raw["code"] in GRPC_TO_HTTP)) return undefined;
 
     let domain: string | undefined;
     let reason: string | undefined;
@@ -40,7 +40,7 @@ export const grpcWebAdapter: ErrorWireAdapter = {
     for (const entry of details) {
       if (!isObj(entry)) continue;
       const d = isObj(entry["debug"]) ? entry["debug"] : entry;
-      const typeUrl = String(entry["@type"] ?? entry["type"] ?? "");
+      const typeUrl = primitiveStr(entry["@type"] ?? entry["type"]) ?? "";
 
       if (typeUrl.includes("ErrorInfo") || typeof d["reason"] === "string") {
         if (typeof d["domain"] === "string") domain = d["domain"];
@@ -50,8 +50,11 @@ export const grpcWebAdapter: ErrorWireAdapter = {
         }
       }
 
-      if (typeUrl.includes("RequestInfo") || typeof d["requestId"] === "string") {
-        if (typeof d["requestId"] === "string") requestId = d["requestId"];
+      if (
+        (typeUrl.includes("RequestInfo") || typeof d["requestId"] === "string") &&
+        typeof d["requestId"] === "string"
+      ) {
+        requestId = d["requestId"];
       }
 
       const fvs = Array.isArray(d["fieldViolations"])
@@ -64,34 +67,28 @@ export const grpcWebAdapter: ErrorWireAdapter = {
           if (!isObj(fv) || typeof fv["field"] !== "string") continue;
           fields.push({
             path: parseFieldPath(fv["field"]),
-            code: typeof fv["reason"] === "string" ? fv["reason"] : undefined,
-            message: typeof fv["description"] === "string" ? fv["description"] : undefined,
+            code: str(fv["reason"]),
+            message: str(fv["description"]),
           });
         }
       }
     }
 
-    if (!requestId && params) {
-      const rid = params["requestId"] ?? params["request_id"] ?? params["x-request-id"];
-      if (typeof rid === "string") requestId = rid;
+    if (requestId === undefined && params) {
+      requestId =
+        str(params["requestId"]) ?? str(params["request_id"]) ?? str(params["x-request-id"]);
     }
-    if (!supportId && params) {
-      const sid = params["supportId"] ?? params["support_id"];
-      if (typeof sid === "string") supportId = sid;
+    if (supportId === undefined && params) {
+      supportId = str(params["supportId"]) ?? str(params["support_id"]);
     }
 
     return {
-      code: reason ?? (fields.length && raw["code"] === 3 ? "validation.failed" : undefined),
+      code: reason ?? (fields.length > 0 && raw["code"] === 3 ? "validation.failed" : undefined),
       domain,
       status: GRPC_TO_HTTP[raw["code"]],
       params,
-      fields: fields.length ? fields : undefined,
-      serverMessage:
-        typeof raw["rawMessage"] === "string"
-          ? raw["rawMessage"]
-          : typeof raw["message"] === "string"
-            ? raw["message"]
-            : undefined,
+      fields: fields.length > 0 ? fields : undefined,
+      serverMessage: str(raw["rawMessage"]) ?? str(raw["message"]),
       requestId,
       supportId,
     };

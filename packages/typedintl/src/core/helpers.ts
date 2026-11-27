@@ -1,4 +1,4 @@
-import { mergeObj } from "@typedintl/shared";
+import { isFn, isObj, mergeObj, own, primitiveStr, str } from "@typedintl/shared";
 import type {
   LeafPaths,
   MessageDescriptor,
@@ -8,13 +8,23 @@ import type {
 } from "./types.js";
 
 export function keyOf(arg: unknown): string {
-  if (typeof arg !== "function") return ((arg as { key?: string } | null)?.key ?? arg) as string;
-  const path: string[] = [];
-  const proxy: unknown = new Proxy(path, {
-    get: (_, prop) => (typeof prop === "string" && path.push(prop), proxy),
-  });
-  (arg as (r: unknown) => unknown)(proxy);
-  return path.join(".");
+  if (typeof arg === "string") return arg;
+  if (isFn(arg)) {
+    const path: string[] = [];
+    const proxy: unknown = new Proxy(path, {
+      get: (_, prop) => {
+        if (typeof prop === "string") path.push(prop);
+        return proxy;
+      },
+    });
+    arg(proxy);
+    return path.join(".");
+  }
+  if (isObj(arg)) {
+    const k = str(own(arg, "key"));
+    if (k !== undefined) return k;
+  }
+  return primitiveStr(arg) ?? "";
 }
 
 export function msg<TKey extends string>(key: TKey): MessageDescriptor<TKey, undefined>;
@@ -23,7 +33,7 @@ export function msg<TKey extends string, const TParams extends Record<string, un
   params: TParams,
 ): MessageDescriptor<TKey, TParams>;
 export function msg<TCatalog extends object>(
-  selector: (root: SelectorNode<TCatalog>) => SelectorLeaf<string, string>,
+  selector: (root: SelectorNode<TCatalog>) => SelectorLeaf,
   params?: Record<string, unknown>,
 ): MessageDescriptor<LeafPaths<TCatalog>, never>;
 export function msg(
@@ -31,10 +41,11 @@ export function msg(
   params?: unknown,
 ): MessageDescriptor<string, unknown> {
   const key = keyOf(keyOrSelector);
-  return params ? { $typedintl: 1, key, params } : { $typedintl: 1, key };
+  return params === undefined ? { $typedintl: 1, key } : { $typedintl: 1, key, params };
 }
 
-export const variableList = <const T extends readonly string[]>(items: T): VariableList =>
+export const variableList = (items: readonly string[]): VariableList =>
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Nominal VariableList brand on readonly array
   items as unknown as VariableList;
 
 type DeepMerge<A, B> = A extends readonly unknown[]
@@ -62,5 +73,11 @@ type MergeAll<T extends readonly unknown[], Acc = unknown> = T extends readonly 
   ? MergeAll<Tail, Acc extends object ? DeepMerge<Acc, Head> : Head>
   : Acc;
 
-export const composeCatalogs = <const T extends readonly object[]>(...catalogs: T): MergeAll<T> =>
-  catalogs.reduce(mergeObj as never, {}) as MergeAll<T>;
+export function composeCatalogs<const T extends readonly object[]>(...catalogs: T): MergeAll<T> {
+  let acc: Record<string, unknown> = {};
+  for (const cat of catalogs) {
+    if (isObj(cat)) acc = mergeObj(acc, cat);
+  }
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Conditional mapped MergeAll type at variadic catalog boundary
+  return acc as MergeAll<T>;
+}

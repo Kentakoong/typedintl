@@ -1,5 +1,8 @@
-import { isObj, isSafeKey, parseFieldPath, str, type FieldPath } from "@typedintl/shared";
+import { isObj, isSafeKey, parseFieldPath, str } from "@typedintl/shared";
 import type { NormalizedFieldError } from "./types.js";
+
+const NUM_STR_RE = /^-?(?:0|[1-9]\d*)(?:\.\d+)?$/u;
+const ISO_DATE_PREFIX_RE = /^\d{4}-\d{2}-\d{2}(?:T|$)/u;
 
 export function coerceParams(raw: unknown): Record<string, unknown> {
   const out: Record<string, unknown> = {};
@@ -10,8 +13,8 @@ export function coerceParams(raw: unknown): Record<string, unknown> {
       if (typeof v === "function") continue;
       if (typeof v === "string") {
         if (v === "true" || v === "false") v = v === "true";
-        else if (/^-?(?:0|[1-9]\d*)(?:\.\d+)?$/.test(v)) v = +v;
-        else if (/^\d{4}-\d{2}-\d{2}(?:T|$)/.test(v)) {
+        else if (NUM_STR_RE.test(v)) v = +v;
+        else if (ISO_DATE_PREFIX_RE.test(v)) {
           const d = new Date(v);
           if (!Number.isNaN(+d) && (v.length > 10 || d.toISOString().slice(0, 10) === v)) v = d;
         }
@@ -28,7 +31,7 @@ export function normalizeFields(raw: unknown): NormalizedFieldError[] | undefine
     for (const i of raw) {
       if (isObj(i)) {
         out.push({
-          path: parseFieldPath((i["path"] ?? i["field"] ?? i["name"]) as FieldPath),
+          path: parseFieldPath(i["path"] ?? i["field"] ?? i["name"]),
           code: str(i["code"]),
           message: str(i["message"] ?? i["reason"]),
           params: isObj(i["params"]) ? i["params"] : undefined,
@@ -51,5 +54,5 @@ export function normalizeFields(raw: unknown): NormalizedFieldError[] | undefine
       }
     }
   }
-  return out.length ? out : undefined;
+  return out.length > 0 ? out : undefined;
 }

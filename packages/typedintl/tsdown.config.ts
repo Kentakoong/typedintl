@@ -27,10 +27,10 @@ export default defineConfig({
       "react",
       "react-dom",
       "next",
-      /^next\//,
+      /^next\//u,
       "zod",
-      /^zod\//,
-      /^node:/,
+      /^zod\//u,
+      /^node:/u,
     ],
   },
 });

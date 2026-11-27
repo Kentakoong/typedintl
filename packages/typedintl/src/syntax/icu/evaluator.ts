@@ -1,4 +1,4 @@
-import { createBoundedCache, own } from "@typedintl/shared";
+import { createBoundedCache, isFn, isObj, own, primitiveStr } from "@typedintl/shared";
 import type { MessagePart, SyntaxAdapter } from "../../core/types.js";
 import { getDateTimeFormat, getNumberFormat } from "../../intl/cache.js";
 import type { ICUNamedStyles, IRMessage, IRPart } from "./ir.js";
@@ -17,19 +17,38 @@ const NUMBER_PRESETS: Readonly<Record<string, Intl.NumberFormatOptions>> = {
   compact: { notation: "compact" },
 };
 
-const DATE_STYLES = new Set(["short", "medium", "long", "full"]);
+const DATE_STYLE_MAP: Readonly<Record<string, "short" | "medium" | "long" | "full">> = {
+  short: "short",
+  medium: "medium",
+  long: "long",
+  full: "full",
+};
+
+function isPartList(val: unknown): val is readonly IRPart[] {
+  return Array.isArray(val);
+}
+
+function asNumberFormatOptions(val: unknown): Intl.NumberFormatOptions | undefined {
+  return isObj(val) ? val : undefined;
+}
+
+function asDateTimeFormatOptions(val: unknown): Intl.DateTimeFormatOptions | undefined {
+  return isObj(val) ? val : undefined;
+}
 
 function resolveNamedDateTime(
   kind: "date" | "time",
   style: string | undefined,
   custom?: Readonly<Record<string, Intl.DateTimeFormatOptions>>,
 ): Intl.DateTimeFormatOptions {
-  if (!style) return kind === "date" ? { dateStyle: "medium" } : { timeStyle: "medium" };
-  const named = own<Intl.DateTimeFormatOptions>(custom, style);
+  if (style === undefined || style.length === 0) {
+    return kind === "date" ? { dateStyle: "medium" } : { timeStyle: "medium" };
+  }
+  const named = asDateTimeFormatOptions(own(custom, style));
   if (named) return named;
-  if (DATE_STYLES.has(style)) {
-    const ds = style as "short" | "medium" | "long" | "full";
-    return kind === "date" ? { dateStyle: ds } : { timeStyle: ds };
+  const preset = DATE_STYLE_MAP[style];
+  if (preset !== undefined) {
+    return kind === "date" ? { dateStyle: preset } : { timeStyle: preset };
   }
   return kind === "date" ? { dateStyle: "medium" } : { timeStyle: "medium" };
 }
@@ -37,8 +56,9 @@ function resolveNamedDateTime(
 const coalesce = (out: unknown[]): string | unknown[] => {
   const merged: unknown[] = [];
   for (const item of out) {
-    if (typeof item === "string" && typeof merged[merged.length - 1] === "string") {
-      merged[merged.length - 1] = (merged[merged.length - 1] as string) + item;
+    const prev = merged.at(-1);
+    if (typeof item === "string" && typeof prev === "string") {
+      merged[merged.length - 1] = prev + item;
     } else if (item !== "") {
       merged.push(item);
     }
@@ -49,7 +69,7 @@ const coalesce = (out: unknown[]): string | unknown[] => {
 const coalesceParts = (parts: MessagePart[]): MessagePart[] => {
   const out: MessagePart[] = [];
   for (const p of parts) {
-    const prev = out[out.length - 1];
+    const prev = out.at(-1);
     if (p.type === "text" && prev?.type === "text") {
       out[out.length - 1] = { type: "text", value: prev.value + p.value };
     } else if (p.type !== "text" || p.value !== "") {
@@ -58,6 +78,16 @@ const coalesceParts = (parts: MessagePart[]): MessagePart[] => {
   }
   return out;
 };
+
+const MARKUP_OR_ARG_RE = /[<{'\\]/u;
+
+function getCaseBranch(
+  cases: Readonly<Record<string, readonly IRPart[]>>,
+  key: string,
+): readonly IRPart[] {
+  const raw = own(cases, key) ?? own(cases, "other");
+  return isPartList(raw) ? raw : [];
+}
 
 /** Create an ICU MessageFormat 1.0 SyntaxAdapter backed by `@formatjs/icu-messageformat-parser` and bounded LRU caches. */
 export function createICUSyntax(options?: ICUSyntaxOptions): SyntaxAdapter<"icu"> {
@@ -68,11 +98,14 @@ export function createICUSyntax(options?: ICUSyntaxOptions): SyntaxAdapter<"icu"
 
   const getIR = (template: string): IRMessage => irCache.get(template, () => parseICU(template).ir);
 
-  const getPR = (locale: string, type: Intl.PluralRuleType): Intl.PluralRules =>
-    intlCache.get(
-      `pr\0${locale}\0${type}`,
-      () => new Intl.PluralRules(locale, { type }),
-    ) as Intl.PluralRules;
+  const getPR = (locale: string, type: Intl.PluralRuleType): Intl.PluralRules => {
+    const k = `pr\0${locale}\0${type}`;
+    const hit = intlCache.get(k);
+    if (hit instanceof Intl.PluralRules) return hit;
+    const pr = new Intl.PluralRules(locale, { type });
+    intlCache.set(k, pr);
+    return pr;
+  };
 
   const pickBranch = (
     part: Extract<IRPart, { type: "match" }>,
@@ -81,22 +114,20 @@ export function createICUSyntax(options?: ICUSyntaxOptions): SyntaxAdapter<"icu"
   ): { readonly branch: readonly IRPart[]; readonly nextPound?: number | undefined } => {
     const { cases, kind } = part;
     if (kind === "select") {
-      const k = raw != null ? String(raw) : "";
-      return {
-        branch: own<readonly IRPart[]>(cases, k) ?? own<readonly IRPart[]>(cases, "other") ?? [],
-      };
+      const k = primitiveStr(raw) ?? "";
+      return { branch: getCaseBranch(cases, k) };
     }
-    const n = raw != null ? Number(raw) : Number.NaN;
-    if (Number.isNaN(n)) return { branch: own<readonly IRPart[]>(cases, "other") ?? [] };
+    const n = raw == null ? Number.NaN : Number(raw);
+    if (Number.isNaN(n)) return { branch: getCaseBranch(cases, "other") };
     const adjusted = n - (part.offset ?? 0);
     const exact = `=${n === 0 ? 0 : n}`;
-    const exactBranch = own<readonly IRPart[]>(cases, exact);
-    if (exactBranch !== undefined) {
-      return { branch: exactBranch, nextPound: adjusted };
+    const exactRaw = own(cases, exact);
+    if (isPartList(exactRaw)) {
+      return { branch: exactRaw, nextPound: adjusted };
     }
     const cat = getPR(locale, kind === "selectordinal" ? "ordinal" : "cardinal").select(adjusted);
     return {
-      branch: own<readonly IRPart[]>(cases, cat) ?? own<readonly IRPart[]>(cases, "other") ?? [],
+      branch: getCaseBranch(cases, cat),
       nextPound: adjusted,
     };
   };
@@ -116,9 +147,8 @@ export function createICUSyntax(options?: ICUSyntaxOptions): SyntaxAdapter<"icu"
     if (part.type === "var") {
       const v = own(params, part.name);
       if (v == null) return `{${part.name}}`;
-      return typeof v === "number"
-        ? getNumberFormat(locale, undefined, intlCache).format(v)
-        : String(v);
+      if (typeof v === "number") return getNumberFormat(locale, undefined, intlCache).format(v);
+      return primitiveStr(v) ?? `{${part.name}}`;
     }
     if (part.type === "format") {
       const v = own(params, part.name);
@@ -127,27 +157,28 @@ export function createICUSyntax(options?: ICUSyntaxOptions): SyntaxAdapter<"icu"
         let num = Number(v);
         if (part.parsedOptions) {
           const scale = part.skeletonScale ?? 1;
-          if (part.skeletonPercent) {
+          if (part.skeletonPercent === true) {
             num = scale === 100 ? num : (num * scale) / 100;
           } else if (scale !== 1) {
             num = num * scale;
           }
-          return getNumberFormat(
-            locale,
-            part.parsedOptions as Intl.NumberFormatOptions,
-            intlCache,
-          ).format(num);
+          return getNumberFormat(locale, part.parsedOptions, intlCache).format(num);
         }
         const nfOpts =
-          own<Intl.NumberFormatOptions>(styles?.number, part.style ?? "") ??
-          own<Intl.NumberFormatOptions>(NUMBER_PRESETS, part.style ?? "") ??
+          asNumberFormatOptions(own(styles?.number, part.style ?? "")) ??
+          NUMBER_PRESETS[part.style ?? ""] ??
           {};
         return getNumberFormat(locale, nfOpts, intlCache).format(num);
       }
-      const d = v instanceof Date ? v : new Date(v as number | string);
-      const opts = part.parsedOptions
-        ? (part.parsedOptions as Intl.DateTimeFormatOptions)
-        : resolveNamedDateTime(part.kind, part.style, styles?.[part.kind]);
+      const d =
+        v instanceof Date
+          ? v
+          : typeof v === "number" || typeof v === "string"
+            ? new Date(v)
+            : undefined;
+      if (d === undefined) return `{${part.name}}`;
+      const opts =
+        part.parsedOptions ?? resolveNamedDateTime(part.kind, part.style, styles?.[part.kind]);
       return getDateTimeFormat(locale, opts, intlCache).format(d);
     }
     return "";
@@ -157,7 +188,7 @@ export function createICUSyntax(options?: ICUSyntaxOptions): SyntaxAdapter<"icu"
     parts: readonly IRPart[],
     params: Record<string, unknown> | undefined,
     locale: string,
-    pound: number | undefined,
+    pound?: number,
   ): unknown[] => {
     const out: unknown[] = [];
     for (const part of parts) {
@@ -165,12 +196,11 @@ export function createICUSyntax(options?: ICUSyntaxOptions): SyntaxAdapter<"icu"
         const { branch, nextPound } = pickBranch(part, own(params, part.name), locale);
         out.push(...evalParts(branch, params, locale, part.kind === "select" ? pound : nextPound));
       } else if (part.type === "tag") {
-        const inner = part.children.length
-          ? coalesce(evalParts(part.children, params, locale, pound))
-          : "";
+        const inner =
+          part.children.length > 0 ? coalesce(evalParts(part.children, params, locale, pound)) : "";
         const fn = own(params, part.name);
-        if (typeof fn === "function") {
-          out.push((fn as (c: unknown) => unknown)(inner));
+        if (isFn(fn)) {
+          out.push(fn(inner));
         } else if (Array.isArray(inner)) {
           out.push(...inner);
         } else if (inner !== "") {
@@ -187,7 +217,7 @@ export function createICUSyntax(options?: ICUSyntaxOptions): SyntaxAdapter<"icu"
     parts: readonly IRPart[],
     params: Record<string, unknown> | undefined,
     locale: string,
-    pound: number | undefined,
+    pound?: number,
   ): MessagePart[] => {
     const out: MessagePart[] = [];
     for (const part of parts) {
@@ -212,16 +242,16 @@ export function createICUSyntax(options?: ICUSyntaxOptions): SyntaxAdapter<"icu"
   return {
     id: "icu",
     format(template, params, locale) {
-      if (!/[<{']/.test(template)) return template;
+      if (!MARKUP_OR_ARG_RE.test(template)) return template;
       const ir = getIR(template);
-      const result = coalesce(evalParts(ir.parts, params, locale, undefined));
-      return ir.meta.hasMarkup ? result : typeof result === "string" ? result : String(result);
+      const result = coalesce(evalParts(ir.parts, params, locale));
+      return ir.meta.hasMarkup ? result : typeof result === "string" ? result : "";
     },
     formatToParts(template, params, locale) {
-      if (!/[<{']/.test(template)) {
-        return template ? [{ type: "text", value: template }] : [];
+      if (!MARKUP_OR_ARG_RE.test(template)) {
+        return template.length > 0 ? [{ type: "text", value: template }] : [];
       }
-      return evalToMessageParts(getIR(template).parts, params, locale, undefined);
+      return evalToMessageParts(getIR(template).parts, params, locale);
     },
   };
 }

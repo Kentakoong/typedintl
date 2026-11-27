@@ -1,15 +1,52 @@
-import { isObj, parseFieldPath, toBracketPath, toDotPath } from "@typedintl/shared";
+import {
+  isFn,
+  isObj,
+  own,
+  parseFieldPath,
+  primitiveStr,
+  str,
+  toBracketPath,
+  toDotPath,
+} from "@typedintl/shared";
 import type {
   CreateErrorResolverOptions,
   ErrorResolver,
-  FieldPath,
   NormalizedError,
+  NormalizedFieldError,
   ResolvedError,
   ResolvedFieldError,
 } from "./types.js";
 import { coerceParams } from "./utils.js";
 
-const SEP = /[.:/_]/;
+const SEP = /[.:/_]/u;
+const PLACEHOLDER_RE = /\{([^{}]+)\}/u;
+const VALIDATION_FAILED_RE = /^validation[.:/_]?failed$/iu;
+
+function invokeT(tFn: unknown, key: string, params?: Record<string, unknown>): string {
+  if (!isFn(tFn)) return "";
+  const out = tFn(key, params);
+  return typeof out === "string" ? out : "";
+}
+
+function isNormalizedError(val: unknown): val is NormalizedError {
+  return isObj(val);
+}
+
+function toFieldList(fields: unknown): Record<string, unknown>[] {
+  if (Array.isArray(fields)) {
+    const out: Record<string, unknown>[] = [];
+    for (const item of fields) {
+      if (isObj(item)) out.push(item);
+    }
+    return out;
+  }
+  if (!isObj(fields)) return [];
+  const out: Record<string, unknown>[] = [];
+  for (const [pt, v] of Object.entries(fields)) {
+    out.push(isObj(v) ? { ...v, path: pt } : { path: pt, message: v });
+  }
+  return out;
+}
 
 /** Create a pure, non-throwing error resolver over a typedintl instance and wire adapters. */
 export function createErrorResolver<
@@ -26,17 +63,20 @@ export function createErrorResolver<
     paramFormatters,
     contextParams,
   } = options;
-  const p = namespace ? `${namespace}.` : "";
+  const p = namespace.length > 0 ? `${namespace}.` : "";
   const uk = `${p}unknown`;
-  const t = intl.t as unknown as (k: string, pr?: Record<string, unknown>) => string;
+  const tFn: unknown = intl.t;
 
   const fmt = (k: string, pr: Record<string, unknown>, c?: string): string | undefined => {
-    const s = t(k, pr);
-    if (!s) return undefined;
-    const m = /\{([^{}]+)\}/.exec(s);
-    return m && pr[m[1]!] == null
-      ? void onIssue?.({ kind: "missing-param", key: k, param: m[1]!, code: c })
-      : s;
+    const s = invokeT(tFn, k, pr);
+    if (s.length === 0) return undefined;
+    const m = PLACEHOLDER_RE.exec(s);
+    const paramName = m?.[1];
+    if (paramName !== undefined && own(pr, paramName) == null) {
+      onIssue?.({ kind: "missing-param", key: k, param: paramName, code: c });
+      return undefined;
+    }
+    return s;
   };
 
   const pick = (
@@ -46,41 +86,52 @@ export function createErrorResolver<
     st?: number,
     srv?: string,
   ): readonly [string, string] => {
-    const u = c ? c.split(SEP).filter(Boolean) : [];
-    const dom = d || (u[1] ? u[0] : "");
-    const d0 = dom?.split(SEP)[0];
-    for (const r of [
-      c && d && `${d}.${c}`,
-      c && d0 && d0 !== d && `${d0}.${c}`,
-      c?.replace(/[.:/]/g, "."),
-      u[1] && `${u[0]}.${u.slice(1).join("_")}`,
-      u[1] && u.join("."),
-      dom && `${dom}.default`,
-      d0 && d0 !== dom && `${d0}.default`,
-      st && `http.${st}`,
-    ]) {
-      if (!r) continue;
+    const u = c !== undefined && c.length > 0 ? c.split(SEP).filter(Boolean) : [];
+    const dom = d !== undefined && d.length > 0 ? d : u[1] === undefined ? "" : (u[0] ?? "");
+    const d0 = dom.split(SEP)[0] ?? "";
+    const candidates = [
+      c !== undefined && c.length > 0 && d !== undefined && d.length > 0 ? `${d}.${c}` : "",
+      c !== undefined && c.length > 0 && d0.length > 0 && d0 !== d ? `${d0}.${c}` : "",
+      c === undefined ? "" : c.replaceAll(/[.:/]/gu, "."),
+      u[1] !== undefined && u[0] !== undefined ? `${u[0]}.${u.slice(1).join("_")}` : "",
+      u[1] === undefined ? "" : u.join("."),
+      dom.length > 0 ? `${dom}.default` : "",
+      d0.length > 0 && d0 !== dom ? `${d0}.default` : "",
+      st !== undefined && st !== 0 ? `http.${st}` : "",
+    ];
+    for (const r of candidates) {
+      if (r.length === 0) continue;
       const k = p + r;
       const l = k.toLowerCase();
-      let m = fmt(k, pr, c);
-      if (m) return [m, k];
-      if (l !== k && (m = fmt(l, pr, c))) return [m, l];
+      const exact = fmt(k, pr, c);
+      if (exact !== undefined) return [exact, k];
+      if (l !== k) {
+        const lower = fmt(l, pr, c);
+        if (lower !== undefined) return [lower, l];
+      }
     }
-    if (allowServerMessage && srv) return [srv, ""];
+    if (allowServerMessage === true && srv !== undefined && srv.length > 0) return [srv, ""];
     const m = fmt(uk, pr, c) ?? "";
-    if (c) onIssue?.({ kind: "missing-translation", code: c, fallbackKey: uk });
-    return [m, m ? uk : ""];
+    if (c !== undefined && c.length > 0) {
+      onIssue?.({ kind: "missing-translation", code: c, fallbackKey: uk });
+    }
+    return [m, m.length > 0 ? uk : ""];
   };
 
   const norm = (raw: unknown): NormalizedError => {
     try {
       for (const a of adapters) {
-        const r = a.parse(raw as never);
-        if (r) return r;
+        const parseFn: unknown = a.parse;
+        if (!isFn(parseFn)) continue;
+        const r = parseFn(raw);
+        if (isNormalizedError(r)) return r;
       }
-      if (isObj(raw) && typeof raw["message"] === "string")
+      if (isObj(raw) && typeof raw["message"] === "string") {
         return { serverMessage: raw["message"] };
-    } catch {}
+      }
+    } catch {
+      return {};
+    }
     return {};
   };
 
@@ -96,35 +147,31 @@ export function createErrorResolver<
     };
     if (paramFormatters) {
       const l = intl.getLocale();
-      for (const k in paramFormatters) if (k in out) out[k] = paramFormatters[k]!(out[k], l, out);
+      for (const [k, formatter] of Object.entries(paramFormatters)) {
+        if (Object.hasOwn(out, k)) {
+          out[k] = formatter(out[k], l, out);
+        }
+      }
     }
     return out;
   };
 
   const mapF = (n: NormalizedError): ResolvedFieldError[] => {
-    const rf = n.fields as unknown;
-    const list: Record<string, unknown>[] = Array.isArray(rf)
-      ? rf
-      : isObj(rf)
-        ? Object.entries(rf).map(([pt, v]) =>
-            Object.assign({ path: pt }, isObj(v) ? v : { message: v }),
-          )
-        : [];
-    return list.map((f) => {
-      const pt = parseFieldPath(f["path"] as FieldPath);
+    const rawFields: readonly NormalizedFieldError[] | undefined = n.fields;
+    return toFieldList(rawFields).map((f) => {
+      const pt = parseFieldPath(f["path"]);
       const dp = toDotPath(pt);
-      const lb = t(`fields.${pt.filter((x) => typeof x === "string").join(".")}`) || undefined;
-      const code = f["code"] as string | undefined;
+      const labelKey = `fields.${pt.filter((x) => typeof x === "string").join(".")}`;
+      const rawLb = invokeT(tFn, labelKey);
+      const lb = rawLb.length > 0 ? rawLb : undefined;
+      const code = str(f["code"]);
+      const rawParams = isObj(f["params"]) ? f["params"] : undefined;
       const [message, key] = pick(
-        par(
-          f["params"] as Record<string, unknown> | undefined,
-          n,
-          lb ? { field: lb, label: lb } : undefined,
-        ),
+        par(rawParams, n, lb === undefined ? undefined : { field: lb, label: lb }),
         code,
         "validation",
         0,
-        f["message"] as string | undefined,
+        primitiveStr(f["message"]),
       );
       return {
         path: pt,
@@ -157,9 +204,15 @@ export function createErrorResolver<
     resolveFields: (raw) => mapF(norm(raw)),
     toToastError(raw) {
       const { fields, ...r } = resolve(raw);
-      const f = /^validation[.:/_]?failed$/i.test(r.code) ? fields[0] : undefined;
+      const f = VALIDATION_FAILED_RE.test(r.code) ? fields[0] : undefined;
       return f
-        ? { ...r, message: f.message, code: f.code ?? r.code, key: f.key || r.key, field: f }
+        ? {
+            ...r,
+            message: f.message,
+            code: f.code ?? r.code,
+            key: f.key.length > 0 ? f.key : r.key,
+            field: f,
+          }
         : r;
     },
   };

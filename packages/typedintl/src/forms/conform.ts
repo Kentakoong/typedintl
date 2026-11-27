@@ -1,4 +1,4 @@
-import { isObj } from "@typedintl/shared";
+import { isObj, isSafeKey } from "@typedintl/shared";
 import { formatError } from "./format.js";
 import type { FormTranslator, IssueMapOptions } from "./types.js";
 
@@ -22,7 +22,8 @@ export function formatConformErrors(
   }
   const out: Record<string, string[]> = {};
   if (isObj(errors)) {
-    for (const k in errors) {
+    for (const k of Object.keys(errors)) {
+      if (!isSafeKey(k)) continue;
       const v = errors[k];
       out[k] = Array.isArray(v) ? v.map((e) => formatError(e, t, opts)).filter(Boolean) : [];
     }

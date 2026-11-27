@@ -8,5 +8,5 @@
       "typedintl/*": ["./packages/typedintl/src/*/index.ts"]
     }
   },
-  "include": ["packages/*/src/**/*", "packages/*/test/**/*"]
+  "include": ["packages/*/src/**/*", "packages/*/test/**/*", "scripts/**/*"]
 }

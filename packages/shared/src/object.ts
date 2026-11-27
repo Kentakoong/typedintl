@@ -10,14 +10,29 @@ export const isSafeKey = (key: PropertyKey): boolean =>
 export const isObj = (v: unknown): v is Record<string, unknown> =>
   typeof v === "object" && v !== null && !Array.isArray(v);
 
+/** Narrow an unknown array without collapsing elements to `any`. */
+export const isArr = (v: unknown): v is readonly unknown[] => Array.isArray(v);
+
 export const str = (v: unknown): string | undefined => (typeof v === "string" ? v : undefined);
 
+/** Convert a primitive value (excluding objects/symbols) into a display string. */
+export const primitiveStr = (v: unknown): string | undefined => {
+  if (typeof v === "string") return v;
+  if (typeof v === "number" || typeof v === "boolean" || typeof v === "bigint") {
+    return String(v);
+  }
+  return undefined;
+};
+
+/** Narrow a value to a callable tag/callback function. */
+export const isFn = (v: unknown): v is (...args: readonly unknown[]) => unknown =>
+  typeof v === "function";
+
 /** Safe own-property lookup that blocks `__proto__`, `constructor`, `prototype`, and inherited keys. */
-export const own = <T = unknown>(
+export const own = (
   obj: Readonly<Record<string, unknown>> | undefined | null,
   key: string,
-): T | undefined =>
-  obj != null && isSafeKey(key) && Object.hasOwn(obj, key) ? (obj[key] as T) : undefined;
+): unknown => (obj != null && isSafeKey(key) && Object.hasOwn(obj, key) ? obj[key] : undefined);
 
 /** Safely set a nested property along `path`, rejecting any prototype-polluting segment. */
 export function safeSet(
@@ -29,17 +44,16 @@ export function safeSet(
   for (const seg of path) {
     if (!isSafeKey(String(seg))) return false;
   }
-  dset(target, path as (string | number)[], value);
+  dset(target, [...path], value);
   return true;
 }
 
-function sanitizeValue(v: unknown): unknown {
-  if (!isObj(v)) return v;
+function sanitizeObj(obj: Record<string, unknown>): Record<string, unknown> {
   const out: Record<string, unknown> = {};
-  for (const k of Object.keys(v)) {
-    if (isSafeKey(k)) {
-      out[k] = sanitizeValue(v[k]);
-    }
+  for (const k of Object.keys(obj)) {
+    if (!isSafeKey(k)) continue;
+    const val = obj[k];
+    out[k] = isObj(val) ? sanitizeObj(val) : val;
   }
   return out;
 }
@@ -49,8 +63,5 @@ export function mergeObj(
   t: Record<string, unknown>,
   s: Record<string, unknown>,
 ): Record<string, unknown> {
-  return toMerged(
-    sanitizeValue(t) as Record<string, unknown>,
-    sanitizeValue(s) as Record<string, unknown>,
-  );
+  return toMerged(sanitizeObj(t), sanitizeObj(s));
 }

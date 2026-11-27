@@ -1,4 +1,4 @@
-import { mergeObj } from "@typedintl/shared";
+import { isObj, mergeObj } from "@typedintl/shared";
 import { describe, expect, it, vi } from "vitest";
 import { createIntl } from "../src/core/index.js";
 import { simpleSyntax } from "../src/core/syntax.js";
@@ -9,26 +9,38 @@ import { createLocaleMiddleware } from "../src/server/index.js";
 import { i18nextSyntax } from "../src/syntax/i18next/index.js";
 import { ICUSyntaxError, icuSyntax, parseICU } from "../src/syntax/icu/index.js";
 
+function parseJsonObj(raw: string): Record<string, unknown> {
+  const parsed: unknown = JSON.parse(raw);
+  if (!isObj(parsed)) throw new Error("Expected JSON object");
+  return parsed;
+}
+
+function callTranslation(fn: (key: never) => string, key: string): string {
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Deliberate invalid key runtime lookup test
+  return fn(key as never);
+}
+
 describe("security hardening regressions", () => {
   it("blocks prototype pollution across mergeObj, createIntl overrides, and typedResolver", async () => {
-    const evilJson = JSON.parse(
+    const evilJson = parseJsonObj(
       '{"__proto__":{"polluted":"yes"},"constructor":{"prototype":{"polluted2":"yes"}},"ok":"safe"}',
-    ) as Record<string, unknown>;
+    );
 
     const merged = mergeObj({ nested: { a: 1 } }, evilJson);
     expect(merged["ok"]).toBe("safe");
-    expect(({} as Record<string, unknown>)["polluted"]).toBeUndefined();
-    expect(({} as Record<string, unknown>)["polluted2"]).toBeUndefined();
+    expect(Reflect.get({}, "polluted")).toBeUndefined();
+    expect(Reflect.get({}, "polluted2")).toBeUndefined();
 
+    const evilLocale: { hello?: string } & Record<string, unknown> = evilJson;
     const intl = createIntl({
       defaultLocale: "en",
       fallbackLocale: "en",
-      locales: { en: { hello: "Hello" }, fr: evilJson as { hello?: string } },
-      load: async () => evilJson as { hello?: string },
+      locales: { en: { hello: "Hello" }, fr: evilLocale },
+      load: () => Promise.resolve(evilLocale),
     });
     await intl.setLocale("fr");
     expect(intl.t("hello")).toBe("Hello");
-    expect(({} as Record<string, unknown>)["polluted"]).toBeUndefined();
+    expect(Reflect.get({}, "polluted")).toBeUndefined();
 
     const resolver = typedResolver({
       "~standard": {
@@ -45,19 +57,19 @@ describe("security hardening regressions", () => {
     });
     const out = await resolver({});
     expect(out.errors["email"]).toBeDefined();
-    expect(({} as Record<string, unknown>)["polluted"]).toBeUndefined();
-    expect(({} as Record<string, unknown>)["polluted2"]).toBeUndefined();
+    expect(Reflect.get({}, "polluted")).toBeUndefined();
+    expect(Reflect.get({}, "polluted2")).toBeUndefined();
   });
 
   it("blocks prototype property leakage and gadget invocation in lookups and formatters", () => {
-    const onMissing = vi.fn();
+    const onMissing = vi.fn<() => void>();
     const intl = createIntl({
       defaultLocale: "en",
       locales: { en: { greeting: "Hi {name}" } },
       onMissing,
     });
-    expect(intl.t("toString" as never)).toBe("");
-    expect(intl.t("constructor.name" as never)).toBe("");
+    expect(callTranslation(intl.t, "toString")).toBe("");
+    expect(callTranslation(intl.t, "constructor.name")).toBe("");
     expect(onMissing).toHaveBeenCalledTimes(2);
 
     const valueOfSpy = vi.spyOn(Object.prototype, "valueOf");
@@ -69,7 +81,7 @@ describe("security hardening regressions", () => {
     expect(valueOfSpy).not.toHaveBeenCalled();
     valueOfSpy.mockRestore();
 
-    const raw = JSON.parse(
+    const raw: unknown = JSON.parse(
       '{"__proto__":{"x":1},"constructor":"bad","prototype":"bad2","count":"42"}',
     );
     expect(coerceParams(raw)).toEqual({ count: 42 });

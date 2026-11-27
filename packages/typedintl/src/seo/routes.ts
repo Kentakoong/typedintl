@@ -60,7 +60,7 @@ function splitPathSuffix(input: string): { path: string; suffix: string } {
 }
 
 function normalizePath(path: string): string {
-  let normalized = `/${path.trim().replace(/^[/\\]+/, "")}`;
+  let normalized = `/${path.trim().replace(/^[/\\]+/u, "")}`;
   if (normalized.length > 1 && normalized.endsWith("/")) {
     normalized = normalized.slice(0, -1);
   }
@@ -119,10 +119,8 @@ function matchPattern(pattern: string, concretePath: string): Record<string, str
         return null;
       }
       params[token.name] = val;
-    } else {
-      if (pathSegs[i] !== pSeg) {
-        return null;
-      }
+    } else if (pathSegs[i] !== pSeg) {
+      return null;
     }
   }
 
@@ -164,11 +162,13 @@ export function defineLocalizedRoutes<
     PathnameEntry<TLocale>
   >,
 >(config: DefineLocalizedRoutesConfig<TLocale, TPathnames>): LocalizedRoutes<TLocale, TPathnames> {
-  const locales = [...config.locales] as readonly TLocale[];
+  const locales = [...config.locales];
   const defaultLocale = config.defaultLocale;
   const prefixMode = config.prefixMode;
-  const pathnames = (config.pathnames ?? {}) as TPathnames;
-  const routeKeys = Object.keys(pathnames);
+  const routeEntries: Readonly<Record<string, PathnameEntry<TLocale>>> = config.pathnames ?? {};
+  // @ts-expect-error Preserving caller's TPathnames literal shape when config.pathnames is omitted
+  const pathnames: TPathnames = routeEntries;
+  const routeKeys = Object.keys(routeEntries);
 
   const localeLowerMap = new Map<string, TLocale>();
   for (const loc of locales) {
@@ -184,7 +184,7 @@ export function defineLocalizedRoutes<
     }
     const segs = splitSegments(normPath);
     const first = segs[0];
-    if (!first) {
+    if (first === undefined || first.length === 0) {
       return { prefixLocale: undefined, strippedPath: normPath };
     }
     const matched = localeLowerMap.get(first.toLowerCase());
@@ -219,24 +219,24 @@ export function defineLocalizedRoutes<
     params: Record<string, string>;
   } | null {
     // 1. Exact static canonical match if no localeHint or canonical exists
-    if (pathnames[candidatePath] !== undefined && !hasDynamicSegment(candidatePath)) {
-      if (
-        localeHint === undefined ||
-        getTemplateForLocale(candidatePath, localeHint) === candidatePath
-      ) {
-        return {
-          routeKey: candidatePath,
-          canonicalPath: candidatePath,
-          locale: localeHint,
-          params: {},
-        };
-      }
+    if (
+      pathnames[candidatePath] !== undefined &&
+      !hasDynamicSegment(candidatePath) &&
+      (localeHint === undefined ||
+        getTemplateForLocale(candidatePath, localeHint) === candidatePath)
+    ) {
+      return {
+        routeKey: candidatePath,
+        canonicalPath: candidatePath,
+        locale: localeHint,
+        params: {},
+      };
     }
 
     const searchLocales: readonly TLocale[] =
-      localeHint !== undefined
-        ? [localeHint]
-        : [defaultLocale, ...locales.filter((l) => l !== defaultLocale)];
+      localeHint === undefined
+        ? [defaultLocale, ...locales.filter((l) => l !== defaultLocale)]
+        : [localeHint];
 
     // 2. Exact static localized template match
     for (const loc of searchLocales) {

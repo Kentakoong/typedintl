@@ -15,8 +15,8 @@ export default defineConfig({
       "fast-xml-parser",
       "oxc-parser",
       "typedintl",
-      /^typedintl\//,
-      /^node:/,
+      /^typedintl\//u,
+      /^node:/u,
     ],
   },
 });

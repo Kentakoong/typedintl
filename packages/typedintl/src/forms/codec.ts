@@ -11,7 +11,7 @@ export function tiError<TCatalog, TSyntaxId extends string = "simple">(
       ...params: ParamsArgs<InferSyntaxParams<TSyntaxId, LookupPath<TCatalog, K> & string>>,
     ];
   }[LeafPaths<TCatalog>]
-): TypedIntlError<LeafPaths<TCatalog>, Record<string, unknown> | undefined>;
+): TypedIntlError<LeafPaths<TCatalog>>;
 export function tiError<
   TCode extends string,
   TParams extends Record<string, unknown> | undefined = undefined,
@@ -25,7 +25,11 @@ export function tiError(code: string, params?: Record<string, unknown>): TypedIn
 
 /** Losslessly encode a TypedIntlError into a `\u001Eti:` string for string-only channels. */
 export const encodeError = (e: TypedIntlError): string =>
-  TI_PREFIX + JSON.stringify(e.params !== undefined ? [e.code, e.params] : e.code);
+  TI_PREFIX + JSON.stringify(e.params === undefined ? e.code : [e.code, e.params]);
+
+function isPlainRecord(val: unknown): val is Record<string, unknown> {
+  return typeof val === "object" && val !== null && !Array.isArray(val);
+}
 
 /** Decode a `\u001Eti:`-encoded string back into a TypedIntlError, or undefined for plain strings. */
 export function decodeError(raw: unknown): TypedIntlError | undefined {
@@ -33,14 +37,12 @@ export function decodeError(raw: unknown): TypedIntlError | undefined {
   const b = raw.slice(4);
   try {
     const p: unknown = JSON.parse(b);
-    return typeof p === "string"
-      ? { code: p }
-      : Array.isArray(p)
-        ? p[1] !== undefined
-          ? { code: p[0] as string, params: p[1] as Record<string, unknown> }
-          : { code: p[0] as string }
-        : undefined;
+    if (typeof p === "string") return { code: p };
+    if (Array.isArray(p) && typeof p[0] === "string") {
+      return isPlainRecord(p[1]) ? { code: p[0], params: p[1] } : { code: p[0] };
+    }
+    return undefined;
   } catch {
-    return b ? { code: b } : undefined;
+    return b.length > 0 ? { code: b } : undefined;
   }
 }

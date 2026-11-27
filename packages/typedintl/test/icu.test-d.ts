@@ -1,6 +1,6 @@
-import { describe, expectTypeOf, it } from "vitest";
 import { createIntl, type InferSyntaxParams, type LocalizedString } from "typedintl";
 import { icuSyntax, type ParseICUParams } from "typedintl/syntax/icu";
+import { describe, expectTypeOf, it } from "vitest";
 
 const en = {
   plain: "Welcome",
@@ -20,6 +20,7 @@ const en = {
 
 describe("typedintl/syntax/icu types", () => {
   it("infers ICU parameter types via ParseICUParams and SyntaxParamMap", () => {
+    // oxlint-disable-next-line typescript/no-generated-empty-object-type -- Verifies empty param map has keyof = never
     expectTypeOf<ParseICUParams<"Plain">>().toEqualTypeOf<Record<never, never>>();
     expectTypeOf<ParseICUParams<string>>().toEqualTypeOf<{
       readonly [key: string]: unknown;
