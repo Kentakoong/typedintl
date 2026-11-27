@@ -1,37 +1,64 @@
-import { execFileSync, execSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { isArr, isObj, str } from "@typedintl/shared";
 import { build } from "esbuild";
 
-const IS_WINDOWS = process.platform === "win32";
+/**
+ * A process to spawn without a shell. Package-manager shims (`pnpm.cmd`, `node_modules/.bin/*`)
+ * differ per platform and installer, so nothing here goes through them: pnpm runs from its own
+ * entry point and installed CLIs run as `node <bin file>`.
+ */
+interface Invocation {
+  readonly file: string;
+  readonly args: readonly string[];
+}
+
+/** Runs an invocation synchronously and returns its stdout; throws on a non-zero exit. */
+function run(invocation: Invocation, args: readonly string[], cwd: string): string {
+  return execFileSync(invocation.file, [...invocation.args, ...args], {
+    cwd,
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+}
+
+const NODE: Invocation = { file: process.execPath, args: [] };
 
 /**
- * Runs a command synchronously and returns its stdout; throws on a non-zero exit.
- *
- * On Windows, package-manager binaries (`pnpm`, `node_modules/.bin/*`) are `.cmd` shims, which
- * Node can only spawn through a shell, so those run via the shell with every token quoted.
- * `node` itself is a real executable and is spawned directly everywhere.
+ * pnpm sets `npm_execpath` for scripts it runs: a JS entry (run it with node) or, for the
+ * standalone build, the pnpm executable itself.
  */
-function run(command: string, args: string[], cwd: string): string {
-  const options = {
-    cwd,
-    encoding: "utf8" as const,
-    stdio: ["ignore", "pipe", "pipe"] as ("ignore" | "pipe")[],
-  };
-  if (!IS_WINDOWS || command === "node") {
-    return execFileSync(command, args, options);
+function resolvePnpm(): Invocation {
+  const execPath = process.env["npm_execpath"] ?? "";
+  if (!/pnpm/iu.test(execPath)) {
+    throw new Error("[typedintl] pack-smoke: run this script through pnpm (pnpm pack:smoke)");
   }
-  const shim = command.toLowerCase().endsWith(".cmd") ? command : `${command}.cmd`;
-  const quoted = [shim, ...args].map((token) => `"${token.replaceAll('"', '\\"')}"`);
-  // execSync always runs through the shell (cmd.exe on Windows), which .cmd shims require.
-  return execSync(quoted.join(" "), options);
+  return /\.[cm]?js$/iu.test(execPath)
+    ? { file: process.execPath, args: [execPath] }
+    : { file: execPath, args: [] };
+}
+
+const PNPM = resolvePnpm();
+
+/** `node <bin file>` for an installed package's binary, read from its package.json `bin`. */
+function installedBin(appDir: string, packageName: string, binName: string): Invocation {
+  const packageDir = join(appDir, "node_modules", packageName);
+  const manifest: unknown = JSON.parse(readFileSync(join(packageDir, "package.json"), "utf8"));
+  const bin = isObj(manifest) ? manifest["bin"] : undefined;
+  let binPath: string | undefined;
+  if (typeof bin === "string") binPath = bin;
+  else if (isObj(bin)) binPath = str(bin[binName]);
+  if (binPath === undefined) {
+    throw new Error(`[typedintl] pack-smoke: ${packageName} has no "${binName}" bin`);
+  }
+  return { file: process.execPath, args: [join(packageDir, binPath)] };
 }
 
 /** Packs a workspace package into `destDir` and returns the tarball path. */
 function packWorkspace(packageDir: string, destDir: string): string {
-  const raw = run("pnpm", ["pack", "--pack-destination", destDir, "--json"], packageDir).trim();
+  const raw = run(PNPM, ["pack", "--pack-destination", destDir, "--json"], packageDir).trim();
   const parsed: unknown = JSON.parse(raw);
   const entry = isArr(parsed) ? parsed[0] : parsed;
   const filename = isObj(entry) ? str(entry["filename"]) : undefined;
@@ -95,13 +122,13 @@ function installFixture(appDir: string, tarballs: PackedTarballs): void {
     join(appDir, "pnpm-workspace.yaml"),
     `overrides:\n  typedintl: "file:${tarballs.typedintlTarball}"\n`,
   );
-  run("pnpm", ["install", "--no-lockfile"], appDir);
+  run(PNPM, ["install", "--no-lockfile"], appDir);
 }
 
 /** Check 1: every zero-peer-dep subpath import executes in plain Node (no React/Next/Zod installed). */
 function checkNodeImports(appDir: string, typedintlVersion: string): void {
   run(
-    "node",
+    NODE,
     [
       "--input-type=module",
       "-e",
@@ -212,7 +239,7 @@ async function checkBundles(appDir: string): Promise<void> {
 
 /** Check 3: the CLI binary reports the right version and `check` runs on a tiny project. */
 function checkCli(appDir: string, cliVersion: string): void {
-  const cliBin = join(appDir, "node_modules/.bin/typedintl");
+  const cliBin = installedBin(appDir, "@typedintl/cli", "typedintl");
   const reportedVersion = run(cliBin, ["--version"], appDir).trim();
   if (reportedVersion !== cliVersion) {
     throw new Error(
