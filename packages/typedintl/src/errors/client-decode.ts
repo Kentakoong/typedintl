@@ -1,0 +1,319 @@
+import { isObj, toDotPath } from "@typedintl/shared";
+import { rfc9457Adapter } from "./adapters/rfc9457.js";
+import { structuredCodeAdapter } from "./adapters/structured.js";
+import type { ErrorClientIssue, FieldProblem, Problem, ProblemMeta } from "./client-types.js";
+import { generateRef } from "./internal.js";
+import { ProblemError } from "./problem-error.js";
+import {
+  decodeParams,
+  INTERNAL_UNEXPECTED,
+  type CodeDef,
+  type ErrorRegistry,
+} from "./registry/index.js";
+import { isMarkedDecoded, markDecoded } from "./trust.js";
+import type { ErrorWireAdapter, NormalizedError, NormalizedFieldError } from "./types.js";
+import { copyParams } from "./utils.js";
+
+/** First 5xx status. */
+export const SERVER_ERROR = 500;
+const CONTRACT_HEADER = "Typedintl-Contract";
+/** Messages of fetch network failures: Chrome, Firefox, Safari, undici. */
+const NETWORK_MESSAGE_RE = /fetch|network|load failed/iu;
+/** Default wire adapters of the error client. */
+export const DEFAULT_ADAPTERS: readonly ErrorWireAdapter[] = [
+  rfc9457Adapter,
+  structuredCodeAdapter,
+];
+
+/** Problems as the internals see them (registry generics erased). */
+export type AnyProblem = Problem;
+/** Field problems as the internals see them. */
+export type AnyField = FieldProblem;
+
+/** What decoding needs. */
+export interface DecodeEnv {
+  readonly registry: ErrorRegistry;
+  readonly adapters: readonly ErrorWireAdapter[];
+  readonly supportId: ((problem: AnyProblem) => string | undefined) | undefined;
+  readonly report: (issue: ErrorClientIssue) => void;
+}
+
+/** Outcome of decoding one code and its params. */
+export interface Decoded {
+  readonly kind: AnyProblem["kind"];
+  readonly params: Readonly<Record<string, unknown>>;
+  readonly invalid: readonly string[];
+}
+
+type Meta = Omit<ProblemMeta, "retryable" | "supportId"> & {
+  readonly retryable?: boolean | undefined;
+  readonly supportId?: string | undefined;
+  readonly fields: readonly AnyField[];
+};
+
+/**
+ * Definition of `code` in the registry.
+ *
+ * @param env - Decode environment.
+ * @param code - Code, if any.
+ * @returns The definition, or `undefined` for unknown codes.
+ */
+export function codeDef(env: DecodeEnv, code: string | undefined): CodeDef | undefined {
+  return code !== undefined && Object.hasOwn(env.registry.codes, code)
+    ? env.registry.codes[code]
+    : undefined;
+}
+
+/**
+ * Decode one code and its params: unknown codes, degraded (invalid required params) or known.
+ *
+ * @param env - Decode environment.
+ * @param code - Code from the wire.
+ * @param raw - Params from the wire.
+ * @param field - Field dot path, for diagnostics.
+ * @returns The decoded kind and params.
+ */
+export function decodeCode(
+  env: DecodeEnv,
+  code: string | undefined,
+  raw: unknown,
+  field?: string,
+): Decoded {
+  const def = codeDef(env, code);
+  const fieldInfo = field === undefined ? {} : { field };
+  if (!def || code === undefined) {
+    env.report({ kind: "unknown-code", code, ...fieldInfo });
+    return { kind: "unknown", params: copyParams(raw), invalid: [] };
+  }
+  const decoded = decodeParams(env.registry, def, raw);
+  for (const entry of decoded.unknownEnums) {
+    env.report({ kind: "unknown-enum-value", code, ...entry });
+  }
+  if (decoded.invalid.length > 0) {
+    env.report({ kind: "invalid-params", code, invalid: decoded.invalid, ...fieldInfo });
+    return { kind: "degraded", params: decoded.params, invalid: decoded.invalid };
+  }
+  return { kind: "known", params: decoded.params, invalid: [] };
+}
+
+function decodeField(env: DecodeEnv, input: NormalizedFieldError): AnyField {
+  const field = toDotPath(input.path);
+  const decoded = decodeCode(env, input.code, input.params, field);
+  const base = { path: input.path, field, code: input.code, params: decoded.params };
+  if (decoded.kind === "degraded") {
+    return markDecoded({
+      ...base,
+      kind: "degraded",
+      code: input.code ?? "",
+      invalid: decoded.invalid,
+    });
+  }
+  const draft = { ...base, kind: decoded.kind };
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Erased registry: known/unknown share this runtime shape.
+  return markDecoded(draft as AnyField);
+}
+
+/**
+ * Whether a problem shows a support id: unknown problems, `internal.unexpected` and 5xx.
+ *
+ * @param code - Problem code.
+ * @param kind - Problem kind.
+ * @param status - HTTP status.
+ * @returns Whether to show support text.
+ */
+export function needsSupport(
+  code: string | undefined,
+  kind: string,
+  status: number | undefined,
+): boolean {
+  return kind === "unknown" || code === INTERNAL_UNEXPECTED || (status ?? 0) >= SERVER_ERROR;
+}
+
+/** Registry-derived fields of a problem: surface/origin (not for unknown), invalid (degraded). */
+function registryFields(def: CodeDef | undefined, decoded: Decoded): Record<string, unknown> {
+  if (decoded.kind === "unknown") return {};
+  const base = { surface: def?.surface ?? "toast", origin: def?.origin ?? "server" };
+  return decoded.kind === "degraded" ? { ...base, invalid: decoded.invalid } : base;
+}
+
+/** `{ detail }` only for codes with `safeDetails` below 500. */
+function safeDetail(
+  def: CodeDef | undefined,
+  status: number | undefined,
+  detail: string | undefined,
+): { detail?: string } {
+  const allowed = def?.safeDetails === true && (status ?? 0) < SERVER_ERROR;
+  return allowed && detail !== undefined ? { detail } : {};
+}
+
+function buildProblem(
+  env: DecodeEnv,
+  code: string | undefined,
+  decoded: Decoded,
+  meta: Meta,
+): AnyProblem {
+  const def = codeDef(env, code);
+  const { supportId: wireSupportId, retryable, detail, ...rest } = meta;
+  const status = meta.status ?? def?.status;
+  const draft = {
+    ...rest,
+    ...(status === undefined ? {} : { status }),
+    kind: decoded.kind,
+    code,
+    params: decoded.params,
+    retryable: retryable ?? def?.retryable === true,
+    ...safeDetail(def, status, detail),
+    ...registryFields(def, decoded),
+  };
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Erased registry: the draft has the runtime shape of Problem.
+  const problem = draft as AnyProblem;
+  const generated = needsSupport(code, decoded.kind, status) ? generateRef("c") : undefined;
+  const supportId = env.supportId?.(problem) ?? wireSupportId ?? meta.requestId ?? generated;
+  return markDecoded(supportId === undefined ? problem : { ...problem, supportId });
+}
+
+/** A known transport problem (`network.*`, `response.invalid`, `internal.unexpected`). */
+function transportProblem(
+  env: DecodeEnv,
+  code: string,
+  meta: Partial<ProblemMeta> = {},
+): AnyProblem {
+  return buildProblem(
+    env,
+    code,
+    { kind: "known", params: {}, invalid: [] },
+    { ...meta, fields: [] },
+  );
+}
+
+function decodeNormalized(
+  env: DecodeEnv,
+  normalized: NormalizedError,
+  statusHint?: number,
+): AnyProblem {
+  const status = normalized.status ?? statusHint;
+  const fields = (normalized.fields ?? []).map((field) => decodeField(env, field));
+  const decoded = decodeCode(env, normalized.code, normalized.params);
+  const meta = {
+    ...(status === undefined ? {} : { status }),
+    requestId: normalized.requestId,
+    supportId: normalized.supportId,
+    retryable: normalized.retryable,
+    retryAfterSeconds: normalized.retryAfterSeconds,
+    detail: normalized.detail,
+  };
+  if (decoded.kind !== "known" && (status ?? 0) >= SERVER_ERROR) {
+    // Any 5xx that does not decode to a registry code renders as internal.unexpected.
+    return transportProblem(env, INTERNAL_UNEXPECTED, {
+      ...meta,
+      retryable: meta.retryable ?? false,
+    });
+  }
+  return buildProblem(env, normalized.code, decoded, { ...meta, fields });
+}
+
+function hasContent(parsed: NormalizedError): boolean {
+  return (
+    parsed.code !== undefined || parsed.status !== undefined || (parsed.fields?.length ?? 0) > 0
+  );
+}
+
+function normalize(env: DecodeEnv, raw: unknown): NormalizedError | undefined {
+  for (const adapter of env.adapters) {
+    try {
+      const parsed = adapter.parse(raw);
+      if (parsed && hasContent(parsed)) return parsed;
+    } catch {
+      // A throwing adapter must never break decoding; try the next one.
+    }
+  }
+  return undefined;
+}
+
+function transportCode(error: unknown): string | undefined {
+  if (typeof error !== "object" || error === null) return undefined;
+  const name: unknown = Reflect.get(error, "name");
+  if (name === "AbortError") return "network.aborted";
+  if (name === "TimeoutError") return "network.timeout";
+  if (error instanceof TypeError && NETWORK_MESSAGE_RE.test(error.message)) {
+    return "network.offline";
+  }
+  return undefined;
+}
+
+/**
+ * `true` for problems an error client decoded. Objects that only look decoded (a response body
+ * with `kind: "known"`, a restored `ProblemError` payload) are untrusted and decoded again.
+ *
+ * @param value - Anything.
+ * @returns Whether `value` is a problem an error client decoded.
+ */
+export function isDecodedProblem(value: unknown): value is AnyProblem {
+  return isMarkedDecoded(value) && "retryable" in value;
+}
+
+/** A server-side `ProblemError` payload (`{ code, params, fields }`) as a wire body. */
+function serverProblemBody(problem: unknown): unknown {
+  if (!isObj(problem) || !Array.isArray(problem["fields"])) return problem;
+  return { code: problem["code"], params: problem["params"], fields: problem["fields"] };
+}
+
+/**
+ * Decode a parsed body, thrown error, `ProblemError` or already decoded problem.
+ *
+ * @param env - Decode environment.
+ * @param input - Anything.
+ * @param statusHint - HTTP status of the response the body came from.
+ * @returns The decoded problem.
+ */
+export function fromValue(env: DecodeEnv, input: unknown, statusHint?: number): AnyProblem {
+  if (isDecodedProblem(input)) return input;
+  if (input instanceof ProblemError) {
+    const payload: unknown = input.problem;
+    return isDecodedProblem(payload) ? payload : fromValue(env, serverProblemBody(payload));
+  }
+  const transport = transportCode(input);
+  if (transport !== undefined) return transportProblem(env, transport);
+  const normalized = normalize(env, input);
+  if (normalized) return decodeNormalized(env, normalized, statusHint);
+  env.report({ kind: "unknown-code", code: undefined });
+  const statusMeta = statusHint === undefined ? {} : { status: statusHint };
+  if ((statusHint ?? 0) >= SERVER_ERROR) {
+    return transportProblem(env, INTERNAL_UNEXPECTED, statusMeta);
+  }
+  const unknown: Decoded = { kind: "unknown", params: {}, invalid: [] };
+  return buildProblem(env, undefined, unknown, { ...statusMeta, fields: [] });
+}
+
+function checkContract(env: DecodeEnv, response: Response): void {
+  const server = response.headers.get(CONTRACT_HEADER);
+  const client = `${env.registry.name}@${env.registry.version}`;
+  if (server !== null && server !== client) env.report({ kind: "contract-skew", server, client });
+}
+
+/**
+ * Decode a fetch `Response`: non-JSON bodies become `response.invalid` (or
+ * `internal.unexpected` for 5xx), a differing `Typedintl-Contract` header is reported.
+ *
+ * @param env - Decode environment.
+ * @param response - The response.
+ * @returns The decoded problem.
+ */
+export async function parseResponse(env: DecodeEnv, response: Response): Promise<AnyProblem> {
+  checkContract(env, response);
+  const { status } = response;
+  let text: string;
+  try {
+    text = await response.text();
+  } catch (error) {
+    return fromValue(env, error, status);
+  }
+  let body: unknown;
+  try {
+    body = JSON.parse(text);
+  } catch {
+    const code = status >= SERVER_ERROR ? INTERNAL_UNEXPECTED : "response.invalid";
+    return transportProblem(env, code, { status });
+  }
+  return fromValue(env, body, status);
+}
