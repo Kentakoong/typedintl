@@ -1,6 +1,6 @@
 import { isObj, parseFieldPath, primitiveStr, str } from "@typedintl/shared";
 import type { ErrorWireAdapter, NormalizedFieldError } from "../types.js";
-import { coerceParams } from "../utils.js";
+import { copyParams } from "../utils.js";
 
 /** gRPC status code for `INVALID_ARGUMENT`, which signals request validation failures. */
 const GRPC_INVALID_ARGUMENT = 3;
@@ -84,7 +84,7 @@ function parseDetails(
       if (typeof detail["domain"] === "string") domain = detail["domain"];
       if (typeof detail["reason"] === "string") reason = detail["reason"];
       if (isObj(detail["metadata"])) {
-        params = Object.assign(params ?? {}, coerceParams(detail["metadata"]));
+        params = Object.assign(params ?? {}, copyParams(detail["metadata"]));
       }
     }
 
@@ -137,7 +137,7 @@ export const grpcWebAdapter: ErrorWireAdapter = {
     if (!hasGrpcSignal(raw, topMetadata !== undefined)) return undefined;
 
     const details = Array.isArray(raw["details"]) ? raw["details"] : [];
-    const parsed = parseDetails(details, topMetadata ? coerceParams(topMetadata) : undefined);
+    const parsed = parseDetails(details, topMetadata ? copyParams(topMetadata) : undefined);
     const { params, fields } = parsed;
 
     const supportId = params ? (str(params["supportId"]) ?? str(params["support_id"])) : undefined;

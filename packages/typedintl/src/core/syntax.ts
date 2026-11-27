@@ -1,7 +1,5 @@
-import { isFn, own, primitiveStr } from "@typedintl/shared";
+import { isFn, own, PLACEHOLDER_RE, primitiveStr } from "@typedintl/shared";
 import type { MessagePart, SyntaxAdapter } from "./types.js";
-
-const PLACEHOLDER_RE = /\{([^{}]+)\}/gu;
 
 /** Replaces `{name}` with primitive params; unknown or non-primitive params stay verbatim. */
 const interpolate = (text: string, params?: Record<string, unknown>): string =>
@@ -16,45 +14,38 @@ const interpolate = (text: string, params?: Record<string, unknown>): string =>
 const finalizeParts = (parts: unknown[]): string | unknown[] =>
   parts.some((part) => typeof part !== "string") ? parts : parts.join("");
 
-interface TagFrame {
+interface TagFrame<TItem> {
   readonly name: string;
-  readonly children: unknown[];
-}
-
-interface PartFrame {
-  readonly name: string;
-  readonly children: MessagePart[];
+  readonly children: TItem[];
 }
 
 const SELF_CLOSE_RE = /^<([\w-]+)\s*\/>/u;
 const OPEN_TAG_RE = /^<([\w-]+)>/u;
 const CLOSE_TAG_RE = /^<\/([\w-]+)\s*>/u;
 
-/**
- * Renders `<tag>` markup through renderer params. Scans left to right with `indexOf("<")` and
- * anchored regexes on the tail instead of one global regex, so pathological inputs (unbalanced or
- * deeply nested tags) stay linear in the template length rather than backtracking.
- */
-/** Emits a closed tag's content: via its renderer, spread if a list, else as-is unless empty. */
-const pushClosedTag = (push: (item: unknown) => void, fn: unknown, inner: unknown): void => {
-  if (isFn(fn)) {
-    push(fn(inner));
-  } else if (Array.isArray(inner)) {
-    for (const item of inner) push(item);
-  } else if (typeof inner === "string" ? inner.length > 0 : inner != null) {
-    push(inner);
-  }
-};
+/** How {@link scanTags} turns text runs and tags into output items. */
+interface TagSink<TItem> {
+  readonly text: (segment: string) => TItem;
+  /** A `<tag/>`; `undefined` emits nothing. */
+  readonly selfClosing: (name: string) => TItem | undefined;
+  /** A closed `<tag>…</tag>`: push its rendered form (zero or more items). */
+  readonly closed: (name: string, children: TItem[], push: (item: TItem) => void) => void;
+}
 
-const renderTags = (template: string, params: Record<string, unknown> | undefined): unknown[] => {
-  const root: unknown[] = [];
-  const stack: TagFrame[] = [];
-  const push = (item: unknown): void => {
-    const top = stack.at(-1);
-    (top ? top.children : root).push(item);
+/**
+ * Splits `<tag>` markup into output items. Scans left to right with `indexOf("<")` and anchored
+ * regexes on the tail instead of one global regex, so pathological inputs (unbalanced or deeply
+ * nested tags) stay linear in the template length rather than backtracking. Stray `<` and unclosed
+ * tags stay literal text, in their original position.
+ */
+const scanTags = <TItem>(template: string, sink: TagSink<TItem>): TItem[] => {
+  const root: TItem[] = [];
+  const stack: TagFrame<TItem>[] = [];
+  const push = (item: TItem): void => {
+    (stack.at(-1)?.children ?? root).push(item);
   };
-  const pushText = (seg: string): void => {
-    if (seg.length > 0) push(interpolate(seg, params));
+  const pushText = (segment: string): void => {
+    if (segment.length > 0) push(sink.text(segment));
   };
 
   let pos = 0;
@@ -68,8 +59,8 @@ const renderTags = (template: string, params: Record<string, unknown> | undefine
     const tail = template.slice(lt);
     const selfMatch = SELF_CLOSE_RE.exec(tail);
     if (selfMatch?.[1] !== undefined) {
-      const fn = own(params, selfMatch[1]);
-      if (isFn(fn)) push(fn(""));
+      const item = sink.selfClosing(selfMatch[1]);
+      if (item !== undefined) push(item);
       pos = lt + selfMatch[0].length;
       continue;
     }
@@ -83,9 +74,7 @@ const renderTags = (template: string, params: Record<string, unknown> | undefine
     const top = stack.at(-1);
     if (closeMatch?.[1] !== undefined && top?.name === closeMatch[1]) {
       stack.pop();
-      const inner = finalizeParts(top.children);
-      const fn = own(params, top.name);
-      pushClosedTag(push, fn, inner);
+      sink.closed(top.name, top.children, push);
       pos = lt + closeMatch[0].length;
       continue;
     }
@@ -93,67 +82,42 @@ const renderTags = (template: string, params: Record<string, unknown> | undefine
     pos = lt + 1;
   }
 
-  for (const frame of stack) {
-    pushText(`<${frame.name}>`);
-    for (const child of frame.children) root.push(child);
+  // Unclosed tags, innermost first: flush the literal `<tag>` and its children into the parent.
+  for (let frame = stack.pop(); frame; frame = stack.pop()) {
+    push(sink.text(`<${frame.name}>`));
+    for (const child of frame.children) push(child);
   }
   return root;
 };
 
-/** Same linear scan as `renderTags`, emitting structured `MessagePart` nodes instead. */
+const renderTags = (template: string, params: Record<string, unknown> | undefined): unknown[] =>
+  scanTags<unknown>(template, {
+    text: (segment) => interpolate(segment, params),
+    selfClosing: (name) => {
+      const fn = own(params, name);
+      return isFn(fn) ? fn("") : undefined;
+    },
+    // A closed tag renders via its renderer, spreads if a list, else stays as-is unless empty.
+    closed: (name, children, push) => {
+      const inner = finalizeParts(children);
+      const fn = own(params, name);
+      if (isFn(fn)) push(fn(inner));
+      else if (Array.isArray(inner)) for (const item of inner) push(item);
+      else if (typeof inner === "string" ? inner.length > 0 : inner != null) push(inner);
+    },
+  });
+
 const renderTagParts = (
   template: string,
   params: Record<string, unknown> | undefined,
-): MessagePart[] => {
-  const root: MessagePart[] = [];
-  const stack: PartFrame[] = [];
-  const push = (item: MessagePart): void => {
-    const top = stack.at(-1);
-    (top ? top.children : root).push(item);
-  };
-  const pushText = (seg: string): void => {
-    if (seg.length > 0) push({ type: "text", value: interpolate(seg, params) });
-  };
-
-  let pos = 0;
-  while (pos < template.length) {
-    const lt = template.indexOf("<", pos);
-    if (lt === -1) {
-      pushText(template.slice(pos));
-      break;
-    }
-    pushText(template.slice(pos, lt));
-    const tail = template.slice(lt);
-    const selfMatch = SELF_CLOSE_RE.exec(tail);
-    if (selfMatch?.[1] !== undefined) {
-      push({ type: "tag", name: selfMatch[1], children: [] });
-      pos = lt + selfMatch[0].length;
-      continue;
-    }
-    const openMatch = OPEN_TAG_RE.exec(tail);
-    if (openMatch?.[1] !== undefined) {
-      stack.push({ name: openMatch[1], children: [] });
-      pos = lt + openMatch[0].length;
-      continue;
-    }
-    const closeMatch = CLOSE_TAG_RE.exec(tail);
-    const top = stack.at(-1);
-    if (closeMatch?.[1] !== undefined && top?.name === closeMatch[1]) {
-      stack.pop();
-      push({ type: "tag", name: top.name, children: top.children });
-      pos = lt + closeMatch[0].length;
-      continue;
-    }
-    pushText("<");
-    pos = lt + 1;
-  }
-
-  for (const frame of stack) {
-    push({ type: "text", value: `<${frame.name}>` });
-    for (const child of frame.children) root.push(child);
-  }
-  return root;
-};
+): MessagePart[] =>
+  scanTags<MessagePart>(template, {
+    text: (segment) => ({ type: "text", value: interpolate(segment, params) }),
+    selfClosing: (name) => ({ type: "tag", name, children: [] }),
+    closed: (name, children, push) => {
+      push({ type: "tag", name, children });
+    },
+  });
 
 /**
  * Default syntax: `{name}` placeholders and `<tag>…</tag>` / `<tag/>` rich-text renderers.

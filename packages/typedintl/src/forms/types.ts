@@ -170,6 +170,20 @@ export interface IssueMapOptions {
    * @default "validation"
    */
   readonly prefix?: string | undefined;
+  /**
+   * Catalog namespace tried first when translating a code: `auth.taken` looks up
+   * `errors.auth.taken`, then `auth.taken` (same default as `createErrorResolver`). Codes under
+   * `prefix` (library issues such as `validation.too_small`) are looked up as-is. Use `""` for none.
+   *
+   * @default "errors"
+   */
+  readonly namespace?: string | undefined;
+  /**
+   * Key probe (typically `intl.has`) so a missing namespaced key is skipped without firing
+   * `onMissing`. Without it (and without a `has` on the translator), a key echoed back by `t`
+   * counts as missing.
+   */
+  readonly has?: ((key: string) => boolean) | undefined;
 }
 
 /** Options for the Zod error maps. */
@@ -256,20 +270,31 @@ export interface ApplyApiErrorsOptions extends ServerValidateOptions {
 
 /** React Hook Form `FieldError` subset. */
 export interface RHFFieldError {
-  /** Error type, e.g. the error code. */
-  readonly type?: string | undefined;
+  /** Error type, e.g. the error code (RHF root errors allow numbers). */
+  readonly type?: string | number | undefined;
   /** Error message, possibly an encoded typedintl error. */
   readonly message?: unknown;
   /** Per-type messages when `criteriaMode` is `"all"`. */
   readonly types?: Record<string, unknown> | undefined;
 }
 
-/** React Hook Form `setError` signature. */
+/** React Hook Form `setError` signature (RHF's `options` has a required `shouldFocus`). */
 export type RHFSetErrorFn = (
   name: never,
   error: { type?: string; message?: string; types?: Record<string, string | string[]> },
-  options?: { shouldFocus?: boolean },
+  options?: { shouldFocus: boolean },
 ) => void;
+
+/**
+ * Result of a {@link typedResolver} run, shaped like React Hook Form's `ResolverResult`: typed
+ * output values and no errors, or empty values and field errors.
+ */
+export type TypedResolverResult<TOutput> =
+  | { readonly values: TOutput; readonly errors: Record<string, never> }
+  | {
+      readonly values: Record<string, never>;
+      readonly errors: { readonly [field: string]: object | undefined };
+    };
 
 /** Options for {@link typedResolver}. */
 export interface TypedResolverOptions extends IssueMapOptions {

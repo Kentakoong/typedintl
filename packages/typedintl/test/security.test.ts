@@ -2,7 +2,7 @@ import { isObj, mergeObj } from "@typedintl/shared";
 import { describe, expect, it, vi } from "vitest";
 import { createIntl } from "../src/core/index.js";
 import { simpleSyntax } from "../src/core/syntax.js";
-import { coerceParams } from "../src/errors/utils.js";
+import { copyParams } from "../src/errors/utils.js";
 import { typedResolver } from "../src/forms/index.js";
 import { defineLocalizedRoutes } from "../src/seo/index.js";
 import { createLocaleMiddleware } from "../src/server/index.js";
@@ -88,7 +88,7 @@ describe("security hardening regressions", () => {
     const raw: unknown = JSON.parse(
       '{"__proto__":{"x":1},"constructor":"bad","prototype":"bad2","count":"42"}',
     );
-    expect(coerceParams(raw)).toEqual({ count: 42 });
+    expect(copyParams(raw)).toEqual({ count: "42" });
   });
 
   it("reads own catalog keys named constructor/prototype without leaking prototype members", () => {

@@ -180,6 +180,31 @@ describe("ICU type-level limits and conflicts", () => {
     intl.t("ord", { n: 1 });
   });
 
+  it("rejects select/plural/selectordinal without an other case at compile time", () => {
+    const intl = createIntl({
+      defaultLocale: "en",
+      locales: {
+        en: {
+          sel: "{who, select, male {He} female {She}}",
+          pl: "{n, plural, one {# item}}",
+          ord: "{n, selectordinal, one {#st}}",
+          ok: "{n, plural, one {# item} other {# items}}",
+        } as const,
+      },
+      syntax: icuSyntax,
+    });
+    // @ts-expect-error ICU requires an `other` case (MISSING_OTHER_CLAUSE at runtime)
+    intl.t("sel", { who: "male" });
+    // @ts-expect-error ICU requires an `other` case
+    intl.t("pl", { n: 1 });
+    // @ts-expect-error ICU requires an `other` case
+    intl.t("ord", { n: 1 });
+    intl.t("ok", { n: 1 });
+    expectTypeOf<ParseICUParams<"{who, select, a {A}}">>().toHaveProperty(
+      "[typedintl] select/plural needs an `other` case",
+    );
+  });
+
   it("intersects conflicting uses of the same argument", () => {
     expectTypeOf<
       ParseICUParams<"{n, plural, one {#} other {#}} {n, select, a {A} other {B}}">

@@ -27,6 +27,37 @@ export function Registered(): ReactNode {
   // @ts-expect-error root keys are not in the auth scope
   void tAuth("plain");
 
+  // The namespace literal is inferred, so the scope is that namespace (not every scope's union).
+  const tCheckout = useTranslations("checkout");
+  expectTypeOf<Parameters<typeof tCheckout>[0]>().toEqualTypeOf<
+    | "title"
+    | "summary.items"
+    | "summary.total"
+    | "payment.card.label"
+    | "payment.card.errors.expired"
+  >();
+  void tCheckout("summary.items", { count: 2 });
+  void tCheckout("payment.card.errors.expired", { days: 3 });
+  // @ts-expect-error ICU plural param is required
+  void tCheckout("summary.items");
+  // @ts-expect-error ICU plural param is a number
+  void tCheckout("summary.items", { count: "2" });
+  // @ts-expect-error keys of other namespaces are not in scope
+  void tCheckout("terms");
+
+  const tCard = useTranslations("checkout.payment.card", Promise.resolve());
+  void tCard("errors.expired", { days: 1 });
+  // @ts-expect-error missing ICU param in a nested scope
+  void tCard("errors.expired");
+
+  const tHome = useTranslations("home");
+  void tHome("title", { name: "Ada" });
+  // @ts-expect-error missing ICU param
+  void tHome("title");
+  void tHome("terms", { link: (children) => children });
+  // @ts-expect-error the tag renderer is required
+  void tHome("terms");
+
   const [locale, setLocale] = useLocale();
   expectTypeOf(locale).toEqualTypeOf<"en" | "fr">();
   void setLocale("fr");
@@ -51,6 +82,10 @@ export async function server(getTranslations: GetTranslationsFn): Promise<string
   const t = await getTranslations("auth");
   // @ts-expect-error typo key under the registered catalog
   void t("titel");
+  const tCheckout = await getTranslations("checkout");
+  void tCheckout("summary.items", { count: 2 });
+  // @ts-expect-error ICU plural param is required
+  void tCheckout("summary.items");
   return String(t("title"));
 }
 
