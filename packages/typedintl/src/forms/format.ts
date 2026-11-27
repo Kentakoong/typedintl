@@ -20,8 +20,9 @@ function callTranslator(
 }
 
 /**
- * Translates a code as `<namespace>.<code>`, then as `<code>`; `""` when neither exists. Library
- * issue codes (`<prefix>.*`, e.g. `validation.too_small`) are looked up as-is.
+ * Translates a code as `<namespace>.<code>`, then as `<code>`, then as `<namespace>.<code>.message`
+ * (error-contract catalogs); `""` when none exists. Library issue codes (`<prefix>.*`, e.g.
+ * `validation.too_small`) skip the first lookup.
  */
 function translateCode(
   translate: unknown,
@@ -38,7 +39,10 @@ function translateCode(
     const text = callTranslator(translate, `${namespace}.${code}`, params, options?.has);
     if (text.length > 0) return text;
   }
-  return callTranslator(translate, code, params, options?.has);
+  const text = callTranslator(translate, code, params, options?.has);
+  if (text.length > 0 || namespace.length === 0 || code.startsWith(`${namespace}.`)) return text;
+  // Error-contract catalogs keep a code's copy at `<namespace>.<code>.message`.
+  return callTranslator(translate, `${namespace}.${code}.message`, params, options?.has);
 }
 
 /**

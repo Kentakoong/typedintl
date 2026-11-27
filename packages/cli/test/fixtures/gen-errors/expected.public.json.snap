@@ -1,0 +1,167 @@
+{
+  "$schema": "https://typedintl.dev/schema/errors-registry-1.json",
+  "codes": {
+    "auth.email_taken": {
+      "origin": "server",
+      "params": {
+        "email": {
+          "type": "string"
+        }
+      },
+      "retryable": false,
+      "safeDetails": false,
+      "since": "1.0.0",
+      "status": 409,
+      "surface": "field",
+      "title": "Email already registered"
+    },
+    "checkout.card_declined": {
+      "origin": "server",
+      "params": {
+        "items": {
+          "of": {
+            "fields": {
+              "sku": {
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "type": "list"
+        }
+      },
+      "retryable": false,
+      "safeDetails": false,
+      "status": 422,
+      "surface": "toast"
+    },
+    "checkout.cart.price_changed": {
+      "origin": "server",
+      "params": {
+        "changedAt": {
+          "optional": true,
+          "type": "datetime"
+        },
+        "total": {
+          "type": "money"
+        }
+      },
+      "retryable": false,
+      "safeDetails": false,
+      "status": 409,
+      "surface": "toast"
+    },
+    "checkout.payment_failed": {
+      "deprecated": {
+        "reason": "split by cause",
+        "replacedBy": "checkout.card_declined",
+        "since": "1.2.0"
+      },
+      "origin": "server",
+      "params": {},
+      "retryable": false,
+      "safeDetails": false,
+      "status": 422,
+      "surface": "toast"
+    },
+    "internal.unexpected": {
+      "origin": "server",
+      "params": {},
+      "retryable": false,
+      "safeDetails": false,
+      "status": 500,
+      "surface": "toast",
+      "title": "Unexpected error"
+    },
+    "network.aborted": {
+      "origin": "client",
+      "params": {},
+      "retryable": false,
+      "safeDetails": false,
+      "surface": "toast",
+      "title": "Request aborted"
+    },
+    "network.offline": {
+      "origin": "client",
+      "params": {},
+      "retryable": true,
+      "safeDetails": false,
+      "surface": "toast",
+      "title": "Network unavailable"
+    },
+    "network.timeout": {
+      "origin": "client",
+      "params": {},
+      "retryable": true,
+      "safeDetails": false,
+      "surface": "toast",
+      "title": "Request timed out"
+    },
+    "response.invalid": {
+      "origin": "client",
+      "params": {},
+      "retryable": true,
+      "safeDetails": false,
+      "surface": "toast",
+      "title": "Unreadable response"
+    },
+    "validation.min_length": {
+      "origin": "both",
+      "params": {
+        "min": {
+          "type": "integer"
+        },
+        "unit": {
+          "enum": "length_unit",
+          "optional": true,
+          "type": "enum"
+        }
+      },
+      "retryable": false,
+      "safeDetails": false,
+      "status": 422,
+      "surface": "field"
+    }
+  },
+  "domains": [
+    {
+      "id": "auth"
+    },
+    {
+      "id": "checkout"
+    },
+    {
+      "id": "internal"
+    },
+    {
+      "id": "network"
+    },
+    {
+      "id": "response"
+    },
+    {
+      "id": "validation"
+    }
+  ],
+  "enums": {
+    "length_unit": [
+      "characters",
+      "items"
+    ]
+  },
+  "name": "example-api",
+  "retired": [
+    {
+      "code": "auth.locked",
+      "since": "1.1.0"
+    }
+  ],
+  "surfaces": [
+    "toast",
+    "field",
+    "form",
+    "screen"
+  ],
+  "typeBase": "https://errors.example.com/",
+  "version": "1.3.0"
+}
