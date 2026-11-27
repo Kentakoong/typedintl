@@ -1,74 +1,120 @@
 {
   "name": "typedintl",
   "version": "0.0.0",
-  "description": "Type-safe, zero-dependency, lightweight internationalization for TypeScript and modern web frameworks.",
+  "description": "Type-safe, lightweight internationalization for TypeScript and modern web frameworks — no codegen.",
+  "keywords": [
+    "i18n",
+    "icu",
+    "internationalization",
+    "nextjs",
+    "react",
+    "type-safe",
+    "typescript"
+  ],
+  "homepage": "https://github.com/Kentakoong/typedintl/tree/main/packages/typedintl#readme",
+  "bugs": {
+    "url": "https://github.com/Kentakoong/typedintl/issues"
+  },
   "license": "MIT",
+  "author": "Wongkraiwich Chuenchomphu",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Kentakoong/typedintl.git",
+    "directory": "packages/typedintl"
+  },
   "files": [
-    "dist"
+    "dist",
+    "!dist/**/*.map"
   ],
   "type": "module",
   "sideEffects": false,
+  "module": "./dist/core/index.js",
+  "types": "./dist/core/index.d.ts",
   "exports": {
     ".": {
       "types": "./dist/core/index.d.ts",
-      "import": "./dist/core/index.js"
+      "import": "./dist/core/index.js",
+      "default": "./dist/core/index.js"
     },
     "./intl": {
       "types": "./dist/intl/index.d.ts",
-      "import": "./dist/intl/index.js"
+      "import": "./dist/intl/index.js",
+      "default": "./dist/intl/index.js"
     },
     "./server": {
       "types": "./dist/server/index.d.ts",
-      "import": "./dist/server/index.js"
+      "import": "./dist/server/index.js",
+      "default": "./dist/server/index.js"
     },
     "./seo": {
       "types": "./dist/seo/index.d.ts",
-      "import": "./dist/seo/index.js"
+      "import": "./dist/seo/index.js",
+      "default": "./dist/seo/index.js"
     },
     "./syntax/icu": {
       "types": "./dist/syntax/icu/index.d.ts",
-      "import": "./dist/syntax/icu/index.js"
+      "import": "./dist/syntax/icu/index.js",
+      "default": "./dist/syntax/icu/index.js"
+    },
+    "./syntax/icu/runtime": {
+      "types": "./dist/syntax/icu/runtime/index.d.ts",
+      "import": "./dist/syntax/icu/runtime/index.js",
+      "default": "./dist/syntax/icu/runtime/index.js"
     },
     "./syntax/i18next": {
       "types": "./dist/syntax/i18next/index.d.ts",
-      "import": "./dist/syntax/i18next/index.js"
+      "import": "./dist/syntax/i18next/index.js",
+      "default": "./dist/syntax/i18next/index.js"
     },
     "./providers/react": {
       "types": "./dist/providers/react/index.d.ts",
-      "import": "./dist/providers/react/index.js"
+      "import": "./dist/providers/react/index.js",
+      "default": "./dist/providers/react/index.js"
     },
     "./providers/next": {
       "react-server": {
         "types": "./dist/providers/next/server.d.ts",
-        "import": "./dist/providers/next/server.js"
+        "import": "./dist/providers/next/server.js",
+        "default": "./dist/providers/next/server.js"
       },
       "default": {
         "types": "./dist/providers/next/client.d.ts",
-        "import": "./dist/providers/next/client.js"
+        "import": "./dist/providers/next/client.js",
+        "default": "./dist/providers/next/client.js"
       }
     },
     "./errors": {
       "types": "./dist/errors/index.d.ts",
-      "import": "./dist/errors/index.js"
+      "import": "./dist/errors/index.js",
+      "default": "./dist/errors/index.js"
     },
     "./forms": {
       "types": "./dist/forms/index.d.ts",
-      "import": "./dist/forms/index.js"
-    }
+      "import": "./dist/forms/index.js",
+      "default": "./dist/forms/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
   },
   "scripts": {
     "build": "tsdown"
   },
   "dependencies": {
     "@formatjs/icu-messageformat-parser": "^3.5.23",
-    "@formatjs/intl-localematcher": "^0.10.3",
-    "@typedintl/shared": "workspace:*",
-    "cookie": "^2.0.2"
+    "cookie": "^2.0.2",
+    "dset": "^3.1.4"
+  },
+  "devDependencies": {
+    "@typedintl/shared": "workspace:*"
   },
   "peerDependencies": {
-    "next": ">=14 || >=15 || >=16",
-    "react": ">=18 || >=19",
-    "zod": ">=4"
+    "@types/react": "^18 || ^19",
+    "next": "^14 || ^15 || ^16",
+    "react": "^18 || ^19",
+    "zod": "^4"
   },
   "peerDependenciesMeta": {
     "next": {
@@ -79,6 +125,12 @@
     },
     "zod": {
       "optional": true
+    },
+    "@types/react": {
+      "optional": true
     }
+  },
+  "engines": {
+    "node": ">=22.12"
   }
 }

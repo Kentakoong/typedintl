@@ -1,4 +1,8 @@
 import { defineConfig } from "tsdown";
+import pkg from "./package.json" with { type: "json" };
+
+// package.json is the single source of the version string baked into the build.
+const { version } = pkg;
 
 export default defineConfig({
   entry: {
@@ -7,6 +11,7 @@ export default defineConfig({
     "server/index": "src/server/index.ts",
     "seo/index": "src/seo/index.ts",
     "syntax/icu/index": "src/syntax/icu/index.ts",
+    "syntax/icu/runtime/index": "src/syntax/icu/runtime/index.ts",
     "syntax/i18next/index": "src/syntax/i18next/index.ts",
     "providers/react/index": "src/providers/react/index.ts",
     "providers/next/server": "src/providers/next/server.ts",
@@ -15,14 +20,14 @@ export default defineConfig({
     "forms/index": "src/forms/index.ts",
   },
   format: ["esm"],
+  define: { __TYPEDINTL_VERSION__: JSON.stringify(version) },
+  tsconfig: "tsconfig.build.json",
   dts: true,
   clean: true,
   fixedExtension: false,
   deps: {
     neverBundle: [
-      "@typedintl/shared",
       "@formatjs/icu-messageformat-parser",
-      "@formatjs/intl-localematcher",
       "cookie",
       "react",
       "react-dom",

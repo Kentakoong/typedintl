@@ -1,0 +1,8 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    // Build against the published dist of workspace deps (as consumers do), not the source
+    // paths from tsconfig.base.json, so tsdown inlines @typedintl/shared from its .d.ts.
+    "paths": {}
+  }
+}

@@ -1,67 +1,130 @@
 import { dset } from "dset";
-import { toMerged } from "es-toolkit/object";
 
 const UNSAFE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 
-/** Reject keys that can cause prototype pollution or prototype chain lookups. */
+/**
+ * Reject keys that can cause prototype pollution or prototype chain lookups.
+ *
+ * @param key - Property key to check.
+ * @returns `false` for `__proto__`, `constructor` and `prototype`; `true` for other strings and numbers.
+ */
 export const isSafeKey = (key: PropertyKey): boolean =>
   typeof key === "string" ? !UNSAFE_KEYS.has(key) : typeof key === "number";
 
-export const isObj = (v: unknown): v is Record<string, unknown> =>
-  typeof v === "object" && v !== null && !Array.isArray(v);
+/**
+ * Narrow to a non-null, non-array object.
+ *
+ * @param value - Value to test.
+ * @returns `true` for plain-ish objects.
+ */
+export const isObj = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
 
-/** Narrow an unknown array without collapsing elements to `any`. */
-export const isArr = (v: unknown): v is readonly unknown[] => Array.isArray(v);
+/**
+ * Narrow an unknown array without collapsing elements to `any`.
+ *
+ * @param value - Value to test.
+ * @returns `true` for arrays.
+ */
+export const isArr = (value: unknown): value is readonly unknown[] => Array.isArray(value);
 
-export const str = (v: unknown): string | undefined => (typeof v === "string" ? v : undefined);
+/**
+ * Return the value when it is a string.
+ *
+ * @param value - Value to test.
+ * @returns The string, or `undefined` for anything else.
+ */
+export const str = (value: unknown): string | undefined =>
+  typeof value === "string" ? value : undefined;
 
-/** Convert a primitive value (excluding objects/symbols) into a display string. */
-export const primitiveStr = (v: unknown): string | undefined => {
-  if (typeof v === "string") return v;
-  if (typeof v === "number" || typeof v === "boolean" || typeof v === "bigint") {
-    return String(v);
+/**
+ * Convert a primitive value (excluding objects/symbols) into a display string.
+ *
+ * @param value - Value to convert.
+ * @returns The string form of strings, numbers, booleans and bigints; `undefined` otherwise.
+ */
+export const primitiveStr = (value: unknown): string | undefined => {
+  if (typeof value === "string") return value;
+  if (typeof value === "number" || typeof value === "boolean" || typeof value === "bigint") {
+    return String(value);
   }
   return undefined;
 };
 
-/** Narrow a value to a callable tag/callback function. */
-export const isFn = (v: unknown): v is (...args: readonly unknown[]) => unknown =>
-  typeof v === "function";
+/**
+ * Narrow a value to a callable tag/callback function.
+ *
+ * @param value - Value to test.
+ * @returns `true` for functions.
+ */
+export const isFn = (value: unknown): value is (...args: readonly unknown[]) => unknown =>
+  typeof value === "function";
 
-/** Safe own-property lookup that blocks `__proto__`, `constructor`, `prototype`, and inherited keys. */
+/**
+ * Own-property read that never reaches the prototype chain.
+ *
+ * `Object.hasOwn` already rules out inherited members, so own `constructor` and `prototype`
+ * keys (legitimate catalog or param names) are readable. `__proto__` is still refused as
+ * defense in depth: an own `__proto__` data property only exists on objects built from
+ * untrusted JSON, and merges drop it anyway. Writes must keep using {@link isSafeKey}.
+ *
+ * @param record - Object to read from; `null`/`undefined` yield `undefined`.
+ * @param key - Property name.
+ * @returns The own value, or `undefined` when missing, inherited, or `__proto__`.
+ * @example
+ * ```ts
+ * own({ constructor: "Builder" }, "constructor"); // "Builder"
+ * own({}, "constructor"); // undefined (inherited, not own)
+ * ```
+ */
 export const own = (
-  obj: Readonly<Record<string, unknown>> | undefined | null,
+  record: Readonly<Record<string, unknown>> | undefined | null,
   key: string,
-): unknown => (obj != null && isSafeKey(key) && Object.hasOwn(obj, key) ? obj[key] : undefined);
+): unknown =>
+  record != null && key !== "__proto__" && Object.hasOwn(record, key) ? record[key] : undefined;
 
-/** Safely set a nested property along `path`, rejecting any prototype-polluting segment. */
+/**
+ * Safely set a nested property along `path`, rejecting any prototype-polluting segment.
+ *
+ * @param target - Object to mutate.
+ * @param path - Path segments; intermediate containers are created as needed.
+ * @param value - Value to assign.
+ * @returns `true` when set; `false` for an empty path or an unsafe segment (nothing is written).
+ */
 export function safeSet(
   target: Record<string, unknown>,
   path: readonly (string | number)[],
   value: unknown,
 ): boolean {
   if (path.length === 0) return false;
-  for (const seg of path) {
-    if (!isSafeKey(String(seg))) return false;
+  for (const segment of path) {
+    if (!isSafeKey(String(segment))) return false;
   }
   dset(target, [...path], value);
   return true;
 }
 
-function sanitizeObj(obj: Record<string, unknown>): Record<string, unknown> {
+/**
+ * Immutable deep merge of plain objects: nested objects merge recursively, arrays and
+ * other values from `source` replace those in `target`, and unsafe keys are skipped.
+ *
+ * @param target - Base object.
+ * @param source - Object whose values win on conflict.
+ * @returns A new merged object; inputs are not mutated.
+ */
+export function mergeObj(
+  target: Record<string, unknown>,
+  source: Record<string, unknown>,
+): Record<string, unknown> {
   const out: Record<string, unknown> = {};
-  for (const k of Object.keys(obj)) {
-    if (!isSafeKey(k)) continue;
-    const val = obj[k];
-    out[k] = isObj(val) ? sanitizeObj(val) : val;
+  for (const input of [target, source]) {
+    for (const key of Object.keys(input)) {
+      if (!isSafeKey(key)) continue;
+      const value = input[key];
+      const previous = Object.hasOwn(out, key) ? out[key] : undefined;
+      if (isObj(value)) out[key] = mergeObj(isObj(previous) ? previous : {}, value);
+      else out[key] = isArr(value) ? [...value] : value;
+    }
   }
   return out;
-}
-
-/** Deep-merge plain objects via `es-toolkit/object` (`toMerged`) after stripping unsafe keys. */
-export function mergeObj(
-  t: Record<string, unknown>,
-  s: Record<string, unknown>,
-): Record<string, unknown> {
-  return toMerged(sanitizeObj(t), sanitizeObj(s));
 }

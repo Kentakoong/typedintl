@@ -10,6 +10,14 @@
     "declaration": true,
     "declarationMap": true,
     "sourceMap": true,
-    "noEmit": true
+    "noEmit": true,
+    // Resolve workspace packages to source so type-aware lint and typecheck work on a fresh
+    // checkout without a prior build. Published package.json exports still point at dist.
+    "paths": {
+      "@typedintl/shared": ["./packages/shared/src/index.ts"],
+      "typedintl": ["./packages/typedintl/src/core/index.ts"],
+      "typedintl/providers/next": ["./packages/typedintl/src/providers/next/client.ts"],
+      "typedintl/*": ["./packages/typedintl/src/*/index.ts"]
+    }
   }
 }
