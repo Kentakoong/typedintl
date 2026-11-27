@@ -1,3 +1,5 @@
+import type { TagChildren } from "typedintl";
+
 type WS = " " | "\t" | "\n" | "\r";
 
 type TrimLeft<S extends string> = S extends `${WS}${infer R}` ? TrimLeft<R> : S;
@@ -5,6 +7,19 @@ type TrimRight<S extends string> = S extends `${infer L}${WS}` ? TrimRight<L> : 
 type Trim<S extends string> = TrimLeft<TrimRight<S>>;
 
 type QuoteTrigger = "{" | "}" | "<";
+
+/**
+ * Param key emitted when a message exceeds the type-level parser's limits. The key is required, so
+ * calls fail to type-check instead of silently accepting any params.
+ */
+type TooComplexKey = "[typedintl] message too complex";
+/** Param key emitted for argument types the runtime cannot format (spellout, duration, …). */
+type UnsupportedKey = "[typedintl] unsupported ICU argument type";
+type TooComplex<Reason extends string> = [TooComplexKey, Reason];
+/** Returned by `ParseCases` when a select/plural has more cases than it expands. */
+type TooManyCases = "too many cases";
+/** Matches any string while keeping literal suggestions (`Keys | (string & {})`). */
+type AnyString = string & Record<never, never>;
 
 type ConsumeQuoted<S extends string, Depth extends 1[] = []> = Depth["length"] extends 40
   ? ""
@@ -53,20 +68,30 @@ type ExtractTagsChunked<
           ? ExtractTagsChunked<Rest, Acc | TrimRight<Name>, [...Depth, 1]>
           : ExtractTagsChunked<AfterLt, Acc, [...Depth, 1]>
         : IsValidTagName<Tag> extends true
-          ? Rest extends `${string}</${Tag}>${string}`
-            ? ExtractTagsChunked<Rest, Acc | Tag, [...Depth, 1]>
+          ? Rest extends `${infer Inner}</${Tag}>${string}`
+            ? ExtractTagsChunked<
+                Rest,
+                | Acc
+                | (Inner extends `${string}</${string}` | `${string}/>${string}`
+                    ? `<${Tag}>`
+                    : Tag),
+                [...Depth, 1]
+              >
             : ExtractTagsChunked<Rest, Acc, [...Depth, 1]>
           : ExtractTagsChunked<AfterLt, Acc, [...Depth, 1]>
       : Acc
     : Acc;
+
+/** Returned by `TakeBraceBlock` when a `{…}` block has more than 128 nested braces. */
+type BlockTooLong = "block too long";
 
 type TakeBraceBlock<
   S extends string,
   Acc extends string = "",
   Stack extends 1[] = [1],
   Guard extends 1[] = [],
-> = Guard["length"] extends 64
-  ? readonly [Acc, ""]
+> = Guard["length"] extends 128
+  ? BlockTooLong
   : S extends `${infer BeforeOpen}{${infer AfterOpen}`
     ? BeforeOpen extends `${infer BeforeClose}}${infer AfterClose}`
       ? Stack extends [1]
@@ -94,7 +119,9 @@ type ParseCases<
   Bodies extends readonly string[] = [],
   Guard extends 1[] = [],
 > = Guard["length"] extends 40
-  ? readonly [Keys, Bodies]
+  ? S extends `${string}{${string}`
+    ? TooManyCases
+    : readonly [Keys, Bodies]
   : S extends `${infer RawHeader}{${infer AfterOpen}`
     ? TakeBraceBlock<AfterOpen> extends readonly [
         infer Body extends string,
@@ -103,8 +130,15 @@ type ParseCases<
       ? Trim<RawHeader> extends `offset:${string}${WS}${infer RealKey}`
         ? ParseCases<Rest, Keys | Trim<RealKey>, [...Bodies, Body], [...Guard, 1]>
         : ParseCases<Rest, Keys | Trim<RawHeader>, [...Bodies, Body], [...Guard, 1]>
-      : readonly [Keys, Bodies]
+      : TooManyCases
     : readonly [Keys, Bodies];
+
+/** Select values: the case keys, or any string when an `other` case exists. */
+type SelectValue<Keys extends string> = [Keys] extends [never]
+  ? string
+  : "other" extends Keys
+    ? Keys | AnyString
+    : Keys;
 
 type ParseArgBlock<Block extends string> = Block extends `${infer RawName},${infer AfterComma}`
   ? Trim<RawName> extends ""
@@ -120,20 +154,20 @@ type ParseArgBlock<Block extends string> = Block extends `${infer RawName},${inf
                 infer Bodies extends readonly string[],
               ]
               ? readonly [[Trim<RawName>, number], Bodies]
-              : readonly [[Trim<RawName>, number], []]
+              : readonly [TooComplex<"more than 40 plural cases">, []]
             : Trim<RawType> extends "select"
               ? ParseCases<Rest> extends readonly [
                   infer Keys extends string,
                   infer Bodies extends readonly string[],
                 ]
-                ? readonly [[Trim<RawName>, [Keys] extends [never] ? string : Keys], Bodies]
-                : readonly [[Trim<RawName>, string], []]
-              : readonly [never, []]
+                ? readonly [[Trim<RawName>, SelectValue<Keys>], Bodies]
+                : readonly [TooComplex<"more than 40 select cases">, []]
+              : readonly [[UnsupportedKey, Trim<RawType>], []]
       : Trim<AfterComma> extends "number"
         ? readonly [[Trim<RawName>, number], []]
         : Trim<AfterComma> extends "date" | "time"
           ? readonly [[Trim<RawName>, Date | number], []]
-          : readonly [never, []]
+          : readonly [[UnsupportedKey, Trim<AfterComma>], []]
   : Trim<Block> extends ""
     ? readonly [never, []]
     : readonly [[Trim<Block>, string | number], []];
@@ -144,7 +178,7 @@ type ScanQueue<
   Tags extends string = never,
   Depth extends 1[] = [],
 > = Depth["length"] extends 80
-  ? { readonly __bailout: true }
+  ? readonly [Entries | TooComplex<"more than 80 arguments and branches">, Tags]
   : Queue extends readonly [infer Head extends string, ...infer Tail extends readonly string[]]
     ? Head extends `${string}{${infer AfterOpen}`
       ? TakeBraceBlock<AfterOpen> extends readonly [
@@ -162,40 +196,53 @@ type ScanQueue<
               [...Depth, 1]
             >
           : ScanQueue<[Rest, ...Tail], Entries, Tags | ExtractTagsChunked<Head>, [...Depth, 1]>
-        : ScanQueue<Tail, Entries, Tags | ExtractTagsChunked<Head>, [...Depth, 1]>
+        : ScanQueue<
+            Tail,
+            Entries | TooComplex<"argument block nests more than 128 braces">,
+            Tags | ExtractTagsChunked<Head>,
+            [...Depth, 1]
+          >
       : ScanQueue<Tail, Entries, Tags | ExtractTagsChunked<Head>, [...Depth, 1]>
     : readonly [Entries, Tags];
 
-type UnionToIntersection<U> = (U extends unknown ? (k: U) => void : never) extends (
-  k: infer I,
-) => void
-  ? I
+/**
+ * Intersects every type an argument is used with (contravariant inference over a union of
+ * functions): `{x, number} {x}` gives `number`, `{n, plural…} {n, select…}` gives `never`.
+ */
+type MergeEntryValue<Entries, K extends string> = [
+  Entries extends readonly [K, infer V] ? (value: V) => void : never,
+] extends [(value: infer R) => void]
+  ? R
   : never;
 
-type MergeEntryValue<Entries, K extends string> =
-  UnionToIntersection<Entries extends readonly [K, infer V] ? { readonly v: V } : never> extends {
-    readonly v: infer R;
-  }
-    ? R
-    : unknown;
-
 type Prettify<T> = { [K in keyof T]: T[K] };
+
+/** Tags emitted as `<name>` contain nested markup, so their renderer may receive a part list. */
+type TagRenderers<Tags extends string> = {
+  readonly [N in Tags extends `<${infer Name}>` ? Name : Tags]: (
+    children: `<${N}>` extends Tags ? TagChildren : string,
+  ) => unknown;
+};
 
 type BuildICUParams<Entries, Tags extends string> = [Entries] extends [never]
   ? [Tags] extends [never]
     ? // oxlint-disable-next-line typescript/no-generated-empty-object-type -- Empty parameter map requires keyof = never for HasRequiredParams.
       Record<never, never>
-    : { readonly [T in Tags]: (children: string) => unknown }
+    : TagRenderers<Tags>
   : Prettify<
       {
         readonly [
           K in Entries extends readonly [infer N extends string, unknown] ? N : never
         ]: MergeEntryValue<Entries, K>;
-      } & ([Tags] extends [never]
-        ? unknown
-        : { readonly [T in Tags]: (children: string) => unknown })
+      } & ([Tags] extends [never] ? unknown : TagRenderers<Tags>)
     >;
 
+/**
+ * Params of an ICU message: `number` for number/plural/selectordinal, `Date | number` for
+ * date/time, select keys (plus any string when `other` exists), `string | number` for plain
+ * arguments, and renderers for tags. Unsupported argument types and messages beyond the parser's
+ * limits produce a required `[typedintl] …` key so calls fail to type-check.
+ */
 export type ParseICUParams<S extends string> = string extends S
   ? { readonly [key: string]: unknown }
   : ScanQueue<[StripQuoted<S>]> extends readonly [infer Entries, infer Tags extends string]

@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { identityTierSize } from "../src/intl/cache.js";
 import {
   createBoundedCache,
   createIntlFormatters,
@@ -85,6 +86,26 @@ describe("cached Intl.* getters", () => {
     expect(getSegmenter("th-TH", { granularity: "grapheme" }, cache)).toBe(
       getSegmenter("th-TH", { granularity: "grapheme" }, cache),
     );
+  });
+
+  it("bounds the identity tier for long-lived options objects under distinct locales", () => {
+    const cache = createBoundedCache<object>(64);
+    const hoisted: Intl.NumberFormatOptions = { maximumFractionDigits: 2 };
+    // 1,000 distinct locales is ~4x the identity-tier cap (256): enough to prove eviction
+    // without spending seconds constructing Intl.NumberFormat instances.
+    for (let i = 0; i < 1000; i++) {
+      const locale = `en-x-p${i.toString(36)}`;
+      getNumberFormat(locale, undefined, cache);
+      getNumberFormat(locale, hoisted, cache);
+      getNumberFormat(locale, hoisted, cache);
+    }
+    expect(identityTierSize(cache, Intl.NumberFormat)).toBeLessThanOrEqual(256);
+    expect(identityTierSize(cache, Intl.NumberFormat, hoisted)).toBeLessThanOrEqual(256);
+    expect(identityTierSize(cache, Intl.NumberFormat)).toBeGreaterThan(0);
+    expect(cache.size).toBeLessThanOrEqual(64);
+    // Identity hits still return the cached instance after eviction churn.
+    const last = getNumberFormat("en-x-ptail", hoisted, cache);
+    expect(getNumberFormat("en-x-ptail", hoisted, cache)).toBe(last);
   });
 
   it("bounds formatter instance cache size per createIntlFormatters", () => {
@@ -197,5 +218,44 @@ describe("createIntlFormatters", () => {
     expect(fmt.truncateGraphemes(emojis, 2)).toBe("👨‍👩‍👧‍👦👍🏽");
     expect(fmt.truncateGraphemes(emojis, 2, "…")).toBe("👨‍👩‍👧‍👦…");
     expect(fmt.truncateGraphemes(emojis, 0, "…")).toBe("");
+
+    // Non-integer max is floored; ellipsis wider than the budget is dropped
+    expect(fmt.truncateGraphemes("abcdef", 3.7, "…")).toBe("ab…");
+    expect(fmt.truncateGraphemes("abcdef", 2, "...")).toBe("ab");
+    expect(fmt.truncateGraphemes("abcdef", 0.5, "…")).toBe("");
+  });
+
+  it("picks the relative time unit after rounding", () => {
+    const now = new Date("2025-01-15T12:00:00Z").getTime();
+    const fmt = createIntlFormatters({ locale: "en-US", now });
+    expect(fmt.relativeTime(now + 59_600)).toBe("in 1 minute");
+    expect(fmt.relativeTime(now + 23.6 * 3_600_000)).toBe("in 1 day");
+    expect(fmt.relativeTime(now - 6.6 * 86_400_000)).toBe("1 week ago");
+    expect(fmt.relativeTime(now + 44_000)).toBe("in 44 seconds");
+    expect(fmt.relativeTime(now + 400)).toBe("in 0 seconds");
+  });
+
+  it("reports invalid plain dates and reads Date inputs in the configured time zone", () => {
+    const tokyo = createIntlFormatters({ locale: "en-US", timeZone: "Asia/Tokyo" });
+    expect(() => tokyo.plainDate("2025-02-30")).toThrow(
+      '[typedintl] Invalid plain date "2025-02-30"',
+    );
+    expect(() => tokyo.plainDate("nope")).toThrow(RangeError);
+    const instant = new Date("2025-01-15T20:00:00Z");
+    expect(tokyo.plainDate(instant)).toBe("Jan 16, 2025");
+    expect(createIntlFormatters({ locale: "en-US" }).plainDate(instant)).toBe("Jan 15, 2025");
+  });
+
+  it("reuses formatters by options identity without serializing keys", () => {
+    const cache = createBoundedCache<object>(4);
+    const opts: Intl.NumberFormatOptions = { style: "percent" };
+    const first = getNumberFormat("en-US", opts, cache);
+    expect(getNumberFormat("en-US", opts, cache)).toBe(first);
+    expect(getNumberFormat("en-US", { style: "percent" }, cache)).toBe(first);
+    expect(getNumberFormat("th-TH", opts, cache)).not.toBe(first);
+    expect(getDateTimeFormat("en-US", {}, cache)).not.toBe(getNumberFormat("en-US", {}, cache));
+
+    const noop = createBoundedCache<object>(0);
+    expect(getNumberFormat("en-US", opts, noop)).not.toBe(getNumberFormat("en-US", opts, noop));
   });
 });

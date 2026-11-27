@@ -3,59 +3,99 @@ import type {
   CreateIntlOptions,
   IntlInstance,
   LookupPath,
+  RegisteredCatalog,
+  RegisteredLocale,
+  RegisteredSyntax,
   ScopePaths,
   SyntaxAdapter,
-  TranslationFn,
 } from "../../core/index.js";
-import type { LocalizedRoutes, PathnameEntry, PrefixMode } from "../../seo/index.js";
+import type {
+  LocalizedRouteHelpers,
+  LocalizedRoutes,
+  PathnameEntry,
+  PrefixMode,
+} from "../../seo/index.js";
+import type { ReactTranslationFn } from "../react/index.js";
 
+/** The subset of Next.js's `useRouter()` result the localized router delegates to. */
 export interface NextRouterLike {
-  push(href: string, options?: Record<string, unknown>): void;
-  replace(href: string, options?: Record<string, unknown>): void;
-  prefetch?(href: string, options?: Record<string, unknown>): void;
+  push(href: string, options?: object): void;
+  replace(href: string, options?: object): void;
+  prefetch?(href: string, options?: object): void;
   back?(): void;
   forward?(): void;
   refresh?(): void;
 }
 
+/** Next.js primitives injected into the localized navigation (keeps `next` an optional peer). */
 export interface NextNavigationAdapter<TLocale extends string = string> {
+  /** Link component to render, usually `next/link`. Defaults to a plain `<a>`. */
   readonly Link?: ComponentType<{ readonly href: string } & Record<string, unknown>> | undefined;
+  /** Pathname hook, usually `usePathname` from `next/navigation`. */
   readonly usePathname?: (() => string) | undefined;
+  /** Router hook, usually `useRouter` from `next/navigation`. */
   readonly useRouter?: (() => NextRouterLike) | undefined;
+  /** Locale to use when no `<IntlProvider>` (client) or request locale (server) is available. */
   readonly getLocale?: (() => TLocale | undefined) | undefined;
+  /** Called after the router navigates with an explicit, different `locale`. */
   readonly onLocaleChange?: ((locale: TLocale) => void) | undefined;
 }
 
+/** Props for the localized `Link` components. All other anchor attributes pass through. */
 export interface LocalizedLinkProps<TLocale extends string = string> extends Omit<
   AnchorHTMLAttributes<HTMLAnchorElement>,
   "href"
 > {
+  /**
+   * Internal pathname (e.g. `"/users/[id]"`) to localize, or an external / hash / query
+   * href passed through unchanged. Schemes other than http(s), mailto, and tel (e.g.
+   * `javascript:`) render without an `href`.
+   */
   readonly href: string;
+  /** Target locale. Defaults to the active (client) or request (server) locale. */
   readonly locale?: TLocale | undefined;
+  /** Values for dynamic segments such as `[id]`. */
   readonly params?: Record<string, string> | undefined;
-  readonly routes?: LocalizedRoutes<TLocale> | undefined;
+  /** Route table to localize with, overriding the bound one. */
+  readonly routes?: LocalizedRouteHelpers<TLocale> | undefined;
+  /** Forwarded to the adapter `Link` (Next.js `prefetch`). */
   readonly prefetch?: boolean | null | undefined;
+  /** Forwarded to the adapter `Link` (Next.js `replace`). */
   readonly replace?: boolean | undefined;
+  /** Forwarded to the adapter `Link` (Next.js `scroll`). */
   readonly scroll?: boolean | undefined;
+  /** Forwarded to the adapter `Link` (Pages Router `shallow`). */
   readonly shallow?: boolean | undefined;
 }
 
+/** Options for {@link LocalizedRouter} navigation methods. Extra keys go to the Next router. */
 export interface LocalizedRouterNavigateOptions<TLocale extends string = string> {
+  /** Target locale; when it differs from the active one, the locale is switched too. */
   readonly locale?: TLocale | undefined;
+  /** Values for dynamic segments such as `[id]`. */
   readonly params?: Record<string, string> | undefined;
+  /** Forwarded to the Next router. */
   readonly scroll?: boolean | undefined;
   readonly [key: string]: unknown;
 }
 
+/** Locale-aware wrapper around the Next.js router. Unsafe-scheme hrefs are ignored. */
 export interface LocalizedRouter<TLocale extends string = string> {
+  /** Navigate to the localized `href`, adding a history entry. */
   push(href: string, options?: LocalizedRouterNavigateOptions<TLocale>): void;
+  /** Navigate to the localized `href`, replacing the current history entry. */
   replace(href: string, options?: LocalizedRouterNavigateOptions<TLocale>): void;
+  /** Prefetch the localized `href` (no-op without an adapter router). */
   prefetch(href: string, options?: LocalizedRouterNavigateOptions<TLocale>): void;
+  /** Go back in history. */
   back(): void;
+  /** Go forward in history. */
   forward(): void;
+  /** Refresh the current route (no-op without an adapter router). */
   refresh(): void;
 }
 
+/** Navigation helpers bound to a localized route table. */
 export interface LocalizedNavigation<
   TLocale extends string = string,
   TPathnames extends Record<string, PathnameEntry<TLocale>> = Record<
@@ -63,10 +103,15 @@ export interface LocalizedNavigation<
     PathnameEntry<TLocale>
   >,
 > {
+  /** The bound route table. */
   readonly routes: LocalizedRoutes<TLocale, TPathnames>;
+  /** Link that localizes `href` with the bound routes. */
   readonly Link: ComponentType<LocalizedLinkProps<TLocale>>;
+  /** Current pathname with the locale prefix removed (client only; throws on the server). */
   readonly usePathname: () => string;
+  /** Locale-aware router (client only; throws on the server). */
   readonly useRouter: () => LocalizedRouter<TLocale>;
+  /** Localize `href` for `locale` without rendering (e.g. for `redirect()`). */
   readonly getPathname: (options: {
     readonly href: string;
     readonly locale: TLocale;
@@ -74,25 +119,34 @@ export interface LocalizedNavigation<
   }) => string;
 }
 
+/**
+ * Async translation-function factory for Server Components, `generateMetadata`, and
+ * `"use cache"` functions.
+ */
 export interface GetTranslationsFn<
-  TCatalog,
-  TLocale extends string = string,
-  TSyntaxId extends string = "simple",
+  TCatalog = RegisteredCatalog,
+  TLocale extends string = RegisteredLocale,
+  TSyntaxId extends string = RegisteredSyntax,
 > {
-  (): Promise<TranslationFn<TCatalog, TSyntaxId>>;
+  /** Translations for the request locale. */
+  (): Promise<ReactTranslationFn<TCatalog, TSyntaxId>>;
+  /** Translations for the request locale, scoped to `namespace`. */
   <TScope extends ScopePaths<TCatalog>>(
     namespace: TScope,
-  ): Promise<TranslationFn<LookupPath<TCatalog, TScope>, TSyntaxId>>;
+  ): Promise<ReactTranslationFn<LookupPath<TCatalog, TScope>, TSyntaxId>>;
+  /** Translations for an explicit `locale` (does not change the request locale). */
   (options: {
     readonly locale?: TLocale | undefined;
     readonly namespace?: undefined;
-  }): Promise<TranslationFn<TCatalog, TSyntaxId>>;
+  }): Promise<ReactTranslationFn<TCatalog, TSyntaxId>>;
+  /** Translations for an explicit `locale`, scoped to `namespace`. */
   <TScope extends ScopePaths<TCatalog>>(options: {
     readonly locale?: TLocale | undefined;
     readonly namespace: TScope;
-  }): Promise<TranslationFn<LookupPath<TCatalog, TScope>, TSyntaxId>>;
+  }): Promise<ReactTranslationFn<LookupPath<TCatalog, TScope>, TSyntaxId>>;
 }
 
+/** Configuration for `createNextIntl` (both the client and server entries). */
 export interface NextIntlConfig<
   TLocales extends Record<string, object | undefined>,
   TDefaultLocale extends keyof TLocales & string = keyof TLocales & string,
@@ -102,13 +156,37 @@ export interface NextIntlConfig<
     PathnameEntry<keyof TLocales & string>
   >,
 > extends CreateIntlOptions<TLocales, TDefaultLocale, TSyntax> {
+  /** Prebuilt route table. When omitted, one is built from `locales`, `prefixMode`, `pathnames`. */
   readonly routes?: LocalizedRoutes<keyof TLocales & string, TPathnames> | undefined;
+  /** URL prefix strategy for the generated route table. Defaults to `"as-needed"`. */
   readonly prefixMode?: PrefixMode | undefined;
+  /** Localized pathnames for the generated route table. */
   readonly pathnames?: TPathnames | undefined;
+  /**
+   * Server only. Read the locale from Next 15+ root params when `setRequestLocale()` was not
+   * called (and no `runWithLocale()` scope is active). Import `next/root-params` lazily so
+   * the package keeps working on Next 14, where that module does not exist. Unsupported
+   * values fall through to `resolveLocale`. Ignored by the client entry.
+   *
+   * @example
+   * ```ts
+   * getRootParamLocale: () => import("next/root-params").then((rootParams) => rootParams.locale()),
+   * ```
+   */
+  readonly getRootParamLocale?:
+    | (() => string | undefined | Promise<string | undefined>)
+    | undefined;
+  /**
+   * Server only. Last-resort locale resolver (e.g. from headers or cookies), consulted after
+   * `getRootParamLocale`. Unsupported values fall back to `defaultLocale`. Ignored by the
+   * client entry.
+   */
   readonly resolveLocale?: (() => string | undefined | Promise<string | undefined>) | undefined;
+  /** Next.js primitives for `Link`, `usePathname`, and `useRouter`. */
   readonly navigation?: NextNavigationAdapter<keyof TLocales & string> | undefined;
 }
 
+/** What `createNextIntl` returns; the same shape on the client and the server. */
 export interface NextIntlInstance<
   TCatalog,
   TLocale extends string,
@@ -118,25 +196,38 @@ export interface NextIntlInstance<
     PathnameEntry<TLocale>
   >,
 > extends LocalizedNavigation<TLocale, TPathnames> {
+  /** Async translations for Server Components; validates explicit locales. */
   readonly getTranslations: GetTranslationsFn<TCatalog, TLocale, TSyntaxId>;
+  /** The request locale (server) or the client instance's locale (client). */
   readonly getLocale: () => Promise<TLocale>;
+  /**
+   * Server: pin the locale for the current request (throws outside an RSC request or a
+   * conflicting `runWithLocale()` scope). Client: switch the client instance's locale.
+   */
   readonly setRequestLocale: (locale: TLocale) => void;
+  /** Client: `<IntlProvider>` bound to the client instance. Server: a passthrough `Fragment`. */
   readonly IntlProvider: ComponentType<{
+    /** Override the bound intl instance. */
     readonly intl?: IntlInstance<TCatalog, TLocale, TSyntaxId> | undefined;
+    /** Controlled locale. */
     readonly locale?: TLocale | undefined;
+    /** Fixed "current time" for `useNow()`. */
     readonly now?: Date | number | undefined;
+    /** The subtree that can use the hooks. */
     readonly children?: ReactNode;
   }>;
+  /** Client-only `useTranslations` typed against the catalog (throws on the server). */
   readonly useTranslations: {
-    (): TranslationFn<TCatalog, TSyntaxId>;
+    (): ReactTranslationFn<TCatalog, TSyntaxId>;
     <TScope extends ScopePaths<TCatalog>>(
       namespace: TScope,
-    ): TranslationFn<LookupPath<TCatalog, TScope>, TSyntaxId>;
-    (promise: Promise<unknown>): TranslationFn<TCatalog, TSyntaxId>;
+    ): ReactTranslationFn<LookupPath<TCatalog, TScope>, TSyntaxId>;
+    (promise: Promise<unknown>): ReactTranslationFn<TCatalog, TSyntaxId>;
     <TScope extends ScopePaths<TCatalog>>(
       namespace: TScope,
       promise: Promise<unknown>,
-    ): TranslationFn<LookupPath<TCatalog, TScope>, TSyntaxId>;
+    ): ReactTranslationFn<LookupPath<TCatalog, TScope>, TSyntaxId>;
   };
+  /** Client-only `useLocale` typed against the locales (throws on the server). */
   readonly useLocale: () => readonly [TLocale, (locale: TLocale) => Promise<void>];
 }

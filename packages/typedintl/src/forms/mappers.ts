@@ -9,90 +9,158 @@ import type {
   ZodV4IssueLike,
 } from "./types.js";
 
-const SKIP = /^(code|kind|type|path|message|input|inst|schema|continue|errors|issues|pattern)$/u;
-const ZOD_CODE = /^(invalid_|too_|not_m|unrec|custom$)/u;
+/** Matches issue properties that are never interpolation params (identity, structure, raw input). */
+const NON_PARAM_KEYS_RE =
+  /^(code|kind|type|path|message|input|inst|schema|continue|errors|issues|pattern)$/u;
+/** Matches Zod v4 issue codes (`invalid_*`, `too_*`, `not_multiple_of`, `unrecognized_keys`, `custom`). */
+const ZOD_CODE_RE = /^(invalid_|too_|not_m|unrec|custom$)/u;
 
-function pick(src: Record<string, unknown>): Record<string, unknown> | undefined {
-  let out: Record<string, unknown> | undefined;
-  for (const k of Object.keys(src)) {
-    if (isSafeKey(k) && !SKIP.test(k) && src[k] !== undefined) {
-      out ??= {};
-      out[k] = src[k];
+/** Collects issue properties worth interpolating, or `undefined` when there are none. */
+function pickParams(issue: Record<string, unknown>): Record<string, unknown> | undefined {
+  let params: Record<string, unknown> | undefined;
+  for (const key of Object.keys(issue)) {
+    if (isSafeKey(key) && !NON_PARAM_KEYS_RE.test(key) && issue[key] !== undefined) {
+      params ??= {};
+      params[key] = issue[key];
     }
   }
-  return out;
+  return params;
 }
 
-function mk(code: string, params?: Record<string, unknown>, message?: string): TypedIntlError {
-  const r: { code: string; params?: Record<string, unknown>; message?: string } = { code };
-  if (params) r.params = params;
-  if (message !== undefined && message.length > 0) r.message = message;
-  return r;
+function makeError(
+  code: string,
+  params?: Record<string, unknown>,
+  message?: string,
+): TypedIntlError {
+  const error: { code: string; params?: Record<string, unknown>; message?: string } = { code };
+  if (params) error.params = params;
+  if (message !== undefined && message.length > 0) error.message = message;
+  return error;
 }
 
-function mapIssue(issue: unknown, opts?: IssueMapOptions, kind?: 1 | 2): TypedIntlError {
+/** Maps a `custom` Zod issue: `params.code` (when present) overrides the generated code. */
+function mapCustomIssue(
+  issue: Record<string, unknown>,
+  prefix: string,
+  message: string | undefined,
+): TypedIntlError {
+  const customParams = isObj(issue["params"]) ? issue["params"] : undefined;
+  const customCode = customParams ? str(customParams["code"]) : undefined;
+  if (customCode === undefined || !customParams) {
+    return makeError(`${prefix}.custom`, customParams, message);
+  }
+  const inner = isObj(customParams["params"]) ? customParams["params"] : pickParams(customParams);
+  return makeError(customCode, inner, message);
+}
+
+/** Maps a Zod issue (non-`custom`) to `<prefix>.<code>`, expanding `invalid_format`. */
+function mapZodIssue(
+  issue: Record<string, unknown>,
+  prefix: string,
+  code: string | undefined,
+  message: string | undefined,
+): TypedIntlError {
+  if (code === "custom") return mapCustomIssue(issue, prefix, message);
+  const format = str(issue["format"]);
+  const suffix =
+    code === "invalid_format" && format !== undefined && format.length > 0
+      ? `invalid_${format}`
+      : (code ?? "invalid");
+  return makeError(`${prefix}.${suffix}`, pickParams(issue), message);
+}
+
+/** True when `issue` should be read as a Zod issue. */
+function isZodIssue(
+  issue: Record<string, unknown>,
+  code: string | undefined,
+  kind: "zod" | "valibot" | undefined,
+): boolean {
+  if (kind === "zod") return true;
+  return code !== undefined && Array.isArray(issue["path"]) && ZOD_CODE_RE.test(code);
+}
+
+/** Maps any supported issue shape; `kind` forces the Zod or Valibot interpretation. */
+function mapIssue(
+  issue: unknown,
+  options?: IssueMapOptions,
+  kind?: "zod" | "valibot",
+): TypedIntlError {
   if (typeof issue === "string") return decodeError(issue) ?? { code: issue };
-  const p = opts?.prefix ?? "validation";
-  if (!isObj(issue)) return { code: `${p}.invalid` };
-  const msg = str(issue["message"]);
-  const d = decodeError(msg);
-  if (d) return d;
+  const prefix = options?.prefix ?? "validation";
+  if (!isObj(issue)) return { code: `${prefix}.invalid` };
+  const message = str(issue["message"]);
+  const decoded = decodeError(message);
+  if (decoded) return decoded;
   const valibotType = str(issue["type"]);
-  if (kind === 2 || (issue["kind"] !== undefined && valibotType !== undefined)) {
-    return mk(`${p}.${valibotType ?? "invalid"}`, pick(issue), msg);
+  if (kind === "valibot" || (issue["kind"] !== undefined && valibotType !== undefined)) {
+    return makeError(`${prefix}.${valibotType ?? "invalid"}`, pickParams(issue), message);
   }
   const code = str(issue["code"]);
-  if (kind === 1 || (code !== undefined && Array.isArray(issue["path"]) && ZOD_CODE.test(code))) {
-    if (code === "custom") {
-      const pr = isObj(issue["params"]) ? issue["params"] : undefined;
-      const pc = pr ? str(pr["code"]) : undefined;
-      return pc !== undefined && pr
-        ? mk(pc, isObj(pr["params"]) ? pr["params"] : pick(pr), msg)
-        : mk(`${p}.custom`, pr, msg);
-    }
-    const fmt = str(issue["format"]);
-    return mk(
-      code === "invalid_format" && fmt !== undefined && fmt.length > 0
-        ? `${p}.invalid_${fmt}`
-        : `${p}.${code ?? "invalid"}`,
-      pick(issue),
-      msg,
-    );
-  }
+  if (isZodIssue(issue, code, kind)) return mapZodIssue(issue, prefix, code, message);
   const rawParams = isObj(issue["params"]) ? issue["params"] : undefined;
   return code !== undefined && code.length > 0
-    ? mk(code, rawParams, msg)
-    : mk(`${p}.invalid`, undefined, msg);
+    ? makeError(code, rawParams, message)
+    : makeError(`${prefix}.invalid`, undefined, message);
 }
 
-/** Map a Zod v4 / Zod Mini issue into a TypedIntlError. */
+/**
+ * Map a Zod v4 / Zod Mini issue into a TypedIntlError.
+ *
+ * @param issue - Zod issue.
+ * @param options - Mapping options (`prefix`).
+ * @returns The typed error, e.g. `{ code: "validation.too_small", params: { minimum: 3 } }`.
+ */
 export const mapZodV4Issue = (
   issue: ZodV4IssueLike | Record<string, unknown>,
-  opts?: IssueMapOptions,
-): TypedIntlError => mapIssue(issue, opts, 1);
+  options?: IssueMapOptions,
+): TypedIntlError => mapIssue(issue, options, "zod");
 
-/** Map a Valibot v1 `BaseIssue` into a TypedIntlError. */
+/**
+ * Map a Valibot v1 `BaseIssue` into a TypedIntlError.
+ *
+ * @param issue - Valibot issue.
+ * @param options - Mapping options (`prefix`).
+ * @returns The typed error, e.g. `{ code: "validation.min_length", params: { requirement: 3 } }`.
+ */
 export const mapValibotIssue = (
   issue: ValibotIssueLike | Record<string, unknown>,
-  opts?: IssueMapOptions,
-): TypedIntlError => mapIssue(issue, opts, 2);
+  options?: IssueMapOptions,
+): TypedIntlError => mapIssue(issue, options, "valibot");
 
-/** Map any Standard Schema v1, Zod v4, Zod Mini, Valibot v1, or TypedIntlError issue. */
-export const mapStandardIssue = (issue: unknown, opts?: IssueMapOptions): TypedIntlError =>
-  mapIssue(issue, opts);
+/**
+ * Map any Standard Schema v1, Zod v4, Zod Mini, Valibot v1, or TypedIntlError issue.
+ *
+ * @param issue - Issue of any supported shape, or an encoded error string.
+ * @param options - Mapping options (`prefix`).
+ * @returns The typed error; unrecognized input maps to `<prefix>.invalid`.
+ */
+export const mapStandardIssue = (issue: unknown, options?: IssueMapOptions): TypedIntlError =>
+  mapIssue(issue, options);
 
-/** Create a zero-dependency Zod v4 `$ZodErrorMap` encoding issues for live retranslation. */
+/**
+ * Create a zero-dependency Zod v4 `$ZodErrorMap` encoding issues for live retranslation.
+ *
+ * @param options - `prefix` and an optional translator `t`; without `t` the issue is encoded.
+ * @returns An error map for `z.config({ customError })` or per-schema `error`.
+ */
 export const createZodV4ErrorMap =
-  (opts?: ErrorMapOptions): ZodV4ErrorMap =>
+  (options?: ErrorMapOptions): ZodV4ErrorMap =>
   (issue) => {
-    const ti = mapIssue(issue, opts, 1);
-    const tFn: unknown = opts?.t;
-    const translated = isFn(tFn) ? tFn(ti.code, ti.params) : undefined;
+    const mapped = mapIssue(issue, options, "zod");
+    const translate: unknown = options?.t;
+    const translated = isFn(translate) ? translate(mapped.code, mapped.params) : undefined;
     return {
       message:
-        typeof translated === "string" && translated.length > 0 ? translated : encodeError(ti),
+        typeof translated === "string" && translated.length > 0 ? translated : encodeError(mapped),
     };
   };
 
-/** Create a zero-dependency `zod/mini` `$ZodErrorMap` encoding issues for live retranslation. */
-export const createZodMiniErrorMap = createZodV4ErrorMap;
+/**
+ * Create a zero-dependency `zod/mini` `$ZodErrorMap` encoding issues for live retranslation.
+ * `zod/mini` shares Zod v4's `$ZodErrorMap` shape, so this simply delegates.
+ *
+ * @param options - `prefix` and an optional translator `t`.
+ * @returns An error map for `zod/mini`.
+ */
+export const createZodMiniErrorMap = (options?: ErrorMapOptions): ZodV4ErrorMap =>
+  createZodV4ErrorMap(options);

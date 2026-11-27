@@ -9,5 +9,7 @@
     "outDir": "./.tsbuild-test"
   },
   "references": [{ "path": "../shared" }, { "path": "." }, { "path": "../cli" }],
-  "include": ["test/**/*"]
+  "include": ["test/**/*"],
+  // Augments `Register` globally, so it is checked as its own program (see register.test.ts).
+  "exclude": ["test/register/**"]
 }

@@ -1,61 +1,115 @@
-import type { LocalizedRoutes } from "./routes.js";
+import type { LocalizedRouteHelpers } from "./routes.js";
 
+/** One `<link rel="alternate" hreflang>` target. */
 export interface HreflangAlternate {
+  /** Locale tag, or `"x-default"`. */
   hreflang: string;
+  /** Absolute URL of the localized page. */
   href: string;
 }
 
+/** OpenGraph locale fields. */
 export interface OpenGraphLocaleMetadata {
+  /** Current locale as an OpenGraph value, e.g. `"en_US"`. */
   locale: string;
+  /** Other available locales as OpenGraph values. */
   alternateLocale: string[];
 }
 
+/** Result of {@link getSeoMetadata}. */
 export interface SeoMetadata {
+  /** Absolute canonical URL of the current page. */
   canonical: string;
+  /** `hreflang` alternates, including `x-default` when the default locale is available. */
   alternates: HreflangAlternate[];
+  /** Same alternates as a `{ hreflang: href }` map (the shape Next.js `alternates.languages` expects). */
   languages: Record<string, string>;
+  /** OpenGraph locale metadata. */
   openGraph: OpenGraphLocaleMetadata;
 }
 
+/** Options for {@link getSeoMetadata}. */
 export interface GetSeoMetadataOptions<TLocale extends string = string> {
+  /** Site origin, e.g. `"https://example.com"`. */
   origin: string;
+  /** Locale of the current page. */
   locale: TLocale;
+  /** Canonical or localized pathname of the current page. */
   pathname: string;
-  routes: LocalizedRoutes<TLocale>;
+  /** Route helpers from `defineLocalizedRoutes` (any route table). */
+  routes: LocalizedRouteHelpers<TLocale>;
+  /**
+   * Restrict alternates to these locales (intersected with the locales the route supports).
+   * @default undefined (all locales the route supports)
+   */
   availableLocales?: readonly TLocale[] | undefined;
+  /**
+   * Values for dynamic route segments.
+   * @default undefined
+   */
   params?: Record<string, string> | undefined;
 }
 
+/** One `xhtml:link` alternate in a sitemap entry. */
 export interface SitemapAlternate {
+  /** Always `"alternate"`. */
   rel: "alternate";
+  /** Locale tag, or `"x-default"`. */
   hreflang: string;
+  /** Absolute URL of the localized page. */
   href: string;
 }
 
+/** One sitemap `<url>` entry. */
 export interface SitemapEntry {
+  /** Absolute URL (`<loc>`). */
   url: string;
+  /** Locale of this URL. */
   locale: string;
+  /** Localized pathname that `url` was built from. */
   pathname: string;
+  /** Alternate-language links for this page. */
   "xhtml:link": SitemapAlternate[];
 }
 
+/** Options for {@link getSitemapEntries}. */
 export interface GetSitemapEntriesOptions<TLocale extends string = string> {
+  /** Site origin, e.g. `"https://example.com"`. */
   origin: string;
-  routes: LocalizedRoutes<TLocale>;
+  /** Route helpers from `defineLocalizedRoutes` (any route table). */
+  routes: LocalizedRouteHelpers<TLocale> & { readonly pathnames: object };
+  /**
+   * Route keys to include.
+   * @default Object.keys(routes.pathnames)
+   */
   paths?: readonly string[] | undefined;
+  /**
+   * Param sets per dynamic route key; each set yields one page. Dynamic routes without a set are skipped.
+   * @default undefined
+   */
   dynamicParams?: Record<string, readonly Record<string, string>[]> | undefined;
 }
 
+/** Joins origin and path; a path that escapes `origin` (e.g. `//evil.com`) falls back to the origin root. */
 function toOriginUrl(origin: string, localizedPath: string): string {
-  return new URL(localizedPath, origin).toString();
+  const base = new URL(origin);
+  const url = new URL(localizedPath, base);
+  return url.origin === base.origin ? url.toString() : new URL("/", base).toString();
 }
 
+/** Matches a region subtag: two letters (`US`) or three digits (`419`). */
+const REGION_SUBTAG_RE = /^(?:[a-z]{2}|\d{3})$/iu;
+
+/** Converts `en-US` to OpenGraph's `en_US` form (script and variant subtags are dropped). */
 function toOgLocale(locale: string): string {
-  return locale.replaceAll("-", "_");
+  const parts = locale.split("-");
+  const language = parts[0] ?? locale;
+  const region = parts.slice(1).find((part) => REGION_SUBTAG_RE.test(part));
+  return region === undefined ? language : `${language}_${region.toUpperCase()}`;
 }
 
 function resolveAvailableLocales<TLocale extends string>(
-  routes: LocalizedRoutes<TLocale>,
+  routes: LocalizedRouteHelpers<TLocale>,
   pathname: string,
   explicitAvailable?: readonly TLocale[],
 ): TLocale[] {
@@ -64,13 +118,22 @@ function resolveAvailableLocales<TLocale extends string>(
     return routeAvailable;
   }
   const allowed = new Set<TLocale>(explicitAvailable);
-  return routeAvailable.filter((loc) => allowed.has(loc));
+  return routeAvailable.filter((candidate) => allowed.has(candidate));
 }
 
 /**
  * Generates canonical URL, `hreflang` alternates (with `x-default` emitted only
  * when the page is available in `routes.defaultLocale`), and OpenGraph locale
  * metadata for a localized page.
+ *
+ * @param options - Origin, current locale and pathname, and the routes object.
+ * @returns Canonical URL, alternates, a `languages` map and OpenGraph locales.
+ * @example
+ * ```ts
+ * const routes = defineLocalizedRoutes({ locales: ["en", "de"], defaultLocale: "en", prefixMode: "as-needed" });
+ * const seo = getSeoMetadata({ origin: "https://example.com", locale: "de", pathname: "/about", routes });
+ * seo.canonical; // "https://example.com/de/about"
+ * ```
  */
 export function getSeoMetadata<TLocale extends string = string>(
   options: GetSeoMetadataOptions<TLocale>,
@@ -78,28 +141,30 @@ export function getSeoMetadata<TLocale extends string = string>(
   const { origin, locale, pathname, routes, availableLocales, params } = options;
 
   const available = resolveAvailableLocales(routes, pathname, availableLocales);
-  const canonicalPath = routes.withLocale(pathname, locale, params);
+  const canonicalPath = routes.withLocale.unsafe(pathname, locale, params);
   const canonical = toOriginUrl(origin, canonicalPath);
 
   const alternates: HreflangAlternate[] = [];
   const languages: Record<string, string> = {};
 
-  for (const loc of available) {
-    const href = toOriginUrl(origin, routes.withLocale(pathname, loc, params));
-    alternates.push({ hreflang: loc, href });
-    languages[loc] = href;
+  for (const availableLocale of available) {
+    const href = toOriginUrl(origin, routes.withLocale.unsafe(pathname, availableLocale, params));
+    alternates.push({ hreflang: availableLocale, href });
+    languages[availableLocale] = href;
   }
 
   if (available.includes(routes.defaultLocale)) {
     const defaultHref = toOriginUrl(
       origin,
-      routes.withLocale(pathname, routes.defaultLocale, params),
+      routes.withLocale.unsafe(pathname, routes.defaultLocale, params),
     );
     alternates.push({ hreflang: "x-default", href: defaultHref });
     languages["x-default"] = defaultHref;
   }
 
-  const alternateLocale = available.filter((loc) => loc !== locale).map((loc) => toOgLocale(loc));
+  const alternateLocale = available
+    .filter((candidate) => candidate !== locale)
+    .map((candidate) => toOgLocale(candidate));
 
   return {
     canonical,
@@ -112,6 +177,7 @@ export function getSeoMetadata<TLocale extends string = string>(
   };
 }
 
+/** True for route keys containing `[param]` or `:param` segments. */
 function isDynamicTemplate(path: string): boolean {
   return path.includes("[") || path.includes(":");
 }
@@ -119,6 +185,13 @@ function isDynamicTemplate(path: string): boolean {
 /**
  * Generates localized sitemap entries with `xhtml:link` `rel="alternate"`
  * `hreflang` links (and conditional `x-default` when available in `defaultLocale`).
+ *
+ * @param options - Origin, routes, and optional route keys / dynamic param sets.
+ * @returns One entry per localized URL, deduplicated by URL.
+ * @example
+ * ```ts
+ * const entries = getSitemapEntries({ origin: "https://example.com", routes, paths: ["/", "/about"] });
+ * ```
  */
 export function getSitemapEntries<TLocale extends string = string>(
   options: GetSitemapEntriesOptions<TLocale>,
@@ -151,10 +224,13 @@ export function getSitemapEntries<TLocale extends string = string>(
       continue;
     }
 
-    const xhtmlLinks: SitemapAlternate[] = available.map((loc) => ({
+    const xhtmlLinks: SitemapAlternate[] = available.map((availableLocale) => ({
       rel: "alternate",
-      hreflang: loc,
-      href: toOriginUrl(origin, routes.withLocale(target.pathname, loc, target.params)),
+      hreflang: availableLocale,
+      href: toOriginUrl(
+        origin,
+        routes.withLocale.unsafe(target.pathname, availableLocale, target.params),
+      ),
     }));
 
     if (available.includes(routes.defaultLocale)) {
@@ -163,13 +239,17 @@ export function getSitemapEntries<TLocale extends string = string>(
         hreflang: "x-default",
         href: toOriginUrl(
           origin,
-          routes.withLocale(target.pathname, routes.defaultLocale, target.params),
+          routes.withLocale.unsafe(target.pathname, routes.defaultLocale, target.params),
         ),
       });
     }
 
-    for (const loc of available) {
-      const localizedPath = routes.withLocale(target.pathname, loc, target.params);
+    for (const availableLocale of available) {
+      const localizedPath = routes.withLocale.unsafe(
+        target.pathname,
+        availableLocale,
+        target.params,
+      );
       const url = toOriginUrl(origin, localizedPath);
       if (seenUrls.has(url)) {
         continue;
@@ -178,7 +258,7 @@ export function getSitemapEntries<TLocale extends string = string>(
 
       entries.push({
         url,
-        locale: loc,
+        locale: availableLocale,
         pathname: localizedPath,
         "xhtml:link": xhtmlLinks.map((link) => ({
           rel: link.rel,

@@ -68,9 +68,13 @@ describe("security hardening regressions", () => {
       locales: { en: { greeting: "Hi {name}" } },
       onMissing,
     });
-    expect(callTranslation(intl.t, "toString")).toBe("");
-    expect(callTranslation(intl.t, "constructor.name")).toBe("");
-    expect(onMissing).toHaveBeenCalledTimes(2);
+    // Misses return the key itself (default `missing: "key"`), never a prototype member.
+    expect(callTranslation(intl.t, "toString")).toBe("toString");
+    expect(callTranslation(intl.t, "constructor.name")).toBe("constructor.name");
+    expect(callTranslation(intl.t, "__proto__")).toBe("__proto__");
+    expect(intl.has("toString")).toBe(false);
+    expect(intl.has("constructor.name")).toBe(false);
+    expect(onMissing).toHaveBeenCalledTimes(3);
 
     const valueOfSpy = vi.spyOn(Object.prototype, "valueOf");
     expect(simpleSyntax.format("{toString} <valueOf>hi</valueOf>", {}, "en")).toBe("{toString} hi");
@@ -85,6 +89,23 @@ describe("security hardening regressions", () => {
       '{"__proto__":{"x":1},"constructor":"bad","prototype":"bad2","count":"42"}',
     );
     expect(coerceParams(raw)).toEqual({ count: 42 });
+  });
+
+  it("reads own catalog keys named constructor/prototype without leaking prototype members", () => {
+    const intl = createIntl({
+      defaultLocale: "en",
+      locales: {
+        en: { constructor: "Builder", prototype: "Draft", tool: { constructor: "Wrench" } },
+      },
+    });
+    expect(intl.t("constructor")).toBe("Builder");
+    expect(intl.t("prototype")).toBe("Draft");
+    expect(intl.t("tool.constructor")).toBe("Wrench");
+    expect(intl.has("constructor")).toBe(true);
+    // Without such keys, the same lookups still miss instead of reaching Object.prototype.
+    expect(callTranslation(intl.t, "toString")).toBe("toString");
+    expect(callTranslation(intl.t, "constructor.name")).toBe("constructor.name");
+    expect(callTranslation(intl.t, "tool.toString")).toBe("tool.toString");
   });
 
   it("rejects deeply nested ICU templates with ICUSyntaxError instead of overflowing the stack", () => {
@@ -110,8 +131,8 @@ describe("security hardening regressions", () => {
     });
 
     for (const malicious of ["//evil.com", "///evil.com", "/\\evil.com", "  //evil.com/path "]) {
-      const fr = routes.withLocale(malicious, "fr");
-      const en = routes.withLocale(malicious, "en");
+      const fr = routes.withLocale.unsafe(malicious, "fr");
+      const en = routes.withLocale.unsafe(malicious, "en");
       const stripped = routes.withoutLocale(malicious);
       expect(fr.startsWith("//")).toBe(false);
       expect(en.startsWith("//")).toBe(false);
@@ -137,5 +158,51 @@ describe("security hardening regressions", () => {
     await expect(
       badPath(new Request("https://example.com/fr"), () => new Response("ok")),
     ).rejects.toThrow(TypeError);
+  });
+});
+
+describe("seo route hardening", () => {
+  const base = "https://app.example";
+  for (const prefixMode of ["as-needed", "never"] as const) {
+    const routes = defineLocalizedRoutes({
+      locales: ["en", "de"],
+      defaultLocale: "en",
+      prefixMode,
+    });
+    it(`never produces a cross-origin href (${prefixMode})`, () => {
+      for (const input of ["/\t/evil.com", "\n//evil.com", "/\\evil.com", "\t\\\\evil.com"]) {
+        const out = routes.withLocale(input, "en");
+        expect(out.startsWith("//")).toBe(false);
+        expect(out.startsWith("/\\")).toBe(false);
+        expect(new URL(out, base).origin).toBe(base);
+      }
+    });
+    it(`encodes route params (${prefixMode})`, () => {
+      const out = routes.withLocale("/[page]", "en", { page: "\t/evil.com" });
+      expect(new URL(out, base).origin).toBe(base);
+      expect(out).toBe("/%09%2Fevil.com");
+      expect(routes.withLocale("/[...slug]", "en", { slug: "a b/c?d" })).toBe("/a%20b/c%3Fd");
+    });
+  }
+
+  it("throws on missing route params", () => {
+    const routes = defineLocalizedRoutes({
+      locales: ["en"],
+      defaultLocale: "en",
+      prefixMode: "never",
+    });
+    expect(() => routes.withLocale("/blog/[id]", "en")).toThrow(
+      '[typedintl] Missing route param "id" for pattern "/blog/[id]"',
+    );
+  });
+
+  it("passes hash-only and query-only hrefs through", () => {
+    const routes = defineLocalizedRoutes({
+      locales: ["en", "de"],
+      defaultLocale: "en",
+      prefixMode: "always",
+    });
+    expect(routes.withLocale("#section", "de")).toBe("#section");
+    expect(routes.withLocale("?a=1", "de")).toBe("?a=1");
   });
 });

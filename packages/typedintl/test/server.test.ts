@@ -17,6 +17,8 @@ const delay = (ms: number): Promise<void> =>
     setTimeout(resolve, ms);
   });
 
+const letter = (n: number): string => String.fromCodePoint(97 + (Math.trunc(n) % 26));
+
 function pickAtMod(items: readonly string[], idx: number): string {
   const item = items[idx % items.length];
   if (item === undefined) throw new Error("Expected non-empty locale pool");
@@ -46,8 +48,11 @@ describe("typedintl/server", () => {
       expect(isValidLocale(42)).toBe(false);
 
       const supported = ["en-US", "fr", "ja"] as const;
-      expect(isValidLocale("en-us", supported)).toBe(true);
-      expect(isValidLocale("FR", supported)).toBe(true);
+      expect(isValidLocale("en-US", supported)).toBe(true);
+      expect(isValidLocale("fr", supported)).toBe(true);
+      // Exact membership: the narrowed `"en-US" | "fr" | "ja"` type must match the runtime value.
+      expect(isValidLocale("en-us", supported)).toBe(false);
+      expect(isValidLocale("FR", supported)).toBe(false);
       expect(isValidLocale("en", supported)).toBe(false);
       expect(isValidLocale("de", supported)).toBe(false);
     });
@@ -186,6 +191,64 @@ describe("typedintl/server", () => {
         }),
       ).toBe("en-US");
     });
+
+    it.each([
+      ["zh-TW", ["zh-Hans", "zh-Hant", "en"], "en", "zh-Hant"],
+      ["zh-TW", ["zh-Hans", "en"], "en", "en"],
+      ["zh-TW", ["en", "zh-Hans"], "en", "en"],
+      ["zh", ["zh-Hant", "zh-Hans", "en"], "en", "zh-Hans"],
+      ["pt-BR", ["pt-PT", "en"], "en", "pt-PT"],
+      ["pt-BR", ["pt-PT", "pt", "en"], "en", "pt"],
+      ["en-GB", ["en-US", "fr"], "fr", "en-US"],
+      ["sr-Latn", ["sr", "en"], "en", "en"],
+      ["en-US-x-custom", ["en-US", "fr"], "fr", "en-US"],
+    ] as const)(
+      "negotiates %s against %j identically across preferred, cookie, and Accept-Language",
+      (requested, locales, defaultLocale, expected) => {
+        const matrixConfig = { locales, defaultLocale };
+        const plain = new Request("https://example.com/");
+        expect(detectLocale(plain, { ...matrixConfig, preferred: requested })).toBe(expected);
+        const cookieReq = new Request("https://example.com/", {
+          headers: { cookie: `locale=${requested}` },
+        });
+        expect(detectLocale(cookieReq, matrixConfig)).toBe(expected);
+        const acceptReq = new Request("https://example.com/", {
+          headers: { "accept-language": requested },
+        });
+        expect(detectLocale(acceptReq, matrixConfig)).toBe(expected);
+      },
+    );
+
+    it("prefers an explicitly requested regional variant over a fuzzy same-language match", () => {
+      const regional = { locales: ["pt-PT", "en-US", "en-GB"], defaultLocale: "en-US" } as const;
+      const req = new Request("https://example.com/", {
+        headers: { "accept-language": "pt-BR,pt;q=0.9,en-GB;q=0.8" },
+      });
+      expect(detectLocale(req, regional)).toBe("pt-PT");
+      const enReq = new Request("https://example.com/", {
+        headers: { "accept-language": "en-AU,fr;q=0.9,en-GB;q=0.5" },
+      });
+      expect(detectLocale(enReq, regional)).toBe("en-GB");
+    });
+
+    it("memoizes Accept-Language per locales array without leaking across defaultLocale", () => {
+      const locales = ["en-US", "en-GB"] as const;
+      const req = new Request("https://example.com/", { headers: { "accept-language": "en-AU" } });
+      expect(detectLocale(req, { locales, defaultLocale: "en-US" })).toBe("en-US");
+      expect(detectLocale(req, { locales, defaultLocale: "en-GB" })).toBe("en-GB");
+      expect(detectLocale(req, { locales, defaultLocale: "en-US" })).toBe("en-US");
+    });
+
+    it("caps Accept-Language parsing at 4096 chars and 32 entries", () => {
+      const tags = Array.from({ length: 700 }, (_, i) => `x${letter(i)}${letter(i / 26)}-ZZ`);
+      expect(parseAcceptLanguage(tags.join(","))).toHaveLength(32);
+      const late = `${"a".repeat(5000)},fr`;
+      expect(parseAcceptLanguage(late)).toEqual([]);
+      const req = new Request("https://example.com/", {
+        headers: { "accept-language": [...tags, "fr"].join(",") },
+      });
+      expect(detectLocale(req, { locales: ["en", "fr"], defaultLocale: "en" })).toBe("en");
+    });
   });
 
   describe("createVaryHeader & applyVaryHeader", () => {
@@ -213,8 +276,11 @@ describe("typedintl/server", () => {
     it("returns undefined outside runWithLocale and restores nested scopes", async () => {
       expect(getRequestLocale()).toBeUndefined();
 
+      expect(runWithLocale("th", (locale) => locale)).toBe("th");
       const result = await runWithLocale("en-US", async () => {
         expect(getRequestLocale()).toBe("en-US");
+        expect(getRequestLocale(["en-US", "fr"])).toBe("en-US");
+        expect(getRequestLocale(["fr"])).toBeUndefined();
         await delay(1);
         const inner = await runWithLocale("fr", async () => {
           expect(getRequestLocale()).toBe("fr");

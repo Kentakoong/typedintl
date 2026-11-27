@@ -1,17 +1,52 @@
-import type { InferSyntaxParams, LeafPaths, LookupPath, ParamsArgs } from "../core/types.js";
+import type {
+  InferSyntaxParams,
+  LeafPaths,
+  LookupPath,
+  ParamsArgs,
+  RegisteredCatalog,
+  RegisteredSyntax,
+} from "../core/types.js";
 import type { TypedIntlError } from "./types.js";
 
+/**
+ * Prefix marking an encoded error. U+001E (record separator) is a control character that never
+ * appears in user-visible strings, so plain messages cannot collide with encoded ones.
+ */
 export const TI_PREFIX = "\u001Eti:";
 
-/** Create a typed form error descriptor directly against a catalog or custom code. */
-export function tiError<TCatalog, TSyntaxId extends string = "simple">(
+/**
+ * Create a typed form error descriptor directly against a catalog or custom code.
+ *
+ * @param code - Catalog key (type-checked against the catalog when one is given) or custom code.
+ * @param params - Interpolation params; required when the message has placeholders.
+ * @returns `{ code, params? }`.
+ * @example
+ * ```ts
+ * tiError("validation.too_small", { minimum: 3 });
+ * ```
+ */
+export function tiError<
+  TCatalog = RegisteredCatalog<unknown>,
+  TSyntaxId extends string = RegisteredSyntax,
+>(
   ...args: {
-    [K in LeafPaths<TCatalog>]: [
-      code: K,
-      ...params: ParamsArgs<InferSyntaxParams<TSyntaxId, LookupPath<TCatalog, K> & string>>,
+    [TKey in LeafPaths<TCatalog>]: [
+      code: TKey,
+      ...params: ParamsArgs<InferSyntaxParams<TSyntaxId, LookupPath<TCatalog, TKey> & string>>,
     ];
   }[LeafPaths<TCatalog>]
 ): TypedIntlError<LeafPaths<TCatalog>>;
+/**
+ * Create a form error descriptor for a custom code that is not checked against a catalog.
+ *
+ * @param code - Custom error code.
+ * @param args - Params, when `TParams` is given.
+ * @returns `{ code, params? }`.
+ * @example
+ * ```ts
+ * tiError<"checkout.card_declined", { brand: string }>("checkout.card_declined", { brand: "Visa" });
+ * ```
+ */
 export function tiError<
   TCode extends string,
   TParams extends Record<string, unknown> | undefined = undefined,
@@ -23,26 +58,58 @@ export function tiError(code: string, params?: Record<string, unknown>): TypedIn
   return params ? { code, params } : { code };
 }
 
-/** Losslessly encode a TypedIntlError into a `\u001Eti:` string for string-only channels. */
-export const encodeError = (e: TypedIntlError): string =>
-  TI_PREFIX + JSON.stringify(e.params === undefined ? e.code : [e.code, e.params]);
-
-function isPlainRecord(val: unknown): val is Record<string, unknown> {
-  return typeof val === "object" && val !== null && !Array.isArray(val);
+/**
+ * Make params JSON-safe: BigInt becomes a decimal string and Date becomes an ISO string
+ * (invalid Date becomes null). NaN/Infinity become null and `undefined` object values are
+ * dropped, per JSON semantics.
+ */
+function toJsonSafe(value: unknown): unknown {
+  if (typeof value === "bigint") return value.toString();
+  if (value instanceof Date) return Number.isNaN(value.getTime()) ? null : value.toISOString();
+  if (Array.isArray(value)) return value.map((item) => toJsonSafe(item));
+  if (isPlainRecord(value)) {
+    const out: Record<string, unknown> = {};
+    for (const key of Object.keys(value)) out[key] = toJsonSafe(value[key]);
+    return out;
+  }
+  return value;
 }
 
-/** Decode a `\u001Eti:`-encoded string back into a TypedIntlError, or undefined for plain strings. */
+/**
+ * Encode a TypedIntlError into a `\u001Eti:` string for string-only channels
+ * (params are JSON-normalized, see `toJsonSafe`).
+ *
+ * @param error - Error to encode.
+ * @returns The encoded string; decode it with {@link decodeError}.
+ */
+export const encodeError = (error: TypedIntlError): string =>
+  TI_PREFIX +
+  JSON.stringify(error.params === undefined ? error.code : [error.code, toJsonSafe(error.params)]);
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/**
+ * Decode a `\u001Eti:`-encoded string back into a TypedIntlError, or undefined for plain strings.
+ *
+ * @param raw - Any value; non-strings and unprefixed strings yield `undefined`.
+ * @returns The decoded error, or `undefined` when `raw` is not a valid encoded error.
+ */
 export function decodeError(raw: unknown): TypedIntlError | undefined {
   if (typeof raw !== "string" || !raw.startsWith(TI_PREFIX)) return undefined;
-  const b = raw.slice(4);
+  const json = raw.slice(TI_PREFIX.length);
   try {
-    const p: unknown = JSON.parse(b);
-    if (typeof p === "string") return { code: p };
-    if (Array.isArray(p) && typeof p[0] === "string") {
-      return isPlainRecord(p[1]) ? { code: p[0], params: p[1] } : { code: p[0] };
+    const parsed: unknown = JSON.parse(json);
+    if (typeof parsed === "string") return { code: parsed };
+    if (Array.isArray(parsed) && typeof parsed[0] === "string") {
+      return isPlainRecord(parsed[1])
+        ? { code: parsed[0], params: parsed[1] }
+        : { code: parsed[0] };
     }
     return undefined;
   } catch {
-    return b.length > 0 ? { code: b } : undefined;
+    // Malformed JSON after the prefix is treated as a plain string.
+    return undefined;
   }
 }

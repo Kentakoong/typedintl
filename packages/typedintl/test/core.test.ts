@@ -155,7 +155,7 @@ const th: LocaleShape<typeof en> = {
 
 describe("typedintl core", () => {
   it("exports version constant", () => {
-    expect(TYPEDINTL_VERSION).toBe("0.0.0");
+    expect(TYPEDINTL_VERSION).toMatch(/^\d+\.\d+\.\d+/u);
   });
 
   it("supports simpleSyntax interpolation, missing params, and rich-text tags", () => {
@@ -300,13 +300,15 @@ describe("typedintl core", () => {
     dTh.resolve({ hello: "สวัสดี" });
     await Promise.all([pPre1, pPre2, pTh]);
     expect(intl.getLocale()).toBe("th");
-    expect(seenLocales).toEqual(["th"]);
+    // The preload merge notifies (active locale still "en"), then the switch to "th".
+    expect(seenLocales).toEqual(["en", "th"]);
 
     // Slow fr resolves later -> must NOT overwrite active th
     dFr.resolve({ [Symbol.toStringTag]: "Module", default: { hello: "Bonjour" } });
     await pFr;
     expect(intl.getLocale()).toBe("th");
-    expect(seenLocales).toEqual(["th"]);
+    // The late fr catalog merge notifies, but does not change the active locale.
+    expect(seenLocales).toEqual(["en", "th", "th"]);
     expect(intl.t("hello")).toBe("สวัสดี");
 
     // Switching back to fr uses cached catalog without re-loading
@@ -329,7 +331,7 @@ describe("typedintl core", () => {
 
     unsub();
     await intl.setLocale("th");
-    expect(seenLocales).toEqual(["th", "fr", "en"]);
+    expect(seenLocales).toEqual(["en", "th", "th", "fr", "en", "en"]);
   });
 
   it("allows retry if load rejects", async () => {
@@ -362,7 +364,8 @@ describe("typedintl core", () => {
     });
 
     expect(intl.t("onlyEn")).toBe("From EN");
-    expect(invokeFn(intl.t, "missing.key")).toBe("");
+    // Behaviour change: misses return the key by default (`missing: "key"`).
+    expect(invokeFn(intl.t, "missing.key")).toBe("missing.key");
     expect(invokePropFn(intl.t, "list", "listEn")).toEqual(["A", "B"]);
     expect(invokePropFn(intl.t, "list", "missing.list")).toEqual([]);
     expect(invokePropFn(intl.t, "map", "missing.map")).toEqual({});
@@ -398,8 +401,248 @@ describe("typedintl core", () => {
     expect(a.getLocale()).toBe("en");
     expect(b.getLocale()).toBe("th");
     expect(b.t("hi", { name: "Ada" })).toBe("สวัสดี Ada");
-    expect((a.t as (k: string) => string)("nope")).toBe("");
+    expect((a.t as (k: string) => string)("nope")).toBe("nope");
     expect(a.missing).toEqual([{ locale: "en", key: "nope" }]);
     expect(b.missing).toEqual([]);
+  });
+});
+
+const parseCatalog = (json: string): Record<string, unknown> => {
+  const parsed: unknown = JSON.parse(json);
+  return isObj(parsed) ? parsed : {};
+};
+
+const selectAdmin = ($: { common: { roles: { admin: unknown } } }) => $.common.roles.admin;
+
+describe("core runtime contract", () => {
+  it("notifies subscribers and bumps getSnapshot when namespaces or locales load", async () => {
+    const locales: { en: Record<string, unknown>; fr: object | undefined } = {
+      en: {},
+      fr: undefined,
+    };
+    const intl = createIntl({
+      defaultLocale: "en",
+      locales,
+      load: (locale, ns) => Promise.resolve(ns === "cart" ? { total: `Total ${locale}` } : {}),
+    });
+    const subscribe = intl.subscribe;
+    expect(intl.subscribe).toBe(subscribe);
+    const seen: string[] = [];
+    const unsub = subscribe((l) => {
+      seen.push(l);
+    });
+    const s0 = intl.getSnapshot();
+
+    await intl.loadNamespace("cart");
+    expect(intl.getSnapshot()).toBeGreaterThan(s0);
+    expect(seen).toEqual(["en"]);
+    expect(invokeFn(intl.t, "cart.total")).toBe("Total en");
+
+    const s1 = intl.getSnapshot();
+    await intl.preloadLocale("fr");
+    expect(intl.getSnapshot()).toBeGreaterThan(s1);
+    expect(seen).toEqual(["en", "en"]);
+
+    const s2 = intl.getSnapshot();
+    await intl.setLocale("fr");
+    expect(intl.getSnapshot()).toBeGreaterThan(s2);
+    expect(seen.at(-1)).toBe("fr");
+    unsub();
+  });
+
+  it("merges namespaces without mutating source catalogs and drops unsafe keys", async () => {
+    const base = { app: { title: "App" }, checkout: { existing: "Kept" } };
+    const intl = createIntl({
+      defaultLocale: "en",
+      locales: { en: base },
+      load: (_l, ns) =>
+        parseCatalog(
+          ns === "checkout.cart"
+            ? '{"total":"Total","__proto__":{"polluted":true}}'
+            : '{"other":"Other"}',
+        ),
+    });
+    await intl.loadNamespace("checkout.cart");
+    await intl.loadNamespace("extra");
+    expect(invokeFn(intl.t, "checkout.cart.total")).toBe("Total");
+    expect(invokeFn(intl.t, "checkout.existing")).toBe("Kept");
+    expect(invokeFn(intl.t, "extra.other")).toBe("Other");
+    expect(intl.t("app.title")).toBe("App");
+    expect(base).toEqual({ app: { title: "App" }, checkout: { existing: "Kept" } });
+    expect(Reflect.get({}, "polluted")).toBeUndefined();
+  });
+
+  it("returns the key for missing messages by default, with empty and custom modes", () => {
+    const events: unknown[] = [];
+    const keyMode = createIntl({
+      defaultLocale: "en",
+      locales: { en: { a: "A" } },
+      onMissing: (e) => {
+        events.push(e);
+      },
+    });
+    expect(invokeFn(keyMode.t, "nope.deep")).toBe("nope.deep");
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- deliberately passes a key the type system rejects
+    expect(invokeFn(keyMode.t.scope("x" as never), "y")).toBe("x.y");
+    expect(events).toEqual([
+      { locale: "en", key: "nope.deep" },
+      { locale: "en", key: "x.y" },
+    ]);
+
+    const emptyMode = createIntl({ defaultLocale: "en", locales: { en: {} }, missing: "empty" });
+    expect(invokeFn(emptyMode.t, "nope")).toBe("");
+
+    const custom = createIntl({
+      defaultLocale: "en",
+      locales: { en: {} },
+      missing: (e) => `⟨${e.locale}:${e.key}⟩`,
+    });
+    expect(invokeFn(custom.t, "nope")).toBe("⟨en:nope⟩");
+  });
+
+  it("walks the fallback chain: locale, BCP 47 parents, fallbackLocale, defaultLocale", async () => {
+    const events: unknown[] = [];
+    const intl = createIntl({
+      defaultLocale: "en",
+      fallbackLocale: "de",
+      locales: {
+        en: { a: "en-a", b: "en-b", c: "en-c", d: "en-d" },
+        de: { a: "de-a", b: "de-b", c: "de-c" },
+        fr: { a: "fr-a", b: "fr-b" },
+        "fr-CA": { a: "fr-CA-a" },
+      },
+      onMissing: (e) => {
+        events.push(e);
+      },
+    });
+    await intl.setLocale("fr-CA");
+    expect(intl.t("a")).toBe("fr-CA-a");
+    expect(intl.t("b")).toBe("fr-b");
+    expect(intl.t("c")).toBe("de-c");
+    expect(intl.t("d")).toBe("en-d");
+    expect(events).toEqual([
+      { locale: "fr-CA", key: "b", fallbackLocale: "fr" },
+      { locale: "fr-CA", key: "c", fallbackLocale: "de" },
+      { locale: "fr-CA", key: "d", fallbackLocale: "en" },
+    ]);
+  });
+
+  it("rejects unknown locales at runtime and keeps the current locale", async () => {
+    const intl = createIntl({
+      defaultLocale: "en",
+      locales: { en: { a: "A" }, th: undefined as { a: string } | undefined },
+    });
+    await expect(invokePropFn(intl, "setLocale", "fr")).rejects.toThrow(
+      '[typedintl] Unknown locale "fr"',
+    );
+    await expect(intl.setLocale("th")).rejects.toThrow('[typedintl] Unknown locale "th"');
+    expect(intl.getLocale()).toBe("en");
+    expect(intl.t("a")).toBe("A");
+  });
+
+  it("never throws when the syntax adapter throws; reports format-error and falls back", () => {
+    const events: {
+      reason?: string | undefined;
+      key: string;
+      fallbackLocale?: string | undefined;
+    }[] = [];
+    const throwing: SyntaxAdapter<"throwing"> = {
+      id: "throwing",
+      format: (t, p, l) => {
+        if (t.includes("BOOM")) throw new Error(`boom in ${l}`);
+        return simpleSyntax.format(t, p, l);
+      },
+    };
+    const intl = createIntl({
+      defaultLocale: "th",
+      fallbackLocale: "en",
+      locales: { en: { a: "English", b: "BOOM", l: ["x", "BOOM"] }, th: { a: "BOOM", b: "BOOM" } },
+      syntax: throwing,
+      onMissing: (e) => {
+        events.push(e);
+      },
+    });
+    expect(invokeFn(intl.t, "a")).toBe("English");
+    expect(invokeFn(intl.t, "b")).toBe("b");
+    expect(invokePropFn(intl.t, "list", "l")).toEqual(["x", "l.1"]);
+    expect(events.map((e) => [e.key, e.reason ?? "missing", e.fallbackLocale])).toEqual([
+      ["a", "format-error", undefined],
+      ["a", "missing", "en"],
+      ["b", "format-error", undefined],
+      ["b", "format-error", undefined],
+      ["b", "missing", undefined],
+      ["l", "missing", "en"],
+      ["l.1", "format-error", undefined],
+      ["l.1", "missing", undefined],
+    ]);
+  });
+
+  it("has() checks the locale chain without firing onMissing", () => {
+    const onMissing: unknown[] = [];
+    const intl = createIntl({
+      defaultLocale: "th",
+      fallbackLocale: "en",
+      locales: { en: { a: "A", list: ["x"] }, th: { b: "B" } },
+      onMissing: (e) => {
+        onMissing.push(e);
+      },
+    });
+    expect(intl.has("a")).toBe(true);
+    expect(intl.has("b")).toBe(true);
+    // The chain for "en" ends with the default locale "th", which has "b".
+    expect(intl.has("b", "en")).toBe(true);
+    expect(intl.has("list")).toBe(false);
+    expect(intl.has("nope")).toBe(false);
+    expect(intl.has("toString")).toBe(false);
+    expect(onMissing).toEqual([]);
+  });
+
+  it("resolves selector keys via a shared proxy and caches per function", () => {
+    const intl = createIntl({ defaultLocale: "en", locales: { en, th } });
+    expect(invokeFn(intl.t, selectAdmin)).toBe("Admin");
+    expect(invokeFn(intl.t, selectAdmin)).toBe("Admin");
+    expect(intl.t(($) => $.greeting, { name: "A" })).toBe("Hello A!");
+    expect(msg<typeof en>(($) => $.common.http[404]).key).toBe("common.http.404");
+  });
+
+  it("composeCatalogs merges without mutating inputs and skips unsafe keys", () => {
+    const a = { x: { a: "1" } };
+    const b = parseCatalog('{"x":{"b":"2"},"__proto__":{"p":1}}');
+    const c = { x: { a: "3" } };
+    expect(composeCatalogs(a, b, c)).toEqual({ x: { a: "3", b: "2" } });
+    expect(a).toEqual({ x: { a: "1" } });
+    expect(Reflect.get({}, "p")).toBeUndefined();
+  });
+
+  it("keeps resolving fallback chains for arbitrary locales after the chain memo fills", () => {
+    const intl = createIntl({
+      defaultLocale: "en",
+      locales: { en: { hi: "Hi" }, fr: { only: "Seulement" } },
+    });
+    for (let i = 0; i < 1000; i++) {
+      expect(intl.has("hi", `zz-x-${i.toString(36)}`)).toBe(true);
+    }
+    expect(intl.has("only", "fr-CA")).toBe(true);
+    expect(intl.has("only", "de")).toBe(false);
+  });
+});
+
+describe("locale-dependent shapes", () => {
+  it("returns the active locale's list length and object keys, with a detached getLocale", async () => {
+    const intl = createIntl({
+      defaultLocale: "en",
+      locales: {
+        en: { steps: ["One", "Two"], status: { open: "Open", closed: "Closed" } },
+        th: { steps: ["หนึ่ง"], status: { open: "เปิด" } },
+      },
+    });
+    const { getLocale } = intl;
+    await intl.setLocale("th");
+    expect(getLocale()).toBe("th");
+    const steps: readonly string[] = intl.t.list("steps");
+    expect(steps).toEqual(["หนึ่ง"]);
+    const status = intl.t.map("status");
+    expect(status.closed).toBeUndefined();
+    expect(status.open).toBe("เปิด");
   });
 });
