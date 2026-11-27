@@ -1,3 +1,7 @@
+import { match } from "@formatjs/intl-localematcher";
+import { isSafeKey } from "@typedintl/shared";
+import { parseCookie } from "cookie";
+
 export interface AcceptLanguageEntry {
   locale: string;
   quality: number;
@@ -257,30 +261,18 @@ function getPathFirstSegment(request: Request, explicitPathname?: string): strin
 }
 
 function readCookie(header: string | null, name: string): string | undefined {
-  if (!header) {
+  if (!header || !isSafeKey(name)) {
     return undefined;
   }
-  const pairs = header.split(";");
-  for (const pair of pairs) {
-    const eqIdx = pair.indexOf("=");
-    if (eqIdx === -1) {
-      continue;
-    }
-    const key = pair.slice(0, eqIdx).trim();
-    if (key !== name) {
-      continue;
-    }
-    let val = pair.slice(eqIdx + 1).trim();
-    if (val.startsWith('"') && val.endsWith('"') && val.length >= 2) {
-      val = val.slice(1, -1);
-    }
-    try {
-      return decodeURIComponent(val);
-    } catch {
-      return val;
-    }
+  const cookies = parseCookie(header);
+  let val = Object.hasOwn(cookies, name) ? cookies[name] : undefined;
+  if (val === undefined) {
+    return undefined;
   }
-  return undefined;
+  if (val.startsWith('"') && val.endsWith('"') && val.length >= 2) {
+    val = val.slice(1, -1);
+  }
+  return val;
 }
 
 /**
@@ -323,16 +315,19 @@ export function detectLocaleDetails<TLocale extends string = string>(
 
   if (!config.ignoreAcceptLanguage) {
     const accepted = parseAcceptLanguage(request.headers.get("accept-language"));
-    for (const entry of accepted) {
-      const matched = matchExactOrAncestor(entry.locale, index, true);
-      if (matched !== undefined) {
-        return { locale: matched, source: "accept-language" };
-      }
-    }
-    for (const entry of accepted) {
-      const matched = matchPrimaryLanguage(entry.locale, index, config.defaultLocale);
-      if (matched !== undefined) {
-        return { locale: matched, source: "accept-language" };
+    if (accepted.length > 0 && index.length > 0) {
+      const requested = accepted.map((e) => e.locale);
+      const supported = index.map((e) => e.canonical);
+      try {
+        const matchedCanonical = match(requested, supported, "und");
+        if (matchedCanonical !== "und") {
+          const hit = index.find((e) => e.lower === matchedCanonical.toLowerCase());
+          if (hit) {
+            return { locale: hit.original, source: "accept-language" };
+          }
+        }
+      } catch {
+        // Ignore malformed custom supported locale entries
       }
     }
   }

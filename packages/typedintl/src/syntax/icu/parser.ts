@@ -1,4 +1,17 @@
+import {
+  SKELETON_TYPE,
+  TYPE,
+  parse,
+  type DateTimeSkeleton,
+  type LiteralElement,
+  type MessageFormatElement,
+  type NumberSkeleton,
+} from "@formatjs/icu-messageformat-parser";
+import { isSafeKey } from "@typedintl/shared";
 import type { IRMatch, IRMessage, IRPart } from "./ir.js";
+
+const MAX_DEPTH = 32;
+const SELF_CLOSING_TAG_RE = /^<([A-Za-z_][\w-]*)\s*\/>$/;
 
 /** Structured ICU 1.0 syntax error with source offset, 1-based line, and column. */
 export class ICUSyntaxError extends SyntaxError {
@@ -31,244 +44,229 @@ export interface ParseICUResult {
   readonly tags: readonly string[];
 }
 
-const TAG_OPEN_RE = /^<([A-Za-z_][\w-]*)\s*(\/?)>/;
-const TAG_CLOSE_RE = /^<\/([A-Za-z_][\w-]*)\s*>/;
-const WS_RE = /\s/;
+const isQuotedStart = (next: string | undefined): boolean =>
+  next === "'" || next === "{" || next === "}" || next === "<" || next === "#";
 
-/** Parse an ICU MessageFormat 1.0 template into a unified IR, parameter list, and tag list. */
+/** Pre-validate brace nesting depth <= 32 and reject stray top-level `}` in O(N). */
+function checkBraceLimits(source: string): void {
+  let depth = 0;
+  let quoted = false;
+  for (let i = 0; i < source.length; i++) {
+    const ch = source[i]!;
+    if (quoted) {
+      if (ch === "'") {
+        if (source[i + 1] === "'") i++;
+        else quoted = false;
+      }
+      continue;
+    }
+    if (ch === "'") {
+      if (source[i + 1] === "'") i++;
+      else if (isQuotedStart(source[i + 1])) quoted = true;
+      continue;
+    }
+    if (ch === "{") {
+      depth++;
+      if (depth > MAX_DEPTH) {
+        throw new ICUSyntaxError(`Maximum ICU nesting depth (${MAX_DEPTH}) exceeded`, source, i);
+      }
+    } else if (ch === "}") {
+      depth--;
+      if (depth < 0) {
+        throw new ICUSyntaxError("Unexpected '}'", source, i);
+      }
+    }
+  }
+}
+
+function isUnquotedSelfClosingTag(el: LiteralElement): string | undefined {
+  if (el.rawValue !== undefined) return undefined;
+  const m = SELF_CLOSING_TAG_RE.exec(el.value);
+  if (!m) return undefined;
+  if (el.location && el.location.end.offset - el.location.start.offset !== el.value.length) {
+    return undefined;
+  }
+  return m[1];
+}
+
+function convertFormat(
+  el: Extract<MessageFormatElement, { type: TYPE.number | TYPE.date | TYPE.time }>,
+): Extract<IRPart, { type: "format" }> {
+  const kind = el.type === TYPE.number ? "number" : el.type === TYPE.date ? "date" : "time";
+  const style = el.style;
+  if (!style || typeof style === "string") {
+    return { type: "format", name: el.value, kind, style: style ?? undefined };
+  }
+  if (style.type === SKELETON_TYPE.number) {
+    const numSkel = style as NumberSkeleton;
+    const skeletonPercent = numSkel.tokens.some((t) => t.stem === "percent");
+    const skeletonScale =
+      typeof numSkel.parsedOptions.scale === "number" ? numSkel.parsedOptions.scale : 1;
+    return {
+      type: "format",
+      name: el.value,
+      kind,
+      parsedOptions: numSkel.parsedOptions as Intl.NumberFormatOptions,
+      skeletonPercent,
+      skeletonScale,
+    };
+  }
+  const dtSkel = style as DateTimeSkeleton;
+  return {
+    type: "format",
+    name: el.value,
+    kind,
+    style: `::${dtSkel.pattern}`,
+    parsedOptions: dtSkel.parsedOptions,
+  };
+}
+
+function pushPluralLiteral(raw: string, out: IRPart[]): void {
+  let buf = "";
+  let quoted = false;
+  const flush = (): void => {
+    if (buf) {
+      out.push({ type: "text", value: buf });
+      buf = "";
+    }
+  };
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i]!;
+    if (quoted) {
+      if (ch === "'") {
+        if (raw[i + 1] === "'") {
+          buf += "'";
+          i++;
+        } else {
+          quoted = false;
+        }
+      } else {
+        buf += ch;
+      }
+      continue;
+    }
+    if (ch === "'") {
+      if (raw[i + 1] === "'") {
+        buf += "'";
+        i++;
+      } else if (isQuotedStart(raw[i + 1])) {
+        quoted = true;
+      } else {
+        buf += "'";
+      }
+    } else if (ch === "#") {
+      flush();
+      out.push({ type: "pound" });
+    } else {
+      buf += ch;
+    }
+  }
+  flush();
+}
+
+/** Parse an ICU MessageFormat 1.0 template using `@formatjs/icu-messageformat-parser`. */
 export function parseICU(source: string): ParseICUResult {
-  let pos = 0;
-  const len = source.length;
+  checkBraceLimits(source);
+
+  let ast: MessageFormatElement[];
+  try {
+    ast = parse(source, {
+      requiresOtherClause: true,
+      shouldParseSkeletons: true,
+      captureLocation: true,
+      captureEscapes: true,
+    });
+  } catch (err) {
+    const loc = (err as { location?: { start?: { offset?: number } } })?.location?.start?.offset;
+    const msg = err instanceof Error ? err.message : String(err);
+    throw new ICUSyntaxError(msg, source, loc ?? 0);
+  }
+
   const params = new Set<string>();
   const tags = new Set<string>();
+  let hasMarkup = false;
 
-  const err = (msg: string, at = pos): never => {
-    throw new ICUSyntaxError(msg, source, at);
-  };
-
-  const skipWs = (): void => {
-    while (pos < len && WS_RE.test(source[pos]!)) pos++;
-  };
-
-  const readIdent = (): string => {
-    const start = pos;
-    while (pos < len && !/[\s{},]/.test(source[pos]!)) pos++;
-    return source.slice(start, pos);
-  };
-
-  const readStyle = (): string => {
-    const start = pos;
-    let quoted = false;
-    while (pos < len) {
-      const ch = source[pos]!;
-      if (quoted) {
-        if (ch === "'") {
-          if (source[pos + 1] === "'") pos++;
-          else quoted = false;
-        }
-        pos++;
-      } else if (ch === "'") {
-        if (source[pos + 1] === "'") pos += 2;
-        else {
-          quoted = true;
-          pos++;
-        }
-      } else if (ch === "}") {
-        break;
-      } else if (ch === "{") {
-        err("Unexpected '{' in format style");
-      } else {
-        pos++;
-      }
+  const convert = (
+    elements: readonly MessageFormatElement[],
+    depth: number,
+    inPlural: boolean,
+  ): IRPart[] => {
+    if (depth > MAX_DEPTH) {
+      throw new ICUSyntaxError(`Maximum ICU nesting depth (${MAX_DEPTH}) exceeded`, source, 0);
     }
-    if (pos >= len) err("Unclosed '{'");
-    const raw = source.slice(start, pos).trim();
-    if (!raw) err("Empty format style");
-    return raw;
-  };
-
-  const parseArg = (inPlural: boolean): IRPart => {
-    const argStart = pos++;
-    skipWs();
-    const name = readIdent();
-    if (!name) err("Expected argument name", argStart);
-    params.add(name);
-    skipWs();
-
-    if (source[pos] === "}") {
-      pos++;
-      return { type: "var", name };
-    }
-    if (source[pos] !== ",") err("Expected ',' or '}' in argument");
-    pos++;
-    skipWs();
-
-    const kind = readIdent();
-    if (!kind) err("Expected argument type");
-    skipWs();
-
-    if (kind === "number" || kind === "date" || kind === "time") {
-      if (source[pos] === "}") {
-        pos++;
-        return { type: "format", name, kind };
-      }
-      if (source[pos] !== ",") err(`Expected ',' or '}' after '${kind}'`);
-      pos++;
-      skipWs();
-      const style = readStyle();
-      pos++; // consume '}'
-      return { type: "format", name, kind, style };
-    }
-
-    if (kind === "plural" || kind === "selectordinal" || kind === "select") {
-      if (source[pos] !== ",") err(`Expected ',' after '${kind}'`);
-      pos++;
-      skipWs();
-
-      let offset: number | undefined;
-      if (kind !== "select" && source.startsWith("offset:", pos)) {
-        pos += 7;
-        skipWs();
-        const numStart = pos;
-        while (pos < len && source[pos]! >= "0" && source[pos]! <= "9") pos++;
-        if (pos === numStart) err("Expected non-negative integer after 'offset:'");
-        offset = Number(source.slice(numStart, pos));
-        skipWs();
-      }
-
-      const cases: Record<string, readonly IRPart[]> = {};
-      while (pos < len) {
-        skipWs();
-        if (source[pos] === "}") {
-          pos++;
-          if (!Object.hasOwn(cases, "other")) err(`Missing 'other' branch in '${kind}'`, argStart);
-          const match: IRMatch =
-            offset !== undefined
-              ? { type: "match", kind, name, offset, cases }
-              : { type: "match", kind, name, cases };
-          return match;
-        }
-        const keyAt = pos;
-        const key = readIdent();
-        if (!key) err("Expected case selector", keyAt);
-        skipWs();
-        if (source[pos] !== "{") err(`Expected '{' after selector '${key}'`);
-        pos++;
-        cases[key] = parsePattern(true, kind !== "select" || inPlural);
-      }
-      return err(`Unclosed '${kind}' argument`, argStart);
-    }
-
-    return err(`Unknown argument type '${kind}'`);
-  };
-
-  const parsePattern = (stopAtBrace: boolean, inPlural: boolean, openTag?: string): IRPart[] => {
-    const parts: IRPart[] = [];
-    let buf = "";
-    let quoted = false;
-
-    const flush = (): void => {
-      if (buf) {
-        parts.push({ type: "text", value: buf });
-        buf = "";
-      }
-    };
-
-    while (pos < len) {
-      const ch = source[pos]!;
-
-      if (quoted) {
-        if (ch === "'") {
-          if (source[pos + 1] === "'") {
-            buf += "'";
-            pos += 2;
-          } else {
-            quoted = false;
-            pos++;
+    const out: IRPart[] = [];
+    for (const el of elements) {
+      switch (el.type) {
+        case TYPE.literal: {
+          const selfTag = isUnquotedSelfClosingTag(el);
+          if (selfTag) {
+            hasMarkup = true;
+            tags.add(selfTag);
+            out.push({ type: "tag", name: selfTag, selfClosing: true, children: [] });
+          } else if (inPlural && (el.rawValue ?? el.value).includes("#")) {
+            pushPluralLiteral(el.rawValue ?? el.value, out);
+          } else if (el.value) {
+            out.push({ type: "text", value: el.value });
           }
-        } else {
-          buf += ch;
-          pos++;
+          break;
         }
-        continue;
-      }
-
-      if (ch === "'") {
-        const next = source[pos + 1];
-        if (next === "'") {
-          buf += "'";
-          pos += 2;
-        } else if (next === "{" || next === "}" || next === "<" || (inPlural && next === "#")) {
-          quoted = true;
-          pos++;
-        } else {
-          buf += "'";
-          pos++;
+        case TYPE.argument: {
+          params.add(el.value);
+          out.push({ type: "var", name: el.value });
+          break;
         }
-        continue;
-      }
-
-      if (ch === "{") {
-        flush();
-        parts.push(parseArg(inPlural));
-        continue;
-      }
-
-      if (ch === "}") {
-        if (!stopAtBrace) err("Unmatched '}'");
-        if (openTag) err(`Unclosed tag <${openTag}>`);
-        flush();
-        pos++;
-        return parts;
-      }
-
-      if (inPlural && ch === "#") {
-        flush();
-        parts.push({ type: "pound" });
-        pos++;
-        continue;
-      }
-
-      if (ch === "<") {
-        const slice = source.slice(pos);
-        const closeM = TAG_CLOSE_RE.exec(slice);
-        if (closeM) {
-          const closeName = closeM[1]!;
-          if (closeName !== openTag) err(`Unexpected closing tag </${closeName}>`);
-          flush();
-          pos += closeM[0].length;
-          return parts;
+        case TYPE.pound: {
+          out.push({ type: "pound" });
+          break;
         }
-        const openM = TAG_OPEN_RE.exec(slice);
-        if (openM) {
-          const tagName = openM[1]!;
-          const selfClosing = openM[2] === "/";
-          tags.add(tagName);
-          flush();
-          pos += openM[0].length;
-          if (selfClosing) {
-            parts.push({ type: "tag", name: tagName, selfClosing: true, children: [] });
-          } else {
-            const children = parsePattern(stopAtBrace, inPlural, tagName);
-            parts.push({ type: "tag", name: tagName, children });
+        case TYPE.number:
+        case TYPE.date:
+        case TYPE.time: {
+          params.add(el.value);
+          out.push(convertFormat(el));
+          break;
+        }
+        case TYPE.select:
+        case TYPE.plural: {
+          params.add(el.value);
+          const childInPlural = el.type === TYPE.plural ? true : inPlural;
+          const cases: Record<string, readonly IRPart[]> = {};
+          for (const key of Object.keys(el.options)) {
+            if (!isSafeKey(key)) continue;
+            cases[key] = convert(el.options[key]!.value, depth + 1, childInPlural);
           }
-          continue;
+          const matchPart: IRMatch = {
+            type: "match",
+            kind:
+              el.type === TYPE.select
+                ? "select"
+                : el.pluralType === "ordinal"
+                  ? "selectordinal"
+                  : "plural",
+            name: el.value,
+            offset: el.type === TYPE.plural ? el.offset || undefined : undefined,
+            cases,
+          };
+          out.push(matchPart);
+          break;
+        }
+        case TYPE.tag: {
+          hasMarkup = true;
+          tags.add(el.value);
+          out.push({
+            type: "tag",
+            name: el.value,
+            children: convert(el.children, depth + 1, inPlural),
+          });
+          break;
         }
       }
-
-      buf += ch;
-      pos++;
     }
-
-    if (openTag) err(`Unclosed tag <${openTag}>`);
-    if (stopAtBrace) err("Unclosed '{'");
-    flush();
-    return parts;
+    return out;
   };
 
-  const parts = parsePattern(false, false);
   return {
-    ir: { parts, meta: { hasMarkup: tags.size > 0 } },
+    ir: { parts: convert(ast, 0, false), meta: { hasMarkup } },
     params: [...params],
     tags: [...tags],
   };

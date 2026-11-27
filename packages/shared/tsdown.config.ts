@@ -8,4 +8,7 @@ export default defineConfig({
   dts: true,
   clean: true,
   fixedExtension: false,
+  deps: {
+    neverBundle: ["quick-lru", "dset", "es-toolkit", /^es-toolkit\//],
+  },
 });

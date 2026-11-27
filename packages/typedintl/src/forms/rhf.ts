@@ -1,4 +1,4 @@
-import { isObj, parseFieldPath, remapPath } from "@typedintl/shared";
+import { isObj, isSafeKey, own, parseFieldPath, remapPath, safeSet } from "@typedintl/shared";
 import { decodeError, encodeError } from "./codec.js";
 import { formatError } from "./format.js";
 import { mapStandardIssue } from "./mappers.js";
@@ -13,6 +13,23 @@ import type {
   TypedResolverOptions,
 } from "./types.js";
 
+function readNested(
+  root: Record<string, unknown>,
+  path: readonly (string | number)[],
+): { type: string; message: string; types?: Record<string, string | string[]> } | undefined {
+  let cur: unknown = root;
+  for (const seg of path) {
+    const key = String(seg);
+    if (!isSafeKey(key)) return undefined;
+    if (Array.isArray(cur) && typeof seg === "number") cur = cur[seg];
+    else if (isObj(cur)) cur = own(cur, key);
+    else return undefined;
+  }
+  return cur as
+    | { type: string; message: string; types?: Record<string, string | string[]> }
+    | undefined;
+}
+
 function setNested(
   root: Record<string, unknown>,
   path: readonly (string | number)[],
@@ -23,22 +40,15 @@ function setNested(
     root["root"] ??= { type: err.type, message: err.message };
     return;
   }
-  let cur: Record<string | number, unknown> = root;
-  for (let i = 0; i < path.length - 1; i++) {
-    const seg = path[i]!;
-    cur = (cur[seg] ??= typeof path[i + 1] === "number" ? [] : {}) as Record<
-      string | number,
-      unknown
-    >;
+  for (const seg of path) {
+    if (!isSafeKey(String(seg))) return;
   }
-  const leaf = path[path.length - 1]!;
-  const existing = cur[leaf] as
-    | { type: string; message: string; types?: Record<string, string | string[]> }
-    | undefined;
+  const existing = readNested(root, path);
   if (!existing) {
-    cur[leaf] = all ? { ...err, types: { [err.type]: err.message } } : err;
-  } else if (all && existing.types) {
-    const prev = existing.types[err.type];
+    const entry = all && isSafeKey(err.type) ? { ...err, types: { [err.type]: err.message } } : err;
+    safeSet(root, path, entry);
+  } else if (all && existing.types && isSafeKey(err.type)) {
+    const prev = own<string | string[]>(existing.types, err.type);
     existing.types[err.type] = prev
       ? Array.isArray(prev)
         ? [...prev, err.message]

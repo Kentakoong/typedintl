@@ -21,6 +21,7 @@
   },
   "dependencies": {
     "@typedintl/shared": "workspace:*",
+    "fast-xml-parser": "^5.12.1",
     "oxc-parser": "^0.160.0",
     "typedintl": "workspace:*",
     "zod": "^4.6.7"

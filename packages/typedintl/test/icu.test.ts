@@ -68,8 +68,8 @@ describe("typedintl/syntax/icu", () => {
         expect(err).toBeInstanceOf(ICUSyntaxError);
         const synErr = err as ICUSyntaxError;
         expect(synErr.line).toBe(2);
-        expect(synErr.column).toBe(9);
-        expect(synErr.offset).toBe(15);
+        expect(synErr.column).toBe(11);
+        expect(synErr.offset).toBe(17);
       }
     });
   });

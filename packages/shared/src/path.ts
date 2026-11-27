@@ -1,4 +1,4 @@
-import { isObj } from "./object.js";
+import { isObj, isSafeKey, own } from "./object.js";
 
 export type FieldPath = readonly (string | number)[];
 export type PathStyle = "bracket" | "dot";
@@ -24,9 +24,9 @@ export function parseFieldPath(path: FieldPathInput): (string | number)[] {
     : typeof path === "string"
       ? path.split(/[.[\]]/)
       : []) {
-    const s = isObj(item) ? item["key"] : item;
-    if ((typeof s === "number" || typeof s === "string") && s !== "") {
-      out.push(/^\d+$/.test(s as string) ? +s : s);
+    const s = isObj(item) ? own<PropertyKey>(item, "key") : item;
+    if ((typeof s === "number" || typeof s === "string") && s !== "" && isSafeKey(String(s))) {
+      out.push(/^\d+$/.test(String(s)) ? +s : s);
     }
   }
   return out;
@@ -50,6 +50,10 @@ export function remapPath(raw: FieldPathInput, style: PathStyle, fm?: FieldMap):
   const p = parseFieldPath(raw);
   const dot = toDotPath(p);
   const brk = toBracketPath(p);
-  const hit = fm && (typeof fm === "function" ? fm(dot, brk) : (fm[brk] ?? fm[dot]));
+  const hit =
+    fm &&
+    (typeof fm === "function"
+      ? fm(dot, brk)
+      : (own<string | FieldPath>(fm, brk) ?? own<string | FieldPath>(fm, dot)));
   return hit !== undefined ? formatPath(hit, style) : style === "dot" ? dot : brk;
 }

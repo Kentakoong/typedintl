@@ -1,12 +1,13 @@
-import { isObj, parseFieldPath, str, type FieldPath } from "@typedintl/shared";
+import { isObj, isSafeKey, parseFieldPath, str, type FieldPath } from "@typedintl/shared";
 import type { NormalizedFieldError } from "./types.js";
 
 export function coerceParams(raw: unknown): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   if (isObj(raw)) {
-    for (const k in raw) {
+    for (const k of Object.keys(raw)) {
+      if (!isSafeKey(k)) continue;
       let v = raw[k];
-      if (k === "__proto__" || typeof v === "function") continue;
+      if (typeof v === "function") continue;
       if (typeof v === "string") {
         if (v === "true" || v === "false") v = v === "true";
         else if (/^-?(?:0|[1-9]\d*)(?:\.\d+)?$/.test(v)) v = +v;
@@ -35,7 +36,8 @@ export function normalizeFields(raw: unknown): NormalizedFieldError[] | undefine
       }
     }
   } else if (isObj(raw)) {
-    for (const k in raw) {
+    for (const k of Object.keys(raw)) {
+      if (!isSafeKey(k)) continue;
       const v = raw[k];
       const path = parseFieldPath(k);
       if (typeof v === "string") out.push({ path, message: v });

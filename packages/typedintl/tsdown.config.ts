@@ -21,6 +21,9 @@ export default defineConfig({
   deps: {
     neverBundle: [
       "@typedintl/shared",
+      "@formatjs/icu-messageformat-parser",
+      "@formatjs/intl-localematcher",
+      "cookie",
       "react",
       "react-dom",
       "next",

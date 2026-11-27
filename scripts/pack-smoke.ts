@@ -88,28 +88,28 @@ async function main(): Promise<void> {
       {
         label: "client:typedintl",
         code: `export { createIntl } from "typedintl";`,
-        forbid: ["async_hooks", "zod"],
+        forbid: ["async_hooks", "zod", "cookie", "intl-localematcher", "icu-messageformat-parser"],
       },
       {
         label: "client:react",
         code: `export { IntlProvider, useTranslations } from "typedintl/providers/react";`,
-        forbid: ["async_hooks", "zod"],
+        forbid: ["async_hooks", "zod", "cookie", "intl-localematcher", "icu-messageformat-parser"],
       },
       {
         label: "client:next-default",
         code: `export { createNextIntl } from "typedintl/providers/next";`,
-        forbid: ["async_hooks", "zod"],
+        forbid: ["async_hooks", "zod", "cookie", "intl-localematcher", "icu-messageformat-parser"],
       },
       {
         label: "rsc:next-react-server",
         code: `export { createNextIntl } from "typedintl/providers/next";`,
         conditions: ["react-server"],
-        forbid: ["async_hooks", "zod"],
+        forbid: ["async_hooks", "zod", "intl-localematcher", "icu-messageformat-parser"],
       },
       {
         label: "client:forms",
         code: `export { formatError, applyApiErrors } from "typedintl/forms";`,
-        forbid: ["async_hooks", "zod"],
+        forbid: ["async_hooks", "zod", "cookie", "intl-localematcher", "icu-messageformat-parser"],
       },
     ];
 

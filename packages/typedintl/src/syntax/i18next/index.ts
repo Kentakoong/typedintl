@@ -1,4 +1,4 @@
-import { createBoundedCache } from "@typedintl/shared";
+import { createBoundedCache, own } from "@typedintl/shared";
 import type { SyntaxAdapter } from "typedintl";
 
 type Trim<S extends string> = S extends ` ${infer R}`
@@ -44,7 +44,7 @@ export function i18nextSyntax(): SyntaxAdapter<"i18next"> {
     format(template, params) {
       return params
         ? template.replace(/\{\{([^{}]+)\}\}/g, (m, k: string) => {
-            const v = params[k.trim()];
+            const v = own(params, k.trim());
             return v == null ? m : String(v);
           })
         : template;

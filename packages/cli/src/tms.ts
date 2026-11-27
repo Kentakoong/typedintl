@@ -1,3 +1,6 @@
+import { isObj, isSafeKey, safeSet } from "@typedintl/shared";
+import { XMLBuilder, XMLParser } from "fast-xml-parser";
+
 export type TmsFormat = "json" | "po" | "xliff";
 
 export interface ExportCatalogOptions {
@@ -40,6 +43,18 @@ export function flattenMessages(
   return out;
 }
 
+function sanitizeCatalog(node: unknown): unknown {
+  if (Array.isArray(node)) return node.map(sanitizeCatalog);
+  if (!isObj(node)) return node;
+  const out: Record<string, unknown> = {};
+  for (const k of Object.keys(node)) {
+    if (isSafeKey(k)) {
+      out[k] = sanitizeCatalog(node[k]);
+    }
+  }
+  return out;
+}
+
 function finalizeUnflatten(node: unknown): unknown {
   if (typeof node !== "object" || node === null || Array.isArray(node)) return node;
   const obj = node as Record<string, unknown>;
@@ -50,27 +65,20 @@ function finalizeUnflatten(node: unknown): unknown {
   }
   const out: Record<string, unknown> = {};
   for (const k of keys) {
-    out[k] = finalizeUnflatten(obj[k]);
+    if (isSafeKey(k)) {
+      out[k] = finalizeUnflatten(obj[k]);
+    }
   }
   return out;
 }
 
-/** Reconstruct a nested catalog object (and numeric arrays) from dotted keys. */
+/** Reconstruct a nested catalog object (and numeric arrays) from dotted keys safely. */
 export function unflattenMessages(flat: Record<string, string>): Record<string, unknown> {
   const root: Record<string, unknown> = {};
   for (const [fullKey, value] of Object.entries(flat)) {
     const parts = fullKey.split(".");
-    let curr: Record<string, unknown> = root;
-    for (let i = 0; i < parts.length - 1; i++) {
-      const part = parts[i]!;
-      const existing = curr[part];
-      if (!existing || typeof existing !== "object" || Array.isArray(existing)) {
-        curr[part] = {};
-      }
-      curr = curr[part] as Record<string, unknown>;
-    }
-    const leaf = parts[parts.length - 1]!;
-    curr[leaf] = value;
+    if (parts.some((p) => !isSafeKey(p))) continue;
+    safeSet(root, parts, value);
   }
   return finalizeUnflatten(root) as Record<string, unknown>;
 }
@@ -103,16 +111,7 @@ function unescapePo(val: string): string {
   return out;
 }
 
-function escapeXml(val: string): string {
-  return val
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;")
-    .replaceAll("'", "&apos;");
-}
-
-function unescapeXml(val: string): string {
+function unescapeXmlEntities(val: string): string {
   return val
     .replaceAll("&apos;", "'")
     .replaceAll("&quot;", '"')
@@ -120,6 +119,24 @@ function unescapeXml(val: string): string {
     .replaceAll("&lt;", "<")
     .replaceAll("&amp;", "&");
 }
+
+const xliffBuilder = new XMLBuilder({
+  ignoreAttributes: false,
+  attributeNamePrefix: "@_",
+  format: true,
+  indentBy: "  ",
+  suppressEmptyNode: false,
+});
+
+const xliffParser = new XMLParser({
+  ignoreAttributes: false,
+  attributeNamePrefix: "@_",
+  processEntities: false,
+  trimValues: false,
+  parseTagValue: false,
+  parseAttributeValue: false,
+  isArray: (tagName) => tagName === "trans-unit",
+});
 
 /** Stateless export of a locale catalog to JSON, Gettext PO, or XLIFF 1.2. */
 export function exportCatalog(options: ExportCatalogOptions): string {
@@ -152,31 +169,27 @@ export function exportCatalog(options: ExportCatalogOptions): string {
     return lines.join("\n");
   }
 
-  // XLIFF 1.2
-  const units: string[] = [];
-  for (const [key, value] of Object.entries(flat)) {
-    const src = flatSource?.[key] ?? value;
-    units.push(
-      [
-        `      <trans-unit id="${escapeXml(key)}">`,
-        `        <source>${escapeXml(src)}</source>`,
-        `        <target>${escapeXml(value)}</target>`,
-        `      </trans-unit>`,
-      ].join("\n"),
-    );
-  }
+  // XLIFF 1.2 via fast-xml-parser XMLBuilder
+  const units = Object.entries(flat).map(([key, value]) => ({
+    "@_id": key,
+    source: flatSource?.[key] ?? value,
+    target: value,
+  }));
 
-  return [
-    '<?xml version="1.0" encoding="UTF-8"?>',
-    '<xliff version="1.2" xmlns="urn:oasis:names:tc:xliff:document:1.2">',
-    `  <file original="messages" source-language="${escapeXml(defaultLocale)}" target-language="${escapeXml(locale)}" datatype="plaintext">`,
-    "    <body>",
-    ...units,
-    "    </body>",
-    "  </file>",
-    "</xliff>",
-    "",
-  ].join("\n");
+  return xliffBuilder.build({
+    "?xml": { "@_version": "1.0", "@_encoding": "UTF-8" },
+    xliff: {
+      "@_version": "1.2",
+      "@_xmlns": "urn:oasis:names:tc:xliff:document:1.2",
+      file: {
+        "@_original": "messages",
+        "@_source-language": defaultLocale,
+        "@_target-language": locale,
+        "@_datatype": "plaintext",
+        body: units.length ? { "trans-unit": units } : "",
+      },
+    },
+  });
 }
 
 function extractPoQuoted(raw: string): string {
@@ -235,22 +248,38 @@ function parsePo(content: string): { locale?: string | undefined; flat: Record<s
   return { locale, flat };
 }
 
+function readXmlText(val: unknown): string | undefined {
+  if (typeof val === "string") return unescapeXmlEntities(val);
+  if (typeof val === "number" || typeof val === "boolean") return String(val);
+  if (isObj(val) && "#text" in val && typeof val["#text"] === "string") {
+    return unescapeXmlEntities(val["#text"]);
+  }
+  return undefined;
+}
+
 function parseXliff(content: string): {
   locale?: string | undefined;
   flat: Record<string, string>;
 } {
   const flat: Record<string, string> = {};
-  const targetLangMatch = /<file\b[^>]*\btarget-language="([^"]*)"/.exec(content);
-  const locale = targetLangMatch?.[1] ? unescapeXml(targetLangMatch[1]) : undefined;
+  const doc = xliffParser.parse(content) as Record<string, unknown>;
+  const xliff = isObj(doc["xliff"]) ? doc["xliff"] : undefined;
+  const rawFile = xliff?.["file"];
+  const fileNode = Array.isArray(rawFile) ? rawFile[0] : rawFile;
+  if (!isObj(fileNode)) return { flat };
 
-  const unitRe = /<trans-unit\b[^>]*\bid="([^"]*)"[^>]*>([\s\S]*?)<\/trans-unit>/g;
-  for (const match of content.matchAll(unitRe)) {
-    const id = unescapeXml(match[1] ?? "");
-    const body = match[2] ?? "";
-    const targetMatch = /<target(?:\s[^>]*)?>([\s\S]*?)<\/target>/.exec(body);
-    const sourceMatch = /<source(?:\s[^>]*)?>([\s\S]*?)<\/source>/.exec(body);
-    const rawVal = targetMatch?.[1] ?? sourceMatch?.[1] ?? "";
-    if (id) flat[id] = unescapeXml(rawVal);
+  const rawLang = fileNode["@_target-language"];
+  const locale = typeof rawLang === "string" && rawLang ? unescapeXmlEntities(rawLang) : undefined;
+  const body = isObj(fileNode["body"]) ? fileNode["body"] : undefined;
+  const units = Array.isArray(body?.["trans-unit"]) ? body["trans-unit"] : [];
+
+  for (const unit of units) {
+    if (!isObj(unit)) continue;
+    const rawId = unit["@_id"];
+    const id = typeof rawId === "string" ? unescapeXmlEntities(rawId) : "";
+    if (!id) continue;
+    const val = readXmlText(unit["target"]) ?? readXmlText(unit["source"]) ?? "";
+    flat[id] = val;
   }
 
   return { locale, flat };
@@ -265,13 +294,15 @@ export function importCatalog(
   const unflatten = options.unflatten ?? true;
 
   if (format === "json") {
-    const parsed = JSON.parse(content) as Record<string, unknown>;
+    const parsed = sanitizeCatalog(JSON.parse(content)) as Record<string, unknown>;
     return { messages: parsed };
   }
 
   const parsed = format === "po" ? parsePo(content) : parseXliff(content);
   return {
     ...(parsed.locale !== undefined ? { locale: parsed.locale } : {}),
-    messages: unflatten ? unflattenMessages(parsed.flat) : parsed.flat,
+    messages: unflatten
+      ? unflattenMessages(parsed.flat)
+      : (sanitizeCatalog(parsed.flat) as Record<string, unknown>),
   };
 }

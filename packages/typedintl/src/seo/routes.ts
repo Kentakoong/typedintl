@@ -60,10 +60,7 @@ function splitPathSuffix(input: string): { path: string; suffix: string } {
 }
 
 function normalizePath(path: string): string {
-  let normalized = path.trim();
-  if (!normalized.startsWith("/")) {
-    normalized = `/${normalized}`;
-  }
+  let normalized = `/${path.trim().replace(/^[/\\]+/, "")}`;
   if (normalized.length > 1 && normalized.endsWith("/")) {
     normalized = normalized.slice(0, -1);
   }

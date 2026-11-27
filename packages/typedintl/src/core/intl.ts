@@ -1,4 +1,4 @@
-import { isObj, mergeObj } from "@typedintl/shared";
+import { isObj, mergeObj, own } from "@typedintl/shared";
 import { keyOf } from "./helpers.js";
 import { simpleSyntax } from "./syntax.js";
 import type {
@@ -12,11 +12,11 @@ import type {
 } from "./types.js";
 
 const getVal = (root: Record<string, unknown> | undefined, key: string): unknown =>
-  root?.[key] ??
+  own(root, key) ??
   key
     .split(".")
     .reduce<unknown>(
-      (c, k) => (typeof c === "object" && c ? (c as Record<string, unknown>)[k] : undefined),
+      (c, k) => (isObj(c) || Array.isArray(c) ? own(c as Record<string, unknown>, k) : undefined),
       root,
     );
 

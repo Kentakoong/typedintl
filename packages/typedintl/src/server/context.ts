@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { stringifySetCookie } from "cookie";
 import { detectLocale, type DetectLocaleConfig } from "./detect.js";
 
 export interface VaryHeaderOptions {
@@ -103,19 +104,15 @@ export function applyVaryHeader(headers: Headers, options: VaryHeaderOptions = {
 }
 
 function serializeCookie(name: string, value: string, opts: SetLocaleCookieOptions): string {
-  const parts = [`${name}=${encodeURIComponent(value)}`];
-  parts.push(`Path=${opts.path ?? "/"}`);
-  if (opts.maxAge !== undefined) {
-    parts.push(`Max-Age=${Math.trunc(opts.maxAge)}`);
-  }
-  parts.push(`SameSite=${opts.sameSite ?? "Lax"}`);
-  if (opts.httpOnly) {
-    parts.push("HttpOnly");
-  }
-  if (opts.secure) {
-    parts.push("Secure");
-  }
-  return parts.join("; ");
+  return stringifySetCookie({
+    name,
+    value,
+    path: opts.path ?? "/",
+    ...(opts.maxAge !== undefined ? { maxAge: Math.trunc(opts.maxAge) } : {}),
+    sameSite: (opts.sameSite ?? "Lax").toLowerCase() as "lax" | "strict" | "none",
+    ...(opts.httpOnly ? { httpOnly: true } : {}),
+    ...(opts.secure ? { secure: true } : {}),
+  });
 }
 
 /**

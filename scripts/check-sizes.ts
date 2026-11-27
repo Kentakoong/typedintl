@@ -15,23 +15,23 @@ const BUDGETS: readonly SizeBudget[] = [
     name: "typedintl (createIntl)",
     entry: "packages/typedintl/dist/core/index.js",
     exports: ["createIntl"],
-    maxGzipBytes: 1380,
+    maxGzipBytes: 3400,
   },
   {
     name: "typedintl (full barrel)",
     entry: "packages/typedintl/dist/core/index.js",
-    maxGzipBytes: 1650,
+    maxGzipBytes: 3650,
   },
-  { name: "typedintl/intl", entry: "packages/typedintl/dist/intl/index.js", maxGzipBytes: 1228 },
+  { name: "typedintl/intl", entry: "packages/typedintl/dist/intl/index.js", maxGzipBytes: 2700 },
   {
     name: "typedintl/syntax/icu",
     entry: "packages/typedintl/dist/syntax/icu/index.js",
-    maxGzipBytes: 4608,
+    maxGzipBytes: 12500,
   },
   {
     name: "typedintl/syntax/i18next",
     entry: "packages/typedintl/dist/syntax/i18next/index.js",
-    maxGzipBytes: 614,
+    maxGzipBytes: 1950,
   },
   {
     name: "typedintl/providers/react",
@@ -42,13 +42,13 @@ const BUDGETS: readonly SizeBudget[] = [
     name: "typedintl/errors (1 adapter)",
     entry: "packages/typedintl/dist/errors/index.js",
     exports: ["createErrorResolver", "structuredCodeAdapter"],
-    maxGzipBytes: 1600,
+    maxGzipBytes: 1800,
   },
   {
     name: "typedintl/forms (core helpers)",
     entry: "packages/typedintl/dist/forms/index.js",
     exports: ["formatError", "applyApiErrors"],
-    maxGzipBytes: 1228,
+    maxGzipBytes: 1450,
   },
 ];
 

@@ -272,7 +272,8 @@ describe("typedintl/server", () => {
       expect(await res.text()).toBe("locale:fr:fr");
       expect(res.headers.get("Vary")).toBe("Accept-Encoding, Accept-Language, Cookie");
       expect(res.headers.get("Content-Language")).toBe("fr");
-      expect(res.headers.get("Set-Cookie")).toContain("locale=fr; Path=/");
+      expect(res.headers.get("Set-Cookie")).toContain("locale=fr");
+      expect(res.headers.get("Set-Cookie")).toContain("Path=/");
       expect(res.headers.get("Set-Cookie")).toContain("Max-Age=3600");
     });
 

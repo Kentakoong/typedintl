@@ -1,3 +1,9 @@
+export interface ICUNamedStyles {
+  readonly number?: Readonly<Record<string, Intl.NumberFormatOptions>> | undefined;
+  readonly date?: Readonly<Record<string, Intl.DateTimeFormatOptions>> | undefined;
+  readonly time?: Readonly<Record<string, Intl.DateTimeFormatOptions>> | undefined;
+}
+
 export interface IRMeta {
   readonly hasMarkup: boolean;
 }
@@ -19,6 +25,9 @@ export type IRPart =
       readonly name: string;
       readonly kind: "number" | "date" | "time";
       readonly style?: string | undefined;
+      readonly parsedOptions?: Intl.NumberFormatOptions | Intl.DateTimeFormatOptions | undefined;
+      readonly skeletonPercent?: boolean | undefined;
+      readonly skeletonScale?: number | undefined;
     }
   | IRMatch
   | {

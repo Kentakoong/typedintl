@@ -60,7 +60,10 @@
     "build": "tsdown"
   },
   "dependencies": {
-    "@typedintl/shared": "workspace:*"
+    "@formatjs/icu-messageformat-parser": "^3.5.23",
+    "@formatjs/intl-localematcher": "^0.10.3",
+    "@typedintl/shared": "workspace:*",
+    "cookie": "^2.0.2"
   },
   "peerDependencies": {
     "next": ">=14 || >=15 || >=16",
