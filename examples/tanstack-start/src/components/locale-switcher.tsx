@@ -1,6 +1,5 @@
 import { Link } from "@tanstack/react-router";
-import { useLocale, useTranslations } from "../i18n";
-import { locales } from "../i18n/catalogs";
+import { i18n, useLocale, useTranslations } from "../i18n";
 
 const ONE_YEAR = 31_536_000;
 
@@ -10,7 +9,7 @@ export function LocaleSwitcher() {
   const [current] = useLocale();
   return (
     <nav aria-label={t("language.label")}>
-      {locales.map((locale) => (
+      {i18n.locales.map((locale) => (
         <Link
           key={locale}
           to="."

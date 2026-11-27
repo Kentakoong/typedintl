@@ -1,43 +1,63 @@
 import { Hono } from "hono";
+import { i18nMiddleware, problemHandler, type I18nEnv } from "typedintl/server/hono";
 import * as z from "zod";
 import { renderWelcomeEmail } from "./emails.ts";
-import { localeMiddleware, type AppEnv } from "./middleware/locale.ts";
-import { problem } from "./problem.ts";
+import { i18n, problems } from "./i18n.ts";
 
 const signUpSchema = z.object({ email: z.email(), password: z.string().min(8) });
+const spendSchema = z.object({ amount: z.coerce.number().int().positive().default(1) });
+const registered = new Set(["taken@example.com"]);
+const credits = new Map([["ada", 3]]);
 
-export const app = new Hono<AppEnv>();
+export const app = new Hono<I18nEnv<typeof i18n>>();
 
-app.use(localeMiddleware);
-
-app.get("/", (c) => {
-  const { t } = c.var.intl;
-  return c.json({ locale: c.var.locale, message: t("common.greeting", { name: "Ada" }) });
+app.use(i18nMiddleware(i18n)); // c.var.locale, c.var.intl, c.var.t, Vary, Content-Language
+app.onError(problemHandler(problems)); // every thrown problem becomes localized problem+json
+app.notFound(() => {
+  throw problems.problem("request.not_found");
 });
+
+app.get("/", (c) =>
+  c.json({ locale: c.var.locale, message: c.var.t("common.greeting", { name: "Ada" }) }),
+);
 
 app.get("/api/cart", (c) => {
   const count = Number(c.req.query("items") ?? "0");
-  const { t } = c.var.intl;
-  return c.json({ summary: t("common.cart", { count }) });
+  return c.json({ summary: c.var.t("common.cart", { count }) });
 });
 
 app.post("/api/signup", async (c) => {
-  const body: unknown = await c.req.json().catch(() => null);
-  const parsed = signUpSchema.safeParse(body);
-  // Zod issues go straight to the resolver: `errors.validation.<code>` with `{field}` labels.
-  if (!parsed.success) return problem(c, { issues: parsed.error.issues }, 422);
+  const parsed = signUpSchema.safeParse(await c.req.json().catch(() => null));
+  // Zod issues map onto registry codes: validation.format { format: "email" }, validation.min_length { min: 8 }, ...
+  if (!parsed.success) throw problems.validation(parsed.error.issues);
+  if (registered.has(parsed.data.email)) {
+    throw problems.validation([
+      problems.field("email", "auth.email_taken", { email: parsed.data.email }),
+    ]);
+  }
   return c.json({ ok: true }, 201);
+});
+
+app.get("/api/credits/:id", (c) => {
+  const id = c.req.param("id");
+  const balance = credits.get(id);
+  if (balance === undefined) throw problems.problem("credits.not_found", { id });
+  return c.json({ id, balance });
+});
+
+app.post("/api/credits/:id/spend", (c) => {
+  const id = c.req.param("id");
+  const balance = credits.get(id);
+  if (balance === undefined) throw problems.problem("credits.not_found", { id });
+  const parsed = spendSchema.safeParse(c.req.query());
+  if (!parsed.success) throw problems.validation(parsed.error.issues);
+  const required = parsed.data.amount;
+  if (required > balance) throw problems.problem("credits.insufficient", { required, balance });
+  credits.set(id, balance - required);
+  return c.json({ id, balance: balance - required });
 });
 
 app.get("/emails/welcome", (c) => {
   const email = renderWelcomeEmail(c.var.intl, c.req.query("name") ?? "Ada", 3);
   return c.text(`${email.subject}\n\n${email.text}\n`);
-});
-
-app.get("/api/credits/:id", (c) => problem(c, { status: 404 }));
-
-app.notFound((c) => problem(c, { status: 404 }));
-app.onError((error, c) => {
-  console.error(error);
-  return problem(c, { status: 500 });
 });
