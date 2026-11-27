@@ -109,6 +109,7 @@
     "node_modules",
     ".scratch",
     "coverage",
-    ".claude"
+    ".claude",
+    "examples"
   ]
 }
