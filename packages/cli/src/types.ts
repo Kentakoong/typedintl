@@ -17,6 +17,7 @@ export type CheckRuleId =
   | "hardcoded-text"
   | "missing-param"
   | "unknown-param"
+  | "invalid-catalog"
   | "no-files";
 
 /** Message syntax the catalogs are written in. */
@@ -106,6 +107,15 @@ export interface SourceProvider {
   writeFile(path: string, content: string): Promise<void>;
 }
 
+/** Options for {@link DiagnosticFormatter.render}. */
+export interface FormatOptions {
+  /**
+   * File used as the location of findings that have none (such as `no-files`), for formats that
+   * require one (SARIF). The CLI passes the config file. @default "typedintl.config.json"
+   */
+  readonly fallbackFile?: string | undefined;
+}
+
 /** Renders a {@link CheckResult} in one {@link DiagnosticFormat}. */
 export interface DiagnosticFormatter {
   /** Format this formatter produces. */
@@ -114,7 +124,8 @@ export interface DiagnosticFormatter {
    * Renders the result.
    *
    * @param result - Check result to render.
+   * @param options - Rendering options.
    * @returns The report text.
    */
-  render(result: CheckResult): string;
+  render(result: CheckResult, options?: FormatOptions): string;
 }

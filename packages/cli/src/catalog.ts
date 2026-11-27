@@ -12,6 +12,7 @@ import {
   parseJsonWithLocations,
   offsetToLineCol,
   buildLineStarts,
+  JsonLocationError,
   type ParsedValueNode,
 } from "./json-source-map.js";
 import type { SourceProvider } from "./types.js";
@@ -195,9 +196,41 @@ function collectDeclarations(
   return first;
 }
 
+/** A catalog file that could not be parsed; its messages are skipped. */
+export interface CatalogLoadError {
+  /** Catalog file, relative to the project root. */
+  readonly file: string;
+  /** Parser message. */
+  readonly message: string;
+  /** 1-based line, when known. */
+  readonly line?: number | undefined;
+  /** 1-based column, when known. */
+  readonly column?: number | undefined;
+}
+
+class ModuleParseError extends SyntaxError {
+  readonly line: number | undefined;
+  readonly column: number | undefined;
+
+  constructor(message: string, loc: { line: number; column: number } | undefined) {
+    super(message);
+    this.line = loc?.line;
+    this.column = loc?.column;
+  }
+}
+
 function parseModuleCatalog(filePath: string, source: string): ParsedValueNode {
   const starts = buildLineStarts(source);
-  const program: Program = parseSync(filePath, source).program;
+  const parsed = parseSync(filePath, source);
+  const [firstError] = parsed.errors;
+  if (firstError !== undefined) {
+    const offset = firstError.labels[0]?.start;
+    throw new ModuleParseError(
+      firstError.message,
+      offset === undefined ? undefined : offsetToLineCol(starts, offset),
+    );
+  }
+  const program: Program = parsed.program;
   const vars = new Map<string, Expression>();
   let defaultExpr: Expression | undefined;
   let firstExportedObj: Expression | undefined;
@@ -284,6 +317,16 @@ export interface LoadedCatalogs {
   readonly catalogs: ReadonlyMap<string, LocaleCatalog>;
   /** Every catalog file read, so source scans can skip them. */
   readonly catalogFiles: ReadonlySet<string>;
+  /** Catalog files that failed to parse (reported as `invalid-catalog`, not thrown). */
+  readonly errors: readonly CatalogLoadError[];
+}
+
+function toLoadError(file: string, error: unknown): CatalogLoadError {
+  const message = error instanceof Error ? error.message : String(error);
+  if (error instanceof JsonLocationError || error instanceof ModuleParseError) {
+    return { file, message, line: error.line, column: error.column };
+  }
+  return { file, message };
 }
 
 /** Load and flatten all translation catalogs discovered by `SourceProvider`. */
@@ -293,6 +336,7 @@ export async function loadCatalogs(
 ): Promise<LoadedCatalogs> {
   const map = new Map<string, MutableLocaleCatalog>();
   const catalogFiles = new Set<string>();
+  const errors: CatalogLoadError[] = [];
 
   const ensureLocale = (locale: string): MutableLocaleCatalog => {
     let entry = map.get(locale);
@@ -314,9 +358,15 @@ export async function loadCatalogs(
   const loadFileInto = async (file: string, locale: string, namespace: string): Promise<void> => {
     catalogFiles.add(file);
     const content = await sources.readFile(file);
-    const root = file.endsWith(".json")
-      ? parseJsonWithLocations(content)
-      : parseModuleCatalog(file, content);
+    let root: ParsedValueNode;
+    try {
+      root = file.endsWith(".json")
+        ? parseJsonWithLocations(content)
+        : parseModuleCatalog(file, content);
+    } catch (error) {
+      errors.push(toLoadError(file, error));
+      return;
+    }
     const target = ensureLocale(locale);
     target.files.push(file);
     flattenCatalogNode(root, namespace, { file, target });
@@ -353,5 +403,9 @@ export async function loadCatalogs(
     }
   }
 
-  return { catalogs: map, catalogFiles };
+  return {
+    catalogs: map,
+    catalogFiles,
+    errors: errors.toSorted((left, right) => left.file.localeCompare(right.file)),
+  };
 }

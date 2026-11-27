@@ -72,6 +72,12 @@ export interface ScanOptions {
   readonly allowedStrings?: readonly string[] | undefined;
   /** JSX components whose children are never reported. @default ["Code", "Pre", "Icon", "Svg"] */
   readonly ignoreComponents?: readonly string[] | undefined;
+  /**
+   * Extra translation functions, as identifiers (`"translate"`) or member paths
+   * (`"i18n.translate"`), called like `t`. `t`, `<expr>.t` and hook-bound names are always
+   * recognised.
+   */
+  readonly translationFunctions?: readonly string[] | undefined;
 }
 
 const ALLOWED_VISIBLE_PROPS = new Set([
@@ -322,6 +328,12 @@ function collectIgnoreLines(comments: readonly Comment[], starts: readonly numbe
   return ignored;
 }
 
+/** Name bindings visible to call resolution: block scopes plus configured function names. */
+interface Bindings {
+  readonly scopes: readonly Map<string, string>[];
+  readonly translationFunctions: ReadonlySet<string>;
+}
+
 function joinPrefix(prefix: string, key: string): string {
   return prefix.length > 0 ? `${prefix}.${key}` : key;
 }
@@ -342,24 +354,22 @@ function scopeMemberObject(callee: Expression): Expression | undefined {
 function resolveScopedPrefix(
   object: Expression,
   arg: Argument | undefined,
-  scopes: readonly Map<string, string>[],
+  bindings: Bindings,
 ): string | undefined {
-  const basePrefix = resolveCalleePrefix(object, scopes);
+  const basePrefix = resolveCalleePrefix(object, bindings);
   if (basePrefix === undefined) return undefined;
   const extracted = extractKeyArg(arg);
   if (extracted?.staticKey === undefined || extracted.staticKey.length === 0) return undefined;
   return joinPrefix(basePrefix, extracted.staticKey);
 }
 
-function getScopeBindingFromInit(
-  initExpr: Expression,
-  scopes: readonly Map<string, string>[],
-): string | undefined {
+function getScopeBindingFromInit(initExpr: Expression, bindings: Bindings): string | undefined {
   let expr = unwrapExpr(initExpr);
   if (expr.type === "AwaitExpression") {
     expr = unwrapExpr(expr.argument);
   }
-  if (expr.type !== "CallExpression") return undefined;
+  // Aliases: `const translate = intl.t`, `const s = t`, `const s = t.scope("a")`.
+  if (expr.type !== "CallExpression") return resolveCalleePrefix(expr, bindings);
   const callee = unwrapExpr(expr.callee);
 
   if (callee.type === "Identifier" && TRANSLATION_HOOKS.has(callee.name)) {
@@ -370,25 +380,43 @@ function getScopeBindingFromInit(
 
   const scopeObject = scopeMemberObject(callee);
   if (scopeObject === undefined) return undefined;
-  return resolveScopedPrefix(scopeObject, expr.arguments[0], scopes);
+  return resolveScopedPrefix(scopeObject, expr.arguments[0], bindings);
 }
 
-function resolveCalleePrefix(
-  expr: Expression,
-  scopes: readonly Map<string, string>[],
-): string | undefined {
+/** `a.b.c` for an identifier / non-computed member chain, else `undefined`. */
+function memberPath(expr: Expression): string | undefined {
+  const node = unwrapExpr(expr);
+  if (node.type === "Identifier") return node.name;
+  if (node.type === "ThisExpression") return "this";
+  if (node.type !== "MemberExpression" || node.computed) return undefined;
+  const objectPath = memberPath(node.object);
+  return objectPath === undefined ? undefined : `${objectPath}.${node.property.name}`;
+}
+
+/**
+ * Key prefix when `expr` is a translation function: `t`, a bound name (hook result, alias, scope),
+ * `<expr>.t`, a configured `translationFunctions` entry, or `<translator>.scope("a")`.
+ */
+function resolveCalleePrefix(expr: Expression, bindings: Bindings): string | undefined {
   const node = unwrapExpr(expr);
   if (node.type === "Identifier") {
+    const { scopes } = bindings;
     for (let i = scopes.length - 1; i >= 0; i--) {
       const found = scopes[i]?.get(node.name);
       if (found !== undefined) return found;
     }
-    return node.name === "t" ? "" : undefined;
+    return node.name === "t" || bindings.translationFunctions.has(node.name) ? "" : undefined;
+  }
+  if (node.type === "MemberExpression") {
+    if (node.computed) return undefined;
+    if (node.property.name === "t") return "";
+    const path = memberPath(node);
+    return path !== undefined && bindings.translationFunctions.has(path) ? "" : undefined;
   }
   if (node.type !== "CallExpression") return undefined;
   const scopeObject = scopeMemberObject(unwrapExpr(node.callee));
   if (scopeObject === undefined) return undefined;
-  return resolveScopedPrefix(scopeObject, node.arguments[0], scopes);
+  return resolveScopedPrefix(scopeObject, node.arguments[0], bindings);
 }
 
 function isAstNode(val: unknown): val is Node {
@@ -406,6 +434,7 @@ interface ScanState {
   readonly dynamicPrefixes: Set<string>;
   readonly hardcodedTexts: HardcodedTextFinding[];
   readonly scopes: Map<string, string>[];
+  readonly translationFunctions: ReadonlySet<string>;
   ignoredComponentDepth: number;
 }
 
@@ -528,7 +557,7 @@ function recordMemberCall(
   const method = callee.property.name;
   const kind = MEMBER_KEY_METHODS.get(method);
   if (kind === undefined) return;
-  const basePrefix = resolveCalleePrefix(callee.object, state.scopes);
+  const basePrefix = resolveCalleePrefix(callee.object, state);
   if (basePrefix === undefined) return;
   const arg0 = node.arguments[0];
   const extracted = extractKeyArg(arg0);
@@ -566,7 +595,7 @@ function recordKeyCall(state: ScanState, node: CallExpression): void {
     return;
   }
 
-  const directPrefix = resolveCalleePrefix(callee, state.scopes);
+  const directPrefix = resolveCalleePrefix(callee, state);
   if (directPrefix !== undefined) {
     recordDirectCall(state, node, directPrefix);
     return;
@@ -640,10 +669,28 @@ function scanUiSink(state: ScanState, node: Node, parentType: string | undefined
   }
 }
 
+/** `const { t } = intl` / `const { t: translate } = useTranslation()`. */
+function bindDestructuredTranslators(
+  state: ScanState,
+  pattern: Extract<Node, { type: "ObjectPattern" }>,
+): void {
+  for (const prop of pattern.properties) {
+    if (prop.type !== "Property" || prop.computed || prop.key.type !== "Identifier") continue;
+    const name = prop.key.name;
+    if (name !== "t" && !state.translationFunctions.has(name)) continue;
+    const target = prop.value.type === "AssignmentPattern" ? prop.value.left : prop.value;
+    if (target.type === "Identifier") state.scopes.at(-1)?.set(target.name, "");
+  }
+}
+
 function inspectNode(state: ScanState, node: Node, parentType: string | undefined): void {
-  if (node.type === "VariableDeclarator" && node.id.type === "Identifier" && node.init) {
-    const boundPrefix = getScopeBindingFromInit(node.init, state.scopes);
-    if (boundPrefix !== undefined) state.scopes.at(-1)?.set(node.id.name, boundPrefix);
+  if (node.type === "VariableDeclarator" && node.init) {
+    if (node.id.type === "Identifier") {
+      const boundPrefix = getScopeBindingFromInit(node.init, state);
+      if (boundPrefix !== undefined) state.scopes.at(-1)?.set(node.id.name, boundPrefix);
+    } else if (node.id.type === "ObjectPattern") {
+      bindDestructuredTranslators(state, node.id);
+    }
   } else if (node.type === "CallExpression") {
     recordKeyCall(state, node);
   } else if (node.type === "JSXOpeningElement") {
@@ -716,6 +763,7 @@ export function scanSourceFile(
     dynamicPrefixes: new Set(),
     hardcodedTexts: [],
     scopes: [new Map<string, string>()],
+    translationFunctions: new Set(options.translationFunctions ?? []),
     ignoredComponentDepth: 0,
   };
 

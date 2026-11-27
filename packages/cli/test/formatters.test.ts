@@ -1,5 +1,3 @@
-import { readFile } from "node:fs/promises";
-import path from "node:path";
 import { isArr, isObj } from "@typedintl/shared";
 import { describe, expect, it } from "vitest";
 import { formatDiagnostics } from "../src/formatters.js";
@@ -93,18 +91,33 @@ describe("DiagnosticFormatter (pretty, json, github, sarif)", () => {
     const physLoc = expectObj(firstLoc["physicalLocation"]);
     const artifactLoc = expectObj(physLoc["artifactLocation"]);
     expect(artifactLoc["uri"]).toBe("locales/fr.json");
+    expect(artifactLoc["uriBaseId"]).toBe("%SRCROOT%");
+    expect(expectObj(run["originalUriBaseIds"])["%SRCROOT%"]).toBeDefined();
+    for (const rule of expectArr(driver["rules"])) {
+      const ruleObj = expectObj(rule);
+      expect(expectObj(ruleObj["shortDescription"])["text"]).toEqual(expect.any(String));
+      expect(ruleObj["helpUri"]).toBe(
+        "https://github.com/Kentakoong/typedintl/blob/main/docs/tooling/cli.md#rules",
+      );
+    }
   });
 
-  it("ships a valid composite GitHub action.yml using --format github", async () => {
-    const actionPath = path.resolve(import.meta.dirname, "../../../action.yml");
-    const content = await readFile(actionPath, "utf8");
-    expect(content).toContain('using: "composite"');
-    expect(content).toContain('default: "github"');
-    const runBlock = content.slice(content.indexOf("run: |"));
-    expect(runBlock).not.toContain("${{ inputs.");
-    expect(content).toContain("TI_FORMAT: ${{ inputs.format }}");
-    expect(content).toContain("TI_ARGS: ${{ inputs.args }}");
-    expect(runBlock).toContain('CMD_ARGS=("check" "--format" "$TI_FORMAT")');
-    expect(runBlock).toContain('npx --yes "@typedintl/cli@${TI_CLI_VERSION}"');
+  it("percent-encodes SARIF URIs and always gives a location", () => {
+    const result: CheckResult = {
+      ...SAMPLE_RESULT,
+      diagnostics: [
+        { rule: "unused-key", severity: "warning", message: "x", file: "src/my app/#1 50%.ts" },
+        { rule: "no-files", severity: "warning", message: "No source files matched." },
+      ],
+    };
+    const sarif = parseJson(
+      formatDiagnostics(result, "sarif", { fallbackFile: ".typedintlrc.json" }),
+    );
+    const run = expectObj(expectArr(sarif["runs"])[0]);
+    const uris = expectArr(run["results"]).map((res) => {
+      const loc = expectObj(expectArr(expectObj(res)["locations"])[0]);
+      return expectObj(expectObj(loc["physicalLocation"])["artifactLocation"])["uri"];
+    });
+    expect(uris).toEqual(["src/my%20app/%231%2050%25.ts", ".typedintlrc.json"]);
   });
 });

@@ -1,4 +1,4 @@
-import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { SourceProvider } from "./types.js";
 
@@ -136,20 +136,20 @@ export function createMemorySourceProvider(
   };
 }
 
+/** Tool and dependency directories, never walked at any depth. */
 const SKIP_DIRS = new Set([
   "node_modules",
   ".git",
   ".tsbuild",
-  "dist",
-  "coverage",
   ".next",
   ".turbo",
-  "build",
-  "out",
   ".vercel",
   ".svelte-kit",
   ".output",
 ]);
+
+/** Build output names that are only skipped directly under the project root (`src/build` is code). */
+const ROOT_SKIP_DIRS = new Set(["dist", "coverage", "build", "out"]);
 
 const GLOB_META_CHAR_RE = /[*?[]/u;
 
@@ -177,24 +177,100 @@ function collapseNestedDirs(dirs: Iterable<string>): string[] {
   return out;
 }
 
-async function walkDisk(dir: string, root: string, out: string[]): Promise<void> {
+/** Options for {@link createDiskSourceProvider}. */
+export interface DiskSourceProviderOptions {
+  /**
+   * Receives problems that do not stop a run: unreadable directories and symlinks that point
+   * outside the project root (both skipped).
+   */
+  readonly onWarning?: ((message: string) => void) | undefined;
+}
+
+interface WalkContext {
+  readonly root: string;
+  /** Real path of `root`, for containment checks on symlink targets. */
+  readonly realRoot: string;
+  readonly out: string[];
+  readonly onWarning: ((message: string) => void) | undefined;
+}
+
+const isInside = (parent: string, child: string): boolean =>
+  child === parent || child.startsWith(`${parent}${path.sep}`);
+
+function errorCode(error: unknown): string | undefined {
+  return error instanceof Error && "code" in error && typeof error.code === "string"
+    ? error.code
+    : undefined;
+}
+
+/**
+ * Walk `dir` (whose real path is `realDir`); `ancestors` holds the real paths of the directories
+ * above it, so a symlink back into one of them is not followed twice.
+ */
+async function walkDisk(
+  ctx: WalkContext,
+  dir: string,
+  realDir: string,
+  ancestors: readonly string[],
+): Promise<void> {
   let entries;
   try {
     entries = await readdir(dir, { withFileTypes: true });
-  } catch {
+  } catch (error) {
+    // A pattern's base directory that does not exist simply matches nothing.
+    const code = errorCode(error);
+    if (code !== "ENOENT" && code !== "ENOTDIR") {
+      ctx.onWarning?.(
+        `Cannot read directory ${path.relative(ctx.root, dir) || "."}: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
     return;
   }
+  const atRoot = dir === ctx.root;
+  const chain = [...ancestors, realDir];
   const subdirs: Promise<void>[] = [];
   for (const entry of entries) {
+    const full = path.join(dir, entry.name);
     if (entry.isDirectory()) {
-      if (SKIP_DIRS.has(entry.name)) continue;
-      subdirs.push(walkDisk(path.join(dir, entry.name), root, out));
+      if (SKIP_DIRS.has(entry.name) || (atRoot && ROOT_SKIP_DIRS.has(entry.name))) continue;
+      subdirs.push(walkDisk(ctx, full, path.join(realDir, entry.name), chain));
     } else if (entry.isFile()) {
-      const rel = path.relative(root, path.join(dir, entry.name));
-      out.push(normalizePosixPath(rel));
+      ctx.out.push(normalizePosixPath(path.relative(ctx.root, full)));
+    } else if (entry.isSymbolicLink()) {
+      subdirs.push(followSymlink(ctx, full, entry.name, { atRoot, chain }));
     }
   }
   await Promise.all(subdirs);
+}
+
+/** Follow a symlink that stays inside the project root; warn about and skip the others. */
+async function followSymlink(
+  ctx: WalkContext,
+  full: string,
+  name: string,
+  where: { readonly atRoot: boolean; readonly chain: readonly string[] },
+): Promise<void> {
+  const rel = normalizePosixPath(path.relative(ctx.root, full));
+  let target: string;
+  let isDir: boolean;
+  try {
+    target = await realpath(full);
+    isDir = (await stat(target)).isDirectory();
+  } catch {
+    ctx.onWarning?.(`Skipping broken symlink ${rel}.`);
+    return;
+  }
+  if (!isInside(ctx.realRoot, target)) {
+    ctx.onWarning?.(`Skipping symlink ${rel}: it points outside the project root.`);
+    return;
+  }
+  if (!isDir) {
+    ctx.out.push(rel);
+    return;
+  }
+  if (SKIP_DIRS.has(name) || (where.atRoot && ROOT_SKIP_DIRS.has(name))) return;
+  if (where.chain.includes(target)) return; // cycle back into an ancestor
+  await walkDisk(ctx, full, target, where.chain);
 }
 
 /**
@@ -204,7 +280,12 @@ async function walkDisk(dir: string, root: string, out: string[]): Promise<void>
  * repeated `listFiles` calls in one run cost a single traversal. The cache is dropped on
  * `writeFile`; create a new provider to observe files changed outside it.
  *
+ * Symlinks are followed when their target stays inside the root (with a cycle guard); others are
+ * skipped with a warning. `node_modules`, `.git` and framework caches are skipped at any depth,
+ * `dist`, `build`, `out` and `coverage` only directly under the root.
+ *
  * @param cwd - Root directory; paths passed to the provider are relative to it.
+ * @param options - Warning sink for skipped symlinks and unreadable directories.
  * @returns A provider reading and writing real files under `cwd`.
  * @example
  * ```ts
@@ -212,8 +293,12 @@ async function walkDisk(dir: string, root: string, out: string[]): Promise<void>
  * const result = await checkProject(sources, await loadCliConfig(sources));
  * ```
  */
-export function createDiskSourceProvider(cwd: string = process.cwd()): SourceProvider {
+export function createDiskSourceProvider(
+  cwd: string = process.cwd(),
+  options: DiskSourceProviderOptions = {},
+): SourceProvider {
   const root = path.resolve(cwd);
+  let realRoot: Promise<string> | undefined;
   const walkCache = new Map<string, Promise<readonly string[]>>();
 
   const walkDir = (dir: string): Promise<readonly string[]> => {
@@ -225,8 +310,13 @@ export function createDiskSourceProvider(cwd: string = process.cwd()): SourcePro
       }
     }
     const walked = (async (): Promise<readonly string[]> => {
+      realRoot ??= realpath(root).catch(() => root);
+      const resolvedRoot = await realRoot;
       const out: string[] = [];
-      await walkDisk(path.join(root, dir), root, out);
+      const ctx: WalkContext = { root, realRoot: resolvedRoot, out, onWarning: options.onWarning };
+      const start = path.join(root, dir);
+      const realStart = await realpath(start).catch(() => start);
+      await walkDisk(ctx, start, realStart, []);
       return out;
     })();
     walkCache.set(dir, walked);
