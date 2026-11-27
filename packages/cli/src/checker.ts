@@ -6,6 +6,7 @@ import {
   type LocaleCatalog,
 } from "./catalog.js";
 import { getRuleSeverity, parseCliConfig, type CliConfig, type CliConfigInput } from "./config.js";
+import { checkErrorMessages, loadErrorContract, type ErrorContract } from "./error-rules.js";
 import {
   FILE_READ_CONCURRENCY,
   mapWithConcurrency,
@@ -670,6 +671,21 @@ async function discoverCodeFiles(
   return codeFiles;
 }
 
+/** The `errors.registry` contract, when configured. */
+function loadContract(
+  sources: SourceProvider,
+  config: CliConfig,
+  emit: Emit,
+): Promise<ErrorContract | undefined> {
+  const registry = config.errors?.registry;
+  if (registry === undefined) return Promise.resolve(undefined);
+  return loadErrorContract(
+    sources,
+    { registry, namespace: config.errors?.namespace ?? "errors" },
+    emit,
+  );
+}
+
 /** Runtime options for {@link checkProject} that are not part of the config file. */
 export interface CheckOptions {
   /** Receives debug lines (worker pool size, fallbacks), e.g. for `typedintl check --verbose`. */
@@ -678,7 +694,8 @@ export interface CheckOptions {
 
 /**
  * Run the stateless `typedintl` project check: missing, extra, undefined and unused keys, ICU
- * syntax and parity, plural completeness, call-site params, duplicate values and hardcoded text.
+ * syntax and parity, plural completeness, call-site params, duplicate values and hardcoded text,
+ * plus the error-contract rules when `errors.registry` is configured.
  *
  * @param sources - Where catalogs and source files are read from.
  * @param rawConfig - CLI config (same shape as `typedintl.config.json`); defaults apply.
@@ -707,6 +724,9 @@ export async function checkProject(
 
   const codeFiles = await discoverCodeFiles(sources, config, catalogFiles, emit);
   const usage = collectUsage(ctx, await scanCode(sources, config, codeFiles, options.onDebug));
+  const contract = await loadContract(sources, config, emit);
+  // `message(problem)` looks error messages up by code: the error rules own that section.
+  if (contract) usage.usedContainers.add(contract.namespace);
 
   const baseCatalog = catalogs.get(config.defaultLocale);
   if (baseCatalog) {
@@ -723,6 +743,9 @@ export async function checkProject(
   if (baseCatalog && baseMeta) {
     checkParity(ctx, baseMeta, parsedByLocale);
     checkCallParams(ctx, baseMeta, usage.allRefs);
+  }
+  if (contract) {
+    checkErrorMessages({ ...ctx, defaultLocale: config.defaultLocale }, contract, parsedByLocale);
   }
 
   let errors = 0;

@@ -15,6 +15,21 @@ import {
   type ReactNode,
 } from "react";
 import type {
+  CatalogSource,
+  DefineI18nOptions,
+  ErrorBindingLike,
+  ErrorsNamespaceRequirement,
+  ErrorsRequirement,
+  I18n,
+  I18nConfig,
+  RegistryOfBinding,
+  ResolvedDefault,
+  ResolvedLocale,
+  ResolvedSyntax,
+  SyntaxRequirement,
+} from "../../core/define-types.js";
+import { defineI18n as defineCoreI18n } from "../../core/define.js";
+import type {
   CatalogObject,
   InferSyntaxParams,
   IntlInstance,
@@ -28,6 +43,9 @@ import type {
   ScopePaths,
   TranslationFn,
 } from "../../core/index.js";
+import type { SyntaxAdapter } from "../../core/types.js";
+import type { ErrorClient } from "../../errors/client-types.js";
+import type { ErrorRegistry } from "../../errors/registry/types.js";
 import {
   reportRejection,
   retypeAtBoundary,
@@ -475,4 +493,87 @@ export function createReactIntl<TCatalog, TLocale extends string, TSyntaxId exte
     useOnLocaleChange,
     useNow,
   };
+}
+
+export type { AssertLocales, LocaleOf } from "../../core/define-types.js";
+export { glob } from "../../core/glob.js";
+
+/** `{ useErrorClient }` with an `errors` binding, else `unknown`. */
+export type ReactErrorsPart<TRegistry> = [TRegistry] extends [never]
+  ? unknown
+  : TRegistry extends ErrorRegistry
+    ? {
+        /**
+         * The error client of the nearest `IntlProvider`'s instance. Re-renders on locale change
+         * and returns a new client then, so memoized `present()` / `message()` results recompute.
+         */
+        readonly useErrorClient: () => ErrorClient<TRegistry>;
+      }
+    : unknown;
+
+/**
+ * What `defineI18n` returns from `"typedintl/providers/react"`: the i18n object plus bound hooks
+ * (and `useErrorClient` with an `errors` binding).
+ */
+export type ReactI18n<
+  TCatalog,
+  TLocale extends string,
+  TDefault extends string,
+  TSyntaxId extends string,
+  TRegistry = never,
+> = I18n<TCatalog, TLocale, TDefault, TSyntaxId, TRegistry> &
+  ReactIntl<TCatalog, TLocale, TSyntaxId> &
+  ReactErrorsPart<TRegistry>;
+
+/** Error client of the context's instance, recreated when its locale changes. */
+function useBoundErrorClient(binding: ErrorBindingLike): unknown {
+  const { intl } = useIntlContext();
+  const locale = useSyncExternalStore(intl.subscribe, intl.getLocale, intl.getLocale);
+  // `locale` is a deliberate dependency: a new client per locale makes memoized renders recompute.
+  // oxlint-disable-next-line react-hooks/exhaustive-deps, react/memo-dependencies -- see above
+  return useMemo(() => binding.create(intl), [binding, intl, locale]);
+}
+
+/**
+ * `defineI18n` from `"typedintl"` plus `IntlProvider`, `useTranslations`, `useLocale`,
+ * `useOnLocaleChange`, `T` and `useNow` bound to the instance: fully typed, no `Register`. With
+ * `errors: bindErrors(registry)` it also returns `errors` and `useErrorClient`.
+ *
+ * @param options - See `defineI18n` in `"typedintl"`.
+ * @returns The i18n object with bound React hooks and components.
+ * @example
+ * ```tsx
+ * export const { IntlProvider, useTranslations, useLocale } = defineI18n({
+ *   messages: { hello: "Hello, {name}!" },
+ *   load: { de: { hello: "Hallo, {name}!" } },
+ * });
+ * ```
+ */
+export function defineI18n<
+  const TCatalog extends CatalogObject,
+  const TConfig extends I18nConfig | undefined = undefined,
+  const TLocales extends readonly string[] = never,
+  const TDefault extends string = never,
+  const TLoad extends CatalogSource<TCatalog> = CatalogSource<TCatalog>,
+  const TSyntax extends "simple" | SyntaxAdapter = never,
+  const TErrors extends ErrorBindingLike = never,
+>(
+  options: DefineI18nOptions<TCatalog, TConfig, TLocales, TDefault, TLoad, TSyntax, TErrors> &
+    SyntaxRequirement<TConfig, TSyntax> &
+    ErrorsNamespaceRequirement<TConfig, TErrors> &
+    ErrorsRequirement<TCatalog, TErrors, ResolvedSyntax<TConfig, TSyntax>>,
+): ReactI18n<
+  TCatalog,
+  ResolvedLocale<TConfig, TLocales, TDefault, TLoad>,
+  ResolvedDefault<TConfig, TLocales, TDefault>,
+  ResolvedSyntax<TConfig, TSyntax>,
+  RegistryOfBinding<TErrors>
+> {
+  const i18n = defineCoreI18n<TCatalog, TConfig, TLocales, TDefault, TLoad, TSyntax, TErrors>(
+    options,
+  );
+  const binding: ErrorBindingLike | undefined = options.errors;
+  const errorHooks =
+    binding === undefined ? {} : { useErrorClient: () => useBoundErrorClient(binding) };
+  return retypeAtBoundary({ ...i18n, ...createReactIntl(i18n.intl), ...errorHooks });
 }

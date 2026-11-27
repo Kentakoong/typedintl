@@ -1,0 +1,129 @@
+import { applyVaryHeader, runWithLocale, serializeCookie } from "../context.js";
+import type { SetLocaleCookieOptions } from "../context.js";
+import { detectLocaleDetails } from "../detect.js";
+
+const ONE_YEAR = 31_536_000;
+
+/** What the presets need from a `defineI18n()` result. */
+export interface I18nLike {
+  readonly locales: readonly string[];
+  readonly defaultLocale: string;
+  forLocale(this: void, locale: string): { readonly t: unknown };
+  preload(this: void, locale: string): Promise<{ readonly t: unknown }>;
+}
+
+/**
+ * Hono environment for {@link i18nMiddleware}: `c.var.locale`, `c.var.intl` (the cached instance
+ * for the request locale) and `c.var.t`.
+ *
+ * @example
+ * ```ts
+ * const app = new Hono<I18nEnv<typeof i18n>>();
+ * ```
+ */
+export interface I18nEnv<TI18n extends I18nLike> {
+  Variables: {
+    locale: TI18n["locales"][number];
+    intl: ReturnType<TI18n["forLocale"]>;
+    t: ReturnType<TI18n["forLocale"]>["t"];
+  };
+}
+
+/**
+ * The subset of Hono's `Context` the middleware uses (Hono is not a dependency). Hono's `Context`
+ * matches it when the app is typed with {@link I18nEnv}.
+ */
+export interface HonoContextLike {
+  readonly req: { readonly raw: Request; query(name: string): string | undefined };
+  readonly res: Response;
+  set(key: "locale" | "intl" | "t", value: unknown): void;
+}
+
+/** Options for {@link i18nMiddleware}. */
+export interface I18nMiddlewareOptions {
+  /**
+   * Query parameter carrying an explicit choice (`?lang=de`); `false` to ignore the query.
+   *
+   * @default "lang"
+   */
+  readonly queryParam?: string | false | undefined;
+  /**
+   * Locale cookie: its name, or options. It is read during detection and written when the
+   * locale came from `queryParam`. `false` neither reads nor writes it.
+   *
+   * @default { name: "locale", maxAge: 31536000 }
+   */
+  readonly cookie?: string | false | SetLocaleCookieOptions | undefined;
+  /**
+   * Detect from the first path segment (`/de/...`) too.
+   *
+   * @default false
+   */
+  readonly path?: boolean | undefined;
+  /**
+   * Add `Vary: Accept-Language, Cookie`.
+   *
+   * @default true
+   */
+  readonly vary?: boolean | undefined;
+}
+
+const cookieOptions = (
+  cookie: I18nMiddlewareOptions["cookie"],
+): SetLocaleCookieOptions | undefined => {
+  if (cookie === false) return undefined;
+  if (typeof cookie === "string") return { name: cookie, maxAge: ONE_YEAR };
+  return { name: "locale", maxAge: ONE_YEAR, ...cookie };
+};
+
+/**
+ * Hono middleware: detects the request locale (`?lang=`, then the `locale` cookie, then
+ * `Accept-Language`, then the default), sets `c.var.locale`, `c.var.intl` (from
+ * `i18n.forLocale`, loading the catalog first when needed) and `c.var.t`, runs the rest of the
+ * request inside `runWithLocale`, and adds `Vary`, `Content-Language` and, for an explicit
+ * `?lang=` choice, a `Set-Cookie`.
+ *
+ * @param i18n - The `defineI18n()` result.
+ * @param options - Query parameter, cookie, path detection and `Vary`.
+ * @returns A Hono middleware.
+ * @example
+ * ```ts
+ * const app = new Hono<I18nEnv<typeof i18n>>();
+ * app.use(i18nMiddleware(i18n));
+ * app.get("/hello", (c) => c.text(c.var.t("hello", { name: "Ada" })));
+ * ```
+ */
+export function i18nMiddleware(
+  i18n: I18nLike,
+  options: I18nMiddlewareOptions = {},
+): (context: HonoContextLike, next: () => Promise<void>) => Promise<void> {
+  const { queryParam = "lang", vary = true } = options;
+  const cookie = cookieOptions(options.cookie);
+  return async (context, next) => {
+    const { locale, source } = detectLocaleDetails(context.req.raw, {
+      locales: i18n.locales,
+      defaultLocale: i18n.defaultLocale,
+      preferred: queryParam === false ? undefined : context.req.query(queryParam),
+      cookieName: cookie?.name,
+      ignoreCookie: cookie === undefined,
+      ignorePath: options.path !== true,
+    });
+    const intl = await i18n.preload(locale);
+    context.set("locale", locale);
+    context.set("intl", intl);
+    context.set("t", intl.t);
+
+    try {
+      await runWithLocale(locale, () => next());
+    } finally {
+      // Also when `next()` rejects (a throwing `notFound`): Hono copies these headers onto the
+      // response `onError` builds.
+      const { headers } = context.res;
+      if (vary) applyVaryHeader(headers, { cookie: cookie !== undefined });
+      headers.set("Content-Language", locale);
+      if (cookie !== undefined && source === "preferred") {
+        headers.append("Set-Cookie", serializeCookie(cookie.name ?? "locale", locale, cookie));
+      }
+    }
+  };
+}

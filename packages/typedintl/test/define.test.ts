@@ -1,0 +1,375 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { defineConfig } from "../src/config/index.js";
+import { parseGlob } from "../src/core/glob.js";
+import { defineI18n, glob } from "../src/core/index.js";
+
+const en = { hello: "Hello, {name}!", nav: { home: "Home" } } as const;
+const de = { hello: "Hallo, {name}!", nav: { home: "Start" } };
+
+describe("defineI18n: setup", () => {
+  it("defaults to en, the simple syntax and the load map keys", () => {
+    const i18n = defineI18n({ messages: en, load: { de } });
+    expect(i18n.locales).toEqual(["en", "de"]);
+    expect(i18n.defaultLocale).toBe("en");
+    expect(i18n.intl.t("hello", { name: "Ada" })).toBe("Hello, Ada!");
+  });
+
+  it("reads locales, default and syntax from the config", async () => {
+    const config = defineConfig({ locales: ["de", "en"], syntax: "simple" });
+    const i18n = defineI18n({
+      config,
+      messages: { hi: "Hallo {name}" },
+      load: { en: { hi: "Hi" } },
+    });
+    expect(i18n.defaultLocale).toBe("de");
+    expect(i18n.locales).toEqual(["de", "en"]);
+    expect(i18n.intl.t("hi", { name: "Ada" })).toBe("Hallo Ada");
+    await i18n.intl.setLocale("en");
+    expect(i18n.intl.t("hi", { name: "Ada" })).toBe("Hi");
+  });
+
+  it("honours an explicit defaultLocale and rejects one outside locales", () => {
+    const config = defineConfig({ locales: ["en", "de"], defaultLocale: "de" });
+    expect(defineI18n({ config, messages: de }).defaultLocale).toBe("de");
+    // @ts-expect-error -- not one of locales
+    expect(() => defineConfig({ locales: ["en"], defaultLocale: "fr" })).toThrow(/defaultLocale/u);
+  });
+
+  it("accepts inline locales and a syntax adapter", () => {
+    const i18n = defineI18n({
+      locales: ["fr", "en"],
+      syntax: { id: "upper", format: (template: string) => template.toUpperCase() },
+      messages: { hi: "salut" },
+    });
+    expect(i18n.defaultLocale).toBe("fr");
+    expect(i18n.intl.t("hi")).toBe("SALUT");
+  });
+
+  it("isLocale is an exact type guard", () => {
+    const i18n = defineI18n({ messages: en, load: { de } });
+    expect(i18n.isLocale("de")).toBe(true);
+    expect(i18n.isLocale("DE")).toBe(false);
+    expect(i18n.isLocale(42)).toBe(false);
+  });
+});
+
+describe("defineI18n: forLocale", () => {
+  it("returns one cached, immutable instance per locale", async () => {
+    const i18n = defineI18n({ messages: en, load: { de } });
+    const deIntl = i18n.forLocale("de");
+    expect(i18n.forLocale("de")).toBe(deIntl);
+    expect(deIntl.t("hello", { name: "Ada" })).toBe("Hallo, Ada!");
+    expect(deIntl.getLocale()).toBe("de");
+    expect(Object.isFrozen(deIntl)).toBe(true);
+    await expect(deIntl.setLocale("en")).rejects.toThrow(/immutable/u);
+    expect(i18n.intl.getLocale()).toBe("en");
+    expect(i18n.forLocale("en").t("nav.home")).toBe("Home");
+  });
+
+  it("keeps the internal hooks used by typedintl/errors", () => {
+    const i18n = defineI18n({ messages: en, load: { de } });
+    expect(Reflect.get(i18n.forLocale("de"), Symbol.for("typedintl.pinLocale"))).toBeTypeOf(
+      "function",
+    );
+  });
+
+  it("preload() loads a lazy locale and resolves to its pinned instance", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const i18n = defineI18n({ messages: en, load: { de: () => Promise.resolve(de) } });
+    const view = await i18n.preload("de");
+    expect(view).toBe(i18n.forLocale("de"));
+    expect(view.t("nav.home")).toBe("Start");
+    expect(i18n.intl.getLocale()).toBe("en");
+    expect(warn).not.toHaveBeenCalled();
+    warn.mockRestore();
+  });
+
+  it("warns in development when forLocale() pins a locale that is not loaded yet", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const i18n = defineI18n({ messages: en, load: { de: () => Promise.resolve(de) } });
+    expect(i18n.forLocale("de").t("nav.home")).toBe("Home");
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('await i18n.preload("de")'));
+    warn.mockRestore();
+  });
+
+  it("throws for an unsupported locale", () => {
+    const i18n = defineI18n({ messages: en });
+    // @ts-expect-error -- not a supported locale
+    expect(() => i18n.forLocale("xx")).toThrow(/Unknown locale "xx"/u);
+  });
+});
+
+describe("defineI18n: load sources", () => {
+  it("loads a lazy map entry when the locale is activated", async () => {
+    const loader = vi.fn<() => Promise<unknown>>(() => Promise.resolve({ default: de }));
+    const i18n = defineI18n({ messages: en, load: { de: loader } });
+    expect(loader).not.toHaveBeenCalled();
+    await i18n.intl.setLocale("de");
+    expect(loader).toHaveBeenCalledTimes(1);
+    expect(i18n.intl.t("nav.home")).toBe("Start");
+  });
+
+  it("copies module namespace objects with named exports", async () => {
+    const module: unknown = Object.freeze(
+      Object.create(null, {
+        hello: { value: de.hello, enumerable: true },
+        nav: { value: de.nav, enumerable: true },
+        [Symbol.toStringTag]: { value: "Module" },
+      }),
+    );
+    const i18n = defineI18n({ messages: en, load: { de: () => Promise.resolve(module) } });
+    await i18n.intl.setLocale("de");
+    expect(i18n.intl.t("hello", { name: "Ada" })).toBe("Hallo, Ada!");
+  });
+
+  it("warns in development about load-map locales missing from config.locales", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const i18n = defineI18n({ config: { locales: ["en"] }, messages: en, load: { de } });
+    expect(i18n.locales).toEqual(["en"]);
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('load has "de"'));
+    warn.mockRestore();
+  });
+
+  it("accepts a loader function", async () => {
+    const i18n = defineI18n({
+      config: { locales: ["en", "de"] },
+      messages: en,
+      load: (locale) => (locale === "de" ? de : {}),
+    });
+    await i18n.intl.setLocale("de");
+    expect(i18n.intl.t("nav.home")).toBe("Start");
+  });
+});
+
+describe("glob()", () => {
+  const modules = {
+    "./locales/en/index.ts": { common: { a: "A" } },
+    "./locales/en/checkout.ts": () => Promise.resolve({ checkout: { pay: "Pay" } }),
+    "./locales/de/common.ts": () => Promise.resolve({ common: { a: "Ä" } }),
+    "./locales/de/home.ts": () => Promise.resolve({ default: { title: "Willkommen" } }),
+    "./locales/de/checkout.ts": () => Promise.resolve({ checkout: { pay: "Zahlen" } }),
+    "./locales/de/index.ts": () => Promise.resolve({ ignored: true }),
+  };
+
+  it("splits paths by the config pattern and skips index barrels", () => {
+    const entries = parseGlob(modules, "src/i18n/locales/{locale}/{namespace}.ts", ["en", "de"]);
+    expect(entries.map(({ locale, namespace }) => `${locale}:${namespace}`)).toEqual([
+      "en:checkout",
+      "de:common",
+      "de:home",
+      "de:checkout",
+    ]);
+  });
+
+  it("falls back to {locale}.ext and filters unknown locales", () => {
+    const entries = parseGlob(
+      { "./messages/de.json": {}, "./messages/xx.json": {}, "./i18n/en/a.ts": {} },
+      undefined,
+      ["en", "de"],
+    );
+    expect(entries.map(({ locale, namespace }) => `${locale}:${namespace}`)).toEqual([
+      "de:",
+      "en:a",
+    ]);
+    expect(parseGlob({ "./a/b/c.ts": {} }, "{locale}.json", undefined)).toEqual([]);
+  });
+
+  it("supports brace alternatives and wildcards in the pattern", () => {
+    const entries = parseGlob(
+      { "./x/de/home.json": {}, "./x/de/home.yaml": {} },
+      "x/{locale}/{namespace}.{json,ts}",
+      undefined,
+    );
+    expect(entries).toHaveLength(1);
+  });
+
+  it("loads base namespaces with the locale and lazy ones on demand", async () => {
+    const config = defineConfig({
+      locales: ["en", "de"],
+      catalogs: "src/i18n/locales/{locale}/{namespace}.ts",
+      lazy: ["checkout"],
+    });
+    const enMessages = { common: { a: "A" } } as const;
+    const i18n = defineI18n({ config, messages: enMessages, load: glob(modules) });
+    await i18n.intl.setLocale("de");
+    expect(i18n.intl.t("common.a")).toBe("Ä");
+    expect(i18n.intl.has("checkout.pay")).toBe(false);
+    await i18n.intl.loadNamespace("checkout");
+    expect(i18n.intl.has("checkout.pay")).toBe(true);
+    await i18n.intl.loadNamespace("missing");
+    await i18n.intl.loadNamespace("checkout", "en");
+    expect(i18n.intl.has("checkout.pay", "en")).toBe(true);
+  });
+
+  it("never re-imports default-locale modules that messages already bundles", async () => {
+    const imported: string[] = [];
+    const lazyModule = (name: string, value: object) => () => {
+      imported.push(name);
+      return Promise.resolve(value);
+    };
+    const i18n = defineI18n({
+      config: { locales: ["en", "de"], lazy: ["checkout", "help"] },
+      messages: { common: { a: "A" }, checkout: { pay: "Pay" } },
+      // A glob without the `!./locales/en/**` negation still loads correctly.
+      load: glob({
+        "./locales/en/common.ts": lazyModule("en/common", { common: { a: "A?" } }),
+        "./locales/en/checkout.ts": lazyModule("en/checkout", { checkout: { pay: "Pay?" } }),
+        "./locales/en/help.ts": lazyModule("en/help", { help: { faq: "FAQ" } }),
+        "./locales/de/common.ts": lazyModule("de/common", { common: { a: "Ä" } }),
+      }),
+    });
+    await i18n.intl.loadNamespace("checkout");
+    await i18n.intl.loadNamespace("help");
+    expect(i18n.intl.t("checkout.pay")).toBe("Pay");
+    expect(i18n.intl.has("help.faq")).toBe(true);
+    expect(imported).toEqual(["en/help"]);
+  });
+
+  it("uses default exports and glob options over the config", async () => {
+    const i18n = defineI18n({
+      config: { locales: ["en", "de"] },
+      messages: { home: { title: "Welcome" } },
+      load: glob(modules, { lazy: ["checkout", "common"] }),
+    });
+    await i18n.intl.setLocale("de");
+    expect(i18n.intl.t("home.title")).toBe("Willkommen");
+    expect(i18n.intl.has("common.a")).toBe(false);
+  });
+
+  it("makes eager globs available synchronously and derives locales without a config", () => {
+    const i18n = defineI18n({
+      messages: { title: "Hi" },
+      load: glob({ "./l/de.json": { default: { title: "Hallo" } } }),
+    });
+    expect(i18n.locales).toEqual(["en", "de"]);
+    expect(i18n.forLocale("de").t("title")).toBe("Hallo");
+  });
+});
+
+describe("ready() and persistence", () => {
+  const storage = new Map<string, string>();
+  const html = { lang: "" };
+  let cookie = "";
+
+  const stubBrowser = (languages: readonly string[], blocked = false): void => {
+    vi.stubGlobal("window", {});
+    vi.stubGlobal("document", {
+      documentElement: html,
+      get cookie() {
+        return cookie;
+      },
+      set cookie(value: string) {
+        cookie =
+          cookie.length > 0 ? `${cookie}; ${value.split(";")[0]}` : (value.split(";")[0] ?? "");
+      },
+    });
+    vi.stubGlobal("navigator", { languages, language: languages[0] });
+    vi.stubGlobal("localStorage", {
+      getItem: (key: string) => {
+        if (blocked) throw new Error("SecurityError");
+        return storage.get(key) ?? null;
+      },
+      setItem: (key: string, value: string) => {
+        if (blocked) throw new Error("SecurityError");
+        storage.set(key, value);
+      },
+    });
+  };
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    storage.clear();
+    html.lang = "";
+    cookie = "";
+  });
+
+  it("resolves immediately outside the browser", async () => {
+    const i18n = defineI18n({ messages: en, load: { de } });
+    await i18n.ready();
+    expect(i18n.intl.getLocale()).toBe("en");
+  });
+
+  it("negotiates navigator.languages, stores the choice and syncs <html lang>", async () => {
+    stubBrowser(["de-CH", "en"]);
+    const i18n = defineI18n({ messages: en, load: { de: () => Promise.resolve(de) } });
+    const ready = i18n.ready();
+    expect(i18n.ready()).toBe(ready);
+    await ready;
+    expect(i18n.intl.getLocale()).toBe("de");
+    expect(storage.get("locale")).toBe("de");
+    expect(html.lang).toBe("de");
+    await i18n.intl.setLocale("en");
+    expect(storage.get("locale")).toBe("en");
+    expect(html.lang).toBe("en");
+  });
+
+  it("prefers the stored locale over the browser languages", async () => {
+    stubBrowser(["de"]);
+    storage.set("locale", "en");
+    const i18n = defineI18n({ messages: en, load: { de } });
+    await i18n.ready();
+    expect(i18n.intl.getLocale()).toBe("en");
+  });
+
+  it("falls back to the default when storage is blocked and nothing matches", async () => {
+    stubBrowser(["ja"], true);
+    const i18n = defineI18n({ messages: en, load: { de } });
+    await i18n.ready();
+    expect(i18n.intl.getLocale()).toBe("en");
+    expect(html.lang).toBe("en");
+  });
+
+  it("persists to a cookie with a custom key", async () => {
+    stubBrowser(["en"]);
+    cookie = "other=1; lang=de";
+    const i18n = defineI18n({
+      messages: en,
+      load: { de },
+      persist: { storage: "cookie", key: "lang" },
+    });
+    await i18n.ready();
+    expect(i18n.intl.getLocale()).toBe("de");
+    expect(cookie).toContain("lang=de");
+  });
+
+  it("keeps the choice in memory with persist: false", async () => {
+    stubBrowser(["de"]);
+    const i18n = defineI18n({ messages: en, load: { de }, persist: false });
+    await i18n.ready();
+    expect(i18n.intl.getLocale()).toBe("de");
+    expect(storage.size).toBe(0);
+    expect(html.lang).toBe("de");
+  });
+
+  it("falls back to the default locale, reports, and retries when the first load fails", async () => {
+    stubBrowser(["de"]);
+    let online = false;
+    const onLoadError = vi.fn<(error: unknown, context: { readonly locale: string }) => void>();
+    const i18n = defineI18n({
+      messages: en,
+      load: {
+        de: () => (online ? Promise.resolve(de) : Promise.reject(new Error("offline"))),
+      },
+      persist: "localStorage",
+      onLoadError,
+    });
+    await expect(i18n.ready()).resolves.toBeUndefined();
+    expect(i18n.intl.getLocale()).toBe("en");
+    expect(html.lang).toBe("en");
+    expect(onLoadError).toHaveBeenCalledWith(new Error("offline"), { locale: "de" });
+    online = true;
+    await i18n.ready();
+    expect(i18n.intl.getLocale()).toBe("de");
+    expect(html.lang).toBe("de");
+    expect(i18n.ready()).toBe(i18n.ready());
+  });
+
+  it("reports a failed first load with console.error in development by default", async () => {
+    stubBrowser(["de"]);
+    const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const i18n = defineI18n({ messages: en, load: { de: () => Promise.reject(new Error("x")) } });
+    await i18n.ready();
+    expect(error).toHaveBeenCalledWith('[typedintl] Failed to load locale "de":', new Error("x"));
+    error.mockRestore();
+  });
+});

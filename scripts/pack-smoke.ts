@@ -89,6 +89,9 @@ function readVersion(packageJsonPath: string): string {
 // string literal "zod" as an issue-kind tag, which is not a dependency leak.
 const CLIENT_FORBIDDEN = ["async_hooks", "zod/", "cookie", "icu-messageformat-parser"];
 
+/** The ICU parser packages: only `typedintl/syntax/icu` may bundle them. */
+const ICU_PARSER_INPUTS = ["@formatjs/icu-messageformat-parser", "@formatjs/icu-skeleton-parser"];
+
 interface PackedTarballs {
   readonly typedintlTarball: string;
   readonly cliTarball: string;
@@ -150,6 +153,11 @@ function checkNodeImports(appDir: string, typedintlVersion: string): void {
         `import { i18nextSyntax } from "typedintl/syntax/i18next";`,
         `import { createErrorResolver, structuredCodeAdapter } from "typedintl/errors";`,
         `import { formatError, applyApiErrors } from "typedintl/forms";`,
+        `import { defineI18n, glob } from "typedintl";`,
+        `import { defineConfig } from "typedintl/config";`,
+        `import { i18nMiddleware, problemHandler } from "typedintl/server/hono";`,
+        `import { localeMiddleware } from "typedintl/providers/tanstack-start";`,
+        `import { bindErrors, createErrorClient, createProblems, defineErrors, p } from "typedintl/errors";`,
         `if (TYPEDINTL_VERSION !== ${JSON.stringify(typedintlVersion)}) throw new Error("version mismatch");`,
         `const intl = createIntl({ defaultLocale: "en", locales: { en: { hi: "Hi {name}" } } });`,
         `if (intl.t("hi", { name: "Smoke" }) !== "Hi Smoke") throw new Error("core failed");`,
@@ -160,53 +168,94 @@ function checkNodeImports(appDir: string, typedintlVersion: string): void {
         `if (rt.format("Hi {name}", { name: "Rt" }, "en") !== "Hi Rt") throw new Error("icu runtime failed");`,
         `if (typeof createErrorResolver !== "function" || typeof structuredCodeAdapter !== "object") throw new Error("errors failed");`,
         `if (typeof formatError !== "function" || typeof applyApiErrors !== "function") throw new Error("forms failed");`,
+        `const config = defineConfig({ locales: ["en", "de"] });`,
+        `const reg = defineErrors({ name: "smoke", version: "1.0.0", domains: ["cart"], codes: { "cart.limit": { status: 409, params: { max: p.integer() } } } });`,
+        `const errors = { cart: { limit: { message: "Max {max}" } }, generic: { client: "c", server: "s", network: "n" }, support: "ID {id}" };`,
+        `const i18n = defineI18n({ config, messages: { hi: "Hi {name}", errors }, load: { de: { hi: "Hallo {name}", errors } }, errors: bindErrors(reg) });`,
+        `if (i18n.forLocale("de").t("hi", { name: "Smoke" }) !== "Hallo Smoke") throw new Error("defineI18n failed");`,
+        `const problems = createProblems(reg, { localize: i18n });`,
+        `const body = problems.toBody(problems.problem("cart.limit", { max: 3 }), { locale: "de" }).body;`,
+        `if (i18n.errors.message(i18n.errors.from(body)) !== "Max 3" || body.detail !== "Max 3") throw new Error("errors binding failed");`,
+        `if (typeof glob !== "function" || typeof createErrorClient !== "function") throw new Error("exports missing");`,
+        `if (typeof i18nMiddleware(i18n) !== "function" || typeof problemHandler(problems) !== "function" || typeof localeMiddleware(i18n) !== "object") throw new Error("presets failed");`,
       ].join("\n"),
     ],
     appDir,
   );
 }
 
+/** One bundle built from the installed packages, and what it must not contain. */
+interface BundleCheck {
+  readonly label: string;
+  readonly code: string;
+  readonly forbid: readonly string[];
+  readonly conditions?: readonly string[];
+  /** Module paths that must not be bundled. */
+  readonly forbidInputs?: readonly string[];
+}
+
+const BUNDLE_CHECKS: readonly BundleCheck[] = [
+  {
+    label: "client:typedintl",
+    code: `export { createIntl } from "typedintl";`,
+    forbid: CLIENT_FORBIDDEN,
+  },
+  {
+    label: "client:typedintl-barrel",
+    code: `export * from "typedintl";`,
+    // `defineI18n({ persist: "cookie" })` writes `document.cookie` by design.
+    forbid: CLIENT_FORBIDDEN.filter((forbidden) => forbidden !== "cookie"),
+    // `defineI18n` only bundles the simple syntax: ICU is opt-in through `typedintl/syntax/icu`.
+    forbidInputs: ICU_PARSER_INPUTS,
+  },
+  {
+    label: "client:react",
+    code: `export { IntlProvider, useTranslations } from "typedintl/providers/react";`,
+    forbid: CLIENT_FORBIDDEN,
+  },
+  {
+    label: "client:react-defineI18n",
+    code: `export { defineI18n } from "typedintl/providers/react";`,
+    forbid: CLIENT_FORBIDDEN.filter((forbidden) => forbidden !== "cookie"),
+    forbidInputs: ICU_PARSER_INPUTS,
+  },
+  {
+    label: "server:next-proxy",
+    code: `export { createProxy } from "typedintl/next";`,
+    forbid: ["icu-messageformat-parser"],
+    forbidInputs: ICU_PARSER_INPUTS,
+  },
+  {
+    label: "client:next-default",
+    code: `export { createNextIntl } from "typedintl/providers/next";`,
+    forbid: CLIENT_FORBIDDEN,
+  },
+  {
+    label: "rsc:next-react-server",
+    code: `export { createNextIntl } from "typedintl/providers/next";`,
+    conditions: ["react-server"],
+    // The RSC bundle runs on the server, so it may use `cookie` and `AsyncLocalStorage`.
+    forbid: CLIENT_FORBIDDEN.filter(
+      (forbidden) => forbidden !== "cookie" && forbidden !== "async_hooks",
+    ),
+  },
+  {
+    label: "client:icu-runtime",
+    code: `export { createICURuntimeSyntax } from "typedintl/syntax/icu/runtime";`,
+    forbid: CLIENT_FORBIDDEN,
+    // The point of the runtime entry: no ICU message/skeleton parser in the bundle.
+    forbidInputs: ICU_PARSER_INPUTS,
+  },
+  {
+    label: "client:forms",
+    code: `export { formatError, applyApiErrors } from "typedintl/forms";`,
+    forbid: CLIENT_FORBIDDEN,
+  },
+];
+
 /** Check 2: React, Next client ("default") and Next RSC ("react-server") bundles contain no forbidden strings. */
 async function checkBundles(appDir: string): Promise<void> {
-  const bundleChecks = [
-    {
-      label: "client:typedintl",
-      code: `export { createIntl } from "typedintl";`,
-      forbid: CLIENT_FORBIDDEN,
-    },
-    {
-      label: "client:react",
-      code: `export { IntlProvider, useTranslations } from "typedintl/providers/react";`,
-      forbid: CLIENT_FORBIDDEN,
-    },
-    {
-      label: "client:next-default",
-      code: `export { createNextIntl } from "typedintl/providers/next";`,
-      forbid: CLIENT_FORBIDDEN,
-    },
-    {
-      label: "rsc:next-react-server",
-      code: `export { createNextIntl } from "typedintl/providers/next";`,
-      conditions: ["react-server"],
-      // The RSC bundle runs on the server, so it may use `cookie` and `AsyncLocalStorage`.
-      forbid: CLIENT_FORBIDDEN.filter(
-        (forbidden) => forbidden !== "cookie" && forbidden !== "async_hooks",
-      ),
-    },
-    {
-      label: "client:icu-runtime",
-      code: `export { createICURuntimeSyntax } from "typedintl/syntax/icu/runtime";`,
-      forbid: CLIENT_FORBIDDEN,
-      // The point of the runtime entry: no ICU message/skeleton parser in the bundle.
-      forbidInputs: ["@formatjs/icu-messageformat-parser", "@formatjs/icu-skeleton-parser"],
-    },
-    {
-      label: "client:forms",
-      code: `export { formatError, applyApiErrors } from "typedintl/forms";`,
-      forbid: CLIENT_FORBIDDEN,
-    },
-  ];
-
+  const bundleChecks = BUNDLE_CHECKS;
   const built = await Promise.all(
     bundleChecks.map((check) =>
       build({
@@ -217,7 +266,7 @@ async function checkBundles(appDir: string): Promise<void> {
         treeShaking: true,
         write: false,
         metafile: true,
-        ...(check.conditions === undefined ? {} : { conditions: check.conditions }),
+        ...(check.conditions === undefined ? {} : { conditions: [...check.conditions] }),
         external: ["react", "react-dom", "next", "next/*", "node:*"],
       }),
     ),
