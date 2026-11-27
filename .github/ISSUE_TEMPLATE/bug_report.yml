@@ -1,0 +1,32 @@
+name: Bug report
+description: Something in typedintl or @typedintl/cli doesn't work as documented.
+labels: [bug, needs-triage]
+body:
+  - type: dropdown
+    id: package
+    attributes:
+      label: Package
+      options: [typedintl, "@typedintl/cli", GitHub Action]
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: Output of `pnpm why typedintl` or the version in your lockfile.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Minimal reproduction
+      description: A catalog, the call you made, and the TypeScript version if it's a type error.
+      render: ts
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected vs actual
+    validations:
+      required: true
