@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "pnpm -r build",
+    "build": "pnpm -r --filter \"./packages/**\" build",
     "clean": "rm -rf .tsbuild packages/*/dist packages/*/.tsbuild packages/*/.tsbuild-test packages/*/tsconfig*.tsbuildinfo *.tsbuildinfo coverage .tmp",
     "format": "oxfmt --check .",
     "format:fix": "oxfmt --write .",
@@ -19,7 +19,9 @@
     "test:coverage": "vitest run --coverage",
     "changeset": "changeset",
     "version-packages": "changeset version",
-    "release": "pnpm build && changeset publish"
+    "release": "pnpm build && changeset publish",
+    "examples:check": "pnpm -r --filter \"./examples/**\" check",
+    "examples:build": "pnpm -r --filter \"./examples/**\" build"
   },
   "devDependencies": {
     "@changesets/cli": "^3.0.3",
@@ -43,7 +45,7 @@
     "zod": "^4.6.7"
   },
   "engines": {
-    "node": ">=24"
+    "node": "^24"
   },
   "packageManager": "pnpm@12.13.0"
 }
