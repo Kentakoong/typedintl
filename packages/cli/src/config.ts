@@ -1,40 +1,44 @@
-import * as z from "zod/mini";
+import * as zod from "zod/mini";
 import type { CheckRuleId, RuleSeverity, SourceProvider } from "./types.js";
 
-const RuleSeveritySchema = z.enum(["off", "info", "warning", "error"]);
-const SyntaxKindSchema = z.enum(["icu", "simple", "i18next"]);
+const RuleSeveritySchema = zod.enum(["off", "info", "warning", "error"]);
+const SyntaxKindSchema = zod.enum(["icu", "simple", "i18next"]);
 
-const CatalogsSchema = z.union([
-  z.array(z.string()),
-  z.record(z.string(), z.union([z.string(), z.array(z.string())])),
+const CatalogsSchema = zod.union([
+  zod.array(zod.string()),
+  zod.record(zod.string(), zod.union([zod.string(), zod.array(zod.string())])),
 ]);
 
-export const CliConfigSchema = z.object({
-  defaultLocale: z.prefault(z.string(), "en"),
-  locales: z.optional(z.array(z.string())),
-  catalogs: z.prefault(CatalogsSchema, ["locales/**/*.{json,ts,mts,js,mjs}"]),
-  include: z.prefault(z.array(z.string()), ["src/**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}"]),
-  exclude: z.prefault(z.array(z.string()), [
+/** `zod/mini` schema for `typedintl.config.json` / `.typedintlrc.json`, with defaults. */
+export const CliConfigSchema = zod.object({
+  defaultLocale: zod.prefault(zod.string(), "en"),
+  locales: zod.optional(zod.array(zod.string())),
+  catalogs: zod.prefault(CatalogsSchema, ["locales/**/*.{json,ts,mts,js,mjs}"]),
+  include: zod.prefault(zod.array(zod.string()), ["src/**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}"]),
+  exclude: zod.prefault(zod.array(zod.string()), [
     "**/node_modules/**",
     "**/dist/**",
     "**/.tsbuild/**",
     "**/*.d.ts",
   ]),
-  syntax: z.prefault(SyntaxKindSchema, "icu"),
-  dynamicPrefixes: z.prefault(z.array(z.string()), []),
-  ignoreUnused: z.prefault(z.array(z.string()), []),
-  allowedStrings: z.prefault(z.array(z.string()), []),
-  ignoreComponents: z.prefault(z.array(z.string()), ["Code", "Pre", "Icon", "Svg"]),
-  duplicateSeverity: z.prefault(RuleSeveritySchema, "warning"),
-  duplicateMinLength: z.prefault(z.number(), 4),
-  hardcodedSeverity: z.prefault(RuleSeveritySchema, "warning"),
-  failOnWarnings: z.prefault(z.boolean(), false),
-  workers: z.prefault(z.union([z.boolean(), z.number()]), true),
-  rules: z.optional(z.record(z.string(), RuleSeveritySchema)),
+  syntax: zod.prefault(SyntaxKindSchema, "icu"),
+  dynamicPrefixes: zod.prefault(zod.array(zod.string()), []),
+  ignoreUnused: zod.prefault(zod.array(zod.string()), []),
+  allowedStrings: zod.prefault(zod.array(zod.string()), []),
+  ignoreComponents: zod.prefault(zod.array(zod.string()), ["Code", "Pre", "Icon", "Svg"]),
+  duplicateSeverity: zod.prefault(RuleSeveritySchema, "warning"),
+  duplicateMinLength: zod.prefault(zod.number(), 4),
+  hardcodedSeverity: zod.prefault(RuleSeveritySchema, "warning"),
+  failOnWarnings: zod.prefault(zod.boolean(), false),
+  workers: zod.prefault(zod.union([zod.boolean(), zod.number()]), true),
+  compileOut: zod.prefault(zod.string(), "src/i18n/icu.compiled.ts"),
+  rules: zod.optional(zod.record(zod.string(), RuleSeveritySchema)),
 });
 
-export type CliConfig = z.infer<typeof CliConfigSchema>;
-export type CliConfigInput = z.input<typeof CliConfigSchema>;
+/** Fully-resolved CLI config (every default applied). */
+export type CliConfig = zod.infer<typeof CliConfigSchema>;
+/** CLI config as written by users; every field is optional. */
+export type CliConfigInput = zod.input<typeof CliConfigSchema>;
 
 /** Parse and validate a CLI configuration object using `zod/mini`. */
 export function parseCliConfig(input: unknown = {}): CliConfig {
@@ -61,7 +65,20 @@ export function getRuleSeverity(
 
 const DEFAULT_CONFIG_PATHS = ["typedintl.config.json", ".typedintlrc.json"] as const;
 
-/** Load and validate configuration from a JSON config file when present. */
+/**
+ * Load and validate the CLI config: `configPath` when given, else the first of
+ * `typedintl.config.json` / `.typedintlrc.json`, else the defaults.
+ *
+ * @param sources - Provider the config file is read from.
+ * @param configPath - Explicit config path relative to the provider root.
+ * @returns The validated config with defaults applied.
+ * @throws When the file is not valid JSON or fails schema validation.
+ * @example
+ * ```ts
+ * const config = await loadCliConfig(createDiskSourceProvider("./apps/web"));
+ * const result = await checkProject(createDiskSourceProvider("./apps/web"), config);
+ * ```
+ */
 export async function loadCliConfig(
   sources: SourceProvider,
   configPath?: string,

@@ -320,5 +320,35 @@ describe("checkProject (9-point stateless validator)", () => {
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
+    // Spawning worker threads is slow on loaded CI runners; allow more than the 5 s default.
+  }, 30_000);
+});
+
+describe("disk source provider listing", () => {
+  it("skips build output dirs, prunes by glob prefix and walks once", async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "typedintl-list-"));
+    try {
+      const disk = createDiskSourceProvider(dir);
+      const files = [
+        "src/a.ts",
+        "src/nested/b.ts",
+        ".next/c.ts",
+        "src/build/d.ts",
+        "other/e.ts",
+        "locales/en.json",
+      ];
+      await Promise.all(files.map((file) => disk.writeFile(file, "x")));
+      expect(await disk.listFiles(["src/**/*.ts"])).toEqual(["src/a.ts", "src/nested/b.ts"]);
+      expect(await disk.listFiles(["**/*.ts"], ["**/other/**"])).toEqual([
+        "src/a.ts",
+        "src/nested/b.ts",
+      ]);
+      expect(await disk.listFiles(["locales/*.json", "src/a.ts"])).toEqual([
+        "locales/en.json",
+        "src/a.ts",
+      ]);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 });

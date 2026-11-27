@@ -1,0 +1,199 @@
+const PRIM_DELIM_RE = /[\s,\]}]/u;
+const JSON_PRIMITIVE_RE = /^(?:true|false|null|-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?)$/u;
+
+export type ParsedValueNode =
+  | {
+      readonly kind: "string";
+      readonly value: string;
+      readonly line: number;
+      readonly column: number;
+    }
+  | {
+      readonly kind: "array";
+      readonly value: readonly ParsedValueNode[];
+      readonly line: number;
+      readonly column: number;
+    }
+  | {
+      readonly kind: "object";
+      readonly value: ReadonlyMap<string, ParsedValueNode>;
+      readonly line: number;
+      readonly column: number;
+    };
+
+function isJsonWhitespace(code: number | undefined): boolean {
+  // space, tab, line feed, carriage return (RFC 8259)
+  return code === 0x20 || code === 0x09 || code === 0x0a || code === 0x0d;
+}
+
+export function buildLineStarts(source: string): number[] {
+  const starts = [0];
+  for (let i = 0; i < source.length; i++) {
+    if (source.codePointAt(i) === 10) starts.push(i + 1);
+  }
+  return starts;
+}
+
+export function offsetToLineCol(
+  starts: readonly number[],
+  offset: number,
+): { line: number; column: number } {
+  let lo = 0;
+  let hi = starts.length - 1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    const midStart = starts[mid] ?? 0;
+    if (midStart <= offset) lo = mid + 1;
+    else hi = mid - 1;
+  }
+  const lineIdx = Math.max(0, hi);
+  return { line: lineIdx + 1, column: offset - (starts[lineIdx] ?? 0) + 1 };
+}
+
+interface JsonCursor {
+  readonly source: string;
+  readonly starts: readonly number[];
+  pos: number;
+}
+
+interface Loc {
+  readonly line: number;
+  readonly column: number;
+}
+
+function skipWs(cur: JsonCursor): void {
+  while (cur.pos < cur.source.length && isJsonWhitespace(cur.source.codePointAt(cur.pos))) {
+    cur.pos++;
+  }
+}
+
+/** Decode one escape sequence; `cur.pos` points at the escape character after the backslash. */
+function readEscape(cur: JsonCursor): string {
+  const esc = cur.source[cur.pos] ?? "";
+  switch (esc) {
+    case "n":
+      return "\n";
+    case "r":
+      return "\r";
+    case "t":
+      return "\t";
+    case "b":
+      return "\b";
+    case "f":
+      return "\f";
+    case "u": {
+      const hex = cur.source.slice(cur.pos + 1, cur.pos + 5);
+      cur.pos += 4;
+      return String.fromCodePoint(Number.parseInt(hex, 16));
+    }
+    default:
+      return esc;
+  }
+}
+
+function parseStr(cur: JsonCursor): string {
+  cur.pos++; // skip '"'
+  let out = "";
+  while (cur.pos < cur.source.length) {
+    const ch = cur.source[cur.pos] ?? "";
+    if (ch === '"') {
+      cur.pos++;
+      return out;
+    }
+    if (ch === "\\") {
+      cur.pos++;
+      out += readEscape(cur);
+    } else {
+      out += ch;
+    }
+    cur.pos++;
+  }
+  throw new SyntaxError("Unterminated JSON string");
+}
+
+/** Consume `,` (returns true) or the closing token (returns false); anything else throws. */
+function nextSeparator(cur: JsonCursor, close: "}" | "]"): boolean {
+  skipWs(cur);
+  const ch = cur.source[cur.pos];
+  if (ch === ",") {
+    cur.pos++;
+    return true;
+  }
+  if (ch === close) {
+    cur.pos++;
+    return false;
+  }
+  throw new SyntaxError(`Expected ',' or '${close}' in JSON ${close === "}" ? "object" : "array"}`);
+}
+
+function parseObject(cur: JsonCursor, loc: Loc): ParsedValueNode {
+  cur.pos++;
+  const map = new Map<string, ParsedValueNode>();
+  skipWs(cur);
+  if (cur.source[cur.pos] === "}") {
+    cur.pos++;
+    return { kind: "object", value: map, ...loc };
+  }
+  while (cur.pos < cur.source.length) {
+    skipWs(cur);
+    if (cur.source[cur.pos] !== '"') throw new SyntaxError("Expected JSON object key");
+    const key = parseStr(cur);
+    skipWs(cur);
+    if (cur.source[cur.pos] !== ":") throw new SyntaxError("Expected ':' after JSON key");
+    cur.pos++;
+    map.set(key, parseVal(cur));
+    if (!nextSeparator(cur, "}")) return { kind: "object", value: map, ...loc };
+  }
+  throw new SyntaxError("Unterminated JSON object");
+}
+
+function parseArray(cur: JsonCursor, loc: Loc): ParsedValueNode {
+  cur.pos++;
+  const arr: ParsedValueNode[] = [];
+  skipWs(cur);
+  if (cur.source[cur.pos] === "]") {
+    cur.pos++;
+    return { kind: "array", value: arr, ...loc };
+  }
+  while (cur.pos < cur.source.length) {
+    arr.push(parseVal(cur));
+    if (!nextSeparator(cur, "]")) return { kind: "array", value: arr, ...loc };
+  }
+  throw new SyntaxError("Unterminated JSON array");
+}
+
+function parsePrimitive(cur: JsonCursor, loc: Loc): ParsedValueNode {
+  const primStart = cur.pos;
+  while (cur.pos < cur.source.length) {
+    const nextChar = cur.source[cur.pos];
+    if (nextChar === undefined || PRIM_DELIM_RE.test(nextChar)) break;
+    cur.pos++;
+  }
+  const raw = cur.source.slice(primStart, cur.pos);
+  if (!JSON_PRIMITIVE_RE.test(raw)) {
+    throw new SyntaxError(`Unexpected JSON token "${raw}"`);
+  }
+  return { kind: "string", value: raw === "null" ? "" : raw, ...loc };
+}
+
+function parseVal(cur: JsonCursor): ParsedValueNode {
+  skipWs(cur);
+  const loc = offsetToLineCol(cur.starts, cur.pos);
+  const ch = cur.source[cur.pos];
+  if (ch === '"') return { kind: "string", value: parseStr(cur), ...loc };
+  if (ch === "{") return parseObject(cur, loc);
+  if (ch === "[") return parseArray(cur, loc);
+  return parsePrimitive(cur, loc);
+}
+
+/** Parse JSON into a value tree that records the line/column of every value. */
+export function parseJsonWithLocations(source: string): ParsedValueNode {
+  const cur: JsonCursor = { source, starts: buildLineStarts(source), pos: 0 };
+  const root = parseVal(cur);
+  skipWs(cur);
+  if (cur.pos < source.length) {
+    // Validate trailing garbage using native JSON.parse
+    JSON.parse(source);
+  }
+  return root;
+}

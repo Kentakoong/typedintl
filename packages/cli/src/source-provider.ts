@@ -6,8 +6,11 @@ const LEADING_DOT_SLASH_RE = /^\.\//u;
 const LEADING_SLASHES_RE = /^\/+/u;
 const BRACE_GROUP_RE = /\{([^{}]+)\}/u;
 
-function normalizePosixPath(p: string): string {
-  return p.replaceAll("\\", "/").replace(LEADING_DOT_SLASH_RE, "").replace(LEADING_SLASHES_RE, "");
+function normalizePosixPath(rawPath: string): string {
+  return rawPath
+    .replaceAll("\\", "/")
+    .replace(LEADING_DOT_SLASH_RE, "")
+    .replace(LEADING_SLASHES_RE, "");
 }
 
 function expandBraces(pattern: string): string[] {
@@ -27,36 +30,36 @@ function expandBraces(pattern: string): string[] {
 
 function globToRegExp(glob: string): RegExp {
   const norm = normalizePosixPath(glob);
-  let re = "^";
-  let i = 0;
-  while (i < norm.length) {
-    const ch = norm[i] ?? "";
+  let pattern = "^";
+  let charIndex = 0;
+  while (charIndex < norm.length) {
+    const ch = norm[charIndex] ?? "";
     if (ch === "*") {
-      if (norm[i + 1] === "*") {
-        if (norm[i + 2] === "/") {
-          re += "(?:.*/)?";
-          i += 3;
+      if (norm[charIndex + 1] === "*") {
+        if (norm[charIndex + 2] === "/") {
+          pattern += "(?:.*/)?";
+          charIndex += 3;
         } else {
-          re += ".*";
-          i += 2;
+          pattern += ".*";
+          charIndex += 2;
         }
       } else {
-        re += "[^/]*";
-        i += 1;
+        pattern += "[^/]*";
+        charIndex += 1;
       }
     } else if (ch === "?") {
-      re += "[^/]";
-      i += 1;
+      pattern += "[^/]";
+      charIndex += 1;
     } else if ("\\^$.|+()[]{}".includes(ch)) {
-      re += `\\${ch}`;
-      i += 1;
+      pattern += `\\${ch}`;
+      charIndex += 1;
     } else {
-      re += ch;
-      i += 1;
+      pattern += ch;
+      charIndex += 1;
     }
   }
-  re += "$";
-  return new RegExp(re, "u");
+  pattern += "$";
+  return new RegExp(pattern, "u");
 }
 
 /** Compile a list of glob patterns (including brace expansion) into matchers. */
@@ -79,7 +82,20 @@ export function matchesAnyGlob(filePath: string, matchers: readonly RegExp[]): b
   return false;
 }
 
-/** Create an in-memory `SourceProvider` for zero-disk-I/O testing and programmatic runs. */
+/**
+ * Create an in-memory `SourceProvider` for zero-disk-I/O testing and programmatic runs.
+ *
+ * @param initialFiles - File contents keyed by POSIX path relative to the virtual root.
+ * @returns A provider whose writes stay in memory.
+ * @example
+ * ```ts
+ * const sources = createMemorySourceProvider({
+ *   "locales/en.json": JSON.stringify({ home: { title: "Home" } }),
+ *   "src/App.tsx": 'const t = useTranslations(); t("home.title");',
+ * });
+ * const result = await checkProject(sources, { defaultLocale: "en" });
+ * ```
+ */
 export function createMemorySourceProvider(
   initialFiles: Record<string, string> = {},
 ): SourceProvider {
@@ -120,7 +136,46 @@ export function createMemorySourceProvider(
   };
 }
 
-const SKIP_DIRS = new Set(["node_modules", ".git", ".tsbuild", "dist", "coverage"]);
+const SKIP_DIRS = new Set([
+  "node_modules",
+  ".git",
+  ".tsbuild",
+  "dist",
+  "coverage",
+  ".next",
+  ".turbo",
+  "build",
+  "out",
+  ".vercel",
+  ".svelte-kit",
+  ".output",
+]);
+
+const GLOB_META_CHAR_RE = /[*?[]/u;
+
+/**
+ * Directory (POSIX, trailing slash or empty) that every file matching `pattern`
+ * must live under; used to prune the disk walk.
+ */
+function globStaticDir(pattern: string): string {
+  const norm = normalizePosixPath(pattern);
+  const metaIndex = norm.search(GLOB_META_CHAR_RE);
+  const literal = metaIndex === -1 ? norm : norm.slice(0, metaIndex);
+  const lastSlash = literal.lastIndexOf("/");
+  return lastSlash >= 0 ? literal.slice(0, lastSlash + 1) : "";
+}
+
+/** Reduce directories to the minimal set where none is nested inside another. */
+function collapseNestedDirs(dirs: Iterable<string>): string[] {
+  const sorted = Array.from(new Set(dirs)).toSorted();
+  const out: string[] = [];
+  for (const dir of sorted) {
+    const last = out.at(-1);
+    if (last !== undefined && dir.startsWith(last)) continue;
+    out.push(dir);
+  }
+  return out;
+}
 
 async function walkDisk(dir: string, root: string, out: string[]): Promise<void> {
   let entries;
@@ -142,23 +197,66 @@ async function walkDisk(dir: string, root: string, out: string[]): Promise<void>
   await Promise.all(subdirs);
 }
 
-/** Create a stateless disk-backed `SourceProvider` rooted at `cwd`. */
+/**
+ * Create a disk-backed `SourceProvider` rooted at `cwd`.
+ *
+ * Directory walks are cached per provider instance (keyed by static glob directory) so
+ * repeated `listFiles` calls in one run cost a single traversal. The cache is dropped on
+ * `writeFile`; create a new provider to observe files changed outside it.
+ *
+ * @param cwd - Root directory; paths passed to the provider are relative to it.
+ * @returns A provider reading and writing real files under `cwd`.
+ * @example
+ * ```ts
+ * const sources = createDiskSourceProvider("./apps/web");
+ * const result = await checkProject(sources, await loadCliConfig(sources));
+ * ```
+ */
 export function createDiskSourceProvider(cwd: string = process.cwd()): SourceProvider {
   const root = path.resolve(cwd);
+  const walkCache = new Map<string, Promise<readonly string[]>>();
+
+  const walkDir = (dir: string): Promise<readonly string[]> => {
+    for (const [cachedDir, cached] of walkCache) {
+      if (dir.startsWith(cachedDir)) {
+        return cached.then((files) =>
+          cachedDir === dir ? files : files.filter((file) => file.startsWith(dir)),
+        );
+      }
+    }
+    const walked = (async (): Promise<readonly string[]> => {
+      const out: string[] = [];
+      await walkDisk(path.join(root, dir), root, out);
+      return out;
+    })();
+    walkCache.set(dir, walked);
+    return walked;
+  };
 
   return {
     kind: "disk",
+    root,
     async listFiles(patterns, ignore = []) {
       const includeMatchers = compileGlobs(patterns);
       const excludeMatchers = compileGlobs(ignore);
-      const allFiles: string[] = [];
-      await walkDisk(root, root, allFiles);
-      const matched = allFiles.filter(
-        (filePath) =>
-          matchesAnyGlob(filePath, includeMatchers) && !matchesAnyGlob(filePath, excludeMatchers),
+      const dirs = collapseNestedDirs(
+        patterns.flatMap((pattern) =>
+          expandBraces(pattern).map((expanded) => globStaticDir(expanded)),
+        ),
       );
-      matched.sort();
-      return matched;
+      const walks = await Promise.all(dirs.map((dir) => walkDir(dir)));
+      const matched = new Set<string>();
+      for (const files of walks) {
+        for (const filePath of files) {
+          if (
+            matchesAnyGlob(filePath, includeMatchers) &&
+            !matchesAnyGlob(filePath, excludeMatchers)
+          ) {
+            matched.add(filePath);
+          }
+        }
+      }
+      return Array.from(matched).toSorted();
     },
     readFile(filePath) {
       const resolved = path.isAbsolute(filePath) ? filePath : path.resolve(root, filePath);
@@ -168,6 +266,7 @@ export function createDiskSourceProvider(cwd: string = process.cwd()): SourcePro
       const resolved = path.isAbsolute(filePath) ? filePath : path.resolve(root, filePath);
       await mkdir(path.dirname(resolved), { recursive: true });
       await writeFile(resolved, content, "utf8");
+      walkCache.clear();
     },
   };
 }

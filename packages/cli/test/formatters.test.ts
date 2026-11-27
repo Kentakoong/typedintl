@@ -100,6 +100,11 @@ describe("DiagnosticFormatter (pretty, json, github, sarif)", () => {
     const content = await readFile(actionPath, "utf8");
     expect(content).toContain('using: "composite"');
     expect(content).toContain('default: "github"');
-    expect(content).toContain('CMD_ARGS=("check" "--format" "${{ inputs.format }}")');
+    const runBlock = content.slice(content.indexOf("run: |"));
+    expect(runBlock).not.toContain("${{ inputs.");
+    expect(content).toContain("TI_FORMAT: ${{ inputs.format }}");
+    expect(content).toContain("TI_ARGS: ${{ inputs.args }}");
+    expect(runBlock).toContain('CMD_ARGS=("check" "--format" "$TI_FORMAT")');
+    expect(runBlock).toContain('npx --yes "@typedintl/cli@${TI_CLI_VERSION}"');
   });
 });

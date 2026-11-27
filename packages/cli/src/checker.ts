@@ -1,12 +1,18 @@
 import { ICUSyntaxError, parseICU, type IRPart } from "typedintl/syntax/icu";
 import { loadCatalogs, type CatalogLeaf, type LocaleCatalog } from "./catalog.js";
 import { getRuleSeverity, parseCliConfig, type CliConfig, type CliConfigInput } from "./config.js";
-import { scanSourceFiles, type ExtractedKeyRef } from "./scanner.js";
+import {
+  FILE_READ_CONCURRENCY,
+  mapWithConcurrency,
+  scanSourceFiles,
+  type ScanItem,
+} from "./scan-worker.js";
+import type { ExtractedKeyRef, FileScanResult } from "./scanner.js";
 import { compileGlobs, matchesAnyGlob } from "./source-provider.js";
 import type { CheckResult, CheckRuleId, Diagnostic, SourceProvider } from "./types.js";
 
 const SIMPLE_PLACEHOLDER_RE = /\{\s*([a-zA-Z0-9_]+)\s*\}/gu;
-const I18NEXT_PLACEHOLDER_RE = /\{\{\s*([a-zA-Z0-9_.-]+)\s*\}\}/gu;
+const I18NEXT_PLACEHOLDER_RE = /\{\{\s*-?\s*([a-zA-Z0-9_.-]+)\s*(?:,[^}]*)?\}\}/gu;
 const TAG_RE = /<\/?([A-Za-z_][\w-]*)\s*\/?>/gu;
 const I18NEXT_PLURAL_SUFFIX_RE = /^(.+)_(zero|one|two|few|many|other)$/u;
 const TAG_TRIM_RE = /^missing '|unexpected '|'$/gu;
@@ -21,10 +27,13 @@ interface ParsedMessageMeta {
   }>;
 }
 
-function collectPluralNodes(
-  parts: readonly IRPart[],
-  out: Array<{ name: string; kind: "plural" | "selectordinal"; cases: ReadonlySet<string> }>,
-): void {
+interface PluralNode {
+  readonly name: string;
+  readonly kind: "plural" | "selectordinal";
+  readonly cases: ReadonlySet<string>;
+}
+
+function collectPluralNodes(parts: readonly IRPart[], out: PluralNode[]): void {
   for (const part of parts) {
     if (part.type === "match") {
       if (part.kind === "plural" || part.kind === "selectordinal") {
@@ -49,22 +58,22 @@ function extractSimpleOrI18nextMeta(
 ): ParsedMessageMeta {
   const params = new Set<string>();
   const tags = new Set<string>();
-  const re = syntax === "i18next" ? I18NEXT_PLACEHOLDER_RE : SIMPLE_PLACEHOLDER_RE;
-  for (const m of value.matchAll(re)) {
-    if (m[1] !== undefined && m[1].length > 0) params.add(m[1]);
+  const placeholderRe = syntax === "i18next" ? I18NEXT_PLACEHOLDER_RE : SIMPLE_PLACEHOLDER_RE;
+  for (const match of value.matchAll(placeholderRe)) {
+    if (match[1] !== undefined && match[1].length > 0) params.add(match[1]);
   }
   if (syntax === "simple") {
-    for (const m of value.matchAll(TAG_RE)) {
-      if (m[1] !== undefined && m[1].length > 0) tags.add(m[1]);
+    for (const match of value.matchAll(TAG_RE)) {
+      if (match[1] !== undefined && match[1].length > 0) tags.add(match[1]);
     }
   }
   return { params, tags, pluralCases: [] };
 }
 
-function setsEqual(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
-  if (a.size !== b.size) return false;
-  for (const item of a) {
-    if (!b.has(item)) return false;
+function setsEqual(left: ReadonlySet<string>, right: ReadonlySet<string>): boolean {
+  if (left.size !== right.size) return false;
+  for (const item of left) {
+    if (!right.has(item)) return false;
   }
   return true;
 }
@@ -80,42 +89,62 @@ function formatDiff(expected: ReadonlySet<string>, actual: ReadonlySet<string>):
   return diffs;
 }
 
+const I18NEXT_PLURAL_SUFFIXES = ["_zero", "_one", "_two", "_few", "_many", "_other"] as const;
+
+function hasKeyOrPluralForm(
+  base: LocaleCatalog,
+  key: string,
+  syntax: CliConfig["syntax"],
+): boolean {
+  if (base.leaves.has(key)) return true;
+  if (syntax !== "i18next") return false;
+  return I18NEXT_PLURAL_SUFFIXES.some((suffix) => base.leaves.has(`${key}${suffix}`));
+}
+
 function resolveUndefinedKey(
   ref: ExtractedKeyRef,
   base: LocaleCatalog,
   syntax: CliConfig["syntax"],
 ): boolean {
-  if (ref.kind === "key") {
-    if (base.leaves.has(ref.key)) return true;
-    if (syntax === "i18next") {
-      for (const suffix of ["_zero", "_one", "_two", "_few", "_many", "_other"]) {
-        if (base.leaves.has(`${ref.key}${suffix}`)) return true;
-      }
-    }
-    return false;
+  switch (ref.kind) {
+    case "key":
+      return hasKeyOrPluralForm(base, ref.key, syntax);
+    case "list":
+      return base.listPaths.has(ref.key) || base.arrayMapPaths.has(ref.key);
+    case "map":
+      return (
+        base.mapPaths.has(ref.key) ||
+        base.arrayMapPaths.has(ref.key) ||
+        base.listPaths.has(ref.key) ||
+        base.containers.has(ref.key)
+      );
+    case "match":
+      if (!base.mapPaths.has(ref.key) && !base.containers.has(ref.key)) return false;
+      return ref.matchValue === undefined || base.leaves.has(`${ref.key}.${ref.matchValue}`);
+    case "scope":
+      return base.containers.has(ref.key);
+    default:
+      return false;
   }
-  if (ref.kind === "list") {
-    return base.listPaths.has(ref.key) || base.arrayMapPaths.has(ref.key);
+}
+
+/**
+ * True when `key` sits under a used container or a dynamic prefix. Walks the key's
+ * dot-ancestors against Sets so cost is O(key depth), not O(containers + prefixes).
+ */
+function isCoveredByUsage(
+  key: string,
+  usedContainers: ReadonlySet<string>,
+  dotPrefixAncestors: ReadonlySet<string>,
+  otherPrefixes: readonly string[],
+): boolean {
+  let end = key.lastIndexOf(".");
+  while (end > 0) {
+    const ancestor = key.slice(0, end);
+    if (usedContainers.has(ancestor) || dotPrefixAncestors.has(ancestor)) return true;
+    end = key.lastIndexOf(".", end - 1);
   }
-  if (ref.kind === "map") {
-    return (
-      base.mapPaths.has(ref.key) ||
-      base.arrayMapPaths.has(ref.key) ||
-      base.listPaths.has(ref.key) ||
-      base.containers.has(ref.key)
-    );
-  }
-  if (ref.kind === "match") {
-    if (!base.mapPaths.has(ref.key) && !base.containers.has(ref.key)) return false;
-    if (ref.matchValue !== undefined) {
-      return base.leaves.has(`${ref.key}.${ref.matchValue}`);
-    }
-    return true;
-  }
-  if (ref.kind === "scope") {
-    return base.containers.has(ref.key);
-  }
-  return false;
+  return otherPrefixes.some((prefix) => key.startsWith(prefix));
 }
 
 function isKeyIgnoredAsUnused(
@@ -131,78 +160,104 @@ function isKeyIgnoredAsUnused(
   return matchesAnyGlob(key, ignoreGlobs);
 }
 
-/** Run the stateless 9-point `typedintl` project check via a `SourceProvider`. */
-export async function checkProject(
-  sources: SourceProvider,
-  rawConfig?: CliConfigInput,
-): Promise<CheckResult> {
-  const config = parseCliConfig(rawConfig ?? {});
-  const { catalogs, catalogFiles } = await loadCatalogs(sources, config);
+type Emit = (
+  rule: CheckRuleId,
+  defaultSeverity: "error" | "warning" | "info",
+  diagnostic: Omit<Diagnostic, "rule" | "severity">,
+) => void;
 
-  const diagnostics: Diagnostic[] = [];
-  const emit = (
-    rule: CheckRuleId,
-    defaultSeverity: "error" | "warning" | "info",
-    d: Omit<Diagnostic, "rule" | "severity">,
-  ): void => {
+interface CheckContext {
+  readonly config: CliConfig;
+  readonly catalogs: ReadonlyMap<string, LocaleCatalog>;
+  readonly locales: readonly string[];
+  readonly emit: Emit;
+}
+
+interface MessageSite {
+  readonly locale: string;
+  readonly key: string;
+  readonly leaf: CatalogLeaf;
+}
+
+const positionOf = (leaf: CatalogLeaf): { file: string; line: number; column: number } => ({
+  file: leaf.file,
+  line: leaf.line,
+  column: leaf.column,
+});
+
+const quoteList = (items: readonly string[]): string => items.map((item) => `'${item}'`).join(", ");
+
+function createEmitter(config: CliConfig, diagnostics: Diagnostic[]): Emit {
+  return (rule, defaultSeverity, diagnostic) => {
     const severity = getRuleSeverity(config, rule, defaultSeverity);
     if (severity === "off") return;
-    diagnostics.push({ rule, severity, ...d });
+    diagnostics.push({ rule, severity, ...diagnostic });
   };
+}
 
-  const baseCatalog = catalogs.get(config.defaultLocale);
-  const locales = Array.from(catalogs.keys()).toSorted();
-
-  // Discover and scan code files (excluding catalog files)
-  const discoveredCodeFiles = await sources.listFiles(config.include, config.exclude);
-  const codeFiles = discoveredCodeFiles.filter((f) => !catalogFiles.has(f));
-  const codeContents = await Promise.all(
-    codeFiles.map(async (file) => ({ file, content: await sources.readFile(file) })),
-  );
-
+/** Disk providers let scanners read files themselves (no content cloned to workers). */
+async function scanCode(
+  sources: SourceProvider,
+  config: CliConfig,
+  codeFiles: readonly string[],
+): Promise<readonly FileScanResult[]> {
   const workerOption = config.workers;
   const useWorkers = sources.kind === "disk" && workerOption !== false && workerOption !== 0;
   const maxWorkers = typeof workerOption === "number" ? workerOption : undefined;
+  // Other providers are read here with bounded concurrency.
+  const scanItems: ScanItem[] =
+    sources.root === undefined
+      ? await mapWithConcurrency(codeFiles, FILE_READ_CONCURRENCY, async (file) => ({
+          file,
+          content: await sources.readFile(file),
+        }))
+      : codeFiles.map((file) => ({ file }));
 
-  const scanResults = await scanSourceFiles(codeContents, {
+  return scanSourceFiles(scanItems, {
+    root: sources.root,
     allowedStrings: config.allowedStrings,
     ignoreComponents: config.ignoreComponents,
     useWorkers,
     maxWorkers,
   });
+}
 
-  // Collect code references & dynamic prefixes
-  const usedExactKeys = new Set<string>();
-  const usedContainers = new Set<string>();
-  const dynamicPrefixes = new Set<string>(
-    config.dynamicPrefixes.map((p) => (p.endsWith(".") ? p : `${p}.`)),
-  );
-  const allRefs: ExtractedKeyRef[] = [];
+interface UsageInfo {
+  readonly usedExactKeys: Set<string>;
+  readonly usedContainers: Set<string>;
+  readonly dynamicPrefixes: Set<string>;
+  readonly allRefs: ExtractedKeyRef[];
+}
 
+function recordReference(
+  usage: UsageInfo,
+  ref: ExtractedKeyRef,
+  syntax: CliConfig["syntax"],
+): void {
+  usage.allRefs.push(ref);
+  if (ref.kind !== "key") {
+    usage.usedContainers.add(ref.key);
+    return;
+  }
+  usage.usedExactKeys.add(ref.key);
+  if (syntax !== "i18next") return;
+  for (const suffix of I18NEXT_PLURAL_SUFFIXES) usage.usedExactKeys.add(`${ref.key}${suffix}`);
+}
+
+/** Collect code references & dynamic prefixes; Check 9: UI-sink hardcoded static wordings. */
+function collectUsage(ctx: CheckContext, scanResults: readonly FileScanResult[]): UsageInfo {
+  const { config, emit } = ctx;
+  const usage: UsageInfo = {
+    usedExactKeys: new Set(),
+    usedContainers: new Set(),
+    dynamicPrefixes: new Set(
+      config.dynamicPrefixes.map((prefix) => (prefix.endsWith(".") ? prefix : `${prefix}.`)),
+    ),
+    allRefs: [],
+  };
   for (const scan of scanResults) {
-    for (const prefix of scan.dynamicPrefixes) {
-      dynamicPrefixes.add(prefix);
-    }
-    for (const ref of scan.references) {
-      allRefs.push(ref);
-      if (ref.kind === "key") {
-        usedExactKeys.add(ref.key);
-        if (config.syntax === "i18next") {
-          for (const suffix of ["_zero", "_one", "_two", "_few", "_many", "_other"]) {
-            usedExactKeys.add(`${ref.key}${suffix}`);
-          }
-        }
-      } else if (
-        ref.kind === "list" ||
-        ref.kind === "map" ||
-        ref.kind === "match" ||
-        ref.kind === "scope"
-      ) {
-        usedContainers.add(ref.key);
-      }
-    }
-
-    // Check 9: UI-sink hardcoded static wordings
+    for (const prefix of scan.dynamicPrefixes) usage.dynamicPrefixes.add(prefix);
+    for (const ref of scan.references) recordReference(usage, ref, config.syntax);
     for (const finding of scan.hardcodedTexts) {
       emit("hardcoded-text", "warning", {
         file: finding.file,
@@ -212,301 +267,442 @@ export async function checkProject(
       });
     }
   }
+  return usage;
+}
 
-  // Check 1 & 2: Missing & Extra keys across locales
-  if (baseCatalog) {
-    for (const locale of locales) {
-      if (locale === config.defaultLocale) continue;
-      const target = catalogs.get(locale);
-      if (!target) continue;
-      const targetFile = target.files[0];
+/** Check 1 & 2: Missing & Extra keys across locales. */
+function checkCrossLocaleKeys(ctx: CheckContext, baseCatalog: LocaleCatalog): void {
+  const { config, emit } = ctx;
+  for (const locale of ctx.locales) {
+    if (locale === config.defaultLocale) continue;
+    const target = ctx.catalogs.get(locale);
+    if (!target) continue;
+    const targetFile = target.files[0];
 
-      for (const [key, baseLeaf] of baseCatalog.leaves) {
-        if (!target.leaves.has(key)) {
-          emit("missing-key", "error", {
-            locale,
-            key,
-            file: targetFile ?? baseLeaf.file,
-            ...(targetFile === undefined ? { line: baseLeaf.line, column: baseLeaf.column } : {}),
-            message: `Missing key "${key}" in locale "${locale}" (present in "${config.defaultLocale}").`,
-          });
-        }
-      }
-
-      for (const [key, targetLeaf] of target.leaves) {
-        if (!baseCatalog.leaves.has(key)) {
-          emit("extra-key", "warning", {
-            locale,
-            key,
-            file: targetLeaf.file,
-            line: targetLeaf.line,
-            column: targetLeaf.column,
-            message: `Orphaned key "${key}" in locale "${locale}" does not exist in "${config.defaultLocale}".`,
-          });
-        }
-      }
-    }
-
-    // Check 3: Undefined keys referenced in code
-    for (const ref of allRefs) {
-      if (!resolveUndefinedKey(ref, baseCatalog, config.syntax)) {
-        emit("undefined-key", "error", {
-          file: ref.file,
-          line: ref.line,
-          column: ref.column,
-          key: ref.key,
-          message: `Undefined translation key "${ref.key}" not found in "${config.defaultLocale}" catalog.`,
-        });
-      }
-    }
-
-    // Check 4: Unused / dead keys in defaultLocale
-    const ignoreGlobs = compileGlobs(config.ignoreUnused);
-    for (const [key, leaf] of baseCatalog.leaves) {
-      if (usedExactKeys.has(key)) continue;
-
-      let coveredByContainer = false;
-      for (const container of usedContainers) {
-        if (key.startsWith(`${container}.`)) {
-          coveredByContainer = true;
-          break;
-        }
-      }
-      if (coveredByContainer) continue;
-
-      let coveredByDynamicPrefix = false;
-      for (const prefix of dynamicPrefixes) {
-        if (key.startsWith(prefix)) {
-          coveredByDynamicPrefix = true;
-          break;
-        }
-      }
-      if (coveredByDynamicPrefix) continue;
-
-      if (isKeyIgnoredAsUnused(key, config.ignoreUnused, ignoreGlobs)) continue;
-
-      emit("unused-key", "warning", {
-        locale: config.defaultLocale,
+    for (const [key, baseLeaf] of baseCatalog.leaves) {
+      if (target.leaves.has(key)) continue;
+      emit("missing-key", "error", {
+        locale,
         key,
-        file: leaf.file,
-        line: leaf.line,
-        column: leaf.column,
-        message: `Unused translation key "${key}" in "${config.defaultLocale}" catalog.`,
+        file: targetFile ?? baseLeaf.file,
+        ...(targetFile === undefined ? { line: baseLeaf.line, column: baseLeaf.column } : {}),
+        message: `Missing key "${key}" in locale "${locale}" (present in "${config.defaultLocale}").`,
       });
     }
 
-    // Check 8: Duplicate source values in defaultLocale
-    if (getRuleSeverity(config, "duplicate-value", "warning") !== "off") {
-      const valueGroups = new Map<string, Array<{ key: string; leaf: CatalogLeaf }>>();
-      for (const [key, leaf] of baseCatalog.leaves) {
-        if (leaf.value.length < config.duplicateMinLength) continue;
-        let arr = valueGroups.get(leaf.value);
-        if (!arr) {
-          arr = [];
-          valueGroups.set(leaf.value, arr);
-        }
-        arr.push({ key, leaf });
-      }
-
-      for (const [value, entries] of valueGroups) {
-        if (entries.length < 2) continue;
-        const first = entries[0];
-        if (!first) continue;
-        const others = entries
-          .slice(1)
-          .map((e) => `"${e.key}"`)
-          .join(", ");
-        emit("duplicate-value", "warning", {
-          locale: config.defaultLocale,
-          key: first.key,
-          file: first.leaf.file,
-          line: first.leaf.line,
-          column: first.leaf.column,
-          message: `Duplicate source value "${value}" shared by "${first.key}" and ${others}.`,
-        });
-      }
-    }
-  } else {
-    // No defaultLocale catalog found: any code reference is undefined
-    for (const ref of allRefs) {
-      emit("undefined-key", "error", {
-        file: ref.file,
-        line: ref.line,
-        column: ref.column,
-        key: ref.key,
-        message: `Undefined translation key "${ref.key}" (default locale "${config.defaultLocale}" catalog not found).`,
+    for (const [key, targetLeaf] of target.leaves) {
+      if (baseCatalog.leaves.has(key)) continue;
+      emit("extra-key", "warning", {
+        locale,
+        key,
+        ...positionOf(targetLeaf),
+        message: `Orphaned key "${key}" in locale "${locale}" does not exist in "${config.defaultLocale}".`,
       });
     }
   }
+}
 
-  // Checks 5, 6, 7: ICU syntax, cross-locale placeholder/tag parity, CLDR plural completeness
+/** Check 3: Undefined keys referenced in code. */
+function checkUndefinedKeys(
+  ctx: CheckContext,
+  baseCatalog: LocaleCatalog,
+  allRefs: readonly ExtractedKeyRef[],
+): void {
+  for (const ref of allRefs) {
+    if (resolveUndefinedKey(ref, baseCatalog, ctx.config.syntax)) continue;
+    ctx.emit("undefined-key", "error", {
+      file: ref.file,
+      line: ref.line,
+      column: ref.column,
+      key: ref.key,
+      message: `Undefined translation key "${ref.key}" not found in "${ctx.config.defaultLocale}" catalog.`,
+    });
+  }
+}
+
+/** Check 4: Unused / dead keys in defaultLocale. */
+function checkUnusedKeys(ctx: CheckContext, baseCatalog: LocaleCatalog, usage: UsageInfo): void {
+  const { config } = ctx;
+  const ignoreGlobs = compileGlobs(config.ignoreUnused);
+  const dynamicPrefixSet = new Set<string>();
+  const dynamicPrefixesOther: string[] = [];
+  for (const prefix of usage.dynamicPrefixes) {
+    if (prefix.endsWith(".")) dynamicPrefixSet.add(prefix.slice(0, -1));
+    else dynamicPrefixesOther.push(prefix);
+  }
+  for (const [key, leaf] of baseCatalog.leaves) {
+    if (usage.usedExactKeys.has(key)) continue;
+    if (isCoveredByUsage(key, usage.usedContainers, dynamicPrefixSet, dynamicPrefixesOther)) {
+      continue;
+    }
+    if (isKeyIgnoredAsUnused(key, config.ignoreUnused, ignoreGlobs)) continue;
+
+    ctx.emit("unused-key", "warning", {
+      locale: config.defaultLocale,
+      key,
+      ...positionOf(leaf),
+      message: `Unused translation key "${key}" in "${config.defaultLocale}" catalog.`,
+    });
+  }
+}
+
+/** Check 8: Duplicate source values in defaultLocale. */
+function checkDuplicateValues(ctx: CheckContext, baseCatalog: LocaleCatalog): void {
+  const { config } = ctx;
+  if (getRuleSeverity(config, "duplicate-value", "warning") === "off") return;
+  const valueGroups = new Map<string, Array<{ key: string; leaf: CatalogLeaf }>>();
+  for (const [key, leaf] of baseCatalog.leaves) {
+    if (leaf.value.length < config.duplicateMinLength) continue;
+    const group = valueGroups.get(leaf.value) ?? [];
+    group.push({ key, leaf });
+    valueGroups.set(leaf.value, group);
+  }
+
+  for (const [value, entries] of valueGroups) {
+    const first = entries[0];
+    if (entries.length < 2 || !first) continue;
+    const others = entries
+      .slice(1)
+      .map((entry) => `"${entry.key}"`)
+      .join(", ");
+    ctx.emit("duplicate-value", "warning", {
+      locale: config.defaultLocale,
+      key: first.key,
+      ...positionOf(first.leaf),
+      message: `Duplicate source value "${value}" shared by "${first.key}" and ${others}.`,
+    });
+  }
+}
+
+/** No defaultLocale catalog found: any code reference is undefined. */
+function reportMissingBaseCatalog(ctx: CheckContext, allRefs: readonly ExtractedKeyRef[]): void {
+  for (const ref of allRefs) {
+    ctx.emit("undefined-key", "error", {
+      file: ref.file,
+      line: ref.line,
+      column: ref.column,
+      key: ref.key,
+      message: `Undefined translation key "${ref.key}" (default locale "${ctx.config.defaultLocale}" catalog not found).`,
+    });
+  }
+}
+
+function requiredPluralCategories(locale: string, type: "ordinal" | "cardinal"): readonly string[] {
+  try {
+    return new Intl.PluralRules(locale, { type }).resolvedOptions().pluralCategories;
+  } catch {
+    return ["other"];
+  }
+}
+
+/** Check 7: CLDR plural category completeness for one ICU plural node. */
+function checkIcuPlural(ctx: CheckContext, site: MessageSite, plural: PluralNode): void {
+  const type = plural.kind === "selectordinal" ? "ordinal" : "cardinal";
+  const missing = requiredPluralCategories(site.locale, type).filter(
+    (cat) => !plural.cases.has(cat),
+  );
+  if (missing.length === 0) return;
+  ctx.emit("plural-completeness", "error", {
+    locale: site.locale,
+    key: site.key,
+    ...positionOf(site.leaf),
+    message: `Incomplete CLDR ${type} plural categories for "${site.key}" (${plural.name}) in "${site.locale}": missing ${quoteList(missing)}.`,
+  });
+}
+
+/** Check 5 (ICU syntax) and Check 7 for one ICU message; records its metadata for parity. */
+function analyzeIcuLeaf(
+  ctx: CheckContext,
+  site: MessageSite,
+  localeMeta: Map<string, ParsedMessageMeta>,
+): void {
+  let parsed: ReturnType<typeof parseICU>;
+  try {
+    parsed = parseICU(site.leaf.value);
+  } catch (error) {
+    const reason = error instanceof ICUSyntaxError ? error.message : String(error);
+    ctx.emit("icu-syntax", "error", {
+      locale: site.locale,
+      key: site.key,
+      ...positionOf(site.leaf),
+      message: `Invalid ICU syntax in "${site.key}" (${site.locale}): ${reason}`,
+    });
+    return;
+  }
+  const pluralCases: PluralNode[] = [];
+  collectPluralNodes(parsed.ir.parts, pluralCases);
+  localeMeta.set(site.key, {
+    params: new Set(parsed.params),
+    tags: new Set(parsed.tags),
+    pluralCases,
+  });
+  for (const plural of pluralCases) checkIcuPlural(ctx, site, plural);
+}
+
+interface I18nextPluralGroup {
+  readonly categories: Set<string>;
+  readonly firstLeaf: CatalogLeaf;
+}
+
+function trackI18nextPlural(
+  groups: Map<string, I18nextPluralGroup>,
+  key: string,
+  leaf: CatalogLeaf,
+): void {
+  const pluralMatch = I18NEXT_PLURAL_SUFFIX_RE.exec(key);
+  const baseKey = pluralMatch?.[1];
+  const category = pluralMatch?.[2];
+  if (baseKey === undefined || category === undefined) return;
+  const group = groups.get(baseKey) ?? { categories: new Set<string>(), firstLeaf: leaf };
+  groups.set(baseKey, group);
+  group.categories.add(category);
+}
+
+function checkI18nextPlurals(
+  ctx: CheckContext,
+  locale: string,
+  groups: ReadonlyMap<string, I18nextPluralGroup>,
+): void {
+  const required = requiredPluralCategories(locale, "cardinal");
+  for (const [baseKey, group] of groups) {
+    const missing = required.filter((cat) => !group.categories.has(cat));
+    if (missing.length === 0) continue;
+    ctx.emit("plural-completeness", "error", {
+      locale,
+      key: baseKey,
+      ...positionOf(group.firstLeaf),
+      message: `Incomplete CLDR plural suffixes for "${baseKey}" in "${locale}": missing ${quoteList(missing)}.`,
+    });
+  }
+}
+
+function analyzeLocaleMessages(
+  ctx: CheckContext,
+  locale: string,
+  catalog: LocaleCatalog,
+): Map<string, ParsedMessageMeta> {
+  const { syntax } = ctx.config;
+  const localeMeta = new Map<string, ParsedMessageMeta>();
+  const i18nextPluralGroups = new Map<string, I18nextPluralGroup>();
+
+  for (const [key, leaf] of catalog.leaves) {
+    if (syntax === "icu") {
+      analyzeIcuLeaf(ctx, { locale, key, leaf }, localeMeta);
+      continue;
+    }
+    localeMeta.set(key, extractSimpleOrI18nextMeta(leaf.value, syntax));
+    if (syntax === "i18next") trackI18nextPlural(i18nextPluralGroups, key, leaf);
+  }
+
+  if (syntax === "i18next") checkI18nextPlurals(ctx, locale, i18nextPluralGroups);
+  return localeMeta;
+}
+
+/** Checks 5, 7: ICU syntax and CLDR plural completeness; collects metadata for check 6. */
+function analyzeMessages(ctx: CheckContext): Map<string, Map<string, ParsedMessageMeta>> {
   const parsedByLocale = new Map<string, Map<string, ParsedMessageMeta>>();
+  for (const locale of ctx.locales) {
+    const catalog = ctx.catalogs.get(locale);
+    if (catalog) parsedByLocale.set(locale, analyzeLocaleMessages(ctx, locale, catalog));
+  }
+  return parsedByLocale;
+}
 
-  for (const locale of locales) {
-    const catalog = catalogs.get(locale);
-    if (!catalog) continue;
-    const localeMeta = new Map<string, ParsedMessageMeta>();
-    parsedByLocale.set(locale, localeMeta);
-
-    const i18nextPluralGroups = new Map<
-      string,
-      { categories: Set<string>; firstLeaf: CatalogLeaf }
-    >();
-
-    for (const [key, leaf] of catalog.leaves) {
-      if (config.syntax === "icu") {
-        try {
-          const parsed = parseICU(leaf.value);
-          const pluralCases: Array<{
-            name: string;
-            kind: "plural" | "selectordinal";
-            cases: ReadonlySet<string>;
-          }> = [];
-          collectPluralNodes(parsed.ir.parts, pluralCases);
-          localeMeta.set(key, {
-            params: new Set(parsed.params),
-            tags: new Set(parsed.tags),
-            pluralCases,
-          });
-
-          // Check 7: CLDR plural category completeness
-          for (const plural of pluralCases) {
-            const prType = plural.kind === "selectordinal" ? "ordinal" : "cardinal";
-            let requiredCategories: readonly string[];
-            try {
-              requiredCategories = new Intl.PluralRules(locale, {
-                type: prType,
-              }).resolvedOptions().pluralCategories;
-            } catch {
-              requiredCategories = ["other"];
-            }
-            const missingCats = requiredCategories.filter((cat) => !plural.cases.has(cat));
-            if (missingCats.length > 0) {
-              emit("plural-completeness", "error", {
-                locale,
-                key,
-                file: leaf.file,
-                line: leaf.line,
-                column: leaf.column,
-                message: `Incomplete CLDR ${prType} plural categories for "${key}" (${plural.name}) in "${locale}": missing ${missingCats.map((c) => `'${c}'`).join(", ")}.`,
-              });
-            }
-          }
-        } catch (err) {
-          const msg = err instanceof ICUSyntaxError ? err.message : String(err);
-          emit("icu-syntax", "error", {
-            locale,
-            key,
-            file: leaf.file,
-            line: leaf.line,
-            column: leaf.column,
-            message: `Invalid ICU syntax in "${key}" (${locale}): ${msg}`,
-          });
-        }
-      } else {
-        localeMeta.set(key, extractSimpleOrI18nextMeta(leaf.value, config.syntax));
-        if (config.syntax === "i18next") {
-          const m = I18NEXT_PLURAL_SUFFIX_RE.exec(key);
-          const baseKey = m?.[1];
-          const cat = m?.[2];
-          if (baseKey !== undefined && cat !== undefined) {
-            let group = i18nextPluralGroups.get(baseKey);
-            if (!group) {
-              group = { categories: new Set(), firstLeaf: leaf };
-              i18nextPluralGroups.set(baseKey, group);
-            }
-            group.categories.add(cat);
-          }
-        }
-      }
-    }
-
-    if (config.syntax === "i18next") {
-      let requiredCategories: readonly string[];
-      try {
-        requiredCategories = new Intl.PluralRules(locale).resolvedOptions().pluralCategories;
-      } catch {
-        requiredCategories = ["other"];
-      }
-      for (const [baseKey, group] of i18nextPluralGroups) {
-        const missingCats = requiredCategories.filter((cat) => !group.categories.has(cat));
-        if (missingCats.length > 0) {
-          emit("plural-completeness", "error", {
-            locale,
-            key: baseKey,
-            file: group.firstLeaf.file,
-            line: group.firstLeaf.line,
-            column: group.firstLeaf.column,
-            message: `Incomplete CLDR plural suffixes for "${baseKey}" in "${locale}": missing ${missingCats.map((c) => `'${c}'`).join(", ")}.`,
-          });
-        }
-      }
+/**
+ * Param names `key` accepts in the default-locale catalog: arguments plus tag renderers, the first
+ * segment of i18next `{{a.b}}` paths, and `count` across i18next plural forms. `undefined` when
+ * the key has no parsed message (undefined keys are reported separately).
+ */
+function declaredParams(
+  meta: ReadonlyMap<string, ParsedMessageMeta>,
+  key: string,
+  syntax: CliConfig["syntax"],
+): ReadonlySet<string> | undefined {
+  const forms: ParsedMessageMeta[] = [];
+  const direct = meta.get(key);
+  if (direct) forms.push(direct);
+  else if (syntax === "i18next") {
+    for (const suffix of I18NEXT_PLURAL_SUFFIXES) {
+      const form = meta.get(`${key}${suffix}`);
+      if (form) forms.push(form);
     }
   }
+  if (forms.length === 0) return undefined;
+  const names = new Set<string>(direct ? [] : ["count"]);
+  for (const form of forms) {
+    for (const param of form.params) names.add(param.split(".")[0] ?? param);
+    for (const tag of form.tags) names.add(tag);
+  }
+  return names;
+}
 
-  // Check 6: Cross-locale ICU / simple placeholder & rich-text tag parity
+/** Check 10: call-site params vs the placeholders the default-locale message declares. */
+function checkCallParams(
+  ctx: CheckContext,
+  baseMeta: ReadonlyMap<string, ParsedMessageMeta>,
+  allRefs: readonly ExtractedKeyRef[],
+): void {
+  for (const ref of allRefs) {
+    if (ref.kind !== "key" || ref.params === undefined) continue;
+    const declared = declaredParams(baseMeta, ref.key, ctx.config.syntax);
+    if (declared === undefined) continue;
+    const provided = new Set(ref.params);
+    const at = { file: ref.file, line: ref.line, column: ref.column, key: ref.key };
+    const missing = [...declared].filter((name) => !provided.has(name));
+    if (missing.length > 0) {
+      ctx.emit("missing-param", "error", {
+        ...at,
+        message: `Missing param${missing.length > 1 ? "s" : ""} ${quoteList(missing)} for "${ref.key}".`,
+      });
+    }
+    const unknown = ref.params.filter((name) => !declared.has(name));
+    if (unknown.length > 0) {
+      ctx.emit("unknown-param", "warning", {
+        ...at,
+        message: `Unknown param${unknown.length > 1 ? "s" : ""} ${quoteList(unknown)} for "${ref.key}" (not used by the "${ctx.config.defaultLocale}" message).`,
+      });
+    }
+  }
+}
+
+function parityDiffs(expected: ParsedMessageMeta, actual: ParsedMessageMeta): string[] {
+  const diffs: string[] = [];
+  if (!setsEqual(expected.params, actual.params)) {
+    for (const diff of formatDiff(expected.params, actual.params)) {
+      diffs.push(`placeholder ${diff}`);
+    }
+  }
+  if (!setsEqual(expected.tags, actual.tags)) {
+    for (const diff of formatDiff(expected.tags, actual.tags)) {
+      const state = diff.startsWith("missing") ? "missing" : "unexpected";
+      diffs.push(`tag <${diff.replaceAll(TAG_TRIM_RE, "")}> (${state})`);
+    }
+  }
+  return diffs;
+}
+
+interface ParityTarget {
+  readonly locale: string;
+  readonly catalog: LocaleCatalog;
+  readonly meta: ReadonlyMap<string, ParsedMessageMeta>;
+}
+
+function checkLocaleParity(
+  ctx: CheckContext,
+  baseMeta: ReadonlyMap<string, ParsedMessageMeta>,
+  target: ParityTarget,
+): void {
+  for (const [key, expected] of baseMeta) {
+    const actual = target.meta.get(key);
+    const leaf = target.catalog.leaves.get(key);
+    if (!actual || !leaf) continue;
+    const diffs = parityDiffs(expected, actual);
+    if (diffs.length === 0) continue;
+    ctx.emit("icu-parity", "error", {
+      locale: target.locale,
+      key,
+      ...positionOf(leaf),
+      message: `Placeholder/tag mismatch in "${key}" (${target.locale} vs ${ctx.config.defaultLocale}): ${diffs.join(", ")}.`,
+    });
+  }
+}
+
+/** Check 6: Cross-locale ICU / simple placeholder & rich-text tag parity. */
+function checkParity(
+  ctx: CheckContext,
+  baseMeta: ReadonlyMap<string, ParsedMessageMeta>,
+  parsedByLocale: ReadonlyMap<string, ReadonlyMap<string, ParsedMessageMeta>>,
+): void {
+  for (const locale of ctx.locales) {
+    if (locale === ctx.config.defaultLocale) continue;
+    const catalog = ctx.catalogs.get(locale);
+    const meta = parsedByLocale.get(locale);
+    if (catalog && meta) checkLocaleParity(ctx, baseMeta, { locale, catalog, meta });
+  }
+}
+
+async function discoverCodeFiles(
+  sources: SourceProvider,
+  config: CliConfig,
+  catalogFiles: ReadonlySet<string>,
+  emit: Emit,
+): Promise<string[]> {
+  const discovered = await sources.listFiles(config.include, config.exclude);
+  const codeFiles = discovered.filter((file) => !catalogFiles.has(file));
+  if (codeFiles.length === 0) {
+    emit("no-files", "warning", {
+      message: `No source files matched include patterns (${config.include.join(", ")}). Nothing was checked for code references.`,
+    });
+  }
+  return codeFiles;
+}
+
+/**
+ * Run the stateless `typedintl` project check: missing, extra, undefined and unused keys, ICU
+ * syntax and parity, plural completeness, call-site params, duplicate values and hardcoded text.
+ *
+ * @param sources - Where catalogs and source files are read from.
+ * @param rawConfig - CLI config (same shape as `typedintl.config.json`); defaults apply.
+ * @returns Diagnostics and counts; `passed` is `false` when any error was reported.
+ * @example
+ * ```ts
+ * const result = await checkProject(createDiskSourceProvider(), { defaultLocale: "en" });
+ * process.stdout.write(prettyFormatter.render(result));
+ * process.exitCode = result.passed ? 0 : 1;
+ * ```
+ */
+export async function checkProject(
+  sources: SourceProvider,
+  rawConfig?: CliConfigInput,
+): Promise<CheckResult> {
+  const config = parseCliConfig(rawConfig ?? {});
+  const { catalogs, catalogFiles } = await loadCatalogs(sources, config);
+
+  const diagnostics: Diagnostic[] = [];
+  const emit = createEmitter(config, diagnostics);
+  const locales = Array.from(catalogs.keys()).toSorted();
+  const ctx: CheckContext = { config, catalogs, locales, emit };
+
+  const codeFiles = await discoverCodeFiles(sources, config, catalogFiles, emit);
+  const usage = collectUsage(ctx, await scanCode(sources, config, codeFiles));
+
+  const baseCatalog = catalogs.get(config.defaultLocale);
+  if (baseCatalog) {
+    checkCrossLocaleKeys(ctx, baseCatalog);
+    checkUndefinedKeys(ctx, baseCatalog, usage.allRefs);
+    checkUnusedKeys(ctx, baseCatalog, usage);
+    checkDuplicateValues(ctx, baseCatalog);
+  } else {
+    reportMissingBaseCatalog(ctx, usage.allRefs);
+  }
+
+  const parsedByLocale = analyzeMessages(ctx);
   const baseMeta = parsedByLocale.get(config.defaultLocale);
   if (baseCatalog && baseMeta) {
-    for (const locale of locales) {
-      if (locale === config.defaultLocale) continue;
-      const targetCatalog = catalogs.get(locale);
-      const targetMeta = parsedByLocale.get(locale);
-      if (!targetCatalog || !targetMeta) continue;
-
-      for (const [key, expected] of baseMeta) {
-        const actual = targetMeta.get(key);
-        const leaf = targetCatalog.leaves.get(key);
-        if (!actual || !leaf) continue;
-
-        const diffs: string[] = [];
-        if (!setsEqual(expected.params, actual.params)) {
-          for (const d of formatDiff(expected.params, actual.params)) {
-            diffs.push(`placeholder ${d}`);
-          }
-        }
-        if (!setsEqual(expected.tags, actual.tags)) {
-          for (const d of formatDiff(expected.tags, actual.tags)) {
-            diffs.push(
-              `tag <${d.replaceAll(TAG_TRIM_RE, "")}> (${d.startsWith("missing") ? "missing" : "unexpected"})`,
-            );
-          }
-        }
-        if (diffs.length > 0) {
-          emit("icu-parity", "error", {
-            locale,
-            key,
-            file: leaf.file,
-            line: leaf.line,
-            column: leaf.column,
-            message: `Placeholder/tag mismatch in "${key}" (${locale} vs ${config.defaultLocale}): ${diffs.join(", ")}.`,
-          });
-        }
-      }
-    }
+    checkParity(ctx, baseMeta, parsedByLocale);
+    checkCallParams(ctx, baseMeta, usage.allRefs);
   }
 
   let errors = 0;
   let warnings = 0;
   let infos = 0;
-  for (const d of diagnostics) {
-    if (d.severity === "error") errors++;
-    else if (d.severity === "warning") warnings++;
+  for (const diagnostic of diagnostics) {
+    if (diagnostic.severity === "error") errors++;
+    else if (diagnostic.severity === "warning") warnings++;
     else infos++;
   }
-
-  const passed = errors === 0 && (!config.failOnWarnings || warnings === 0);
 
   return {
     diagnostics,
     errors,
     warnings,
     infos,
-    passed,
+    passed: errors === 0 && (!config.failOnWarnings || warnings === 0),
     stats: {
       filesScanned: codeFiles.length,
       locales,
       totalKeys: baseCatalog ? baseCatalog.leaves.size : 0,
-      usedKeys: usedExactKeys.size,
+      usedKeys: usage.usedExactKeys.size,
     },
   };
 }

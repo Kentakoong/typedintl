@@ -1,220 +1,56 @@
 import { isObj } from "@typedintl/shared";
-import { parseSync, type Expression, type ObjectProperty, type Program } from "oxc-parser";
+import {
+  parseSync,
+  type Expression,
+  type ObjectProperty,
+  type Program,
+  type VariableDeclarator,
+} from "oxc-parser";
 import type { CliConfig } from "./config.js";
+import { flattenCatalogNode, type MutableLocaleCatalog } from "./flatten.js";
+import {
+  parseJsonWithLocations,
+  offsetToLineCol,
+  buildLineStarts,
+  type ParsedValueNode,
+} from "./json-source-map.js";
 import type { SourceProvider } from "./types.js";
 
+/** One message string in a loaded catalog, with its source location. */
 export interface CatalogLeaf {
+  /** The message text. */
   readonly value: string;
+  /** Catalog file the message came from. */
   readonly file: string;
+  /** 1-based line of the value in `file`. */
   readonly line: number;
+  /** 1-based column of the value in `file`. */
   readonly column: number;
+  /** `true` when the message is an element of an array message. */
   readonly isArrayItem?: boolean | undefined;
 }
 
+/** All catalog files of one locale, flattened to dotted keys. */
 export interface LocaleCatalog {
+  /** Locale code, e.g. `"en"`. */
   readonly locale: string;
+  /** Catalog files merged into this locale. */
   readonly files: readonly string[];
+  /** Message strings by dotted key. */
   readonly leaves: ReadonlyMap<string, CatalogLeaf>;
+  /** Dotted keys of nested objects (branches, not messages). */
   readonly containers: ReadonlySet<string>;
+  /** Keys of string arrays, usable with `t.list()`. */
   readonly listPaths: ReadonlySet<string>;
+  /** Keys of arrays of message objects, usable with `t.map(key, cb)`. */
   readonly arrayMapPaths: ReadonlySet<string>;
+  /** Keys of flat string maps, usable with `t.map(key)`. */
   readonly mapPaths: ReadonlySet<string>;
 }
 
-interface MutableLocaleCatalog {
-  readonly locale: string;
-  readonly files: string[];
-  readonly leaves: Map<string, CatalogLeaf>;
-  readonly containers: Set<string>;
-  readonly listPaths: Set<string>;
-  readonly arrayMapPaths: Set<string>;
-  readonly mapPaths: Set<string>;
-}
-
-type ParsedValueNode =
-  | {
-      readonly kind: "string";
-      readonly value: string;
-      readonly line: number;
-      readonly column: number;
-    }
-  | {
-      readonly kind: "array";
-      readonly value: readonly ParsedValueNode[];
-      readonly line: number;
-      readonly column: number;
-    }
-  | {
-      readonly kind: "object";
-      readonly value: ReadonlyMap<string, ParsedValueNode>;
-      readonly line: number;
-      readonly column: number;
-    };
-
-const PRIM_DELIM_RE = /[\s,\]}]/u;
 const LEADING_DOT_SLASH_RE = /^\.\//u;
 const GLOB_META_RE = /[*?{]/u;
 const MODULE_EXT_RE = /\.(json|ts|mts|cts|js|mjs|cjs)$/iu;
-const JSON_PRIMITIVE_RE = /^(?:true|false|null|-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?)$/u;
-
-function buildLineStarts(source: string): number[] {
-  const starts = [0];
-  for (let i = 0; i < source.length; i++) {
-    if (source.codePointAt(i) === 10) starts.push(i + 1);
-  }
-  return starts;
-}
-
-function offsetToLineCol(
-  starts: readonly number[],
-  offset: number,
-): { line: number; column: number } {
-  let lo = 0;
-  let hi = starts.length - 1;
-  while (lo <= hi) {
-    const mid = (lo + hi) >> 1;
-    const midStart = starts[mid] ?? 0;
-    if (midStart <= offset) lo = mid + 1;
-    else hi = mid - 1;
-  }
-  const lineIdx = Math.max(0, hi);
-  return { line: lineIdx + 1, column: offset - (starts[lineIdx] ?? 0) + 1 };
-}
-
-function parseJsonWithLocations(source: string): ParsedValueNode {
-  const starts = buildLineStarts(source);
-  const len = source.length;
-  let pos = 0;
-
-  const skipWs = (): void => {
-    while (pos < len) {
-      const code = source.codePointAt(pos);
-      if (code === 32 || code === 9 || code === 10 || code === 13) pos++;
-      else break;
-    }
-  };
-
-  const parseStr = (): { str: string; offset: number } => {
-    const start = pos;
-    pos++; // skip '"'
-    let out = "";
-    while (pos < len) {
-      const ch = source[pos] ?? "";
-      if (ch === '"') {
-        pos++;
-        return { str: out, offset: start };
-      }
-      if (ch === "\\") {
-        pos++;
-        const esc = source[pos] ?? "";
-        if (esc === "n") out += "\n";
-        else if (esc === "r") out += "\r";
-        else if (esc === "t") out += "\t";
-        else if (esc === "b") out += "\b";
-        else if (esc === "f") out += "\f";
-        else if (esc === "u") {
-          const hex = source.slice(pos + 1, pos + 5);
-          out += String.fromCodePoint(Number.parseInt(hex, 16));
-          pos += 4;
-        } else {
-          out += esc;
-        }
-      } else {
-        out += ch;
-      }
-      pos++;
-    }
-    throw new SyntaxError("Unterminated JSON string");
-  };
-
-  const parseVal = (): ParsedValueNode => {
-    skipWs();
-    const start = pos;
-    const loc = offsetToLineCol(starts, start);
-    const ch = source[pos];
-    if (ch === '"') {
-      const { str } = parseStr();
-      return { kind: "string", value: str, line: loc.line, column: loc.column };
-    }
-    if (ch === "{") {
-      pos++;
-      const map = new Map<string, ParsedValueNode>();
-      skipWs();
-      if (source[pos] === "}") {
-        pos++;
-        return { kind: "object", value: map, line: loc.line, column: loc.column };
-      }
-      while (pos < len) {
-        skipWs();
-        if (source[pos] !== '"') throw new SyntaxError("Expected JSON object key");
-        const { str: key } = parseStr();
-        skipWs();
-        if (source[pos] !== ":") throw new SyntaxError("Expected ':' after JSON key");
-        pos++;
-        map.set(key, parseVal());
-        skipWs();
-        if (source[pos] === ",") {
-          pos++;
-          continue;
-        }
-        if (source[pos] === "}") {
-          pos++;
-          return { kind: "object", value: map, line: loc.line, column: loc.column };
-        }
-        throw new SyntaxError("Expected ',' or '}' in JSON object");
-      }
-      throw new SyntaxError("Unterminated JSON object");
-    }
-    if (ch === "[") {
-      pos++;
-      const arr: ParsedValueNode[] = [];
-      skipWs();
-      if (source[pos] === "]") {
-        pos++;
-        return { kind: "array", value: arr, line: loc.line, column: loc.column };
-      }
-      while (pos < len) {
-        arr.push(parseVal());
-        skipWs();
-        if (source[pos] === ",") {
-          pos++;
-          continue;
-        }
-        if (source[pos] === "]") {
-          pos++;
-          return { kind: "array", value: arr, line: loc.line, column: loc.column };
-        }
-        throw new SyntaxError("Expected ',' or ']' in JSON array");
-      }
-      throw new SyntaxError("Unterminated JSON array");
-    }
-    // Primitive number/boolean/null: validate token before returning
-    const primStart = pos;
-    while (pos < len) {
-      const nextChar = source[pos];
-      if (nextChar === undefined || PRIM_DELIM_RE.test(nextChar)) break;
-      pos++;
-    }
-    const raw = source.slice(primStart, pos);
-    if (!JSON_PRIMITIVE_RE.test(raw)) {
-      throw new SyntaxError(`Unexpected JSON token "${raw}"`);
-    }
-    return {
-      kind: "string",
-      value: raw === "null" ? "" : raw,
-      line: loc.line,
-      column: loc.column,
-    };
-  };
-
-  const root = parseVal();
-  skipWs();
-  if (pos < len) {
-    // Validate trailing garbage using native JSON.parse
-    JSON.parse(source);
-  }
-  return root;
-}
 
 function unwrapExpression(expr: Expression): Expression {
   let curr = expr;
@@ -240,82 +76,98 @@ function getPropertyKeyName(prop: ObjectProperty): string | undefined {
   return undefined;
 }
 
-function evalAstExpression(
-  expr: Expression,
-  vars: ReadonlyMap<string, Expression>,
-  starts: readonly number[],
-): ParsedValueNode | undefined {
-  const node = unwrapExpression(expr);
-  const loc = offsetToLineCol(starts, node.start);
+interface EvalEnv {
+  readonly vars: ReadonlyMap<string, Expression>;
+  readonly starts: readonly number[];
+}
 
+function evalLiteral(node: Expression, loc: { line: number; column: number }) {
   if (node.type === "Literal") {
-    if (typeof node.value === "string") {
-      return { kind: "string", value: node.value, line: loc.line, column: loc.column };
-    }
-    if (typeof node.value === "number" || typeof node.value === "boolean") {
-      return { kind: "string", value: String(node.value), line: loc.line, column: loc.column };
+    const { value } = node;
+    if (typeof value === "string" || typeof value === "number" || typeof value === "boolean") {
+      return { kind: "string" as const, value: String(value), ...loc };
     }
     return undefined;
   }
   if (node.type === "TemplateLiteral" && node.expressions.length === 0) {
-    const str = node.quasis.map((q) => q.value.cooked ?? q.value.raw).join("");
-    return { kind: "string", value: str, line: loc.line, column: loc.column };
+    const text = node.quasis.map((quasi) => quasi.value.cooked ?? quasi.value.raw).join("");
+    return { kind: "string" as const, value: text, ...loc };
   }
+  return undefined;
+}
+
+function evalArray(
+  node: Extract<Expression, { type: "ArrayExpression" }>,
+  env: EvalEnv,
+  loc: { line: number; column: number },
+): ParsedValueNode {
+  const items: ParsedValueNode[] = [];
+  for (const element of node.elements) {
+    if (!element || element.type === "SpreadElement") continue;
+    const evaluated = evalAstExpression(element, env);
+    if (evaluated) items.push(evaluated);
+  }
+  return { kind: "array", value: items, ...loc };
+}
+
+function mergeObjectInto(
+  map: Map<string, ParsedValueNode>,
+  value: ParsedValueNode | undefined,
+): void {
+  if (value?.kind !== "object") return;
+  for (const [key, child] of value.value) map.set(key, child);
+}
+
+function evalObject(
+  node: Extract<Expression, { type: "ObjectExpression" }>,
+  env: EvalEnv,
+  loc: { line: number; column: number },
+): ParsedValueNode {
+  const map = new Map<string, ParsedValueNode>();
+  for (const prop of node.properties) {
+    if (prop.type === "SpreadElement") {
+      mergeObjectInto(map, evalAstExpression(prop.argument, env));
+      continue;
+    }
+    if (prop.kind !== "init") continue;
+    const key = getPropertyKeyName(prop);
+    if (key === undefined) continue;
+    const val = evalAstExpression(prop.value, env);
+    if (val) map.set(key, val);
+  }
+  return { kind: "object", value: map, ...loc };
+}
+
+function evalCall(
+  node: Extract<Expression, { type: "CallExpression" }>,
+  env: EvalEnv,
+  loc: { line: number; column: number },
+): ParsedValueNode | undefined {
+  const callee = unwrapExpression(node.callee);
+  if (callee.type !== "Identifier") return undefined;
+  if (callee.name === "variableList") {
+    const first = node.arguments[0];
+    return first && first.type !== "SpreadElement" ? evalAstExpression(first, env) : undefined;
+  }
+  if (callee.name !== "composeCatalogs") return undefined;
+  const merged = new Map<string, ParsedValueNode>();
+  for (const arg of node.arguments) {
+    if (arg.type !== "SpreadElement") mergeObjectInto(merged, evalAstExpression(arg, env));
+  }
+  return { kind: "object", value: merged, ...loc };
+}
+
+function evalAstExpression(expr: Expression, env: EvalEnv): ParsedValueNode | undefined {
+  const node = unwrapExpression(expr);
+  const loc = offsetToLineCol(env.starts, node.start);
+  if (node.type === "Literal" || node.type === "TemplateLiteral") return evalLiteral(node, loc);
   if (node.type === "Identifier") {
-    const bound = vars.get(node.name);
-    return bound ? evalAstExpression(bound, vars, starts) : undefined;
+    const bound = env.vars.get(node.name);
+    return bound ? evalAstExpression(bound, env) : undefined;
   }
-  if (node.type === "ArrayExpression") {
-    const items: ParsedValueNode[] = [];
-    for (const el of node.elements) {
-      if (!el || el.type === "SpreadElement") continue;
-      const evaluated = evalAstExpression(el, vars, starts);
-      if (evaluated) items.push(evaluated);
-    }
-    return { kind: "array", value: items, line: loc.line, column: loc.column };
-  }
-  if (node.type === "ObjectExpression") {
-    const map = new Map<string, ParsedValueNode>();
-    for (const prop of node.properties) {
-      if (prop.type === "SpreadElement") {
-        const spreadVal = evalAstExpression(prop.argument, vars, starts);
-        if (spreadVal?.kind === "object") {
-          for (const [k, v] of spreadVal.value) {
-            map.set(k, v);
-          }
-        }
-        continue;
-      }
-      if (prop.kind !== "init") continue;
-      const key = getPropertyKeyName(prop);
-      if (key === undefined) continue;
-      const val = evalAstExpression(prop.value, vars, starts);
-      if (val) map.set(key, val);
-    }
-    return { kind: "object", value: map, line: loc.line, column: loc.column };
-  }
-  if (node.type === "CallExpression") {
-    const callee = unwrapExpression(node.callee);
-    if (callee.type === "Identifier" && callee.name === "variableList") {
-      const arg0 = node.arguments[0];
-      if (arg0 && arg0.type !== "SpreadElement") {
-        return evalAstExpression(arg0, vars, starts);
-      }
-    }
-    if (callee.type === "Identifier" && callee.name === "composeCatalogs") {
-      const merged = new Map<string, ParsedValueNode>();
-      for (const arg of node.arguments) {
-        if (arg.type === "SpreadElement") continue;
-        const val = evalAstExpression(arg, vars, starts);
-        if (val?.kind === "object") {
-          for (const [k, v] of val.value) {
-            merged.set(k, v);
-          }
-        }
-      }
-      return { kind: "object", value: merged, line: loc.line, column: loc.column };
-    }
-  }
+  if (node.type === "ArrayExpression") return evalArray(node, env, loc);
+  if (node.type === "ObjectExpression") return evalObject(node, env, loc);
+  if (node.type === "CallExpression") return evalCall(node, env, loc);
   return undefined;
 }
 
@@ -329,107 +181,43 @@ function isExpressionDeclaration(decl: unknown): decl is Expression {
   );
 }
 
+function collectDeclarations(
+  declarations: readonly VariableDeclarator[],
+  vars: Map<string, Expression>,
+): Expression | undefined {
+  let first: Expression | undefined;
+  for (const decl of declarations) {
+    if (decl.id.type === "Identifier" && decl.init) {
+      vars.set(decl.id.name, decl.init);
+      first ??= decl.init;
+    }
+  }
+  return first;
+}
+
 function parseModuleCatalog(filePath: string, source: string): ParsedValueNode {
   const starts = buildLineStarts(source);
-  const parsed = parseSync(filePath, source);
-  const program: Program = parsed.program;
+  const program: Program = parseSync(filePath, source).program;
   const vars = new Map<string, Expression>();
   let defaultExpr: Expression | undefined;
   let firstExportedObj: Expression | undefined;
 
   for (const stmt of program.body) {
     if (stmt.type === "VariableDeclaration") {
-      for (const decl of stmt.declarations) {
-        if (decl.id.type === "Identifier" && decl.init) {
-          vars.set(decl.id.name, decl.init);
-        }
-      }
+      collectDeclarations(stmt.declarations, vars);
     } else if (stmt.type === "ExportDefaultDeclaration") {
-      if (isExpressionDeclaration(stmt.declaration)) {
-        defaultExpr = stmt.declaration;
-      }
+      if (isExpressionDeclaration(stmt.declaration)) defaultExpr = stmt.declaration;
     } else if (
       stmt.type === "ExportNamedDeclaration" &&
       stmt.declaration?.type === "VariableDeclaration"
     ) {
-      for (const decl of stmt.declaration.declarations) {
-        if (decl.id.type === "Identifier" && decl.init) {
-          vars.set(decl.id.name, decl.init);
-          firstExportedObj ??= decl.init;
-        }
-      }
+      firstExportedObj ??= collectDeclarations(stmt.declaration.declarations, vars);
     }
   }
 
   const target = defaultExpr ?? firstExportedObj;
-  if (!target) {
-    return { kind: "object", value: new Map(), line: 1, column: 1 };
-  }
-  return (
-    evalAstExpression(target, vars, starts) ?? {
-      kind: "object",
-      value: new Map(),
-      line: 1,
-      column: 1,
-    }
-  );
-}
-
-function flattenCatalogNode(
-  node: ParsedValueNode,
-  prefix: string,
-  file: string,
-  target: MutableLocaleCatalog,
-  inArray = false,
-): void {
-  if (node.kind === "string") {
-    if (prefix.length > 0) {
-      target.leaves.set(prefix, {
-        value: node.value,
-        file,
-        line: node.line,
-        column: node.column,
-        ...(inArray ? { isArrayItem: true } : {}),
-      });
-    }
-    return;
-  }
-
-  if (node.kind === "array") {
-    const items = node.value;
-    if (prefix.length > 0) {
-      target.containers.add(prefix);
-      const allStrings = items.every((el) => el.kind === "string");
-      const allObjects = items.length > 0 && items.every((el) => el.kind === "object");
-      if (allStrings) target.listPaths.add(prefix);
-      if (allObjects) target.arrayMapPaths.add(prefix);
-    }
-    for (const [i, item] of items.entries()) {
-      const nextKey = prefix.length > 0 ? `${prefix}.${i}` : String(i);
-      flattenCatalogNode(item, nextKey, file, target, true);
-    }
-    return;
-  }
-
-  const entries = node.value;
-  if (prefix.length > 0) {
-    target.containers.add(prefix);
-    if (entries.size > 0) {
-      let allStrings = true;
-      for (const child of entries.values()) {
-        if (child.kind !== "string") {
-          allStrings = false;
-          break;
-        }
-      }
-      if (allStrings) target.mapPaths.add(prefix);
-    }
-  }
-
-  for (const [k, v] of entries) {
-    const nextKey = prefix.length > 0 ? `${prefix}.${k}` : k;
-    flattenCatalogNode(v, nextKey, file, target, inArray);
-  }
+  const empty: ParsedValueNode = { kind: "object", value: new Map(), line: 1, column: 1 };
+  return target ? (evalAstExpression(target, { vars, starts }) ?? empty) : empty;
 }
 
 function staticGlobPrefix(patterns: readonly string[]): string {
@@ -471,8 +259,8 @@ export function inferLocaleAndNamespace(
       if (configuredLocales.includes(seg)) {
         const rest = parts
           .slice(i + 1)
-          .map((p, idx, arr) => (idx === arr.length - 1 ? stripExtension(p) : p));
-        const nsParts = rest.filter((p) => p !== "index");
+          .map((segment, idx, arr) => (idx === arr.length - 1 ? stripExtension(segment) : segment));
+        const nsParts = rest.filter((segment) => segment !== "index");
         return { locale: seg, namespace: nsParts.join(".") };
       }
     }
@@ -485,13 +273,16 @@ export function inferLocaleAndNamespace(
   const locale = parts[0] ?? "en";
   const rest = parts
     .slice(1)
-    .map((p, idx, arr) => (idx === arr.length - 1 ? stripExtension(p) : p));
-  const nsParts = rest.filter((p) => p !== "index");
+    .map((segment, idx, arr) => (idx === arr.length - 1 ? stripExtension(segment) : segment));
+  const nsParts = rest.filter((segment) => segment !== "index");
   return { locale, namespace: nsParts.join(".") };
 }
 
+/** Result of {@link loadCatalogs}. */
 export interface LoadedCatalogs {
+  /** Flattened catalogs by locale. */
   readonly catalogs: ReadonlyMap<string, LocaleCatalog>;
+  /** Every catalog file read, so source scans can skip them. */
   readonly catalogFiles: ReadonlySet<string>;
 }
 
@@ -528,7 +319,7 @@ export async function loadCatalogs(
       : parseModuleCatalog(file, content);
     const target = ensureLocale(locale);
     target.files.push(file);
-    flattenCatalogNode(root, namespace, file, target);
+    flattenCatalogNode(root, namespace, { file, target });
   };
 
   if (Array.isArray(config.catalogs)) {
@@ -548,8 +339,8 @@ export async function loadCatalogs(
         await Promise.all(
           files.map((file) => {
             const { namespace } = inferLocaleAndNamespace(file, patterns, [locale]);
-            const ns = files.length === 1 && namespace === locale ? "" : namespace;
-            return loadFileInto(file, locale, ns);
+            const catalogNamespace = files.length === 1 && namespace === locale ? "" : namespace;
+            return loadFileInto(file, locale, catalogNamespace);
           }),
         );
       }),

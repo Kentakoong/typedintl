@@ -1,49 +1,35 @@
-import { isArr, isObj, isSafeKey, primitiveStr, safeSet } from "@typedintl/shared";
+import { isArr, isObj, isSafeKey, primitiveStr } from "@typedintl/shared";
 import { XMLBuilder, XMLParser } from "fast-xml-parser";
+import { flattenMessages, unflattenMessages } from "./flatten.js";
 
+/** Translation-management exchange format. */
 export type TmsFormat = "json" | "po" | "xliff";
 
+/** Options for {@link exportCatalog}. */
 export interface ExportCatalogOptions {
+  /** Target locale being exported. */
   readonly locale: string;
+  /** XLIFF `source-language`. @default "en" */
   readonly defaultLocale?: string | undefined;
+  /** Target-locale catalog (nested or flat). */
   readonly messages: Record<string, unknown>;
+  /** Source-locale catalog: PO `#. source:` comments and XLIFF `<source>` (else the target text). */
   readonly sourceMessages?: Record<string, unknown> | undefined;
+  /** Output format. */
   readonly format: TmsFormat;
 }
 
+/** Result of {@link importCatalog}. */
 export interface ImportCatalogResult {
+  /** Locale read from the PO `Language` header or XLIFF `target-language`, when present. */
   readonly locale?: string | undefined;
+  /** Imported messages (nested unless `unflatten: false`); unsafe keys are dropped. */
   readonly messages: Record<string, unknown>;
 }
 
+const LINE_BREAK_RE = /[\r\n]/gu;
 const LINE_SPLIT_RE = /\r?\n/u;
 const PO_LANG_RE = /^Language:\s*([^\n\\]+)/mu;
-
-/** Flatten a nested catalog object or array into dotted key-value string entries. */
-export function flattenMessages(
-  input: Record<string, unknown>,
-  prefix = "",
-  out: Record<string, string> = {},
-): Record<string, string> {
-  for (const [k, v] of Object.entries(input)) {
-    const key = prefix.length > 0 ? `${prefix}.${k}` : k;
-    if (typeof v === "string") {
-      out[key] = v;
-    } else if (isArr(v)) {
-      for (const [i, el] of v.entries()) {
-        const arrKey = `${key}.${i}`;
-        if (typeof el === "string") {
-          out[arrKey] = el;
-        } else if (isObj(el)) {
-          flattenMessages(el, arrKey, out);
-        }
-      }
-    } else if (isObj(v)) {
-      flattenMessages(v, key, out);
-    }
-  }
-  return out;
-}
 
 function sanitizeCatalog(node: unknown): unknown {
   if (isArr(node)) return node.map((item) => sanitizeCatalog(item));
@@ -60,37 +46,6 @@ function sanitizeCatalog(node: unknown): unknown {
 function sanitizeRecord(node: unknown): Record<string, unknown> {
   const clean = sanitizeCatalog(node);
   return isObj(clean) ? clean : {};
-}
-
-function finalizeUnflatten(node: Record<string, unknown>): Record<string, unknown> | unknown[] {
-  const keys = Object.keys(node);
-  const allIndices = keys.length > 0 && keys.every((k, i) => k === String(i));
-  if (allIndices) {
-    return keys.map((k) => {
-      const child = node[k];
-      return isObj(child) ? finalizeUnflatten(child) : child;
-    });
-  }
-  const out: Record<string, unknown> = {};
-  for (const k of keys) {
-    if (isSafeKey(k)) {
-      const child = node[k];
-      out[k] = isObj(child) ? finalizeUnflatten(child) : child;
-    }
-  }
-  return out;
-}
-
-/** Reconstruct a nested catalog object (and numeric arrays) from dotted keys safely. */
-export function unflattenMessages(flat: Record<string, string>): Record<string, unknown> {
-  const root: Record<string, unknown> = {};
-  for (const [fullKey, value] of Object.entries(flat)) {
-    const parts = fullKey.split(".");
-    if (parts.some((p) => !isSafeKey(p))) continue;
-    safeSet(root, parts, value);
-  }
-  const finalized = finalizeUnflatten(root);
-  return isObj(finalized) ? finalized : {};
 }
 
 function escapePo(val: string): string {
@@ -149,7 +104,16 @@ const xliffParser = new XMLParser({
   isArray: (tagName) => tagName === "trans-unit",
 });
 
-/** Stateless export of a locale catalog to JSON, Gettext PO, or XLIFF 1.2. */
+/**
+ * Export a locale catalog to JSON, Gettext PO, or XLIFF 1.2 for a translation-management system.
+ *
+ * @param options - Locale, catalogs and output format.
+ * @returns The serialized file contents.
+ * @example
+ * ```ts
+ * const po = exportCatalog({ format: "po", locale: "fr", messages: fr, sourceMessages: en });
+ * ```
+ */
 export function exportCatalog(options: ExportCatalogOptions): string {
   const { locale, defaultLocale = "en", messages, sourceMessages, format } = options;
 
@@ -171,7 +135,7 @@ export function exportCatalog(options: ExportCatalogOptions): string {
     for (const [key, value] of Object.entries(flat)) {
       const src = flatSource?.[key];
       if (src !== undefined) {
-        lines.push(`#. source: ${src.replaceAll("\n", " ")}`);
+        lines.push(`#. source: ${src.replaceAll(LINE_BREAK_RE, " ")}`);
       }
       lines.push(`msgid "${escapePo(key)}"`, `msgstr "${escapePo(value)}"`, "");
     }
@@ -268,36 +232,50 @@ function readXmlText(val: unknown): string | undefined {
   return undefined;
 }
 
-function parseXliff(content: string): {
-  locale?: string | undefined;
-  flat: Record<string, string>;
-} {
+function readXliffUnits(fileNode: Record<string, unknown>): Record<string, string> {
   const flat: Record<string, string> = {};
-  const parsedDoc: unknown = xliffParser.parse(content);
-  if (!isObj(parsedDoc) || !isObj(parsedDoc["xliff"])) return { flat };
-  const rawFile = parsedDoc["xliff"]["file"];
-  const fileNode = isArr(rawFile) ? rawFile[0] : rawFile;
-  if (!isObj(fileNode)) return { flat };
-
-  const rawLang = fileNode["@_target-language"];
-  const locale =
-    typeof rawLang === "string" && rawLang.length > 0 ? unescapeXmlEntities(rawLang) : undefined;
   const body = isObj(fileNode["body"]) ? fileNode["body"] : undefined;
   const units = isArr(body?.["trans-unit"]) ? body["trans-unit"] : [];
-
   for (const unit of units) {
     if (!isObj(unit)) continue;
     const rawId = unit["@_id"];
     const id = typeof rawId === "string" ? unescapeXmlEntities(rawId) : "";
     if (id.length === 0) continue;
-    const val = readXmlText(unit["target"]) ?? readXmlText(unit["source"]) ?? "";
-    flat[id] = val;
+    flat[id] = readXmlText(unit["target"]) ?? readXmlText(unit["source"]) ?? "";
   }
+  return flat;
+}
+
+function parseXliff(content: string): {
+  locale?: string | undefined;
+  flat: Record<string, string>;
+} {
+  const parsedDoc: unknown = xliffParser.parse(content);
+  if (!isObj(parsedDoc) || !isObj(parsedDoc["xliff"])) return { flat: {} };
+  const rawFile = parsedDoc["xliff"]["file"];
+  const fileNode = isArr(rawFile) ? rawFile[0] : rawFile;
+  if (!isObj(fileNode)) return { flat: {} };
+
+  const rawLang = fileNode["@_target-language"];
+  const locale =
+    typeof rawLang === "string" && rawLang.length > 0 ? unescapeXmlEntities(rawLang) : undefined;
+  const flat = readXliffUnits(fileNode);
 
   return { locale, flat };
 }
 
-/** Stateless import of a JSON, Gettext PO, or XLIFF 1.2 catalog back into JS objects. */
+/**
+ * Import a JSON, Gettext PO, or XLIFF 1.2 file back into a catalog object.
+ *
+ * @param content - File contents.
+ * @param format - Format of `content`.
+ * @param options - `unflatten: false` keeps dotted keys flat.
+ * @returns The locale (when the file declares one) and the messages.
+ * @example
+ * ```ts
+ * const { locale, messages } = importCatalog(await readFile("fr.po", "utf8"), "po");
+ * ```
+ */
 export function importCatalog(
   content: string,
   format: TmsFormat,
@@ -315,4 +293,20 @@ export function importCatalog(
     ...(parsed.locale === undefined ? {} : { locale: parsed.locale }),
     messages: unflatten ? unflattenMessages(parsed.flat) : sanitizeRecord(parsed.flat),
   };
+}
+
+/**
+ * Parse `raw` as JSON and require an object (a catalog).
+ *
+ * @param raw - File contents.
+ * @param label - File name for the error message.
+ * @returns The parsed object.
+ * @throws When `raw` is not JSON or not an object.
+ */
+export function parseJsonObject(raw: string, label: string): Record<string, unknown> {
+  const parsed: unknown = JSON.parse(raw);
+  if (!isObj(parsed)) {
+    throw new Error(`Expected JSON object in ${label}`);
+  }
+  return parsed;
 }

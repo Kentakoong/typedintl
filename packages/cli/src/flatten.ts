@@ -1,0 +1,138 @@
+import { isArr, isObj, isSafeKey, safeSet } from "@typedintl/shared";
+import type { CatalogLeaf } from "./catalog.js";
+import type { ParsedValueNode } from "./json-source-map.js";
+
+export interface MutableLocaleCatalog {
+  readonly locale: string;
+  readonly files: string[];
+  readonly leaves: Map<string, CatalogLeaf>;
+  readonly containers: Set<string>;
+  readonly listPaths: Set<string>;
+  readonly arrayMapPaths: Set<string>;
+  readonly mapPaths: Set<string>;
+}
+
+/** Where a flattened catalog tree is written: the source file and the catalog being built. */
+export interface FlattenContext {
+  readonly file: string;
+  readonly target: MutableLocaleCatalog;
+}
+
+function recordArrayContainer(
+  prefix: string,
+  items: readonly ParsedValueNode[],
+  target: MutableLocaleCatalog,
+): void {
+  if (prefix.length === 0) return;
+  target.containers.add(prefix);
+  if (items.every((item) => item.kind === "string")) target.listPaths.add(prefix);
+  if (items.length > 0 && items.every((item) => item.kind === "object")) {
+    target.arrayMapPaths.add(prefix);
+  }
+}
+
+function recordObjectContainer(
+  prefix: string,
+  entries: ReadonlyMap<string, ParsedValueNode>,
+  target: MutableLocaleCatalog,
+): void {
+  if (prefix.length === 0) return;
+  target.containers.add(prefix);
+  if (entries.size > 0 && [...entries.values()].every((child) => child.kind === "string")) {
+    target.mapPaths.add(prefix);
+  }
+}
+
+/** Flatten a parsed catalog tree into dotted-key leaves and container metadata. */
+export function flattenCatalogNode(
+  node: ParsedValueNode,
+  prefix: string,
+  context: FlattenContext,
+  inArray = false,
+): void {
+  const { file, target } = context;
+  if (node.kind === "string") {
+    if (prefix.length > 0) {
+      target.leaves.set(prefix, {
+        value: node.value,
+        file,
+        line: node.line,
+        column: node.column,
+        ...(inArray ? { isArrayItem: true } : {}),
+      });
+    }
+    return;
+  }
+
+  if (node.kind === "array") {
+    recordArrayContainer(prefix, node.value, target);
+    for (const [index, item] of node.value.entries()) {
+      const nextKey = prefix.length > 0 ? `${prefix}.${index}` : String(index);
+      flattenCatalogNode(item, nextKey, context, true);
+    }
+    return;
+  }
+
+  recordObjectContainer(prefix, node.value, target);
+  for (const [key, child] of node.value) {
+    const nextKey = prefix.length > 0 ? `${prefix}.${key}` : key;
+    flattenCatalogNode(child, nextKey, context, inArray);
+  }
+}
+
+/** Flatten a nested catalog object or array into dotted key-value string entries. */
+export function flattenMessages(
+  input: Record<string, unknown>,
+  prefix = "",
+  out: Record<string, string> = {},
+): Record<string, string> {
+  for (const [k, v] of Object.entries(input)) {
+    const key = prefix.length > 0 ? `${prefix}.${k}` : k;
+    if (typeof v === "string") {
+      out[key] = v;
+    } else if (isArr(v)) {
+      for (const [i, el] of v.entries()) {
+        const arrKey = `${key}.${i}`;
+        if (typeof el === "string") {
+          out[arrKey] = el;
+        } else if (isObj(el)) {
+          flattenMessages(el, arrKey, out);
+        }
+      }
+    } else if (isObj(v)) {
+      flattenMessages(v, key, out);
+    }
+  }
+  return out;
+}
+
+function finalizeUnflatten(node: Record<string, unknown>): Record<string, unknown> | unknown[] {
+  const keys = Object.keys(node);
+  const allIndices = keys.length > 0 && keys.every((k, i) => k === String(i));
+  if (allIndices) {
+    return keys.map((k) => {
+      const child = node[k];
+      return isObj(child) ? finalizeUnflatten(child) : child;
+    });
+  }
+  const out: Record<string, unknown> = {};
+  for (const k of keys) {
+    if (isSafeKey(k)) {
+      const child = node[k];
+      out[k] = isObj(child) ? finalizeUnflatten(child) : child;
+    }
+  }
+  return out;
+}
+
+/** Reconstruct a nested catalog object (and numeric arrays) from dotted keys safely. */
+export function unflattenMessages(flat: Record<string, string>): Record<string, unknown> {
+  const root: Record<string, unknown> = {};
+  for (const [fullKey, value] of Object.entries(flat)) {
+    const parts = fullKey.split(".");
+    if (parts.some((part) => !isSafeKey(part))) continue;
+    safeSet(root, parts, value);
+  }
+  const finalized = finalizeUnflatten(root);
+  return isObj(finalized) ? finalized : {};
+}
