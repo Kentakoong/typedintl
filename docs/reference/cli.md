@@ -1,6 +1,6 @@
 # CLI
 
-`@typedintl/cli` provides one binary, `typedintl`, with five commands:
+`@typedintl/cli` provides one binary, `typedintl`, with six commands:
 
 | Command             | Purpose                                                                                                    |
 | ------------------- | ---------------------------------------------------------------------------------------------------------- |
@@ -9,6 +9,7 @@
 | `typedintl migrate` | Convert i18next, next-intl or plain JSON catalogs to ICU, and optionally to `as const` TypeScript modules. |
 | `typedintl export`  | Export a JSON catalog to JSON, PO or XLIFF for translation management systems.                             |
 | `typedintl import`  | Import a translated PO, XLIFF or JSON file back into a JSON catalog.                                       |
+| `typedintl gen`     | Project an error registry to canonical JSON, or JSON to a typed TypeScript data module.                    |
 
 It is stateless: it reads files, prints diagnostics and exits. It needs Node.js 22.12 or newer and is ESM only. `typedintl` is a peer dependency: the CLI uses the copy installed in your project, so `compile` emits IR for the exact runtime you ship. Source code is analyzed with `oxc-parser`, so it does not need your TypeScript project to compile and it runs in parallel worker threads.
 
@@ -18,7 +19,7 @@ pnpm add -D @typedintl/cli
 pnpm exec typedintl check
 ```
 
-Global flags: `-v, --version` and `-h, --help`. Every command also accepts `-h, --help`.
+Global flags: `-v, --version`, `-h, --help` and `--allow-outside-root` (see [Trust and the project root](#trust-and-the-project-root)). Every command also accepts `-h, --help`.
 
 ## Exit codes
 
@@ -36,16 +37,16 @@ An unparsable catalog does not abort `check`: it is reported as an `invalid-cata
 typedintl check [options]
 ```
 
-| Option                  | Default                                        | Description                                                   |
-| ----------------------- | ---------------------------------------------- | ------------------------------------------------------------- |
-| `-c, --config <file>`   | `typedintl.config.json` or `.typedintlrc.json` | Config file.                                                  |
-| `-f, --format <format>` | `pretty`                                       | `pretty`, `json`, `github` (workflow annotations) or `sarif`. |
-| `--cwd <dir>`           | current directory                              | Project root.                                                 |
-| `--default-locale <l>`  | from config (`en`)                             | Override the default locale.                                  |
-| `--fail-on-warnings`    | off                                            | Exit 1 when warnings are reported.                            |
-| `--no-workers`          | off                                            | Scan files on the main thread.                                |
-| `--allow-empty`         | off                                            | Do not fail when no source files match `include`.             |
-| `--verbose`             | off                                            | Print debug lines to stderr (worker pool use, fallbacks).     |
+| Option                  | Default                                                 | Description                                                   |
+| ----------------------- | ------------------------------------------------------- | ------------------------------------------------------------- |
+| `-c, --config <file>`   | `typedintl.config.{ts,mts,json}` or `.typedintlrc.json` | Config file.                                                  |
+| `-f, --format <format>` | `pretty`                                                | `pretty`, `json`, `github` (workflow annotations) or `sarif`. |
+| `--cwd <dir>`           | current directory                                       | Project root.                                                 |
+| `--default-locale <l>`  | from config (`en`)                                      | Override the default locale.                                  |
+| `--fail-on-warnings`    | off                                                     | Exit 1 when warnings are reported.                            |
+| `--no-workers`          | off                                                     | Scan files on the main thread.                                |
+| `--allow-empty`         | off                                                     | Do not fail when no source files match `include`.             |
+| `--verbose`             | off                                                     | Print debug lines to stderr (worker pool use, fallbacks).     |
 
 **No files matched is a failure.** If the `include` patterns match nothing (a typo in a glob, a wrong `--cwd`), `check` exits 1 instead of passing silently, because nothing was checked. Pass `--allow-empty` for packages that legitimately have no source files, such as a catalogs-only package. The same condition is reported as the `no-files` rule.
 
@@ -53,21 +54,27 @@ typedintl check [options]
 
 Each rule has a default severity that you can override in `rules`.
 
-| Rule                  | Default | What it reports                                                                                                                                                                                                           |
-| --------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `missing-key`         | error   | A key in the default locale that another locale lacks.                                                                                                                                                                    |
-| `extra-key`           | warning | A key in another locale that the default locale does not have (an orphan).                                                                                                                                                |
-| `undefined-key`       | error   | Source code uses a key that the default locale catalog does not define.                                                                                                                                                   |
-| `unused-key`          | warning | A key in the default catalog that no source file references (and no dynamic prefix covers).                                                                                                                               |
-| `icu-syntax`          | error   | A message that is not valid ICU MessageFormat (when `syntax` is `icu`).                                                                                                                                                   |
-| `icu-parity`          | error   | A translation whose placeholders or tags differ from the default locale's message.                                                                                                                                        |
-| `plural-completeness` | warning | A `plural` or `selectordinal` (or i18next `_one`/`_other` key group) that lacks a CLDR category the locale needs, such as `many` for French. An error when `other` itself is missing. A `rules` override applies to both. |
-| `duplicate-value`     | warning | Two default-locale keys with the same text, at least `duplicateMinLength` characters long. Candidates to merge.                                                                                                           |
-| `missing-param`       | error   | A `t("key", { … })`, `t("key")` or `<T id="key" params={{ … }} />` call that omits a param the default-locale message uses. See below.                                                                                    |
-| `unknown-param`       | warning | Such a call passes a param the default-locale message does not use (often a typo).                                                                                                                                        |
-| `hardcoded-text`      | warning | Human-facing text written directly in JSX or UI props instead of a catalog.                                                                                                                                               |
-| `invalid-catalog`     | error   | A catalog file that cannot be parsed (invalid JSON or TypeScript). Its messages are skipped; the rest of the run continues. A UTF-8 BOM is accepted.                                                                      |
-| `no-files`            | warning | No source files matched `include`. (Also makes the exit code 1, unless `--allow-empty`.)                                                                                                                                  |
+| Rule                              | Default | What it reports                                                                                                                                                                                                           |
+| --------------------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `missing-key`                     | error   | A key in the default locale that another locale lacks.                                                                                                                                                                    |
+| `extra-key`                       | warning | A key in another locale that the default locale does not have (an orphan).                                                                                                                                                |
+| `undefined-key`                   | error   | Source code uses a key that the default locale catalog does not define.                                                                                                                                                   |
+| `unused-key`                      | warning | A key in the default catalog that no source file references (and no dynamic prefix covers).                                                                                                                               |
+| `icu-syntax`                      | error   | A message that is not valid ICU MessageFormat (when `syntax` is `icu`).                                                                                                                                                   |
+| `icu-parity`                      | error   | A translation whose placeholders or tags differ from the default locale's message.                                                                                                                                        |
+| `plural-completeness`             | warning | A `plural` or `selectordinal` (or i18next `_one`/`_other` key group) that lacks a CLDR category the locale needs, such as `many` for French. An error when `other` itself is missing. A `rules` override applies to both. |
+| `duplicate-value`                 | warning | Two default-locale keys with the same text, at least `duplicateMinLength` characters long. Candidates to merge.                                                                                                           |
+| `missing-param`                   | error   | A `t("key", { … })`, `t("key")` or `<T id="key" params={{ … }} />` call that omits a param the default-locale message uses. See below.                                                                                    |
+| `unknown-param`                   | warning | Such a call passes a param the default-locale message does not use (often a typo).                                                                                                                                        |
+| `hardcoded-text`                  | warning | Human-facing text written directly in JSX or UI props instead of a catalog.                                                                                                                                               |
+| `invalid-catalog`                 | error   | A catalog file that cannot be parsed (invalid JSON or TypeScript). Its messages are skipped; the rest of the run continues. A UTF-8 BOM is accepted.                                                                      |
+| `no-files`                        | warning | No source files matched `include`. (Also makes the exit code 1, unless `--allow-empty`.)                                                                                                                                  |
+| `error-message-missing`           | error   | With `errors.registry`: an error code (transport codes excepted) without `<namespace>.<code>.message` in a locale.                                                                                                        |
+| `error-message-orphan`            | warning | With `errors.registry`: a message under the error namespace for a code that is not in the registry.                                                                                                                       |
+| `error-param-undeclared`          | error   | With `errors.registry`: an error message uses a param its code does not declare.                                                                                                                                          |
+| `error-param-optional-in-message` | error   | With `errors.registry`: an error message uses an optional param.                                                                                                                                                          |
+| `error-enum-label-missing`        | error   | With `errors.registry`: a registry enum value without a label (`<namespace>.enums.<enum>.<value>`) in a locale.                                                                                                           |
+| `error-registry-invalid`          | error   | The configured `errors.registry` cannot be loaded or is invalid; the other error rules are skipped.                                                                                                                       |
 
 The scanner recognizes calls such as `t("key")`, `t(($) => $.a.b)`, `t.list`, `t.map`, `t.match`, `t.scope("ns")`, `msg("key")`, `useTranslations("ns")` and `getTranslations("ns")`, and the same forms on any object's `t` member: `intl.t("key")`, `i18n.t("key")`, `intl.t.scope("ns")("key")`, `intl.t.list("key")`. `t.scope`, `useTranslations` and `getTranslations` establish namespace scopes that prefix later keys. Simple aliases are followed: `const translate = intl.t`, `const nav = intl.t.scope("nav")` and destructuring (`const { t } = intl`, `const { t: tr } = useI18n()`). For your own wrappers, list them in `translationFunctions`, as names (`"translate"`) or member paths (`"i18n.translate"`). It also reads `<T id="key" />` with a literal `id`. Keys built at runtime cannot be resolved; cover those with `dynamicPrefixes`.
 
@@ -83,7 +90,26 @@ Calls whose params are a variable, contain a spread (`{ ...rest }`) or a compute
 
 ### Configuration
 
-Put a `typedintl.config.json` (or `.typedintlrc.json`) in the project root. All keys are optional:
+Put a `typedintl.config.ts` (or `.mts`), `typedintl.config.json` or `.typedintlrc.json` in the project root; the first one found in that order is used. All keys are optional.
+
+A `typedintl.config.ts` is the same file the app imports with `defineI18n({ config })` (see [`defineConfig`](typedintl.md#typedintlconfig)):
+
+```ts
+import { defineConfig } from "typedintl/config";
+
+export default defineConfig({
+  locales: ["en", "de"], // the first is the default unless defaultLocale is set
+  catalogs: "src/i18n/locales/{locale}/{namespace}.ts",
+  lazy: ["checkout"], // used by the app; ignored by the CLI
+  include: ["src/**/*.{ts,tsx}"],
+});
+```
+
+The CLI imports it with Node's built-in type stripping, so it needs Node.js 22.18 or newer and erasable TypeScript only (no `enum`, `namespace` or parameter properties). On older Node, the CLI exits with an error suggesting `typedintl.config.json`. In a JSON config, `defaultLocale` still defaults to `"en"`. (The runtime library and the CLI with a JSON config need only Node.js 22.12.)
+
+A TypeScript `errors.registry` module is loaded the same way, with the same limits: relative imports need their extension (`./codes.ts`, not `./codes`), and TypeScript cannot be imported from `node_modules`. The CLI says so when an import fails. Otherwise point `errors.registry` at a `.json` registry (`typedintl gen errors --lang json`).
+
+The JSON form:
 
 ```json
 {
@@ -108,25 +134,26 @@ Put a `typedintl.config.json` (or `.typedintlrc.json`) in the project root. All 
 }
 ```
 
-| Key                                      | Default                                        | Description                                                                                                                                                                                                     |
-| ---------------------------------------- | ---------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `defaultLocale`                          | `"en"`                                         | The reference locale. Other locales are compared against it.                                                                                                                                                    |
-| `locales`                                | discovered from catalog paths                  | Locales to expect. Add this to catch a locale whose catalog file is missing entirely.                                                                                                                           |
-| `catalogs`                               | `["locales/**/*.{json,ts,mts,js,mjs}"]`        | Glob patterns for catalogs, or a map `{ "en": "locales/en.json", "fr": ["a.json", "b.json"] }` from locale to files.                                                                                            |
-| `include`                                | `["src/**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}"]` | Source files to scan for key usage and hardcoded text.                                                                                                                                                          |
-| `exclude`                                | node_modules, dist, `.tsbuild`, `.d.ts`        | Globs to skip.                                                                                                                                                                                                  |
-| `syntax`                                 | `"icu"`                                        | `"icu"`, `"simple"` or `"i18next"`. Selects the message checks (ICU syntax and parity, or i18next plural suffixes).                                                                                             |
-| `dynamicPrefixes`                        | `[]`                                           | Key prefixes that are used dynamically. Keys under them are never reported unused.                                                                                                                              |
-| `ignoreUnused`                           | `[]`                                           | Keys that may stay unused: an exact key, a prefix ending in `.` or `*` (`legal.`, `emails.*`), or a glob.                                                                                                       |
-| `allowedStrings`                         | `[]`                                           | Texts exempt from `hardcoded-text`.                                                                                                                                                                             |
-| `ignoreComponents`                       | `["Code", "Pre", "Icon", "Svg"]`               | JSX elements whose text content is not UI copy.                                                                                                                                                                 |
-| `translationFunctions`                   | `[]`                                           | Extra functions called like `t`: identifiers (`"translate"`) or member paths (`"i18n.translate"`).                                                                                                              |
-| `duplicateSeverity`, `hardcodedSeverity` | `"warning"`                                    | `off`, `info`, `warning` or `error`.                                                                                                                                                                            |
-| `duplicateMinLength`                     | `4`                                            | Shortest value considered for duplicate detection.                                                                                                                                                              |
-| `failOnWarnings`                         | `false`                                        | Same as `--fail-on-warnings`.                                                                                                                                                                                   |
-| `workers`                                | `true`                                         | `true`, `false`, or a number of worker threads. Workers are used from 500 source files up (below that, starting threads costs more than it saves); the default pool is one thread per CPU minus one, at most 8. |
-| `compileOut`                             | `"src/i18n/icu.compiled.ts"`                   | Output of `typedintl compile` (`.ts`, `.mts`, `.cts`, `.js` or `.mjs`).                                                                                                                                         |
-| `rules`                                  | none                                           | Per-rule severity overrides, taking precedence over `duplicateSeverity` and `hardcodedSeverity`.                                                                                                                |
+| Key                                      | Default                                         | Description                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| ---------------------------------------- | ----------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `defaultLocale`                          | `"en"`                                          | The reference locale. Other locales are compared against it.                                                                                                                                                                                                                                                                                                                                                                                    |
+| `locales`                                | discovered from catalog paths                   | Locales to expect. Add this to catch a locale whose catalog file is missing entirely.                                                                                                                                                                                                                                                                                                                                                           |
+| `catalogs`                               | `["locales/**/*.{json,ts,mts,js,mjs}"]`         | A `{locale}/{namespace}` pattern (`"src/i18n/locales/{locale}/{namespace}.ts"`, `"locales/{locale}.json"`), glob patterns, or a map `{ "en": "locales/en.json", "fr": ["a.json", "b.json"] }` from locale to files. In a pattern, `{locale}` must come before `{namespace}`, and `index` files in the namespace position are excluded.                                                                                                          |
+| `errors`                                 | none                                            | Error contract: `{ "registry": "contract/errors.ts", "namespace": "errors" }`. `registry` is a `.json` registry or a module exporting a `defineErrors` registry (`.ts` is imported with type stripping). With it, keys of the `namespace` section (default `"errors"`) are matched against the registry instead of the source, and the `error-*` rules run. See [Checking catalogs in CI](../guides/error-contract.md#checking-catalogs-in-ci). |
+| `include`                                | `["src/**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}"]`  | Source files to scan for key usage and hardcoded text.                                                                                                                                                                                                                                                                                                                                                                                          |
+| `exclude`                                | node_modules, dist, `.tsbuild`, `.d.ts`         | Globs to skip.                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| `syntax`                                 | `"icu"` (`"simple"` in a `typedintl.config.ts`) | `"icu"`, `"simple"` or `"i18next"`. Selects the message checks (ICU syntax and parity, or i18next plural suffixes). A TypeScript config without `syntax` is checked as `"simple"`, the syntax `defineI18n` uses without an adapter.                                                                                                                                                                                                             |
+| `dynamicPrefixes`                        | `[]`                                            | Key prefixes that are used dynamically. Keys under them are never reported unused.                                                                                                                                                                                                                                                                                                                                                              |
+| `ignoreUnused`                           | `[]`                                            | Keys that may stay unused: an exact key, a prefix ending in `.` or `*` (`legal.`, `emails.*`), or a glob.                                                                                                                                                                                                                                                                                                                                       |
+| `allowedStrings`                         | `[]`                                            | Texts exempt from `hardcoded-text`.                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `ignoreComponents`                       | `["Code", "Pre", "Icon", "Svg"]`                | JSX elements whose text content is not UI copy.                                                                                                                                                                                                                                                                                                                                                                                                 |
+| `translationFunctions`                   | `[]`                                            | Extra functions called like `t`: identifiers (`"translate"`) or member paths (`"i18n.translate"`).                                                                                                                                                                                                                                                                                                                                              |
+| `duplicateSeverity`, `hardcodedSeverity` | `"warning"`                                     | `off`, `info`, `warning` or `error`.                                                                                                                                                                                                                                                                                                                                                                                                            |
+| `duplicateMinLength`                     | `4`                                             | Shortest value considered for duplicate detection.                                                                                                                                                                                                                                                                                                                                                                                              |
+| `failOnWarnings`                         | `false`                                         | Same as `--fail-on-warnings`.                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| `workers`                                | `true`                                          | `true`, `false`, or a number of worker threads. Workers are used from 500 source files up (below that, starting threads costs more than it saves); the default pool is one thread per CPU minus one, at most 8.                                                                                                                                                                                                                                 |
+| `compileOut`                             | `"src/i18n/icu.compiled.ts"`                    | Output of `typedintl compile` (`.ts`, `.mts`, `.cts`, `.js` or `.mjs`).                                                                                                                                                                                                                                                                                                                                                                         |
+| `rules`                                  | none                                            | Per-rule severity overrides, taking precedence over `duplicateSeverity` and `hardcodedSeverity`.                                                                                                                                                                                                                                                                                                                                                |
 
 The file is validated (a UTF-8 BOM is accepted). An unknown severity, a wrong type or a JSON syntax error exits with code 2 and prints one line per problem:
 
@@ -136,7 +163,13 @@ The file is validated (a UTF-8 BOM is accepted). An unknown severity, a wrong ty
 
 Source discovery follows symlinked files and directories as long as their target stays inside the project root (symlinks pointing outside it are skipped with a warning). `node_modules`, `.git` and framework caches (`.next`, `.turbo`, `.svelte-kit`, …) are skipped at any depth; `dist`, `build`, `out` and `coverage` only directly under the project root, so `src/**/build` is still scanned.
 
-How locales and namespaces are inferred from paths: with `locales/en.json` the locale is `en`; with `locales/en/common.json` the locale is `en` and the file contributes the namespace `common` (so its keys become `common.*`); an `index` file contributes no namespace. When `locales` is configured, any path segment that equals a configured locale is used. The map form of `catalogs` (`{ "en": "src/features/*/en.json" }`) assigns files to locales explicitly and adds no namespace. TypeScript catalogs are read statically from one file (the `default` export, else the first exported `const`; imports are not followed). See [Organizing translations](../guides/organizing-translations.md#file-layouts) for the recommended layouts.
+How locales and namespaces are inferred from paths: with `locales/en.json` the locale is `en`; with `locales/en/common.json` the locale is `en` and the file contributes the namespace `common` (so its keys become `common.*`); an `index` file contributes no namespace. When `locales` is configured, any path segment that equals a configured locale is used. The map form of `catalogs` (`{ "en": "src/features/*/en.json" }`) assigns files to locales explicitly and adds no namespace. TypeScript catalogs are read statically from one file (the `default` export, else the first exported `const`; imports are not followed). `as const`, `satisfies`, parentheses, spreads of local objects, `composeCatalogs(...)`, `variableList(...)` and `errorMessages(registry)({...})` are unwrapped. See [Organizing translations](../guides/organizing-translations.md#file-layouts) for the recommended layouts.
+
+### Trust and the project root
+
+`typedintl check` and `typedintl compile` (and `gen errors` with a module registry) **import and run code from the project**: `typedintl.config.ts` and the `errors.registry` module. Treat running them like running `npm test`: do not run the CLI on an untrusted checkout in an environment holding secrets (CI tokens, cloud credentials), for example in a workflow triggered by pull requests from forks.
+
+The config and the registry must resolve, through symlinks, inside the workspace root: the nearest ancestor of the project (`--cwd`, default the current directory) with a `pnpm-workspace.yaml`, a `package.json` declaring `workspaces`, or a `.git` directory or file. Outside any workspace, the boundary is the project root. So a registry in a sibling monorepo package (`../api-contract/src/errors.ts`) loads, while a path that leaves the repository, even in a JSON config or through a symlink, is refused before anything is imported. Pass `--allow-outside-root` to load such a file anyway. Modules those files import are not checked.
 
 ### Output formats
 
@@ -153,12 +186,12 @@ typedintl compile [--out <file>] [--check] [options]
 
 Parses every ICU message in the configured catalogs (all locales, same `catalogs` config as `check`) once and writes a module exporting `compiled`, the map from template to the evaluator's IR. Pass it to `createICURuntimeSyntax` from `typedintl/syntax/icu/runtime`, which formats without the ICU parser (about 8.4 KB gzip smaller). See [Precompiling ICU messages](../guides/message-syntax.md#precompiling-icu-messages).
 
-| Option                | Default                                        | Description                                                                             |
-| --------------------- | ---------------------------------------------- | --------------------------------------------------------------------------------------- |
-| `-c, --config <file>` | `typedintl.config.json` or `.typedintlrc.json` | Config file. `syntax` must be `icu`.                                                    |
-| `-o, --out <file>`    | `compileOut` (`src/i18n/icu.compiled.ts`)      | Output module. `.ts`/`.mts`/`.cts` is typed; `.js`/`.mjs` also gets a `.d.ts`/`.d.mts`. |
-| `--check`             | off                                            | Write nothing; exit 1 when the output is missing or differs from a fresh compile.       |
-| `--cwd <dir>`         | current directory                              | Project root.                                                                           |
+| Option                | Default                                                 | Description                                                                             |
+| --------------------- | ------------------------------------------------------- | --------------------------------------------------------------------------------------- |
+| `-c, --config <file>` | `typedintl.config.{ts,mts,json}` or `.typedintlrc.json` | Config file. `syntax` must be `icu`.                                                    |
+| `-o, --out <file>`    | `compileOut` (`src/i18n/icu.compiled.ts`)               | Output module. `.ts`/`.mts`/`.cts` is typed; `.js`/`.mjs` also gets a `.d.ts`/`.d.mts`. |
+| `--check`             | off                                                     | Write nothing; exit 1 when the output is missing or differs from a fresh compile.       |
+| `--cwd <dir>`         | current directory                                       | Project root.                                                                           |
 
 Only templates that need parsing are stored (plain strings are formatted without an IR), each once, sorted, so the output is deterministic and diffs cleanly. Invalid ICU makes the command print `file:line:col` errors, write nothing and exit 1. The output starts with a "Generated by" header: commit it (or generate it before building), and exclude it from your formatter, since `--check` compares the content (ignoring CRLF/LF line endings and trailing newlines, so Git `autocrlf` checkouts pass). `--check` reports a missing output as "missing" and a different one as "stale".
 
@@ -213,6 +246,32 @@ typedintl import --format po --in fr.po --out locales/fr.json
 | `--out <file>` | stdout   | Write to a file.                                          |
 
 The workflow around these two commands is described in [Working with translators](../guides/organizing-translations.md#working-with-translators). PO output is escaped (a newline in a message cannot start a new PO entry), and XLIFF is built and parsed with a real XML library.
+
+## `typedintl gen errors`
+
+```bash
+typedintl gen errors --lang <ts|json> --registry <file> [--out <file>] [--public] [options]
+```
+
+Projects an [error registry](../guides/error-contract.md) (schema `typedintl/errors-registry@1`). The registry is validated first; on issues the command prints one `<file>: <path>: <problem>` line per issue, writes nothing and exits 1.
+
+- `--lang json` writes the canonical projection (sorted keys, defaults filled in, transport codes included), for other repositories and languages, or to serve at `/.well-known/errors.registry.json`.
+- `--lang ts` turns a JSON registry into `export const apiErrors = defineErrors({ ... } as const)`, a data module with literal types, for projects where another language owns the registry. It contains no switches or per-code functions.
+
+| Option              | Default                   | Description                                                                                       |
+| ------------------- | ------------------------- | ------------------------------------------------------------------------------------------------- |
+| `--lang <lang>`     | required                  | `ts` or `json`.                                                                                   |
+| `--registry <file>` | required                  | A `.json` registry, or a module (`.ts`, `.mts`, `.js`, `.mjs`) exporting one from `defineErrors`. |
+| `--out <file>`      | stdout                    | Write to a file.                                                                                  |
+| `--public`          | off                       | Strip descriptions, owners, extensions and codes marked `"visibility": "internal"`.               |
+| `--name <id>`       | `apiErrors`               | Name of the generated constant (`--lang ts`).                                                     |
+| `--export <name>`   | the first registry export | Export to read from a module registry.                                                            |
+| `--cwd <dir>`       | current directory         | Project root.                                                                                     |
+
+```bash
+typedintl gen errors --lang json --public --registry src/contract/errors.ts --out public/errors.registry.json
+typedintl gen errors --lang ts --registry errors.registry.json --out src/errors.registry.ts
+```
 
 ## Programmatic use
 

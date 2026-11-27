@@ -41,49 +41,39 @@ pnpm add -D @typedintl/cli
 
 ## Quick example
 
-```ts
-import { createIntl, type LocaleShape } from "typedintl";
-import { icuSyntax } from "typedintl/syntax/icu";
-
-const en = {
-  greeting: "Hello, {name}!",
-  inbox: "{count, plural, =0 {No messages} one {# message} other {# messages}}",
-} as const;
-const fr: LocaleShape<typeof en> = {
-  greeting: "Bonjour, {name} !",
-  inbox: "{count, plural, =0 {Aucun message} one {# message} other {# messages}}",
-};
-
-const intl = createIntl({ defaultLocale: "en", locales: { en, fr }, syntax: icuSyntax });
-
-intl.t("greeting", { name: "Ada" }); // "Hello, Ada!"
-intl.t("inbox", { count: 3 }); // "3 messages"
-// @ts-expect-error count must be a number
-intl.t("inbox", { count: "3" });
-
-await intl.setLocale("fr");
-intl.t("inbox", { count: 1 }); // "1 message"
+<!-- prettier-ignore -->
+```tsx
+// i18n.ts
+import { defineI18n } from "typedintl/providers/react";
+export const { IntlProvider, useTranslations, useLocale } = defineI18n({
+  messages: { hello: "Hello, {name}!" }, // default locale "en", built-in simple syntax
+  load: { de: { hello: "Hallo, {name}!" } },
+});
+// App.tsx
+import { IntlProvider, useTranslations } from "./i18n";
+function Hello() { const t = useTranslations(); return <p>{t("hello", { name: "Ada" })}</p>; }
+export const App = () => <IntlProvider><Hello /></IntlProvider>;
 ```
 
-Two rules make the types work: write the default catalog with `as const`, and type every other locale with `LocaleShape<typeof en>` so a missing or extra key is a compile error. See [Getting started](https://github.com/Kentakoong/typedintl/blob/main/docs/getting-started.md) and the [FAQ](https://github.com/Kentakoong/typedintl/blob/main/docs/faq.md#why-do-i-have-to-write-as-const).
+That is the whole setup: `t("hello")` without `name` is a compile error, and so is a misspelled key. Add a `typedintl.config.ts` for more locales (the CLI reads it too), `syntax: icuSyntax` for ICU plurals, and `errors: bindErrors(apiErrors)` for a typed error contract shared by your server and client. See [Getting started](https://github.com/Kentakoong/typedintl/blob/main/docs/getting-started.md), the [error contract guide](https://github.com/Kentakoong/typedintl/blob/main/docs/guides/error-contract.md) and the [examples](https://github.com/Kentakoong/typedintl/blob/main/examples), and the [FAQ](https://github.com/Kentakoong/typedintl/blob/main/docs/faq.md#why-do-i-have-to-write-as-const).
 
 ## Subpath exports
 
 Sizes are minified plus gzip, measured by `pnpm check:sizes` on the built output, and enforced as budgets in CI. A dash means the entry is not part of the size budget.
 
-| Import                         | What it gives you                                                                                              | Gzip                         |
-| ------------------------------ | -------------------------------------------------------------------------------------------------------------- | ---------------------------- |
-| `typedintl`                    | `createIntl` (2.8 KB alone), `createTestIntl`, `msg`, `composeCatalogs`, `variableList`, `simpleSyntax`, types | 3.0 KB                       |
-| `typedintl/intl`               | Locale-bound formatters (numbers, dates, relative time, lists, collation, graphemes)                           | 2.0 KB                       |
-| `typedintl/server`             | `detectLocale`, `createLocaleMiddleware`, `runWithLocale`, `Vary` and cookie helpers                           | 3.4 KB                       |
-| `typedintl/seo`                | `defineLocalizedRoutes`, `getSeoMetadata`, `getSitemapEntries`, `getLocaleInfo`                                | 2.8 KB                       |
-| `typedintl/syntax/icu`         | `icuSyntax`, `createICUSyntax`, `parseICU`                                                                     | 11.2 KB                      |
-| `typedintl/syntax/icu/runtime` | `createICURuntimeSyntax` for messages precompiled by `typedintl compile` (no ICU parser)                       | 2.9 KB                       |
-| `typedintl/syntax/i18next`     | `i18nextSyntax`                                                                                                | 0.6 KB                       |
-| `typedintl/providers/react`    | `createReactIntl`, `IntlProvider`, `useTranslations`, `useLocale`, `T`, `useNow`                               | 1.2 KB                       |
-| `typedintl/providers/next`     | `createNextIntl`, localized `Link` and navigation (server and client entries)                                  | 6.7 KB client, 6.3 KB server |
-| `typedintl/errors`             | `createErrorResolver` and the five wire adapters (2.4 KB with one adapter)                                     | 2.4 KB                       |
-| `typedintl/forms`              | Error maps and helpers for Zod, Valibot, TanStack Form, React Hook Form, Conform (core helpers)                | 1.8 KB                       |
+| Import                         | What it gives you                                                                                                                                                        | Gzip                         |
+| ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------- |
+| `typedintl`                    | `defineI18n` (5.6 KB with `glob`), `createIntl` (2.8 KB alone), `createTestIntl`, `msg`, `composeCatalogs`, `simpleSyntax`, types                                        | 5.8 KB                       |
+| `typedintl/intl`               | Locale-bound formatters (numbers, dates, relative time, lists, collation, graphemes)                                                                                     | 2.0 KB                       |
+| `typedintl/server`             | `detectLocale`, `createLocaleMiddleware`, `runWithLocale`, `Vary` and cookie helpers                                                                                     | 3.4 KB                       |
+| `typedintl/seo`                | `defineLocalizedRoutes`, `getSeoMetadata`, `getSitemapEntries`, `getLocaleInfo`                                                                                          | 2.8 KB                       |
+| `typedintl/syntax/icu`         | `icuSyntax`, `createICUSyntax`, `parseICU`                                                                                                                               | 11.2 KB                      |
+| `typedintl/syntax/icu/runtime` | `createICURuntimeSyntax` for messages precompiled by `typedintl compile` (no ICU parser)                                                                                 | 2.9 KB                       |
+| `typedintl/syntax/i18next`     | `i18nextSyntax`                                                                                                                                                          | 0.6 KB                       |
+| `typedintl/providers/react`    | `createReactIntl`, `IntlProvider`, `useTranslations`, `useLocale`, `T`, `useNow`                                                                                         | 1.2 KB                       |
+| `typedintl/providers/next`     | `createNextIntl`, localized `Link` and navigation (server and client entries)                                                                                            | 6.7 KB client, 6.3 KB server |
+| `typedintl/errors`             | Error contract: `defineErrors` (1.3 KB), `createProblems` (4.5 KB with the contract), `createErrorClient` (5.9 KB); `createErrorResolver` with one wire adapter (2.4 KB) | 1.3 to 5.9 KB                |
+| `typedintl/forms`              | Error maps and helpers for Zod, Valibot, TanStack Form, React Hook Form, Conform (core helpers)                                                                          | 1.8 KB                       |
 
 `typedintl/providers/next` resolves to a server build under the `react-server` export condition and to a client build everywhere else. Both return the same shape, so one shared `i18n.ts` works in both module graphs.
 
@@ -91,7 +81,7 @@ Sizes are minified plus gzip, measured by `pnpm check:sizes` on the built output
 
 Start with [Getting started](https://github.com/Kentakoong/typedintl/blob/main/docs/getting-started.md). The full index is [docs/README.md](https://github.com/Kentakoong/typedintl/blob/main/docs/README.md).
 
-- **Guides:** [Organizing translations](https://github.com/Kentakoong/typedintl/blob/main/docs/guides/organizing-translations.md), [Message syntax](https://github.com/Kentakoong/typedintl/blob/main/docs/guides/message-syntax.md), [Type safety](https://github.com/Kentakoong/typedintl/blob/main/docs/guides/type-safety.md), [Formatting](https://github.com/Kentakoong/typedintl/blob/main/docs/guides/formatting.md), [Locale detection and routing](https://github.com/Kentakoong/typedintl/blob/main/docs/guides/locale-detection-and-routing.md), [Testing](https://github.com/Kentakoong/typedintl/blob/main/docs/guides/testing.md)
+- **Guides:** [Organizing translations](https://github.com/Kentakoong/typedintl/blob/main/docs/guides/organizing-translations.md), [Message syntax](https://github.com/Kentakoong/typedintl/blob/main/docs/guides/message-syntax.md), [Type safety](https://github.com/Kentakoong/typedintl/blob/main/docs/guides/type-safety.md), [Formatting](https://github.com/Kentakoong/typedintl/blob/main/docs/guides/formatting.md), [Locale detection and routing](https://github.com/Kentakoong/typedintl/blob/main/docs/guides/locale-detection-and-routing.md), [Testing](https://github.com/Kentakoong/typedintl/blob/main/docs/guides/testing.md), [Error contract](https://github.com/Kentakoong/typedintl/blob/main/docs/guides/error-contract.md)
 - **Integrations:** [React](https://github.com/Kentakoong/typedintl/blob/main/docs/integrations/react.md), [React with Vite](https://github.com/Kentakoong/typedintl/blob/main/docs/integrations/react-vite.md), [Next.js](https://github.com/Kentakoong/typedintl/blob/main/docs/integrations/nextjs.md), [TanStack Start](https://github.com/Kentakoong/typedintl/blob/main/docs/integrations/tanstack-start.md), [Node servers](https://github.com/Kentakoong/typedintl/blob/main/docs/integrations/node-servers.md), [Forms](https://github.com/Kentakoong/typedintl/blob/main/docs/integrations/forms.md), [API errors](https://github.com/Kentakoong/typedintl/blob/main/docs/integrations/api-errors.md)
 - **Reference:** [Core](https://github.com/Kentakoong/typedintl/blob/main/docs/reference/typedintl.md), [Formatters](https://github.com/Kentakoong/typedintl/blob/main/docs/reference/intl.md), [Server](https://github.com/Kentakoong/typedintl/blob/main/docs/reference/server.md), [SEO](https://github.com/Kentakoong/typedintl/blob/main/docs/reference/seo.md), [Syntaxes](https://github.com/Kentakoong/typedintl/blob/main/docs/reference/syntax.md), [React](https://github.com/Kentakoong/typedintl/blob/main/docs/reference/react.md), [Next.js](https://github.com/Kentakoong/typedintl/blob/main/docs/reference/next.md), [Errors](https://github.com/Kentakoong/typedintl/blob/main/docs/reference/errors.md), [Forms](https://github.com/Kentakoong/typedintl/blob/main/docs/reference/forms.md), [CLI](https://github.com/Kentakoong/typedintl/blob/main/docs/reference/cli.md)
 - **Tooling:** [CI](https://github.com/Kentakoong/typedintl/blob/main/docs/tooling/ci.md) and the [GitHub Action](https://github.com/Kentakoong/typedintl-action)

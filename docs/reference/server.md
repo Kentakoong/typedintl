@@ -164,6 +164,33 @@ createVaryHeader(); // "Accept-Language, Cookie"
 createVaryHeader({ existing: "Origin", cookie: false, extra: ["X-Region"] }); // "Origin, Accept-Language, X-Region"
 ```
 
+## `typedintl/server/hono`
+
+`i18nMiddleware(i18n, options?)` is the Hono equivalent of `createLocaleMiddleware` for a `defineI18n()` result. It detects the locale (`?lang=`, then the `locale` cookie, then `Accept-Language`, then the default), sets `c.var.locale`, `c.var.intl` (`await i18n.preload(locale)`: the cached `forLocale(locale)` with its catalog loaded) and `c.var.t`, runs the rest of the request inside `runWithLocale`, and adds `Vary`, `Content-Language` and, for an explicit `?lang=` choice, a `Set-Cookie`. The headers are added even when a handler (or a throwing `app.notFound`) throws: Hono copies them onto the response `app.onError` returns.
+
+```ts
+import { Hono } from "hono";
+import { i18nMiddleware, type I18nEnv } from "typedintl/server/hono";
+import { i18n } from "./i18n.ts";
+
+const app = new Hono<I18nEnv<typeof i18n>>();
+app.use(i18nMiddleware(i18n));
+app.get("/hello", (c) => c.text(c.var.t("hello", { name: "Ada" })));
+```
+
+| Option       | Default                                | Description                                                                                                    |
+| ------------ | -------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
+| `queryParam` | `"lang"`                               | Query parameter carrying an explicit choice; `false` ignores the query.                                        |
+| `cookie`     | `{ name: "locale", maxAge: 31536000 }` | Cookie name or [`SetLocaleCookieOptions`](#createlocalemiddlewareconfig); `false` neither reads nor writes it. |
+| `path`       | `false`                                | Also detect from the first path segment.                                                                       |
+| `vary`       | `true`                                 | Add `Vary: Accept-Language, Cookie`.                                                                           |
+
+Hono is not a dependency: the middleware is typed against the part of Hono's `Context` it uses, which Hono's `Context` matches when the app is typed with `I18nEnv<typeof i18n>`.
+
+## `matchLocale(preferred, locales, defaultLocale)`
+
+Negotiates a list of preferred tags (best first, such as `navigator.languages`) with the same rules as `Accept-Language` detection, and returns the best supported locale or `undefined`. `defineI18n().ready()` uses it in the browser.
+
 ## Related
 
 - [`typedintl/seo`](seo.md): localized routes, `hreflang` and sitemaps

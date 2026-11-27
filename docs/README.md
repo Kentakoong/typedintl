@@ -16,6 +16,7 @@ New here? Read [Getting started](getting-started.md), then the guide for the thi
 - [Formatting](guides/formatting.md): dates, numbers, currency, relative time, lists, plurals per locale and rich text
 - [Locale detection and routing](guides/locale-detection-and-routing.md): detecting the locale, cookies and `Vary`, localized routes, `hreflang`, sitemaps
 - [Testing](guides/testing.md): `createTestIntl`, components with providers, missing-key assertions, snapshots, the CLI in CI
+- [Error contract](guides/error-contract.md): one typed registry of API error codes for the server (`createProblems`, RFC 9457) and the client (`createErrorClient`, `useErrorClient`), with messages checked at definition time
 
 ## Integrations
 
@@ -36,18 +37,34 @@ Libraries and protocols:
 
 One page per entry point: signatures, option tables with defaults and short examples.
 
-| Import                                                   | Page                                                                                                          |
-| -------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
-| `typedintl`                                              | [Core](reference/typedintl.md): `createIntl`, `IntlInstance`, `t`, `msg`, `composeCatalogs`, `createTestIntl` |
-| `typedintl/intl`                                         | [Formatters](reference/intl.md)                                                                               |
-| `typedintl/server`                                       | [Server](reference/server.md): locale detection, request scope, `Vary`                                        |
-| `typedintl/seo`                                          | [SEO](reference/seo.md): localized routes, `hreflang`, sitemaps, `lang` and `dir`                             |
-| `typedintl/syntax/icu`, `.../icu/runtime`, `.../i18next` | [Syntaxes](reference/syntax.md)                                                                               |
-| `typedintl/providers/react`                              | [React](reference/react.md)                                                                                   |
-| `typedintl/providers/next`                               | [Next.js](reference/next.md): client and server entries                                                       |
-| `typedintl/errors`                                       | [Errors](reference/errors.md)                                                                                 |
-| `typedintl/forms`                                        | [Forms](reference/forms.md)                                                                                   |
-| `@typedintl/cli`                                         | [CLI](reference/cli.md): commands, flags, config schema, rules, exit codes                                    |
+| Import                                                   | Page                                                                                                             |
+| -------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| `typedintl`                                              | [Core](reference/typedintl.md): `defineI18n`, `glob`, `createIntl`, `IntlInstance`, `t`, `msg`, `createTestIntl` |
+| `typedintl/config`                                       | [Core](reference/typedintl.md#typedintlconfig): `defineConfig` for `typedintl.config.ts`                         |
+| `typedintl/intl`                                         | [Formatters](reference/intl.md)                                                                                  |
+| `typedintl/server`                                       | [Server](reference/server.md): locale detection, request scope, `Vary`                                           |
+| `typedintl/server/hono`                                  | [Server](reference/server.md#typedintlserverhono): Hono `i18nMiddleware`                                         |
+| `typedintl/seo`                                          | [SEO](reference/seo.md): localized routes, `hreflang`, sitemaps, `lang` and `dir`                                |
+| `typedintl/syntax/icu`, `.../icu/runtime`, `.../i18next` | [Syntaxes](reference/syntax.md)                                                                                  |
+| `typedintl/providers/react`                              | [React](reference/react.md)                                                                                      |
+| `typedintl/providers/tanstack-start`                     | [React](reference/react.md#tanstack-start): `localeMiddleware`                                                   |
+| `typedintl/providers/next`                               | [Next.js](reference/next.md): client and server entries                                                          |
+| `typedintl/next`                                         | [Next.js](reference/next.md#createproxyi18n-options): `createProxy`                                              |
+| `typedintl/errors`                                       | [Errors](reference/errors.md)                                                                                    |
+| `typedintl/forms`                                        | [Forms](reference/forms.md)                                                                                      |
+| `@typedintl/cli`                                         | [CLI](reference/cli.md): commands, flags, config schema, rules, exit codes                                       |
+
+### Framework presets
+
+Each preset takes the `defineI18n()` result. These are the canonical imports; there are no aliases.
+
+| Framework      | Import                               | What it adds                                                                                                        |
+| -------------- | ------------------------------------ | ------------------------------------------------------------------------------------------------------------------- |
+| Hono           | `typedintl/server/hono`              | `i18nMiddleware(i18n)` (locale per request, `Vary`, `Content-Language`) and `problemHandler(problems)`.             |
+| Next.js        | `typedintl/providers/next`           | `createNextIntl(i18n, options)`: server and client builds, `Link`, routes, `getErrorClient` / `useErrorClient`.     |
+| Next.js proxy  | `typedintl/next`                     | `createProxy(i18n, { routes })` for `proxy.ts`. A separate entry so the proxy bundle has no React or `next/*` code. |
+| TanStack Start | `typedintl/providers/tanstack-start` | `localeMiddleware(i18n)` for `start.ts`.                                                                            |
+| React (SPA)    | `typedintl/providers/react`          | `defineI18n` with bound hooks and `useErrorClient`.                                                                 |
 
 ## Tooling
 
