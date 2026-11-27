@@ -1,8 +1,8 @@
 # Node servers (Hono, Express, Fastify)
 
-Localized JSON APIs and emails on Node: locale detection middleware, a per-request `runWithLocale` scope, `Vary` and `Set-Cookie` handling, RFC 9457 problem details in the request locale, and text rendered with `t()`.
+Localized JSON APIs and emails on Node: locale detection middleware, a per-request `runWithLocale` scope, `Vary` and `Set-Cookie` handling, typed RFC 9457 problem details shared with the frontend and localized in the request locale, and text rendered with `t()`.
 
-The code below is copied from [`examples/node-hono`](../../examples/node-hono), which is the source of truth: it is type-checked, passes `typedintl check`, and has a test suite. Run it with `pnpm --filter @typedintl-examples/node-hono dev` and test it with `pnpm --filter @typedintl-examples/node-hono test`.
+The code below is copied from [`examples/node-hono`](../../examples/node-hono), which is the source of truth: it is type-checked, passes `typedintl check`, and has a test suite. The whole i18n setup is `typedintl.config.ts` and `src/i18n.ts`. Run it with `pnpm --filter @typedintl-examples/node-hono dev` and test it with `pnpm --filter @typedintl-examples/node-hono test`.
 
 ## Prerequisites
 
@@ -12,298 +12,241 @@ The code below is copied from [`examples/node-hono`](../../examples/node-hono), 
 ## File layout
 
 ```text
+typedintl.config.ts         locales, syntax, catalog pattern (the CLI reads it too)
 src/
   server.ts                 starts the Node server
-  app.ts                    routes
-  middleware/locale.ts      locale middleware (the Hono version of createLocaleMiddleware)
-  problem.ts                RFC 9457 problem responses in the request locale
+  app.ts                    routes, i18nMiddleware, problemHandler
+  i18n.ts                   defineI18n + createProblems: the whole setup
   emails.ts                 text rendering with t()
-  i18n/
-    catalogs.ts             catalogs of every locale, checked with LocaleShape
-    index.ts                createRequestIntl(), createRequestErrorResolver()
-    locales/<locale>/<namespace>.ts
+  locales/<locale>/{index.ts,<namespace>.ts}
 test/app.test.ts            node:test against app.request()
 ```
 
-**Why `.ts` catalogs, one file per namespace.** `as const` gives typed keys and ICU parameters in handlers. `common`, `errors` and `fields` are shared; `emails` is its own namespace because translators handle it separately. A server has no bundle-size pressure, so every locale is inline and checked at compile time.
+The error contract (`apiErrors`) lives in a package shared with the frontend, [`examples/api-contract`](../../examples/api-contract), which `examples/react-vite` also imports. See the [error contract guide](../guides/error-contract.md).
 
-## 1. Catalogs
+**Why `.ts` catalogs, one file per namespace.** `as const` gives typed keys and ICU parameters in handlers. `common` and `errors` are shared; `emails` is its own namespace because translators handle it separately. A server has no bundle-size pressure, so every locale is inline and checked at compile time.
 
-```ts title="src/i18n/locales/en/errors.ts"
-// Every API error the server can return. `createErrorResolver` looks messages up under
-// `errors.`: `validation.<code>` for field errors, `http.<status>`, then `unknown`.
-export const errors = {
-  unknown: "Something went wrong.",
-  http: {
-    "404": "We could not find what you were looking for.",
-    "500": "Our server had a problem.",
-  },
-  validation: {
-    failed: "Some fields are invalid.",
-    invalid_format: "{field} is not in a valid format.",
-    too_small: "{field} must be at least {minimum} characters.",
-    invalid_type: "{field} is required.",
-  },
-} as const;
-```
+## 1. Config and catalogs
 
-```ts title="src/i18n/locales/de/errors.ts"
-import type { LocaleShape } from "typedintl";
-import type { errors as enErrors } from "../en/errors.ts";
+```ts title="typedintl.config.ts"
+import { defineConfig } from "typedintl/config";
 
-export const errors: LocaleShape<typeof enErrors> = {
-  unknown: "Etwas ist schiefgelaufen.",
-  http: {
-    "404": "Wir haben nicht gefunden, wonach du gesucht hast.",
-    "500": "Unser Server hatte ein Problem.",
-  },
-  validation: {
-    failed: "Einige Felder sind ungültig.",
-    invalid_format: "{field} hat ein ungültiges Format.",
-    too_small: "{field} muss mindestens {minimum} Zeichen lang sein.",
-    invalid_type: "{field} ist erforderlich.",
-  },
-};
-```
-
-```ts title="src/i18n/catalogs.ts"
-import type { LocaleShape } from "typedintl";
-import { common as deCommon } from "./locales/de/common.ts";
-import { emails as deEmails } from "./locales/de/emails.ts";
-import { errors as deErrors } from "./locales/de/errors.ts";
-import { fields as deFields } from "./locales/de/fields.ts";
-import { common as enCommon } from "./locales/en/common.ts";
-import { emails as enEmails } from "./locales/en/emails.ts";
-import { errors as enErrors } from "./locales/en/errors.ts";
-import { fields as enFields } from "./locales/en/fields.ts";
-
-export const en = {
-  common: enCommon,
-  errors: enErrors,
-  fields: enFields,
-  emails: enEmails,
-} as const;
-
-/** A server has no bundle-size pressure: every locale is inline and checked at compile time. */
-export const de = {
-  common: deCommon,
-  errors: deErrors,
-  fields: deFields,
-  emails: deEmails,
-} satisfies LocaleShape<typeof en>;
-
-export const locales = ["en", "de"] as const;
-export type Locale = (typeof locales)[number];
-export const defaultLocale = "en" satisfies Locale;
-```
-
-## 2. A per-request instance and error resolver
-
-```ts title="src/i18n/index.ts"
-import { createIntl } from "typedintl";
-import {
-  createErrorResolver,
-  rfc9457Adapter,
-  structuredCodeAdapter,
-  trpcZodAdapter,
-} from "typedintl/errors";
-import { icuSyntax } from "typedintl/syntax/icu";
-import { de, defaultLocale, en, type Locale } from "./catalogs.ts";
-
-/**
- * An intl instance is cheap and isolated: create one per request, already switched to the
- * request locale. (Catalogs are inline, so `setLocale` activates synchronously.)
- */
-export function createRequestIntl(locale: Locale) {
-  const intl = createIntl({ defaultLocale, locales: { en, de }, syntax: icuSyntax });
-  void intl.setLocale(locale);
-  return intl;
-}
-
-export type RequestIntl = ReturnType<typeof createRequestIntl>;
-
-/**
- * Turns anything an API can fail with (our own `{ code, params }` objects, HTTP statuses, Zod
- * issues) into a translated message, a code and per-field messages.
- */
-export function createRequestErrorResolver(intl: RequestIntl) {
-  return createErrorResolver({
-    intl,
-    // Most specific shapes first; `structuredCodeAdapter` last because it accepts a bare status.
-    adapters: [trpcZodAdapter, rfc9457Adapter, structuredCodeAdapter],
-  });
-}
-```
-
-Instances are cheap and isolated, so create one per request. Never share one instance and call `setLocale` per request: concurrent requests would overwrite each other's locale.
-
-## 3. The locale middleware
-
-```ts title="src/middleware/locale.ts"
-import { setCookie } from "hono/cookie";
-import { createMiddleware } from "hono/factory";
-import { applyVaryHeader, detectLocaleDetails, runWithLocale } from "typedintl/server";
-import { defaultLocale, locales, type Locale } from "../i18n/catalogs.ts";
-import { createRequestErrorResolver, createRequestIntl, type RequestIntl } from "../i18n/index.ts";
-
-export type AppEnv = {
-  Variables: {
-    locale: Locale;
-    intl: RequestIntl;
-    resolver: ReturnType<typeof createRequestErrorResolver>;
-  };
-};
-
-const ONE_YEAR = 31_536_000;
-
-/**
- * The Hono equivalent of `createLocaleMiddleware` from `typedintl/server`:
- *
- * - detects the locale: `?lang=` (an explicit choice), then the `locale` cookie, then
- *   `Accept-Language`, then the default;
- * - exposes `locale`, a per-request `intl` and an error resolver on the Hono context;
- * - runs the rest of the request inside `runWithLocale`, so `getRequestLocale()` works anywhere;
- * - adds `Vary`, `Content-Language`, and a `Set-Cookie` when the visitor chose a language.
- */
-export const localeMiddleware = createMiddleware<AppEnv>(async (c, next) => {
-  const { locale, source } = detectLocaleDetails(c.req.raw, {
-    locales,
-    defaultLocale,
-    preferred: c.req.query("lang"),
-    ignorePath: true, // this API does not put the locale in the URL
-  });
-  const intl = createRequestIntl(locale);
-  c.set("locale", locale);
-  c.set("intl", intl);
-  c.set("resolver", createRequestErrorResolver(intl));
-
-  await runWithLocale(locale, next);
-
-  applyVaryHeader(c.res.headers); // merges with an existing Vary, deduplicated
-  c.res.headers.set("Content-Language", locale);
-  if (source === "preferred") {
-    setCookie(c, "locale", locale, { path: "/", maxAge: ONE_YEAR, sameSite: "Lax" });
-  }
+// Read by the app (`defineI18n({ config })`) and by the CLI (`typedintl check`).
+export default defineConfig({
+  locales: ["en", "de"], // the first is the default
+  syntax: "icu",
+  catalogs: "src/locales/{locale}/{namespace}.ts",
+  include: ["src/**/*.ts"],
+  // `errors.*` messages are looked up by code: `check` matches them against the registry instead.
+  errors: { registry: "../api-contract/src/errors.ts" },
 });
 ```
 
-`createLocaleMiddleware` from `typedintl/server` does the same for any Web-standard runtime (`(request, next) => Promise<Response>`). The Hono version above keeps the detected locale on the context (`c.var.locale`, `c.var.intl`), which is more convenient in handlers. Both:
+```ts title="src/locales/en/errors.ts"
+import { apiErrors } from "@typedintl-examples/api-contract";
+import { errorMessages } from "typedintl/errors";
 
-- detect from `?lang=` (explicit choice), then the cookie, then `Accept-Language`, then the default;
-- run the handler inside `runWithLocale`, so `getRequestLocale()` works in any async code below;
-- merge `Vary: Accept-Language, Cookie` into the response, so caches never mix languages;
-- set `Set-Cookie` only when the visitor chose a language explicitly.
+// Every API error code of the contract, plus the generic copy, checked against the registry where
+// it is written: a missing code, an undeclared {param} or a wrong placeholder type is a compile
+// error naming the key. `typedintl check` runs the same rules for every locale.
+export const errors = errorMessages(
+  apiErrors,
+  "icu",
+)({
+  auth: {
+    email_taken: { message: "{email} is already registered.", title: "Email already registered" },
+  },
+  credits: {
+    not_found: {
+      message: "We could not find credit account {id}.",
+      title: "Credit account not found",
+    },
+    insufficient: {
+      message: "You need {required, plural, one {# credit} other {# credits}}; you have {balance}.",
+      title: "Not enough credits",
+    },
+  },
+  validation: {
+    failed: { message: "Some fields need attention.", title: "Validation failed" },
+    required: { message: "This field is required." },
+    min: { message: "Must be at least {min, number}." },
+    max: { message: "Must be at most {max, number}." },
+    min_length: {
+      message: "Must be at least {min, plural, one {# character} other {# characters}}.",
+    },
+    max_length: {
+      message: "Must be at most {max, plural, one {# character} other {# characters}}.",
+    },
+    length: { message: "Must be exactly {length} long." },
+    one_of: { message: "Choose one of {values}." },
+    format: { message: "Enter a valid {format}." },
+    type: { message: "Expected {expected}." },
+  },
+  request: {
+    malformed: { message: "The request was malformed.", title: "Bad request" },
+    not_found: {
+      message: "We could not find what you were looking for.",
+      title: "Not found",
+    },
+    body_too_large: { message: "The request is too large." },
+  },
+  enums: { length_unit: { characters: "characters", items: "items" } },
+  generic: {
+    client: "That didn't work. Check and try again.",
+    server: "Something went wrong on our side.",
+    network: "You appear to be offline.",
+  },
+  support: "Error ID: {id}",
+});
+```
 
-## 4. Routes
+```ts title="src/locales/en/index.ts"
+export { common } from "./common.ts";
+export { emails } from "./emails.ts";
+export { errors } from "./errors.ts";
+```
+
+The `errors` section lists every code of the contract with its message (and an optional `title`, used as the problem title). `errorMessages(apiErrors, "icu")` makes a missing code or an undeclared `{param}` a compile error in this file, and `de` is checked against the shape of `en`. `errors.registry` in the config lets `typedintl check` run the same rules on every locale and treat the section as used, since messages are looked up by code.
+
+## 2. The instance and the problems
+
+```ts title="src/i18n.ts"
+import { apiErrors } from "@typedintl-examples/api-contract";
+import { defineI18n } from "typedintl";
+import { bindErrors, createProblems } from "typedintl/errors";
+import { icuSyntax } from "typedintl/syntax/icu";
+import config from "../typedintl.config.ts";
+import * as de from "./locales/de/index.ts";
+import * as en from "./locales/en/index.ts";
+
+// One shared instance. Requests and emails use `forLocale(locale)`: an immutable, cached view.
+export const i18n = defineI18n({
+  config,
+  messages: en,
+  load: { de }, // inline on a server, checked against the shape of `en`
+  syntax: icuSyntax,
+  errors: bindErrors(apiErrors), // a missing or wrong error message is a compile error here
+});
+
+// Typed problems; `title` and `detail` are localized from the catalog in the request locale.
+export const problems = createProblems(apiErrors, {
+  localize: i18n,
+  onInternal: (error, requestId) => console.error(requestId, error),
+});
+```
+
+One instance serves every request: it never changes locale. `i18n.forLocale(locale)` returns an immutable view fixed to one locale (cached), so concurrent requests cannot overwrite each other. `createProblems(apiErrors, { localize: i18n })` fills each problem's `title` and `detail` from the catalog in the request locale.
+
+## 3. The app
 
 ```ts title="src/app.ts"
 import { Hono } from "hono";
+import { i18nMiddleware, problemHandler, type I18nEnv } from "typedintl/server/hono";
 import * as z from "zod";
 import { renderWelcomeEmail } from "./emails.ts";
-import { localeMiddleware, type AppEnv } from "./middleware/locale.ts";
-import { problem } from "./problem.ts";
+import { i18n, problems } from "./i18n.ts";
 
 const signUpSchema = z.object({ email: z.email(), password: z.string().min(8) });
+const registered = new Set(["taken@example.com"]);
+const credits = new Map([["ada", 3]]);
 
-export const app = new Hono<AppEnv>();
+export const app = new Hono<I18nEnv<typeof i18n>>();
 
-app.use(localeMiddleware);
-
-app.get("/", (c) => {
-  const { t } = c.var.intl;
-  return c.json({ locale: c.var.locale, message: t("common.greeting", { name: "Ada" }) });
+app.use(i18nMiddleware(i18n)); // c.var.locale, c.var.intl, c.var.t, Vary, Content-Language
+app.onError(problemHandler(problems)); // every thrown problem becomes localized problem+json
+app.notFound(() => {
+  throw problems.problem("request.not_found");
 });
+
+app.get("/", (c) =>
+  c.json({ locale: c.var.locale, message: c.var.t("common.greeting", { name: "Ada" }) }),
+);
 
 app.get("/api/cart", (c) => {
   const count = Number(c.req.query("items") ?? "0");
-  const { t } = c.var.intl;
-  return c.json({ summary: t("common.cart", { count }) });
+  return c.json({ summary: c.var.t("common.cart", { count }) });
 });
 
 app.post("/api/signup", async (c) => {
-  const body: unknown = await c.req.json().catch(() => null);
-  const parsed = signUpSchema.safeParse(body);
-  // Zod issues go straight to the resolver: `errors.validation.<code>` with `{field}` labels.
-  if (!parsed.success) return problem(c, { issues: parsed.error.issues }, 422);
+  const parsed = signUpSchema.safeParse(await c.req.json().catch(() => null));
+  // Zod issues map onto registry codes: validation.format { format: "email" }, validation.min_length { min: 8 }, ...
+  if (!parsed.success) throw problems.validation(parsed.error.issues);
+  if (registered.has(parsed.data.email)) {
+    throw problems.validation([
+      problems.field("email", "auth.email_taken", { email: parsed.data.email }),
+    ]);
+  }
   return c.json({ ok: true }, 201);
+});
+
+app.get("/api/credits/:id", (c) => {
+  const id = c.req.param("id");
+  const balance = credits.get(id);
+  if (balance === undefined) throw problems.problem("credits.not_found", { id });
+  return c.json({ id, balance });
+});
+
+app.post("/api/credits/:id/spend", (c) => {
+  const id = c.req.param("id");
+  const balance = credits.get(id);
+  if (balance === undefined) throw problems.problem("credits.not_found", { id });
+  const required = Number(c.req.query("amount") ?? "1");
+  if (required > balance) throw problems.problem("credits.insufficient", { required, balance });
+  credits.set(id, balance - required);
+  return c.json({ id, balance: balance - required });
 });
 
 app.get("/emails/welcome", (c) => {
   const email = renderWelcomeEmail(c.var.intl, c.req.query("name") ?? "Ada", 3);
   return c.text(`${email.subject}\n\n${email.text}\n`);
 });
-
-app.get("/api/credits/:id", (c) => problem(c, { status: 404 }));
-
-app.notFound((c) => problem(c, { status: 404 }));
-app.onError((error, c) => {
-  console.error(error);
-  return problem(c, { status: 500 });
-});
 ```
 
-## 5. Localized problem details
+`i18nMiddleware(i18n)` replaces a hand-written middleware. It:
 
-```ts title="src/problem.ts"
-import type { Context } from "hono";
-import type { ContentfulStatusCode } from "hono/utils/http-status";
-import type { AppEnv } from "./middleware/locale.ts";
+- detects from `?lang=` (explicit choice), then the cookie, then `Accept-Language`, then the default;
+- sets `c.var.locale`, `c.var.intl` (the cached `forLocale` view) and `c.var.t`;
+- runs the handler inside `runWithLocale`, so `getRequestLocale()` works in any async code below;
+- merges `Vary: Accept-Language, Cookie` and sets `Content-Language`;
+- sets `Set-Cookie` only when the visitor chose a language explicitly.
 
-/**
- * Send any failure as an RFC 9457 problem document in the request locale:
- * `title` is the translated message, `invalid-params` lists the translated field errors.
- */
-export function problem(
-  c: Context<AppEnv>,
-  raw: unknown,
-  fallbackStatus: ContentfulStatusCode = 500,
-) {
-  const resolved = c.var.resolver.resolve(raw);
-  const status = (resolved.status ?? fallbackStatus) as ContentfulStatusCode;
-  const body = {
-    type: "about:blank",
-    title: resolved.message,
-    status,
-    code: resolved.code,
-    "invalid-params": resolved.fields.map((field) => ({
-      name: field.dotPath,
-      code: field.code,
-      message: field.message,
-    })),
-  };
-  return c.body(JSON.stringify(body), status, { "Content-Type": "application/problem+json" });
-}
-```
+`createLocaleMiddleware` from `typedintl/server` does the same for any Web-standard runtime (`(request, next) => Promise<Response>`).
 
-`resolver.resolve(raw)` accepts anything an API can fail with: your own `{ code, params }` objects, bare HTTP statuses (`{ status: 404 }` resolves `errors.http.404`) and Zod issues (`{ issues }`, via `trpcZodAdapter`). Field errors use the keys `errors.validation.<code>` and the labels in the root-level `fields` namespace. A response looks like this for `Accept-Language: de`:
+## 4. Typed problems
+
+Handlers throw problems instead of building responses:
+
+- `throw problems.problem("credits.not_found", { id })`: the code and its params are checked against the contract. A wrong code, a missing param or a param of the wrong type does not compile.
+- `throw problems.validation(parsed.error.issues)`: Zod issues become `validation.failed` with one `errors[]` entry per field (`validation.format { format: "email" }`, `validation.min_length { min: 8, unit: "characters" }`).
+- `throw problems.validation([problems.field("email", "auth.email_taken", { email })])` for a rule only the server can check.
+
+`app.onError(problemHandler(problems))` turns any thrown problem into `application/problem+json`; an unknown error becomes `internal.unexpected` (500) without leaking its message. A response for `Accept-Language: de` looks like this:
 
 ```json
 {
-  "type": "about:blank",
-  "title": "Einige Felder sind ungültig.",
-  "status": 422,
-  "code": "validation.failed",
-  "invalid-params": [
-    { "name": "email", "code": "invalid_format", "message": "E-Mail hat ein ungültiges Format." },
-    {
-      "name": "password",
-      "code": "too_small",
-      "message": "Passwort muss mindestens 8 Zeichen lang sein."
-    }
-  ]
+  "type": "https://errors.example.com/credits.not_found",
+  "title": "Guthabenkonto nicht gefunden",
+  "status": 404,
+  "code": "credits.not_found",
+  "params": { "id": "zed" },
+  "retryable": false,
+  "detail": "Wir haben das Guthabenkonto zed nicht gefunden."
 }
 ```
 
-Keep `allowServerMessage` off (the default) so an untranslated internal message never reaches clients.
+The `code` and `params` never change with the locale: clients that use typedintl render their own copy from them (see the [error contract guide](../guides/error-contract.md#frontend)), and other clients can show the localized `title` and `detail`.
 
-## 6. Emails and other text
+## 5. Emails and other text
 
 ```ts title="src/emails.ts"
-import type { RequestIntl } from "./i18n/index.ts";
+import type { i18n } from "./i18n.ts";
 
-/** Render a plain-text email with the recipient's locale. */
-export function renderWelcomeEmail(intl: RequestIntl, name: string, credits: number) {
-  const { t } = intl;
+/** Render a plain-text email with the recipient's locale (`i18n.forLocale(locale)`). */
+export function renderWelcomeEmail(
+  { t }: ReturnType<typeof i18n.forLocale>,
+  name: string,
+  credits: number,
+) {
   return {
     subject: t("emails.welcome.subject", { name }),
     text: `${t("emails.welcome.body", { name, credits })}\n\n${t("emails.welcome.signature")}`,
@@ -311,20 +254,9 @@ export function renderWelcomeEmail(intl: RequestIntl, name: string, credits: num
 }
 ```
 
-Render with the recipient's locale, not the current request's: create the instance with `createRequestIntl(user.locale)` in a background job.
+Render with the recipient's locale, not the current request's: call `i18n.forLocale(user.locale)` in a background job.
 
 ## Checks and tests
-
-```json title="typedintl.config.json"
-{
-  "defaultLocale": "en",
-  "locales": ["en", "de"],
-  "syntax": "icu",
-  "catalogs": ["src/i18n/locales/**/*.ts"],
-  "include": ["src/**/*.ts"],
-  "dynamicPrefixes": ["errors.", "fields."]
-}
-```
 
 ```ts title="test/app.test.ts"
 import assert from "node:assert/strict";
@@ -359,35 +291,100 @@ test("ICU plurals follow the locale", async () => {
   assert.deepEqual(await response.json(), { summary: "1 Artikel in deinem Warenkorb" });
 });
 
-test("validation errors are localized RFC 9457 problems", async () => {
-  const response = await app.request("/api/signup", {
+interface Problem {
+  type: string;
+  title: string;
+  status: number;
+  code: string;
+  params?: Record<string, unknown>;
+  detail?: string;
+  errors?: { field: string; code: string; params?: Record<string, unknown> }[];
+}
+
+const post = (path: string, body: unknown, language: string) =>
+  app.request(path, {
     method: "POST",
-    headers: { "Content-Type": "application/json", "Accept-Language": "de" },
-    body: JSON.stringify({ email: "nope", password: "short" }),
+    headers: { "Content-Type": "application/json", "Accept-Language": language },
+    body: JSON.stringify(body),
   });
-  assert.equal(response.status, 422);
+
+async function problemOf(response: Response, status: number): Promise<Problem> {
+  assert.equal(response.status, status);
   assert.match(response.headers.get("Content-Type") ?? "", /application\/problem\+json/);
-  const body = (await response.json()) as {
-    title: string;
-    "invalid-params": { name: string; message: string }[];
-  };
-  assert.equal(body.title, "Einige Felder sind ungültig.");
-  assert.deepEqual(
-    body["invalid-params"].map((field) => [field.name, field.message]),
-    [
-      ["email", "E-Mail hat ein ungültiges Format."],
-      ["password", "Passwort muss mindestens 8 Zeichen lang sein."],
-    ],
-  );
+  assert.equal(response.headers.get("Typedintl-Contract"), "shop-api@1.0.0");
+  return (await response.json()) as Problem;
+}
+
+test("Zod issues become typed validation problems", async () => {
+  const response = await post("/api/signup", { email: "nope", password: "short" }, "de");
+  const body = await problemOf(response, 422);
+  assert.equal(body.code, "validation.failed");
+  assert.equal(body.title, "Validierung fehlgeschlagen");
+  assert.equal(response.headers.get("Content-Language"), "de");
+  assert.deepEqual(body.errors, [
+    { field: "email", code: "validation.format", params: { format: "email" } },
+    { field: "password", code: "validation.min_length", params: { min: 8, unit: "characters" } },
+  ]);
 });
 
-test("unknown routes are localized problems too", async () => {
-  const response = await get("/nope", { "Accept-Language": "en" });
-  assert.equal(response.status, 404);
-  assert.equal(
-    ((await response.json()) as { title: string }).title,
-    "We could not find what you were looking for.",
+test("a taken email is a field problem with typed params", async () => {
+  const response = await post(
+    "/api/signup",
+    { email: "taken@example.com", password: "long-enough" },
+    "en",
   );
+  const body = await problemOf(response, 422);
+  assert.equal(body.code, "validation.failed");
+  assert.deepEqual(body.errors, [
+    { field: "email", code: "auth.email_taken", params: { email: "taken@example.com" } },
+  ]);
+});
+
+test("a thrown problem keeps its status, code and params", async () => {
+  const body = await problemOf(await get("/api/credits/zed"), 404);
+  assert.equal(body.code, "credits.not_found");
+  assert.deepEqual(body.params, { id: "zed" });
+  assert.equal(body.type, "https://errors.example.com/credits.not_found");
+  assert.equal(body.title, "Credit account not found");
+  assert.equal(body.detail, "We could not find credit account zed.");
+});
+
+test("the title and detail follow Accept-Language", async () => {
+  const response = await get("/api/credits/zed", { "Accept-Language": "de-DE,de;q=0.9" });
+  const body = await problemOf(response, 404);
+  assert.equal(response.headers.get("Content-Language"), "de");
+  assert.equal(body.code, "credits.not_found"); // the code never changes
+  assert.equal(body.title, "Guthabenkonto nicht gefunden");
+  assert.equal(body.detail, "Wir haben das Guthabenkonto zed nicht gefunden.");
+});
+
+test("integer params stay numbers on the wire and drive ICU plurals", async () => {
+  const response = await app.request("/api/credits/ada/spend?amount=5", {
+    method: "POST",
+    headers: { "Accept-Language": "en" },
+  });
+  const body = await problemOf(response, 402);
+  assert.equal(body.code, "credits.insufficient");
+  assert.deepEqual(body.params, { required: 5, balance: 3 });
+  assert.equal(body.detail, "You need 5 credits; you have 3.");
+});
+
+test("unsupported languages fall back to the default locale", async () => {
+  const response = await get("/api/credits/zed", { "Accept-Language": "ja" });
+  const body = await problemOf(response, 404);
+  assert.equal(response.headers.get("Content-Language"), "en");
+  assert.equal(body.title, "Credit account not found");
+});
+
+test("unknown routes are the request.not_found problem", async () => {
+  const body = await problemOf(await get("/nope", { "Accept-Language": "en" }), 404);
+  assert.equal(body.code, "request.not_found");
+  assert.equal(body.detail, "We could not find what you were looking for.");
+});
+
+test("a successful spend returns data, not a problem", async () => {
+  const response = await app.request("/api/credits/ada/spend?amount=1", { method: "POST" });
+  assert.deepEqual(await response.json(), { id: "ada", balance: 2 });
 });
 
 test("emails render with the recipient locale", async () => {
@@ -398,7 +395,7 @@ test("emails render with the recipient locale", async () => {
 });
 ```
 
-`app.request()` runs the whole app without a socket, so locale behavior (headers, cookies, bodies) is cheap to test. In CI, run `typedintl check`, `tsc --noEmit` and the tests.
+`app.request()` runs the whole app without a socket, so locale behavior (headers, cookies, bodies) and problem responses (status, code, params, localized title) are cheap to test. In CI, run `typedintl check`, `tsc --noEmit` and the tests.
 
 ## Express and Fastify
 
@@ -410,8 +407,7 @@ Build a `Request` view of the incoming message for detection and keep the rest i
 
 ```ts title="src/express-locale.ts"
 import { detectLocale, runWithLocale } from "typedintl/server";
-import { defaultLocale, locales } from "./i18n/catalogs.ts";
-import { createRequestIntl } from "./i18n/index.ts";
+import { i18n } from "./i18n.ts";
 
 // The parts of Express's request and response that this middleware uses.
 interface ExpressRequest {
@@ -431,8 +427,12 @@ export function localeMiddleware(req: ExpressRequest, res: ExpressResponse, next
       cookie: req.get("cookie") ?? "",
     },
   });
-  const locale = detectLocale(request, { locales, defaultLocale, ignorePath: true });
-  res.locals["intl"] = createRequestIntl(locale);
+  const locale = detectLocale(request, {
+    locales: i18n.locales,
+    defaultLocale: i18n.defaultLocale,
+    ignorePath: true,
+  });
+  res.locals["intl"] = i18n.forLocale(locale);
   res.vary("Accept-Language");
   res.vary("Cookie");
   res.setHeader("Content-Language", locale);
@@ -446,7 +446,7 @@ Do the same in an `onRequest` hook: detect from the raw headers, store the intl 
 
 ## Common pitfalls
 
-- **Shared instance.** One module-level `createIntl` and `setLocale` per request is a race. Create an instance per request.
+- **`setLocale` per request.** Calling `i18n.intl.setLocale` in a handler is a race between concurrent requests. Use `i18n.forLocale(locale)`.
 - **Missing `Vary`.** Without `Vary: Accept-Language, Cookie` a CDN may serve German to an English visitor.
 - **Setting the cookie on every response.** Only persist an explicit choice (`?lang=`), otherwise a header-detected locale silently becomes sticky.
-- **Server messages in error bodies.** Translate with `createErrorResolver`; do not forward `error.message`.
+- **Server messages in error bodies.** Throw problems from the contract; do not forward `error.message`. Unknown errors become `internal.unexpected` without their message.

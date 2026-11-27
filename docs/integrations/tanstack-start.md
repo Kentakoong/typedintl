@@ -1,8 +1,8 @@
 # TanStack Start
 
-Server-side rendering with TanStack Start (React) and typedintl: the locale lives in the URL (`/$locale/...`), the server detects it for `/`, route loaders preload the catalogs, and the browser hydrates with exactly the messages the server rendered with.
+Server-side rendering with TanStack Start (React) and typedintl: the locale lives in the URL (`/$locale/...`), the server detects it for `/`, and the browser hydrates with the same locale the server rendered with.
 
-The code below is copied from [`examples/tanstack-start`](../../examples/tanstack-start), which is the source of truth: it is type-checked, passes `typedintl check` and is built in CI. It uses `@tanstack/react-start` and `@tanstack/react-router` 1.x with Vite. Run it with `pnpm --filter @typedintl-examples/tanstack-start dev`.
+The code below is copied from [`examples/tanstack-start`](../../examples/tanstack-start), which is the source of truth: it is type-checked, passes `typedintl check` and is built in CI. The whole i18n setup is `typedintl.config.ts`, `src/i18n/index.ts` and `src/start.ts`. It uses `@tanstack/react-start` and `@tanstack/react-router` 1.x with Vite. Run it with `pnpm --filter @typedintl-examples/tanstack-start dev`.
 
 ## Prerequisites
 
@@ -12,157 +12,83 @@ The code below is copied from [`examples/tanstack-start`](../../examples/tanstac
 ## File layout
 
 ```text
+typedintl.config.ts        locales, syntax, catalog pattern (the CLI reads it too)
 src/
-  start.ts                 request middleware: detectLocale + runWithLocale + Vary
+  start.ts                 localeMiddleware(i18n): detection, runWithLocale, Vary
   server-fns.ts            server function that reads the detected locale
   router.tsx               getRouter() (called per request on the server)
   i18n/
-    catalogs.ts            default-locale catalog (inline), locales, toLocale()
-    messages.ts            lazy loaders + loadMessages() / mergeMessages()
-    index.ts               createAppIntl() and the typed hooks
+    index.ts               defineI18n(...): the ONE module that creates the instance
     seo.ts                 localized route table and <head> tags
     locales/<locale>/<namespace>.ts
+    locales/en/index.ts    barrel of the default locale: types every t()
   routes/
     __root.tsx             <html lang dir>
     index.tsx              "/" -> redirect to the detected locale
-    $locale/route.tsx      validates the locale, mounts <IntlProvider>
+    $locale/route.tsx      validates the locale, mounts <IntlProvider locale>
     $locale/index.tsx, $locale/checkout.tsx
 ```
 
-**Why `.ts` catalogs, one file per namespace.** `as const` TypeScript gives typed keys and ICU parameters. One file per namespace maps to one dynamic import per locale and namespace, so a page only downloads the messages it uses.
+**Why `.ts` catalogs, one file per namespace.** `as const` TypeScript gives typed keys and ICU parameters, and one file per namespace keeps translators' units small.
 
-## 1. Catalogs and loaders
+## 1. Config and instance
 
-The default locale (`en`) is bundled inline: it types every `t()` call. Other locales are separate chunks, loaded by route loaders and returned as plain data.
+```ts title="typedintl.config.ts"
+import { defineConfig } from "typedintl/config";
 
-```ts title="src/i18n/catalogs.ts"
-import { checkout as enCheckout } from "./locales/en/checkout";
-import { common as enCommon } from "./locales/en/common";
-import { home as enHome } from "./locales/en/home";
-
-/** The default locale is bundled inline: its type types every `t()` call. */
-export const en = { common: enCommon, home: enHome, checkout: enCheckout } as const;
-
-export const locales = ["en", "de"] as const;
-export type Locale = (typeof locales)[number];
-export const defaultLocale = "en" satisfies Locale;
-
-export function toLocale(value: string | undefined): Locale | undefined {
-  return locales.find((locale) => locale === value);
-}
+// Read by the app (`defineI18n({ config })`) and by the CLI (`typedintl check`).
+export default defineConfig({
+  locales: ["en", "de"], // the first is the default
+  syntax: "icu",
+  catalogs: "src/i18n/locales/{locale}/{namespace}.ts",
+  include: ["src/**/*.{ts,tsx}"],
+  exclude: ["**/node_modules/**", "**/dist/**", "src/routeTree.gen.ts"],
+  dynamicPrefixes: ["common.language."],
+});
 ```
-
-```ts title="src/i18n/messages.ts"
-import type { Locale } from "./catalogs";
-
-type Messages = Record<string, Record<string, unknown>>;
-export type Namespace = "common" | "home" | "checkout";
-
-/**
- * One dynamic import per locale and namespace (one small chunk each). The default locale is
- * inline in the app, so it needs no loading.
- */
-const loaders: Record<Exclude<Locale, "en">, Record<Namespace, () => Promise<Messages>>> = {
-  de: {
-    common: () => import("./locales/de/common"),
-    home: () => import("./locales/de/home"),
-    checkout: () => import("./locales/de/checkout"),
-  },
-};
-
-/**
- * Plain, serializable catalogs for `locale`. Route loaders call this and return the result:
- * TanStack Start dehydrates loader data into the HTML, so the browser starts with exactly the
- * messages the server rendered with (no hydration mismatch, no second fetch).
- */
-export async function loadMessages(
-  locale: Locale,
-  namespaces: readonly Namespace[],
-): Promise<Messages> {
-  if (locale === "en") return {};
-  const modules = await Promise.all(namespaces.map((name) => loaders[locale][name]()));
-  return modules.reduce<Messages>((all, module) => ({ ...all, ...module }), {});
-}
-
-/** Merge the `messages` that the loaders of all active routes returned. */
-export function mergeMessages(loaderData: readonly unknown[]): Messages {
-  const merged: Messages = {};
-  for (const data of loaderData) {
-    if (typeof data !== "object" || data === null || !("messages" in data)) continue;
-    const { messages } = data;
-    if (typeof messages === "object" && messages !== null) Object.assign(merged, messages);
-  }
-  return merged;
-}
-```
-
-## 2. One instance per render, not per process
-
-On the server, a module-level instance would be shared by concurrent requests. `createAppIntl` builds a fresh instance from plain data every time it is needed:
 
 ```ts title="src/i18n/index.ts"
-import { createIntl } from "typedintl";
-import { IntlProvider, createReactIntl } from "typedintl/providers/react";
+import { defineI18n, glob, type LocaleOf } from "typedintl/providers/react";
 import { icuSyntax } from "typedintl/syntax/icu";
-import { defaultLocale, en, type Locale } from "./catalogs";
+import config from "../../typedintl.config";
+import * as en from "./locales/en";
 
-/**
- * Build an intl instance for ONE render tree.
- *
- * On the server a module-level instance would be shared by concurrent requests, so the
- * instance is created per render from plain data: `en` is inline, and `messages` holds the
- * namespaces of the active locale that the route loaders returned. Because the browser calls
- * this with the same arguments (the loader data is dehydrated into the HTML), both sides
- * render the same text.
- */
-export function createAppIntl(locale: Locale, messages: Record<string, Record<string, unknown>>) {
-  const intl = createIntl({
-    defaultLocale,
-    locales: { en, de: locale === "de" ? messages : undefined },
-    syntax: icuSyntax,
-  });
-  // The catalog is inline, so this activates the locale synchronously.
-  void intl.setLocale(locale);
-  return intl;
-}
-
-export type AppIntl = ReturnType<typeof createAppIntl>;
-
-/**
- * Hooks typed against the catalog. `createReactIntl` only reads the *type* of the instance
- * here: the hooks themselves read the per-request instance from the nearest `<IntlProvider>`.
- */
-export const { useTranslations, useLocale } = createReactIntl(createAppIntl(defaultLocale, {}));
-
-export { IntlProvider };
+// One instance for the server and the browser. `<IntlProvider locale>` renders a request in its
+// own locale without touching the shared instance, so concurrent requests never mix languages.
+export const i18n = defineI18n({
+  config,
+  messages: en,
+  syntax: icuSyntax,
+  // Small catalogs: bundle every locale (`eager`), so the server render and hydration need no
+  // async loading. For large ones, drop `eager` and preload the locale in a route loader.
+  load: glob(import.meta.glob(["./locales/*/*.ts", "!./locales/en/**"], { eager: true })),
+});
+export const { IntlProvider, useTranslations, useLocale } = i18n;
+export type Locale = LocaleOf<typeof i18n>;
 ```
 
-`createReactIntl` is used here only for the types of the hooks. The hooks read the instance from the nearest `<IntlProvider>`, which is the per-request one.
+```ts title="src/i18n/locales/en/index.ts"
+export { checkout } from "./checkout";
+export { common } from "./common";
+export { home } from "./home";
+```
+
+The default locale (`en`) is the barrel: it types every `t()` call. `glob()` wraps `import.meta.glob`; with `eager: true` every other locale is bundled, which keeps the server render and hydration free of async loading. This is a good fit for small catalogs. For large ones, drop `eager`, list heavy namespaces in `lazy`, and `await i18n.preload(locale)` in a route loader (on the server the middleware already preloads it).
+
+On the server one instance is shared by concurrent requests, but nothing mutates it: `<IntlProvider locale>` renders a request in its own locale from the first render, and `i18n.forLocale(locale)` gives an immutable view for code outside React, such as `head`. The server-only `setLocale` call inside the provider runs in an effect, so it only happens in the browser.
 
 ## 3. Detect the locale on the server
 
 The request middleware runs for every server request (documents, server functions, server routes):
 
 ```ts title="src/start.ts"
-import { createMiddleware, createStart } from "@tanstack/react-start";
-import { setResponseHeader } from "@tanstack/react-start/server";
-import { applyVaryHeader, detectLocale, runWithLocale } from "typedintl/server";
-import { defaultLocale, locales } from "./i18n/catalogs";
+import { createStart } from "@tanstack/react-start";
+import { localeMiddleware } from "typedintl/providers/tanstack-start";
+import { i18n } from "./i18n";
 
-/**
- * Runs for every server request (documents, server functions, server routes). It detects the
- * locale (path, then `locale` cookie, then Accept-Language) and keeps it available to all
- * async work below through `getRequestLocale()`.
- */
-const localeMiddleware = createMiddleware().server(({ next, request }) => {
-  const locale = detectLocale(request, { locales, defaultLocale });
-  const headers = new Headers();
-  applyVaryHeader(headers); // "Accept-Language, Cookie": caches must not mix languages
-  setResponseHeader("Vary", headers.get("Vary") ?? "");
-  return runWithLocale(locale, () => next());
-});
-
-export const startInstance = createStart(() => ({ requestMiddleware: [localeMiddleware] }));
+// Runs for every server request: detects the locale (path, `locale` cookie, Accept-Language),
+// keeps it available through `getRequestLocale()` and adds the `Vary` header.
+export const startInstance = createStart(() => ({ requestMiddleware: [localeMiddleware(i18n)] }));
 ```
 
 A server function exposes the detected locale to routes:
@@ -170,11 +96,11 @@ A server function exposes the detected locale to routes:
 ```ts title="src/server-fns.ts"
 import { createServerFn } from "@tanstack/react-start";
 import { getRequestLocale } from "typedintl/server";
-import { defaultLocale, locales } from "./i18n/catalogs";
+import { i18n } from "./i18n";
 
 /** The locale `localeMiddleware` detected for the current request. */
 export const getDetectedLocale = createServerFn({ method: "GET" }).handler(
-  () => getRequestLocale(locales) ?? defaultLocale,
+  () => getRequestLocale(i18n.locales) ?? i18n.defaultLocale,
 );
 ```
 
@@ -196,39 +122,24 @@ export const Route = createFileRoute("/")({
 ## 4. The locale layout
 
 ```tsx title="src/routes/$locale/route.tsx"
-import { Outlet, createFileRoute, notFound, useMatches } from "@tanstack/react-router";
-import { useMemo } from "react";
+import { Outlet, createFileRoute, notFound } from "@tanstack/react-router";
 import { LocaleSwitcher } from "../../components/locale-switcher";
 import { Nav } from "../../components/nav";
-import { IntlProvider, createAppIntl } from "../../i18n";
-import { toLocale } from "../../i18n/catalogs";
-import { loadMessages, mergeMessages } from "../../i18n/messages";
+import { IntlProvider, i18n } from "../../i18n";
 
 export const Route = createFileRoute("/$locale")({
   // `params.locale` is any string: narrow it, or 404.
   beforeLoad: ({ params }) => {
-    const locale = toLocale(params.locale);
-    if (locale === undefined) throw notFound();
-    return { locale };
+    if (!i18n.isLocale(params.locale)) throw notFound();
+    return { locale: params.locale };
   },
-  // The layout needs the shared namespace; child routes add their own.
-  loader: async ({ context }) => ({ messages: await loadMessages(context.locale, ["common"]) }),
   component: LocaleLayout,
 });
 
 function LocaleLayout() {
   const { locale } = Route.useRouteContext();
-  // Loader data of every active route (this layout and the page below it).
-  const messages = mergeMessages(
-    useMatches({ select: (matches) => matches.map((m) => m.loaderData) }),
-  );
-  // One instance per locale and set of loaded namespaces. `Object.keys(messages)` is the
-  // identity of that set; the contents of a loaded namespace never change.
-  const namespaces = Object.keys(messages).sort().join(",");
-  const intl = useMemo(() => createAppIntl(locale, messages), [locale, namespaces]);
-
   return (
-    <IntlProvider intl={intl} locale={locale}>
+    <IntlProvider locale={locale}>
       <header>
         <Nav />
         <LocaleSwitcher />
@@ -241,24 +152,20 @@ function LocaleLayout() {
 }
 ```
 
-- `beforeLoad` narrows `params.locale` to a configured locale or throws `notFound()`, and puts `locale` in the route context for every child loader.
-- Each route's `loader` calls `loadMessages` and returns `{ messages }`. TanStack Start serializes loader data into the HTML.
-- The layout merges the `messages` of all active routes and builds the instance. The browser does the same with the dehydrated data, so there is **no hydration mismatch**: same locale, same catalogs, same text.
+- `beforeLoad` narrows `params.locale` with `i18n.isLocale` or throws `notFound()`, and puts `locale` in the route context for every child.
+- `<IntlProvider locale={locale}>` makes the server and the browser render the same text from the URL, so there is **no hydration mismatch**.
 
 ```tsx title="src/routes/$locale/index.tsx"
 import { createFileRoute } from "@tanstack/react-router";
 import { useState } from "react";
-import { createAppIntl, useTranslations } from "../../i18n";
-import { loadMessages } from "../../i18n/messages";
+import { i18n, useTranslations } from "../../i18n";
 import { seoHead } from "../../i18n/seo";
 
 export const Route = createFileRoute("/$locale/")({
-  // Preload this page's namespace. Loader data is serialized into the HTML for the browser.
-  loader: async ({ context }) => ({ messages: await loadMessages(context.locale, ["home"]) }),
-  // `head` runs on the server and the client with the same loader data.
-  head: ({ loaderData, match }) => {
+  // `head` runs on the server and the client: `forLocale` is the instance fixed to that locale.
+  head: ({ match }) => {
     const locale = match.context.locale;
-    const { t } = createAppIntl(locale, loaderData?.messages ?? {});
+    const { t } = i18n.forLocale(locale);
     return {
       meta: [{ title: t("home.title", { name: "Ada" }) }, ...seoHead(locale, "/").meta],
       links: seoHead(locale, "/").links,
@@ -297,15 +204,13 @@ function Home() {
 
 ```tsx title="src/routes/$locale/checkout.tsx"
 import { createFileRoute } from "@tanstack/react-router";
-import { createAppIntl, useTranslations } from "../../i18n";
-import { loadMessages } from "../../i18n/messages";
+import { i18n, useTranslations } from "../../i18n";
 import { seoHead } from "../../i18n/seo";
 
 export const Route = createFileRoute("/$locale/checkout")({
-  loader: async ({ context }) => ({ messages: await loadMessages(context.locale, ["checkout"]) }),
-  head: ({ loaderData, match }) => {
+  head: ({ match }) => {
     const locale = match.context.locale;
-    const { t } = createAppIntl(locale, loaderData?.messages ?? {});
+    const { t } = i18n.forLocale(locale);
     const seo = seoHead(locale, "/checkout");
     return { meta: [{ title: t("checkout.title") }, ...seo.meta], links: seo.links };
   },
@@ -332,14 +237,13 @@ function Checkout() {
 }
 ```
 
-The checkout route preloads only the `checkout` namespace. Navigating to it on the client fetches that chunk before the page renders (no flash of missing text).
+`head` runs on the server and the client; `i18n.forLocale(locale).t` translates the title in the route's locale.
 
 ## 5. Links and the locale switcher
 
 ```tsx title="src/components/locale-switcher.tsx"
 import { Link } from "@tanstack/react-router";
-import { useLocale, useTranslations } from "../i18n";
-import { locales } from "../i18n/catalogs";
+import { i18n, useLocale, useTranslations } from "../i18n";
 
 const ONE_YEAR = 31_536_000;
 
@@ -349,7 +253,7 @@ export function LocaleSwitcher() {
   const [current] = useLocale();
   return (
     <nav aria-label={t("language.label")}>
-      {locales.map((locale) => (
+      {i18n.locales.map((locale) => (
         <Link
           key={locale}
           to="."
@@ -374,14 +278,14 @@ export function LocaleSwitcher() {
 
 ```ts title="src/i18n/seo.ts"
 import { defineLocalizedRoutes, getSeoMetadata } from "typedintl/seo";
-import { defaultLocale, locales, type Locale } from "./catalogs";
+import { i18n, type Locale } from "./index";
 
 export const SITE_ORIGIN = "http://localhost:3000";
 
 /** The route table behind canonical URLs and hreflang. Keys are typed. */
 export const routes = defineLocalizedRoutes({
-  locales,
-  defaultLocale,
+  locales: i18n.locales,
+  defaultLocale: i18n.defaultLocale,
   prefixMode: "always",
   pathnames: { "/": "/", "/checkout": "/checkout" },
 });
@@ -415,7 +319,7 @@ export function seoHead(locale: Locale, pathname: "/" | "/checkout") {
 import { HeadContent, Outlet, Scripts, createRootRoute, useParams } from "@tanstack/react-router";
 import type { ReactNode } from "react";
 import { getLocaleInfo } from "typedintl/seo";
-import { defaultLocale, toLocale } from "../i18n/catalogs";
+import { i18n } from "../i18n";
 
 export const Route = createRootRoute({
   head: () => ({
@@ -433,7 +337,7 @@ export const Route = createRootRoute({
 
 function RootDocument({ children }: { children: ReactNode }) {
   const { locale } = useParams({ strict: false });
-  const { lang, dir } = getLocaleInfo(toLocale(locale) ?? defaultLocale);
+  const { lang, dir } = getLocaleInfo(i18n.isLocale(locale) ? locale : i18n.defaultLocale);
   return (
     <html lang={lang} dir={dir}>
       <head>
@@ -450,18 +354,6 @@ function RootDocument({ children }: { children: ReactNode }) {
 
 ## Checks and CI
 
-```json title="typedintl.config.json"
-{
-  "defaultLocale": "en",
-  "locales": ["en", "de"],
-  "syntax": "icu",
-  "catalogs": ["src/i18n/locales/**/*.ts"],
-  "include": ["src/**/*.{ts,tsx}"],
-  "exclude": ["**/node_modules/**", "**/dist/**", "src/routeTree.gen.ts"],
-  "dynamicPrefixes": ["common.language."]
-}
-```
-
 ```json title="package.json (scripts)"
 {
   "typecheck": "tsc --noEmit",
@@ -475,18 +367,17 @@ Commit `src/routeTree.gen.ts` (generated by the Vite plugin) so `tsc` works on a
 ## SSR and hydration notes
 
 - The locale always comes from the URL, never from `navigator`.
-- Never create the instance at module level on the server. Create it from loader data.
-- If a locale's loader data is missing on the client, `t()` falls back to the default locale and the text would differ from the server HTML. Returning `messages` from loaders (as above) prevents that.
+- Never call `i18n.intl.setLocale` on the server. Pass `locale` to `<IntlProvider>` and use `forLocale` outside React.
+- With lazy locales, load the catalog before the render on the server and before hydration in the browser, or `t()` falls back to the default locale and the text differs from the server HTML.
 - Pass `now` to `<IntlProvider>` if you use `useNow()`.
 
 ## Testing
 
-- Unit-test `createAppIntl("de", messages)` with plain objects.
+- Unit-test with `i18n.forLocale("de").t`.
 - Smoke test: `curl -si -H "Accept-Language: de" localhost:3000/` answers `307` to `/de`, and `curl -s localhost:3000/de/checkout` contains German text, a localized `<title>` and the `hreflang` links.
 
 ## Common pitfalls
 
-- **Shared state across requests.** A module-level `createIntl` plus `setLocale` leaks one visitor's locale into another's response.
-- **Loaders that only `await` on the client.** The loader data must be returned, not stored in a module variable, or the browser starts empty.
+- **Shared state across requests.** Calling `setLocale` on the shared instance during a server render leaks one visitor's locale into another's response. Use the `locale` prop.
 - **Redirects from `beforeLoad` in `/`.** Use `throw redirect(...)`, and detect through the middleware, not `window`.
 - **Missing `Vary`.** Responses that depend on `Accept-Language` or the cookie need `Vary: Accept-Language, Cookie` (the middleware sets it).
