@@ -224,6 +224,22 @@ importers:
         specifier: ^4.6.7
         version: 4.6.7
 
+  examples/api-contract:
+    dependencies:
+      typedintl:
+        specifier: workspace:*
+        version: link:../../packages/typedintl
+    devDependencies:
+      '@typedintl/cli':
+        specifier: workspace:*
+        version: link:../../packages/cli
+      '@types/node':
+        specifier: ^26.6.10
+        version: 26.6.10
+      typescript:
+        specifier: ^7.0.2
+        version: 7.0.2
+
   examples/nextjs-app-router:
     dependencies:
       next:
@@ -260,6 +276,9 @@ importers:
       '@hono/node-server':
         specifier: ^2.1.11
         version: 2.1.11(hono@4.13.22)
+      '@typedintl-examples/api-contract':
+        specifier: workspace:*
+        version: link:../api-contract
       hono:
         specifier: ^4.13.22
         version: 4.13.22
@@ -282,6 +301,9 @@ importers:
 
   examples/react-vite:
     dependencies:
+      '@typedintl-examples/api-contract':
+        specifier: workspace:*
+        version: link:../api-contract
       react:
         specifier: ^19.3.1
         version: 19.3.1

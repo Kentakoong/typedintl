@@ -18,15 +18,40 @@ const BUDGETS: readonly SizeBudget[] = [
     maxGzipBytes: 2923,
   },
   {
+    name: "typedintl (defineI18n)",
+    entry: "packages/typedintl/dist/core/index.js",
+    exports: ["defineI18n", "glob"],
+    maxGzipBytes: 6290,
+  },
+  {
+    // defineI18n only bundles the simple syntax; the ICU parser is opt-in (`syntax: icuSyntax`).
     name: "typedintl (full barrel)",
     entry: "packages/typedintl/dist/core/index.js",
-    maxGzipBytes: 3207,
+    maxGzipBytes: 6560,
+  },
+  {
+    name: "typedintl/config",
+    entry: "packages/typedintl/dist/config/index.js",
+    maxGzipBytes: 200,
   },
   { name: "typedintl/intl", entry: "packages/typedintl/dist/intl/index.js", maxGzipBytes: 2100 },
   {
     name: "typedintl/server",
     entry: "packages/typedintl/dist/server/index.js",
     maxGzipBytes: 3550,
+  },
+  {
+    name: "typedintl/server/hono",
+    entry: "packages/typedintl/dist/server/hono/index.js",
+    exports: ["i18nMiddleware"],
+    maxGzipBytes: 3480,
+  },
+  {
+    name: "typedintl/server/hono (problemHandler)",
+    entry: "packages/typedintl/dist/server/hono/index.js",
+    exports: ["problemHandler"],
+    // Carries Vary / Set-Cookie / Content-Language from c.res onto onError responses.
+    maxGzipBytes: 794,
   },
   {
     name: "typedintl/syntax/icu",
@@ -46,13 +71,29 @@ const BUDGETS: readonly SizeBudget[] = [
   {
     name: "typedintl/providers/react",
     entry: "packages/typedintl/dist/providers/react/index.js",
+    exports: [
+      "createReactIntl",
+      "IntlContext",
+      "IntlProvider",
+      "T",
+      "useLocale",
+      "useNow",
+      "useOnLocaleChange",
+      "useTranslations",
+    ],
     maxGzipBytes: 1227,
+  },
+  {
+    name: "typedintl/providers/react (defineI18n)",
+    entry: "packages/typedintl/dist/providers/react/index.js",
+    exports: ["defineI18n"],
+    maxGzipBytes: 7240,
   },
   { name: "typedintl/seo", entry: "packages/typedintl/dist/seo/index.js", maxGzipBytes: 2982 },
   {
     name: "typedintl/providers/next/client",
     entry: "packages/typedintl/dist/providers/next/client.js",
-    maxGzipBytes: 7042,
+    maxGzipBytes: 7120,
   },
   {
     name: "typedintl/providers/next/server",
@@ -60,10 +101,36 @@ const BUDGETS: readonly SizeBudget[] = [
     maxGzipBytes: 6677,
   },
   {
+    name: "typedintl/providers/tanstack-start",
+    entry: "packages/typedintl/dist/providers/tanstack-start/index.js",
+    maxGzipBytes: 4130,
+  },
+  { name: "typedintl/next", entry: "packages/typedintl/dist/next/index.js", maxGzipBytes: 2830 },
+  {
     name: "typedintl/errors (1 adapter)",
     entry: "packages/typedintl/dist/errors/index.js",
     exports: ["createErrorResolver", "structuredCodeAdapter"],
-    maxGzipBytes: 2600,
+    maxGzipBytes: 2740,
+  },
+  {
+    name: "typedintl/errors (client)",
+    entry: "packages/typedintl/dist/errors/index.js",
+    exports: ["createErrorClient", "errorMessages"],
+    maxGzipBytes: 6187,
+  },
+  {
+    name: "typedintl/errors (contract)",
+    entry: "packages/typedintl/dist/errors/index.js",
+    exports: ["defineErrors", "p", "validationCodes"],
+    // The registry validator is dev-only: esbuild defines NODE_ENV=production (browser + minify).
+    maxGzipBytes: 1386,
+  },
+  {
+    name: "typedintl/errors (server)",
+    entry: "packages/typedintl/dist/errors/index.js",
+    exports: ["createProblems", "defineErrors", "p", "validationCodes"],
+    // Production wire safety: declared-only encoding, param checks, never-throw rendering.
+    maxGzipBytes: 5163,
   },
   {
     name: "typedintl/forms (core helpers)",
@@ -76,7 +143,7 @@ const BUDGETS: readonly SizeBudget[] = [
 async function measureBudget(item: SizeBudget): Promise<{ ok: boolean; line: string }> {
   const absEntry = resolve(process.cwd(), item.entry);
   if (!existsSync(absEntry)) {
-    return { ok: false, line: `${item.name.padEnd(28)} MISSING: ${item.entry}` };
+    return { ok: false, line: `${item.name.padEnd(40)} MISSING: ${item.entry}` };
   }
 
   const external = ["react", "react-dom", "next", "next/*", "zod", "zod/*", "node:*"];
@@ -108,7 +175,7 @@ async function measureBudget(item: SizeBudget): Promise<{ ok: boolean; line: str
 
   const output = result.outputFiles[0];
   if (!output) {
-    return { ok: false, line: `${item.name.padEnd(28)} EMPTY OUTPUT` };
+    return { ok: false, line: `${item.name.padEnd(40)} EMPTY OUTPUT` };
   }
 
   const minBytes = output.contents.byteLength;
@@ -118,7 +185,7 @@ async function measureBudget(item: SizeBudget): Promise<{ ok: boolean; line: str
   return {
     ok,
     line:
-      item.name.padEnd(28) +
+      item.name.padEnd(40) +
       `${minBytes} B`.padStart(12) +
       `${gzipBytes} B`.padStart(12) +
       `${item.maxGzipBytes} B`.padStart(12) +
@@ -128,7 +195,7 @@ async function measureBudget(item: SizeBudget): Promise<{ ok: boolean; line: str
 
 async function main(): Promise<void> {
   console.log(
-    "Subpath".padEnd(28) +
+    "Subpath".padEnd(40) +
       "Minified".padStart(12) +
       "Gzipped".padStart(12) +
       "Budget".padStart(12) +

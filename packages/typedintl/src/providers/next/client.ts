@@ -1,7 +1,7 @@
 "use client";
 
 import { usePathname as useNextPathname, useRouter as useNextRouter } from "next/navigation.js";
-import { createElement, useContext, useSyncExternalStore, type ReactNode } from "react";
+import { createElement, useContext, useMemo, useSyncExternalStore, type ReactNode } from "react";
 import { createIntl, type SyntaxAdapter } from "../../core/index.js";
 import {
   defineLocalizedRoutes,
@@ -10,18 +10,19 @@ import {
   type PathnameEntry,
 } from "../../seo/index.js";
 import { IntlContext, IntlProvider, useLocale, useTranslations } from "../react/index.js";
+import { reportRejection, retypeAtBoundary, type ErasedIntl } from "../react/internal.js";
 import {
-  reportRejection,
-  retypeAtBoundary,
-  toReactTranslationFn,
-  type ErasedIntl,
-  type ErasedReactTranslationFn,
-} from "../react/internal.js";
-import {
+  createErrorClients,
+  createGetTranslations,
+  errorBindingOf,
   isLocalizedRoutes,
   localizePathname,
   renderLocalizedLink,
   resolveLocalizedHref,
+  toNextIntlConfig,
+  type ErrorBindingLike,
+  type ErrorRegistry,
+  type IntlFor,
 } from "./shared.js";
 import type {
   GetTranslationsFn,
@@ -29,8 +30,11 @@ import type {
   LocalizedNavigation,
   LocalizedRouter,
   LocalizedRouterNavigateOptions,
+  NextErrorsPart,
+  NextI18nSource,
   NextIntlConfig,
   NextIntlInstance,
+  NextIntlOptions,
   NextNavigationAdapter,
   NextRouterLike,
 } from "./types.js";
@@ -53,6 +57,7 @@ export {
 
 export type {
   GetTranslationsFn,
+  NextErrorsPart,
   LocalizedLinkProps,
   LocalizedNavigation,
   LocalizedRouter,
@@ -245,24 +250,23 @@ export function createLocalizedNavigation<
   };
 }
 
-interface ClientTranslationsDeps {
+interface ClientIntlsDeps {
   readonly intl: ErasedIntl;
   readonly locales: Readonly<Record<string, object | undefined>>;
   readonly hasLoader: boolean;
   readonly createLocaleIntl: (locale: string) => ErasedIntl;
 }
 
-type TranslationsArg =
-  | string
-  | { readonly locale?: string | undefined; readonly namespace?: string | undefined };
-
-/** Client `getTranslations`: the shared client instance, or a per-locale pinned instance. */
-const createClientTranslations = ({
+/**
+ * The instance for a requested locale, its catalog loaded: the shared client instance for its
+ * own locale, else a per-locale pinned instance.
+ */
+const createClientIntlFor = ({
   intl,
   locales,
   hasLoader,
   createLocaleIntl,
-}: ClientTranslationsDeps): ((arg?: TranslationsArg) => Promise<ErasedReactTranslationFn>) => {
+}: ClientIntlsDeps): IntlFor => {
   // Bounded: only configured locales are ever inserted (see the `Object.hasOwn` guard below).
   const pinnedIntls = new Map<string, ErasedIntl>();
 
@@ -275,7 +279,7 @@ const createClientTranslations = ({
     return pinned;
   };
 
-  const intlFor = async (requested: string | undefined): Promise<ErasedIntl> => {
+  return async (requested) => {
     const active = intl.getLocale();
     if (requested === undefined || requested.length === 0 || requested === active) {
       if (hasLoader && !locales[active]) await intl.preloadLocale(active);
@@ -290,16 +294,16 @@ const createClientTranslations = ({
     if (hasLoader && !locales[requested]) await pinned.preloadLocale(requested);
     return pinned;
   };
-
-  return async (arg) => {
-    const options = typeof arg === "object" ? arg : undefined;
-    const namespace = typeof arg === "string" ? arg : options?.namespace;
-    const target = await intlFor(options?.locale);
-    return toReactTranslationFn(
-      namespace !== undefined && namespace.length > 0 ? target.t.scope(namespace) : target.t,
-    );
-  };
 };
+
+/** Error client of the nearest provider's instance (else `fallback`), recreated per locale. */
+function useNextErrorClient(binding: ErrorBindingLike, fallback: ErasedIntl): unknown {
+  const intl = useContext(IntlContext)?.intl ?? fallback;
+  const locale = useSyncExternalStore(intl.subscribe, intl.getLocale, intl.getLocale);
+  // `locale` is a deliberate dependency: a new client per locale makes memoized renders recompute.
+  // oxlint-disable-next-line react-hooks/exhaustive-deps, react/memo-dependencies -- see above
+  return useMemo(() => binding.create(intl), [binding, intl, locale]);
+}
 
 /**
  * Create the Next.js integration for the **client** bundle (the default export condition).
@@ -314,7 +318,10 @@ const createClientTranslations = ({
  * On the client, `setRequestLocale` switches the client instance's locale and
  * `getRootParamLocale` / `resolveLocale` are ignored.
  *
- * @param config - Catalogs, locales, syntax, routing, and navigation adapter.
+ * @param input - A `defineI18n` result, or a config with catalogs, locales, syntax, routing, and
+ *   navigation adapter.
+ * @param options - With a `defineI18n` result: `prefixMode`, `pathnames` (or `routes`) and
+ *   `navigation`.
  * @returns Bound provider, hooks, `getTranslations`, and localized navigation.
  * @example
  * ```ts
@@ -326,6 +333,19 @@ const createClientTranslations = ({
  * ```
  */
 export function createNextIntl<
+  TCatalog,
+  TLocale extends string,
+  TSyntaxId extends string,
+  TPathnames extends Record<string, PathnameEntry<TLocale>> = Record<
+    string,
+    PathnameEntry<TLocale>
+  >,
+  TRegistry extends ErrorRegistry = never,
+>(
+  i18n: NextI18nSource<TCatalog, TLocale, TSyntaxId, TRegistry>,
+  options?: NextIntlOptions<TLocale, TPathnames>,
+): NextIntlInstance<TCatalog, TLocale, TSyntaxId, TPathnames> & NextErrorsPart<TRegistry, TLocale>;
+export function createNextIntl<
   TLocales extends Record<string, object | undefined>,
   TDefaultLocale extends keyof TLocales & string = keyof TLocales & string,
   TSyntax extends SyntaxAdapter = SyntaxAdapter<"simple">,
@@ -335,6 +355,27 @@ export function createNextIntl<
   >,
 >(
   config: NextIntlConfig<TLocales, TDefaultLocale, TSyntax, TPathnames>,
+): NextIntlInstance<
+  NonNullable<TLocales[TDefaultLocale]>,
+  keyof TLocales & string,
+  TSyntax["id"],
+  TPathnames
+>;
+export function createNextIntl(input: unknown, options?: object): unknown {
+  return createFromConfig(toNextIntlConfig(input, options), errorBindingOf(input));
+}
+
+function createFromConfig<
+  TLocales extends Record<string, object | undefined>,
+  TDefaultLocale extends keyof TLocales & string = keyof TLocales & string,
+  TSyntax extends SyntaxAdapter = SyntaxAdapter<"simple">,
+  TPathnames extends Record<string, PathnameEntry<keyof TLocales & string>> = Record<
+    string,
+    PathnameEntry<keyof TLocales & string>
+  >,
+>(
+  config: NextIntlConfig<TLocales, TDefaultLocale, TSyntax, TPathnames>,
+  binding: ErrorBindingLike | undefined,
 ): NextIntlInstance<
   NonNullable<TLocales[TDefaultLocale]>,
   keyof TLocales & string,
@@ -386,7 +427,7 @@ export function createNextIntl<
       props.children,
     );
 
-  const getTranslationsImpl = createClientTranslations({
+  const intlFor = createClientIntlFor({
     intl: erasedClientIntl,
     locales: config.locales,
     hasLoader: config.load !== undefined,
@@ -395,8 +436,10 @@ export function createNextIntl<
 
   return {
     ...nav,
-    getTranslations:
-      retypeAtBoundary<GetTranslationsFn<TCatalog, TLocale, TSyntax["id"]>>(getTranslationsImpl),
+    ...createErrorClients(binding, intlFor, (bound) => useNextErrorClient(bound, erasedClientIntl)),
+    getTranslations: retypeAtBoundary<GetTranslationsFn<TCatalog, TLocale, TSyntax["id"]>>(
+      createGetTranslations(intlFor),
+    ),
     getLocale: () => Promise.resolve(clientIntl.getLocale()),
     setRequestLocale: (locale) => {
       // Sync API by contract; the catalog load is observed so it can never reject unhandled.
