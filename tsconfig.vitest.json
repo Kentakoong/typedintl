@@ -1,7 +1,8 @@
 {
   "extends": "./tsconfig.base.json",
   "compilerOptions": {
-    "noEmit": true
+    "noEmit": true,
+    "jsx": "react-jsx"
   },
   "include": ["packages/*/src/**/*", "packages/*/test/**/*", "scripts/**/*"],
   // Augments `Register` globally, so it is checked as its own program (see register.test.ts).

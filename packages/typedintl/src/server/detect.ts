@@ -249,6 +249,30 @@ function negotiateOne(
 }
 
 /**
+ * Negotiates preferred locale tags (best first, e.g. `navigator.languages`) against the supported
+ * locales with the same rules as `Accept-Language` detection: exact match, truncation (`de-AT` →
+ * `de`), then the closest same-language, same-script locale. Invalid tags are skipped.
+ *
+ * @param preferred - Preferred tags, best first.
+ * @param locales - Supported locales.
+ * @param defaultLocale - Tie-breaker for same-language matches.
+ * @returns The best supported locale, or `undefined` when none matches.
+ * @example
+ * ```ts
+ * matchLocale(navigator.languages, ["en", "de"], "en"); // "de" for ["de-CH", "fr"]
+ * ```
+ */
+export function matchLocale<const TLocale extends string>(
+  preferred: readonly string[],
+  locales: readonly TLocale[],
+  defaultLocale: NoInfer<TLocale>,
+): TLocale | undefined {
+  const requested = preferred.flatMap((tag) => canonicalizeLocale(tag) ?? []);
+  const matchIndex = negotiate(requested, getLocaleIndex(locales).entries, defaultLocale);
+  return matchIndex === -1 ? undefined : locales[matchIndex];
+}
+
+/**
  * Checks whether `locale` is a valid BCP-47 locale tag and, when
  * `supportedLocales` is given, whether it is exactly one of them.
  *

@@ -29,6 +29,7 @@
     "examples/*/.next",
     "examples/*/next-env.d.ts",
     "examples/*/src/routeTree.gen.ts",
-    "examples/*/src/i18n/icu.compiled.ts"
+    "examples/*/src/i18n/icu.compiled.ts",
+    "examples/api-contract/errors.registry.json"
   ]
 }

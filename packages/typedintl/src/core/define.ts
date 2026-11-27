@@ -1,0 +1,284 @@
+import { isFn } from "@typedintl/shared";
+import { isDevelopment } from "../errors/internal.js";
+import type {
+  CatalogSource,
+  DefineI18nOptions,
+  ErrorBindingLike,
+  ErrorsNamespaceRequirement,
+  ErrorsRequirement,
+  I18n,
+  I18nConfig,
+  RegistryOfBinding,
+  ResolvedDefault,
+  ResolvedLocale,
+  ResolvedSyntax,
+  SyntaxName,
+  SyntaxRequirement,
+} from "./define-types.js";
+import { resolveSource } from "./glob.js";
+import { createIntl } from "./intl.js";
+import { createReady } from "./persist.js";
+import { simpleSyntax } from "./syntax.js";
+import type { CatalogLoader, CatalogObject, IntlInstance, SyntaxAdapter } from "./types.js";
+
+type ErasedIntl = IntlInstance<object, string, string>;
+
+/**
+ * The one type assertion of `defineI18n`. The instance is built from runtime values (locales from
+ * the config, a glob or a `load` map), so its catalog, locale and syntax generics are re-attached
+ * from the option types here. The value is never transformed.
+ */
+// oxlint-disable-next-line typescript/no-unsafe-type-assertion, typescript/no-unnecessary-type-parameters -- see JSDoc above: generics re-attached at the defineI18n boundary
+const retype = <TTarget>(value: unknown): TTarget => value as TTarget;
+
+/** Same well-known symbol as `core/intl.ts`: returns the instance's sibling pinned to a locale. */
+const PIN_LOCALE = Symbol.for("typedintl.pinLocale");
+/**
+ * Well-known symbol holding the `createIntl` options of a `defineI18n` result, so framework
+ * providers (`createNextIntl(i18n)`) can build their own instances from the same setup.
+ */
+const I18N_SETUP = Symbol.for("typedintl.i18nSetup");
+/** Well-known symbol holding the `errors` binding, for `createNextIntl(i18n)`'s error clients. */
+const ERROR_BINDING = Symbol.for("typedintl.errorBinding");
+
+/**
+ * The syntax adapter: the `syntax` option, else the built-in simple syntax. Only `"simple"` is
+ * bundled; in development, a `config.syntax` the adapter does not implement throws.
+ */
+function resolveSyntax(
+  syntax: "simple" | SyntaxAdapter | undefined,
+  configured: SyntaxName | undefined,
+): SyntaxAdapter {
+  const adapter = typeof syntax === "object" ? syntax : simpleSyntax;
+  if (configured !== undefined && configured !== adapter.id && isDevelopment()) {
+    throw new Error(
+      `[typedintl] config.syntax is "${configured}" but defineI18n uses the "${adapter.id}" syntax: ` +
+        'pass syntax: icuSyntax ("typedintl/syntax/icu"), createICURuntimeSyntax(...) ' +
+        '("typedintl/syntax/icu/runtime") or i18nextSyntax() ("typedintl/syntax/i18next")',
+    );
+  }
+  return adapter;
+}
+
+/**
+ * The `errors` binding, after checking in development that it reads the catalog section named by
+ * `config.errors.namespace` (the one the CLI checks).
+ */
+function checkErrorsNamespace(
+  errors: ErrorBindingLike | undefined,
+  config: I18nConfig | undefined,
+): ErrorBindingLike | undefined {
+  const configured = config?.errors?.namespace;
+  const bound = errors?.namespace ?? "errors";
+  if (errors !== undefined && configured !== undefined && configured !== bound && isDevelopment()) {
+    throw new Error(
+      `[typedintl] config.errors.namespace is "${configured}" but bindErrors reads "${bound}": ` +
+        `pass bindErrors(registry, { namespace: "${configured}" })`,
+    );
+  }
+  return errors;
+}
+
+/**
+ * An immutable copy of `view` (non-enumerable hooks kept) whose `setLocale` rejects, with an
+ * `errors` client in its locale when there is an `errors` binding.
+ */
+function freezeView(
+  view: object,
+  locale: string,
+  errors: ErrorBindingLike | undefined,
+): ErasedIntl {
+  const setLocale = (): Promise<void> =>
+    Promise.reject(
+      new Error(`[typedintl] forLocale("${locale}") is immutable; use i18n.intl.setLocale()`),
+    );
+  const descriptors: PropertyDescriptorMap = {
+    ...Object.getOwnPropertyDescriptors(view),
+    setLocale: { value: setLocale },
+  };
+  if (errors !== undefined) {
+    descriptors["errors"] = { value: errors.create(retype<ErasedIntl>(view)), enumerable: true };
+  }
+  return Object.freeze(retype<ErasedIntl>(Object.defineProperties({}, descriptors)));
+}
+
+interface Setup {
+  readonly locales: readonly string[];
+  readonly defaultLocale: string;
+  readonly catalogs: Record<string, object | undefined>;
+  readonly load: CatalogLoader | undefined;
+}
+
+/** `load`, recording each locale whose base catalog it has loaded into `loaded`. */
+const recordLoads =
+  (load: CatalogLoader, loaded: Set<string>): CatalogLoader =>
+  async (locale, namespace) => {
+    const catalog = await load(locale, namespace);
+    if (namespace === undefined) loaded.add(locale);
+    return catalog;
+  };
+
+/** Warn in development about `load` locales that `config.locales` leaves out (they are ignored). */
+function warnUndeclared(
+  loadLocales: readonly string[],
+  declared: readonly string[] | undefined,
+): void {
+  const undeclared = loadLocales.filter((locale) => declared?.includes(locale) === false);
+  if (undeclared.length > 0 && isDevelopment()) {
+    console.warn(
+      `[typedintl] load has "${undeclared.join('", "')}" but config.locales does not: ` +
+        "add it to locales or remove it from load (it is ignored)",
+    );
+  }
+}
+
+/** Resolve locales, default and catalogs from `config`, inline options and the `load` source. */
+function resolveSetup(options: {
+  readonly config?: I18nConfig | undefined;
+  readonly locales?: readonly string[] | undefined;
+  readonly defaultLocale?: string | undefined;
+  readonly messages: CatalogObject;
+  readonly load?: unknown;
+}): Setup {
+  const { config } = options;
+  const declared = config?.locales ?? options.locales;
+  const defaultLocale = config?.defaultLocale ?? options.defaultLocale ?? declared?.[0] ?? "en";
+  const source = resolveSource(options.load, {
+    pattern: typeof config?.catalogs === "string" ? config.catalogs : undefined,
+    locales: declared,
+    lazy: config?.lazy ?? [],
+    bundled: { locale: defaultLocale, catalog: options.messages },
+  });
+  warnUndeclared(source.locales, declared);
+  const locales = declared ?? [...new Set([defaultLocale, ...source.locales])];
+  const catalogs: Record<string, object | undefined> = {};
+  for (const locale of locales) catalogs[locale] = source.catalogs[locale];
+  catalogs[defaultLocale] = options.messages;
+  return { locales, defaultLocale, catalogs, load: source.load };
+}
+
+/** What {@link createPinning} needs from `defineI18n`. */
+interface PinningDeps {
+  readonly intl: ErasedIntl;
+  readonly isLocale: (value: unknown) => value is string;
+  /** Locales whose base catalog is in memory. */
+  readonly loaded: ReadonlySet<string>;
+  readonly defaultLocale: string;
+  readonly binding: ErrorBindingLike | undefined;
+}
+
+/** `forLocale` (cached, frozen views) and `preload` (load, then `forLocale`). */
+function createPinning({ intl, isLocale, loaded, defaultLocale, binding }: PinningDeps): {
+  readonly forLocale: (locale: string) => ErasedIntl;
+  readonly preload: (locale: string) => Promise<ErasedIntl>;
+} {
+  const pinned = new Map<string, ErasedIntl>();
+  const forLocale = (locale: string): ErasedIntl => {
+    let view = pinned.get(locale);
+    if (view === undefined) {
+      const pin: unknown = Reflect.get(intl, PIN_LOCALE);
+      const raw: unknown = isLocale(locale) && isFn(pin) ? pin(locale) : undefined;
+      if (typeof raw !== "object" || raw === null) {
+        throw new Error(`[typedintl] Unknown locale "${locale}"`);
+      }
+      if (!loaded.has(locale) && isDevelopment()) {
+        console.warn(
+          `[typedintl] forLocale("${locale}") before its catalog loaded falls back to ` +
+            `"${defaultLocale}": use await i18n.preload("${locale}") first`,
+        );
+      }
+      view = freezeView(raw, locale, binding);
+      pinned.set(locale, view);
+    }
+    return view;
+  };
+  const preload = async (locale: string): Promise<ErasedIntl> => {
+    await intl.preloadLocale(locale);
+    return forLocale(locale);
+  };
+  return { forLocale, preload };
+}
+
+/**
+ * Create the app's i18n object from the default-locale catalog and a config: the intl instance,
+ * `locales`, `isLocale`, `forLocale` (servers) and `ready()` (SPA bootstrap). Keys and params are
+ * typed from `messages` and locales from the config, so no `Register` augmentation is needed.
+ * Uses the built-in simple syntax (`{name}`) unless `syntax` passes an adapter, so the ICU parser
+ * is only bundled on opt-in (`syntax: icuSyntax`). `errors: bindErrors(registry)` adds a bound
+ * error client. `typedintl/providers/react` exports the same function with bound hooks.
+ *
+ * @param options - Config (or inline locales), `messages`, `load`, `syntax`, `errors`, `persist`,
+ * `onMissing`.
+ * @returns The i18n object.
+ * @example
+ * ```ts
+ * import config from "../typedintl.config.ts";
+ * import * as en from "./locales/en/index.ts";
+ * import * as de from "./locales/de/index.ts";
+ * import { icuSyntax } from "typedintl/syntax/icu"; // config.syntax: "icu"
+ * export const i18n = defineI18n({ config, messages: en, load: { de }, syntax: icuSyntax });
+ * export type Locale = LocaleOf<typeof i18n>;
+ * ```
+ */
+export function defineI18n<
+  const TCatalog extends CatalogObject,
+  const TConfig extends I18nConfig | undefined = undefined,
+  const TLocales extends readonly string[] = never,
+  const TDefault extends string = never,
+  const TLoad extends CatalogSource<TCatalog> = CatalogSource<TCatalog>,
+  const TSyntax extends "simple" | SyntaxAdapter = never,
+  const TErrors extends ErrorBindingLike = never,
+>(
+  options: DefineI18nOptions<TCatalog, TConfig, TLocales, TDefault, TLoad, TSyntax, TErrors> &
+    SyntaxRequirement<TConfig, TSyntax> &
+    ErrorsNamespaceRequirement<TConfig, TErrors> &
+    ErrorsRequirement<TCatalog, TErrors, ResolvedSyntax<TConfig, TSyntax>>,
+): I18n<
+  TCatalog,
+  ResolvedLocale<TConfig, TLocales, TDefault, TLoad>,
+  ResolvedDefault<TConfig, TLocales, TDefault>,
+  ResolvedSyntax<TConfig, TSyntax>,
+  RegistryOfBinding<TErrors>
+> {
+  const setup = resolveSetup(options);
+  const binding = checkErrorsNamespace(options.errors, options.config);
+  const { locales, defaultLocale } = setup;
+  const loaded = new Set(locales.filter((locale) => setup.catalogs[locale] !== undefined));
+  const intlOptions = {
+    defaultLocale,
+    locales: setup.catalogs,
+    syntax: resolveSyntax(options.syntax, options.config?.syntax),
+    load: setup.load && recordLoads(setup.load, loaded),
+    fallbackLocale: options.fallbackLocale,
+    onMissing: options.onMissing,
+    missing: options.missing,
+  };
+  const intl: ErasedIntl = createIntl(intlOptions);
+  const isLocale = (value: unknown): value is string =>
+    typeof value === "string" && locales.includes(value);
+  const { forLocale, preload } = createPinning({ intl, isLocale, loaded, defaultLocale, binding });
+  const ready = createReady(
+    {
+      locales,
+      defaultLocale,
+      getLocale: intl.getLocale,
+      setLocale: (locale) => intl.setLocale(locale),
+      subscribe: intl.subscribe,
+    },
+    options.persist,
+    options.onLoadError,
+  );
+  const errors = binding?.create(intl);
+  const base = {
+    intl,
+    locales,
+    defaultLocale,
+    isLocale,
+    forLocale,
+    preload,
+    ready,
+    [I18N_SETUP]: intlOptions,
+    [ERROR_BINDING]: binding,
+  };
+  return retype(errors === undefined ? base : { ...base, errors });
+}

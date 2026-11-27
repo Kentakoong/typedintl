@@ -1,4 +1,6 @@
 import { describe, expectTypeOf, it } from "vitest";
+import { defineI18n } from "../src/core/index.js";
+import { bindErrors, type ErrorClient } from "../src/errors/index.js";
 import {
   createNextClientIntl,
   createNextIntl as createClientNextIntl,
@@ -9,6 +11,8 @@ import {
   createNextIntl as createServerNextIntl,
   createNextServerIntl,
 } from "../src/providers/next/server.js";
+import { icuSyntax } from "../src/syntax/icu/index.js";
+import { apiErrors, enErrors, type ApiErrors } from "./fixtures/error-contract.js";
 
 const en = { home: { title: "Home" } } as const;
 const locales = { en, fr: en };
@@ -40,6 +44,37 @@ describe("typedintl/providers/next types", () => {
     const server = createNextServerIntl({ defaultLocale: "en", locales });
     const client: ReturnType<typeof createNextClientIntl<typeof locales, "en">> = server;
     void client;
+  });
+
+  it("accepts a defineI18n result and types catalogs, locales and pathnames from it", () => {
+    const i18n = defineI18n({ config: { locales: ["en", "fr"] }, messages: en, load: { fr: en } });
+    const fromI18n = createServerNextIntl(i18n, {
+      prefixMode: "always",
+      pathnames: { "/": "/", "/about": { en: "/about", fr: "/a-propos" } },
+    });
+    expectTypeOf(fromI18n.getLocale).returns.resolves.toEqualTypeOf<"en" | "fr">();
+    expectTypeOf(fromI18n.routes.locales).toEqualTypeOf<readonly ("en" | "fr")[]>();
+    const clientIntl = createClientNextIntl(i18n);
+    expectTypeOf(clientIntl.useLocale).returns.toEqualTypeOf<
+      readonly ["en" | "fr", (locale: "en" | "fr") => Promise<void>]
+    >();
+    // @ts-expect-error the locale resolver must return a string
+    createServerNextIntl(i18n, { getRootParamLocale: () => 1 });
+    // @ts-expect-error -- no errors binding, so no error client
+    void fromI18n.getErrorClient;
+  });
+
+  it("carries the errors binding of a defineI18n result", () => {
+    const i18n = defineI18n({
+      messages: { errors: enErrors },
+      syntax: icuSyntax,
+      errors: bindErrors(apiErrors),
+    });
+    const server = createServerNextIntl(i18n);
+    expectTypeOf(server.getErrorClient).returns.resolves.toEqualTypeOf<ErrorClient<ApiErrors>>();
+    expectTypeOf(createClientNextIntl(i18n).useErrorClient).returns.toEqualTypeOf<
+      ErrorClient<ApiErrors>
+    >();
   });
 
   it("accepts an optional root-params locale resolver", () => {
