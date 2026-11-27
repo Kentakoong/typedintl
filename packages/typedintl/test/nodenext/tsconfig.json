@@ -1,0 +1,17 @@
+{
+  // Standalone on purpose: no tsconfig.base.json `paths`, so `typedintl` resolves through
+  // package.json `exports` to the built dist, as it does for an installed consumer.
+  "compilerOptions": {
+    "target": "ES2023",
+    "lib": ["ES2023"],
+    "module": "nodenext",
+    "moduleResolution": "nodenext",
+    "strict": true,
+    "exactOptionalPropertyTypes": true,
+    "verbatimModuleSyntax": true,
+    "skipLibCheck": false,
+    "noEmit": true,
+    "types": []
+  },
+  "include": ["*.ts"]
+}

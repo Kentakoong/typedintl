@@ -110,3 +110,10 @@ export function applyApiErrors(
   form.setErrorMap({ [options?.channel ?? "onServer"]: errorMap });
   return errorMap;
 }
+
+/**
+ * Alias of {@link applyApiErrors}, matching the `apply<Library>ApiErrors` naming.
+ *
+ * @see applyApiErrors
+ */
+export const applyTanStackApiErrors: typeof applyApiErrors = applyApiErrors;

@@ -6,9 +6,11 @@ export {
   isSafeKey,
   mergeObj,
   own,
+  PLACEHOLDER_RE,
   primitiveStr,
   safeSet,
   str,
+  toFiniteNumber,
 } from "./object.js";
 export {
   formatPath,

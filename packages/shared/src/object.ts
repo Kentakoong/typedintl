@@ -2,6 +2,9 @@ import { dset } from "dset";
 
 const UNSAFE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 
+/** Matches a `{name}` placeholder; group 1 is the name. Global: use with `replaceAll` / `matchAll`. */
+export const PLACEHOLDER_RE = /\{([^{}]+)\}/gu;
+
 /**
  * Reject keys that can cause prototype pollution or prototype chain lookups.
  *
@@ -49,6 +52,21 @@ export const primitiveStr = (value: unknown): string | undefined => {
     return String(value);
   }
   return undefined;
+};
+
+/** Canonical decimal: optional minus, no leading zeros, optional fraction (`-12`, `3.5`). */
+const NUMERIC_STR_RE = /^-?(?:0|[1-9]\d*)(?:\.\d+)?$/u;
+
+/**
+ * Read a number where one is required: finite numbers as-is, canonical decimal strings
+ * (`"42"`, `"-3.5"`, as sent by servers) converted. Padded, hex, exponent or blank strings do not count.
+ *
+ * @param value - Value to convert.
+ * @returns The finite number, or `undefined`.
+ */
+export const toFiniteNumber = (value: unknown): number | undefined => {
+  const num = typeof value === "string" && NUMERIC_STR_RE.test(value) ? Number(value) : value;
+  return typeof num === "number" && Number.isFinite(num) ? num : undefined;
 };
 
 /**

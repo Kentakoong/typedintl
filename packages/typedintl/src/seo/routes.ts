@@ -319,9 +319,24 @@ function matchPattern(pattern: string, concretePath: string): Record<string, str
   return patternSegments.length === pathSegments.length ? params : null;
 }
 
+/** Own-property param read (a `[constructor]` token must not reach `Object.prototype`), as a string. */
+const ownParam = (params: RouteParamValues | undefined, name: string): string | undefined => {
+  const value: unknown = params && Object.hasOwn(params, name) ? params[name] : undefined;
+  return typeof value === "string" || typeof value === "number" ? String(value) : undefined;
+};
+
+/** URI-encodes one explicit param segment; `.` / `..` would let a value escape its route. */
+function encodeParamSegment(part: string, name: string): string {
+  if (part === "." || part === "..") {
+    throw new Error(`[typedintl] Route param "${name}" must not contain "." or ".." path segments`);
+  }
+  return encodeURIComponent(part);
+}
+
 /**
- * Fills dynamic segments of `pattern`. `explicit` values are URI-encoded; `params` (already
- * extracted from a URL) are inserted as-is. With `explicit` given, a missing value throws.
+ * Fills dynamic segments of `pattern`. `explicit` values are URI-encoded (`.` / `..` segments
+ * throw); `params` (already extracted from a URL) are inserted as-is. Both are read as own
+ * properties only. With `explicit` given, a missing value throws.
  */
 function interpolatePattern(
   pattern: string,
@@ -336,19 +351,16 @@ function interpolatePattern(
   for (const segment of segments) {
     const token = parseParamToken(segment);
     if (token) {
-      const given = explicit?.[token.name];
+      const given = ownParam(explicit, token.name);
       if (given !== undefined) {
         out.push(
-          token.catchAll
-            ? given
-                .split("/")
-                .map((part) => encodeURIComponent(part))
-                .join("/")
-            : encodeURIComponent(given),
+          (token.catchAll ? given.split("/") : [given])
+            .map((part) => encodeParamSegment(part, token.name))
+            .join("/"),
         );
         continue;
       }
-      const value = params[token.name];
+      const value = ownParam(params, token.name);
       if (value !== undefined) {
         out.push(value);
         continue;

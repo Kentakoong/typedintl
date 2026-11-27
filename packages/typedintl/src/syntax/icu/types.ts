@@ -15,6 +15,8 @@ type QuoteTrigger = "{" | "}" | "<";
 type TooComplexKey = "[typedintl] message too complex";
 /** Param key emitted for argument types the runtime cannot format (spellout, duration, …). */
 type UnsupportedKey = "[typedintl] unsupported ICU argument type";
+/** Param key emitted for a select/plural/selectordinal without the `other` case ICU requires. */
+type MissingOtherKey = "[typedintl] select/plural needs an `other` case";
 type TooComplex<Reason extends string> = [TooComplexKey, Reason];
 /** Returned by `ParseCases` when a select/plural has more cases than it expands. */
 type TooManyCases = "too many cases";
@@ -140,6 +142,11 @@ type SelectValue<Keys extends string> = [Keys] extends [never]
     ? Keys | AnyString
     : Keys;
 
+/** `Result` when the cases include `other`; otherwise a required `[typedintl] …` key naming the argument. */
+type RequireOther<Keys extends string, Result, Name extends string> = "other" extends Keys
+  ? Result
+  : readonly [[MissingOtherKey, Name], []];
+
 type ParseArgBlock<Block extends string> = Block extends `${infer RawName},${infer AfterComma}`
   ? Trim<RawName> extends ""
     ? readonly [never, []]
@@ -150,17 +157,21 @@ type ParseArgBlock<Block extends string> = Block extends `${infer RawName},${inf
           ? readonly [[Trim<RawName>, Date | number], []]
           : Trim<RawType> extends "plural" | "selectordinal"
             ? ParseCases<Rest> extends readonly [
-                infer _Keys extends string,
+                infer PluralKeys extends string,
                 infer Bodies extends readonly string[],
               ]
-              ? readonly [[Trim<RawName>, number], Bodies]
+              ? RequireOther<PluralKeys, readonly [[Trim<RawName>, number], Bodies], Trim<RawName>>
               : readonly [TooComplex<"more than 40 plural cases">, []]
             : Trim<RawType> extends "select"
               ? ParseCases<Rest> extends readonly [
                   infer Keys extends string,
                   infer Bodies extends readonly string[],
                 ]
-                ? readonly [[Trim<RawName>, SelectValue<Keys>], Bodies]
+                ? RequireOther<
+                    Keys,
+                    readonly [[Trim<RawName>, SelectValue<Keys>], Bodies],
+                    Trim<RawName>
+                  >
                 : readonly [TooComplex<"more than 40 select cases">, []]
               : readonly [[UnsupportedKey, Trim<RawType>], []]
       : Trim<AfterComma> extends "number"

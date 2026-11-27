@@ -1,5 +1,5 @@
-export { formatPath, parseFieldPath } from "@typedintl/shared";
-export { decodeError, encodeError, tiError } from "./codec.js";
+export { formatPath, parseFieldPath, toBracketPath, toDotPath } from "@typedintl/shared";
+export { decodeError, encodeError, tiError, typedIntlError } from "./codec.js";
 export { formatConformErrors } from "./conform.js";
 export { createFormErrorFormatter, formatError } from "./format.js";
 export {
@@ -9,8 +9,14 @@ export {
   mapValibotIssue,
   mapZodV4Issue,
 } from "./mappers.js";
-export { applyApiErrorsRHF, applyRHFError, formatFieldError, typedResolver } from "./rhf.js";
-export { applyApiErrors, toServerValidateResult } from "./tanstack.js";
+export {
+  applyApiErrorsRHF,
+  applyRHFApiErrors,
+  applyRHFError,
+  formatFieldError,
+  typedResolver,
+} from "./rhf.js";
+export { applyApiErrors, applyTanStackApiErrors, toServerValidateResult } from "./tanstack.js";
 export type {
   ApiErrorPayload,
   ApiFieldErrorInput,
@@ -34,6 +40,7 @@ export type {
   TranslatedError,
   TypedIntlError,
   TypedResolverOptions,
+  TypedResolverResult,
   ValibotIssueLike,
   ZodV4ErrorMap,
   ZodV4IssueLike,

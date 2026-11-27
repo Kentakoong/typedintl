@@ -93,3 +93,10 @@ export function i18nextSyntax(): SyntaxAdapter<"i18next"> {
     },
   };
 }
+
+/**
+ * Alias of {@link i18nextSyntax}, matching the `create<Name>Syntax` naming of `createICUSyntax`.
+ *
+ * @see i18nextSyntax
+ */
+export const createI18nextSyntax: typeof i18nextSyntax = i18nextSyntax;

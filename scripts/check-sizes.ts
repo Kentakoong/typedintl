@@ -15,12 +15,12 @@ const BUDGETS: readonly SizeBudget[] = [
     name: "typedintl (createIntl)",
     entry: "packages/typedintl/dist/core/index.js",
     exports: ["createIntl"],
-    maxGzipBytes: 2631,
+    maxGzipBytes: 2923,
   },
   {
     name: "typedintl (full barrel)",
     entry: "packages/typedintl/dist/core/index.js",
-    maxGzipBytes: 2915,
+    maxGzipBytes: 3207,
   },
   { name: "typedintl/intl", entry: "packages/typedintl/dist/intl/index.js", maxGzipBytes: 2100 },
   {
@@ -36,7 +36,7 @@ const BUDGETS: readonly SizeBudget[] = [
   {
     name: "typedintl/syntax/icu/runtime",
     entry: "packages/typedintl/dist/syntax/icu/runtime/index.js",
-    maxGzipBytes: 2897,
+    maxGzipBytes: 3053,
   },
   {
     name: "typedintl/syntax/i18next",
@@ -46,18 +46,18 @@ const BUDGETS: readonly SizeBudget[] = [
   {
     name: "typedintl/providers/react",
     entry: "packages/typedintl/dist/providers/react/index.js",
-    maxGzipBytes: 1115,
+    maxGzipBytes: 1227,
   },
-  { name: "typedintl/seo", entry: "packages/typedintl/dist/seo/index.js", maxGzipBytes: 2880 },
+  { name: "typedintl/seo", entry: "packages/typedintl/dist/seo/index.js", maxGzipBytes: 2982 },
   {
     name: "typedintl/providers/next/client",
     entry: "packages/typedintl/dist/providers/next/client.js",
-    maxGzipBytes: 6390,
+    maxGzipBytes: 7042,
   },
   {
     name: "typedintl/providers/next/server",
     entry: "packages/typedintl/dist/providers/next/server.js",
-    maxGzipBytes: 6014,
+    maxGzipBytes: 6677,
   },
   {
     name: "typedintl/errors (1 adapter)",
@@ -69,7 +69,7 @@ const BUDGETS: readonly SizeBudget[] = [
     name: "typedintl/forms (core helpers)",
     entry: "packages/typedintl/dist/forms/index.js",
     exports: ["formatError", "applyApiErrors"],
-    maxGzipBytes: 1830,
+    maxGzipBytes: 1899,
   },
 ];
 

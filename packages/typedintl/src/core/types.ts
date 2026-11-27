@@ -408,6 +408,14 @@ export interface CreateIntlOptions<
   /** Initial active locale; also the last step of the fallback chain. Its catalog types `t()`. */
   readonly defaultLocale: TDefaultLocale;
   /**
+   * Initial active locale when it should differ from `defaultLocale` (e.g. one instance per
+   * request locale). Unlike passing it as `defaultLocale`, missing keys still fall back to
+   * `defaultLocale`. Ignored when it is not a key of `locales`.
+   *
+   * @default defaultLocale
+   */
+  readonly locale?: (keyof TLocales & string) | undefined;
+  /**
    * Locale tried after the active locale and its BCP 47 parents, before `defaultLocale`.
    *
    * @default undefined

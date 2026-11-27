@@ -1,4 +1,11 @@
-import { createBoundedCache, isFn, isObj, own, primitiveStr } from "@typedintl/shared";
+import {
+  createBoundedCache,
+  isFn,
+  isObj,
+  own,
+  primitiveStr,
+  toFiniteNumber,
+} from "@typedintl/shared";
 import type { MessagePart, SyntaxAdapter } from "../../core/types.js";
 import { getDateTimeFormat, getNumberFormat } from "../../intl/cache.js";
 import { getPluralRules } from "../plural-rules.js";
@@ -67,12 +74,14 @@ function asDateTimeFormatOptions(val: unknown): Intl.DateTimeFormatOptions | und
   return isObj(val) ? val : undefined;
 }
 
-/** Plural input: numbers, bigints and non-blank numeric strings; anything else is `NaN` (missing). */
+/**
+ * Plural input: numbers, bigints and canonical numeric strings (`"3"`, as servers often send counts);
+ * anything else is `NaN` (missing).
+ */
 function toPluralNumber(raw: unknown): number {
   if (typeof raw === "number") return raw;
   if (typeof raw === "bigint") return Number(raw);
-  if (typeof raw === "string" && raw.trim().length > 0) return Number(raw);
-  return Number.NaN;
+  return toFiniteNumber(raw) ?? Number.NaN;
 }
 
 const coalesce = (out: unknown[]): string | unknown[] => {
@@ -189,7 +198,7 @@ const pickBranch = (env: EvalEnv, part: IRMatch, raw: unknown): Branch => {
 
 /** Applies the skeleton scale (and percent adjustment) to a number before formatting. */
 const scaleNumber = (part: Extract<FormatPart, { kind: "number" }>, value: unknown): number => {
-  const num = Number(value);
+  const num = typeof value === "string" ? (toFiniteNumber(value) ?? Number.NaN) : Number(value);
   if (!part.parsedOptions) return num;
   const scale = part.skeletonScale ?? 1;
   if (part.skeletonPercent === true) return scale === 100 ? num : (num * scale) / 100;

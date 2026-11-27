@@ -27,13 +27,13 @@ export interface NextRouterLike {
   refresh?(): void;
 }
 
-/** Next.js primitives injected into the localized navigation (keeps `next` an optional peer). */
+/** Next.js primitives injected into the localized navigation. */
 export interface NextNavigationAdapter<TLocale extends string = string> {
   /** Link component to render, usually `next/link`. Defaults to a plain `<a>`. */
   readonly Link?: ComponentType<{ readonly href: string } & Record<string, unknown>> | undefined;
-  /** Pathname hook, usually `usePathname` from `next/navigation`. */
+  /** Pathname hook override; defaults to `usePathname` from `next/navigation` in the client entry. */
   readonly usePathname?: (() => string) | undefined;
-  /** Router hook, usually `useRouter` from `next/navigation`. */
+  /** Router hook override; defaults to `useRouter` from `next/navigation` in the client entry. */
   readonly useRouter?: (() => NextRouterLike) | undefined;
   /** Locale to use when no `<IntlProvider>` (client) or request locale (server) is available. */
   readonly getLocale?: (() => TLocale | undefined) | undefined;
@@ -111,7 +111,12 @@ export interface LocalizedNavigation<
   readonly usePathname: () => string;
   /** Locale-aware router (client only; throws on the server). */
   readonly useRouter: () => LocalizedRouter<TLocale>;
-  /** Localize `href` for `locale` without rendering (e.g. for `redirect()`). */
+  /**
+   * Localize `href` for `locale` without rendering (e.g. for `redirect()`). External http(s),
+   * mailto and tel URLs pass through.
+   *
+   * @throws Error for unsafe schemes (`javascript:`, `data:`, ...).
+   */
   readonly getPathname: (options: {
     readonly href: string;
     readonly locale: TLocale;
@@ -155,7 +160,7 @@ export interface NextIntlConfig<
     string,
     PathnameEntry<keyof TLocales & string>
   >,
-> extends CreateIntlOptions<TLocales, TDefaultLocale, TSyntax> {
+> extends Omit<CreateIntlOptions<TLocales, TDefaultLocale, TSyntax>, "locale"> {
   /** Prebuilt route table. When omitted, one is built from `locales`, `prefixMode`, `pathnames`. */
   readonly routes?: LocalizedRoutes<keyof TLocales & string, TPathnames> | undefined;
   /** URL prefix strategy for the generated route table. Defaults to `"as-needed"`. */
