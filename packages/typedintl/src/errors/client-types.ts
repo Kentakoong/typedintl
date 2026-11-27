@@ -1,0 +1,348 @@
+import type { ApiErrorPayload, FieldMap } from "../forms/types.js";
+import type { ProblemError } from "./problem-error.js";
+import type {
+  CodeOf,
+  ErrorRegistry,
+  HasRequiredParams,
+  OriginOf,
+  ParamsOf,
+  RegistryLike,
+  SurfaceOf,
+} from "./registry/types.js";
+import type { ErrorWireAdapter, FieldPath } from "./types.js";
+
+/** Metadata every decoded problem carries. */
+export interface ProblemMeta {
+  /** HTTP status, when known. */
+  readonly status?: number | undefined;
+  /** Request correlation id from the server. */
+  readonly requestId?: string | undefined;
+  /** Id to show to users ("Error ID: …"): the request id, or a generated ref for client codes. */
+  readonly supportId?: string | undefined;
+  /** Whether retrying may succeed (wire `retryable`, else the registry default). */
+  readonly retryable: boolean;
+  /** Seconds before retrying. */
+  readonly retryAfterSeconds?: number | undefined;
+  /** Server `detail` text, only kept for codes with `safeDetails` below 500. */
+  readonly detail?: string | undefined;
+}
+
+interface FieldBase {
+  /** Field path segments. */
+  readonly path: FieldPath;
+  /** Field path as `items.0.quantity`. */
+  readonly field: string;
+}
+
+type KnownField<
+  TRegistry extends RegistryLike,
+  TCode extends CodeOf<TRegistry>,
+> = TCode extends unknown
+  ? FieldBase & {
+      readonly kind: "known";
+      readonly code: TCode;
+      readonly params: ParamsOf<TRegistry, TCode>;
+    }
+  : never;
+
+/** A decoded field-level error (`errors[]`). */
+export type FieldProblem<TRegistry extends RegistryLike = ErrorRegistry> =
+  | KnownField<TRegistry, CodeOf<TRegistry>>
+  | (FieldBase & {
+      readonly kind: "degraded";
+      readonly code: CodeOf<TRegistry>;
+      readonly params: Readonly<Record<string, unknown>>;
+      readonly invalid: readonly string[];
+    })
+  | (FieldBase & {
+      readonly kind: "unknown";
+      readonly code: string | undefined;
+      readonly params: Readonly<Record<string, unknown>>;
+    });
+
+/** A problem whose code is in the registry and whose params all decoded. */
+export type KnownProblem<
+  TRegistry extends RegistryLike,
+  TCode extends CodeOf<TRegistry> = CodeOf<TRegistry>,
+> = TCode extends unknown
+  ? ProblemMeta & {
+      readonly kind: "known";
+      readonly code: TCode;
+      readonly params: ParamsOf<TRegistry, TCode>;
+      readonly surface: SurfaceOf<TRegistry, TCode>;
+      readonly origin: OriginOf<TRegistry, TCode>;
+      readonly fields: readonly FieldProblem<TRegistry>[];
+    }
+  : never;
+
+/** A problem with a registry code whose required params are missing or ill-typed. */
+export interface DegradedProblem<
+  TRegistry extends RegistryLike = ErrorRegistry,
+> extends ProblemMeta {
+  /** Discriminant. */
+  readonly kind: "degraded";
+  /** Registry code. */
+  readonly code: CodeOf<TRegistry>;
+  /** The params that did decode. */
+  readonly params: Readonly<Record<string, unknown>>;
+  /** Names of missing or ill-typed params. */
+  readonly invalid: readonly string[];
+  /** Registry surface of the code. */
+  readonly surface: SurfaceOf<TRegistry>;
+  /** Field-level errors. */
+  readonly fields: readonly FieldProblem<TRegistry>[];
+}
+
+/** A problem whose code is not in the registry (or that had no code). */
+export interface UnknownProblem<
+  TRegistry extends RegistryLike = ErrorRegistry,
+> extends ProblemMeta {
+  /** Discriminant. */
+  readonly kind: "unknown";
+  /** The code the server sent, if any. */
+  readonly code: string | undefined;
+  /** Raw params (untyped). */
+  readonly params: Readonly<Record<string, unknown>>;
+  /** Field-level errors. */
+  readonly fields: readonly FieldProblem<TRegistry>[];
+}
+
+/** A decoded problem: `known`, `degraded` or `unknown`. */
+export type Problem<TRegistry extends RegistryLike = ErrorRegistry> =
+  | KnownProblem<TRegistry>
+  | DegradedProblem<TRegistry>
+  | UnknownProblem<TRegistry>;
+
+/** Diagnostics reported through `onIssue`. */
+export type ErrorClientIssue =
+  /** The code is not in the registry. */
+  | { readonly kind: "unknown-code"; readonly code: string | undefined; readonly field?: string }
+  /** Required params missing or ill-typed (the problem degraded). */
+  | {
+      readonly kind: "invalid-params";
+      readonly code: string;
+      readonly invalid: readonly string[];
+      readonly field?: string;
+    }
+  /** An enum value the registry does not know (kept, labeled with `_other`). */
+  | {
+      readonly kind: "unknown-enum-value";
+      readonly code: string;
+      readonly param: string;
+      readonly enum: string;
+      readonly value: string;
+    }
+  /** The server's `Typedintl-Contract` header differs from the client registry. */
+  | { readonly kind: "contract-skew"; readonly server: string; readonly client: string }
+  /** The catalog has no message for a code. */
+  | { readonly kind: "missing-message"; readonly code: string; readonly key: string };
+
+/** What a UI needs to render a problem. */
+export interface Presentation<TRegistry extends RegistryLike = ErrorRegistry> {
+  /** Where to show it; `"silent"` for aborted requests. */
+  readonly surface: SurfaceOf<TRegistry> | "silent";
+  /** Param-free title from `errors.<code>.title`. */
+  readonly title?: string | undefined;
+  /** Localized message, never empty. */
+  readonly message: string;
+  /** Param-free call to action from `errors.<code>.action`. */
+  readonly action?: string | undefined;
+  /** Whether retrying may succeed. */
+  readonly retryable: boolean;
+  /** Seconds before retrying. */
+  readonly retryAfterSeconds?: number | undefined;
+  /** `errors.support` with `{id}` for 5xx, unknown and `internal.unexpected` problems. */
+  readonly supportText?: string | undefined;
+  /** Field errors with localized messages. */
+  readonly fields: readonly {
+    readonly path: FieldPath;
+    readonly dotPath: string;
+    readonly code: string;
+    readonly message: string;
+  }[];
+}
+
+/** Options for `errorClient.toFormErrors()`. */
+export interface ToFormErrorsOptions {
+  /** Renames server field paths to form field names. */
+  readonly fieldMap?: FieldMap | undefined;
+  /** Field names of the form; field errors for other paths go to the form banner. */
+  readonly fields?: readonly string[] | undefined;
+}
+
+/** Registry code a translator key names: the code itself or `<namespace>.<code>.message`. */
+type KeyCode<TRegistry extends RegistryLike, TKey extends string> =
+  TKey extends CodeOf<TRegistry>
+    ? TKey
+    : TKey extends `${string}.${infer TCode}.message`
+      ? TCode extends CodeOf<TRegistry>
+        ? TCode
+        : never
+      : never;
+
+/** Params of a translator key: the code's wire params for registry codes, anything otherwise. */
+type TranslatorArgs<TRegistry extends RegistryLike, TKey extends string> = [
+  KeyCode<TRegistry, TKey>,
+] extends [never]
+  ? [params?: Readonly<Record<string, unknown>>]
+  : HasRequiredParams<TRegistry, KeyCode<TRegistry, TKey>> extends true
+    ? [params: ParamsOf<TRegistry, KeyCode<TRegistry, TKey>>]
+    : [params?: ParamsOf<TRegistry, KeyCode<TRegistry, TKey>>];
+
+/** The `t`-shaped translator of an error client: registry codes are formatted by their declared param types. */
+export interface ErrorTranslator<TRegistry extends RegistryLike = ErrorRegistry> {
+  /**
+   * Translate a registry code (or `<namespace>.<code>.message`) with params formatted by type;
+   * any other key is passed to `intl.t` unchanged. Params of registry codes are type-checked
+   * (their wire types, as `toFormErrors` carries them); use {@link ErrorTranslator.dynamic} for
+   * keys and params only known at runtime.
+   *
+   * @param key - Registry code or catalog key.
+   * @param params - Params.
+   * @returns The message.
+   */
+  <const TKey extends string>(key: TKey, ...params: TranslatorArgs<TRegistry, TKey>): string;
+  /**
+   * The same translator without compile-time checks, for keys and params only known at runtime
+   * (params are still decoded against the registry).
+   *
+   * @param key - Registry code or catalog key.
+   * @param params - Params.
+   * @returns The message.
+   */
+  dynamic(key: string, params?: Readonly<Record<string, unknown>>): string;
+  /**
+   * `true` for registry codes and for keys the catalog has.
+   *
+   * @param key - Registry code or catalog key.
+   * @returns Whether the key translates.
+   */
+  has(key: string): boolean;
+}
+
+/** The part of a typedintl instance an error client needs. */
+export interface ErrorClientIntl {
+  /** Translation function. */
+  readonly t: unknown;
+  /** Active locale. */
+  readonly getLocale: () => string;
+  /** Key probe; missing keys are detected by echo without it. */
+  readonly has?: ((key: string) => boolean) | undefined;
+}
+
+/** Options for `createErrorClient`. */
+export interface CreateErrorClientOptions<TRegistry extends ErrorRegistry> {
+  /** Wire adapters. @default [rfc9457Adapter, structuredCodeAdapter] */
+  readonly adapters?: readonly ErrorWireAdapter[] | undefined;
+  /** Catalog namespace of error messages. @default "errors" */
+  readonly namespace?: string | undefined;
+  /** Time zone for `datetime` params. @default the viewer's */
+  readonly timeZone?: string | undefined;
+  /**
+   * Support id for a problem.
+   *
+   * @param problem - The decoded problem (its own `supportId` is not set yet).
+   * @returns The id, or `undefined` for the default (request id, else a generated ref when shown).
+   */
+  readonly supportId?: ((problem: Problem<TRegistry>) => string | undefined) | undefined;
+  /** Diagnostics (unknown codes, invalid params, unknown enum values, contract skew, missing messages). */
+  readonly onIssue?: ((issue: ErrorClientIssue) => void) | undefined;
+}
+
+/**
+ * The part of a fetch `Response` the error client's signatures need. Structural, so the
+ * declarations do not require the DOM lib (`lib: ["ES2023"]` consumers of `defineI18n`).
+ */
+export interface ResponseLike {
+  /** `true` for 2xx statuses. */
+  readonly ok: boolean;
+}
+
+/** Client-side decoder and renderer bound to a registry and an intl instance. */
+export interface ErrorClient<TRegistry extends ErrorRegistry> {
+  /** The registry. */
+  readonly registry: TRegistry;
+  /**
+   * Decode a `Response`, a thrown fetch error, a `ProblemError` or a parsed body.
+   *
+   * @param input - Anything a request can fail with.
+   * @returns The decoded problem.
+   */
+  parse(input: unknown): Promise<Problem<TRegistry>>;
+  /**
+   * Synchronous {@link ErrorClient.parse} for bodies that are already parsed.
+   *
+   * @param input - Parsed body, thrown error or `ProblemError`.
+   * @returns The decoded problem.
+   */
+  from(input: unknown): Problem<TRegistry>;
+  /**
+   * Narrow to a known problem with `code`.
+   *
+   * @param problem - Anything.
+   * @param code - Registry code.
+   * @returns Whether `problem` is a known problem with that code.
+   */
+  is<TCode extends CodeOf<TRegistry>>(
+    problem: unknown,
+    code: TCode,
+  ): problem is KnownProblem<TRegistry, TCode>;
+  /**
+   * Localized message, never empty: `known` renders its message, `degraded` its title (else the
+   * generic copy), `unknown` the generic copy for its status class.
+   *
+   * @param problem - A problem or a field problem.
+   * @returns The message.
+   */
+  message(problem: Problem<TRegistry> | FieldProblem<TRegistry>): string;
+  /**
+   * Everything a UI needs: surface, title, message, action, retry info, support text, fields.
+   *
+   * @param problem - A problem.
+   * @returns The presentation.
+   */
+  present(problem: Problem<TRegistry>): Presentation<TRegistry>;
+  /**
+   * Form payload for `applyApiErrorsRHF` / `applyTanStackApiErrors` / `formatConformErrors`.
+   * Codes and JSON params stay untranslated, so messages re-translate on locale change when the
+   * form helpers use {@link ErrorClient.t}.
+   *
+   * @param problem - A problem.
+   * @param options - `fieldMap` and the form's `fields`.
+   * @returns The payload.
+   */
+  toFormErrors(problem: Problem<TRegistry>, options?: ToFormErrorsOptions): ApiErrorPayload;
+  /**
+   * Return `response` when it is ok, else throw a `ProblemError` holding the decoded problem.
+   *
+   * @param response - A fetch response.
+   * @returns The same response.
+   */
+  throwIfProblem<TResponse extends ResponseLike>(response: TResponse): Promise<TResponse>;
+  /** Registry-aware translator for the form helpers (`{ t: errors.t }`). */
+  readonly t: ErrorTranslator<TRegistry>;
+}
+
+/** A `ProblemError` thrown by `throwIfProblem`. */
+export type ClientProblemError<TRegistry extends ErrorRegistry> = ProblemError<Problem<TRegistry>>;
+
+/**
+ * An error registry bound to error-client options, from `bindErrors`. `defineI18n({ errors })`
+ * creates the client from it, so the client code is only bundled by apps that pass one.
+ */
+export interface ErrorBinding<
+  TRegistry extends ErrorRegistry = ErrorRegistry,
+  TNamespace extends string = string,
+> {
+  /** The registry. */
+  readonly registry: TRegistry;
+  /** Catalog namespace of the error messages (`undefined` for the default, `"errors"`). */
+  readonly namespace?: TNamespace | undefined;
+  /**
+   * Create the error client for an intl instance.
+   *
+   * @param intl - The intl instance (or a locale-pinned one).
+   * @returns The error client.
+   */
+  create(this: void, intl: ErrorClientIntl): ErrorClient<TRegistry>;
+}

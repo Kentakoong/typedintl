@@ -1,0 +1,58 @@
+{
+  "$schema": "https://typedintl.dev/schema/errors-registry-1.json",
+  "name": "example-api",
+  "version": "1.3.0",
+  "typeBase": "https://errors.example.com/",
+  "domains": [
+    { "id": "auth", "owner": "identity", "description": "Sign-in and accounts" },
+    { "id": "checkout" },
+    "validation"
+  ],
+  "enums": { "length_unit": ["characters", "items"] },
+  "codes": {
+    "auth.email_taken": {
+      "status": 409,
+      "surface": "field",
+      "params": { "email": { "type": "string", "description": "The address" } },
+      "since": "1.0.0",
+      "title": "Email already registered",
+      "description": "Sign-up with an email that already has an account."
+    },
+    "checkout.cart.price_changed": {
+      "status": 409,
+      "params": {
+        "total": { "type": "money" },
+        "changedAt": { "type": "datetime", "optional": true }
+      }
+    },
+    "validation.min_length": {
+      "origin": "both",
+      "status": 422,
+      "surface": "field",
+      "params": {
+        "min": { "type": "integer" },
+        "unit": { "type": "enum", "enum": "length_unit", "optional": true }
+      }
+    },
+    "checkout.debug": { "status": 500, "visibility": "internal" },
+    "checkout.payment_failed": {
+      "status": 422,
+      "deprecated": {
+        "since": "1.2.0",
+        "replacedBy": "checkout.card_declined",
+        "reason": "split by cause"
+      }
+    },
+    "checkout.card_declined": {
+      "status": 422,
+      "params": {
+        "items": {
+          "type": "list",
+          "of": { "type": "object", "fields": { "sku": { "type": "string" } } }
+        }
+      }
+    }
+  },
+  "retired": [{ "code": "auth.locked", "since": "1.1.0" }],
+  "extensions": { "x-mirai": { "team": "web" } }
+}

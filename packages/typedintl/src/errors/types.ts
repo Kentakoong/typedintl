@@ -40,6 +40,14 @@ export interface NormalizedError {
   readonly requestId?: string | undefined;
   /** Support reference id to show to end users, if the server sent one. */
   readonly supportId?: string | undefined;
+  /** Whether retrying may succeed, if the server said so. */
+  readonly retryable?: boolean | undefined;
+  /** Seconds before retrying, if the server said so. */
+  readonly retryAfterSeconds?: number | undefined;
+  /** Problem `instance` URI, if any. */
+  readonly instance?: string | undefined;
+  /** Problem `detail` text, if any (never shown unless the registry allows it). */
+  readonly detail?: string | undefined;
 }
 
 /** Converts one wire error format into a {@link NormalizedError}. */
@@ -231,7 +239,7 @@ type LookupErrorTemplate<TRoot, K extends string> =
     : never;
 
 /** Param names of `TTemplate` under syntax `TSyntaxId`; `never` when they cannot be known. */
-type ExpectedPlaceholderKeys<
+export type ExpectedPlaceholderKeys<
   TTemplate extends string,
   TSyntaxId extends string,
 > = string extends TTemplate
