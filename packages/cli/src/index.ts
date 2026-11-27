@@ -6,6 +6,13 @@ export {
   type LocaleCatalog,
 } from "./catalog.js";
 export { checkProject } from "./checker.js";
+export {
+  compileProject,
+  type CompileError,
+  type CompileOptions,
+  type CompileResult,
+  type CompiledFile,
+} from "./compile.js";
 export { runCli, type CliIo } from "./cli.js";
 export { TYPEDINTL_CLI_VERSION } from "./version.js";
 export {
@@ -35,15 +42,14 @@ export {
   type MigrateTarget,
   type MigratedFile,
 } from "./migrate.js";
+export { scanSourceFiles, type ScanBatchOptions, type ScanItem } from "./scan-worker.js";
 export {
   isReportableStaticWording,
   scanSourceFile,
-  scanSourceFiles,
   type ExtractedKeyRef,
   type FileScanResult,
   type HardcodedTextFinding,
   type KeyRefKind,
-  type ScanBatchOptions,
   type ScanOptions,
 } from "./scanner.js";
 export {
@@ -52,11 +58,10 @@ export {
   createMemorySourceProvider,
   matchesAnyGlob,
 } from "./source-provider.js";
+export { flattenMessages, unflattenMessages } from "./flatten.js";
 export {
   exportCatalog,
-  flattenMessages,
   importCatalog,
-  unflattenMessages,
   type ExportCatalogOptions,
   type ImportCatalogResult,
   type TmsFormat,

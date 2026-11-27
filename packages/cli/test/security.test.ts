@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { exportCatalog, importCatalog, unflattenMessages } from "../src/tms.js";
+import { unflattenMessages } from "../src/flatten.js";
+import { exportCatalog, importCatalog } from "../src/tms.js";
 
 describe("@typedintl/cli security hardening", () => {
   it("blocks prototype pollution in unflattenMessages and JSON/PO imports", () => {
@@ -53,5 +54,22 @@ describe("@typedintl/cli security hardening", () => {
     const roundtrip = importCatalog(exported, "xliff");
     expect(roundtrip.locale).toBe("fr");
     expect(roundtrip.messages["greeting"]).toBe("Bonjour <Tom & Jerry>");
+  });
+
+  it("prevents PO comment injection through CR/LF in source messages and escapes CR in msgid/msgstr", () => {
+    const exported = exportCatalog({
+      locale: "fr",
+      messages: { greeting: "Bonjour\rmsg" },
+      sourceMessages: { greeting: 'Hello\rmsgid "evil"\nmsgstr "pwned"\r\nmore' },
+      format: "po",
+    });
+    expect(exported).not.toContain("\r");
+    const lines = exported.split("\n");
+    expect(lines.filter((line) => line.startsWith("msgid "))).toEqual([
+      'msgid ""',
+      'msgid "greeting"',
+    ]);
+    expect(lines.filter((line) => line.startsWith("#. source:"))).toHaveLength(1);
+    expect(importCatalog(exported, "po").messages["greeting"]).toBe("Bonjour\rmsg");
   });
 });

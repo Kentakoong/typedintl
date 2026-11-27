@@ -1,45 +1,76 @@
-import { availableParallelism } from "node:os";
-import { Worker } from "node:worker_threads";
 import { isArr, isObj } from "@typedintl/shared";
 import {
   parseSync,
   visitorKeys,
   type Argument,
+  type ArrowFunctionExpression,
   type CallExpression,
   type Comment,
   type Expression,
+  type Function as FunctionNode,
   type JSXAttribute,
   type JSXElementName,
+  type JSXOpeningElement,
   type Node,
+  type ObjectExpression,
+  type TemplateElement,
 } from "oxc-parser";
+import { buildLineStarts, offsetToLineCol } from "./json-source-map.js";
 
+/** How a key was referenced: `t()`, `t.list()`, `t.map()`, `t.match()` or a scope. */
 export type KeyRefKind = "key" | "list" | "map" | "match" | "scope";
 
+/** A statically resolved translation key reference. */
 export interface ExtractedKeyRef {
+  /** Call form that referenced the key. */
   readonly kind: KeyRefKind;
+  /** Full dotted key, including any scope prefix. */
   readonly key: string;
+  /** Literal value passed to `t.match()`, when static. */
   readonly matchValue?: string | undefined;
+  /**
+   * Param names passed to `t("key", { … })` / `<T id="key" params={{ … }} />`, when statically
+   * known: `[]` without params, the keys of a plain object literal, absent for spreads, computed
+   * keys or non-literal params.
+   */
+  readonly params?: readonly string[] | undefined;
+  /** File containing the reference. */
   readonly file: string;
+  /** 1-based line of the reference. */
   readonly line: number;
+  /** 1-based column of the reference. */
   readonly column: number;
 }
 
+/** User-visible text written inline in JSX instead of through `t()`. */
 export interface HardcodedTextFinding {
+  /** The literal text. */
   readonly text: string;
+  /** File containing the text. */
   readonly file: string;
+  /** 1-based line of the text. */
   readonly line: number;
+  /** 1-based column of the text. */
   readonly column: number;
 }
 
+/** Everything found in one source file. */
 export interface FileScanResult {
+  /** The scanned file. */
   readonly file: string;
+  /** Static key references. */
   readonly references: readonly ExtractedKeyRef[];
+  /** Prefixes of dynamic keys (template literals), treated as using every key below them. */
   readonly dynamicPrefixes: readonly string[];
+  /** Inline UI text that should probably be translated. */
   readonly hardcodedTexts: readonly HardcodedTextFinding[];
 }
 
+/** Options for the source scanner. */
 export interface ScanOptions {
+  /** Strings never reported as hardcoded text. */
   readonly allowedStrings?: readonly string[] | undefined;
+  /** JSX components whose children are never reported. @default ["Code", "Pre", "Icon", "Svg"] */
   readonly ignoreComponents?: readonly string[] | undefined;
 }
 
@@ -56,7 +87,6 @@ const ALLOWED_VISIBLE_PROPS = new Set([
 
 const DEFAULT_IGNORE_COMPONENTS = new Set(["Code", "Pre", "Icon", "Svg"]);
 const TRANSLATION_HOOKS = new Set(["useTranslations", "getTranslations"]);
-const WORKER_THRESHOLD = 16;
 
 const TEST_FILE_RE = /\.(test|spec)\.[^/]+$/iu;
 const TESTS_DIR_RE = /(^|\/)__tests__(\/|$)/iu;
@@ -76,30 +106,6 @@ const CAMEL_CASE_RE = /^[a-z][a-zA-Z0-9]*[A-Z][a-zA-Z0-9]*$/u;
 const DOTTED_IDENT_RE = /^[a-zA-Z_$][\w$-]*(?:\.[a-zA-Z_$][\w$-]*)+$/u;
 const IGNORE_COMMENT_RE = /\btypedintl-ignore-next-line\b/u;
 const LEADING_WS_RE = /^\s*/u;
-
-function buildLineStarts(source: string): number[] {
-  const starts = [0];
-  for (let i = 0; i < source.length; i++) {
-    if (source.codePointAt(i) === 10) starts.push(i + 1);
-  }
-  return starts;
-}
-
-function offsetToLineCol(
-  starts: readonly number[],
-  offset: number,
-): { line: number; column: number } {
-  let lo = 0;
-  let hi = starts.length - 1;
-  while (lo <= hi) {
-    const mid = (lo + hi) >> 1;
-    const midStart = starts[mid] ?? 0;
-    if (midStart <= offset) lo = mid + 1;
-    else hi = mid - 1;
-  }
-  const idx = Math.max(0, hi);
-  return { line: idx + 1, column: offset - (starts[idx] ?? 0) + 1 };
-}
 
 function isTestFile(file: string): boolean {
   const norm = file.replaceAll("\\", "/");
@@ -154,52 +160,43 @@ function getJSXAttrName(attr: JSXAttribute): string {
   return `${attr.name.namespace.name}:${attr.name.name.name}`;
 }
 
-function extractSelectorPath(
-  arg: Argument,
-): { staticPath?: string; dynamicPrefix?: string } | undefined {
-  if (arg.type !== "ArrowFunctionExpression" && arg.type !== "FunctionExpression") {
-    return undefined;
+function selectorBodyExpr(fn: ArrowFunctionExpression | FunctionNode): Expression | undefined {
+  if (fn.type === "ArrowFunctionExpression" && fn.expression) {
+    const arrowBody = fn.body;
+    if (arrowBody.type !== "BlockStatement") return arrowBody;
+    const firstStmt = arrowBody.body[0];
+    return firstStmt?.type === "ExpressionStatement" ? firstStmt.expression : undefined;
   }
-  const param = arg.params[0];
-  if (param?.type !== "Identifier") return undefined;
-  const rootName = param.name;
-
-  let bodyExpr: Expression | undefined;
-  if (arg.type === "ArrowFunctionExpression" && arg.expression) {
-    const arrowBody = arg.body;
-    if (arrowBody.type === "BlockStatement") {
-      const firstStmt = arrowBody.body[0];
-      if (firstStmt?.type === "ExpressionStatement") {
-        bodyExpr = firstStmt.expression;
-      }
-    } else {
-      bodyExpr = arrowBody;
-    }
-  } else if (arg.body?.type === "BlockStatement") {
-    for (const stmt of arg.body.body) {
-      if (stmt.type === "ReturnStatement" && stmt.argument) {
-        bodyExpr = stmt.argument;
-        break;
-      }
-    }
+  if (fn.body?.type !== "BlockStatement") return undefined;
+  for (const stmt of fn.body.body) {
+    if (stmt.type === "ReturnStatement" && stmt.argument) return stmt.argument;
   }
-  if (!bodyExpr) return undefined;
+  return undefined;
+}
 
+function computedSegment(property: Expression): string | undefined {
+  const prop = unwrapExpr(property);
+  if (prop.type !== "Literal") return undefined;
+  if (typeof prop.value === "string") return prop.value;
+  return typeof prop.value === "number" ? String(prop.value) : undefined;
+}
+
+function walkSelectorMembers(
+  bodyExpr: Expression,
+): { segments: string[]; hasDynamicSegment: boolean; root: Expression } | undefined {
   const segments: string[] = [];
   let hasDynamicSegment = false;
   let curr: Expression = unwrapExpr(bodyExpr);
 
   while (curr.type === "MemberExpression") {
     if (curr.computed) {
-      const prop = unwrapExpr(curr.property);
-      if (prop.type === "Literal" && typeof prop.value === "string") {
-        segments.unshift(prop.value);
-      } else if (prop.type === "Literal" && typeof prop.value === "number") {
-        segments.unshift(String(prop.value));
-      } else {
+      const segment = computedSegment(curr.property);
+      if (segment === undefined) {
         // Dynamic index like $[code] -> keep segments before it as dynamic prefix
         segments.length = 0;
         hasDynamicSegment = true;
+      } else {
+        segments.unshift(segment);
       }
     } else if (curr.property.type === "Identifier") {
       segments.unshift(curr.property.name);
@@ -208,11 +205,53 @@ function extractSelectorPath(
     }
     curr = unwrapExpr(curr.object);
   }
+  return { segments, hasDynamicSegment, root: curr };
+}
 
-  if (curr.type !== "Identifier" || curr.name !== rootName) return undefined;
+function extractSelectorPath(
+  arg: Argument,
+): { staticPath?: string; dynamicPrefix?: string } | undefined {
+  if (arg.type !== "ArrowFunctionExpression" && arg.type !== "FunctionExpression") {
+    return undefined;
+  }
+  const param = arg.params[0];
+  if (param?.type !== "Identifier") return undefined;
+  const bodyExpr = selectorBodyExpr(arg);
+  if (!bodyExpr) return undefined;
+
+  const walked = walkSelectorMembers(bodyExpr);
+  if (!walked) return undefined;
+  const { segments, hasDynamicSegment, root } = walked;
+  if (root.type !== "Identifier" || root.name !== param.name) return undefined;
   if (segments.length === 0) return undefined;
   const joined = segments.join(".");
   return hasDynamicSegment ? { dynamicPrefix: `${joined}.` } : { staticPath: joined };
+}
+
+function quasiText(quasi: TemplateElement): string {
+  return quasi.value.cooked ?? quasi.value.raw;
+}
+
+function extractTemplateKey(
+  expr: Extract<Expression, { type: "TemplateLiteral" }>,
+): { staticKey?: string; dynamicPrefix?: string } | undefined {
+  if (expr.expressions.length === 0) return { staticKey: expr.quasis.map(quasiText).join("") };
+  const first = expr.quasis[0];
+  const lead = first ? quasiText(first) : "";
+  return lead.length > 0 ? { dynamicPrefix: lead } : undefined;
+}
+
+function extractSelectorKey(
+  expr: ArrowFunctionExpression | FunctionNode,
+): { staticKey?: string; dynamicPrefix?: string } | undefined {
+  const sel = extractSelectorPath(expr);
+  if (sel?.staticPath !== undefined && sel.staticPath.length > 0) {
+    return { staticKey: sel.staticPath };
+  }
+  if (sel?.dynamicPrefix !== undefined && sel.dynamicPrefix.length > 0) {
+    return { dynamicPrefix: sel.dynamicPrefix };
+  }
+  return undefined;
 }
 
 function extractKeyArg(
@@ -223,29 +262,15 @@ function extractKeyArg(
   if (expr.type === "Literal" && typeof expr.value === "string") {
     return { staticKey: expr.value };
   }
-  if (expr.type === "TemplateLiteral") {
-    if (expr.expressions.length === 0) {
-      return { staticKey: expr.quasis.map((q) => q.value.cooked ?? q.value.raw).join("") };
-    }
-    const lead = expr.quasis[0]?.value.cooked ?? expr.quasis[0]?.value.raw ?? "";
-    if (lead.length > 0) return { dynamicPrefix: lead };
-    return undefined;
-  }
+  if (expr.type === "TemplateLiteral") return extractTemplateKey(expr);
   if (expr.type === "BinaryExpression" && expr.operator === "+") {
     const left = unwrapExpr(expr.left);
-    if (left.type === "Literal" && typeof left.value === "string" && left.value.length > 0) {
-      return { dynamicPrefix: left.value };
-    }
-    return undefined;
+    const isLeadingText =
+      left.type === "Literal" && typeof left.value === "string" && left.value.length > 0;
+    return isLeadingText ? { dynamicPrefix: left.value } : undefined;
   }
   if (expr.type === "ArrowFunctionExpression" || expr.type === "FunctionExpression") {
-    const sel = extractSelectorPath(expr);
-    if (sel?.staticPath !== undefined && sel.staticPath.length > 0) {
-      return { staticKey: sel.staticPath };
-    }
-    if (sel?.dynamicPrefix !== undefined && sel.dynamicPrefix.length > 0) {
-      return { dynamicPrefix: sel.dynamicPrefix };
-    }
+    return extractSelectorKey(expr);
   }
   return undefined;
 }
@@ -262,13 +287,13 @@ function extractStaticLiterals(
   if (node.type === "TemplateLiteral") {
     if (node.expressions.length === 0) {
       out.push({
-        text: node.quasis.map((q) => q.value.cooked ?? q.value.raw).join(""),
+        text: node.quasis.map(quasiText).join(""),
         start: node.start,
       });
     } else {
-      for (const q of node.quasis) {
-        const text = q.value.cooked ?? q.value.raw;
-        if (text.length > 0) out.push({ text, start: q.start });
+      for (const quasi of node.quasis) {
+        const text = quasiText(quasi);
+        if (text.length > 0) out.push({ text, start: quasi.start });
       }
     }
     return;
@@ -288,13 +313,42 @@ function extractStaticLiterals(
 
 function collectIgnoreLines(comments: readonly Comment[], starts: readonly number[]): Set<number> {
   const ignored = new Set<number>();
-  for (const c of comments) {
-    if (IGNORE_COMMENT_RE.test(c.value)) {
-      const endLoc = offsetToLineCol(starts, c.end);
+  for (const comment of comments) {
+    if (IGNORE_COMMENT_RE.test(comment.value)) {
+      const endLoc = offsetToLineCol(starts, comment.end);
       ignored.add(endLoc.line + 1);
     }
   }
   return ignored;
+}
+
+function joinPrefix(prefix: string, key: string): string {
+  return prefix.length > 0 ? `${prefix}.${key}` : key;
+}
+
+/** `x` of `x.scope(...)`, when `callee` is exactly that member access. */
+function scopeMemberObject(callee: Expression): Expression | undefined {
+  if (
+    callee.type === "MemberExpression" &&
+    !callee.computed &&
+    callee.property.type === "Identifier" &&
+    callee.property.name === "scope"
+  ) {
+    return callee.object;
+  }
+  return undefined;
+}
+
+function resolveScopedPrefix(
+  object: Expression,
+  arg: Argument | undefined,
+  scopes: readonly Map<string, string>[],
+): string | undefined {
+  const basePrefix = resolveCalleePrefix(object, scopes);
+  if (basePrefix === undefined) return undefined;
+  const extracted = extractKeyArg(arg);
+  if (extracted?.staticKey === undefined || extracted.staticKey.length === 0) return undefined;
+  return joinPrefix(basePrefix, extracted.staticKey);
 }
 
 function getScopeBindingFromInit(
@@ -311,25 +365,12 @@ function getScopeBindingFromInit(
   if (callee.type === "Identifier" && TRANSLATION_HOOKS.has(callee.name)) {
     const arg0 = expr.arguments[0];
     if (!arg0) return "";
-    const extracted = extractKeyArg(arg0);
-    return extracted?.staticKey ?? "";
+    return extractKeyArg(arg0)?.staticKey ?? "";
   }
 
-  if (
-    callee.type === "MemberExpression" &&
-    !callee.computed &&
-    callee.property.type === "Identifier" &&
-    callee.property.name === "scope"
-  ) {
-    const basePrefix = resolveCalleePrefix(callee.object, scopes);
-    if (basePrefix === undefined) return undefined;
-    const arg0 = expr.arguments[0];
-    const extracted = extractKeyArg(arg0);
-    if (extracted?.staticKey === undefined || extracted.staticKey.length === 0) return undefined;
-    return basePrefix.length > 0 ? `${basePrefix}.${extracted.staticKey}` : extracted.staticKey;
-  }
-
-  return undefined;
+  const scopeObject = scopeMemberObject(callee);
+  if (scopeObject === undefined) return undefined;
+  return resolveScopedPrefix(scopeObject, expr.arguments[0], scopes);
 }
 
 function resolveCalleePrefix(
@@ -344,26 +385,316 @@ function resolveCalleePrefix(
     }
     return node.name === "t" ? "" : undefined;
   }
-  if (node.type === "CallExpression") {
-    const callee = unwrapExpr(node.callee);
-    if (
-      callee.type === "MemberExpression" &&
-      !callee.computed &&
-      callee.property.type === "Identifier" &&
-      callee.property.name === "scope"
-    ) {
-      const parentPrefix = resolveCalleePrefix(callee.object, scopes);
-      if (parentPrefix === undefined) return undefined;
-      const arg0 = extractKeyArg(node.arguments[0]);
-      if (arg0?.staticKey === undefined || arg0.staticKey.length === 0) return undefined;
-      return parentPrefix.length > 0 ? `${parentPrefix}.${arg0.staticKey}` : arg0.staticKey;
-    }
-  }
-  return undefined;
+  if (node.type !== "CallExpression") return undefined;
+  const scopeObject = scopeMemberObject(unwrapExpr(node.callee));
+  if (scopeObject === undefined) return undefined;
+  return resolveScopedPrefix(scopeObject, node.arguments[0], scopes);
 }
 
 function isAstNode(val: unknown): val is Node {
   return isObj(val) && typeof val["type"] === "string";
+}
+
+interface ScanState {
+  readonly file: string;
+  readonly starts: readonly number[];
+  readonly ignoreLines: ReadonlySet<number>;
+  readonly skipUiSinks: boolean;
+  readonly allowedSet: ReadonlySet<string>;
+  readonly ignoreComponents: ReadonlySet<string>;
+  readonly references: ExtractedKeyRef[];
+  readonly dynamicPrefixes: Set<string>;
+  readonly hardcodedTexts: HardcodedTextFinding[];
+  readonly scopes: Map<string, string>[];
+  ignoredComponentDepth: number;
+}
+
+interface KeyRefInput {
+  readonly kind: KeyRefKind;
+  readonly key: string;
+  readonly offset: number;
+  readonly matchValue?: string | undefined;
+  readonly params?: readonly string[] | undefined;
+}
+
+function pushReference(state: ScanState, ref: KeyRefInput): void {
+  const loc = offsetToLineCol(state.starts, ref.offset);
+  state.references.push({
+    kind: ref.kind,
+    key: ref.key,
+    ...(ref.matchValue === undefined ? {} : { matchValue: ref.matchValue }),
+    ...(ref.params === undefined ? {} : { params: ref.params }),
+    file: state.file,
+    line: loc.line,
+    column: loc.column,
+  });
+}
+
+function pushHardcoded(state: ScanState, raw: string, offset: number): void {
+  const text = isReportableStaticWording(raw, state.allowedSet);
+  if (text === undefined || text.length === 0) return;
+  const loc = offsetToLineCol(state.starts, offset);
+  if (state.ignoreLines.has(loc.line)) return;
+  state.hardcodedTexts.push({ text, file: state.file, line: loc.line, column: loc.column });
+}
+
+function pushStaticLiterals(state: ScanState, expr: Expression): void {
+  const literals: Array<{ text: string; start: number }> = [];
+  extractStaticLiterals(expr, literals);
+  for (const lit of literals) pushHardcoded(state, lit.text, lit.start);
+}
+
+function isStaticKey(extracted: { staticKey?: string } | undefined): extracted is {
+  staticKey: string;
+} {
+  return extracted?.staticKey !== undefined && extracted.staticKey.length > 0;
+}
+
+function recordDynamicPrefix(
+  state: ScanState,
+  prefix: string,
+  extracted: { dynamicPrefix?: string } | undefined,
+): void {
+  if (extracted?.dynamicPrefix === undefined || extracted.dynamicPrefix.length === 0) return;
+  state.dynamicPrefixes.add(joinPrefix(prefix, extracted.dynamicPrefix));
+}
+
+function isMsgCall(arg: Argument | undefined): boolean {
+  if (!arg || arg.type === "SpreadElement") return false;
+  const unwrapped = unwrapExpr(arg);
+  if (unwrapped.type !== "CallExpression") return false;
+  const innerCallee = unwrapExpr(unwrapped.callee);
+  return innerCallee.type === "Identifier" && innerCallee.name === "msg";
+}
+
+function matchLiteralOf(arg: Argument | undefined): string | undefined {
+  if (!arg || arg.type === "SpreadElement") return undefined;
+  const unwrapped = unwrapExpr(arg);
+  return unwrapped.type === "Literal" && typeof unwrapped.value === "string"
+    ? unwrapped.value
+    : undefined;
+}
+
+/** Keys of a plain object literal; `undefined` when a spread or computed key hides some. */
+function objectLiteralKeys(expr: ObjectExpression): readonly string[] | undefined {
+  const names: string[] = [];
+  for (const prop of expr.properties) {
+    if (prop.type !== "Property" || prop.computed) return undefined;
+    const { key } = prop;
+    if (key.type === "Identifier") names.push(key.name);
+    else if (key.type === "Literal" && typeof key.value === "string") names.push(key.value);
+    else return undefined;
+  }
+  return names;
+}
+
+/** Statically known param names of a params argument (`[]` when it is absent). */
+function staticParamNames(arg: Argument | undefined): readonly string[] | undefined {
+  if (!arg) return [];
+  if (arg.type === "SpreadElement") return undefined;
+  const expr = unwrapExpr(arg);
+  return expr.type === "ObjectExpression" ? objectLiteralKeys(expr) : undefined;
+}
+
+/** `t(...)`, `scopedT(...)` or `t.scope("a")(...)`. */
+function recordDirectCall(state: ScanState, node: CallExpression, directPrefix: string): void {
+  const arg0 = node.arguments[0];
+  // Avoid double-recording t(msg(...))
+  if (isMsgCall(arg0)) return;
+  const extracted = extractKeyArg(arg0);
+  if (isStaticKey(extracted)) {
+    const key = joinPrefix(directPrefix, extracted.staticKey);
+    const params = node.arguments.length > 2 ? undefined : staticParamNames(node.arguments[1]);
+    pushReference(state, { kind: "key", key, offset: (arg0 ?? node).start, params });
+    return;
+  }
+  recordDynamicPrefix(state, directPrefix, extracted);
+}
+
+const MEMBER_KEY_METHODS = new Map<string, KeyRefKind>([
+  ["list", "list"],
+  ["map", "map"],
+  ["match", "match"],
+  ["scope", "scope"],
+]);
+
+/** `t.list(...)`, `t.map(...)`, `t.match(...)` and `t.scope(...)`. */
+function recordMemberCall(
+  state: ScanState,
+  node: CallExpression,
+  callee: Extract<Expression, { type: "MemberExpression" }>,
+): void {
+  if (callee.computed || callee.property.type !== "Identifier") return;
+  const method = callee.property.name;
+  const kind = MEMBER_KEY_METHODS.get(method);
+  if (kind === undefined) return;
+  const basePrefix = resolveCalleePrefix(callee.object, state.scopes);
+  if (basePrefix === undefined) return;
+  const arg0 = node.arguments[0];
+  const extracted = extractKeyArg(arg0);
+  if (extracted?.dynamicPrefix !== undefined && extracted.dynamicPrefix.length > 0) {
+    recordDynamicPrefix(state, basePrefix, extracted);
+    return;
+  }
+  if (!isStaticKey(extracted)) return;
+  const key = joinPrefix(basePrefix, extracted.staticKey);
+  const offset = (arg0 ?? node).start;
+  if (kind === "match") {
+    pushReference(state, {
+      kind: "match",
+      key,
+      offset,
+      matchValue: matchLiteralOf(node.arguments[1]),
+    });
+  } else {
+    pushReference(state, { kind, key, offset });
+  }
+}
+
+function recordKeyCall(state: ScanState, node: CallExpression): void {
+  const callee = unwrapExpr(node.callee);
+
+  // msg(...)
+  if (callee.type === "Identifier" && callee.name === "msg") {
+    const arg0 = node.arguments[0];
+    const extracted = extractKeyArg(arg0);
+    if (isStaticKey(extracted)) {
+      pushReference(state, { kind: "key", key: extracted.staticKey, offset: (arg0 ?? node).start });
+    } else if (extracted?.dynamicPrefix !== undefined && extracted.dynamicPrefix.length > 0) {
+      state.dynamicPrefixes.add(extracted.dynamicPrefix);
+    }
+    return;
+  }
+
+  const directPrefix = resolveCalleePrefix(callee, state.scopes);
+  if (directPrefix !== undefined) {
+    recordDirectCall(state, node, directPrefix);
+    return;
+  }
+  if (callee.type === "MemberExpression") recordMemberCall(state, node, callee);
+}
+
+function jsxAttr(node: JSXOpeningElement, name: string): JSXAttribute | undefined {
+  for (const attr of node.attributes) {
+    if (attr.type === "JSXAttribute" && getJSXAttrName(attr) === name) return attr;
+  }
+  return undefined;
+}
+
+function jsxStringValue(attr: JSXAttribute | undefined): string | undefined {
+  const value = attr?.value;
+  if (!value) return undefined;
+  if (value.type === "Literal") return value.value;
+  if (value.type !== "JSXExpressionContainer" || value.expression.type === "JSXEmptyExpression") {
+    return undefined;
+  }
+  const expr = unwrapExpr(value.expression);
+  return expr.type === "Literal" && typeof expr.value === "string" ? expr.value : undefined;
+}
+
+function jsxParamNames(node: JSXOpeningElement): readonly string[] | undefined {
+  if (node.attributes.some((attr) => attr.type === "JSXSpreadAttribute")) return undefined;
+  const attr = jsxAttr(node, "params");
+  if (!attr) return [];
+  const value = attr.value;
+  if (value?.type !== "JSXExpressionContainer" || value.expression.type === "JSXEmptyExpression") {
+    return undefined;
+  }
+  const expr = unwrapExpr(value.expression);
+  return expr.type === "ObjectExpression" ? objectLiteralKeys(expr) : undefined;
+}
+
+/** `<T id="key" params={{ … }} />`. */
+function recordTElement(state: ScanState, node: JSXOpeningElement): void {
+  if (getJSXElementBaseName(node.name) !== "T") return;
+  const idAttr = jsxAttr(node, "id");
+  const key = jsxStringValue(idAttr);
+  if (key === undefined || key.length === 0) return;
+  const params = jsxParamNames(node);
+  pushReference(state, { kind: "key", key, offset: (idAttr ?? node).start, params });
+}
+
+function scanJsxAttribute(state: ScanState, node: JSXAttribute): void {
+  if (!ALLOWED_VISIBLE_PROPS.has(getJSXAttrName(node)) || !node.value) return;
+  if (node.value.type === "Literal" && typeof node.value.value === "string") {
+    pushHardcoded(state, node.value.value, node.value.start);
+  } else if (
+    node.value.type === "JSXExpressionContainer" &&
+    node.value.expression.type !== "JSXEmptyExpression"
+  ) {
+    pushStaticLiterals(state, node.value.expression);
+  }
+}
+
+function scanUiSink(state: ScanState, node: Node, parentType: string | undefined): void {
+  if (node.type === "JSXText") {
+    const leadingWs = LEADING_WS_RE.exec(node.value)?.[0].length ?? 0;
+    pushHardcoded(state, node.value, node.start + leadingWs);
+  } else if (
+    node.type === "JSXExpressionContainer" &&
+    (parentType === "JSXElement" || parentType === "JSXFragment")
+  ) {
+    if (node.expression.type !== "JSXEmptyExpression") pushStaticLiterals(state, node.expression);
+  } else if (node.type === "JSXAttribute") {
+    scanJsxAttribute(state, node);
+  }
+}
+
+function inspectNode(state: ScanState, node: Node, parentType: string | undefined): void {
+  if (node.type === "VariableDeclarator" && node.id.type === "Identifier" && node.init) {
+    const boundPrefix = getScopeBindingFromInit(node.init, state.scopes);
+    if (boundPrefix !== undefined) state.scopes.at(-1)?.set(node.id.name, boundPrefix);
+  } else if (node.type === "CallExpression") {
+    recordKeyCall(state, node);
+  } else if (node.type === "JSXOpeningElement") {
+    recordTElement(state, node);
+  } else if (!state.skipUiSinks && state.ignoredComponentDepth === 0) {
+    scanUiSink(state, node, parentType);
+  }
+}
+
+function isBlockScopeNode(node: Node): boolean {
+  return (
+    node.type === "BlockStatement" ||
+    node.type === "FunctionDeclaration" ||
+    node.type === "FunctionExpression" ||
+    node.type === "ArrowFunctionExpression"
+  );
+}
+
+function visitChildren(state: ScanState, node: Node): void {
+  const keys = visitorKeys[node.type];
+  if (!keys) return;
+  const props = new Map<string, unknown>(Object.entries(node));
+  for (const key of keys) {
+    const child = props.get(key);
+    if (child == null) continue;
+    if (isArr(child)) {
+      for (const item of child) {
+        if (isAstNode(item)) visit(state, item, node.type);
+      }
+    } else if (isAstNode(child)) {
+      visit(state, child, node.type);
+    }
+  }
+}
+
+function visit(state: ScanState, node: Node | null | undefined, parentType?: string): void {
+  if (!node || typeof node !== "object") return;
+
+  const isBlockScope = isBlockScopeNode(node);
+  if (isBlockScope) state.scopes.push(new Map());
+
+  const enteredIgnoredComponent =
+    node.type === "JSXElement" &&
+    state.ignoreComponents.has(getJSXElementBaseName(node.openingElement.name));
+  if (enteredIgnoredComponent) state.ignoredComponentDepth++;
+
+  inspectNode(state, node, parentType);
+  visitChildren(state, node);
+
+  if (enteredIgnoredComponent) state.ignoredComponentDepth--;
+  if (isBlockScope) state.scopes.pop();
 }
 
 /** Scan a single source file in one AST pass using `oxc-parser`. */
@@ -374,328 +705,26 @@ export function scanSourceFile(
 ): FileScanResult {
   const starts = buildLineStarts(sourceText);
   const parsed = parseSync(file, sourceText);
-  const ignoreLines = collectIgnoreLines(parsed.comments, starts);
-  const skipUiSinks = isTestFile(file);
-
-  const allowedSet = new Set(options.allowedStrings ?? []);
-  const ignoreComponents = new Set(
-    options.ignoreComponents ?? Array.from(DEFAULT_IGNORE_COMPONENTS),
-  );
-
-  const references: ExtractedKeyRef[] = [];
-  const dynamicPrefixes = new Set<string>();
-  const hardcodedTexts: HardcodedTextFinding[] = [];
-  const scopes: Map<string, string>[] = [new Map<string, string>()];
-
-  const pushHardcoded = (raw: string, offset: number): void => {
-    const text = isReportableStaticWording(raw, allowedSet);
-    if (text === undefined || text.length === 0) return;
-    const loc = offsetToLineCol(starts, offset);
-    if (ignoreLines.has(loc.line)) return;
-    hardcodedTexts.push({ text, file, line: loc.line, column: loc.column });
+  const state: ScanState = {
+    file,
+    starts,
+    ignoreLines: collectIgnoreLines(parsed.comments, starts),
+    skipUiSinks: isTestFile(file),
+    allowedSet: new Set(options.allowedStrings ?? []),
+    ignoreComponents: new Set(options.ignoreComponents ?? Array.from(DEFAULT_IGNORE_COMPONENTS)),
+    references: [],
+    dynamicPrefixes: new Set(),
+    hardcodedTexts: [],
+    scopes: [new Map<string, string>()],
+    ignoredComponentDepth: 0,
   };
 
-  const recordKeyCall = (node: CallExpression): void => {
-    const callee = unwrapExpr(node.callee);
-    const arg0 = node.arguments[0];
-
-    // msg(...)
-    if (callee.type === "Identifier" && callee.name === "msg") {
-      const extracted = extractKeyArg(arg0);
-      if (extracted?.staticKey !== undefined && extracted.staticKey.length > 0) {
-        const loc = offsetToLineCol(starts, (arg0 ?? node).start);
-        references.push({
-          kind: "key",
-          key: extracted.staticKey,
-          file,
-          line: loc.line,
-          column: loc.column,
-        });
-      } else if (extracted?.dynamicPrefix !== undefined && extracted.dynamicPrefix.length > 0) {
-        dynamicPrefixes.add(extracted.dynamicPrefix);
-      }
-      return;
-    }
-
-    // t(...) or scopedT(...) or t.scope("a")(...)
-    const directPrefix = resolveCalleePrefix(callee, scopes);
-    if (directPrefix !== undefined) {
-      // Avoid double-recording t(msg(...))
-      if (arg0 && arg0.type !== "SpreadElement") {
-        const u = unwrapExpr(arg0);
-        if (u.type === "CallExpression") {
-          const innerCallee = unwrapExpr(u.callee);
-          if (innerCallee.type === "Identifier" && innerCallee.name === "msg") {
-            return;
-          }
-        }
-      }
-      const extracted = extractKeyArg(arg0);
-      if (extracted?.staticKey !== undefined && extracted.staticKey.length > 0) {
-        const fullKey =
-          directPrefix.length > 0 ? `${directPrefix}.${extracted.staticKey}` : extracted.staticKey;
-        const loc = offsetToLineCol(starts, (arg0 ?? node).start);
-        references.push({ kind: "key", key: fullKey, file, line: loc.line, column: loc.column });
-      } else if (extracted?.dynamicPrefix !== undefined && extracted.dynamicPrefix.length > 0) {
-        const fullPrefix =
-          directPrefix.length > 0
-            ? `${directPrefix}.${extracted.dynamicPrefix}`
-            : extracted.dynamicPrefix;
-        dynamicPrefixes.add(fullPrefix);
-      }
-      return;
-    }
-
-    // t.list / t.map / t.match / t.scope
-    if (
-      callee.type === "MemberExpression" &&
-      !callee.computed &&
-      callee.property.type === "Identifier"
-    ) {
-      const method = callee.property.name;
-      if (method !== "list" && method !== "map" && method !== "match" && method !== "scope") {
-        return;
-      }
-      const basePrefix = resolveCalleePrefix(callee.object, scopes);
-      if (basePrefix === undefined) return;
-      const extracted = extractKeyArg(arg0);
-      if (extracted?.dynamicPrefix !== undefined && extracted.dynamicPrefix.length > 0) {
-        const fullPrefix =
-          basePrefix.length > 0
-            ? `${basePrefix}.${extracted.dynamicPrefix}`
-            : extracted.dynamicPrefix;
-        dynamicPrefixes.add(fullPrefix);
-        return;
-      }
-      if (extracted?.staticKey === undefined || extracted.staticKey.length === 0) return;
-      const fullKey =
-        basePrefix.length > 0 ? `${basePrefix}.${extracted.staticKey}` : extracted.staticKey;
-      const loc = offsetToLineCol(starts, (arg0 ?? node).start);
-
-      if (method === "match") {
-        const arg1 = node.arguments[1];
-        const unwrappedArg1 = arg1 && arg1.type !== "SpreadElement" ? unwrapExpr(arg1) : undefined;
-        const matchLiteral =
-          unwrappedArg1?.type === "Literal" && typeof unwrappedArg1.value === "string"
-            ? unwrappedArg1.value
-            : undefined;
-        references.push({
-          kind: "match",
-          key: fullKey,
-          ...(matchLiteral === undefined ? {} : { matchValue: matchLiteral }),
-          file,
-          line: loc.line,
-          column: loc.column,
-        });
-      } else {
-        references.push({
-          kind: method,
-          key: fullKey,
-          file,
-          line: loc.line,
-          column: loc.column,
-        });
-      }
-    }
-  };
-
-  let ignoredComponentDepth = 0;
-
-  const visit = (node: Node | null | undefined, parentType?: string): void => {
-    if (!node || typeof node !== "object") return;
-
-    const isBlockScope =
-      node.type === "BlockStatement" ||
-      node.type === "FunctionDeclaration" ||
-      node.type === "FunctionExpression" ||
-      node.type === "ArrowFunctionExpression";
-
-    if (isBlockScope) scopes.push(new Map());
-
-    let enteredIgnoredComponent = false;
-    if (node.type === "JSXElement") {
-      const name = getJSXElementBaseName(node.openingElement.name);
-      if (ignoreComponents.has(name)) {
-        ignoredComponentDepth++;
-        enteredIgnoredComponent = true;
-      }
-    }
-
-    if (node.type === "VariableDeclarator" && node.id.type === "Identifier" && node.init) {
-      const boundPrefix = getScopeBindingFromInit(node.init, scopes);
-      if (boundPrefix !== undefined) {
-        scopes.at(-1)?.set(node.id.name, boundPrefix);
-      }
-    } else if (node.type === "CallExpression") {
-      recordKeyCall(node);
-    } else if (!skipUiSinks && ignoredComponentDepth === 0) {
-      if (node.type === "JSXText") {
-        const leadingWs = LEADING_WS_RE.exec(node.value)?.[0].length ?? 0;
-        pushHardcoded(node.value, node.start + leadingWs);
-      } else if (
-        node.type === "JSXExpressionContainer" &&
-        (parentType === "JSXElement" || parentType === "JSXFragment")
-      ) {
-        if (node.expression.type !== "JSXEmptyExpression") {
-          const literals: Array<{ text: string; start: number }> = [];
-          extractStaticLiterals(node.expression, literals);
-          for (const lit of literals) {
-            pushHardcoded(lit.text, lit.start);
-          }
-        }
-      } else if (node.type === "JSXAttribute") {
-        const propName = getJSXAttrName(node);
-        if (ALLOWED_VISIBLE_PROPS.has(propName) && node.value) {
-          if (node.value.type === "Literal" && typeof node.value.value === "string") {
-            pushHardcoded(node.value.value, node.value.start);
-          } else if (
-            node.value.type === "JSXExpressionContainer" &&
-            node.value.expression.type !== "JSXEmptyExpression"
-          ) {
-            const literals: Array<{ text: string; start: number }> = [];
-            extractStaticLiterals(node.value.expression, literals);
-            for (const lit of literals) {
-              pushHardcoded(lit.text, lit.start);
-            }
-          }
-        }
-      }
-    }
-
-    const keys = visitorKeys[node.type];
-    if (keys) {
-      const props = new Map<string, unknown>(Object.entries(node));
-      for (const key of keys) {
-        const child = props.get(key);
-        if (child == null) continue;
-        if (isArr(child)) {
-          for (const item of child) {
-            if (isAstNode(item)) visit(item, node.type);
-          }
-        } else if (isAstNode(child)) {
-          visit(child, node.type);
-        }
-      }
-    }
-
-    if (enteredIgnoredComponent) ignoredComponentDepth--;
-    if (isBlockScope) scopes.pop();
-  };
-
-  visit(parsed.program);
+  visit(state, parsed.program);
 
   return {
     file,
-    references,
-    dynamicPrefixes: Array.from(dynamicPrefixes),
-    hardcodedTexts,
+    references: state.references,
+    dynamicPrefixes: Array.from(state.dynamicPrefixes),
+    hardcodedTexts: state.hardcodedTexts,
   };
-}
-
-export interface ScanBatchOptions extends ScanOptions {
-  readonly useWorkers?: boolean | undefined;
-  readonly maxWorkers?: number | undefined;
-}
-
-const WORKER_BOOTSTRAP = `
-import { parentPort, workerData } from "node:worker_threads";
-const mod = await import(workerData.moduleUrl);
-parentPort.on("message", (task) => {
-  try {
-    const result = mod.scanSourceFile(task.file, task.content, workerData.options);
-    parentPort.postMessage({ id: task.id, result });
-  } catch (err) {
-    parentPort.postMessage({ id: task.id, error: err instanceof Error ? err.message : String(err) });
-  }
-});
-`;
-
-async function runWorkerPool(
-  items: ReadonlyArray<{ readonly file: string; readonly content: string }>,
-  options: ScanOptions,
-  workerCount: number,
-): Promise<FileScanResult[]> {
-  const moduleUrl = import.meta.url.endsWith(".ts")
-    ? import.meta.url
-    : new URL("./index.js", import.meta.url).href;
-
-  const poolSize = Math.min(workerCount, items.length);
-  const results = Array.from<FileScanResult>({ length: items.length });
-  const workers: Worker[] = [];
-  const state = { nextIdx: 0, completed: 0, settled: false };
-  const dispatchNext = (worker: Worker): void => {
-    if (state.settled) return;
-    const idx = state.nextIdx++;
-    if (idx >= items.length) return;
-    const item = items[idx];
-    if (!item) return;
-    worker.postMessage({ id: idx, file: item.file, content: item.content }, []);
-  };
-
-  try {
-    await new Promise<void>((resolve, reject) => {
-      const fail = (err: unknown): void => {
-        if (state.settled) return;
-        state.settled = true;
-        reject(err instanceof Error ? err : new Error(String(err)));
-      };
-
-      const attachWorker = (worker: Worker): void => {
-        worker.on("message", (msg: { id: number; result?: FileScanResult; error?: string }) => {
-          if (msg.error !== undefined) {
-            fail(new Error(msg.error));
-            return;
-          }
-          if (msg.result) {
-            results[msg.id] = msg.result;
-          }
-          state.completed++;
-          if (state.completed === items.length) {
-            state.settled = true;
-            resolve();
-          } else {
-            dispatchNext(worker);
-          }
-        });
-        worker.on("error", fail);
-        dispatchNext(worker);
-      };
-
-      for (let i = 0; i < poolSize; i++) {
-        const worker = new Worker(WORKER_BOOTSTRAP, {
-          eval: true,
-          workerData: { moduleUrl, options },
-        });
-        workers.push(worker);
-        attachWorker(worker);
-      }
-    });
-  } finally {
-    await Promise.all(workers.map((w) => w.terminate()));
-  }
-
-  return results;
-}
-
-/** Scan multiple files using either direct fast path or a `worker_threads` pool. */
-export async function scanSourceFiles(
-  items: ReadonlyArray<{ readonly file: string; readonly content: string }>,
-  options: ScanBatchOptions = {},
-): Promise<FileScanResult[]> {
-  if (items.length === 0) return [];
-  const shouldUseWorkers =
-    options.useWorkers === true &&
-    items.length >= WORKER_THRESHOLD &&
-    (options.maxWorkers ?? 2) > 1;
-
-  if (shouldUseWorkers) {
-    const count = Math.max(2, Math.min(options.maxWorkers ?? availableParallelism(), items.length));
-    try {
-      return await runWorkerPool(items, options, count);
-    } catch {
-      // Fall back to direct fast path if worker thread bootstrap is unavailable
-    }
-  }
-
-  return items.map((item) => scanSourceFile(item.file, item.content, options));
 }

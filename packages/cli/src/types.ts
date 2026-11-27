@@ -1,7 +1,10 @@
+/** Severity attached to a reported {@link Diagnostic}. */
 export type DiagnosticSeverity = "error" | "warning" | "info";
 
+/** Configured severity for a rule; `"off"` disables it. */
 export type RuleSeverity = DiagnosticSeverity | "off";
 
+/** Identifier of a `typedintl check` rule, as used in config `rules` and in diagnostics. */
 export type CheckRuleId =
   | "missing-key"
   | "extra-key"
@@ -11,47 +14,107 @@ export type CheckRuleId =
   | "icu-parity"
   | "plural-completeness"
   | "duplicate-value"
-  | "hardcoded-text";
+  | "hardcoded-text"
+  | "missing-param"
+  | "unknown-param"
+  | "no-files";
 
+/** Message syntax the catalogs are written in. */
 export type SyntaxKind = "icu" | "simple" | "i18next";
 
+/** Output format for {@link CheckResult} reports. */
 export type DiagnosticFormat = "pretty" | "json" | "github" | "sarif";
 
+/** One finding reported by `typedintl check`. */
 export interface Diagnostic {
+  /** Rule that produced the finding. */
   readonly rule: CheckRuleId;
+  /** Effective severity after config overrides. */
   readonly severity: DiagnosticSeverity;
+  /** Human-readable description. */
   readonly message: string;
+  /** Source or catalog file, relative to the project root. */
   readonly file?: string | undefined;
+  /** 1-based line in `file`. */
   readonly line?: number | undefined;
+  /** 1-based column in `file`. */
   readonly column?: number | undefined;
+  /** Locale the finding applies to, for catalog rules. */
   readonly locale?: string | undefined;
+  /** Dotted message key the finding applies to. */
   readonly key?: string | undefined;
 }
 
+/** Counters describing what a check run looked at. */
 export interface CheckStats {
+  /** Number of source files scanned for key references. */
   readonly filesScanned: number;
+  /** Locales discovered in the catalogs. */
   readonly locales: readonly string[];
+  /** Number of keys in the reference (default-locale) catalog. */
   readonly totalKeys: number;
+  /** Number of those keys referenced from source. */
   readonly usedKeys: number;
 }
 
+/** Result of {@link checkProject}: diagnostics plus summary counts. */
 export interface CheckResult {
+  /** Every finding, in report order. */
   readonly diagnostics: readonly Diagnostic[];
+  /** Number of `error` diagnostics. */
   readonly errors: number;
+  /** Number of `warning` diagnostics. */
   readonly warnings: number;
+  /** Number of `info` diagnostics. */
   readonly infos: number;
+  /** `true` when there are no errors. */
   readonly passed: boolean;
+  /** What the run scanned. */
   readonly stats: CheckStats;
 }
 
+/**
+ * File access used by the CLI, so checks can run against disk or an in-memory file map.
+ * Create one with `createDiskSourceProvider` or `createMemorySourceProvider`.
+ */
 export interface SourceProvider {
+  /** Backing store kind. */
   readonly kind: "memory" | "disk";
+  /** Absolute root directory for disk providers; lets workers read files themselves. */
+  readonly root?: string | undefined;
+  /**
+   * Lists files matching glob `patterns`, minus `ignore`.
+   *
+   * @param patterns - Glob patterns relative to the root.
+   * @param ignore - Glob patterns to exclude.
+   * @returns Matching paths relative to the root, sorted.
+   */
   listFiles(patterns: readonly string[], ignore?: readonly string[]): Promise<readonly string[]>;
+  /**
+   * Reads a file as UTF-8.
+   *
+   * @param path - Path relative to the root.
+   * @returns The file contents.
+   */
   readFile(path: string): Promise<string>;
+  /**
+   * Writes a UTF-8 file, creating parent directories as needed.
+   *
+   * @param path - Path relative to the root.
+   * @param content - New contents.
+   */
   writeFile(path: string, content: string): Promise<void>;
 }
 
+/** Renders a {@link CheckResult} in one {@link DiagnosticFormat}. */
 export interface DiagnosticFormatter {
+  /** Format this formatter produces. */
   readonly format: DiagnosticFormat;
+  /**
+   * Renders the result.
+   *
+   * @param result - Check result to render.
+   * @returns The report text.
+   */
   render(result: CheckResult): string;
 }
