@@ -1,55 +1,116 @@
-import QuickLRU from "quick-lru";
+/** Default maximum number of entries for caches created by typedintl. */
+export const DEFAULT_CACHE_SIZE = 256;
 
-export interface BoundedCache<V> {
-  get(key: string): V | undefined;
-  get(key: string, create: () => V): V;
-  set(key: string, value: V): V;
+/** Small LRU cache with an optional get-or-create overload. */
+export interface BoundedCache<TValue> {
+  /**
+   * Reads a value and marks it most recently used.
+   *
+   * @param key - Cache key.
+   * @returns The cached value, or `undefined` on a miss.
+   */
+  get(key: string): TValue | undefined;
+  /**
+   * Reads a value, creating and storing it on a miss.
+   *
+   * @param key - Cache key.
+   * @param create - Factory invoked only on a miss.
+   * @returns The cached or newly created value.
+   */
+  get(key: string, create: () => TValue): TValue;
+  /**
+   * Stores a value as most recently used, evicting the least recently used entry when full.
+   *
+   * @param key - Cache key.
+   * @param value - Value to store.
+   * @returns The stored value.
+   */
+  set(key: string, value: TValue): TValue;
+  /**
+   * Checks for a key without changing its recency.
+   *
+   * @param key - Cache key.
+   * @returns `true` when the key is cached.
+   */
   has(key: string): boolean;
+  /** Removes every entry. */
   clear(): void;
+  /** Current number of entries. */
   readonly size: number;
 }
 
-function createNoopCache<V>(): BoundedCache<V> {
-  function getNoop(key: string): V | undefined;
-  function getNoop(key: string, create: () => V): V;
-  function getNoop(_key: string, create?: () => V): V | undefined {
+/** Cache that stores nothing; used when `maxSize` is 0 or negative to disable caching. */
+function createNoopCache<TValue>(): BoundedCache<TValue> {
+  function getNoop(key: string): TValue | undefined;
+  function getNoop(key: string, create: () => TValue): TValue;
+  function getNoop(_key: string, create?: () => TValue): TValue | undefined {
     return create ? create() : undefined;
   }
   return {
     get: getNoop,
-    set: (_k, v) => v,
+    set: (_key, value) => value,
     has: () => false,
     clear: () => {},
     size: 0,
   };
 }
 
-/** Create a bounded LRU cache backed by `quick-lru` (default 256 entries). */
-export function createBoundedCache<V = unknown>(maxSize = 256): BoundedCache<V> {
-  if (!(maxSize > 0)) return createNoopCache<V>();
-  const lru = new QuickLRU<string, V>({ maxSize: Math.trunc(maxSize) });
-  function get(key: string): V | undefined;
-  function get(key: string, create: () => V): V;
-  function get(key: string, create?: () => V): V | undefined {
-    const hit = lru.get(key);
-    if (hit !== undefined || lru.has(key)) return hit;
-    if (!create) return undefined;
-    const val = create();
-    lru.set(key, val);
-    return val;
+/**
+ * Create a bounded Map-based LRU cache.
+ *
+ * @param maxSize - Maximum entries; `0`, negative or `NaN` disables caching (every `get` misses).
+ * @returns A new cache.
+ * @default maxSize DEFAULT_CACHE_SIZE (256)
+ * @example
+ * ```ts
+ * const cache = createBoundedCache<Intl.NumberFormat>(64);
+ * const formatter = cache.get("en", () => new Intl.NumberFormat("en"));
+ * ```
+ */
+export function createBoundedCache<TValue = unknown>(
+  maxSize = DEFAULT_CACHE_SIZE,
+): BoundedCache<TValue> {
+  if (!(maxSize > 0)) return createNoopCache<TValue>();
+  const max = Math.max(1, Math.trunc(maxSize));
+  // Map iteration order is insertion order: the first key is the least recently used.
+  const map = new Map<string, TValue>();
+  // Re-inserting the most recent key again is wasted work (and slow in V8), so skip it.
+  let newest: string | undefined;
+  const set = (key: string, value: TValue): TValue => {
+    map.delete(key);
+    map.set(key, value);
+    newest = key;
+    if (map.size > max) {
+      const oldest = map.keys().next();
+      if (oldest.done !== true) map.delete(oldest.value);
+    }
+    return value;
+  };
+  function get(key: string): TValue | undefined;
+  function get(key: string, create: () => TValue): TValue;
+  function get(key: string, create?: () => TValue): TValue | undefined {
+    const hit = map.get(key);
+    if (hit !== undefined) {
+      if (key !== newest) {
+        map.delete(key);
+        map.set(key, hit);
+        newest = key;
+      }
+      return hit;
+    }
+    if (map.has(key)) return hit;
+    return create ? set(key, create()) : undefined;
   }
   return {
     get,
-    set: (k, v) => {
-      lru.set(k, v);
-      return v;
-    },
-    has: (k) => lru.has(k),
+    set,
+    has: (key) => map.has(key),
     clear: () => {
-      lru.clear();
+      map.clear();
+      newest = undefined;
     },
     get size() {
-      return lru.size;
+      return map.size;
     },
   };
 }

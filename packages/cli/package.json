@@ -2,28 +2,60 @@
   "name": "@typedintl/cli",
   "version": "0.0.0",
   "description": "Stateless CI validator, migrator, and TMS bridge for typedintl.",
+  "keywords": [
+    "ci",
+    "cli",
+    "i18n",
+    "localization",
+    "typedintl"
+  ],
+  "homepage": "https://github.com/Kentakoong/typedintl/tree/main/packages/cli#readme",
+  "bugs": {
+    "url": "https://github.com/Kentakoong/typedintl/issues"
+  },
   "license": "MIT",
+  "author": "Wongkraiwich Chuenchomphu",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Kentakoong/typedintl.git",
+    "directory": "packages/cli"
+  },
   "bin": {
     "typedintl": "./dist/bin.js"
   },
   "files": [
-    "dist"
+    "dist",
+    "!dist/**/*.map"
   ],
   "type": "module",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
-      "import": "./dist/index.js"
-    }
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
   },
   "scripts": {
     "build": "tsdown"
   },
   "dependencies": {
-    "@typedintl/shared": "workspace:*",
+    "dset": "^3.1.4",
     "fast-xml-parser": "^5.12.1",
     "oxc-parser": "^0.160.0",
     "typedintl": "workspace:*",
     "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@typedintl/shared": "workspace:*"
+  },
+  "engines": {
+    "node": ">=22.12"
   }
 }

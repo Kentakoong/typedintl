@@ -32,6 +32,15 @@ describe("@typedintl/shared", () => {
       a: { x: 1, y: 3 },
       b: 2,
     });
+
+    const t = { list: ["x", "y", "z"], nested: { keep: true, list: [1, 2] } };
+    const src = { list: ["q"], nested: { list: [3] } };
+    const merged = mergeObj(t, src);
+    expect(merged).toEqual({ list: ["q"], nested: { keep: true, list: [3] } });
+    expect(t).toEqual({ list: ["x", "y", "z"], nested: { keep: true, list: [1, 2] } });
+    expect(src).toEqual({ list: ["q"], nested: { list: [3] } });
+    expect(merged["list"]).not.toBe(src.list);
+    expect(merged["nested"]).not.toBe(t.nested);
   });
 
   it("blocks prototype pollution and prototype property leakage in object helpers", () => {
@@ -44,6 +53,10 @@ describe("@typedintl/shared", () => {
     expect(own(obj, "a")).toBe(1);
     expect(own(obj, "toString")).toBeUndefined();
     expect(own(obj, "constructor")).toBeUndefined();
+    // Own `constructor` / `prototype` data properties are readable; `__proto__` never is.
+    expect(own({ constructor: "Builder", prototype: "Proto" }, "constructor")).toBe("Builder");
+    expect(own({ constructor: "Builder", prototype: "Proto" }, "prototype")).toBe("Proto");
+    expect(own(parseJsonObject('{"__proto__":"x"}'), "__proto__")).toBeUndefined();
 
     const rawPayload = parseJsonObject(
       '{"__proto__":{"polluted":"yes"},"constructor":{"prototype":{"polluted2":"yes"}},"a":{"y":2}}',
@@ -71,6 +84,13 @@ describe("@typedintl/shared", () => {
     expect(cache.has("b")).toBe(false);
     expect(cache.get("a")).toBe(1);
     expect(cache.get("c")).toBe(3);
+    expect(cache.size).toBe(2);
+    cache.set("a", 10);
+    cache.set("d", 4);
+    expect(cache.has("c")).toBe(false);
+    expect(cache.get("a")).toBe(10);
+    expect(cache.get("e", () => 5)).toBe(5);
+    expect(cache.has("d")).toBe(false);
 
     const noop = createBoundedCache<number>(0);
     expect(noop.set("a", 1)).toBe(1);
@@ -81,10 +101,7 @@ describe("@typedintl/shared", () => {
 
   it("parses, formats, and remaps field paths while filtering unsafe segments", () => {
     expect(parseFieldPath("items[0].email")).toEqual(["items", 0, "email"]);
-    expect(parseFieldPath("__proto__.polluted.constructor.prototype.email")).toEqual([
-      "polluted",
-      "email",
-    ]);
+    expect(parseFieldPath("__proto__.polluted.constructor.prototype.email")).toEqual([]);
     expect(parseFieldPath([{ key: "items" }, { key: 0 }, { key: "email" }])).toEqual([
       "items",
       0,

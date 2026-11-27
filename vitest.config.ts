@@ -1,11 +1,59 @@
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { defineConfig } from "vitest/config";
 
+// Map the package's own name (and each public subpath) to src so tests never hit stale dist.
+const packageEntries: Record<string, string> = {
+  "": "core/index.ts",
+  "/intl": "intl/index.ts",
+  "/server": "server/index.ts",
+  "/seo": "seo/index.ts",
+  "/syntax/icu": "syntax/icu/index.ts",
+  "/syntax/icu/runtime": "syntax/icu/runtime/index.ts",
+  "/syntax/i18next": "syntax/i18next/index.ts",
+  "/providers/react": "providers/react/index.ts",
+  "/providers/next": "providers/next/client.ts",
+  "/errors": "errors/index.ts",
+  "/forms": "forms/index.ts",
+};
+
+/** Version from a package's package.json, as baked in by its tsdown `define`. */
+function packageVersion(dir: string): string {
+  const pkg: unknown = JSON.parse(
+    readFileSync(new URL(`./packages/${dir}/package.json`, import.meta.url), "utf8"),
+  );
+  if (typeof pkg !== "object" || pkg === null || !("version" in pkg)) return "";
+  return typeof pkg.version === "string" ? pkg.version : "";
+}
+
 export default defineConfig({
+  define: {
+    __TYPEDINTL_VERSION__: JSON.stringify(packageVersion("typedintl")),
+    __TYPEDINTL_CLI_VERSION__: JSON.stringify(packageVersion("cli")),
+  },
+  resolve: {
+    alias: [
+      {
+        find: "@typedintl/shared",
+        replacement: fileURLToPath(new URL("./packages/shared/src/index.ts", import.meta.url)),
+      },
+      ...Object.entries(packageEntries).map(([subpath, entry]) => ({
+        find: new RegExp(`^typedintl${subpath}$`, "u"),
+        replacement: fileURLToPath(new URL(`./packages/typedintl/src/${entry}`, import.meta.url)),
+      })),
+    ],
+  },
   test: {
     include: ["packages/*/test/**/*.test.{ts,tsx}"],
+    exclude: ["**/node_modules/**", "**/dist/**", ".claude/**"],
     typecheck: {
       include: ["packages/*/test/**/*.test-d.ts"],
       tsconfig: "./tsconfig.vitest.json",
+    },
+    coverage: {
+      provider: "v8",
+      include: ["packages/*/src/**"],
+      thresholds: { lines: 89, branches: 73, statements: 86, functions: 92 },
     },
   },
 });
