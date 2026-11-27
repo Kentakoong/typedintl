@@ -24,7 +24,8 @@
   },
   "files": [
     "dist",
-    "!dist/**/*.map"
+    "!dist/**/*.map",
+    "schema"
   ],
   "type": "module",
   "sideEffects": false,
@@ -36,6 +37,11 @@
       "import": "./dist/core/index.js",
       "default": "./dist/core/index.js"
     },
+    "./config": {
+      "types": "./dist/config/index.d.ts",
+      "import": "./dist/config/index.js",
+      "default": "./dist/config/index.js"
+    },
     "./intl": {
       "types": "./dist/intl/index.d.ts",
       "import": "./dist/intl/index.js",
@@ -45,6 +51,11 @@
       "types": "./dist/server/index.d.ts",
       "import": "./dist/server/index.js",
       "default": "./dist/server/index.js"
+    },
+    "./server/hono": {
+      "types": "./dist/server/hono/index.d.ts",
+      "import": "./dist/server/hono/index.js",
+      "default": "./dist/server/hono/index.js"
     },
     "./seo": {
       "types": "./dist/seo/index.d.ts",
@@ -83,6 +94,16 @@
         "default": "./dist/providers/next/client.js"
       }
     },
+    "./providers/tanstack-start": {
+      "types": "./dist/providers/tanstack-start/index.d.ts",
+      "import": "./dist/providers/tanstack-start/index.js",
+      "default": "./dist/providers/tanstack-start/index.js"
+    },
+    "./next": {
+      "types": "./dist/next/index.d.ts",
+      "import": "./dist/next/index.js",
+      "default": "./dist/next/index.js"
+    },
     "./errors": {
       "types": "./dist/errors/index.d.ts",
       "import": "./dist/errors/index.js",
@@ -93,6 +114,7 @@
       "import": "./dist/forms/index.js",
       "default": "./dist/forms/index.js"
     },
+    "./schema/*": "./schema/*",
     "./package.json": "./package.json"
   },
   "publishConfig": {

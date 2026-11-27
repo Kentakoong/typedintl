@@ -3,6 +3,7 @@ export {
   detectLocale,
   detectLocaleDetails,
   isValidLocale,
+  matchLocale,
   parseAcceptLanguage,
   type AcceptLanguageEntry,
   type DetectLocaleConfig,

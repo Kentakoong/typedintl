@@ -1,0 +1,472 @@
+import type { ErrorBinding, ErrorClient, ErrorClientIntl } from "../errors/client-types.js";
+import type { CheckErrorCatalog } from "../errors/messages.js";
+import type { ErrorRegistry } from "../errors/registry/types.js";
+import type { ParseICUParams } from "../syntax/icu/types.js";
+import type { LoadErrorHandler } from "./persist.js";
+import type {
+  CatalogLoader,
+  CatalogObject,
+  IntlInstance,
+  LocaleShape,
+  LookupPath,
+  MissingBehavior,
+  MissingTranslationEvent,
+  SyntaxAdapter,
+} from "./types.js";
+
+/** Built-in message syntaxes a config can name. */
+export type SyntaxName = "icu" | "simple" | "i18next";
+
+/**
+ * The part of `typedintl.config.ts` that `defineI18n` reads. `defineConfig` from
+ * `typedintl/config` returns a superset of this (the CLI options).
+ */
+export interface I18nConfig {
+  /** Supported locales. The first one is the default unless `defaultLocale` is set. */
+  readonly locales: readonly string[];
+  /** Default locale; must be one of `locales`. @default locales[0] */
+  readonly defaultLocale?: string | undefined;
+  /**
+   * Message syntax of the catalogs. `defineI18n` only bundles `"simple"`: for `"icu"` or
+   * `"i18next"`, also pass the adapter as its `syntax` option (required by its types).
+   *
+   * @default "simple"
+   */
+  readonly syntax?: SyntaxName | undefined;
+  /**
+   * Where catalogs live: a `{locale}/{namespace}` pattern such as
+   * `"src/i18n/locales/{locale}/{namespace}.ts"`, globs, or a per-locale glob map. `glob()` reads
+   * the pattern form to split module paths into locale and namespace.
+   */
+  readonly catalogs?:
+    | string
+    | readonly string[]
+    | Readonly<Record<string, string | readonly string[]>>
+    | undefined;
+  /** Namespaces left out of the base bundle; load them with `intl.loadNamespace(name)`. */
+  readonly lazy?: readonly string[] | undefined;
+  /**
+   * Error contract settings shared with the CLI. `namespace` is the catalog section holding error
+   * messages; `defineI18n` requires `bindErrors(registry, { namespace })` to name the same one.
+   *
+   * @default { namespace: "errors" }
+   */
+  readonly errors?:
+    | { readonly registry?: string | undefined; readonly namespace?: string | undefined }
+    | undefined;
+}
+
+/**
+ * Locale union of a config, an `I18n` object or anything else with a `locales` list.
+ *
+ * @example
+ * ```ts
+ * export type Locale = LocaleOf<typeof i18n>; // "en" | "de"
+ * ```
+ */
+export type LocaleOf<TSource> = TSource extends {
+  readonly locales: readonly (infer TLocale extends string)[];
+}
+  ? TLocale
+  : never;
+
+/** Default locale of a config (`defaultLocale`, else the first of `locales`) or `I18n` object. */
+export type DefaultLocaleOf<TSource> = TSource extends {
+  readonly defaultLocale: infer TDefault extends string;
+}
+  ? TDefault
+  : TSource extends { readonly locales: readonly [infer TFirst extends string, ...unknown[]] }
+    ? TFirst
+    : LocaleOf<TSource>;
+
+/** Syntax id typed by a syntax name or adapter. */
+type SyntaxIdOf<TSyntax> =
+  TSyntax extends SyntaxAdapter<infer TId> ? TId : TSyntax extends SyntaxName ? TSyntax : "simple";
+
+/** Bundler glob result wrapped by `glob()`; `defineI18n` splits it into locales and namespaces. */
+export interface GlobSource {
+  /** Brand checked by `defineI18n`. */
+  readonly kind: "typedintl/glob";
+  /** `import.meta.glob(...)` result: module path → module (eager) or `() => Promise<module>`. */
+  readonly modules: Readonly<Record<string, unknown>>;
+  /** Pattern overriding `config.catalogs`. */
+  readonly pattern?: string | undefined;
+  /** Lazy namespaces overriding `config.lazy`. */
+  readonly lazy?: readonly string[] | undefined;
+}
+
+/** Dynamic import of one whole locale catalog, e.g. `() => import("./locales/de")`. */
+export type LazyCatalog = () => Promise<unknown>;
+
+/**
+ * Where non-default locales come from:
+ * - `glob(import.meta.glob(["./locales/*\/*.ts", "!./locales/en/**"]))`: one module per locale
+ *   and namespace (the default locale comes from `messages`);
+ * - a map of locale → catalog (eager) or `() => import(...)` (lazy);
+ * - a `CatalogLoader` function `(locale, namespace?) => catalog`.
+ */
+export type CatalogSource<TCatalog = CatalogObject> =
+  | GlobSource
+  | CatalogLoader
+  | { readonly [locale: string]: LocaleShape<TCatalog> | LazyCatalog };
+
+/**
+ * Locale keys of a `load` map: `string` for a glob (its locales are only known at runtime),
+ * `never` for a loader function (declare `locales` in the config).
+ */
+export type LoadKeys<TLoad> = [TLoad] extends [GlobSource]
+  ? string
+  : [TLoad] extends [CatalogLoader]
+    ? never
+    : string extends keyof TLoad
+      ? never
+      : keyof TLoad & string;
+
+/** What `defineI18n` accepts as `errors`: the result of `bindErrors(registry, options)`. */
+export interface ErrorBindingLike {
+  /** The registry. */
+  readonly registry: ErrorRegistry;
+  /** Catalog namespace of the error messages. */
+  readonly namespace?: string | undefined;
+  /**
+   * Create the error client for an intl instance.
+   *
+   * @param intl - The intl instance.
+   * @returns The error client.
+   */
+  create(this: void, intl: ErrorClientIntl): unknown;
+}
+
+/** Options for SPA persistence of the chosen locale. */
+export interface PersistOptions {
+  /** Where the locale is stored. @default "localStorage" */
+  readonly storage?: "localStorage" | "cookie" | undefined;
+  /** Storage key or cookie name. Matches the server's default cookie name. @default "locale" */
+  readonly key?: string | undefined;
+  /** Cookie lifetime in seconds (cookie storage only). @default 31536000 (one year) */
+  readonly maxAge?: number | undefined;
+}
+
+/** `"localStorage"`, `"cookie"`, options, or `false` to keep the choice in memory only. */
+export type PersistOption = "localStorage" | "cookie" | false | PersistOptions;
+
+/** Options for `defineI18n`. Pass `config` or the inline `locales`/`defaultLocale`/`syntax`. */
+export interface DefineI18nOptions<
+  TCatalog extends CatalogObject,
+  TConfig extends I18nConfig | undefined,
+  TLocales extends readonly string[],
+  TDefault extends string,
+  TLoad extends CatalogSource<TCatalog>,
+  TSyntax extends "simple" | SyntaxAdapter,
+  TErrors extends ErrorBindingLike = never,
+> {
+  /** The object exported by `typedintl.config.ts` (from `defineConfig`). */
+  readonly config?: TConfig;
+  /** Supported locales when there is no `config`. @default ["en", ...keys of a `load` map] */
+  readonly locales?: TLocales;
+  /** Default locale when there is no `config`. @default locales[0] ?? "en" */
+  readonly defaultLocale?: TDefault;
+  /**
+   * Message syntax adapter. Only `"simple"` is built in, so the ICU parser is never bundled
+   * unless you opt in: `icuSyntax` from `"typedintl/syntax/icu"`, `createICURuntimeSyntax(...)`
+   * from `"typedintl/syntax/icu/runtime"` or `i18nextSyntax()` from `"typedintl/syntax/i18next"`.
+   * Required when `config.syntax` is `"icu"` or `"i18next"`, and its id must match.
+   *
+   * @default "simple"
+   */
+  readonly syntax?: TSyntax;
+  /**
+   * Error registry bound with `bindErrors` from `"typedintl/errors"`. The default catalog's
+   * errors section is checked against it, and `i18n.errors` / `forLocale(locale).errors` are
+   * error clients bound to the instance.
+   */
+  readonly errors?: TErrors;
+  /** The default-locale catalog. Its type types every `t()` call. */
+  readonly messages: TCatalog;
+  /** Non-default locales (and lazy namespaces). See {@link CatalogSource}. */
+  readonly load?: TLoad;
+  /** Locale tried before `defaultLocale` when a message is missing. */
+  readonly fallbackLocale?: string | undefined;
+  /**
+   * Where `ready()` stores the chosen locale in the browser. Ignored outside the browser.
+   *
+   * @default "localStorage"
+   */
+  readonly persist?: PersistOption | undefined;
+  /**
+   * Called when `ready()` cannot load the initial locale (offline, failed chunk). The default
+   * locale stays active, `ready()` still resolves and the next `ready()` call retries.
+   *
+   * @default `console.error` in development, silent in production
+   */
+  readonly onLoadError?: LoadErrorHandler | undefined;
+  /** See `CreateIntlOptions.onMissing`. */
+  readonly onMissing?: ((event: MissingTranslationEvent) => void) | undefined;
+  /** See `CreateIntlOptions.missing`. */
+  readonly missing?: MissingBehavior | undefined;
+}
+
+/** Locale union resolved from `config`, inline `locales`, or `"en"` plus the `load` map keys. */
+export type ResolvedLocale<
+  TConfig,
+  TLocales extends readonly string[],
+  TDefault extends string,
+  TLoad,
+> = [LocaleOf<TConfig>] extends [never]
+  ? [TLocales[number]] extends [never]
+    ? ([TDefault] extends [never] ? "en" : TDefault) | LoadKeys<TLoad>
+    : TLocales[number]
+  : LocaleOf<TConfig>;
+
+/** Default locale resolved like {@link ResolvedLocale}. */
+export type ResolvedDefault<
+  TConfig,
+  TLocales extends readonly string[],
+  TDefault extends string,
+> = [LocaleOf<TConfig>] extends [never]
+  ? [TDefault] extends [never]
+    ? [TLocales[number]] extends [never]
+      ? "en"
+      : TLocales extends readonly [infer TFirst extends string, ...unknown[]]
+        ? TFirst
+        : TLocales[number]
+    : TDefault
+  : DefaultLocaleOf<TConfig>;
+
+/** Syntax id resolved from the `syntax` option, else `config.syntax`, else `"simple"`. */
+export type ResolvedSyntax<TConfig, TSyntax> = [TSyntax] extends [never]
+  ? TConfig extends { readonly syntax: infer TName }
+    ? SyntaxIdOf<TName>
+    : "simple"
+  : SyntaxIdOf<TSyntax>;
+
+type SyntaxHint<TName> = TName extends "icu"
+  ? 'pass syntax: icuSyntax from "typedintl/syntax/icu" (or createICURuntimeSyntax from "typedintl/syntax/icu/runtime")'
+  : 'pass syntax: i18nextSyntax() from "typedintl/syntax/i18next"';
+
+/**
+ * `unknown` when the `syntax` option fits `config.syntax`; otherwise a required
+ * `[typedintl] …` property naming the fix. Only `"simple"` is built in, so `"icu"` and
+ * `"i18next"` configs must pass their adapter.
+ */
+export type SyntaxRequirement<TConfig, TSyntax> = TConfig extends {
+  readonly syntax: infer TName extends "icu" | "i18next";
+}
+  ? [TSyntax] extends [never]
+    ? { readonly [TKey in `[typedintl] config.syntax is "${TName}": ${SyntaxHint<TName>}`]: true }
+    : SyntaxIdOf<TSyntax> extends TName
+      ? unknown
+      : {
+          readonly [
+            TKey in `[typedintl] config.syntax is "${TName}" but the syntax option is "${SyntaxIdOf<TSyntax>}"`
+          ]: true;
+        }
+  : unknown;
+
+/** Registry of an `errors` binding (`never` without one). */
+export type RegistryOfBinding<TErrors> =
+  TErrors extends ErrorBinding<infer TRegistry> ? TRegistry : never;
+
+/**
+ * Catalog namespace of an `errors` binding: its literal `namespace`, else `"errors"` (the runtime
+ * default). Inferred structurally: `ErrorBinding<TRegistry>` is not assignable to
+ * `ErrorBinding<ErrorRegistry>` (its `create` returns a registry-specific client).
+ */
+export type NamespaceOf<TErrors> = TErrors extends {
+  readonly namespace?: infer TNamespace extends string | undefined;
+}
+  ? string extends Exclude<TNamespace, undefined>
+    ? "errors"
+    : Exclude<TNamespace, undefined>
+  : "errors";
+
+/** `config.errors.namespace` when it is a literal, else `never`. */
+type ConfigNamespace<TConfig> = TConfig extends {
+  readonly errors?:
+    | { readonly namespace?: infer TNamespace extends string | undefined }
+    | undefined;
+}
+  ? string extends Exclude<TNamespace, undefined>
+    ? never
+    : Exclude<TNamespace, undefined>
+  : never;
+
+/**
+ * `unknown` when `config.errors.namespace` is unset or equals the binding's namespace (so the CLI
+ * and the runtime read the same catalog section); otherwise a required `[typedintl] …` property.
+ */
+export type ErrorsNamespaceRequirement<TConfig, TErrors> = [TErrors] extends [never]
+  ? unknown
+  : [ConfigNamespace<TConfig>] extends [never]
+    ? unknown
+    : ConfigNamespace<TConfig> extends NamespaceOf<TErrors>
+      ? unknown
+      : {
+          readonly [
+            TKey in `[typedintl] config.errors.namespace is "${ConfigNamespace<TConfig>}": pass bindErrors(registry, { namespace: "${ConfigNamespace<TConfig>}" })`
+          ]: true;
+        };
+
+/**
+ * `unknown` when there is no `errors` binding or the default catalog's errors section is
+ * complete for its registry (the check of `errorMessages(registry)`); otherwise required
+ * `[typedintl] …` properties naming each problem.
+ */
+export type ErrorsRequirement<TCatalog, TErrors, TSyntaxId extends string> = [TErrors] extends [
+  never,
+]
+  ? unknown
+  : [LookupPath<TCatalog, NamespaceOf<TErrors>>] extends [never]
+    ? { readonly [TKey in `[typedintl] messages has no "${NamespaceOf<TErrors>}" section`]: true }
+    : CheckErrorCatalog<
+        RegistryOfBinding<TErrors>,
+        LookupPath<TCatalog, NamespaceOf<TErrors>>,
+        TSyntaxId
+      >;
+
+/** `{ errors: ErrorClient<TRegistry> }`, or `unknown` without a registry. */
+export type ErrorsPart<TRegistry> = [TRegistry] extends [never]
+  ? unknown
+  : TRegistry extends ErrorRegistry
+    ? {
+        /** Error client bound to this instance (from the `errors` option). */
+        readonly errors: ErrorClient<TRegistry>;
+      }
+    : unknown;
+
+/**
+ * What `defineI18n` returns from `"typedintl"`; with an `errors` binding (`TRegistry`), also
+ * `errors`, an error client bound to the instance.
+ */
+export type I18n<
+  TCatalog,
+  TLocale extends string,
+  TDefault extends string,
+  TSyntaxId extends string,
+  TRegistry = never,
+> = I18nBase<TCatalog, TLocale, TDefault, TSyntaxId, TRegistry> & ErrorsPart<TRegistry>;
+
+/** The members of {@link I18n} that do not depend on an `errors` binding. */
+export interface I18nBase<
+  TCatalog,
+  TLocale extends string,
+  TDefault extends string,
+  TSyntaxId extends string,
+  TRegistry = never,
+> {
+  /** The intl instance (active locale, `t`, lazy loading, subscriptions). */
+  readonly intl: IntlInstance<TCatalog, TLocale, TSyntaxId>;
+  /** Supported locales; the default locale first unless configured otherwise. */
+  readonly locales: readonly TLocale[];
+  /** Default locale: the type source and last step of every fallback chain. */
+  readonly defaultLocale: TDefault;
+  /**
+   * Type guard for supported locales (exact match).
+   *
+   * @param value - Any value, e.g. a route param or cookie.
+   * @returns `true` when `value` is one of `locales`.
+   */
+  isLocale(this: void, value: unknown): value is TLocale;
+  /**
+   * An immutable instance fixed to `locale`, cached per locale: use it on servers and in emails
+   * instead of creating an instance per request. Shares catalogs with `intl`, so lazily loaded
+   * locales must be loaded first: use `await i18n.preload(locale)` (development warns when a
+   * locale is pinned before its catalog loaded; until then it renders the default). Its `setLocale`
+   * rejects. With an `errors` binding it also has `errors`, an error client in that locale (for
+   * emails, or `createProblems(registry, { localize: i18n })`).
+   *
+   * @param locale - A supported locale.
+   * @returns The cached instance for `locale`.
+   * @throws When `locale` is not supported.
+   */
+  forLocale(
+    this: void,
+    locale: TLocale,
+  ): IntlInstance<TCatalog, TLocale, TSyntaxId> & ErrorsPart<TRegistry>;
+  /**
+   * Load `locale`'s catalog (a no-op when it is bundled or already loaded) and resolve to
+   * `forLocale(locale)`. Use it on servers and in jobs whenever locales are lazy.
+   *
+   * @param locale - A supported locale.
+   * @returns The cached instance for `locale`, with its catalog loaded.
+   * @throws (rejects) When `locale` is not supported or its catalog fails to load.
+   */
+  preload(
+    this: void,
+    locale: TLocale,
+  ): Promise<IntlInstance<TCatalog, TLocale, TSyntaxId> & ErrorsPart<TRegistry>>;
+  /**
+   * SPA bootstrap: picks the stored locale, else the best match for `navigator.languages`, else
+   * the default; activates it (loading its catalog), and from then on persists every locale
+   * change and keeps `<html lang>` in sync. Resolves once the first locale is active, so the
+   * default language never flashes. Resolves immediately outside the browser. Idempotent. When
+   * the initial locale fails to load it reports through `onLoadError`, keeps the default locale
+   * and still resolves; the next call retries.
+   *
+   * @returns Resolves when the initial locale is active.
+   */
+  ready(this: void): Promise<void>;
+}
+
+type AssertionFailure<TLocale extends string, TMissing extends string, TExtra extends string> = {
+  readonly "[typedintl] locale does not match the default catalog": TLocale;
+  readonly missingKeys: TMissing;
+  readonly unknownKeys: TExtra;
+};
+
+type DottedLeaves<
+  TValue,
+  TPrefix extends string = "",
+  TDepth extends 1[] = [],
+> = TDepth["length"] extends 8
+  ? never
+  : TValue extends string | readonly unknown[]
+    ? TPrefix
+    : {
+        [TKey in keyof TValue & string]: DottedLeaves<
+          TValue[TKey],
+          TPrefix extends "" ? TKey : `${TPrefix}.${TKey}`,
+          [...TDepth, 1]
+        >;
+      }[keyof TValue & string];
+
+type LocaleProblems<TDefault, TOthers> = {
+  [TLocale in keyof TOthers & string]: [TOthers[TLocale]] extends [LocaleShape<TDefault>]
+    ? never
+    : AssertionFailure<
+        TLocale,
+        Exclude<DottedLeaves<TDefault>, DottedLeaves<TOthers[TLocale]>>,
+        Exclude<DottedLeaves<TOthers[TLocale]>, DottedLeaves<TDefault>>
+      >;
+}[keyof TOthers & string];
+
+/**
+ * Parity of non-default locale catalogs with the default one: `true`, or an object naming each
+ * failing locale with its missing and unknown keys. {@link AssertLocales} is the asserting form.
+ */
+export type LocaleParity<TDefault extends CatalogObject, TOthers> = [
+  LocaleProblems<TDefault, TOthers>,
+] extends [never]
+  ? true
+  : LocaleProblems<TDefault, TOthers>;
+
+/**
+ * Type-only parity check of non-default locale catalogs against the default one: compiles when
+ * every catalog matches `LocaleShape<TDefault>`, else fails at the assertion with a report of
+ * each failing locale's missing and unknown keys. Nothing is bundled.
+ *
+ * @example
+ * ```ts
+ * type _ = AssertLocales<typeof en, { de: typeof import("./locales/de") }>;
+ * ```
+ */
+export type AssertLocales<
+  TDefault extends CatalogObject,
+  TOthers extends Record<string, unknown> &
+    ([LocaleProblems<TDefault, TOthers>] extends [never]
+      ? unknown
+      : LocaleProblems<TDefault, TOthers>),
+> = LocaleParity<TDefault, TOthers>;
+
+/** Keeps the ICU params augmentation reachable from declaration output of `"typedintl"`. */
+export type IcuParams<TMessage extends string> = ParseICUParams<TMessage>;

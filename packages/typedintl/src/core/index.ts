@@ -1,6 +1,26 @@
 /** Library version. */
 export const TYPEDINTL_VERSION: string = __TYPEDINTL_VERSION__;
 
+export { defineI18n } from "./define.js";
+export type {
+  AssertLocales,
+  CatalogSource,
+  DefaultLocaleOf,
+  DefineI18nOptions,
+  ErrorBindingLike,
+  GlobSource,
+  I18n,
+  I18nBase,
+  I18nConfig,
+  LazyCatalog,
+  LoadKeys,
+  LocaleOf,
+  LocaleParity,
+  PersistOption,
+  PersistOptions,
+  SyntaxName,
+} from "./define-types.js";
+export { glob, type GlobOptions } from "./glob.js";
 export { composeCatalogs, msg, variableList } from "./helpers.js";
 export { createIntl, createTestIntl, type TestIntlOptions } from "./intl.js";
 export { simpleSyntax } from "./syntax.js";

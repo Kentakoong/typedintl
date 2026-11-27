@@ -5,14 +5,18 @@ import { defineConfig } from "vitest/config";
 // Map the package's own name (and each public subpath) to src so tests never hit stale dist.
 const packageEntries: Record<string, string> = {
   "": "core/index.ts",
+  "/config": "config/index.ts",
   "/intl": "intl/index.ts",
   "/server": "server/index.ts",
+  "/server/hono": "server/hono/index.ts",
   "/seo": "seo/index.ts",
   "/syntax/icu": "syntax/icu/index.ts",
   "/syntax/icu/runtime": "syntax/icu/runtime/index.ts",
   "/syntax/i18next": "syntax/i18next/index.ts",
   "/providers/react": "providers/react/index.ts",
   "/providers/next": "providers/next/client.ts",
+  "/providers/tanstack-start": "providers/tanstack-start/index.ts",
+  "/next": "next/index.ts",
   "/errors": "errors/index.ts",
   "/forms": "forms/index.ts",
 };

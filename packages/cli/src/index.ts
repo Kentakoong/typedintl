@@ -15,6 +15,12 @@ export {
   type CompiledFile,
 } from "./compile.js";
 export { runCli, type CliIo } from "./cli.js";
+export {
+  generateErrors,
+  type GenErrorsLang,
+  type GenErrorsOptions,
+  type GenErrorsResult,
+} from "./gen-errors.js";
 export { TYPEDINTL_CLI_VERSION } from "./version.js";
 export {
   CliConfigSchema,

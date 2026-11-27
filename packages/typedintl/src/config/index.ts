@@ -1,0 +1,74 @@
+import type { I18nConfig, LocaleOf, SyntaxName } from "../core/define-types.js";
+
+export type { LocaleOf, SyntaxName };
+
+/** Severity of a `typedintl check` rule. */
+export type RuleSeverity = "off" | "info" | "warning" | "error";
+
+/**
+ * `typedintl.config.ts`: read by the app (`defineI18n({ config })`) and by the CLI. Use erasable
+ * TypeScript only (no enums or namespaces): the CLI loads it with Node's type stripping.
+ */
+export interface TypedintlConfig extends I18nConfig {
+  /** Supported locales, at least one. The first one is the default unless `defaultLocale` is set. */
+  readonly locales: readonly [string, ...string[]];
+  // CLI-only options (see the CLI reference); the app ignores them.
+  /** Source globs the CLI scans for `t()` calls. */
+  readonly include?: readonly string[] | undefined;
+  /** Globs the CLI skips. */
+  readonly exclude?: readonly string[] | undefined;
+  /** Key prefixes built at runtime (never reported as unused). */
+  readonly dynamicPrefixes?: readonly string[] | undefined;
+  /** Key globs never reported as unused. */
+  readonly ignoreUnused?: readonly string[] | undefined;
+  /** Literal strings allowed in JSX. */
+  readonly allowedStrings?: readonly string[] | undefined;
+  /** JSX components whose text is never reported as hardcoded. */
+  readonly ignoreComponents?: readonly string[] | undefined;
+  /** Extra translation function names the scanner follows. */
+  readonly translationFunctions?: readonly string[] | undefined;
+  /** Severity of `duplicate-value`. */
+  readonly duplicateSeverity?: RuleSeverity | undefined;
+  /** Minimum length for `duplicate-value`. */
+  readonly duplicateMinLength?: number | undefined;
+  /** Severity of `hardcoded-text`. */
+  readonly hardcodedSeverity?: RuleSeverity | undefined;
+  /** Exit non-zero on warnings. */
+  readonly failOnWarnings?: boolean | undefined;
+  /** Worker threads for scanning: `true` (auto), `false` or a count. */
+  readonly workers?: boolean | number | undefined;
+  /** Output path of `typedintl compile`. */
+  readonly compileOut?: string | undefined;
+  /** Per-rule severity overrides. */
+  readonly rules?: Readonly<Record<string, RuleSeverity>> | undefined;
+}
+
+/**
+ * Declare the project's i18n config once, for the app and the CLI. Literal locale types are kept
+ * (`LocaleOf<typeof config>` is `"en" | "de"`), and `defaultLocale` must be one of `locales`.
+ *
+ * @param config - Locales, syntax, catalog pattern, lazy namespaces and CLI options.
+ * @returns `config` unchanged.
+ * @throws When `defaultLocale` is not one of `locales`.
+ * @example
+ * ```ts
+ * // typedintl.config.ts
+ * import { defineConfig } from "typedintl/config";
+ * export default defineConfig({
+ *   locales: ["en", "de"],
+ *   catalogs: "src/i18n/locales/{locale}/{namespace}.ts",
+ *   lazy: ["checkout"],
+ * });
+ * ```
+ */
+export function defineConfig<const TConfig extends TypedintlConfig>(
+  config: TConfig & { readonly defaultLocale?: TConfig["locales"][number] | undefined },
+): TConfig {
+  const { defaultLocale, locales } = config;
+  if (defaultLocale !== undefined && !locales.includes(defaultLocale)) {
+    throw new Error(
+      `[typedintl] defaultLocale "${defaultLocale}" is not one of locales (${locales.join(", ")})`,
+    );
+  }
+  return config;
+}

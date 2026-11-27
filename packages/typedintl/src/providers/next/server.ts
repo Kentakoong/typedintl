@@ -19,19 +19,29 @@ import type {
   useOnLocaleChange as ClientUseOnLocaleChange,
   useTranslations as ClientUseTranslations,
 } from "../react/index.js";
+import { retypeAtBoundary, type ErasedIntl } from "../react/internal.js";
 import {
-  retypeAtBoundary,
-  toReactTranslationFn,
-  type ErasedIntl,
-  type ErasedReactTranslationFn,
-} from "../react/internal.js";
-import { isLocalizedRoutes, localizePathname, renderLocalizedLink } from "./shared.js";
+  createErrorClients,
+  createGetTranslations,
+  errorBindingOf,
+  isLocalizedRoutes,
+  localizePathname,
+  renderLocalizedLink,
+  toNextIntlConfig,
+  type ErasedNextIntlConfig,
+  type ErrorBindingLike,
+  type ErrorRegistry,
+  type IntlFor,
+} from "./shared.js";
 import type {
   GetTranslationsFn,
   LocalizedLinkProps,
   LocalizedNavigation,
+  NextErrorsPart,
+  NextI18nSource,
   NextIntlConfig,
   NextIntlInstance,
+  NextIntlOptions,
   NextNavigationAdapter,
 } from "./types.js";
 
@@ -46,6 +56,7 @@ export type {
 
 export type {
   GetTranslationsFn,
+  NextErrorsPart,
   LocalizedLinkProps,
   LocalizedNavigation,
   LocalizedRouter,
@@ -270,6 +281,33 @@ const resolveRequestLocale = async <TLocale extends string>({
 };
 
 /**
+ * The request's (or an explicit locale's) instance, cached per request scope and locale, with its
+ * catalog loaded.
+ */
+function createRequestIntlFor(
+  config: ErasedNextIntlConfig,
+  isSupported: (locale: unknown) => locale is string,
+  getLocale: () => Promise<string>,
+): IntlFor {
+  // Used outside an RSC request scope. Bounded: keys are validated configured locales.
+  const sharedIntls = new Map<string, ErasedIntl>();
+  return async (requested) => {
+    if (requested !== undefined && requested.length > 0 && !isSupported(requested)) {
+      throwUnsupportedLocale(requested, config.locales);
+    }
+    const locale = isSupported(requested) ? requested : await getLocale();
+    const intls = getIntlCacheFor(config, sharedIntls);
+    let intl = intls.get(locale);
+    if (!intl) {
+      intl = retypeAtBoundary<ErasedIntl>(createIntl({ ...config, locale }));
+      intls.set(locale, intl);
+    }
+    if (config.load && !config.locales[locale]) await intl.preloadLocale(locale);
+    return intl;
+  };
+}
+
+/**
  * Create the Next.js integration for **React Server Components** (the `react-server`
  * export condition).
  *
@@ -283,7 +321,10 @@ const resolveRequestLocale = async <TLocale extends string>({
  * `runWithLocale()` → `config.getRootParamLocale()` (Next 15+ `next/root-params`) →
  * `config.resolveLocale()` → `config.defaultLocale`.
  *
- * @param config - Catalogs, locales, syntax, routing, and locale resolvers.
+ * @param input - A `defineI18n` result, or a config with catalogs, locales, syntax, routing, and
+ *   locale resolvers.
+ * @param options - With a `defineI18n` result: `prefixMode`, `pathnames` (or `routes`),
+ *   `navigation` and the locale resolvers.
  * @returns `getTranslations`, `getLocale`, `setRequestLocale`, `Link`, and navigation helpers.
  * @example
  * ```tsx
@@ -292,6 +333,19 @@ const resolveRequestLocale = async <TLocale extends string>({
  * const t = await getTranslations("home");
  * ```
  */
+export function createNextIntl<
+  TCatalog,
+  TLocale extends string,
+  TSyntaxId extends string,
+  TPathnames extends Record<string, PathnameEntry<TLocale>> = Record<
+    string,
+    PathnameEntry<TLocale>
+  >,
+  TRegistry extends ErrorRegistry = never,
+>(
+  i18n: NextI18nSource<TCatalog, TLocale, TSyntaxId, TRegistry>,
+  options?: NextIntlOptions<TLocale, TPathnames>,
+): NextIntlInstance<TCatalog, TLocale, TSyntaxId, TPathnames> & NextErrorsPart<TRegistry, TLocale>;
 export function createNextIntl<
   TLocales extends Record<string, object | undefined>,
   TDefaultLocale extends keyof TLocales & string = keyof TLocales & string,
@@ -302,6 +356,27 @@ export function createNextIntl<
   >,
 >(
   config: NextIntlConfig<TLocales, TDefaultLocale, TSyntax, TPathnames>,
+): NextIntlInstance<
+  NonNullable<TLocales[TDefaultLocale]>,
+  keyof TLocales & string,
+  TSyntax["id"],
+  TPathnames
+>;
+export function createNextIntl(input: unknown, options?: object): unknown {
+  return createFromConfig(toNextIntlConfig(input, options), errorBindingOf(input));
+}
+
+function createFromConfig<
+  TLocales extends Record<string, object | undefined>,
+  TDefaultLocale extends keyof TLocales & string = keyof TLocales & string,
+  TSyntax extends SyntaxAdapter = SyntaxAdapter<"simple">,
+  TPathnames extends Record<string, PathnameEntry<keyof TLocales & string>> = Record<
+    string,
+    PathnameEntry<keyof TLocales & string>
+  >,
+>(
+  config: NextIntlConfig<TLocales, TDefaultLocale, TSyntax, TPathnames>,
+  binding: ErrorBindingLike | undefined,
 ): NextIntlInstance<
   NonNullable<TLocales[TDefaultLocale]>,
   keyof TLocales & string,
@@ -320,9 +395,6 @@ export function createNextIntl<
       pathnames: config.pathnames,
     });
 
-  // Used outside an RSC request scope. Bounded: keys are validated configured locales.
-  const sharedIntls = new Map<string, ErasedIntl>();
-
   const isSupported = (locale: unknown): locale is TLocale =>
     typeof locale === "string" && Object.hasOwn(config.locales, locale);
 
@@ -334,34 +406,7 @@ export function createNextIntl<
       resolveLocale: config.resolveLocale,
     });
 
-  const getTranslationsImpl = async (
-    arg?:
-      | string
-      | { readonly locale?: TLocale | undefined; readonly namespace?: string | undefined },
-  ): Promise<ErasedReactTranslationFn> => {
-    const options = typeof arg === "object" && arg !== null ? arg : undefined;
-    const namespace = typeof arg === "string" ? arg : options?.namespace;
-    const requested: string | undefined = options?.locale;
-    if (requested !== undefined && requested.length > 0 && !isSupported(requested)) {
-      throwUnsupportedLocale(requested, config.locales);
-    }
-    const locale = isSupported(requested) ? requested : await getLocale();
-
-    const intls = getIntlCacheFor(config, sharedIntls);
-    let intl = intls.get(locale);
-    if (!intl) {
-      intl = retypeAtBoundary<ErasedIntl>(createIntl({ ...config, locale }));
-      intls.set(locale, intl);
-    }
-
-    if (config.load && !config.locales[locale]) {
-      await intl.preloadLocale(locale);
-    }
-
-    return toReactTranslationFn(
-      namespace !== undefined && namespace.length > 0 ? intl.t.scope(namespace) : intl.t,
-    );
-  };
+  const intlFor = createRequestIntlFor(config, isSupported, getLocale);
 
   const nav = createLocalizedNavigation(routes, {
     ...config.navigation,
@@ -373,8 +418,10 @@ export function createNextIntl<
 
   return {
     ...nav,
-    getTranslations:
-      retypeAtBoundary<GetTranslationsFn<TCatalog, TLocale, TSyntax["id"]>>(getTranslationsImpl),
+    ...createErrorClients(binding, intlFor, () => throwClientOnly("useErrorClient")),
+    getTranslations: retypeAtBoundary<GetTranslationsFn<TCatalog, TLocale, TSyntax["id"]>>(
+      createGetTranslations(intlFor),
+    ),
     getLocale,
     setRequestLocale: setScopedRequestLocale,
     IntlProvider: ({ children }) => createElement(Fragment, null, children),

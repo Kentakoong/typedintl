@@ -184,6 +184,13 @@ export interface DiskSourceProviderOptions {
    * outside the project root (both skipped).
    */
   readonly onWarning?: ((message: string) => void) | undefined;
+  /**
+   * Let the config and `errors.registry` point at modules outside the root (the CLI imports and
+   * runs them). The `--allow-outside-root` flag.
+   *
+   * @default false
+   */
+  readonly allowOutsideRoot?: boolean | undefined;
 }
 
 interface WalkContext {
@@ -326,6 +333,7 @@ export function createDiskSourceProvider(
   return {
     kind: "disk",
     root,
+    allowOutsideRoot: options.allowOutsideRoot === true,
     async listFiles(patterns, ignore = []) {
       const includeMatchers = compileGlobs(patterns);
       const excludeMatchers = compileGlobs(ignore);

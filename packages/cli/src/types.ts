@@ -18,7 +18,13 @@ export type CheckRuleId =
   | "missing-param"
   | "unknown-param"
   | "invalid-catalog"
-  | "no-files";
+  | "no-files"
+  | "error-registry-invalid"
+  | "error-message-missing"
+  | "error-message-orphan"
+  | "error-param-undeclared"
+  | "error-param-optional-in-message"
+  | "error-enum-label-missing";
 
 /** Message syntax the catalogs are written in. */
 export type SyntaxKind = "icu" | "simple" | "i18next";
@@ -83,6 +89,11 @@ export interface SourceProvider {
   readonly kind: "memory" | "disk";
   /** Absolute root directory for disk providers; lets workers read files themselves. */
   readonly root?: string | undefined;
+  /**
+   * Let the config and `errors.registry` point at files outside `root` (`--allow-outside-root`).
+   * Off by default: the CLI imports and runs those modules.
+   */
+  readonly allowOutsideRoot?: boolean | undefined;
   /**
    * Lists files matching glob `patterns`, minus `ignore`.
    *

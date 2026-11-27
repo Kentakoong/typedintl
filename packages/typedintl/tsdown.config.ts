@@ -7,8 +7,10 @@ const { version } = pkg;
 export default defineConfig({
   entry: {
     "core/index": "src/core/index.ts",
+    "config/index": "src/config/index.ts",
     "intl/index": "src/intl/index.ts",
     "server/index": "src/server/index.ts",
+    "server/hono/index": "src/server/hono/index.ts",
     "seo/index": "src/seo/index.ts",
     "syntax/icu/index": "src/syntax/icu/index.ts",
     "syntax/icu/runtime/index": "src/syntax/icu/runtime/index.ts",
@@ -16,6 +18,8 @@ export default defineConfig({
     "providers/react/index": "src/providers/react/index.ts",
     "providers/next/server": "src/providers/next/server.ts",
     "providers/next/client": "src/providers/next/client.ts",
+    "providers/tanstack-start/index": "src/providers/tanstack-start/index.ts",
+    "next/index": "src/next/index.ts",
     "errors/index": "src/errors/index.ts",
     "forms/index": "src/forms/index.ts",
   },

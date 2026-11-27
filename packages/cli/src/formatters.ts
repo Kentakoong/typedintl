@@ -99,6 +99,12 @@ const RULE_DESCRIPTIONS: Readonly<Record<CheckRuleId, string>> = {
   "unknown-param": "A call passes a param the message does not use.",
   "invalid-catalog": "A catalog file could not be parsed.",
   "no-files": "No source files matched the include patterns.",
+  "error-registry-invalid": "The configured error registry cannot be loaded or is invalid.",
+  "error-message-missing": "An error code has no message in a locale.",
+  "error-message-orphan": "An error message exists for a code that is not in the registry.",
+  "error-param-undeclared": "An error message uses a param its code does not declare.",
+  "error-param-optional-in-message": "An error message uses an optional param.",
+  "error-enum-label-missing": "A registry enum value has no label in a locale.",
 };
 
 /** Percent-encode a relative path for a SARIF `uri` (spaces, `#`, `%`), keeping `/`. */
