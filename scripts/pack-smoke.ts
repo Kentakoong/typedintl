@@ -1,13 +1,32 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, execSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { isArr, isObj, str } from "@typedintl/shared";
 import { build } from "esbuild";
 
-/** Runs a command synchronously and returns its stdout; throws on a non-zero exit. */
+const IS_WINDOWS = process.platform === "win32";
+
+/**
+ * Runs a command synchronously and returns its stdout; throws on a non-zero exit.
+ *
+ * On Windows, package-manager binaries (`pnpm`, `node_modules/.bin/*`) are `.cmd` shims, which
+ * Node can only spawn through a shell, so those run via the shell with every token quoted.
+ * `node` itself is a real executable and is spawned directly everywhere.
+ */
 function run(command: string, args: string[], cwd: string): string {
-  return execFileSync(command, args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+  const options = {
+    cwd,
+    encoding: "utf8" as const,
+    stdio: ["ignore", "pipe", "pipe"] as ("ignore" | "pipe")[],
+  };
+  if (!IS_WINDOWS || command === "node") {
+    return execFileSync(command, args, options);
+  }
+  const shim = command.toLowerCase().endsWith(".cmd") ? command : `${command}.cmd`;
+  const quoted = [shim, ...args].map((token) => `"${token.replaceAll('"', '\\"')}"`);
+  // execSync always runs through the shell (cmd.exe on Windows), which .cmd shims require.
+  return execSync(quoted.join(" "), options);
 }
 
 /** Packs a workspace package into `destDir` and returns the tarball path. */

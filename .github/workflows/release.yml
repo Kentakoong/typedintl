@@ -13,6 +13,10 @@ concurrency:
 
 jobs:
   release:
+    # Publishing is on hold until the repository variable RELEASE_ENABLED is set to "true"
+    # (Settings → Secrets and variables → Actions → Variables). Until then this job is skipped,
+    # so merges to main never open a version PR or publish to npm.
+    if: vars.RELEASE_ENABLED == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: write

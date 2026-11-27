@@ -27,22 +27,14 @@ jobs:
         run: echo "minimum=$(node -p "require('./packages/typedintl/package.json').engines.node.replace(/^>=\\s*/, '')")" >> "$GITHUB_OUTPUT"
 
   verify:
-    needs: node-versions
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - node-version-file: package.json
-          - node-version: ${{ needs.node-versions.outputs.minimum }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # pnpm version comes from the packageManager field in package.json.
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: ${{ matrix.node-version }}
-          node-version-file: ${{ matrix.node-version-file }}
+          node-version-file: package.json
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       # verify = format -> build -> lint -> typecheck -> test -> test:types -> check:sizes.
@@ -52,6 +44,26 @@ jobs:
       - run: pnpm test:coverage
       - run: pnpm bench
       - run: pnpm pack:smoke
+
+  minimum-node:
+    # The dev toolchain needs the root engines.node; the published packages support an older
+    # Node. Build with the dev Node, then run the built packages on the minimum supported one.
+    needs: node-versions
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # pnpm version comes from the packageManager field in package.json.
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: package.json
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ needs.node-versions.outputs.minimum }}
+      - run: node --experimental-strip-types scripts/min-node-smoke.ts
 
   cross-platform:
     runs-on: ${{ matrix.os }}
