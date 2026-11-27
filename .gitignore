@@ -20,3 +20,13 @@ bun-debug.log*
 .DS_Store
 Thumbs.db
 .claude/worktrees/
+
+# Internal working files kept locally only (agent tooling, specs, decision records)
+AGENTS.md
+CLAUDE.md
+GLOSSARY.md
+skills-lock.json
+.agents/
+.scratch/
+docs/adr/
+docs/agents/
