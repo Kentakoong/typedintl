@@ -1,8 +1,0 @@
-{
-  "defaultLocale": "en",
-  "locales": ["en", "de"],
-  "syntax": "icu",
-  "catalogs": ["src/i18n/locales/**/*.ts"],
-  "include": ["src/**/*.ts"],
-  "dynamicPrefixes": ["errors.", "fields."]
-}
