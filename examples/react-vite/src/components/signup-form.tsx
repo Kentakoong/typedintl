@@ -1,6 +1,6 @@
+import { apiErrors } from "@typedintl-examples/api-contract";
 import { useState } from "react";
 import { useForm } from "react-hook-form";
-import { createErrorResolver, rfc9457Adapter, structuredCodeAdapter } from "typedintl/errors";
 import {
   applyApiErrorsRHF,
   createZodV4ErrorMap,
@@ -9,64 +9,53 @@ import {
 } from "typedintl/forms";
 import * as z from "zod";
 import { signUp } from "../api";
-import { intl, useTranslations } from "../i18n";
+import { useErrorClient, useTranslations } from "../i18n";
 
-// Zod messages become encoded `{ code, params }` strings. They are translated when rendered,
-// so switching language re-translates the errors already on screen without re-validating.
-z.config({ customError: createZodV4ErrorMap() });
+// Zod issues become registry codes (`validation.min_length { min: 8 }`), encoded in the message
+// and translated when rendered, so a locale switch re-translates errors already on screen.
+z.config({ customError: createZodV4ErrorMap({ registry: apiErrors }) });
 
 const schema = z.object({ email: z.email(), password: z.string().min(8) });
 export type SignUpValues = z.infer<typeof schema>;
 
-// API errors: pick the adapters your backend speaks (most specific first).
-const resolver = createErrorResolver({ intl, adapters: [rfc9457Adapter, structuredCodeAdapter] });
-
 export function SignUpForm() {
-  const t = useTranslations();
+  const t = useTranslations("signup");
+  const errors = useErrorClient(); // follows the active locale
   const [done, setDone] = useState<string | null>(null);
   const form = useForm({ resolver: typedResolver(schema) });
-  const { errors } = form.formState;
+  const { errors: formErrors } = form.formState;
 
   const onSubmit = form.handleSubmit(async (values) => {
-    const result = await signUp(values);
-    if (result.ok) {
+    const response = await signUp(values);
+    if (response.ok) {
       setDone(values.email);
       return;
     }
-    // Translated in the active locale: a banner message plus one message per field.
-    const resolved = resolver.resolve(result.body);
+    // Decode the problem, then hand codes and params to the form: they stay untranslated.
+    const problem = await errors.parse(response);
     applyApiErrorsRHF(
       form.setError,
-      {
-        form: { message: resolved.message, translated: true },
-        fields: Object.fromEntries(
-          resolved.fields.map((field) => [
-            field.dotPath,
-            { message: field.message, translated: true },
-          ]),
-        ),
-      },
-      { t },
+      errors.toFormErrors(problem, { fields: ["email", "password"] }),
     );
   });
 
   return (
     <form onSubmit={onSubmit} noValidate>
-      <h1>{t("signup.title")}</h1>
-      <p>{t("signup.hint")}</p>
+      <h1>{t("title")}</h1>
+      <p>{t("hint")}</p>
       <label>
-        {t("fields.email")}
+        {t("email")}
         <input type="email" {...form.register("email")} />
       </label>
-      <p role="alert">{formatFieldError(errors.email, t)}</p>
+      <p role="alert">{formatFieldError(formErrors.email, errors.t)}</p>
       <label>
-        {t("fields.password")}
+        {t("password")}
         <input type="password" {...form.register("password")} />
       </label>
-      <p role="alert">{formatFieldError(errors.password, t)}</p>
-      <p role="alert">{formatFieldError(errors.root?.["serverError"], t)}</p>
-      <button type="submit">{t("signup.submit")}</button>
-      {done === null ? null : <p>{t("signup.success", { email: done })}</p>}
+      <p role="alert">{formatFieldError(formErrors.password, errors.t)}</p>
+      <p role="alert">{formatFieldError(formErrors.root?.["serverError"], errors.t)}</p>
+      <button type="submit">{t("submit")}</button>
+      {done === null ? null : <p>{t("success", { email: done })}</p>}
     </form>
   );
 }

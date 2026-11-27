@@ -5,8 +5,9 @@ A small shop on Next.js 16 (App Router) with type-safe i18n. Guide: [docs/integr
 ## What it shows
 
 - `[locale]` segment, `generateStaticParams`, `setRequestLocale`: pages stay statically rendered.
-- `createNextIntl` shared by Server and Client Components (one `src/i18n/index.ts`).
-- `src/proxy.ts` (`middleware.ts` before Next 16): locale detection (path, cookie, `Accept-Language`), redirects to the canonical localized URL, rewrites of localized pathnames (`/de/kasse` to `/de/checkout`), `Vary` header, locale cookie.
+- `defineI18n` + `createNextIntl(i18n, { prefixMode, pathnames, navigation })`, shared by Server and Client Components (one `src/i18n/index.ts`, as small as the Vite example's).
+- `src/proxy.ts` (`middleware.ts` before Next 16) is `createProxy(i18n, { routes })`: locale detection (cookie, `Accept-Language`), redirects to the canonical localized URL, rewrites of localized pathnames (`/de/kasse` to `/de/checkout`), `Vary` header, locale cookie.
+- `typedintl.config.ts` shared by the app (`defineI18n({ config })`) and the CLI.
 - Typed routes (`pathnames`) and the localized `Link`, `useLocalizedPathname` for a locale switcher.
 - `getSeoMetadata` in `generateMetadata`: canonical, `hreflang` and `x-default`, OpenGraph locales.
 - ICU plurals and rich text in Server and Client Components, a route handler with `runWithLocale`.
@@ -16,12 +17,18 @@ A small shop on Next.js 16 (App Router) with type-safe i18n. Guide: [docs/integr
 
 ```text
 src/proxy.ts
-src/i18n/{index.ts,catalogs.ts,locales/<locale>/<namespace>.ts}
+src/i18n/{index.ts,locales/<locale>/{index,<namespace>}.ts}
 src/app/[locale]/{layout,providers,page}.tsx, checkout/, products/[id]/
 src/app/api/greet/route.ts
 src/components/{inbox,locale-switcher,checkout-form}.tsx
-typedintl.config.json
+typedintl.config.ts
 ```
+
+| Locale routing              | Before                           | After                           |
+| --------------------------- | -------------------------------- | ------------------------------- |
+| `src/proxy.ts`              | 57 lines                         | 12 lines (`createProxy`)        |
+| Config                      | `typedintl.config.json`, 8 lines | `typedintl.config.ts`, 10 lines |
+| Source files in the example | 22 files, 512 lines              | 23 files, 455 lines             |
 
 ## Run
 
@@ -37,4 +44,4 @@ Checks (also run in CI): `pnpm check` (typecheck and `typedintl check`) and `pnp
 
 ## What to copy
 
-`src/i18n/` (structure and `createNextIntl` call), `src/proxy.ts`, `src/app/[locale]/layout.tsx` and `providers.tsx`, and the `generateMetadata` pattern. Replace `NEXT_PUBLIC_SITE_ORIGIN` with your origin.
+`src/i18n/` (structure, `defineI18n` and `createNextIntl` calls), `src/proxy.ts` (three lines), `src/app/[locale]/layout.tsx` and `providers.tsx`, and the `generateMetadata` pattern. Replace `NEXT_PUBLIC_SITE_ORIGIN` with your origin.

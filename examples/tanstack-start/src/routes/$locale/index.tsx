@@ -1,16 +1,13 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useState } from "react";
-import { createAppIntl, useTranslations } from "../../i18n";
-import { loadMessages } from "../../i18n/messages";
+import { i18n, useTranslations } from "../../i18n";
 import { seoHead } from "../../i18n/seo";
 
 export const Route = createFileRoute("/$locale/")({
-  // Preload this page's namespace. Loader data is serialized into the HTML for the browser.
-  loader: async ({ context }) => ({ messages: await loadMessages(context.locale, ["home"]) }),
-  // `head` runs on the server and the client with the same loader data.
-  head: ({ loaderData, match }) => {
+  // `head` runs on the server and the client: `forLocale` is the instance fixed to that locale.
+  head: ({ match }) => {
     const locale = match.context.locale;
-    const { t } = createAppIntl(locale, loaderData?.messages ?? {});
+    const { t } = i18n.forLocale(locale);
     return {
       meta: [{ title: t("home.title", { name: "Ada" }) }, ...seoHead(locale, "/").meta],
       links: seoHead(locale, "/").links,

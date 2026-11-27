@@ -1,23 +1,19 @@
-import { locales, useLocale, useOnLocaleChange, useTranslations } from "../i18n";
-import { persistLocale } from "../i18n/locale-storage";
+import { i18n, useLocale, useTranslations } from "../i18n";
 
 export function LocaleSwitcher() {
   const t = useTranslations("common");
-  const [locale, setLocale] = useLocale();
-  // Runs after every locale change (not on mount): persist it and update <html lang>.
-  useOnLocaleChange(persistLocale);
-
+  const [locale, setLocale] = useLocale(); // changes are stored and <html lang> follows
   return (
     <label>
       {t("language.label")}
       <select
         value={locale}
         onChange={(event) => {
-          const next = locales.find((candidate) => candidate === event.target.value);
+          const next = i18n.locales.find((candidate) => candidate === event.target.value);
           if (next !== undefined) void setLocale(next);
         }}
       >
-        {locales.map((code) => (
+        {i18n.locales.map((code) => (
           <option key={code} value={code}>
             {t(`language.${code}`)}
           </option>

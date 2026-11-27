@@ -5,21 +5,27 @@ A small shop on TanStack Start (React) with the locale in the URL and SSR-safe i
 ## What it shows
 
 - Locale in the URL (`/$locale/...`), typed `Link`, a locale switcher that keeps the route (`to="."`).
-- `src/start.ts`: request middleware with `detectLocale`, `runWithLocale` and the `Vary` header; `/` redirects to the detected locale through a server function.
-- Per-render instance (`createAppIntl`) built from loader data, so the server and the browser render the same text: no hydration mismatch, no shared state between requests.
-- Loaders preload only the namespaces a route needs (one chunk per locale and namespace).
-- `head` with a localized title, canonical, `hreflang`/`x-default` and `og:locale` from `getSeoMetadata`; `<html lang dir>` from `getLocaleInfo`.
+- `src/start.ts` is `localeMiddleware(i18n)`: path, cookie and `Accept-Language` detection, `runWithLocale` and the `Vary` header; `/` redirects to the detected locale through a server function.
+- One `defineI18n` instance with `glob(import.meta.glob(..., { eager: true }))` loaders. `<IntlProvider locale>` renders each request in its own locale without touching the shared instance, so the server and the browser render the same text (no hydration mismatch) and concurrent requests never mix languages. The loaders and the per-render instance are gone: the catalogs are small, so every locale is bundled.
+- `head` with a localized title (`i18n.forLocale(locale).t`), canonical, `hreflang`/`x-default` and `og:locale` from `getSeoMetadata`; `<html lang dir>` from `getLocaleInfo`.
 - Catalogs: `src/i18n/locales/<locale>/<namespace>.ts` (TypeScript `as const` for typed keys and ICU parameters, one file per namespace, `de` checked with `LocaleShape<typeof en>`).
 
 ## Files
 
 ```text
+typedintl.config.ts
 src/{start.ts,server-fns.ts,router.tsx,routeTree.gen.ts}
-src/i18n/{catalogs.ts,messages.ts,index.ts,seo.ts,locales/<locale>/<namespace>.ts}
+src/i18n/{index.ts,seo.ts,locales/<locale>/<namespace>.ts,locales/en/index.ts}
 src/routes/{__root.tsx,index.tsx,$locale/route.tsx,$locale/index.tsx,$locale/checkout.tsx}
 src/components/{nav,locale-switcher}.tsx
-typedintl.config.json
 ```
+
+| i18n setup                  | Before                                                                                           | After                                                                         |
+| --------------------------- | ------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------- |
+| Files                       | 5 (`start.ts`, `i18n/messages.ts`, `i18n/catalogs.ts`, `i18n/index.ts`, `typedintl.config.json`) | 4 (`start.ts`, `i18n/index.ts`, `typedintl.config.ts`, `locales/en/index.ts`) |
+| Lines                       | 116                                                                                              | 38                                                                            |
+| `routes/$locale/route.tsx`  | 43 lines (loader data merge, per-render instance)                                                | 28 lines                                                                      |
+| Source files in the example | 22 files, 473 lines                                                                              | 21 files, 373 lines                                                           |
 
 ## Run
 
@@ -33,4 +39,4 @@ Open <http://localhost:3000>, or `curl -si -H "Accept-Language: de" localhost:30
 
 ## What to copy
 
-`src/start.ts`, `src/i18n/` (especially `createAppIntl` and `messages.ts`), and `src/routes/$locale/route.tsx` (validation, loader data merge, provider).
+`src/start.ts`, `src/i18n/index.ts` and `typedintl.config.ts`, and `src/routes/$locale/route.tsx` (validation and provider). For large catalogs, drop `eager` and preload the locale in a route loader.

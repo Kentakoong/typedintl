@@ -1,10 +1,10 @@
 import { Link, useParams } from "@tanstack/react-router";
-import { useTranslations } from "../i18n";
-import { defaultLocale, toLocale } from "../i18n/catalogs";
+import { i18n, useTranslations } from "../i18n";
 
 export function Nav() {
   const t = useTranslations("common");
-  const locale = toLocale(useParams({ strict: false }).locale) ?? defaultLocale;
+  const param = useParams({ strict: false }).locale;
+  const locale = i18n.isLocale(param) ? param : i18n.defaultLocale;
   return (
     <nav>
       <strong>{t("appName")}</strong>

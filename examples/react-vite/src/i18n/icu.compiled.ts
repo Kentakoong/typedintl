@@ -29,6 +29,85 @@ export const compiled: ICUCompiledMessages = {
         "hasMarkup": true
       }
     },
+    "Choose one of {values}.": {
+      "parts": [
+        {
+          "type": "text",
+          "value": "Choose one of "
+        },
+        {
+          "type": "var",
+          "name": "values"
+        },
+        {
+          "type": "text",
+          "value": "."
+        }
+      ],
+      "meta": {
+        "hasMarkup": false
+      }
+    },
+    "Darf höchstens {max, number} sein.": {
+      "parts": [
+        {
+          "type": "text",
+          "value": "Darf höchstens "
+        },
+        {
+          "type": "format",
+          "name": "max",
+          "kind": "number"
+        },
+        {
+          "type": "text",
+          "value": " sein."
+        }
+      ],
+      "meta": {
+        "hasMarkup": false
+      }
+    },
+    "Darf höchstens {max, plural, one {# Zeichen} other {# Zeichen}} lang sein.": {
+      "parts": [
+        {
+          "type": "text",
+          "value": "Darf höchstens "
+        },
+        {
+          "type": "match",
+          "kind": "plural",
+          "name": "max",
+          "cases": {
+            "one": [
+              {
+                "type": "pound"
+              },
+              {
+                "type": "text",
+                "value": " Zeichen"
+              }
+            ],
+            "other": [
+              {
+                "type": "pound"
+              },
+              {
+                "type": "text",
+                "value": " Zeichen"
+              }
+            ]
+          }
+        },
+        {
+          "type": "text",
+          "value": " lang sein."
+        }
+      ],
+      "meta": {
+        "hasMarkup": false
+      }
+    },
     "Diese Karte ist vor {days, plural, one {# Tag} other {# Tagen}} abgelaufen.": {
       "parts": [
         {
@@ -69,38 +148,372 @@ export const compiled: ICUCompiledMessages = {
         "hasMarkup": false
       }
     },
-    "Muss mindestens {minimum} Zeichen lang sein.": {
+    "Du brauchst {required, plural, one {# Guthaben} other {# Guthaben}}, hast aber {balance}.": {
       "parts": [
         {
           "type": "text",
-          "value": "Muss mindestens "
+          "value": "Du brauchst "
         },
         {
-          "type": "var",
-          "name": "minimum"
+          "type": "match",
+          "kind": "plural",
+          "name": "required",
+          "cases": {
+            "one": [
+              {
+                "type": "pound"
+              },
+              {
+                "type": "text",
+                "value": " Guthaben"
+              }
+            ],
+            "other": [
+              {
+                "type": "pound"
+              },
+              {
+                "type": "text",
+                "value": " Guthaben"
+              }
+            ]
+          }
         },
         {
           "type": "text",
-          "value": " Zeichen lang sein."
+          "value": ", hast aber "
+        },
+        {
+          "type": "var",
+          "name": "balance"
+        },
+        {
+          "type": "text",
+          "value": "."
         }
       ],
       "meta": {
         "hasMarkup": false
       }
     },
-    "Must be at least {minimum} characters.": {
+    "Enter a valid {format}.": {
+      "parts": [
+        {
+          "type": "text",
+          "value": "Enter a valid "
+        },
+        {
+          "type": "var",
+          "name": "format"
+        },
+        {
+          "type": "text",
+          "value": "."
+        }
+      ],
+      "meta": {
+        "hasMarkup": false
+      }
+    },
+    "Error ID: {id}": {
+      "parts": [
+        {
+          "type": "text",
+          "value": "Error ID: "
+        },
+        {
+          "type": "var",
+          "name": "id"
+        }
+      ],
+      "meta": {
+        "hasMarkup": false
+      }
+    },
+    "Erwartet wurde {expected}.": {
+      "parts": [
+        {
+          "type": "text",
+          "value": "Erwartet wurde "
+        },
+        {
+          "type": "var",
+          "name": "expected"
+        },
+        {
+          "type": "text",
+          "value": "."
+        }
+      ],
+      "meta": {
+        "hasMarkup": false
+      }
+    },
+    "Expected {expected}.": {
+      "parts": [
+        {
+          "type": "text",
+          "value": "Expected "
+        },
+        {
+          "type": "var",
+          "name": "expected"
+        },
+        {
+          "type": "text",
+          "value": "."
+        }
+      ],
+      "meta": {
+        "hasMarkup": false
+      }
+    },
+    "Fehler-ID: {id}": {
+      "parts": [
+        {
+          "type": "text",
+          "value": "Fehler-ID: "
+        },
+        {
+          "type": "var",
+          "name": "id"
+        }
+      ],
+      "meta": {
+        "hasMarkup": false
+      }
+    },
+    "Gib {format} im richtigen Format ein.": {
+      "parts": [
+        {
+          "type": "text",
+          "value": "Gib "
+        },
+        {
+          "type": "var",
+          "name": "format"
+        },
+        {
+          "type": "text",
+          "value": " im richtigen Format ein."
+        }
+      ],
+      "meta": {
+        "hasMarkup": false
+      }
+    },
+    "Muss genau {length} lang sein.": {
+      "parts": [
+        {
+          "type": "text",
+          "value": "Muss genau "
+        },
+        {
+          "type": "var",
+          "name": "length"
+        },
+        {
+          "type": "text",
+          "value": " lang sein."
+        }
+      ],
+      "meta": {
+        "hasMarkup": false
+      }
+    },
+    "Muss mindestens {min, number} sein.": {
+      "parts": [
+        {
+          "type": "text",
+          "value": "Muss mindestens "
+        },
+        {
+          "type": "format",
+          "name": "min",
+          "kind": "number"
+        },
+        {
+          "type": "text",
+          "value": " sein."
+        }
+      ],
+      "meta": {
+        "hasMarkup": false
+      }
+    },
+    "Muss mindestens {min, plural, one {# Zeichen} other {# Zeichen}} lang sein.": {
+      "parts": [
+        {
+          "type": "text",
+          "value": "Muss mindestens "
+        },
+        {
+          "type": "match",
+          "kind": "plural",
+          "name": "min",
+          "cases": {
+            "one": [
+              {
+                "type": "pound"
+              },
+              {
+                "type": "text",
+                "value": " Zeichen"
+              }
+            ],
+            "other": [
+              {
+                "type": "pound"
+              },
+              {
+                "type": "text",
+                "value": " Zeichen"
+              }
+            ]
+          }
+        },
+        {
+          "type": "text",
+          "value": " lang sein."
+        }
+      ],
+      "meta": {
+        "hasMarkup": false
+      }
+    },
+    "Must be at least {min, number}.": {
       "parts": [
         {
           "type": "text",
           "value": "Must be at least "
         },
         {
-          "type": "var",
-          "name": "minimum"
+          "type": "format",
+          "name": "min",
+          "kind": "number"
         },
         {
           "type": "text",
-          "value": " characters."
+          "value": "."
+        }
+      ],
+      "meta": {
+        "hasMarkup": false
+      }
+    },
+    "Must be at least {min, plural, one {# character} other {# characters}}.": {
+      "parts": [
+        {
+          "type": "text",
+          "value": "Must be at least "
+        },
+        {
+          "type": "match",
+          "kind": "plural",
+          "name": "min",
+          "cases": {
+            "one": [
+              {
+                "type": "pound"
+              },
+              {
+                "type": "text",
+                "value": " character"
+              }
+            ],
+            "other": [
+              {
+                "type": "pound"
+              },
+              {
+                "type": "text",
+                "value": " characters"
+              }
+            ]
+          }
+        },
+        {
+          "type": "text",
+          "value": "."
+        }
+      ],
+      "meta": {
+        "hasMarkup": false
+      }
+    },
+    "Must be at most {max, number}.": {
+      "parts": [
+        {
+          "type": "text",
+          "value": "Must be at most "
+        },
+        {
+          "type": "format",
+          "name": "max",
+          "kind": "number"
+        },
+        {
+          "type": "text",
+          "value": "."
+        }
+      ],
+      "meta": {
+        "hasMarkup": false
+      }
+    },
+    "Must be at most {max, plural, one {# character} other {# characters}}.": {
+      "parts": [
+        {
+          "type": "text",
+          "value": "Must be at most "
+        },
+        {
+          "type": "match",
+          "kind": "plural",
+          "name": "max",
+          "cases": {
+            "one": [
+              {
+                "type": "pound"
+              },
+              {
+                "type": "text",
+                "value": " character"
+              }
+            ],
+            "other": [
+              {
+                "type": "pound"
+              },
+              {
+                "type": "text",
+                "value": " characters"
+              }
+            ]
+          }
+        },
+        {
+          "type": "text",
+          "value": "."
+        }
+      ],
+      "meta": {
+        "hasMarkup": false
+      }
+    },
+    "Must be exactly {length} long.": {
+      "parts": [
+        {
+          "type": "text",
+          "value": "Must be exactly "
+        },
+        {
+          "type": "var",
+          "name": "length"
+        },
+        {
+          "type": "text",
+          "value": " long."
         }
       ],
       "meta": {
@@ -117,6 +530,17 @@ export const compiled: ICUCompiledMessages = {
           "type": "format",
           "name": "amount",
           "kind": "number"
+        }
+      ],
+      "meta": {
+        "hasMarkup": false
+      }
+    },
+    "That didn't work. Check and try again.": {
+      "parts": [
+        {
+          "type": "text",
+          "value": "That didn't work. Check and try again."
         }
       ],
       "meta": {
@@ -173,6 +597,25 @@ export const compiled: ICUCompiledMessages = {
           "type": "format",
           "name": "amount",
           "kind": "number"
+        }
+      ],
+      "meta": {
+        "hasMarkup": false
+      }
+    },
+    "We could not find credit account {id}.": {
+      "parts": [
+        {
+          "type": "text",
+          "value": "We could not find credit account "
+        },
+        {
+          "type": "var",
+          "name": "id"
+        },
+        {
+          "type": "text",
+          "value": "."
         }
       ],
       "meta": {
@@ -266,6 +709,92 @@ export const compiled: ICUCompiledMessages = {
         {
           "type": "var",
           "name": "name"
+        }
+      ],
+      "meta": {
+        "hasMarkup": false
+      }
+    },
+    "Wir haben das Guthabenkonto {id} nicht gefunden.": {
+      "parts": [
+        {
+          "type": "text",
+          "value": "Wir haben das Guthabenkonto "
+        },
+        {
+          "type": "var",
+          "name": "id"
+        },
+        {
+          "type": "text",
+          "value": " nicht gefunden."
+        }
+      ],
+      "meta": {
+        "hasMarkup": false
+      }
+    },
+    "Wähle eines von {values}.": {
+      "parts": [
+        {
+          "type": "text",
+          "value": "Wähle eines von "
+        },
+        {
+          "type": "var",
+          "name": "values"
+        },
+        {
+          "type": "text",
+          "value": "."
+        }
+      ],
+      "meta": {
+        "hasMarkup": false
+      }
+    },
+    "You need {required, plural, one {# credit} other {# credits}}; you have {balance}.": {
+      "parts": [
+        {
+          "type": "text",
+          "value": "You need "
+        },
+        {
+          "type": "match",
+          "kind": "plural",
+          "name": "required",
+          "cases": {
+            "one": [
+              {
+                "type": "pound"
+              },
+              {
+                "type": "text",
+                "value": " credit"
+              }
+            ],
+            "other": [
+              {
+                "type": "pound"
+              },
+              {
+                "type": "text",
+                "value": " credits"
+              }
+            ]
+          }
+        },
+        {
+          "type": "text",
+          "value": "; you have "
+        },
+        {
+          "type": "var",
+          "name": "balance"
+        },
+        {
+          "type": "text",
+          "value": "."
         }
       ],
       "meta": {
@@ -420,11 +949,11 @@ export const compiled: ICUCompiledMessages = {
         "hasMarkup": false
       }
     },
-    "{field} is already registered.": {
+    "{email} is already registered.": {
       "parts": [
         {
           "type": "var",
-          "name": "field"
+          "name": "email"
         },
         {
           "type": "text",
@@ -435,11 +964,11 @@ export const compiled: ICUCompiledMessages = {
         "hasMarkup": false
       }
     },
-    "{field} ist bereits registriert.": {
+    "{email} ist bereits registriert.": {
       "parts": [
         {
           "type": "var",
-          "name": "field"
+          "name": "email"
         },
         {
           "type": "text",

@@ -1,13 +1,13 @@
 import { useState } from "react";
-import { intl, useTranslations } from "../i18n";
+import { i18n, useTranslations } from "../i18n";
 
 /**
- * Loaded with `React.lazy` (code) and a lazy namespace (messages). `intl.loadNamespace` returns
+ * Loaded with `React.lazy` (code) and a lazy namespace (messages). `i18n.intl.loadNamespace` returns
  * the same promise for the same locale and namespace, so it is safe to call during render.
  * Passing it to `useTranslations` suspends until the namespace is merged into the catalog.
  */
 export default function Checkout() {
-  const t = useTranslations("checkout", intl.loadNamespace("checkout"));
+  const t = useTranslations("checkout", i18n.intl.loadNamespace("checkout"));
   const [card, setCard] = useState("");
   return (
     <section>

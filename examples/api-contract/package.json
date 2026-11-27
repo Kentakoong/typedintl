@@ -1,0 +1,22 @@
+{
+  "name": "@typedintl-examples/api-contract",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/errors.ts"
+  },
+  "scripts": {
+    "build": "tsc --noEmit",
+    "typecheck": "tsc --noEmit",
+    "gen:json": "typedintl gen errors --lang json --registry src/errors.ts --out errors.registry.json",
+    "check": "pnpm typecheck && pnpm gen:json && git diff --exit-code -- errors.registry.json"
+  },
+  "dependencies": {
+    "typedintl": "workspace:*"
+  },
+  "devDependencies": {
+    "@typedintl/cli": "workspace:*",
+    "@types/node": "^26.6.10",
+    "typescript": "^7.0.2"
+  }
+}

@@ -1,13 +1,11 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { createAppIntl, useTranslations } from "../../i18n";
-import { loadMessages } from "../../i18n/messages";
+import { i18n, useTranslations } from "../../i18n";
 import { seoHead } from "../../i18n/seo";
 
 export const Route = createFileRoute("/$locale/checkout")({
-  loader: async ({ context }) => ({ messages: await loadMessages(context.locale, ["checkout"]) }),
-  head: ({ loaderData, match }) => {
+  head: ({ match }) => {
     const locale = match.context.locale;
-    const { t } = createAppIntl(locale, loaderData?.messages ?? {});
+    const { t } = i18n.forLocale(locale);
     const seo = seoHead(locale, "/checkout");
     return { meta: [{ title: t("checkout.title") }, ...seo.meta], links: seo.links };
   },
