@@ -6,17 +6,68 @@ on:
   pull_request:
     branches: [main]
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
-  verify:
+  node-versions:
+    # Node versions come from package.json only: the oldest version the published
+    # packages support (packages/typedintl engines.node) and the repo's dev version
+    # (root engines.node, resolved by setup-node).
     runs-on: ubuntu-latest
+    outputs:
+      minimum: ${{ steps.read.outputs.minimum }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: read
+        run: echo "minimum=$(node -p "require('./packages/typedintl/package.json').engines.node.replace(/^>=\\s*/, '')")" >> "$GITHUB_OUTPUT"
+
+  verify:
+    needs: node-versions
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - node-version-file: package.json
+          - node-version: ${{ needs.node-versions.outputs.minimum }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # pnpm version comes from the packageManager field in package.json.
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: "24"
-          cache: "pnpm"
+          node-version: ${{ matrix.node-version }}
+          node-version-file: ${{ matrix.node-version-file }}
+          cache: pnpm
       - run: pnpm install --frozen-lockfile
+      # verify = format -> build -> lint -> typecheck -> test -> test:types -> check:sizes.
+      # Lint/typecheck also resolve workspace packages from source (tsconfig.base.json paths),
+      # so they do not depend on build output; building first is belt-and-braces.
       - run: pnpm verify
+      - run: pnpm test:coverage
       - run: pnpm bench
       - run: pnpm pack:smoke
+
+  cross-platform:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # pnpm version comes from the packageManager field in package.json.
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: package.json
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - run: pnpm pack:smoke
+      - run: pnpm vitest run packages/cli

@@ -18,9 +18,13 @@ inputs:
     required: false
     default: "false"
   args:
-    description: "Additional arguments passed to typedintl check"
+    description: "Additional arguments passed to typedintl check (split on whitespace; quotes are not interpreted)"
     required: false
     default: ""
+  cli-version:
+    description: "@typedintl/cli version used by the npx fallback when the CLI is not installed locally"
+    required: false
+    default: "latest"
 outputs:
   exit-code:
     description: "Exit code returned by typedintl check"
@@ -31,18 +35,25 @@ runs:
     - id: check
       shell: bash
       working-directory: ${{ inputs.working-directory }}
+      env:
+        TI_FORMAT: ${{ inputs.format }}
+        TI_CONFIG: ${{ inputs.config }}
+        TI_FAIL_ON_WARNINGS: ${{ inputs.fail-on-warnings }}
+        TI_ARGS: ${{ inputs.args }}
+        TI_CLI_VERSION: ${{ inputs.cli-version }}
+      # Inputs are passed through env and always quoted so caller-controlled values
+      # (PR titles, branch names) can never be interpreted by the shell.
       run: |
         set +e
-        CMD_ARGS=("check" "--format" "${{ inputs.format }}")
-        if [ -n "${{ inputs.config }}" ]; then
-          CMD_ARGS+=("--config" "${{ inputs.config }}")
+        CMD_ARGS=("check" "--format" "$TI_FORMAT")
+        if [ -n "$TI_CONFIG" ]; then
+          CMD_ARGS+=("--config" "$TI_CONFIG")
         fi
-        if [ "${{ inputs.fail-on-warnings }}" = "true" ]; then
+        if [ "$TI_FAIL_ON_WARNINGS" = "true" ]; then
           CMD_ARGS+=("--fail-on-warnings")
         fi
-        if [ -n "${{ inputs.args }}" ]; then
-          # shellcheck disable=SC2206
-          EXTRA_ARGS=(${{ inputs.args }})
+        if [ -n "$TI_ARGS" ]; then
+          read -r -a EXTRA_ARGS <<< "$TI_ARGS"
           CMD_ARGS+=("${EXTRA_ARGS[@]}")
         fi
 
@@ -51,7 +62,7 @@ runs:
         elif command -v pnpm >/dev/null 2>&1 && [ -f "pnpm-lock.yaml" ]; then
           pnpm exec typedintl "${CMD_ARGS[@]}"
         else
-          npx --yes @typedintl/cli "${CMD_ARGS[@]}"
+          npx --yes "@typedintl/cli@${TI_CLI_VERSION}" "${CMD_ARGS[@]}"
         fi
         STATUS=$?
         echo "exit-code=${STATUS}" >> "$GITHUB_OUTPUT"
