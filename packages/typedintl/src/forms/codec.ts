@@ -7,6 +7,12 @@ import type {
   RegisteredCatalog,
   RegisteredSyntax,
 } from "../core/types.js";
+import type {
+  CodeOf,
+  ErrorRegistry,
+  HasRequiredParams,
+  ParamsInputOf,
+} from "../errors/registry/types.js";
 import type { TypedIntlError } from "./types.js";
 
 /**
@@ -15,6 +21,27 @@ import type { TypedIntlError } from "./types.js";
  */
 export const TI_PREFIX = "\u001Eti:";
 
+/**
+ * Create a form error descriptor for a code of an error-contract registry, with params typed by
+ * the registry. Use it in refinements (`.refine(check, { params: tiError(apiErrors, code) })`)
+ * together with `createZodV4ErrorMap({ registry })`, and render with the error client's `t`.
+ *
+ * @param registry - Registry from `defineErrors`.
+ * @param code - Registry code.
+ * @param params - Params; required when the code has required params.
+ * @returns `{ code, params? }`.
+ * @example
+ * ```ts
+ * tiError(apiErrors, "auth.email_taken", { email: "a@example.com" });
+ * ```
+ */
+export function tiError<TRegistry extends ErrorRegistry, TCode extends CodeOf<TRegistry>>(
+  registry: TRegistry,
+  code: TCode,
+  ...params: HasRequiredParams<TRegistry, TCode> extends true
+    ? [params: ParamsInputOf<TRegistry, TCode>]
+    : [params?: ParamsInputOf<TRegistry, TCode>]
+): TypedIntlError<TCode, ParamsInputOf<TRegistry, TCode>>;
 /**
  * Create a typed form error descriptor directly against a catalog or custom code.
  *
@@ -55,8 +82,10 @@ export function tiError<
   code: TCode,
   ...args: TParams extends undefined ? [] : [params: TParams]
 ): TypedIntlError<TCode, TParams>;
-export function tiError(code: string, params?: Record<string, unknown>): TypedIntlError {
-  return params ? { code, params } : { code };
+export function tiError(...args: readonly unknown[]): TypedIntlError {
+  // The registry overload passes the registry first; it is only used for typing.
+  const [code, params] = isObj(args[0]) ? args.slice(1) : args;
+  return isObj(params) ? { code: String(code), params } : { code: String(code) };
 }
 
 /**
