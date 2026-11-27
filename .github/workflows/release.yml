@@ -32,6 +32,10 @@ jobs:
           cache: pnpm
           registry-url: https://registry.npmjs.org
       - run: pnpm install --frozen-lockfile
+      # Never publish an untested build: the full gate (format, build, lint, typecheck, tests,
+      # type tests, size budgets) plus a packed-tarball install into a throwaway consumer.
+      - run: pnpm verify
+      - run: pnpm pack:smoke
       - uses: changesets/action@ae32849d5ba541f9ae29e40e22a623bc13562f51 # v2.1.2
         with:
           version: pnpm version-packages
