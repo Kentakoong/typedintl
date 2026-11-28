@@ -14,7 +14,7 @@ export type { ParseICUParams } from "../types.js";
 export type { ICUSyntaxOptions };
 
 const NOT_REGISTERED_HINT =
-  "It is missing from the build plugin's registry: check that the typedintl build plugin transforms the catalog module that defines it.";
+  "Check that the typedintl build plugin transforms the catalog module that defines it.";
 
 /**
  * Create an ICU adapter that formats templates precompiled by the typedintl build plugin (read
@@ -48,6 +48,6 @@ export const icuSyntax: SyntaxAdapter<"icu"> = createICUSyntax();
  */
 export function parseICU(_source: string): ParseICUResult {
   throw new Error(
-    "[typedintl] parseICU is unavailable: ICU messages are precompiled by the typedintl build plugin, which replaces `typedintl/syntax/icu` with a runtime that bundles no parser. Parse at build time (`typedintl compile`), or exclude this module from the plugin with the `exclude` option.",
+    "[typedintl] parseICU is unavailable: ICU messages are precompiled by the typedintl build plugin, so the parser is not bundled. Parse at build time (`typedintl compile`), or exclude this module from the plugin with the `exclude` option.",
   );
 }

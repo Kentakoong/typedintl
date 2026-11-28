@@ -13,6 +13,8 @@ import {
   isCatalogModule,
   RUNTIME_SPECIFIER,
   type IcuCompiler,
+  type PackInput,
+  type RegistryPayload,
 } from "./transform.js";
 
 /** Options shared by the Vite plugin and `withTypedintl`. */
@@ -61,6 +63,8 @@ export interface BuildSetup {
   readonly exclude: readonly string[];
   /** Problems to show once (catalogs that cannot be precompiled, skipped directories). */
   readonly warnings: readonly string[];
+  /** Absolute paths of the catalog files the `catalogs` globs list (empty unless the syntax is ICU). */
+  readonly catalogFiles: readonly string[];
 }
 
 /** Catalog file types the transforms precompile. */
@@ -150,19 +154,25 @@ async function loadAppCompiler(
       `[typedintl] The typedintl at ${path.dirname(runtimePath)} cannot read precompiled ICU messages (it has no ICU_COMPILED_VERSION or parseICU): install versions of typedintl and @typedintl/cli that match, or pass \`precompile: false\`.`,
     );
   }
+  const pack = await loadAppPacker(require);
   const compiler: IcuCompiler = {
     parse: (template) => moduleExport(Reflect.apply(parse, undefined, [template]), "ir"),
     version,
-    pack: await loadAppPacker(require),
+    pack,
+    packEntries: pack,
   };
   return { compiler, parserImport: parserPath.replaceAll("\\", "/") };
 }
 
 /**
  * The app's own `packCompiled` (`typedintl/syntax/icu/build`), so the compact payload matches the
- * registry that reads it. `undefined` for a typedintl without it: registrations then use verbose IR.
+ * registry that reads it. It takes templates or `{ template, ref, ir }` entries (the IR comes from
+ * the same typedintl's `parseICU`). `undefined` for a typedintl without it: registrations then use
+ * verbose IR.
  */
-async function loadAppPacker(require: NodeJS.Require): Promise<IcuCompiler["pack"]> {
+async function loadAppPacker(
+  require: NodeJS.Require,
+): Promise<((entries: readonly (string | PackInput)[]) => RegistryPayload) | undefined> {
   let buildPath: string;
   try {
     buildPath = require.resolve(BUILD_SPECIFIER);
@@ -171,8 +181,8 @@ async function loadAppPacker(require: NodeJS.Require): Promise<IcuCompiler["pack
   }
   const pack = moduleExport(await import(pathToFileURL(buildPath).href), "packCompiled");
   if (typeof pack !== "function") return undefined;
-  return (templates) => {
-    const result: unknown = Reflect.apply(pack, undefined, [templates]);
+  return (entries) => {
+    const result: unknown = Reflect.apply(pack, undefined, [entries]);
     const source = moduleExport(result, "source");
     const version = moduleExport(result, "version");
     if (typeof source !== "string" || typeof version !== "number") {
@@ -229,15 +239,17 @@ export async function loadBuildSetup(
     parserImport: undefined,
     exclude: options.exclude ?? [],
     warnings,
+    catalogFiles: [],
   };
   if (config.syntax !== "icu") return base;
   const workspaceRoot = await findWorkspaceRoot(root);
   const files = await sources.listFiles(catalogGlobs(config), config.exclude);
+  const catalogFiles = files.map((file) => path.resolve(root, file));
   const uncovered = uncoveredWarning(files, { config, root, workspaceRoot });
   if (uncovered !== undefined && options.precompile !== false) warnings.push(uncovered);
   const precompile = options.precompile !== false && uncovered === undefined;
-  if (!precompile) return { ...base, workspaceRoot };
-  return { ...base, workspaceRoot, precompile, ...(await loadAppCompiler(root)) };
+  if (!precompile) return { ...base, workspaceRoot, catalogFiles };
+  return { ...base, workspaceRoot, catalogFiles, precompile, ...(await loadAppCompiler(root)) };
 }
 
 /** Real path of the installed `typedintl` package, so its own modules are never aliased. */

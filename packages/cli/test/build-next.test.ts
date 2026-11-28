@@ -312,3 +312,45 @@ describe("withTypedintl: JSON catalogs, exclude and Next 15", () => {
     expect(get(rules, "./src/admin/**", "loaders", 0, "options", "mode")).toBe("redirect");
   });
 });
+
+describe("withTypedintl: leading `/` and `./` globs", () => {
+  const ctx = { defaultConfig: {} };
+  const catalogs = ["/locales/*.json", "./src/i18n/*.ts", "//deep/*.ts"];
+
+  it("Turbopack 15: rule keys are `./<glob>` relative to the root", async () => {
+    write(
+      "slash15/node_modules/next/package.json",
+      JSON.stringify({ name: "next", version: "15.5.29" }),
+    );
+    write("slash15/typedintl.config.json", JSON.stringify({ syntax: "icu", catalogs }));
+    const exclude = ["/src/admin/**"];
+    const make = withTypedintl({}, { root: path.join(tmp, "slash15"), exclude });
+    const rules = get(await make("phase-production-build", ctx), "turbopack", "rules");
+    if (typeof rules !== "object" || rules === null) throw new TypeError("no rules");
+    expect(Object.keys(rules).toSorted()).toEqual([
+      "./deep/*.ts",
+      "./locales/*.json",
+      "./src/admin/**",
+      "./src/i18n/*.ts",
+    ]);
+    expect(get(rules, "./locales/*.json", "as")).toBe("*.js");
+  });
+
+  it("Turbopack 16: the path condition reads them relative to the root", async () => {
+    write("slash16/typedintl.config.json", JSON.stringify({ syntax: "icu", catalogs }));
+    const make = withTypedintl(
+      {},
+      { root: path.join(tmp, "slash16"), exclude: ["./src/admin/**"] },
+    );
+    const config = await make("phase-production-build", ctx);
+    const pattern = get(config, "turbopack", "rules", "*.json", "condition", "all", 1, "path");
+    if (!(pattern instanceof RegExp)) throw new TypeError("no path condition");
+    expect(pattern.test("locales/en.json")).toBe(true);
+    expect(pattern.test("src/i18n/en.ts")).toBe(true);
+    expect(pattern.test("deep/en.ts")).toBe(true);
+    expect(pattern.test("src/other/en.ts")).toBe(false);
+    const redirect = get(config, "turbopack", "rules", "*", 1, "condition", "path");
+    if (!(redirect instanceof RegExp)) throw new TypeError("no redirect condition");
+    expect(redirect.test("src/admin/page.ts")).toBe(true);
+  });
+});
