@@ -240,6 +240,15 @@ importers:
         specifier: ^7.0.2
         version: 7.0.2
 
+  examples/go-api:
+    devDependencies:
+      '@typedintl/cli':
+        specifier: workspace:*
+        version: link:../../packages/cli
+      typedintl:
+        specifier: workspace:*
+        version: link:../../packages/typedintl
+
   examples/nextjs-app-router:
     dependencies:
       next:

@@ -35,7 +35,7 @@ pnpm build                      # builds the workspace packages (from the repo r
 pnpm --filter @typedintl-examples/react-vite dev
 ```
 
-`pnpm check` runs the typecheck, `typedintl check` and `typedintl compile --check`. Re-run `pnpm i18n:compile` after editing an ICU message.
+`pnpm check` runs the typecheck, `typedintl check --render-errors` (which also renders every error code in every locale with sample params) and `typedintl compile --check`. Re-run `pnpm i18n:compile` after editing an ICU message.
 
 ## What to copy
 

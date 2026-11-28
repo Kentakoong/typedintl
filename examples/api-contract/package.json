@@ -8,8 +8,9 @@
   "scripts": {
     "build": "tsc --noEmit",
     "typecheck": "tsc --noEmit",
-    "gen:json": "typedintl gen errors --lang json --registry src/errors.ts --out errors.registry.json",
-    "check": "pnpm typecheck && pnpm gen:json && git diff --exit-code -- errors.registry.json"
+    "gen:json": "typedintl contract pull --from src/errors.ts",
+    "contract:check": "typedintl contract check",
+    "check": "pnpm typecheck && pnpm contract:check"
   },
   "dependencies": {
     "typedintl": "workspace:*"

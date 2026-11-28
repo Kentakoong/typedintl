@@ -9,7 +9,7 @@
     "i18n:compile": "typedintl compile",
     "i18n:compile:check": "typedintl compile --check",
     "typecheck": "tsc --noEmit",
-    "i18n:check": "typedintl check",
+    "i18n:check": "typedintl check --render-errors",
     "check": "pnpm typecheck && pnpm i18n:check && pnpm i18n:compile:check"
   },
   "dependencies": {

@@ -1,0 +1,304 @@
+{
+  "$schema": "https://typedintl.dev/schema/errors-registry-1.json",
+  "codes": {
+    "auth.email_taken": {
+      "origin": "server",
+      "params": {
+        "email": {
+          "type": "string"
+        }
+      },
+      "retryable": false,
+      "safeDetails": false,
+      "status": 409,
+      "surface": "field",
+      "title": "Email already registered"
+    },
+    "credits.insufficient": {
+      "origin": "server",
+      "params": {
+        "balance": {
+          "type": "integer"
+        },
+        "required": {
+          "type": "integer"
+        }
+      },
+      "retryable": false,
+      "safeDetails": false,
+      "status": 402,
+      "surface": "toast",
+      "title": "Not enough credits"
+    },
+    "credits.not_found": {
+      "origin": "server",
+      "params": {
+        "id": {
+          "type": "string"
+        }
+      },
+      "retryable": false,
+      "safeDetails": false,
+      "status": 404,
+      "surface": "toast",
+      "title": "Credit account not found"
+    },
+    "internal.unexpected": {
+      "origin": "server",
+      "params": {},
+      "retryable": false,
+      "safeDetails": false,
+      "status": 500,
+      "surface": "toast",
+      "title": "Unexpected error"
+    },
+    "network.aborted": {
+      "origin": "client",
+      "params": {},
+      "retryable": false,
+      "safeDetails": false,
+      "surface": "toast",
+      "title": "Request aborted"
+    },
+    "network.offline": {
+      "origin": "client",
+      "params": {},
+      "retryable": true,
+      "safeDetails": false,
+      "surface": "toast",
+      "title": "Network unavailable"
+    },
+    "network.timeout": {
+      "origin": "client",
+      "params": {},
+      "retryable": true,
+      "safeDetails": false,
+      "surface": "toast",
+      "title": "Request timed out"
+    },
+    "request.body_too_large": {
+      "origin": "server",
+      "params": {
+        "limit": {
+          "optional": true,
+          "type": "bytes"
+        }
+      },
+      "retryable": false,
+      "safeDetails": false,
+      "status": 413,
+      "surface": "toast",
+      "title": "Request body too large"
+    },
+    "request.malformed": {
+      "origin": "server",
+      "params": {},
+      "retryable": false,
+      "safeDetails": false,
+      "status": 400,
+      "surface": "toast",
+      "title": "Malformed request"
+    },
+    "request.not_found": {
+      "origin": "server",
+      "params": {},
+      "retryable": false,
+      "safeDetails": false,
+      "status": 404,
+      "surface": "screen",
+      "title": "Not found"
+    },
+    "response.invalid": {
+      "origin": "client",
+      "params": {},
+      "retryable": true,
+      "safeDetails": false,
+      "surface": "toast",
+      "title": "Unreadable response"
+    },
+    "validation.failed": {
+      "origin": "both",
+      "params": {},
+      "retryable": false,
+      "safeDetails": false,
+      "status": 422,
+      "surface": "form",
+      "title": "Validation failed"
+    },
+    "validation.format": {
+      "origin": "both",
+      "params": {
+        "format": {
+          "type": "string"
+        }
+      },
+      "retryable": false,
+      "safeDetails": false,
+      "status": 422,
+      "surface": "field",
+      "title": "Invalid format"
+    },
+    "validation.length": {
+      "origin": "both",
+      "params": {
+        "length": {
+          "type": "integer"
+        },
+        "unit": {
+          "enum": "length_unit",
+          "optional": true,
+          "type": "enum"
+        }
+      },
+      "retryable": false,
+      "safeDetails": false,
+      "status": 422,
+      "surface": "field",
+      "title": "Wrong length"
+    },
+    "validation.max": {
+      "origin": "both",
+      "params": {
+        "max": {
+          "type": "number"
+        }
+      },
+      "retryable": false,
+      "safeDetails": false,
+      "status": 422,
+      "surface": "field",
+      "title": "Value too large"
+    },
+    "validation.max_length": {
+      "origin": "both",
+      "params": {
+        "max": {
+          "type": "integer"
+        },
+        "unit": {
+          "enum": "length_unit",
+          "optional": true,
+          "type": "enum"
+        }
+      },
+      "retryable": false,
+      "safeDetails": false,
+      "status": 422,
+      "surface": "field",
+      "title": "Too long"
+    },
+    "validation.min": {
+      "origin": "both",
+      "params": {
+        "min": {
+          "type": "number"
+        }
+      },
+      "retryable": false,
+      "safeDetails": false,
+      "status": 422,
+      "surface": "field",
+      "title": "Value too small"
+    },
+    "validation.min_length": {
+      "origin": "both",
+      "params": {
+        "min": {
+          "type": "integer"
+        },
+        "unit": {
+          "enum": "length_unit",
+          "optional": true,
+          "type": "enum"
+        }
+      },
+      "retryable": false,
+      "safeDetails": false,
+      "status": 422,
+      "surface": "field",
+      "title": "Too short"
+    },
+    "validation.one_of": {
+      "origin": "both",
+      "params": {
+        "values": {
+          "of": {
+            "type": "string"
+          },
+          "type": "list"
+        }
+      },
+      "retryable": false,
+      "safeDetails": false,
+      "status": 422,
+      "surface": "field",
+      "title": "Value not allowed"
+    },
+    "validation.required": {
+      "origin": "both",
+      "params": {},
+      "retryable": false,
+      "safeDetails": false,
+      "status": 422,
+      "surface": "field",
+      "title": "Required value missing"
+    },
+    "validation.type": {
+      "origin": "both",
+      "params": {
+        "expected": {
+          "type": "string"
+        }
+      },
+      "retryable": false,
+      "safeDetails": false,
+      "status": 422,
+      "surface": "field",
+      "title": "Wrong type"
+    }
+  },
+  "domains": [
+    {
+      "id": "auth"
+    },
+    {
+      "id": "credits"
+    },
+    {
+      "description": "Unhandled server errors",
+      "id": "internal"
+    },
+    {
+      "description": "Client-side network failures",
+      "id": "network"
+    },
+    {
+      "description": "Requests the server cannot process",
+      "id": "request"
+    },
+    {
+      "description": "Responses the client cannot read",
+      "id": "response"
+    },
+    {
+      "description": "Input validation, shared by client and server",
+      "id": "validation"
+    }
+  ],
+  "enums": {
+    "length_unit": [
+      "characters",
+      "items"
+    ]
+  },
+  "name": "shop-api",
+  "retired": [],
+  "surfaces": [
+    "toast",
+    "field",
+    "form",
+    "screen"
+  ],
+  "typeBase": "https://errors.example.com/",
+  "version": "1.0.0"
+}
