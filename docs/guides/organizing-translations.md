@@ -113,6 +113,7 @@ Both are first-class, but they differ in what the compiler can verify.
 | Translators and TMS tools               | Awkward (code)                             | Natural: export/import map to PO, XLIFF and JSON                                        |
 | Comments, shared constants              | Yes                                        | No                                                                                      |
 | Lazy loading with `load`                | Needs `export default` (see below)         | `import()` works as is                                                                  |
+| ICU precompiled by the build plugins    | Yes, when read statically                  | Yes                                                                                     |
 
 A pattern that works well for most teams:
 
@@ -449,6 +450,6 @@ Practical advice:
 
 ## Precompiling ICU for production
 
-The ICU parser is most of the size of `typedintl/syntax/icu`. Because your catalogs are known at build time, parse them once with `typedintl compile` and ship only the 2.7 KB evaluator (`createICURuntimeSyntax` from `typedintl/syntax/icu/runtime`). `t()` keeps the same types. Add `typedintl compile` before your build, and `typedintl compile --check` in CI so a catalog edit without recompilation fails the build.
+The ICU parser is most of the size of `typedintl/syntax/icu`. With Vite or Next.js, the build plugins (`typedintl()` from `@typedintl/cli/vite`, `withTypedintl()` from `@typedintl/cli/next`) precompile every catalog module, TypeScript or JSON, as it is bundled and drop the parser, with nothing generated on disk. Without them, because your catalogs are known at build time, parse them once with `typedintl compile` and ship only the 2.7 KB evaluator (`createICURuntimeSyntax` from `typedintl/syntax/icu/runtime`). `t()` keeps the same types. Add `typedintl compile` before your build, and `typedintl compile --check` in CI so a catalog edit without recompilation fails the build.
 
 Messages that come from outside your repository (a TMS delivering strings at runtime) are not in the compiled map, so either recompile when they change or pass `parse: parseICU` as a fallback. The full walk-through is in [Message syntax](message-syntax.md#precompiling-icu-messages) and [CI](../tooling/ci.md#keep-precompiled-icu-messages-fresh).
