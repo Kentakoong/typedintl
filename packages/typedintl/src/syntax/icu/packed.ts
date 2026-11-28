@@ -1,0 +1,190 @@
+import { isArr, isSafeKey } from "@typedintl/shared";
+import type { IRMatch, IRMessage, IRPart } from "./ir.js";
+
+/**
+ * Version of the packed format that `packCompiled` (`typedintl/syntax/icu/build`) writes and
+ * `registerCompiled` decodes. Independent of `ICU_COMPILED_VERSION`, which versions the verbose IR
+ * of `typedintl compile`; bumped whenever the packed encoding changes.
+ */
+export const ICU_PACKED_VERSION = 2;
+
+/**
+ * Precompiled messages in the packed format: a flat `[template, message, template, message, …]`
+ * array whose message encodings are opaque. Written by `packCompiled`, read by `registerCompiled`.
+ */
+export type ICUPackedMessages = readonly unknown[];
+
+// Packed message format (version 2). A message is a part list; a part list is an array of:
+//   n (integer >= 0)       text: template.slice(n, implicitEnd(template, n))
+//   n, -len                text: template.slice(n, n + len)
+//   "…" (non-empty)        text, verbatim (when it is not a substring of the template)
+//   ""                     `#`
+//   [name]                 `{name}`
+//   [op, name, …]          the node for `op` (below); `hasMarkup` is derived from tag nodes.
+// `options` is a flat `[key, value, key, value, …]` list of primitives.
+export const OP_PLURAL = 1; // [op, name, offset?, key, list, key, list, …]
+export const OP_SELECT = 2; // same, without offset
+export const OP_ORDINAL = 3; // same as plural
+export const OP_NUMBER = 4; // [op, name, style?]
+export const OP_SKELETON = 5; // [op, name, options, percent (0 | 1)?, scale?]; scale defaults to 1
+export const OP_DATE = 6; // [op, name, style?, options?]
+export const OP_TIME = 7; // same as date
+export const OP_TAG = 8; // [op, name, ...children]
+export const OP_SELF_CLOSING = 9; // [op, name]
+/** The `#` token. */
+export const POUND = "";
+
+const MATCH_KINDS: readonly IRMatch["kind"][] = ["plural", "select", "selectordinal"];
+/** Above the parser's nesting cap (32), so valid payloads always fit; bounds recursion. */
+const MAX_DEPTH = 64;
+
+/**
+ * End of the implicit text starting at `start`: the next `{`, `}`, `<` or `#`, or the end.
+ *
+ * @param template - Template string.
+ * @param start - Text start.
+ * @returns Exclusive end offset.
+ */
+export function implicitEnd(template: string, start: number): number {
+  // Integer index bounded by the length, so the loop always terminates (even for NaN input).
+  for (let end = Math.max(0, Math.trunc(start) || 0); end < template.length; end++) {
+    if ("{}<#".includes(template.charAt(end))) return end;
+  }
+  return template.length;
+}
+
+function check(ok: boolean): asserts ok {
+  if (!ok) {
+    throw new Error(
+      "[typedintl] Malformed precompiled ICU message: rebuild with matching typedintl and @typedintl/cli versions.",
+    );
+  }
+}
+
+interface DecodeState {
+  readonly template: string;
+  hasMarkup: boolean;
+  /**
+   * Lists and parts left to decode. Every valid part or list spans at least one template
+   * character, so `2 * length + 16` never rejects real output, while shared or cyclic arrays in
+   * a hand-made payload cannot make decoding exponential.
+   */
+  budget: number;
+}
+
+function decodeOptions(data: unknown): Record<string, unknown> {
+  check(isArr(data));
+  const out: Record<string, unknown> = {};
+  for (let idx = 0; idx < data.length; idx += 2) {
+    const key = data[idx];
+    const val = data[idx + 1];
+    check(typeof key === "string" && typeof val !== "object");
+    if (isSafeKey(key)) out[key] = val;
+  }
+  return out;
+}
+
+const optString = (val: unknown): string | undefined => {
+  check(val === undefined || typeof val === "string");
+  return val;
+};
+
+function decodeMatch(st: DecodeState, node: readonly unknown[], depth: number): IRMatch {
+  const [op, name, maybeOffset] = node;
+  const kind = typeof op === "number" ? MATCH_KINDS[op - 1] : undefined;
+  check(kind !== undefined && typeof name === "string");
+  let idx = 2;
+  let offset: number | undefined;
+  if (typeof maybeOffset === "number") {
+    check(Number.isFinite(maybeOffset));
+    offset = maybeOffset;
+    idx = 3;
+  }
+  const cases: Record<string, readonly IRPart[]> = {};
+  for (; idx < node.length; idx += 2) {
+    const key = node[idx];
+    check(typeof key === "string");
+    const list = decodeList(st, node[idx + 1], depth + 1);
+    if (isSafeKey(key)) cases[key] = list;
+  }
+  return { type: "match", kind, name, offset, cases };
+}
+
+function decodeNode(st: DecodeState, node: unknown, depth: number): IRPart {
+  check(isArr(node));
+  const [op, name, third, fourth] = node;
+  if (typeof op === "string") return { type: "var", name: op };
+  check(typeof name === "string");
+  switch (op) {
+    case OP_NUMBER:
+      return { type: "format", name, kind: "number", style: optString(third) };
+    case OP_SKELETON:
+      check(fourth === undefined || fourth === 0 || fourth === 1);
+      return {
+        type: "format",
+        name,
+        kind: "number",
+        parsedOptions: decodeOptions(third),
+        skeletonPercent: fourth === 1,
+        skeletonScale: typeof node[4] === "number" ? node[4] : 1,
+      };
+    case OP_DATE:
+    case OP_TIME: {
+      const kind = op === OP_DATE ? "date" : "time";
+      const style = optString(third);
+      if (node.length < 4) return { type: "format", name, kind, style };
+      return { type: "format", name, kind, style, parsedOptions: decodeOptions(fourth) };
+    }
+    case OP_TAG:
+      st.hasMarkup = true;
+      return { type: "tag", name, children: decodeList(st, node.slice(2), depth + 1) };
+    case OP_SELF_CLOSING:
+      st.hasMarkup = true;
+      return { type: "tag", name, selfClosing: true, children: [] };
+    default:
+      return decodeMatch(st, node, depth);
+  }
+}
+
+function decodeText(st: DecodeState, start: number, next: unknown): IRPart {
+  check(Number.isInteger(start) && start >= 0 && start <= st.template.length);
+  const end = typeof next === "number" && next < 0 ? start - next : implicitEnd(st.template, start);
+  check(Number.isInteger(end) && end <= st.template.length);
+  return { type: "text", value: st.template.slice(start, end) };
+}
+
+function decodeList(st: DecodeState, data: unknown, depth: number): IRPart[] {
+  st.budget -= 1;
+  check(isArr(data) && depth <= MAX_DEPTH && st.budget >= data.length);
+  const out: IRPart[] = [];
+  for (let idx = 0; idx < data.length; idx++) {
+    st.budget -= 1;
+    const item = data[idx];
+    if (typeof item === "number") {
+      const next = data[idx + 1];
+      out.push(decodeText(st, item, next));
+      if (typeof next === "number" && next < 0) idx++;
+    } else if (item === POUND) {
+      out.push({ type: "pound" });
+    } else if (typeof item === "string") {
+      out.push({ type: "text", value: item });
+    } else {
+      out.push(decodeNode(st, item, depth));
+    }
+  }
+  return out;
+}
+
+/**
+ * Decode one packed message against its template.
+ *
+ * @param template - The template the message was packed from (its literal text is sliced from it).
+ * @param data - The packed message.
+ * @returns The IR, equal to `parseICU(template).ir`.
+ * @throws Error `[typedintl] Malformed precompiled ICU message: …` for an invalid payload.
+ */
+export function decodePacked(template: string, data: unknown): IRMessage {
+  const st: DecodeState = { template, hasMarkup: false, budget: 2 * template.length + 16 };
+  const parts = decodeList(st, data, 0);
+  return { parts, meta: { hasMarkup: st.hasMarkup } };
+}
