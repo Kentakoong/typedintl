@@ -77,6 +77,18 @@ async function findBoundary(realRoot: string): Promise<{ dir: string; kind: stri
 }
 
 /**
+ * Real path of the workspace root around `root`: the nearest ancestor with `pnpm-workspace.yaml`,
+ * a `package.json` with `workspaces`, or `.git` (the boundary config modules may be loaded from);
+ * else `root` itself. The build plugins precompile catalogs anywhere inside it.
+ *
+ * @param root - Project root.
+ * @returns The absolute real path of the boundary.
+ */
+export async function findWorkspaceRoot(root: string): Promise<string> {
+  return (await findBoundary(await realOr(root))).dir;
+}
+
+/**
  * Absolute path of a file the config points the CLI at (the config module itself, `errors.registry`),
  * after checking that it resolves (through symlinks) inside the workspace root, or the project root
  * outside a workspace: the CLI imports and runs such modules, so a checkout must not reach files
@@ -218,6 +230,22 @@ const TYPE_STRIPPING_LIMITS: ReadonlySet<unknown> = new Set([
 const errorCode = (error: unknown): unknown =>
   typeof error === "object" && error !== null && "code" in error ? error.code : undefined;
 
+/** Modification time of each module when it was first imported. */
+const importedAt = new Map<string, number>();
+
+/**
+ * URL to import `resolved` from. A file edited since its first import gets a `?mtime=` query that
+ * busts Node's module cache, so a long-lived process (a dev server restarting after a config edit)
+ * sees the edit. The first import has no query.
+ */
+async function moduleUrl(resolved: string): Promise<string> {
+  const href = pathToFileURL(resolved).href;
+  const { mtimeMs } = await stat(resolved).catch(() => ({ mtimeMs: 0 }));
+  const first = importedAt.get(resolved);
+  if (first === undefined) importedAt.set(resolved, mtimeMs);
+  return first === undefined || first === mtimeMs ? href : `${href}?mtime=${mtimeMs}`;
+}
+
 /**
  * Import a module resolved by {@link resolveProjectFile}. When a TypeScript module fails on what it
  * imports, the error explains the limits of Node's type stripping.
@@ -229,7 +257,7 @@ const errorCode = (error: unknown): unknown =>
  */
 export async function importProjectModule(resolved: string, file: string): Promise<unknown> {
   try {
-    const module: unknown = await import(pathToFileURL(resolved).href);
+    const module: unknown = await import(await moduleUrl(resolved));
     return module;
   } catch (error) {
     if (!TS_MODULE_RE.test(file) || !TYPE_STRIPPING_LIMITS.has(errorCode(error))) throw error;

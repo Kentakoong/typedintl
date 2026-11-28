@@ -157,3 +157,23 @@ describe.skipIf(!existsSync(bin))("TypeScript registries under plain Node (built
     }
   });
 });
+
+describe("listing ../ globs", () => {
+  it("lists files above the root after a walk of the root itself", async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "typedintl-up-"));
+    try {
+      await mkdir(path.join(dir, "app/src"), { recursive: true });
+      await mkdir(path.join(dir, "shared"), { recursive: true });
+      await writeFile(path.join(dir, "app/src/a.ts"), "");
+      await writeFile(path.join(dir, "shared/b.ts"), "");
+      const sources = createDiskSourceProvider(path.join(dir, "app"));
+      expect(await sources.listFiles(["*.json"])).toEqual([]); // caches the root walk
+      expect(await sources.listFiles(["src/*.ts", "../shared/*.ts"])).toEqual([
+        "../shared/b.ts",
+        "src/a.ts",
+      ]);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+});

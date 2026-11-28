@@ -8,6 +8,9 @@ export default defineConfig({
   entry: {
     index: "src/index.ts",
     bin: "src/bin.ts",
+    vite: "src/vite.ts",
+    next: "src/next.ts",
+    "next-loader": "src/next-loader.ts",
   },
   format: ["esm"],
   define: { __TYPEDINTL_CLI_VERSION__: JSON.stringify(version) },
@@ -16,6 +19,14 @@ export default defineConfig({
   clean: true,
   fixedExtension: false,
   deps: {
-    neverBundle: ["fast-xml-parser", "oxc-parser", "typedintl", /^typedintl\//u, /^node:/u],
+    neverBundle: [
+      "fast-xml-parser",
+      "magic-string",
+      "oxc-parser",
+      "vite",
+      "typedintl",
+      /^typedintl\//u,
+      /^node:/u,
+    ],
   },
 });
