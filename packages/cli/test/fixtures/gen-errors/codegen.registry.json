@@ -1,0 +1,105 @@
+{
+  "$schema": "https://typedintl.dev/schema/errors-registry-1.json",
+  "name": "codegen-api",
+  "version": "2.1.0",
+  "typeBase": "https://errors.example.com/",
+  "domains": ["auth", "billing", "orders", "upload", "validation"],
+  "enums": {
+    "length_unit": ["characters", "items"],
+    "plan_tier": ["free", "pro", "enterprise"]
+  },
+  "codes": {
+    "auth.email_taken": {
+      "status": 409,
+      "surface": "field",
+      "params": { "email": { "type": "string", "description": "The address that is taken" } },
+      "title": "Email already registered",
+      "description": "Sign-up with an email that already has an account."
+    },
+    "auth.session_lost": { "origin": "client", "title": "Session lost on the device" },
+    "billing.price_changed": {
+      "status": 409,
+      "retryable": true,
+      "params": {
+        "total": { "type": "money" },
+        "currency": { "type": "currency" },
+        "tier": { "type": "enum", "enum": "plan_tier" },
+        "changedAt": { "type": "datetime", "optional": true },
+        "renewsOn": { "type": "date", "optional": true }
+      },
+      "title": "Price changed"
+    },
+    "billing.quota_exceeded": {
+      "status": 429,
+      "retryable": true,
+      "safeDetails": true,
+      "params": {
+        "limit": { "type": "integer" },
+        "used": { "type": "number" },
+        "retryIn": { "type": "duration_seconds" },
+        "overLimit": { "type": "boolean" }
+      },
+      "title": "Quota exceeded"
+    },
+    "billing.provider_down": {
+      "status": 503,
+      "retryable": true,
+      "safeDetails": true,
+      "title": ""
+    },
+    "orders.moved": {
+      "status": 409,
+      "params": { "from": { "type": "string" }, "userId": { "type": "string" } }
+    },
+    "orders.unavailable": {
+      "status": 409,
+      "params": {
+        "items": {
+          "type": "list",
+          "of": {
+            "type": "object",
+            "fields": {
+              "sku": { "type": "string" },
+              "quantity": { "type": "integer" },
+              "kind": { "type": "enum", "enum": "plan_tier", "optional": true },
+              "price": { "type": "money", "optional": true },
+              "until": { "type": "datetime", "optional": true }
+            }
+          }
+        },
+        "tiers": { "type": "list", "of": { "type": "enum", "enum": "plan_tier" } },
+        "tags": { "type": "list", "of": { "type": "string" }, "optional": true }
+      },
+      "title": "Items unavailable"
+    },
+    "orders.legacy_failed": {
+      "status": 422,
+      "deprecated": {
+        "since": "2.0.0",
+        "replacedBy": "orders.unavailable",
+        "reason": "split by cause"
+      }
+    },
+    "upload.too_large": {
+      "status": 413,
+      "params": { "size": { "type": "bytes" }, "max": { "type": "bytes", "optional": true } },
+      "title": "Upload too large"
+    },
+    "validation.failed": {
+      "origin": "both",
+      "status": 422,
+      "surface": "form",
+      "title": "Invalid input"
+    },
+    "validation.min_length": {
+      "origin": "both",
+      "status": 422,
+      "surface": "field",
+      "params": {
+        "min": { "type": "integer" },
+        "unit": { "type": "enum", "enum": "length_unit", "optional": true }
+      },
+      "title": "Too short"
+    }
+  }
+}
