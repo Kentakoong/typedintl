@@ -7,6 +7,12 @@
     "rootDir": "test",
     "outDir": "./.tsbuild-test"
   },
-  "references": [{ "path": "../shared" }, { "path": "../typedintl" }, { "path": "." }],
+  // `../typedintl/tsconfig.test.json`: the shared CPU-time and heap helpers of the scale tests.
+  "references": [
+    { "path": "../shared" },
+    { "path": "../typedintl" },
+    { "path": "../typedintl/tsconfig.test.json" },
+    { "path": "." }
+  ],
   "include": ["test/**/*"]
 }
