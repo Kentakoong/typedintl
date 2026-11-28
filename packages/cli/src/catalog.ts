@@ -1,6 +1,8 @@
 import { isObj } from "@typedintl/shared";
 import {
   parseSync,
+  type BindingPattern,
+  type BindingRestElement,
   type Expression,
   type ObjectProperty,
   type Program,
@@ -77,10 +79,37 @@ function getPropertyKeyName(prop: ObjectProperty): string | undefined {
   return undefined;
 }
 
+/** A catalog value the static extractor could not evaluate (see {@link extractModuleCatalog}). */
+export interface UnresolvedCatalogValue {
+  /** Why the value was skipped. */
+  readonly reason: string;
+  /** 1-based line. */
+  readonly line: number;
+  /** 1-based column. */
+  readonly column: number;
+  /** The name, when the value is an identifier that is not a top-level constant of the module. */
+  readonly identifier?: string | undefined;
+}
+
 interface EvalEnv {
   readonly vars: ReadonlyMap<string, Expression>;
   readonly starts: readonly number[];
+  /** Receives skipped values; `loadCatalogs` leaves it unset and ignores them. */
+  readonly unresolved?: UnresolvedCatalogValue[] | undefined;
+  /** Top-level function declarations: references to them hold no message, so they are skipped. */
+  readonly functions?: ReadonlySet<string> | undefined;
 }
+
+function recordUnresolved(env: EvalEnv, start: number, reason: string, identifier?: string): void {
+  env.unresolved?.push({ reason, ...offsetToLineCol(env.starts, start), identifier });
+}
+
+/** Values that never hold a message template, so skipping them loses nothing. */
+const NON_MESSAGE_NODES: ReadonlySet<string> = new Set([
+  "ArrowFunctionExpression",
+  "FunctionExpression",
+  "ClassExpression",
+]);
 
 function evalLiteral(node: Expression, loc: { line: number; column: number }) {
   if (node.type === "Literal") {
@@ -104,7 +133,11 @@ function evalArray(
 ): ParsedValueNode {
   const items: ParsedValueNode[] = [];
   for (const element of node.elements) {
-    if (!element || element.type === "SpreadElement") continue;
+    if (!element) continue;
+    if (element.type === "SpreadElement") {
+      recordUnresolved(env, element.start, "array spread");
+      continue;
+    }
     const evaluated = evalAstExpression(element, env);
     if (evaluated) items.push(evaluated);
   }
@@ -114,9 +147,10 @@ function evalArray(
 function mergeObjectInto(
   map: Map<string, ParsedValueNode>,
   value: ParsedValueNode | undefined,
-): void {
-  if (value?.kind !== "object") return;
+): boolean {
+  if (value?.kind !== "object") return false;
   for (const [key, child] of value.value) map.set(key, child);
+  return true;
 }
 
 function evalObject(
@@ -127,12 +161,17 @@ function evalObject(
   const map = new Map<string, ParsedValueNode>();
   for (const prop of node.properties) {
     if (prop.type === "SpreadElement") {
-      mergeObjectInto(map, evalAstExpression(prop.argument, env));
+      const spread = evalAstExpression(prop.argument, env);
+      if (spread !== undefined && !mergeObjectInto(map, spread)) {
+        recordUnresolved(env, prop.start, "spread of a non-object value");
+      }
       continue;
     }
-    if (prop.kind !== "init") continue;
-    const key = getPropertyKeyName(prop);
-    if (key === undefined) continue;
+    const key = prop.kind === "init" ? getPropertyKeyName(prop) : undefined;
+    if (key === undefined) {
+      recordUnresolved(env, prop.start, "computed key or accessor");
+      continue;
+    }
     const val = evalAstExpression(prop.value, env);
     if (val) map.set(key, val);
   }
@@ -161,19 +200,42 @@ function isCurriedIdentityCall(callee: Expression, env: EvalEnv): boolean {
   return factory.type === "Identifier" && CURRIED_IDENTITY_HELPERS.has(factory.name);
 }
 
+/** `Object.freeze(value)` returns `value`. */
+function isObjectFreeze(callee: Expression): boolean {
+  return (
+    callee.type === "MemberExpression" &&
+    !callee.computed &&
+    callee.object.type === "Identifier" &&
+    callee.object.name === "Object" &&
+    callee.property.type === "Identifier" &&
+    callee.property.name === "freeze"
+  );
+}
+
 function evalCall(
   node: Extract<Expression, { type: "CallExpression" }>,
   env: EvalEnv,
   loc: { line: number; column: number },
 ): ParsedValueNode | undefined {
   const callee = unwrapExpression(node.callee);
-  if (isCurriedIdentityCall(callee, env)) return evalFirstArgument(node, env);
-  if (callee.type !== "Identifier") return undefined;
-  if (IDENTITY_HELPERS.has(callee.name)) return evalFirstArgument(node, env);
-  if (callee.name !== "composeCatalogs") return undefined;
+  if (isCurriedIdentityCall(callee, env) || isObjectFreeze(callee)) {
+    return evalFirstArgument(node, env);
+  }
+  if (callee.type === "Identifier" && IDENTITY_HELPERS.has(callee.name)) {
+    return evalFirstArgument(node, env);
+  }
+  if (callee.type !== "Identifier" || callee.name !== "composeCatalogs") {
+    recordUnresolved(
+      env,
+      node.start,
+      "call that is not composeCatalogs/errorMessages/variableList",
+    );
+    return undefined;
+  }
   const merged = new Map<string, ParsedValueNode>();
   for (const arg of node.arguments) {
-    if (arg.type !== "SpreadElement") mergeObjectInto(merged, evalAstExpression(arg, env));
+    if (arg.type === "SpreadElement") recordUnresolved(env, arg.start, "argument spread");
+    else mergeObjectInto(merged, evalAstExpression(arg, env));
   }
   return { kind: "object", value: merged, ...loc };
 }
@@ -181,14 +243,24 @@ function evalCall(
 function evalAstExpression(expr: Expression, env: EvalEnv): ParsedValueNode | undefined {
   const node = unwrapExpression(expr);
   const loc = offsetToLineCol(env.starts, node.start);
-  if (node.type === "Literal" || node.type === "TemplateLiteral") return evalLiteral(node, loc);
+  if (node.type === "Literal" || node.type === "TemplateLiteral") {
+    const literal = evalLiteral(node, loc);
+    if (literal === undefined && node.type === "TemplateLiteral") {
+      recordUnresolved(env, node.start, "template literal with expressions");
+    }
+    return literal;
+  }
   if (node.type === "Identifier") {
     const bound = env.vars.get(node.name);
-    return bound ? evalAstExpression(bound, env) : undefined;
+    if (bound) return evalAstExpression(bound, env);
+    if (env.functions?.has(node.name) === true) return undefined;
+    recordUnresolved(env, node.start, `"${node.name}" is not a top-level constant`, node.name);
+    return undefined;
   }
   if (node.type === "ArrayExpression") return evalArray(node, env, loc);
   if (node.type === "ObjectExpression") return evalObject(node, env, loc);
   if (node.type === "CallExpression") return evalCall(node, env, loc);
+  if (!NON_MESSAGE_NODES.has(node.type)) recordUnresolved(env, node.start, node.type);
   return undefined;
 }
 
@@ -239,8 +311,7 @@ class ModuleParseError extends SyntaxError {
   }
 }
 
-function parseModuleCatalog(filePath: string, source: string): ParsedValueNode {
-  const starts = buildLineStarts(source);
+function parseProgram(filePath: string, source: string, starts: readonly number[]): Program {
   const parsed = parseSync(filePath, source);
   const [firstError] = parsed.errors;
   if (firstError !== undefined) {
@@ -250,7 +321,12 @@ function parseModuleCatalog(filePath: string, source: string): ParsedValueNode {
       offset === undefined ? undefined : offsetToLineCol(starts, offset),
     );
   }
-  const program: Program = parsed.program;
+  return parsed.program;
+}
+
+function parseModuleCatalog(filePath: string, source: string): ParsedValueNode {
+  const starts = buildLineStarts(source);
+  const program = parseProgram(filePath, source, starts);
   const vars = new Map<string, Expression>();
   let defaultExpr: Expression | undefined;
   let firstExportedObj: Expression | undefined;
@@ -271,6 +347,275 @@ function parseModuleCatalog(filePath: string, source: string): ParsedValueNode {
   const target = defaultExpr ?? firstExportedObj;
   const empty: ParsedValueNode = { kind: "object", value: new Map(), line: 1, column: 1 };
   return target ? (evalAstExpression(target, { vars, starts }) ?? empty) : empty;
+}
+
+/** A message string found by {@link extractModuleCatalog}. */
+export interface CatalogString {
+  /** The string value. */
+  readonly value: string;
+  /** 1-based line of the literal. */
+  readonly line: number;
+  /** 1-based column of the literal. */
+  readonly column: number;
+}
+
+/** A module re-exported by a catalog (`export * from "./x"`, `export { a } from "./x"`). */
+export interface CatalogReexport {
+  /** Import specifier, as written. */
+  readonly source: string;
+  /** 1-based line. */
+  readonly line: number;
+  /** 1-based column. */
+  readonly column: number;
+}
+
+/** Result of {@link extractModuleCatalog}. */
+export interface ModuleCatalogExtraction {
+  /** Every string reachable from the module's exports, in source order of evaluation. */
+  readonly strings: readonly CatalogString[];
+  /** Exported values (or parts of them) that could not be evaluated statically. */
+  readonly unresolved: readonly UnresolvedCatalogValue[];
+  /** Value imports: local binding name to import specifier. */
+  readonly imports: ReadonlyMap<string, string>;
+  /** Modules re-exported from this one. */
+  readonly reexports: readonly CatalogReexport[];
+  /** Top-level bindings exported by name (`export const a`, `export { a }`). */
+  readonly exportedLocals: readonly string[];
+  /** Offsets of an `export default <expression>`: the statement and the expression start. */
+  readonly defaultExport?: { readonly start: number; readonly expressionStart: number } | undefined;
+}
+
+function collectStrings(node: ParsedValueNode, out: CatalogString[]): void {
+  if (node.kind === "string") {
+    out.push({ value: node.value, line: node.line, column: node.column });
+  } else if (node.kind === "array") {
+    for (const item of node.value) collectStrings(item, out);
+  } else {
+    for (const child of node.value.values()) collectStrings(child, out);
+  }
+}
+
+function collectImports(
+  stmt: Extract<Program["body"][number], { type: "ImportDeclaration" }>,
+  imports: Map<string, string>,
+): void {
+  if (stmt.importKind === "type") return;
+  for (const spec of stmt.specifiers) {
+    if (spec.type === "ImportSpecifier" && spec.importKind === "type") continue;
+    imports.set(spec.local.name, stmt.source.value);
+  }
+}
+
+/**
+ * Statically extract every string a catalog module exports (all named exports and the default
+ * export, unlike `loadCatalogs`, which reads one catalog object per file), and report what could
+ * not be evaluated. Nothing is executed. Used by the bundler plugins to precompile ICU per module.
+ *
+ * Only top-level `const` bindings are followed. Anything that could change an exported value when
+ * the module runs (`let`/`var`, top-level statements such as assignments or calls, destructured,
+ * enum, class or namespace exports) is reported in `unresolved`, so the caller can fall back to
+ * parsing at runtime instead of registering stale strings.
+ *
+ * @param filePath - Path used to pick the parser dialect (`.ts`, `.js`, ...).
+ * @param source - Module source.
+ * @returns Strings with locations, unresolved values, imports, re-exports and export bindings.
+ * @throws SyntaxError (with `line`/`column`) when the module does not parse.
+ */
+export function extractModuleCatalog(filePath: string, source: string): ModuleCatalogExtraction {
+  const starts = buildLineStarts(source);
+  const program = parseProgram(filePath, source, starts);
+  const acc: ExtractionAccumulator = {
+    starts,
+    vars: new Map(),
+    functions: new Set(),
+    imports: new Map(),
+    reexports: [],
+    exportedLocals: [],
+    roots: [],
+    unresolved: [],
+    defaultExport: undefined,
+  };
+  for (const stmt of program.body) visitStatement(stmt, acc);
+
+  const unresolved = acc.unresolved;
+  const env: EvalEnv = { vars: acc.vars, starts, unresolved, functions: acc.functions };
+  const strings: CatalogString[] = [];
+  for (const root of acc.roots) {
+    const value = evalAstExpression(root, env);
+    if (value !== undefined) collectStrings(value, strings);
+  }
+  const { imports, reexports, exportedLocals, defaultExport } = acc;
+  return { strings, unresolved, imports, reexports, exportedLocals, defaultExport };
+}
+
+/**
+ * Every string of a JSON catalog with its location: the JSON counterpart of
+ * {@link extractModuleCatalog} (a JSON file has nothing to resolve).
+ *
+ * @param source - JSON text.
+ * @returns The strings, in document order.
+ * @throws SyntaxError (with `line`/`column`) when the JSON does not parse.
+ */
+export function extractJsonCatalog(source: string): CatalogString[] {
+  const strings: CatalogString[] = [];
+  collectStrings(parseJsonWithLocations(source), strings);
+  return strings;
+}
+
+interface ExtractionAccumulator {
+  readonly starts: readonly number[];
+  readonly vars: Map<string, Expression>;
+  readonly functions: Set<string>;
+  readonly imports: Map<string, string>;
+  readonly reexports: CatalogReexport[];
+  readonly exportedLocals: string[];
+  readonly roots: Expression[];
+  readonly unresolved: UnresolvedCatalogValue[];
+  defaultExport: ModuleCatalogExtraction["defaultExport"];
+}
+
+type Statement = Program["body"][number];
+type Declaration = NonNullable<
+  Extract<Statement, { type: "ExportNamedDeclaration" }>["declaration"]
+>;
+
+/** Top-level statements that cannot change a binding's value when the module runs. */
+const INERT_STATEMENTS: ReadonlySet<string> = new Set([
+  "EmptyStatement",
+  "TSTypeAliasDeclaration",
+  "TSInterfaceDeclaration",
+  "TSDeclareFunction",
+  "TSNamespaceExportDeclaration",
+  // Not followed: a reference to one is reported where it is used.
+  "ClassDeclaration",
+  "TSEnumDeclaration",
+  "TSModuleDeclaration",
+]);
+
+/** `"use strict";` and other directive prologues. */
+const isDirective = (stmt: Statement): boolean =>
+  stmt.type === "ExpressionStatement" && typeof stmt.directive === "string";
+
+function addUnresolved(acc: ExtractionAccumulator, start: number, reason: string): void {
+  acc.unresolved.push({ reason, ...offsetToLineCol(acc.starts, start) });
+}
+
+/** Names bound by a declaration pattern (`a`, `{ a, b: [c] }`, `{ ...rest }`). */
+function patternNames(pattern: BindingPattern | BindingRestElement, out: string[]): void {
+  if (pattern.type === "Identifier") out.push(pattern.name);
+  else if (pattern.type === "AssignmentPattern") patternNames(pattern.left, out);
+  else if (pattern.type === "RestElement") patternNames(pattern.argument, out);
+  else if (pattern.type === "ArrayPattern") {
+    for (const element of pattern.elements) if (element !== null) patternNames(element, out);
+  } else {
+    for (const prop of pattern.properties) {
+      patternNames(prop.type === "RestElement" ? prop : prop.value, out);
+    }
+  }
+}
+
+/** `const` declarators become bindings; `let`/`var` ones are reported where they are read. */
+function visitVariables(
+  decl: Extract<Statement, { type: "VariableDeclaration" }>,
+  acc: ExtractionAccumulator,
+  exported: boolean,
+): void {
+  if (decl.declare === true) return;
+  if (decl.kind === "const") collectDeclarations(decl.declarations, acc.vars);
+  for (const declarator of decl.declarations) {
+    const names: string[] = [];
+    patternNames(declarator.id, names);
+    if (!exported) continue;
+    acc.exportedLocals.push(...names);
+    if (decl.kind !== "const") {
+      addUnresolved(acc, declarator.start, `exported \`${decl.kind}\` (may be reassigned)`);
+    } else if (declarator.id.type !== "Identifier") {
+      addUnresolved(acc, declarator.start, "destructured export");
+    } else if (declarator.init) {
+      acc.roots.push(declarator.init);
+    }
+  }
+}
+
+/** `export enum`, `export class`, `export namespace`, `export function`. */
+function visitExportedDeclaration(declaration: Declaration, acc: ExtractionAccumulator): void {
+  if (declaration.type === "VariableDeclaration") {
+    visitVariables(declaration, acc, true);
+    return;
+  }
+  if (declaration.type === "FunctionDeclaration" || declaration.type === "TSDeclareFunction") {
+    if (declaration.id !== null) acc.functions.add(declaration.id.name);
+    return;
+  }
+  if (
+    declaration.type === "TSTypeAliasDeclaration" ||
+    declaration.type === "TSInterfaceDeclaration" ||
+    ("declare" in declaration && declaration.declare)
+  ) {
+    return;
+  }
+  if (declaration.id?.type === "Identifier") acc.exportedLocals.push(declaration.id.name);
+  addUnresolved(acc, declaration.start, `exported ${declaration.type}`);
+}
+
+function visitNamedExport(
+  stmt: Extract<Statement, { type: "ExportNamedDeclaration" }>,
+  acc: ExtractionAccumulator,
+): void {
+  if (stmt.exportKind === "type") return;
+  if (stmt.source !== null) {
+    acc.reexports.push({ source: stmt.source.value, ...offsetToLineCol(acc.starts, stmt.start) });
+    return;
+  }
+  if (stmt.declaration !== null) {
+    visitExportedDeclaration(stmt.declaration, acc);
+    return;
+  }
+  for (const spec of stmt.specifiers) {
+    if (spec.exportKind === "type" || spec.local.type !== "Identifier") continue;
+    acc.exportedLocals.push(spec.local.name);
+    acc.roots.push(spec.local);
+  }
+}
+
+function visitDefaultExport(
+  stmt: Extract<Statement, { type: "ExportDefaultDeclaration" }>,
+  acc: ExtractionAccumulator,
+): void {
+  const { declaration } = stmt;
+  if (declaration.type === "FunctionDeclaration") {
+    if (declaration.id !== null) acc.functions.add(declaration.id.name);
+    return;
+  }
+  if (declaration.type === "ClassDeclaration") {
+    // A named class stays a declaration (the module may use its name); an anonymous one is rewritten.
+    if (declaration.id === null) {
+      acc.defaultExport = { start: stmt.start, expressionStart: declaration.start };
+    } else {
+      acc.exportedLocals.push(declaration.id.name);
+    }
+    addUnresolved(acc, declaration.start, "exported ClassDeclaration");
+    return;
+  }
+  if (!isExpressionDeclaration(declaration)) return;
+  acc.roots.push(declaration);
+  acc.defaultExport = { start: stmt.start, expressionStart: declaration.start };
+}
+
+function visitStatement(stmt: Statement, acc: ExtractionAccumulator): void {
+  if (stmt.type === "VariableDeclaration") visitVariables(stmt, acc, false);
+  else if (stmt.type === "ImportDeclaration") collectImports(stmt, acc.imports);
+  else if (stmt.type === "ExportNamedDeclaration") visitNamedExport(stmt, acc);
+  else if (stmt.type === "ExportDefaultDeclaration") visitDefaultExport(stmt, acc);
+  else if (stmt.type === "ExportAllDeclaration") {
+    if (stmt.exportKind !== "type") {
+      acc.reexports.push({ source: stmt.source.value, ...offsetToLineCol(acc.starts, stmt.start) });
+    }
+  } else if (stmt.type === "FunctionDeclaration") {
+    if (stmt.id !== null) acc.functions.add(stmt.id.name);
+  } else if (!INERT_STATEMENTS.has(stmt.type) && !isDirective(stmt)) {
+    addUnresolved(acc, stmt.start, `top-level ${stmt.type} (may change exported values)`);
+  }
 }
 
 function staticGlobPrefix(patterns: readonly string[]): string {

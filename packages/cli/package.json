@@ -1,7 +1,7 @@
 {
   "name": "@typedintl/cli",
   "version": "0.0.0",
-  "description": "Stateless CI validator, migrator, and TMS bridge for typedintl.",
+  "description": "Stateless CI validator, migrator, TMS bridge and ICU build plugins (Vite, Next.js) for typedintl.",
   "keywords": [
     "ci",
     "cli",
@@ -36,6 +36,21 @@
       "import": "./dist/index.js",
       "default": "./dist/index.js"
     },
+    "./vite": {
+      "types": "./dist/vite.d.ts",
+      "import": "./dist/vite.js",
+      "default": "./dist/vite.js"
+    },
+    "./next": {
+      "types": "./dist/next.d.ts",
+      "import": "./dist/next.js",
+      "default": "./dist/next.js"
+    },
+    "./next/loader": {
+      "types": "./dist/next-loader.d.ts",
+      "import": "./dist/next-loader.js",
+      "default": "./dist/next-loader.js"
+    },
     "./package.json": "./package.json"
   },
   "publishConfig": {
@@ -48,15 +63,27 @@
   "dependencies": {
     "dset": "^3.1.4",
     "fast-xml-parser": "^5.12.1",
+    "magic-string": "^1.4.5",
     "oxc-parser": "^0.160.0",
     "zod": "^4.6.7"
   },
   "devDependencies": {
     "@typedintl/shared": "workspace:*",
-    "typedintl": "workspace:*"
+    "typedintl": "workspace:*",
+    "vite": "^8.4.0"
   },
   "peerDependencies": {
-    "typedintl": "workspace:^"
+    "next": "^15.5.0 || ^16.4.0",
+    "typedintl": "workspace:^",
+    "vite": "^6.4.0 || ^7.3.0 || ^8.4.0"
+  },
+  "peerDependenciesMeta": {
+    "next": {
+      "optional": true
+    },
+    "vite": {
+      "optional": true
+    }
   },
   "engines": {
     "node": ">=22.12"

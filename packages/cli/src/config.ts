@@ -115,8 +115,8 @@ export function getRuleSeverity(
   return defaultSeverity;
 }
 
-/** Config files in priority order. */
-const DEFAULT_CONFIG_PATHS = [
+/** Config files `loadCliConfig` looks for, in priority order (relative to the project root). */
+export const DEFAULT_CONFIG_PATHS = [
   "typedintl.config.ts",
   "typedintl.config.mts",
   "typedintl.config.json",
