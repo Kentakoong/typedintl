@@ -1,15 +1,17 @@
 # CLI
 
-`@typedintl/cli` provides one binary, `typedintl`, with six commands:
+`@typedintl/cli` provides one binary, `typedintl`, with these commands:
 
-| Command             | Purpose                                                                                                    |
-| ------------------- | ---------------------------------------------------------------------------------------------------------- |
-| `typedintl check`   | Validate catalogs and source code: missing and unused keys, ICU syntax, parity, hardcoded text.            |
-| `typedintl compile` | Precompile ICU messages for `typedintl/syntax/icu/runtime`, so the ICU parser stays out of your bundle.    |
-| `typedintl migrate` | Convert i18next, next-intl or plain JSON catalogs to ICU, and optionally to `as const` TypeScript modules. |
-| `typedintl export`  | Export a JSON catalog to JSON, PO or XLIFF for translation management systems.                             |
-| `typedintl import`  | Import a translated PO, XLIFF or JSON file back into a JSON catalog.                                       |
-| `typedintl gen`     | Project an error registry to canonical JSON, or JSON to a typed TypeScript data module.                    |
+| Command                     | Purpose                                                                                                       |
+| --------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| `typedintl check`           | Validate catalogs and source code: missing and unused keys, ICU syntax, parity, hardcoded text.               |
+| `typedintl compile`         | Precompile ICU messages for `typedintl/syntax/icu/runtime`, so the ICU parser stays out of your bundle.       |
+| `typedintl migrate`         | Convert i18next, next-intl or plain JSON catalogs to ICU, and optionally to `as const` TypeScript modules.    |
+| `typedintl export`          | Export a JSON catalog to JSON, PO or XLIFF for translation management systems.                                |
+| `typedintl import`          | Import a translated PO, XLIFF or JSON file back into a JSON catalog.                                          |
+| `typedintl gen`             | Project an error registry to canonical JSON, or JSON to a typed TypeScript data module.                       |
+| `typedintl contract`        | Vendor an error registry with a lock (`pull`), check it for drift in CI (`check`), classify changes (`diff`). |
+| `typedintl import-registry` | Convert a registry from another format (mirai schema v3) to `typedintl/errors-registry@1`.                    |
 
 It is stateless: it reads files, prints diagnostics and exits. It needs Node.js 22.12 or newer and is ESM only. `typedintl` is a peer dependency: the CLI uses the copy installed in your project, so `compile` emits IR for the exact runtime you ship. Source code is analyzed with `oxc-parser`, so it does not need your TypeScript project to compile and it runs in parallel worker threads.
 
@@ -23,11 +25,11 @@ Global flags: `-v, --version`, `-h, --help` and `--allow-outside-root` (see [Tru
 
 ## Exit codes
 
-| Code | Meaning                                                                                                                                                                                                                                      |
-| ---- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `0`  | Success (`check` found no errors, and no warnings when `--fail-on-warnings` is set).                                                                                                                                                         |
-| `1`  | `check` reported errors (or warnings with `--fail-on-warnings`), or **no source files matched** and `--allow-empty` was not given. `compile` found invalid ICU or an unparsable catalog, or `compile --check` found missing or stale output. |
-| `2`  | Usage or runtime error: unknown command or option, bad option value, invalid config file, unreadable file.                                                                                                                                   |
+| Code | Meaning                                                                                                                                                                                                                                                                                                                                                                                                             |
+| ---- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `0`  | Success (`check` found no errors, and no warnings when `--fail-on-warnings` is set).                                                                                                                                                                                                                                                                                                                                |
+| `1`  | `check` reported errors (or warnings with `--fail-on-warnings`), or **no source files matched** and `--allow-empty` was not given. `compile` found invalid ICU or an unparsable catalog, or `compile --check` found missing or stale output. `contract check` found drift, `contract diff` a forbidden change or (with `--require-bump`) a too-small bump, `contract pull` / `import-registry` an invalid registry. |
+| `2`  | Usage or runtime error: unknown command or option, bad option value, invalid config file, unreadable file.                                                                                                                                                                                                                                                                                                          |
 
 An unparsable catalog does not abort `check`: it is reported as an `invalid-catalog` error with its path and position, and the other catalogs are still checked.
 
@@ -47,6 +49,7 @@ typedintl check [options]
 | `--no-workers`          | off                                                     | Scan files on the main thread.                                |
 | `--allow-empty`         | off                                                     | Do not fail when no source files match `include`.             |
 | `--verbose`             | off                                                     | Print debug lines to stderr (worker pool use, fallbacks).     |
+| `--render-errors`       | off                                                     | Render every error code in every locale (see below).          |
 
 **No files matched is a failure.** If the `include` patterns match nothing (a typo in a glob, a wrong `--cwd`), `check` exits 1 instead of passing silently, because nothing was checked. Pass `--allow-empty` for packages that legitimately have no source files, such as a catalogs-only package. The same condition is reported as the `no-files` rule.
 
@@ -73,8 +76,15 @@ Each rule has a default severity that you can override in `rules`.
 | `error-message-orphan`            | warning | With `errors.registry`: a message under the error namespace for a code that is not in the registry.                                                                                                                       |
 | `error-param-undeclared`          | error   | With `errors.registry`: an error message uses a param its code does not declare.                                                                                                                                          |
 | `error-param-optional-in-message` | error   | With `errors.registry`: an error message uses an optional param.                                                                                                                                                          |
+| `error-param-type-mismatch`       | error   | With `errors.registry`: an error message formats a param in a way its type does not allow, e.g. `{total, number}` on `money` or `{n, plural}` on a `string`.                                                              |
 | `error-enum-label-missing`        | error   | With `errors.registry`: a registry enum value without a label (`<namespace>.enums.<enum>.<value>`) in a locale.                                                                                                           |
+| `error-generic-missing`           | warning | With `errors.registry`: `<namespace>.generic.client`, `.generic.server`, `.generic.network` or `<namespace>.support` is missing in a locale.                                                                              |
+| `error-title-has-params`          | error   | With `errors.registry`: an error `title` or `action` uses a placeholder. They render without params (degraded problems have none).                                                                                        |
+| `error-action-parity`             | error   | With `errors.registry`: an error `action` exists in a locale but not in the default locale (an action exists in every locale or in none).                                                                                 |
+| `error-render-failed`             | error   | With `--render-errors`: an error message (or its title or action) throws, renders empty, keeps a `{placeholder}` or renders its own key.                                                                                  |
 | `error-registry-invalid`          | error   | The configured `errors.registry` cannot be loaded or is invalid; the other error rules are skipped.                                                                                                                       |
+
+**Rendering error messages** (`--render-errors`). With `errors.registry` configured, every code that has a message is rendered in every locale through the real runtime: `createIntl` with your catalogs and `syntax`, then `createErrorClient(registry).present()`, with a sample value for each param synthesized from its type (integer `3`, number `2.5`, string `"sample"`, the first enum value, two-item lists, `2026-09-30T16:59:59Z`, `2026-09-30`, 90 seconds, 1 MiB, `{ amountMinor: 123456, currency: "USD" }`). It catches what static checks miss, such as an apostrophe that escapes a placeholder in ICU (`'{max}'`). Findings are reported as `error-render-failed`.
 
 The scanner recognizes calls such as `t("key")`, `t(($) => $.a.b)`, `t.list`, `t.map`, `t.match`, `t.scope("ns")`, `msg("key")`, `useTranslations("ns")` and `getTranslations("ns")`, and the same forms on any object's `t` member: `intl.t("key")`, `i18n.t("key")`, `intl.t.scope("ns")("key")`, `intl.t.list("key")`. `t.scope`, `useTranslations` and `getTranslations` establish namespace scopes that prefix later keys. Simple aliases are followed: `const translate = intl.t`, `const nav = intl.t.scope("nav")` and destructuring (`const { t } = intl`, `const { t: tr } = useI18n()`). For your own wrappers, list them in `translationFunctions`, as names (`"translate"`) or member paths (`"i18n.translate"`). It also reads `<T id="key" />` with a literal `id`. Keys built at runtime cannot be resolved; cover those with `dynamicPrefixes`.
 
@@ -250,28 +260,106 @@ The workflow around these two commands is described in [Working with translators
 ## `typedintl gen errors`
 
 ```bash
-typedintl gen errors --lang <ts|json> --registry <file> [--out <file>] [--public] [options]
+typedintl gen errors --lang <ts|json|go|py> --registry <file> [--out <file>] [--public] [options]
 ```
 
 Projects an [error registry](../guides/error-contract.md) (schema `typedintl/errors-registry@1`). The registry is validated first; on issues the command prints one `<file>: <path>: <problem>` line per issue, writes nothing and exits 1.
 
 - `--lang json` writes the canonical projection (sorted keys, defaults filled in, transport codes included), for other repositories and languages, or to serve at `/.well-known/errors.registry.json`.
 - `--lang ts` turns a JSON registry into `export const apiErrors = defineErrors({ ... } as const)`, a data module with literal types, for projects where another language owns the registry. It contains no switches or per-code functions.
+- `--lang go` writes a Go package: `--out` gets the code from the registry (`Code` constants, enum types, one params struct per code, `New<Code>` and `Field<Code>` constructors, `Registry`), and the same directory gets the static runtime `problem.go` (`Problem`, `FieldError`, wire types, `WriteProblem`) plus `problem_strict.go` and `problem_release.go`. The output is gofmt-clean and uses the standard library only. See [Go backends](../integrations/go.md).
+- `--lang py` writes one stdlib-only module for Python 3.11+: `Literal` codes and enums, a `TypedDict` per code, keyword-only constructors, `Problem`, `FieldError` and `problem_response`. See [Python backends](../integrations/python.md).
+
+The Go, Python and TypeScript headers name the contract and its contract hash (`registryHash`, the `sha256` a `contract pull` lock records). Every registry string reaches the generated code as an escaped string literal or a single-line comment with control and bidi characters removed, so a title or description cannot inject code.
 
 | Option              | Default                   | Description                                                                                       |
 | ------------------- | ------------------------- | ------------------------------------------------------------------------------------------------- |
-| `--lang <lang>`     | required                  | `ts` or `json`.                                                                                   |
+| `--lang <lang>`     | required                  | `ts`, `json`, `go` or `py`.                                                                       |
 | `--registry <file>` | required                  | A `.json` registry, or a module (`.ts`, `.mts`, `.js`, `.mjs`) exporting one from `defineErrors`. |
-| `--out <file>`      | stdout                    | Write to a file.                                                                                  |
+| `--out <file>`      | stdout                    | Write to a file. Required for `--lang go`, whose runtime files go next to it.                     |
 | `--public`          | off                       | Strip descriptions, owners, extensions and codes marked `"visibility": "internal"`.               |
 | `--name <id>`       | `apiErrors`               | Name of the generated constant (`--lang ts`).                                                     |
+| `--package <name>`  | `apierrors`               | Go package name (`--lang go`).                                                                    |
 | `--export <name>`   | the first registry export | Export to read from a module registry.                                                            |
 | `--cwd <dir>`       | current directory         | Project root.                                                                                     |
 
 ```bash
 typedintl gen errors --lang json --public --registry src/contract/errors.ts --out public/errors.registry.json
 typedintl gen errors --lang ts --registry errors.registry.json --out src/errors.registry.ts
+typedintl gen errors --lang go --package apierrors --registry errors.registry.json --out internal/apierrors/errors_gen.go
+typedintl gen errors --lang py --registry errors.registry.json --out app/api_errors.py
 ```
+
+## `typedintl contract`
+
+```bash
+typedintl contract pull [--from <src>] [--out <file>] [--lock <file>] [--gen <lang>:<file>]
+typedintl contract check [--out <file>] [--lock <file>] [--against <src>] [--format <format>]
+typedintl contract diff <old> <new> [--require-bump] [--format <format>]
+```
+
+Keeps a copy of another repository's [error registry](../guides/error-contract.md#sharing-the-contract) in sync. A source (`--from`, `--against`, and the two `diff` arguments) is one of:
+
+- a path: a `.json` registry is copied byte for byte; a module registry (`.ts`, `.mts`, `.js`, `.mjs`) is written as its canonical projection. Paths resolve inside the workspace root unless `--allow-outside-root` is given.
+- an `https://` URL, for example a backend's `/.well-known/errors.registry.json`. Redirects are followed only to `https`, the body is limited to 10 MB, a request times out after 30 seconds, and URLs with credentials are refused (they would end up in the lock).
+- `git+https://<host>/<repo>.git#<path>` or `#<ref>:<path>` (a branch or tag). The file is read from a shallow, sparse clone into a temporary directory, so `git` must be on the `PATH`; private repositories use your git credential helper.
+
+**`pull`** reads the source, validates it (nothing is written when it has issues; exit 1), writes it to `--out`, generates every `--gen` target from it (`ts:<file>` runs `gen errors --lang ts`, `json:<file>` `--lang json`, `go:<file>[,package=<name>]` `--lang go --out <file>` with the package name (default `apierrors`), `py:<file>` `--lang py`) and writes the lock. Without `--from`, it pulls again from the lock's `source`.
+
+```json title="errors.registry.lock.json"
+{
+  "source": "git+https://github.com/acme/api.git#contract/errors.registry.json",
+  "name": "shop-api",
+  "version": "1.3.0",
+  "sha256": "9f2c…",
+  "targets": [{ "lang": "ts", "out": "src/errors.registry.ts" }],
+  "generated": { "src/errors.registry.ts": "sha256:4b1a…" }
+}
+```
+
+`sha256` is the contract hash (`registryHash`): the canonical JSON of the registry (sorted keys, defaults filled in) without documentation: `title`, `description` (at every depth), domain `owner` and `extensions`. Generated Go, Python and TypeScript headers carry the same hash. `targets` records each `--gen` target (`lang`, `out`, Go `package`). `generated` holds the SHA-256 of each generated file, including the Go runtime files (`problem.go`, `problem_strict.go`, `problem_release.go`) written next to a `go:` target.
+
+Every write (here and in every other command) goes to a temporary file that is renamed over the target. A target that is a symlink, or that resolves outside the workspace root through a symlinked directory, is refused before anything is written.
+
+**`check`** exits 1 when the vendored registry is missing or invalid, its hash or `name@version` differs from the lock, a file one of the lock's `targets` generates (runtime files included) is missing, stale (regenerating the target from the vendored registry gives different output) or edited, the lock's `generated` list leaves out a file the targets produce or lists one they do not, or the source's contract hash differs from the vendored copy; the changes are then listed with their class. Documentation-only differences from the source do not fail: they are printed as information. The source is `--against <src>` or, when that is omitted, the lock's `source` if it is a local path that exists. A URL or `git+https` source is never fetched implicitly: pass it with `--against` to compare with it.
+
+**`diff`** classifies every change from `<old>` to `<new>` as `patch`, `minor`, `major` or `forbidden` (the [compatibility table](../guides/error-contract.md#versioning)). It exits 1 on a forbidden change and, with `--require-bump`, when `<new>`'s `version` bump is smaller than the strictest change. Before 1.0.0, a minor bump covers major changes and a patch bump covers minor ones.
+
+| Option                | Default                     | Description                                                                                                       |
+| --------------------- | --------------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| `--from <src>`        | the lock's `source`         | Source to pull (`pull`).                                                                                          |
+| `--out <file>`        | `errors.registry.json`      | Vendored registry (`pull`, `check`).                                                                              |
+| `--lock <file>`       | `errors.registry.lock.json` | Lock file (`pull`, `check`).                                                                                      |
+| `--gen <lang>:<file>` | none                        | Generate `ts`, `json`, `go` (`go:<file>,package=<name>`) or `py` from the vendored registry; repeatable (`pull`). |
+| `--against <src>`     | the lock's local `source`   | Compare the vendored registry with a source (`check`). URLs are only fetched when passed here.                    |
+| `--require-bump`      | off                         | Enforce the version bump (`diff`).                                                                                |
+| `-f, --format <f>`    | `pretty`                    | `pretty`, `json` or `github` (workflow annotations).                                                              |
+| `--cwd <dir>`         | current directory           | Project root.                                                                                                     |
+
+```bash
+typedintl contract pull --from https://api.example.com/.well-known/errors.registry.json --gen ts:src/errors.registry.ts
+typedintl contract pull --from ../api/errors.registry.json --gen go:internal/apierrors/errors_gen.go,package=apierrors
+typedintl contract check --format github
+typedintl contract check --against https://api.example.com/.well-known/errors.registry.json
+git show origin/main:errors.registry.json > base.registry.json
+typedintl contract diff base.registry.json errors.registry.json --require-bump
+```
+
+## `typedintl import-registry`
+
+```bash
+typedintl import-registry --from <mirai-v3|typedintl> <file> [--out <file>] [--name <name>] [--contract-version <v>]
+```
+
+Converts a registry to the canonical `typedintl/errors-registry@1` JSON and validates it; on issues it prints them, writes nothing and exits 1. `--from typedintl` normalizes a typedintl registry (JSON or module). `--from mirai-v3` maps mirai's schema v3 `registry.public.json`, see [Adopting a mirai registry](../guides/error-contract.md#adopting-a-mirai-v3-registry).
+
+| Option                   | Default                  | Description                                                       |
+| ------------------------ | ------------------------ | ----------------------------------------------------------------- |
+| `--from <format>`        | required                 | `mirai-v3` or `typedintl`.                                        |
+| `--out <file>`           | `errors.registry.json`   | Output file.                                                      |
+| `--name <name>`          | the file's name, `mirai` | Contract `name` (mirai files have none).                          |
+| `--contract-version <v>` | `1.0.0`                  | Contract `version`. mirai's `"version": 3` is the schema version. |
+| `--cwd <dir>`            | current directory        | Project root.                                                     |
 
 ## Programmatic use
 
