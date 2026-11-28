@@ -27,7 +27,11 @@ Usage:
   typedintl migrate --from <i18next|next-intl|json> [--to <icu|ts>] [options]
   typedintl export --format <json|po|xliff> --in <file> [--locale <loc>] [--out <file>]
   typedintl import --format <json|po|xliff> --in <file> [--out <file>] [--flat]
-  typedintl gen errors --lang <ts|json> --registry <file> [--out <file>] [--public]
+  typedintl gen errors --lang <ts|json|go|py> --registry <file> [--out <file>] [--public]
+  typedintl contract pull [--from <path|https URL|git+https URL>] [--gen <ts|json|go|py>:<file>]
+  typedintl contract check [--against <path|URL>] [--format <pretty|json|github>]
+  typedintl contract diff <old> <new> [--require-bump] [--format <pretty|json|github>]
+  typedintl import-registry --from <mirai-v3|typedintl> <file> [--out <file>]
 
 Global options:
   -v, --version          Print CLI version
@@ -49,6 +53,8 @@ Options:
       --no-workers          Scan files on the main thread
       --allow-empty         Do not fail when no source files match the include patterns
       --verbose             Print debug lines (worker pool, fallbacks) to stderr
+      --render-errors       Render every error code in every locale with sample params
+                            (needs errors.registry in the config)
   -h, --help                Print this help
 
 Example:
@@ -124,17 +130,21 @@ Example:
   typedintl import --format po --in fr.po --out locales/fr.json
 `;
 
-const GEN_HELP = `Usage: typedintl gen errors --lang <ts|json> --registry <file> [options]
+const GEN_HELP = `Usage: typedintl gen errors --lang <ts|json|go|py> --registry <file> [options]
 
 Project an error registry (typedintl/errors-registry@1). The registry is validated first.
 
 Options:
       --lang <lang>         ts: an "as const" data module wrapped in defineErrors (for JSON-first
-                            projects); json: the canonical sorted projection (required)
+                            projects); json: the canonical sorted projection; go: a Go package
+                            (typed params, constructors, Registry, plus problem.go and its
+                            build-tagged checks next to --out); py: one stdlib-only Python module
+                            (required)
       --registry <file>     Registry: .json, or a module exporting a defineErrors registry (required)
-      --out <file>          Write to a file instead of stdout
+      --out <file>          Write to a file instead of stdout (required for --lang go)
       --public              Strip descriptions, owners, extensions and internal codes
       --name <identifier>   Constant name for --lang ts (default: apiErrors)
+      --package <name>      Go package name for --lang go (default: apierrors)
       --export <name>       Export to read from a module registry (default: the first registry)
       --cwd <dir>           Project root (default: current directory)
   -h, --help                Print this help
@@ -142,6 +152,66 @@ Options:
 Example:
   typedintl gen errors --lang ts --registry errors.registry.json --out src/errors.registry.ts
   typedintl gen errors --lang json --public --registry src/contract/errors.ts --out public/errors.registry.json
+  typedintl gen errors --lang go --package apierrors --registry errors.registry.json --out internal/apierrors/errors_gen.go
+  typedintl gen errors --lang py --registry errors.registry.json --out app/api_errors.py
+`;
+
+const CONTRACT_HELP = `Usage: typedintl contract <pull|check|diff> [options]
+
+Share an error registry across repositories: vendor it with a lock, check it for drift in CI and
+classify changes between versions.
+
+  typedintl contract pull [--from <src>] [--out <file>] [--lock <file>] [--gen <lang>:<file>]
+    Copy (path) or fetch (https:// URL, or git+https://host/repo.git#[ref:]path with git) the
+    registry, validate it, write it to --out, generate --gen files from it and write the lock
+    (with the hash of every generated file, Go runtime files included). --from defaults to the
+    lock's source.
+
+  typedintl contract check [--out <file>] [--lock <file>] [--against <src>] [--format <f>]
+    CI: exit 1 when --out does not match the lock hash, generated files are missing or stale, or
+    the source differs from the vendored copy (the changes are classified). --against defaults to
+    the lock's source when it is a local path that exists; URLs are only fetched with --against.
+
+  typedintl contract diff <old> <new> [--require-bump] [--format <f>]
+    Classify every change (patch | minor | major | forbidden). Exit 1 on forbidden changes and,
+    with --require-bump, when the version bump of <new> is smaller than the changes.
+
+Options:
+      --from <src>          Source: a path (.json or a registry module), https:// or git+https://
+      --out <file>          Vendored registry (default: errors.registry.json)
+      --lock <file>         Lock file (default: errors.registry.lock.json)
+      --gen <lang>:<file>   Generate from the vendored registry (repeatable): ts:<file>, json:<file>,
+                            go:<file>[,package=<name>] (default package apierrors) or py:<file>
+      --against <src>       Compare the vendored registry with this source (check; default: the
+                            lock's source when it is a local path)
+      --require-bump        Fail when the version bump is smaller than the changes (diff)
+  -f, --format <format>     pretty | json | github (default: pretty)
+      --cwd <dir>           Project root (default: current directory)
+  -h, --help                Print this help
+
+Example:
+  typedintl contract pull --from git+https://github.com/acme/api.git#contract/errors.registry.json --gen ts:src/errors.registry.ts
+  typedintl contract check --format github
+  typedintl contract diff base/errors.registry.json errors.registry.json --require-bump
+`;
+
+const IMPORT_REGISTRY_HELP = `Usage: typedintl import-registry --from <mirai-v3|typedintl> <file> [options]
+
+Convert an error registry to the canonical typedintl/errors-registry@1 JSON. mirai-v3 maps
+mirai's registry.public.json (origin "auth" becomes "server"; legacy numeric codes, details and
+original origins are kept in extensions["x-mirai"]). The result is validated before it is written.
+
+Options:
+      --from <format>       mirai-v3 | typedintl (required)
+      --out <file>          Output (default: errors.registry.json)
+      --name <name>         Contract name (default: the file's name, else "mirai")
+      --contract-version <v>
+                            Contract semver (default: 1.0.0; mirai's "version" is its schema version)
+      --cwd <dir>           Project root (default: current directory)
+  -h, --help                Print this help
+
+Example:
+  typedintl import-registry --from mirai-v3 contracts/registry.public.json --name mirai --contract-version 3.0.0
 `;
 
 const COMMAND_HELP: Readonly<Record<string, string>> = {
@@ -151,6 +221,8 @@ const COMMAND_HELP: Readonly<Record<string, string>> = {
   export: EXPORT_HELP,
   import: IMPORT_HELP,
   gen: GEN_HELP,
+  contract: CONTRACT_HELP,
+  "import-registry": IMPORT_REGISTRY_HELP,
 };
 
 const ERROR_PREFIX = "[typedintl]";
@@ -171,8 +243,8 @@ function isMigrateTarget(value: string | undefined): value is MigrateTarget {
   return value === "icu" || value === "ts";
 }
 
-function isGenErrorsLang(value: string | undefined): value is "ts" | "json" {
-  return value === "ts" || value === "json";
+function isGenErrorsLang(value: string | undefined): value is "ts" | "json" | "go" | "py" {
+  return value === "ts" || value === "json" || value === "go" || value === "py";
 }
 
 function isTmsFormat(value: string | undefined): value is TmsFormat {
@@ -220,6 +292,12 @@ interface CommandContext {
   readonly fail: (message: string) => number;
 }
 
+function warnWithoutRegistry(ctx: CommandContext, config: CliConfigInput): void {
+  if (config.errors?.registry === undefined) {
+    ctx.io.stderr(`${ERROR_PREFIX} warning: --render-errors needs errors.registry in the config.`);
+  }
+}
+
 async function runCheck(ctx: CommandContext): Promise<number> {
   const { values } = withArgsErrors("check", () =>
     parseArgs({
@@ -233,6 +311,7 @@ async function runCheck(ctx: CommandContext): Promise<number> {
         "no-workers": { type: "boolean", default: false },
         "allow-empty": { type: "boolean", default: false },
         verbose: { type: "boolean", default: false },
+        "render-errors": { type: "boolean", default: false },
       },
       allowPositionals: true,
     }),
@@ -258,7 +337,9 @@ async function runCheck(ctx: CommandContext): Promise<number> {
         ctx.io.stderr(`${ERROR_PREFIX} debug: ${message}`);
       }
     : undefined;
-  const result = await checkProject(sources, merged, { onDebug });
+  const renderErrors = values["render-errors"];
+  if (renderErrors) warnWithoutRegistry(ctx, merged);
+  const result = await checkProject(sources, merged, { onDebug, renderErrors });
   // SARIF needs a location for every result; project-level findings point at the config file.
   const configFile =
     values.config ??
@@ -480,6 +561,7 @@ async function runGen(ctx: CommandContext): Promise<number> {
         public: { type: "boolean", default: false },
         name: { type: "string" },
         export: { type: "string" },
+        package: { type: "string" },
         cwd: { type: "string" },
       },
       allowPositionals: true,
@@ -489,7 +571,7 @@ async function runGen(ctx: CommandContext): Promise<number> {
     return ctx.fail('Unknown generator. Expected: "typedintl gen errors".');
   }
   if (!isGenErrorsLang(values.lang))
-    return ctx.fail('Missing or invalid --lang. Expected: "ts" | "json".');
+    return ctx.fail('Missing or invalid --lang. Expected: "ts" | "json" | "go" | "py".');
   if (values.registry === undefined || values.registry.length === 0) {
     return ctx.fail("Missing required --registry <file> argument.");
   }
@@ -502,6 +584,8 @@ async function runGen(ctx: CommandContext): Promise<number> {
     public: values.public,
     name: values.name,
     exportName: values.export,
+    package: values.package,
+    out: values.out,
   });
   if (result.issues.length > 0) {
     const lines = result.issues.map(
@@ -511,9 +595,147 @@ async function runGen(ctx: CommandContext): Promise<number> {
     return 1;
   }
   await emitOutput(ctx, sources, values.out, result.content);
+  await Promise.all(result.files.map((file) => sources.writeFile(file.name, file.content)));
   if (values.out !== undefined && values.out.length > 0) {
     ctx.io.stdout(`Generated ${values.out} (${result.codes} codes, --lang ${values.lang})`);
   }
+  return 0;
+}
+
+function isContractFormat(value: string | undefined): value is "pretty" | "json" | "github" {
+  return value === "pretty" || value === "json" || value === "github";
+}
+
+interface ContractValues {
+  readonly from?: string | undefined;
+  readonly out?: string | undefined;
+  readonly lock?: string | undefined;
+  readonly gen?: string[] | undefined;
+  readonly against?: string | undefined;
+  readonly "require-bump": boolean;
+  readonly format: "pretty" | "json" | "github";
+}
+
+async function runContractPull(
+  ctx: CommandContext,
+  sources: SourceProvider,
+  values: ContractValues,
+): Promise<number> {
+  const contract = await import("./contract.js");
+  const gen = (values.gen ?? []).map((spec) => contract.parseGenTarget(spec));
+  const result = await contract.pullContract(sources, { ...values, gen });
+  if (result.lock === undefined) {
+    ctx.io.stderr(
+      result.issues.map((issue) => `${ERROR_PREFIX} ${issue.path}: ${issue.message}`).join("\n"),
+    );
+    return 1;
+  }
+  const { name, version, source } = result.lock;
+  ctx.io.stdout(
+    `Pulled ${name}@${version} (${result.codes} codes) from ${source} -> ${result.written.join(", ")}`,
+  );
+  return 0;
+}
+
+async function runContractDiff(
+  ctx: CommandContext,
+  sources: SourceProvider,
+  values: ContractValues,
+  files: readonly string[],
+): Promise<number> {
+  const [before, after] = files;
+  if (before === undefined || after === undefined) {
+    return ctx.fail("Usage: typedintl contract diff <old> <new> [--require-bump].");
+  }
+  const { loadRegistrySource } = await import("./contract-source.js");
+  const { diffRegistries } = await import("./contract-diff.js");
+  const { formatContractDiff } = await import("./contract.js");
+  const [old, next] = await Promise.all([
+    loadRegistrySource(sources, before),
+    loadRegistrySource(sources, after),
+  ]);
+  const diff = diffRegistries(old.raw, next.raw);
+  const requireBump = values["require-bump"];
+  const rendered = formatContractDiff(diff, values.format, requireBump);
+  if (rendered.length > 0) ctx.io.stdout(rendered);
+  return diff.level === "forbidden" || (requireBump && !diff.bumpOk) ? 1 : 0;
+}
+
+async function runContract(ctx: CommandContext): Promise<number> {
+  const { values, positionals } = withArgsErrors("contract", () =>
+    parseArgs({
+      args: [...ctx.args],
+      options: {
+        from: { type: "string" },
+        out: { type: "string" },
+        lock: { type: "string" },
+        gen: { type: "string", multiple: true },
+        against: { type: "string" },
+        "require-bump": { type: "boolean", default: false },
+        format: { type: "string", short: "f", default: "pretty" },
+        cwd: { type: "string" },
+      },
+      allowPositionals: true,
+    }),
+  );
+  const [action, ...files] = positionals;
+  const { format } = values;
+  if (!isContractFormat(format)) {
+    return ctx.fail(`Invalid format "${format ?? ""}". Expected: pretty | json | github.`);
+  }
+  const sources = ctx.getProvider(values.cwd);
+  const options: ContractValues = { ...values, format };
+  // Loaded on demand so other commands never import the contract tooling.
+  if (action === "pull") return runContractPull(ctx, sources, options);
+  if (action === "diff") return runContractDiff(ctx, sources, options, files);
+  if (action !== "check") {
+    return ctx.fail('Unknown contract command. Expected: "pull" | "check" | "diff".');
+  }
+  const { checkContract, formatContractCheck } = await import("./contract.js");
+  const result = await checkContract(sources, options);
+  ctx.io.stdout(formatContractCheck(result, format));
+  return result.findings.length === 0 ? 0 : 1;
+}
+
+async function runImportRegistry(ctx: CommandContext): Promise<number> {
+  const { values, positionals } = withArgsErrors("import-registry", () =>
+    parseArgs({
+      args: [...ctx.args],
+      options: {
+        from: { type: "string" },
+        out: { type: "string" },
+        name: { type: "string" },
+        "contract-version": { type: "string" },
+        cwd: { type: "string" },
+      },
+      allowPositionals: true,
+    }),
+  );
+  if (values.from !== "mirai-v3" && values.from !== "typedintl") {
+    return ctx.fail('Missing or invalid --from. Expected: "mirai-v3" | "typedintl".');
+  }
+  const [file] = positionals;
+  if (file === undefined) return ctx.fail("Missing the registry <file> to import.");
+  const sources = ctx.getProvider(values.cwd);
+  const { loadRegistryFile } = await import("./gen-errors.js");
+  const { importRegistry } = await import("./import-registry.js");
+  const result = importRegistry(await loadRegistryFile(sources, file), {
+    from: values.from,
+    name: values.name,
+    version: values["contract-version"],
+  });
+  for (const warning of result.warnings) ctx.io.stderr(`${ERROR_PREFIX} warning: ${warning}`);
+  if (result.issues.length > 0) {
+    ctx.io.stderr(
+      result.issues
+        .map((issue) => `${ERROR_PREFIX} ${file}: ${issue.path}: ${issue.message}`)
+        .join("\n"),
+    );
+    return 1;
+  }
+  const out = values.out ?? "errors.registry.json";
+  await sources.writeFile(out, `${JSON.stringify(result.registry, null, 2)}\n`);
+  ctx.io.stdout(`Imported ${result.codes} codes (--from ${values.from}) -> ${out}`);
   return 0;
 }
 
@@ -527,10 +749,13 @@ const COMMAND_RUNNERS: Readonly<Record<string, (ctx: CommandContext) => Promise<
   export: runExport,
   import: runImport,
   gen: runGen,
+  contract: runContract,
+  "import-registry": runImportRegistry,
 };
 
 /**
- * Run a `typedintl` CLI command (`check`, `compile`, `migrate`, `export`, `import`, `gen`) in-process.
+ * Run a `typedintl` CLI command (`check`, `compile`, `migrate`, `export`, `import`, `gen`,
+ * `contract`, `import-registry`) in-process.
  *
  * @param argv - Arguments after the binary name, e.g. `["check", "--format", "json"]`.
  * @param io - Output sinks and provider factory; defaults to `process.stdout` / `stderr` and disk.

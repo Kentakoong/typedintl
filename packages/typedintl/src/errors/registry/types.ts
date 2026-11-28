@@ -319,6 +319,12 @@ export type OriginOf<R extends RegistryLike, C extends CodeOf<R> = CodeOf<R>> = 
     : "server"
   : never;
 
+/** Codes a server may send: origin `"server"` (the default) or `"both"`, never `"client"`. */
+export type ServerCodeOf<R extends RegistryLike> =
+  string extends CodeOf<R>
+    ? string
+    : { [C in CodeOf<R>]: OriginOf<R, C> extends "client" ? never : C }[CodeOf<R>];
+
 /** Codes whose surface is `"field"`, usable in `errors[]`. */
 export type FieldCodeOf<R extends RegistryLike> = {
   [C in CodeOf<R>]: SurfaceOf<R, C> extends "field" ? C : never;

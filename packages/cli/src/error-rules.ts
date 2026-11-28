@@ -1,5 +1,10 @@
 import { isObj } from "@typedintl/shared";
-import { TRANSPORT_CODES, toRegistryJson, validateRegistry } from "typedintl/errors";
+import {
+  TRANSPORT_CODES,
+  toRegistryJson,
+  validateRegistry,
+  type RegistryJson,
+} from "typedintl/errors";
 import type { LocaleCatalog } from "./catalog.js";
 import { loadRegistryFile } from "./gen-errors.js";
 import type { CheckRuleId, Diagnostic, SourceProvider } from "./types.js";
@@ -14,6 +19,8 @@ export interface ErrorContract {
   readonly codes: ReadonlyMap<string, ReadonlyMap<string, boolean>>;
   /** Enum values by enum name. */
   readonly enums: ReadonlyMap<string, readonly string[]>;
+  /** The validated registry's canonical projection (for `--render-errors`). */
+  readonly registry: RegistryJson;
 }
 
 type EmitError = (
@@ -30,9 +37,68 @@ export interface ErrorRuleContext {
   readonly emit: EmitError;
 }
 
+/** One ICU argument of a message and how it is formatted. */
+export interface IcuArgUsage {
+  /** Argument name. */
+  readonly name: string;
+  /** `plain` for `{x}`; else the ICU argument type. */
+  readonly kind: "plain" | "number" | "date" | "time" | "plural" | "selectordinal" | "select";
+  /** Case keys of `plural`, `selectordinal` and `select`. */
+  readonly cases?: readonly string[] | undefined;
+}
+
 /** Placeholders of one parsed message. */
 interface MessageParams {
   readonly params: ReadonlySet<string>;
+  /** ICU arguments with their formatting (absent for simple and i18next syntax). */
+  readonly args?: readonly IcuArgUsage[] | undefined;
+}
+
+const NUMERIC_KINDS: ReadonlySet<string> = new Set(["plain", "number", "plural", "selectordinal"]);
+const BOOLEAN_CASES: ReadonlySet<string> = new Set(["true", "false", "other"]);
+
+/** Why a number param's formatting does not fit (`undefined`: it fits). */
+function numberMismatch(param: string, arg: IcuArgUsage, usage: string): string | undefined {
+  const name = `{${arg.name}}`;
+  if (NUMERIC_KINDS.has(arg.kind)) return undefined;
+  if (arg.kind === "select") {
+    return `${param}: select matches strings, so a number only ever reaches "other". Use plural (exact cases such as =0) or selectordinal, or ${name}`;
+  }
+  return `${param}: use ${name}, {${arg.name}, number}, plural or selectordinal, not ${usage}`;
+}
+
+/**
+ * Why an argument's formatting does not fit its param type (`undefined`: it fits). Numbers allow
+ * `{n}`, `{n, number}`, `plural` and `selectordinal`; strings `{s}` and `select`; booleans a
+ * `select` over `true` / `false` / `other`. Every other type reaches messages as a pre-formatted
+ * string (enum label, list, date, money, ...) and only fits `{x}`.
+ */
+function argMismatch(type: string, arg: IcuArgUsage): string | undefined {
+  const name = `{${arg.name}}`;
+  const usage = arg.kind === "plain" ? name : `{${arg.name}, ${arg.kind}}`;
+  const param = `${name} is ${/^[aeiou]/u.test(type) ? "an" : "a"} ${type} param`;
+  if (type === "integer" || type === "number") return numberMismatch(param, arg, usage);
+  if (type === "string") {
+    if (arg.kind === "plain" || arg.kind === "select") return undefined;
+    return `${param}: use ${name} or select, not ${usage}`;
+  }
+  if (type === "boolean") {
+    const extra = (arg.cases ?? []).filter((key) => !BOOLEAN_CASES.has(key));
+    if (arg.kind === "select" && extra.length === 0) return undefined;
+    const not = arg.kind === "select" ? `the case(s) ${extra.join(", ")}` : usage;
+    return `${param}: use a select over true, false and other, not ${not}`;
+  }
+  if (arg.kind === "plain") return undefined;
+  return `${param}, passed to messages as a formatted string: use ${name}, not ${usage}`;
+}
+
+/** Declared type of a code's param in the canonical registry. */
+function paramType(contract: ErrorContract, code: string, name: string): string | undefined {
+  const codes = contract.registry["codes"];
+  const def = isObj(codes) ? codes[code] : undefined;
+  const params = isObj(def) ? def["params"] : undefined;
+  const param = isObj(params) ? params[name] : undefined;
+  return isObj(param) && typeof param["type"] === "string" ? param["type"] : undefined;
 }
 
 const CODE_PARTS: ReadonlySet<string> = new Set(["message", "title", "action"]);
@@ -104,6 +170,7 @@ export async function loadErrorContract(
     namespace: settings.namespace,
     codes: readCodes(json["codes"]),
     enums: readEnums(json["enums"]),
+    registry: json,
   };
 }
 
@@ -122,14 +189,16 @@ function sectionFile(catalog: LocaleCatalog, prefix: string): string | undefined
 function requireKey(
   ctx: ErrorRuleContext,
   contract: ErrorContract,
-  rule: "error-message-missing" | "error-enum-label-missing",
+  rule: "error-message-missing" | "error-enum-label-missing" | "error-generic-missing",
   what: { readonly key: string; readonly message: (locale: string) => string },
 ): void {
   if (ctx.catalogs.get(ctx.defaultLocale)?.leaves.has(what.key) === true) return;
+  // Without generic copy the client still falls back to the registry title: a warning.
+  const severity = rule === "error-generic-missing" ? "warning" : "error";
   for (const locale of ctx.locales) {
     const catalog = ctx.catalogs.get(locale);
     if (catalog === undefined || catalog.leaves.has(what.key)) continue;
-    ctx.emit(rule, "error", {
+    ctx.emit(rule, severity, {
       locale,
       key: what.key,
       file: sectionFile(catalog, `${contract.namespace}.`) ?? contract.file,
@@ -154,6 +223,68 @@ function checkMissing(ctx: ErrorRuleContext, contract: ErrorContract): void {
         key: `${ns}.enums.${name}.${value}`,
         message: (locale) =>
           `Enum "${name}" has no label for "${value}" ("${ns}.enums.${name}.${value}") in "${locale}".`,
+      });
+    }
+  }
+}
+
+/** Catalog keys `message(problem)` and `present(problem)` fall back to. */
+const GENERIC_KEYS = ["generic.client", "generic.server", "generic.network", "support"];
+
+function checkGeneric(ctx: ErrorRuleContext, contract: ErrorContract): void {
+  for (const rest of GENERIC_KEYS) {
+    const key = `${contract.namespace}.${rest}`;
+    requireKey(ctx, contract, "error-generic-missing", {
+      key,
+      message: (locale) =>
+        `"${key}" is missing in "${locale}": problems without a message (unknown codes, ${rest === "support" ? "support ids" : "fallbacks"}) need it.`,
+    });
+  }
+}
+
+/** Titles and actions render without params (degraded problems have none): no placeholders. */
+function checkTitleParams(
+  ctx: ErrorRuleContext,
+  contract: ErrorContract,
+  locale: string,
+  meta: ReadonlyMap<string, MessageParams>,
+): void {
+  const catalog = ctx.catalogs.get(locale);
+  for (const code of contract.codes.keys()) {
+    for (const part of ["title", "action"]) {
+      const key = `${contract.namespace}.${code}.${part}`;
+      const leaf = catalog?.leaves.get(key);
+      const used = meta.get(key)?.params;
+      if (leaf === undefined || used === undefined || used.size === 0) continue;
+      ctx.emit("error-title-has-params", "error", {
+        locale,
+        key,
+        file: leaf.file,
+        line: leaf.line,
+        column: leaf.column,
+        message: `"${key}" (${locale}) uses {${[...used].join("}, {")}}; a ${part} renders without params.`,
+      });
+    }
+  }
+}
+
+/** An action in some locale but not in the default one (when the default has it, `missing-key` reports). */
+function checkActionParity(ctx: ErrorRuleContext, contract: ErrorContract): void {
+  const base = ctx.catalogs.get(ctx.defaultLocale);
+  if (base === undefined) return;
+  for (const code of contract.codes.keys()) {
+    const key = `${contract.namespace}.${code}.action`;
+    if (base.leaves.has(key)) continue;
+    for (const locale of ctx.locales) {
+      const leaf = ctx.catalogs.get(locale)?.leaves.get(key);
+      if (leaf === undefined) continue;
+      ctx.emit("error-action-parity", "error", {
+        locale,
+        key,
+        file: leaf.file,
+        line: leaf.line,
+        column: leaf.column,
+        message: `"${key}" exists in "${locale}" but not in "${ctx.defaultLocale}": an action exists in every locale or in none.`,
       });
     }
   }
@@ -196,6 +327,28 @@ function checkOrphans(ctx: ErrorRuleContext, contract: ErrorContract): void {
   }
 }
 
+function checkArgTypes(
+  ctx: ErrorRuleContext,
+  contract: ErrorContract,
+  message: {
+    readonly code: string;
+    readonly at: Omit<Diagnostic, "rule" | "severity" | "message">;
+    readonly args: readonly IcuArgUsage[];
+  },
+): void {
+  const reported = new Set<string>();
+  for (const arg of message.args) {
+    const type = paramType(contract, message.code, arg.name);
+    const reason = type === undefined ? undefined : argMismatch(type, arg);
+    if (reason === undefined || reported.has(reason)) continue;
+    reported.add(reason);
+    ctx.emit("error-param-type-mismatch", "error", {
+      ...message.at,
+      message: `"${String(message.at.key)}" (${String(message.at.locale)}): ${reason}.`,
+    });
+  }
+}
+
 function checkLocaleParams(
   ctx: ErrorRuleContext,
   contract: ErrorContract,
@@ -209,6 +362,7 @@ function checkLocaleParams(
     const used = meta.get(key)?.params;
     if (leaf === undefined || used === undefined) continue;
     const at = { locale, key, file: leaf.file, line: leaf.line, column: leaf.column };
+    checkArgTypes(ctx, contract, { code, at, args: meta.get(key)?.args ?? [] });
     for (const param of used) {
       const optional = params.get(param);
       if (optional === undefined) {
@@ -230,7 +384,10 @@ function checkLocaleParams(
  * Error-contract rules of `typedintl check`: every non-transport code has a message and every
  * enum value a label (`error-message-missing`, `error-enum-label-missing`), messages exist only
  * for registry codes (`error-message-orphan`), and messages use only declared, required params
- * (`error-param-undeclared`, `error-param-optional-in-message`).
+ * (`error-param-undeclared`, `error-param-optional-in-message`) formatted as their declared type
+ * allows (`error-param-type-mismatch`), the generic copy exists
+ * (`error-generic-missing`), titles and actions take no params (`error-title-has-params`) and an
+ * action exists in every locale or none (`error-action-parity`).
  *
  * @param ctx - Catalogs, locales and the diagnostic sink.
  * @param contract - The loaded registry.
@@ -242,6 +399,11 @@ export function checkErrorMessages(
   parsedByLocale: ReadonlyMap<string, ReadonlyMap<string, MessageParams>>,
 ): void {
   checkMissing(ctx, contract);
+  checkGeneric(ctx, contract);
   checkOrphans(ctx, contract);
-  for (const [locale, meta] of parsedByLocale) checkLocaleParams(ctx, contract, locale, meta);
+  checkActionParity(ctx, contract);
+  for (const [locale, meta] of parsedByLocale) {
+    checkLocaleParams(ctx, contract, locale, meta);
+    checkTitleParams(ctx, contract, locale, meta);
+  }
 }
