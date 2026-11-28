@@ -12,6 +12,8 @@ const packageEntries: Record<string, string> = {
   "/seo": "seo/index.ts",
   "/syntax/icu": "syntax/icu/index.ts",
   "/syntax/icu/runtime": "syntax/icu/runtime/index.ts",
+  "/syntax/icu/precompiled": "syntax/icu/precompiled/index.ts",
+  "/syntax/icu/build": "syntax/icu/build/index.ts",
   "/syntax/i18next": "syntax/i18next/index.ts",
   "/providers/react": "providers/react/index.ts",
   "/providers/next": "providers/next/client.ts",

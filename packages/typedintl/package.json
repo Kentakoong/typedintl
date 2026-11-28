@@ -72,6 +72,16 @@
       "import": "./dist/syntax/icu/runtime/index.js",
       "default": "./dist/syntax/icu/runtime/index.js"
     },
+    "./syntax/icu/precompiled": {
+      "types": "./dist/syntax/icu/precompiled/index.d.ts",
+      "import": "./dist/syntax/icu/precompiled/index.js",
+      "default": "./dist/syntax/icu/precompiled/index.js"
+    },
+    "./syntax/icu/build": {
+      "types": "./dist/syntax/icu/build/index.d.ts",
+      "import": "./dist/syntax/icu/build/index.js",
+      "default": "./dist/syntax/icu/build/index.js"
+    },
     "./syntax/i18next": {
       "types": "./dist/syntax/i18next/index.d.ts",
       "import": "./dist/syntax/i18next/index.js",

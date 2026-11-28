@@ -14,6 +14,8 @@ export default defineConfig({
     "seo/index": "src/seo/index.ts",
     "syntax/icu/index": "src/syntax/icu/index.ts",
     "syntax/icu/runtime/index": "src/syntax/icu/runtime/index.ts",
+    "syntax/icu/precompiled/index": "src/syntax/icu/precompiled/index.ts",
+    "syntax/icu/build/index": "src/syntax/icu/build/index.ts",
     "syntax/i18next/index": "src/syntax/i18next/index.ts",
     "providers/react/index": "src/providers/react/index.ts",
     "providers/next/server": "src/providers/next/server.ts",
