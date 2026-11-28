@@ -1,5 +1,6 @@
-import { mkdir, readdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
+import { readdir, readFile, realpath, stat } from "node:fs/promises";
 import path from "node:path";
+import { writeProjectFile } from "./project-path.js";
 import type { SourceProvider } from "./types.js";
 
 const LEADING_DOT_SLASH_RE = /^\.\//u;
@@ -361,9 +362,9 @@ export function createDiskSourceProvider(
       return readFile(resolved, "utf8");
     },
     async writeFile(filePath, content) {
-      const resolved = path.isAbsolute(filePath) ? filePath : path.resolve(root, filePath);
-      await mkdir(path.dirname(resolved), { recursive: true });
-      await writeFile(resolved, content, "utf8");
+      await writeProjectFile(root, filePath, content, {
+        allowOutsideRoot: options.allowOutsideRoot,
+      });
       walkCache.clear();
     },
   };
