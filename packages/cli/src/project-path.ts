@@ -1,9 +1,42 @@
-import { readFile, realpath, stat } from "node:fs/promises";
+import { randomBytes } from "node:crypto";
+import { constants } from "node:fs";
+import {
+  lstat,
+  mkdir,
+  open,
+  readFile,
+  readlink,
+  realpath,
+  rename,
+  stat,
+  unlink,
+} from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import type { SourceProvider } from "./types.js";
 
-const realOr = (file: string): Promise<string> => realpath(file).catch(() => file);
+/** Symlink hops followed when resolving a dangling symlink (the OS limit is similar). */
+const MAX_LINK_HOPS = 40;
+
+/**
+ * Real path of `file`; for a file that does not exist yet (an output), of its nearest existing
+ * ancestor. A dangling symlink resolves to its target (where a write would land), not to its parent.
+ */
+const realOr = async (file: string, hops = 0): Promise<string> => {
+  try {
+    return await realpath(file);
+  } catch {
+    const link = hops < MAX_LINK_HOPS ? await readlink(file).catch(() => undefined) : undefined;
+    if (link !== undefined) return realOr(path.resolve(path.dirname(file), link), hops + 1);
+    const parent = path.dirname(file);
+    return parent === file ? file : path.join(await realOr(parent, hops), path.basename(file));
+  }
+};
+
+const isInside = (dir: string, file: string): boolean => {
+  const relative = path.relative(dir, file);
+  return !(relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative));
+};
 
 const exists = (file: string): Promise<boolean> =>
   stat(file).then(
@@ -66,8 +99,7 @@ export async function resolveProjectFile(
   if (sources.allowOutsideRoot === true) return resolved;
   const [realRoot, realFile] = await Promise.all([realOr(sources.root), realOr(resolved)]);
   const boundary = await findBoundary(realRoot);
-  const relative = path.relative(boundary.dir, realFile);
-  if (relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
+  if (!isInside(boundary.dir, realFile)) {
     throw new Error(
       `${what} "${file}" resolves outside the ${boundary.kind} root ${boundary.dir}. The CLI ` +
         "imports and runs config and registry modules, so it only loads them from inside the " +
@@ -75,6 +107,104 @@ export async function resolveProjectFile(
     );
   }
   return resolved;
+}
+
+/** Options for {@link writeProjectFile}. */
+export interface WriteProjectFileOptions {
+  /** Lift the workspace-boundary check (`--allow-outside-root`); symlinks are still refused. */
+  readonly allowOutsideRoot?: boolean | undefined;
+}
+
+/**
+ * Check that `file` may be written: it is not an existing symlink (or other non-regular file), and
+ * it resolves (through symlinked parent directories) inside the workspace root, or the project
+ * root outside a workspace.
+ *
+ * @returns The absolute path.
+ * @throws When the file is a symlink, not a regular file, or resolves outside the boundary.
+ */
+async function checkWrite(
+  root: string,
+  file: string,
+  options: WriteProjectFileOptions,
+): Promise<string> {
+  const resolved = path.resolve(root, file);
+  const info = await lstat(resolved).catch(() => undefined);
+  if (info?.isSymbolicLink() === true) {
+    throw new Error(
+      `Refusing to write "${file}": it is a symlink. The CLI never writes through symlinks; ` +
+        "replace it with a regular file.",
+    );
+  }
+  if (info !== undefined && !info.isFile()) {
+    throw new Error(`Refusing to write "${file}": it is not a regular file.`);
+  }
+  if (options.allowOutsideRoot === true) return resolved;
+  const [realRoot, realFile] = await Promise.all([realOr(root), realOr(resolved)]);
+  const boundary = await findBoundary(realRoot);
+  if (!isInside(boundary.dir, realFile)) {
+    throw new Error(
+      `Output "${file}" resolves outside the ${boundary.kind} root ${boundary.dir}. The CLI only ` +
+        `writes inside the ${boundary.kind}. Choose a path inside it, or pass ` +
+        "--allow-outside-root if you trust the destination.",
+    );
+  }
+  return resolved;
+}
+
+/**
+ * Check, without writing, that {@link writeProjectFile} would accept `file` (so a command can
+ * refuse before writing any of its outputs). In-memory providers accept every path.
+ *
+ * @param sources - Project file access.
+ * @param file - Path relative to the project root.
+ * @throws When the file is a symlink, not a regular file, or resolves outside the boundary.
+ */
+export async function checkProjectOutput(sources: SourceProvider, file: string): Promise<void> {
+  if (sources.root === undefined) return;
+  await checkWrite(sources.root, file, { allowOutsideRoot: sources.allowOutsideRoot });
+}
+
+/**
+ * The one way the CLI writes a file: refuse existing symlinks (`lstat`) and paths that resolve
+ * outside the workspace root (through symlinked parents too), create missing directories, write a
+ * temporary file next to the target (`O_EXCL | O_NOFOLLOW`) and rename it over the target, so a
+ * reader never sees a partial file and no symlink is ever followed.
+ *
+ * @param root - Project root; relative paths resolve against it.
+ * @param file - Path to write (relative to `root`, or absolute).
+ * @param content - UTF-8 text.
+ * @param options - `allowOutsideRoot` lifts the boundary check.
+ * @throws When the path is refused or the write fails (the temporary file is removed).
+ */
+export async function writeProjectFile(
+  root: string,
+  file: string,
+  content: string,
+  options: WriteProjectFileOptions = {},
+): Promise<void> {
+  const target = await checkWrite(root, file, options);
+  const dir = path.dirname(target);
+  await mkdir(dir, { recursive: true });
+  // Directories created (or swapped) since the first check must not lead outside either.
+  await checkWrite(root, file, options);
+  const existing = await stat(target).catch(() => undefined);
+  const temp = path.join(dir, `.${path.basename(target)}.${randomBytes(6).toString("hex")}.tmp`);
+  const flags =
+    constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (constants.O_NOFOLLOW ?? 0);
+  const handle = await open(temp, flags, 0o666);
+  try {
+    try {
+      await handle.writeFile(content, "utf8");
+      if (existing !== undefined) await handle.chmod(existing.mode & 0o7777);
+    } finally {
+      await handle.close();
+    }
+    await rename(temp, target);
+  } catch (error) {
+    await unlink(temp).catch(() => undefined);
+    throw error;
+  }
 }
 
 const TS_MODULE_RE = /\.[cm]?ts$/u;

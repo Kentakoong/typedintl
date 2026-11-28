@@ -19,8 +19,12 @@ const VERSION_RE = /^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.+-]+)?$/u;
 const NAME_RE = /^[A-Za-z0-9@][A-Za-z0-9@._/-]*$/u;
 /** An absolute URI (scheme, then printable ASCII without spaces). */
 const TYPE_BASE_RE = /^[A-Za-z][A-Za-z0-9+.-]*:[!-~]*$/u;
-const MIN_STATUS = 100;
+/** Problems are HTTP error responses. */
+const MIN_STATUS = 400;
 const MAX_STATUS = 599;
+/** Names that collide with `Object.prototype` lookups (and that TypeScript drops). */
+const UNSAFE_NAMES: ReadonlySet<string> = new Set(["__proto__", "constructor", "prototype"]);
+const UNSAFE_MESSAGE = "__proto__, constructor and prototype cannot be used as names";
 
 /** First segments reserved for catalog sections (`errors.enums`, `errors.generic`, ...). */
 export const RESERVED_SEGMENTS: readonly string[] = ["enums", "generic", "support", "fields"];
@@ -68,6 +72,8 @@ function collectDomains(raw: unknown, report: Report): Set<string> {
       report(`domains.${index}`, "domain id must match ^[a-z][a-z0-9_]*$");
     } else if (RESERVED_SEGMENTS.includes(id)) {
       report(`domains.${index}`, `"${id}" is reserved for catalog sections`);
+    } else if (UNSAFE_NAMES.has(id)) {
+      report(`domains.${index}`, UNSAFE_MESSAGE);
     } else if (ids.has(id)) {
       report(`domains.${index}`, `duplicate domain "${id}"`);
     }
@@ -95,6 +101,7 @@ function collectEnums(raw: unknown, report: Report): Set<string> {
   for (const [name, values] of Object.entries(raw)) {
     names.add(name);
     if (!SEGMENT_RE.test(name)) report(`enums.${name}`, "enum name must match ^[a-z][a-z0-9_]*$");
+    else if (UNSAFE_NAMES.has(name)) report(`enums.${name}`, UNSAFE_MESSAGE);
     if (!Array.isArray(values) || values.length === 0) {
       report(`enums.${name}`, "must be a non-empty array of values");
       continue;
@@ -108,6 +115,8 @@ function collectEnums(raw: unknown, report: Report): Set<string> {
         );
       } else if (seen.has(value)) {
         report(`enums.${name}`, `duplicate value "${value}"`);
+      } else if (UNSAFE_NAMES.has(value)) {
+        report(`enums.${name}`, `value "${value}": ${UNSAFE_MESSAGE}`);
       }
       seen.add(value);
     }
@@ -165,6 +174,7 @@ function checkObjectParam(path: string, fields: unknown, ctx: CodeContext, inLis
   }
   for (const [name, field] of Object.entries(fields)) {
     if (!PARAM_NAME_RE.test(name)) ctx.report(`${path}.fields.${name}`, "invalid field name");
+    else if (UNSAFE_NAMES.has(name)) ctx.report(`${path}.fields.${name}`, UNSAFE_MESSAGE);
     if (isObj(field) && (field["type"] === "list" || field["type"] === "object")) {
       ctx.report(`${path}.fields.${name}`, "object fields must be scalar");
     } else {
@@ -182,6 +192,8 @@ function checkParams(path: string, params: unknown, ctx: CodeContext): void {
   for (const [name, def] of Object.entries(params)) {
     if (!PARAM_NAME_RE.test(name)) {
       ctx.report(`${path}.${name}`, "param names must match ^[A-Za-z_][A-Za-z0-9_]*$");
+    } else if (UNSAFE_NAMES.has(name)) {
+      ctx.report(`${path}.${name}`, UNSAFE_MESSAGE);
     }
     checkParam(`${path}.${name}`, def, ctx, false);
   }
@@ -195,6 +207,9 @@ function checkCodeName(code: string, ctx: CodeContext): void {
       path,
       "code must match ^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*){1,3}$ (2 to 4 segments)",
     );
+  }
+  if (code.split(".").some((segment) => UNSAFE_NAMES.has(segment))) {
+    ctx.report(path, `code segments: ${UNSAFE_MESSAGE}`);
   }
   const domain = code.split(".")[0] ?? "";
   if (RESERVED_SEGMENTS.includes(domain)) {
@@ -225,7 +240,7 @@ function checkStatus(path: string, def: Record<string, unknown>, ctx: CodeContex
     status < MIN_STATUS ||
     status > MAX_STATUS
   ) {
-    ctx.report(`${path}.status`, "must be an HTTP status between 100 and 599");
+    ctx.report(`${path}.status`, "must be an HTTP error status between 400 and 599");
   }
 }
 
