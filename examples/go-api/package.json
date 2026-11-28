@@ -1,0 +1,13 @@
+{
+  "name": "@typedintl-examples/go-api",
+  "private": true,
+  "description": "net/http server using Go code generated from examples/api-contract with typedintl contract pull (contract check in examples:check; go vet / go test in the CI codegen job).",
+  "scripts": {
+    "gen": "typedintl contract pull --from ../api-contract/errors.registry.json --gen go:internal/apierrors/errors_gen.go,package=apierrors",
+    "check": "typedintl contract check"
+  },
+  "devDependencies": {
+    "@typedintl/cli": "workspace:*",
+    "typedintl": "workspace:*"
+  }
+}

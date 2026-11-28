@@ -8,7 +8,7 @@
     "build": "tsc --noEmit",
     "test": "node --test test/*.test.ts",
     "typecheck": "tsc --noEmit",
-    "i18n:check": "typedintl check",
+    "i18n:check": "typedintl check --render-errors",
     "check": "pnpm typecheck && pnpm i18n:check"
   },
   "dependencies": {
