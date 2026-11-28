@@ -20,13 +20,18 @@ function callTranslation(fn: (key: never) => string, key: string): string {
   return fn(key as never);
 }
 
-/** Milliseconds to format `size` repetitions of an unclosed tag with the simple syntax. */
-function time(size: number): number {
+/**
+ * CPU time (µs) this process spends formatting `size` repetitions of an unclosed tag with the
+ * simple syntax. CPU time, not wall-clock time: other test workers competing for cores do not
+ * inflate it.
+ */
+function cpuTime(size: number): number {
   const payload = "<a".repeat(size) + ">text";
-  const start = performance.now();
+  const start = process.cpuUsage();
   const out = simpleSyntax.format(payload, {}, "en");
+  const used = process.cpuUsage(start);
   expect(typeof out).toBe("string");
-  return performance.now() - start;
+  return used.user + used.system;
 }
 
 describe("security hardening regressions", () => {
@@ -123,12 +128,17 @@ describe("security hardening regressions", () => {
   });
 
   it("evaluates malformed simpleSyntax markup in linear time (no ReDoS)", () => {
-    // Compare growth instead of absolute wall-clock time so the check holds on loaded CI
-    // machines: 4x the input should cost about 4x the time; a quadratic scan would cost ~16x.
-    time(6_250); // warm up the JIT
-    const small = Math.min(time(12_500), time(12_500), time(12_500));
-    const large = Math.min(time(50_000), time(50_000), time(50_000));
-    expect(large / Math.max(small, 0.05)).toBeLessThan(9);
+    // Compare growth instead of absolute time so the check holds on loaded CI machines: 4x the
+    // input should cost about 4x the time; a quadratic scan would cost ~16x. Small and large runs
+    // alternate so both see the same machine load, and the best of five drops outliers.
+    cpuTime(25_000); // warm up the JIT
+    let small = Number.POSITIVE_INFINITY;
+    let large = Number.POSITIVE_INFINITY;
+    for (let round = 0; round < 5; round++) {
+      small = Math.min(small, cpuTime(50_000));
+      large = Math.min(large, cpuTime(200_000));
+    }
+    expect(large / Math.max(small, 50)).toBeLessThan(9);
   });
 
   it("strips extra leading slashes and backslashes to prevent open redirects in localized routes", () => {
