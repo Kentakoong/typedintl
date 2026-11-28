@@ -21,6 +21,32 @@ export {
   type GenErrorsOptions,
   type GenErrorsResult,
 } from "./gen-errors.js";
+export {
+  checkContract,
+  pullContract,
+  registryHash,
+  type ContractCheckOptions,
+  type ContractCheckResult,
+  type ContractFinding,
+  type ContractLock,
+  type PullOptions,
+  type PullResult,
+} from "./contract.js";
+export {
+  diffRegistries,
+  versionBump,
+  type ChangeClass,
+  type RegistryChange,
+  type RegistryDiff,
+  type VersionBump,
+} from "./contract-diff.js";
+export { loadRegistrySource, type RegistrySourceOptions } from "./contract-source.js";
+export {
+  importRegistry,
+  type ImportRegistryFormat,
+  type ImportRegistryOptions,
+  type ImportRegistryResult,
+} from "./import-registry.js";
 export { TYPEDINTL_CLI_VERSION } from "./version.js";
 export {
   CliConfigSchema,

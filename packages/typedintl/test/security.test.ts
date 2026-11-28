@@ -20,6 +20,15 @@ function callTranslation(fn: (key: never) => string, key: string): string {
   return fn(key as never);
 }
 
+/** Milliseconds to format `size` repetitions of an unclosed tag with the simple syntax. */
+function time(size: number): number {
+  const payload = "<a".repeat(size) + ">text";
+  const start = performance.now();
+  const out = simpleSyntax.format(payload, {}, "en");
+  expect(typeof out).toBe("string");
+  return performance.now() - start;
+}
+
 describe("security hardening regressions", () => {
   it("blocks prototype pollution across mergeObj, createIntl overrides, and typedResolver", async () => {
     const evilJson = parseJsonObj(
@@ -114,12 +123,12 @@ describe("security hardening regressions", () => {
   });
 
   it("evaluates malformed simpleSyntax markup in linear time (no ReDoS)", () => {
-    const payload = "<a".repeat(25_000) + ">text";
-    const start = performance.now();
-    const out = simpleSyntax.format(payload, {}, "en");
-    const elapsedMs = performance.now() - start;
-    expect(typeof out).toBe("string");
-    expect(elapsedMs).toBeLessThan(150);
+    // Compare growth instead of absolute wall-clock time so the check holds on loaded CI
+    // machines: 4x the input should cost about 4x the time; a quadratic scan would cost ~16x.
+    time(6_250); // warm up the JIT
+    const small = Math.min(time(12_500), time(12_500), time(12_500));
+    const large = Math.min(time(50_000), time(50_000), time(50_000));
+    expect(large / Math.max(small, 0.05)).toBeLessThan(9);
   });
 
   it("strips extra leading slashes and backslashes to prevent open redirects in localized routes", () => {

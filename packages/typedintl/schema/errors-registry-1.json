@@ -71,14 +71,14 @@
         "uniqueItems": true,
         "items": {
           "type": "string",
-          "pattern": "^[A-Za-z0-9][A-Za-z0-9_]*$"
+          "pattern": "^(?!(?:constructor|prototype)$)[A-Za-z0-9][A-Za-z0-9_]*$"
         }
       }
     },
     "codes": {
       "type": "object",
       "propertyNames": {
-        "pattern": "^(?!(?:enums|generic|support|fields)\\.)[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*){1,3}$"
+        "pattern": "^(?!(?:enums|generic|support|fields)\\.)(?!(?:[a-z0-9_]+\\.)*(?:constructor|prototype)(?:\\.|$))[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*){1,3}$"
       },
       "additionalProperties": {
         "$ref": "#/$defs/code"
@@ -111,11 +111,11 @@
   "$defs": {
     "segment": {
       "type": "string",
-      "pattern": "^[a-z][a-z0-9_]*$"
+      "pattern": "^(?!(?:constructor|prototype)$)[a-z][a-z0-9_]*$"
     },
     "paramName": {
       "type": "string",
-      "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+      "pattern": "^(?!(?:__proto__|constructor|prototype)$)[A-Za-z_][A-Za-z0-9_]*$"
     },
     "code": {
       "type": "object",
@@ -127,7 +127,8 @@
         },
         "status": {
           "type": "integer",
-          "minimum": 100,
+          "description": "HTTP error status of the problem response. Client-origin codes may omit it.",
+          "minimum": 400,
           "maximum": 599
         },
         "surface": {

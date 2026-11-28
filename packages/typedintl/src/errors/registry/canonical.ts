@@ -28,8 +28,15 @@ export type RegistryJson = { readonly [key: string]: JsonValue };
 
 const CODE_DEFAULTS = { origin: "server", retryable: false, safeDetails: false, surface: "toast" };
 
+/**
+ * An empty map without a prototype: a `__proto__` key stays an own property (validation then
+ * reports it) and `constructor` or `prototype` never resolve to `Object.prototype` members.
+ */
+// oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Object.create(null) is typed any; the map starts empty
+const map = <TValue>(): Record<string, TValue> => Object.create(null) as Record<string, TValue>;
+
 function sortKeys(value: Record<string, Json>): Record<string, Json> {
-  const out: Record<string, Json> = {};
+  const out = map<Json>();
   for (const key of Object.keys(value).toSorted()) {
     const entry = value[key];
     if (entry !== undefined) out[key] = entry;
@@ -43,7 +50,7 @@ function toJson(value: unknown): Json | undefined {
   if (typeof value === "number") return Number.isFinite(value) ? value : undefined;
   if (Array.isArray(value)) return value.map((item: unknown) => toJson(item) ?? null);
   if (!isObj(value)) return undefined;
-  const out: Record<string, Json> = {};
+  const out = map<Json>();
   for (const [key, entry] of Object.entries(value)) {
     const json = toJson(entry);
     if (json !== undefined) out[key] = json;
@@ -53,7 +60,7 @@ function toJson(value: unknown): Json | undefined {
 
 /** Copy of `value` without the given keys. */
 function omit(value: Record<string, unknown>, keys: readonly string[]): Record<string, unknown> {
-  const out: Record<string, unknown> = {};
+  const out = map<unknown>();
   for (const [key, entry] of Object.entries(value)) {
     if (!keys.includes(key)) out[key] = entry;
   }
@@ -70,7 +77,7 @@ function stripParam(def: unknown): unknown {
 }
 
 function stripParams(params: Record<string, unknown>): Record<string, unknown> {
-  const out: Record<string, unknown> = {};
+  const out = map<unknown>();
   for (const [name, def] of Object.entries(params)) out[name] = stripParam(def);
   return out;
 }
@@ -90,7 +97,7 @@ function normalizeDomains(raw: unknown, isPublic: boolean): Record<string, unkno
 }
 
 function normalizeCodes(raw: unknown, isPublic: boolean): Record<string, unknown> {
-  const out: Record<string, unknown> = {};
+  const out = map<unknown>();
   const all: Record<string, unknown> = { ...TRANSPORT_CODES, ...(isObj(raw) ? raw : {}) };
   for (const code of Object.keys(all).toSorted()) {
     const def = all[code];
@@ -137,7 +144,7 @@ export function toRegistryJson(registry: unknown, options: RegistryJsonOptions =
     retired: normalizeRetired(source["retired"]),
     extensions: isPublic ? undefined : source["extensions"],
   };
-  const out: Record<string, Json> = {};
+  const out = map<Json>();
   for (const [key, value] of Object.entries(projection)) {
     const json = toJson(value);
     if (json !== undefined) out[key] = json;

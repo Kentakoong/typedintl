@@ -7,6 +7,7 @@ import {
   errorMessages,
   p,
   type ParamsInputOf,
+  type ServerCodeOf,
 } from "../src/errors/index.js";
 import { icuSyntax } from "../src/syntax/icu/index.js";
 import { apiErrors, enErrors, type ApiErrors } from "./fixtures/error-contract.js";
@@ -143,5 +144,38 @@ describe("defineErrors type-level checks", () => {
         "auth.toast": { status: 400, surface: "toast" },
       },
     });
+  });
+});
+
+describe("servers never send client-origin codes", () => {
+  const registry = defineErrors({
+    name: "x",
+    version: "1.0.0",
+    domains: ["auth"],
+    codes: {
+      "auth.ok": { status: 400, surface: "field" },
+      "auth.both": { status: 409, origin: "both", surface: "field" },
+      "auth.popup": { origin: "client", surface: "field" },
+    },
+  });
+  const problems = createProblems(registry);
+
+  it("problem() and field() reject client-only codes", () => {
+    problems.problem("auth.ok");
+    problems.problem("auth.both");
+    problems.problem("internal.unexpected");
+    // @ts-expect-error -- auth.popup is client-only
+    problems.problem("auth.popup");
+    // @ts-expect-error -- network.offline is a client-only transport code
+    problems.problem("network.offline");
+    problems.field("email", "auth.both");
+    // @ts-expect-error -- auth.popup is client-only
+    problems.field("email", "auth.popup");
+  });
+
+  it("ServerCodeOf keeps server and both codes", () => {
+    expectTypeOf<ServerCodeOf<typeof registry>>().toEqualTypeOf<
+      "auth.ok" | "auth.both" | "internal.unexpected"
+    >();
   });
 });

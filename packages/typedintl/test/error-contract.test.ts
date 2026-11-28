@@ -13,6 +13,7 @@ import {
   validateRegistry,
   validationCodes,
   type ErrorClientIssue,
+  type ErrorRegistry,
   type Problem,
 } from "../src/errors/index.js";
 import { problemHandler } from "../src/server/hono/problem.js";
@@ -748,5 +749,126 @@ describe("JSON Schema (typedintl/errors-registry@1)", () => {
     ]) {
       expect(schema.safeParse({ ...base, codes }).success).toBe(false);
     }
+  });
+});
+
+const parseJson = (text: string): unknown => JSON.parse(text);
+
+describe("unsafe property names and response statuses", () => {
+  const base = { name: "a", version: "1.0.0", domains: ["auth"] };
+  const UNSAFE = ["__proto__", "constructor", "prototype"];
+  const parse = parseJson;
+
+  it("validateRegistry rejects __proto__, constructor and prototype as names", () => {
+    for (const name of UNSAFE) {
+      const key = JSON.stringify(name);
+      const raw = parse(`{
+        "name": "a", "version": "1.0.0", "domains": ["auth", ${key}],
+        "enums": { ${key}: ["x"], "unit": [${key}] },
+        "codes": {
+          "auth.x": { "status": 400, "params": {
+            ${key}: { "type": "string" },
+            "items": { "type": "list", "of": { "type": "object", "fields": { ${key}: { "type": "string" } } } }
+          } },
+          "auth.${name}": { "status": 400 }
+        }
+      }`);
+      const paths = validateRegistry(raw).map((issue) => issue.path);
+      expect(paths).toContain(`codes.auth.x.params.${name}`);
+      expect(paths).toContain(`codes.auth.x.params.items.of.fields.${name}`);
+      expect(paths).toContain(`codes.auth.${name}`);
+      expect(paths).toContain("domains.1");
+      expect(paths).toContain(`enums.${name}`);
+      expect(paths).toContain("enums.unit");
+    }
+  });
+
+  it("toRegistryJson keeps a __proto__ param so validation sees it", () => {
+    const raw = parse(
+      '{"name":"a","version":"1.0.0","domains":["auth"],"codes":{"auth.x":{"status":400,"params":{"__proto__":{"type":"string"},"ok":{"type":"string"}}}}}',
+    );
+    const json = toRegistryJson(raw);
+    expect(JSON.stringify(json)).toContain('"__proto__":{"type":"string"}');
+    expect(validateRegistry(json).map((issue) => issue.path)).toContain(
+      "codes.auth.x.params.__proto__",
+    );
+  });
+
+  it("problem statuses must be 400-599 (client codes may omit status)", () => {
+    for (const status of [102, 200, 304, 399, 600]) {
+      expect(
+        validateRegistry({ ...base, codes: { "auth.x": { status } } }).map((i) => i.message),
+      ).toEqual(["must be an HTTP error status between 400 and 599"]);
+    }
+    expect(validateRegistry({ ...base, codes: { "auth.x": { status: 400 } } })).toEqual([]);
+    expect(validateRegistry({ ...base, codes: { "auth.x": { origin: "client" } } })).toEqual([]);
+  });
+
+  it("the JSON Schema rejects unsafe names and non-error statuses", () => {
+    const json: unknown = JSON.parse(
+      readFileSync(new URL("../schema/errors-registry-1.json", import.meta.url), "utf8"),
+    );
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the file is a JSON Schema document
+    const schema = z.fromJSONSchema(json as Parameters<typeof z.fromJSONSchema>[0]);
+    const ok = { ...base, codes: { "auth.x": { status: 400 } } };
+    expect(schema.safeParse(ok).success).toBe(true);
+    expect(schema.safeParse({ ...base, codes: { "auth.x": { status: 102 } } }).success).toBe(false);
+    expect(schema.safeParse({ ...base, codes: { "auth.x": { status: 304 } } }).success).toBe(false);
+    for (const name of ["constructor", "prototype"]) {
+      expect(schema.safeParse({ ...ok, domains: ["auth", name] }).success).toBe(false);
+      expect(schema.safeParse({ ...ok, enums: { [name]: ["x"] } }).success).toBe(false);
+      expect(schema.safeParse({ ...ok, enums: { unit: [name] } }).success).toBe(false);
+      expect(
+        schema.safeParse({ ...base, codes: { [`auth.${name}`]: { status: 400 } } }).success,
+      ).toBe(false);
+      const params = { [name]: { type: "string" } };
+      expect(
+        schema.safeParse({ ...base, codes: { "auth.x": { status: 400, params } } }).success,
+      ).toBe(false);
+    }
+  });
+
+  it("the fallback response keeps instance and the configured request id", () => {
+    // A registry that bypassed validation: status 102 cannot be sent.
+    const registry = {
+      name: "w",
+      version: "1.0.0",
+      domains: [{ id: "a" }],
+      codes: { "a.info": { status: 102, origin: "server", surface: "toast" } },
+      enums: {},
+    } as const;
+    const onInternal = vi.fn<(error: unknown, requestId: string) => void>();
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- deliberately invalid registry
+    const problems = createProblems(registry as unknown as ErrorRegistry, {
+      requestId: () => "req_fixed",
+      onInternal,
+    });
+    const loose: { problem(code: string): unknown } = problems;
+    const { status, body } = problems.toBody(loose.problem("a.info"));
+    expect(status).toBe(500);
+    expect(body).toMatchObject({
+      code: "internal.unexpected",
+      instance: "urn:w:request:req_fixed",
+      requestId: "req_fixed",
+    });
+    expect(onInternal).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("client-origin codes on the server", () => {
+  it("render internal.unexpected and reach onInternal with the ProblemError", () => {
+    const onInternal = vi.fn<(error: unknown, requestId: string) => void>();
+    const problems = createProblems(apiErrors, { requestId: () => "req_1", onInternal });
+    const loose: { problem(code: string): unknown } = problems;
+    const thrown = loose.problem("network.offline");
+    const { status, body } = problems.toBody(thrown);
+    expect(status).toBe(500);
+    expect(body).toMatchObject({
+      code: "internal.unexpected",
+      instance: "urn:example-api:request:req_1",
+      requestId: "req_1",
+    });
+    expect(onInternal).toHaveBeenCalledTimes(1);
+    expect(onInternal.mock.calls[0]?.[0]).toBe(thrown);
   });
 });

@@ -17,33 +17,41 @@ import type {
   HasRequiredParams,
   ParamDefsOf,
   ParamsInputOf,
+  ServerCodeOf,
 } from "./registry/types.js";
 import { setWireForm } from "./trust.js";
 import type { FieldPath } from "./types.js";
 import { mapIssueToCode } from "./zod-codes.js";
 
-/** Field problems of the field codes of `TRegistry`, as `problems.field()` creates them. */
+/** Field codes a server may send (origin `server` or `both`). */
+type ServerFieldCodeOf<TRegistry extends ErrorRegistry> = FieldCodeOf<TRegistry> &
+  ServerCodeOf<TRegistry>;
+
+/** Field problems of the server field codes of `TRegistry`, as `problems.field()` creates them. */
 export type FieldProblemOf<TRegistry extends ErrorRegistry> =
   string extends CodeOf<TRegistry>
     ? ServerFieldProblem
     : {
-        [TCode in FieldCodeOf<TRegistry>]: ServerFieldProblem<
+        [TCode in ServerFieldCodeOf<TRegistry>]: ServerFieldProblem<
           TCode,
           ParamsInputOf<TRegistry, TCode>
         >;
-      }[FieldCodeOf<TRegistry>];
+      }[ServerFieldCodeOf<TRegistry>];
 
-/** Problems of `TRegistry`, as `problems.problem()` creates them (a union narrowed by `code`). */
+/**
+ * Problems of `TRegistry`, as `problems.problem()` creates them (a union narrowed by `code`).
+ * Client-origin codes are left out: a server never sends them.
+ */
 export type ServerProblemOf<TRegistry extends ErrorRegistry> =
   string extends CodeOf<TRegistry>
     ? ServerProblem
     : {
-        [TCode in CodeOf<TRegistry>]: ServerProblem<TCode, ParamsInputOf<TRegistry, TCode>>;
-      }[CodeOf<TRegistry>];
+        [TCode in ServerCodeOf<TRegistry>]: ServerProblem<TCode, ParamsInputOf<TRegistry, TCode>>;
+      }[ServerCodeOf<TRegistry>];
 
 /** Extra data for `problems.problem()`. */
 export interface ProblemOptions<TRegistry extends ErrorRegistry = ErrorRegistry> {
-  /** Server text; only sent when the code has `safeDetails` and the status is below 500. */
+  /** Server text; only sent when non-empty, the code has `safeDetails` and the status is below 500. */
   readonly detail?: string | undefined;
   /** Seconds before a retry may succeed: a non-negative integer (other values are dropped). */
   readonly retryAfter?: number | undefined;
@@ -167,10 +175,11 @@ export interface CreateProblemsOptions<TRegistry extends ErrorRegistry> {
       ) => LocalizedProblemText | undefined)
     | undefined;
   /**
-   * Receives the cause of every `internal.unexpected` response (unknown errors, params that do not
-   * match their declared types, bodies that cannot be serialized) and, in development, a
-   * `TypeError` naming undeclared params that were dropped (`requestId` is `""` when none is
-   * known). A throwing `onInternal` is ignored.
+   * Called once for every 5xx response with its cause: `internal.unexpected` (unknown errors,
+   * params that do not match their declared types, bodies that cannot be serialized) and
+   * registered 5xx problems (the `ProblemError`); in development, also with a `TypeError` naming
+   * undeclared params that were dropped (`requestId` is `""` when none is known). A throwing
+   * `onInternal` is ignored.
    */
   readonly onInternal?: ((error: unknown, requestId: string) => void) | undefined;
   /** Send `Typedintl-Contract: <name>@<version>`. @default true */
@@ -188,13 +197,14 @@ export interface Problems<TRegistry extends ErrorRegistry> {
   readonly registry: TRegistry;
   /**
    * Create a throwable problem. The params argument is required iff the code has required params.
+   * Client-origin codes are not accepted (rendered, they become `internal.unexpected`).
    *
-   * @param code - Registry code.
+   * @param code - Registry code whose origin is `server` or `both`.
    * @param args - Params, then options (`detail`, `retryAfter`, `cause`, `fields`). Only declared
    *   params are sent; codes without params take none.
    * @returns A `ProblemError` to throw.
    */
-  problem<TCode extends CodeOf<TRegistry>>(
+  problem<TCode extends ServerCodeOf<TRegistry>>(
     code: TCode,
     ...args: ProblemArgs<TRegistry, TCode>
   ): ProblemError<ServerProblem<TCode, ParamsInputOf<TRegistry, TCode>>>;
@@ -202,11 +212,11 @@ export interface Problems<TRegistry extends ErrorRegistry> {
    * Create a field-level error for `errors[]`.
    *
    * @param path - Client path as a dot path or segments.
-   * @param code - A code whose surface is `"field"`.
+   * @param code - A code whose surface is `"field"` and whose origin is `server` or `both`.
    * @param args - Params.
    * @returns The field problem.
    */
-  field<TCode extends FieldCodeOf<TRegistry>>(
+  field<TCode extends ServerFieldCodeOf<TRegistry>>(
     path: string | FieldPath,
     code: TCode,
     ...args: FieldArgs<TRegistry, TCode>
@@ -348,7 +358,10 @@ function resolveProblem(env: Env, error: unknown): Resolved {
   const requestId = env.options.requestId?.();
   const candidate: unknown = error instanceof ProblemError ? error.problem : undefined;
   const def = isServerProblem(candidate) ? codeDef(env, candidate.code) : undefined;
-  if (!isServerProblem(candidate) || !def) return internalProblem(env, error, requestId);
+  // Unknown and client-origin codes (a server never sends those) become internal.unexpected.
+  if (!isServerProblem(candidate) || !def || def.origin === "client") {
+    return internalProblem(env, error, requestId);
+  }
   const invalid = env.validate ? findInvalidParams(env, candidate) : undefined;
   if (invalid !== undefined) {
     const cause = new TypeError(`[typedintl] Invalid problem params (${invalid})`, {
@@ -360,8 +373,13 @@ function resolveProblem(env: Env, error: unknown): Resolved {
   if (typeof process !== "undefined" && process.env.NODE_ENV !== "production") {
     reportUndeclared(env, candidate, requestId);
   }
+  if ((def.status ?? SERVER_ERROR) >= SERVER_ERROR) notify(env, error, requestId ?? "");
   return { problem: candidate, def, requestId };
 }
+
+/** `undefined` for an empty string: empty titles and details count as unset. */
+const textOf = (value: string | undefined): string | undefined =>
+  value === "" ? undefined : value;
 
 /** `retryAfter` when it is a non-negative safe integer, else `undefined`. */
 const retryAfterOf = (value: unknown): number | undefined =>
@@ -376,11 +394,11 @@ function buildDocument(
   const status = def.status ?? SERVER_ERROR;
   const params = encodeParams(def, problem.params);
   const safeDetail = def.safeDetails === true && status < SERVER_ERROR ? problem.detail : undefined;
-  const detail = localized?.detail ?? safeDetail;
+  const detail = textOf(localized?.detail) ?? textOf(safeDetail);
   const retryAfter = retryAfterOf(problem.retryAfter);
   return {
     type: env.typeBase + problem.code,
-    title: localized?.title ?? def.title ?? problem.code,
+    title: textOf(localized?.title) ?? textOf(def.title) ?? problem.code,
     status,
     ...(requestId === undefined
       ? {}
@@ -446,14 +464,29 @@ function renderProblem(env: Env, error: unknown, context: ProblemContext | undef
   return { status: body.status, headers, body, json };
 }
 
-/** `internal.unexpected` built from constants only, for when rendering a problem threw. */
+/** The configured request id, or a generated one when there is none or it throws. */
+function fallbackRequestId(env: Env): string {
+  try {
+    const id = env.options.requestId?.();
+    if (typeof id === "string" && id.length > 0) return id;
+  } catch {
+    // Fall through to a generated id.
+  }
+  return generateRef("req");
+}
+
+/**
+ * `internal.unexpected` built from constants only, for when rendering a problem threw. Same
+ * fields as every other `internal.unexpected` (and the generated Go and Python runtimes).
+ */
 function renderFallback(env: Env, cause: unknown): Rendered {
-  const requestId = generateRef("req");
+  const requestId = fallbackRequestId(env);
   notify(env, cause, requestId);
   const body: ProblemDocument = {
     type: `${env.typeBase}${INTERNAL_UNEXPECTED}`,
     title: TRANSPORT_CODES[INTERNAL_UNEXPECTED].title,
     status: SERVER_ERROR,
+    instance: `urn:${env.registry.name}:request:${requestId}`,
     code: INTERNAL_UNEXPECTED,
     requestId,
     retryable: false,

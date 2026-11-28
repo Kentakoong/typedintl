@@ -112,6 +112,7 @@ export type {
   MessageArgsOf,
   Money,
   OriginOf,
+  ServerCodeOf,
   ParamDef,
   ParamDefsOf,
   ParamsInputOf,

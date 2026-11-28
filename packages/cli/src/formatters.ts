@@ -8,7 +8,8 @@ import type {
 } from "./types.js";
 import { TYPEDINTL_CLI_VERSION } from "./version.js";
 
-function escapeGithubProp(val: string): string {
+/** Escape a GitHub workflow-command property value (`file=`). */
+export function escapeGithubProp(val: string): string {
   return val
     .replaceAll("%", "%25")
     .replaceAll("\r", "%0D")
@@ -17,7 +18,8 @@ function escapeGithubProp(val: string): string {
     .replaceAll(",", "%2C");
 }
 
-function escapeGithubMessage(val: string): string {
+/** Escape a GitHub workflow-command message. */
+export function escapeGithubMessage(val: string): string {
   return val.replaceAll("%", "%25").replaceAll("\r", "%0D").replaceAll("\n", "%0A");
 }
 
@@ -104,7 +106,16 @@ const RULE_DESCRIPTIONS: Readonly<Record<CheckRuleId, string>> = {
   "error-message-orphan": "An error message exists for a code that is not in the registry.",
   "error-param-undeclared": "An error message uses a param its code does not declare.",
   "error-param-optional-in-message": "An error message uses an optional param.",
+  "error-param-type-mismatch":
+    "An error message formats a param in a way its declared type does not allow.",
   "error-enum-label-missing": "A registry enum value has no label in a locale.",
+  "error-generic-missing":
+    "The generic error copy (generic.client/server/network, support) is missing.",
+  "error-title-has-params":
+    "An error title or action uses a placeholder (they render without params).",
+  "error-action-parity": "An error action exists in some locales but not in the default locale.",
+  "error-render-failed":
+    "An error message failed to render with sample params (check --render-errors).",
 };
 
 /** Percent-encode a relative path for a SARIF `uri` (spaces, `#`, `%`), keeping `/`. */

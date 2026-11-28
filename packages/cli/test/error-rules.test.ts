@@ -201,3 +201,96 @@ describe("check with errors.registry", () => {
     }
   });
 });
+
+const typedCatalog = (ok: string, bad: string): string => `export const errors = {
+  billing: { ok: { message: ${JSON.stringify(ok)} }, bad: { message: ${JSON.stringify(bad)} } },
+  enums: { tier: { free: "Free", pro: "Pro" } },
+  generic: { client: "c", server: "s", network: "n" },
+  support: "{id}",
+};
+`;
+
+describe("error-param-type-mismatch", () => {
+  const TYPED = {
+    name: "typed-api",
+    version: "1.0.0",
+    domains: ["billing"],
+    enums: { tier: ["free", "pro"] },
+    codes: {
+      "billing.ok": {
+        status: 400,
+        params: {
+          n: { type: "integer" },
+          x: { type: "number" },
+          s: { type: "string" },
+          b: { type: "boolean" },
+          tier: { type: "enum", enum: "tier" },
+          total: { type: "money" },
+          at: { type: "datetime" },
+        },
+      },
+      "billing.bad": {
+        status: 400,
+        params: {
+          total: { type: "money" },
+          at: { type: "datetime" },
+          on: { type: "date" },
+          s: { type: "string" },
+          n: { type: "integer" },
+          b: { type: "boolean" },
+          flag: { type: "boolean" },
+          tier: { type: "enum", enum: "tier" },
+          size: { type: "bytes" },
+        },
+      },
+    },
+  };
+  const OK =
+    "{n} {n, number} {n, plural, one {#} other {#}} {n, selectordinal, other {#}} {x, number}" +
+    " {s} {s, select, a {A} other {O}} {b, select, true {Y} false {N} other {?}} {tier} {total} {at}";
+  const BAD =
+    "{total, number} {at, date} {on, time} {s, plural, other {#}} {n, date}" +
+    " {flag} {b, select, yes {Y} other {N}} {tier, select, free {F} other {P}} {size, number}";
+  const config = { ...CONFIG, locales: ["en"] };
+  const check = (ok: string, bad: string) =>
+    checkProject(
+      createMemorySourceProvider({
+        "errors.registry.json": JSON.stringify(TYPED),
+        "locales/en/errors.ts": typedCatalog(ok, bad),
+        "src/app.ts": "export const app = 1;",
+      }),
+      config,
+    );
+
+  it("checks each ICU argument against its declared param type", async () => {
+    const result = await check(OK, BAD);
+    const mismatches = result.diagnostics.filter((d) => d.rule === "error-param-type-mismatch");
+    expect(mismatches.every((d) => d.key === "errors.billing.bad.message")).toBe(true);
+    expect(mismatches.map((d) => d.message)).toEqual([
+      `"errors.billing.bad.message" (en): {total} is a money param, passed to messages as a formatted string: use {total}, not {total, number}.`,
+      `"errors.billing.bad.message" (en): {at} is a datetime param, passed to messages as a formatted string: use {at}, not {at, date}.`,
+      `"errors.billing.bad.message" (en): {on} is a date param, passed to messages as a formatted string: use {on}, not {on, time}.`,
+      `"errors.billing.bad.message" (en): {s} is a string param: use {s} or select, not {s, plural}.`,
+      `"errors.billing.bad.message" (en): {n} is an integer param: use {n}, {n, number}, plural or selectordinal, not {n, date}.`,
+      `"errors.billing.bad.message" (en): {flag} is a boolean param: use a select over true, false and other, not {flag}.`,
+      `"errors.billing.bad.message" (en): {b} is a boolean param: use a select over true, false and other, not the case(s) yes.`,
+      `"errors.billing.bad.message" (en): {tier} is an enum param, passed to messages as a formatted string: use {tier}, not {tier, select}.`,
+      `"errors.billing.bad.message" (en): {size} is a bytes param, passed to messages as a formatted string: use {size}, not {size, number}.`,
+    ]);
+    expect(mismatches[0]?.severity).toBe("error");
+    expect(mismatches[0]?.file).toBe("locales/en/errors.ts");
+  });
+
+  it("explains why select does not fit a number param", async () => {
+    const result = await check(OK, "{total} {at} {on} {s} {n, select, 0 {none} other {some}}");
+    const mismatches = result.diagnostics.filter((d) => d.rule === "error-param-type-mismatch");
+    expect(mismatches.map((d) => d.message)).toEqual([
+      `"errors.billing.bad.message" (en): {n} is an integer param: select matches strings, so a number only ever reaches "other". Use plural (exact cases such as =0) or selectordinal, or {n}.`,
+    ]);
+  });
+
+  it("passes messages that format every param as its type allows", async () => {
+    const result = await check(OK, "{total} {at} {on} {s} {n} {b, select, true {Y} other {N}}");
+    expect(result.diagnostics.filter((d) => d.rule === "error-param-type-mismatch")).toEqual([]);
+  });
+});
