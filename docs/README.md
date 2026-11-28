@@ -33,6 +33,11 @@ Libraries and protocols:
 - [Forms](integrations/forms.md): React Hook Form, TanStack Form, Conform, Zod and Valibot
 - [API errors](integrations/api-errors.md): RFC 9457, tRPC, GraphQL, gRPC-Web and the message-key convention
 
+Other backend languages (code generated from the error contract):
+
+- [Go](integrations/go.md): `gen errors --lang go`, typed constructors and `WriteProblem` for `net/http`, Gin and Echo
+- [Python](integrations/python.md): `gen errors --lang py`, stdlib-only constructors and `problem_response` for FastAPI
+
 ## Reference
 
 One page per entry point: signatures, option tables with defaults and short examples.
@@ -73,7 +78,7 @@ Each preset takes the `defineI18n()` result. These are the canonical imports; th
 
 ## Examples
 
-Runnable apps live in the repository's `examples/` folder: `nextjs-app-router`, `tanstack-start`, `react-vite` and `node-hono`. See the [repository README](../README.md#examples). The integration guides above are generated from them, so every snippet is type-checked.
+Runnable apps live in the repository's `examples/` folder: `nextjs-app-router`, `tanstack-start`, `react-vite` and `node-hono`. See the [repository README](../README.md#examples). The integration guides above are generated from them, so every snippet is type-checked. `go-api` serves the same error contract from Go with generated code.
 
 ## Help and background
 
