@@ -174,12 +174,26 @@ export async function loadErrorContract(
   };
 }
 
+/** {@link sectionFile} results by catalog and prefix: one leaf scan per locale, not per key. */
+const sectionFiles = new WeakMap<LocaleCatalog, Map<string, string | undefined>>();
+
 /** Catalog file holding the error section of `catalog`, else its first file. */
 function sectionFile(catalog: LocaleCatalog, prefix: string): string | undefined {
-  for (const [key, leaf] of catalog.leaves) {
-    if (key.startsWith(prefix)) return leaf.file;
+  let byPrefix = sectionFiles.get(catalog);
+  if (byPrefix === undefined) {
+    byPrefix = new Map();
+    sectionFiles.set(catalog, byPrefix);
   }
-  return catalog.files[0];
+  if (byPrefix.has(prefix)) return byPrefix.get(prefix);
+  let file = catalog.files[0];
+  for (const [key, leaf] of catalog.leaves) {
+    if (key.startsWith(prefix)) {
+      file = leaf.file;
+      break;
+    }
+  }
+  byPrefix.set(prefix, file);
+  return file;
 }
 
 /**
