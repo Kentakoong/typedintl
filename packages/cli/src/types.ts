@@ -24,7 +24,12 @@ export type CheckRuleId =
   | "error-message-orphan"
   | "error-param-undeclared"
   | "error-param-optional-in-message"
-  | "error-enum-label-missing";
+  | "error-param-type-mismatch"
+  | "error-enum-label-missing"
+  | "error-generic-missing"
+  | "error-title-has-params"
+  | "error-action-parity"
+  | "error-render-failed";
 
 /** Message syntax the catalogs are written in. */
 export type SyntaxKind = "icu" | "simple" | "i18next";

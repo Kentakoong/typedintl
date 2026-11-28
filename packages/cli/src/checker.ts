@@ -6,7 +6,12 @@ import {
   type LocaleCatalog,
 } from "./catalog.js";
 import { getRuleSeverity, parseCliConfig, type CliConfig, type CliConfigInput } from "./config.js";
-import { checkErrorMessages, loadErrorContract, type ErrorContract } from "./error-rules.js";
+import {
+  checkErrorMessages,
+  loadErrorContract,
+  type ErrorContract,
+  type IcuArgUsage,
+} from "./error-rules.js";
 import {
   FILE_READ_CONCURRENCY,
   mapWithConcurrency,
@@ -32,6 +37,8 @@ export function icuErrorReason(error: unknown): string {
 
 interface ParsedMessageMeta {
   readonly params: ReadonlySet<string>;
+  /** How each ICU argument is formatted (ICU messages only). */
+  readonly args?: readonly IcuArgUsage[] | undefined;
   readonly tags: ReadonlySet<string>;
   readonly pluralCases: ReadonlyArray<{
     readonly name: string;
@@ -62,6 +69,18 @@ function collectPluralNodes(parts: readonly IRPart[], out: PluralNode[]): void {
     } else if (part.type === "tag") {
       collectPluralNodes(part.children, out);
     }
+  }
+}
+
+/** Every ICU argument with how it is formatted, for `error-param-type-mismatch`. */
+function collectArgs(parts: readonly IRPart[], out: IcuArgUsage[]): void {
+  for (const part of parts) {
+    if (part.type === "var") out.push({ name: part.name, kind: "plain" });
+    else if (part.type === "format") out.push({ name: part.name, kind: part.kind });
+    else if (part.type === "match") {
+      out.push({ name: part.name, kind: part.kind, cases: Object.keys(part.cases) });
+      for (const branch of Object.values(part.cases)) collectArgs(branch, out);
+    } else if (part.type === "tag") collectArgs(part.children, out);
   }
 }
 
@@ -454,8 +473,11 @@ function analyzeIcuLeaf(
   }
   const pluralCases: PluralNode[] = [];
   collectPluralNodes(parsed.ir.parts, pluralCases);
+  const args: IcuArgUsage[] = [];
+  collectArgs(parsed.ir.parts, args);
   localeMeta.set(site.key, {
     params: new Set(parsed.params),
+    args,
     tags: new Set(parsed.tags),
     pluralCases,
   });
@@ -690,6 +712,11 @@ function loadContract(
 export interface CheckOptions {
   /** Receives debug lines (worker pool size, fallbacks), e.g. for `typedintl check --verbose`. */
   readonly onDebug?: ((message: string) => void) | undefined;
+  /**
+   * Render every error code in every locale with sample params (`typedintl check --render-errors`);
+   * needs `errors.registry`.
+   */
+  readonly renderErrors?: boolean | undefined;
 }
 
 /**
@@ -745,7 +772,13 @@ export async function checkProject(
     checkCallParams(ctx, baseMeta, usage.allRefs);
   }
   if (contract) {
-    checkErrorMessages({ ...ctx, defaultLocale: config.defaultLocale }, contract, parsedByLocale);
+    const errorCtx = { ...ctx, defaultLocale: config.defaultLocale };
+    checkErrorMessages(errorCtx, contract, parsedByLocale);
+    if (options.renderErrors === true) {
+      // Loaded on demand: rendering pulls in the runtime and every syntax adapter.
+      const { renderErrorMessages } = await import("./render-errors.js");
+      renderErrorMessages({ ctx: errorCtx, contract, syntax: config.syntax });
+    }
   }
 
   let errors = 0;

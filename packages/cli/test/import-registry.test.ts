@@ -1,0 +1,320 @@
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { toRegistryJson, validateRegistry } from "typedintl/errors";
+import { afterAll, describe, expect, it } from "vitest";
+import { runCli } from "../src/cli.js";
+import { generateErrors } from "../src/gen-errors.js";
+import { importRegistry } from "../src/import-registry.js";
+import { createMemorySourceProvider } from "../src/source-provider.js";
+
+const FIXTURE = join(import.meta.dirname, "fixtures/import-registry/mirai-v3.json");
+const REPO = join(import.meta.dirname, "../../..");
+/**
+ * A real mirai schema v3 `registry.public.json`, read in place (it belongs to another repository and
+ * is never copied here): `TYPEDINTL_MIRAI_REGISTRY=/path/to/registry.public.json pnpm test`.
+ */
+const MIRAI_REGISTRY = process.env["TYPEDINTL_MIRAI_REGISTRY"] ?? "";
+
+type Json = Record<string, unknown>;
+interface MiraiFile extends Json {
+  codes: Json[];
+}
+
+const isJson = (value: unknown): value is Json =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+const isMiraiFile = (value: unknown): value is MiraiFile =>
+  isJson(value) && Array.isArray(value["codes"]) && value["codes"].every((entry) => isJson(entry));
+
+function readMirai(file: string): MiraiFile {
+  const parsed: unknown = JSON.parse(readFileSync(file, "utf8"));
+  if (!isMiraiFile(parsed)) throw new Error(`${file} is not a mirai registry`);
+  return parsed;
+}
+
+const fixture = readMirai(FIXTURE);
+const codesOf = (registry: Json): Record<string, Json> =>
+  Object.fromEntries(
+    Object.entries(isJson(registry["codes"]) ? registry["codes"] : {}).filter(
+      (entry): entry is [string, Json] => isJson(entry[1]),
+    ),
+  );
+
+const tempDirs: string[] = [];
+afterAll(() => {
+  for (const dir of tempDirs) rmSync(dir, { recursive: true, force: true });
+});
+
+/** Type-check a `gen errors --lang ts` module plus a usage file against the package sources. */
+function typecheck(moduleSource: string, use: string): string {
+  const dir = mkdtempSync(join(tmpdir(), "typedintl-import-"));
+  tempDirs.push(dir);
+  writeFileSync(join(dir, "registry.ts"), moduleSource);
+  writeFileSync(join(dir, "use.ts"), use);
+  const src = (file: string): string[] => [join(REPO, "packages", file)];
+  writeFileSync(
+    join(dir, "tsconfig.json"),
+    JSON.stringify({
+      compilerOptions: {
+        strict: true,
+        noEmit: true,
+        module: "ESNext",
+        moduleResolution: "bundler",
+        target: "ES2022",
+        lib: ["ES2024", "DOM"],
+        types: ["node"],
+        typeRoots: [join(REPO, "node_modules/@types")],
+        skipLibCheck: true,
+        paths: {
+          "typedintl/errors": src("typedintl/src/errors/index.ts"),
+          "typedintl/*": src("typedintl/src/*/index.ts"),
+          typedintl: src("typedintl/src/core/index.ts"),
+          "@typedintl/shared": src("shared/src/index.ts"),
+        },
+      },
+      files: ["use.ts", join(REPO, "packages/typedintl/src/providers/env.d.ts")],
+    }),
+  );
+  try {
+    return execFileSync(
+      process.execPath,
+      [join(REPO, "node_modules/typescript/bin/tsc"), "-p", join(dir, "tsconfig.json")],
+      { encoding: "utf8" },
+    );
+  } catch (error) {
+    return error instanceof Error && "stdout" in error ? String(error.stdout) : String(error);
+  }
+}
+
+describe("import-registry --from mirai-v3 (synthetic fixture)", () => {
+  const result = importRegistry(fixture, { from: "mirai-v3", name: "mirai", version: "3.0.0" });
+  const codes = codesOf(result.registry);
+
+  it("imports every code and validates", () => {
+    expect(result.issues).toEqual([]);
+    expect(result.codes).toBe(7);
+    expect(result.registry).toMatchObject({ name: "mirai", version: "3.0.0" });
+    expect(result.registry["surfaces"]).toEqual([
+      "toast",
+      "field",
+      "form",
+      "screen",
+      "checkout",
+      "media",
+    ]);
+    expect(result.registry["retired"]).toEqual([
+      { code: "auth.locked" },
+      { code: "checkout.cart.stale" },
+    ]);
+  });
+
+  it("maps origins, statuses, params, deprecations and extensions", () => {
+    expect(codes["auth.otp.expired"]).toMatchObject({
+      origin: "server",
+      status: 422,
+      surface: "field",
+      since: "2026-10",
+      params: {
+        expiredAt: { type: "datetime" },
+        resendIn: { type: "duration_seconds", optional: true },
+      },
+    });
+    expect(codes["client.popup_blocked"]).toMatchObject({ origin: "client", retryable: true });
+    expect(codes["client.popup_blocked"]).not.toHaveProperty("status");
+    expect(codes["checkout.cart.price_changed"]?.["params"]).toEqual({
+      total: { type: "money" },
+      currency: { type: "currency" },
+      count: { type: "integer" },
+      ratio: { type: "number", optional: true },
+      gift: { type: "boolean", optional: true },
+      on: { type: "date", optional: true },
+      label: { type: "string", optional: true },
+    });
+    expect(codes["course.publish.missing_steps"]?.["params"]).toEqual({
+      missing: { type: "list", of: { type: "enum", enum: "publish_step" } },
+      chapters: {
+        type: "list",
+        optional: true,
+        of: {
+          type: "object",
+          fields: { id: { type: "string" }, missing: { type: "enum", enum: "chapter_missing" } },
+        },
+      },
+    });
+    expect(codes["media.upload.too_large"]?.["deprecated"]).toEqual({
+      since: "2026-10",
+      replacedBy: "media.upload.rejected",
+      reason: "split by cause",
+    });
+    expect(codes["internal.unexpected"]).not.toHaveProperty("deprecated");
+    expect(result.registry["extensions"]).toEqual({
+      "x-mirai": {
+        schemaVersion: 3,
+        origin: { "auth.otp.expired": "auth" },
+        legacyNumericCodes: {
+          "checkout.cart.price_changed": [7001],
+          "course.publish.missing_steps": [6132],
+          "internal.unexpected": [1000, 11000],
+        },
+        detail: {
+          "checkout.cart.price_changed": "Total is now {total}.",
+          "course.publish.missing_steps": "Missing steps: {missing}.",
+        },
+      },
+    });
+  });
+
+  it("is already canonical (round-trips through toRegistryJson)", () => {
+    expect(toRegistryJson(result.registry)).toEqual(result.registry);
+  });
+
+  it("warns about unknown fields and types instead of dropping them silently", () => {
+    const odd = structuredClone(fixture);
+    odd.codes[0] = {
+      ...odd.codes[0],
+      origin: "edge",
+      owner: "core",
+      params: { x: { type: "uuid" } },
+    };
+    const imported = importRegistry(odd, { from: "mirai-v3" });
+    expect(imported.warnings).toEqual([
+      'codes.internal.unexpected.origin: unknown origin "edge", imported as "server"',
+      'codes.internal.unexpected.params.x: unknown param type "uuid", imported as "string"',
+      'codes.internal.unexpected: kept unknown fields owner in extensions["x-mirai"].fields',
+      'mirai-v3 has no contract version: using "1.0.0" (pass --contract-version)',
+    ]);
+    expect(imported.registry["name"]).toBe("mirai");
+    expect(() => importRegistry({ version: 2, codes: [] }, { from: "mirai-v3" })).toThrow(
+      /version": 3/u,
+    );
+  });
+
+  it("writes the canonical file from the CLI (and validates first)", async () => {
+    const stdout: string[] = [];
+    const stderr: string[] = [];
+    const sources = createMemorySourceProvider({
+      "mirai.json": JSON.stringify(fixture),
+      "broken.json": JSON.stringify({
+        version: 3,
+        domains: [],
+        codes: [{ code: "x.y", status: 400 }],
+      }),
+      "typedintl.json": JSON.stringify({
+        name: "a",
+        version: "1.0.0",
+        domains: ["x"],
+        codes: { "x.y": { status: 400 } },
+      }),
+    });
+    const io = {
+      stdout: (message: string) => stdout.push(message),
+      stderr: (message: string) => stderr.push(message),
+      createProvider: () => sources,
+    };
+    expect(
+      await runCli(
+        [
+          "import-registry",
+          "--from",
+          "mirai-v3",
+          "mirai.json",
+          "--name",
+          "mirai",
+          "--contract-version",
+          "3.0.0",
+        ],
+        io,
+      ),
+    ).toBe(0);
+    expect(stdout.join("\n")).toBe("Imported 7 codes (--from mirai-v3) -> errors.registry.json");
+    expect(JSON.parse(await sources.readFile("errors.registry.json"))).toEqual(result.registry);
+    expect(
+      await runCli(["import-registry", "--from", "mirai-v3", "broken.json", "--out", "b.json"], io),
+    ).toBe(1);
+    expect(stderr.join("\n")).toContain('codes.x.y: first segment "x" is not a declared domain');
+    await expect(sources.readFile("b.json")).rejects.toThrow(/not found/u);
+    expect(
+      await runCli(
+        ["import-registry", "--from", "typedintl", "typedintl.json", "--out", "t.json"],
+        io,
+      ),
+    ).toBe(0);
+    expect(JSON.parse(await sources.readFile("t.json"))).toMatchObject({
+      codes: { "x.y": { origin: "server" } },
+    });
+    expect(await runCli(["import-registry", "--from", "nope", "mirai.json"], io)).toBe(2);
+    expect(await runCli(["import-registry", "--from", "mirai-v3"], io)).toBe(2);
+  });
+});
+
+describe.skipIf(MIRAI_REGISTRY === "" || !existsSync(MIRAI_REGISTRY))(
+  "import-registry --from mirai-v3 (real mirai registry)",
+  () => {
+    const input: MiraiFile =
+      MIRAI_REGISTRY === "" ? { version: 3, codes: [] } : readMirai(MIRAI_REGISTRY);
+    const result = importRegistry(input, { from: "mirai-v3", name: "mirai", version: "3.0.0" });
+
+    it("imports every code and the result validates", () => {
+      expect(result.issues).toEqual([]);
+      expect(validateRegistry(result.registry)).toEqual([]);
+      expect(result.codes).toBe(input.codes.length);
+      expect(input.codes.length).toBeGreaterThan(800);
+      const codes = codesOf(result.registry);
+      for (const entry of input.codes) expect(codes).toHaveProperty([String(entry["code"])]);
+      expect(result.warnings.filter((warning) => !warning.includes("contract version"))).toEqual(
+        [],
+      );
+    });
+
+    it("round-trips through toRegistryJson", () => {
+      expect(toRegistryJson(result.registry)).toEqual(result.registry);
+      expect(toRegistryJson(JSON.parse(JSON.stringify(result.registry)))).toEqual(result.registry);
+    });
+
+    it("gen errors --lang ts output type-checks", async () => {
+      const sources = createMemorySourceProvider({ "mirai.json": JSON.stringify(result.registry) });
+      const generated = await generateErrors(sources, { lang: "ts", registry: "mirai.json" });
+      expect(generated.issues).toEqual([]);
+      const first = input.codes.find(
+        (entry) => isJson(entry["params"]) && Object.keys(entry["params"]).length > 0,
+      );
+      if (first === undefined) throw new Error("no code with params");
+      const use = [
+        'import type { CodeOf, ParamsOf } from "typedintl/errors";',
+        'import { apiErrors } from "./registry.js";',
+        "type R = typeof apiErrors;",
+        `const code: CodeOf<R> = ${JSON.stringify(first["code"])};`,
+        `type P = ParamsOf<R, ${JSON.stringify(first["code"])}>;`,
+        "// @ts-expect-error -- not a code",
+        'const unknown: CodeOf<R> = "nope.nope";',
+        "export type { P };",
+        "export { code, unknown };",
+        "",
+      ].join("\n");
+      expect(typecheck(generated.content, use)).toBe("");
+    }, 180_000);
+  },
+);
+
+describe("import registry: unsafe and duplicate codes", () => {
+  it("reports a __proto__ code and warns about duplicates (the first one is kept)", () => {
+    const input: unknown = JSON.parse(`{
+      "version": 3, "name": "m", "contractVersion": "1.0.0", "domains": ["auth"],
+      "codes": [
+        { "code": "__proto__", "status": 400 },
+        { "code": "auth.x", "status": 400, "title": "first" },
+        { "code": "auth.x", "status": 409, "title": "second" },
+        { "code": "auth.y", "status": 400, "params": { "constructor": { "type": "string" } } }
+      ]
+    }`);
+    const result = importRegistry(input, { from: "mirai-v3" });
+    const paths = result.issues.map((issue) => issue.path);
+    expect(paths).toContain("codes.__proto__");
+    expect(paths).toContain("codes.auth.y.params.constructor");
+    expect(result.warnings).toContain(
+      'duplicate code "auth.x": the first definition is kept, later ones are ignored',
+    );
+    expect(codesOf(result.registry)["auth.x"]).toMatchObject({ status: 400, title: "first" });
+  });
+});

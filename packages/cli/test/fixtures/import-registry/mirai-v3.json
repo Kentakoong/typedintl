@@ -1,0 +1,139 @@
+{
+  "version": 3,
+  "domains": [
+    { "id": "internal" },
+    { "id": "auth" },
+    { "id": "checkout" },
+    { "id": "media" },
+    { "id": "client" },
+    { "id": "course" }
+  ],
+  "enums": {
+    "publish_step": ["title", "price", "chapters"],
+    "chapter_missing": ["video", "quiz"]
+  },
+  "codes": [
+    {
+      "code": "internal.unexpected",
+      "origin": "server",
+      "status": 500,
+      "title": "Unexpected error",
+      "params": {},
+      "retryable": true,
+      "safeDetails": false,
+      "surface": "toast",
+      "since": "2026-09",
+      "legacyNumericCodes": [1000, 11000],
+      "deprecated": null
+    },
+    {
+      "code": "auth.otp.expired",
+      "origin": "auth",
+      "status": 422,
+      "title": "Code expired",
+      "params": {
+        "expiredAt": { "type": "datetime" },
+        "resendIn": { "type": "duration_seconds", "optional": true }
+      },
+      "retryable": false,
+      "safeDetails": false,
+      "surface": "field",
+      "since": "2026-10",
+      "legacyNumericCodes": [],
+      "deprecated": null
+    },
+    {
+      "code": "checkout.cart.price_changed",
+      "origin": "server",
+      "status": 409,
+      "title": "Price changed",
+      "params": {
+        "total": { "type": "money" },
+        "currency": { "type": "currency" },
+        "count": { "type": "integer" },
+        "ratio": { "type": "number", "optional": true },
+        "gift": { "type": "boolean", "optional": true },
+        "on": { "type": "date", "optional": true },
+        "label": { "type": "string", "optional": true }
+      },
+      "retryable": false,
+      "safeDetails": true,
+      "surface": "checkout",
+      "since": "2026-09",
+      "legacyNumericCodes": [7001],
+      "deprecated": null,
+      "detail": "Total is now {total}."
+    },
+    {
+      "code": "media.upload.too_large",
+      "origin": "server",
+      "status": 413,
+      "title": "File too large",
+      "params": { "maxBytes": { "type": "bytes" } },
+      "retryable": false,
+      "safeDetails": false,
+      "surface": "media",
+      "since": "2026-10",
+      "legacyNumericCodes": [],
+      "deprecated": {
+        "since": "2026-10",
+        "replacedBy": "media.upload.rejected",
+        "reason": "split by cause"
+      }
+    },
+    {
+      "code": "media.upload.rejected",
+      "origin": "server",
+      "status": 422,
+      "title": "Upload rejected",
+      "params": {},
+      "retryable": false,
+      "safeDetails": false,
+      "surface": "media",
+      "since": "2026-10",
+      "legacyNumericCodes": [],
+      "deprecated": null
+    },
+    {
+      "code": "course.publish.missing_steps",
+      "origin": "server",
+      "status": 422,
+      "title": "Missing steps",
+      "params": {
+        "missing": { "type": "list", "of": { "type": "enum", "enum": "publish_step" } },
+        "chapters": {
+          "type": "list",
+          "optional": true,
+          "of": {
+            "type": "object",
+            "fields": {
+              "id": { "type": "string" },
+              "missing": { "type": "enum", "enum": "chapter_missing" }
+            }
+          }
+        }
+      },
+      "retryable": false,
+      "safeDetails": false,
+      "surface": "form",
+      "since": "2026-09",
+      "legacyNumericCodes": [6132],
+      "deprecated": null,
+      "detail": "Missing steps: {missing}."
+    },
+    {
+      "code": "client.popup_blocked",
+      "origin": "client",
+      "status": 0,
+      "title": "Popup blocked",
+      "params": {},
+      "retryable": true,
+      "safeDetails": false,
+      "surface": "screen",
+      "since": "2026-10",
+      "legacyNumericCodes": [],
+      "deprecated": null
+    }
+  ],
+  "retired": ["auth.locked", "checkout.cart.stale"]
+}
