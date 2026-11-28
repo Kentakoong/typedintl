@@ -7,7 +7,14 @@ const LEADING_DOT_SLASH_RE = /^\.\//u;
 const LEADING_SLASHES_RE = /^\/+/u;
 const BRACE_GROUP_RE = /\{([^{}]+)\}/u;
 
-function normalizePosixPath(rawPath: string): string {
+/**
+ * A path or glob as the glob matcher reads it: POSIX separators, relative to the root, without a
+ * leading `./` or `/` (`"/locales/*.json"` and `"./locales/*.json"` both mean `locales/*.json`).
+ *
+ * @param rawPath - Path or glob.
+ * @returns The normalized path.
+ */
+export function normalizePosixPath(rawPath: string): string {
   return rawPath
     .replaceAll("\\", "/")
     .replace(LEADING_DOT_SLASH_RE, "")
@@ -326,10 +333,16 @@ export function createDiskSourceProvider(
       realRoot ??= realpath(root).catch(() => root);
       const resolvedRoot = await realRoot;
       const out: string[] = [];
-      const ctx: WalkContext = { root, realRoot: resolvedRoot, out, onWarning: options.onWarning };
+      const warnings: string[] = [];
+      const onWarning = (message: string): void => {
+        warnings.push(message);
+      };
+      const ctx: WalkContext = { root, realRoot: resolvedRoot, out, onWarning };
       const start = path.join(root, dir);
       const realStart = await realpath(start).catch(() => start);
       await walkDisk(ctx, start, realStart, []);
+      // Subdirectories are walked concurrently: report warnings in a stable order.
+      for (const warning of warnings.toSorted()) options.onWarning?.(warning);
       return out;
     })();
     walkCache.set(dir, walked);
