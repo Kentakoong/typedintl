@@ -1,0 +1,305 @@
+import { isObj } from "@typedintl/shared";
+import {
+  toRegistryJson,
+  validateRegistry,
+  type RegistryIssue,
+  type RegistryJson,
+} from "typedintl/errors";
+
+/** Input formats of `typedintl import-registry`. */
+export type ImportRegistryFormat = "mirai-v3" | "typedintl";
+
+/** Options for {@link importRegistry}. */
+export interface ImportRegistryOptions {
+  /** Input format. */
+  readonly from: ImportRegistryFormat;
+  /** Contract `name` (mirai-v3 files have none). @default input `name`, else `"mirai"` */
+  readonly name?: string | undefined;
+  /** Contract `version` (mirai-v3 `version` is the schema version). @default `"1.0.0"` */
+  readonly version?: string | undefined;
+}
+
+/** Result of {@link importRegistry}. */
+export interface ImportRegistryResult {
+  /** Canonical `typedintl/errors-registry@1` projection of the imported registry. */
+  readonly registry: RegistryJson;
+  /** Validation issues of the result; nothing should be written when there are any. */
+  readonly issues: readonly RegistryIssue[];
+  /** Fields that were mapped lossily or dropped. */
+  readonly warnings: readonly string[];
+  /** Number of codes read from the input. */
+  readonly codes: number;
+}
+
+type Json = Record<string, unknown>;
+
+const DEFAULT_SURFACES = ["toast", "field", "form", "screen"];
+const PARAM_TYPES = new Set([
+  "integer",
+  "number",
+  "string",
+  "boolean",
+  "enum",
+  "list",
+  "object",
+  "datetime",
+  "date",
+  "duration_seconds",
+  "money",
+  "bytes",
+  "currency",
+]);
+/** mirai-v3 code fields with a direct typedintl equivalent. */
+const KNOWN_CODE_FIELDS = new Set([
+  "code",
+  "origin",
+  "status",
+  "title",
+  "description",
+  "params",
+  "retryable",
+  "safeDetails",
+  "surface",
+  "since",
+  "legacyNumericCodes",
+  "deprecated",
+  "detail",
+  "visibility",
+]);
+
+/** Per-code mirai fields with no typedintl equivalent, kept in `extensions["x-mirai"]`. */
+type Extensions = Readonly<
+  Record<"origin" | "status" | "legacyNumericCodes" | "detail" | "fields", Record<string, unknown>>
+>;
+
+interface MapContext {
+  readonly warnings: string[];
+  readonly ext: Extensions;
+  readonly surfaces: string[];
+}
+
+function pick(source: Json, keys: readonly string[]): Json {
+  const out: Json = {};
+  for (const key of keys)
+    if (source[key] !== undefined && source[key] !== null) out[key] = source[key];
+  return out;
+}
+
+function mapParam(path: string, def: unknown, ctx: MapContext): Json {
+  const param = isObj(def) ? def : {};
+  const type = param["type"];
+  if (typeof type !== "string" || !PARAM_TYPES.has(type)) {
+    ctx.warnings.push(`${path}: unknown param type ${JSON.stringify(type)}, imported as "string"`);
+    return { type: "string", ...(param["optional"] === true ? { optional: true } : {}) };
+  }
+  const out: Json = { type };
+  if (param["optional"] === true) out["optional"] = true;
+  if (typeof param["enum"] === "string") out["enum"] = param["enum"];
+  if (typeof param["description"] === "string") out["description"] = param["description"];
+  if (param["of"] !== undefined) out["of"] = mapParam(`${path}.of`, param["of"], ctx);
+  if (isObj(param["fields"])) {
+    out["fields"] = Object.fromEntries(
+      Object.entries(param["fields"]).map(([name, field]) => [
+        name,
+        mapParam(`${path}.fields.${name}`, field, ctx),
+      ]),
+    );
+  }
+  return out;
+}
+
+/** `origin`: `auth` (and anything unknown) becomes `server`, the original kept in `x-mirai.origin`. */
+function mapOrigin(code: string, raw: unknown, ctx: MapContext): string | undefined {
+  if (raw === undefined || raw === "server" || raw === "client" || raw === "both") {
+    return typeof raw === "string" ? raw : undefined;
+  }
+  ctx.ext.origin[code] = typeof raw === "string" ? raw : JSON.stringify(raw);
+  if (raw !== "auth")
+    ctx.warnings.push(
+      `codes.${code}.origin: unknown origin ${JSON.stringify(raw)}, imported as "server"`,
+    );
+  return "server";
+}
+
+/** `status`: mirai writes `0` for client codes (no HTTP status). */
+function mapStatus(
+  code: string,
+  raw: unknown,
+  origin: string | undefined,
+  ctx: MapContext,
+): number | undefined {
+  if (typeof raw !== "number" || raw === 0) {
+    if (raw !== undefined && raw !== 0) ctx.ext.status[code] = Number(raw);
+    if (origin !== "client")
+      ctx.warnings.push(`codes.${code}.status: ${JSON.stringify(raw)} is not an HTTP status`);
+    return undefined;
+  }
+  return raw;
+}
+
+function mapExtras(code: string, def: Json, ctx: MapContext): void {
+  if (Array.isArray(def["legacyNumericCodes"]) && def["legacyNumericCodes"].length > 0) {
+    ctx.ext.legacyNumericCodes[code] = def["legacyNumericCodes"];
+  }
+  if (def["detail"] !== undefined && def["detail"] !== null) ctx.ext.detail[code] = def["detail"];
+  const unknown = Object.keys(def).filter((key) => !KNOWN_CODE_FIELDS.has(key));
+  if (unknown.length > 0) {
+    ctx.ext.fields[code] = pick(def, unknown);
+    ctx.warnings.push(
+      `codes.${code}: kept unknown fields ${unknown.join(", ")} in extensions["x-mirai"].fields`,
+    );
+  }
+}
+
+function mapCode(code: string, def: Json, ctx: MapContext): Json {
+  const origin = mapOrigin(code, def["origin"], ctx);
+  const surface = def["surface"];
+  if (typeof surface === "string" && !ctx.surfaces.includes(surface)) ctx.surfaces.push(surface);
+  const params = isObj(def["params"]) ? def["params"] : {};
+  const out: Json = {
+    ...pick(def, ["title", "description", "surface", "retryable", "safeDetails", "visibility"]),
+    origin,
+    status: mapStatus(code, def["status"], origin, ctx),
+    since:
+      typeof def["since"] === "string" || typeof def["since"] === "number"
+        ? String(def["since"])
+        : undefined,
+    params: Object.fromEntries(
+      Object.entries(params).map(([name, param]) => [
+        name,
+        mapParam(`codes.${code}.params.${name}`, param, ctx),
+      ]),
+    ),
+  };
+  if (isObj(def["deprecated"]))
+    out["deprecated"] = pick(def["deprecated"], ["since", "replacedBy", "reason"]);
+  mapExtras(code, def, ctx);
+  return out;
+}
+
+/** mirai codes as `[code, definition]`: v3 writes a list of `{ code, ... }`; a map is accepted too. */
+function codeEntries(raw: unknown): [string, Json][] {
+  if (Array.isArray(raw)) {
+    return raw
+      .filter((entry): entry is Json => isObj(entry) && typeof entry["code"] === "string")
+      .map((entry) => [String(entry["code"]), entry]);
+  }
+  return Object.entries(isObj(raw) ? raw : {}).filter((entry): entry is [string, Json] =>
+    isObj(entry[1]),
+  );
+}
+
+function mapRetired(raw: unknown): Json[] {
+  return (Array.isArray(raw) ? raw : []).flatMap((entry: unknown): Json[] => {
+    if (typeof entry === "string") return [{ code: entry }];
+    return isObj(entry) && typeof entry["code"] === "string"
+      ? [pick(entry, ["code", "since", "reason"])]
+      : [];
+  });
+}
+
+function mapDomains(raw: unknown): Json[] {
+  return (Array.isArray(raw) ? raw : []).flatMap((entry: unknown): Json[] => {
+    if (typeof entry === "string") return [{ id: entry }];
+    return isObj(entry) && typeof entry["id"] === "string"
+      ? [pick(entry, ["id", "owner", "description"])]
+      : [];
+  });
+}
+
+function miraiExtensions(input: Json, ext: Extensions): Json {
+  const out: Json = { schemaVersion: input["version"] };
+  for (const [key, value] of Object.entries(ext)) {
+    if (Object.keys(value).length > 0) out[key] = value;
+  }
+  const extensions: Json = isObj(input["extensions"]) ? input["extensions"] : {};
+  return { ...extensions, "x-mirai": out };
+}
+
+/**
+ * Map a mirai schema v3 `registry.public.json` to a `typedintl/errors-registry@1` registry.
+ *
+ * - codes (a list of `{ code, ... }`), status, surface, retryable, safeDetails, title, since
+ *   (kept as written, e.g. `"2026-10"`), deprecated, params and their types map 1:1;
+ * - surfaces mirai adds (`checkout`, `media`) are declared in `surfaces`;
+ * - `origin: "auth"` becomes `server`; client codes lose their `status: 0`;
+ * - `legacyNumericCodes`, `detail`, original origins and unknown fields go to
+ *   `extensions["x-mirai"]`, keyed by code; retired codes (strings) become `{ code }`.
+ *
+ * @param input - The parsed mirai registry.
+ * @param options - Contract name and version.
+ * @returns The canonical registry, its validation issues and the lossy mappings.
+ */
+export function importMiraiV3(
+  input: unknown,
+  options: Omit<ImportRegistryOptions, "from"> = {},
+): ImportRegistryResult {
+  if (!isObj(input) || input["version"] !== 3) {
+    throw new Error('Expected a mirai registry with schema "version": 3.');
+  }
+  const ctx: MapContext = {
+    warnings: [],
+    ext: { origin: {}, status: {}, legacyNumericCodes: {}, detail: {}, fields: {} },
+    surfaces: Array.isArray(input["surfaces"])
+      ? input["surfaces"].map(String)
+      : [...DEFAULT_SURFACES],
+  };
+  const entries = codeEntries(input["codes"]);
+  // A Map (then Object.fromEntries): a "__proto__" code stays a key, so validation reports it.
+  const byCode = new Map<string, Json>();
+  for (const [code, def] of entries) {
+    if (byCode.has(code)) {
+      ctx.warnings.push(
+        `duplicate code "${code}": the first definition is kept, later ones are ignored`,
+      );
+      continue;
+    }
+    byCode.set(code, mapCode(code, def, ctx));
+  }
+  const codes = Object.fromEntries(byCode);
+  if (options.version === undefined && typeof input["contractVersion"] !== "string") {
+    ctx.warnings.push('mirai-v3 has no contract version: using "1.0.0" (pass --contract-version)');
+  }
+  const registry = toRegistryJson({
+    name: options.name ?? (typeof input["name"] === "string" ? input["name"] : "mirai"),
+    version:
+      options.version ??
+      (typeof input["contractVersion"] === "string" ? input["contractVersion"] : "1.0.0"),
+    typeBase: typeof input["typeBase"] === "string" ? input["typeBase"] : undefined,
+    surfaces: ctx.surfaces,
+    domains: mapDomains(input["domains"]),
+    enums: isObj(input["enums"]) ? input["enums"] : {},
+    codes,
+    retired: mapRetired(input["retired"]),
+    extensions: miraiExtensions(input, ctx.ext),
+  });
+  return {
+    registry,
+    issues: validateRegistry(registry),
+    warnings: ctx.warnings,
+    codes: entries.length,
+  };
+}
+
+/**
+ * Convert a registry from another format (`mirai-v3`), or normalize a typedintl registry
+ * (`typedintl`), to the canonical `typedintl/errors-registry@1` projection.
+ *
+ * @param input - The parsed registry.
+ * @param options - Input format, contract name and version.
+ * @returns The canonical registry, its issues and warnings.
+ */
+export function importRegistry(
+  input: unknown,
+  options: ImportRegistryOptions,
+): ImportRegistryResult {
+  if (options.from === "mirai-v3") return importMiraiV3(input, options);
+  const source = isObj(input) ? input : {};
+  const registry = toRegistryJson({
+    ...source,
+    ...(options.name === undefined ? {} : { name: options.name }),
+    ...(options.version === undefined ? {} : { version: options.version }),
+  });
+  const codes = isObj(registry["codes"]) ? Object.keys(registry["codes"]).length : 0;
+  return { registry, issues: validateRegistry(registry), warnings: [], codes };
+}

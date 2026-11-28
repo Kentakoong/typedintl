@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, symlink } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
@@ -446,7 +446,7 @@ describe("disk source provider listing", () => {
         await disk.writeFile("packages/ui/Button.tsx", "x");
         await disk.writeFile("src/real.ts", "x");
         await mkdir(path.join(outside, "lib"), { recursive: true });
-        await disk.writeFile(path.join(outside, "lib", "secret.ts"), "x");
+        await writeFile(path.join(outside, "lib", "secret.ts"), "x");
         await symlink(path.join(dir, "packages/ui"), path.join(dir, "src/ui"), "dir");
         await symlink(path.join(dir, "src/real.ts"), path.join(dir, "src/alias.ts"), "file");
         await symlink(path.join(outside, "lib"), path.join(dir, "src/external"), "dir");
