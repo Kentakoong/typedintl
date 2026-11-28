@@ -236,7 +236,8 @@ export async function pullContract(
     await resolveFrom(sources, options, lockFile),
     options,
   );
-  const issues = validateRegistry(toRegistryJson(loaded.raw));
+  const json = toRegistryJson(loaded.raw);
+  const issues = validateRegistry(json);
   if (issues.length > 0) return { issues, lock: undefined, codes: 0, written: [] };
   // Generate everything in memory first, then refuse before writing anything when any output
   // (registry, lock, generated and runtime files) is a symlink or resolves outside the workspace.
@@ -261,7 +262,6 @@ export async function pullContract(
     await sources.writeFile(file, content);
     generated[file] = fileHash(content);
   }
-  const json = toRegistryJson(loaded.raw);
   const lock: ContractLock = {
     source: loaded.spec,
     name: typeof json["name"] === "string" ? json["name"] : "",
@@ -402,7 +402,11 @@ async function againstSource(
 
 async function checkAgainst(
   sources: SourceProvider,
-  compared: { readonly vendored: unknown; readonly lock: ContractLock },
+  compared: {
+    readonly vendored: unknown;
+    readonly vendoredHash: string;
+    readonly lock: ContractLock;
+  },
   options: ContractCheckOptions & { readonly out: string },
   report: (finding: ContractFinding) => void,
 ): Promise<Pick<ContractCheckResult, "diff" | "against">> {
@@ -412,7 +416,7 @@ async function checkAgainst(
   const { vendored } = compared;
   const diff = diffRegistries(vendored, source.raw);
   // Drift is a different registryHash; documentation-only differences are informational.
-  if (registryHash(source.raw) === registryHash(vendored)) {
+  if (registryHash(source.raw) === compared.vendoredHash) {
     return { diff: diff.changes.length > 0 ? diff : undefined, against };
   }
   report({
@@ -474,7 +478,9 @@ export async function checkContract(
     });
     return { findings, diff: undefined };
   }
-  for (const issue of validateRegistry(toRegistryJson(vendored))) {
+  // Canonicalized and hashed once: a large registry costs milliseconds per pass.
+  const json = toRegistryJson(vendored);
+  for (const issue of validateRegistry(json)) {
     report({
       rule: "contract-registry-invalid",
       file: out,
@@ -482,8 +488,8 @@ export async function checkContract(
     });
   }
   if (findings.length > 0) return { findings, diff: undefined };
-  const json = toRegistryJson(vendored);
-  if (registryHash(vendored) !== lock.sha256) {
+  const vendoredHash = registryHash(vendored);
+  if (vendoredHash !== lock.sha256) {
     report({
       rule: "contract-hash-mismatch",
       file: out,
@@ -498,7 +504,12 @@ export async function checkContract(
     });
   }
   await checkGenerated(sources, { lock, lockFile, registryFile: out, registryText }, report);
-  const compared = await checkAgainst(sources, { vendored, lock }, { ...options, out }, report);
+  const compared = await checkAgainst(
+    sources,
+    { vendored, vendoredHash, lock },
+    { ...options, out },
+    report,
+  );
   return { findings, ...compared };
 }
 

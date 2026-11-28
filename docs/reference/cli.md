@@ -23,6 +23,8 @@ pnpm exec typedintl check
 
 Global flags: `-v, --version`, `-h, --help` and `--allow-outside-root` (see [Trust and the project root](#trust-and-the-project-root)). Every command also accepts `-h, --help`.
 
+`oxc-parser` hands each AST over through raw transfer where the platform supports it, which reserves about 6 GiB of virtual memory per thread. On hosts that refuse that (strict memory overcommit, low `ulimit -v`), the first failing parse is retried without raw transfer and the rest of the process does without it. Set `TYPEDINTL_NO_RAW_TRANSFER=1` to never try it; this applies to the CLI and to the build plugins.
+
 ## Exit codes
 
 | Code | Meaning                                                                                                                                                                                                                                                                                                                                                                                                             |
@@ -194,7 +196,7 @@ The config and the registry must resolve, through symlinks, inside the workspace
 typedintl compile [--out <file>] [--check] [options]
 ```
 
-Parses every ICU message in the configured catalogs (all locales, same `catalogs` config as `check`) once and writes a module exporting `compiled`, the map from template to the evaluator's IR. Pass it to `createICURuntimeSyntax` from `typedintl/syntax/icu/runtime`, which formats without the ICU parser (about 8.4 KB gzip smaller). See [Precompiling ICU messages](../guides/message-syntax.md#precompiling-icu-messages).
+Parses every ICU message in the configured catalogs (all locales, same `catalogs` config as `check`) once and writes a module exporting `compiled`, the map from template to the evaluator's IR. Pass it to `createICURuntimeSyntax` from `typedintl/syntax/icu/runtime`, which formats without the ICU parser (about 8.2 KB gzip smaller). See [Precompiling ICU messages](../guides/message-syntax.md#precompiling-icu-messages).
 
 | Option                | Default                                                 | Description                                                                             |
 | --------------------- | ------------------------------------------------------- | --------------------------------------------------------------------------------------- |
@@ -231,7 +233,7 @@ Verified with Next 15.5 and 16.4 (`next build` with webpack and with Turbopack) 
 | Next (webpack)   | `module.rules` pre-loader `@typedintl/cli/next/loader`, server and client; JSON catalogs through the same loader with `type: "javascript/auto"`                                                      | `resolve.alias["typedintl/syntax/icu$"]` (every importer); `exclude`d importers are rewritten to import the real parser                |
 | Next (Turbopack) | Next 16: `turbopack.rules["*"]` with `condition: { all: [{ not: "foreign" }, ...] }`, and `rules["*.json"]` with `as: "*.js"`. Next 15 (no `condition`): one rule per catalog glob, keyed `./<glob>` | `turbopack.resolveAlias["typedintl/syntax/icu"]` (every importer); `exclude`d importers as with webpack                                |
 
-The plugins compile with the app's own `typedintl` (resolved from `root`), so the IR always matches the runtime that reads it; a `typedintl` without precompiled-ICU support fails the build with a clear message. An invalid ICU message fails the module with `Invalid ICU message at <file>:<line>:<column>` (the Vite dev overlay shows it). A catalog that cannot be read statically produces a warning and keeps the parser for that module only. Catalogs above `root` (`../` globs) are precompiled while they stay inside the workspace root (the nearest `pnpm-workspace.yaml`, `package.json` with `workspaces`, or `.git`); if a catalog the globs list cannot be precompiled (outside the workspace, or not a `.ts`/`.js`/`.json` module), the plugins warn and turn precompilation off, so its messages still format. `index` barrels matching the `catalogs` globs are precompiled too.
+The plugins compile with the app's own `typedintl` (resolved from `root`), so the IR always matches the runtime that reads it; a `typedintl` without precompiled-ICU support fails the build with a clear message. An invalid ICU message fails the module with `Invalid ICU message at <file>:<line>:<column>` (the Vite dev overlay shows it). A catalog that cannot be read statically produces a warning and keeps the parser for that module only; one that does not parse produces a warning too (its messages are not precompiled). Catalogs above `root` (`../` globs) are precompiled while they stay inside the workspace root (the nearest `pnpm-workspace.yaml`, `package.json` with `workspaces`, or `.git`); if a catalog the globs list cannot be precompiled (outside the workspace, or not a `.ts`/`.js`/`.json` module), the plugins warn and turn precompilation off, so its messages still format. `index` barrels matching the `catalogs` globs are precompiled too.
 
 Under Vitest (`VITEST` set, or Vite's `mode` is `test`), the Vite plugin still precompiles catalogs but does not alias `typedintl/syntax/icu`, so unit tests that format inline messages (`createTestIntl`) keep the parser. Pass `precompile: true` to alias there too.
 

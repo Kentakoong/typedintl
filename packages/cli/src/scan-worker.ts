@@ -29,17 +29,28 @@ export interface ScanBatchOptions extends ScanOptions {
 
 interface WorkerResponse {
   readonly id: number;
-  readonly result?: FileScanResult;
+  readonly results?: readonly FileScanResult[];
   readonly error?: string;
 }
 
 const WORKER_THRESHOLD = 500;
 const MAX_DEFAULT_WORKERS = 8;
+/**
+ * Young-generation cap per scan worker. V8 sizes it from physical memory, which across eight
+ * threads of short-lived ASTs cost ~250 MB of peak RSS for no measurable speed-up.
+ */
+const WORKER_YOUNG_GENERATION_MB = 16;
+/** Files per worker message: enough to amortise the round trip, small enough to balance load. */
+const MAX_BATCH_SIZE = 16;
 
 /** Maximum number of files read from disk at the same time. */
 export const FILE_READ_CONCURRENCY = 64;
 
-/** Map `items` through `task` with at most `limit` tasks in flight, preserving order. */
+/**
+ * Map `items` through `task` with at most `limit` tasks in flight, preserving order. On failure no
+ * new task starts, and once the tasks in flight settle it rejects with the error of the first
+ * failing item in input order (not the first to fail in time), so errors are deterministic.
+ */
 export async function mapWithConcurrency<Item, Result>(
   items: readonly Item[],
   limit: number,
@@ -47,16 +58,27 @@ export async function mapWithConcurrency<Item, Result>(
 ): Promise<Result[]> {
   const results = Array.from<Result>({ length: items.length });
   let nextIndex = 0;
+  // Index of the first failing item so far (in input order), and its error.
+  let failedAt = Number.POSITIVE_INFINITY;
+  let failure: unknown;
   const runLane = async (): Promise<void> => {
-    while (nextIndex < items.length) {
+    while (failedAt === Number.POSITIVE_INFINITY && nextIndex < items.length) {
       const index = nextIndex++;
       const item = items[index];
       if (item === undefined) continue;
-      // oxlint-disable-next-line eslint/no-await-in-loop -- sequential per lane bounds concurrency
-      results[index] = await task(item);
+      try {
+        // oxlint-disable-next-line eslint/no-await-in-loop -- sequential per lane bounds concurrency
+        results[index] = await task(item);
+      } catch (error) {
+        if (index < failedAt) {
+          failedAt = index;
+          failure = error;
+        }
+      }
     }
   };
   await Promise.all(Array.from({ length: Math.min(limit, items.length) }, runLane));
+  if (failedAt !== Number.POSITIVE_INFINITY) throw failure;
   return results;
 }
 
@@ -65,16 +87,37 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { parentPort, workerData } from "node:worker_threads";
 const mod = await import(workerData.moduleUrl);
-parentPort.on("message", (task) => {
+parentPort.on("message", (batch) => {
   try {
-    const content = task.content ?? readFileSync(path.resolve(workerData.root, task.file), "utf8");
-    const result = mod.scanSourceFile(task.file, content, workerData.options);
-    parentPort.postMessage({ id: task.id, result });
+    const results = batch.tasks.map((task) => {
+      const content = task.content ?? readFileSync(path.resolve(workerData.root, task.file), "utf8");
+      return mod.scanSourceFile(task.file, content, workerData.options);
+    });
+    parentPort.postMessage({ id: batch.id, results });
   } catch (err) {
-    parentPort.postMessage({ id: task.id, error: err instanceof Error ? err.message : String(err) });
+    parentPort.postMessage({ id: batch.id, error: err instanceof Error ? err.message : String(err) });
   }
 });
 `;
+
+/**
+ * The module scan workers import: the build's small `scanner` entry rather than the whole CLI
+ * index, which would load every command into every thread (`scanner.ts` when run from source).
+ */
+function scannerModuleUrl(): string {
+  return import.meta.url.endsWith(".ts")
+    ? new URL("./scanner.ts", import.meta.url).href
+    : new URL("./scanner.js", import.meta.url).href;
+}
+
+/** `items` split into consecutive batches of at most `size`. */
+function toBatches(items: readonly ScanItem[], size: number): ScanItem[][] {
+  const batches: ScanItem[][] = [];
+  for (let start = 0; start < items.length; start += size) {
+    batches.push(items.slice(start, start + size));
+  }
+  return batches;
+}
 
 async function runWorkerPool(
   items: readonly ScanItem[],
@@ -82,21 +125,20 @@ async function runWorkerPool(
   root: string | undefined,
   workerCount: number,
 ): Promise<FileScanResult[]> {
-  const moduleUrl = import.meta.url.endsWith(".ts")
-    ? new URL("./scanner.ts", import.meta.url).href
-    : new URL("./index.js", import.meta.url).href;
-
   const poolSize = Math.min(workerCount, items.length);
+  const batchSize = Math.min(MAX_BATCH_SIZE, Math.ceil(items.length / (poolSize * 4)));
+  const batches = toBatches(items, batchSize);
   const results = Array.from<FileScanResult>({ length: items.length });
   const workers: Worker[] = [];
   const state = { nextIndex: 0, completed: 0, settled: false };
   const dispatchNext = (worker: Worker): void => {
     if (state.settled) return;
     const index = state.nextIndex++;
-    const item = items[index];
-    if (!item) return;
+    const batch = batches[index];
+    if (!batch) return;
+    const tasks = batch.map((item) => ({ file: item.file, content: item.content }));
     // oxlint-disable-next-line unicorn/require-post-message-target-origin -- worker_threads API, not window
-    worker.postMessage({ id: index, file: item.file, content: item.content });
+    worker.postMessage({ id: index, tasks });
   };
 
   try {
@@ -113,11 +155,12 @@ async function runWorkerPool(
             fail(new Error(response.error));
             return;
           }
-          if (response.result) {
-            results[response.id] = response.result;
+          const start = response.id * batchSize;
+          for (const [offset, result] of (response.results ?? []).entries()) {
+            results[start + offset] = result;
           }
           state.completed++;
-          if (state.completed === items.length) {
+          if (state.completed === batches.length) {
             state.settled = true;
             resolve();
           } else {
@@ -129,13 +172,21 @@ async function runWorkerPool(
         worker.on("exit", (code) => {
           fail(new Error(`Scan worker exited with code ${code} before finishing`));
         });
+        // Two batches in flight per worker: it keeps scanning while the main thread is busy.
+        dispatchNext(worker);
         dispatchNext(worker);
       };
 
+      const workerData = {
+        moduleUrl: scannerModuleUrl(),
+        options: workerScanOptions(options),
+        root,
+      };
       for (let workerIndex = 0; workerIndex < poolSize; workerIndex++) {
         const worker = new Worker(WORKER_BOOTSTRAP, {
           eval: true,
-          workerData: { moduleUrl, options: workerScanOptions(options), root },
+          workerData,
+          resourceLimits: { maxYoungGenerationSizeMb: WORKER_YOUNG_GENERATION_MB },
         });
         workers.push(worker);
         attachWorker(worker);

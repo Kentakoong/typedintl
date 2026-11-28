@@ -28,8 +28,10 @@ function isJsonWhitespace(code: number | undefined): boolean {
 
 export function buildLineStarts(source: string): number[] {
   const starts = [0];
-  for (let i = 0; i < source.length; i++) {
-    if (source.codePointAt(i) === 10) starts.push(i + 1);
+  let newline = source.indexOf("\n");
+  while (newline !== -1) {
+    starts.push(newline + 1);
+    newline = source.indexOf("\n", newline + 1);
   }
   return starts;
 }
@@ -91,20 +93,27 @@ function readEscape(cur: JsonCursor): string {
   }
 }
 
+const QUOTE = 0x22;
+const BACKSLASH = 0x5c;
+
+/** Read a string; runs without escapes are copied with one `slice`, not char by char. */
 function parseStr(cur: JsonCursor): string {
+  const { source } = cur;
   cur.pos++; // skip '"'
   let out = "";
-  while (cur.pos < cur.source.length) {
-    const ch = cur.source[cur.pos] ?? "";
-    if (ch === '"') {
+  let runStart = cur.pos;
+  while (cur.pos < source.length) {
+    const code = source.codePointAt(cur.pos);
+    if (code === QUOTE) {
+      out += source.slice(runStart, cur.pos);
       cur.pos++;
       return out;
     }
-    if (ch === "\\") {
+    if (code === BACKSLASH) {
+      out += source.slice(runStart, cur.pos);
       cur.pos++;
       out += readEscape(cur);
-    } else {
-      out += ch;
+      runStart = cur.pos + 1;
     }
     cur.pos++;
   }

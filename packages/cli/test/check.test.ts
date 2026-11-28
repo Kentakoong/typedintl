@@ -203,6 +203,20 @@ describe("checkProject (9-point stateless validator)", () => {
     expect(pluralErr.severity).toBe("warning");
   });
 
+  it("5/7. a template shared by keys and locales is parsed once but reported at every site", async () => {
+    const plural = "{count, plural, one {# x} other {# xs}}";
+    const sources = createMemorySourceProvider({
+      "locales/en.json": JSON.stringify({ a: "{broken", b: "{broken", c: plural }),
+      "locales/ru.json": JSON.stringify({ a: "{broken", b: "{broken", c: plural }),
+      "src/app.ts": `t("a"); t("b"); t("c", { count: 1 });`,
+    });
+    const result = await checkProject(sources, { workers: false });
+    const sites = (rule: string): string[] =>
+      result.diagnostics.filter((d) => d.rule === rule).map((d) => `${d.locale}:${d.key}`);
+    expect(sites("icu-syntax")).toEqual(["en:a", "en:b", "ru:a", "ru:b"]);
+    expect(sites("plural-completeness")).toEqual(["ru:c"]);
+  });
+
   it("7. plural-completeness: missing CLDR `many` is a warning, missing `other` an error", async () => {
     const sources = createMemorySourceProvider({
       "locales/en.json": JSON.stringify({ items_one: "{{count}} item", items_other: "items" }),

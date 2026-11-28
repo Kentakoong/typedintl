@@ -38,9 +38,11 @@ function recordObjectContainer(
 ): void {
   if (prefix.length === 0) return;
   target.containers.add(prefix);
-  if (entries.size > 0 && [...entries.values()].every((child) => child.kind === "string")) {
-    target.mapPaths.add(prefix);
+  if (entries.size === 0) return;
+  for (const child of entries.values()) {
+    if (child.kind !== "string") return;
   }
+  target.mapPaths.add(prefix);
 }
 
 /** Flatten a parsed catalog tree into dotted-key leaves and container metadata. */

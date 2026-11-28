@@ -1,8 +1,10 @@
 import { ICUSyntaxError, parseICU, type IRPart } from "typedintl/syntax/icu";
 import {
+  listCatalogFiles,
   loadCatalogs,
   type CatalogLeaf,
   type CatalogLoadError,
+  type LoadedCatalogs,
   type LocaleCatalog,
 } from "./catalog.js";
 import { getRuleSeverity, parseCliConfig, type CliConfig, type CliConfigInput } from "./config.js";
@@ -198,11 +200,16 @@ type Emit = (
   diagnostic: Omit<Diagnostic, "rule" | "severity">,
 ) => void;
 
+/** One parse of an ICU template: its metadata, or the syntax error reason. */
+type IcuOutcome = { readonly meta: ParsedMessageMeta } | { readonly reason: string };
+
 interface CheckContext {
   readonly config: CliConfig;
   readonly catalogs: ReadonlyMap<string, LocaleCatalog>;
   readonly locales: readonly string[];
   readonly emit: Emit;
+  /** ICU outcomes by template text, so a message repeated across keys or locales parses once. */
+  readonly icuCache: Map<string, IcuOutcome>;
 }
 
 interface MessageSite {
@@ -422,12 +429,21 @@ function reportMissingBaseCatalog(ctx: CheckContext, allRefs: readonly Extracted
   }
 }
 
+/** CLDR categories by `type:locale`: building an `Intl.PluralRules` per plural node is costly. */
+const pluralCategoryCache = new Map<string, readonly string[]>();
+
 function requiredPluralCategories(locale: string, type: "ordinal" | "cardinal"): readonly string[] {
+  const cacheKey = `${type}:${locale}`;
+  const cached = pluralCategoryCache.get(cacheKey);
+  if (cached !== undefined) return cached;
+  let categories: readonly string[];
   try {
-    return new Intl.PluralRules(locale, { type }).resolvedOptions().pluralCategories;
+    categories = new Intl.PluralRules(locale, { type }).resolvedOptions().pluralCategories;
   } catch {
-    return ["other"];
+    categories = ["other"];
   }
+  pluralCategoryCache.set(cacheKey, categories);
+  return categories;
 }
 
 /**
@@ -452,36 +468,46 @@ function checkIcuPlural(ctx: CheckContext, site: MessageSite, plural: PluralNode
   });
 }
 
+/** Parse an ICU template into the metadata the rules read (pure, so outcomes are cacheable). */
+function parseIcuOutcome(value: string): IcuOutcome {
+  let parsed: ReturnType<typeof parseICU>;
+  try {
+    parsed = parseICU(value);
+  } catch (error) {
+    return { reason: icuErrorReason(error) };
+  }
+  const pluralCases: PluralNode[] = [];
+  collectPluralNodes(parsed.ir.parts, pluralCases);
+  const args: IcuArgUsage[] = [];
+  collectArgs(parsed.ir.parts, args);
+  return {
+    meta: { params: new Set(parsed.params), args, tags: new Set(parsed.tags), pluralCases },
+  };
+}
+
 /** Check 5 (ICU syntax) and Check 7 for one ICU message; records its metadata for parity. */
 function analyzeIcuLeaf(
   ctx: CheckContext,
   site: MessageSite,
   localeMeta: Map<string, ParsedMessageMeta>,
 ): void {
-  let parsed: ReturnType<typeof parseICU>;
-  try {
-    parsed = parseICU(site.leaf.value);
-  } catch (error) {
-    const reason = icuErrorReason(error);
+  const { value } = site.leaf;
+  let outcome = ctx.icuCache.get(value);
+  if (outcome === undefined) {
+    outcome = parseIcuOutcome(value);
+    ctx.icuCache.set(value, outcome);
+  }
+  if ("reason" in outcome) {
     ctx.emit("icu-syntax", "error", {
       locale: site.locale,
       key: site.key,
       ...positionOf(site.leaf),
-      message: `Invalid ICU syntax in "${site.key}" (${site.locale}): ${reason}`,
+      message: `Invalid ICU syntax in "${site.key}" (${site.locale}): ${outcome.reason}`,
     });
     return;
   }
-  const pluralCases: PluralNode[] = [];
-  collectPluralNodes(parsed.ir.parts, pluralCases);
-  const args: IcuArgUsage[] = [];
-  collectArgs(parsed.ir.parts, args);
-  localeMeta.set(site.key, {
-    params: new Set(parsed.params),
-    args,
-    tags: new Set(parsed.tags),
-    pluralCases,
-  });
-  for (const plural of pluralCases) checkIcuPlural(ctx, site, plural);
+  localeMeta.set(site.key, outcome.meta);
+  for (const plural of outcome.meta.pluralCases) checkIcuPlural(ctx, site, plural);
 }
 
 interface I18nextPluralGroup {
@@ -587,9 +613,15 @@ function checkCallParams(
   baseMeta: ReadonlyMap<string, ParsedMessageMeta>,
   allRefs: readonly ExtractedKeyRef[],
 ): void {
+  // Keys are referenced from many call sites: derive each key's declared params once.
+  const declaredByKey = new Map<string, ReadonlySet<string> | undefined>();
   for (const ref of allRefs) {
     if (ref.kind !== "key" || ref.params === undefined) continue;
-    const declared = declaredParams(baseMeta, ref.key, ctx.config.syntax);
+    let declared = declaredByKey.get(ref.key);
+    if (!declaredByKey.has(ref.key)) {
+      declared = declaredParams(baseMeta, ref.key, ctx.config.syntax);
+      declaredByKey.set(ref.key, declared);
+    }
     if (declared === undefined) continue;
     const provided = new Set(ref.params);
     const at = { file: ref.file, line: ref.line, column: ref.column, key: ref.key };
@@ -677,20 +709,39 @@ function reportInvalidCatalogs(emit: Emit, errors: readonly CatalogLoadError[]):
   }
 }
 
-async function discoverCodeFiles(
+interface ProjectInputs {
+  readonly loaded: LoadedCatalogs;
+  readonly codeFiles: readonly string[];
+  readonly scans: readonly FileScanResult[];
+}
+
+/**
+ * Load catalogs and scan source files at the same time: scan workers run while the main thread
+ * parses catalogs. Files are listed in the same order as a sequential run (catalogs first), and a
+ * catalog failure wins over a scan failure, as it would sequentially.
+ */
+async function loadProjectInputs(
   sources: SourceProvider,
   config: CliConfig,
-  catalogFiles: ReadonlySet<string>,
-  emit: Emit,
-): Promise<string[]> {
+  onDebug: CheckOptions["onDebug"],
+): Promise<ProjectInputs> {
+  const catalogFiles = await listCatalogFiles(sources, config);
   const discovered = await sources.listFiles(config.include, config.exclude);
   const codeFiles = discovered.filter((file) => !catalogFiles.has(file));
-  if (codeFiles.length === 0) {
-    emit("no-files", "warning", {
-      message: `No source files matched include patterns (${config.include.join(", ")}). Nothing was checked for code references.`,
-    });
-  }
-  return codeFiles;
+  const [loaded, scans] = await Promise.allSettled([
+    loadCatalogs(sources, config),
+    scanCode(sources, config, codeFiles, onDebug),
+  ]);
+  if (loaded.status === "rejected") throw loaded.reason;
+  if (scans.status === "rejected") throw scans.reason;
+  return { loaded: loaded.value, codeFiles, scans: scans.value };
+}
+
+function reportNoFiles(emit: Emit, config: CliConfig, codeFiles: readonly string[]): void {
+  if (codeFiles.length > 0) return;
+  emit("no-files", "warning", {
+    message: `No source files matched include patterns (${config.include.join(", ")}). Nothing was checked for code references.`,
+  });
 }
 
 /** The `errors.registry` contract, when configured. */
@@ -741,16 +792,17 @@ export async function checkProject(
   options: CheckOptions = {},
 ): Promise<CheckResult> {
   const config = parseCliConfig(rawConfig ?? {});
-  const { catalogs, catalogFiles, errors: catalogErrors } = await loadCatalogs(sources, config);
+  const { loaded, codeFiles, scans } = await loadProjectInputs(sources, config, options.onDebug);
+  const { catalogs } = loaded;
 
   const diagnostics: Diagnostic[] = [];
   const emit = createEmitter(config, diagnostics);
-  reportInvalidCatalogs(emit, catalogErrors);
+  reportInvalidCatalogs(emit, loaded.errors);
   const locales = Array.from(catalogs.keys()).toSorted();
-  const ctx: CheckContext = { config, catalogs, locales, emit };
+  const ctx: CheckContext = { config, catalogs, locales, emit, icuCache: new Map() };
 
-  const codeFiles = await discoverCodeFiles(sources, config, catalogFiles, emit);
-  const usage = collectUsage(ctx, await scanCode(sources, config, codeFiles, options.onDebug));
+  reportNoFiles(emit, config, codeFiles);
+  const usage = collectUsage(ctx, scans);
   const contract = await loadContract(sources, config, emit);
   // `message(problem)` looks error messages up by code: the error rules own that section.
   if (contract) usage.usedContainers.add(contract.namespace);
