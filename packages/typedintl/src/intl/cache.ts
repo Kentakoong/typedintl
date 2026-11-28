@@ -3,7 +3,7 @@ import { createBoundedCache, DEFAULT_CACHE_SIZE, type BoundedCache } from "@type
 export { createBoundedCache, type BoundedCache };
 
 /** Shared cache used when callers do not pass their own. */
-const pool = createBoundedCache<object>();
+const pool = /*#__PURE__*/ createBoundedCache<object>();
 
 /** Separates the constructor name from the locale/options parts of a cache key; cannot occur in either. */
 const KEY_SEPARATOR = "\0";
