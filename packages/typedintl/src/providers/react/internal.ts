@@ -35,29 +35,27 @@ function isReactNodeList(value: unknown): value is readonly ReactNode[] {
 const renderRichText = (value: unknown): unknown =>
   isReactNodeList(value) ? createElement(Fragment, null, ...value) : value;
 
-type LooseTranslationFn = ((...args: readonly unknown[]) => unknown) & {
-  readonly match: (...args: readonly unknown[]) => unknown;
+type LooseTranslationFn = ((key: unknown, params: unknown) => unknown) & {
+  readonly match: (key: unknown, value: unknown, params: unknown) => unknown;
   readonly scope: (namespace: string) => unknown;
 };
 
 /**
  * Wrap a core translation function so rich-text results (segment arrays) render as a
  * `ReactNode`. Every other member (`list`, `map`, ...) is copied through unchanged, and
- * `scope()` returns a wrapped function too.
+ * `scope()` returns a wrapped function too. The wrappers take the core functions' fixed
+ * arity (rather than `...args`), so a `t()` call allocates no rest array.
  */
 export const toReactTranslationFn = (translate: unknown): ErasedReactTranslationFn => {
   const loose = retypeAtBoundary<LooseTranslationFn>(translate);
   return retypeAtBoundary<ErasedReactTranslationFn>(
-    Object.assign((...args: readonly unknown[]) => renderRichText(loose(...args)), loose, {
-      match: (...args: readonly unknown[]) => renderRichText(loose.match(...args)),
+    Object.assign((key: unknown, params: unknown) => renderRichText(loose(key, params)), loose, {
+      match: (key: unknown, value: unknown, params: unknown) =>
+        renderRichText(loose.match(key, value, params)),
       scope: (namespace: string) => toReactTranslationFn(loose.scope(namespace)),
     }),
   );
 };
-
-/** True outside production builds. Bundlers statically replace `process.env.NODE_ENV`. */
-export const isDevelopment = (): boolean =>
-  typeof process !== "undefined" && process.env.NODE_ENV !== "production";
 
 /**
  * Observe a promise we intentionally do not await (for example `setLocale()` started from an
@@ -67,6 +65,8 @@ export const isDevelopment = (): boolean =>
  */
 export const reportRejection = (promise: Promise<unknown>): void => {
   promise.catch((error: unknown) => {
-    if (isDevelopment()) console.error("[typedintl] Failed to switch locale:", error);
+    // Inline (not a helper call) so production bundles drop the message.
+    if (typeof process !== "undefined" && process.env.NODE_ENV !== "production")
+      console.error("[typedintl] Failed to switch locale:", error);
   });
 };

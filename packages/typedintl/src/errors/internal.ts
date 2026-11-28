@@ -1,9 +1,5 @@
 import { isFn } from "@typedintl/shared";
 
-/** True outside production builds. Bundlers statically replace `process.env.NODE_ENV`. */
-export const isDevelopment = (): boolean =>
-  typeof process !== "undefined" && process.env.NODE_ENV !== "production";
-
 /** Calls an untyped translate function and coerces any non-string result to `""`. */
 export function invokeTranslate(
   translate: unknown,
