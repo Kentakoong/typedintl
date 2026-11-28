@@ -1,0 +1,5 @@
+{
+  "locales": ["en", "de"],
+  "syntax": "icu",
+  "catalogs": ["src/locales/*.json"]
+}
