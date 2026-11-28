@@ -33,3 +33,22 @@ export class ICUSyntaxError extends SyntaxError {
     this.column = column;
   }
 }
+
+/** Error thrown for a template that is neither precompiled nor parseable. */
+export class ICUNotCompiledError extends Error {
+  /** The template that was not found in the compiled map. */
+  readonly template: string;
+
+  /**
+   * @param template - Template missing from the compiled map.
+   * @param hint - How to fix it (defaults to the `typedintl compile` advice).
+   */
+  constructor(
+    template: string,
+    hint = "Re-run `typedintl compile`, or pass `parse` to createICURuntimeSyntax.",
+  ) {
+    super(`[typedintl] ICU template is not precompiled: "${template}". ${hint}`);
+    this.name = "ICUNotCompiledError";
+    this.template = template;
+  }
+}
