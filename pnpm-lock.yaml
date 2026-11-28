@@ -399,6 +399,12 @@ importers:
       fast-xml-parser:
         specifier: ^5.12.1
         version: 5.12.1
+      magic-string:
+        specifier: ^1.4.5
+        version: 1.4.5
+      next:
+        specifier: ^15.5.0 || ^16.4.0
+        version: 16.4.6(@babel/core@7.29.13)(@types/node@26.6.10)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       oxc-parser:
         specifier: ^0.160.0
         version: 0.160.0
@@ -412,6 +418,9 @@ importers:
       typedintl:
         specifier: workspace:*
         version: link:../typedintl
+      vite:
+        specifier: ^8.4.0
+        version: 8.4.0(@types/node@26.6.10)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1)
 
   packages/shared:
     dependencies:

@@ -6,6 +6,16 @@ export {
   type LoadedCatalogs,
   type LocaleCatalog,
 } from "./catalog.js";
+export {
+  CatalogTransformError,
+  isCatalogModule,
+  transformCatalogModule,
+  transformJsonCatalog,
+  type IcuCompiler,
+  type TransformCatalogOptions,
+  type TransformCatalogResult,
+  type TransformJsonCatalogOptions,
+} from "./build/transform.js";
 export { checkProject, type CheckOptions } from "./checker.js";
 export {
   compileProject,
