@@ -1,13 +1,13 @@
 import { isObj } from "@typedintl/shared";
-import {
-  parseSync,
-  type BindingPattern,
-  type BindingRestElement,
-  type Expression,
-  type ObjectProperty,
-  type Program,
-  type VariableDeclarator,
+import type {
+  BindingPattern,
+  BindingRestElement,
+  Expression,
+  ObjectProperty,
+  Program,
+  VariableDeclarator,
 } from "oxc-parser";
+import { moduleRefs, refAccessor } from "./build/refs.js";
 import type { CliConfig } from "./config.js";
 import { flattenCatalogNode, type MutableLocaleCatalog } from "./flatten.js";
 import {
@@ -17,6 +17,7 @@ import {
   JsonLocationError,
   type ParsedValueNode,
 } from "./json-source-map.js";
+import { parseModule } from "./parse-module.js";
 import type { SourceProvider } from "./types.js";
 
 /** One message string in a loaded catalog, with its source location. */
@@ -312,7 +313,7 @@ class ModuleParseError extends SyntaxError {
 }
 
 function parseProgram(filePath: string, source: string, starts: readonly number[]): Program {
-  const parsed = parseSync(filePath, source);
+  const parsed = parseModule(filePath, source);
   const [firstError] = parsed.errors;
   if (firstError !== undefined) {
     const offset = firstError.labels[0]?.start;
@@ -357,6 +358,17 @@ export interface CatalogString {
   readonly line: number;
   /** 1-based column of the literal. */
   readonly column: number;
+  /**
+   * An expression that evaluates to `value` at the end of the module (such as `home.title`), when
+   * extracted with `refs: true` and provably correct (see `build/refs.ts`).
+   */
+  readonly ref?: string | undefined;
+}
+
+/** Options for {@link extractModuleCatalog}. */
+export interface ExtractModuleOptions {
+  /** Attach a `ref` to the strings that have one. @default false */
+  readonly refs?: boolean | undefined;
 }
 
 /** A module re-exported by a catalog (`export * from "./x"`, `export { a } from "./x"`). */
@@ -381,18 +393,33 @@ export interface ModuleCatalogExtraction {
   readonly reexports: readonly CatalogReexport[];
   /** Top-level bindings exported by name (`export const a`, `export { a }`). */
   readonly exportedLocals: readonly string[];
-  /** Offsets of an `export default <expression>`: the statement and the expression start. */
-  readonly defaultExport?: { readonly start: number; readonly expressionStart: number } | undefined;
+  /** Offsets of an `export default <expression>`: the statement start and end, and the expression start. */
+  readonly defaultExport?:
+    | { readonly start: number; readonly expressionStart: number; readonly end: number }
+    | undefined;
 }
 
-function collectStrings(node: ParsedValueNode, out: CatalogString[]): void {
+/** Refs by `line:column` of the string literal they evaluate to. */
+type RefsByLocation = ReadonlyMap<string, string>;
+
+function collectStrings(node: ParsedValueNode, out: CatalogString[], refs?: RefsByLocation): void {
   if (node.kind === "string") {
-    out.push({ value: node.value, line: node.line, column: node.column });
+    const ref = refs?.get(`${node.line}:${node.column}`);
+    out.push({ value: node.value, line: node.line, column: node.column, ref });
   } else if (node.kind === "array") {
-    for (const item of node.value) collectStrings(item, out);
+    for (const item of node.value) collectStrings(item, out, refs);
   } else {
-    for (const child of node.value.values()) collectStrings(child, out);
+    for (const child of node.value.values()) collectStrings(child, out, refs);
   }
+}
+
+function refsByLocation(program: Program, starts: readonly number[]): RefsByLocation {
+  const out = new Map<string, string>();
+  for (const [offset, ref] of moduleRefs(program)) {
+    const { line, column } = offsetToLineCol(starts, offset);
+    out.set(`${line}:${column}`, ref);
+  }
+  return out;
 }
 
 function collectImports(
@@ -418,10 +445,15 @@ function collectImports(
  *
  * @param filePath - Path used to pick the parser dialect (`.ts`, `.js`, ...).
  * @param source - Module source.
+ * @param options - `refs: true` attaches accessor expressions to the strings that have one.
  * @returns Strings with locations, unresolved values, imports, re-exports and export bindings.
  * @throws SyntaxError (with `line`/`column`) when the module does not parse.
  */
-export function extractModuleCatalog(filePath: string, source: string): ModuleCatalogExtraction {
+export function extractModuleCatalog(
+  filePath: string,
+  source: string,
+  options?: ExtractModuleOptions,
+): ModuleCatalogExtraction {
   const starts = buildLineStarts(source);
   const program = parseProgram(filePath, source, starts);
   const acc: ExtractionAccumulator = {
@@ -440,9 +472,10 @@ export function extractModuleCatalog(filePath: string, source: string): ModuleCa
   const unresolved = acc.unresolved;
   const env: EvalEnv = { vars: acc.vars, starts, unresolved, functions: acc.functions };
   const strings: CatalogString[] = [];
+  const refs = options?.refs === true ? refsByLocation(program, starts) : undefined;
   for (const root of acc.roots) {
     const value = evalAstExpression(root, env);
-    if (value !== undefined) collectStrings(value, strings);
+    if (value !== undefined) collectStrings(value, strings, refs);
   }
   const { imports, reexports, exportedLocals, defaultExport } = acc;
   return { strings, unresolved, imports, reexports, exportedLocals, defaultExport };
@@ -453,13 +486,32 @@ export function extractModuleCatalog(filePath: string, source: string): ModuleCa
  * {@link extractModuleCatalog} (a JSON file has nothing to resolve).
  *
  * @param source - JSON text.
+ * @param refRoot - When set, each string gets a `ref` rooted at this binding name (for a module
+ * that declares `const <refRoot> = <json>`).
  * @returns The strings, in document order.
  * @throws SyntaxError (with `line`/`column`) when the JSON does not parse.
  */
-export function extractJsonCatalog(source: string): CatalogString[] {
+export function extractJsonCatalog(source: string, refRoot?: string): CatalogString[] {
   const strings: CatalogString[] = [];
-  collectStrings(parseJsonWithLocations(source), strings);
+  const root = parseJsonWithLocations(source);
+  const refs = new Map<string, string>();
+  if (refRoot !== undefined) jsonRefs(root, refRoot, refs);
+  collectStrings(root, strings, refs);
   return strings;
+}
+
+/** Refs of a JSON value's strings: object keys and array indexes from `path`. */
+function jsonRefs(node: ParsedValueNode, path: string, out: Map<string, string>): void {
+  if (node.kind === "string") {
+    out.set(`${node.line}:${node.column}`, path);
+  } else if (node.kind === "array") {
+    for (const [idx, item] of node.value.entries()) jsonRefs(item, `${path}[${idx}]`, out);
+  } else if (node.kind === "object") {
+    for (const [key, child] of node.value) {
+      const step = refAccessor(key);
+      if (step !== undefined) jsonRefs(child, `${path}${step}`, out);
+    }
+  }
 }
 
 interface ExtractionAccumulator {
@@ -590,7 +642,7 @@ function visitDefaultExport(
   if (declaration.type === "ClassDeclaration") {
     // A named class stays a declaration (the module may use its name); an anonymous one is rewritten.
     if (declaration.id === null) {
-      acc.defaultExport = { start: stmt.start, expressionStart: declaration.start };
+      acc.defaultExport = { start: stmt.start, expressionStart: declaration.start, end: stmt.end };
     } else {
       acc.exportedLocals.push(declaration.id.name);
     }
@@ -599,7 +651,7 @@ function visitDefaultExport(
   }
   if (!isExpressionDeclaration(declaration)) return;
   acc.roots.push(declaration);
-  acc.defaultExport = { start: stmt.start, expressionStart: declaration.start };
+  acc.defaultExport = { start: stmt.start, expressionStart: declaration.start, end: stmt.end };
 }
 
 function visitStatement(stmt: Statement, acc: ExtractionAccumulator): void {
@@ -694,6 +746,24 @@ function toLoadError(file: string, error: unknown): CatalogLoadError {
   return { file, message };
 }
 
+/** The catalog of `locale` in `map`, created empty on first use. */
+function localeEntry(map: Map<string, MutableLocaleCatalog>, locale: string): MutableLocaleCatalog {
+  let entry = map.get(locale);
+  if (!entry) {
+    entry = {
+      locale,
+      files: [],
+      leaves: new Map(),
+      containers: new Set(),
+      listPaths: new Set(),
+      arrayMapPaths: new Set(),
+      mapPaths: new Set(),
+    };
+    map.set(locale, entry);
+  }
+  return entry;
+}
+
 /** Load and flatten all translation catalogs discovered by `SourceProvider`. */
 export async function loadCatalogs(
   sources: SourceProvider,
@@ -703,25 +773,11 @@ export async function loadCatalogs(
   const catalogFiles = new Set<string>();
   const errors: CatalogLoadError[] = [];
 
-  const ensureLocale = (locale: string): MutableLocaleCatalog => {
-    let entry = map.get(locale);
-    if (!entry) {
-      entry = {
-        locale,
-        files: [],
-        leaves: new Map(),
-        containers: new Set(),
-        listPaths: new Set(),
-        arrayMapPaths: new Set(),
-        mapPaths: new Set(),
-      };
-      map.set(locale, entry);
-    }
-    return entry;
-  };
+  const ensureLocale = (locale: string): MutableLocaleCatalog => localeEntry(map, locale);
 
-  const loadFileInto = async (file: string, locale: string, namespace: string): Promise<void> => {
-    catalogFiles.add(file);
+  // Read and parse in parallel; return the merge step, so merges run in listing order (the
+  // output must not depend on which read finishes first).
+  const loadFile = async (file: string, locale: string, namespace: string): Promise<() => void> => {
     const content = await sources.readFile(file);
     let root: ParsedValueNode;
     try {
@@ -729,38 +785,46 @@ export async function loadCatalogs(
         ? parseJsonWithLocations(content)
         : parseModuleCatalog(file, content);
     } catch (error) {
-      errors.push(toLoadError(file, error));
-      return;
+      return () => {
+        catalogFiles.add(file);
+        errors.push(toLoadError(file, error));
+      };
     }
-    const target = ensureLocale(locale);
-    target.files.push(file);
-    flattenCatalogNode(root, namespace, { file, target });
+    return () => {
+      catalogFiles.add(file);
+      const target = ensureLocale(locale);
+      target.files.push(file);
+      flattenCatalogNode(root, namespace, { file, target });
+    };
   };
 
+  let merges: (() => void)[];
   if (Array.isArray(config.catalogs)) {
     const patterns = config.catalogs;
     const files = await sources.listFiles(patterns, config.exclude);
-    await Promise.all(
+    merges = await Promise.all(
       files.map((file) => {
         const { locale, namespace } = inferLocaleAndNamespace(file, patterns, config.locales);
-        return loadFileInto(file, locale, namespace);
+        return loadFile(file, locale, namespace);
       }),
     );
   } else {
-    await Promise.all(
+    const perLocale = await Promise.all(
       Object.entries(config.catalogs).map(async ([locale, patternOrList]) => {
         const patterns = Array.isArray(patternOrList) ? patternOrList : [patternOrList];
         const files = await sources.listFiles(patterns, config.exclude);
-        await Promise.all(
+        return Promise.all(
           files.map((file) => {
             const { namespace } = inferLocaleAndNamespace(file, patterns, [locale]);
             const catalogNamespace = files.length === 1 && namespace === locale ? "" : namespace;
-            return loadFileInto(file, locale, catalogNamespace);
+            return loadFile(file, locale, catalogNamespace);
           }),
         );
       }),
     );
+    merges = perLocale.flat();
   }
+  for (const merge of merges) merge();
 
   if (config.locales) {
     for (const loc of config.locales) {
@@ -773,4 +837,26 @@ export async function loadCatalogs(
     catalogFiles,
     errors: errors.toSorted((left, right) => left.file.localeCompare(right.file)),
   };
+}
+
+/**
+ * The files {@link loadCatalogs} reads (the same discovery), so a source scan can skip them before
+ * they load.
+ *
+ * @param sources - Source provider.
+ * @param config - Loaded config.
+ * @returns Catalog file paths.
+ */
+export async function listCatalogFiles(
+  sources: SourceProvider,
+  config: CliConfig,
+): Promise<ReadonlySet<string>> {
+  const { catalogs } = config;
+  const groups = Array.isArray(catalogs)
+    ? [catalogs]
+    : Object.values(catalogs).map((patterns) => (Array.isArray(patterns) ? patterns : [patterns]));
+  const lists = await Promise.all(
+    groups.map((patterns) => sources.listFiles(patterns, config.exclude)),
+  );
+  return new Set(lists.flat());
 }

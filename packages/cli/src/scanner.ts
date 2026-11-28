@@ -1,6 +1,5 @@
 import { isArr, isObj } from "@typedintl/shared";
 import {
-  parseSync,
   visitorKeys,
   type Argument,
   type ArrowFunctionExpression,
@@ -16,6 +15,7 @@ import {
   type TemplateElement,
 } from "oxc-parser";
 import { buildLineStarts, offsetToLineCol } from "./json-source-map.js";
+import { parseModule } from "./parse-module.js";
 
 /** How a key was referenced: `t()`, `t.list()`, `t.map()`, `t.match()` or a scope. */
 export type KeyRefKind = "key" | "list" | "map" | "match" | "scope";
@@ -709,12 +709,41 @@ function isBlockScopeNode(node: Node): boolean {
   );
 }
 
+/**
+ * Keys holding only type-level nodes (annotations, type arguments and parameters, `implements`),
+ * and declarations made of types only. Types never contain calls, bindings or JSX, so their
+ * subtrees are not walked.
+ */
+const TYPE_ONLY_KEYS: ReadonlySet<string> = new Set([
+  "typeAnnotation",
+  "typeArguments",
+  "typeParameters",
+  "returnType",
+  "superTypeArguments",
+  "implements",
+]);
+const TYPE_ONLY_DECLARATIONS: ReadonlySet<string> = new Set([
+  "TSTypeAliasDeclaration",
+  "TSInterfaceDeclaration",
+]);
+const childKeysByType = new Map<string, readonly string[]>();
+
+/** `visitorKeys` of `type` minus the type-only keys, computed once per node type. */
+function childKeysOf(type: string): readonly string[] {
+  let keys = childKeysByType.get(type);
+  if (keys === undefined) {
+    keys = TYPE_ONLY_DECLARATIONS.has(type)
+      ? []
+      : (visitorKeys[type] ?? []).filter((key) => !TYPE_ONLY_KEYS.has(key));
+    childKeysByType.set(type, keys);
+  }
+  return keys;
+}
+
 function visitChildren(state: ScanState, node: Node): void {
-  const keys = visitorKeys[node.type];
-  if (!keys) return;
-  const props = new Map<string, unknown>(Object.entries(node));
-  for (const key of keys) {
-    const child = props.get(key);
+  for (const key of childKeysOf(node.type)) {
+    // Direct property reads: copying every node into a Map dominated scan time.
+    const child: unknown = Reflect.get(node, key);
     if (child == null) continue;
     if (isArr(child)) {
       for (const item of child) {
@@ -751,7 +780,7 @@ export function scanSourceFile(
   options: ScanOptions = {},
 ): FileScanResult {
   const starts = buildLineStarts(sourceText);
-  const parsed = parseSync(file, sourceText);
+  const parsed = parseModule(file, sourceText);
   const state: ScanState = {
     file,
     starts,

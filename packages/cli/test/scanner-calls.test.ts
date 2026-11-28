@@ -82,6 +82,28 @@ describe("scanner: translation call forms", () => {
   });
 });
 
+describe("scanner: TypeScript syntax around calls", () => {
+  it("sees calls inside as/satisfies/non-null, with type arguments and in typed bodies", () => {
+    expect(
+      refs(`
+        type Labels = { a: string };
+        interface Props { label: string }
+        const label = t("ts.as") as string;
+        const typed = t<string>("ts.generic", { n: 1 } satisfies Record<string, number>);
+        const forced = intl.t("ts.nonNull")!;
+        function view<T extends string>(value: T): T { return t("ts.body") as T; }
+        class Store implements Props { label = t("ts.field"); }
+      `),
+    ).toEqual([
+      "key:ts.as()",
+      "key:ts.generic(n)",
+      "key:ts.nonNull()",
+      "key:ts.body()",
+      "key:ts.field()",
+    ]);
+  });
+});
+
 describe("check with member-call translators", () => {
   it("reports missing params, undefined keys and no false unused-key", async () => {
     const sources = createMemorySourceProvider({
