@@ -11,6 +11,7 @@
     "lint:fix": "oxlint --fix .",
     "typecheck": "tsc -b --pretty false",
     "test": "vitest run",
+    "test:scale": "vitest run --config vitest.scale.config.ts",
     "test:types": "vitest run --typecheck",
     "bench": "vitest bench --run",
     "check:sizes": "tsx scripts/check-sizes.ts",
