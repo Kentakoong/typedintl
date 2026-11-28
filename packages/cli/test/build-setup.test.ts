@@ -10,7 +10,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { ICU_COMPILED_VERSION } from "typedintl/syntax/icu/runtime";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { isUncoveredCatalog, loadBuildSetup, resolveConfigFile } from "../src/build/setup.js";
@@ -31,7 +31,8 @@ const icuConfig = (catalogs: readonly string[]): string =>
   `${JSON.stringify({ locales: ["en"], syntax: "icu", catalogs })}\n`;
 
 beforeAll(() => {
-  tmp = realpathSync(mkdtempSync(path.join(tmpdir(), "typedintl-setup-")));
+  // .native expands Windows 8.3 short names (RUNNER~1), as the setup's own realpath does.
+  tmp = realpathSync.native(mkdtempSync(path.join(tmpdir(), "typedintl-setup-")));
   mkdirSync(path.join(tmp, "ws/.git"), { recursive: true }); // the workspace root marker
 });
 afterAll(() => {
@@ -120,7 +121,7 @@ describe.skipIf(!existsSync(cliDist))("without typedintl installed", () => {
     const bare = path.join(tmp, "bare");
     mkdirSync(bare, { recursive: true });
     const script = `
-      import { transformCatalogModule } from ${JSON.stringify(cliDist)};
+      import { transformCatalogModule } from ${JSON.stringify(pathToFileURL(cliDist).href)};
       const config = { syntax: "icu", catalogs: ["*.ts"], exclude: [] };
       try {
         transformCatalogModule({ code: "export const a = globalThis.x;\\n", id: ${JSON.stringify(path.join(bare, "a.ts"))}, config, root: ${JSON.stringify(bare)} });
