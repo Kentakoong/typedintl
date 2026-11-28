@@ -1,8 +1,8 @@
 # Next.js App Router
 
-A complete, working setup for the App Router on Next.js 16 (14 and 15 work the same way): a `[locale]` segment, localized and typed routes, locale detection with a cookie, static rendering, SEO metadata, and Server and Client Components that share one catalog.
+A complete, working setup for the App Router on Next.js 16: a `[locale]` segment, localized and typed routes, locale detection with a cookie, static rendering, SEO metadata, and Server and Client Components that share one catalog.
 
-The code below is copied from [`examples/nextjs-app-router`](../../examples/nextjs-app-router), which is the source of truth: it is type-checked, passes `typedintl check` and is built in CI. Clone the repository and run it with `pnpm --filter @typedintl-examples/nextjs-app-router dev`.
+The code below is copied from [`examples/nextjs-app-router`](../../examples/nextjs-app-router), which is the source of truth: it is type-checked, passes `typedintl check` and is built in CI with both Turbopack and webpack. Clone the repository and run it with `pnpm --filter @typedintl-examples/nextjs-app-router dev`.
 
 ## Prerequisites
 
@@ -24,7 +24,9 @@ src/
     [locale]/page.tsx, checkout/page.tsx, products/[id]/page.tsx
     api/greet/route.ts     route handler with runWithLocale
   components/              Client Components using useTranslations
-typedintl.config.ts        locales, syntax, catalog pattern (read by the app and the CLI)
+typedintl.config.ts        locales, syntax, catalog pattern (read by the app, the CLI and withTypedintl)
+next.config.ts             withTypedintl(): ICU precompiled per catalog, no parser in the client
+scripts/assert-no-icu-parser.mjs
 ```
 
 **Why `.ts` catalogs, one file per namespace.** TypeScript infers keys and ICU parameters from `as const` objects, which JSON imports cannot give you. One file per feature (`common`, `home`, `checkout`, `product`) keeps diffs small and lets the CLI derive the namespace from the path. `common` holds what every page shares, the other files belong to one feature each.
@@ -550,6 +552,32 @@ export function LocaleSelect() {
 
 Trade-offs: reading `headers()` makes every page dynamic (no static rendering and no `setRequestLocale`), and there is one URL per page, so `getSeoMetadata` has no `hreflang` alternates to offer and search engines index only one language. Choose this for authenticated apps and dashboards; keep the prefixed layout for public, SEO-driven sites.
 
+## Precompiled ICU: `withTypedintl`
+
+```ts title="next.config.ts"
+import { withTypedintl } from "@typedintl/cli/next";
+import type { NextConfig } from "next";
+
+const config: NextConfig = {
+  // typedintl is a workspace package here; consumers installing from npm do not need this.
+  transpilePackages: [],
+};
+
+// Precompiles each catalog's ICU messages at build time (webpack and Turbopack) and swaps
+// `typedintl/syntax/icu` for its parser-free build, so the ICU parser never reaches the client.
+// `root` is where typedintl.config.ts lives, so `next build <dir>` works from any directory.
+export default withTypedintl(config, { root: import.meta.dirname });
+```
+
+`withTypedintl` from `@typedintl/cli/next` changes nothing in the app code: `src/i18n/index.ts` keeps `icuSyntax` from `typedintl/syntax/icu`. For both bundlers, and for server and client compilations alike, it:
+
+- runs a loader on each catalog module (the `catalogs` globs of `typedintl.config.ts`, `.ts`, `.js` or `.json`) that appends `registerCompiled({...IR})`, the catalog's messages parsed at build time with the app's own `typedintl`. A JSON catalog becomes a JavaScript module with the same default and named exports. An invalid ICU message fails the build at its `file:line:column`.
+- aliases the exact specifier `typedintl/syntax/icu` to `typedintl/syntax/icu/precompiled`, the same API without the parser. webpack gets `resolve.alias["typedintl/syntax/icu$"]` and `module.rules` entries; Turbopack gets `turbopack.resolveAlias` and `turbopack.rules`. On Next 16 the rules use `condition: { all: [{ not: "foreign" }, ...] }`; Next 15 has no `condition`, so there is one rule per catalog glob instead (keyed `./<glob>`, which never matches `node_modules`).
+
+The alias applies to every importer, `node_modules` included (neither bundler can scope it by importer the same way). Modules that format strings that are not in a catalog can keep the parser with `exclude`: `withTypedintl(config, { exclude: ["src/admin/**"] })` rewrites their `typedintl/syntax/icu` imports to the real parser.
+
+In this example that takes the ICU parser out of the client bundle, about 8 KB gzip. Both `next build` (Turbopack) and `next build --webpack` are checked: `pnpm build` runs each and then `scripts/assert-no-icu-parser.mjs`. The plugin is verified with Next 15.5 and 16.4 on both bundlers. Pass `{ precompile: false }` to keep the parser and only check ICU syntax. `root` defaults to `process.cwd()`; it is set to `import.meta.dirname` above so `next build examples/nextjs-app-router` from the repository root finds the config. Turbopack runs the loader with plain-JSON options. A catalog that the loader cannot read statically keeps the parser for that module, with a build warning. Editing `typedintl.config.ts` during `next dev` reloads the loader's setup.
+
 ## Checks and CI
 
 ```ts title="typedintl.config.ts"
@@ -567,6 +595,7 @@ export default defineConfig({
 
 ```json title="package.json (scripts)"
 {
+  "build": "next build --webpack && node scripts/assert-no-icu-parser.mjs && next build && node scripts/assert-no-icu-parser.mjs",
   "typecheck": "tsc --noEmit",
   "i18n:check": "typedintl check",
   "check": "pnpm typecheck && pnpm i18n:check"
