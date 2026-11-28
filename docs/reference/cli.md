@@ -207,6 +207,36 @@ Only templates that need parsing are stored (plain strings are formatted without
 
 The IR is produced by the `typedintl` installed in your project (the CLI's peer dependency), and the command prints which one, e.g. `Compiled 12 ICU messages -> src/i18n/icu.compiled.ts (typedintl <version>, IR v1)`. If `createICURuntimeSyntax` rejects the compiled module's version, the CLI that compiled it saw a different `typedintl` than your app: align the versions and re-run `typedintl compile`.
 
+## Build plugins: `@typedintl/cli/vite` and `@typedintl/cli/next`
+
+The bundler counterpart of `typedintl compile`: each catalog module gets its own precompiled IR at build time and the ICU parser leaves the bundle, with nothing generated on disk. App code keeps `icuSyntax` from `typedintl/syntax/icu`. See [Precompiling ICU messages](../guides/message-syntax.md#precompiling-icu-messages).
+
+```ts
+import { withTypedintl } from "@typedintl/cli/next"; // Next 15.5+ or 16.4+: export default withTypedintl(config)
+import { typedintl } from "@typedintl/cli/vite"; // Vite 6.4+, 7.3+ or 8.4+: plugins: [typedintl()]
+```
+
+Verified with Next 15.5 and 16.4 (`next build` with webpack and with Turbopack) and Vite 6.4, 7.3 and 8.4.
+
+| Option       | Default                                               | Description                                                                                                                                                                                              |
+| ------------ | ----------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `root`       | Vite `root` / `process.cwd()`                         | Directory holding `typedintl.config.ts`, like the CLI's `--cwd`. `catalogs` and `exclude` globs are relative to it. For `next build <dir>`, pass `withTypedintl(config, { root: import.meta.dirname })`. |
+| `configPath` | `typedintl.config.{ts,mts,json}`, `.typedintlrc.json` | Config file relative to `root`, like the CLI's `--config`. It needs `syntax: "icu"`; with any other syntax the plugins do nothing.                                                                       |
+| `precompile` | `true` (Vitest: see below)                            | `false` keeps `typedintl/syntax/icu` (with the parser) and only checks ICU syntax in catalogs.                                                                                                           |
+| `exclude`    | `[]`                                                  | Importer globs (such as `"src/admin/**"`) whose `typedintl/syntax/icu` imports keep the full parser, for code that formats messages that are not in a catalog.                                           |
+
+| Bundler          | Catalog transform                                                                                                                                                                                    | Alias of the exact specifier `typedintl/syntax/icu`                                                                                    |
+| ---------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| Vite             | `transform` hook (`enforce: "pre"`) for `.ts`/`.js` catalogs; JSON catalogs after `vite:json` (`order: "post"`). Client and SSR                                                                      | `resolveId` to `typedintl/syntax/icu/precompiled`, except for importers in `node_modules`, in the `typedintl` package, or in `exclude` |
+| Next (webpack)   | `module.rules` pre-loader `@typedintl/cli/next/loader`, server and client; JSON catalogs through the same loader with `type: "javascript/auto"`                                                      | `resolve.alias["typedintl/syntax/icu$"]` (every importer); `exclude`d importers are rewritten to import the real parser                |
+| Next (Turbopack) | Next 16: `turbopack.rules["*"]` with `condition: { all: [{ not: "foreign" }, ...] }`, and `rules["*.json"]` with `as: "*.js"`. Next 15 (no `condition`): one rule per catalog glob, keyed `./<glob>` | `turbopack.resolveAlias["typedintl/syntax/icu"]` (every importer); `exclude`d importers as with webpack                                |
+
+The plugins compile with the app's own `typedintl` (resolved from `root`), so the IR always matches the runtime that reads it; a `typedintl` without precompiled-ICU support fails the build with a clear message. An invalid ICU message fails the module with `Invalid ICU message at <file>:<line>:<column>` (the Vite dev overlay shows it). A catalog that cannot be read statically produces a warning and keeps the parser for that module only. Catalogs above `root` (`../` globs) are precompiled while they stay inside the workspace root (the nearest `pnpm-workspace.yaml`, `package.json` with `workspaces`, or `.git`); if a catalog the globs list cannot be precompiled (outside the workspace, or not a `.ts`/`.js`/`.json` module), the plugins warn and turn precompilation off, so its messages still format. `index` barrels matching the `catalogs` globs are precompiled too.
+
+Under Vitest (`VITEST` set, or Vite's `mode` is `test`), the Vite plugin still precompiles catalogs but does not alias `typedintl/syntax/icu`, so unit tests that format inline messages (`createTestIntl`) keep the parser. Pass `precompile: true` to alias there too.
+
+`withTypedintl` returns a config function (`(phase, { defaultConfig }) => Promise<NextConfig>`) and accepts a config object or function. It keeps your `webpack()` and `turbopack` settings, and merges rules you already have for the same key into an array. For other bundlers, `transformCatalogModule({ code, id, config, root })` and `transformJsonCatalog({ json, id, config, root })` from `@typedintl/cli` are the shared transforms: they return `{ code, map }` or `null`, and throw `CatalogTransformError` (with `file`, `line` and `column`).
+
 ## `typedintl migrate`
 
 Convert catalogs in place or into another directory. JSON in, JSON or TypeScript out.

@@ -106,7 +106,39 @@ Behavior to know about:
 
 ### Precompiling ICU messages
 
-Most of `typedintl/syntax/icu` is the ICU message parser (about 8.4 of its 11.2 KB gzip). If your catalogs are known at build time, parse them once with the CLI and ship only the evaluator:
+Most of `typedintl/syntax/icu` is the ICU message parser (about 8.4 of its 11.2 KB gzip). If your catalogs are known at build time, parse them during the build and ship only the evaluator.
+
+**With a bundler, use the build plugin.** Your code keeps `icuSyntax` from `typedintl/syntax/icu`. Nothing is generated or committed:
+
+```ts title="vite.config.ts"
+import { typedintl } from "@typedintl/cli/vite";
+import react from "@vitejs/plugin-react";
+import { defineConfig } from "vite";
+
+export default defineConfig({ plugins: [typedintl(), react()] });
+```
+
+```ts title="next.config.ts"
+import { withTypedintl } from "@typedintl/cli/next";
+
+// webpack and Turbopack; `root` keeps `next build <dir>` working from another directory
+export default withTypedintl({ reactStrictMode: true }, { root: import.meta.dirname });
+```
+
+The plugin reads `typedintl.config.ts` (`syntax: "icu"` and the `catalogs` pattern) and does two things:
+
+- **Per catalog module** (`.ts`, `.js` or `.json`), it extracts the strings statically (nothing runs), parses each template once with your app's own `typedintl` and appends `registerCompiled({ template: IR, ... }, version)` from `typedintl/syntax/icu/runtime`. The module's exports and types do not change. A lazily loaded locale or namespace chunk therefore carries its own IR, and the main bundle carries only the default locale's IR. The registry is realm-global and keyed by template string, so it is safe under SSR with many locales at once.
+- **In application code**, it resolves the exact specifier `typedintl/syntax/icu` to `typedintl/syntax/icu/precompiled`: the same exports (`icuSyntax`, `createICUSyntax`, ...), without the parser, reading IR from that registry. Vite does this in `resolveId` for client and SSR builds, except for imports from `node_modules` (dependencies are pre-bundled without plugins in dev, so the build matches), from inside the `typedintl` package, and from the `exclude` globs. Next uses webpack `resolve.alias` (`"typedintl/syntax/icu$"`) and Turbopack `resolveAlias`, which apply to every importer, `node_modules` included; `exclude`d importers are rewritten to import the real parser. Under Vitest the Vite plugin does not alias by default, so tests that format inline messages keep working.
+
+An invalid ICU message fails the build at its catalog `file:line:column`, and in `vite dev` it shows in the error overlay. Catalog edits hot-reload like any module. Remove the plugin and everything still works, with the parser bundled. `typedintl({ precompile: false })` and `withTypedintl(config, { precompile: false })` keep the parser and only check ICU syntax.
+
+Limits:
+
+- **Statically readable catalogs.** String literals, template literals without `${}`, top-level `const`s, spreads, `Object.freeze`, `composeCatalogs`, `errorMessages(registry)({...})`, and imports or re-exports from other catalog modules are read. JSON catalogs always are. Anything else (a function call, `${}`, an import from a non-catalog module, `let`/`var`, a top-level statement such as `Object.assign(messages, ...)`, destructured, `enum` or `class` exports) cannot be fully precompiled. The plugin warns, and that one module imports the parser and, when it loads, parses the strings the build could not see. It stays correct but is larger.
+- **Catalogs outside the app.** `../` globs work while the files stay inside the workspace root. If a listed catalog cannot be precompiled (outside the workspace, or not a `.ts`/`.js`/`.json` module), the plugin warns and turns precompilation off for the app.
+- **Strings that are not in a catalog module**, such as strings loaded from a TMS at runtime, are not in the registry. `t()` reports them as a `"format-error"` (`ICUNotCompiledError`) and uses the fallback chain. Put the modules that format such strings in the plugin's `exclude` option (they keep the parser), or set `precompile: false`.
+
+**Without a bundler** (Node services, tests, other build tools), parse the catalogs once with the CLI and ship only the evaluator:
 
 ```bash
 typedintl compile            # writes src/i18n/icu.compiled.ts (config: "compileOut", or --out)
