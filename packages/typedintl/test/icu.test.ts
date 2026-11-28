@@ -1,5 +1,5 @@
 import { createIntl } from "typedintl";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createIntl as createSrcIntl } from "../src/core/index.js";
 import { ICUSyntaxError, createICUSyntax, icuSyntax, parseICU } from "../src/syntax/icu/index.js";
 
@@ -322,5 +322,27 @@ describe("typedintl/syntax/icu robustness", () => {
     const syntax = createICUSyntax();
     for (let i = 0; i < 600; i++) syntax.format(`m${i} {x}`, { x: i }, "en");
     expect(syntax.format("m0 {x}", { x: "again" }, "en")).toBe("m0 again");
+  });
+
+  it("keeps no per-locale state for invalid locales, and a bounded amount for valid ones", () => {
+    const syntax = createICUSyntax();
+    const set = vi.spyOn(Map.prototype, "set");
+    try {
+      for (let idx = 0; idx < 10_000; idx += 1) {
+        expect(() => syntax.format("{n, number}", { n: 1 }, `x-${idx}-!`)).toThrow(
+          /Incorrect locale/u,
+        );
+      }
+      const invalid = set.mock.calls.filter(
+        ([key]) => typeof key === "string" && key.startsWith("x-"),
+      );
+      expect(invalid).toEqual([]);
+    } finally {
+      set.mockRestore();
+    }
+    for (let idx = 0; idx < 200; idx += 1) {
+      expect(syntax.format("{n, number}", { n: 1 }, `en-x-a${idx}`)).toBe("1");
+    }
+    expect(syntax.format("{n, number}", { n: 1234 }, "en")).toBe("1,234");
   });
 });

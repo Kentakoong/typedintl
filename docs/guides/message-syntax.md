@@ -5,7 +5,7 @@ A syntax adapter decides how a catalog string is formatted and, at the type leve
 | Syntax  | Import                     | Placeholders                 | Plurals                                                         | Rich text         | Size (gzip)                                                |
 | ------- | -------------------------- | ---------------------------- | --------------------------------------------------------------- | ----------------- | ---------------------------------------------------------- |
 | simple  | `typedintl` (default)      | `{name}`                     | Separate keys, chosen by you                                    | `<tag>text</tag>` | in the core                                                |
-| ICU     | `typedintl/syntax/icu`     | `{name}`, `{n, number}`, ... | `{n, plural, one {...} other {...}}`, `select`, `selectordinal` | `<tag>text</tag>` | 11.2 KB (2.7 KB [precompiled](#precompiling-icu-messages)) |
+| ICU     | `typedintl/syntax/icu`     | `{name}`, `{n, number}`, ... | `{n, plural, one {...} other {...}}`, `select`, `selectordinal` | `<tag>text</tag>` | 10.8 KB (2.8 KB [precompiled](#precompiling-icu-messages)) |
 | i18next | `typedintl/syntax/i18next` | `{{name}}`                   | `item_one`, `item_other` keys selected by `count`               | none              | 0.7 KB                                                     |
 
 Choose **simple** for apps with little grammar, **ICU** when you need plurals, gender selection, numbers or dates inside messages (the standard that translation tools understand), and **i18next** when you are migrating an i18next catalog and want to keep its files as they are.
@@ -106,7 +106,7 @@ Behavior to know about:
 
 ### Precompiling ICU messages
 
-Most of `typedintl/syntax/icu` is the ICU message parser (about 8.4 of its 11.2 KB gzip). If your catalogs are known at build time, parse them during the build and ship only the evaluator.
+Most of `typedintl/syntax/icu` is the ICU message parser (about 8.2 of its 10.8 KB gzip). If your catalogs are known at build time, parse them during the build and ship only the evaluator.
 
 **With a bundler, use the build plugin.** Your code keeps `icuSyntax` from `typedintl/syntax/icu`. Nothing is generated or committed:
 
@@ -127,7 +127,7 @@ export default withTypedintl({ reactStrictMode: true }, { root: import.meta.dirn
 
 The plugin reads `typedintl.config.ts` (`syntax: "icu"` and the `catalogs` pattern) and does two things:
 
-- **Per catalog module** (`.ts`, `.js` or `.json`), it extracts the strings statically (nothing runs), parses each template once with your app's own `typedintl` and appends `registerCompiled({ template: IR, ... }, version)` from `typedintl/syntax/icu/runtime`. The module's exports and types do not change. A lazily loaded locale or namespace chunk therefore carries its own IR, and the main bundle carries only the default locale's IR. The registry is realm-global and keyed by template string, so it is safe under SSR with many locales at once.
+- **Per catalog module** (`.ts`, `.js` or `.json`), it extracts the strings statically (nothing runs), parses each template once with your app's own `typedintl` and appends `registerCompiled(...)` from `typedintl/syntax/icu/runtime` with a compact encoding of each template's IR. In large catalogs an entry reads the template from the module's own constant (`home.title`) instead of repeating it, when that provably yields the same string and makes the gzipped chunk smaller. Unchanged modules are not processed again (the client, SSR and edge builds share the work), and Vite skips every module outside the catalog directories without calling the plugin. The module's exports and types do not change. A lazily loaded locale or namespace chunk therefore carries its own IR, and the main bundle carries only the default locale's IR. The registry is realm-global and keyed by template string, so it is safe under SSR with many locales at once.
 - **In application code**, it resolves the exact specifier `typedintl/syntax/icu` to `typedintl/syntax/icu/precompiled`: the same exports (`icuSyntax`, `createICUSyntax`, ...), without the parser, reading IR from that registry. Vite does this in `resolveId` for client and SSR builds, except for imports from `node_modules` (dependencies are pre-bundled without plugins in dev, so the build matches), from inside the `typedintl` package, and from the `exclude` globs. Next uses webpack `resolve.alias` (`"typedintl/syntax/icu$"`) and Turbopack `resolveAlias`, which apply to every importer, `node_modules` included; `exclude`d importers are rewritten to import the real parser. Under Vitest the Vite plugin does not alias by default, so tests that format inline messages keep working.
 
 An invalid ICU message fails the build at its catalog `file:line:column`, and in `vite dev` it shows in the error overlay. Catalog edits hot-reload like any module. Remove the plugin and everything still works, with the parser bundled. `typedintl({ precompile: false })` and `withTypedintl(config, { precompile: false })` keep the parser and only check ICU syntax.
@@ -158,7 +158,7 @@ export const compiled: ICUCompiledMessages = {
 
 ```ts title="src/i18n/intl.ts"
 import { createIntl } from "typedintl";
-import { createICURuntimeSyntax } from "typedintl/syntax/icu/runtime"; // 2.7 KB gzip
+import { createICURuntimeSyntax } from "typedintl/syntax/icu/runtime"; // 2.8 KB gzip
 import { compiled } from "./icu.compiled.js";
 
 const en = { inbox: "{count, plural, one {# message} other {# messages}}" } as const;

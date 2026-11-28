@@ -1,10 +1,8 @@
 import type { IRMessage } from "./ir.js";
+import { ICU_COMPILED_VERSION } from "./packed.js";
 
-/**
- * Format version of {@link ICUCompiledMessages}. Bumped whenever the IR shape changes, so a stale
- * `typedintl compile` output is rejected instead of misformatting.
- */
-export const ICU_COMPILED_VERSION = 1;
+// Defined next to the packed format so the registry chunk does not depend on the engine chunk.
+export { ICU_COMPILED_VERSION };
 
 /** Precompiled ICU messages written by `typedintl compile`: template string to IR. */
 export interface ICUCompiledMessages {

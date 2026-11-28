@@ -1,10 +1,9 @@
 import { existsSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
-import { MagicString, type SourceMap } from "magic-string";
-import { parseICU } from "typedintl/syntax/icu";
-import { packCompiled } from "typedintl/syntax/icu/build";
-import { ICU_COMPILED_VERSION } from "typedintl/syntax/icu/runtime";
+import { MagicString, SourceMap, type DecodedSourceMap } from "magic-string";
+import { ICU_COMPILED_VERSION, parseICU } from "typedintl/syntax/icu";
+import { packCompiled, type PackEntry } from "typedintl/syntax/icu/build";
 import {
   extractJsonCatalog,
   extractModuleCatalog,
@@ -13,6 +12,7 @@ import {
 } from "../catalog.js";
 import type { CliConfig } from "../config.js";
 import { compileGlobs, matchesAnyGlob } from "../source-provider.js";
+import { chooseRefs, DEFAULT_BINDING, refCandidates, refRoot, type RefCandidate } from "./refs.js";
 
 /** The specifier the plugins alias in application code. */
 export const ICU_SPECIFIER = "typedintl/syntax/icu";
@@ -36,6 +36,10 @@ const IDENTIFIER_RE = /^[A-Za-z_$][\w$]*$/u;
 const MODULE_EXTENSIONS = [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"] as const;
 /** IR cache bound: templates are few per app, but a dev server lives long. */
 const MAX_CACHED = 20_000;
+/** Per-module result cache bound (client, SSR and edge builds transform the same modules). */
+const MAX_CACHED_MODULES = 1000;
+/** The binding `transformJsonCatalog` declares for the JSON value of a module it creates. */
+const JSON_BINDING = "__typedintl_json";
 
 /** Words that cannot be a named export binding of a JSON module. */
 const RESERVED_WORDS: ReadonlySet<string> = new Set(
@@ -58,6 +62,21 @@ export interface IcuCompiler {
    * `typedintl/syntax/icu/build`). Without it, registrations carry verbose IR at `version`.
    */
   readonly pack?: ((templates: readonly string[]) => RegistryPayload) | undefined;
+  /**
+   * Like `pack`, for entries that carry the IR from `parse` (so templates are not parsed twice)
+   * and an optional `ref` expression emitted instead of the template. Preferred over `pack`.
+   */
+  readonly packEntries?: ((entries: readonly PackInput[]) => RegistryPayload) | undefined;
+}
+
+/** One template for {@link IcuCompiler.packEntries}. */
+export interface PackInput {
+  /** The template. */
+  readonly template: string;
+  /** An expression that evaluates to `template` where the registration runs, such as `home.title`. */
+  readonly ref?: string | undefined;
+  /** The IR `parse` returned for `template`. */
+  readonly ir?: unknown;
 }
 
 /** The two `registerCompiled` arguments: a JavaScript expression and its format version. */
@@ -68,11 +87,25 @@ export interface RegistryPayload {
   readonly version: number;
 }
 
+/** IR objects the bundled compiler produced, so `packEntries` reuses them with their type. */
+const bundledIR = new WeakMap<object, NonNullable<PackEntry["ir"]>>();
+
+const toPackEntry = ({ template, ref, ir }: PackInput): PackEntry => ({
+  template,
+  ref,
+  ir: typeof ir === "object" && ir !== null ? bundledIR.get(ir) : undefined,
+});
+
 /** Compiler of the typedintl copy the CLI itself resolves. */
 export const bundledCompiler: IcuCompiler = {
-  parse: (template) => parseICU(template).ir,
+  parse: (template) => {
+    const { ir } = parseICU(template);
+    bundledIR.set(ir, ir);
+    return ir;
+  },
   version: ICU_COMPILED_VERSION,
   pack: (templates) => packCompiled(templates),
+  packEntries: (entries) => packCompiled(entries.map((entry) => toPackEntry(entry))),
 };
 
 /** A catalog message that is not valid ICU, with its position in the catalog module. */
@@ -380,13 +413,48 @@ function serializeMessages(messages: ReadonlyMap<string, unknown>): string {
 
 const REGISTER_IMPORT = `import { registerCompiled as __typedintl_registerCompiled } from "${RUNTIME_SPECIFIER}";\n`;
 
+/** The code appended to a catalog, and whether a ref reads the rewritten default export. */
+interface Registration {
+  readonly code: string;
+  readonly readsDefault: boolean;
+}
+
 /** The code appended to a catalog whose strings all compiled at build time. */
-function registration(messages: ReadonlyMap<string, unknown>, compiler: IcuCompiler): string {
-  const payload: RegistryPayload =
-    compiler.pack === undefined
-      ? { source: serializeMessages(messages), version: compiler.version }
-      : compiler.pack([...messages.keys()].toSorted());
-  return `\n;${REGISTER_IMPORT}__typedintl_registerCompiled(${payload.source}, ${payload.version});\n`;
+function registration(
+  messages: ReadonlyMap<string, unknown>,
+  compiler: IcuCompiler,
+  candidates: ReadonlyMap<string, RefCandidate> = new Map(),
+): Registration {
+  const templates = [...messages.keys()].toSorted();
+  let readsDefault = false;
+  let payload: RegistryPayload;
+  if (compiler.packEntries !== undefined) {
+    const refs = chooseRefs(templates, candidates);
+    const entries = templates.map((template, idx): PackInput => {
+      const ref = refs[idx];
+      if (ref !== undefined && refRoot(ref) === DEFAULT_BINDING) readsDefault = true;
+      return { template, ref, ir: messages.get(template) };
+    });
+    payload = compiler.packEntries(entries);
+  } else if (compiler.pack === undefined) {
+    payload = { source: serializeMessages(messages), version: compiler.version };
+  } else {
+    payload = compiler.pack(templates);
+  }
+  const code = `\n;${REGISTER_IMPORT}__typedintl_registerCompiled(${payload.source}, ${payload.version});\n`;
+  return { code, readsDefault };
+}
+
+/** `export default <expression>` to `const __typedintl_default = <expression>`, re-exported. */
+function bindDefault(
+  output: MagicString,
+  code: string,
+  defaultExport: NonNullable<ModuleCatalogExtraction["defaultExport"]>,
+): void {
+  const { start, expressionStart, end } = defaultExport;
+  output.overwrite(start, expressionStart, `const ${DEFAULT_BINDING} = `);
+  const terminator = code.slice(start, end).trimEnd().endsWith(";") ? "" : ";";
+  output.appendLeft(end, `${terminator}\nexport { ${DEFAULT_BINDING} as default };`);
 }
 
 const parserPaths = new Map<string, string>();
@@ -490,9 +558,88 @@ const toResult = (output: MagicString, file: string): TransformCatalogResult => 
   map: output.generateMap({ hires: "boundary", source: file, includeContent: true }),
 });
 
+/** A copy of a cached result, so a bundler that edits the map cannot change the cache. */
+function copyResult({ code, map }: TransformCatalogResult): TransformCatalogResult {
+  const props: Omit<DecodedSourceMap, "mappings"> & { mappings: string } = {
+    sources: [...map.sources],
+    names: [...map.names],
+    mappings: map.mappings,
+  };
+  if (map.file !== undefined) props.file = map.file;
+  if (map.sourcesContent !== undefined) props.sourcesContent = [...map.sourcesContent];
+  return { code, map: new SourceMap(props) };
+}
+
+/** What a module's content alone determines: its strings, their IR, and the static result. */
+interface ModuleAnalysis {
+  readonly content: string;
+  /** `undefined` when the module does not parse. */
+  readonly extraction: ModuleCatalogExtraction | undefined;
+  /** The syntax error, when the module does not parse. */
+  readonly parseError?: string | undefined;
+  readonly messages: ReadonlyMap<string, unknown>;
+  /** The result when the module is fully static, once computed. */
+  result?: TransformCatalogResult | undefined;
+}
+
+/** A JSON catalog's strings, IR and result, for one JSON text and bundler module. */
+interface JsonAnalysis {
+  readonly json: string;
+  readonly module: string | undefined;
+  readonly strings: readonly CatalogString[];
+  /** `undefined` when the JSON does not parse. */
+  readonly messages: ReadonlyMap<string, unknown> | undefined;
+  result?: TransformCatalogResult | undefined;
+}
+
+const moduleCaches = new WeakMap<IcuCompiler, Map<string, ModuleAnalysis>>();
+const jsonCaches = new WeakMap<IcuCompiler, Map<string, JsonAnalysis>>();
+
+function cacheFor<TEntry>(
+  caches: WeakMap<IcuCompiler, Map<string, TEntry>>,
+  compiler: IcuCompiler,
+): Map<string, TEntry> {
+  let cache = caches.get(compiler);
+  if (cache === undefined) {
+    cache = new Map();
+    caches.set(compiler, cache);
+  }
+  return cache;
+}
+
+/** The cached entry for `key` when `matches` it, else `compute()` (cached, least recently used out). */
+function memoized<TEntry>(
+  cache: Map<string, TEntry>,
+  key: string,
+  matches: (entry: TEntry) => boolean,
+  compute: () => TEntry,
+): TEntry {
+  const hit = cache.get(key);
+  cache.delete(key);
+  const entry = hit !== undefined && matches(hit) ? hit : compute();
+  if (cache.size >= MAX_CACHED_MODULES) {
+    const oldest = cache.keys().next();
+    if (oldest.done !== true) cache.delete(oldest.value);
+  }
+  cache.set(key, entry);
+  return entry;
+}
+
 function labelOf(scope: CatalogScopeOptions, file: string): string {
   const root = scope.root ?? process.cwd();
   return relativeTo(root, file, scope.workspaceRoot ?? root) ?? file;
+}
+
+/** Warn that a module which does not parse is not precompiled (the bundler reports the error). */
+function unparsed(
+  options: TransformCatalogOptions,
+  label: string,
+  error: string | undefined,
+): null {
+  options.onWarning?.(
+    `[typedintl] ${label} does not parse (${error ?? "syntax error"}), so its messages are not precompiled and t() reports them as "ICU template is not precompiled".`,
+  );
+  return null;
 }
 
 /**
@@ -510,7 +657,8 @@ function labelOf(scope: CatalogScopeOptions, file: string): string {
  * @param options - Source, id, config, root and hooks.
  * @returns The transformed code and source map, or `null` when `id` is not a catalog module (or
  * has a query such as `?raw`), the config is not ICU, nothing needs parsing, `register` is
- * `false`, or the module does not parse (the bundler reports that itself).
+ * `false`, or the module does not parse (reported through `onWarning`; the bundler reports the
+ * syntax error itself).
  * @throws CatalogTransformError for a message that is not valid ICU.
  * @example
  * ```ts
@@ -525,16 +673,17 @@ export function transformCatalogModule(
   if (file === undefined || file.endsWith(".json") || catalogKind(file, options) === undefined) {
     return null;
   }
-  let extraction: ModuleCatalogExtraction;
-  try {
-    extraction = extractModuleCatalog(file, code);
-  } catch {
-    return null;
-  }
   const label = labelOf(options, file);
   const compiler = options.compiler ?? bundledCompiler;
-  const messages = compileStrings(extraction.strings, compiler, { file, label });
+  const analysis = memoized(
+    cacheFor(moduleCaches, compiler),
+    file,
+    (entry) => entry.content === code,
+    () => analyzeModule(file, code, compiler, label),
+  );
+  const { extraction, messages } = analysis;
   if (options.register === false) return null;
+  if (extraction === undefined) return unparsed(options, label, analysis.parseError);
 
   const problems = staticProblems(
     file,
@@ -552,11 +701,46 @@ export function transformCatalogModule(
     );
     const parserImport = options.parserImport ?? defaultParserImport(options.root ?? process.cwd());
     appendFallback(output, { extraction, parserImport, messages, version: compiler.version });
-  } else if (messages.size > 0) {
-    output.append(registration(messages, compiler));
-  } else {
-    return null;
+    return toResult(output, file);
   }
+  if (messages.size === 0) return null;
+  analysis.result ??= staticResult(output, analysis, compiler, file);
+  return copyResult(analysis.result);
+}
+
+/** Extract and compile a module's strings; an invalid template throws with its location. */
+function analyzeModule(
+  file: string,
+  code: string,
+  compiler: IcuCompiler,
+  label: string,
+): ModuleAnalysis {
+  let extraction: ModuleCatalogExtraction;
+  try {
+    extraction = extractModuleCatalog(file, code, { refs: compiler.packEntries !== undefined });
+  } catch (error) {
+    // Only a syntax error is the bundler's to report; anything else fails the build loudly.
+    if (!(error instanceof SyntaxError)) throw error;
+    return { content: code, extraction: undefined, parseError: error.message, messages: new Map() };
+  }
+  const messages = compileStrings(extraction.strings, compiler, { file, label });
+  return { content: code, extraction, messages };
+}
+
+/** A fully static module with its registration appended (refs read its own bindings). */
+function staticResult(
+  output: MagicString,
+  analysis: ModuleAnalysis,
+  compiler: IcuCompiler,
+  file: string,
+): TransformCatalogResult {
+  const { extraction, messages, content } = analysis;
+  const refs = extraction === undefined ? undefined : refCandidates(extraction.strings, content);
+  const { code, readsDefault } = registration(messages, compiler, refs);
+  if (readsDefault && extraction?.defaultExport !== undefined) {
+    bindDefault(output, content, extraction.defaultExport);
+  }
+  output.append(code);
   return toResult(output, file);
 }
 
@@ -611,18 +795,61 @@ export function transformJsonCatalog(
   if (file === undefined || !file.endsWith(".json") || catalogKind(file, options) !== "catalog") {
     return null;
   }
+  const compiler = options.compiler ?? bundledCompiler;
+  const { json, module } = options;
+  const label = labelOf(options, file);
+  const analysis = memoized(
+    cacheFor(jsonCaches, compiler),
+    file,
+    (entry) => entry.json === json && entry.module === module,
+    () => analyzeJson(json, module, compiler, { file, label }),
+  );
+  const { messages } = analysis;
+  if (messages === undefined || options.register === false) return null;
+  if (module !== undefined && messages.size === 0) return null;
+  analysis.result ??= jsonResult(analysis, compiler, file);
+  return copyResult(analysis.result);
+}
+
+function analyzeJson(
+  json: string,
+  module: string | undefined,
+  compiler: IcuCompiler,
+  where: { readonly file: string; readonly label: string },
+): JsonAnalysis {
   let strings: CatalogString[];
   try {
-    strings = extractJsonCatalog(options.json);
+    strings = extractJsonCatalog(json, module === undefined ? JSON_BINDING : undefined);
   } catch {
-    return null;
+    return { json, module, strings: [], messages: undefined };
   }
-  const compiler = options.compiler ?? bundledCompiler;
-  const messages = compileStrings(strings, compiler, { file, label: labelOf(options, file) });
-  if (options.register === false) return null;
-  if (options.module !== undefined && messages.size === 0) return null;
-  const output =
-    options.module === undefined ? jsonModule(options.json) : new MagicString(options.module);
-  if (messages.size > 0) output.append(registration(messages, compiler));
+  return { json, module, strings, messages: compileStrings(strings, compiler, where) };
+}
+
+/** Refs into the bundler's module for a JSON file, by template (none when it is not static). */
+function bundlerModuleRefs(file: string, module: string): ModuleCatalogExtraction | undefined {
+  try {
+    return extractModuleCatalog(`${file}.js`, module, { refs: true });
+  } catch {
+    return undefined;
+  }
+}
+
+function jsonResult(
+  analysis: JsonAnalysis,
+  compiler: IcuCompiler,
+  file: string,
+): TransformCatalogResult {
+  const { json, module, messages = new Map() } = analysis;
+  const output = module === undefined ? jsonModule(json) : new MagicString(module);
+  if (messages.size === 0) return toResult(output, file);
+  const extraction = module === undefined ? undefined : bundlerModuleRefs(file, module);
+  const strings = module === undefined ? analysis.strings : (extraction?.strings ?? []);
+  const refs = refCandidates(strings, module ?? json);
+  const { code, readsDefault } = registration(messages, compiler, refs);
+  if (readsDefault && module !== undefined && extraction?.defaultExport !== undefined) {
+    bindDefault(output, module, extraction.defaultExport);
+  }
+  output.append(code);
   return toResult(output, file);
 }

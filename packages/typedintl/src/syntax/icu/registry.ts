@@ -10,7 +10,7 @@ import { decodePacked, ICU_PACKED_VERSION, type ICUPackedMessages } from "./pack
  * Two typedintl versions in one realm never read each other's data.
  */
 const REGISTRY_KEY = Symbol.for("typedintl.icu.compiled");
-const IR_BUCKET = String(ICU_COMPILED_VERSION);
+const IR_BUCKET = `${ICU_COMPILED_VERSION}`;
 const PACKED_BUCKET = `p${ICU_PACKED_VERSION}`;
 
 type Buckets = Record<string, Map<string, unknown> | undefined>;
@@ -29,12 +29,8 @@ function bucket(name: string): Map<string, unknown> {
   const found: unknown = Reflect.get(globalThis, REGISTRY_KEY);
   const store: Buckets = isBuckets(found) ? found : {};
   if (store !== found) Reflect.set(globalThis, REGISTRY_KEY, store);
-  let map = store[name];
-  if (map === undefined) {
-    map = new Map();
-    store[name] = map;
-  }
-  return map;
+  store[name] ??= new Map();
+  return store[name];
 }
 
 function checkVersion(found: number, expected: number, format: string): void {
@@ -110,7 +106,10 @@ export function hasCompiled(template: string): boolean {
  * @throws Error for a malformed packed entry.
  */
 export function getCompiled(template: string): IRMessage | undefined {
-  const ir = bucket(IR_BUCKET);
+  // Hot path: read the IR bucket straight off the realm's store (no cached copy that a replaced
+  // store or bucket could leave stale).
+  const store: unknown = Reflect.get(globalThis, REGISTRY_KEY);
+  const ir = (isBuckets(store) ? store[IR_BUCKET] : undefined) ?? bucket(IR_BUCKET);
   const known = ir.get(template);
   if (isIR(known)) return known;
   const packed = bucket(PACKED_BUCKET);
