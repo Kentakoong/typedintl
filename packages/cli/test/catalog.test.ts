@@ -1,9 +1,13 @@
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { loadCatalogs } from "../src/catalog.js";
+import { loadCatalogs, type LoadedCatalogs } from "../src/catalog.js";
 import { checkProject } from "../src/checker.js";
 import { compileProject } from "../src/compile.js";
 import { parseCliConfig } from "../src/config.js";
-import { createMemorySourceProvider } from "../src/source-provider.js";
+import { createDiskSourceProvider, createMemorySourceProvider } from "../src/source-provider.js";
+import type { SourceProvider } from "../src/types.js";
 
 const ERRORS_EN = `
 import { errorMessages } from "typedintl/errors";
@@ -96,5 +100,77 @@ describe("catalog extraction", () => {
     });
     expect(result.diagnostics).toEqual([]);
     expect(result.stats.totalKeys).toBe(7);
+  });
+});
+
+/** Everything order-sensitive in a load: files per locale, and the file each leaf came from. */
+function snapshot(loaded: LoadedCatalogs): string {
+  const catalogs = [...loaded.catalogs.values()].map((catalog) => ({
+    locale: catalog.locale,
+    files: catalog.files,
+    leaves: [...catalog.leaves].map(([key, leaf]) => [key, leaf.file, leaf.value]),
+  }));
+  return JSON.stringify({ catalogs, errors: loaded.errors, files: [...loaded.catalogFiles] });
+}
+
+/** Reads finish in reverse listing order, as a disk read of a larger earlier file may. */
+function reversedReads(sources: SourceProvider): SourceProvider {
+  let pending = 0;
+  return {
+    ...sources,
+    readFile: async (file) => {
+      pending += 1;
+      const delay = 40 - pending * 2;
+      const content = await sources.readFile(file);
+      await new Promise((resolve) => {
+        setTimeout(resolve, Math.max(0, delay));
+      });
+      return content;
+    },
+  };
+}
+
+describe("loadCatalogs merge order", () => {
+  const files: Record<string, string> = {};
+  for (let i = 0; i < 12; i++) {
+    files[`locales/en/ns${String(i).padStart(2, "0")}.json`] = JSON.stringify({
+      own: `Value ${i}`,
+    });
+    files[`locales/de/ns${String(i).padStart(2, "0")}.json`] = i === 3 ? "{ broken" : "{}";
+  }
+  const listed = parseCliConfig({
+    locales: ["en", "de"],
+    catalogs: "locales/{locale}/{namespace}.json",
+  });
+  const perLocale = parseCliConfig({
+    locales: ["en", "de"],
+    catalogs: { en: "locales/en/*.json", de: "locales/de/*.json" },
+  });
+
+  it("does not depend on which read finishes first (disk, memory, slow reads)", async () => {
+    const root = mkdtempSync(path.join(tmpdir(), "typedintl-order-"));
+    try {
+      for (const [file, content] of Object.entries(files)) {
+        mkdirSync(path.join(root, path.dirname(file)), { recursive: true });
+        writeFileSync(path.join(root, file), content);
+      }
+      const runs = await Promise.all(
+        [listed, perLocale].map(async (catalogConfig) => [
+          snapshot(await loadCatalogs(createMemorySourceProvider(files), catalogConfig)),
+          snapshot(
+            await loadCatalogs(reversedReads(createMemorySourceProvider(files)), catalogConfig),
+          ),
+          snapshot(await loadCatalogs(createDiskSourceProvider(root), catalogConfig)),
+          snapshot(await loadCatalogs(createDiskSourceProvider(root), catalogConfig)),
+        ]),
+      );
+      for (const [memory, slow, first, second] of runs) {
+        expect(slow).toBe(memory);
+        expect(first).toBe(second);
+        expect(first).toBe(memory);
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });
