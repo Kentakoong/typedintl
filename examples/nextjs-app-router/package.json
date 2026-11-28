@@ -4,7 +4,7 @@
   "type": "module",
   "scripts": {
     "dev": "next dev",
-    "build": "next build",
+    "build": "next build --webpack && node scripts/assert-no-icu-parser.mjs && next build && node scripts/assert-no-icu-parser.mjs",
     "start": "next start",
     "typecheck": "tsc --noEmit",
     "i18n:check": "typedintl check",

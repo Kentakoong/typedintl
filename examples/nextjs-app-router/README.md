@@ -7,7 +7,8 @@ A small shop on Next.js 16 (App Router) with type-safe i18n. Guide: [docs/integr
 - `[locale]` segment, `generateStaticParams`, `setRequestLocale`: pages stay statically rendered.
 - `defineI18n` + `createNextIntl(i18n, { prefixMode, pathnames, navigation })`, shared by Server and Client Components (one `src/i18n/index.ts`, as small as the Vite example's).
 - `src/proxy.ts` (`middleware.ts` before Next 16) is `createProxy(i18n, { routes })`: locale detection (cookie, `Accept-Language`), redirects to the canonical localized URL, rewrites of localized pathnames (`/de/kasse` to `/de/checkout`), `Vary` header, locale cookie.
-- `typedintl.config.ts` shared by the app (`defineI18n({ config })`) and the CLI.
+- `typedintl.config.ts` shared by the app (`defineI18n({ config })`), the CLI and `withTypedintl`.
+- `withTypedintl(config, { root: import.meta.dirname })` from `@typedintl/cli/next` in `next.config.ts`: ICU catalogs are precompiled at build time with webpack and Turbopack, and `typedintl/syntax/icu` resolves to its parser-free build, so the client bundle has no ICU parser (`pnpm build` builds with both bundlers and runs `scripts/assert-no-icu-parser.mjs`).
 - Typed routes (`pathnames`) and the localized `Link`, `useLocalizedPathname` for a locale switcher.
 - `getSeoMetadata` in `generateMetadata`: canonical, `hreflang` and `x-default`, OpenGraph locales.
 - ICU plurals and rich text in Server and Client Components, a route handler with `runWithLocale`.
@@ -22,6 +23,8 @@ src/app/[locale]/{layout,providers,page}.tsx, checkout/, products/[id]/
 src/app/api/greet/route.ts
 src/components/{inbox,locale-switcher,checkout-form}.tsx
 typedintl.config.ts
+next.config.ts
+scripts/assert-no-icu-parser.mjs
 ```
 
 | Locale routing              | Before                           | After                           |
