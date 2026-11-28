@@ -14,7 +14,8 @@ function normalizePosixPath(rawPath: string): string {
     .replace(LEADING_SLASHES_RE, "");
 }
 
-function expandBraces(pattern: string): string[] {
+/** Expand `{a,b}` groups of a glob into one glob per alternative (nested groups too). */
+export function expandBraces(pattern: string): string[] {
   const match = BRACE_GROUP_RE.exec(pattern);
   if (!match) return [pattern];
   const full = match[0];
@@ -166,13 +167,17 @@ function globStaticDir(pattern: string): string {
   return lastSlash >= 0 ? literal.slice(0, lastSlash + 1) : "";
 }
 
+/** Whether static glob dir `dir` is inside `parent` (`""` is the root, which `../` dirs are not). */
+const isNestedDir = (dir: string, parent: string): boolean =>
+  dir.startsWith(parent) && !dir.slice(parent.length).startsWith("../");
+
 /** Reduce directories to the minimal set where none is nested inside another. */
 function collapseNestedDirs(dirs: Iterable<string>): string[] {
   const sorted = Array.from(new Set(dirs)).toSorted();
   const out: string[] = [];
   for (const dir of sorted) {
     const last = out.at(-1);
-    if (last !== undefined && dir.startsWith(last)) continue;
+    if (last !== undefined && isNestedDir(dir, last)) continue;
     out.push(dir);
   }
   return out;
@@ -311,7 +316,7 @@ export function createDiskSourceProvider(
 
   const walkDir = (dir: string): Promise<readonly string[]> => {
     for (const [cachedDir, cached] of walkCache) {
-      if (dir.startsWith(cachedDir)) {
+      if (isNestedDir(dir, cachedDir)) {
         return cached.then((files) =>
           cachedDir === dir ? files : files.filter((file) => file.startsWith(dir)),
         );
