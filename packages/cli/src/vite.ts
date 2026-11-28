@@ -12,6 +12,7 @@ import {
 } from "./build/setup.js";
 import {
   CatalogTransformError,
+  catalogGlobs,
   cleanModuleId,
   ICU_SPECIFIER,
   isCatalogModule,
@@ -20,12 +21,62 @@ import {
   transformCatalogModule,
   transformJsonCatalog,
 } from "./build/transform.js";
+import { normalizePosixPath } from "./source-provider.js";
 
 export type { TypedintlBuildOptions as TypedintlPluginOptions } from "./build/setup.js";
 
 const ICU_SPECIFIER_RE = /^typedintl\/syntax\/icu$/u;
 const NODE_MODULES_RE = /[\\/]node_modules[\\/]/u;
 const JSON_ID_RE = /\.json(?:$|\?)/u;
+const MODULE_ID_RE = /\.[cm]?[jt]sx?(?:$|[?#])/u;
+const GLOB_META_RE = /[*?{[]/u;
+const REGEXP_META_RE = /[$()*+.?[\\\]^{|}]/gu;
+
+/** Hook `id` filters, narrowed to the catalog directories once the config is loaded. */
+interface IdFilters {
+  readonly modules: { include: RegExp[]; readonly exclude: RegExp };
+  readonly json: { include: RegExp[]; readonly exclude: RegExp };
+}
+
+/** Directory of a glob up to its first wildcard (`src/i18n/locales/` for `src/i18n/locales/{locale}/*.ts`). */
+function globBase(glob: string): string {
+  const wildcard = glob.search(GLOB_META_RE);
+  const literal = wildcard === -1 ? glob : glob.slice(0, wildcard);
+  return literal.slice(0, literal.lastIndexOf("/") + 1);
+}
+
+/**
+ * Regexp source matching ids under the catalog base directory of `glob`, normalized as the CLI's
+ * glob matcher reads it (`"/locales/*.json"` is `<root>/locales`).
+ */
+function catalogBase(root: string, glob: string): string {
+  const dir = path.resolve(root, globBase(normalizePosixPath(glob))).replaceAll("\\", "/");
+  return `${dir}/`.replaceAll(/\/+$/gu, "/").replaceAll(REGEXP_META_RE, "\\$&");
+}
+
+/**
+ * Ids under the catalogs' base directories with an extension the transform handles, so Vite and
+ * Rolldown skip every other module without calling into the plugin. The handlers still check each
+ * id exactly. Case-insensitive on Windows, where `C:\` and `c:\` name the same file.
+ */
+function catalogIdFilter(setup: BuildSetup, extension: string): RegExp {
+  const bases = catalogGlobs(setup.config).map((glob) => catalogBase(setup.root, glob));
+  const flags = process.platform === "win32" ? "iu" : "u";
+  return new RegExp(`^\\0?(?:${bases.join("|")})[^?#]*\\.${extension}(?:$|[?#])`, flags);
+}
+
+/** The first listed catalog file the narrowed filters would skip, if any. */
+function skippedCatalog(
+  files: readonly string[],
+  modules: RegExp,
+  json: RegExp,
+): string | undefined {
+  return files.find((file) => {
+    const id = file.replaceAll("\\", "/");
+    if (JSON_ID_RE.test(id)) return !json.test(id);
+    return MODULE_ID_RE.test(id) && !modules.test(id);
+  });
+}
 
 const isInside = (dir: string, file: string): boolean =>
   file === dir || file.startsWith(`${dir}${path.sep}`) || file.startsWith(`${dir}/`);
@@ -45,10 +96,16 @@ interface PluginState {
   /** Running under Vitest: `typedintl/syntax/icu` is only aliased with `precompile: true`. */
   testMode: boolean;
   packageDir: string | undefined;
+  /** Root `setup` was loaded for (Vite's root, unless the `root` option is set). */
+  setupRoot: string | undefined;
   warned: boolean;
+  /** Debug lines for `buildStart` (why the hook filters stayed broad). */
+  readonly notes: string[];
+  readonly filters: IdFilters;
 }
 
 function ready(state: PluginState): Promise<BuildSetup> {
+  if (state.setup === undefined) state.setupRoot = state.viteRoot;
   state.setup ??= loadBuildSetup(state.options, state.viteRoot).then((loaded) => {
     state.packageDir = typedintlPackageDir(loaded.root);
     return loaded;
@@ -67,6 +124,34 @@ function keepsParser(state: PluginState, setup: BuildSetup, importer: string | u
   if (NODE_MODULES_RE.test(real)) return true;
   if (state.packageDir !== undefined && isInside(state.packageDir, real)) return true;
   return isExcludedImporter(file, setup.root, setup.exclude);
+}
+
+/**
+ * Narrow the transform filters to the catalog directories (Vite reads hook filters after the
+ * `config` hook). They stay broad when the config cannot load (`buildStart` reports the error), or
+ * when a listed catalog would not pass them, so no catalog is ever skipped.
+ */
+async function narrowFilters(state: PluginState): Promise<void> {
+  state.notes.length = 0;
+  state.filters.modules.include = [MODULE_ID_RE];
+  state.filters.json.include = [JSON_ID_RE];
+  let loaded: BuildSetup;
+  try {
+    loaded = await ready(state);
+  } catch {
+    return;
+  }
+  const modules = catalogIdFilter(loaded, "[cm]?[jt]sx?");
+  const json = catalogIdFilter(loaded, "json");
+  const skipped = skippedCatalog(loaded.catalogFiles, modules, json);
+  if (skipped !== undefined) {
+    state.notes.push(
+      `[typedintl] Hook filters stay broad: the catalog ${skipped} is outside the catalog globs' base directories.`,
+    );
+    return;
+  }
+  state.filters.modules.include = [modules];
+  state.filters.json.include = [json];
 }
 
 /** Restart when the config file changes, or a catalog the transforms cannot cover is added. */
@@ -90,19 +175,26 @@ function mainPlugin(state: PluginState): Plugin {
     name: "typedintl",
     enforce: "pre",
 
-    config(userConfig) {
+    async config(userConfig) {
       // An installed (not linked) typedintl is pre-bundled in dev; include the module the
       // transformed catalogs import so the first catalog does not trigger a re-optimization.
       const root = path.resolve(userConfig.root ?? process.cwd());
+      state.viteRoot = root;
+      await narrowFilters(state);
       const dir =
         options.precompile === false ? undefined : typedintlPackageDir(options.root ?? root);
       if (dir === undefined || !NODE_MODULES_RE.test(dir)) return undefined;
       return { optimizeDeps: { include: [RUNTIME_SPECIFIER, PRECOMPILED_SPECIFIER] } };
     },
 
-    configResolved(resolved) {
+    async configResolved(resolved) {
       state.viteRoot = resolved.root;
       state.testMode = process.env["VITEST"] !== undefined || resolved.mode === "test";
+      // The setup memo was keyed on the `config` hook's root: reload it for a different one.
+      if (options.root !== undefined || state.setup === undefined) return;
+      if (state.setupRoot === resolved.root) return;
+      state.setup = undefined;
+      await narrowFilters(state);
     },
 
     async buildStart() {
@@ -110,6 +202,7 @@ function mainPlugin(state: PluginState): Plugin {
       if (state.warned) return;
       state.warned = true;
       for (const warning of loaded.warnings) this.warn(warning);
+      for (const note of state.notes) this.debug(note);
     },
 
     configureServer(server) {
@@ -128,7 +221,7 @@ function mainPlugin(state: PluginState): Plugin {
     },
 
     transform: {
-      filter: { id: { exclude: NODE_MODULES_RE } },
+      filter: { id: state.filters.modules },
       async handler(code, id) {
         const loaded = await ready(state);
         if (loaded.config.syntax !== "icu") return null;
@@ -158,7 +251,7 @@ function jsonPlugin(state: PluginState): Plugin {
     name: "typedintl:json",
     transform: {
       order: "post",
-      filter: { id: { include: JSON_ID_RE, exclude: NODE_MODULES_RE } },
+      filter: { id: state.filters.json },
       async handler(code, id) {
         const loaded = await ready(state);
         if (!isCatalogModule(id, loaded.config, loaded.root, loaded.workspaceRoot)) return null;
@@ -214,7 +307,13 @@ export function typedintl(options: TypedintlBuildOptions = {}): Plugin[] {
     viteRoot: process.cwd(),
     testMode: false,
     packageDir: undefined,
+    setupRoot: undefined,
     warned: false,
+    notes: [],
+    filters: {
+      modules: { include: [MODULE_ID_RE], exclude: NODE_MODULES_RE },
+      json: { include: [JSON_ID_RE], exclude: NODE_MODULES_RE },
+    },
   };
   return [mainPlugin(state), jsonPlugin(state)];
 }
