@@ -38,7 +38,7 @@ curl -s -X POST -H "Content-Type: application/json" -H "Accept-Language: de" \
 curl -s -H "Accept-Language: de" localhost:3000/api/credits/nobody
 ```
 
-`pnpm test` runs the tests, `pnpm check` runs the typecheck and `typedintl check`. Node 22.18+ runs the TypeScript sources directly.
+`pnpm test` runs the tests, `pnpm check` runs the typecheck and `typedintl check --render-errors`, which also renders every error code in every locale with sample params. Node 22.18+ runs the TypeScript sources directly.
 
 ## What to copy
 
