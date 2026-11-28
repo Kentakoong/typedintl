@@ -121,7 +121,7 @@ describe("transformCatalogModule", () => {
   it("returns a source map that keeps the original lines", () => {
     const code = 'export const a = {\n  greet: "Hi {name}",\n};\n';
     const out = transformCatalogModule({ code, id: catalog("en", "a"), config, root });
-    expect(out?.map.sources).toEqual([catalog("en", "a")]);
+    expect(out?.map.sources).toEqual([catalog("en", "a").replaceAll("\\", "/")]);
     expect(out?.map.sourcesContent).toEqual([code]);
     expect(out?.map.mappings.split(";").length).toBeGreaterThanOrEqual(3);
   });
@@ -275,7 +275,9 @@ describe("module ids", () => {
   });
 
   it("keeps a # or ? that is part of a directory name", () => {
-    const file = write("weird#dir/what?/en/a.ts", 'export const a = { hi: "Hi {name}" };\n');
+    // Windows forbids `?` in file names; `#` still exercises the suffix handling there.
+    const dir = process.platform === "win32" ? "weird#dir/what" : "weird#dir/what?";
+    const file = write(`${dir}/en/a.ts`, 'export const a = { hi: "Hi {name}" };\n');
     const weird = parseCliConfig({ syntax: "icu", catalogs: ["weird#dir/*/en/*.ts"] });
     expect(cleanModuleId(file)).toBe(file);
     expect(cleanModuleId(`${file}?v=1`)).toBe(file);

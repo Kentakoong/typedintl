@@ -52,7 +52,8 @@ describe("next loader", () => {
     expect(run.error).toBeNull();
     expect(run.content?.startsWith(source)).toBe(true);
     expect(run.content).toContain('__typedintl_registerCompiled(["Hallo {name}",[');
-    expect(run.map).toMatchObject({ sources: [deHome] });
+    // Source maps list POSIX paths on every platform.
+    expect(run.map).toMatchObject({ sources: [deHome.replaceAll("\\", "/")] });
   });
 
   it("passes other modules through unchanged", async () => {
@@ -131,7 +132,7 @@ describe("withTypedintl", () => {
     expect(rule?.test(deHome)).toBe(true);
     expect(rule?.test(path.join(fixture, "src/entry.ts"))).toBe(false);
     expect(rule?.use[0]?.loader).toMatch(/next-loader\.[jt]s$/u);
-    expect(rule?.use[0]?.options).toEqual({ root: fixture.replace(/\/$/u, ""), register: true });
+    expect(rule?.use[0]?.options).toEqual({ root: fixture.replace(/[/\\]$/u, ""), register: true });
   });
 
   it("adds a Turbopack rule (JSON options, path condition) and an exact resolveAlias", async () => {
