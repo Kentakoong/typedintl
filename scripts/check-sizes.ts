@@ -8,6 +8,8 @@ interface SizeBudget {
   entry: string;
   exports?: readonly string[];
   maxGzipBytes: number;
+  /** Module paths (substrings of esbuild metafile inputs) that must not be bundled. */
+  forbidInputs?: readonly string[];
 }
 
 const BUDGETS: readonly SizeBudget[] = [
@@ -61,7 +63,21 @@ const BUDGETS: readonly SizeBudget[] = [
   {
     name: "typedintl/syntax/icu/runtime",
     entry: "packages/typedintl/dist/syntax/icu/runtime/index.js",
-    maxGzipBytes: 3053,
+    // Includes `registerCompiled` / `hasCompiled` (the build plugins' realm-global registry, which
+    // accepts verbose IR and the packed format; the packed decoder itself tree-shakes away here).
+    maxGzipBytes: 3365,
+  },
+  {
+    // The build plugins alias `typedintl/syntax/icu` here: same API, IR from the global registry.
+    name: "typedintl/syntax/icu/precompiled",
+    entry: "packages/typedintl/dist/syntax/icu/precompiled/index.js",
+    // Includes the lazy packed-format decoder (~0.9 KB with its registry code): it saves ~10-25 B
+    // gzip per message.
+    maxGzipBytes: 4060,
+    forbidInputs: [
+      "node_modules/@formatjs/icu-messageformat-parser/",
+      "node_modules/@formatjs/icu-skeleton-parser/",
+    ],
   },
   {
     name: "typedintl/syntax/i18next",
@@ -156,6 +172,7 @@ async function measureBudget(item: SizeBudget): Promise<{ ok: boolean; line: str
           minify: true,
           treeShaking: true,
           write: false,
+          metafile: true,
           external,
         }
       : {
@@ -169,6 +186,7 @@ async function measureBudget(item: SizeBudget): Promise<{ ok: boolean; line: str
           minify: true,
           treeShaking: true,
           write: false,
+          metafile: true,
           external,
         },
   );
@@ -176,6 +194,14 @@ async function measureBudget(item: SizeBudget): Promise<{ ok: boolean; line: str
   const output = result.outputFiles[0];
   if (!output) {
     return { ok: false, line: `${item.name.padEnd(40)} EMPTY OUTPUT` };
+  }
+
+  const inputs = Object.keys(result.metafile.inputs);
+  const leaked = (item.forbidInputs ?? []).filter((forbidden) =>
+    inputs.some((input) => input.includes(forbidden)),
+  );
+  if (leaked.length > 0) {
+    return { ok: false, line: `${item.name.padEnd(40)} BUNDLES FORBIDDEN: ${leaked.join(", ")}` };
   }
 
   const minBytes = output.contents.byteLength;

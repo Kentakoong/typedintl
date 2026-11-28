@@ -2,12 +2,13 @@
 
 A syntax adapter decides how a message string is read: which placeholders it declares (typed at compile time) and how it is formatted at runtime. Pass one to `createIntl({ syntax })`. Guide: [Message syntax](../guides/message-syntax.md).
 
-| Import                         | Adapter                                 | Messages look like                              | Gzip    |
-| ------------------------------ | --------------------------------------- | ----------------------------------------------- | ------- |
-| `typedintl`                    | `simpleSyntax` (default)                | `Hello {name}`, `Read <a>terms</a>`             | in core |
-| `typedintl/syntax/icu`         | `icuSyntax`, `createICUSyntax(options)` | `{count, plural, one {# item} other {# items}}` | 11.2 KB |
-| `typedintl/syntax/icu/runtime` | `createICURuntimeSyntax(options)`       | the same, precompiled by `typedintl compile`    | 2.9 KB  |
-| `typedintl/syntax/i18next`     | `i18nextSyntax()`                       | `{{name}}`, `item_one` / `item_other` keys      | 0.6 KB  |
+| Import                             | Adapter                                 | Messages look like                              | Gzip    |
+| ---------------------------------- | --------------------------------------- | ----------------------------------------------- | ------- |
+| `typedintl`                        | `simpleSyntax` (default)                | `Hello {name}`, `Read <a>terms</a>`             | in core |
+| `typedintl/syntax/icu`             | `icuSyntax`, `createICUSyntax(options)` | `{count, plural, one {# item} other {# items}}` | 11.2 KB |
+| `typedintl/syntax/icu/runtime`     | `createICURuntimeSyntax(options)`       | the same, precompiled by `typedintl compile`    | 3.2 KB  |
+| `typedintl/syntax/icu/precompiled` | `icuSyntax`, `createICUSyntax(options)` | the same, precompiled by the build plugin       | 3.9 KB  |
+| `typedintl/syntax/i18next`         | `i18nextSyntax()`                       | `{{name}}`, `item_one` / `item_other` keys      | 0.6 KB  |
 
 The syntax also types your parameters: with `icuSyntax`, `{count, plural, ...}` requires a `number`; with the simple syntax `{name}` accepts `string | number`.
 
@@ -76,6 +77,61 @@ Formats templates precompiled by `typedintl compile`, without bundling the ICU p
 | `styles`, `cacheSize` | as `createICUSyntax`              |          | Same as above.                                                                                                                                                                                                                             |
 
 Also exported: `ICU_COMPILED_VERSION` and the type `ICUCompiledMessages` (from `typedintl/syntax/icu`).
+
+### `registerCompiled(messages, version)` and `hasCompiled(template)`
+
+```typescript
+function registerCompiled(
+  messages: ICUCompiledMessages["messages"] | ICUPackedMessages,
+  version: number,
+): void;
+function hasCompiled(template: string): boolean;
+```
+
+Plugin-facing but stable. `registerCompiled` merges messages into one registry shared by the whole JavaScript realm, keyed by template string. The registry lives on `globalThis` under `Symbol.for("typedintl.icu.compiled")`, so copies of the module in different chunks share it, and it holds no locale state, so concurrent SSR requests are safe. It accepts two shapes:
+
+- verbose IR, `{ [template]: IRMessage }`, with `version` equal to `ICU_COMPILED_VERSION` (the shape `typedintl compile` writes);
+- the packed array written by [`packCompiled`](#typedintlsyntaxicubuild), with `version` equal to `ICU_PACKED_VERSION`. Each packed message is decoded on its template's first lookup and cached, so loading a catalog only stores entries and never decodes messages that are not shown. A malformed packed message makes that lookup throw `[typedintl] Malformed precompiled ICU message: …`, which `t()` reports as a `"format-error"` before falling back; `t()` never throws.
+
+Registering the same template again, in either shape, replaces the earlier entry. It throws a `[typedintl]` error when `version` does not match the runtime's version for that shape. The typedintl build plugins append a call to each catalog module, so lazy locale chunks carry their own IR. `hasCompiled` reports whether a template is registered (decoded or not), for tests and diagnostics. `createICURuntimeSyntax` does not read this registry.
+
+## `typedintl/syntax/icu/precompiled`
+
+The module the typedintl build plugins (`@typedintl/cli/vite`, `@typedintl/cli/next`) substitute for `typedintl/syntax/icu` in app code. It exports the same names and types, so user code still writes `syntax: icuSyntax` and type-checks identically with or without the plugin, but it bundles no ICU parser:
+
+- `icuSyntax` and `createICUSyntax(options?)` format IR read from the `registerCompiled` registry, with the same `"icu"` id, options and output as the parser build. Templates without ICU syntax need no entry.
+- A template missing from the registry throws `ICUNotCompiledError` (exported from `typedintl/syntax/icu/runtime`), which `t()` reports as a `"format-error"` before falling back. `t()` never throws.
+- `parseICU` throws `[typedintl] parseICU is unavailable: …`. Code that parses at runtime should import it from a module the plugin does not alias: exclude that module from the plugin with its `exclude` option.
+
+You rarely import this module yourself. Remove the plugin and the same code runs on the full parser.
+
+## `typedintl/syntax/icu/build`
+
+```typescript
+function packCompiled(entries: Iterable<string | PackEntry>): PackedCompiled;
+
+interface PackEntry {
+  readonly template: string;
+  readonly ref?: string; // an expression evaluating to `template`, e.g. `common.nav.home`
+  readonly ir?: IRMessage; // `parseICU(template).ir`, when already parsed
+}
+interface PackedCompiled {
+  readonly source: string; // a JavaScript array expression
+  readonly version: number; // ICU_PACKED_VERSION
+  readonly count: number;
+}
+```
+
+Node and build-time only: it bundles the ICU parser, so never import it from app code. The typedintl build plugins call it to encode each catalog module's templates and append `registerCompiled(<source>, <version>)`. Templates are packed in iteration order, duplicates dropped; an invalid template throws `ICUSyntaxError`.
+
+The packed format stores each message as a flat array of small numeric opcodes, omits defaults, and stores literal text as offsets into the template instead of repeating it, so each template appears once. With `ref`, the template is not repeated at all: the source holds the expression instead, which must be an identifier followed by `.name`, `[0]` or `["key"]` accessors (anything else throws `TypeError`) and must evaluate to exactly `template` where the source is pasted. Every packed message is checked at build time to decode back to the parser's exact IR. Also exported: `ICU_PACKED_VERSION` and the type `ICUPackedMessages`.
+
+```ts
+import { packCompiled } from "typedintl/syntax/icu/build";
+
+packCompiled(["Hi {name}!"]);
+// { source: '["Hi {name}!",[0,["name"],9]]', version: 2, count: 1 }
+```
 
 ## `typedintl/syntax/i18next`
 

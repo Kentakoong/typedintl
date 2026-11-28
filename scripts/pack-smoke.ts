@@ -149,7 +149,9 @@ function checkNodeImports(appDir: string, typedintlVersion: string): void {
         `import { detectLocale, runWithLocale } from "typedintl/server";`,
         `import { defineLocalizedRoutes, getLocaleInfo } from "typedintl/seo";`,
         `import { createICUSyntax, icuSyntax, parseICU, ICU_COMPILED_VERSION } from "typedintl/syntax/icu";`,
-        `import { createICURuntimeSyntax } from "typedintl/syntax/icu/runtime";`,
+        `import { createICURuntimeSyntax, registerCompiled } from "typedintl/syntax/icu/runtime";`,
+        `import * as icuPrecompiled from "typedintl/syntax/icu/precompiled";`,
+        `import { ICU_PACKED_VERSION, packCompiled } from "typedintl/syntax/icu/build";`,
         `import { i18nextSyntax } from "typedintl/syntax/i18next";`,
         `import { createErrorResolver, structuredCodeAdapter } from "typedintl/errors";`,
         `import { formatError, applyApiErrors } from "typedintl/forms";`,
@@ -166,6 +168,13 @@ function checkNodeImports(appDir: string, typedintlVersion: string): void {
         `if (typeof createICUSyntax !== "function" || typeof icuSyntax !== "object" || typeof parseICU !== "function" || typeof i18nextSyntax !== "function") throw new Error("syntax failed");`,
         `const rt = createICURuntimeSyntax({ compiled: { version: ICU_COMPILED_VERSION, messages: { "Hi {name}": parseICU("Hi {name}").ir } } });`,
         `if (rt.format("Hi {name}", { name: "Rt" }, "en") !== "Hi Rt") throw new Error("icu runtime failed");`,
+        `registerCompiled({ "Hey {name}": parseICU("Hey {name}").ir }, ICU_COMPILED_VERSION);`,
+        `if (icuPrecompiled.icuSyntax.format("Hey {name}", { name: "Pre" }, "en") !== "Hey Pre") throw new Error("icu precompiled failed");`,
+        `const packed = packCompiled(["Yo {name}"]);`,
+        `if (packed.version !== ICU_PACKED_VERSION) throw new Error("icu packed version mismatch");`,
+        `registerCompiled(JSON.parse(packed.source), packed.version);`,
+        `if (icuPrecompiled.icuSyntax.format("Yo {name}", { name: "Pk" }, "en") !== "Yo Pk") throw new Error("icu packed failed");`,
+        `if (Object.keys(icuPrecompiled).sort().join() !== Object.keys(await import("typedintl/syntax/icu")).sort().join()) throw new Error("icu precompiled exports differ");`,
         `if (typeof createErrorResolver !== "function" || typeof structuredCodeAdapter !== "object") throw new Error("errors failed");`,
         `if (typeof formatError !== "function" || typeof applyApiErrors !== "function") throw new Error("forms failed");`,
         `const config = defineConfig({ locales: ["en", "de"] });`,
@@ -244,6 +253,13 @@ const BUNDLE_CHECKS: readonly BundleCheck[] = [
     code: `export { createICURuntimeSyntax } from "typedintl/syntax/icu/runtime";`,
     forbid: CLIENT_FORBIDDEN,
     // The point of the runtime entry: no ICU message/skeleton parser in the bundle.
+    forbidInputs: ICU_PARSER_INPUTS,
+  },
+  {
+    label: "client:icu-precompiled",
+    code: `export * from "typedintl/syntax/icu/precompiled";`,
+    forbid: CLIENT_FORBIDDEN,
+    // What the build plugins alias `typedintl/syntax/icu` to: same API, no parser.
     forbidInputs: ICU_PARSER_INPUTS,
   },
   {
