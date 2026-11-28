@@ -9,76 +9,17 @@ export interface LocaleInfo {
   dir: TextDirection;
 }
 
-/** ISO 15924 script codes written right to left. */
-const RTL_SCRIPTS = new Set([
-  "Arab",
-  "Hebr",
-  "Syrc",
-  "Thaa",
-  "Nkoo",
-  "Adlm",
-  "Mend",
-  "Rohg",
-  "Samr",
-  "Yezi",
-  "Phnx",
-  "Palm",
-  "Nbat",
-  "Armi",
-  "Prti",
-  "Phli",
-  "Avst",
-  "Mani",
-  "Orkh",
-  "Hung",
-  "Lydi",
-  "Cprt",
-  "Khar",
-  "Sarb",
-  "Narb",
-  "Sogd",
-  "Sogo",
-  "Ougr",
-  "Elym",
-  "Hatr",
-  "Mult",
-  "Chrs",
-  "Gara",
-]);
+/** ISO 15924 script codes written right to left (a string: smaller than an array literal). */
+const RTL_SCRIPTS =
+  "Arab Hebr Syrc Thaa Nkoo Adlm Mend Rohg Samr Yezi Phnx Palm Nbat Armi Prti Phli Avst Mani Orkh Hung Lydi Cprt Khar Sarb Narb Sogd Sogo Ougr Elym Hatr Mult Chrs Gara";
 
 /** ISO 639 language codes that are RTL when no script subtag is present. */
-const RTL_LANGUAGES = new Set([
-  "ar",
-  "arc",
-  "arb",
-  "arq",
-  "ars",
-  "ary",
-  "arz",
-  "aeb",
-  "apd",
-  "azb",
-  "bcc",
-  "bqi",
-  "ckb",
-  "dv",
-  "fa",
-  "glk",
-  "he",
-  "iw",
-  "khw",
-  "ks",
-  "nqo",
-  "pnb",
-  "prs",
-  "ps",
-  "sd",
-  "sdh",
-  "syr",
-  "ug",
-  "ur",
-  "yi",
-]);
+const RTL_LANGUAGES =
+  "ar arc arb arq ars ary arz aeb apd azb bcc bqi ckb dv fa glk he iw khw ks nqo pnb prs ps sd sdh syr ug ur yi";
+
+/** Built on the first fallback lookup rather than at import. */
+let rtlScripts: ReadonlySet<string> | undefined;
+let rtlLanguages: ReadonlySet<string> | undefined;
 
 /** `Intl.Locale#getTextInfo()` (a method in V8/Safari, a `textInfo` getter in older engines) is not in the TS lib yet. */
 interface LocaleWithTextInfo extends Intl.Locale {
@@ -97,9 +38,11 @@ function readTextInfo(locale: Intl.Locale): { direction?: string } | undefined {
 
 function inferDirectionFallback(language: string, script: string | undefined): TextDirection {
   if (script !== undefined && script.length > 0) {
-    return RTL_SCRIPTS.has(script) ? "rtl" : "ltr";
+    return (rtlScripts ??= new Set(RTL_SCRIPTS.split(" "))).has(script) ? "rtl" : "ltr";
   }
-  return RTL_LANGUAGES.has(language.toLowerCase()) ? "rtl" : "ltr";
+  return (rtlLanguages ??= new Set(RTL_LANGUAGES.split(" "))).has(language.toLowerCase())
+    ? "rtl"
+    : "ltr";
 }
 
 /** Matches the `-` or `_` separator between locale subtags. */

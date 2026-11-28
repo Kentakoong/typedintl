@@ -70,7 +70,7 @@ export interface IntlContextValue {
 }
 
 /** React context holding the active intl instance. Prefer the hooks over reading it directly. */
-export const IntlContext = createContext<IntlContextValue | null>(null);
+export const IntlContext = /*#__PURE__*/ createContext<IntlContextValue | null>(null);
 
 /** Props for {@link IntlProvider}. */
 export interface IntlProviderProps<

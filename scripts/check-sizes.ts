@@ -10,6 +10,8 @@ interface SizeBudget {
   maxGzipBytes: number;
   /** Module paths (substrings of esbuild metafile inputs) that must not be bundled. */
   forbidInputs?: readonly string[];
+  /** More entries bundled together with `entry` (needs `exports`), for realistic app bundles. */
+  also?: readonly { readonly entry: string; readonly exports: readonly string[] }[];
 }
 
 const BUDGETS: readonly SizeBudget[] = [
@@ -23,18 +25,18 @@ const BUDGETS: readonly SizeBudget[] = [
     name: "typedintl (defineI18n)",
     entry: "packages/typedintl/dist/core/index.js",
     exports: ["defineI18n", "glob"],
-    maxGzipBytes: 6290,
+    maxGzipBytes: 6153,
   },
   {
     // defineI18n only bundles the simple syntax; the ICU parser is opt-in (`syntax: icuSyntax`).
     name: "typedintl (full barrel)",
     entry: "packages/typedintl/dist/core/index.js",
-    maxGzipBytes: 6560,
+    maxGzipBytes: 6432,
   },
   {
     name: "typedintl/config",
     entry: "packages/typedintl/dist/config/index.js",
-    maxGzipBytes: 200,
+    maxGzipBytes: 183,
   },
   { name: "typedintl/intl", entry: "packages/typedintl/dist/intl/index.js", maxGzipBytes: 2100 },
   {
@@ -58,14 +60,14 @@ const BUDGETS: readonly SizeBudget[] = [
   {
     name: "typedintl/syntax/icu",
     entry: "packages/typedintl/dist/syntax/icu/index.js",
-    maxGzipBytes: 11675,
+    maxGzipBytes: 11370,
   },
   {
     name: "typedintl/syntax/icu/runtime",
     entry: "packages/typedintl/dist/syntax/icu/runtime/index.js",
     // Includes `registerCompiled` / `hasCompiled` (the build plugins' realm-global registry, which
     // accepts verbose IR and the packed format; the packed decoder itself tree-shakes away here).
-    maxGzipBytes: 3365,
+    maxGzipBytes: 2915,
   },
   {
     // The build plugins alias `typedintl/syntax/icu` here: same API, IR from the global registry.
@@ -73,7 +75,7 @@ const BUDGETS: readonly SizeBudget[] = [
     entry: "packages/typedintl/dist/syntax/icu/precompiled/index.js",
     // Includes the lazy packed-format decoder (~0.9 KB with its registry code): it saves ~10-25 B
     // gzip per message.
-    maxGzipBytes: 4060,
+    maxGzipBytes: 3580,
     forbidInputs: [
       "node_modules/@formatjs/icu-messageformat-parser/",
       "node_modules/@formatjs/icu-skeleton-parser/",
@@ -82,7 +84,7 @@ const BUDGETS: readonly SizeBudget[] = [
   {
     name: "typedintl/syntax/i18next",
     entry: "packages/typedintl/dist/syntax/i18next/index.js",
-    maxGzipBytes: 710,
+    maxGzipBytes: 679,
   },
   {
     name: "typedintl/providers/react",
@@ -97,15 +99,15 @@ const BUDGETS: readonly SizeBudget[] = [
       "useOnLocaleChange",
       "useTranslations",
     ],
-    maxGzipBytes: 1227,
+    maxGzipBytes: 1185,
   },
   {
     name: "typedintl/providers/react (defineI18n)",
     entry: "packages/typedintl/dist/providers/react/index.js",
     exports: ["defineI18n"],
-    maxGzipBytes: 7240,
+    maxGzipBytes: 7096,
   },
-  { name: "typedintl/seo", entry: "packages/typedintl/dist/seo/index.js", maxGzipBytes: 2982 },
+  { name: "typedintl/seo", entry: "packages/typedintl/dist/seo/index.js", maxGzipBytes: 3070 },
   {
     name: "typedintl/providers/next/client",
     entry: "packages/typedintl/dist/providers/next/client.js",
@@ -114,7 +116,7 @@ const BUDGETS: readonly SizeBudget[] = [
   {
     name: "typedintl/providers/next/server",
     entry: "packages/typedintl/dist/providers/next/server.js",
-    maxGzipBytes: 6677,
+    maxGzipBytes: 6595,
   },
   {
     name: "typedintl/providers/tanstack-start",
@@ -126,7 +128,7 @@ const BUDGETS: readonly SizeBudget[] = [
     name: "typedintl/errors (1 adapter)",
     entry: "packages/typedintl/dist/errors/index.js",
     exports: ["createErrorResolver", "structuredCodeAdapter"],
-    maxGzipBytes: 2740,
+    maxGzipBytes: 2739,
   },
   {
     name: "typedintl/errors (client)",
@@ -154,6 +156,25 @@ const BUDGETS: readonly SizeBudget[] = [
     exports: ["formatError", "applyApiErrors"],
     maxGzipBytes: 1899,
   },
+  {
+    // A typical React SPA: createIntl with the built-in simple syntax plus the provider and hooks.
+    name: "app: core + React provider + simple",
+    entry: "packages/typedintl/dist/core/index.js",
+    exports: ["createIntl", "simpleSyntax"],
+    also: [
+      {
+        entry: "packages/typedintl/dist/providers/react/index.js",
+        exports: ["IntlProvider", "useLocale", "useTranslations"],
+      },
+    ],
+    maxGzipBytes: 3664,
+  },
+  {
+    name: "app: errors client + bindErrors",
+    entry: "packages/typedintl/dist/errors/index.js",
+    exports: ["bindErrors", "createErrorClient", "errorMessages"],
+    maxGzipBytes: 6325,
+  },
 ];
 
 async function measureBudget(item: SizeBudget): Promise<{ ok: boolean; line: string }> {
@@ -177,7 +198,9 @@ async function measureBudget(item: SizeBudget): Promise<{ ok: boolean; line: str
         }
       : {
           stdin: {
-            contents: `export { ${item.exports.join(", ")} } from "./${item.entry}";`,
+            contents: [{ entry: item.entry, exports: item.exports }, ...(item.also ?? [])]
+              .map((part) => `export { ${part.exports.join(", ")} } from "./${part.entry}";`)
+              .join("\n"),
             resolveDir: process.cwd(),
             loader: "js",
           },

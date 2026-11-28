@@ -15,7 +15,7 @@ import type {
 type Catalog = Record<string, unknown>;
 type Params = Record<string, unknown> | undefined;
 /** Shape a lookup must find: `t()` wants a string, `t.list()` an array, `t.map()` an object. */
-type Expect = "string" | "array" | "object";
+type Expect = (value: unknown) => boolean;
 
 /** Shared settled promise for no-op async paths, so they do not allocate. */
 const RESOLVED = Promise.resolve();
@@ -34,23 +34,26 @@ const REPORT_MISSING = Symbol.for("typedintl.reportMissing");
 const PIN_LOCALE = Symbol.for("typedintl.pinLocale");
 const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/u;
 
-const MATCHES: Readonly<Record<Expect, (value: unknown) => boolean>> = {
-  string: (value) => typeof value === "string",
-  array: Array.isArray,
-  object: isObj,
+const isStr: Expect = (value) => typeof value === "string";
+
+/** One path step: an own property of an object, or a canonical index of an array. */
+const step = (node: unknown, segment: string): unknown => {
+  if (isObj(node)) return own(node, segment);
+  return Array.isArray(node) && ARRAY_INDEX_RE.test(segment) ? node[Number(segment)] : undefined;
 };
 
-const getArrayAt = (arr: readonly unknown[], segment: string): unknown =>
-  ARRAY_INDEX_RE.test(segment) ? arr[Number(segment)] : undefined;
-
-/** Reads a flat key first (`"a.b"` as one property), then walks the dotted path. */
-const getVal = (root: Catalog | undefined, key: string): unknown =>
-  own(root, key) ??
-  key.split(".").reduce<unknown>((node, segment) => {
-    if (isObj(node)) return own(node, segment);
-    if (Array.isArray(node)) return getArrayAt(node, segment);
-    return undefined;
-  }, root);
+/**
+ * Reads a flat key first (`"a.b"` as one property), then walks the dotted path. `split` is kept on
+ * purpose: V8 caches its result for repeated keys, which beats `indexOf` + `slice` walks (fresh
+ * substrings must be internalized before every property lookup).
+ */
+const getVal = (root: Catalog | undefined, key: string): unknown => {
+  const flat = own(root, key);
+  if (flat != null || !key.includes(".")) return flat;
+  let node: unknown = root;
+  for (const segment of key.split(".")) node = step(node, segment);
+  return node;
+};
 
 function unwrapModuleDefault(raw: unknown): unknown {
   if (!isObj(raw)) return raw;
@@ -145,7 +148,7 @@ const createEngine = (deps: EngineDeps): Engine => {
       return undefined;
     }
     const value = getVal(catalog, resolvedKey);
-    return MATCHES[expect](value) ? value : undefined;
+    return expect(value) ? value : undefined;
   };
 
   const missingValue = (key: string): string => resolveMissing(missing, reportMissing(key));
@@ -177,7 +180,7 @@ const createEngine = (deps: EngineDeps): Engine => {
   const formatMessage = (key: string, params: Params): unknown => {
     const active = getLocale();
     for (const locale of chainFor(active)) {
-      const template = findIn(locale, key, params, "string");
+      const template = findIn(locale, key, params, isStr);
       if (typeof template !== "string") continue;
       const result = tryFormat(key, template, params, locale);
       if (result !== FORMAT_FAILED) {
@@ -193,7 +196,7 @@ const createEngine = (deps: EngineDeps): Engine => {
 
 /** `t.list()`: every string entry of an array message, formatted. */
 const translateList = (engine: Engine, key: string, params: Params): unknown[] => {
-  const found = engine.find(key, params, "array");
+  const found = engine.find(key, params, Array.isArray);
   const out: unknown[] = [];
   if (found && Array.isArray(found.value)) {
     found.value.forEach((item: unknown, index: number) => {
@@ -212,7 +215,7 @@ const translateMapItems = (
   key: string,
   callback: (item: unknown, index: number) => unknown,
 ): unknown[] => {
-  const found = engine.find(key, undefined, "array");
+  const found = engine.find(key, undefined, Array.isArray);
   if (!found || !Array.isArray(found.value)) return [];
   return found.value.map((element: unknown, index: number) =>
     callback(
@@ -236,7 +239,7 @@ const translateMapObject = (
   key: string,
   params: Params,
 ): Record<string, unknown> => {
-  const found = engine.find(key, params, "object");
+  const found = engine.find(key, params, isObj);
   const out: Record<string, unknown> = {};
   if (found && isObj(found.value)) {
     for (const field of Object.keys(found.value)) {
@@ -370,7 +373,7 @@ function createView<TLocale extends string>(
     loadNamespace: (namespace, locale = getLocale()) => deps.loadNamespaceInto(locale, namespace),
     has: (key, locale = getLocale()) =>
       chainFor(locale).some(
-        (candidate) => engine.findIn(candidate, key, undefined, "string") !== undefined,
+        (candidate) => engine.findIn(candidate, key, undefined, isStr) !== undefined,
       ),
     getSnapshot: deps.getSnapshot,
     subscribe: deps.subscribe,

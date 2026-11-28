@@ -10,7 +10,6 @@ import type {
   PathnameEntry,
 } from "../../seo/index.js";
 import {
-  isDevelopment,
   retypeAtBoundary,
   toReactTranslationFn,
   type ErasedIntl,
@@ -42,7 +41,8 @@ export const isUnsafeHref = (href: string): boolean => {
 };
 
 const warnUnsafeHref = (href: string): void => {
-  if (isDevelopment()) {
+  // Inline (not a helper call) so production bundles drop the message.
+  if (typeof process !== "undefined" && process.env.NODE_ENV !== "production") {
     console.warn(
       `[typedintl] Refusing to navigate to "${href}": only http(s), mailto, and tel URLs are allowed. The link was rendered without an href.`,
     );

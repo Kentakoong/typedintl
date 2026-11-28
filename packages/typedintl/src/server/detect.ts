@@ -62,7 +62,7 @@ export interface DetectLocaleResult<TLocale extends string = string> {
 
 /** Matches a BCP 47 tag: a 2-3 letter language followed by dash-separated alphanumeric subtags of up to 8 chars. */
 const BCP47_SUBTAG_RE = /^[a-zA-Z]{2,3}(?:-[a-zA-Z0-9]{1,8})*$/u;
-const canonicalCache = createBoundedCache<string>(DEFAULT_CACHE_SIZE);
+const canonicalCache = /*#__PURE__*/ createBoundedCache<string>(DEFAULT_CACHE_SIZE);
 
 /**
  * Normalizes a BCP-47 locale tag to canonical casing, or returns `undefined`
@@ -116,7 +116,7 @@ const MAX_ACCEPT_LANGUAGE_ENTRIES = 32;
 /** Separates the parts of a composite cache key; cannot occur in a locale tag or header. */
 const KEY_SEPARATOR = "\0";
 
-const infoCache = createBoundedCache<LocaleInfo>(DEFAULT_CACHE_SIZE);
+const infoCache = /*#__PURE__*/ createBoundedCache<LocaleInfo>(DEFAULT_CACHE_SIZE);
 const indexCache = new WeakMap<readonly string[], LocaleIndex>();
 
 /** Language plus likely script/region (via `Intl.Locale#maximize`) of a canonical tag. */
@@ -421,6 +421,50 @@ function readCookie(header: string | null, name: string): string | undefined {
   return value;
 }
 
+/** Index of the supported locale negotiated for one explicit value (cookie, preference), or -1. */
+function negotiateValue(
+  value: string | null | undefined,
+  entries: readonly LocaleIndexEntry[],
+  defaultLocale: string,
+): number {
+  return value == null || value.length === 0 ? -1 : negotiateOne(value, entries, defaultLocale);
+}
+
+/** Index of the locale named by the first path segment (exact or truncated match), or -1. */
+function pathIndex(request: Request, config: DetectLocaleConfig, index: LocaleIndex): number {
+  if (config.ignorePath === true) return -1;
+  const segment = getPathFirstSegment(request, config.pathname);
+  const canonical = segment === undefined ? undefined : canonicalizeLocale(segment);
+  return canonical === undefined ? -1 : lookupLocale(canonical, index.entries, true);
+}
+
+/** Index of the locale stored in the locale cookie, or -1. */
+function cookieIndex(request: Request, config: DetectLocaleConfig, index: LocaleIndex): number {
+  if (config.ignoreCookie === true) return -1;
+  const value = readCookie(request.headers.get("cookie"), config.cookieName ?? "locale");
+  return negotiateValue(value, index.entries, config.defaultLocale);
+}
+
+/** Index negotiated from `Accept-Language` (memoized per default locale and header), or -1. */
+function acceptLanguageIndex(
+  request: Request,
+  config: DetectLocaleConfig,
+  index: LocaleIndex,
+): number {
+  if (config.ignoreAcceptLanguage === true || index.entries.length === 0) return -1;
+  const header = request.headers.get("accept-language");
+  if (header === null || header.length === 0) return -1;
+  const { defaultLocale } = config;
+  const cacheKey = `${defaultLocale}${KEY_SEPARATOR}${header.slice(0, MAX_ACCEPT_LANGUAGE_LENGTH)}`;
+  return index.negotiated.get(cacheKey, () =>
+    negotiate(
+      parseAcceptLanguage(header).map((entry) => entry.locale),
+      index.entries,
+      defaultLocale,
+    ),
+  );
+}
+
 /**
  * Detects the request locale along with the matched source using the priority
  * chain: `preferred -> path -> cookie -> Accept-Language -> defaultLocale`.
@@ -442,54 +486,24 @@ export function detectLocaleDetails<const TLocale extends string = string>(
 ): DetectLocaleResult<TLocale> {
   const { locales, defaultLocale } = config;
   const index = getLocaleIndex(locales);
-  const { entries } = index;
-  const localeAt = (matchIndex: number): TLocale | undefined =>
-    matchIndex === -1 ? undefined : locales[matchIndex];
-  const matchOne = (value: string | undefined): TLocale | undefined =>
-    value === undefined || value.length === 0
-      ? undefined
-      : localeAt(negotiateOne(value, entries, defaultLocale));
-
-  const fromPath = (): TLocale | undefined => {
-    const segment = getPathFirstSegment(request, config.pathname);
-    const canonical = segment === undefined ? undefined : canonicalizeLocale(segment);
-    return canonical === undefined ? undefined : localeAt(lookupLocale(canonical, entries, true));
-  };
-  const fromCookie = (): TLocale | undefined =>
-    matchOne(readCookie(request.headers.get("cookie"), config.cookieName ?? "locale"));
-  const fromAcceptLanguage = (): TLocale | undefined => {
-    const header = request.headers.get("accept-language");
-    if (header === null || header.length === 0) return undefined;
-    const cacheKey = `${defaultLocale}${KEY_SEPARATOR}${header.slice(0, MAX_ACCEPT_LANGUAGE_LENGTH)}`;
-    return localeAt(
-      index.negotiated.get(cacheKey, () =>
-        negotiate(
-          parseAcceptLanguage(header).map((entry) => entry.locale),
-          entries,
-          defaultLocale,
-        ),
-      ),
-    );
-  };
-
-  const attempts: readonly (readonly [LocaleSource, () => TLocale | undefined])[] = [
-    ["preferred", () => matchOne(config.preferred ?? undefined)],
-    ["path", () => (config.ignorePath === true ? undefined : fromPath())],
-    ["cookie", () => (config.ignoreCookie === true ? undefined : fromCookie())],
-    [
-      "accept-language",
-      () =>
-        config.ignoreAcceptLanguage === true || entries.length === 0
-          ? undefined
-          : fromAcceptLanguage(),
-    ],
-  ];
-  for (const [source, attempt] of attempts) {
-    const locale = attempt();
-    if (locale !== undefined) return { locale, source };
+  // Sources are tried in priority order, each only when the previous ones found nothing; plain
+  // statements instead of a table of closures keep the per-request path allocation-free.
+  let source: LocaleSource = "preferred";
+  let found = negotiateValue(config.preferred, index.entries, defaultLocale);
+  if (found === -1) {
+    source = "path";
+    found = pathIndex(request, config, index);
   }
-
-  return { locale: config.defaultLocale, source: "default" };
+  if (found === -1) {
+    source = "cookie";
+    found = cookieIndex(request, config, index);
+  }
+  if (found === -1) {
+    source = "accept-language";
+    found = acceptLanguageIndex(request, config, index);
+  }
+  const locale = found === -1 ? undefined : locales[found];
+  return locale === undefined ? { locale: defaultLocale, source: "default" } : { locale, source };
 }
 
 /**

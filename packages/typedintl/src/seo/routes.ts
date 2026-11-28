@@ -196,18 +196,12 @@ export interface LocalizedRoutes<
   readonly build: LocalizeFn<TLocale, RouteKey<TPathnames>>;
 }
 
+/** The first `?` or `#`: where the query string or fragment starts. */
+const SUFFIX_START_RE = /[?#]/u;
+
 /** Splits `/a?x#y` into `{ path: "/a", suffix: "?x#y" }` at the first `?` or `#`. */
 function splitPathSuffix(input: string): { path: string; suffix: string } {
-  const queryIndex = input.indexOf("?");
-  const hashIndex = input.indexOf("#");
-  let cutIndex = -1;
-  if (queryIndex !== -1 && hashIndex !== -1) {
-    cutIndex = Math.min(queryIndex, hashIndex);
-  } else if (queryIndex !== -1) {
-    cutIndex = queryIndex;
-  } else if (hashIndex !== -1) {
-    cutIndex = hashIndex;
-  }
+  const cutIndex = input.search(SUFFIX_START_RE);
   if (cutIndex === -1) {
     return { path: input, suffix: "" };
   }
@@ -228,14 +222,6 @@ function normalizePath(path: string): string {
     normalized = normalized.slice(0, -1);
   }
   return normalized;
-}
-
-function splitSegments(path: string): string[] {
-  const normalized = normalizePath(path);
-  if (normalized === "/") {
-    return [];
-  }
-  return normalized.slice(1).split("/");
 }
 
 interface ParamToken {
@@ -262,6 +248,25 @@ function parseParamToken(segment: string): ParamToken | null {
   return null;
 }
 
+/** A path or route template, normalized and split once. Shared: never mutate it. */
+interface PathInfo {
+  /** `normalizePath` of the input. */
+  readonly normalized: string;
+  /** Segments of `normalized` (none for `/`). */
+  readonly segments: readonly string[];
+  /** The dynamic-segment token of each segment, or `null` for a static one. */
+  readonly tokens: readonly (ParamToken | null)[];
+  /** Whether any segment is dynamic. */
+  readonly dynamic: boolean;
+}
+
+function compilePath(path: string): PathInfo {
+  const normalized = normalizePath(path);
+  const segments = normalized === "/" ? [] : normalized.slice(1).split("/");
+  const tokens = segments.map((segment) => parseParamToken(segment));
+  return { normalized, segments, tokens, dynamic: tokens.some(Boolean) };
+}
+
 /** Matches the trailing `rest` segments against a catch-all token (only valid as the last segment). */
 function matchCatchAll(
   token: ParamToken,
@@ -278,25 +283,32 @@ function matchCatchAll(
   return params;
 }
 
-/** Matches a concrete path against a pattern, returning extracted params or `null`. */
-function matchPattern(pattern: string, concretePath: string): Record<string, string> | null {
-  const normalizedPattern = normalizePath(pattern);
-  const normalizedConcrete = normalizePath(concretePath);
+/** A request path as {@link matchPattern} compares it. */
+interface ConcretePath {
+  /** `normalizePath` of the path. */
+  readonly normalized: string;
+  /** Segments of `normalized` normalized once more, as the template side is. */
+  readonly segments: readonly string[];
+}
 
-  if (normalizedPattern === normalizedConcrete) {
+/** Matches a concrete path against a route template, returning extracted params or `null`. */
+function matchPattern<TLocale extends string>(
+  context: RouteContext<TLocale>,
+  template: string,
+  concrete: ConcretePath,
+): Record<string, string> | null {
+  const { normalized } = templateInfo(context, template);
+  if (normalized === concrete.normalized) {
     return {};
   }
 
-  const patternSegments = splitSegments(normalizedPattern);
-  const pathSegments = splitSegments(normalizedConcrete);
+  // The template side is compared normalized twice, like the concrete side.
+  const { segments: patternSegments, tokens } = templateInfo(context, normalized);
+  const pathSegments = concrete.segments;
   const params: Record<string, string> = {};
 
   for (let i = 0; i < patternSegments.length; i++) {
-    const patternSegment = patternSegments[i];
-    if (patternSegment === undefined) {
-      return null;
-    }
-    const token = parseParamToken(patternSegment);
+    const token = tokens[i];
     if (token) {
       if (token.catchAll) {
         return matchCatchAll(
@@ -311,7 +323,7 @@ function matchPattern(pattern: string, concretePath: string): Record<string, str
         return null;
       }
       params[token.name] = value;
-    } else if (pathSegments[i] !== patternSegment) {
+    } else if (pathSegments[i] !== patternSegments[i]) {
       return null;
     }
   }
@@ -334,22 +346,19 @@ function encodeParamSegment(part: string, name: string): string {
 }
 
 /**
- * Fills dynamic segments of `pattern`. `explicit` values are URI-encoded (`.` / `..` segments
+ * Fills dynamic segments of `template`. `explicit` values are URI-encoded (`.` / `..` segments
  * throw); `params` (already extracted from a URL) are inserted as-is. Both are read as own
  * properties only. With `explicit` given, a missing value throws.
  */
 function interpolatePattern(
-  pattern: string,
+  template: PathInfo,
   params: Record<string, string>,
   explicit?: RouteParamValues,
 ): string {
-  const segments = splitSegments(pattern);
-  if (segments.length === 0) {
-    return "/";
-  }
+  const { segments, tokens } = template;
   const out: string[] = [];
-  for (const segment of segments) {
-    const token = parseParamToken(segment);
+  for (const [i, segment] of segments.entries()) {
+    const token = tokens[i];
     if (token) {
       const given = ownParam(explicit, token.name);
       if (given !== undefined) {
@@ -370,17 +379,13 @@ function interpolatePattern(
       }
       if (explicit !== undefined) {
         throw new Error(
-          `[typedintl] Missing route param "${token.name}" for pattern "${normalizePath(pattern)}"`,
+          `[typedintl] Missing route param "${token.name}" for pattern "${template.normalized}"`,
         );
       }
     }
     out.push(segment);
   }
   return `/${out.join("/")}`;
-}
-
-function hasDynamicSegment(pattern: string): boolean {
-  return splitSegments(pattern).some((segment) => parseParamToken(segment) !== null);
 }
 
 /** Immutable data shared by the route helpers built in {@link defineLocalizedRoutes}. */
@@ -392,6 +397,11 @@ interface RouteContext<TLocale extends string> {
   readonly routeKeys: readonly string[];
   /** Lower-cased locale to configured locale, for case-insensitive prefix matching. */
   readonly localesByLowerCase: ReadonlyMap<string, TLocale>;
+  /**
+   * Route keys and localized templates compiled on first use. Only templates from `pathnames`
+   * (and their normalized forms) enter it, so it is bounded by the table and never evicts.
+   */
+  readonly templates: Map<string, PathInfo>;
 }
 
 /** A URL path resolved back to its route. */
@@ -407,15 +417,12 @@ function stripLocalePrefix<TLocale extends string>(
   context: RouteContext<TLocale>,
   normalizedPath: string,
 ): { prefixLocale: TLocale | undefined; strippedPath: string } {
-  if (context.prefixMode === "never") {
-    return { prefixLocale: undefined, strippedPath: normalizedPath };
-  }
-  const segments = splitSegments(normalizedPath);
+  const segments = context.prefixMode === "never" ? [] : compilePath(normalizedPath).segments;
   const first = segments[0];
-  if (first === undefined || first.length === 0) {
-    return { prefixLocale: undefined, strippedPath: normalizedPath };
-  }
-  const matched = context.localesByLowerCase.get(first.toLowerCase());
+  const matched =
+    first === undefined || first.length === 0
+      ? undefined
+      : context.localesByLowerCase.get(first.toLowerCase());
   if (matched === undefined) {
     return { prefixLocale: undefined, strippedPath: normalizedPath };
   }
@@ -441,6 +448,19 @@ function getTemplateForLocale<TLocale extends string>(
   return entry[locale];
 }
 
+/** Compiled form of a route template of the table. Never pass request paths: use {@link compilePath}. */
+function templateInfo<TLocale extends string>(
+  context: RouteContext<TLocale>,
+  template: string,
+): PathInfo {
+  let info = context.templates.get(template);
+  if (info === undefined) {
+    info = compilePath(template);
+    context.templates.set(template, info);
+  }
+  return info;
+}
+
 /** Step 1: the path is itself a static canonical route key (and exists for `localeHint`). */
 function matchStaticCanonical<TLocale extends string>(
   context: RouteContext<TLocale>,
@@ -449,7 +469,7 @@ function matchStaticCanonical<TLocale extends string>(
 ): CanonicalMatch<TLocale> | null {
   if (
     context.pathnames[candidatePath] !== undefined &&
-    !hasDynamicSegment(candidatePath) &&
+    !templateInfo(context, candidatePath).dynamic &&
     (localeHint === undefined ||
       getTemplateForLocale(context, candidatePath, localeHint) === candidatePath)
   ) {
@@ -472,11 +492,11 @@ function matchStaticLocalized<TLocale extends string>(
   for (const searchLocale of searchLocales) {
     for (const routeKey of context.routeKeys) {
       const template = getTemplateForLocale(context, routeKey, searchLocale);
-      if (
-        template !== undefined &&
-        !hasDynamicSegment(template) &&
-        normalizePath(template) === candidatePath
-      ) {
+      if (template === undefined) {
+        continue;
+      }
+      const info = templateInfo(context, template);
+      if (!info.dynamic && info.normalized === candidatePath) {
         return {
           routeKey,
           canonicalPath: normalizePath(routeKey),
@@ -489,22 +509,24 @@ function matchStaticLocalized<TLocale extends string>(
   return null;
 }
 
-/** Step 3: the path matches a dynamic canonical route key such as `/users/[id]`. */
-function matchDynamicCanonical<TLocale extends string>(
+/** The first route (in `pathnames` order) whose dynamic template, picked by `templateOf`, matches. */
+function matchDynamicTemplate<TLocale extends string>(
   context: RouteContext<TLocale>,
-  candidatePath: string,
-  localeHint: TLocale | undefined,
+  concrete: ConcretePath,
+  locale: TLocale | undefined,
+  templateOf: (routeKey: string) => string | undefined,
 ): CanonicalMatch<TLocale> | null {
   for (const routeKey of context.routeKeys) {
-    if (!hasDynamicSegment(routeKey)) {
+    const template = templateOf(routeKey);
+    if (template === undefined || !templateInfo(context, template).dynamic) {
       continue;
     }
-    const params = matchPattern(routeKey, candidatePath);
+    const params = matchPattern(context, template, concrete);
     if (params !== null) {
       return {
         routeKey,
-        canonicalPath: interpolatePattern(routeKey, params),
-        locale: localeHint,
+        canonicalPath: interpolatePattern(templateInfo(context, routeKey), params),
+        locale,
         params,
       };
     }
@@ -512,30 +534,25 @@ function matchDynamicCanonical<TLocale extends string>(
   return null;
 }
 
-/** Step 4: the path matches a dynamic localized template such as `/benutzer/[id]`. */
-function matchDynamicLocalized<TLocale extends string>(
+/**
+ * Step 3: the path matches a dynamic canonical route key such as `/users/[id]`; step 4: it
+ * matches a dynamic localized template such as `/benutzer/[id]`.
+ */
+function matchDynamic<TLocale extends string>(
   context: RouteContext<TLocale>,
   candidatePath: string,
+  localeHint: TLocale | undefined,
   searchLocales: readonly TLocale[],
 ): CanonicalMatch<TLocale> | null {
+  const normalized = normalizePath(candidatePath);
+  const concrete: ConcretePath = { ...compilePath(normalized), normalized };
+  let found = matchDynamicTemplate(context, concrete, localeHint, (routeKey) => routeKey);
   for (const searchLocale of searchLocales) {
-    for (const routeKey of context.routeKeys) {
-      const template = getTemplateForLocale(context, routeKey, searchLocale);
-      if (template === undefined || !hasDynamicSegment(template)) {
-        continue;
-      }
-      const params = matchPattern(template, candidatePath);
-      if (params !== null) {
-        return {
-          routeKey,
-          canonicalPath: interpolatePattern(routeKey, params),
-          locale: searchLocale,
-          params,
-        };
-      }
-    }
+    found ??= matchDynamicTemplate(context, concrete, searchLocale, (routeKey) =>
+      getTemplateForLocale(context, routeKey, searchLocale),
+    );
   }
-  return null;
+  return found;
 }
 
 /**
@@ -559,8 +576,7 @@ function findCanonicalFromLocalized<TLocale extends string>(
   return (
     matchStaticCanonical(context, candidatePath, localeHint) ??
     matchStaticLocalized(context, candidatePath, searchLocales) ??
-    matchDynamicCanonical(context, candidatePath, localeHint) ??
-    matchDynamicLocalized(context, candidatePath, searchLocales)
+    matchDynamic(context, candidatePath, localeHint, searchLocales)
   );
 }
 
@@ -601,7 +617,12 @@ function withLocale<TLocale extends string>(
     }
   }
 
-  const concrete = interpolatePattern(targetTemplate, resolved?.params ?? {}, params ?? {});
+  // An unresolved path is request input: compile it without caching it on the table.
+  const concrete = interpolatePattern(
+    resolved ? templateInfo(context, targetTemplate) : compilePath(targetTemplate),
+    resolved?.params ?? {},
+    params ?? {},
+  );
   return `${applyPrefix(context, concrete, locale)}${suffix}`;
 }
 
@@ -696,6 +717,7 @@ export function defineLocalizedRoutes<
     pathnames: routeEntries,
     routeKeys: Object.keys(routeEntries),
     localesByLowerCase: new Map(locales.map((locale) => [locale.toLowerCase(), locale])),
+    templates: new Map(),
   };
 
   const unsafe = (pathname: string, locale: TLocale, params?: RouteParamValues): string =>

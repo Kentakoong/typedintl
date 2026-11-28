@@ -77,8 +77,12 @@ class RequestScope {
   readonly intlsByConfig = new WeakMap<object, Map<string, ErasedIntl>>();
 }
 
-const OUTSIDE_REQUEST_SCOPE_MESSAGE =
-  "[typedintl] setRequestLocale() called outside a React Server Component request scope; wrap the handler with runWithLocale()";
+// The long, fix-naming messages are development-only: the NODE_ENV check is inline at each throw
+// (not a helper call) so production bundles fold it and keep only the short messages.
+const outsideRequestScopeMessage = (): string =>
+  typeof process !== "undefined" && process.env.NODE_ENV !== "production"
+    ? "[typedintl] setRequestLocale() called outside a React Server Component request scope; wrap the handler with runWithLocale()"
+    : "[typedintl] setRequestLocale() called outside a request scope";
 
 const throwClientOnly = (name: string): never => {
   throw new Error(`[typedintl] ${name} is a client API; use it in a "use client" component`);
@@ -226,10 +230,12 @@ const setScopedRequestLocale = (locale: string): void => {
   // No module-global fallback: it would leak one request's locale into concurrent ones.
   const scopedLocale = getRequestLocale();
   if (scopedLocale === locale) return;
+  if (scopedLocale === undefined) throw new Error(outsideRequestScopeMessage());
+  const conflict = `[typedintl] setRequestLocale("${locale}") conflicts with the enclosing runWithLocale("${scopedLocale}") scope`;
   throw new Error(
-    scopedLocale === undefined
-      ? OUTSIDE_REQUEST_SCOPE_MESSAGE
-      : `[typedintl] setRequestLocale("${locale}") conflicts with the enclosing runWithLocale("${scopedLocale}") scope; pass "${locale}" to runWithLocale() instead`,
+    typeof process !== "undefined" && process.env.NODE_ENV !== "production"
+      ? `${conflict}; pass "${locale}" to runWithLocale() instead`
+      : conflict,
   );
 };
 
@@ -256,8 +262,11 @@ interface LocaleResolvers<TLocale extends string> {
 }
 
 function throwUnsupportedLocale(requested: string, locales: object): never {
+  const message = `[typedintl] getTranslations(): unsupported locale "${requested}"`;
   throw new RangeError(
-    `[typedintl] getTranslations(): unsupported locale "${requested}". Expected one of: ${Object.keys(locales).join(", ")}.`,
+    typeof process !== "undefined" && process.env.NODE_ENV !== "production"
+      ? `${message}. Expected one of: ${Object.keys(locales).join(", ")}.`
+      : message,
   );
 }
 

@@ -75,7 +75,7 @@ export interface LocaleMiddlewareConfig<
   headerName?: string | undefined;
 }
 
-const localeStorage = new AsyncLocalStorage<string>();
+const localeStorage = /*#__PURE__*/ new AsyncLocalStorage<string>();
 
 /**
  * Runs `fn` within an isolated `AsyncLocalStorage` request locale scope.

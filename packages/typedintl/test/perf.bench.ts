@@ -1,19 +1,34 @@
 import { describe, it } from "vitest";
-import { checkProject, createMemorySourceProvider } from "../../cli/src/index.js";
-import { createIntl } from "../src/core/index.js";
+import { createIntl, defineI18n } from "../src/core/index.js";
+import { createErrorClient, createProblems } from "../src/errors/index.js";
 import { createIntlFormatters } from "../src/intl/index.js";
+import { defineLocalizedRoutes } from "../src/seo/index.js";
+import { detectLocale, parseAcceptLanguage } from "../src/server/index.js";
 import { createICUSyntax } from "../src/syntax/icu/index.js";
+import { apiErrors, createErrorsIntl } from "./fixtures/error-contract.js";
 
 const en = {
   greeting: "Hello {name}!",
+  title: "Home",
   items: "{count, plural, =0 {No items} one {# item} other {# items}}",
   price: "{amount, number, ::currency/USD .00}",
-  nested: { deep: { label: "Order #{id}" } },
+  nested: { deep: { label: "Order #{id}", plain: "Deep plain" } },
 } as const;
 
 const simpleIntl = createIntl({ defaultLocale: "en", locales: { en } });
 const icuIntl = createIntl({ defaultLocale: "en", locales: { en }, syntax: createICUSyntax() });
 const fmt = createIntlFormatters({ locale: "en-US", timeZone: "UTC" });
+
+/** `fr-CA` -> `fr` -> `en` chain; `onlyEn` exists only in the default locale. */
+const fallbackIntl = createIntl({
+  defaultLocale: "en",
+  locale: "fr-CA",
+  locales: {
+    en: { onlyEn: "Only {name}", shared: "Shared" },
+    fr: { shared: "Partagé" },
+    "fr-CA": {},
+  },
+});
 
 const syntheticFiles: Record<string, string> = {
   "locales/en.json": JSON.stringify({ title: "Home", greeting: "Hello {name}" }),
@@ -23,7 +38,9 @@ for (let i = 0; i < 40; i++) {
   syntheticFiles[`src/Page${i}.tsx`] =
     `export function Page${i}() { return <div>{t("title")}{t("greeting", { name: "Ada" })}</div>; }`;
 }
-const provider = createMemorySourceProvider(syntheticFiles);
+/** Calls `t` with keys the bench builds at runtime (outside the catalog's key type). */
+const anyT = (intl: { t: unknown }, ...args: unknown[]): unknown =>
+  typeof intl.t === "function" ? Reflect.apply(intl.t, undefined, args) : undefined;
 
 describe("typedintl performance benchmarks", () => {
   it("compares simple string key vs selector lookup", async ({ bench }) => {
@@ -53,6 +70,9 @@ describe("typedintl performance benchmarks", () => {
   });
 
   it("benchmarks CLI checkProject (40 TSX + 2 JSON files)", async ({ bench }) => {
+    // Imported lazily so the runtime benches do not depend on the CLI sources compiling.
+    const { checkProject, createMemorySourceProvider } = await import("../../cli/src/index.js");
+    const provider = createMemorySourceProvider(syntheticFiles);
     await bench("CLI checkProject", async () => {
       await checkProject(provider, {
         defaultLocale: "en",
@@ -61,6 +81,124 @@ describe("typedintl performance benchmarks", () => {
         include: ["src/**/*.tsx"],
       });
     }).run({ time: 150 });
+  });
+});
+
+describe("t() hot path (simple syntax)", () => {
+  it("benchmarks flat / nested keys with and without params", async ({ bench }) => {
+    await bench.compare(
+      bench("t flat, no params", () => {
+        simpleIntl.t("title");
+      }),
+      bench("t flat, params", () => {
+        simpleIntl.t("greeting", { name: "Ada" });
+      }),
+      bench("t nested, no params", () => {
+        simpleIntl.t("nested.deep.plain");
+      }),
+      bench("t nested, params", () => {
+        simpleIntl.t("nested.deep.label", { id: 42 });
+      }),
+      { time: 100 },
+    );
+  });
+
+  it("benchmarks fallback chains and missing keys", async ({ bench }) => {
+    await bench.compare(
+      bench("t fallback fr-CA -> fr", () => {
+        anyT(fallbackIntl, "shared");
+      }),
+      bench("t fallback fr-CA -> en (params)", () => {
+        anyT(fallbackIntl, "onlyEn", { name: "Ada" });
+      }),
+      bench("t missing everywhere", () => {
+        anyT(fallbackIntl, "nope.missing");
+      }),
+      bench("has() nested", () => {
+        simpleIntl.has("nested.deep.label");
+      }),
+      { time: 100 },
+    );
+  });
+});
+
+describe("Intl formatter caching", () => {
+  it("benchmarks cached formatters", async ({ bench }) => {
+    const now = Date.UTC(2026, 10, 27);
+    await bench.compare(
+      bench("number", () => {
+        fmt.number(12345.67);
+      }),
+      bench("datetime", () => {
+        fmt.datetime(now);
+      }),
+      bench("relativeTime", () => {
+        fmt.relativeTime(-3, "day");
+      }),
+      bench("formatList", () => {
+        fmt.formatList(["a", "b", "c"]);
+      }),
+      bench("ICU plural", () => {
+        icuIntl.t("items", { count: 5 });
+      }),
+      { time: 100 },
+    );
+  });
+});
+
+const tenK: Record<string, string> = {};
+for (let i = 0; i < 10_000; i++) tenK[`k${i}`] = `Value {name} ${i}`;
+const manyLocales: Record<string, Record<string, string>> = { en: tenK };
+for (let i = 0; i < 30; i++) manyLocales[`l${i}`] = tenK;
+
+describe("locale switching and init", () => {
+  const switcher = createIntl({
+    defaultLocale: "en",
+    locales: { en: { title: "Home" }, th: { title: "หน้าแรก" } },
+  });
+  let flip = false;
+  const i18n = defineI18n({ messages: { title: "Home" }, load: { th: { title: "หน้าแรก" } } });
+
+  it("benchmarks setLocale / forLocale / preload", async ({ bench }) => {
+    await bench.compare(
+      bench("setLocale en <-> th", async () => {
+        flip = !flip;
+        await switcher.setLocale(flip ? "th" : "en");
+      }),
+      bench("forLocale (cached view)", () => {
+        i18n.forLocale("th").t("title");
+      }),
+      bench("preload (loaded locale)", async () => {
+        await i18n.preload("th");
+      }),
+      { time: 100 },
+    );
+  });
+
+  it("benchmarks createIntl with 31 locales x 10k keys", async ({ bench }) => {
+    await bench("createIntl 31x10k + first t()", () => {
+      const intl = createIntl({ defaultLocale: "en", locales: manyLocales });
+      anyT(intl, "k9999", { name: "Ada" });
+    }).run({ time: 100 });
+  });
+
+  it("benchmarks t() over 10k distinct keys", async ({ bench }) => {
+    const intl = createIntl({ defaultLocale: "en", locales: manyLocales });
+    let i = 0;
+    await bench("t over 10k keys", () => {
+      anyT(intl, `k${i++ % 10_000}`, { name: "Ada" });
+    }).run({ time: 100 });
+  });
+
+  it("benchmarks lazy loading a locale", async ({ bench }) => {
+    await bench("setLocale with load()", async () => {
+      const intl = createIntl({
+        defaultLocale: "en",
+        locales: { en: { title: "Home" }, th: undefined },
+        load: () => Promise.resolve({ title: "หน้าแรก" }),
+      });
+      await intl.setLocale("th");
+    }).run({ time: 100 });
   });
 });
 
@@ -101,5 +239,74 @@ describe("core runtime scaling", () => {
     await bench("hoisted selector lookup", () => {
       Reflect.apply(simpleIntl.t, undefined, [hoistedSelector, { id: 42 }]);
     }).run({ time: 100 });
+  });
+});
+
+describe("errors", () => {
+  const problems = createProblems(apiErrors, { requestId: () => "req_1" });
+  const errors = createErrorClient(apiErrors, { intl: createErrorsIntl(), timeZone: "UTC" });
+  const thrown = problems.problem("credits.insufficient", { required: 10, balance: 2 });
+  const body = problems.toBody(thrown).body;
+  const validationBody = problems.toBody(
+    problems.validation([
+      problems.field("email", "validation.required"),
+      problems.field(["items", 0, "name"], "validation.min_length", { min: 3 }),
+    ]),
+  ).body;
+
+  it("benchmarks server createProblems and client decode", async ({ bench }) => {
+    await bench.compare(
+      bench("server toBody", () => {
+        problems.toBody(thrown);
+      }),
+      bench("client parse (body) + message", async () => {
+        errors.message(await errors.parse(body));
+      }),
+      bench("client toFormErrors", async () => {
+        errors.toFormErrors(await errors.parse(validationBody));
+      }),
+      { time: 100 },
+    );
+  });
+});
+
+describe("SEO routes and server negotiation", () => {
+  const routes = defineLocalizedRoutes({
+    locales: ["en", "fr", "ja"] as const,
+    defaultLocale: "en",
+    prefixMode: "as-needed",
+    pathnames: {
+      "/": "/",
+      "/about": { en: "/about", fr: "/a-propos", ja: "/about" },
+      "/blog/[slug]": { en: "/blog/[slug]", fr: "/articles/[slug]", ja: "/blog/[slug]" },
+    },
+  });
+  const header = "fr-CH, fr;q=0.9, en;q=0.8, de;q=0.7, *;q=0.5";
+  const request = new Request("https://example.com/blog/x", {
+    headers: { "accept-language": header },
+  });
+
+  it("benchmarks withLocale / withoutLocale", async ({ bench }) => {
+    await bench.compare(
+      bench("withLocale /blog/[slug] fr", () => {
+        routes.withLocale("/blog/[slug]", "fr", { slug: "hello" });
+      }),
+      bench("withoutLocale /fr/articles/hello", () => {
+        routes.withoutLocale("/fr/articles/hello");
+      }),
+      { time: 100 },
+    );
+  });
+
+  it("benchmarks Accept-Language parsing and detection", async ({ bench }) => {
+    await bench.compare(
+      bench("parseAcceptLanguage", () => {
+        parseAcceptLanguage(header);
+      }),
+      bench("detectLocale (header)", () => {
+        detectLocale(request, { locales: ["en", "fr", "ja"], defaultLocale: "en" });
+      }),
+      { time: 100 },
+    );
   });
 });

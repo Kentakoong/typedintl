@@ -1,5 +1,4 @@
 import { isFn } from "@typedintl/shared";
-import { isDevelopment } from "../errors/internal.js";
 import type {
   CatalogSource,
   DefineI18nOptions,
@@ -50,7 +49,13 @@ function resolveSyntax(
   configured: SyntaxName | undefined,
 ): SyntaxAdapter {
   const adapter = typeof syntax === "object" ? syntax : simpleSyntax;
-  if (configured !== undefined && configured !== adapter.id && isDevelopment()) {
+  // The dev check comes first and inline so production bundles fold it and drop the message.
+  if (
+    typeof process !== "undefined" &&
+    process.env.NODE_ENV !== "production" &&
+    configured !== undefined &&
+    configured !== adapter.id
+  ) {
     throw new Error(
       `[typedintl] config.syntax is "${configured}" but defineI18n uses the "${adapter.id}" syntax: ` +
         'pass syntax: icuSyntax ("typedintl/syntax/icu"), createICURuntimeSyntax(...) ' +
@@ -70,7 +75,13 @@ function checkErrorsNamespace(
 ): ErrorBindingLike | undefined {
   const configured = config?.errors?.namespace;
   const bound = errors?.namespace ?? "errors";
-  if (errors !== undefined && configured !== undefined && configured !== bound && isDevelopment()) {
+  if (
+    typeof process !== "undefined" &&
+    process.env.NODE_ENV !== "production" &&
+    errors !== undefined &&
+    configured !== undefined &&
+    configured !== bound
+  ) {
     throw new Error(
       `[typedintl] config.errors.namespace is "${configured}" but bindErrors reads "${bound}": ` +
         `pass bindErrors(registry, { namespace: "${configured}" })`,
@@ -124,7 +135,11 @@ function warnUndeclared(
   declared: readonly string[] | undefined,
 ): void {
   const undeclared = loadLocales.filter((locale) => declared?.includes(locale) === false);
-  if (undeclared.length > 0 && isDevelopment()) {
+  if (
+    typeof process !== "undefined" &&
+    process.env.NODE_ENV !== "production" &&
+    undeclared.length > 0
+  ) {
     console.warn(
       `[typedintl] load has "${undeclared.join('", "')}" but config.locales does not: ` +
         "add it to locales or remove it from load (it is ignored)",
@@ -181,7 +196,11 @@ function createPinning({ intl, isLocale, loaded, defaultLocale, binding }: Pinni
       if (typeof raw !== "object" || raw === null) {
         throw new Error(`[typedintl] Unknown locale "${locale}"`);
       }
-      if (!loaded.has(locale) && isDevelopment()) {
+      if (
+        typeof process !== "undefined" &&
+        process.env.NODE_ENV !== "production" &&
+        !loaded.has(locale)
+      ) {
         console.warn(
           `[typedintl] forLocale("${locale}") before its catalog loaded falls back to ` +
             `"${defaultLocale}": use await i18n.preload("${locale}") first`,

@@ -70,13 +70,11 @@ export const money: ParamFormatterFn = (value, locale, params) => {
   const minorUnits = toFiniteNumber(rawUnits);
   if (minorUnits === undefined || typeof currency !== "string") return value;
   try {
-    const currencyOptions: Intl.NumberFormatOptions = { style: "currency", currency };
-    const fractionDigits =
-      new Intl.NumberFormat(locale, currencyOptions).resolvedOptions().maximumFractionDigits ?? 2;
+    // One formatter both reads the currency's minor-unit digits and formats.
+    const formatter = new Intl.NumberFormat(locale, { style: "currency", currency });
+    const fractionDigits = formatter.resolvedOptions().maximumFractionDigits ?? 2;
     // `+ 0` turns -0 into 0.
-    return new Intl.NumberFormat(locale, currencyOptions).format(
-      minorUnits / 10 ** fractionDigits + 0,
-    );
+    return formatter.format(minorUnits / 10 ** fractionDigits + 0);
   } catch {
     // Invalid currency codes throw a RangeError; fall back to the raw value.
     return value;

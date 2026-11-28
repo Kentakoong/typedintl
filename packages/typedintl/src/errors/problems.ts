@@ -369,7 +369,7 @@ function resolveProblem(env: Env, error: unknown): Resolved {
     });
     return internalProblem(env, cause, requestId);
   }
-  // Inlined (not `isDevelopment()`) so production builds drop the report.
+  // Inlined (not a helper call) so production builds drop the report.
   if (typeof process !== "undefined" && process.env.NODE_ENV !== "production") {
     reportUndeclared(env, candidate, requestId);
   }
