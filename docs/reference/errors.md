@@ -215,6 +215,7 @@ The transport codes `defineErrors` merges into every registry (`network.offline`
 | `MessageArgsOf<R, C>`                 | What the message sees: required params only; numbers stay numbers, booleans `"true" \| "false"`, the rest strings.                                            |
 | `FieldCodeOf<R>`                      | Codes whose surface is `"field"`.                                                                                                                             |
 | `SurfaceOf<R, C?>`, `OriginOf<R, C?>` | The declared surface (`"toast"`) and origin (`"server"`).                                                                                                     |
+| `ServerCodeOf<R>`                     | Codes a server may send (origin `"server"` or `"both"`): what `problem()` and `field()` accept.                                                               |
 | `HasRequiredParams<R, C>`             | `true` when code `C` has a required param.                                                                                                                    |
 | `ServerProblemOf<R>`                  | The problems `problem()` creates, a union narrowed by `code`.                                                                                                 |
 | `FieldProblemOf<R>`                   | The field problems `field()` creates; the type of `options.fields`.                                                                                           |
