@@ -1,11 +1,10 @@
 import { parseArgs } from "node:util";
-import { checkProject } from "./checker.js";
-import { compileProject } from "./compile.js";
-import { loadCliConfig, type CliConfigInput } from "./config.js";
-import { formatDiagnostics } from "./formatters.js";
-import { migrateCatalogs, type MigrateSource, type MigrateTarget } from "./migrate.js";
+// Command modules are imported on demand: `--version`, `--help` and each command load only what
+// they use (the scanner, ICU parser, zod and XML tooling are slow to load).
+import type { CliConfig, CliConfigInput } from "./config.js";
+import type { MigrateSource, MigrateTarget } from "./migrate.js";
 import { createDiskSourceProvider } from "./source-provider.js";
-import { exportCatalog, importCatalog, parseJsonObject, type TmsFormat } from "./tms.js";
+import type { TmsFormat } from "./tms.js";
 import type { DiagnosticFormat, SourceProvider } from "./types.js";
 import { TYPEDINTL_CLI_VERSION } from "./version.js";
 
@@ -292,6 +291,12 @@ interface CommandContext {
   readonly fail: (message: string) => number;
 }
 
+/** `loadCliConfig`, imported on demand. */
+async function loadConfig(sources: SourceProvider, configFile?: string): Promise<CliConfig> {
+  const { loadCliConfig } = await import("./config.js");
+  return loadCliConfig(sources, configFile);
+}
+
 function warnWithoutRegistry(ctx: CommandContext, config: CliConfigInput): void {
   if (config.errors?.registry === undefined) {
     ctx.io.stderr(`${ERROR_PREFIX} warning: --render-errors needs errors.registry in the config.`);
@@ -323,7 +328,7 @@ async function runCheck(ctx: CommandContext): Promise<number> {
   }
 
   const sources = ctx.getProvider(values.cwd);
-  const loaded = await loadCliConfig(sources, values.config);
+  const loaded = await loadConfig(sources, values.config);
   const merged: CliConfigInput = {
     ...loaded,
     ...(values["default-locale"] === undefined ? {} : { defaultLocale: values["default-locale"] }),
@@ -339,6 +344,7 @@ async function runCheck(ctx: CommandContext): Promise<number> {
     : undefined;
   const renderErrors = values["render-errors"];
   if (renderErrors) warnWithoutRegistry(ctx, merged);
+  const { checkProject } = await import("./checker.js");
   const result = await checkProject(sources, merged, { onDebug, renderErrors });
   // SARIF needs a location for every result; project-level findings point at the config file.
   const configFile =
@@ -351,6 +357,7 @@ async function runCheck(ctx: CommandContext): Promise<number> {
         ".typedintlrc.json",
       ])
     )[0];
+  const { formatDiagnostics } = await import("./formatters.js");
   const rendered = formatDiagnostics(result, format, {
     fallbackFile: configFile ?? "package.json",
   });
@@ -374,7 +381,8 @@ async function runCompile(ctx: CommandContext): Promise<number> {
   );
 
   const sources = ctx.getProvider(values.cwd);
-  const config = await loadCliConfig(sources, values.config);
+  const config = await loadConfig(sources, values.config);
+  const { compileProject } = await import("./compile.js");
   const result = await compileProject(sources, config, { out: values.out, check: values.check });
   for (const err of result.invalidCatalogs) {
     const at = err.line === undefined ? err.file : `${err.file}:${err.line}:${err.column ?? 1}`;
@@ -432,7 +440,7 @@ async function runMigrate(ctx: CommandContext): Promise<number> {
   }
 
   const sources = ctx.getProvider(values.cwd);
-  const defaultLocale = values["default-locale"] ?? (await loadCliConfig(sources)).defaultLocale;
+  const defaultLocale = values["default-locale"] ?? (await loadConfig(sources)).defaultLocale;
   const inputPath = values.in;
   const inputPatterns =
     inputPath !== undefined && inputPath.length > 0
@@ -443,6 +451,7 @@ async function runMigrate(ctx: CommandContext): Promise<number> {
         ]
       : undefined;
 
+  const { migrateCatalogs } = await import("./migrate.js");
   const result = await migrateCatalogs(
     {
       from: values.from,
@@ -503,7 +512,8 @@ async function runExport(ctx: CommandContext): Promise<number> {
   }
 
   const sources = ctx.getProvider(values.cwd);
-  const defaultLocale = values["default-locale"] ?? (await loadCliConfig(sources)).defaultLocale;
+  const defaultLocale = values["default-locale"] ?? (await loadConfig(sources)).defaultLocale;
+  const { exportCatalog, parseJsonObject } = await import("./tms.js");
   const messages = parseJsonObject(await sources.readFile(values.in), values.in);
   const sourceMessages =
     values.source !== undefined && values.source.length > 0
@@ -545,6 +555,7 @@ async function runImport(ctx: CommandContext): Promise<number> {
 
   const sources = ctx.getProvider(values.cwd);
   const content = await sources.readFile(values.in);
+  const { importCatalog } = await import("./tms.js");
   const imported = importCatalog(content, values.format, { unflatten: !values.flat });
   await emitOutput(ctx, sources, values.out, `${JSON.stringify(imported.messages, null, 2)}\n`);
   return 0;
