@@ -34,7 +34,7 @@ export const apiErrors = defineErrors({
 export type ApiErrors = typeof apiErrors;
 ```
 
-Each code has a `status` (required unless `origin` is `"client"`), a `surface` (`toast`, `field`, `form` or `screen` by default; `toast` when omitted), an `origin` (`server`, `client` or `both`; `server` by default), `retryable`, `safeDetails` and `params`. Params are required unless you call `.optional()`.
+Each code has a `status` (an HTTP error status from 400 to 599, required unless `origin` is `"client"`), a `surface` (`toast`, `field`, `form` or `screen` by default; `toast` when omitted), an `origin` (`server`, `client` or `both`; `server` by default), `retryable`, `safeDetails` and `params`. Params are required unless you call `.optional()`.
 
 `extends: [validationCodes]` adds the validation preset: `validation.{failed, required, min, max, min_length, max_length, length, one_of, format, type}` and `request.{malformed, not_found, body_too_large}`. The transport codes `network.offline`, `network.timeout`, `network.aborted`, `response.invalid` and `internal.unexpected` are always merged in.
 
@@ -192,7 +192,7 @@ export async function handleSignup(request: Request): Promise<Response> {
 - `problem(code, params, options?)` returns a throwable `ProblemError`. The params argument is required exactly when the code has required params, and each param is typed. A code without params takes none (`{}` or `undefined`). `options` takes `detail`, `retryAfter`, `cause` and `fields`, typed as the registry's field problems.
 - Only declared params are sent. `problem("auth.email_taken", user)` sends `email`, never `user.passwordHash`, and list items keep only their declared fields. In development, `onInternal` gets a `TypeError` naming the params that were dropped.
 - `field(path, code, params)` builds an `errors[]` entry for a code whose surface is `field`. `validation(input)` wraps Standard Schema issues (mapped through the same Zod table the client uses) or field problems in `validation.failed`.
-- `toBody(error)` / `toResponse(error)` never throw. Unknown errors, problems from other registries and problems that cannot be encoded become `internal.unexpected` (500) without leaking their message. A problem cannot be encoded when its params do not match their declared types (this catches `as any` and JavaScript callers), when its body is not serializable, or when a callback throws. `onInternal` receives the cause with the request id. `validateParams: false` skips the param check.
+- `toBody(error)` / `toResponse(error)` never throw. Unknown errors, problems from other registries, client-origin codes (a server never sends `network.*` or other `origin: "client"` codes; `problem()` and `field()` reject them at the type level) and problems that cannot be encoded become `internal.unexpected` (500) without leaking their message. A problem cannot be encoded when its params do not match their declared types (this catches `as any` and JavaScript callers), when its body is not serializable, or when a callback throws. `onInternal` receives the cause with the request id. It is called once for every 5xx response: `internal.unexpected` and any registered 5xx code you throw (it then receives the `ProblemError`, whose `cause` is the underlying error). The generated Go (`OnInternal`) and Python (`on_internal`) runtimes call their hook for the same responses. `validateParams: false` skips the param check.
 - `isProblem(error)` narrows to the registry's problems: after `error.problem.code === "credits.plan"`, `error.problem.params` is typed.
 
 The wire document is RFC 9457 plus a few members:
@@ -220,7 +220,7 @@ Headers:
 - `Typedintl-Contract: example-api@1.0.0` (turn off with `contractHeader: false`)
 - `Retry-After` when `retryAfter` is a non-negative integer (other values are dropped from the header and the body)
 
-`detail` is sent only for codes with `safeDetails: true` and never for 5xx. `title` is the registry's English developer title.
+`detail` is sent only for codes with `safeDetails: true`, never for 5xx, and never empty: `detail: ""` is omitted. `title` is the registry's English developer title, or the code when the registry has none (an empty title counts as none). An optional param that is not set is omitted, and an optional list set to `[]` is sent as `[]`. The Go and Python generators (`gen errors --lang go|py`) follow the same rules, and a test renders the same problems in all three languages and compares the bodies, headers and `onInternal` calls.
 
 Browsers hide non-safelisted headers from cross-origin scripts. If the client calls the API from another origin, expose the contract header so the client can report contract skew: `Access-Control-Expose-Headers: Typedintl-Contract`. With Hono, use `cors({ origin, exposeHeaders: ["Typedintl-Contract"] })`.
 
@@ -414,18 +414,79 @@ typedintl gen errors --lang ts --registry ./errors.registry.json --out src/error
 
 The output is `export const apiErrors = defineErrors({ …registry json… } as const)` and its type, nothing else: no switches and no per-code functions. The registry is validated first and nothing is written when it has issues.
 
+### Vendoring the contract in another repository
+
+When the registry lives in another repository (a polyrepo, or a Go or Python backend), vendor a copy and pin it with a lock file. `typedintl contract pull` reads the registry from a path, an `https://` URL (for example the backend's `/.well-known/errors.registry.json`) or a git repository, validates it, writes it to `errors.registry.json`, generates the files you ask for and writes `errors.registry.lock.json`:
+
+```sh
+typedintl contract pull \
+  --from git+https://github.com/acme/api.git#contract/errors.registry.json \
+  --gen ts:src/errors.registry.ts
+```
+
+A Go or Python service generates its code the same way: `--gen go:internal/apierrors/errors_gen.go,package=apierrors` writes the Go package (registry file plus runtime files) and `--gen py:app/api_errors.py` the Python module. The lock records every `--gen` target and the hash of every file it generated, so `contract check` also catches stale Go and Python output.
+
+```json title="errors.registry.lock.json"
+{
+  "source": "git+https://github.com/acme/api.git#contract/errors.registry.json",
+  "name": "shop-api",
+  "version": "1.3.0",
+  "sha256": "9f2c…",
+  "targets": [{ "lang": "ts", "out": "src/errors.registry.ts" }],
+  "generated": { "src/errors.registry.ts": "sha256:4b1a…" }
+}
+```
+
+Commit all three files. `sha256` is the contract hash (`registryHash`): the registry's canonical JSON (sorted keys, defaults filled in) without documentation (`title`, `description` at every depth, domain `owner`, `extensions`), so it changes exactly when the wire contract does. The generated Go, Python and TypeScript files carry the same hash in their `Contract:` header. To update, run `typedintl contract pull` again: without `--from` it reads the source from the lock. Use `#<tag>:<path>` to pin a git tag, for example `#v1.3.0:contract/errors.registry.json`. Git sources need `git` on the `PATH`. Paths must stay inside the workspace root unless you pass `--allow-outside-root`, and no output is ever written through a symlink. HTTPS fetches follow redirects only to `https`, stop at 10 MB and time out after 30 seconds.
+
+`typedintl contract check` is the CI gate on the consumer side. It fails (exit 1) when the vendored file no longer matches the lock (edited by hand), when a file one of the lock's `targets` generates is missing, stale or edited, or the lock's `generated` list does not match what the targets produce, and when the source's contract hash has moved on (documentation-only differences are listed as information and do not fail). The source is `--against <source>`, or the lock's `source` when that is a local path that exists. Network sources (`https://`, `git+https://`) are never fetched implicitly, so pass them with `--against`:
+
+```sh
+typedintl contract check --format github
+typedintl contract check --against https://api.example.com/.well-known/errors.registry.json
+```
+
+`examples/api-contract` runs `contract pull --from src/errors.ts` to write its JSON and lock, and `contract check` (which compares with `src/errors.ts`, the lock's source) in `pnpm check`. `examples/go-api` pulls that JSON with `--gen go:…` and runs `contract check` too.
+
 ## Versioning
 
-The registry `version` is semver. Classify every change:
+The registry `version` is semver. `typedintl contract diff <old> <new>` classifies every change:
 
-| Change                                                                                                                      | Class                                    |
-| --------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------- |
-| Add a code, add an optional param, add an enum value, deprecate a code, add a surface value                                 | minor                                    |
-| Change `title`, `description`, `retryable` or `surface`                                                                     | patch (presentational; surface is minor) |
-| Add a required param, make an optional param required, change a param type, status or origin, remove a param, retire a code | **major**                                |
-| Rename a code or reuse a retired code                                                                                       | **forbidden**                            |
+| Change                                                                                                                                                                                                                                                                                                     | Class         |
+| ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------- |
+| Add a code, an optional param or list-item field, an enum or enum value, a surface or a domain; deprecate a code; change a code's `surface` (except away from `field`)                                                                                                                                     | minor         |
+| Change `title`, `description`, `retryable`, `safeDetails` or `since`, a param or list-item field description, a retired code's `since` or `reason`, a domain owner, `extensions`                                                                                                                           | patch         |
+| Add a required param or item field, flip a param's optionality, change a param type, status or origin, change `surface` away from `field` (its field error constructors disappear), remove a param, item field, enum value or surface, retire a code, remove a code without retiring it, change `typeBase` | **major**     |
+| Rename a code (a code disappears and an identical one appears), reuse a retired code, remove a code from `retired`                                                                                                                                                                                         | **forbidden** |
 
-Minor changes are safe for older clients: new codes decode as `unknown` (generic copy plus `onIssue`), new optional params are ignored and new enum values use `_other`. When a server is rolled back, only major changes can hurt, and they surface as `degraded` problems, not as values that lie about their type.
+Run it in the backend's CI against the base branch, with `--require-bump` so a release whose version bump is smaller than its changes fails:
+
+```sh
+git show origin/main:errors.registry.json > base.registry.json
+typedintl contract diff base.registry.json errors.registry.json --require-bump --format github
+```
+
+Forbidden changes always fail. Before 1.0.0, a minor bump covers major changes and a patch bump covers minor ones.
+
+**Version skew.** Minor changes are safe for older clients: new codes decode as `unknown` (generic copy plus `onIssue`), new optional params are ignored and new enum values use `_other`. A required param made optional is major because an older client would degrade a problem without it. When a server is rolled back, only major changes can hurt, and they surface as `degraded` problems, not as values that lie about their type. A server that sends the `Typedintl-Contract` header lets the client report `onIssue({ kind: "contract-skew", server, client })`.
+
+### Adopting a mirai-v3 registry
+
+`typedintl import-registry` converts mirai's schema v3 `registry.public.json` into a typedintl registry, so you can adopt the contract without rewriting it:
+
+```sh
+typedintl import-registry --from mirai-v3 contracts/registry/errors/registry.public.json \
+  --name mirai --contract-version 3.0.0 --out errors.registry.json
+```
+
+- Codes, statuses, surfaces, `retryable`, `safeDetails`, titles, deprecations, domains, enums and every param type map one to one. Optional params stay optional and everything else becomes required.
+- mirai's extra surfaces (`checkout`, `media`) are declared in `surfaces`.
+- `origin: "auth"` becomes `server`, with the original kept in `extensions["x-mirai"].origin`. Client codes drop their `status: 0`.
+- `since` keeps mirai's month format (`"2026-10"`). Retired codes (plain strings) become `{ code }`.
+- `legacyNumericCodes` and `detail` templates move to `extensions["x-mirai"]`, keyed by code, for a legacy envelope adapter. Unknown fields are kept there too, with a warning.
+- mirai's `"version": 3` is the schema version, so pass the contract version with `--contract-version`.
+
+The result is validated before it is written. Then generate TypeScript with `gen errors --lang ts`, point `errors.registry` at it in `typedintl.config.ts`, and gate later changes with `contract diff --require-bump`.
 
 ## Checking catalogs in CI
 
@@ -450,9 +511,24 @@ A TypeScript registry is imported with Node's type stripping, like the config. T
 | `error-message-orphan`            | warning | A message for a code that is not in the registry, or a key other than message/title/action. |
 | `error-param-undeclared`          | error   | A message that uses a `{param}` its code does not declare.                                  |
 | `error-param-optional-in-message` | error   | A message that uses an optional param (it may be absent at runtime).                        |
+| `error-param-type-mismatch`       | error   | A placeholder formatted in a way its param type does not allow (table below).               |
 | `error-enum-label-missing`        | error   | An enum value without `errors.enums.<enum>.<value>` in a locale.                            |
 | `error-registry-invalid`          | error   | The registry cannot be loaded or fails validation; the other error rules are skipped.       |
+| `error-generic-missing`           | warning | `errors.generic.client`, `.server`, `.network` or `errors.support` missing in a locale.     |
+| `error-title-has-params`          | error   | A `title` or `action` with a placeholder (they render without params).                      |
+| `error-action-parity`             | error   | An `action` that exists in a locale but not in the default locale.                          |
 
 When the default locale has a message and another locale lacks it, `missing-key` reports it, as for any key.
 
-Coming next: checking each placeholder against its param type (`error-param-type-mismatch`), rendering every code in every locale with sample params (`--render-errors`), keeping vendored contracts in sync (`typedintl contract pull | check | diff --require-bump`) and generating Go and Python bindings (`gen errors --lang go | py`).
+`typedintl check --render-errors` goes one step further: it renders every code in every locale through the real runtime (your catalogs, `createIntl` and `createErrorClient`), with a sample value for each param synthesized from its type, and reports `error-render-failed` for a message (or title or action) that throws, renders empty, keeps a `{placeholder}` or renders its own key. The examples run it in `pnpm check`.
+
+`error-param-type-mismatch` checks how each ICU argument is formatted against the declared type of its param. Only numbers and strings reach a message as raw values. Every other type arrives as a string typedintl already formatted for the locale (an enum label, a list, a date, an amount of money), so it only fits a plain `{x}`:
+
+| Param type                                                                           | Allowed in a message                                            |
+| ------------------------------------------------------------------------------------ | --------------------------------------------------------------- |
+| `integer`, `number`                                                                  | `{n}`, `{n, number}`, `{n, plural, …}`, `{n, selectordinal, …}` |
+| `string`                                                                             | `{s}`, `{s, select, …}`                                         |
+| `boolean`                                                                            | `{b, select, true {…} false {…} other {…}}`                     |
+| `enum`, `list`, `datetime`, `date`, `duration_seconds`, `money`, `bytes`, `currency` | `{x}`                                                           |
+
+So `{total, number}` on a `money` param, `{at, date}` on a `datetime` and `{name, plural, …}` on a `string` are errors.
