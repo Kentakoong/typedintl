@@ -1,0 +1,77 @@
+import { createHash } from "node:crypto";
+import { isObj } from "@typedintl/shared";
+import { toRegistryJson } from "typedintl/errors";
+
+/**
+ * The one canonical contract hash, shared by the lock (`contract pull`), the headers of generated
+ * Go, Python and TypeScript files, and `contract check --against`.
+ */
+
+type Json = Record<string, unknown>;
+
+const omit = (value: unknown, keys: readonly string[]): Json =>
+  Object.fromEntries(
+    Object.entries(isObj(value) ? value : {}).filter(([key]) => !keys.includes(key)),
+  );
+
+function stripParam(def: unknown): unknown {
+  if (!isObj(def)) return def;
+  const out = omit(def, ["description"]);
+  if (isObj(def["of"])) out["of"] = stripParam(def["of"]);
+  if (isObj(def["fields"])) {
+    out["fields"] = Object.fromEntries(
+      Object.entries(def["fields"]).map(([name, field]) => [name, stripParam(field)]),
+    );
+  }
+  return out;
+}
+
+/**
+ * The part of a registry its hash covers: the canonical projection without documentation
+ * (`title`, `description`, domain `owner`, `extensions`). Documentation edits do not change it.
+ */
+function hashProjection(raw: unknown): Json {
+  const json = toRegistryJson(raw);
+  const codes = isObj(json["codes"]) ? json["codes"] : {};
+  return {
+    ...omit(json, ["extensions"]),
+    domains: (Array.isArray(json["domains"]) ? json["domains"] : []).map((domain) =>
+      omit(domain, ["owner", "description"]),
+    ),
+    codes: Object.fromEntries(
+      Object.entries(codes).map(([code, def]) => {
+        const params = isObj(def) && isObj(def["params"]) ? def["params"] : {};
+        return [
+          code,
+          {
+            ...omit(def, ["title", "description"]),
+            params: Object.fromEntries(
+              Object.entries(params).map(([name, param]) => [name, stripParam(param)]),
+            ),
+          },
+        ];
+      }),
+    ),
+  };
+}
+
+const sha256 = (text: string): string => createHash("sha256").update(text).digest("hex");
+const CRLF_RE = /\r\n/gu;
+
+/** `text` with CRLF line endings turned into LF. */
+export const normalizeEol = (text: string): string => text.replaceAll(CRLF_RE, "\n");
+
+/** `sha256:<hex>` of a generated file's content (line endings normalized). */
+export const fileHash = (content: string): string => `sha256:${sha256(normalizeEol(content))}`;
+
+/**
+ * SHA-256 (hex) of a registry's canonical JSON (sorted keys, defaults filled in) without
+ * documentation fields (`title`, `description`, domain `owner`, `extensions`): two registries hash
+ * the same exactly when their wire contract is the same.
+ *
+ * @param raw - A registry (raw JSON or a `defineErrors` registry).
+ * @returns The hex digest.
+ */
+export function registryHash(raw: unknown): string {
+  return sha256(JSON.stringify(hashProjection(raw)));
+}
