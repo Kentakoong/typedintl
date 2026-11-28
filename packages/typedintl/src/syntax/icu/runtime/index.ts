@@ -1,10 +1,13 @@
 import type { SyntaxAdapter } from "../../../core/types.js";
 import { ICU_COMPILED_VERSION, type ICUCompiledMessages } from "../compiled.js";
 import { createICUAdapter, type ICUSyntaxOptions } from "../engine.js";
+import { ICUNotCompiledError } from "../errors.js";
 import type { IRMessage } from "../ir.js";
 
 export { ICU_COMPILED_VERSION, type ICUCompiledMessages } from "../compiled.js";
-export { ICUSyntaxError } from "../errors.js";
+export { ICUNotCompiledError, ICUSyntaxError } from "../errors.js";
+export { hasCompiled, registerCompiled } from "../registry.js";
+export type { ICUPackedMessages } from "../packed.js";
 export type { ICUNamedStyles, IRMatch, IRMessage, IRMeta, IRPart } from "../ir.js";
 export type { ParseICUParams } from "../types.js";
 export type { ICUSyntaxOptions };
@@ -26,21 +29,6 @@ export interface ICURuntimeSyntaxOptions extends ICUSyntaxOptions {
 const MAX_PARSED = 10_000;
 
 const readVersion = (compiled: { readonly version: unknown }): unknown => compiled.version;
-
-/** Error thrown for a template that is neither precompiled nor parseable (no `parse` option). */
-export class ICUNotCompiledError extends Error {
-  /** The template that was not found in the compiled map. */
-  readonly template: string;
-
-  /** @param template - Template missing from the compiled map. */
-  constructor(template: string) {
-    super(
-      `[typedintl] ICU template is not precompiled: "${template}". Re-run \`typedintl compile\`, or pass \`parse\` to createICURuntimeSyntax.`,
-    );
-    this.name = "ICUNotCompiledError";
-    this.template = template;
-  }
-}
 
 /**
  * Create an ICU adapter that formats templates precompiled by `typedintl compile`, without
