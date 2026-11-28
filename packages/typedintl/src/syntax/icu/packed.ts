@@ -2,6 +2,12 @@ import { isArr, isSafeKey } from "@typedintl/shared";
 import type { IRMatch, IRMessage, IRPart } from "./ir.js";
 
 /**
+ * Format version of `ICUCompiledMessages` (the verbose IR of `typedintl compile`). Bumped whenever
+ * the IR shape changes, so a stale `typedintl compile` output is rejected instead of misformatting.
+ */
+export const ICU_COMPILED_VERSION = 1;
+
+/**
  * Version of the packed format that `packCompiled` (`typedintl/syntax/icu/build`) writes and
  * `registerCompiled` decodes. Independent of `ICU_COMPILED_VERSION`, which versions the verbose IR
  * of `typedintl compile`; bumped whenever the packed encoding changes.
@@ -89,6 +95,7 @@ const optString = (val: unknown): string | undefined => {
   return val;
 };
 
+/** `[op, name, offset?, key, list, key, list, …]`. */
 function decodeMatch(st: DecodeState, node: readonly unknown[], depth: number): IRMatch {
   const [op, name, maybeOffset] = node;
   const kind = typeof op === "number" ? MATCH_KINDS[op - 1] : undefined;
@@ -115,59 +122,52 @@ function decodeNode(st: DecodeState, node: unknown, depth: number): IRPart {
   const [op, name, third, fourth] = node;
   if (typeof op === "string") return { type: "var", name: op };
   check(typeof name === "string");
-  switch (op) {
-    case OP_NUMBER:
-      return { type: "format", name, kind: "number", style: optString(third) };
-    case OP_SKELETON:
-      check(fourth === undefined || fourth === 0 || fourth === 1);
-      return {
-        type: "format",
-        name,
-        kind: "number",
-        parsedOptions: decodeOptions(third),
-        skeletonPercent: fourth === 1,
-        skeletonScale: typeof node[4] === "number" ? node[4] : 1,
-      };
-    case OP_DATE:
-    case OP_TIME: {
-      const kind = op === OP_DATE ? "date" : "time";
-      const style = optString(third);
-      if (node.length < 4) return { type: "format", name, kind, style };
-      return { type: "format", name, kind, style, parsedOptions: decodeOptions(fourth) };
-    }
-    case OP_TAG:
-      st.hasMarkup = true;
-      return { type: "tag", name, children: decodeList(st, node.slice(2), depth + 1) };
-    case OP_SELF_CLOSING:
-      st.hasMarkup = true;
-      return { type: "tag", name, selfClosing: true, children: [] };
-    default:
-      return decodeMatch(st, node, depth);
+  if (op === OP_NUMBER) return { type: "format", name, kind: "number", style: optString(third) };
+  if (op === OP_SKELETON) {
+    check(fourth === undefined || fourth === 0 || fourth === 1);
+    const scale = node[4];
+    return {
+      type: "format",
+      name,
+      kind: "number",
+      parsedOptions: decodeOptions(third),
+      skeletonPercent: fourth === 1,
+      skeletonScale: typeof scale === "number" ? scale : 1,
+    };
   }
-}
-
-function decodeText(st: DecodeState, start: number, next: unknown): IRPart {
-  check(Number.isInteger(start) && start >= 0 && start <= st.template.length);
-  const end = typeof next === "number" && next < 0 ? start - next : implicitEnd(st.template, start);
-  check(Number.isInteger(end) && end <= st.template.length);
-  return { type: "text", value: st.template.slice(start, end) };
+  if (op === OP_DATE || op === OP_TIME) {
+    const part = { type: "format", name, kind: op === OP_DATE ? "date" : "time" } as const;
+    const style = optString(third);
+    if (node.length < 4) return { ...part, style };
+    return { ...part, style, parsedOptions: decodeOptions(fourth) };
+  }
+  if (op === OP_TAG || op === OP_SELF_CLOSING) {
+    st.hasMarkup = true;
+    if (op === OP_SELF_CLOSING) return { type: "tag", name, selfClosing: true, children: [] };
+    return { type: "tag", name, children: decodeList(st, node.slice(2), depth + 1) };
+  }
+  return decodeMatch(st, node, depth);
 }
 
 function decodeList(st: DecodeState, data: unknown, depth: number): IRPart[] {
+  const { template } = st;
   st.budget -= 1;
   check(isArr(data) && depth <= MAX_DEPTH && st.budget >= data.length);
   const out: IRPart[] = [];
   for (let idx = 0; idx < data.length; idx++) {
     st.budget -= 1;
     const item = data[idx];
+    const next = data[idx + 1];
     if (typeof item === "number") {
-      const next = data[idx + 1];
-      out.push(decodeText(st, item, next));
-      if (typeof next === "number" && next < 0) idx++;
-    } else if (item === POUND) {
-      out.push({ type: "pound" });
+      // `start, -length`, or `start` alone (up to the next syntax character).
+      const sized = typeof next === "number" && next < 0;
+      const end = sized ? item - next : implicitEnd(template, item);
+      check(Number.isInteger(item) && item >= 0 && item <= end && Number.isInteger(end));
+      check(end <= template.length);
+      out.push({ type: "text", value: template.slice(item, end) });
+      if (sized) idx++;
     } else if (typeof item === "string") {
-      out.push({ type: "text", value: item });
+      out.push(item === POUND ? { type: "pound" } : { type: "text", value: item });
     } else {
       out.push(decodeNode(st, item, depth));
     }

@@ -12,7 +12,7 @@ import {
   isPrecompileTarget,
 } from "./build/transform.js";
 import type { TypedintlLoaderOptions } from "./next-loader.js";
-import { compileGlobs, expandBraces } from "./source-provider.js";
+import { compileGlobs, expandBraces, normalizePosixPath } from "./source-provider.js";
 
 export type { TypedintlBuildOptions as WithTypedintlOptions } from "./build/setup.js";
 
@@ -131,10 +131,13 @@ function conditionRules(globs: readonly string[], setup: BuildSetup, loaders: Lo
 
 /**
  * Next 15 matches a rule key with a `/` against the path relative to the project, written with a
- * leading `./` (`./src/...`); keys without it never match.
+ * leading `./` (`./src/...`); keys without it never match. The glob is normalized as the CLI reads
+ * it first (`/locales/*.json` and `./locales/*.json` both become `./locales/*.json`).
  */
-const ruleKey = (glob: string): string =>
-  glob.startsWith("../") ? glob : `./${glob.replace(/^\.\//u, "")}`;
+function ruleKey(glob: string): string {
+  const norm = normalizePosixPath(glob);
+  return norm.startsWith("../") ? norm : `./${norm}`;
+}
 
 /**
  * Next 15 has no rule `condition`: one rule per glob instead (`./src/...` keys never match

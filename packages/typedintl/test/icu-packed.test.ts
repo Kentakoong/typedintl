@@ -250,6 +250,24 @@ describe("packed registrations", () => {
     expect(irMap.get(template)).toStrictEqual(parseICU(template).ir);
   });
 
+  it("lookups read a replaced store or bucket, never a stale one", () => {
+    const key = Symbol.for("typedintl.icu.compiled");
+    const template = "Bucket {who}";
+    const format = (): unknown => precompiled.icuSyntax.format(template, { who: "Ada" }, "en");
+    registerCompiled({ [template]: parseICU(template).ir }, ICU_COMPILED_VERSION);
+    expect(format()).toBe("Bucket Ada");
+    const store: unknown = Reflect.get(globalThis, key);
+    if (!isObject(store)) throw new TypeError("store");
+    const original: unknown = Reflect.get(store, String(ICU_COMPILED_VERSION));
+    const replacement = new Map([[template, parseICU("Bucket {who}!").ir]]);
+    Reflect.set(store, String(ICU_COMPILED_VERSION), replacement);
+    expect(format()).toBe("Bucket Ada!");
+    Reflect.set(globalThis, key, { ...store, [String(ICU_COMPILED_VERSION)]: new Map() });
+    expect(format).toThrow(/not precompiled/u);
+    Reflect.set(globalThis, key, store);
+    Reflect.set(store, String(ICU_COMPILED_VERSION), original);
+  });
+
   it("replace earlier verbose IR, and are replaced by later verbose IR", () => {
     const template = "Replace {x}";
     registerCompiled({ [template]: parseICU("Replace {x}!").ir }, ICU_COMPILED_VERSION);

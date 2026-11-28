@@ -5,9 +5,9 @@ A syntax adapter decides how a message string is read: which placeholders it dec
 | Import                             | Adapter                                 | Messages look like                              | Gzip    |
 | ---------------------------------- | --------------------------------------- | ----------------------------------------------- | ------- |
 | `typedintl`                        | `simpleSyntax` (default)                | `Hello {name}`, `Read <a>terms</a>`             | in core |
-| `typedintl/syntax/icu`             | `icuSyntax`, `createICUSyntax(options)` | `{count, plural, one {# item} other {# items}}` | 11.2 KB |
-| `typedintl/syntax/icu/runtime`     | `createICURuntimeSyntax(options)`       | the same, precompiled by `typedintl compile`    | 3.2 KB  |
-| `typedintl/syntax/icu/precompiled` | `icuSyntax`, `createICUSyntax(options)` | the same, precompiled by the build plugin       | 3.9 KB  |
+| `typedintl/syntax/icu`             | `icuSyntax`, `createICUSyntax(options)` | `{count, plural, one {# item} other {# items}}` | 10.8 KB |
+| `typedintl/syntax/icu/runtime`     | `createICURuntimeSyntax(options)`       | the same, precompiled by `typedintl compile`    | 2.8 KB  |
+| `typedintl/syntax/icu/precompiled` | `icuSyntax`, `createICUSyntax(options)` | the same, precompiled by the build plugin       | 3.4 KB  |
 | `typedintl/syntax/i18next`         | `i18nextSyntax()`                       | `{{name}}`, `item_one` / `item_other` keys      | 0.6 KB  |
 
 The syntax also types your parameters: with `icuSyntax`, `{count, plural, ...}` requires a `number`; with the simple syntax `{name}` accepts `string | number`.
@@ -124,7 +124,7 @@ interface PackedCompiled {
 
 Node and build-time only: it bundles the ICU parser, so never import it from app code. The typedintl build plugins call it to encode each catalog module's templates and append `registerCompiled(<source>, <version>)`. Templates are packed in iteration order, duplicates dropped; an invalid template throws `ICUSyntaxError`.
 
-The packed format stores each message as a flat array of small numeric opcodes, omits defaults, and stores literal text as offsets into the template instead of repeating it, so each template appears once. With `ref`, the template is not repeated at all: the source holds the expression instead, which must be an identifier followed by `.name`, `[0]` or `["key"]` accessors (anything else throws `TypeError`) and must evaluate to exactly `template` where the source is pasted. Every packed message is checked at build time to decode back to the parser's exact IR. Also exported: `ICU_PACKED_VERSION` and the type `ICUPackedMessages`.
+The packed format stores each message as a flat array of small numeric opcodes, omits defaults, and stores literal text as offsets into the template instead of repeating it, so each template appears once. With `ref`, the template is not repeated at all: the source holds the expression instead, which must be an identifier followed by `.name`, `[0]` or `["key"]` accessors (anything else throws `TypeError`) and must evaluate to exactly `template` where the source is pasted. Pass `ir` (from `parseICU(template).ir`) when you already parsed the template, so it is not parsed again. The build plugins emit a ref only when it provably reads the template (a top-level `const` of the catalog module and a path through plain object and array literals, never through a call such as `composeCatalogs`) and when it makes the gzipped module smaller: a literal within gzip's 32 KB window of an earlier copy costs only a back-reference, so in small catalogs the template is repeated and in large ones the ref is used. Every packed message is checked at build time to decode back to the parser's exact IR. Also exported: `ICU_PACKED_VERSION` and the type `ICUPackedMessages`.
 
 ```ts
 import { packCompiled } from "typedintl/syntax/icu/build";
