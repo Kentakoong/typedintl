@@ -286,8 +286,12 @@ const createClientIntlFor = ({
       return intl;
     }
     if (!Object.hasOwn(locales, requested)) {
+      const message = `[typedintl] getTranslations(): unsupported locale "${requested}"`;
+      // Inline dev check so production bundles keep only the short message.
       throw new RangeError(
-        `[typedintl] getTranslations(): unsupported locale "${requested}". Expected one of: ${Object.keys(locales).join(", ")}.`,
+        typeof process !== "undefined" && process.env.NODE_ENV !== "production"
+          ? `${message}. Expected one of: ${Object.keys(locales).join(", ")}.`
+          : message,
       );
     }
     const pinned = pinnedFor(requested);

@@ -1,4 +1,3 @@
-import { isDevelopment } from "../errors/internal.js";
 import { matchLocale } from "../server/detect.js";
 import type { PersistOption } from "./define-types.js";
 
@@ -71,7 +70,9 @@ const browserLanguages = (): readonly string[] =>
 export type LoadErrorHandler = (error: unknown, context: { readonly locale: string }) => void;
 
 const reportLoadError: LoadErrorHandler = (error, { locale }) => {
-  if (isDevelopment()) console.error(`[typedintl] Failed to load locale "${locale}":`, error);
+  // Inline (not a helper call) so production bundles drop the message.
+  if (typeof process !== "undefined" && process.env.NODE_ENV !== "production")
+    console.error(`[typedintl] Failed to load locale "${locale}":`, error);
 };
 
 /**
