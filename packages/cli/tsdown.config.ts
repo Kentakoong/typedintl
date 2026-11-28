@@ -8,6 +8,8 @@ export default defineConfig({
   entry: {
     index: "src/index.ts",
     bin: "src/bin.ts",
+    // Scan workers import this entry alone, not the whole CLI index.
+    scanner: "src/scanner.ts",
     vite: "src/vite.ts",
     next: "src/next.ts",
     "next-loader": "src/next-loader.ts",
