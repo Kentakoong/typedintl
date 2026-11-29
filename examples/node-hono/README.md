@@ -1,6 +1,6 @@
 # typedintl + Hono (Node)
 
-A localized JSON API on Node with Hono and a typed error contract. Guide: [docs/integrations/node-servers.md](../../docs/integrations/node-servers.md) (also covers Express and Fastify).
+A localized JSON API on Node with Hono and a typed error contract. Guide: [Integrating with Node servers](https://github.com/Kentakoong/typedintl/wiki/Integrating-with-Node-Servers) (also covers Express and Fastify).
 
 ## What it shows
 
