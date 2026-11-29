@@ -23,6 +23,7 @@ export type {
 export { glob, type GlobOptions } from "./glob.js";
 export { composeCatalogs, msg, variableList } from "./helpers.js";
 export { createIntl, createTestIntl, type TestIntlOptions } from "./intl.js";
+export { messagesOf } from "./messages.js";
 export { simpleSyntax } from "./syntax.js";
 export type {
   ArrayMapPaths,
@@ -41,8 +42,11 @@ export type {
   LocalizedString,
   LookupPath,
   MapPaths,
+  MatchFn,
   MappedObjectItem,
   MessageDescriptor,
+  MessageFn,
+  Messages,
   MessagePart,
   MissingBehavior,
   MissingTranslationEvent,

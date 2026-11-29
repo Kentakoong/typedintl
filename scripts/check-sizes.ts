@@ -32,7 +32,8 @@ const BUDGETS: readonly SizeBudget[] = [
     // defineI18n only bundles the simple syntax; the ICU parser is opt-in (`syntax: icuSyntax`).
     name: "typedintl (full barrel)",
     entry: "packages/typedintl/dist/core/index.js",
-    maxGzipBytes: 6432,
+    // Includes `messagesOf` (~30 B with the core already bundled).
+    maxGzipBytes: 6500,
   },
   {
     name: "typedintl/config",
@@ -42,8 +43,8 @@ const BUDGETS: readonly SizeBudget[] = [
   {
     name: "typedintl/intl",
     entry: "packages/typedintl/dist/intl/index.js",
-    // Includes `selectPlural` (~150 B): cached `Intl.PluralRules` with memoized small counts.
-    maxGzipBytes: 2260,
+    // Includes `selectPlural` (~230 B): cached `Intl.PluralRules` with memoized counts.
+    maxGzipBytes: 2380,
   },
   {
     name: "typedintl/server",
@@ -73,8 +74,8 @@ const BUDGETS: readonly SizeBudget[] = [
     entry: "packages/typedintl/dist/syntax/icu/runtime/index.js",
     // Includes `registerCompiled` / `hasCompiled` (the build plugins' realm-global registry, which
     // accepts verbose IR and the packed format; the packed decoder itself tree-shakes away here),
-    // and the plural memos (`selectPlural`, memoized `#` text: ~4x faster plurals, ~105 B).
-    maxGzipBytes: 2990,
+    // and the plural memos (memoized categories and `#` text for every count: ~4x faster plurals).
+    maxGzipBytes: 3090,
   },
   {
     // The build plugins alias `typedintl/syntax/icu` here: same API, IR from the global registry.
@@ -82,7 +83,7 @@ const BUDGETS: readonly SizeBudget[] = [
     entry: "packages/typedintl/dist/syntax/icu/precompiled/index.js",
     // Includes the lazy packed-format decoder (~0.9 KB with its registry code): it saves ~10-25 B
     // gzip per message.
-    maxGzipBytes: 3630,
+    maxGzipBytes: 3720,
     forbidInputs: [
       "node_modules/@formatjs/icu-messageformat-parser/",
       "node_modules/@formatjs/icu-skeleton-parser/",
@@ -91,7 +92,8 @@ const BUDGETS: readonly SizeBudget[] = [
   {
     name: "typedintl/syntax/i18next",
     entry: "packages/typedintl/dist/syntax/i18next/index.js",
-    maxGzipBytes: 560,
+    // Includes `selectPlural` with its memo.
+    maxGzipBytes: 670,
   },
   {
     name: "typedintl/providers/react",
