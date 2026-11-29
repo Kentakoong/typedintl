@@ -32,7 +32,21 @@ function packageVersion(dir: string): string {
   return typeof pkg.version === "string" ? pkg.version : "";
 }
 
+/**
+ * The CLI's generated-code runtimes are real `.py` and `.go` source files under
+ * `packages/cli/src/codegen`, imported as text, as tsdown's `loader` does in the build.
+ */
+const sourceAsText = {
+  name: "typedintl:source-as-text",
+  enforce: "pre" as const,
+  load(id: string): string | undefined {
+    if (!/\/packages\/cli\/src\/codegen\/.+\.(?:py|go)$/u.test(id)) return undefined;
+    return `export default ${JSON.stringify(readFileSync(id, "utf8"))};`;
+  },
+};
+
 export default defineConfig({
+  plugins: [sourceAsText],
   define: {
     __TYPEDINTL_VERSION__: JSON.stringify(packageVersion("typedintl")),
     __TYPEDINTL_CLI_VERSION__: JSON.stringify(packageVersion("cli")),

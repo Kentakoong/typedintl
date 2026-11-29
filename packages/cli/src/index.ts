@@ -5,7 +5,7 @@ export {
   type CatalogLoadError,
   type LoadedCatalogs,
   type LocaleCatalog,
-} from "./catalog.js";
+} from "./catalog/catalog.js";
 export {
   CatalogTransformError,
   isCatalogModule,
@@ -15,22 +15,22 @@ export {
   type TransformCatalogOptions,
   type TransformCatalogResult,
   type TransformJsonCatalogOptions,
-} from "./build/transform.js";
-export { checkProject, type CheckOptions } from "./checker.js";
+} from "./precompile/transform.js";
+export { checkProject, type CheckOptions } from "./check/checker.js";
 export {
   compileProject,
   type CompileError,
   type CompileOptions,
   type CompileResult,
   type CompiledFile,
-} from "./compile.js";
+} from "./precompile/compile.js";
 export { runCli, type CliIo } from "./cli.js";
 export {
   generateErrors,
   type GenErrorsLang,
   type GenErrorsOptions,
   type GenErrorsResult,
-} from "./gen-errors.js";
+} from "./codegen/generate.js";
 export {
   checkContract,
   pullContract,
@@ -41,7 +41,7 @@ export {
   type ContractLock,
   type PullOptions,
   type PullResult,
-} from "./contract.js";
+} from "./contract/vendor.js";
 export {
   diffRegistries,
   versionBump,
@@ -49,14 +49,14 @@ export {
   type RegistryChange,
   type RegistryDiff,
   type VersionBump,
-} from "./contract-diff.js";
-export { loadRegistrySource, type RegistrySourceOptions } from "./contract-source.js";
+} from "./contract/diff.js";
+export { loadRegistrySource, type RegistrySourceOptions } from "./contract/source.js";
 export {
   importRegistry,
   type ImportRegistryFormat,
   type ImportRegistryOptions,
   type ImportRegistryResult,
-} from "./import-registry.js";
+} from "./contract/import-registry.js";
 export { TYPEDINTL_CLI_VERSION } from "./version.js";
 export {
   CliConfigSchema,
@@ -66,7 +66,7 @@ export {
   safeParseCliConfig,
   type CliConfig,
   type CliConfigInput,
-} from "./config.js";
+} from "./project/config.js";
 export {
   formatDiagnostics,
   getDiagnosticFormatter,
@@ -74,7 +74,7 @@ export {
   jsonFormatter,
   prettyFormatter,
   sarifFormatter,
-} from "./formatters.js";
+} from "./check/formatters.js";
 export {
   formatTsCatalog,
   migrateCatalogObject,
@@ -84,8 +84,8 @@ export {
   type MigrateSource,
   type MigrateTarget,
   type MigratedFile,
-} from "./migrate.js";
-export { scanSourceFiles, type ScanBatchOptions, type ScanItem } from "./scan-worker.js";
+} from "./convert/migrate.js";
+export { scanSourceFiles, type ScanBatchOptions, type ScanItem } from "./check/scan-worker.js";
 export {
   isReportableStaticWording,
   scanSourceFile,
@@ -94,22 +94,22 @@ export {
   type HardcodedTextFinding,
   type KeyRefKind,
   type ScanOptions,
-} from "./scanner.js";
+} from "./check/scanner.js";
 export {
   compileGlobs,
   createDiskSourceProvider,
   type DiskSourceProviderOptions,
   createMemorySourceProvider,
   matchesAnyGlob,
-} from "./source-provider.js";
-export { flattenMessages, unflattenMessages } from "./flatten.js";
+} from "./project/source-provider.js";
+export { flattenMessages, unflattenMessages } from "./catalog/flatten.js";
 export {
   exportCatalog,
   importCatalog,
   type ExportCatalogOptions,
   type ImportCatalogResult,
   type TmsFormat,
-} from "./tms.js";
+} from "./convert/tms.js";
 export type {
   CheckResult,
   CheckRuleId,
