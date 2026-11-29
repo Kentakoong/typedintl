@@ -1,6 +1,6 @@
 # typedintl + Next.js App Router
 
-A small shop on Next.js 16 (App Router) with type-safe i18n. Guide: [docs/integrations/nextjs.md](../../docs/integrations/nextjs.md).
+A small shop on Next.js 16 (App Router) with type-safe i18n. Guide: [Integrating with Next.js](https://github.com/Kentakoong/typedintl/wiki/Integrating-with-Next.js).
 
 ## What it shows
 
