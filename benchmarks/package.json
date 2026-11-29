@@ -6,6 +6,7 @@
   "type": "module",
   "scripts": {
     "compare": "node --import tsx src/compare.ts",
+    "report": "node --import tsx src/render.ts",
     "typecheck": "tsc --noEmit -p tsconfig.json"
   },
   "devDependencies": {

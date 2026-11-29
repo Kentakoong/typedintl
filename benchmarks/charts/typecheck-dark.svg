@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="820" height="258" viewBox="0 0 820 258" role="img" aria-labelledby="t d" font-family='system-ui, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif'>
+<title id="t">Type-checking cost (lower is better)</title>
+<desc id="d">Extra tsc time for a 2,000-key typed catalog with one call per key. The tables in the README hold the same numbers.</desc>
+<text x="0" y="20" font-size="17" font-weight="600" fill="#f0efec">Type-checking cost (lower is better)</text>
+<text x="0" y="42" font-size="12.5" fill="#c3c2b7">Extra tsc time for a 2,000-key typed catalog with one call per key.</text>
+<line x1="336.75" y1="64" x2="336.75" y2="246" stroke="#2c2c2a" stroke-width="1"/>
+<line x1="477.5" y1="64" x2="477.5" y2="246" stroke="#2c2c2a" stroke-width="1"/>
+<line x1="618.25" y1="64" x2="618.25" y2="246" stroke="#2c2c2a" stroke-width="1"/>
+<line x1="759" y1="64" x2="759" y2="246" stroke="#2c2c2a" stroke-width="1"/>
+<line x1="196" y1="64" x2="196" y2="246" stroke="#383835" stroke-width="1"/>
+<text x="0" y="81" font-size="12.5" font-weight="400" fill="#f0efec">typesafe-i18n</text>
+<path d="M196,70h35.664046909436266a4,4 0 0 1 4,4v6a4,4 0 0 1 -4,4h-35.664046909436266z" fill="#898781"/>
+<text x="241.66404690943625" y="81" font-size="12" font-weight="400" fill="#c3c2b7">118 ms</text>
+<rect x="0" y="95" width="3" height="16" rx="1.5" fill="#3987e5"/>
+<text x="10" y="107" font-size="12.5" font-weight="600" fill="#f0efec">typedintl · simple</text>
+<path d="M196,96h117.49886369261785a4,4 0 0 1 4,4v6a4,4 0 0 1 -4,4h-117.49886369261785z" fill="#3987e5"/>
+<text x="323.4988636926179" y="107" font-size="12" font-weight="600" fill="#c3c2b7">363 ms</text>
+<text x="0" y="133" font-size="12.5" font-weight="400" fill="#f0efec">Paraglide JS</text>
+<path d="M196,122h140.71118743700558a4,4 0 0 1 4,4v6a4,4 0 0 1 -4,4h-140.71118743700558z" fill="#898781"/>
+<text x="346.7111874370056" y="133" font-size="12" font-weight="400" fill="#c3c2b7">432 ms</text>
+<text x="0" y="159" font-size="12.5" font-weight="400" fill="#f0efec">@formatjs/intl</text>
+<path d="M196,148h163.95095549685692a4,4 0 0 1 4,4v6a4,4 0 0 1 -4,4h-163.95095549685692z" fill="#898781"/>
+<text x="369.9509554968569" y="159" font-size="12" font-weight="400" fill="#c3c2b7">501 ms</text>
+<rect x="0" y="173" width="3" height="16" rx="1.5" fill="#3987e5"/>
+<text x="10" y="185" font-size="12.5" font-weight="600" fill="#f0efec">typedintl · ICU</text>
+<path d="M196,174h190.12736145898532a4,4 0 0 1 4,4v6a4,4 0 0 1 -4,4h-190.12736145898532z" fill="#3987e5"/>
+<text x="396.1273614589853" y="185" font-size="12" font-weight="600" fill="#c3c2b7">580 ms</text>
+<text x="0" y="211" font-size="12.5" font-weight="400" fill="#f0efec">use-intl</text>
+<path d="M196,200h362.836427841492a4,4 0 0 1 4,4v6a4,4 0 0 1 -4,4h-362.836427841492z" fill="#898781"/>
+<text x="568.836427841492" y="211" font-size="12" font-weight="400" fill="#c3c2b7">1095 ms</text>
+<text x="0" y="237" font-size="12.5" font-weight="400" fill="#f0efec">i18next</text>
+<path d="M196,226h559a4,4 0 0 1 4,4v6a4,4 0 0 1 -4,4h-559z" fill="#898781"/>
+<text x="765" y="237" font-size="12" font-weight="400" fill="#c3c2b7">1681 ms</text>
+</svg>
