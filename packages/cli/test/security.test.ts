@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { unflattenMessages } from "../src/flatten.js";
-import { exportCatalog, importCatalog } from "../src/tms.js";
+import { unflattenMessages } from "../src/catalog/flatten.js";
+import { exportCatalog, importCatalog } from "../src/convert/tms.js";
 
 describe("@typedintl/cli security hardening", () => {
   it("blocks prototype pollution in unflattenMessages and JSON/PO imports", () => {

@@ -1,0 +1,259 @@
+import * as zod from "zod/mini";
+import type { CheckRuleId, RuleSeverity, SourceProvider } from "../types.js";
+import { importProjectModule, resolveProjectFile } from "./project-path.js";
+
+const RuleSeveritySchema = zod.enum(["off", "info", "warning", "error"]);
+const SyntaxKindSchema = zod.enum(["icu", "simple", "i18next"]);
+
+const LOCALE_TOKEN = "{locale}";
+const NAMESPACE_TOKEN = "{namespace}";
+
+/** `{locale}/{namespace}` pattern: `{locale}` must come first (the CLI infers it from paths). */
+const CatalogPatternSchema = zod
+  .string()
+  .check(
+    zod.refine(
+      (pattern) =>
+        !pattern.includes(NAMESPACE_TOKEN) ||
+        (pattern.includes(LOCALE_TOKEN) &&
+          pattern.indexOf(LOCALE_TOKEN) < pattern.indexOf(NAMESPACE_TOKEN)),
+      { message: "a catalogs pattern needs {locale} before {namespace}" },
+    ),
+  );
+
+const CatalogsSchema = zod.union([
+  CatalogPatternSchema,
+  zod.array(zod.string()),
+  zod.record(zod.string(), zod.union([zod.string(), zod.array(zod.string())])),
+]);
+
+/** `zod/mini` schema for `typedintl.config.json` / `.typedintlrc.json`, with defaults. */
+export const CliConfigSchema = zod.object({
+  defaultLocale: zod.prefault(zod.string(), "en"),
+  locales: zod.optional(zod.array(zod.string())),
+  catalogs: zod.prefault(CatalogsSchema, ["locales/**/*.{json,ts,mts,js,mjs}"]),
+  include: zod.prefault(zod.array(zod.string()), ["src/**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}"]),
+  exclude: zod.prefault(zod.array(zod.string()), [
+    "**/node_modules/**",
+    "**/dist/**",
+    "**/.tsbuild/**",
+    "**/*.d.ts",
+  ]),
+  syntax: zod.prefault(SyntaxKindSchema, "icu"),
+  dynamicPrefixes: zod.prefault(zod.array(zod.string()), []),
+  ignoreUnused: zod.prefault(zod.array(zod.string()), []),
+  allowedStrings: zod.prefault(zod.array(zod.string()), []),
+  ignoreComponents: zod.prefault(zod.array(zod.string()), ["Code", "Pre", "Icon", "Svg"]),
+  translationFunctions: zod.prefault(zod.array(zod.string()), []),
+  duplicateSeverity: zod.prefault(RuleSeveritySchema, "warning"),
+  duplicateMinLength: zod.prefault(zod.number(), 4),
+  hardcodedSeverity: zod.prefault(RuleSeveritySchema, "warning"),
+  failOnWarnings: zod.prefault(zod.boolean(), false),
+  workers: zod.prefault(zod.union([zod.boolean(), zod.number()]), true),
+  compileOut: zod.prefault(zod.string(), "src/i18n/icu.compiled.ts"),
+  rules: zod.optional(zod.record(zod.string(), RuleSeveritySchema)),
+  errors: zod.optional(
+    zod.object({
+      registry: zod.optional(zod.string()),
+      namespace: zod.prefault(zod.string(), "errors"),
+    }),
+  ),
+});
+
+type ParsedCliConfig = zod.infer<typeof CliConfigSchema>;
+
+/**
+ * Fully-resolved CLI config (every default applied). A `catalogs` pattern string is expanded to
+ * globs, so `catalogs` is always a glob list or a per-locale map here.
+ */
+export type CliConfig = Omit<ParsedCliConfig, "catalogs"> & {
+  catalogs: string[] | Record<string, string | string[]>;
+};
+/** CLI config as written by users; every field is optional. */
+export type CliConfigInput = zod.input<typeof CliConfigSchema>;
+
+/**
+ * Expand a `{locale}/{namespace}` pattern (e.g. `src/i18n/locales/{locale}/{namespace}.ts`) into a
+ * glob, and exclude `index` barrels in the namespace position. Other strings are one glob.
+ */
+function expandCatalogs(config: ParsedCliConfig): CliConfig {
+  const { catalogs } = config;
+  if (typeof catalogs !== "string") return { ...config, catalogs };
+  const toGlob = (namespace: string): string =>
+    catalogs.replaceAll(LOCALE_TOKEN, "*").replaceAll(NAMESPACE_TOKEN, namespace);
+  const barrels = catalogs.includes(NAMESPACE_TOKEN) ? [toGlob("index")] : [];
+  return { ...config, catalogs: [toGlob("*")], exclude: [...config.exclude, ...barrels] };
+}
+
+/** Parse and validate a CLI configuration object using `zod/mini`. */
+export function parseCliConfig(input: unknown = {}): CliConfig {
+  return expandCatalogs(CliConfigSchema.parse(input ?? {}));
+}
+
+/** Safely validate a CLI configuration object without throwing. */
+export function safeParseCliConfig(
+  input: unknown = {},
+):
+  | { readonly success: true; readonly data: CliConfig; readonly error?: undefined }
+  | { readonly success: false; readonly data?: undefined; readonly error: zod.core.$ZodError } {
+  const result = CliConfigSchema.safeParse(input ?? {});
+  return result.success
+    ? { success: true, data: expandCatalogs(result.data) }
+    : { success: false, error: result.error };
+}
+
+/** Resolve the effective severity for a rule after applying config overrides. */
+export function getRuleSeverity(
+  config: CliConfig,
+  rule: CheckRuleId,
+  defaultSeverity: RuleSeverity,
+): RuleSeverity {
+  const override = config.rules?.[rule];
+  if (override !== undefined) return override;
+  if (rule === "duplicate-value") return config.duplicateSeverity;
+  if (rule === "hardcoded-text") return config.hardcodedSeverity;
+  return defaultSeverity;
+}
+
+/** Config files `loadCliConfig` looks for, in priority order (relative to the project root). */
+export const DEFAULT_CONFIG_PATHS = [
+  "typedintl.config.ts",
+  "typedintl.config.mts",
+  "typedintl.config.json",
+  ".typedintlrc.json",
+] as const;
+const MODULE_CONFIG_RE = /\.(?:[cm]?ts|[cm]?js)$/u;
+const TS_CONFIG_RE = /\.[cm]?ts$/u;
+
+type ConfigIssue = zod.core.$ZodIssue;
+
+/** `zod/mini` ships without locale messages ("Invalid input"), so describe the common issues here. */
+function describeIssue(issue: ConfigIssue): string {
+  if (issue.code === "invalid_value") {
+    return `expected one of ${issue.values.map((value) => JSON.stringify(value)).join(" | ")}`;
+  }
+  if (issue.code === "invalid_type") return `expected ${issue.expected}`;
+  if (issue.code === "invalid_union") {
+    const expected = issue.errors
+      .flat()
+      .flatMap((inner) => (inner.code === "invalid_type" ? [inner.expected] : []));
+    if (expected.length > 0) return `expected ${expected.join(" or ")}`;
+  }
+  return issue.message;
+}
+
+/** Validate a parsed config, with errors naming the file and each invalid field. */
+function validateConfig(file: string, parsed: unknown): CliConfig {
+  const result = safeParseCliConfig(parsed);
+  if (result.success) return result.data;
+  const lines = result.error.issues.map((issue) => {
+    const fieldPath = issue.path.map(String).join(".");
+    return `Invalid config ${file}: ${fieldPath.length > 0 ? fieldPath : "(root)"}: ${describeIssue(issue)}`;
+  });
+  throw new Error(lines.join("\n"));
+}
+
+/** Parse and validate one JSON config file. */
+function parseConfigFile(file: string, raw: string): CliConfig {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw.startsWith("\uFEFF") ? raw.slice(1) : raw);
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    throw new Error(`Invalid config ${file}: ${reason}`, { cause: error });
+  }
+  return validateConfig(file, parsed);
+}
+
+const errorCode = (error: unknown): unknown =>
+  typeof error === "object" && error !== null && "code" in error ? error.code : undefined;
+
+/** Explain a failed `import()` of a config module. */
+function importError(file: string, error: unknown): Error {
+  const code = errorCode(error);
+  const reason = error instanceof Error ? error.message : String(error);
+  if (TS_CONFIG_RE.test(file) && code === "ERR_UNKNOWN_FILE_EXTENSION") {
+    return new Error(
+      `Cannot load ${file}: Node.js ${process.version} cannot import TypeScript. Use Node.js >= 22.18 ` +
+        "(type stripping is on by default), run with --experimental-strip-types, or switch to " +
+        "typedintl.config.json.",
+      { cause: error },
+    );
+  }
+  if (code === "ERR_UNSUPPORTED_TYPESCRIPT_SYNTAX") {
+    return new Error(
+      `Invalid config ${file}: use erasable TypeScript only (no enums, namespaces or parameter properties): ${reason}`,
+      { cause: error },
+    );
+  }
+  return new Error(`Invalid config ${file}: ${reason}`, { cause: error });
+}
+
+/**
+ * Import a `typedintl.config.ts` / `.mts` / `.js` module (TypeScript through Node's built-in type
+ * stripping) and validate its default export. As in `defineI18n`, its first locale is the default
+ * unless `defaultLocale` is set, and its syntax is `"simple"` unless `syntax` is set.
+ */
+async function loadConfigModule(sources: SourceProvider, file: string): Promise<CliConfig> {
+  if (sources.root === undefined) {
+    throw new Error(
+      `Invalid config ${file}: TypeScript and JavaScript configs need a disk source.`,
+    );
+  }
+  const resolved = await resolveProjectFile(sources, file, "Config");
+  let exported: unknown;
+  try {
+    const module = await importProjectModule(resolved, file);
+    exported =
+      typeof module === "object" && module !== null && "default" in module
+        ? module.default
+        : module;
+  } catch (error) {
+    throw importError(file, error);
+  }
+  if (typeof exported !== "object" || exported === null) return validateConfig(file, exported);
+  const locales = "locales" in exported ? exported.locales : undefined;
+  const first: unknown = Array.isArray(locales) ? locales[0] : undefined;
+  const withDefault =
+    "defaultLocale" in exported || first === undefined
+      ? exported
+      : { ...exported, defaultLocale: first };
+  return validateConfig(
+    file,
+    "syntax" in exported ? withDefault : { ...withDefault, syntax: "simple" },
+  );
+}
+
+const loadConfigFile = async (sources: SourceProvider, file: string): Promise<CliConfig> =>
+  MODULE_CONFIG_RE.test(file)
+    ? loadConfigModule(sources, file)
+    : parseConfigFile(file, await sources.readFile(file));
+
+/**
+ * Load and validate the CLI config: `configPath` when given, else the first of
+ * `typedintl.config.ts`, `typedintl.config.mts`, `typedintl.config.json`, `.typedintlrc.json`,
+ * else the defaults. TypeScript configs are imported with Node's type stripping (Node.js >= 22.18)
+ * and may use `defineConfig` from `typedintl/config`.
+ *
+ * @param sources - Provider the config file is read from (TypeScript configs need a disk provider).
+ * @param configPath - Explicit config path relative to the provider root.
+ * @returns The validated config with defaults applied.
+ * @throws When the file is not valid JSON, cannot be imported, or fails schema validation; the
+ * message has one `Invalid config <file>: <field>: <problem>` line per issue.
+ * @example
+ * ```ts
+ * const config = await loadCliConfig(createDiskSourceProvider("./apps/web"));
+ * const result = await checkProject(createDiskSourceProvider("./apps/web"), config);
+ * ```
+ */
+export async function loadCliConfig(
+  sources: SourceProvider,
+  configPath?: string,
+): Promise<CliConfig> {
+  if (configPath !== undefined && configPath.length > 0) {
+    return loadConfigFile(sources, configPath);
+  }
+  const found = await sources.listFiles(DEFAULT_CONFIG_PATHS);
+  const first = DEFAULT_CONFIG_PATHS.find((candidate) => found.includes(candidate));
+  return first === undefined ? parseCliConfig({}) : loadConfigFile(sources, first);
+}

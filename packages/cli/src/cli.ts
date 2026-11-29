@@ -1,10 +1,10 @@
 import { parseArgs } from "node:util";
+import type { MigrateSource, MigrateTarget } from "./convert/migrate.js";
+import type { TmsFormat } from "./convert/tms.js";
 // Command modules are imported on demand: `--version`, `--help` and each command load only what
 // they use (the scanner, ICU parser, zod and XML tooling are slow to load).
-import type { CliConfig, CliConfigInput } from "./config.js";
-import type { MigrateSource, MigrateTarget } from "./migrate.js";
-import { createDiskSourceProvider } from "./source-provider.js";
-import type { TmsFormat } from "./tms.js";
+import type { CliConfig, CliConfigInput } from "./project/config.js";
+import { createDiskSourceProvider } from "./project/source-provider.js";
 import type { DiagnosticFormat, SourceProvider } from "./types.js";
 import { TYPEDINTL_CLI_VERSION } from "./version.js";
 
@@ -293,7 +293,7 @@ interface CommandContext {
 
 /** `loadCliConfig`, imported on demand. */
 async function loadConfig(sources: SourceProvider, configFile?: string): Promise<CliConfig> {
-  const { loadCliConfig } = await import("./config.js");
+  const { loadCliConfig } = await import("./project/config.js");
   return loadCliConfig(sources, configFile);
 }
 
@@ -344,7 +344,7 @@ async function runCheck(ctx: CommandContext): Promise<number> {
     : undefined;
   const renderErrors = values["render-errors"];
   if (renderErrors) warnWithoutRegistry(ctx, merged);
-  const { checkProject } = await import("./checker.js");
+  const { checkProject } = await import("./check/checker.js");
   const result = await checkProject(sources, merged, { onDebug, renderErrors });
   // SARIF needs a location for every result; project-level findings point at the config file.
   const configFile =
@@ -357,7 +357,7 @@ async function runCheck(ctx: CommandContext): Promise<number> {
         ".typedintlrc.json",
       ])
     )[0];
-  const { formatDiagnostics } = await import("./formatters.js");
+  const { formatDiagnostics } = await import("./check/formatters.js");
   const rendered = formatDiagnostics(result, format, {
     fallbackFile: configFile ?? "package.json",
   });
@@ -382,7 +382,7 @@ async function runCompile(ctx: CommandContext): Promise<number> {
 
   const sources = ctx.getProvider(values.cwd);
   const config = await loadConfig(sources, values.config);
-  const { compileProject } = await import("./compile.js");
+  const { compileProject } = await import("./precompile/compile.js");
   const result = await compileProject(sources, config, { out: values.out, check: values.check });
   for (const err of result.invalidCatalogs) {
     const at = err.line === undefined ? err.file : `${err.file}:${err.line}:${err.column ?? 1}`;
@@ -451,7 +451,7 @@ async function runMigrate(ctx: CommandContext): Promise<number> {
         ]
       : undefined;
 
-  const { migrateCatalogs } = await import("./migrate.js");
+  const { migrateCatalogs } = await import("./convert/migrate.js");
   const result = await migrateCatalogs(
     {
       from: values.from,
@@ -513,7 +513,7 @@ async function runExport(ctx: CommandContext): Promise<number> {
 
   const sources = ctx.getProvider(values.cwd);
   const defaultLocale = values["default-locale"] ?? (await loadConfig(sources)).defaultLocale;
-  const { exportCatalog, parseJsonObject } = await import("./tms.js");
+  const { exportCatalog, parseJsonObject } = await import("./convert/tms.js");
   const messages = parseJsonObject(await sources.readFile(values.in), values.in);
   const sourceMessages =
     values.source !== undefined && values.source.length > 0
@@ -555,7 +555,7 @@ async function runImport(ctx: CommandContext): Promise<number> {
 
   const sources = ctx.getProvider(values.cwd);
   const content = await sources.readFile(values.in);
-  const { importCatalog } = await import("./tms.js");
+  const { importCatalog } = await import("./convert/tms.js");
   const imported = importCatalog(content, values.format, { unflatten: !values.flat });
   await emitOutput(ctx, sources, values.out, `${JSON.stringify(imported.messages, null, 2)}\n`);
   return 0;
@@ -588,7 +588,7 @@ async function runGen(ctx: CommandContext): Promise<number> {
   }
   const sources = ctx.getProvider(values.cwd);
   // Loaded on demand so other commands never import typedintl/errors.
-  const { generateErrors } = await import("./gen-errors.js");
+  const { generateErrors } = await import("./codegen/generate.js");
   const result = await generateErrors(sources, {
     lang: values.lang,
     registry: values.registry,
@@ -632,7 +632,7 @@ async function runContractPull(
   sources: SourceProvider,
   values: ContractValues,
 ): Promise<number> {
-  const contract = await import("./contract.js");
+  const contract = await import("./contract/vendor.js");
   const gen = (values.gen ?? []).map((spec) => contract.parseGenTarget(spec));
   const result = await contract.pullContract(sources, { ...values, gen });
   if (result.lock === undefined) {
@@ -658,9 +658,9 @@ async function runContractDiff(
   if (before === undefined || after === undefined) {
     return ctx.fail("Usage: typedintl contract diff <old> <new> [--require-bump].");
   }
-  const { loadRegistrySource } = await import("./contract-source.js");
-  const { diffRegistries } = await import("./contract-diff.js");
-  const { formatContractDiff } = await import("./contract.js");
+  const { loadRegistrySource } = await import("./contract/source.js");
+  const { diffRegistries } = await import("./contract/diff.js");
+  const { formatContractDiff } = await import("./contract/vendor.js");
   const [old, next] = await Promise.all([
     loadRegistrySource(sources, before),
     loadRegistrySource(sources, after),
@@ -702,7 +702,7 @@ async function runContract(ctx: CommandContext): Promise<number> {
   if (action !== "check") {
     return ctx.fail('Unknown contract command. Expected: "pull" | "check" | "diff".');
   }
-  const { checkContract, formatContractCheck } = await import("./contract.js");
+  const { checkContract, formatContractCheck } = await import("./contract/vendor.js");
   const result = await checkContract(sources, options);
   ctx.io.stdout(formatContractCheck(result, format));
   return result.findings.length === 0 ? 0 : 1;
@@ -728,8 +728,8 @@ async function runImportRegistry(ctx: CommandContext): Promise<number> {
   const [file] = positionals;
   if (file === undefined) return ctx.fail("Missing the registry <file> to import.");
   const sources = ctx.getProvider(values.cwd);
-  const { loadRegistryFile } = await import("./gen-errors.js");
-  const { importRegistry } = await import("./import-registry.js");
+  const { loadRegistryFile } = await import("./codegen/generate.js");
+  const { importRegistry } = await import("./contract/import-registry.js");
   const result = importRegistry(await loadRegistryFile(sources, file), {
     from: values.from,
     name: values.name,
