@@ -20,6 +20,7 @@ pnpm install
 | `pnpm test:coverage`                | Tests with coverage thresholds                                                                 |
 | `pnpm check:sizes`                  | Gzip size budgets per subpath                                                                  |
 | `pnpm pack:smoke`                   | Packs the packages and installs them into a throwaway consumer                                 |
+| `pnpm bench:compare`                | Compares typedintl with other i18n libraries ([benchmarks/](benchmarks/README.md), ~10 min)    |
 | `pnpm format:fix` / `pnpm lint:fix` | Auto-fix formatting and lint issues                                                            |
 
 ## Pull requests

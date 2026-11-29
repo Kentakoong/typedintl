@@ -110,6 +110,7 @@
     ".scratch",
     "coverage",
     ".claude",
-    "examples"
+    "examples",
+    "benchmarks"
   ]
 }
