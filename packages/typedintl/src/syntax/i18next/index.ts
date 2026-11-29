@@ -1,6 +1,6 @@
 import { own, primitiveStr } from "@typedintl/shared";
 import type { LeafPaths, LookupPath, SyntaxAdapter } from "typedintl";
-import { getPluralRules } from "../plural-rules.js";
+import { selectPlural } from "../../intl/plural.js";
 
 type Trim<S extends string> = S extends ` ${infer R}`
   ? Trim<R>
@@ -78,7 +78,7 @@ export function i18nextSyntax(): SyntaxAdapter<"i18next"> {
       const n = own(params, "count");
       if (typeof n === "number") {
         if (n === 0 && has(`${key}_zero`)) return `${key}_zero`;
-        const c = `${key}_${getPluralRules(locale).select(n)}`;
+        const c = `${key}_${selectPlural(locale, n)}`;
         if (has(c)) return c;
         if (has(`${key}_other`)) return `${key}_other`;
       }

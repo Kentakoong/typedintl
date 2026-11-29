@@ -55,6 +55,28 @@ const getVal = (root: Catalog | undefined, key: string): unknown => {
   return node;
 };
 
+/** A `t.match` key: `key` is `base + "." + sub`, and `sub` has no dot. */
+interface SubKey {
+  readonly key: string;
+  readonly base: string;
+  readonly sub: string;
+}
+
+/**
+ * `getVal(root, key)` for a {@link SubKey}: same lookups in the same order, without splitting the
+ * joined key. V8 caches `split` only for repeated (literal) strings, so splitting a freshly joined
+ * key allocated on every `t.match` call.
+ */
+const getSub = (root: Catalog, { key, base, sub }: SubKey): unknown => {
+  const flat = own(root, key);
+  if (flat != null) return flat;
+  let node: unknown = root;
+  // A single-segment base skips `split`: even a cached split allocates a fresh array.
+  if (base.includes(".")) for (const segment of base.split(".")) node = step(node, segment);
+  else node = own(root, base);
+  return step(node, sub);
+};
+
 function unwrapModuleDefault(raw: unknown): unknown {
   if (!isObj(raw)) return raw;
   return Symbol.toStringTag in raw ? raw["default"] : raw;
@@ -94,13 +116,21 @@ function resolveMissing(behavior: MissingBehavior, event: MissingTranslationEven
 
 /** Lookup and formatting primitives bound to one intl instance's state. */
 interface Engine {
-  readonly findIn: (locale: string, key: string, params: Params, expect: Expect) => unknown;
+  /** `sub`, when given, is `key` in its two parts (`t.match`, see {@link getSub}). */
+  // oxlint-disable-next-line eslint/max-params -- Hot path: an options object would allocate per call.
+  readonly findIn: (
+    locale: string,
+    key: string,
+    params: Params,
+    expect: Expect,
+    sub?: SubKey,
+  ) => unknown;
   readonly find: (
     key: string,
     params: Params,
     expect: Expect,
   ) => { readonly value: unknown; readonly locale: string } | undefined;
-  readonly formatMessage: (key: string, params: Params) => unknown;
+  readonly formatMessage: (key: string, params: Params, sub?: SubKey) => unknown;
   readonly tryFormat: (key: string, template: string, params: Params, locale: string) => unknown;
   readonly missingValue: (key: string) => string;
   readonly reportMissing: (
@@ -130,7 +160,8 @@ const createEngine = (deps: EngineDeps): Engine => {
     return event;
   };
 
-  const findIn = (locale: string, key: string, params: Params, expect: Expect): unknown => {
+  // oxlint-disable-next-line eslint/max-params -- Hot path: an options object would allocate per call.
+  const findIn: Engine["findIn"] = (locale, key, params, expect, sub) => {
     const catalog = catalogs.get(locale);
     if (!catalog) return undefined;
     let resolvedKey = key;
@@ -147,7 +178,10 @@ const createEngine = (deps: EngineDeps): Engine => {
       reportMissing(key, { reason: "format-error", error });
       return undefined;
     }
-    const value = getVal(catalog, resolvedKey);
+    const value =
+      sub !== undefined && resolvedKey === key
+        ? getSub(catalog, sub)
+        : getVal(catalog, resolvedKey);
     return expect(value) ? value : undefined;
   };
 
@@ -177,10 +211,10 @@ const createEngine = (deps: EngineDeps): Engine => {
     return undefined;
   };
 
-  const formatMessage = (key: string, params: Params): unknown => {
+  const formatMessage: Engine["formatMessage"] = (key, params, sub) => {
     const active = getLocale();
     for (const locale of chainFor(active)) {
-      const template = findIn(locale, key, params, isStr);
+      const template = findIn(locale, key, params, isStr, sub);
       if (typeof template !== "string") continue;
       const result = tryFormat(key, template, params, locale);
       if (result !== FORMAT_FAILED) {
@@ -269,8 +303,16 @@ const createT = <TSyntaxId extends string>(
         typeof paramsOrCb === "function"
           ? translateMapItems(engine, keyFor(arg), paramsOrCb)
           : translateMapObject(engine, keyFor(arg), paramsOrCb),
-      match: (arg: unknown, value: string | number, params?: Record<string, unknown>) =>
-        engine.formatMessage(`${keyFor(arg)}.${value}`, params),
+      match: (arg: unknown, value: string | number, params?: Record<string, unknown>) => {
+        const base = keyFor(arg);
+        const sub = String(value);
+        const key = `${base}.${sub}`;
+        return engine.formatMessage(
+          key,
+          params,
+          sub.includes(".") ? undefined : { key, base, sub },
+        );
+      },
       scope: (namespace: string) => createT<TSyntaxId>(engine, `${prefix}${namespace}.`),
     },
   );

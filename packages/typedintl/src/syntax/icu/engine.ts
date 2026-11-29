@@ -8,6 +8,7 @@ import {
   type BoundedCache,
 } from "@typedintl/shared";
 import type { MessagePart, SyntaxAdapter } from "../../core/types.js";
+import { memoIndex, selectPlural } from "../../intl/plural.js";
 import { ICUSyntaxError } from "./errors.js";
 import type { ICUNamedStyles, IRMatch, IRMessage, IRPart } from "./ir.js";
 
@@ -34,8 +35,8 @@ type Formatter = Intl.NumberFormat | Intl.DateTimeFormat;
 
 /** Formatters of one locale, each created on first use. */
 interface LocaleTools {
-  card?: Intl.PluralRules;
-  ord?: Intl.PluralRules;
+  /** `#` / `{n}` text of small counts (see `memoIndex`). */
+  readonly numOf: string[];
   /** The formatter of each format part (and of the two defaults below). */
   readonly fmts: WeakMap<object, Formatter>;
 }
@@ -60,8 +61,6 @@ interface Env {
 
 const DATE_STYLES: readonly DateStyle[] = ["short", "medium", "long", "full"];
 const NO_OPTIONS: Intl.NumberFormatOptions = {};
-const CARDINAL: Intl.PluralRulesOptions = { type: "cardinal" };
-const ORDINAL: Intl.PluralRulesOptions = { type: "ordinal" };
 /** Format parts standing for the locale's default number and date formats (`{n}`, `#`, `{d}`). */
 const DEFAULT_NUMBER: FormatPart = { type: "format", name: "", kind: "number", parsedOptions: {} };
 const DEFAULT_DATE: FormatPart = { type: "format", name: "", kind: "date", parsedOptions: {} };
@@ -93,7 +92,7 @@ function toolsOf(env: Env): LocaleTools {
     // An invalid tag throws here (as the `Intl` constructors would), before it takes an entry.
     Intl.getCanonicalLocales(env.locale);
     if (locales.size >= MAX_LOCALES) locales.clear();
-    tools = { fmts: new WeakMap() };
+    tools = { fmts: new WeakMap(), numOf: [] };
     locales.set(env.locale, tools);
   }
   env.tools = tools;
@@ -145,14 +144,11 @@ function formatterFor(env: Env, part: FormatPart): Formatter {
   return fmt;
 }
 
-function pluralRules(env: Env, ordinal: boolean): Intl.PluralRules {
-  const tools = toolsOf(env);
-  if (ordinal) {
-    tools.ord ??= newFormat(env, Intl.PluralRules, ORDINAL);
-    return tools.ord;
-  }
-  tools.card ??= newFormat(env, Intl.PluralRules, CARDINAL);
-  return tools.card;
+/** The locale's default number format of `num` (`#`, `{n}`), memoized for small counts. */
+function defaultNumber(env: Env, num: number): string {
+  const at = memoIndex(num);
+  if (at < 0) return formatterFor(env, DEFAULT_NUMBER).format(num);
+  return (toolsOf(env).numOf[at] ??= formatterFor(env, DEFAULT_NUMBER).format(num));
 }
 
 /** Applies the skeleton scale (and percent adjustment) to a number before formatting. */
@@ -173,12 +169,12 @@ function toTime(value: unknown): number | undefined {
 
 function evalLeaf(env: Env, part: Leaf, pound: number | undefined): string {
   if (part.type === "pound") {
-    return pound === undefined ? "#" : formatterFor(env, DEFAULT_NUMBER).format(pound);
+    return pound === undefined ? "#" : defaultNumber(env, pound);
   }
   const { name } = part;
   const value = own(env.params, name);
   if (part.type === "var") {
-    if (typeof value === "number") return formatterFor(env, DEFAULT_NUMBER).format(value);
+    if (typeof value === "number") return defaultNumber(env, value);
     if (value instanceof Date) return formatterFor(env, DEFAULT_DATE).format(value.getTime());
     return primitiveStr(value) ?? `{${name}}`;
   }
@@ -233,7 +229,10 @@ function evalMatch(env: Env, part: IRMatch, pound: number | undefined, out: unkn
   const exact = own(cases, `=${count}`);
   const list = isPartList(exact)
     ? exact
-    : branch(cases, pluralRules(env, kind === "selectordinal").select(adjusted));
+    : branch(
+        cases,
+        selectPlural(env.locale, adjusted, kind === "selectordinal" ? "ordinal" : "cardinal"),
+      );
   evalParts(env, list, adjusted, out);
 }
 

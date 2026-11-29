@@ -1,5 +1,5 @@
 import { createIntl } from "typedintl";
-import { getDateTimeFormat, getNumberFormat } from "typedintl/intl";
+import { getDateTimeFormat, getNumberFormat, selectPlural } from "typedintl/intl";
 import { type Adapter, lengthOf } from "../adapter.ts";
 import type { simple } from "../messages.ts";
 import { loadCatalog } from "../paths.ts";
@@ -10,18 +10,18 @@ type PluralKey = "zero" | "one" | "other";
 
 const EUR: Intl.NumberFormatOptions = { style: "currency", currency: "EUR" };
 const LONG_DATE: Intl.DateTimeFormatOptions = { dateStyle: "long" };
-const RULES = { en: new Intl.PluralRules("en"), de: new Intl.PluralRules("de") };
 
 /** App code: the simple syntax has no plural logic, so the variant is chosen with `t.match`. */
 const pluralKey = (locale: "en" | "de", count: number): PluralKey =>
-  count === 0 ? "zero" : (RULES[locale].select(count) as PluralKey);
+  count === 0 ? "zero" : (selectPlural(locale, count) as PluralKey);
 
 const adapter: Adapter = {
   id: "typedintl-simple",
   label: "typedintl (simple syntax)",
   packages: ["typedintl"],
   notes: {
-    plural: "`t.match` + `Intl.PluralRules` in app code (the simple syntax has no plural)",
+    plural:
+      "`t.match` + `selectPlural` from `typedintl/intl` in app code (the simple syntax has no plural)",
     select: "`t.match` on a sub-object",
     numberDate: "values pre-formatted with `typedintl/intl` cached formatters",
   },
