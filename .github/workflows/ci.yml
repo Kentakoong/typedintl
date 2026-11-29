@@ -147,7 +147,7 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
       - run: python -m pip install -r packages/cli/test/codegen/requirements.txt
-      - run: pnpm vitest run packages/cli/test/gen-errors.test.ts packages/cli/test/gen-errors-codegen.test.ts packages/cli/test/gen-errors-wire.test.ts
+      - run: pnpm vitest run packages/cli/test/codegen
       - name: examples/go-api matches its contract
         run: |
           pnpm --filter @typedintl-examples/go-api check
@@ -160,6 +160,11 @@ jobs:
           go vet ./...
           go test ./...
           go test -tags release ./...
+      - name: gofmt, mypy --strict and ruff on the runtime sources
+        run: |
+          test -z "$(gofmt -l packages/cli/src/codegen/go/runtime)"
+          python -m mypy --strict packages/cli/src/codegen/python/runtime.py
+          python -m ruff check packages/cli/src/codegen/python/runtime.py
       - name: mypy --strict and ruff on generated Python
         run: |
           node packages/cli/dist/bin.js gen errors --lang py --registry packages/cli/test/fixtures/gen-errors/codegen.registry.json --out .tmp/codegen-py/codegen_errors.py

@@ -1,0 +1,887 @@
+import { execFileSync, spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import {
+  createProblems,
+  toRegistryJson,
+  validateRegistry,
+  type ErrorRegistry,
+} from "typedintl/errors";
+import { afterAll, describe, expect, it } from "vitest";
+import { generateErrors } from "../../src/codegen/generate.js";
+import { createMemorySourceProvider } from "../../src/project/source-provider.js";
+import { HOSTILE, hostileRegistry } from "./gen-errors-hostile.js";
+
+/**
+ * Cross-language wire equivalence: the generated Go package, the generated Python module and
+ * `createProblems(...).toBody` must render identical problem documents (and headers) for the same
+ * problems, across every param type, and call their internal-error hook (onInternal / OnInternal /
+ * on_internal) for the same responses: once per 5xx. Needs `go` and `python3` on PATH; skipped (with a notice)
+ * without them, and failing instead when TYPEDINTL_REQUIRE_CODEGEN=1 (the CI codegen job).
+ */
+
+const FIXTURES = fileURLToPath(new URL("../fixtures/gen-errors/", import.meta.url));
+const FIXTURE = readFileSync(join(FIXTURES, "codegen.registry.json"), "utf8");
+const REQUEST_ID = "req_fixed";
+
+const has = (command: string, arg: string): boolean =>
+  spawnSync(command, [arg], { stdio: "ignore" }).status === 0;
+const toolchains = has("go", "version") && has("python3", "--version");
+const required = process.env["TYPEDINTL_REQUIRE_CODEGEN"] === "1";
+if (!toolchains && !required) {
+  console.warn("[gen-errors-wire] skipped: go and python3 must both be on PATH");
+}
+
+const GO_ENV = { ...process.env, GOTOOLCHAIN: "local", GOFLAGS: "-mod=mod" };
+const tempDirs: string[] = [];
+afterAll(() => {
+  for (const dir of tempDirs) rmSync(dir, { recursive: true, force: true });
+});
+
+function tempDir(): string {
+  const dir = mkdtempSync(join(tmpdir(), "typedintl-wire-"));
+  tempDirs.push(dir);
+  return dir;
+}
+
+const run = (command: string, args: readonly string[], cwd: string): string =>
+  execFileSync(command, args, { cwd, encoding: "utf8", env: GO_ENV, timeout: 170_000 });
+
+/** A Go module with the generated package in `apierrors/` and `main.go` at the root. */
+async function goModule(registry: string, main: string): Promise<string> {
+  const dir = tempDir();
+  const sources = createMemorySourceProvider({ "r.json": registry });
+  const out = "apierrors/errors_gen.go";
+  const result = await generateErrors(sources, { lang: "go", registry: "r.json", out });
+  expect(result.issues).toEqual([]);
+  mkdirSync(join(dir, "apierrors"));
+  writeFileSync(join(dir, out), result.content);
+  for (const file of result.files) writeFileSync(join(dir, file.name), file.content);
+  writeFileSync(join(dir, "go.mod"), "module wiretest\n\ngo 1.24\n");
+  writeFileSync(join(dir, "main.go"), main);
+  return dir;
+}
+
+/** A directory with the generated module as `apierrors.py` and `main.py`. */
+async function pyModule(registry: string, main: string): Promise<string> {
+  const dir = tempDir();
+  const sources = createMemorySourceProvider({ "r.json": registry });
+  const result = await generateErrors(sources, { lang: "py", registry: "r.json" });
+  expect(result.issues).toEqual([]);
+  writeFileSync(join(dir, "apierrors.py"), result.content);
+  writeFileSync(join(dir, "main.py"), main);
+  return dir;
+}
+
+/** `createProblems` over a registry parsed from JSON (codes are not literal types here). */
+interface LooseProblems {
+  problem(code: string, params?: object, options?: object): unknown;
+  field(path: string, code: string, params?: object): unknown;
+  validation(input: readonly unknown[]): unknown;
+}
+
+/** One problem, built in each language. */
+interface WireCase {
+  readonly name: string;
+  readonly go: string;
+  readonly py: string;
+  readonly ts: (problems: LooseProblems) => unknown;
+}
+
+const CASES: readonly WireCase[] = [
+  {
+    name: "string param, field surface",
+    go: `e.NewAuthEmailTaken(e.AuthEmailTakenParams{Email: "taken@example.com"})`,
+    py: `e.auth_email_taken(email="taken@example.com")`,
+    ts: (p) => p.problem("auth.email_taken", { email: "taken@example.com" }),
+  },
+  {
+    name: "money, currency, enum, datetime with milliseconds in +07:00, date",
+    go: `e.NewBillingPriceChanged(e.BillingPriceChangedParams{
+			Total: e.Money{AmountMinor: 129900, Currency: "THB"}, Currency: "USD", Tier: e.PlanTierPro,
+			ChangedAt: ptr(e.DateTime(time.Date(2026, 9, 30, 23, 59, 59, 123_456_789, ict))),
+			RenewsOn: &e.Date{Year: 2026, Month: time.October, Day: 1},
+		})`,
+    py: `e.billing_price_changed(total=e.Money(129900, "THB"), currency="USD", tier="pro",
+            changed_at=datetime(2026, 9, 30, 23, 59, 59, 123456, tzinfo=ICT), renews_on=date(2026, 10, 1))`,
+    ts: (p) =>
+      p.problem("billing.price_changed", {
+        total: { amountMinor: 129_900, currency: "THB" },
+        currency: "USD",
+        tier: "pro",
+        changedAt: new Date("2026-09-30T23:59:59.123+07:00"),
+        renewsOn: "2026-10-01",
+      }),
+  },
+  {
+    name: "optional params omitted, whole-second datetime",
+    go: `e.NewBillingPriceChanged(e.BillingPriceChangedParams{
+			Total: e.Money{AmountMinor: 0, Currency: "EUR"}, Currency: "EUR", Tier: e.PlanTierFree,
+			ChangedAt: ptr(e.DateTime(time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC))),
+		})`,
+    py: `e.billing_price_changed(total=e.Money(0, "EUR"), currency="EUR", tier="free",
+            changed_at=datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC))`,
+    ts: (p) =>
+      p.problem("billing.price_changed", {
+        total: { amountMinor: 0, currency: "EUR" },
+        currency: "EUR",
+        tier: "free",
+        changedAt: new Date("2026-01-02T03:04:05Z"),
+      }),
+  },
+  {
+    name: "integer, number, duration, boolean, safe detail, retryAfter",
+    go: `e.NewBillingQuotaExceeded(e.BillingQuotaExceededParams{
+			Limit: 100, Used: 99.5, RetryIn: e.DurationSeconds(90 * time.Second), OverLimit: true,
+		}).WithDetail("Try again tomorrow").WithRetryAfter(30 * time.Second)`,
+    py: `e.billing_quota_exceeded(limit=100, used=99.5, retry_in=timedelta(seconds=90),
+            over_limit=True).with_detail("Try again tomorrow").with_retry_after(30)`,
+    ts: (p) =>
+      p.problem(
+        "billing.quota_exceeded",
+        { limit: 100, used: 99.5, retryIn: 90, overLimit: true },
+        { detail: "Try again tomorrow", retryAfter: 30 },
+      ),
+  },
+  {
+    name: "zero and false values are kept",
+    go: `e.NewBillingQuotaExceeded(e.BillingQuotaExceededParams{})`,
+    py: `e.billing_quota_exceeded(limit=0, used=0.0, retry_in=0, over_limit=False)`,
+    ts: (p) =>
+      p.problem("billing.quota_exceeded", { limit: 0, used: 0, retryIn: 0, overLimit: false }),
+  },
+  {
+    name: "empty detail is omitted",
+    go: `e.NewBillingQuotaExceeded(e.BillingQuotaExceededParams{Limit: 1}).WithDetail("")`,
+    py: `e.billing_quota_exceeded(limit=1, used=0.0, retry_in=0, over_limit=False).with_detail("")`,
+    ts: (p) =>
+      p.problem(
+        "billing.quota_exceeded",
+        { limit: 1, used: 0, retryIn: 0, overLimit: false },
+        { detail: "" },
+      ),
+  },
+  {
+    name: "registered 5xx: on_internal called, detail withheld, empty title falls back to the code",
+    go: `e.NewBillingProviderDown().WithDetail("upstream said no")`,
+    py: `e.billing_provider_down().with_detail("upstream said no")`,
+    ts: (p) => p.problem("billing.provider_down", undefined, { detail: "upstream said no" }),
+  },
+  {
+    name: "keyword and initialism param names",
+    go: `e.NewOrdersMoved(e.OrdersMovedParams{From: "a/b <&>", UserID: "u_1"})`,
+    py: `e.orders_moved(from_="a/b <&>", user_id="u_1")`,
+    ts: (p) => p.problem("orders.moved", { from: "a/b <&>", userId: "u_1" }),
+  },
+  {
+    name: "list of objects (optional enum, money, datetime fields), list of enums, list of strings",
+    go: `e.NewOrdersUnavailable(e.OrdersUnavailableParams{
+			Items: []e.OrdersUnavailableItemsItem{
+				{SKU: "A-1", Quantity: 2},
+				{SKU: "B-2", Quantity: 1, Kind: ptr(e.PlanTierEnterprise), Price: &e.Money{AmountMinor: 500, Currency: "JPY"},
+					Until: ptr(e.DateTime(time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)))},
+			},
+			Tiers: []e.PlanTier{e.PlanTierFree, e.PlanTierPro},
+			Tags:  []string{"x", "ünicode"},
+		})`,
+    py: `e.orders_unavailable(items=[e.OrdersUnavailableItemsItem(sku="A-1", quantity=2),
+            e.OrdersUnavailableItemsItem(sku="B-2", quantity=1, kind="enterprise", price=e.Money(500, "JPY"),
+                until=datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC))],
+            tiers=["free", "pro"], tags=("x", "\\u00fcnicode"))`,
+    ts: (p) =>
+      p.problem("orders.unavailable", {
+        items: [
+          { sku: "A-1", quantity: 2 },
+          {
+            sku: "B-2",
+            quantity: 1,
+            kind: "enterprise",
+            price: { amountMinor: 500, currency: "JPY" },
+            until: new Date("2026-01-02T03:04:05Z"),
+          },
+        ],
+        tiers: ["free", "pro"],
+        tags: ["x", "ünicode"],
+      }),
+  },
+  {
+    name: "optional list set to empty is sent as [], required empty lists too",
+    go: `e.NewOrdersUnavailable(e.OrdersUnavailableParams{
+			Items: []e.OrdersUnavailableItemsItem{}, Tiers: []e.PlanTier{}, Tags: []string{},
+		})`,
+    py: `e.orders_unavailable(items=[], tiers=[], tags=[])`,
+    ts: (p) => p.problem("orders.unavailable", { items: [], tiers: [], tags: [] }),
+  },
+  {
+    name: "optional list left unset is omitted",
+    go: `e.NewOrdersUnavailable(e.OrdersUnavailableParams{
+			Items: []e.OrdersUnavailableItemsItem{}, Tiers: []e.PlanTier{e.PlanTierPro},
+		})`,
+    py: `e.orders_unavailable(items=[], tiers=["pro"])`,
+    ts: (p) => p.problem("orders.unavailable", { items: [], tiers: ["pro"] }),
+  },
+  {
+    name: "bytes up to 2^53-1",
+    go: `e.NewUploadTooLarge(e.UploadTooLargeParams{Size: 1048576, Max: ptr(e.Bytes(9007199254740991))})`,
+    py: `e.upload_too_large(size=1048576, max=9007199254740991)`,
+    ts: (p) => p.problem("upload.too_large", { size: 1_048_576, max: 9_007_199_254_740_991 }),
+  },
+  {
+    name: "an integer beyond 2^53-1 becomes internal.unexpected",
+    go: `e.NewUploadTooLarge(e.UploadTooLargeParams{Size: 9007199254740992})`,
+    py: `e.upload_too_large(size=9007199254740992)`,
+    ts: (p) => p.problem("upload.too_large", { size: 2 ** 53 }),
+  },
+  {
+    name: "a number param with an integral value beyond 2^53-1 is a float (no integer check)",
+    go: `e.NewBillingQuotaExceeded(e.BillingQuotaExceededParams{Limit: 1, Used: 9007199254740994})`,
+    py: `e.billing_quota_exceeded(limit=1, used=9007199254740994, retry_in=0, over_limit=False)`,
+    ts: (p) =>
+      p.problem("billing.quota_exceeded", {
+        limit: 1,
+        used: 9_007_199_254_740_994,
+        retryIn: 0,
+        overLimit: false,
+      }),
+  },
+  {
+    name: "a number param of 1e20 (a Python int) is sent as a number",
+    go: `e.NewBillingQuotaExceeded(e.BillingQuotaExceededParams{Limit: 1, Used: 1e20})`,
+    py: `e.billing_quota_exceeded(limit=1, used=10**20, retry_in=0, over_limit=False)`,
+    ts: (p) =>
+      p.problem("billing.quota_exceeded", { limit: 1, used: 1e20, retryIn: 0, overLimit: false }),
+  },
+  {
+    name: "validation.failed with field errors",
+    go: `e.NewValidationFailed().WithFields(
+			e.FieldAuthEmailTaken("email", e.AuthEmailTakenParams{Email: "taken@example.com"}),
+			e.FieldValidationMinLength("password", e.ValidationMinLengthParams{Min: 8, Unit: ptr(e.LengthUnitCharacters)}),
+			e.FieldValidationMinLength("items.0.name", e.ValidationMinLengthParams{Min: 2}),
+		)`,
+    py: `e.validation_failed().with_fields(
+            e.field_auth_email_taken("email", email="taken@example.com"),
+            e.field_validation_min_length("password", min=8, unit="characters"),
+            e.field_validation_min_length("items.0.name", min=2))`,
+    ts: (p) =>
+      p.validation([
+        p.field("email", "auth.email_taken", { email: "taken@example.com" }),
+        p.field("password", "validation.min_length", { min: 8, unit: "characters" }),
+        p.field("items.0.name", "validation.min_length", { min: 2 }),
+      ]),
+  },
+  {
+    name: "code without params",
+    go: `e.NewValidationFailed()`,
+    py: `e.validation_failed()`,
+    ts: (p) => p.problem("validation.failed"),
+  },
+  {
+    name: "explicit internal.unexpected",
+    go: `e.NewInternalUnexpected()`,
+    py: `e.internal_unexpected()`,
+    ts: (p) => p.problem("internal.unexpected"),
+  },
+  {
+    name: "a client-origin code thrown on the server becomes internal.unexpected",
+    go: `&e.Problem{Code: e.CodeNetworkOffline}`,
+    py: `e.Problem(code="network.offline")`,
+    ts: (p) => p.problem("network.offline"),
+  },
+  {
+    name: "unknown errors become internal.unexpected without leaking",
+    go: `errors.New("db password=hunter2")`,
+    py: `RuntimeError("db password=hunter2")`,
+    ts: () => new Error("db password=hunter2"),
+  },
+];
+
+const GO_MAIN = `package main
+
+import (
+	"encoding/json"
+	"errors"
+	"os"
+	"strings"
+	"time"
+
+	e "wiretest/apierrors"
+)
+
+var _ = errors.New
+
+func ptr[T any](v T) *T { return &v }
+
+type result struct {
+	Status   int               \`json:"status"\`
+	Headers  map[string]string \`json:"headers"\`
+	Body     json.RawMessage   \`json:"body"\`
+	Notified int               \`json:"notified"\`
+}
+
+func main() {
+	ict := time.FixedZone("ICT", 7*3600)
+	_ = ict
+	cases := []error{
+		${CASES.map((wireCase) => wireCase.go).join(",\n\t\t")},
+	}
+	out := []result{}
+	for _, err := range cases {
+		notified := 0
+		opts := e.WriteOptions{OnInternal: func(error, string) { notified++ }}
+		status, header, body := e.RenderProblem(err, "${REQUEST_ID}", opts)
+		headers := map[string]string{}
+		for key := range header {
+			headers[strings.ToLower(key)] = header.Get(key)
+		}
+		out = append(out, result{Status: status, Headers: headers, Body: body, Notified: notified})
+	}
+	_ = json.NewEncoder(os.Stdout).Encode(out)
+}
+`;
+
+const PY_MAIN = `import json
+from datetime import UTC, date, datetime, timedelta, timezone
+
+import apierrors as e
+
+ICT = timezone(timedelta(hours=7))
+
+
+def make(build):
+    """The problem, or the error a constructor raised for an invalid value."""
+    try:
+        return build()
+    except Exception as error:  # noqa: BLE001
+        return error
+
+
+cases = [
+    ${CASES.map((wireCase) => `make(lambda: ${wireCase.py})`).join(",\n    ")},
+]
+out = []
+for error in cases:
+    calls = []
+    status, headers, body = e.problem_response(
+        error, request_id="${REQUEST_ID}", on_internal=lambda cause, rid: calls.append(rid))
+    out.append({"status": status, "headers": {k.lower(): v for k, v in headers.items()}, "body": body,
+                "notified": len(calls)})
+print(json.dumps(out))
+`;
+
+interface Rendered {
+  readonly status: number;
+  readonly headers: Record<string, string>;
+  readonly body: unknown;
+  /** How many times the internal-error hook was called. */
+  readonly notified: number;
+}
+
+/** The canonical JSON is a complete registry (transport codes merged, defaults filled in). */
+function isErrorRegistry(value: unknown): value is ErrorRegistry {
+  return validateRegistry(value).length === 0;
+}
+
+/** createProblems over `registry` rendering `problem(code, params)` for each case. */
+function tsRenderedFrom(registryText: string, cases: readonly TsCase[]): Rendered[] {
+  const registry = toRegistryJson(JSON.parse(registryText));
+  if (!isErrorRegistry(registry)) throw new TypeError("invalid registry");
+  let notified = 0;
+  const problems = createProblems(registry, {
+    requestId: () => REQUEST_ID,
+    onInternal: () => {
+      notified += 1;
+    },
+  });
+  const loose: LooseProblems = problems;
+  return cases.map(([code, params, fields = []]) => {
+    const errors = fields.map(([path, fieldCode, fieldParams]) =>
+      loose.field(path, fieldCode, fieldParams),
+    );
+    const error = loose.problem(code, params, { fields: errors });
+    notified = 0;
+    const { status, headers, body } = problems.toBody(error);
+    return { status, headers: Object.fromEntries(headers.entries()), body, notified };
+  });
+}
+
+function tsRendered(): Rendered[] {
+  const registry = toRegistryJson(JSON.parse(FIXTURE));
+  if (!isErrorRegistry(registry)) throw new TypeError("invalid fixture");
+  let notified = 0;
+  const problems = createProblems(registry, {
+    requestId: () => REQUEST_ID,
+    onInternal: () => {
+      notified += 1;
+    },
+  });
+  const loose: LooseProblems = problems;
+  return CASES.map((wireCase) => {
+    const error = wireCase.ts(loose);
+    notified = 0;
+    const { status, headers, body } = problems.toBody(error);
+    return { status, headers: Object.fromEntries(headers.entries()), body, notified };
+  });
+}
+
+/** Parsed output with generated request ids normalized. */
+function parseRendered(output: string): Rendered[] {
+  const parsed: unknown = JSON.parse(output.replaceAll(/req_[0-9a-f]{12}/gu, REQUEST_ID));
+  if (!Array.isArray(parsed)) throw new TypeError(`not an array: ${output}`);
+  return parsed.filter((item): item is Rendered => typeof item === "object" && item !== null);
+}
+
+/**
+ * Ill-typed params that only Python can express (Go's static types rule them out): the Python
+ * runtime rejects them like createProblems does (500 internal.unexpected, on_internal called).
+ */
+const PY_INVALID: readonly { readonly name: string; readonly py: string; readonly ts: TsCase }[] = [
+  {
+    name: "integer given a float",
+    py: `e.billing_quota_exceeded(limit=1.5, used=0.0, retry_in=0, over_limit=False)`,
+    ts: ["billing.quota_exceeded", { limit: 1.5, used: 0, retryIn: 0, overLimit: false }],
+  },
+  {
+    name: "integer given True (bool is not int)",
+    py: `e.billing_quota_exceeded(limit=True, used=0.0, retry_in=0, over_limit=False)`,
+    ts: ["billing.quota_exceeded", { limit: true, used: 0, retryIn: 0, overLimit: false }],
+  },
+  {
+    name: "number given True",
+    py: `e.billing_quota_exceeded(limit=1, used=True, retry_in=0, over_limit=False)`,
+    ts: ["billing.quota_exceeded", { limit: 1, used: true, retryIn: 0, overLimit: false }],
+  },
+  {
+    name: "number given a string",
+    py: `e.billing_quota_exceeded(limit=1, used="1", retry_in=0, over_limit=False)`,
+    ts: ["billing.quota_exceeded", { limit: 1, used: "1", retryIn: 0, overLimit: false }],
+  },
+  {
+    name: "number given NaN",
+    py: `e.billing_quota_exceeded(limit=1, used=float("nan"), retry_in=0, over_limit=False)`,
+    ts: ["billing.quota_exceeded", { limit: 1, used: Number.NaN, retryIn: 0, overLimit: false }],
+  },
+  {
+    name: "boolean given 1",
+    py: `e.billing_quota_exceeded(limit=1, used=0.0, retry_in=0, over_limit=1)`,
+    ts: ["billing.quota_exceeded", { limit: 1, used: 0, retryIn: 0, overLimit: 1 }],
+  },
+  {
+    name: "duration given a float",
+    py: `e.billing_quota_exceeded(limit=1, used=0.0, retry_in=1.5, over_limit=False)`,
+    ts: ["billing.quota_exceeded", { limit: 1, used: 0, retryIn: 1.5, overLimit: false }],
+  },
+  {
+    name: "string given an int",
+    py: `e.auth_email_taken(email=5)`,
+    ts: ["auth.email_taken", { email: 5 }],
+  },
+  {
+    name: "money with a float amount",
+    py: `e.billing_price_changed(total=e.Money(1.5, "THB"), currency="USD", tier="pro")`,
+    ts: [
+      "billing.price_changed",
+      { total: { amountMinor: 1.5, currency: "THB" }, currency: "USD", tier: "pro" },
+    ],
+  },
+  {
+    name: "money given a dict",
+    py: `e.billing_price_changed(total={"amountMinor": 1, "currency": "THB"}, currency="USD", tier="pro")`,
+    ts: ["billing.price_changed", { total: 1, currency: "USD", tier: "pro" }],
+  },
+  {
+    name: "currency given an int",
+    py: `e.billing_price_changed(total=e.Money(1, "THB"), currency=5, tier="pro")`,
+    ts: [
+      "billing.price_changed",
+      { total: { amountMinor: 1, currency: "THB" }, currency: 5, tier: "pro" },
+    ],
+  },
+  {
+    name: "enum given an int",
+    py: `e.billing_price_changed(total=e.Money(1, "THB"), currency="USD", tier=1)`,
+    ts: [
+      "billing.price_changed",
+      { total: { amountMinor: 1, currency: "THB" }, currency: "USD", tier: 1 },
+    ],
+  },
+  {
+    name: "datetime given a string",
+    py: `e.billing_price_changed(total=e.Money(1, "THB"), currency="USD", tier="pro", changed_at="2026-01-01T00:00:00Z")`,
+    ts: [
+      "billing.price_changed",
+      {
+        total: { amountMinor: 1, currency: "THB" },
+        currency: "USD",
+        tier: "pro",
+        changedAt: "2026-01-01",
+      },
+    ],
+  },
+  {
+    name: "bytes given True",
+    py: `e.upload_too_large(size=True)`,
+    ts: ["upload.too_large", { size: true }],
+  },
+  {
+    name: "list given a string",
+    py: `e.orders_unavailable(items=[], tiers=[], tags="ab")`,
+    ts: ["orders.unavailable", { items: [], tiers: [], tags: "ab" }],
+  },
+  {
+    name: "list item of the wrong class",
+    py: `e.orders_unavailable(items=[{"sku": "A", "quantity": 1}], tiers=[])`,
+    ts: ["orders.unavailable", { items: [{ sku: 1, quantity: 1 }], tiers: [] }],
+  },
+];
+
+/** Registry names that collide with Python keywords, builtins and runtime identifiers. */
+const HOSTILE_NAMES = {
+  name: "names",
+  version: "1.0.0",
+  domains: ["x", "none", "list"],
+  enums: {
+    none: ["a"],
+    true: ["b"],
+    false: ["c"],
+    exception: ["d"],
+    value_error: ["e"],
+    type_error: ["f"],
+    base_exception: ["g"],
+    problem: ["h"],
+    str: ["i"],
+    type_var: ["j"],
+  },
+  codes: {
+    "x.a": {
+      status: 400,
+      surface: "field",
+      params: {
+        list: { type: "list", of: { type: "string" } },
+        str: { type: "integer" },
+        int: { type: "number" },
+        self: { type: "string" },
+        _: { type: "string" },
+        aB: { type: "string" },
+        a_b: { type: "string" },
+        None: { type: "string", optional: true },
+        __class__: { type: "string" },
+        isinstance: { type: "boolean" },
+        type: { type: "enum", enum: "value_error" },
+        id: { type: "string" },
+        e: { type: "enum", enum: "none" },
+        x: { type: "enum", enum: "exception" },
+        datetime: { type: "datetime" },
+        Money: { type: "money" },
+      },
+    },
+    "x.b": {
+      status: 400,
+      params: {
+        items: {
+          type: "list",
+          of: {
+            type: "object",
+            fields: {
+              self: { type: "string" },
+              wire: { type: "string" },
+              to_wire: { type: "string" },
+              __init__: { type: "string", optional: true },
+              str: { type: "integer" },
+              list: { type: "string" },
+              int: { type: "enum", enum: "true" },
+            },
+          },
+        },
+      },
+    },
+    "none.x": { status: 409 },
+    "list.x": { status: 400, params: { value_error: { type: "integer" } } },
+  },
+};
+
+const NAMES_PY_CALLS = [
+  `e.x_a(list=["q"], str=1, int=2.5, self="s", p_="u", a_b="1", a_b_2="2", none="n", class_="c",
+        isinstance=True, type="e", id="i", e="a", x="d",
+        datetime=datetime(2026, 1, 2, tzinfo=UTC), money=e.Money(5, "THB"))`,
+  `e.none_x().with_fields(e.field_x_a("f", list=[], str=0, int=0.0, self="", p_="", a_b="",
+        a_b_2="", class_="", isinstance=False, type="e", id="", e="a", x="d",
+        datetime=datetime(2026, 1, 2, tzinfo=UTC), money=e.Money(0, "EUR")))`,
+  `e.x_b(items=[e.XBItemsItem(self_="s", wire="w", to_wire_="t", str_=1, list_="l", int_="b", init="i")])`,
+  `e.none_x()`,
+  `e.list_x(value_error=3)`,
+];
+
+/** `[code, params, field errors]` rendered with createProblems. */
+type TsCase = readonly [string, (object | undefined)?, (readonly [string, string, object])[]?];
+
+const NAMES_TS: readonly TsCase[] = [
+  [
+    "x.a",
+    {
+      list: ["q"],
+      str: 1,
+      int: 2.5,
+      self: "s",
+      _: "u",
+      aB: "1",
+      a_b: "2",
+      None: "n",
+      __class__: "c",
+      isinstance: true,
+      type: "e",
+      id: "i",
+      e: "a",
+      x: "d",
+      datetime: "2026-01-02T00:00:00Z",
+      Money: { amountMinor: 5, currency: "THB" },
+    },
+  ],
+  [
+    "none.x",
+    undefined,
+    [
+      [
+        "f",
+        "x.a",
+        {
+          list: [],
+          str: 0,
+          int: 0,
+          self: "",
+          _: "",
+          aB: "",
+          a_b: "",
+          __class__: "",
+          isinstance: false,
+          type: "e",
+          id: "",
+          e: "a",
+          x: "d",
+          datetime: "2026-01-02T00:00:00Z",
+          Money: { amountMinor: 0, currency: "EUR" },
+        },
+      ],
+    ],
+  ],
+  [
+    "x.b",
+    {
+      items: [{ self: "s", wire: "w", to_wire: "t", __init__: "i", str: 1, list: "l", int: "b" }],
+    },
+  ],
+  ["none.x"],
+  ["list.x", { value_error: 3 }],
+];
+
+/** `python3 -m <tool>`, else `uvx` with the pinned version, else `undefined`. */
+function pythonTool(tool: "mypy" | "ruff"): readonly string[] | undefined {
+  if (spawnSync("python3", ["-m", tool, "--version"], { stdio: "ignore" }).status === 0) {
+    return ["python3", "-m", tool];
+  }
+  const requirements = readFileSync(
+    fileURLToPath(new URL("requirements.txt", import.meta.url)),
+    "utf8",
+  );
+  const pinned = new RegExp(`^${tool}==\\S+$`, "mu").exec(requirements)?.[0] ?? tool;
+  const uvx = ["uvx", "--from", pinned, tool];
+  return spawnSync(uvx[0] ?? "uvx", [...uvx.slice(1), "--version"], { stdio: "ignore" }).status ===
+    0
+    ? uvx
+    : undefined;
+}
+
+function runTool(tool: "mypy" | "ruff", args: readonly string[], cwd: string): void {
+  const command = pythonTool(tool);
+  if (command === undefined) {
+    if (required)
+      throw new Error(
+        `${tool} is required (pip install -r packages/cli/test/codegen/requirements.txt)`,
+      );
+    console.warn(`[gen-errors-wire] ${tool} skipped: not installed`);
+    return;
+  }
+  const result = spawnSync(command[0] ?? tool, [...command.slice(1), ...args], {
+    cwd,
+    encoding: "utf8",
+  });
+  if (result.status !== 0) throw new Error(`${tool} failed:\n${result.stdout}${result.stderr}`);
+}
+
+describe.skipIf(!toolchains && !required)("generated Go and Python (go + python3)", () => {
+  it("render the same problem documents as createProblems for every param type", async () => {
+    const goDir = await goModule(FIXTURE, GO_MAIN);
+    expect(run("gofmt", ["-l", "apierrors"], goDir)).toBe("");
+    run("go", ["vet", "./apierrors"], goDir);
+    run("go", ["build", "-tags", "release", "./apierrors"], goDir);
+    const go = parseRendered(run("go", ["run", "."], goDir));
+    const pyDir = await pyModule(FIXTURE, PY_MAIN);
+    const py = parseRendered(run("python3", ["main.py"], pyDir));
+    const ts = tsRendered();
+    expect(ts).toHaveLength(CASES.length);
+    CASES.forEach((wireCase, index) => {
+      expect({ case: wireCase.name, ...go[index] }).toEqual({ case: wireCase.name, ...ts[index] });
+      expect({ case: wireCase.name, ...py[index] }).toEqual({ case: wireCase.name, ...ts[index] });
+    });
+    const leaked = [JSON.stringify(go), JSON.stringify(py)].some((text) =>
+      text.includes("hunter2"),
+    );
+    expect(leaked).toBe(false);
+  }, 180_000);
+
+  it("round-trip hostile registry strings unchanged and compile", async () => {
+    const registry = JSON.stringify(hostileRegistry(HOSTILE));
+    const goDir = await goModule(
+      registry,
+      `package main
+
+import (
+	"encoding/json"
+	"os"
+
+	e "wiretest/apierrors"
+)
+
+func main() {
+	m := e.Registry[e.CodeAuthEmailTaken]
+	_ = json.NewEncoder(os.Stdout).Encode([]string{m.Title, m.Surface, e.TypeBase, e.Registry[e.CodeAuthOld].Deprecated.Reason})
+}
+`,
+    );
+    expect(run("gofmt", ["-l", "apierrors"], goDir)).toBe("");
+    run("go", ["vet", "./apierrors"], goDir);
+    const pyDir = await pyModule(
+      registry,
+      `import json
+import apierrors as e
+m = e.REGISTRY["auth.email_taken"]
+old = e.REGISTRY["auth.old"].deprecated
+assert old is not None
+print(json.dumps([m.title, m.surface, e.TYPE_BASE, old.reason]))
+`,
+    );
+    const expected = [HOSTILE, HOSTILE, 'https://errors.example.com/"+\\', HOSTILE];
+    expect(JSON.parse(run("go", ["run", "."], goDir))).toEqual(expected);
+    expect(JSON.parse(run("python3", ["main.py"], pyDir))).toEqual(expected);
+  }, 180_000);
+
+  it("Python rejects ill-typed params like createProblems (500, on_internal called)", async () => {
+    const main = `import json
+from datetime import UTC, datetime
+
+import apierrors as e
+
+
+def make(build):
+    try:
+        return build()
+    except Exception as error:  # noqa: BLE001
+        return error
+
+
+cases = [
+    ${PY_INVALID.map((item) => `make(lambda: ${item.py})`).join(",\n    ")},
+]
+out = []
+for error in cases:
+    calls = []
+    status, headers, body = e.problem_response(
+        error, request_id="${REQUEST_ID}", on_internal=lambda cause, rid: calls.append(rid))
+    out.append({"status": status, "headers": {k.lower(): v for k, v in headers.items()},
+                "body": body, "notified": len(calls)})
+print(json.dumps(out))
+`;
+    const py = parseRendered(run("python3", ["main.py"], await pyModule(FIXTURE, main)));
+    const ts = tsRenderedFrom(
+      FIXTURE,
+      PY_INVALID.map((item) => item.ts),
+    );
+    PY_INVALID.forEach((item, index) => {
+      expect({ case: item.name, ...ts[index] }).toMatchObject({ case: item.name, status: 500 });
+      expect({ case: item.name, ...py[index] }).toEqual({ case: item.name, ...ts[index] });
+    });
+  }, 180_000);
+
+  it("rejects 1xx and 3xx statuses before generating", async () => {
+    const results = await Promise.all(
+      [102, 304].map((status) => {
+        const registry = {
+          name: "s",
+          version: "1.0.0",
+          domains: ["a"],
+          codes: { "a.x": { status } },
+        };
+        const sources = createMemorySourceProvider({ "r.json": JSON.stringify(registry) });
+        return generateErrors(sources, { lang: "py", registry: "r.json" });
+      }),
+    );
+    for (const result of results) {
+      expect(result.issues.map((issue) => issue.message)).toEqual([
+        "must be an HTTP error status between 400 and 599",
+      ]);
+    }
+  });
+
+  it("registry names that collide with Python keywords, builtins and the runtime compile and run", async () => {
+    const registry = JSON.stringify(HOSTILE_NAMES);
+    const pyDir = await pyModule(
+      registry,
+      `import json
+from datetime import UTC, datetime
+
+import apierrors as e
+
+cases = [
+    ${NAMES_PY_CALLS.join(",\n    ")},
+]
+out = []
+for error in cases:
+    status, headers, body = e.problem_response(error, request_id="${REQUEST_ID}")
+    out.append({"status": status, "headers": {k.lower(): v for k, v in headers.items()},
+                "body": body, "notified": 0})
+print(json.dumps(out))
+`,
+    );
+    runTool("mypy", ["--strict", "--python-version", "3.11", "apierrors.py", "main.py"], pyDir);
+    runTool("ruff", ["check", "--no-cache", "apierrors.py"], pyDir);
+    const py = parseRendered(run("python3", ["main.py"], pyDir));
+    const ts = tsRenderedFrom(registry, NAMES_TS);
+    expect(py).toEqual(ts);
+    expect(py.map((item) => item.status)).toEqual([400, 409, 400, 409, 400]);
+
+    const goDir = await goModule(
+      registry,
+      `package main
+
+import (
+	"encoding/json"
+	"os"
+	"time"
+
+	e "wiretest/apierrors"
+)
+
+func ptr[T any](v T) *T { return &v }
+
+func main() {
+	p := e.NewXA(e.XAParams{List: []string{"q"}, Str: 1, Int: 2.5, Self: "s", P: "u", AB: "1", AB2: "2", None: ptr("n"),
+		Class: "c", Isinstance: true, Type: e.ValueErrorE, ID: "i", E: e.NoneA, X: e.ExceptionD,
+		Datetime: e.DateTime(time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)), Money: e.Money{AmountMinor: 5, Currency: "THB"}})
+	b := e.NewXB(e.XBParams{Items: []e.XBItemsItem{{Self: "s", Wire: "w", ToWire: "t", Str: 1, List: "l", Int: e.TrueB, Init: ptr("i")}}})
+	out := []json.RawMessage{}
+	for _, err := range []error{p, b, e.NewNoneX(), e.NewListX(e.ListXParams{ValueError: 3})} {
+		_, _, body := e.RenderProblem(err, "${REQUEST_ID}", e.WriteOptions{})
+		out = append(out, body)
+	}
+	_ = json.NewEncoder(os.Stdout).Encode(out)
+}
+`,
+    );
+    expect(run("gofmt", ["-l", "."], goDir)).toBe("");
+    run("go", ["vet", "./..."], goDir);
+    run("go", ["build", "-tags", "release", "./..."], goDir);
+    const go: unknown = JSON.parse(run("go", ["run", "."], goDir));
+    expect(go).toEqual([ts[0]?.body, ts[2]?.body, ts[3]?.body, ts[4]?.body]);
+  }, 180_000);
+});
