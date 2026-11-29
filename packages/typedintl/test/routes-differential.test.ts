@@ -197,12 +197,15 @@ function compare(seed: number, tables: number, size: number, pathsPerTable: numb
   return compared;
 }
 
+// ~1 s each alone; the default 5 s timeout was hit under parallel test:types runs on a loaded machine.
+const TIMEOUT = 30_000;
+
 describe("localized routes: indexed vs baseline", () => {
-  it("agree on small generated tables in every prefix mode", () => {
+  it("agree on small generated tables in every prefix mode", { timeout: TIMEOUT }, () => {
     expect(compare(1, 400, 8, 30)).toBeGreaterThan(50_000);
   });
 
-  it("agree on tables larger than the old shared memo", () => {
+  it("agree on tables larger than the old shared memo", { timeout: TIMEOUT }, () => {
     expect(compare(2, 3, 200, 60)).toBeGreaterThan(1000);
   });
 });
