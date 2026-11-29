@@ -1,34 +1,38 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="820" height="258" viewBox="0 0 820 258" role="img" aria-labelledby="t d" font-family='system-ui, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif'>
+<svg xmlns="http://www.w3.org/2000/svg" width="820" height="284" viewBox="0 0 820 284" role="img" aria-labelledby="t d" font-family='system-ui, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif'>
 <title id="t">Type-checking cost (lower is better)</title>
 <desc id="d">Extra tsc time for a 2,000-key typed catalog with one call per key. The tables in the README hold the same numbers.</desc>
 <text x="0" y="20" font-size="17" font-weight="600" fill="#0b0b0b">Type-checking cost (lower is better)</text>
 <text x="0" y="42" font-size="12.5" fill="#52514e">Extra tsc time for a 2,000-key typed catalog with one call per key.</text>
-<line x1="336.75" y1="64" x2="336.75" y2="246" stroke="#e1e0d9" stroke-width="1"/>
-<line x1="477.5" y1="64" x2="477.5" y2="246" stroke="#e1e0d9" stroke-width="1"/>
-<line x1="618.25" y1="64" x2="618.25" y2="246" stroke="#e1e0d9" stroke-width="1"/>
-<line x1="759" y1="64" x2="759" y2="246" stroke="#e1e0d9" stroke-width="1"/>
-<line x1="196" y1="64" x2="196" y2="246" stroke="#c3c2b7" stroke-width="1"/>
+<line x1="336.75" y1="64" x2="336.75" y2="272" stroke="#e1e0d9" stroke-width="1"/>
+<line x1="477.5" y1="64" x2="477.5" y2="272" stroke="#e1e0d9" stroke-width="1"/>
+<line x1="618.25" y1="64" x2="618.25" y2="272" stroke="#e1e0d9" stroke-width="1"/>
+<line x1="759" y1="64" x2="759" y2="272" stroke="#e1e0d9" stroke-width="1"/>
+<line x1="196" y1="64" x2="196" y2="272" stroke="#c3c2b7" stroke-width="1"/>
 <text x="0" y="81" font-size="12.5" font-weight="400" fill="#0b0b0b">typesafe-i18n</text>
-<path d="M196,70h41.207683730871125a4,4 0 0 1 4,4v6a4,4 0 0 1 -4,4h-41.207683730871125z" fill="#898781"/>
-<text x="247.2076837308711" y="81" font-size="12" font-weight="400" fill="#52514e">89 ms</text>
+<path d="M196,70h62.07720178269547a4,4 0 0 1 4,4v6a4,4 0 0 1 -4,4h-62.07720178269547z" fill="#898781"/>
+<text x="268.07720178269545" y="81" font-size="12" font-weight="400" fill="#52514e">170 ms</text>
 <rect x="0" y="95" width="3" height="16" rx="1.5" fill="#2a78d6"/>
-<text x="10" y="107" font-size="12.5" font-weight="600" fill="#0b0b0b">typedintl · simple</text>
-<path d="M196,96h118.57929707836598a4,4 0 0 1 4,4v6a4,4 0 0 1 -4,4h-118.57929707836598z" fill="#2a78d6"/>
-<text x="324.579297078366" y="107" font-size="12" font-weight="600" fill="#52514e">240 ms</text>
-<text x="0" y="133" font-size="12.5" font-weight="400" fill="#0b0b0b">Paraglide JS</text>
-<path d="M196,122h166.27063866842715a4,4 0 0 1 4,4v6a4,4 0 0 1 -4,4h-166.27063866842715z" fill="#898781"/>
-<text x="372.2706386684272" y="133" font-size="12" font-weight="400" fill="#52514e">333 ms</text>
-<rect x="0" y="147" width="3" height="16" rx="1.5" fill="#2a78d6"/>
-<text x="10" y="159" font-size="12.5" font-weight="600" fill="#0b0b0b">typedintl · ICU</text>
-<path d="M196,148h182.5018149861394a4,4 0 0 1 4,4v6a4,4 0 0 1 -4,4h-182.5018149861394z" fill="#2a78d6"/>
-<text x="388.5018149861394" y="159" font-size="12" font-weight="600" fill="#52514e">365 ms</text>
+<text x="10" y="107" font-size="12.5" font-weight="600" fill="#0b0b0b">typedintl · messagesOf</text>
+<path d="M196,96h128.67865499579045a4,4 0 0 1 4,4v6a4,4 0 0 1 -4,4h-128.67865499579045z" fill="#2a78d6"/>
+<text x="334.67865499579045" y="107" font-size="12" font-weight="600" fill="#52514e">342 ms</text>
+<rect x="0" y="121" width="3" height="16" rx="1.5" fill="#2a78d6"/>
+<text x="10" y="133" font-size="12.5" font-weight="600" fill="#0b0b0b">typedintl · simple</text>
+<path d="M196,122h133.8374228062336a4,4 0 0 1 4,4v6a4,4 0 0 1 -4,4h-133.8374228062336z" fill="#2a78d6"/>
+<text x="339.8374228062336" y="133" font-size="12" font-weight="600" fill="#52514e">355 ms</text>
+<text x="0" y="159" font-size="12.5" font-weight="400" fill="#0b0b0b">Paraglide JS</text>
+<path d="M196,148h150.905770963394a4,4 0 0 1 4,4v6a4,4 0 0 1 -4,4h-150.905770963394z" fill="#898781"/>
+<text x="356.905770963394" y="159" font-size="12" font-weight="400" fill="#52514e">399 ms</text>
 <text x="0" y="185" font-size="12.5" font-weight="400" fill="#0b0b0b">@formatjs/intl</text>
-<path d="M196,174h195.79356330065661a4,4 0 0 1 4,4v6a4,4 0 0 1 -4,4h-195.79356330065661z" fill="#898781"/>
-<text x="401.7935633006566" y="185" font-size="12" font-weight="400" fill="#52514e">391 ms</text>
-<text x="0" y="211" font-size="12.5" font-weight="400" fill="#0b0b0b">use-intl</text>
-<path d="M196,200h380.88026520774713a4,4 0 0 1 4,4v6a4,4 0 0 1 -4,4h-380.88026520774713z" fill="#898781"/>
-<text x="586.8802652077471" y="211" font-size="12" font-weight="400" fill="#52514e">754 ms</text>
-<text x="0" y="237" font-size="12.5" font-weight="400" fill="#0b0b0b">i18next</text>
-<path d="M196,226h559a4,4 0 0 1 4,4v6a4,4 0 0 1 -4,4h-559z" fill="#898781"/>
-<text x="765" y="237" font-size="12" font-weight="400" fill="#52514e">1103 ms</text>
+<path d="M196,174h187.18516023843807a4,4 0 0 1 4,4v6a4,4 0 0 1 -4,4h-187.18516023843807z" fill="#898781"/>
+<text x="393.1851602384381" y="185" font-size="12" font-weight="400" fill="#52514e">493 ms</text>
+<rect x="0" y="199" width="3" height="16" rx="1.5" fill="#2a78d6"/>
+<text x="10" y="211" font-size="12.5" font-weight="600" fill="#0b0b0b">typedintl · ICU</text>
+<path d="M196,200h212.89896731341403a4,4 0 0 1 4,4v6a4,4 0 0 1 -4,4h-212.89896731341403z" fill="#2a78d6"/>
+<text x="418.898967313414" y="211" font-size="12" font-weight="600" fill="#52514e">559 ms</text>
+<text x="0" y="237" font-size="12.5" font-weight="400" fill="#0b0b0b">use-intl</text>
+<path d="M196,226h373.8823211946328a4,4 0 0 1 4,4v6a4,4 0 0 1 -4,4h-373.8823211946328z" fill="#898781"/>
+<text x="579.8823211946328" y="237" font-size="12" font-weight="400" fill="#52514e">974 ms</text>
+<text x="0" y="263" font-size="12.5" font-weight="400" fill="#0b0b0b">i18next</text>
+<path d="M196,252h559a4,4 0 0 1 4,4v6a4,4 0 0 1 -4,4h-559z" fill="#898781"/>
+<text x="765" y="263" font-size="12" font-weight="400" fill="#52514e">1452 ms</text>
 </svg>
