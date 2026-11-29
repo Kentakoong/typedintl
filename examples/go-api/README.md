@@ -1,6 +1,6 @@
 # typedintl error contract in Go (net/http)
 
-The shop API's error contract served from Go, with the standard library only. The handlers return the same problem documents as [`node-hono`](../node-hono), from code generated out of [`../api-contract/errors.registry.json`](../api-contract/errors.registry.json), vendored with `typedintl contract pull`. Guide: [docs/integrations/go.md](../../docs/integrations/go.md).
+The shop API's error contract served from Go, with the standard library only. The handlers return the same problem documents as [`node-hono`](../node-hono), from code generated out of [`../api-contract/errors.registry.json`](../api-contract/errors.registry.json), vendored with `typedintl contract pull`. Guide: [Error contract in Go](https://github.com/Kentakoong/typedintl/wiki/Error-Contract-in-Go).
 
 ## What it shows
 
