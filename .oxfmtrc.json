@@ -26,6 +26,8 @@
     "coverage",
     ".claude",
     "pnpm-lock.yaml",
+    "benchmarks/.generated",
+    "benchmarks/results",
     "examples/*/.next",
     "examples/*/next-env.d.ts",
     "examples/*/src/routeTree.gen.ts",

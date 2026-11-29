@@ -1,0 +1,33 @@
+{
+  "name": "@typedintl/benchmarks",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Reproducible comparison of typedintl with other JavaScript i18n libraries. Never published.",
+  "type": "module",
+  "scripts": {
+    "compare": "node --import tsx src/compare.ts",
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "devDependencies": {
+    "@formatjs/cli": "6.23.1",
+    "@formatjs/intl": "6.2.1",
+    "@inlang/paraglide-js": "3.2.2",
+    "@inlang/plugin-message-format": "4.6.2",
+    "@inlang/sdk": "4.3.0",
+    "@lingui/cli": "6.12.0",
+    "@lingui/core": "6.12.0",
+    "@types/node": "26.6.10",
+    "esbuild": "0.28.2",
+    "i18next": "27.2.10",
+    "i18next-icu": "2.7.1",
+    "intl-messageformat": "12.2.1",
+    "mitata": "1.0.34",
+    "react": "19.3.1",
+    "rosetta": "1.1.0",
+    "tsx": "4.23.15",
+    "typedintl": "workspace:*",
+    "typesafe-i18n": "5.27.1",
+    "typescript": "7.0.2",
+    "use-intl": "4.15.1"
+  }
+}
