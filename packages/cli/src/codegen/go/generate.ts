@@ -425,8 +425,9 @@ export function isGoPackageName(name: string): boolean {
  * @returns The generated file and the runtime files.
  */
 export function renderGo(model: RegistryModel, options: GoOptions): GoOutput {
+  // Normalized to LF (a Windows checkout may give the files CRLF), so output is identical everywhere.
   const runtime = (template: string): string =>
-    template.replace("package PACKAGE", `package ${options.packageName}`);
+    template.replaceAll("\r\n", "\n").replace("package PACKAGE", `package ${options.packageName}`);
   return {
     content: new GoEmitter(model).render(options),
     runtime: [

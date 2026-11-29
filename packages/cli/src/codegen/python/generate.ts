@@ -273,7 +273,8 @@ const RUNTIME_NAME_RE = /^(?:class |def )?([A-Za-z_]\w*)(?=[(:]| =)/gmu;
  * The runtime copied into every generated module: the lines of `runtime.py` between its
  * `typedintl:runtime` markers (the imports and stand-ins around them keep the file valid alone).
  */
-const PY_RUNTIME = runtimeRegion(RUNTIME_SOURCE);
+// Normalized to LF: a Windows checkout may give the file CRLF line endings.
+const PY_RUNTIME = runtimeRegion(RUNTIME_SOURCE.replaceAll("\r\n", "\n"));
 
 function runtimeRegion(source: string): string {
   const start = source.indexOf("# typedintl:runtime:start\n");

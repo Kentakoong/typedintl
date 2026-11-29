@@ -1,0 +1,4 @@
+# Runtimes copied into generated Go and Python: always LF, so the generated files are the same
+# on every OS (the generator also normalizes, for checkouts made before this file).
+packages/cli/src/codegen/**/*.py text eol=lf
+packages/cli/src/codegen/**/*.go text eol=lf
