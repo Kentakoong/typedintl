@@ -95,6 +95,7 @@ const FONT = `system-ui, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif
 /** Short row names for charts (the tables keep the full labels). */
 const SHORT: Record<string, string> = {
   "typedintl-simple": "typedintl · simple",
+  "typedintl-messages": "typedintl · messagesOf",
   "typedintl-icu": "typedintl · ICU",
   "typedintl-icu-precompiled": "typedintl · ICU precompiled",
   i18next: "i18next",
