@@ -44,16 +44,20 @@ describe("selectPlural", () => {
     expect(selectPlural("en", 2, "ordinal")).toBe("two");
   });
 
-  it("calls select once per locale, type and small count", () => {
+  it("calls select once per locale, type and count", () => {
     const select = vi.spyOn(Intl.PluralRules.prototype, "select");
     for (let round = 0; round < 50; round++) {
       selectPlural("en-GB", 3);
       selectPlural("en-GB", 3, "ordinal");
+      // Large counts and fractions are memoized too (in the Map past the dense range).
+      selectPlural("en-GB", 1_000_000);
+      selectPlural("en-GB", 1.5);
     }
-    expect(select).toHaveBeenCalledTimes(2);
-    selectPlural("en-GB", 1.5);
-    selectPlural("en-GB", 1.5);
     expect(select).toHaveBeenCalledTimes(4);
+    // `-0` is never memoized (a Map key `-0` is `0`, and `Intl.NumberFormat` formats it as "-0").
+    selectPlural("en-GB", -0);
+    selectPlural("en-GB", -0);
+    expect(select).toHaveBeenCalledTimes(6);
   });
 
   it("throws RangeError for an invalid locale, every time", () => {
@@ -114,6 +118,26 @@ describe("ICU plural memo", () => {
     expect(format(syntax, template, { n: 2 }, "ar-EG")).toBe("other ٢");
     expect(format(syntax, template, { n: 2 }, "en")).toBe("other 2");
     expect(format(syntax, "{n, selectordinal, two {#nd} other {#th}}", { n: 2 }, "en")).toBe("2nd");
+  });
+
+  it("memoSize bounds the memo without changing output; 0 turns it off", () => {
+    const template = "{n, plural, one {# item} other {# items}}";
+    const rules = new Intl.PluralRules("en");
+    const text = (value: number): string =>
+      `${new Intl.NumberFormat("en").format(value)} ${rules.select(value) === "one" ? "item" : "items"}`;
+    for (const memoSize of [0, 2, Number.POSITIVE_INFINITY]) {
+      const syntax = createICUSyntax({ memoSize });
+      for (let pass = 0; pass < 2; pass++) {
+        for (const value of [1, 5000, 5001, 5002, 1.5, 2.5, 1e9]) {
+          expect(format(syntax, template, { n: value }, "en")).toBe(text(value));
+        }
+      }
+    }
+    const select = vi.spyOn(Intl.PluralRules.prototype, "select");
+    const off = createICUSyntax({ memoSize: 0 });
+    // `0` turns every memo off, the dense 0-1023 range included.
+    for (let round = 0; round < 5; round++) format(off, template, { n: 7 }, "en-NZ");
+    expect(select).toHaveBeenCalledTimes(5);
   });
 
   it("calls Intl select and format once per small count", () => {

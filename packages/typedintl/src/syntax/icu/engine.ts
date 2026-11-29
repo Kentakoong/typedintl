@@ -1,5 +1,6 @@
 import {
   createBoundedCache,
+  DEFAULT_CACHE_SIZE,
   isFn,
   isObj,
   own,
@@ -8,7 +9,13 @@ import {
   type BoundedCache,
 } from "@typedintl/shared";
 import type { MessagePart, SyntaxAdapter } from "../../core/types.js";
-import { memoIndex, selectPlural } from "../../intl/plural.js";
+import {
+  createNumberMemo,
+  DEFAULT_MEMO_SIZE,
+  memoGet,
+  memoSet,
+  type NumberMemo,
+} from "../../intl/plural.js";
 import { ICUSyntaxError } from "./errors.js";
 import type { ICUNamedStyles, IRMatch, IRMessage, IRPart } from "./ir.js";
 
@@ -20,9 +27,17 @@ export interface ICUSyntaxOptions {
    * Maximum number of `Intl` formatter instances kept by this adapter. Compiled templates are
    * kept separately, once per distinct template.
    *
-   * @default 256
+   * @default 4096
    */
   readonly cacheSize?: number | undefined;
+  /**
+   * Memoized plural categories and `#` / `{n}` number texts kept per locale, besides the counts
+   * 0-1023 (held in an array). Results are pure, so this only trades memory for speed: `Infinity`
+   * never evicts, `0` turns every memo off.
+   *
+   * @default 65536
+   */
+  readonly memoSize?: number | undefined;
 }
 
 type FormatPart = Extract<IRPart, { type: "format" }>;
@@ -35,8 +50,12 @@ type Formatter = Intl.NumberFormat | Intl.DateTimeFormat;
 
 /** Formatters of one locale, each created on first use. */
 interface LocaleTools {
-  /** `#` / `{n}` text of small counts (see `memoIndex`). */
-  readonly numOf: string[];
+  card?: Intl.PluralRules;
+  ord?: Intl.PluralRules;
+  /** Memoized plural categories (cardinal, ordinal) and default number texts (`#`, `{n}`). */
+  readonly cardOf: NumberMemo;
+  readonly ordOf: NumberMemo;
+  readonly numOf: NumberMemo;
   /** The formatter of each format part (and of the two defaults below). */
   readonly fmts: WeakMap<object, Formatter>;
 }
@@ -47,6 +66,7 @@ interface ICUState {
   readonly cache: BoundedCache<object>;
   readonly styles: ICUNamedStyles | undefined;
   readonly locales: Map<string, LocaleTools>;
+  readonly memoSize: number;
 }
 
 /** One evaluation: the call's params and locale, and where its output goes. */
@@ -61,6 +81,8 @@ interface Env {
 
 const DATE_STYLES: readonly DateStyle[] = ["short", "medium", "long", "full"];
 const NO_OPTIONS: Intl.NumberFormatOptions = {};
+const CARDINAL: Intl.PluralRulesOptions = { type: "cardinal" };
+const ORDINAL: Intl.PluralRulesOptions = { type: "ordinal" };
 /** Format parts standing for the locale's default number and date formats (`{n}`, `#`, `{d}`). */
 const DEFAULT_NUMBER: FormatPart = { type: "format", name: "", kind: "number", parsedOptions: {} };
 const DEFAULT_DATE: FormatPart = { type: "format", name: "", kind: "date", parsedOptions: {} };
@@ -82,7 +104,7 @@ function toPluralNumber(raw: unknown): number {
 }
 
 /** Locales an adapter keeps tools for; past it they are dropped (their formatters stay in `cache`). */
-const MAX_LOCALES = 64;
+const MAX_LOCALES = 1024;
 
 function toolsOf(env: Env): LocaleTools {
   if (env.tools !== undefined) return env.tools;
@@ -92,7 +114,13 @@ function toolsOf(env: Env): LocaleTools {
     // An invalid tag throws here (as the `Intl` constructors would), before it takes an entry.
     Intl.getCanonicalLocales(env.locale);
     if (locales.size >= MAX_LOCALES) locales.clear();
-    tools = { fmts: new WeakMap(), numOf: [] };
+    const { memoSize } = env.st;
+    tools = {
+      fmts: new WeakMap(),
+      cardOf: createNumberMemo(memoSize),
+      ordOf: createNumberMemo(memoSize),
+      numOf: createNumberMemo(memoSize),
+    };
     locales.set(env.locale, tools);
   }
   env.tools = tools;
@@ -144,11 +172,22 @@ function formatterFor(env: Env, part: FormatPart): Formatter {
   return fmt;
 }
 
-/** The locale's default number format of `num` (`#`, `{n}`), memoized for small counts. */
+/** The locale's default number format of `num` (`#`, `{n}`), memoized. */
 function defaultNumber(env: Env, num: number): string {
-  const at = memoIndex(num);
-  if (at < 0) return formatterFor(env, DEFAULT_NUMBER).format(num);
-  return (toolsOf(env).numOf[at] ??= formatterFor(env, DEFAULT_NUMBER).format(num));
+  const memo = toolsOf(env).numOf;
+  return memoGet(memo, num) ?? memoSet(memo, num, formatterFor(env, DEFAULT_NUMBER).format(num));
+}
+
+/** The plural category of `count` for the call's locale, memoized. */
+function pluralCategory(env: Env, ordinal: boolean, count: number): string {
+  const tools = toolsOf(env);
+  const memo = ordinal ? tools.ordOf : tools.cardOf;
+  const hit = memoGet(memo, count);
+  if (hit !== undefined) return hit;
+  const rules = ordinal
+    ? (tools.ord ??= newFormat(env, Intl.PluralRules, ORDINAL))
+    : (tools.card ??= newFormat(env, Intl.PluralRules, CARDINAL));
+  return memoSet(memo, count, rules.select(count));
 }
 
 /** Applies the skeleton scale (and percent adjustment) to a number before formatting. */
@@ -229,10 +268,7 @@ function evalMatch(env: Env, part: IRMatch, pound: number | undefined, out: unkn
   const exact = own(cases, `=${count}`);
   const list = isPartList(exact)
     ? exact
-    : branch(
-        cases,
-        selectPlural(env.locale, adjusted, kind === "selectordinal" ? "ordinal" : "cardinal"),
-      );
+    : branch(cases, pluralCategory(env, kind === "selectordinal", adjusted));
   evalParts(env, list, adjusted, out);
 }
 
@@ -291,9 +327,10 @@ export function createICUAdapter(
   resolve: (template: string) => IRMessage,
 ): SyntaxAdapter<"icu"> {
   const st: ICUState = {
-    cache: createBoundedCache<object>(options?.cacheSize ?? 256),
+    cache: createBoundedCache<object>(options?.cacheSize ?? DEFAULT_CACHE_SIZE),
     styles: options?.styles,
     locales: new Map(),
+    memoSize: options?.memoSize ?? DEFAULT_MEMO_SIZE,
   };
   const run = (template: string, params: Params, locale: string, toParts: boolean): unknown[] => {
     const ir = resolve(template);
