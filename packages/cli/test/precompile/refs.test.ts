@@ -75,68 +75,80 @@ const tag =
     `${text} [${label}]`;
 
 describe("refs: evaluated modules", () => {
-  it("TypeScript: wrappers, nesting, arrays, quoted keys, standalone strings", async () => {
-    const t = tag("ts");
-    const templates = [
-      t("Hallo {name}, willkommen zurück in deinem Konto"),
-      t("{n, plural, one {# neue Nachricht} other {# neue Nachrichten}}"),
-      t("Lies die <b>Bedingungen</b> sorgfältig"),
-      t("Melde dich an, {name}, um fortzufahren"),
-      t("Hole dir {n, number} Punkte für jede Bestellung"),
-      t("Zeile zwei von {n} in der Liste der Elemente"),
-      t("Template literal {name} ohne Ausdrücke drin"),
-      t("Überschrieben {name} vom späteren Schlüssel"),
-      t("Ersetzt {name} durch den späteren Wert hier"),
-      t("Gefrorene {name} Nachricht im Objekt drin"),
-      t("Eingeklammert {name} und nicht-null behauptet"),
-      t("Schlüssel mit Leerzeichen {name} lang genug"),
-      t("Numerischer Schlüssel {name} lang genug hier"),
-      t("Unicode Schlüssel {name} lang genug hier"),
-    ];
-    const [greet, count, terms, signUp, points, row, tpl, early, late, frozen, wrapped] = templates;
-    const [spaced, numeric, unicode] = templates.slice(11);
-    const code = [
-      'import type { LocaleShape } from "typedintl";',
-      `const standalone = ${JSON.stringify(signUp)};`,
-      "export const home = {",
-      `  greet: ${JSON.stringify(greet)},`,
-      `  nested: { deeper: { count: ${JSON.stringify(count)} as string } },`,
-      `  list: [, ${JSON.stringify(terms)}, "plain", [${JSON.stringify(row)}]],`,
-      `  "sign-up": standalone,`,
-      `  "with space": ${JSON.stringify(spaced)},`,
-      `  7: ${JSON.stringify(numeric)},`,
-      `  überschrift: ${JSON.stringify(unicode)},`,
-      `  tpl: \`${tpl}\`,`,
-      `  dup: ${JSON.stringify(early)},`,
-      `  dup: ${JSON.stringify(late)},`,
-      `  frozen: Object.freeze({ inner: ${JSON.stringify(frozen)} }),`,
-      `  wrapped: (${JSON.stringify(wrapped)})!,`,
-      `} as const satisfies LocaleShape<Record<string, unknown>>;`,
-      `export const points = Object.freeze({ value: ${JSON.stringify(points)} } as const);`,
-      "export default { home, points };",
-      PAD,
-    ].join("\n");
-    const out = transformCatalogModule({ code, id: path.join(root, "src/home.ts"), config, root });
-    const refs = refsIn(out?.code ?? "");
-    expect(refs).toEqual(
-      expect.arrayContaining([
-        "standalone",
-        "home.greet",
-        "home.nested.deeper.count",
-        "home.list[1]",
-        "home.list[3][0]",
-        'home["with space"]',
-        "home[7]",
-        'home["überschrift"]',
-        "home.tpl",
-        "home.dup",
-        "home.frozen.inner",
-        "points.value",
-      ]),
-    );
-    await evaluate(out?.code ?? "", ".ts");
-    expectRegistered(templates.filter((template) => template !== early));
-  });
+  // The first test in the file pays for loading the parser and evaluating modules (over 5 s on a
+  // cold Windows runner); the rest take well under a second.
+  it(
+    "TypeScript: wrappers, nesting, arrays, quoted keys, standalone strings",
+    { timeout: 30_000 },
+    async () => {
+      const t = tag("ts");
+      const templates = [
+        t("Hallo {name}, willkommen zurück in deinem Konto"),
+        t("{n, plural, one {# neue Nachricht} other {# neue Nachrichten}}"),
+        t("Lies die <b>Bedingungen</b> sorgfältig"),
+        t("Melde dich an, {name}, um fortzufahren"),
+        t("Hole dir {n, number} Punkte für jede Bestellung"),
+        t("Zeile zwei von {n} in der Liste der Elemente"),
+        t("Template literal {name} ohne Ausdrücke drin"),
+        t("Überschrieben {name} vom späteren Schlüssel"),
+        t("Ersetzt {name} durch den späteren Wert hier"),
+        t("Gefrorene {name} Nachricht im Objekt drin"),
+        t("Eingeklammert {name} und nicht-null behauptet"),
+        t("Schlüssel mit Leerzeichen {name} lang genug"),
+        t("Numerischer Schlüssel {name} lang genug hier"),
+        t("Unicode Schlüssel {name} lang genug hier"),
+      ];
+      const [greet, count, terms, signUp, points, row, tpl, early, late, frozen, wrapped] =
+        templates;
+      const [spaced, numeric, unicode] = templates.slice(11);
+      const code = [
+        'import type { LocaleShape } from "typedintl";',
+        `const standalone = ${JSON.stringify(signUp)};`,
+        "export const home = {",
+        `  greet: ${JSON.stringify(greet)},`,
+        `  nested: { deeper: { count: ${JSON.stringify(count)} as string } },`,
+        `  list: [, ${JSON.stringify(terms)}, "plain", [${JSON.stringify(row)}]],`,
+        `  "sign-up": standalone,`,
+        `  "with space": ${JSON.stringify(spaced)},`,
+        `  7: ${JSON.stringify(numeric)},`,
+        `  überschrift: ${JSON.stringify(unicode)},`,
+        `  tpl: \`${tpl}\`,`,
+        `  dup: ${JSON.stringify(early)},`,
+        `  dup: ${JSON.stringify(late)},`,
+        `  frozen: Object.freeze({ inner: ${JSON.stringify(frozen)} }),`,
+        `  wrapped: (${JSON.stringify(wrapped)})!,`,
+        `} as const satisfies LocaleShape<Record<string, unknown>>;`,
+        `export const points = Object.freeze({ value: ${JSON.stringify(points)} } as const);`,
+        "export default { home, points };",
+        PAD,
+      ].join("\n");
+      const out = transformCatalogModule({
+        code,
+        id: path.join(root, "src/home.ts"),
+        config,
+        root,
+      });
+      const refs = refsIn(out?.code ?? "");
+      expect(refs).toEqual(
+        expect.arrayContaining([
+          "standalone",
+          "home.greet",
+          "home.nested.deeper.count",
+          "home.list[1]",
+          "home.list[3][0]",
+          'home["with space"]',
+          "home[7]",
+          'home["überschrift"]',
+          "home.tpl",
+          "home.dup",
+          "home.frozen.inner",
+          "points.value",
+        ]),
+      );
+      await evaluate(out?.code ?? "", ".ts");
+      expectRegistered(templates.filter((template) => template !== early));
+    },
+  );
 
   it("JavaScript: export default object literal is bound to a const and re-exported", async () => {
     const t = tag("js-default");
