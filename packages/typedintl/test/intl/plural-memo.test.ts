@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createIntl } from "../src/core/index.js";
-import { selectPlural } from "../src/intl/index.js";
-import { createICUSyntax } from "../src/syntax/icu/index.js";
+import { createIntl } from "../../src/core/index.js";
+import { selectPlural } from "../../src/intl/index.js";
+import { createICUSyntax } from "../../src/syntax/icu/index.js";
 
 /** Small counts (memoized), their edges, and values that must bypass the memo. */
 const VALUES = [
