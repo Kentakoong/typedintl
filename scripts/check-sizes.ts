@@ -19,7 +19,8 @@ const BUDGETS: readonly SizeBudget[] = [
     name: "typedintl (createIntl)",
     entry: "packages/typedintl/dist/core/index.js",
     exports: ["createIntl"],
-    maxGzipBytes: 2923,
+    // Includes the `t.match` lookup that skips splitting the joined key (~85 B, 2x faster `t.match`).
+    maxGzipBytes: 2990,
   },
   {
     name: "typedintl (defineI18n)",
@@ -38,7 +39,12 @@ const BUDGETS: readonly SizeBudget[] = [
     entry: "packages/typedintl/dist/config/index.js",
     maxGzipBytes: 183,
   },
-  { name: "typedintl/intl", entry: "packages/typedintl/dist/intl/index.js", maxGzipBytes: 2100 },
+  {
+    name: "typedintl/intl",
+    entry: "packages/typedintl/dist/intl/index.js",
+    // Includes `selectPlural` (~150 B): cached `Intl.PluralRules` with memoized small counts.
+    maxGzipBytes: 2260,
+  },
   {
     name: "typedintl/server",
     entry: "packages/typedintl/dist/server/index.js",
@@ -66,8 +72,9 @@ const BUDGETS: readonly SizeBudget[] = [
     name: "typedintl/syntax/icu/runtime",
     entry: "packages/typedintl/dist/syntax/icu/runtime/index.js",
     // Includes `registerCompiled` / `hasCompiled` (the build plugins' realm-global registry, which
-    // accepts verbose IR and the packed format; the packed decoder itself tree-shakes away here).
-    maxGzipBytes: 2915,
+    // accepts verbose IR and the packed format; the packed decoder itself tree-shakes away here),
+    // and the plural memos (`selectPlural`, memoized `#` text: ~4x faster plurals, ~105 B).
+    maxGzipBytes: 2990,
   },
   {
     // The build plugins alias `typedintl/syntax/icu` here: same API, IR from the global registry.
@@ -75,7 +82,7 @@ const BUDGETS: readonly SizeBudget[] = [
     entry: "packages/typedintl/dist/syntax/icu/precompiled/index.js",
     // Includes the lazy packed-format decoder (~0.9 KB with its registry code): it saves ~10-25 B
     // gzip per message.
-    maxGzipBytes: 3580,
+    maxGzipBytes: 3630,
     forbidInputs: [
       "node_modules/@formatjs/icu-messageformat-parser/",
       "node_modules/@formatjs/icu-skeleton-parser/",
@@ -84,7 +91,7 @@ const BUDGETS: readonly SizeBudget[] = [
   {
     name: "typedintl/syntax/i18next",
     entry: "packages/typedintl/dist/syntax/i18next/index.js",
-    maxGzipBytes: 679,
+    maxGzipBytes: 560,
   },
   {
     name: "typedintl/providers/react",
@@ -111,7 +118,7 @@ const BUDGETS: readonly SizeBudget[] = [
   {
     name: "typedintl/providers/next/client",
     entry: "packages/typedintl/dist/providers/next/client.js",
-    maxGzipBytes: 7120,
+    maxGzipBytes: 7190,
   },
   {
     name: "typedintl/providers/next/server",
