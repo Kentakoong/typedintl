@@ -83,8 +83,7 @@ export const githubFormatter: DiagnosticFormatter = {
   },
 };
 
-const RULES_HELP_URI =
-  "https://github.com/Kentakoong/typedintl/blob/main/docs/tooling/cli.md#rules";
+const RULES_HELP_URI = "https://github.com/Kentakoong/typedintl/wiki/CLI-Reference#rules";
 const SRCROOT = "%SRCROOT%";
 
 const RULE_DESCRIPTIONS: Readonly<Record<CheckRuleId, string>> = {

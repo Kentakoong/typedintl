@@ -1,6 +1,6 @@
 # typedintl + TanStack Start
 
-A small shop on TanStack Start (React) with the locale in the URL and SSR-safe i18n. Guide: [docs/integrations/tanstack-start.md](../../docs/integrations/tanstack-start.md).
+A small shop on TanStack Start (React) with the locale in the URL and SSR-safe i18n. Guide: [Integrating with TanStack Start](https://github.com/Kentakoong/typedintl/wiki/Integrating-with-TanStack-Start).
 
 ## What it shows
 
