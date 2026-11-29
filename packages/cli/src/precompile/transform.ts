@@ -1,0 +1,855 @@
+import { existsSync, statSync } from "node:fs";
+import { createRequire } from "node:module";
+import path from "node:path";
+import { MagicString, SourceMap, type DecodedSourceMap } from "magic-string";
+import { ICU_COMPILED_VERSION, parseICU } from "typedintl/syntax/icu";
+import { packCompiled, type PackEntry } from "typedintl/syntax/icu/build";
+import {
+  extractJsonCatalog,
+  extractModuleCatalog,
+  type CatalogString,
+  type ModuleCatalogExtraction,
+} from "../catalog/catalog.js";
+import type { CliConfig } from "../project/config.js";
+import { compileGlobs, matchesAnyGlob } from "../project/source-provider.js";
+import { chooseRefs, DEFAULT_BINDING, refCandidates, refRoot, type RefCandidate } from "./refs.js";
+
+/** The specifier the plugins alias in application code. */
+export const ICU_SPECIFIER = "typedintl/syntax/icu";
+/** Parser-free build with the same exports, reading IR from the registry. */
+export const PRECOMPILED_SPECIFIER = "typedintl/syntax/icu/precompiled";
+/** Module that exports `registerCompiled`. */
+export const RUNTIME_SPECIFIER = "typedintl/syntax/icu/runtime";
+/** Build-only module that exports `packCompiled`, the compact registry encoder. */
+export const BUILD_SPECIFIER = "typedintl/syntax/icu/build";
+
+/** Same test as the ICU adapter's fast path: other templates are returned as-is, without IR. */
+const NEEDS_PARSE_RE = /[<{}'\\]/u;
+const SUFFIX_RE = /[?#]/u;
+/** Queries that still name the plain module: Vite's `?v=` / `?t=` cache busters and `?import`. */
+const CACHE_BUSTER_RE = /^\?(?:[vt]=[\w.-]*|import)(?:&(?:[vt]=[\w.-]*|import))*$/u;
+const NODE_MODULES_SEGMENT_RE = /(?:^|\/)node_modules\//u;
+const LIBRARY_PREFIX_RE = /^\[typedintl\] /u;
+const JS_EXT_RE = /\.([cm]?)js$/u;
+const BARREL_RE = /(?:^|\/)index\.[cm]?[jt]sx?$/u;
+const IDENTIFIER_RE = /^[A-Za-z_$][\w$]*$/u;
+const MODULE_EXTENSIONS = [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"] as const;
+/** IR cache bound: templates are few per app, but a dev server lives long. */
+const MAX_CACHED = 20_000;
+/** Per-module result cache bound (client, SSR and edge builds transform the same modules). */
+const MAX_CACHED_MODULES = 1000;
+/** The binding `transformJsonCatalog` declares for the JSON value of a module it creates. */
+const JSON_BINDING = "__typedintl_json";
+
+/** Words that cannot be a named export binding of a JSON module. */
+const RESERVED_WORDS: ReadonlySet<string> = new Set(
+  (
+    "arguments await break case catch class const continue debugger default delete do else enum " +
+    "eval export extends false finally for function if implements import in instanceof interface " +
+    "let new null package private protected public return static super switch this throw true try " +
+    "typeof var void while with yield"
+  ).split(" "),
+);
+
+/** Parses templates to IR for one typedintl version (the app's own, when the plugins load it). */
+export interface IcuCompiler {
+  /** Template to IR; throws on an invalid template. */
+  readonly parse: (template: string) => unknown;
+  /** `ICU_COMPILED_VERSION` of the runtime that reads this IR. */
+  readonly version: number;
+  /**
+   * Encodes templates as the runtime's compact registry payload (`packCompiled` from
+   * `typedintl/syntax/icu/build`). Without it, registrations carry verbose IR at `version`.
+   */
+  readonly pack?: ((templates: readonly string[]) => RegistryPayload) | undefined;
+  /**
+   * Like `pack`, for entries that carry the IR from `parse` (so templates are not parsed twice)
+   * and an optional `ref` expression emitted instead of the template. Preferred over `pack`.
+   */
+  readonly packEntries?: ((entries: readonly PackInput[]) => RegistryPayload) | undefined;
+}
+
+/** One template for {@link IcuCompiler.packEntries}. */
+export interface PackInput {
+  /** The template. */
+  readonly template: string;
+  /** An expression that evaluates to `template` where the registration runs, such as `home.title`. */
+  readonly ref?: string | undefined;
+  /** The IR `parse` returned for `template`. */
+  readonly ir?: unknown;
+}
+
+/** The two `registerCompiled` arguments: a JavaScript expression and its format version. */
+export interface RegistryPayload {
+  /** JavaScript expression emitted as the first `registerCompiled` argument. */
+  readonly source: string;
+  /** Format version, the second `registerCompiled` argument. */
+  readonly version: number;
+}
+
+/** IR objects the bundled compiler produced, so `packEntries` reuses them with their type. */
+const bundledIR = new WeakMap<object, NonNullable<PackEntry["ir"]>>();
+
+const toPackEntry = ({ template, ref, ir }: PackInput): PackEntry => ({
+  template,
+  ref,
+  ir: typeof ir === "object" && ir !== null ? bundledIR.get(ir) : undefined,
+});
+
+/** Compiler of the typedintl copy the CLI itself resolves. */
+export const bundledCompiler: IcuCompiler = {
+  parse: (template) => {
+    const { ir } = parseICU(template);
+    bundledIR.set(ir, ir);
+    return ir;
+  },
+  version: ICU_COMPILED_VERSION,
+  pack: (templates) => packCompiled(templates),
+  packEntries: (entries) => packCompiled(entries.map((entry) => toPackEntry(entry))),
+};
+
+/** A catalog message that is not valid ICU, with its position in the catalog module. */
+export class CatalogTransformError extends Error {
+  /** Catalog file (absolute, as given to the transform). */
+  readonly file: string;
+  /** 1-based line of the message. */
+  readonly line: number;
+  /** 1-based column of the message. */
+  readonly column: number;
+  /** The invalid template. */
+  readonly template: string;
+
+  /**
+   * @param file - Catalog file.
+   * @param loc - Position of the message literal.
+   * @param template - The template.
+   * @param reason - Parser message.
+   */
+  constructor(
+    file: string,
+    loc: { readonly line: number; readonly column: number; readonly label: string },
+    template: string,
+    reason: string,
+  ) {
+    super(`[typedintl] Invalid ICU message at ${loc.label}:${loc.line}:${loc.column}: ${reason}`);
+    this.name = "CatalogTransformError";
+    this.file = file;
+    this.line = loc.line;
+    this.column = loc.column;
+    this.template = template;
+  }
+}
+
+/** Where catalogs are looked for: shared by {@link isCatalogModule} and the transforms. */
+export interface CatalogScopeOptions {
+  /** Loaded `typedintl.config.ts` (`loadCliConfig`). */
+  readonly config: CliConfig;
+  /** Project root the `catalogs` globs are relative to. @default process.cwd() */
+  readonly root?: string | undefined;
+  /**
+   * Catalogs outside `root` (globs starting with `../`) are precompiled while they stay inside
+   * this directory, the workspace root. @default root
+   */
+  readonly workspaceRoot?: string | undefined;
+  /**
+   * `true` appends the `registerCompiled(...)` call; `false` only parses the messages (errors are
+   * still thrown) and returns `null`, for setups that keep the parser.
+   *
+   * @default true
+   */
+  readonly register?: boolean | undefined;
+  /** Compiles templates to IR. @default the typedintl copy the CLI resolves */
+  readonly compiler?: IcuCompiler | undefined;
+}
+
+/** Options for {@link transformCatalogModule}. */
+export interface TransformCatalogOptions extends CatalogScopeOptions {
+  /** Module source (TypeScript or JavaScript). */
+  readonly code: string;
+  /** Module id: an absolute file path, optionally with a `?query`. */
+  readonly id: string;
+  /**
+   * Specifier of the real ICU parser module, imported by modules that cannot be resolved
+   * statically. Must not be aliased. @default the resolved path of `typedintl/syntax/icu`
+   */
+  readonly parserImport?: string | undefined;
+  /** Receives non-fatal problems (a catalog that keeps the parser). */
+  readonly onWarning?: ((message: string) => void) | undefined;
+}
+
+/** Options for {@link transformJsonCatalog}. */
+export interface TransformJsonCatalogOptions extends CatalogScopeOptions {
+  /** The catalog's JSON text. */
+  readonly json: string;
+  /** Module id: an absolute `.json` path, optionally with a `?query`. */
+  readonly id: string;
+  /**
+   * The JavaScript module a bundler already made of the JSON (Vite's `vite:json` output): the
+   * registration is appended to it. When omitted, the result is a new ES module with the JSON as
+   * its default export and a named export per identifier-safe top-level key (as webpack does).
+   */
+  readonly module?: string | undefined;
+}
+
+/** Output of {@link transformCatalogModule} and {@link transformJsonCatalog}. */
+export interface TransformCatalogResult {
+  /** Module source with the registration appended. */
+  readonly code: string;
+  /** Source map from the input to `code`. */
+  readonly map: SourceMap;
+}
+
+type CacheEntry = { readonly ir: unknown } | Error;
+const irCaches = new WeakMap<IcuCompiler["parse"], Map<string, CacheEntry>>();
+
+function parseCached(compiler: IcuCompiler, template: string): CacheEntry {
+  let cache = irCaches.get(compiler.parse);
+  if (cache === undefined) {
+    cache = new Map();
+    irCaches.set(compiler.parse, cache);
+  }
+  let entry = cache.get(template);
+  if (entry === undefined) {
+    try {
+      entry = { ir: compiler.parse(template) };
+    } catch (error) {
+      entry = error instanceof Error ? error : new Error(String(error));
+    }
+    if (cache.size >= MAX_CACHED) cache.clear();
+    cache.set(template, entry);
+  }
+  return entry;
+}
+
+const toPosix = (file: string): string => file.replaceAll("\\", "/");
+
+const isFile = (file: string): boolean => {
+  try {
+    return statSync(file).isFile();
+  } catch {
+    return false;
+  }
+};
+
+/**
+ * Where a module id's query or hash starts. A `?` or `#` can also be part of a directory or file
+ * name, so the suffix starts at the first one that ends an existing file; for ids that are not on
+ * disk, at the first one (Vite's `cleanUrl`).
+ */
+function suffixStart(id: string): number {
+  const first = id.search(SUFFIX_RE);
+  if (first === -1 || isFile(id)) return id.length;
+  for (let at = first; at < id.length; at += 1) {
+    if ((id[at] === "?" || id[at] === "#") && isFile(id.slice(0, at))) return at;
+  }
+  return first;
+}
+
+const stripVirtualPrefix = (id: string): string => (id.startsWith("\0") ? id.slice(1) : id);
+
+/** Strip a bundler query or hash and the virtual-module prefix from a module id. */
+export function cleanModuleId(id: string): string {
+  const bare = stripVirtualPrefix(id);
+  return bare.slice(0, suffixStart(bare));
+}
+
+/**
+ * The file a module id names, when it is the plain module: no query, or only Vite's `?v=`/`?t=`
+ * cache busters (and `?import`). `?raw`, `?url`, `?inline`, `?worker` and other queries load
+ * something else.
+ */
+function plainModulePath(id: string): string | undefined {
+  const bare = stripVirtualPrefix(id);
+  const at = suffixStart(bare);
+  const suffix = bare.slice(at);
+  return suffix.length === 0 || CACHE_BUSTER_RE.test(suffix) ? bare.slice(0, at) : undefined;
+}
+
+/** Every glob of `config.catalogs` (pattern list or per-locale map). */
+export function catalogGlobs(config: CliConfig): string[] {
+  return Array.isArray(config.catalogs)
+    ? config.catalogs
+    : Object.values(config.catalogs).flatMap((value) => (Array.isArray(value) ? value : [value]));
+}
+
+interface CatalogMatcher {
+  readonly include: readonly RegExp[];
+  readonly exclude: readonly RegExp[];
+}
+
+const matchers = new WeakMap<CliConfig, CatalogMatcher>();
+
+function matcherFor(config: CliConfig): CatalogMatcher {
+  let matcher = matchers.get(config);
+  if (matcher === undefined) {
+    matcher = {
+      include: compileGlobs(catalogGlobs(config)),
+      exclude: compileGlobs(config.exclude),
+    };
+    matchers.set(config, matcher);
+  }
+  return matcher;
+}
+
+const isInside = (dir: string, file: string): boolean => {
+  const rel = path.relative(dir, file);
+  return !(rel === ".." || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel));
+};
+
+/**
+ * Path of `file` relative to `root` (POSIX), or `undefined` when it is outside `workspaceRoot`
+ * (a file above `root` but inside the workspace keeps its `../` prefix, as the globs write it).
+ */
+function relativeTo(root: string, file: string, workspaceRoot = root): string | undefined {
+  const rel = toPosix(path.relative(root, file));
+  if (rel.length === 0 || path.isAbsolute(rel)) return undefined;
+  if (rel.startsWith("../") && !isInside(workspaceRoot, file)) return undefined;
+  return rel;
+}
+
+type CatalogKind = "catalog" | "barrel";
+
+/** A barrel (`index.ts`) matching the `catalogs` globs is excluded from them but still precompiled. */
+function catalogKind(file: string, scope: CatalogScopeOptions): CatalogKind | undefined {
+  const root = scope.root ?? process.cwd();
+  const rel = relativeTo(root, file, scope.workspaceRoot ?? root);
+  if (rel === undefined || NODE_MODULES_SEGMENT_RE.test(rel)) return undefined;
+  const { include, exclude } = matcherFor(scope.config);
+  if (!matchesAnyGlob(rel, include)) return undefined;
+  if (!matchesAnyGlob(rel, exclude)) return "catalog";
+  return BARREL_RE.test(rel) ? "barrel" : undefined;
+}
+
+/**
+ * Whether `id` is a catalog module of `config`: its path relative to `root` matches a `catalogs`
+ * glob and no `exclude` glob, it is not in `node_modules`, and it is inside `workspaceRoot`.
+ *
+ * @param id - Module id (absolute path, optionally with a query).
+ * @param config - Loaded config.
+ * @param root - Project root. @default process.cwd()
+ * @param workspaceRoot - Boundary for catalogs above `root` (`../` globs). @default root
+ * @returns `true` for catalog modules.
+ */
+export function isCatalogModule(
+  id: string,
+  config: CliConfig,
+  root = process.cwd(),
+  workspaceRoot = root,
+): boolean {
+  const file = plainModulePath(id);
+  return file !== undefined && catalogKind(file, { config, root, workspaceRoot }) === "catalog";
+}
+
+/**
+ * Whether the plugins transform `id`: a catalog module ({@link isCatalogModule}), or an `index`
+ * barrel matching the `catalogs` globs (excluded from them, but it may hold messages too).
+ *
+ * @param id - Module id (absolute path, optionally with a query).
+ * @param scope - Config, root and workspace root.
+ * @returns `true` when the transform handles `id`.
+ */
+export function isPrecompileTarget(id: string, scope: CatalogScopeOptions): boolean {
+  const file = plainModulePath(id);
+  return file !== undefined && catalogKind(file, scope) !== undefined;
+}
+
+/** Resolve a relative import of `file` to an existing module path, without a bundler. */
+function resolveRelative(file: string, specifier: string): string | undefined {
+  if (!specifier.startsWith("./") && !specifier.startsWith("../")) return undefined;
+  const base = path.resolve(path.dirname(file), specifier);
+  const candidates = [
+    base,
+    ...(JS_EXT_RE.test(base)
+      ? [base.replace(JS_EXT_RE, ".$1ts"), base.replace(JS_EXT_RE, ".tsx")]
+      : []),
+    ...MODULE_EXTENSIONS.map((ext) => `${base}${ext}`),
+    ...MODULE_EXTENSIONS.map((ext) => path.join(base, `index${ext}`)),
+  ];
+  return candidates.find((candidate) => existsSync(candidate));
+}
+
+interface StaticProblem {
+  readonly reason: string;
+  readonly line: number;
+  readonly column: number;
+}
+
+/**
+ * What stops the module's exports from being covered by build-time IR. Identifiers imported from
+ * (and modules re-exported from) other catalog modules are fine: those register their own IR.
+ */
+function staticProblems(
+  file: string,
+  extraction: ModuleCatalogExtraction,
+  isCatalog: (resolved: string) => boolean,
+): StaticProblem[] {
+  const fromCatalog = (specifier: string): boolean => {
+    const resolved = resolveRelative(file, specifier);
+    return resolved !== undefined && isCatalog(resolved);
+  };
+  const problems: StaticProblem[] = [];
+  for (const value of extraction.unresolved) {
+    const source =
+      value.identifier === undefined ? undefined : extraction.imports.get(value.identifier);
+    if (source === undefined || !fromCatalog(source)) problems.push(value);
+  }
+  for (const reexport of extraction.reexports) {
+    if (!fromCatalog(reexport.source)) {
+      problems.push({ ...reexport, reason: `re-export from "${reexport.source}"` });
+    }
+  }
+  return problems;
+}
+
+/**
+ * The IR map as a JavaScript expression (stable: templates sorted). The only place that encodes
+ * IR into the bundle.
+ */
+function serializeMessages(messages: ReadonlyMap<string, unknown>): string {
+  const sorted: Record<string, unknown> = {};
+  for (const template of [...messages.keys()].toSorted()) sorted[template] = messages.get(template);
+  return JSON.stringify(sorted);
+}
+
+const REGISTER_IMPORT = `import { registerCompiled as __typedintl_registerCompiled } from "${RUNTIME_SPECIFIER}";\n`;
+
+/** The code appended to a catalog, and whether a ref reads the rewritten default export. */
+interface Registration {
+  readonly code: string;
+  readonly readsDefault: boolean;
+}
+
+/** The code appended to a catalog whose strings all compiled at build time. */
+function registration(
+  messages: ReadonlyMap<string, unknown>,
+  compiler: IcuCompiler,
+  candidates: ReadonlyMap<string, RefCandidate> = new Map(),
+): Registration {
+  const templates = [...messages.keys()].toSorted();
+  let readsDefault = false;
+  let payload: RegistryPayload;
+  if (compiler.packEntries !== undefined) {
+    const refs = chooseRefs(templates, candidates);
+    const entries = templates.map((template, idx): PackInput => {
+      const ref = refs[idx];
+      if (ref !== undefined && refRoot(ref) === DEFAULT_BINDING) readsDefault = true;
+      return { template, ref, ir: messages.get(template) };
+    });
+    payload = compiler.packEntries(entries);
+  } else if (compiler.pack === undefined) {
+    payload = { source: serializeMessages(messages), version: compiler.version };
+  } else {
+    payload = compiler.pack(templates);
+  }
+  const code = `\n;${REGISTER_IMPORT}__typedintl_registerCompiled(${payload.source}, ${payload.version});\n`;
+  return { code, readsDefault };
+}
+
+/** `export default <expression>` to `const __typedintl_default = <expression>`, re-exported. */
+function bindDefault(
+  output: MagicString,
+  code: string,
+  defaultExport: NonNullable<ModuleCatalogExtraction["defaultExport"]>,
+): void {
+  const { start, expressionStart, end } = defaultExport;
+  output.overwrite(start, expressionStart, `const ${DEFAULT_BINDING} = `);
+  const terminator = code.slice(start, end).trimEnd().endsWith(";") ? "" : ";";
+  output.appendLeft(end, `${terminator}\nexport { ${DEFAULT_BINDING} as default };`);
+}
+
+const parserPaths = new Map<string, string>();
+
+function defaultParserImport(root: string): string {
+  let resolved = parserPaths.get(root);
+  if (resolved === undefined) {
+    try {
+      resolved = toPosix(createRequire(path.join(root, "package.json")).resolve(ICU_SPECIFIER));
+    } catch (error) {
+      throw new Error(
+        `[typedintl] Cannot resolve "${ICU_SPECIFIER}" from ${root}: a catalog that cannot be precompiled statically imports the ICU parser, so the app must depend on typedintl. Install it there, or set the plugin's \`root\` to the app directory.`,
+        { cause: error },
+      );
+    }
+    parserPaths.set(root, resolved);
+  }
+  return resolved;
+}
+
+/**
+ * Runtime fallback: parse the strings of the given values that the build did not already compile
+ * (`seed`), once, when the module loads.
+ */
+const RUNTIME_COLLECT = `function __typedintl_compileValues(values, seed) {
+  const out = Object.assign(Object.create(null), seed);
+  const seen = new Set();
+  const visit = (value) => {
+    if (typeof value === "string") {
+      if (/[<{}'\\\\]/u.test(value) && !(value in out)) {
+        try { out[value] = __typedintl_parseICU(value).ir; } catch {}
+      }
+    } else if (value !== null && typeof value === "object" && !seen.has(value)) {
+      seen.add(value);
+      for (const key in value) visit(value[key]);
+    }
+  };
+  visit(values);
+  return out;
+}`;
+
+interface FallbackInput {
+  readonly extraction: ModuleCatalogExtraction;
+  readonly parserImport: string;
+  readonly messages: ReadonlyMap<string, unknown>;
+  readonly version: number;
+}
+
+function appendFallback(output: MagicString, input: FallbackInput): void {
+  const { extraction } = input;
+  const values = [...extraction.exportedLocals];
+  const { defaultExport } = extraction;
+  if (defaultExport !== undefined) {
+    output.overwrite(
+      defaultExport.start,
+      defaultExport.expressionStart,
+      "const __typedintl_default = ",
+    );
+    values.push("__typedintl_default");
+  }
+  const reexports = extraction.reexports.map(
+    (reexport, i) =>
+      `import * as __typedintl_reexport${i} from ${JSON.stringify(reexport.source)};\n`,
+  );
+  values.push(...extraction.reexports.map((_, i) => `__typedintl_reexport${i}`));
+  output.append(
+    `\n;import { parseICU as __typedintl_parseICU } from ${JSON.stringify(input.parserImport)};\n` +
+      REGISTER_IMPORT +
+      reexports.join("") +
+      `${RUNTIME_COLLECT}\n` +
+      `__typedintl_registerCompiled(__typedintl_compileValues([${values.join(", ")}], ${serializeMessages(input.messages)}), ${input.version});\n` +
+      (defaultExport === undefined ? "" : "export { __typedintl_default as default };\n"),
+  );
+}
+
+/** Parse every string that needs it, once; an invalid template throws with its location. */
+function compileStrings(
+  strings: readonly CatalogString[],
+  compiler: IcuCompiler,
+  where: { readonly file: string; readonly label: string },
+): Map<string, unknown> {
+  const messages = new Map<string, unknown>();
+  for (const leaf of strings) {
+    if (!NEEDS_PARSE_RE.test(leaf.value) || messages.has(leaf.value)) continue;
+    const entry = parseCached(compiler, leaf.value);
+    if (entry instanceof Error) {
+      throw new CatalogTransformError(
+        where.file,
+        { line: leaf.line, column: leaf.column, label: where.label },
+        leaf.value,
+        entry.message.replace(LIBRARY_PREFIX_RE, ""),
+      );
+    }
+    messages.set(leaf.value, entry.ir);
+  }
+  return messages;
+}
+
+const toResult = (output: MagicString, file: string): TransformCatalogResult => ({
+  code: output.toString(),
+  map: output.generateMap({ hires: "boundary", source: file, includeContent: true }),
+});
+
+/** A copy of a cached result, so a bundler that edits the map cannot change the cache. */
+function copyResult({ code, map }: TransformCatalogResult): TransformCatalogResult {
+  const props: Omit<DecodedSourceMap, "mappings"> & { mappings: string } = {
+    sources: [...map.sources],
+    names: [...map.names],
+    mappings: map.mappings,
+  };
+  if (map.file !== undefined) props.file = map.file;
+  if (map.sourcesContent !== undefined) props.sourcesContent = [...map.sourcesContent];
+  return { code, map: new SourceMap(props) };
+}
+
+/** What a module's content alone determines: its strings, their IR, and the static result. */
+interface ModuleAnalysis {
+  readonly content: string;
+  /** `undefined` when the module does not parse. */
+  readonly extraction: ModuleCatalogExtraction | undefined;
+  /** The syntax error, when the module does not parse. */
+  readonly parseError?: string | undefined;
+  readonly messages: ReadonlyMap<string, unknown>;
+  /** The result when the module is fully static, once computed. */
+  result?: TransformCatalogResult | undefined;
+}
+
+/** A JSON catalog's strings, IR and result, for one JSON text and bundler module. */
+interface JsonAnalysis {
+  readonly json: string;
+  readonly module: string | undefined;
+  readonly strings: readonly CatalogString[];
+  /** `undefined` when the JSON does not parse. */
+  readonly messages: ReadonlyMap<string, unknown> | undefined;
+  result?: TransformCatalogResult | undefined;
+}
+
+const moduleCaches = new WeakMap<IcuCompiler, Map<string, ModuleAnalysis>>();
+const jsonCaches = new WeakMap<IcuCompiler, Map<string, JsonAnalysis>>();
+
+function cacheFor<TEntry>(
+  caches: WeakMap<IcuCompiler, Map<string, TEntry>>,
+  compiler: IcuCompiler,
+): Map<string, TEntry> {
+  let cache = caches.get(compiler);
+  if (cache === undefined) {
+    cache = new Map();
+    caches.set(compiler, cache);
+  }
+  return cache;
+}
+
+/** The cached entry for `key` when `matches` it, else `compute()` (cached, least recently used out). */
+function memoized<TEntry>(
+  cache: Map<string, TEntry>,
+  key: string,
+  matches: (entry: TEntry) => boolean,
+  compute: () => TEntry,
+): TEntry {
+  const hit = cache.get(key);
+  cache.delete(key);
+  const entry = hit !== undefined && matches(hit) ? hit : compute();
+  if (cache.size >= MAX_CACHED_MODULES) {
+    const oldest = cache.keys().next();
+    if (oldest.done !== true) cache.delete(oldest.value);
+  }
+  cache.set(key, entry);
+  return entry;
+}
+
+function labelOf(scope: CatalogScopeOptions, file: string): string {
+  const root = scope.root ?? process.cwd();
+  return relativeTo(root, file, scope.workspaceRoot ?? root) ?? file;
+}
+
+/** Warn that a module which does not parse is not precompiled (the bundler reports the error). */
+function unparsed(
+  options: TransformCatalogOptions,
+  label: string,
+  error: string | undefined,
+): null {
+  options.onWarning?.(
+    `[typedintl] ${label} does not parse (${error ?? "syntax error"}), so its messages are not precompiled and t() reports them as "ICU template is not precompiled".`,
+  );
+  return null;
+}
+
+/**
+ * Precompile the ICU messages of one catalog module: statically extract its strings (nothing is
+ * executed), parse each template once, and append
+ * `registerCompiled({ template: IR, ... }, ICU_COMPILED_VERSION)` so the parser-free
+ * `typedintl/syntax/icu/precompiled` adapter can format them. Exports and types are untouched.
+ * `index` barrels matching the `catalogs` globs are handled too.
+ *
+ * A module whose exports cannot be resolved statically (computed values, imports from non-catalog
+ * modules, `let` bindings, top-level statements that may change exports) also imports
+ * `parserImport` and, when it loads, parses the strings the build could not see. That is reported
+ * through `onWarning`.
+ *
+ * @param options - Source, id, config, root and hooks.
+ * @returns The transformed code and source map, or `null` when `id` is not a catalog module (or
+ * has a query such as `?raw`), the config is not ICU, nothing needs parsing, `register` is
+ * `false`, or the module does not parse (reported through `onWarning`; the bundler reports the
+ * syntax error itself).
+ * @throws CatalogTransformError for a message that is not valid ICU.
+ * @example
+ * ```ts
+ * const out = transformCatalogModule({ code, id: "/app/src/i18n/locales/de/common.ts", config, root: "/app" });
+ * ```
+ */
+export function transformCatalogModule(
+  options: TransformCatalogOptions,
+): TransformCatalogResult | null {
+  const { code, config } = options;
+  const file = config.syntax === "icu" ? plainModulePath(options.id) : undefined;
+  if (file === undefined || file.endsWith(".json") || catalogKind(file, options) === undefined) {
+    return null;
+  }
+  const label = labelOf(options, file);
+  const compiler = options.compiler ?? bundledCompiler;
+  const analysis = memoized(
+    cacheFor(moduleCaches, compiler),
+    file,
+    (entry) => entry.content === code,
+    () => analyzeModule(file, code, compiler, label),
+  );
+  const { extraction, messages } = analysis;
+  if (options.register === false) return null;
+  if (extraction === undefined) return unparsed(options, label, analysis.parseError);
+
+  const problems = staticProblems(
+    file,
+    extraction,
+    (resolved) => catalogKind(resolved, options) !== undefined,
+  );
+  const output = new MagicString(code);
+  if (problems.length > 0) {
+    const shown = problems
+      .slice(0, 3)
+      .map((problem) => `${problem.reason} (${label}:${problem.line}:${problem.column})`)
+      .join("; ");
+    options.onWarning?.(
+      `[typedintl] ${label} cannot be precompiled statically: ${shown}. This catalog module keeps the ICU parser and parses the messages the build could not see when it loads (correct, but larger). Use string literals, top-level constants, composeCatalogs/errorMessages, or imports from other catalog modules; otherwise messages missing from the registry make t() report "ICU template is not precompiled".`,
+    );
+    const parserImport = options.parserImport ?? defaultParserImport(options.root ?? process.cwd());
+    appendFallback(output, { extraction, parserImport, messages, version: compiler.version });
+    return toResult(output, file);
+  }
+  if (messages.size === 0) return null;
+  analysis.result ??= staticResult(output, analysis, compiler, file);
+  return copyResult(analysis.result);
+}
+
+/** Extract and compile a module's strings; an invalid template throws with its location. */
+function analyzeModule(
+  file: string,
+  code: string,
+  compiler: IcuCompiler,
+  label: string,
+): ModuleAnalysis {
+  let extraction: ModuleCatalogExtraction;
+  try {
+    extraction = extractModuleCatalog(file, code, { refs: compiler.packEntries !== undefined });
+  } catch (error) {
+    // Only a syntax error is the bundler's to report; anything else fails the build loudly.
+    if (!(error instanceof SyntaxError)) throw error;
+    return { content: code, extraction: undefined, parseError: error.message, messages: new Map() };
+  }
+  const messages = compileStrings(extraction.strings, compiler, { file, label });
+  return { content: code, extraction, messages };
+}
+
+/** A fully static module with its registration appended (refs read its own bindings). */
+function staticResult(
+  output: MagicString,
+  analysis: ModuleAnalysis,
+  compiler: IcuCompiler,
+  file: string,
+): TransformCatalogResult {
+  const { extraction, messages, content } = analysis;
+  const refs = extraction === undefined ? undefined : refCandidates(extraction.strings, content);
+  const { code, readsDefault } = registration(messages, compiler, refs);
+  if (readsDefault && extraction?.defaultExport !== undefined) {
+    bindDefault(output, content, extraction.defaultExport);
+  }
+  output.append(code);
+  return toResult(output, file);
+}
+
+/** `const __typedintl_json = <json>;` with a default export and identifier-safe named exports. */
+function jsonModule(json: string): MagicString {
+  const output = new MagicString(json);
+  output.prepend("const __typedintl_json = ");
+  output.append(";\nexport default __typedintl_json;\n");
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(json);
+  } catch {
+    parsed = undefined;
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return output;
+  for (const key of Object.keys(parsed)) {
+    if (IDENTIFIER_RE.test(key) && !RESERVED_WORDS.has(key)) {
+      output.append(`export const ${key} = __typedintl_json[${JSON.stringify(key)}];\n`);
+    }
+  }
+  return output;
+}
+
+/**
+ * A JSON file as an ES module: the JSON as the default export, plus a named export per
+ * identifier-safe top-level key (what webpack offers for JSON). For loaders that must emit
+ * JavaScript for a JSON file that turned out not to be a catalog.
+ *
+ * @param json - JSON text.
+ * @param file - File path (for the source map).
+ * @returns The module and source map.
+ */
+export function jsonToModule(json: string, file: string): TransformCatalogResult {
+  return toResult(jsonModule(json), file);
+}
+
+/**
+ * Precompile the ICU messages of a JSON catalog: parse each template of `json` once and append
+ * `registerCompiled({...IR})` to `module` (the bundler's JavaScript for the JSON), or emit a new
+ * ES module holding the JSON plus the registration.
+ *
+ * @param options - JSON text, the bundler's module (optional), id, config and root.
+ * @returns The JavaScript module and source map, or `null` when `id` is not a JSON catalog module,
+ * the config is not ICU, the JSON does not parse (the bundler reports it), `register` is `false`,
+ * or (with `module`) nothing needs parsing.
+ * @throws CatalogTransformError for a message that is not valid ICU.
+ */
+export function transformJsonCatalog(
+  options: TransformJsonCatalogOptions,
+): TransformCatalogResult | null {
+  const file = options.config.syntax === "icu" ? plainModulePath(options.id) : undefined;
+  if (file === undefined || !file.endsWith(".json") || catalogKind(file, options) !== "catalog") {
+    return null;
+  }
+  const compiler = options.compiler ?? bundledCompiler;
+  const { json, module } = options;
+  const label = labelOf(options, file);
+  const analysis = memoized(
+    cacheFor(jsonCaches, compiler),
+    file,
+    (entry) => entry.json === json && entry.module === module,
+    () => analyzeJson(json, module, compiler, { file, label }),
+  );
+  const { messages } = analysis;
+  if (messages === undefined || options.register === false) return null;
+  if (module !== undefined && messages.size === 0) return null;
+  analysis.result ??= jsonResult(analysis, compiler, file);
+  return copyResult(analysis.result);
+}
+
+function analyzeJson(
+  json: string,
+  module: string | undefined,
+  compiler: IcuCompiler,
+  where: { readonly file: string; readonly label: string },
+): JsonAnalysis {
+  let strings: CatalogString[];
+  try {
+    strings = extractJsonCatalog(json, module === undefined ? JSON_BINDING : undefined);
+  } catch {
+    return { json, module, strings: [], messages: undefined };
+  }
+  return { json, module, strings, messages: compileStrings(strings, compiler, where) };
+}
+
+/** Refs into the bundler's module for a JSON file, by template (none when it is not static). */
+function bundlerModuleRefs(file: string, module: string): ModuleCatalogExtraction | undefined {
+  try {
+    return extractModuleCatalog(`${file}.js`, module, { refs: true });
+  } catch {
+    return undefined;
+  }
+}
+
+function jsonResult(
+  analysis: JsonAnalysis,
+  compiler: IcuCompiler,
+  file: string,
+): TransformCatalogResult {
+  const { json, module, messages = new Map() } = analysis;
+  const output = module === undefined ? jsonModule(json) : new MagicString(module);
+  if (messages.size === 0) return toResult(output, file);
+  const extraction = module === undefined ? undefined : bundlerModuleRefs(file, module);
+  const strings = module === undefined ? analysis.strings : (extraction?.strings ?? []);
+  const refs = refCandidates(strings, module ?? json);
+  const { code, readsDefault } = registration(messages, compiler, refs);
+  if (readsDefault && module !== undefined && extraction?.defaultExport !== undefined) {
+    bindDefault(output, module, extraction.defaultExport);
+  }
+  output.append(code);
+  return toResult(output, file);
+}

@@ -9,12 +9,14 @@ export default defineConfig({
     index: "src/index.ts",
     bin: "src/bin.ts",
     // Scan workers import this entry alone, not the whole CLI index.
-    scanner: "src/scanner.ts",
-    vite: "src/vite.ts",
-    next: "src/next.ts",
-    "next-loader": "src/next-loader.ts",
+    scanner: "src/check/scanner.ts",
+    vite: "src/plugins/vite.ts",
+    next: "src/plugins/next.ts",
+    "next-loader": "src/plugins/next-loader.ts",
   },
   format: ["esm"],
+  // Generated-code runtimes are real `.py` / `.go` source files, inlined as strings.
+  loader: { ".py": "text", ".go": "text" },
   define: { __TYPEDINTL_CLI_VERSION__: JSON.stringify(version) },
   tsconfig: "tsconfig.build.json",
   dts: true,
