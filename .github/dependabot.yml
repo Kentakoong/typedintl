@@ -1,19 +1,94 @@
+# Dependabot version updates. Security updates are separate (repository settings).
+#
+# Every entry waits 7 days after a release before proposing it (cooldown), the same
+# supply-chain margin the lockfile policy uses. Groups are matched in order: a dependency
+# goes to the first group that matches it.
 version: 2
 updates:
+  # One pnpm workspace: the root lockfile covers packages/*, examples/* and benchmarks.
   - package-ecosystem: npm
     directory: /
     schedule:
       interval: weekly
-    open-pull-requests-limit: 5
+      day: monday
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 10
+    commit-message:
+      prefix: "build(deps)"
+      prefix-development: "build(deps-dev)"
     groups:
-      dev-dependencies:
-        dependency-type: development
+      # Libraries typedintl is compared against (benchmarks/ only). A bump changes the
+      # published comparison, so it gets its own PR: re-run `pnpm bench:compare` on it.
+      benchmark-libraries:
+        patterns:
+          - "@formatjs/cli"
+          - "@formatjs/intl"
+          - "@inlang/*"
+          - "@lingui/*"
+          - "i18next"
+          - "i18next-icu"
+          - "intl-messageformat"
+          - "mitata"
+          - "rosetta"
+          - "typesafe-i18n"
+          - "use-intl"
+      # Frameworks the example apps and the integration peers are built and tested with.
+      frameworks:
+        patterns:
+          - "next"
+          - "react"
+          - "react-dom"
+          - "@types/react"
+          - "@types/react-dom"
+          - "@tanstack/*"
+          - "vite"
+          - "@vitejs/*"
+          - "hono"
+          - "@hono/*"
+          - "react-hook-form"
+      # What the published packages install (typedintl, @typedintl/cli).
       runtime-dependencies:
         dependency-type: production
+      # Build, lint, test and type tooling.
+      dev-dependencies:
+        dependency-type: development
+
+  # Workflow actions are pinned to commit SHAs; Dependabot updates the SHA and the
+  # version comment together.
   - package-ecosystem: github-actions
     directory: /
     schedule:
       interval: weekly
+      day: monday
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: "ci(deps)"
     groups:
       actions:
+        patterns: ["*"]
+
+  # The Go example (standard library only today); keeps its go directive and any future
+  # requirements current.
+  - package-ecosystem: gomod
+    directory: /examples/go-api
+    schedule:
+      interval: monthly
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: "build(deps)"
+
+  # mypy and ruff, pinned for the CI codegen job that checks generated Python.
+  - package-ecosystem: pip
+    directory: /packages/cli/test/codegen
+    schedule:
+      interval: monthly
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: "build(deps-dev)"
+    groups:
+      python-checkers:
         patterns: ["*"]
