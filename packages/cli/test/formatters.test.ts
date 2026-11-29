@@ -97,7 +97,7 @@ describe("DiagnosticFormatter (pretty, json, github, sarif)", () => {
       const ruleObj = expectObj(rule);
       expect(expectObj(ruleObj["shortDescription"])["text"]).toEqual(expect.any(String));
       expect(ruleObj["helpUri"]).toBe(
-        "https://github.com/Kentakoong/typedintl/blob/main/docs/tooling/cli.md#rules",
+        "https://github.com/Kentakoong/typedintl/wiki/CLI-Reference#rules",
       );
     }
   });
