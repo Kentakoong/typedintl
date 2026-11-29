@@ -3,7 +3,7 @@ import { createIntl, defineI18n } from "../src/core/index.js";
 import { getNumberFormat } from "../src/intl/index.js";
 import { defineLocalizedRoutes } from "../src/seo/index.js";
 import { parseAcceptLanguage } from "../src/server/index.js";
-import { parseICU } from "../src/syntax/icu/index.js";
+import { createICUSyntax, parseICU } from "../src/syntax/icu/index.js";
 import * as precompiled from "../src/syntax/icu/precompiled/index.js";
 import { ICU_COMPILED_VERSION, registerCompiled } from "../src/syntax/icu/runtime/index.js";
 import { cpuMicros, growthBelow, midpoint } from "./helpers/complexity.js";
@@ -183,6 +183,41 @@ describe("constant-time lookups", () => {
   );
 
   it(
+    "a precompiled format costs about the same as a runtime-parsed (memoized) one",
+    { timeout: TIMEOUT },
+    () => {
+      // Both adapters evaluate the same IR; only the template-to-IR lookup differs (the realm
+      // registry vs the parser's memo). Reading the registry with `Reflect.get(globalThis, …)`
+      // made every precompiled call ~1.5x the runtime parser's (measured 1.50-1.55x here); with a
+      // plain property read it is 1.15-1.2x (the registry's bucket indirection).
+      const templates = [
+        "Lookup {firstName} {lastName}!",
+        "{gender, select, female {She invited you} male {He invited you} other {They invited you}}",
+        "Please read the <b>terms</b> carefully.",
+      ];
+      const params = { firstName: "Ada", lastName: "Lovelace", gender: "female", b: String };
+      registerCompiled(
+        Object.fromEntries(templates.map((template) => [template, parseICU(template).ir])),
+        ICU_COMPILED_VERSION,
+      );
+      const adapters = [createICUSyntax(), precompiled.createICUSyntax()] as const;
+      const threshold = midpoint(1.15, 1.55);
+      const growth = growthBelow(
+        (variant) => {
+          const adapter = adapters[variant] ?? adapters[0];
+          for (let round = 0; round < 20_000; round++) {
+            for (const template of templates) adapter.format(template, params, "en");
+          }
+        },
+        [0, 1],
+        threshold,
+        { label: "precompiled vs runtime-parser format" },
+      );
+      expect(growth.ratio).toBeLessThan(threshold);
+    },
+  );
+
+  it(
     "Intl formatter cache hits cost the same with 4 or 200 cached formatters",
     { timeout: TIMEOUT },
     () => {
@@ -226,7 +261,7 @@ describe("linear (or better) setup and routing", () => {
         number,
         { locales: string[]; map: Record<string, object | undefined> }
       >();
-      for (const count of [250, 1000]) {
+      for (const count of [250, 4000]) {
         const locales = Array.from({ length: count }, (_, index) =>
           index === 0 ? "en" : `x${index}`,
         );
@@ -235,12 +270,15 @@ describe("linear (or better) setup and routing", () => {
         );
         configFor.set(count, { locales, map });
       }
-      const threshold = midpoint(4, 16);
+      // Linear setup measures ~21x at 16x the size (per-locale cost rises a little with large
+      // dictionary-mode objects); quadratic would be 256x. At 4x the size (250 -> 1000) the two
+      // overlapped on loaded CI runners: 5.5-6.3x locally and 8.5x on CI, against a limit of 8x.
+      const threshold = midpoint(24, 256);
       const growth = growthBelow(
         (count) => {
           const config = configFor.get(count);
           if (config === undefined) return;
-          for (let round = 0; round < 50; round++) {
+          for (let round = 0; round < 20; round++) {
             createIntl({ defaultLocale: "en", locales: config.map, load });
             defineI18n({
               config: { locales: config.locales, defaultLocale: "en" },
@@ -249,9 +287,9 @@ describe("linear (or better) setup and routing", () => {
             });
           }
         },
-        [250, 1000],
+        [250, 4000],
         threshold,
-        { label: "createIntl+defineI18n init vs locales 250->1000" },
+        { label: "createIntl+defineI18n init vs locales 250->4000" },
       );
       expect(growth.ratio).toBeLessThan(threshold);
     },

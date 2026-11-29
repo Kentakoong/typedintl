@@ -9,7 +9,17 @@ import { decodePacked, ICU_PACKED_VERSION, type ICUPackedMessages } from "./pack
  * `ICU_COMPILED_VERSION`, packed messages (decoded on first lookup) under `p` + `ICU_PACKED_VERSION`.
  * Two typedintl versions in one realm never read each other's data.
  */
-const REGISTRY_KEY = Symbol.for("typedintl.icu.compiled");
+const REGISTRY_KEY: unique symbol = Symbol.for("typedintl.icu.compiled");
+
+/**
+ * `globalThis` seen through the registry slot. Reads go through ordinary property access: V8
+ * inline-caches `globalThis[symbol]` (well under 1 ns), while `Reflect.get(globalThis, symbol)`
+ * is a ~25 ns runtime call on every lookup, which made precompiled `t()` slower than parsing.
+ */
+interface RegistryRealm {
+  [REGISTRY_KEY]?: unknown;
+}
+const realm: typeof globalThis & RegistryRealm = globalThis;
 const IR_BUCKET = `${ICU_COMPILED_VERSION}`;
 const PACKED_BUCKET = `p${ICU_PACKED_VERSION}`;
 
@@ -26,9 +36,9 @@ function isIR(val: unknown): val is IRMessage {
 
 /** One bucket of the realm-global registry, created on first use. */
 function bucket(name: string): Map<string, unknown> {
-  const found: unknown = Reflect.get(globalThis, REGISTRY_KEY);
+  const found = realm[REGISTRY_KEY];
   const store: Buckets = isBuckets(found) ? found : {};
-  if (store !== found) Reflect.set(globalThis, REGISTRY_KEY, store);
+  if (store !== found) realm[REGISTRY_KEY] = store;
   store[name] ??= new Map();
   return store[name];
 }
@@ -108,7 +118,7 @@ export function hasCompiled(template: string): boolean {
 export function getCompiled(template: string): IRMessage | undefined {
   // Hot path: read the IR bucket straight off the realm's store (no cached copy that a replaced
   // store or bucket could leave stale).
-  const store: unknown = Reflect.get(globalThis, REGISTRY_KEY);
+  const store = realm[REGISTRY_KEY];
   const ir = (isBuckets(store) ? store[IR_BUCKET] : undefined) ?? bucket(IR_BUCKET);
   const known = ir.get(template);
   if (isIR(known)) return known;
