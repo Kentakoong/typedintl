@@ -60,7 +60,7 @@ Create `typedintl.config.json` (or `.typedintlrc.json`) in the project root. Eve
 }
 ```
 
-Rules (`rules` values are `off`, `info`, `warning` or `error`): `missing-key`, `extra-key`, `undefined-key`, `unused-key`, `icu-syntax`, `icu-parity`, `plural-completeness`, `duplicate-value`, `missing-param`, `unknown-param`, `hardcoded-text` and `no-files`. The full reference is in [docs/cli.md](https://github.com/Kentakoong/typedintl/blob/main/docs/reference/cli.md).
+Rules (`rules` values are `off`, `info`, `warning` or `error`): `missing-key`, `extra-key`, `undefined-key`, `unused-key`, `icu-syntax`, `icu-parity`, `plural-completeness`, `duplicate-value`, `missing-param`, `unknown-param`, `hardcoded-text` and `no-files`. The full reference is in [CLI reference](https://github.com/Kentakoong/typedintl/wiki/CLI-Reference).
 
 ## GitHub Action
 
@@ -97,15 +97,15 @@ Without the action, run the CLI directly:
 - run: pnpm exec typedintl check --format github
 ```
 
-See [docs/tooling/ci.md](https://github.com/Kentakoong/typedintl/blob/main/docs/tooling/ci.md) for details.
+See [CI](https://github.com/Kentakoong/typedintl/wiki/CI) for details.
 
 ## Guides and integrations
 
-- [Organizing translations](https://github.com/Kentakoong/typedintl/blob/main/docs/guides/organizing-translations.md): file layouts the CLI understands, namespaces, working with translators (`export` and `import`)
-- [Message syntax](https://github.com/Kentakoong/typedintl/blob/main/docs/guides/message-syntax.md): ICU, plural categories per locale, precompiling with `compile`
-- [CLI reference](https://github.com/Kentakoong/typedintl/blob/main/docs/reference/cli.md) and [CI](https://github.com/Kentakoong/typedintl/blob/main/docs/tooling/ci.md)
-- [Migrating](https://github.com/Kentakoong/typedintl/blob/main/docs/migrating.md): from next-intl, i18next and react-i18next, react-intl
-- Integrations: [React](https://github.com/Kentakoong/typedintl/blob/main/docs/integrations/react.md), [React with Vite](https://github.com/Kentakoong/typedintl/blob/main/docs/integrations/react-vite.md), [Next.js App Router](https://github.com/Kentakoong/typedintl/blob/main/docs/integrations/nextjs.md), [TanStack Start](https://github.com/Kentakoong/typedintl/blob/main/docs/integrations/tanstack-start.md), [Node servers](https://github.com/Kentakoong/typedintl/blob/main/docs/integrations/node-servers.md), [Forms](https://github.com/Kentakoong/typedintl/blob/main/docs/integrations/forms.md), [API errors](https://github.com/Kentakoong/typedintl/blob/main/docs/integrations/api-errors.md)
+- [Organizing translations](https://github.com/Kentakoong/typedintl/wiki/Organizing-Translations): file layouts the CLI understands, namespaces, working with translators (`export` and `import`)
+- [Message syntax](https://github.com/Kentakoong/typedintl/wiki/Message-Syntax): ICU, plural categories per locale, precompiling with `compile`
+- [CLI reference](https://github.com/Kentakoong/typedintl/wiki/CLI-Reference) and [CI](https://github.com/Kentakoong/typedintl/wiki/CI)
+- [Migrating](https://github.com/Kentakoong/typedintl/wiki/Migrating-to-typedintl): from next-intl, i18next and react-i18next, react-intl
+- Integrations: [React](https://github.com/Kentakoong/typedintl/wiki/Integrating-with-React), [React with Vite](https://github.com/Kentakoong/typedintl/wiki/Integrating-with-React-and-Vite), [Next.js App Router](https://github.com/Kentakoong/typedintl/wiki/Integrating-with-Next.js), [TanStack Start](https://github.com/Kentakoong/typedintl/wiki/Integrating-with-TanStack-Start), [Node servers](https://github.com/Kentakoong/typedintl/wiki/Integrating-with-Node-Servers), [Forms](https://github.com/Kentakoong/typedintl/wiki/Integrating-with-Forms), [API errors](https://github.com/Kentakoong/typedintl/wiki/Integrating-with-API-Errors)
 
 ## Examples
 

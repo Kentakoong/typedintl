@@ -55,7 +55,7 @@ function Hello() { const t = useTranslations(); return <p>{t("hello", { name: "A
 export const App = () => <IntlProvider><Hello /></IntlProvider>;
 ```
 
-That is the whole setup: `t("hello")` without `name` is a compile error, and so is a misspelled key. Add a `typedintl.config.ts` for more locales (the CLI reads it too), `syntax: icuSyntax` for ICU plurals, and `errors: bindErrors(apiErrors)` for a typed error contract shared by your server and client. See [Getting started](docs/getting-started.md), the [error contract guide](docs/guides/error-contract.md) and the [examples](examples), and the [FAQ](docs/faq.md#why-do-i-have-to-write-as-const).
+That is the whole setup: `t("hello")` without `name` is a compile error, and so is a misspelled key. Add a `typedintl.config.ts` for more locales (the CLI reads it too), `syntax: icuSyntax` for ICU plurals, and `errors: bindErrors(apiErrors)` for a typed error contract shared by your server and client. See [Getting started](https://github.com/Kentakoong/typedintl/wiki/Getting-Started), the [error contract guide](https://github.com/Kentakoong/typedintl/wiki/Error-Contract) and the [examples](examples), and the [FAQ](https://github.com/Kentakoong/typedintl/wiki/FAQ#why-do-i-have-to-write-as-const).
 
 ## Subpath exports
 
@@ -79,13 +79,13 @@ Sizes are minified plus gzip, measured by `pnpm check:sizes` on the built output
 
 ## Documentation
 
-Start with [Getting started](docs/getting-started.md). The full index is [docs/README.md](docs/README.md).
+Start with [Getting started](https://github.com/Kentakoong/typedintl/wiki/Getting-Started). The full index is [wiki home](https://github.com/Kentakoong/typedintl/wiki).
 
-- **Guides:** [Organizing translations](docs/guides/organizing-translations.md), [Message syntax](docs/guides/message-syntax.md), [Type safety](docs/guides/type-safety.md), [Formatting](docs/guides/formatting.md), [Locale detection and routing](docs/guides/locale-detection-and-routing.md), [Testing](docs/guides/testing.md), [Error contract](docs/guides/error-contract.md)
-- **Integrations:** [React](docs/integrations/react.md), [React with Vite](docs/integrations/react-vite.md), [Next.js](docs/integrations/nextjs.md), [TanStack Start](docs/integrations/tanstack-start.md), [Node servers](docs/integrations/node-servers.md), [Forms](docs/integrations/forms.md), [API errors](docs/integrations/api-errors.md)
-- **Reference:** [Core](docs/reference/typedintl.md), [Formatters](docs/reference/intl.md), [Server](docs/reference/server.md), [SEO](docs/reference/seo.md), [Syntaxes](docs/reference/syntax.md), [React](docs/reference/react.md), [Next.js](docs/reference/next.md), [Errors](docs/reference/errors.md), [Forms](docs/reference/forms.md), [CLI](docs/reference/cli.md)
-- **Tooling:** [CI](docs/tooling/ci.md) and the [GitHub Action](https://github.com/Kentakoong/typedintl-action)
-- **Help:** [FAQ](docs/faq.md), [Troubleshooting](docs/troubleshooting.md), [Migrating](docs/migrating.md) from next-intl, i18next and react-i18next, react-intl
+- **Guides:** [Organizing translations](https://github.com/Kentakoong/typedintl/wiki/Organizing-Translations), [Message syntax](https://github.com/Kentakoong/typedintl/wiki/Message-Syntax), [Type safety](https://github.com/Kentakoong/typedintl/wiki/Type-Safety), [Formatting](https://github.com/Kentakoong/typedintl/wiki/Formatting), [Locale detection and routing](https://github.com/Kentakoong/typedintl/wiki/Locale-Detection-and-Routing), [Testing](https://github.com/Kentakoong/typedintl/wiki/Testing), [Error contract](https://github.com/Kentakoong/typedintl/wiki/Error-Contract)
+- **Integrations:** [React](https://github.com/Kentakoong/typedintl/wiki/Integrating-with-React), [React with Vite](https://github.com/Kentakoong/typedintl/wiki/Integrating-with-React-and-Vite), [Next.js](https://github.com/Kentakoong/typedintl/wiki/Integrating-with-Next.js), [TanStack Start](https://github.com/Kentakoong/typedintl/wiki/Integrating-with-TanStack-Start), [Node servers](https://github.com/Kentakoong/typedintl/wiki/Integrating-with-Node-Servers), [Forms](https://github.com/Kentakoong/typedintl/wiki/Integrating-with-Forms), [API errors](https://github.com/Kentakoong/typedintl/wiki/Integrating-with-API-Errors)
+- **Reference:** [Core](https://github.com/Kentakoong/typedintl/wiki/Core-Reference), [Formatters](https://github.com/Kentakoong/typedintl/wiki/Formatters-Reference), [Server](https://github.com/Kentakoong/typedintl/wiki/Server-Reference), [SEO](https://github.com/Kentakoong/typedintl/wiki/SEO-Reference), [Syntaxes](https://github.com/Kentakoong/typedintl/wiki/Syntax-Reference), [React](https://github.com/Kentakoong/typedintl/wiki/React-Reference), [Next.js](https://github.com/Kentakoong/typedintl/wiki/Next.js-Reference), [Errors](https://github.com/Kentakoong/typedintl/wiki/Errors-Reference), [Forms](https://github.com/Kentakoong/typedintl/wiki/Forms-Reference), [CLI](https://github.com/Kentakoong/typedintl/wiki/CLI-Reference)
+- **Tooling:** [CI](https://github.com/Kentakoong/typedintl/wiki/CI) and the [GitHub Action](https://github.com/Kentakoong/typedintl-action)
+- **Help:** [FAQ](https://github.com/Kentakoong/typedintl/wiki/FAQ), [Troubleshooting](https://github.com/Kentakoong/typedintl/wiki/Troubleshooting), [Migrating](https://github.com/Kentakoong/typedintl/wiki/Migrating-to-typedintl) from next-intl, i18next and react-i18next, react-intl
 
 ## Examples
 

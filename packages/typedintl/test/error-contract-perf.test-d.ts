@@ -1,5 +1,5 @@
 // Type-performance guard: a synthetic 900-code registry through every type-level entry point.
-// Measure with `tsc --extendedDiagnostics` on this file (see docs/guides/error-contract.md).
+// Measure with `tsc --extendedDiagnostics` on this file (see the Error-Contract page of the wiki).
 import { describe, expectTypeOf, it } from "vitest";
 import { createIntl } from "../src/core/index.js";
 import {

@@ -25,10 +25,10 @@ pnpm install
 ## Pull requests
 
 - Add a changeset for any user-facing change: `pnpm changeset`.
-- Keep public API changes documented in JSDoc and `docs/`.
-- Code samples (` ```ts ` and ` ```tsx ` blocks) in `docs/` and the READMEs should compile against the current source. This is not checked automatically, so when you change a public API, update the samples that use it and try them in a scratch file or one of the `examples/` apps. Multi-file samples use `title="path"` on the fence.
-- Internal links in Markdown files are relative inside the repository root and `docs/`, and absolute `https://github.com/Kentakoong/typedintl/blob/main/...` URLs inside `packages/*/README.md`, because npm cannot resolve relative links.
-- Documentation layout: `docs/getting-started.md`, `docs/guides/` (concepts), `docs/integrations/` (frameworks and libraries), `docs/tooling/` (CLI and CI). Add new pages to `docs/README.md`.
+- Keep public API changes documented in JSDoc and in the [wiki](https://github.com/Kentakoong/typedintl/wiki). The wiki is a separate git repository (`https://github.com/Kentakoong/typedintl.wiki.git`); update the matching page when you change behavior.
+- Code samples (` ```ts ` and ` ```tsx ` blocks) in the wiki and the READMEs should compile against the current source. This is not checked automatically, so when you change a public API, update the samples that use it and try them in a scratch file or one of the `examples/` apps. Multi-file samples use `title="path"` on the fence.
+- Internal links in repository Markdown files are relative, except in `packages/*/README.md`, which use absolute `https://github.com/Kentakoong/typedintl/blob/main/...` URLs because npm cannot resolve relative links. Links to documentation point at wiki pages, `https://github.com/Kentakoong/typedintl/wiki/<Page>`.
+- Documentation layout (wiki pages): `Getting-Started`, guides (concepts), `Integrating-with-*` (frameworks and libraries), `*-Reference` (one page per entry point), `CI`. Add new pages to `Home` and `_Sidebar`.
 
 ## Releases
 

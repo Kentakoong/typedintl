@@ -1,6 +1,6 @@
 # typedintl + React + Vite
 
-A client-side React app with typed i18n, lazy namespaces, ICU precompiled by the Vite plugin for a parser-free bundle, forms, and a typed error contract shared with the backend. Guide: [docs/integrations/react-vite.md](../../docs/integrations/react-vite.md).
+A client-side React app with typed i18n, lazy namespaces, ICU precompiled by the Vite plugin for a parser-free bundle, forms, and a typed error contract shared with the backend. Guide: [Integrating with React and Vite](https://github.com/Kentakoong/typedintl/wiki/Integrating-with-React-and-Vite).
 
 ## What it shows
 
