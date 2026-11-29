@@ -1,0 +1,2863 @@
+{
+  "meta": {
+    "date": "2026-11-29T04:01:46.426Z",
+    "node": "v24.22.0",
+    "v8": "13.6.233.17-node.57",
+    "platform": "darwin 27.2.0 (arm64)",
+    "cpu": "Apple M4 Pro",
+    "cores": 14,
+    "memoryGiB": 48,
+    "loadAverageAtStart": [
+      7.2,
+      8.96,
+      9.6
+    ],
+    "typedintlCommit": "21b4213",
+    "rounds": 5,
+    "minCpuMsPerSample": 300,
+    "versions": {
+      "typedintl": "0.0.0",
+      "i18next": "27.2.10",
+      "i18next-icu": "2.7.1",
+      "intl-messageformat": "12.2.1",
+      "@formatjs/intl": "6.2.1",
+      "@formatjs/cli": "6.23.1",
+      "use-intl": "4.15.1",
+      "@lingui/core": "6.12.0",
+      "@lingui/cli": "6.12.0",
+      "@inlang/paraglide-js": "3.2.2",
+      "@inlang/plugin-message-format": "4.6.2",
+      "typesafe-i18n": "5.27.1",
+      "rosetta": "1.1.0",
+      "esbuild": "0.28.2",
+      "mitata": "1.0.34",
+      "typescript": "7.0.2"
+    },
+    "loadAverageAtEnd": [
+      5.27,
+      6.16,
+      7.97
+    ],
+    "durationSec": 395
+  },
+  "adapters": {
+    "typedintl-simple": {
+      "label": "typedintl (simple syntax)",
+      "packages": [
+        "typedintl"
+      ],
+      "notes": {
+        "plural": "`t.match` + `Intl.PluralRules` in app code (the simple syntax has no plural)",
+        "select": "`t.match` on a sub-object",
+        "numberDate": "values pre-formatted with `typedintl/intl` cached formatters"
+      },
+      "na": {}
+    },
+    "typedintl-icu": {
+      "label": "typedintl (ICU, runtime parser)",
+      "packages": [
+        "typedintl"
+      ],
+      "notes": {},
+      "na": {}
+    },
+    "typedintl-icu-precompiled": {
+      "label": "typedintl (ICU, precompiled)",
+      "packages": [
+        "typedintl"
+      ],
+      "notes": {
+        "coldStart": "includes re-registering the packed payload (drops decoded IR, like a fresh load)"
+      },
+      "na": {}
+    },
+    "i18next": {
+      "label": "i18next",
+      "packages": [
+        "i18next"
+      ],
+      "notes": {
+        "plural": "`_zero/_one/_other` keys + `count`",
+        "select": "`context` keys (`invite_female`)",
+        "numberDate": "built-in `currency` and `datetime` formatters"
+      },
+      "na": {
+        "rich": "no rich text in core (react-i18next `<Trans>` renders it)"
+      }
+    },
+    "i18next-icu": {
+      "label": "i18next + i18next-icu",
+      "packages": [
+        "i18next",
+        "i18next-icu",
+        "intl-messageformat"
+      ],
+      "notes": {},
+      "na": {
+        "rich": "i18next-icu parses with `ignoreTag: true`; react-i18next `<Trans>` renders tags"
+      }
+    },
+    "formatjs": {
+      "label": "@formatjs/intl (runtime parse)",
+      "packages": [
+        "@formatjs/intl",
+        "intl-messageformat"
+      ],
+      "notes": {
+        "missing": "`defaultMessage` (the en source message), formatjs's fallback mechanism"
+      },
+      "na": {}
+    },
+    "formatjs-precompiled": {
+      "label": "@formatjs/intl (`formatjs compile --ast`)",
+      "packages": [
+        "@formatjs/intl",
+        "@formatjs/cli",
+        "intl-messageformat"
+      ],
+      "notes": {
+        "missing": "`defaultMessage` (the en source message), formatjs's fallback mechanism"
+      },
+      "na": {}
+    },
+    "use-intl": {
+      "label": "use-intl (next-intl core)",
+      "packages": [
+        "use-intl",
+        "intl-messageformat"
+      ],
+      "notes": {
+        "missing": "de messages deep-merged over en at load, as the next-intl docs suggest",
+        "rich": "`t.markup`"
+      },
+      "na": {}
+    },
+    "lingui": {
+      "label": "Lingui (compiled catalogs)",
+      "packages": [
+        "@lingui/core",
+        "@lingui/cli"
+      ],
+      "notes": {
+        "missing": "filled from en at compile time (`fallbackLocales`)",
+        "numberDate": "named format `eur` passed in `formats` (Lingui has no ICU number skeletons)"
+      },
+      "na": {
+        "rich": "core leaves `<0>…</0>` tags to the React `<Trans>` component"
+      }
+    },
+    "paraglide": {
+      "label": "Paraglide JS (compiled functions)",
+      "packages": [
+        "@inlang/paraglide-js",
+        "@inlang/plugin-message-format"
+      ],
+      "notes": {
+        "nested": "nested keys compile to one flat function per message",
+        "rich": "`.parts()` rendered by app code (frameworks ship renderers)",
+        "numberDate": "the generated `registry.datetime` creates a new `Intl.DateTimeFormat` on every call when the message sets no `timeZone` (so it follows host time zone changes); that is most of this cell",
+        "missing": "base-locale fallback compiled into the function (a constant return, so the cell is call overhead only); de via `{ locale }` option",
+        "coldStart": "no instance to create: `setLocale` + first call (module load not timed)"
+      },
+      "na": {}
+    },
+    "typesafe-i18n": {
+      "label": "typesafe-i18n",
+      "packages": [
+        "typesafe-i18n"
+      ],
+      "notes": {
+        "plural": "`{{count:zero|one|other}}` plural syntax",
+        "select": "switch-case syntax `{gender|{female: …}}`",
+        "numberDate": "`typesafe-i18n/formatters` (`number`, `date`)",
+        "missing": "`extendDictionary(en, de)` at load, the documented way to fall back",
+        "coldStart": "includes `initFormatters`"
+      },
+      "na": {
+        "rich": "no rich text support"
+      }
+    },
+    "rosetta": {
+      "label": "rosetta (baseline)",
+      "packages": [
+        "rosetta"
+      ],
+      "notes": {
+        "plural": "function value with `Intl.PluralRules` (app code)",
+        "select": "function value (app code)",
+        "numberDate": "function value with cached `Intl` formatters (app code)"
+      },
+      "na": {
+        "rich": "no rich text support",
+        "missing": "no fallback locale"
+      }
+    }
+  },
+  "correctness": {
+    "typedintl-simple": {
+      "simple": {
+        "status": "ok",
+        "output": "Welcome"
+      },
+      "nested": {
+        "status": "ok",
+        "output": "Account settings"
+      },
+      "interpolation": {
+        "status": "ok",
+        "output": "Hello Ada Lovelace!"
+      },
+      "plural": {
+        "status": "ok",
+        "output": "3 items"
+      },
+      "select": {
+        "status": "ok",
+        "output": "She invited you"
+      },
+      "numberDate": {
+        "status": "ok",
+        "output": "Paid €1,234.50 on January 15, 2025"
+      },
+      "rich": {
+        "status": "ok",
+        "output": "Please read the <strong>terms</strong> carefully."
+      },
+      "missing": {
+        "status": "ok",
+        "output": "This text is only in English"
+      },
+      "switchLocale": {
+        "status": "ok",
+        "output": "Willkommen|Welcome"
+      },
+      "coldStart": {
+        "status": "ok",
+        "output": "Hello Ada Lovelace!"
+      }
+    },
+    "typedintl-icu": {
+      "simple": {
+        "status": "ok",
+        "output": "Welcome"
+      },
+      "nested": {
+        "status": "ok",
+        "output": "Account settings"
+      },
+      "interpolation": {
+        "status": "ok",
+        "output": "Hello Ada Lovelace!"
+      },
+      "plural": {
+        "status": "ok",
+        "output": "3 items"
+      },
+      "select": {
+        "status": "ok",
+        "output": "She invited you"
+      },
+      "numberDate": {
+        "status": "ok",
+        "output": "Paid €1,234.50 on January 15, 2025"
+      },
+      "rich": {
+        "status": "ok",
+        "output": "Please read the <strong>terms</strong> carefully."
+      },
+      "missing": {
+        "status": "ok",
+        "output": "This text is only in English"
+      },
+      "switchLocale": {
+        "status": "ok",
+        "output": "Willkommen|Welcome"
+      },
+      "coldStart": {
+        "status": "ok",
+        "output": "Hello Ada Lovelace!"
+      }
+    },
+    "typedintl-icu-precompiled": {
+      "simple": {
+        "status": "ok",
+        "output": "Welcome"
+      },
+      "nested": {
+        "status": "ok",
+        "output": "Account settings"
+      },
+      "interpolation": {
+        "status": "ok",
+        "output": "Hello Ada Lovelace!"
+      },
+      "plural": {
+        "status": "ok",
+        "output": "3 items"
+      },
+      "select": {
+        "status": "ok",
+        "output": "She invited you"
+      },
+      "numberDate": {
+        "status": "ok",
+        "output": "Paid €1,234.50 on January 15, 2025"
+      },
+      "rich": {
+        "status": "ok",
+        "output": "Please read the <strong>terms</strong> carefully."
+      },
+      "missing": {
+        "status": "ok",
+        "output": "This text is only in English"
+      },
+      "switchLocale": {
+        "status": "ok",
+        "output": "Willkommen|Welcome"
+      },
+      "coldStart": {
+        "status": "ok",
+        "output": "Hello Ada Lovelace!"
+      }
+    },
+    "i18next": {
+      "simple": {
+        "status": "ok",
+        "output": "Welcome"
+      },
+      "nested": {
+        "status": "ok",
+        "output": "Account settings"
+      },
+      "interpolation": {
+        "status": "ok",
+        "output": "Hello Ada Lovelace!"
+      },
+      "plural": {
+        "status": "ok",
+        "output": "3 items"
+      },
+      "select": {
+        "status": "ok",
+        "output": "She invited you"
+      },
+      "numberDate": {
+        "status": "ok",
+        "output": "Paid €1,234.50 on January 15, 2025"
+      },
+      "rich": {
+        "status": "na",
+        "reason": "no rich text in core (react-i18next `<Trans>` renders it)"
+      },
+      "missing": {
+        "status": "ok",
+        "output": "This text is only in English"
+      },
+      "switchLocale": {
+        "status": "ok",
+        "output": "Willkommen|Welcome"
+      },
+      "coldStart": {
+        "status": "ok",
+        "output": "Hello Ada Lovelace!"
+      }
+    },
+    "i18next-icu": {
+      "simple": {
+        "status": "ok",
+        "output": "Welcome"
+      },
+      "nested": {
+        "status": "ok",
+        "output": "Account settings"
+      },
+      "interpolation": {
+        "status": "ok",
+        "output": "Hello Ada Lovelace!"
+      },
+      "plural": {
+        "status": "ok",
+        "output": "3 items"
+      },
+      "select": {
+        "status": "ok",
+        "output": "She invited you"
+      },
+      "numberDate": {
+        "status": "ok",
+        "output": "Paid €1,234.50 on January 15, 2025"
+      },
+      "rich": {
+        "status": "na",
+        "reason": "i18next-icu parses with `ignoreTag: true`; react-i18next `<Trans>` renders tags"
+      },
+      "missing": {
+        "status": "ok",
+        "output": "This text is only in English"
+      },
+      "switchLocale": {
+        "status": "ok",
+        "output": "Willkommen|Welcome"
+      },
+      "coldStart": {
+        "status": "ok",
+        "output": "Hello Ada Lovelace!"
+      }
+    },
+    "formatjs": {
+      "simple": {
+        "status": "ok",
+        "output": "Welcome"
+      },
+      "nested": {
+        "status": "ok",
+        "output": "Account settings"
+      },
+      "interpolation": {
+        "status": "ok",
+        "output": "Hello Ada Lovelace!"
+      },
+      "plural": {
+        "status": "ok",
+        "output": "3 items"
+      },
+      "select": {
+        "status": "ok",
+        "output": "She invited you"
+      },
+      "numberDate": {
+        "status": "ok",
+        "output": "Paid €1,234.50 on January 15, 2025"
+      },
+      "rich": {
+        "status": "ok",
+        "output": "Please read the <strong>terms</strong> carefully."
+      },
+      "missing": {
+        "status": "ok",
+        "output": "This text is only in English"
+      },
+      "switchLocale": {
+        "status": "ok",
+        "output": "Willkommen|Welcome"
+      },
+      "coldStart": {
+        "status": "ok",
+        "output": "Hello Ada Lovelace!"
+      }
+    },
+    "formatjs-precompiled": {
+      "simple": {
+        "status": "ok",
+        "output": "Welcome"
+      },
+      "nested": {
+        "status": "ok",
+        "output": "Account settings"
+      },
+      "interpolation": {
+        "status": "ok",
+        "output": "Hello Ada Lovelace!"
+      },
+      "plural": {
+        "status": "ok",
+        "output": "3 items"
+      },
+      "select": {
+        "status": "ok",
+        "output": "She invited you"
+      },
+      "numberDate": {
+        "status": "ok",
+        "output": "Paid €1,234.50 on January 15, 2025"
+      },
+      "rich": {
+        "status": "ok",
+        "output": "Please read the <strong>terms</strong> carefully."
+      },
+      "missing": {
+        "status": "ok",
+        "output": "This text is only in English"
+      },
+      "switchLocale": {
+        "status": "ok",
+        "output": "Willkommen|Welcome"
+      },
+      "coldStart": {
+        "status": "ok",
+        "output": "Hello Ada Lovelace!"
+      }
+    },
+    "use-intl": {
+      "simple": {
+        "status": "ok",
+        "output": "Welcome"
+      },
+      "nested": {
+        "status": "ok",
+        "output": "Account settings"
+      },
+      "interpolation": {
+        "status": "ok",
+        "output": "Hello Ada Lovelace!"
+      },
+      "plural": {
+        "status": "ok",
+        "output": "3 items"
+      },
+      "select": {
+        "status": "ok",
+        "output": "She invited you"
+      },
+      "numberDate": {
+        "status": "ok",
+        "output": "Paid €1,234.50 on January 15, 2025"
+      },
+      "rich": {
+        "status": "ok",
+        "output": "Please read the <strong>terms</strong> carefully."
+      },
+      "missing": {
+        "status": "ok",
+        "output": "This text is only in English"
+      },
+      "switchLocale": {
+        "status": "ok",
+        "output": "Willkommen|Welcome"
+      },
+      "coldStart": {
+        "status": "ok",
+        "output": "Hello Ada Lovelace!"
+      }
+    },
+    "lingui": {
+      "simple": {
+        "status": "ok",
+        "output": "Welcome"
+      },
+      "nested": {
+        "status": "ok",
+        "output": "Account settings"
+      },
+      "interpolation": {
+        "status": "ok",
+        "output": "Hello Ada Lovelace!"
+      },
+      "plural": {
+        "status": "ok",
+        "output": "3 items"
+      },
+      "select": {
+        "status": "ok",
+        "output": "She invited you"
+      },
+      "numberDate": {
+        "status": "ok",
+        "output": "Paid €1,234.50 on January 15, 2025"
+      },
+      "rich": {
+        "status": "na",
+        "reason": "core leaves `<0>…</0>` tags to the React `<Trans>` component"
+      },
+      "missing": {
+        "status": "ok",
+        "output": "This text is only in English"
+      },
+      "switchLocale": {
+        "status": "ok",
+        "output": "Willkommen|Welcome"
+      },
+      "coldStart": {
+        "status": "ok",
+        "output": "Hello Ada Lovelace!"
+      }
+    },
+    "paraglide": {
+      "simple": {
+        "status": "ok",
+        "output": "Welcome"
+      },
+      "nested": {
+        "status": "ok",
+        "output": "Account settings"
+      },
+      "interpolation": {
+        "status": "ok",
+        "output": "Hello Ada Lovelace!"
+      },
+      "plural": {
+        "status": "ok",
+        "output": "3 items"
+      },
+      "select": {
+        "status": "ok",
+        "output": "She invited you"
+      },
+      "numberDate": {
+        "status": "ok",
+        "output": "Paid €1,234.50 on January 15, 2025"
+      },
+      "rich": {
+        "status": "ok",
+        "output": "Please read the <strong>terms</strong> carefully."
+      },
+      "missing": {
+        "status": "ok",
+        "output": "This text is only in English"
+      },
+      "switchLocale": {
+        "status": "ok",
+        "output": "Willkommen|Welcome"
+      },
+      "coldStart": {
+        "status": "ok",
+        "output": "Hello Ada Lovelace!"
+      }
+    },
+    "typesafe-i18n": {
+      "simple": {
+        "status": "ok",
+        "output": "Welcome"
+      },
+      "nested": {
+        "status": "ok",
+        "output": "Account settings"
+      },
+      "interpolation": {
+        "status": "ok",
+        "output": "Hello Ada Lovelace!"
+      },
+      "plural": {
+        "status": "ok",
+        "output": "3 items"
+      },
+      "select": {
+        "status": "ok",
+        "output": "She invited you"
+      },
+      "numberDate": {
+        "status": "ok",
+        "output": "Paid €1,234.50 on January 15, 2025"
+      },
+      "rich": {
+        "status": "na",
+        "reason": "no rich text support"
+      },
+      "missing": {
+        "status": "ok",
+        "output": "This text is only in English"
+      },
+      "switchLocale": {
+        "status": "ok",
+        "output": "Willkommen|Welcome"
+      },
+      "coldStart": {
+        "status": "ok",
+        "output": "Hello Ada Lovelace!"
+      }
+    },
+    "rosetta": {
+      "simple": {
+        "status": "ok",
+        "output": "Welcome"
+      },
+      "nested": {
+        "status": "ok",
+        "output": "Account settings"
+      },
+      "interpolation": {
+        "status": "ok",
+        "output": "Hello Ada Lovelace!"
+      },
+      "plural": {
+        "status": "ok",
+        "output": "3 items"
+      },
+      "select": {
+        "status": "ok",
+        "output": "She invited you"
+      },
+      "numberDate": {
+        "status": "ok",
+        "output": "Paid €1,234.50 on January 15, 2025"
+      },
+      "rich": {
+        "status": "na",
+        "reason": "no rich text support"
+      },
+      "missing": {
+        "status": "na",
+        "reason": "no fallback locale"
+      },
+      "switchLocale": {
+        "status": "ok",
+        "output": "Willkommen|Welcome"
+      },
+      "coldStart": {
+        "status": "ok",
+        "output": "Hello Ada Lovelace!"
+      }
+    }
+  },
+  "runtime": {
+    "typedintl-simple": {
+      "simple": {
+        "status": "ok",
+        "opsPerSec": 41478481.01265823,
+        "median": 24.10888671875,
+        "p75": 26.46875,
+        "rme": 0.36227035452844353,
+        "spread": 9.746835443037975,
+        "rounds": [
+          26.214599609375,
+          24.10888671875,
+          25.685791015625,
+          25.8583984375,
+          26.458740234375
+        ]
+      },
+      "nested": {
+        "status": "ok",
+        "opsPerSec": 13221774.610060943,
+        "median": 75.6328125,
+        "p75": 78.999755859375,
+        "rme": 0.5230671962290507,
+        "spread": 9.105464311538064,
+        "rounds": [
+          79.416748046875,
+          79.57958984373545,
+          75.6328125,
+          82.51953125,
+          79.264404296875
+        ]
+      },
+      "interpolation": {
+        "status": "ok",
+        "opsPerSec": 6825711.06711727,
+        "median": 146.5048828125,
+        "p75": 153.55419921875,
+        "rme": 0.5916403936839327,
+        "spread": 3.402190360016264,
+        "rounds": [
+          149.983642578125,
+          151.4892578125,
+          149.932861328125,
+          147.308349609375,
+          146.5048828125
+        ]
+      },
+      "plural": {
+        "status": "ok",
+        "opsPerSec": 2717833.058962247,
+        "median": 367.940185546875,
+        "p75": 375.05078125,
+        "rme": 0.3810407049365582,
+        "spread": 7.730231181693377,
+        "rounds": [
+          391.8251953125,
+          391.367431640625,
+          386.962890625,
+          396.3828125,
+          367.940185546875
+        ]
+      },
+      "select": {
+        "status": "ok",
+        "opsPerSec": 5915510.451072369,
+        "median": 169.04711914061772,
+        "p75": 172.953369140625,
+        "rme": 0.4019793142493918,
+        "spread": 4.212201606839673,
+        "rounds": [
+          170.908447265625,
+          174.84521484375,
+          176.167724609375,
+          169.04711914061772,
+          170.552490234375
+        ]
+      },
+      "numberDate": {
+        "status": "ok",
+        "opsPerSec": 1140404.191987695,
+        "median": 876.8820800781396,
+        "p75": 890.3603515625,
+        "rme": 0.7841865561420658,
+        "spread": 3.534751840974263,
+        "rounds": [
+          876.8820800781396,
+          884.012939453125,
+          907.877685546875,
+          889.58740234375,
+          896.697998046875
+        ]
+      },
+      "rich": {
+        "status": "ok",
+        "opsPerSec": 3658096.5751785287,
+        "median": 273.3662109375,
+        "p75": 286.092041015625,
+        "rme": 1.3550602544913546,
+        "spread": 8.324402433491588,
+        "rounds": [
+          273.3662109375,
+          277.4658203125,
+          286.397216796875,
+          296.122314453125,
+          281.443115234375
+        ]
+      },
+      "missing": {
+        "status": "ok",
+        "opsPerSec": 20463015.696971513,
+        "median": 48.86865234375,
+        "p75": 51.666259765625,
+        "rme": 0.4035514901401047,
+        "spread": 10.09612022021722,
+        "rounds": [
+          53.802490234375,
+          48.86865234375,
+          50.079345703125,
+          50.79150390625,
+          52.62255859375
+        ]
+      },
+      "switchLocale": {
+        "status": "ok",
+        "opsPerSec": 11508301.092670482,
+        "median": 86.893798828125,
+        "p75": 91.156005859375,
+        "rme": 0.5615592515201894,
+        "spread": 6.391939693805017,
+        "rounds": [
+          86.893798828125,
+          88.785888671875,
+          87.34130859375,
+          92.447998046875,
+          87.3515625
+        ]
+      },
+      "coldStart": {
+        "status": "ok",
+        "opsPerSec": 1563483.4992562383,
+        "median": 639.597412109375,
+        "p75": 647.7050781250073,
+        "rme": 0.4548486125468552,
+        "spread": 6.621100690856636,
+        "rounds": [
+          639.597412109375,
+          650.390625,
+          681.94580078125,
+          646.230224609375,
+          680.582763671875
+        ]
+      }
+    },
+    "typedintl-icu": {
+      "simple": {
+        "status": "ok",
+        "opsPerSec": 38295405.67325492,
+        "median": 26.11279296875,
+        "p75": 27.150390625,
+        "rme": 0.19509519302221456,
+        "spread": 3.8183212101946555,
+        "rounds": [
+          26.31640625,
+          26.75390625,
+          26.194091796867724,
+          27.10986328125,
+          26.11279296875
+        ]
+      },
+      "nested": {
+        "status": "ok",
+        "opsPerSec": 12763424.810776617,
+        "median": 78.348876953125,
+        "p75": 80.780029296875,
+        "rme": 0.3212051132843075,
+        "spread": 3.349775798726774,
+        "rounds": [
+          80.973388671875,
+          79.620361328125,
+          79.915283203125,
+          80.06787109375,
+          78.348876953125
+        ]
+      },
+      "interpolation": {
+        "status": "ok",
+        "opsPerSec": 10744762.059657563,
+        "median": 93.068603515625,
+        "p75": 96.98486328125,
+        "rme": 0.44395914681972687,
+        "spread": 9.071664100270455,
+        "rounds": [
+          101.511474609375,
+          93.068603515625,
+          96.293212890625,
+          94.401123046875,
+          101.399658203125
+        ]
+      },
+      "plural": {
+        "status": "ok",
+        "opsPerSec": 2209078.2545477296,
+        "median": 452.677490234375,
+        "p75": 462.382080078125,
+        "rme": 0.40194362226450686,
+        "spread": 6.080897783209387,
+        "rounds": [
+          480.204345703125,
+          452.677490234375,
+          454.4169921875,
+          463.96875,
+          464.02978515625
+        ]
+      },
+      "select": {
+        "status": "ok",
+        "opsPerSec": 14639498.768723797,
+        "median": 68.308349609375,
+        "p75": 71.98095703125,
+        "rme": 0.4578596189875014,
+        "spread": 4.586995292915068,
+        "rounds": [
+          71.441650390625,
+          68.9697265625,
+          71.268798828125,
+          68.308349609375,
+          70.454833984375
+        ]
+      },
+      "numberDate": {
+        "status": "ok",
+        "opsPerSec": 1390733.2213095913,
+        "median": 719.045166015625,
+        "p75": 735.687255859375,
+        "rme": 0.7470936446459806,
+        "spread": 2.168776477323002,
+        "rounds": [
+          722.1884765625,
+          719.045166015625,
+          734.6396484375,
+          732.9814453125,
+          726.79638671875
+        ]
+      },
+      "rich": {
+        "status": "ok",
+        "opsPerSec": 11533966.913058782,
+        "median": 86.700439453125,
+        "p75": 91.094970703125,
+        "rme": 0.5283101500000948,
+        "spread": 7.521013727560718,
+        "rounds": [
+          90.2099609375,
+          86.700439453125,
+          89.48779296875,
+          92.275146484375,
+          93.22119140625
+        ]
+      },
+      "missing": {
+        "status": "ok",
+        "opsPerSec": 19025412.116623547,
+        "median": 52.561279296875,
+        "p75": 55.2978515625,
+        "rme": 0.41122135954278694,
+        "spread": 2.7869256030210274,
+        "rounds": [
+          53.70068359375,
+          52.561279296875,
+          54.026123046875,
+          53.62939453125,
+          53.253173828125
+        ]
+      },
+      "switchLocale": {
+        "status": "ok",
+        "opsPerSec": 10881577.828785174,
+        "median": 91.8984375,
+        "p75": 95.9267578125,
+        "rme": 0.4879094983918748,
+        "spread": 3.497991583779648,
+        "rounds": [
+          94.43164062500728,
+          94.258544921875,
+          95.113037109375,
+          91.8984375,
+          92.498779296875
+        ]
+      },
+      "coldStart": {
+        "status": "ok",
+        "opsPerSec": 602603.9966356598,
+        "median": 1659.4645996093677,
+        "p75": 1697.041748046875,
+        "rme": 2.0204404355931,
+        "spread": 7.340057997692745,
+        "rounds": [
+          1672.68896484375,
+          1781.270263671875,
+          1659.4645996093677,
+          1685.546875,
+          1739.888427734375
+        ]
+      }
+    },
+    "typedintl-icu-precompiled": {
+      "simple": {
+        "status": "ok",
+        "opsPerSec": 39734970.848733544,
+        "median": 25.166748046875,
+        "p75": 25.726318359375,
+        "rme": 0.19934539114252245,
+        "spread": 12.773202176886587,
+        "rounds": [
+          28.38134765625,
+          26.560302734375,
+          25.166748046875,
+          25.909423828125,
+          25.726318359375
+        ]
+      },
+      "nested": {
+        "status": "ok",
+        "opsPerSec": 12522815.309875475,
+        "median": 79.854248046875,
+        "p75": 85.866455078125,
+        "rme": 0.5462882097515577,
+        "spread": 3.439493951076638,
+        "rounds": [
+          82.600830078125,
+          79.854248046875,
+          81.990478515625,
+          82.255126953125,
+          80.424072265625
+        ]
+      },
+      "interpolation": {
+        "status": "ok",
+        "opsPerSec": 7451228.652302677,
+        "median": 134.2060546875,
+        "p75": 144.54150390625,
+        "rme": 0.7841230874020232,
+        "spread": 12.96906721386627,
+        "rounds": [
+          134.552001953125,
+          136.1083984375,
+          143.83935546875,
+          134.2060546875,
+          151.611328125
+        ]
+      },
+      "plural": {
+        "status": "ok",
+        "opsPerSec": 2070037.6205079274,
+        "median": 483.0830078125,
+        "p75": 496.052978515625,
+        "rme": 0.5781587936737254,
+        "spread": 5.01170460724877,
+        "rounds": [
+          492.24853515625,
+          486.338134765625,
+          507.293701171875,
+          483.0830078125,
+          490.010498046875
+        ]
+      },
+      "select": {
+        "status": "ok",
+        "opsPerSec": 9780511.566601777,
+        "median": 102.24414062499272,
+        "p75": 105.712890625,
+        "rme": 0.38897076329524816,
+        "spread": 10.894429693029725,
+        "rounds": [
+          103.861328125,
+          106.475830078125,
+          102.24414062499272,
+          113.383056640625,
+          109.6904296875
+        ]
+      },
+      "numberDate": {
+        "status": "ok",
+        "opsPerSec": 1322766.2737228412,
+        "median": 755.991455078125,
+        "p75": 771.311279296875,
+        "rme": 0.844235079985153,
+        "spread": 7.478796502290781,
+        "rounds": [
+          812.530517578125,
+          759.958740234375,
+          762.56298828125,
+          777.9541015625,
+          755.991455078125
+        ]
+      },
+      "rich": {
+        "status": "ok",
+        "opsPerSec": 8547418.767176744,
+        "median": 116.994384765625,
+        "p75": 121.0224609375,
+        "rme": 0.39405253809653856,
+        "spread": 9.346861181655603,
+        "rounds": [
+          116.994384765625,
+          127.9296875,
+          119.771240234375,
+          123.606201171875,
+          124.6845703125
+        ]
+      },
+      "missing": {
+        "status": "ok",
+        "opsPerSec": 18551396.78973876,
+        "median": 53.904296875,
+        "p75": 56.345458984375,
+        "rme": 0.39868670057681876,
+        "spread": 5.642414580238415,
+        "rounds": [
+          54.301025390625,
+          54.5146484375,
+          53.904296875,
+          54.351806640625,
+          56.94580078125
+        ]
+      },
+      "switchLocale": {
+        "status": "ok",
+        "opsPerSec": 11024325.648244344,
+        "median": 90.70849609375,
+        "p75": 94.5537109375,
+        "rme": 0.41356034407889336,
+        "spread": 6.19041723412158,
+        "rounds": [
+          90.70849609375,
+          92.000244140625,
+          96.32373046875,
+          90.718505859375,
+          92.85498046873545
+        ]
+      },
+      "coldStart": {
+        "status": "ok",
+        "opsPerSec": 776621.7145024056,
+        "median": 1287.628173828125,
+        "p75": 1438.4560546875,
+        "rme": 2.7868761797227517,
+        "spread": 7.354300476382339,
+        "rounds": [
+          1382.32421875,
+          1287.628173828125,
+          1347.7783203125,
+          1304.67724609375,
+          1310.282470703125
+        ]
+      }
+    },
+    "i18next": {
+      "rich": {
+        "status": "na",
+        "reason": "no rich text in core (react-i18next `<Trans>` renders it)"
+      },
+      "simple": {
+        "status": "ok",
+        "opsPerSec": 1687535.6376544572,
+        "median": 592.580078125,
+        "p75": 606.669189453125,
+        "rme": 0.9911712233450859,
+        "spread": 4.212700353657371,
+        "rounds": [
+          592.580078125,
+          592.631103515625,
+          617.543701171875,
+          616.465087890625,
+          597.086669921875
+        ]
+      },
+      "nested": {
+        "status": "ok",
+        "opsPerSec": 1591838.717512752,
+        "median": 628.204345703125,
+        "p75": 640.51318359375,
+        "rme": 0.7502179932290117,
+        "spread": 4.268506193830459,
+        "rounds": [
+          630.2490234375,
+          655.019287109375,
+          628.204345703125,
+          633.229736328125,
+          639.9130859375
+        ]
+      },
+      "interpolation": {
+        "status": "ok",
+        "opsPerSec": 1047001.3100297153,
+        "median": 955.108642578125,
+        "p75": 969.635009765625,
+        "rme": 0.9719691293972469,
+        "spread": 8.28940793047257,
+        "rounds": [
+          1034.281494140625,
+          982.920166015625,
+          980.77392578125,
+          965.596435546875,
+          955.108642578125
+        ]
+      },
+      "plural": {
+        "status": "ok",
+        "opsPerSec": 632334.6223429325,
+        "median": 1581.441162109375,
+        "p75": 1610.432861328125,
+        "rme": 0.7609894101612523,
+        "spread": 7.512447158145252,
+        "rounds": [
+          1700.24609375,
+          1581.441162109375,
+          1588.470458984375,
+          1640.390869140625,
+          1644.012451171875
+        ]
+      },
+      "select": {
+        "status": "ok",
+        "opsPerSec": 1553869.4992412745,
+        "median": 643.5546875,
+        "p75": 655.130859375,
+        "rme": 1.0238694777960795,
+        "spread": 8.956107738998483,
+        "rounds": [
+          667.10400390625,
+          701.192138671875,
+          658.43701171875,
+          667.958740234375,
+          643.5546875
+        ]
+      },
+      "numberDate": {
+        "status": "ok",
+        "opsPerSec": 188423.63115706187,
+        "median": 5307.18994140625,
+        "p75": 5521.982666015625,
+        "rme": 2.801728489502259,
+        "spread": 5.204347176060631,
+        "rounds": [
+          5383.7890625,
+          5318.562744140625,
+          5490.803955078125,
+          5583.39453125,
+          5307.18994140625
+        ]
+      },
+      "missing": {
+        "status": "ok",
+        "opsPerSec": 1439086.5173473868,
+        "median": 694.88525390625,
+        "p75": 703.643798828125,
+        "rme": 0.7125004646244844,
+        "spread": 8.40723759332455,
+        "rounds": [
+          741.44482421875,
+          721.527099609375,
+          753.305908203125,
+          719.6552734375,
+          694.88525390625
+        ]
+      },
+      "switchLocale": {
+        "status": "ok",
+        "opsPerSec": 450617.45372535,
+        "median": 2219.17724609375,
+        "p75": 2249.369140625,
+        "rme": 1.7886343824766677,
+        "spread": 4.325839544541929,
+        "rounds": [
+          2234.761474609375,
+          2315.17529296875,
+          2219.17724609375,
+          2255.839111328125,
+          2288.543701171875
+        ]
+      },
+      "coldStart": {
+        "status": "ok",
+        "opsPerSec": 66351.10151899961,
+        "median": 15071.33984375,
+        "p75": 15698.018310546875,
+        "rme": 1.8771960118348685,
+        "spread": 4.2487286377315385,
+        "rounds": [
+          15103.13916015625,
+          15150.177001953125,
+          15143.0458984375,
+          15071.33984375,
+          15711.68017578125
+        ]
+      }
+    },
+    "i18next-icu": {
+      "rich": {
+        "status": "na",
+        "reason": "i18next-icu parses with `ignoreTag: true`; react-i18next `<Trans>` renders tags"
+      },
+      "simple": {
+        "status": "ok",
+        "opsPerSec": 2024132.4423065423,
+        "median": 494.038818359375,
+        "p75": 507.68017578125,
+        "rme": 0.7074738435938571,
+        "spread": 2.2855993552031224,
+        "rounds": [
+          496.2666015625,
+          505.0556640625,
+          494.038818359375,
+          505.33056640625,
+          502.62451171875
+        ]
+      },
+      "nested": {
+        "status": "ok",
+        "opsPerSec": 1860198.118366005,
+        "median": 537.5771484375,
+        "p75": 550.7099609375,
+        "rme": 0.9063519406056809,
+        "spread": 6.776325709064287,
+        "rounds": [
+          549.93701171875,
+          574.005126953125,
+          537.5771484375,
+          557.637451171875,
+          557.230712890625
+        ]
+      },
+      "interpolation": {
+        "status": "ok",
+        "opsPerSec": 1509582.4950347045,
+        "median": 662.434814453125,
+        "p75": 687.0830078125,
+        "rme": 1.2938111611614833,
+        "spread": 4.778882650968384,
+        "rounds": [
+          663.65576171875,
+          694.091796875,
+          671.56982421875,
+          662.434814453125,
+          667.48046875
+        ]
+      },
+      "plural": {
+        "status": "ok",
+        "opsPerSec": 477816.249088782,
+        "median": 2092.8547363281323,
+        "p75": 2116.312744140625,
+        "rme": 0.6604654983590341,
+        "spread": 7.433308995345815,
+        "rounds": [
+          2248.4230957031323,
+          2112.294677734375,
+          2150.532958984375,
+          2092.8547363281323,
+          2137.908935546875
+        ]
+      },
+      "select": {
+        "status": "ok",
+        "opsPerSec": 1812589.888261976,
+        "median": 551.69677734375,
+        "p75": 562.154052734375,
+        "rme": 0.4766330528895103,
+        "spread": 3.897953313419626,
+        "rounds": [
+          556.437255859375,
+          573.20166015625,
+          551.828857421875,
+          551.69677734375,
+          566.24365234375
+        ]
+      },
+      "numberDate": {
+        "status": "ok",
+        "opsPerSec": 422896.5439771107,
+        "median": 2364.64453125,
+        "p75": 2393.91064453125,
+        "rme": 1.2851209613289662,
+        "spread": 13.092044836945298,
+        "rounds": [
+          2450.67333984375,
+          2674.224853515625,
+          2452.20947265625,
+          2642.903564453125,
+          2364.64453125
+        ]
+      },
+      "missing": {
+        "status": "ok",
+        "opsPerSec": 1613260.2429815696,
+        "median": 619.86279296875,
+        "p75": 632.62939453125,
+        "rme": 1.1414793332630133,
+        "spread": 9.478967355899547,
+        "rounds": [
+          634.71484375,
+          678.619384765625,
+          628.855224609375,
+          634.653564453125,
+          619.86279296875
+        ]
+      },
+      "switchLocale": {
+        "status": "ok",
+        "opsPerSec": 492228.82920320577,
+        "median": 2031.575439453125,
+        "p75": 2046.20361328125,
+        "rme": 1.3543121957887518,
+        "spread": 6.040702853737496,
+        "rounds": [
+          2154.296875,
+          2047.332763671875,
+          2080.556396484375,
+          2047.068115234375,
+          2031.575439453125
+        ]
+      },
+      "coldStart": {
+        "status": "ok",
+        "opsPerSec": 62978.88883375844,
+        "median": 15878.336669921875,
+        "p75": 18061.93017578125,
+        "rme": 6.506476021348756,
+        "spread": 5.8060585106781275,
+        "rounds": [
+          16258.799072265625,
+          16800.2421875,
+          16373.281005859375,
+          15976.4609375,
+          15878.336669921875
+        ]
+      }
+    },
+    "formatjs": {
+      "simple": {
+        "status": "ok",
+        "opsPerSec": 219198.6086025814,
+        "median": 4562.072753906265,
+        "p75": 4594.390869140625,
+        "rme": 0.4771668002033508,
+        "spread": 1.8172934644454575,
+        "rounds": [
+          4644.97900390625,
+          4580.434082031265,
+          4622.18212890625,
+          4633.717773437485,
+          4562.072753906265
+        ]
+      },
+      "nested": {
+        "status": "ok",
+        "opsPerSec": 218258.35586875724,
+        "median": 4581.72607421875,
+        "p75": 4623.830322265625,
+        "rme": 1.1249068233293489,
+        "spread": 4.493766901567932,
+        "rounds": [
+          4787.6181640625,
+          4581.72607421875,
+          4728.291748046875,
+          4655.72119140625,
+          4720.601318359375
+        ]
+      },
+      "interpolation": {
+        "status": "ok",
+        "opsPerSec": 207901.1892749989,
+        "median": 4809.977294921875,
+        "p75": 4830.820800781235,
+        "rme": 0.2806391302328204,
+        "spread": 4.941627528269562,
+        "rounds": [
+          4971.710205078125,
+          4818.41015625,
+          4809.977294921875,
+          5047.66845703125,
+          4877.7568359375
+        ]
+      },
+      "plural": {
+        "status": "ok",
+        "opsPerSec": 166277.34655454746,
+        "median": 6014.04833984375,
+        "p75": 6150.87890625,
+        "rme": 0.9436975489964359,
+        "spread": 3.519591295478578,
+        "rounds": [
+          6225.718261718765,
+          6019.7041015625,
+          6014.04833984375,
+          6068.756103515625,
+          6139.70947265625
+        ]
+      },
+      "select": {
+        "status": "ok",
+        "opsPerSec": 207377.09590856533,
+        "median": 4822.13330078125,
+        "p75": 4859.01904296875,
+        "rme": 0.6954805235571381,
+        "spread": 5.279149518987408,
+        "rounds": [
+          4968.20068359375,
+          5035.349365234375,
+          4822.13330078125,
+          5076.700927734375,
+          4866.506103515625
+        ]
+      },
+      "numberDate": {
+        "status": "ok",
+        "opsPerSec": 148541.01786499485,
+        "median": 6732.147216796875,
+        "p75": 6767.34423828125,
+        "rme": 0.5076753259669602,
+        "spread": 3.6458297635075407,
+        "rounds": [
+          6977.58984375,
+          6732.147216796875,
+          6746.185302734375,
+          6914.5,
+          6778.625488281235
+        ]
+      },
+      "rich": {
+        "status": "ok",
+        "opsPerSec": 208098.7924630641,
+        "median": 4805.409912109375,
+        "p75": 4842.437744140625,
+        "rme": 0.6427975511626229,
+        "spread": 3.3840592768597446,
+        "rounds": [
+          4968.02783203125,
+          4948.35400390625,
+          4805.409912109375,
+          4817.49462890625,
+          4893.5751953125
+        ]
+      },
+      "missing": {
+        "status": "ok",
+        "opsPerSec": 100656.13250436193,
+        "median": 9934.814453125,
+        "p75": 10122.49755859375,
+        "rme": 1.262222453541032,
+        "spread": 4.24878480328312,
+        "rounds": [
+          10083.791015625,
+          9965.586181640625,
+          9934.814453125,
+          10337.931396484375,
+          10356.92333984375
+        ]
+      },
+      "switchLocale": {
+        "status": "ok",
+        "opsPerSec": 86524.0923124189,
+        "median": 11557.474609375,
+        "p75": 11717.90576171875,
+        "rme": 1.0671320991950397,
+        "spread": 7.988410756905237,
+        "rounds": [
+          11777.679443359375,
+          11557.474609375,
+          12480.733154296904,
+          11599.334716796875,
+          11916.697265625
+        ]
+      },
+      "coldStart": {
+        "status": "ok",
+        "opsPerSec": 90424.83157712816,
+        "median": 11058.909179687515,
+        "p75": 11673.797607421875,
+        "rme": 2.7444526570256498,
+        "spread": 12.529353851881329,
+        "rounds": [
+          11333.719970703125,
+          11425.994873046875,
+          11292.724609375,
+          11058.909179687515,
+          12444.51904296875
+        ]
+      }
+    },
+    "formatjs-precompiled": {
+      "simple": {
+        "status": "ok",
+        "opsPerSec": 86993458.49970266,
+        "median": 11.4951171875,
+        "p75": 11.983154296875,
+        "rme": 0.2154659661733743,
+        "spread": 2.389346699515759,
+        "rounds": [
+          11.6171875,
+          11.677978515625,
+          11.769775390625,
+          11.5458984375,
+          11.4951171875
+        ]
+      },
+      "nested": {
+        "status": "ok",
+        "opsPerSec": 83663548.34756322,
+        "median": 11.95263671875,
+        "p75": 12.400390625,
+        "rme": 0.2209672512271489,
+        "spread": 2.2978879856203274,
+        "rounds": [
+          11.95263671875,
+          12.00341796875,
+          12.105224609375,
+          12.02392578125,
+          12.227294921875
+        ]
+      },
+      "interpolation": {
+        "status": "ok",
+        "opsPerSec": 193981.8733979387,
+        "median": 5155.120849609375,
+        "p75": 5206.268310546875,
+        "rme": 0.6748178618370873,
+        "spread": 6.181708825914766,
+        "rounds": [
+          5211.018798828125,
+          5186.11669921875,
+          5473.79541015625,
+          5156.219482421875,
+          5155.120849609375
+        ]
+      },
+      "plural": {
+        "status": "ok",
+        "opsPerSec": 153340.5229173888,
+        "median": 6521.433349609375,
+        "p75": 6554.13818359375,
+        "rme": 0.44997539507479134,
+        "spread": 2.4078018579884817,
+        "rounds": [
+          6575.531005859375,
+          6521.433349609375,
+          6678.45654296875,
+          6654.327392578125,
+          6582.550048828125
+        ]
+      },
+      "select": {
+        "status": "ok",
+        "opsPerSec": 191828.7778291642,
+        "median": 5212.982177734375,
+        "p75": 5234.3037109375,
+        "rme": 0.3513174908670597,
+        "spread": 4.782254901386569,
+        "rounds": [
+          5313.120361328125,
+          5462.280273437485,
+          5298.604248046875,
+          5361.297607421875,
+          5212.982177734375
+        ]
+      },
+      "numberDate": {
+        "status": "ok",
+        "opsPerSec": 136809.41930179833,
+        "median": 7309.438232421875,
+        "p75": 7580.240966796875,
+        "rme": 1.7059627418559296,
+        "spread": 2.526902707226607,
+        "rounds": [
+          7494.140625,
+          7494.110107421875,
+          7320.1396484375,
+          7328.338623046875,
+          7309.438232421875
+        ]
+      },
+      "rich": {
+        "status": "ok",
+        "opsPerSec": 194768.60837876864,
+        "median": 5134.297607421875,
+        "p75": 5180.206298828125,
+        "rme": 0.6276512734473118,
+        "spread": 3.27725287627267,
+        "rounds": [
+          5302.561523437507,
+          5176.71728515625,
+          5171.783447265625,
+          5251.760009765625,
+          5134.297607421875
+        ]
+      },
+      "missing": {
+        "status": "ok",
+        "opsPerSec": 101261.02360111146,
+        "median": 9875.468017578125,
+        "p75": 10001.546142578125,
+        "rme": 1.0710498881569872,
+        "spread": 3.485584407997673,
+        "rounds": [
+          10065.724609375,
+          10219.685791015625,
+          10165.242431640625,
+          9875.468017578125,
+          10020.5078125
+        ]
+      },
+      "switchLocale": {
+        "status": "ok",
+        "opsPerSec": 466931.42833822186,
+        "median": 2141.6420898437573,
+        "p75": 2166.27001953125,
+        "rme": 1.2903015423143416,
+        "spread": 5.973917958232533,
+        "rounds": [
+          2269.58203125,
+          2258.595703125,
+          2196.268798828125,
+          2141.6420898437573,
+          2220.428466796875
+        ]
+      },
+      "coldStart": {
+        "status": "ok",
+        "opsPerSec": 99130.05151229234,
+        "median": 10087.75830078125,
+        "p75": 10654.947998046875,
+        "rme": 2.5809499580407955,
+        "spread": 2.4090756466360235,
+        "rounds": [
+          10109.334228515625,
+          10087.75830078125,
+          10330.780029296875,
+          10257.94482421875,
+          10225.260498046875
+        ]
+      }
+    },
+    "use-intl": {
+      "simple": {
+        "status": "ok",
+        "opsPerSec": 11116599.449598055,
+        "median": 89.95556640625,
+        "p75": 93.251708984375,
+        "rme": 0.612754060631267,
+        "spread": 2.9628885788882315,
+        "rounds": [
+          91.583251953125,
+          90.8203125,
+          89.95556640625,
+          90.922119140625,
+          92.620849609375
+        ]
+      },
+      "nested": {
+        "status": "ok",
+        "opsPerSec": 9516352.746290226,
+        "median": 105.082275390625,
+        "p75": 108.123779296875,
+        "rme": 0.54695584644566,
+        "spread": 11.732575618528077,
+        "rounds": [
+          107.48291015625,
+          107.656005859375,
+          105.082275390625,
+          117.4111328125,
+          109.303955078125
+        ]
+      },
+      "interpolation": {
+        "status": "ok",
+        "opsPerSec": 312518.6692900127,
+        "median": 3199.808837890625,
+        "p75": 3250.579833984375,
+        "rme": 0.8230623826154004,
+        "spread": 2.525480457397319,
+        "rounds": [
+          3280.619384765625,
+          3199.808837890625,
+          3206.35986328125,
+          3280.354736328125,
+          3244.1201171875
+        ]
+      },
+      "plural": {
+        "status": "ok",
+        "opsPerSec": 231957.38507915998,
+        "median": 4311.13671875,
+        "p75": 4336.48681640625,
+        "rme": 0.5188108730691738,
+        "spread": 8.145085040469883,
+        "rounds": [
+          4372.90454101561,
+          4662.28247070311,
+          4350.138427734375,
+          4446.441650390625,
+          4311.13671875
+        ]
+      },
+      "select": {
+        "status": "ok",
+        "opsPerSec": 314757.12983301276,
+        "median": 3177.052734375,
+        "p75": 3222.5546875,
+        "rme": 1.1608246285890385,
+        "spread": 6.166173629131264,
+        "rounds": [
+          3372.955322265625,
+          3177.052734375,
+          3221.445556640625,
+          3222.930908203125,
+          3207.600830078125
+        ]
+      },
+      "numberDate": {
+        "status": "ok",
+        "opsPerSec": 197745.43172327225,
+        "median": 5057.0068359375,
+        "p75": 5122.79248046875,
+        "rme": 1.0611554801828875,
+        "spread": 5.0826369276075996,
+        "rounds": [
+          5220.6318359375,
+          5314.0361328125,
+          5279.937744140625,
+          5057.0068359375,
+          5102.6103515625
+        ]
+      },
+      "rich": {
+        "status": "ok",
+        "opsPerSec": 309684.24832956877,
+        "median": 3229.095458984375,
+        "p75": 3276.90625,
+        "rme": 1.0757246544816854,
+        "spread": 7.682566084811598,
+        "rounds": [
+          3360.738037109375,
+          3404.683349609375,
+          3477.1728515625,
+          3249.918701171875,
+          3229.095458984375
+        ]
+      },
+      "missing": {
+        "status": "ok",
+        "opsPerSec": 10921443.464998586,
+        "median": 91.56298828125,
+        "p75": 94.167236328125,
+        "rme": 0.6477546667320606,
+        "spread": 8.487849360871582,
+        "rounds": [
+          92.010498046875,
+          91.654541015625,
+          91.56298828125,
+          94.90966796875,
+          99.334716796875
+        ]
+      },
+      "switchLocale": {
+        "status": "ok",
+        "opsPerSec": 1096335.386553243,
+        "median": 912.129638671875,
+        "p75": 1019.022705078125,
+        "rme": 7.203019494755342,
+        "spread": 10.626102257364197,
+        "rounds": [
+          999.918701171875,
+          924.957275390625,
+          972.615478515625,
+          1009.053466796875,
+          912.129638671875
+        ]
+      },
+      "coldStart": {
+        "status": "ok",
+        "opsPerSec": 120020.51131785217,
+        "median": 8331.9091796875,
+        "p75": 8745.320556640625,
+        "rme": 2.186892635974906,
+        "spread": 6.457888799355358,
+        "rounds": [
+          8762.237548828125,
+          8869.974609375,
+          8331.9091796875,
+          8499.20654296875,
+          8863.63720703125
+        ]
+      }
+    },
+    "lingui": {
+      "rich": {
+        "status": "na",
+        "reason": "core leaves `<0>…</0>` tags to the React `<Trans>` component"
+      },
+      "simple": {
+        "status": "ok",
+        "opsPerSec": 17981316.28854158,
+        "median": 55.613281250007276,
+        "p75": 56.925537109375,
+        "rme": 0.5277267867547071,
+        "spread": 4.682780782454521,
+        "rounds": [
+          56.477783203125,
+          55.613281250007276,
+          58.217529296875,
+          56.884765625,
+          56.620361328125
+        ]
+      },
+      "nested": {
+        "status": "ok",
+        "opsPerSec": 17249366.203707602,
+        "median": 57.97314453125,
+        "p75": 60.2314453125,
+        "rme": 0.5348436273701354,
+        "spread": 2.8602952943257334,
+        "rounds": [
+          58.26806640625,
+          57.97314453125,
+          58.0341796875,
+          59.285400390625,
+          59.63134765625
+        ]
+      },
+      "interpolation": {
+        "status": "ok",
+        "opsPerSec": 7289332.76622704,
+        "median": 137.186767578125,
+        "p75": 140.604736328125,
+        "rme": 0.5322008132958583,
+        "spread": 4.130147334926688,
+        "rounds": [
+          142.852783203125,
+          142.405029296875,
+          137.186767578125,
+          140.5537109375,
+          141.947509765625
+        ]
+      },
+      "plural": {
+        "status": "ok",
+        "opsPerSec": 686955.3287842668,
+        "median": 1455.69873046875,
+        "p75": 1516.815185546875,
+        "rme": 1.579275715807956,
+        "spread": 6.570871953606365,
+        "rounds": [
+          1521.89111328125,
+          1507.120849609375,
+          1455.69873046875,
+          1551.350830078125,
+          1527.933837890625
+        ]
+      },
+      "select": {
+        "status": "ok",
+        "opsPerSec": 4288443.920952755,
+        "median": 233.184814453125,
+        "p75": 243.95751953125,
+        "rme": 1.188235676567912,
+        "spread": 5.8980761680408325,
+        "rounds": [
+          236.907958984375,
+          238.6474609375,
+          244.0185546875,
+          246.938232421875,
+          233.184814453125
+        ]
+      },
+      "numberDate": {
+        "status": "ok",
+        "opsPerSec": 765208.1381081125,
+        "median": 1306.833984375,
+        "p75": 1370.808837890625,
+        "rme": 1.842533651866108,
+        "spread": 7.990372127294126,
+        "rounds": [
+          1377.838134765625,
+          1411.2548828125073,
+          1351.50146484375,
+          1306.833984375,
+          1390.56396484375
+        ]
+      },
+      "missing": {
+        "status": "ok",
+        "opsPerSec": 16864642.305712815,
+        "median": 59.295654296875,
+        "p75": 61.91015625,
+        "rme": 0.5948161107391674,
+        "spread": 6.467524446731858,
+        "rounds": [
+          63.130615234375,
+          59.946533203125,
+          59.356689453125,
+          59.295654296875,
+          59.94677734375
+        ]
+      },
+      "switchLocale": {
+        "status": "ok",
+        "opsPerSec": 2299562.993204612,
+        "median": 434.865234375,
+        "p75": 445.098876953125,
+        "rme": 0.5310238624061921,
+        "spread": 4.877307984244401,
+        "rounds": [
+          446.929931640625,
+          456.074951171875,
+          454.5185546875,
+          445.61767578125,
+          434.865234375
+        ]
+      },
+      "coldStart": {
+        "status": "ok",
+        "opsPerSec": 1731466.3143989432,
+        "median": 577.545166015625,
+        "p75": 591.786865234375,
+        "rme": 0.5164190426125403,
+        "spread": 5.659180977542933,
+        "rounds": [
+          580.525634765625,
+          598.907470703125,
+          577.545166015625,
+          607.46240234375,
+          610.2294921875
+        ]
+      }
+    },
+    "paraglide": {
+      "simple": {
+        "status": "ok",
+        "opsPerSec": 71702407.00218819,
+        "median": 13.946533203125,
+        "p75": 14.333251953125,
+        "rme": 0.3829056549331656,
+        "spread": 14.442013129102845,
+        "rounds": [
+          15.960693359375,
+          13.946533203125,
+          15.80810546875,
+          14.516357421875,
+          15.614990234375
+        ]
+      },
+      "nested": {
+        "status": "ok",
+        "opsPerSec": 71545851.52838428,
+        "median": 13.97705078125,
+        "p75": 14.628173828125,
+        "rme": 0.4069995847891799,
+        "spread": 11.863755458515284,
+        "rounds": [
+          13.97705078125,
+          14.109375,
+          15.360595703125,
+          14.0888671875,
+          15.63525390625
+        ]
+      },
+      "interpolation": {
+        "status": "ok",
+        "opsPerSec": 35982219.723456964,
+        "median": 27.79150390625,
+        "p75": 28.99169921875,
+        "rme": 0.36834355599894375,
+        "spread": 11.785582514890102,
+        "rounds": [
+          27.79150390625,
+          27.984619140625,
+          27.862548828125,
+          31.06689453125,
+          28.239013671875
+        ]
+      },
+      "plural": {
+        "status": "ok",
+        "opsPerSec": 2146516.5223078406,
+        "median": 465.87109375,
+        "p75": 477.834228515625,
+        "rme": 0.7104906441673373,
+        "spread": 21.711050367674805,
+        "rounds": [
+          479.4719238281177,
+          535.746337890625,
+          567.0166015625,
+          475.565673828125,
+          465.87109375
+        ]
+      },
+      "select": {
+        "status": "ok",
+        "opsPerSec": 68314486.80743186,
+        "median": 14.63818359375,
+        "p75": 15.889404296875,
+        "rme": 0.4359804925721602,
+        "spread": 12.091797591647486,
+        "rounds": [
+          15.920166015625,
+          15.838623046875,
+          15.869140625,
+          16.408203125,
+          14.63818359375
+        ]
+      },
+      "numberDate": {
+        "status": "ok",
+        "opsPerSec": 46445.35056470958,
+        "median": 21530.680419921875,
+        "p75": 22187.825439453125,
+        "rme": 0.9618503402153231,
+        "spread": 1.4014771140931965,
+        "rounds": [
+          21530.680419921875,
+          21832.427978515625,
+          21561.380859375,
+          21643.30029296875,
+          21535.929443359375
+        ]
+      },
+      "rich": {
+        "status": "ok",
+        "opsPerSec": 19633313.361294188,
+        "median": 50.933837890625,
+        "p75": 54.819580078125,
+        "rme": 0.4213388421239771,
+        "spread": 3.635230677052127,
+        "rounds": [
+          52.510498046875,
+          50.933837890625,
+          52.785400390625,
+          51.50341796875,
+          51.45263671875
+        ]
+      },
+      "missing": {
+        "status": "ok",
+        "opsPerSec": 1404182379.1566677,
+        "median": 0.712158203125,
+        "p75": 0.732421875,
+        "rme": 0.22993043973791658,
+        "spread": 5.6907781967775115,
+        "rounds": [
+          0.732421875,
+          0.722412109375,
+          0.712158203125,
+          0.752685546875,
+          0.742431640625
+        ]
+      },
+      "switchLocale": {
+        "status": "ok",
+        "opsPerSec": 10398155.952030381,
+        "median": 96.1708984375,
+        "p75": 98.42919921875,
+        "rme": 0.5580288098514818,
+        "spread": 6.494785690350227,
+        "rounds": [
+          98.185302734375,
+          99.32470703125,
+          102.4169921875,
+          96.1708984375,
+          100.2197265625
+        ]
+      },
+      "coldStart": {
+        "status": "ok",
+        "opsPerSec": 17451471.615794946,
+        "median": 57.3017578125,
+        "p75": 61.21826171875,
+        "rme": 0.3864728818436153,
+        "spread": 3.816657293317655,
+        "rounds": [
+          59.48876953125,
+          58.16650390625,
+          58.380126953125,
+          57.3017578125,
+          57.952880859375
+        ]
+      }
+    },
+    "typesafe-i18n": {
+      "rich": {
+        "status": "na",
+        "reason": "no rich text support"
+      },
+      "simple": {
+        "status": "ok",
+        "opsPerSec": 17482532.406281076,
+        "median": 57.199951171875,
+        "p75": 60.984375,
+        "rme": 0.4183275122667147,
+        "spread": 4.926352271320708,
+        "rounds": [
+          60.017822265625,
+          58.26806640625,
+          58.60400390625,
+          57.199951171875,
+          58.034423828125
+        ]
+      },
+      "nested": {
+        "status": "ok",
+        "opsPerSec": 2532368.692108234,
+        "median": 394.88720703125,
+        "p75": 401.601318359375,
+        "rme": 0.6254857253354457,
+        "spread": 6.741566087032863,
+        "rounds": [
+          405.476806640625,
+          421.5087890625,
+          411.102294921875,
+          394.88720703125,
+          419.474365234375
+        ]
+      },
+      "interpolation": {
+        "status": "ok",
+        "opsPerSec": 8425816.405245565,
+        "median": 118.682861328125,
+        "p75": 124.114990234375,
+        "rme": 0.5660617176231124,
+        "spread": 6.608382617639497,
+        "rounds": [
+          118.682861328125,
+          125.996826171875,
+          126.52587890625,
+          123.96240234375,
+          122.61962890625
+        ]
+      },
+      "plural": {
+        "status": "ok",
+        "opsPerSec": 3906533.1425846447,
+        "median": 255.9814453125,
+        "p75": 262.39013671875,
+        "rme": 0.52479126828972,
+        "spread": 7.717405817835002,
+        "rounds": [
+          258.60595703125,
+          265.177490234375,
+          275.736572265625,
+          255.9814453125,
+          261.27099609375
+        ]
+      },
+      "select": {
+        "status": "ok",
+        "opsPerSec": 1613206.8709379365,
+        "median": 619.88330078125,
+        "p75": 632.283447265625,
+        "rme": 0.4268297024270738,
+        "spread": 3.1179476353679854,
+        "rounds": [
+          639.2109375,
+          626.190185546875,
+          625.92578125,
+          623.33154296875,
+          619.88330078125
+        ]
+      },
+      "numberDate": {
+        "status": "ok",
+        "opsPerSec": 1177928.111875563,
+        "median": 848.9482421875,
+        "p75": 870.951416015625,
+        "rme": 1.2848595840514905,
+        "spread": 11.464841031469316,
+        "rounds": [
+          946.27880859375,
+          869.099853515625,
+          848.9482421875,
+          849.507568359375,
+          874.9794921875
+        ]
+      },
+      "missing": {
+        "status": "ok",
+        "opsPerSec": 17482532.4062833,
+        "median": 57.199951171867724,
+        "p75": 61.16748046875,
+        "rme": 0.46245262777619767,
+        "spread": 7.273860284873073,
+        "rounds": [
+          59.539794921875,
+          61.360595703125,
+          57.199951171867724,
+          58.491943359375,
+          57.55615234375
+        ]
+      },
+      "switchLocale": {
+        "status": "ok",
+        "opsPerSec": 214618.33827769413,
+        "median": 4659.43408203125,
+        "p75": 4754.302978515625,
+        "rme": 1.039294895600176,
+        "spread": 7.4729099364832425,
+        "rounds": [
+          4891.204833984375,
+          5007.62939453125,
+          4659.43408203125,
+          4702.311279296875,
+          4927.825927734375
+        ]
+      },
+      "coldStart": {
+        "status": "ok",
+        "opsPerSec": 32020.59674853667,
+        "median": 31229.89892578125,
+        "p75": 32502.756591796875,
+        "rme": 1.4469914739106444,
+        "spread": 4.136287164589135,
+        "rounds": [
+          31960.5205078125,
+          31880.361083984375,
+          31287.04833984375,
+          31229.89892578125,
+          32521.6572265625
+        ]
+      }
+    },
+    "rosetta": {
+      "rich": {
+        "status": "na",
+        "reason": "no rich text support"
+      },
+      "missing": {
+        "status": "na",
+        "reason": "no fallback locale"
+      },
+      "simple": {
+        "status": "ok",
+        "opsPerSec": 17607737.775389574,
+        "median": 56.793212890625,
+        "p75": 60.953857421875,
+        "rme": 0.5699391518086843,
+        "spread": 9.4211714132187,
+        "rounds": [
+          57.373046875,
+          56.793212890625,
+          57.72900390625,
+          57.993408203125,
+          62.143798828125
+        ]
+      },
+      "nested": {
+        "status": "ok",
+        "opsPerSec": 13054980.079681275,
+        "median": 76.59912109375,
+        "p75": 80.03759765625,
+        "rme": 0.41968446195867176,
+        "spread": 3.5059760956175303,
+        "rounds": [
+          78.684326171875,
+          78.704833984375,
+          76.59912109375,
+          78.81689453125,
+          79.28466796875
+        ]
+      },
+      "interpolation": {
+        "status": "ok",
+        "opsPerSec": 3097457.226580962,
+        "median": 322.845458984375,
+        "p75": 333.404541015625,
+        "rme": 0.5443374932408526,
+        "spread": 5.038283391624917,
+        "rounds": [
+          322.845458984375,
+          328.57275390625,
+          339.111328125,
+          328.409912109375,
+          327.219482421875
+        ]
+      },
+      "plural": {
+        "status": "ok",
+        "opsPerSec": 6447855.175127902,
+        "median": 155.09033203125,
+        "p75": 162.384033203125,
+        "rme": 0.6414850718465049,
+        "spread": 18.4245572609209,
+        "rounds": [
+          164.957763671875,
+          159.627197265625,
+          160.7158203125,
+          155.09033203125,
+          183.6650390625
+        ]
+      },
+      "select": {
+        "status": "ok",
+        "opsPerSec": 51468278.40116608,
+        "median": 19.429443359375,
+        "p75": 20.100830078125,
+        "rme": 0.28626394455380644,
+        "spread": 4.032268197981981,
+        "rounds": [
+          19.429443359375,
+          19.439697265625,
+          20.212890625,
+          19.622802734375,
+          19.561767578125
+        ]
+      },
+      "numberDate": {
+        "status": "ok",
+        "opsPerSec": 1511346.5374445699,
+        "median": 661.66162109375,
+        "p75": 673.736572265625,
+        "rme": 0.5164914510968763,
+        "spread": 8.1283950872382,
+        "rounds": [
+          704.69140625,
+          680.155517578125,
+          661.66162109375,
+          715.444091796875,
+          678.955078125
+        ]
+      },
+      "switchLocale": {
+        "status": "ok",
+        "opsPerSec": 8022186.359149523,
+        "median": 124.654296875,
+        "p75": 128.733154296875,
+        "rme": 0.43426735777625053,
+        "spread": 8.470496529464299,
+        "rounds": [
+          124.847412109375,
+          132.883544921875,
+          135.213134765625,
+          124.654296875,
+          131.35791015625
+        ]
+      },
+      "coldStart": {
+        "status": "ok",
+        "opsPerSec": 2917553.4718601396,
+        "median": 342.7529296875,
+        "p75": 353.474853515625,
+        "rme": 0.6756785352565272,
+        "spread": 7.188321808427285,
+        "rounds": [
+          359.1103515625,
+          348.124267578125,
+          342.7529296875,
+          359.31396484375,
+          367.39111328125
+        ]
+      }
+    }
+  },
+  "sizes": {
+    "typedintl-simple": {
+      "runtime": {
+        "minified": 6848,
+        "gzip": 3067,
+        "brotli": 2831
+      },
+      "full": {
+        "minified": 37404,
+        "gzip": 6564,
+        "brotli": 4475
+      }
+    },
+    "typedintl-icu": {
+      "runtime": {
+        "minified": 42006,
+        "gzip": 13657,
+        "brotli": 12225
+      },
+      "full": {
+        "minified": 72680,
+        "gzip": 17302,
+        "brotli": 13868
+      }
+    },
+    "typedintl-icu-precompiled": {
+      "runtime": {
+        "minified": 15102,
+        "gzip": 6240,
+        "brotli": 5725
+      },
+      "full": {
+        "minified": 51715,
+        "gzip": 10295,
+        "brotli": 7542
+      }
+    },
+    "i18next": {
+      "runtime": {
+        "minified": 51250,
+        "gzip": 16568,
+        "brotli": 15028
+      },
+      "full": {
+        "minified": 82751,
+        "gzip": 20396,
+        "brotli": 16701
+      }
+    },
+    "i18next-icu": {
+      "runtime": {
+        "minified": 93707,
+        "gzip": 29432,
+        "brotli": 26150
+      },
+      "full": {
+        "minified": 124399,
+        "gzip": 32974,
+        "brotli": 27721
+      }
+    },
+    "formatjs": {
+      "runtime": {
+        "minified": 46317,
+        "gzip": 13440,
+        "brotli": 11992
+      },
+      "full": {
+        "minified": 77021,
+        "gzip": 17067,
+        "brotli": 13611
+      }
+    },
+    "formatjs-precompiled": {
+      "runtime": {
+        "minified": 20049,
+        "gzip": 6099,
+        "brotli": 5489
+      },
+      "full": {
+        "minified": 67670,
+        "gzip": 9894,
+        "brotli": 7264
+      }
+    },
+    "use-intl": {
+      "runtime": {
+        "minified": 47052,
+        "gzip": 14812,
+        "brotli": 13204
+      },
+      "full": {
+        "minified": 77753,
+        "gzip": 18482,
+        "brotli": 14773
+      }
+    },
+    "lingui": {
+      "runtime": {
+        "minified": 6185,
+        "gzip": 2566,
+        "brotli": 2311
+      },
+      "full": {
+        "minified": 40150,
+        "gzip": 6146,
+        "brotli": 3991
+      }
+    },
+    "paraglide": {
+      "runtime": {
+        "minified": 11990,
+        "gzip": 4577,
+        "brotli": 4110
+      },
+      "full": {
+        "minified": 55290,
+        "gzip": 8625,
+        "brotli": 6101
+      }
+    },
+    "typesafe-i18n": {
+      "runtime": {
+        "minified": 2414,
+        "gzip": 1283,
+        "brotli": 1181
+      },
+      "full": {
+        "minified": 32154,
+        "gzip": 4597,
+        "brotli": 2784
+      }
+    },
+    "rosetta": {
+      "runtime": {
+        "minified": 1733,
+        "gzip": 852,
+        "brotli": 774
+      },
+      "full": {
+        "minified": 34076,
+        "gzip": 4191,
+        "brotli": 2398
+      }
+    }
+  },
+  "memory": {
+    "typedintl-simple": {
+      "afterLoad": 2445560,
+      "afterFormat": 2515696,
+      "runs": [
+        {
+          "afterLoad": 2445560,
+          "afterFormat": 2515696
+        },
+        {
+          "afterLoad": 2445560,
+          "afterFormat": 2515784
+        },
+        {
+          "afterLoad": 2445560,
+          "afterFormat": 2515664
+        }
+      ]
+    },
+    "typedintl-icu": {
+      "afterLoad": 2251232,
+      "afterFormat": 7868040,
+      "runs": [
+        {
+          "afterLoad": 2251232,
+          "afterFormat": 7866672
+        },
+        {
+          "afterLoad": 2251232,
+          "afterFormat": 7989496
+        },
+        {
+          "afterLoad": 2251232,
+          "afterFormat": 7868040
+        }
+      ]
+    },
+    "typedintl-icu-precompiled": {
+      "afterLoad": 3979416,
+      "afterFormat": 6403392,
+      "runs": [
+        {
+          "afterLoad": 3979416,
+          "afterFormat": 6403392
+        },
+        {
+          "afterLoad": 3979416,
+          "afterFormat": 6403392
+        },
+        {
+          "afterLoad": 3979416,
+          "afterFormat": 6403392
+        }
+      ]
+    },
+    "i18next": {
+      "afterLoad": 2814552,
+      "afterFormat": 3019032,
+      "runs": [
+        {
+          "afterLoad": 2814552,
+          "afterFormat": 3019032
+        },
+        {
+          "afterLoad": 2814552,
+          "afterFormat": 3019112
+        },
+        {
+          "afterLoad": 2814552,
+          "afterFormat": 3019032
+        }
+      ]
+    },
+    "i18next-icu": {
+      "afterLoad": 2305312,
+      "afterFormat": 33042080,
+      "runs": [
+        {
+          "afterLoad": 2305312,
+          "afterFormat": 33042080
+        },
+        {
+          "afterLoad": 2305312,
+          "afterFormat": 33042080
+        },
+        {
+          "afterLoad": 2305312,
+          "afterFormat": 33042080
+        }
+      ]
+    },
+    "formatjs": {
+      "afterLoad": 2467064,
+      "afterFormat": 41882808,
+      "runs": [
+        {
+          "afterLoad": 2467064,
+          "afterFormat": 41882808
+        },
+        {
+          "afterLoad": 2467064,
+          "afterFormat": 41884672
+        },
+        {
+          "afterLoad": 2468192,
+          "afterFormat": 41881872
+        }
+      ]
+    },
+    "formatjs-precompiled": {
+      "afterLoad": 7782208,
+      "afterFormat": 16487176,
+      "runs": [
+        {
+          "afterLoad": 7781080,
+          "afterFormat": 16487056
+        },
+        {
+          "afterLoad": 7782208,
+          "afterFormat": 16487176
+        },
+        {
+          "afterLoad": 7782208,
+          "afterFormat": 16487176
+        }
+      ]
+    },
+    "use-intl": {
+      "afterLoad": 2264192,
+      "afterFormat": 20962976,
+      "runs": [
+        {
+          "afterLoad": 2264192,
+          "afterFormat": 20962976
+        },
+        {
+          "afterLoad": 2264192,
+          "afterFormat": 20972584
+        },
+        {
+          "afterLoad": 2264192,
+          "afterFormat": 20962664
+        }
+      ]
+    },
+    "lingui": {
+      "afterLoad": 4147912,
+      "afterFormat": 4218528,
+      "runs": [
+        {
+          "afterLoad": 4147912,
+          "afterFormat": 4218528
+        },
+        {
+          "afterLoad": 4147912,
+          "afterFormat": 4218528
+        },
+        {
+          "afterLoad": 4147912,
+          "afterFormat": 4218528
+        }
+      ]
+    },
+    "paraglide": {
+      "afterLoad": 35468936,
+      "afterFormat": 35481896,
+      "runs": [
+        {
+          "afterLoad": 35468936,
+          "afterFormat": 35481896
+        },
+        {
+          "afterLoad": 35469224,
+          "afterFormat": 35482184
+        },
+        {
+          "afterLoad": 35468800,
+          "afterFormat": 35481760
+        }
+      ]
+    },
+    "typesafe-i18n": {
+      "afterLoad": 2618408,
+      "afterFormat": 4361736,
+      "runs": [
+        {
+          "afterLoad": 2618408,
+          "afterFormat": 4361736
+        },
+        {
+          "afterLoad": 2618408,
+          "afterFormat": 4365656
+        },
+        {
+          "afterLoad": 2618408,
+          "afterFormat": 4361544
+        }
+      ]
+    },
+    "rosetta": {
+      "afterLoad": 2468096,
+      "afterFormat": 2997960,
+      "runs": [
+        {
+          "afterLoad": 2468096,
+          "afterFormat": 2997960
+        },
+        {
+          "afterLoad": 2468096,
+          "afterFormat": 2997960
+        },
+        {
+          "afterLoad": 2468096,
+          "afterFormat": 2997960
+        }
+      ]
+    }
+  },
+  "typecheck": {
+    "typedintl-simple": {
+      "keys10": 68.98187499999767,
+      "keys2000": 241.38170900003752,
+      "delta": 172.39983400003985
+    },
+    "typedintl-icu": {
+      "keys10": 69.14804100000765,
+      "keys2000": 331.29187499999534,
+      "delta": 262.1438339999877
+    },
+    "i18next": {
+      "keys10": 72.2996249999851,
+      "keys2000": 714.4962500000256,
+      "delta": 642.1966250000405
+    },
+    "use-intl": {
+      "keys10": 71.01224999997066,
+      "keys2000": 673.7516250000335,
+      "delta": 602.7393750000629
+    },
+    "formatjs": {
+      "keys10": 71.64741700002924,
+      "keys2000": 306.4774579999503,
+      "delta": 234.83004099992104
+    },
+    "typesafe-i18n": {
+      "keys10": 70.08491599996341,
+      "keys2000": 133.61045899998862,
+      "delta": 63.52554300002521
+    },
+    "paraglide": {
+      "keys10": 70.43708299996797,
+      "keys2000": 157.45041599997785,
+      "delta": 87.01333300000988
+    }
+  }
+}
