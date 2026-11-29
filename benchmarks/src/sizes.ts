@@ -49,9 +49,9 @@ const formatjsSetup = (locales: readonly Locale[]): string =>
 
 const SPECS: Record<AdapterId, Spec> = {
   "typedintl-simple": {
-    imports: `import { createIntl } from "typedintl";`,
+    imports: `import { createIntl } from "typedintl";\nimport { selectPlural } from "typedintl/intl";`,
     setup: (locales) =>
-      `${typedintlSetup("")(locales)}\nconst rules = new Intl.PluralRules("en");\nconst pk = (n) => (n === 0 ? "zero" : rules.select(n));`,
+      `${typedintlSetup("")(locales)}\nconst pk = (n) => (n === 0 ? "zero" : selectPlural(intl.getLocale(), n));`,
     text: `intl.t(KEY)`,
     interp: `intl.t(KEY, P)`,
     plural: `intl.t.match(KEY, pk(3), { count: 3 })`,
