@@ -1,0 +1,11 @@
+{
+  "extends": "../../../../../tsconfig.base.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "jsx": "react-jsx",
+    // src/providers/react/internal.ts reads process.env.NODE_ENV, typed by Next's globals in the
+    // main program; this fixture does not load them.
+    "noPropertyAccessFromIndexSignature": false
+  },
+  "include": ["*.ts", "*.tsx", "../../../src/env.d.ts"]
+}
