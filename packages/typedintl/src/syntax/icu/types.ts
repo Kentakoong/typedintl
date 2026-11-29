@@ -256,9 +256,13 @@ type BuildICUParams<Entries, Tags extends string> = [Entries] extends [never]
  */
 export type ParseICUParams<S extends string> = string extends S
   ? { readonly [key: string]: unknown }
-  : ScanQueue<[StripQuoted<S>]> extends readonly [infer Entries, infer Tags extends string]
-    ? BuildICUParams<Entries, Tags>
-    : { readonly [key: string]: unknown };
+  : S extends `${string}${"{" | "<"}${string}`
+    ? ScanQueue<[StripQuoted<S>]> extends readonly [infer Entries, infer Tags extends string]
+      ? BuildICUParams<Entries, Tags>
+      : { readonly [key: string]: unknown }
+    : // Plain text (no argument or tag can start without `{` or `<`): skip the scan.
+      // oxlint-disable-next-line typescript/no-generated-empty-object-type -- Empty parameter map requires keyof = never for HasRequiredParams.
+      Record<never, never>;
 
 declare module "typedintl" {
   interface SyntaxParamMap<S extends string> {

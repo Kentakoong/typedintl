@@ -92,13 +92,29 @@ type BuildSimpleParams<Placeholders extends string, Tags extends string> = ([Pla
 
 type Prettify<T> = { [K in keyof T]: T[K] };
 
-/** Params of a `simpleSyntax` message: `{name}` placeholders and `<tag>` renderers. */
+/**
+ * Params of a `simpleSyntax` message: `{name}` placeholders and `<tag>` renderers. Messages without
+ * `<` skip the tag scan and messages without `{` the placeholder scan: same result, fewer type
+ * instantiations per `t()` call (most messages are plain text or placeholders only).
+ */
 export type ParseSimpleParams<S extends string> = string extends S
   ? { readonly [key: string]: unknown }
-  : [ExtractPlaceholders<S> | ExtractTags<S>] extends [never]
-    ? // oxlint-disable-next-line typescript/no-generated-empty-object-type -- Empty parameter map requires keyof = never for HasRequiredParams.
-      Record<never, never>
-    : Prettify<BuildSimpleParams<ExtractPlaceholders<S>, ExtractTags<S>>>;
+  : S extends `${string}<${string}`
+    ? ParseMarkupParams<S>
+    : S extends `${string}{${string}`
+      ? PlaceholderParams<ExtractPlaceholders<S>>
+      : // oxlint-disable-next-line typescript/no-generated-empty-object-type -- Empty parameter map requires keyof = never for HasRequiredParams.
+        Record<never, never>;
+
+type PlaceholderParams<K extends string> = [K] extends [never]
+  ? // oxlint-disable-next-line typescript/no-generated-empty-object-type -- Empty parameter map requires keyof = never for HasRequiredParams.
+    Record<never, never>
+  : { readonly [N in K]: string | number };
+
+type ParseMarkupParams<S extends string> = [ExtractPlaceholders<S> | ExtractTags<S>] extends [never]
+  ? // oxlint-disable-next-line typescript/no-generated-empty-object-type -- Empty parameter map requires keyof = never for HasRequiredParams.
+    Record<never, never>
+  : Prettify<BuildSimpleParams<ExtractPlaceholders<S>, ExtractTags<S>>>;
 
 /** Syntax id → params of message `S`. Syntax adapters augment this interface. */
 export interface SyntaxParamMap<S extends string> {

@@ -15,3 +15,4 @@ export {
   type IntlFormattersConfig,
   type PlainDateInput,
 } from "./formatters.js";
+export { selectPlural } from "./plural.js";

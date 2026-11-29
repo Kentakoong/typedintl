@@ -218,6 +218,31 @@ describe("constant-time lookups", () => {
   );
 
   it(
+    "an ICU plural costs about the same as a two-argument interpolation",
+    { timeout: TIMEOUT },
+    () => {
+      // `Intl.PluralRules#select` and `Intl.NumberFormat#format` cost ~100-150 ns a call each, so
+      // calling both for every `{count, plural, … # …}` made it ~3.5x a `{a} {b}` interpolation
+      // (measured 3.54x here); with per-locale memos for small counts it is ~1.1x (1.07x).
+      const adapter = createICUSyntax();
+      const interpolation = "Hello {firstName} {lastName}!";
+      const plural = "{count, plural, =0 {No items} one {# item} other {# items}}";
+      const params = { firstName: "Ada", lastName: "Lovelace", count: 3 };
+      const threshold = midpoint(1.1, 3.5);
+      const growth = growthBelow(
+        (variant) => {
+          const template = variant === 0 ? interpolation : plural;
+          for (let round = 0; round < 60_000; round++) adapter.format(template, params, "en");
+        },
+        [0, 1],
+        threshold,
+        { label: "ICU plural vs interpolation format" },
+      );
+      expect(growth.ratio).toBeLessThan(threshold);
+    },
+  );
+
+  it(
     "Intl formatter cache hits cost the same with 4 or 200 cached formatters",
     { timeout: TIMEOUT },
     () => {
