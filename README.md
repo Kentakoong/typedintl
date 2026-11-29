@@ -84,6 +84,15 @@ Sizes are minified plus gzip, measured by `pnpm check:sizes` on the built output
 
 `typedintl/providers/next` resolves to a server build under the `react-server` export condition and to a client build everywhere else. Both return the same shape, so one shared `i18n.ts` works in both module graphs.
 
+## Benchmarks
+
+typedintl is compared with i18next, @formatjs/intl, use-intl, Lingui, Paraglide JS, typesafe-i18n and rosetta on runtime speed, bundle size, memory and type-checking cost. Every library must produce identical output before it is timed. The [benchmarks](benchmarks/README.md) page has the bundle, memory and type-checking charts, the methodology, and an honest summary of where typedintl loses.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="benchmarks/charts/runtime-dark.svg">
+  <img alt="Runtime speed of each library in each scenario, as a heatmap labelled with calls per second" src="benchmarks/charts/runtime-light.svg" width="100%">
+</picture>
+
 ## Documentation
 
 Start with [Getting started](https://github.com/Kentakoong/typedintl/wiki/Getting-Started). The full index is [wiki home](https://github.com/Kentakoong/typedintl/wiki).
