@@ -1,0 +1,318 @@
+/** Markdown tables for README.md (between marker comments) and run-to-run rank comparison. */
+import { execFileSync } from "node:child_process";
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { ADAPTERS } from "./adapters/index.ts";
+import { ROOT, writeFile } from "./paths.ts";
+import { SCENARIO_LABELS, SCENARIOS, type ScenarioId } from "./scenarios.ts";
+import { TYPED_NOTES, UNTYPED_NOTES } from "./typecheck.ts";
+
+const START = "<!-- bench:results:start -->";
+const END = "<!-- bench:results:end -->";
+
+interface Cell {
+  status: string;
+  opsPerSec?: number;
+  median?: number;
+  p75?: number;
+  rme?: number;
+  spread?: number;
+  reason?: string;
+  output?: string;
+  expected?: string;
+  error?: string;
+}
+interface Size {
+  minified: number;
+  gzip: number;
+  brotli: number;
+}
+export interface Results {
+  meta: Record<string, unknown> & { versions: Record<string, string> };
+  adapters: Record<
+    string,
+    {
+      label: string;
+      packages: readonly string[];
+      notes?: Partial<Record<ScenarioId, string>>;
+      na?: Partial<Record<ScenarioId, string>>;
+    }
+  >;
+  runtime: Record<string, Partial<Record<ScenarioId, Cell>>>;
+  sizes: Record<string, { runtime: Size; full: Size }>;
+  memory: Record<string, { afterLoad: number; afterFormat: number }>;
+  typecheck: Record<string, { keys10: number; keys2000: number; delta: number }>;
+}
+
+const SHORT: Record<ScenarioId, string> = {
+  simple: "simple",
+  nested: "nested",
+  interpolation: "interp.",
+  plural: "plural",
+  select: "select",
+  numberDate: "num+date",
+  rich: "rich",
+  missing: "fallback",
+  switchLocale: "switch",
+  coldStart: "cold start",
+};
+
+const ops = (n: number): string =>
+  n >= 1e6
+    ? `${(n / 1e6).toFixed(n >= 1e7 ? 1 : 2)}M`
+    : n >= 1e3
+      ? `${(n / 1e3).toFixed(n >= 1e5 ? 0 : 1)}K`
+      : n.toFixed(0);
+const time = (ns: number): string =>
+  ns < 1e3
+    ? `${ns.toFixed(ns < 100 ? 1 : 0)} ns`
+    : ns < 1e6
+      ? `${(ns / 1e3).toFixed(2)} µs`
+      : `${(ns / 1e6).toFixed(2)} ms`;
+const kb = (bytes: number): string => `${(bytes / 1000).toFixed(1)} kB`;
+const mib = (bytes: number): string => `${(bytes / 2 ** 20).toFixed(1)} MiB`;
+const pct = (n: number): string => `${n.toFixed(1)}%`;
+const label = (r: Results, id: string): string => r.adapters[id]?.label ?? id;
+const ids = (record: object): string[] => ADAPTERS.filter((id) => id in record);
+
+function bestBy<T>(
+  entries: [string, T][],
+  score: (t: T) => number,
+  lowerIsBetter: boolean,
+): string | undefined {
+  let best: [string, number] | undefined;
+  for (const [id, value] of entries) {
+    const s = score(value);
+    if (best === undefined || (lowerIsBetter ? s < best[1] : s > best[1])) best = [id, s];
+  }
+  return best?.[0];
+}
+
+function runtimeTables(r: Results): string[] {
+  const libs = ids(r.runtime);
+  if (libs.length === 0) return [];
+  const best: Partial<Record<ScenarioId, string>> = {};
+  for (const s of SCENARIOS) {
+    const entries = libs.flatMap((id) => {
+      const cell = r.runtime[id]?.[s];
+      return cell?.status === "ok" && cell.opsPerSec !== undefined
+        ? [[id, cell.opsPerSec] as [string, number]]
+        : [];
+    });
+    best[s] = bestBy(entries, (n) => n, false);
+  }
+  const head = `| Library | ${SCENARIOS.map((s) => SHORT[s]).join(" | ")} |`;
+  const sep = `| --- | ${SCENARIOS.map(() => "---:").join(" | ")} |`;
+  const rows = libs.map((id) => {
+    const cells = SCENARIOS.map((s) => {
+      const cell = r.runtime[id]?.[s];
+      if (cell === undefined) return "";
+      if (cell.status === "na") return "n/a";
+      if (cell.status !== "ok" || cell.opsPerSec === undefined) return "✗";
+      const text = ops(cell.opsPerSec);
+      return best[s] === id ? `**${text}**` : text;
+    });
+    return `| ${label(r, id)} | ${cells.join(" | ")} |`;
+  });
+  const out = [
+    "### Runtime (operations per second, higher is better)",
+    "",
+    "Best per-round median of each cell, as calls per second. **Bold** is the fastest in the column; `n/a` means the library has no such feature (reasons below); `✗` would mean the output check failed and the cell was excluded.",
+    "",
+    head,
+    sep,
+    ...rows,
+    "",
+  ];
+  for (const s of SCENARIOS) {
+    const ok = libs
+      .map((id) => [id, r.runtime[id]?.[s]] as const)
+      .filter(
+        (e): e is readonly [string, Cell & { opsPerSec: number; median: number }] =>
+          e[1]?.status === "ok",
+      )
+      .sort((a, b) => a[1].median - b[1].median);
+    if (ok.length === 0) continue;
+    const fastest = ok[0]?.[1].median ?? 1;
+    out.push(
+      `<details><summary>${SCENARIO_LABELS[s]}</summary>`,
+      "",
+      "| Library | ops/s | median | p75 | ±RME | round spread | vs fastest |",
+      "| --- | ---: | ---: | ---: | ---: | ---: | ---: |",
+      ...ok.map(
+        ([id, c]) =>
+          `| ${label(r, id)} | ${ops(c.opsPerSec)} | ${time(c.median)} | ${time(c.p75 ?? 0)} | ${pct(c.rme ?? 0)} | ${pct(c.spread ?? 0)} | ${(c.median / fastest).toFixed(2)}× |`,
+      ),
+      "",
+      "</details>",
+      "",
+    );
+  }
+  return out;
+}
+
+function notes(r: Results): string[] {
+  const lines: string[] = [];
+  for (const id of ADAPTERS) {
+    const meta = r.adapters[id];
+    if (meta === undefined) continue;
+    const parts = [
+      ...Object.entries(meta.notes ?? {}).map(([s, note]) => `${SHORT[s as ScenarioId]}: ${note}`),
+      ...Object.entries(meta.na ?? {}).map(([s, note]) => `${SHORT[s as ScenarioId]} n/a: ${note}`),
+    ];
+    if (parts.length > 0) lines.push(`- **${meta.label}**: ${parts.join("; ")}.`);
+  }
+  return lines.length === 0
+    ? []
+    : ["How each library does a scenario, where it is not a plain call:", "", ...lines, ""];
+}
+
+function sizeTable(r: Results): string[] {
+  const libs = ids(r.sizes);
+  if (libs.length === 0) return [];
+  const entries = libs.map((id) => [id, r.sizes[id]] as [string, { runtime: Size; full: Size }]);
+  const bestRuntime = bestBy(entries, (s) => s.runtime.gzip, true);
+  const bestFull = bestBy(entries, (s) => s.full.gzip, true);
+  const bold = (text: string, yes: boolean): string => (yes ? `**${text}**` : text);
+  return [
+    "### Bundle size (esbuild, minified; lower is better)",
+    "",
+    "“Runtime” is the library plus three en messages (simple, interpolated, plural); “+200×2” adds 200 messages in en and de, all formatted. Catalog cost is the gzip difference. 1 kB = 1,000 bytes.",
+    "",
+    "| Library | runtime min | gzip | brotli | +200×2 min | gzip | brotli | catalog (gzip) |",
+    "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+    ...entries.map(
+      ([id, s]) =>
+        `| ${label(r, id)} | ${kb(s.runtime.minified)} | ${bold(kb(s.runtime.gzip), id === bestRuntime)} | ${kb(s.runtime.brotli)} | ${kb(s.full.minified)} | ${bold(kb(s.full.gzip), id === bestFull)} | ${kb(s.full.brotli)} | ${kb(s.full.gzip - s.runtime.gzip)} |`,
+    ),
+    "",
+  ];
+}
+
+function memoryTable(r: Results): string[] {
+  const libs = ids(r.memory);
+  if (libs.length === 0) return [];
+  return [
+    "### Memory (5,000 messages × 2 locales; lower is better)",
+    "",
+    "Retained heap (`--expose-gc`, median of 3 processes) after importing the catalogs and creating the instance, and after formatting every message once in both locales (parse caches, compiled formatters).",
+    "",
+    "| Library | after load | after formatting all |",
+    "| --- | ---: | ---: |",
+    ...libs.map((id) => {
+      const m = r.memory[id];
+      return m === undefined
+        ? ""
+        : `| ${label(r, id)} | ${mib(m.afterLoad)} | ${mib(m.afterFormat)} |`;
+    }),
+    "",
+  ];
+}
+
+function typecheckTable(r: Results): string[] {
+  const libs = Object.keys(r.typecheck);
+  if (libs.length === 0) return [];
+  return [
+    "### Type-checking (`tsc --noEmit`, TypeScript 7; lower is better)",
+    "",
+    "Wall-clock median of 3 runs for a 2,000-key catalog with one typed call per key; the 10-key project is the fixed cost (process start, library declarations).",
+    "",
+    "| Library | 10 keys | 2,000 keys | Δ | typed approach |",
+    "| --- | ---: | ---: | ---: | --- |",
+    ...libs.map((lib) => {
+      const t = r.typecheck[lib];
+      const note = TYPED_NOTES[lib as keyof typeof TYPED_NOTES];
+      return t === undefined
+        ? ""
+        : `| ${label(r, lib)} | ${t.keys10.toFixed(0)} ms | ${t.keys2000.toFixed(0)} ms | ${t.delta.toFixed(0)} ms | ${note} |`;
+    }),
+    "",
+    `Not typed: ${Object.entries(UNTYPED_NOTES)
+      .map(([lib, why]) => `${label(r, lib)} (${why})`)
+      .join(", ")}.`,
+    "",
+  ];
+}
+
+function metaBlock(r: Results): string[] {
+  const m = r.meta;
+  const versions = Object.entries(m.versions)
+    .map(([name, v]) => `\`${name}@${v}\``)
+    .join(", ");
+  return [
+    `Last run: ${String(m["date"]).slice(0, 10)} · ${String(m["cpu"])} (${String(m["cores"])} cores, ${String(m["memoryGiB"])} GiB) · ${String(m["platform"])} · Node ${String(m["node"])} · typedintl \`${String(m["typedintlCommit"])}\` · ${String(m["rounds"])} rounds · load average ${JSON.stringify(m["loadAverageAtStart"])} → ${JSON.stringify(m["loadAverageAtEnd"])}`,
+    "",
+    `Versions: ${versions}.`,
+    "",
+  ];
+}
+
+export function renderResults(r: Results): string {
+  return [
+    ...metaBlock(r),
+    ...runtimeTables(r),
+    ...notes(r),
+    ...sizeTable(r),
+    ...memoryTable(r),
+    ...typecheckTable(r),
+  ].join("\n");
+}
+
+export function writeReadme(r: Results): void {
+  const file = join(ROOT, "README.md");
+  const readme = readFileSync(file, "utf8");
+  const start = readme.indexOf(START);
+  const end = readme.indexOf(END);
+  if (start === -1 || end < start) throw new Error(`README.md needs ${START} … ${END}`);
+  writeFile(
+    file,
+    `${readme.slice(0, start + START.length)}\n\n${renderResults(r)}\n${readme.slice(end)}`,
+  );
+  // Same formatting as the repo's `pnpm format` check (oxfmt aligns the table columns).
+  const oxfmt = join(ROOT, "..", "node_modules", ".bin", "oxfmt");
+  if (existsSync(oxfmt))
+    execFileSync(oxfmt, ["--write", file], { cwd: join(ROOT, ".."), stdio: "ignore" });
+}
+
+/** Flips needing more than this gap (in both runs' medians) count as real rank changes. */
+const SIGNIFICANT = 0.1;
+
+/**
+ * Ranking changes between two result files, for checking run-to-run stability. A pair of
+ * libraries counts as flipped only when one was more than 10% faster in one run and slower in
+ * the other; neighbours within noise of each other may swap freely.
+ */
+export function rankChanges(previous: unknown, current: Results): string[] {
+  const prev = previous as Partial<Results>;
+  const lines: string[] = [];
+  const medians = (runtime: Results["runtime"] | undefined, s: ScenarioId): Map<string, number> =>
+    new Map(
+      Object.entries(runtime ?? {}).flatMap(([id, cells]) => {
+        const cell = cells[s];
+        return cell?.status === "ok" && cell.median !== undefined
+          ? [[id, cell.median] as const]
+          : [];
+      }),
+    );
+  for (const s of SCENARIOS) {
+    const before = medians(prev.runtime, s);
+    const after = medians(current.runtime, s);
+    if (before.size === 0) continue;
+    const ids = [...after.keys()].filter((id) => before.has(id));
+    const flips: string[] = [];
+    for (const [i, a] of ids.entries()) {
+      for (const b of ids.slice(i + 1)) {
+        const ratioBefore = (before.get(a) ?? 0) / (before.get(b) ?? 1);
+        const ratioAfter = (after.get(a) ?? 0) / (after.get(b) ?? 1);
+        const flipped = ratioBefore < 1 !== ratioAfter < 1;
+        const clear =
+          Math.abs(Math.log(ratioBefore)) > Math.log1p(SIGNIFICANT) ||
+          Math.abs(Math.log(ratioAfter)) > Math.log1p(SIGNIFICANT);
+        if (flipped && clear)
+          flips.push(`${a} ${ratioBefore.toFixed(2)}→${ratioAfter.toFixed(2)}× ${b}`);
+      }
+    }
+    lines.push(flips.length === 0 ? `rank ${s}: stable` : `rank ${s}: ${flips.join(", ")}`);
+  }
+  return lines;
+}
