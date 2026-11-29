@@ -9,7 +9,7 @@ error TS2769: No overload matches this call.
   Argument of type '"nav.hom"' is not assignable to parameter of type '"cart" | "greeting" | "nav.home"'.
 ```
 
-- **No codegen.** No `.d.ts` generation, no build plugin, no watch process. Types come from your catalog objects.
+- **No codegen.** No `.d.ts` generation and no watch process: types come from your catalog objects. The optional Vite and Next.js plugins only precompile ICU messages; types never depend on them.
 - **Pluggable message syntax.** Simple `{name}` placeholders by default, ICU MessageFormat 1.0 through `typedintl/syntax/icu`, or i18next-style `{{name}}` and plural suffixes through `typedintl/syntax/i18next`.
 - **Rich text** with typed tag renderers: `"Read the <a>terms</a>"` requires an `a` renderer.
 - **Small.** The core is about 2.8 KB gzipped, and every feature is a separate subpath import.
@@ -41,7 +41,6 @@ pnpm add -D @typedintl/cli
 
 ## Quick example
 
-<!-- prettier-ignore -->
 ```tsx
 // i18n.ts
 import { defineI18n } from "typedintl/providers/react";
@@ -49,10 +48,18 @@ export const { IntlProvider, useTranslations, useLocale } = defineI18n({
   messages: { hello: "Hello, {name}!" }, // default locale "en", built-in simple syntax
   load: { de: { hello: "Hallo, {name}!" } },
 });
+
 // App.tsx
 import { IntlProvider, useTranslations } from "./i18n";
-function Hello() { const t = useTranslations(); return <p>{t("hello", { name: "Ada" })}</p>; }
-export const App = () => <IntlProvider><Hello /></IntlProvider>;
+function Hello() {
+  const t = useTranslations();
+  return <p>{t("hello", { name: "Ada" })}</p>;
+}
+export const App = () => (
+  <IntlProvider>
+    <Hello />
+  </IntlProvider>
+);
 ```
 
 That is the whole setup: `t("hello")` without `name` is a compile error, and so is a misspelled key. Add a `typedintl.config.ts` for more locales (the CLI reads it too), `syntax: icuSyntax` for ICU plurals, and `errors: bindErrors(apiErrors)` for a typed error contract shared by your server and client. See [Getting started](https://github.com/Kentakoong/typedintl/wiki/Getting-Started), the [error contract guide](https://github.com/Kentakoong/typedintl/wiki/Error-Contract) and the [examples](examples), and the [FAQ](https://github.com/Kentakoong/typedintl/wiki/FAQ#why-do-i-have-to-write-as-const).
