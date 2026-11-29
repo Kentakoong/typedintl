@@ -1,5 +1,9 @@
-/** Default maximum number of entries for caches created by typedintl. */
-export const DEFAULT_CACHE_SIZE = 256;
+/**
+ * Default maximum number of entries for caches created by typedintl: past what an app uses (so
+ * real workloads never evict), kept only so untrusted input (locales, options) cannot grow memory
+ * without limit.
+ */
+export const DEFAULT_CACHE_SIZE = 4096;
 
 /**
  * Small LRU cache with an optional get-or-create overload.
@@ -68,7 +72,7 @@ function createNoopCache<TValue>(): BoundedCache<TValue> {
  *
  * @param maxSize - Maximum entries; `0`, negative or `NaN` disables caching (every `get` misses).
  * @returns A new cache.
- * @default maxSize DEFAULT_CACHE_SIZE (256)
+ * @default maxSize DEFAULT_CACHE_SIZE (4096)
  * @example
  * ```ts
  * const cache = createBoundedCache<Intl.NumberFormat>(64);

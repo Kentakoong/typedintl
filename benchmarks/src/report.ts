@@ -6,7 +6,7 @@ import { ADAPTERS } from "./adapters/index.ts";
 import { writeCharts } from "./charts.ts";
 import { ROOT, writeFile } from "./paths.ts";
 import { SCENARIO_LABELS, SCENARIOS, type ScenarioId } from "./scenarios.ts";
-import { TYPED_NOTES, UNTYPED_NOTES } from "./typecheck.ts";
+import { TYPED_LABELS, TYPED_NOTES, UNTYPED_NOTES } from "./typecheck.ts";
 
 const START = "<!-- bench:results:start -->";
 const END = "<!-- bench:results:end -->";
@@ -225,7 +225,7 @@ function typecheckTable(r: Results): string[] {
       const note = TYPED_NOTES[lib as keyof typeof TYPED_NOTES];
       return t === undefined
         ? ""
-        : `| ${label(r, lib)} | ${t.keys10.toFixed(0)} ms | ${t.keys2000.toFixed(0)} ms | ${t.delta.toFixed(0)} ms | ${note} |`;
+        : `| ${TYPED_LABELS[lib as keyof typeof TYPED_LABELS] ?? label(r, lib)} | ${t.keys10.toFixed(0)} ms | ${t.keys2000.toFixed(0)} ms | ${t.delta.toFixed(0)} ms | ${note} |`;
     }),
     "",
     `Not typed: ${Object.entries(UNTYPED_NOTES)

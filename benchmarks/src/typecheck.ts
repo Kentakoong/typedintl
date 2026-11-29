@@ -12,6 +12,7 @@ import { GEN, ROOT, writeFile } from "./paths.ts";
 
 export const TYPED_LIBS = [
   "typedintl-simple",
+  "typedintl-messages",
   "typedintl-icu",
   "i18next",
   "use-intl",
@@ -23,13 +24,19 @@ export type TypedLib = (typeof TYPED_LIBS)[number];
 
 export const TYPED_NOTES: Record<TypedLib, string> = {
   "typedintl-simple": "`as const` catalog; keys and `{param}` names inferred",
+  "typedintl-messages": "same catalog through `messagesOf(t)`: `m.section.key(params)`",
   "typedintl-icu": "`as const` catalog + `icuSyntax`; ICU params and types inferred",
   i18next: "`CustomTypeOptions.resources`; keys, `{{params}}` and plural `count`",
   "use-intl": "`createTranslator` with typed `messages`; ICU args inferred",
   formatjs: "`FormatjsIntl.Message` ids augmentation; ids only, values untyped",
   "typesafe-i18n":
-    "`typesafeI18nObject` (the generator needs the TypeScript JS API, which TypeScript 7 does not ship)",
+    "`typesafeI18nObject` on a flat catalog (it types params of top-level keys only; its generator needs the TypeScript JS API, which TypeScript 7 does not ship)",
   paraglide: "generated JS with JSDoc types (`allowJs`), the compiler's default output",
+};
+
+/** Labels of rows that are not runtime adapters. */
+export const TYPED_LABELS: Partial<Record<TypedLib, string>> = {
+  "typedintl-messages": "typedintl (simple syntax, `messagesOf`)",
 };
 
 export const UNTYPED_NOTES = {
@@ -104,6 +111,13 @@ function project(lib: TypedLib, messages: readonly ScaleMessage[]): Project {
           "usage.ts": `import { createIntl } from "typedintl";\nimport { en } from "./catalog.ts";\nconst { t } = createIntl({ defaultLocale: "en", locales: { en } });\n${calls(messages, (m, k) => (m.kind === "text" ? `t("${k}")` : m.kind === "interp" ? `t("${k}", ${P})` : `t.match("${k}", "one", { count: 3 })`))}\n`,
         },
       };
+    case "typedintl-messages":
+      return {
+        files: {
+          "catalog.ts": catalogTs(nest(messages, simpleText)),
+          "usage.ts": `import { createIntl, messagesOf } from "typedintl";\nimport { en } from "./catalog.ts";\nconst { t } = createIntl({ defaultLocale: "en", locales: { en } });\nconst m = messagesOf(t);\n${calls(messages, (msg, k) => (msg.kind === "text" ? `m.${k}()` : msg.kind === "interp" ? `m.${k}(${P})` : `m.${k}("one", { count: 3 })`))}\n`,
+        },
+      };
     case "typedintl-icu":
       return {
         files: {
@@ -148,8 +162,12 @@ function project(lib: TypedLib, messages: readonly ScaleMessage[]): Project {
     case "typesafe-i18n":
       return {
         files: {
-          "catalog.ts": catalogTs(nest(messages, typesafeText)),
-          "usage.ts": `import { typesafeI18nObject } from "typesafe-i18n";\nimport { en } from "./catalog.ts";\nconst LL = typesafeI18nObject("en", en);\n${calls(messages, (m, k) => (m.kind === "text" ? `LL.${k}()` : m.kind === "interp" ? `LL.${k}(${P})` : `LL.${k}({ count: 3 })`))}\n`,
+          // Flat: `typesafeI18nObject` types the params of top-level keys only (nested keys get
+          // untyped functions), so a nested catalog would measure key checks alone.
+          "catalog.ts": catalogTs(
+            Object.fromEntries(messages.map((m) => [m.key, typesafeText(m)])),
+          ),
+          "usage.ts": `import { typesafeI18nObject } from "typesafe-i18n";\nimport { en } from "./catalog.ts";\nconst LL = typesafeI18nObject("en", en);\n${messages.map((m) => `LL.${m.key}(${m.kind === "text" ? "" : m.kind === "interp" ? P : "{ count: 3 }"});`).join("\n")}\n`,
         },
       };
     case "paraglide":
@@ -220,6 +238,7 @@ export function runTsc(dir: string): number {
 
 const BAD_CALL: Record<TypedLib, string> = {
   "typedintl-simple": `t("nope.missing")`,
+  "typedintl-messages": `m.nope.missing()`,
   "typedintl-icu": `t("nope.missing")`,
   i18next: `t("nope.missing")`,
   "use-intl": `t("nope.missing")`,
@@ -228,24 +247,49 @@ const BAD_CALL: Record<TypedLib, string> = {
   paraglide: `m["nope.missing"]()`,
 };
 
-/** Proves typing is active: the same project with one unknown key must fail to type-check. */
-export function verifyTyped(lib: TypedLib, keys: number): void {
-  const dir = projectDir(lib, keys);
+/**
+ * A call with a required param missing (`s0_k1` is an interpolation in every catalog), for the
+ * libraries whose row says params are typed; `undefined` where only keys are.
+ */
+const BAD_PARAMS: Record<TypedLib, string | undefined> = {
+  "typedintl-simple": `t("s0.k1", { firstName: "Ada" })`,
+  "typedintl-messages": `m.s0.k1({ firstName: "Ada" })`,
+  "typedintl-icu": `t("s0.k1", { firstName: "Ada" })`,
+  i18next: `t("s0.k1", { firstName: "Ada" })`,
+  "use-intl": `t("s0.k1", { firstName: "Ada" })`,
+  formatjs: undefined,
+  "typesafe-i18n": `LL.s0_k1({ firstName: "Ada" })`,
+  paraglide: `m["s0.k1"]({ firstName: "Ada" })`,
+};
+
+/** True when the project still type-checks with `line` appended to its usage file. */
+function compilesWith(dir: string, line: string): boolean {
   const usage = join(dir, "usage.ts");
   const original = readFileSync(usage, "utf8");
-  writeFile(usage, `${original}${BAD_CALL[lib]};\n`);
+  writeFile(usage, `${original}${line};\n`);
   try {
     const result = spawnSync(
       join(ROOT, "node_modules/.bin/tsc"),
       ["-p", join(dir, "tsconfig.json")],
-      {
-        encoding: "utf8",
-        timeout: 300_000,
-      },
+      { encoding: "utf8", timeout: 300_000 },
     );
-    if (result.status === 0)
-      throw new Error(`${lib}: an unknown key type-checks, so keys are not typed`);
+    return result.status === 0;
   } finally {
     writeFile(usage, original);
+  }
+}
+
+/**
+ * Proves typing is active: the same project with one unknown key must fail to type-check, and so
+ * must a call missing a required param where the row claims params are typed.
+ */
+export function verifyTyped(lib: TypedLib, keys: number): void {
+  const dir = projectDir(lib, keys);
+  if (compilesWith(dir, BAD_CALL[lib])) {
+    throw new Error(`${lib}: an unknown key type-checks, so keys are not typed`);
+  }
+  const badParams = BAD_PARAMS[lib];
+  if (badParams !== undefined && compilesWith(dir, badParams)) {
+    throw new Error(`${lib}: a missing param type-checks, so params are not typed`);
   }
 }
