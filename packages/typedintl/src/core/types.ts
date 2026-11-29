@@ -637,6 +637,19 @@ export type KeyPaths<TCatalog, TSyntaxId extends string = "simple"> =
   | LeafPaths<TCatalog>
   | (keyof ExtraKeys<TCatalog, TSyntaxId> & string);
 
+/**
+ * {@link KeyParams} once `TPath` is one key, for the `P` constraint and params of the string-key
+ * `t()` overload. TypeScript also evaluates both while `TPath` is still at its own constraint (every
+ * key); `KeyParams` of that union parsed the params of every message of the catalog (about 250k type
+ * instantiations for 2,000 ICU messages, and on every call with params), so the union gets
+ * `unknown` instead.
+ */
+type KeyParamsBound<TCatalog, TSyntaxId extends string, TPath extends string> = [
+  UnionToIntersection<TPath>,
+] extends [never]
+  ? unknown
+  : KeyParams<TCatalog, TSyntaxId, TPath>;
+
 /** Params accepted by the message (or virtual key) at `TPath`. */
 export type KeyParams<
   TCatalog,
@@ -665,20 +678,25 @@ export interface TranslationFn<TCatalog, TSyntaxId extends string = "simple", TR
     ...args: ExactParamsArgs<InferSyntaxParams<TSyntaxId, TVal>, P>
   ): RichResult<InferSyntaxParams<TSyntaxId, TVal>, P, TRich>;
 
-  /** Translate a serializable `msg()` descriptor. */
-  <TKey extends LeafPaths<TCatalog>, P = undefined>(
+  /**
+   * Translate a serializable `msg()` descriptor. `TKey` defaults to `never` so a call this overload
+   * cannot infer (a string key) does not compute the params of every message of the catalog.
+   */
+  <TKey extends LeafPaths<TCatalog> = never, P = undefined>(
     descriptor: MessageDescriptor<TKey, P> & {
-      readonly params?: DescriptorParams<KeyParams<TCatalog, TSyntaxId, TKey>, P>;
+      // `NoInfer`: `P` comes from the descriptor; inferring into this deferred type resolved its
+      // constraint, the params of every message (~120k instantiations for 2,000 keys).
+      readonly params?: NoInfer<DescriptorParams<KeyParams<TCatalog, TSyntaxId, TKey>, P>>;
     },
   ): RichResult<KeyParams<TCatalog, TSyntaxId, TKey>, P, TRich>;
 
   /** Translate a dotted string key. Never throws; misses follow the `missing` option. */
   <
     TPath extends LeafPaths<TCatalog> | (keyof ExtraKeys<TCatalog, TSyntaxId> & string),
-    P extends KeyParams<TCatalog, TSyntaxId, TPath> = KeyParams<TCatalog, TSyntaxId, TPath>,
+    P extends KeyParamsBound<TCatalog, TSyntaxId, TPath> = KeyParams<TCatalog, TSyntaxId, TPath>,
   >(
     key: TPath,
-    ...args: ExactParamsArgs<KeyParams<TCatalog, TSyntaxId, TPath>, P>
+    ...args: ExactParamsArgs<KeyParamsBound<TCatalog, TSyntaxId, TPath>, P>
   ): RichResult<KeyParams<TCatalog, TSyntaxId, TPath>, P, TRich>;
 
   /** Format every string of an array message; `[]` when missing. */
@@ -770,6 +788,38 @@ export interface TranslationFn<TCatalog, TSyntaxId extends string = "simple", TR
     namespace: TScope,
   ): TranslationFn<LookupPath<TCatalog, TScope>, TSyntaxId, TRich>;
 }
+
+/** A message of a {@link Messages} view: `m.greeting({ name })` formats `t("greeting", { name })`. */
+export type MessageFn<S extends string, TSyntaxId extends string = "simple", TRich = never> = <
+  P extends InferSyntaxParams<TSyntaxId, S> = InferSyntaxParams<TSyntaxId, S>,
+>(
+  ...args: ExactParamsArgs<InferSyntaxParams<TSyntaxId, S>, P>
+) => RichResult<InferSyntaxParams<TSyntaxId, S>, P, TRich>;
+
+/** A flat string map of a {@link Messages} view, callable as `t.match`: `m.status(404)`. */
+export type MatchFn<TMap, TSyntaxId extends string = "simple", TRich = never> = <
+  TVal extends keyof TMap & (string | number),
+  P extends MatchParams<TMap, TVal, TSyntaxId> = MatchParams<TMap, TVal, TSyntaxId>,
+>(
+  value: TVal,
+  ...args: ExactParamsArgs<MatchParams<TMap, TVal, TSyntaxId>, P>
+) => RichResult<MatchParams<TMap, TVal, TSyntaxId>, P, TRich>;
+
+/**
+ * Property-access view of a catalog, returned by `messagesOf(t)`. Each message is a function and
+ * each flat string map is also callable as `t.match`. Arrays are left out (use `t.list` / `t.map`).
+ * Types are resolved per property on first use instead of per call, so type-checking costs less
+ * than `t("key")` on large catalogs.
+ */
+export type Messages<TCatalog, TSyntaxId extends string = "simple", TRich = never> = {
+  readonly [
+    K in keyof TCatalog & (string | number) as TCatalog[K] extends readonly unknown[] ? never : K
+  ]: TCatalog[K] extends string
+    ? MessageFn<TCatalog[K], TSyntaxId, TRich>
+    : IsFlatStringMap<TCatalog[K]> extends true
+      ? MatchFn<TCatalog[K], TSyntaxId, TRich> & Messages<TCatalog[K], TSyntaxId, TRich>
+      : Messages<TCatalog[K], TSyntaxId, TRich>;
+};
 
 /** An isolated translation instance returned by `createIntl`. */
 export interface IntlInstance<
