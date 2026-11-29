@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { ADAPTERS } from "./adapters/index.ts";
+import { writeCharts } from "./charts.ts";
 import { ROOT, writeFile } from "./paths.ts";
 import { SCENARIO_LABELS, SCENARIOS, type ScenarioId } from "./scenarios.ts";
 import { TYPED_NOTES, UNTYPED_NOTES } from "./typecheck.ts";
@@ -247,9 +248,10 @@ function metaBlock(r: Results): string[] {
   ];
 }
 
-export function renderResults(r: Results): string {
+export function renderResults(r: Results, charts: readonly string[] = []): string {
   return [
     ...metaBlock(r),
+    ...charts,
     ...runtimeTables(r),
     ...notes(r),
     ...sizeTable(r),
@@ -266,7 +268,7 @@ export function writeReadme(r: Results): void {
   if (start === -1 || end < start) throw new Error(`README.md needs ${START} … ${END}`);
   writeFile(
     file,
-    `${readme.slice(0, start + START.length)}\n\n${renderResults(r)}\n${readme.slice(end)}`,
+    `${readme.slice(0, start + START.length)}\n\n${renderResults(r, writeCharts(r))}\n${readme.slice(end)}`,
   );
   // Same formatting as the repo's `pnpm format` check (oxfmt aligns the table columns).
   const oxfmt = join(ROOT, "..", "node_modules", ".bin", "oxfmt");
