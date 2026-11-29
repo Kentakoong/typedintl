@@ -84,6 +84,18 @@ Sizes are minified plus gzip, measured by `pnpm check:sizes` on the built output
 
 `typedintl/providers/next` resolves to a server build under the `react-server` export condition and to a client build everywhere else. Both return the same shape, so one shared `i18n.ts` works in both module graphs.
 
+## How it compares
+
+| Measured by the [benchmarks](benchmarks/README.md) | typedintl                              | i18next  | use-intl (next-intl) | Paraglide JS  | typesafe-i18n       |
+| -------------------------------------------------- | -------------------------------------- | -------- | -------------------- | ------------- | ------------------- |
+| Typed keys and params, no build step               | yes                                    | yes      | yes                  | no (compiler) | top-level keys only |
+| Plural (calls per second)                          | **5.2M** ICU · 4.6M simple             | 0.28M    | 0.14M                | 1.0M          | 1.7M                |
+| Interpolation                                      | 6.4M ICU · 4.4M simple                 | 0.41M    | 0.20M                | **18M**       | 4.7M                |
+| Runtime size (gzip)                                | 3.4 kB simple · 6.5 kB ICU precompiled | 16.6 kB  | 14.8 kB              | 4.6 kB        | **1.3 kB**          |
+| Extra `tsc` time, 2,000 keys                       | 342–559 ms                             | 1,452 ms | 974 ms               | 399 ms        | **170 ms**          |
+
+typedintl formats messages with arguments 3–67× faster than the libraries that interpret messages at runtime, types them with no build step, and has the fastest plural and locale switch. Paraglide's compiled functions are faster on simple lookups and cold start, and typesafe-i18n is smaller and cheaper to type-check. [How typedintl compares](https://github.com/Kentakoong/typedintl/wiki/How-typedintl-Compares) has the full table (with @formatjs/intl and Lingui), where each library wins, and which to pick.
+
 ## Benchmarks
 
 typedintl is compared with i18next, @formatjs/intl, use-intl, Lingui, Paraglide JS, typesafe-i18n and rosetta on runtime speed, bundle size, memory and type-checking cost. Every library must produce identical output before it is timed. The [benchmarks](benchmarks/README.md) page has the bundle, memory and type-checking charts, the methodology, and an honest summary of where typedintl loses.
