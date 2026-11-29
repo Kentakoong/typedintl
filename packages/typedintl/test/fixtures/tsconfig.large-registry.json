@@ -3,7 +3,7 @@
   "extends": "../../../../tsconfig.vitest.json",
   "compilerOptions": { "noEmit": true },
   "include": [
-    "../error-contract-perf.test-d.ts",
+    "../errors/error-contract-perf.test-d.ts",
     "../../src/env.d.ts",
     "../../src/providers/env.d.ts"
   ]
