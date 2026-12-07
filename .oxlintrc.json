@@ -67,6 +67,7 @@
     "eslint/no-sequences": "error",
     "eslint/no-return-assign": "error",
     "eslint/no-void": ["error", { "allowAsStatement": true }],
+    "typescript/no-meaningless-void-operator": "off",
     "max-classes-per-file": "off",
     "typescript/prefer-readonly-parameter-types": "off",
     "unicorn/no-null": "off",
