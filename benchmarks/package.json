@@ -17,7 +17,7 @@
     "@inlang/sdk": "4.3.0",
     "@lingui/cli": "6.12.0",
     "@lingui/core": "6.12.0",
-    "@types/node": "26.6.10",
+    "@types/node": "26.6.11",
     "esbuild": "0.28.2",
     "i18next": "27.2.10",
     "i18next-icu": "2.7.1",
