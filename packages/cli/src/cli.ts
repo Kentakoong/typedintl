@@ -28,7 +28,7 @@ Usage:
   typedintl import --format <json|po|xliff> --in <file> [--out <file>] [--flat] [--include-fuzzy] [--source-fallback]
   typedintl gen errors --lang <ts|json|go|py> --registry <file> [--out <file>] [--public] [--check]
   typedintl contract pull [--from <path|https URL|git+https URL>] [--from-format <auto|typedintl|mirai-v3>] [--gen <ts|json|go|py>:<file>]
-  typedintl contract check [--against <path|URL>] [--from-format <auto|typedintl|mirai-v3>] [--format <pretty|json|github>]
+  typedintl contract check [--against <path|URL>] [--from-format <auto|typedintl|mirai-v3>] [--format <pretty|json|github>] [--path-prefix <dir>]
   typedintl contract diff <old> <new> [--require-bump] [--format <pretty|json|github>]
   typedintl import-registry --from <mirai-v3|typedintl> <file> [--out <file>]
 
@@ -218,6 +218,8 @@ Options:
                             detected by its numeric "version": 3, like import-registry does)
       --require-bump        Fail when the version bump is smaller than the changes (diff)
   -f, --format <format>     pretty | json | github (default: pretty)
+      --path-prefix <dir>   Prefix github paths with <dir>, the project root relative to the
+                            repository root (default: from GITHUB_WORKSPACE when set, else none)
       --cwd <dir>           Project root (default: current directory)
   -h, --help                Print this help
 
@@ -833,6 +835,7 @@ async function runContract(ctx: CommandContext): Promise<number> {
         "require-bump": { type: "boolean", default: false },
         format: { type: "string", short: "f", default: "pretty" },
         "from-format": { type: "string", default: "auto" },
+        "path-prefix": { type: "string" },
         cwd: { type: "string" },
       },
       allowPositionals: true,
@@ -861,8 +864,14 @@ async function runContract(ctx: CommandContext): Promise<number> {
     return ctx.fail('Unknown contract command. Expected: "pull" | "check" | "diff".');
   }
   const { checkContract, formatContractCheck } = await import("./contract/vendor.js");
+  const { resolveReportPaths } = await import("./check/formatters.js");
   const result = await checkContract(sources, options);
-  ctx.io.stdout(formatContractCheck(result, format));
+  const { pathPrefix } = resolveReportPaths({
+    root: sources.root,
+    pathPrefix: values["path-prefix"],
+    workspace: process.env["GITHUB_WORKSPACE"],
+  });
+  ctx.io.stdout(formatContractCheck(result, format, { pathPrefix }));
   return result.findings.length === 0 ? 0 : 1;
 }
 

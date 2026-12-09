@@ -1,3 +1,5 @@
+import type { CheckRuleId as ConfigCheckRuleId } from "typedintl/config";
+
 /** Severity attached to a reported {@link Diagnostic}. */
 export type DiagnosticSeverity = "error" | "warning" | "info";
 
@@ -37,6 +39,15 @@ export const CHECK_RULE_IDS = [
 
 /** Identifier of a `typedintl check` rule, as used in config `rules` and in diagnostics. */
 export type CheckRuleId = (typeof CHECK_RULE_IDS)[number];
+
+// `typedintl/config` types `rules` keys with its own copy of the IDs; fail the build if they drift.
+type SameRuleIds = [CheckRuleId] extends [ConfigCheckRuleId]
+  ? [ConfigCheckRuleId] extends [CheckRuleId]
+    ? true
+    : false
+  : false;
+const sameRuleIds: SameRuleIds = true;
+void sameRuleIds;
 
 /** Message syntax the catalogs are written in. */
 export type SyntaxKind = "icu" | "simple" | "i18next";

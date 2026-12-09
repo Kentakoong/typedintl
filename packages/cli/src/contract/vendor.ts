@@ -1,6 +1,6 @@
 import { isObj } from "@typedintl/shared";
 import { toRegistryJson, validateRegistry, type RegistryIssue } from "typedintl/errors";
-import { escapeGithubMessage, escapeGithubProp } from "../check/formatters.js";
+import { escapeGithubMessage, escapeGithubProp, toReportPath } from "../check/formatters.js";
 import { generateErrors, type GenErrorsLang } from "../codegen/generate.js";
 import { isGoPackageName } from "../codegen/go/generate.js";
 import { checkProjectOutput, resolveProjectFile } from "../project/project-path.js";
@@ -550,15 +550,24 @@ function githubLine(
  *
  * @param result - Findings and diff.
  * @param format - `pretty`, `json` or `github`.
+ * @param options - `pathPrefix`: prepended to `github` file paths (see `resolveReportPaths`).
  * @returns The report.
  */
-export function formatContractCheck(result: ContractCheckResult, format: ContractFormat): string {
+export function formatContractCheck(
+  result: ContractCheckResult,
+  format: ContractFormat,
+  options?: { readonly pathPrefix?: string | undefined },
+): string {
   if (format === "json") {
     return JSON.stringify({ passed: result.findings.length === 0, ...result }, null, 2);
   }
   if (format === "github") {
     const lines = result.findings.map((finding) =>
-      githubLine("error", finding.file, `[${finding.rule}] ${finding.message}`),
+      githubLine(
+        "error",
+        toReportPath(finding.file, options?.pathPrefix),
+        `[${finding.rule}] ${finding.message}`,
+      ),
     );
     for (const change of result.diff?.changes ?? []) {
       lines.push(

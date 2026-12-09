@@ -2,7 +2,12 @@ import { defineErrors, toRegistryJson } from "typedintl/errors";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { runCli } from "../../src/cli.js";
 import { diffRegistries } from "../../src/contract/diff.js";
-import { checkContract, pullContract, registryHash } from "../../src/contract/vendor.js";
+import {
+  checkContract,
+  formatContractCheck,
+  pullContract,
+  registryHash,
+} from "../../src/contract/vendor.js";
 import { createMemorySourceProvider } from "../../src/project/source-provider.js";
 
 afterEach(() => {
@@ -183,5 +188,22 @@ describe("gen errors --check", () => {
     expect(await run(...json, "--out", "out.json", "--check", "--public")).toBe(1);
     expect(await run(...json, "--check")).toBe(2);
     expect(stderr.join("\n")).toContain("--check compares generated files: pass --out <file>.");
+  });
+});
+
+describe("contract check --format github paths (CLI-11)", () => {
+  it("prefixes finding files with the project's path in the repository", () => {
+    const result = {
+      findings: [
+        { rule: "contract-hash-mismatch", file: "errors.registry.json", message: "differs" },
+      ],
+      diff: undefined,
+    } as const;
+    expect(formatContractCheck(result, "github")).toBe(
+      "::error file=errors.registry.json::[contract-hash-mismatch] differs",
+    );
+    expect(formatContractCheck(result, "github", { pathPrefix: "apps/api" })).toBe(
+      "::error file=apps/api/errors.registry.json::[contract-hash-mismatch] differs",
+    );
   });
 });
