@@ -13,15 +13,15 @@ pnpm install
 
 ## Everyday commands
 
-| Command                             | What it does                                                                                   |
-| ----------------------------------- | ---------------------------------------------------------------------------------------------- |
-| `pnpm verify`                       | Format check, build, lint, typecheck, tests, type tests and bundle-size budgets (what CI runs) |
-| `pnpm test` / `pnpm test:types`     | Runtime tests / type-level tests                                                               |
-| `pnpm test:coverage`                | Tests with coverage thresholds                                                                 |
-| `pnpm check:sizes`                  | Gzip size budgets per subpath                                                                  |
-| `pnpm pack:smoke`                   | Packs the packages and installs them into a throwaway consumer                                 |
-| `pnpm bench:compare`                | Compares typedintl with other i18n libraries ([benchmarks/](benchmarks/README.md), ~10 min)    |
-| `pnpm format:fix` / `pnpm lint:fix` | Auto-fix formatting and lint issues                                                            |
+| Command                             | What it does                                                                                    |
+| ----------------------------------- | ----------------------------------------------------------------------------------------------- |
+| `pnpm verify`                       | Format check, build, lint, typecheck, tests, type tests and bundle-size budgets (what CI runs)  |
+| `pnpm test` / `pnpm test:types`     | Runtime tests / type-level tests                                                                |
+| `pnpm test:coverage`                | Tests with coverage thresholds                                                                  |
+| `pnpm check:sizes`                  | Gzip size budgets per subpath, and checks the README size tables match (`--write` updates them) |
+| `pnpm pack:smoke`                   | Packs the packages and installs them into a throwaway consumer                                  |
+| `pnpm bench:compare`                | Compares typedintl with other i18n libraries ([benchmarks/](benchmarks/README.md), ~10 min)     |
+| `pnpm format:fix` / `pnpm lint:fix` | Auto-fix formatting and lint issues                                                             |
 
 ## Pull requests
 
