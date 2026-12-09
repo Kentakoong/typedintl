@@ -2,6 +2,12 @@ import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import { gzipSync } from "node:zlib";
 import { build } from "esbuild";
+import { replaceBlock, replaceInline, syncReadmes } from "./readme-blocks.js";
+
+// `pnpm check:sizes` measures every budget below and fails when one is over, or when the size
+// table in the READMEs (between `<!-- sizes:start -->` and `<!-- sizes:end -->`, plus the inline
+// `<!-- size:core -->` figure) no longer matches the measurements. `pnpm check:sizes --write`
+// rewrites them. Sizes in the READMEs are gzip KB (1024 B) with one decimal.
 
 interface SizeBudget {
   name: string;
@@ -186,7 +192,144 @@ const BUDGETS: readonly SizeBudget[] = [
   },
 ];
 
-async function measureBudget(item: SizeBudget): Promise<{ ok: boolean; line: string }> {
+/** The READMEs that carry the generated size table (same table in both). */
+const README_FILES = ["README.md", "packages/typedintl/README.md"];
+
+/** Gzip size of a budget, by name, as README text (`2.9 KB`). */
+type SizeOf = (budget: string) => string;
+
+interface ReadmeRow {
+  readonly path: string;
+  readonly what: (size: SizeOf) => string;
+  /** Gzip column; a dash for entries that add no runtime code to an app bundle. */
+  readonly gzip: (size: SizeOf) => string;
+}
+
+const NO_RUNTIME = (): string => "–";
+
+const README_ROWS: readonly ReadmeRow[] = [
+  {
+    path: "typedintl",
+    what: (size) =>
+      `\`defineI18n\` (${size("typedintl (defineI18n)")} with \`glob\`), \`createIntl\` (${size("typedintl (createIntl)")} alone), \`messagesOf\`, \`createTestIntl\`, \`msg\`, \`composeCatalogs\`, \`simpleSyntax\`, types`,
+    gzip: (size) => size("typedintl (full barrel)"),
+  },
+  {
+    path: "typedintl/config",
+    what: () => "`defineConfig` for a `typedintl.config.ts` that the app and the CLI share",
+    gzip: (size) => size("typedintl/config"),
+  },
+  {
+    path: "typedintl/intl",
+    what: () =>
+      "Locale-bound formatters (numbers, dates, relative time, lists, collation, graphemes) and `selectPlural`",
+    gzip: (size) => size("typedintl/intl"),
+  },
+  {
+    path: "typedintl/server",
+    what: () =>
+      "`detectLocale`, `createLocaleMiddleware`, `runWithLocale`, `Vary` and cookie helpers",
+    gzip: (size) => size("typedintl/server"),
+  },
+  {
+    path: "typedintl/server/hono",
+    what: (size) =>
+      `Hono \`i18nMiddleware\` and \`problemHandler\` (${size("typedintl/server/hono (problemHandler)")} alone) for \`createProblems\` errors`,
+    gzip: (size) => size("typedintl/server/hono"),
+  },
+  {
+    path: "typedintl/seo",
+    what: () => "`defineLocalizedRoutes`, `getSeoMetadata`, `getSitemapEntries`, `getLocaleInfo`",
+    gzip: (size) => size("typedintl/seo"),
+  },
+  {
+    path: "typedintl/syntax/icu",
+    what: () => "`icuSyntax`, `createICUSyntax`, `parseICU`",
+    gzip: (size) => size("typedintl/syntax/icu"),
+  },
+  {
+    path: "typedintl/syntax/icu/runtime",
+    what: () =>
+      "`createICURuntimeSyntax` for messages precompiled by `typedintl compile` (no ICU parser)",
+    gzip: (size) => size("typedintl/syntax/icu/runtime"),
+  },
+  {
+    path: "typedintl/syntax/icu/precompiled",
+    what: () =>
+      "What the Vite and Next.js plugins alias `typedintl/syntax/icu` to: the same API, reading messages they precompiled (no ICU parser)",
+    gzip: (size) => size("typedintl/syntax/icu/precompiled"),
+  },
+  {
+    path: "typedintl/syntax/icu/build",
+    what: () => "`packCompiled` and `ICU_PACKED_VERSION` for build tools (build time only)",
+    gzip: NO_RUNTIME,
+  },
+  {
+    path: "typedintl/syntax/i18next",
+    what: () => "`i18nextSyntax`",
+    gzip: (size) => size("typedintl/syntax/i18next"),
+  },
+  {
+    path: "typedintl/providers/react",
+    what: (size) =>
+      `\`createReactIntl\`, \`IntlProvider\`, \`useTranslations\`, \`useLocale\`, \`T\`, \`useNow\`; \`defineI18n\` (${size("typedintl/providers/react (defineI18n)")})`,
+    gzip: (size) => size("typedintl/providers/react"),
+  },
+  {
+    path: "typedintl/providers/next",
+    what: () => "`createNextIntl`, localized `Link` and navigation (server and client entries)",
+    gzip: (size) =>
+      `${size("typedintl/providers/next/client")} client, ${size("typedintl/providers/next/server")} server`,
+  },
+  {
+    path: "typedintl/providers/tanstack-start",
+    what: () => "`localeMiddleware` for TanStack Start request middleware",
+    gzip: (size) => size("typedintl/providers/tanstack-start"),
+  },
+  {
+    path: "typedintl/next",
+    what: () =>
+      "`createProxy`: locale detection and redirects for a Next.js `proxy.ts` (or `middleware.ts`)",
+    gzip: (size) => size("typedintl/next"),
+  },
+  {
+    path: "typedintl/errors",
+    what: (size) =>
+      `Error contract: \`defineErrors\` (${size("typedintl/errors (contract)")}), \`createProblems\` (${size("typedintl/errors (server)")} with the contract), \`createErrorClient\` (${size("typedintl/errors (client)")}); \`createErrorResolver\` with one wire adapter (${size("typedintl/errors (1 adapter)")})`,
+    gzip: (size) =>
+      `${size("typedintl/errors (contract)").replace(" KB", "")} to ${size("typedintl/errors (client)")}`,
+  },
+  {
+    path: "typedintl/forms",
+    what: () =>
+      "Error maps and helpers for Zod, Valibot, TanStack Form, React Hook Form, Conform (core helpers)",
+    gzip: (size) => size("typedintl/forms (core helpers)"),
+  },
+  {
+    path: "typedintl/schema/*",
+    what: () => "JSON Schema for error registry files (`errors-registry-1.json`), for editors",
+    gzip: NO_RUNTIME,
+  },
+];
+
+function formatKb(bytes: number): string {
+  return `${(bytes / 1024).toFixed(1)} KB`;
+}
+
+function sizeTable(size: SizeOf): string {
+  const rows = README_ROWS.map(
+    (row) => `| \`${row.path}\` | ${row.what(size)} | ${row.gzip(size)} |`,
+  );
+  return ["| Import | What it gives you | Gzip |", "| --- | --- | --- |", ...rows].join("\n");
+}
+
+interface Measured {
+  readonly ok: boolean;
+  readonly line: string;
+  readonly gzipBytes?: number;
+}
+
+async function measureBudget(item: SizeBudget): Promise<Measured> {
   const absEntry = resolve(process.cwd(), item.entry);
   if (!existsSync(absEntry)) {
     return { ok: false, line: `${item.name.padEnd(40)} MISSING: ${item.entry}` };
@@ -242,6 +385,7 @@ async function measureBudget(item: SizeBudget): Promise<{ ok: boolean; line: str
 
   return {
     ok,
+    gzipBytes,
     line:
       item.name.padEnd(40) +
       `${minBytes} B`.padStart(12) +
@@ -267,6 +411,36 @@ async function main(): Promise<void> {
   }
 
   if (results.some((res) => !res.ok)) {
+    process.exitCode = 1;
+    return;
+  }
+
+  const bytes = new Map(BUDGETS.map((budget, idx) => [budget.name, results[idx]?.gzipBytes]));
+  const size: SizeOf = (name) => {
+    const measured = bytes.get(name);
+    if (measured === undefined)
+      throw new Error(`[typedintl] check-sizes: no budget named "${name}"`);
+    return formatKb(measured);
+  };
+  const write = process.argv.includes("--write");
+  const stale = syncReadmes(
+    README_FILES,
+    (content, file) =>
+      replaceInline(
+        replaceBlock(content, file, "sizes", sizeTable(size)),
+        file,
+        "size:core",
+        size("typedintl (createIntl)"),
+      ),
+    write,
+  );
+  if (stale.length === 0) return;
+  if (write) {
+    console.log(`\nUpdated the size table in ${stale.join(", ")}`);
+  } else {
+    console.error(
+      `\nThe size table is stale in ${stale.join(", ")}: run \`pnpm check:sizes --write\``,
+    );
     process.exitCode = 1;
   }
 }

@@ -6,3 +6,8 @@ packages:
 allowBuilds:
   esbuild: true
   sharp: true
+
+# Supply-chain margin: pnpm resolves only versions published at least 7 days ago (the value is
+# in minutes) and checks the lockfile against it on install. Setting it explicitly makes the
+# check strict. Dependabot uses the same 7-day cooldown (.github/dependabot.yml).
+minimumReleaseAge: 10080

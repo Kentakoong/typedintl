@@ -12,7 +12,7 @@ error TS2769: No overload matches this call.
 - **No codegen.** No `.d.ts` generation and no watch process: types come from your catalog objects. The optional Vite and Next.js plugins only precompile ICU messages; types never depend on them.
 - **Pluggable message syntax.** Simple `{name}` placeholders by default, ICU MessageFormat 1.0 through `typedintl/syntax/icu`, or i18next-style `{{name}}` and plural suffixes through `typedintl/syntax/i18next`.
 - **Rich text** with typed tag renderers: `"Read the <a>terms</a>"` requires an `a` renderer.
-- **Small.** The core is about 2.8 KB gzipped, and every feature is a separate subpath import.
+- **Small.** The core (`createIntl`) is <!-- size:core -->2.9 KB<!-- /size:core --> gzipped, and every feature is a separate subpath import.
 - **Framework providers.** React hooks, a Next.js App Router integration with a server and a client entry, localized `Link` and navigation.
 - **Server utilities.** Locale detection from the path, cookie and `Accept-Language`, `Vary` headers, localized routes, `hreflang` metadata and sitemap entries.
 - **Typed errors.** Turn RFC 9457, GraphQL, gRPC-Web, tRPC/Zod and plain `{ code }` API errors into translated messages and form errors.
@@ -30,14 +30,15 @@ pnpm add -D @typedintl/cli
 
 ### Requirements
 
-| Requirement | Version                                                           |
-| ----------- | ----------------------------------------------------------------- |
-| Node.js     | 22.12 or newer                                                    |
-| TypeScript  | 5.0 or newer (verified on 5.6 to 7.0); `lib` of `es2022` or newer |
-| Modules     | ESM only (`"type": "module"` or a bundler); no CommonJS build     |
-| React       | 18 or 19 (optional)                                               |
-| Next.js     | 14, 15 or 16 (optional)                                           |
-| Zod         | 4 (optional, only for the Zod error maps)                         |
+| Requirement        | Version                                                                                                                                        |
+| ------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| Node.js            | 22.12 or newer (22.18+ for the CLI to load `typedintl.config.ts`). CommonJS code can `require()` the packages on these versions                |
+| TypeScript         | 5.4 or newer (the published types use `NoInfer`); CI type-checks them with 5.4 and 7.0. `lib` of `es2022` or newer                             |
+| `moduleResolution` | `bundler`, `node16` or `nodenext`. The legacy `node` (`node10`) resolver cannot resolve subpath imports such as `typedintl/providers/react`    |
+| Modules            | ESM only (`"type": "module"` or a bundler); no CommonJS build                                                                                  |
+| React              | 18 or 19 (optional). The types are checked with 18 and 19; the tests and examples run on 19. `useTranslations(promise)` needs React 19 (`use`) |
+| Next.js            | 14, 15 or 16 (optional); the tests and examples run on 16.4. The CLI's `withTypedintl()` build plugin needs 15.5+ or 16.4+                     |
+| Zod                | 4 (optional, only for the Zod error maps)                                                                                                      |
 
 ## Quick example
 
@@ -66,21 +67,32 @@ That is the whole setup: `t("hello")` without `name` is a compile error, and so 
 
 ## Subpath exports
 
-Sizes are minified plus gzip, measured by `pnpm check:sizes` on the built output, and enforced as budgets in CI. A dash means the entry is not part of the size budget.
+Sizes are minified plus gzip, measured by `pnpm check:sizes` on the built output and enforced as budgets in CI; the table is generated from those measurements. A dash means the entry adds no runtime code to an app bundle (a build-time helper or a JSON Schema).
 
-| Import                         | What it gives you                                                                                                                                                        | Gzip                         |
-| ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------- |
-| `typedintl`                    | `defineI18n` (5.6 KB with `glob`), `createIntl` (2.9 KB alone), `messagesOf`, `createTestIntl`, `msg`, `composeCatalogs`, `simpleSyntax`, types                          | 5.8 KB                       |
-| `typedintl/intl`               | Locale-bound formatters (numbers, dates, relative time, lists, collation, graphemes) and `selectPlural`                                                                  | 2.3 KB                       |
-| `typedintl/server`             | `detectLocale`, `createLocaleMiddleware`, `runWithLocale`, `Vary` and cookie helpers                                                                                     | 3.4 KB                       |
-| `typedintl/seo`                | `defineLocalizedRoutes`, `getSeoMetadata`, `getSitemapEntries`, `getLocaleInfo`                                                                                          | 2.8 KB                       |
-| `typedintl/syntax/icu`         | `icuSyntax`, `createICUSyntax`, `parseICU`                                                                                                                               | 11.2 KB                      |
-| `typedintl/syntax/icu/runtime` | `createICURuntimeSyntax` for messages precompiled by `typedintl compile` (no ICU parser)                                                                                 | 2.9 KB                       |
-| `typedintl/syntax/i18next`     | `i18nextSyntax`                                                                                                                                                          | 0.6 KB                       |
-| `typedintl/providers/react`    | `createReactIntl`, `IntlProvider`, `useTranslations`, `useLocale`, `T`, `useNow`                                                                                         | 1.2 KB                       |
-| `typedintl/providers/next`     | `createNextIntl`, localized `Link` and navigation (server and client entries)                                                                                            | 6.7 KB client, 6.3 KB server |
-| `typedintl/errors`             | Error contract: `defineErrors` (1.3 KB), `createProblems` (4.5 KB with the contract), `createErrorClient` (5.9 KB); `createErrorResolver` with one wire adapter (2.4 KB) | 1.3 to 5.9 KB                |
-| `typedintl/forms`              | Error maps and helpers for Zod, Valibot, TanStack Form, React Hook Form, Conform (core helpers)                                                                          | 1.8 KB                       |
+<!-- sizes:start -->
+
+| Import                               | What it gives you                                                                                                                                                        | Gzip                         |
+| ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------- |
+| `typedintl`                          | `defineI18n` (5.9 KB with `glob`), `createIntl` (2.9 KB alone), `messagesOf`, `createTestIntl`, `msg`, `composeCatalogs`, `simpleSyntax`, types                          | 6.3 KB                       |
+| `typedintl/config`                   | `defineConfig` for a `typedintl.config.ts` that the app and the CLI share                                                                                                | 0.2 KB                       |
+| `typedintl/intl`                     | Locale-bound formatters (numbers, dates, relative time, lists, collation, graphemes) and `selectPlural`                                                                  | 2.3 KB                       |
+| `typedintl/server`                   | `detectLocale`, `createLocaleMiddleware`, `runWithLocale`, `Vary` and cookie helpers                                                                                     | 3.4 KB                       |
+| `typedintl/server/hono`              | Hono `i18nMiddleware` and `problemHandler` (0.8 KB alone) for `createProblems` errors                                                                                    | 3.3 KB                       |
+| `typedintl/seo`                      | `defineLocalizedRoutes`, `getSeoMetadata`, `getSitemapEntries`, `getLocaleInfo`                                                                                          | 2.9 KB                       |
+| `typedintl/syntax/icu`               | `icuSyntax`, `createICUSyntax`, `parseICU`                                                                                                                               | 11.0 KB                      |
+| `typedintl/syntax/icu/runtime`       | `createICURuntimeSyntax` for messages precompiled by `typedintl compile` (no ICU parser)                                                                                 | 3.0 KB                       |
+| `typedintl/syntax/icu/precompiled`   | What the Vite and Next.js plugins alias `typedintl/syntax/icu` to: the same API, reading messages they precompiled (no ICU parser)                                       | 3.6 KB                       |
+| `typedintl/syntax/icu/build`         | `packCompiled` and `ICU_PACKED_VERSION` for build tools (build time only)                                                                                                | –                            |
+| `typedintl/syntax/i18next`           | `i18nextSyntax`                                                                                                                                                          | 0.6 KB                       |
+| `typedintl/providers/react`          | `createReactIntl`, `IntlProvider`, `useTranslations`, `useLocale`, `T`, `useNow`; `defineI18n` (6.8 KB)                                                                  | 1.1 KB                       |
+| `typedintl/providers/next`           | `createNextIntl`, localized `Link` and navigation (server and client entries)                                                                                            | 7.0 KB client, 6.4 KB server |
+| `typedintl/providers/tanstack-start` | `localeMiddleware` for TanStack Start request middleware                                                                                                                 | 3.9 KB                       |
+| `typedintl/next`                     | `createProxy`: locale detection and redirects for a Next.js `proxy.ts` (or `middleware.ts`)                                                                              | 2.7 KB                       |
+| `typedintl/errors`                   | Error contract: `defineErrors` (1.3 KB), `createProblems` (5.0 KB with the contract), `createErrorClient` (6.0 KB); `createErrorResolver` with one wire adapter (2.6 KB) | 1.3 to 6.0 KB                |
+| `typedintl/forms`                    | Error maps and helpers for Zod, Valibot, TanStack Form, React Hook Form, Conform (core helpers)                                                                          | 1.8 KB                       |
+| `typedintl/schema/*`                 | JSON Schema for error registry files (`errors-registry-1.json`), for editors                                                                                             | –                            |
+
+<!-- sizes:end -->
 
 `typedintl/providers/next` resolves to a server build under the `react-server` export condition and to a client build everywhere else. Both return the same shape, so one shared `i18n.ts` works in both module graphs.
 

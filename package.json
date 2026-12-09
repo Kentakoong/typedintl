@@ -15,15 +15,18 @@
     "test:types": "vitest run --typecheck",
     "bench": "vitest bench --run",
     "bench:compare": "pnpm --filter \"typedintl...\" build && pnpm --filter @typedintl/benchmarks compare",
+    "check:docs": "tsx scripts/check-docs.ts",
     "check:sizes": "tsx scripts/check-sizes.ts",
     "pack:smoke": "tsx scripts/pack-smoke.ts",
-    "verify": "pnpm format && pnpm build && pnpm lint && pnpm typecheck && pnpm test && pnpm test:types && pnpm check:sizes",
+    "verify": "pnpm format && pnpm build && pnpm lint && pnpm typecheck && pnpm test && pnpm test:types && pnpm check:sizes && pnpm check:docs",
+    "verify:ci": "pnpm format && pnpm build && pnpm lint && pnpm typecheck && pnpm test:coverage && pnpm test:types && pnpm check:sizes && pnpm check:docs",
     "test:coverage": "vitest run --coverage",
     "changeset": "changeset",
     "version-packages": "changeset version",
     "release": "pnpm build && changeset publish",
     "examples:check": "pnpm -r --filter \"./examples/**\" check",
-    "examples:build": "pnpm -r --filter \"./examples/**\" build"
+    "examples:build": "pnpm -r --filter \"./examples/**\" build",
+    "examples:test": "pnpm -r --filter \"./examples/**\" --if-present test"
   },
   "devDependencies": {
     "@changesets/cli": "^3.1.0",
