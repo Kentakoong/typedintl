@@ -95,13 +95,14 @@ describe("import-registry --from mirai-v3 (synthetic fixture)", () => {
     expect(result.issues).toEqual([]);
     expect(result.codes).toBe(7);
     expect(result.registry).toMatchObject({ name: "mirai", version: "3.0.0" });
+    // A set: sorted in code-unit order by the canonical projection.
     expect(result.registry["surfaces"]).toEqual([
-      "toast",
+      "checkout",
       "field",
       "form",
-      "screen",
-      "checkout",
       "media",
+      "screen",
+      "toast",
     ]);
     expect(result.registry["retired"]).toEqual([
       { code: "auth.locked" },
@@ -175,14 +176,14 @@ describe("import-registry --from mirai-v3 (synthetic fixture)", () => {
       ...odd.codes[0],
       origin: "edge",
       owner: "core",
-      params: { x: { type: "uuid" } },
+      params: { x: { type: "geo" } },
     };
     const imported = importRegistry(odd, { from: "mirai-v3" });
     expect(imported.warnings).toEqual([
       'codes.internal.unexpected.origin: unknown origin "edge", imported as "server"',
-      'codes.internal.unexpected.params.x: unknown param type "uuid", imported as "string"',
+      'codes.internal.unexpected.params.x: unknown param type "geo", imported as "string" (the original is kept in extensions["x-mirai"].paramTypes)',
       'codes.internal.unexpected: kept unknown fields owner in extensions["x-mirai"].fields',
-      'mirai-v3 has no contract version: using "1.0.0" (pass --contract-version)',
+      'mirai-v3 has no contract version (contractVersion): using "1.0.0". Pass --contract-version, or "contract diff --require-bump" cannot tell imports apart',
     ]);
     expect(imported.registry["name"]).toBe("mirai");
     expect(() => importRegistry({ version: 2, codes: [] }, { from: "mirai-v3" })).toThrow(

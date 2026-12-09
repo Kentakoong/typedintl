@@ -65,6 +65,20 @@ describe("typedintl.config.ts", () => {
     expect(config.syntax).toBe("icu");
   });
 
+  it("drops runtime keys of a module config but rejects unknown rules (CLI-12)", async () => {
+    const disk = createDiskSourceProvider(dir);
+    await disk.writeFile(
+      "typedintl.config.ts",
+      `export default { locales: ["en"], messages: {}, persist: { storage: "cookie" } };\n`,
+    );
+    expect((await loadCliConfig(disk)).locales).toEqual(["en"]);
+    await disk.writeFile(
+      "typedintl.config.ts",
+      `export default { locales: ["en"], rules: { "unused-keys": "off" } };\n`,
+    );
+    await expect(loadCliConfig(disk)).rejects.toThrow(/unknown rule "unused-keys"/u);
+  });
+
   it("defaults the syntax of a module config to simple, as defineI18n does", async () => {
     const disk = createDiskSourceProvider(dir);
     await disk.writeFile("typedintl.config.ts", 'export default { locales: ["en"] };\n');

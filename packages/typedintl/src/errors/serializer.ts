@@ -2,7 +2,7 @@ import { isObj } from "@typedintl/shared";
 import type { Problem } from "./client-types.js";
 import { ProblemError } from "./problem-error.js";
 import { INTERNAL_UNEXPECTED, TRANSPORT_CODES } from "./registry/transport.js";
-import { isMarkedDecoded, wireFormOf } from "./trust.js";
+import { decodedRegistryOf, isMarkedDecoded, wireFormOf } from "./trust.js";
 
 /** Serialized form of a `ProblemError`: a wire problem document. */
 export interface SerializedProblemError {
@@ -11,24 +11,34 @@ export interface SerializedProblemError {
 }
 
 const SERVER_ERROR = 500;
+const DEFAULT_TYPE_BASE = "urn:typedintl:";
 
 /** What a `ProblemError` nobody can vouch for serializes to. */
 const UNEXPECTED = {
-  type: `urn:typedintl:${INTERNAL_UNEXPECTED}`,
+  type: DEFAULT_TYPE_BASE + INTERNAL_UNEXPECTED,
   title: TRANSPORT_CODES[INTERNAL_UNEXPECTED].title,
   status: SERVER_ERROR,
   code: INTERNAL_UNEXPECTED,
   retryable: false,
 } as const;
 
-/** A decoded problem back as a wire document (its params were decoded by the registry). */
+/**
+ * A decoded problem back as a wire document (its params were decoded by the registry): `type`
+ * and `title` from the registry that decoded it. A problem without a code (`unknown`) becomes
+ * `type: "about:blank"` without `code`, so it decodes as `unknown` again.
+ */
 function decodedToWire(problem: Problem): Record<string, unknown> {
-  const code = problem.code ?? INTERNAL_UNEXPECTED;
+  const { code } = problem;
+  const registry = decodedRegistryOf(problem);
+  const def =
+    code !== undefined && registry && Object.hasOwn(registry.codes, code)
+      ? registry.codes[code]
+      : undefined;
   return {
-    type: `urn:typedintl:${code}`,
-    title: code,
+    type: code === undefined ? "about:blank" : (registry?.typeBase ?? DEFAULT_TYPE_BASE) + code,
+    title: def?.title ?? code ?? "Unknown problem",
     ...(problem.status === undefined ? {} : { status: problem.status }),
-    ...(problem.code === undefined ? {} : { code: problem.code }),
+    ...(code === undefined ? {} : { code }),
     params: problem.params,
     errors: problem.fields.map((field) => ({
       field: field.field,
@@ -65,9 +75,11 @@ function restore(value: unknown): ProblemError {
  *
  * A problem from `problems.problem()` serializes to the same sanitized document `toBody` sends
  * (declared params only, no `detail` unless allowed, `internal.unexpected` when it cannot be
- * encoded); a problem an error client decoded serializes to its decoded fields; any other
- * `ProblemError` serializes to `internal.unexpected`. Restored errors hold the document as
- * untrusted data: `errors.from(error)` decodes it through the registry again.
+ * encoded); a problem an error client decoded serializes to its decoded fields, with the `type`
+ * and `title` of its registry (an `unknown` problem without a code as `type: "about:blank"`, so
+ * `known`, `degraded` and `unknown` problems keep their kind); any other `ProblemError`
+ * serializes to `internal.unexpected`. Restored errors hold the document as untrusted data:
+ * `errors.from(error)` decodes it through the registry again.
  *
  * @example
  * ```ts

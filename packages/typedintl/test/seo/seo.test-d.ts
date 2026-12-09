@@ -1,6 +1,8 @@
+import type { MetadataRoute } from "next";
 import { describe, expectTypeOf, it } from "vitest";
 import {
   defineLocalizedRoutes,
+  getSitemapEntries,
   type LocalizedRouteHelpers,
   type RouteParams,
 } from "../../src/seo/index.js";
@@ -72,5 +74,12 @@ describe("typed localized routes", () => {
 
     const helpers: LocalizedRouteHelpers<"en" | "de"> = routes;
     expectTypeOf(helpers.withLocale.unsafe).toBeFunction();
+  });
+});
+
+describe("getSitemapEntries", () => {
+  it("returns entries a Next.js app/sitemap.ts can return as is", () => {
+    const entries = getSitemapEntries({ origin: "https://x.test", routes, priority: 1 });
+    expectTypeOf(entries).toExtend<MetadataRoute.Sitemap>();
   });
 });

@@ -191,6 +191,27 @@ export interface CreateProblemsOptions<TRegistry extends ErrorRegistry> {
   readonly validateParams?: boolean | undefined;
 }
 
+/**
+ * `problems.validation()`: `validation.failed` carrying `errors[]`, from schema issues (mapped
+ * through the shared Zod table) or explicit field problems.
+ *
+ * @param input - Standard Schema issues or field problems.
+ * @param options - Extra problem options.
+ * @returns A `ProblemError` to throw.
+ */
+export type ValidationFn<TRegistry extends ErrorRegistry> = (
+  input: readonly SchemaIssueLike[] | readonly FieldProblemOf<TRegistry>[],
+  options?: Omit<ProblemOptions<TRegistry>, "fields">,
+) => ProblemError<ServerProblem<"validation.failed">>;
+
+/**
+ * Type of `problems.validation`: {@link ValidationFn} when the registry has a server code
+ * `validation.failed` (the `validationCodes` preset), else `never`, so calling it does not
+ * type-check (it could only ever answer 500 `internal.unexpected`).
+ */
+export type ValidationOf<TRegistry extends ErrorRegistry> =
+  "validation.failed" extends ServerCodeOf<TRegistry> ? ValidationFn<TRegistry> : never;
+
 /** Server-side problem factory bound to a registry. */
 export interface Problems<TRegistry extends ErrorRegistry> {
   /** The registry. */
@@ -223,16 +244,10 @@ export interface Problems<TRegistry extends ErrorRegistry> {
   ): ServerFieldProblem<TCode, ParamsInputOf<TRegistry, TCode>>;
   /**
    * `validation.failed` carrying `errors[]`, from schema issues (mapped through the shared Zod
-   * table) or explicit field problems. Requires the `validationCodes` preset.
-   *
-   * @param input - Standard Schema issues or field problems.
-   * @param options - Extra problem options.
-   * @returns A `ProblemError` to throw.
+   * table) or explicit field problems. Requires the `validationCodes` preset: on a registry
+   * without `validation.failed` its type is `never` (not callable).
    */
-  validation(
-    input: readonly SchemaIssueLike[] | readonly FieldProblemOf<TRegistry>[],
-    options?: Omit<ProblemOptions<TRegistry>, "fields">,
-  ): ProblemError<ServerProblem<"validation.failed">>;
+  readonly validation: ValidationOf<TRegistry>;
   /**
    * Turn anything thrown into a problem response. Never throws: unknown errors, problems of
    * another registry and problems that cannot be encoded become `internal.unexpected` without
@@ -312,7 +327,7 @@ function entriesOf(problem: ServerProblem): readonly ServerFieldProblem[] {
 function findInvalidParams(env: Env, problem: ServerProblem): string | undefined {
   for (const entry of entriesOf(problem)) {
     const def = codeDef(env, entry.code);
-    if (!def) return `${entry.field}: unknown code ${entry.code}`;
+    if (!def) return `unknown code ${entry.code}`;
     const { invalid } = decodeParams(env.registry, def, encodeParams(def, entry.params));
     if (invalid.length > 0) return `${entry.code}: ${invalid.join(", ")}`;
   }
@@ -358,23 +373,45 @@ function resolveProblem(env: Env, error: unknown): Resolved {
   const requestId = env.options.requestId?.();
   const candidate: unknown = error instanceof ProblemError ? error.problem : undefined;
   const def = isServerProblem(candidate) ? codeDef(env, candidate.code) : undefined;
-  // Unknown and client-origin codes (a server never sends those) become internal.unexpected.
-  if (!isServerProblem(candidate) || !def || def.origin === "client") {
+  // Client-origin codes (a server never sends those) become internal.unexpected.
+  if (!isServerProblem(candidate) || def?.origin === "client") {
     return internalProblem(env, error, requestId);
   }
-  const invalid = env.validate ? findInvalidParams(env, candidate) : undefined;
-  if (invalid !== undefined) {
+  // Unknown codes (e.g. validation.failed without the validationCodes preset) are always
+  // reported, by name; params only when validateParams is on.
+  const invalid = env.validate || !def ? findInvalidParams(env, candidate) : undefined;
+  if (invalid !== undefined || !def) {
     const cause = new TypeError(`[typedintl] Invalid problem params (${invalid})`, {
       cause: error,
     });
     return internalProblem(env, cause, requestId);
   }
+  return sendable(env, error, { problem: candidate, def, requestId });
+}
+
+/** A valid problem: 5xx get a request id (generated when none is known) and reach `onInternal`. */
+function sendable(env: Env, error: unknown, resolved: Resolved): Resolved {
+  const isServerError = (resolved.def.status ?? SERVER_ERROR) >= SERVER_ERROR;
+  const requestId = isServerError ? (resolved.requestId ?? generateRef("req")) : resolved.requestId;
   // Inlined (not a helper call) so production builds drop the report.
   if (typeof process !== "undefined" && process.env.NODE_ENV !== "production") {
-    reportUndeclared(env, candidate, requestId);
+    reportUndeclared(env, resolved.problem, requestId);
   }
-  if ((def.status ?? SERVER_ERROR) >= SERVER_ERROR) notify(env, error, requestId ?? "");
-  return { problem: candidate, def, requestId };
+  if (isServerError) notify(env, error, requestId ?? "");
+  return { ...resolved, requestId };
+}
+
+/**
+ * Problem `instance`: `urn:typedintl:<contract>:request:<requestId>`, both parts encoded with
+ * `encodeURIComponent` (every UTF-8 byte outside `A-Za-z0-9-_.!~*'()` as uppercase `%XX`, as the
+ * generated Go and Python runtimes do), so it is a valid URN (RFC 8141) whatever they contain.
+ * Lone surrogates become U+FFFD instead of throwing.
+ */
+function instanceUri(env: Env, requestId: string): string {
+  const parts = [env.registry.name, requestId].map((part) =>
+    encodeURIComponent(part.toWellFormed()),
+  );
+  return `urn:typedintl:${parts.join(":request:")}`;
 }
 
 /** `undefined` for an empty string: empty titles and details count as unset. */
@@ -400,9 +437,7 @@ function buildDocument(
     type: env.typeBase + problem.code,
     title: textOf(localized?.title) ?? textOf(def.title) ?? problem.code,
     status,
-    ...(requestId === undefined
-      ? {}
-      : { instance: `urn:${env.registry.name}:request:${requestId}` }),
+    ...(requestId === undefined ? {} : { instance: instanceUri(env, requestId) }),
     code: problem.code,
     ...(Object.keys(params).length > 0 ? { params } : {}),
     ...(problem.fields.length > 0 ? { errors: wireFields(env, problem.fields) } : {}),
@@ -486,7 +521,7 @@ function renderFallback(env: Env, cause: unknown): Rendered {
     type: `${env.typeBase}${INTERNAL_UNEXPECTED}`,
     title: TRANSPORT_CODES[INTERNAL_UNEXPECTED].title,
     status: SERVER_ERROR,
-    instance: `urn:${env.registry.name}:request:${requestId}`,
+    instance: instanceUri(env, requestId),
     code: INTERNAL_UNEXPECTED,
     requestId,
     retryable: false,
@@ -525,7 +560,11 @@ function makeProblem(env: Env, code: string, params: unknown, options?: ProblemI
     ...(options?.retryAfter === undefined ? {} : { retryAfter: options.retryAfter }),
   };
   const error = new ProblemError(problem, { cause: options?.cause });
-  setWireForm(error, () => render(env, error).body);
+  // `quiet` (in-process `errors.from`) renders without `onInternal`: the response logs once.
+  setWireForm(error, (quiet) => {
+    const quietEnv = { ...env, options: { ...env.options, onInternal: undefined } };
+    return render(quiet === true ? quietEnv : env, error).body;
+  });
   return error;
 }
 
@@ -578,22 +617,16 @@ export function createProblems<TRegistry extends ErrorRegistry>(
       code,
       params: isObj(params) ? params : {},
     })) as Problems<TRegistry>["field"],
-    validation(input, problemOptions) {
-      const items: readonly unknown[] = input;
-      const fields = items.every((item) => isFieldProblem(item))
-        ? items.filter((item) => isFieldProblem(item))
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- ValidationOf<TRegistry> is never on registries without validation.failed; the runtime then answers internal.unexpected and tells onInternal which code is missing.
+    validation: ((input: readonly unknown[], problemOptions?: ProblemInit) => {
+      const fields = input.every((item) => isFieldProblem(item))
+        ? input.filter((item) => isFieldProblem(item))
         : fromIssues(
             env,
-            items.filter((item) => isSchemaIssue(item)),
+            input.filter((item) => isSchemaIssue(item)),
           );
-      // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- The code is the literal "validation.failed".
-      return makeProblem(
-        env,
-        "validation.failed",
-        {},
-        { ...problemOptions, fields },
-      ) as ProblemError<ServerProblem<"validation.failed">>;
-    },
+      return makeProblem(env, "validation.failed", {}, { ...problemOptions, fields });
+    }) as ValidationOf<TRegistry>,
     toBody: (error, context) => {
       const { status, headers, body } = render(env, error, context);
       return { status, headers, body };

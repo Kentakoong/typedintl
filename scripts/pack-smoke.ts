@@ -352,18 +352,178 @@ async function runChecks(appDir: string, tarballs: PackedTarballs): Promise<void
   checkCli(appDir, tarballs.cliVersion);
 }
 
+/** An environment variable, or `fallback` when it is unset or empty. */
+function env(name: string, fallback: string): string {
+  const value = process.env[name];
+  return value === undefined || value === "" ? fallback : value;
+}
+
+/** Version of an installed workspace dependency, so the fixture reuses what the store has. */
+function workspaceVersion(root: string, packageDir: string): string {
+  const version = readVersion(resolve(root, packageDir, "package.json"));
+  if (version.length === 0) {
+    throw new Error(`[typedintl] pack-smoke: no version in ${packageDir}/package.json`);
+  }
+  return version;
+}
+
+/**
+ * Creates a second consumer with the peer dependencies and type packages installed, for the
+ * `require()` and type checks. The type tooling defaults to the workspace's versions; CI's
+ * minimum-versions job overrides them with `PACK_SMOKE_TYPESCRIPT`, `PACK_SMOKE_TYPES_REACT` and
+ * `PACK_SMOKE_TYPES_NODE`.
+ */
+function installTypesFixture(root: string, typesDir: string, tarballs: PackedTarballs): void {
+  writeFileSync(
+    join(typesDir, "package.json"),
+    JSON.stringify(
+      {
+        name: "typedintl-pack-smoke-types",
+        private: true,
+        type: "module",
+        dependencies: {
+          typedintl: fileSpec(tarballs.typedintlTarball),
+          next: workspaceVersion(root, "packages/cli/node_modules/next"),
+          react: workspaceVersion(root, "node_modules/react"),
+          vite: workspaceVersion(root, "packages/cli/node_modules/vite"),
+          zod: workspaceVersion(root, "node_modules/zod"),
+        },
+        devDependencies: {
+          "@typedintl/cli": fileSpec(tarballs.cliTarball),
+          "@types/node": env(
+            "PACK_SMOKE_TYPES_NODE",
+            workspaceVersion(root, "node_modules/@types/node"),
+          ),
+          "@types/react": env(
+            "PACK_SMOKE_TYPES_REACT",
+            workspaceVersion(root, "node_modules/@types/react"),
+          ),
+          typescript: env(
+            "PACK_SMOKE_TYPESCRIPT",
+            workspaceVersion(root, "node_modules/typescript"),
+          ),
+        },
+      },
+      null,
+      2,
+    ),
+  );
+  writeFileSync(
+    join(typesDir, "pnpm-workspace.yaml"),
+    `overrides:\n  typedintl: ${JSON.stringify(fileSpec(tarballs.typedintlTarball))}\n`,
+  );
+  run(PNPM, ["install", "--no-lockfile"], typesDir);
+}
+
+/** Every importable specifier of an installed package (its exports map, without patterns). */
+function packageSpecifiers(appDir: string, packageName: string): string[] {
+  const manifest: unknown = JSON.parse(
+    readFileSync(join(appDir, "node_modules", packageName, "package.json"), "utf8"),
+  );
+  const exportsMap = isObj(manifest) ? manifest["exports"] : undefined;
+  if (!isObj(exportsMap)) throw new Error(`[typedintl] pack-smoke: ${packageName} has no exports`);
+  return Object.keys(exportsMap)
+    .filter((subpath) => subpath !== "./package.json" && !subpath.includes("*"))
+    .map((subpath) => `${packageName}${subpath.slice(1)}`);
+}
+
+/** Check 4: CommonJS callers can `require()` every subpath (Node >= 22.12 loads ESM that way). */
+function checkRequire(typesDir: string, specifiers: readonly string[]): void {
+  run(
+    NODE,
+    [
+      "--input-type=commonjs",
+      "-e",
+      `for (const id of ${JSON.stringify(specifiers)}) { if (Object.keys(require(id)).length === 0) throw new Error("require(" + id + ") has no exports"); }`,
+    ],
+    typesDir,
+  );
+}
+
+/**
+ * Check 5: the published `.d.ts` files type-check (`skipLibCheck: false`) when a strict consumer
+ * imports every subpath, with `moduleResolution` `bundler` and `node16`.
+ */
+function checkTypes(typesDir: string, specifiers: readonly string[]): string {
+  const imports = specifiers.map((id, idx) => `import * as m${idx} from "${id}";`);
+  writeFileSync(
+    join(typesDir, "index.ts"),
+    [
+      ...imports,
+      `export const modules = [${specifiers.map((_id, idx) => `m${idx}`).join(", ")}];`,
+      `const intl = m0.createIntl({ defaultLocale: "en", locales: { en: { hi: "Hi {name}" } } as const });`,
+      `export const text: string = intl.t("hi", { name: "Smoke" });`,
+      "// @ts-expect-error -- `name` is required",
+      `intl.t("hi");`,
+      "",
+    ].join("\n"),
+  );
+  const tsc = installedBin(typesDir, "typescript", "tsc");
+  for (const [module, moduleResolution] of [
+    ["esnext", "bundler"],
+    ["node16", "node16"],
+  ] as const) {
+    const tsconfig = `tsconfig.${moduleResolution}.json`;
+    writeFileSync(
+      join(typesDir, tsconfig),
+      JSON.stringify({
+        compilerOptions: {
+          strict: true,
+          noEmit: true,
+          skipLibCheck: false,
+          target: "es2022",
+          lib: ["es2022", "dom"],
+          module,
+          moduleResolution,
+          types: ["node"],
+        },
+        files: ["index.ts"],
+      }),
+    );
+    try {
+      run(tsc, ["-p", tsconfig, "--pretty", "false"], typesDir);
+    } catch (error) {
+      const output = isObj(error)
+        ? `${str(error["stdout"]) ?? ""}${str(error["stderr"]) ?? ""}`
+        : "";
+      throw new Error(
+        `[typedintl] pack-smoke: the published types fail with moduleResolution ${moduleResolution}:\n${output}`,
+        { cause: error },
+      );
+    }
+  }
+  return run(tsc, ["--version"], typesDir).trim();
+}
+
 async function main(): Promise<void> {
+  const typesOnly = process.argv.includes("--types-only");
   const workDir = mkdtempSync(join(tmpdir(), "typedintl-pack-smoke-"));
   const tarballDir = join(workDir, "tarballs");
   const appDir = join(workDir, "consumer");
+  const typesDir = join(workDir, "types-consumer");
   mkdirSync(tarballDir, { recursive: true });
   mkdirSync(appDir, { recursive: true });
+  mkdirSync(typesDir, { recursive: true });
 
   try {
-    const tarballs = packTarballs(process.cwd(), tarballDir);
-    installFixture(appDir, tarballs);
-    await runChecks(appDir, tarballs);
-    console.log("pack:smoke PASSED (all subpaths, react-server, zero client leaks, CLI check)");
+    const root = process.cwd();
+    const tarballs = packTarballs(root, tarballDir);
+    if (!typesOnly) {
+      installFixture(appDir, tarballs);
+      await runChecks(appDir, tarballs);
+    }
+    installTypesFixture(root, typesDir, tarballs);
+    const specifiers = [
+      ...packageSpecifiers(typesDir, "typedintl"),
+      ...packageSpecifiers(typesDir, "@typedintl/cli"),
+    ];
+    if (!typesOnly) checkRequire(typesDir, specifiers);
+    const tscVersion = checkTypes(typesDir, specifiers);
+    console.log(
+      typesOnly
+        ? `pack:smoke --types-only PASSED (${tscVersion}, bundler and node16)`
+        : `pack:smoke PASSED (all subpaths, react-server, zero client leaks, CLI check, require(), types with ${tscVersion})`,
+    );
   } finally {
     rmSync(workDir, { recursive: true, force: true });
   }

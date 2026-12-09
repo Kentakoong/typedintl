@@ -12,11 +12,40 @@ export interface MutableLocaleCatalog {
   readonly mapPaths: Set<string>;
 }
 
+/** A position in a catalog file. */
+export interface CatalogPosition {
+  /** Catalog file, relative to the project root. */
+  readonly file: string;
+  /** 1-based line. */
+  readonly line: number;
+  /** 1-based column. */
+  readonly column: number;
+}
+
+/**
+ * One key defined twice for a locale: a duplicate JSON object key, a dotted key next to the nested
+ * one (`"a.b"` and `{ "a": { "b" } }`), or two catalog files for the same namespace. The later
+ * definition (`file`/`line`/`column`) replaces the earlier one (`previous`).
+ */
+export interface CatalogDuplicateKey extends CatalogPosition {
+  /** Locale of the catalog. */
+  readonly locale: string;
+  /** Full dotted key. */
+  readonly key: string;
+  /** The definition that was replaced. */
+  readonly previous: CatalogPosition;
+}
+
 /** Where a flattened catalog tree is written: the source file and the catalog being built. */
 export interface FlattenContext {
   readonly file: string;
   readonly target: MutableLocaleCatalog;
+  /** Receives keys defined twice; unset, the later definition replaces the earlier silently. */
+  readonly onDuplicate?: ((duplicate: CatalogDuplicateKey) => void) | undefined;
 }
+
+const joinKey = (prefix: string, key: string): string =>
+  prefix.length > 0 ? `${prefix}.${key}` : key;
 
 function recordArrayContainer(
   prefix: string,
@@ -55,6 +84,17 @@ export function flattenCatalogNode(
   const { file, target } = context;
   if (node.kind === "string") {
     if (prefix.length > 0) {
+      const previous = context.onDuplicate ? target.leaves.get(prefix) : undefined;
+      if (previous !== undefined) {
+        context.onDuplicate?.({
+          locale: target.locale,
+          key: prefix,
+          file,
+          line: node.line,
+          column: node.column,
+          previous: { file: previous.file, line: previous.line, column: previous.column },
+        });
+      }
       target.leaves.set(prefix, {
         value: node.value,
         file,
@@ -76,9 +116,18 @@ export function flattenCatalogNode(
   }
 
   recordObjectContainer(prefix, node.value, target);
+  for (const duplicate of node.duplicates ?? []) {
+    context.onDuplicate?.({
+      locale: target.locale,
+      key: joinKey(prefix, duplicate.key),
+      file,
+      line: duplicate.line,
+      column: duplicate.column,
+      previous: { file, line: duplicate.previousLine, column: duplicate.previousColumn },
+    });
+  }
   for (const [key, child] of node.value) {
-    const nextKey = prefix.length > 0 ? `${prefix}.${key}` : key;
-    flattenCatalogNode(child, nextKey, context, inArray);
+    flattenCatalogNode(child, joinKey(prefix, key), context, inArray);
   }
 }
 

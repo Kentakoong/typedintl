@@ -6,6 +6,7 @@ import { toRegistryJson } from "typedintl/errors";
 import { loadRegistryFile } from "../codegen/generate.js";
 import { resolveProjectFile } from "../project/project-path.js";
 import type { SourceProvider } from "../types.js";
+import { importMiraiV3, isMiraiV3 } from "./import-registry.js";
 
 /** Run a command without a shell; rejects with its error (stderr included) on failure. */
 function run(
@@ -21,8 +22,19 @@ function run(
   });
 }
 
-/** Network limits and test seams for {@link loadRegistrySource}. */
+/** Format of a registry source: canonical typedintl, mirai schema v3, or `auto` (detected). */
+export type RegistrySourceFormat = "auto" | "typedintl" | "mirai-v3";
+
+/** Source format, network limits and test seams for {@link loadRegistrySource}. */
 export interface RegistrySourceOptions {
+  /**
+   * Format of the source. `mirai-v3` sources (a mirai `registry.public.json`) are converted to the
+   * canonical registry as `import-registry --from mirai-v3` does; `auto` detects them by their
+   * numeric `"version": 3`. @default "auto"
+   */
+  readonly sourceFormat?: RegistrySourceFormat | undefined;
+  /** Receives the lossy mappings of a converted (mirai-v3) source. */
+  readonly onWarning?: ((message: string) => void) | undefined;
   /** `fetch` implementation. @default globalThis.fetch */
   readonly fetch?: typeof fetch | undefined;
   /** Largest accepted registry, in bytes. @default 10 MB */
@@ -39,9 +51,11 @@ export interface LoadedRegistrySource {
   readonly raw: unknown;
   /**
    * The file content to vendor: JSON sources byte for byte, module registries as their canonical
-   * projection.
+   * projection; converted (mirai-v3) sources as their canonical projection.
    */
   readonly text: string;
+  /** Format the source was read as; a `mirai-v3` source's `raw` and `text` are the conversion. */
+  readonly format: "typedintl" | "mirai-v3";
 }
 
 const DEFAULT_MAX_BYTES = 10 * 1024 * 1024;
@@ -224,23 +238,38 @@ async function fetchGit(spec: string, options: RegistrySourceOptions): Promise<s
   }
 }
 
-/**
- * Read a registry from a project path (`.json` copied as is, or a module registry), an `https://`
- * URL (redirects only to https, size limit, timeout) or `git+https://host/repo.git#[ref:]path`
- * (a shallow sparse clone; needs git). Paths must resolve inside the workspace root unless
- * `--allow-outside-root` is set.
- *
- * @param sources - Project file access.
- * @param spec - Path or URL.
- * @param options - Network limits and a `fetch` seam.
- * @returns The parsed registry and the text to vendor.
- * @throws On unsupported URLs, network or git failures, oversized or invalid JSON.
- */
-export async function loadRegistrySource(
+/** Convert a mirai v3 source (explicit, or detected with `auto`) to the canonical registry. */
+function convertSource(
+  loaded: Omit<LoadedRegistrySource, "format">,
+  options: RegistrySourceOptions,
+): LoadedRegistrySource {
+  const format = options.sourceFormat ?? "auto";
+  if (format === "typedintl" || (format === "auto" && !isMiraiV3(loaded.raw))) {
+    return { ...loaded, format: "typedintl" };
+  }
+  let result: ReturnType<typeof importMiraiV3>;
+  try {
+    result = importMiraiV3(loaded.raw);
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    throw new Error(`Registry "${loaded.spec}" is not a mirai-v3 registry: ${reason}`, {
+      cause: error,
+    });
+  }
+  for (const warning of result.warnings) options.onWarning?.(`${loaded.spec}: ${warning}`);
+  return {
+    spec: loaded.spec,
+    raw: result.registry,
+    text: `${JSON.stringify(result.registry, null, 2)}\n`,
+    format: "mirai-v3",
+  };
+}
+
+async function readSource(
   sources: SourceProvider,
   spec: string,
-  options: RegistrySourceOptions = {},
-): Promise<LoadedRegistrySource> {
+  options: RegistrySourceOptions,
+): Promise<Omit<LoadedRegistrySource, "format">> {
   if (spec.startsWith("https://")) {
     const text = await fetchHttps(spec, options);
     return { spec, text, raw: parseJson(text, spec) };
@@ -259,4 +288,26 @@ export async function loadRegistrySource(
   }
   const raw = await loadRegistryFile(sources, file);
   return { spec: file, raw, text: `${JSON.stringify(toRegistryJson(raw), null, 2)}\n` };
+}
+
+/**
+ * Read a registry from a project path (`.json` copied as is, or a module registry), an `https://`
+ * URL (redirects only to https, size limit, timeout) or `git+https://host/repo.git#[ref:]path`
+ * (a shallow sparse clone; needs git). Paths must resolve inside the workspace root unless
+ * `--allow-outside-root` is set. A mirai schema v3 registry (`sourceFormat: "mirai-v3"`, or
+ * detected with the default `"auto"`) is converted to the canonical registry first.
+ *
+ * @param sources - Project file access.
+ * @param spec - Path or URL.
+ * @param options - Source format, network limits and a `fetch` seam.
+ * @returns The parsed registry, the text to vendor and the format it was read as.
+ * @throws On unsupported URLs, network or git failures, oversized or invalid JSON, or a
+ * `mirai-v3` source that is not one.
+ */
+export async function loadRegistrySource(
+  sources: SourceProvider,
+  spec: string,
+  options: RegistrySourceOptions = {},
+): Promise<LoadedRegistrySource> {
+  return convertSource(await readSource(sources, spec, options), options);
 }

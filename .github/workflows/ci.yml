@@ -19,6 +19,7 @@ jobs:
     # packages support (packages/typedintl engines.node) and the repo's dev version
     # (root engines.node, resolved by setup-node).
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     outputs:
       minimum: ${{ steps.read.outputs.minimum }}
     steps:
@@ -28,6 +29,7 @@ jobs:
 
   verify:
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # pnpm version comes from the packageManager field in package.json.
@@ -37,12 +39,14 @@ jobs:
           node-version-file: package.json
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      # verify = format -> build -> lint -> typecheck -> test -> test:types -> check:sizes.
-      # Lint/typecheck also resolve workspace packages from source (tsconfig.base.json paths),
-      # so they do not depend on build output; building first is belt-and-braces.
-      - run: pnpm verify
-      - run: pnpm test:coverage
-      - run: pnpm bench
+      # verify:ci = pnpm verify with the test run under coverage (one test run, not two):
+      # format -> build -> lint -> typecheck -> test:coverage -> test:types -> check:sizes ->
+      # check:docs. Lint/typecheck also resolve workspace packages from source
+      # (tsconfig.base.json paths), so they do not depend on build output; building first is
+      # belt-and-braces.
+      - run: pnpm verify:ci
+      # Packs both packages and installs them into throwaway consumers: imports, bundles, the CLI,
+      # require() of every subpath, and the published types under bundler and node16 resolution.
       - run: pnpm pack:smoke
 
   scale:
@@ -70,6 +74,7 @@ jobs:
     # Node. Build with the dev Node, then run the built packages on the minimum supported one.
     needs: node-versions
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # pnpm version comes from the packageManager field in package.json.
@@ -85,8 +90,31 @@ jobs:
           node-version: ${{ needs.node-versions.outputs.minimum }}
       - run: node --experimental-strip-types scripts/min-node-smoke.ts
 
+  minimum-types:
+    # The oldest TypeScript and React types the README promises: the packed packages' .d.ts
+    # (skipLibCheck false, moduleResolution bundler and node16) with TypeScript 5.4 (the published
+    # types use NoInfer), @types/react 18 and the @types/node of the minimum Node.
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # pnpm version comes from the packageManager field in package.json.
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: package.json
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - run: pnpm pack:smoke --types-only
+        env:
+          PACK_SMOKE_TYPESCRIPT: "~5.4.0"
+          PACK_SMOKE_TYPES_REACT: "^18"
+          PACK_SMOKE_TYPES_NODE: "~22.12.0"
+
   cross-platform:
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
@@ -106,8 +134,10 @@ jobs:
 
   examples:
     # The example apps (Next.js, TanStack Start, Vite, Hono) use the built workspace packages the
-    # way a consumer would: typecheck, `typedintl check` (and `compile --check`), then build.
+    # way a consumer would: typecheck, `typedintl check` (and `compile --check`), their own tests
+    # (node-hono), then build.
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # pnpm version comes from the packageManager field in package.json.
@@ -119,6 +149,7 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
       - run: pnpm examples:check
+      - run: pnpm examples:test
       - run: pnpm examples:build
 
   codegen:
@@ -127,6 +158,7 @@ jobs:
     # gofmt/vet/test of examples/go-api, and mypy --strict / ruff on generated Python. Toolchain
     # versions come from examples/go-api/go.mod and packages/cli/test/codegen/.python-version.
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     env:
       TYPEDINTL_REQUIRE_CODEGEN: "1"
     steps:

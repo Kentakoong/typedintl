@@ -1,3 +1,5 @@
+import path from "node:path";
+import { pathToFileURL } from "node:url";
 import type {
   CheckResult,
   CheckRuleId,
@@ -21,6 +23,82 @@ export function escapeGithubProp(val: string): string {
 /** Escape a GitHub workflow-command message. */
 export function escapeGithubMessage(val: string): string {
   return val.replaceAll("%", "%25").replaceAll("\r", "%0D").replaceAll("\n", "%0A");
+}
+
+const BACKSLASH_RE = /\\/gu;
+const EDGE_SLASHES_RE = /^(?:\.\/)+|^\/+|\/+$/gu;
+
+/** `dir` as a forward-slash relative path without leading `./` or surrounding slashes. */
+function normalizePrefix(dir: string): string {
+  const posix = dir.replaceAll(BACKSLASH_RE, "/").replaceAll(EDGE_SLASHES_RE, "");
+  return posix === "." ? "" : posix;
+}
+
+/** Inputs of {@link resolveReportPaths}. */
+export interface ReportPathInputs {
+  /** Absolute project root (`--cwd`), when the files are on disk. */
+  readonly root?: string | undefined;
+  /** `--path-prefix`: the project root relative to the repository root. */
+  readonly pathPrefix?: string | undefined;
+  /** `GITHUB_WORKSPACE`: the repository checkout in GitHub Actions. */
+  readonly workspace?: string | undefined;
+}
+
+/** Result of {@link resolveReportPaths}. */
+export interface ReportPaths {
+  /** Prepended to project-relative paths (`""` for none). */
+  readonly pathPrefix: string;
+  /** Absolute repository root, when known. */
+  readonly sourceRoot: string | undefined;
+}
+
+/** `--path-prefix` given: the repository root is the project root minus that suffix, if it ends so. */
+function explicitReportPaths(pathPrefix: string, inputs: ReportPathInputs): ReportPaths {
+  if (inputs.workspace !== undefined) return { pathPrefix, sourceRoot: inputs.workspace };
+  const root = inputs.root?.replaceAll(BACKSLASH_RE, "/");
+  if (root === undefined || pathPrefix.length === 0 || !root.endsWith(`/${pathPrefix}`)) {
+    return { pathPrefix, sourceRoot: pathPrefix.length === 0 ? inputs.root : undefined };
+  }
+  return { pathPrefix, sourceRoot: root.slice(0, -pathPrefix.length - 1) };
+}
+
+/**
+ * Where `github` / `sarif` report paths are anchored. Findings carry paths relative to the project
+ * root (`--cwd`), but GitHub resolves annotation and SARIF paths against the repository root, so in
+ * a monorepo they need the project's directory in front. An explicit `pathPrefix` wins; otherwise,
+ * under GitHub Actions, the prefix is the project root relative to `GITHUB_WORKSPACE` (none when the
+ * project is outside it). Shared by `check` and `contract check`.
+ *
+ * @param inputs - Project root, explicit prefix and workspace.
+ * @returns The prefix and the repository root.
+ */
+export function resolveReportPaths(inputs: ReportPathInputs): ReportPaths {
+  const workspace =
+    inputs.workspace === undefined || inputs.workspace.length === 0 ? undefined : inputs.workspace;
+  if (inputs.pathPrefix !== undefined) {
+    return explicitReportPaths(normalizePrefix(inputs.pathPrefix), { ...inputs, workspace });
+  }
+  if (workspace === undefined || inputs.root === undefined) {
+    return { pathPrefix: "", sourceRoot: inputs.root };
+  }
+  const relative = path.relative(workspace, inputs.root);
+  if (relative.startsWith("..") || path.isAbsolute(relative)) {
+    return { pathPrefix: "", sourceRoot: inputs.root };
+  }
+  return { pathPrefix: normalizePrefix(relative), sourceRoot: workspace };
+}
+
+/**
+ * A project-relative `file` as a repository-relative path, for GitHub annotations and SARIF.
+ *
+ * @param file - Path relative to the project root.
+ * @param pathPrefix - Prefix from {@link resolveReportPaths}.
+ * @returns `pathPrefix/file` with forward slashes.
+ */
+export function toReportPath(file: string, pathPrefix: string | undefined): string {
+  const posix = file.replaceAll(BACKSLASH_RE, "/");
+  const prefix = pathPrefix === undefined ? "" : normalizePrefix(pathPrefix);
+  return prefix.length > 0 ? `${prefix}/${posix}` : posix;
 }
 
 function formatLocation(diag: Diagnostic): string {
@@ -66,13 +144,14 @@ export const jsonFormatter: DiagnosticFormatter = {
 /** GitHub Actions workflow commands (`::error file=...::`), shown as PR annotations. */
 export const githubFormatter: DiagnosticFormatter = {
   format: "github",
-  render(result) {
+  render(result, options) {
     const lines: string[] = [];
     for (const diag of result.diagnostics) {
       const cmd = severityTo(diag.severity, "notice");
       const props: string[] = [];
-      if (diag.file !== undefined && diag.file.length > 0)
-        props.push(`file=${escapeGithubProp(diag.file)}`);
+      if (diag.file !== undefined && diag.file.length > 0) {
+        props.push(`file=${escapeGithubProp(toReportPath(diag.file, options?.pathPrefix))}`);
+      }
       if (diag.line !== undefined) props.push(`line=${diag.line}`);
       if (diag.column !== undefined) props.push(`col=${diag.column}`);
       const propPart = props.length > 0 ? ` ${props.join(",")}` : "";
@@ -91,6 +170,10 @@ const RULE_DESCRIPTIONS: Readonly<Record<CheckRuleId, string>> = {
   "extra-key": "A key exists in another locale but not in the default locale.",
   "undefined-key": "Source code uses a key the default-locale catalog does not define.",
   "unused-key": "A default-locale key is not referenced from source code.",
+  "dynamic-key":
+    "A translation call's key (or its translator's namespace) cannot be resolved statically, so it is not checked; list its prefix in dynamicPrefixes or its keys in ignoreUnused. Info by default.",
+  "duplicate-key":
+    "A catalog defines the same key twice (a duplicate JSON key, a dotted key next to the nested one, or two files for one namespace); one message is lost.",
   "icu-syntax": "A message is not valid ICU MessageFormat.",
   "icu-parity": "A translation's placeholders or tags differ from the default locale.",
   "plural-completeness": "A plural message lacks CLDR categories the locale uses.",
@@ -99,6 +182,8 @@ const RULE_DESCRIPTIONS: Readonly<Record<CheckRuleId, string>> = {
   "missing-param": "A call does not pass a param the message uses.",
   "unknown-param": "A call passes a param the message does not use.",
   "invalid-catalog": "A catalog file could not be parsed.",
+  "source-parse-error":
+    "A source file has a syntax error, so its translation calls were not (all) checked.",
   "no-files": "No source files matched the include patterns.",
   "error-registry-invalid": "The configured error registry cannot be loaded or is invalid.",
   "error-message-missing": "An error code has no message in a locale.",
@@ -126,7 +211,13 @@ function toSarifUri(file: string): string {
     .join("/");
 }
 
-function sarifLocation(diag: Diagnostic, fallbackFile: string) {
+/** A directory as a base URI (`file:` URL ending in a slash). */
+function toDirectoryUri(dir: string): string {
+  const href = pathToFileURL(dir).href;
+  return href.endsWith("/") ? href : `${href}/`;
+}
+
+function sarifLocation(diag: Diagnostic, fallbackFile: string, pathPrefix: string | undefined) {
   const hasFile = diag.file !== undefined && diag.file.length > 0;
   const region =
     hasFile && diag.line !== undefined
@@ -140,7 +231,9 @@ function sarifLocation(diag: Diagnostic, fallbackFile: string) {
   return {
     physicalLocation: {
       artifactLocation: {
-        uri: toSarifUri(hasFile ? (diag.file ?? fallbackFile) : fallbackFile),
+        uri: toSarifUri(
+          toReportPath(hasFile ? (diag.file ?? fallbackFile) : fallbackFile, pathPrefix),
+        ),
         uriBaseId: SRCROOT,
       },
       ...region,
@@ -172,13 +265,20 @@ export const sarifFormatter: DiagnosticFormatter = {
             },
           },
           originalUriBaseIds: {
-            [SRCROOT]: { description: { text: "The project root typedintl ran in (--cwd)." } },
+            [SRCROOT]: {
+              ...(options?.sourceRoot === undefined
+                ? {}
+                : { uri: toDirectoryUri(options.sourceRoot) }),
+              description: {
+                text: "The repository root; result paths are relative to it (see --path-prefix).",
+              },
+            },
           },
           results: result.diagnostics.map((diag) => ({
             ruleId: diag.rule,
             level: severityTo(diag.severity, "note"),
             message: { text: diag.message },
-            locations: [sarifLocation(diag, fallbackFile)],
+            locations: [sarifLocation(diag, fallbackFile, options?.pathPrefix)],
           })),
         },
       ],

@@ -1,6 +1,9 @@
+import path from "node:path";
 import { isArr, isObj } from "@typedintl/shared";
-import { describe, expect, it } from "vitest";
-import { formatDiagnostics } from "../../src/check/formatters.js";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { formatDiagnostics, resolveReportPaths, toReportPath } from "../../src/check/formatters.js";
+import { runCli } from "../../src/cli.js";
+import { createMemorySourceProvider } from "../../src/project/source-provider.js";
 import type { CheckResult } from "../../src/types.js";
 
 function expectObj(val: unknown): Record<string, unknown> {
@@ -119,5 +122,75 @@ describe("DiagnosticFormatter (pretty, json, github, sarif)", () => {
       return expectObj(expectObj(loc["physicalLocation"])["artifactLocation"])["uri"];
     });
     expect(uris).toEqual(["src/my%20app/%231%2050%25.ts", ".typedintlrc.json"]);
+  });
+});
+
+describe("report paths relative to the repository root (CLI-11)", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  const repo = path.resolve("/repo");
+  const web = path.join(repo, "apps", "web");
+
+  it("derives the prefix from GITHUB_WORKSPACE, and lets --path-prefix override it", () => {
+    expect(resolveReportPaths({ root: web, workspace: repo })).toEqual({
+      pathPrefix: "apps/web",
+      sourceRoot: repo,
+    });
+    expect(resolveReportPaths({ root: repo, workspace: repo })).toEqual({
+      pathPrefix: "",
+      sourceRoot: repo,
+    });
+    // A project outside the checkout keeps project-relative paths.
+    expect(
+      resolveReportPaths({ root: path.resolve("/elsewhere"), workspace: repo }).pathPrefix,
+    ).toBe("");
+    expect(resolveReportPaths({ root: web, pathPrefix: "./apps/web/" })).toEqual({
+      pathPrefix: "apps/web",
+      sourceRoot: path.resolve("/repo").replaceAll("\\", "/"),
+    });
+    expect(resolveReportPaths({ root: web, pathPrefix: "x", workspace: repo })).toEqual({
+      pathPrefix: "x",
+      sourceRoot: repo,
+    });
+    expect(resolveReportPaths({ root: undefined })).toEqual({
+      pathPrefix: "",
+      sourceRoot: undefined,
+    });
+    expect(toReportPath(String.raw`src\App.tsx`, "apps/web")).toBe("apps/web/src/App.tsx");
+  });
+
+  it("prefixes github and sarif paths and sets the %SRCROOT% uri", () => {
+    const options = { pathPrefix: "apps/web", sourceRoot: repo };
+    expect(formatDiagnostics(SAMPLE_RESULT, "github", options)).toContain(
+      "::error file=apps/web/locales/fr.json,line=3,col=5::",
+    );
+    const sarif = parseJson(formatDiagnostics(SAMPLE_RESULT, "sarif", options));
+    const run = expectObj(expectArr(sarif["runs"])[0]);
+    const loc = expectObj(expectArr(expectObj(expectArr(run["results"])[0])["locations"])[0]);
+    expect(expectObj(expectObj(loc["physicalLocation"])["artifactLocation"])["uri"]).toBe(
+      "apps/web/locales/fr.json",
+    );
+    const base = expectObj(expectObj(run["originalUriBaseIds"])["%SRCROOT%"]);
+    expect(base["uri"]).toMatch(/^file:\/\/.*\/$/u);
+    // Pretty output stays relative to --cwd.
+    expect(formatDiagnostics(SAMPLE_RESULT, "pretty", options)).toContain("locales/fr.json:3:5");
+  });
+
+  it("check --path-prefix prefixes annotations", async () => {
+    vi.stubEnv("GITHUB_WORKSPACE", "");
+    const sources = createMemorySourceProvider({
+      "locales/en.json": JSON.stringify({ a: "A" }),
+      "src/App.tsx": `t("missing");`,
+    });
+    const stdout: string[] = [];
+    const io = {
+      stdout: (line: string) => stdout.push(line),
+      stderr: () => undefined,
+      createProvider: () => sources,
+    };
+    expect(await runCli(["check", "--format", "github", "--path-prefix", "apps/web"], io)).toBe(1);
+    expect(stdout.join("\n")).toContain("file=apps/web/src/App.tsx,line=1,col=3");
   });
 });

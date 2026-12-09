@@ -1,6 +1,6 @@
 import { isObj } from "@typedintl/shared";
 import { toRegistryJson, validateRegistry, type RegistryIssue } from "typedintl/errors";
-import { escapeGithubMessage, escapeGithubProp } from "../check/formatters.js";
+import { escapeGithubMessage, escapeGithubProp, toReportPath } from "../check/formatters.js";
 import { generateErrors, type GenErrorsLang } from "../codegen/generate.js";
 import { isGoPackageName } from "../codegen/go/generate.js";
 import { checkProjectOutput, resolveProjectFile } from "../project/project-path.js";
@@ -18,6 +18,8 @@ import {
 export interface ContractLock {
   /** The `--from` source: a path, an https URL or a git+https URL. */
   readonly source: string;
+  /** Format of `source` when it is not a typedintl registry (it was converted when pulled). */
+  readonly sourceFormat?: "mirai-v3" | undefined;
   /** Registry `name`. */
   readonly name: string;
   /** Registry `version`. */
@@ -264,12 +266,15 @@ export async function pullContract(
   }
   const lock: ContractLock = {
     source: loaded.spec,
+    ...(loaded.format === "mirai-v3" ? { sourceFormat: loaded.format } : {}),
     name: typeof json["name"] === "string" ? json["name"] : "",
     version: typeof json["version"] === "string" ? json["version"] : "",
     sha256: registryHash(loaded.raw),
     targets,
     generated: Object.fromEntries(
-      Object.entries(generated).toSorted(([left], [right]) => left.localeCompare(right)),
+      // Code-unit order (the keys are unique), never localeCompare: the lock must not depend on
+      // the host locale.
+      Object.entries(generated).toSorted(([left], [right]) => (left < right ? -1 : 1)),
     ),
   };
   await sources.writeFile(lockFile, `${JSON.stringify(lock, null, 2)}\n`);
@@ -415,14 +420,22 @@ async function checkAgainst(
   const source: LoadedRegistrySource = await loadRegistrySource(sources, against, options);
   const { vendored } = compared;
   const diff = diffRegistries(vendored, source.raw);
-  // Drift is a different registryHash; documentation-only differences are informational.
+  // Drift is a different registryHash with a classified change or a new version between the
+  // canonical forms (anything else, such as a reordered set, is no drift); documentation-only
+  // differences are informational.
+  const versionChanged = diff.fromVersion !== diff.toVersion;
+  if (diff.changes.length === 0 && !versionChanged) return { diff: undefined, against };
   if (registryHash(source.raw) === compared.vendoredHash) {
     return { diff: diff.changes.length > 0 ? diff : undefined, against };
   }
+  const what =
+    diff.changes.length > 0
+      ? `${diff.changes.length} change(s), ${diff.level}`
+      : `version ${diff.fromVersion} -> ${diff.toVersion}, no contract changes`;
   report({
     rule: "contract-drift",
     file: options.out,
-    message: `${options.out} differs from ${against} (${diff.changes.length} change(s), ${diff.level}). Run "typedintl contract pull --from ${against}".`,
+    message: `${options.out} differs from ${against} (${what}). Run "typedintl contract pull --from ${against}".`,
   });
   return { diff, against };
 }
@@ -537,15 +550,24 @@ function githubLine(
  *
  * @param result - Findings and diff.
  * @param format - `pretty`, `json` or `github`.
+ * @param options - `pathPrefix`: prepended to `github` file paths (see `resolveReportPaths`).
  * @returns The report.
  */
-export function formatContractCheck(result: ContractCheckResult, format: ContractFormat): string {
+export function formatContractCheck(
+  result: ContractCheckResult,
+  format: ContractFormat,
+  options?: { readonly pathPrefix?: string | undefined },
+): string {
   if (format === "json") {
     return JSON.stringify({ passed: result.findings.length === 0, ...result }, null, 2);
   }
   if (format === "github") {
     const lines = result.findings.map((finding) =>
-      githubLine("error", finding.file, `[${finding.rule}] ${finding.message}`),
+      githubLine(
+        "error",
+        toReportPath(finding.file, options?.pathPrefix),
+        `[${finding.rule}] ${finding.message}`,
+      ),
     );
     for (const change of result.diff?.changes ?? []) {
       lines.push(

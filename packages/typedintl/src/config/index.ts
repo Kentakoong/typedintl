@@ -5,6 +5,36 @@ export type { LocaleOf, SyntaxName };
 /** Severity of a `typedintl check` rule. */
 export type RuleSeverity = "off" | "info" | "warning" | "error";
 
+/** A `typedintl check` rule ID (kept equal to the CLI's `CHECK_RULE_IDS` by a type test there). */
+export type CheckRuleId =
+  | "missing-key"
+  | "extra-key"
+  | "undefined-key"
+  | "unused-key"
+  | "dynamic-key"
+  | "duplicate-key"
+  | "icu-syntax"
+  | "icu-parity"
+  | "plural-completeness"
+  | "duplicate-value"
+  | "hardcoded-text"
+  | "missing-param"
+  | "unknown-param"
+  | "invalid-catalog"
+  | "source-parse-error"
+  | "no-files"
+  | "error-registry-invalid"
+  | "error-message-missing"
+  | "error-message-orphan"
+  | "error-param-undeclared"
+  | "error-param-optional-in-message"
+  | "error-param-type-mismatch"
+  | "error-enum-label-missing"
+  | "error-generic-missing"
+  | "error-title-has-params"
+  | "error-action-parity"
+  | "error-render-failed";
+
 /**
  * `typedintl.config.ts`: read by the app (`defineI18n({ config })`) and by the CLI. Use erasable
  * TypeScript only (no enums or namespaces): the CLI loads it with Node's type stripping.
@@ -39,8 +69,8 @@ export interface TypedintlConfig extends I18nConfig {
   readonly workers?: boolean | number | undefined;
   /** Output path of `typedintl compile`. */
   readonly compileOut?: string | undefined;
-  /** Per-rule severity overrides. */
-  readonly rules?: Readonly<Record<string, RuleSeverity>> | undefined;
+  /** Per-rule severity overrides, keyed by rule ID. */
+  readonly rules?: Readonly<Partial<Record<CheckRuleId, RuleSeverity>>> | undefined;
 }
 
 /**

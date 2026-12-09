@@ -149,7 +149,21 @@ const PARAM_SETS: readonly (Record<string, string> | undefined)[] = [
   { constructor: "c", ["__proto__"]: "p", opt: "" },
 ];
 
-type Routes = ReturnType<typeof defineLocalizedRoutes<string>>;
+type Routes = ReturnType<typeof defineBaselineRoutes<string>>;
+
+/**
+ * The current helpers in the baseline's shape: `match` without `localeSource`, and `null` for a URL
+ * without a prefix in `"always"` mode (the baseline predates both). Everything else is compared as is.
+ */
+function asBaseline(routes: ReturnType<typeof defineLocalizedRoutes<string>>): Routes {
+  return {
+    ...routes,
+    match: (path) => {
+      const { localeSource, ...rest } = routes.match(path);
+      return routes.prefixMode === "always" && localeSource !== "prefix" ? null : rest;
+    },
+  };
+}
 
 /** Every helper's outcome for `path`. */
 function outcomes(routes: Routes, path: string, random: Random): unknown[] {
@@ -175,7 +189,7 @@ function compare(seed: number, tables: number, size: number, pathsPerTable: numb
     const prefixMode = pick(random, MODES);
     const { pathnames, templates } = table(random, locales, size);
     const config = { locales, defaultLocale, prefixMode, pathnames };
-    const current = defineLocalizedRoutes(config);
+    const current = asBaseline(defineLocalizedRoutes(config));
     const baseline = defineBaselineRoutes(config);
     for (let index = 0; index < pathsPerTable; index++) {
       const path = requestPath(random, locales, templates);

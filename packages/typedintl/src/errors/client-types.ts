@@ -1,4 +1,4 @@
-import type { ApiErrorPayload, FieldMap } from "../forms/types.js";
+import type { ApiErrorPayload, ApiFieldErrorInput, FieldMap } from "../forms/types.js";
 import type { ProblemError } from "./problem-error.js";
 import type {
   CodeOf,
@@ -19,9 +19,12 @@ export interface ProblemMeta {
   readonly requestId?: string | undefined;
   /** Id to show to users ("Error ID: …"): the request id, or a generated ref for client codes. */
   readonly supportId?: string | undefined;
-  /** Whether retrying may succeed (wire `retryable`, else the registry default). */
+  /**
+   * Whether retrying may succeed: wire `retryable`, else the registry default, else (unknown
+   * codes, unreadable bodies) whether the status is 408, 425, 429, 502, 503 or 504.
+   */
   readonly retryable: boolean;
-  /** Seconds before retrying. */
+  /** Seconds before retrying: wire `retryAfter`, else the `Retry-After` header. */
   readonly retryAfterSeconds?: number | undefined;
   /** Server `detail` text, only kept for codes with `safeDetails` below 500. */
   readonly detail?: string | undefined;
@@ -162,12 +165,36 @@ export interface Presentation<TRegistry extends RegistryLike = ErrorRegistry> {
   }[];
 }
 
+/**
+ * A field name of form values `TValues`: a top-level key, or a path under one (`items.0.name`,
+ * `items[0].name`). Any string when no values type is given.
+ */
+export type FormFieldName<TValues = unknown> = unknown extends TValues
+  ? string
+  : `${Extract<keyof TValues, string>}` | `${Extract<keyof TValues, string>}${"." | "["}${string}`;
+
 /** Options for `errorClient.toFormErrors()`. */
-export interface ToFormErrorsOptions {
+export interface ToFormErrorsOptions<TValues = unknown> {
   /** Renames server field paths to form field names. */
   readonly fieldMap?: FieldMap | undefined;
-  /** Field names of the form; field errors for other paths go to the form banner. */
-  readonly fields?: readonly string[] | undefined;
+  /**
+   * Field names the form shows errors for, matched as prefixes: `items` takes `items.0.name`
+   * (`items[0].name` is the same field). Field errors for other paths go to `unmatched` (the
+   * first one also to `form`, for the banner). Typed by `TValues` when given:
+   * `errors.toFormErrors<SignupValues>(problem, { fields: ["email"] })`.
+   */
+  readonly fields?: readonly FormFieldName<TValues>[] | undefined;
+}
+
+/** Form payload of `errorClient.toFormErrors()`: an `ApiErrorPayload` for the form helpers. */
+export interface FormErrorPayload extends ApiErrorPayload {
+  /** Field errors for the form's fields (all field errors without the `fields` option). */
+  readonly fields: readonly ApiFieldErrorInput[];
+  /**
+   * Field errors whose path is not one of the form's `fields`, in order, with their paths: show
+   * them in a banner or a list. The first one is also the form-level error (`form`).
+   */
+  readonly unmatched: readonly ApiFieldErrorInput[];
 }
 
 /** Registry code a translator key names: the code itself or `<namespace>.<code>.message`. */
@@ -245,7 +272,10 @@ export interface CreateErrorClientOptions<TRegistry extends ErrorRegistry> {
    * @returns The id, or `undefined` for the default (request id, else a generated ref when shown).
    */
   readonly supportId?: ((problem: Problem<TRegistry>) => string | undefined) | undefined;
-  /** Diagnostics (unknown codes, invalid params, unknown enum values, contract skew, missing messages). */
+  /**
+   * Diagnostics (unknown codes, invalid params, unknown enum values, contract skew, missing
+   * messages). A throwing `onIssue` (or `supportId`) is ignored: decoding never throws.
+   */
   readonly onIssue?: ((issue: ErrorClientIssue) => void) | undefined;
 }
 
@@ -307,11 +337,17 @@ export interface ErrorClient<TRegistry extends ErrorRegistry> {
    * Codes and JSON params stay untranslated, so messages re-translate on locale change when the
    * form helpers use {@link ErrorClient.t}.
    *
+   * Field errors outside the form's `fields` are kept in `unmatched` (the first one is also the
+   * form-level error), so none is dropped.
+   *
    * @param problem - A problem.
-   * @param options - `fieldMap` and the form's `fields`.
+   * @param options - `fieldMap` and the form's `fields` (typed by the form values `TValues`).
    * @returns The payload.
    */
-  toFormErrors(problem: Problem<TRegistry>, options?: ToFormErrorsOptions): ApiErrorPayload;
+  toFormErrors<TValues = unknown>(
+    problem: Problem<TRegistry>,
+    options?: ToFormErrorsOptions<TValues>,
+  ): FormErrorPayload;
   /**
    * Return `response` when it is ok, else throw a `ProblemError` holding the decoded problem.
    *

@@ -1,5 +1,5 @@
 import { isFn, remapPath } from "@typedintl/shared";
-import type { ApiErrorPayload, ApiFieldErrorInput } from "../forms/types.js";
+import type { ApiFieldErrorInput } from "../forms/types.js";
 import {
   codeDef,
   decodeCode,
@@ -8,6 +8,7 @@ import {
   isDecodedProblem,
   needsSupport,
   parseResponse,
+  CLIENT_ERROR,
   SERVER_ERROR,
   type AnyField,
   type AnyProblem,
@@ -18,6 +19,7 @@ import type {
   ErrorBinding,
   ErrorClient,
   ErrorClientIntl,
+  FormErrorPayload,
   Presentation,
   ResponseLike,
   ToFormErrorsOptions,
@@ -27,8 +29,8 @@ import type { CatalogHasErrorMessages } from "./messages.js";
 import { ProblemError } from "./problem-error.js";
 import { formatArgs, TRANSPORT_CODES, type CodeDef, type ErrorRegistry } from "./registry/index.js";
 import { isMarkedDecoded } from "./trust.js";
+import { guarded } from "./utils.js";
 
-const CLIENT_ERROR = 400;
 const FALLBACK_MESSAGE = "Something went wrong.";
 
 interface Env extends DecodeEnv {
@@ -179,19 +181,24 @@ function toFormErrors(
   env: Env,
   problem: AnyProblem,
   options: ToFormErrorsOptions = {},
-): ApiErrorPayload {
-  const known = options.fields === undefined ? undefined : new Set(options.fields);
+): FormErrorPayload {
+  // Declared fields are whole-segment prefixes in dot form: `items`, `items[0]` take `items.0.name`.
+  const known = options.fields?.map((name) => `${remapPath(name, "dot")}.`);
   const fields: ApiFieldErrorInput[] = [];
+  const unmatched: ApiFieldErrorInput[] = [];
   let banner: unknown;
   for (const field of problem.fields) {
-    const name = remapPath(field.path, "dot", options.fieldMap);
+    const path = remapPath(field.path, "dot", options.fieldMap);
     const entry = formEntry(env, renderable(field));
-    if (known === undefined || known.has(name)) fields.push({ path: name, ...entry });
-    else banner ??= entry;
+    if (known?.some((prefix) => `${path}.`.startsWith(prefix)) === false) {
+      banner ??= entry;
+      unmatched.push({ path, ...entry });
+    } else fields.push({ path, ...entry });
   }
   return {
     ...formEntry(env, renderable(problem)),
     fields,
+    unmatched,
     ...(banner === undefined ? {} : { form: banner }),
   };
 }
@@ -254,9 +261,10 @@ export function createErrorClient<TRegistry extends ErrorRegistry, TIntl extends
     prefix: namespace.length > 0 ? `${namespace}.` : "",
     adapters: options.adapters ?? DEFAULT_ADAPTERS,
     timeZone: options.timeZone,
+    // User callbacks never break decoding (a throwing `supportId` falls back to the default).
     // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Erase the registry generic for the untyped internals.
-    supportId: options.supportId as Env["supportId"],
-    report: options.onIssue ?? (() => undefined),
+    supportId: guarded(options.supportId as Env["supportId"] | undefined),
+    report: guarded(options.onIssue),
   };
   const client = {
     registry,

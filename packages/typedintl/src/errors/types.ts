@@ -6,6 +6,7 @@ import type {
   RegisteredLocale,
   RegisteredSyntax,
 } from "../core/types.js";
+import type { RegistryLike } from "./registry/types.js";
 
 /** Path to a form field as segments, e.g. `["items", 0, "name"]`. */
 export type FieldPath = readonly (string | number)[];
@@ -50,6 +51,12 @@ export interface NormalizedError {
   readonly detail?: string | undefined;
 }
 
+/** What an error client tells its adapters (the resolver passes nothing). */
+export interface ErrorAdapterContext {
+  /** The client's registry: declared param types, for wire formats whose params are strings. */
+  readonly registry: RegistryLike;
+}
+
 /** Converts one wire error format into a {@link NormalizedError}. */
 export interface ErrorWireAdapter<TInput = unknown> {
   /** Adapter name for debugging. */
@@ -59,9 +66,14 @@ export interface ErrorWireAdapter<TInput = unknown> {
    * checked contravariantly: an adapter typed for a narrow input cannot pose as one taking `unknown`.
    *
    * @param rawError - Untrusted error value (response body, thrown client error, ...).
+   * @param context - The error client's registry; `undefined` in the resolver.
    * @returns A normalized error, or `undefined` when the shape is not recognized so the next adapter can try.
    */
-  readonly parse: (this: void, rawError: TInput) => NormalizedError | undefined;
+  readonly parse: (
+    this: void,
+    rawError: TInput,
+    context?: ErrorAdapterContext,
+  ) => NormalizedError | undefined;
 }
 
 /**

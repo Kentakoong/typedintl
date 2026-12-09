@@ -1,5 +1,10 @@
 import * as zod from "zod/mini";
-import type { CheckRuleId, RuleSeverity, SourceProvider } from "../types.js";
+import {
+  CHECK_RULE_IDS,
+  type CheckRuleId,
+  type RuleSeverity,
+  type SourceProvider,
+} from "../types.js";
 import { importProjectModule, resolveProjectFile } from "./project-path.js";
 
 const RuleSeveritySchema = zod.enum(["off", "info", "warning", "error"]);
@@ -27,8 +32,17 @@ const CatalogsSchema = zod.union([
   zod.record(zod.string(), zod.union([zod.string(), zod.array(zod.string())])),
 ]);
 
-/** `zod/mini` schema for `typedintl.config.json` / `.typedintlrc.json`, with defaults. */
-export const CliConfigSchema = zod.object({
+/** Config `rules`: keyed by rule ID, so a typo (`"missing-keys"`) is an error. */
+const RulesSchema = zod.partialRecord(zod.enum(CHECK_RULE_IDS), RuleSeveritySchema);
+
+/**
+ * Fields of the CLI config. JSON configs default to syntax `"icu"` and defaultLocale `"en"`; a
+ * TypeScript/JavaScript config (`defineI18n`) defaults to `"simple"` and its first locale, like the
+ * runtime (see `loadConfigModule`). The difference is deliberate.
+ */
+const configShape = {
+  /** Editor schema reference; ignored. */
+  $schema: zod.optional(zod.string()),
   defaultLocale: zod.prefault(zod.string(), "en"),
   locales: zod.optional(zod.array(zod.string())),
   catalogs: zod.prefault(CatalogsSchema, ["locales/**/*.{json,ts,mts,js,mjs}"]),
@@ -51,13 +65,31 @@ export const CliConfigSchema = zod.object({
   failOnWarnings: zod.prefault(zod.boolean(), false),
   workers: zod.prefault(zod.union([zod.boolean(), zod.number()]), true),
   compileOut: zod.prefault(zod.string(), "src/i18n/icu.compiled.ts"),
-  rules: zod.optional(zod.record(zod.string(), RuleSeveritySchema)),
-  errors: zod.optional(
-    zod.object({
-      registry: zod.optional(zod.string()),
-      namespace: zod.prefault(zod.string(), "errors"),
-    }),
-  ),
+  rules: zod.optional(RulesSchema),
+};
+
+const errorsShape = {
+  registry: zod.optional(zod.string()),
+  namespace: zod.prefault(zod.string(), "errors"),
+};
+
+/**
+ * `zod/mini` schema for `typedintl.config.json` / `.typedintlrc.json`, with defaults. Unknown keys
+ * are errors (a typo such as `ignoreUnsed` would otherwise be dropped silently).
+ */
+export const CliConfigSchema = zod.strictObject({
+  ...configShape,
+  errors: zod.optional(zod.strictObject(errorsShape)),
+});
+
+/**
+ * Schema for the default export of a TypeScript/JavaScript config: the same fields, but keys the
+ * CLI does not read are dropped, since `defineI18n` configs also carry runtime options (messages,
+ * loaders, persistence) and TypeScript already checks their names.
+ */
+const ModuleConfigSchema = zod.object({
+  ...configShape,
+  errors: zod.optional(zod.object(errorsShape)),
 });
 
 type ParsedCliConfig = zod.infer<typeof CliConfigSchema>;
@@ -90,13 +122,20 @@ export function parseCliConfig(input: unknown = {}): CliConfig {
   return expandCatalogs(CliConfigSchema.parse(input ?? {}));
 }
 
-/** Safely validate a CLI configuration object without throwing. */
-export function safeParseCliConfig(
-  input: unknown = {},
-):
+type SafeParseResult =
   | { readonly success: true; readonly data: CliConfig; readonly error?: undefined }
-  | { readonly success: false; readonly data?: undefined; readonly error: zod.core.$ZodError } {
-  const result = CliConfigSchema.safeParse(input ?? {});
+  | { readonly success: false; readonly data?: undefined; readonly error: zod.core.$ZodError };
+
+/** Safely validate a CLI configuration object without throwing. */
+export function safeParseCliConfig(input: unknown = {}): SafeParseResult {
+  return toSafeResult(CliConfigSchema.safeParse(input ?? {}));
+}
+
+function toSafeResult(
+  result:
+    | ReturnType<typeof CliConfigSchema.safeParse>
+    | ReturnType<typeof ModuleConfigSchema.safeParse>,
+): SafeParseResult {
   return result.success
     ? { success: true, data: expandCatalogs(result.data) }
     : { success: false, error: result.error };
@@ -127,8 +166,54 @@ const TS_CONFIG_RE = /\.[cm]?ts$/u;
 
 type ConfigIssue = zod.core.$ZodIssue;
 
+const CONFIG_KEYS: readonly string[] = [...Object.keys(configShape), "errors"];
+
+/** Edit distance, for "did you mean" hints on misspelt keys. */
+function editDistance(left: string, right: string): number {
+  let previous = Array.from({ length: right.length + 1 }, (_, index) => index);
+  for (let row = 0; row < left.length; row++) {
+    const current = [row + 1];
+    for (let col = 0; col < right.length; col++) {
+      current.push(
+        Math.min(
+          (previous[col + 1] ?? 0) + 1,
+          (current[col] ?? 0) + 1,
+          (previous[col] ?? 0) + (left[row] === right[col] ? 0 : 1),
+        ),
+      );
+    }
+    previous = current;
+  }
+  return previous[right.length] ?? 0;
+}
+
+function suggestion(name: string, candidates: readonly string[]): string {
+  let best: string | undefined;
+  let bestDistance = 3;
+  for (const candidate of candidates) {
+    const distance = editDistance(name.toLowerCase(), candidate.toLowerCase());
+    if (distance < bestDistance) {
+      best = candidate;
+      bestDistance = distance;
+    }
+  }
+  return best === undefined ? "" : ` (did you mean "${best}"?)`;
+}
+
+function describeUnknownKeys(keys: readonly string[], path: readonly PropertyKey[]): string {
+  const plural = keys.length > 1 ? "s" : "";
+  if (path[0] === "rules") {
+    const described = keys.map((key) => `"${key}"${suggestion(key, CHECK_RULE_IDS)}`).join(", ");
+    return `unknown rule${plural} ${described}; valid rules: ${CHECK_RULE_IDS.join(", ")}`;
+  }
+  const candidates = path.length === 0 ? CONFIG_KEYS : Object.keys(errorsShape);
+  const described = keys.map((key) => `"${key}"${suggestion(key, candidates)}`).join(", ");
+  return `unknown key${plural} ${described}; valid keys: ${candidates.join(", ")}`;
+}
+
 /** `zod/mini` ships without locale messages ("Invalid input"), so describe the common issues here. */
 function describeIssue(issue: ConfigIssue): string {
+  if (issue.code === "unrecognized_keys") return describeUnknownKeys(issue.keys, issue.path);
   if (issue.code === "invalid_value") {
     return `expected one of ${issue.values.map((value) => JSON.stringify(value)).join(" | ")}`;
   }
@@ -143,8 +228,10 @@ function describeIssue(issue: ConfigIssue): string {
 }
 
 /** Validate a parsed config, with errors naming the file and each invalid field. */
-function validateConfig(file: string, parsed: unknown): CliConfig {
-  const result = safeParseCliConfig(parsed);
+function validateConfig(file: string, parsed: unknown, isModule = false): CliConfig {
+  const result = isModule
+    ? toSafeResult(ModuleConfigSchema.safeParse(parsed ?? {}))
+    : safeParseCliConfig(parsed);
   if (result.success) return result.data;
   const lines = result.error.issues.map((issue) => {
     const fieldPath = issue.path.map(String).join(".");
@@ -211,7 +298,8 @@ async function loadConfigModule(sources: SourceProvider, file: string): Promise<
   } catch (error) {
     throw importError(file, error);
   }
-  if (typeof exported !== "object" || exported === null) return validateConfig(file, exported);
+  if (typeof exported !== "object" || exported === null)
+    return validateConfig(file, exported, true);
   const locales = "locales" in exported ? exported.locales : undefined;
   const first: unknown = Array.isArray(locales) ? locales[0] : undefined;
   const withDefault =
@@ -221,6 +309,7 @@ async function loadConfigModule(sources: SourceProvider, file: string): Promise<
   return validateConfig(
     file,
     "syntax" in exported ? withDefault : { ...withDefault, syntax: "simple" },
+    true,
   );
 }
 

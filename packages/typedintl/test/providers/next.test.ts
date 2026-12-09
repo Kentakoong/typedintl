@@ -356,8 +356,9 @@ describe("typedintl/providers/next", () => {
         'en:Home:About:<a href="/"></a>',
         'fr:Accueil:À propos:<a href="/fr"></a>',
       ]);
-      // Only 1 load per request (4 requests total, not 8 despite 2 getTranslations calls per request)
-      expect(load).toHaveBeenCalledTimes(4);
+      // Catalogs are loaded once per locale and shared across requests (fr pulls in its lazy
+      // fallback en, which is already cached); only the locale pin is per request.
+      expect(load).toHaveBeenCalledTimes(2);
 
       vi.doUnmock("react");
       vi.resetModules();
@@ -387,7 +388,8 @@ describe("typedintl/providers/next", () => {
 
       expect(html).toContain('<a href="/fr/a-propos">About</a>');
       expect(html).toContain('<a href="/fr/utilisateurs/42">User</a>');
-      expect(html).toContain('<a href="/about">EnAbout</a>');
+      // Switching to the default locale keeps its prefix, so the proxy can store the choice.
+      expect(html).toContain('<a href="/en/about">EnAbout</a>');
       expect(html).toContain('<a href="https://example.com">Ext</a>');
     });
 
@@ -514,8 +516,10 @@ describe("typedintl/providers/next", () => {
       const unhandled = vi.fn<(reason: unknown) => void>();
       process.on("unhandledRejection", unhandled);
       const nextIntl = ClientNext.createNextIntl({ defaultLocale: "en", locales: { en, fr } });
+      vi.stubGlobal("window", {}); // the browser: setRequestLocale is a no-op during SSR
       // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Unknown locale makes core setLocale() reject
       nextIntl.setRequestLocale("de" as "fr");
+      vi.unstubAllGlobals();
       await new Promise<void>((done) => {
         setTimeout(done, 0);
       });
@@ -523,6 +527,172 @@ describe("typedintl/providers/next", () => {
       expect(unhandled).not.toHaveBeenCalled();
       process.off("unhandledRejection", unhandled);
       error.mockRestore();
+    });
+  });
+  describe("lazy locales, messages and request isolation", () => {
+    const locales = { en, fr: unloadedFr() };
+
+    it("loads each lazy catalog once per process, keeps instances per request, and retries failures", async () => {
+      let fail = true;
+      const load = vi.fn<(locale: "en" | "fr") => Promise<typeof en | typeof fr>>((locale) => {
+        if (fail) {
+          fail = false;
+          return Promise.reject(new Error("offline"));
+        }
+        return Promise.resolve(pickCatalog(locale));
+      });
+      const { getTranslations } = ServerNext.createNextIntl({ defaultLocale: "en", locales, load });
+      await expect(getTranslations({ locale: "fr" })).rejects.toThrow("offline");
+      const results = await Promise.all(
+        (["fr", "en", "fr", "fr"] as const).map((locale) =>
+          runWithLocale(locale, async () => (await getTranslations("home"))("title")),
+        ),
+      );
+      expect(results).toEqual(["Accueil", "Home", "Accueil", "Accueil"]);
+      expect(load).toHaveBeenCalledTimes(2);
+    });
+
+    it("hands client components a lazy locale through getMessages() without sharing state", async () => {
+      const load = vi.fn<(locale: "en" | "fr") => Promise<typeof en | typeof fr>>((locale) =>
+        Promise.resolve(pickCatalog(locale)),
+      );
+      const server = ServerNext.createNextIntl({ defaultLocale: "en", locales, load });
+      const client = ClientNext.createNextIntl({ defaultLocale: "en", locales, load });
+
+      const messages = await runWithLocale("fr", () =>
+        server.getMessages({ namespaces: ["home"] }),
+      );
+      expect(messages).toEqual({ locale: "fr", catalog: { home: fr.home } });
+      expect(await server.getMessages({ locale: "fr", namespaces: ["nav", "home"] })).toEqual({
+        locale: "fr",
+        catalog: fr,
+      });
+      // The client bundles the default locale already: nothing to send.
+      expect(await server.getMessages({ locale: "en" })).toEqual({ locale: "en", catalog: {} });
+      await expect(
+        // @ts-expect-error "de" is not a configured locale
+        server.getMessages({ locale: "de" }),
+      ).rejects.toThrow('unsupported locale "de"');
+      load.mockClear();
+
+      // Two server renders at once, in two locales, from one client module.
+      const Title = () => createElement("h1", null, client.useTranslations("home")("title"));
+      const [frHtml, enHtml] = await Promise.all([
+        Promise.resolve().then(() =>
+          renderToString(createElement(client.IntlProvider, { messages }, createElement(Title))),
+        ),
+        Promise.resolve().then(() =>
+          renderToString(
+            createElement(client.IntlProvider, { locale: "en" }, createElement(Title)),
+          ),
+        ),
+      ]);
+      expect(frHtml).toBe("<h1>Accueil</h1>");
+      expect(enHtml).toBe("<h1>Home</h1>");
+      expect(load).not.toHaveBeenCalled();
+      expect(await client.getLocale()).toBe("en");
+      await expect(client.getMessages()).rejects.toThrow("getMessages is a server API");
+    });
+
+    it("warns once in development when a lazy locale renders on the server without messages", () => {
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      const client = ClientNext.createNextIntl({
+        defaultLocale: "en",
+        locales,
+        load: (locale: "en" | "fr") => Promise.resolve(pickCatalog(locale)),
+      });
+      const Title = () => createElement("h1", null, client.useTranslations("home")("title"));
+      const render = () =>
+        renderToString(createElement(client.IntlProvider, { locale: "fr" }, createElement(Title)));
+      expect(render()).toBe("<h1>Home</h1>");
+      render();
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(warn.mock.calls[0]?.[0]).toContain(
+        '<IntlProvider locale="fr"> rendered on the server',
+      );
+      warn.mockRestore();
+    });
+
+    it("never lets a client setRequestLocale() during server rendering leak into other requests", () => {
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      const routes = defineLocalizedRoutes(routesConfig);
+      const client = ClientNext.createNextIntl({
+        defaultLocale: "en",
+        locales: { en, fr },
+        routes,
+      });
+      // Request A (a Client Component rendered on the server) pins "fr" the wrong way...
+      client.setRequestLocale("fr");
+      // ...request B, rendered after it in the same process, must still be English.
+      const html = renderToString(createElement(client.Link, { href: "/about" }));
+      expect(html).toBe('<a href="/about"></a>');
+      expect(warn.mock.calls[0]?.[0]).toContain("is a no-op on the server");
+      warn.mockRestore();
+    });
+
+    it("uses navigation.getLocale when given, on the server and the client", () => {
+      const navigation = { getLocale: () => "fr" as const };
+      const server = ServerNext.createNextIntl({
+        defaultLocale: "en",
+        locales: { en, fr },
+        navigation,
+      });
+      const client = ClientNext.createNextIntl({
+        defaultLocale: "en",
+        locales: { en, fr },
+        navigation,
+      });
+      const serverHtml = runWithLocale("en", () =>
+        renderToString(createElement(server.Link, { href: "/about" })),
+      );
+      expect(serverHtml).toBe('<a href="/fr/about"></a>');
+      expect(renderToString(createElement(client.Link, { href: "/about" }))).toBe(
+        '<a href="/fr/about"></a>',
+      );
+    });
+
+    it("keeps the prefix on links and router calls that switch to the default locale (as-needed)", () => {
+      const push = vi.fn<(...args: unknown[]) => void>();
+      const client = ClientNext.createNextIntl({
+        defaultLocale: "en",
+        locales: { en, fr },
+        pathnames: routesConfig.pathnames,
+        navigation: { useRouter: () => ({ push, replace: push }), usePathname: () => "/fr" },
+      });
+      const server = ServerNext.createNextIntl({
+        defaultLocale: "en",
+        locales: { en, fr },
+        pathnames: routesConfig.pathnames,
+      });
+      let router: ReturnType<typeof client.useRouter> | undefined;
+      function Switcher() {
+        router = client.useRouter();
+        return createElement(
+          "nav",
+          null,
+          createElement(client.Link, { href: "/about", locale: "en" }),
+          createElement(client.Link, { href: "/", locale: "en" }),
+          createElement(client.Link, { href: "/about", locale: "fr" }),
+        );
+      }
+      const html = renderToString(
+        createElement(client.IntlProvider, { locale: "fr" }, createElement(Switcher)),
+      );
+      expect(html).toBe(
+        '<nav><a href="/en/about"></a><a href="/en"></a><a href="/fr/a-propos"></a></nav>',
+      );
+      router?.push("/about?x=1", { locale: "en" });
+      expect(push).toHaveBeenCalledWith("/en/about?x=1", {});
+      // Server Link: same rule against the request locale.
+      const serverHtml = runWithLocale("fr", () =>
+        renderToString(createElement(server.Link, { href: "/about", locale: "en" })),
+      );
+      expect(serverHtml).toBe('<a href="/en/about"></a>');
+      expect(
+        runWithLocale("en", () =>
+          renderToString(createElement(server.Link, { href: "/about", locale: "en" })),
+        ),
+      ).toBe('<a href="/about"></a>');
     });
   });
 });

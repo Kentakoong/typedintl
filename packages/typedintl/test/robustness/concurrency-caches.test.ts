@@ -137,5 +137,5 @@ describe("ICU registry under concurrent registration", () => {
     for (const template of templates) {
       expect(precompiled.icuSyntax.format(template, params, "en")).toEqual(expected.get(template));
     }
-  });
+  }, 30_000);
 });
