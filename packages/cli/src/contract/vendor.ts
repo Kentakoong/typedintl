@@ -269,7 +269,9 @@ export async function pullContract(
     sha256: registryHash(loaded.raw),
     targets,
     generated: Object.fromEntries(
-      Object.entries(generated).toSorted(([left], [right]) => left.localeCompare(right)),
+      // Code-unit order (the keys are unique), never localeCompare: the lock must not depend on
+      // the host locale.
+      Object.entries(generated).toSorted(([left], [right]) => (left < right ? -1 : 1)),
     ),
   };
   await sources.writeFile(lockFile, `${JSON.stringify(lock, null, 2)}\n`);
@@ -415,14 +417,22 @@ async function checkAgainst(
   const source: LoadedRegistrySource = await loadRegistrySource(sources, against, options);
   const { vendored } = compared;
   const diff = diffRegistries(vendored, source.raw);
-  // Drift is a different registryHash; documentation-only differences are informational.
+  // Drift is a different registryHash with a classified change or a new version between the
+  // canonical forms (anything else, such as a reordered set, is no drift); documentation-only
+  // differences are informational.
+  const versionChanged = diff.fromVersion !== diff.toVersion;
+  if (diff.changes.length === 0 && !versionChanged) return { diff: undefined, against };
   if (registryHash(source.raw) === compared.vendoredHash) {
     return { diff: diff.changes.length > 0 ? diff : undefined, against };
   }
+  const what =
+    diff.changes.length > 0
+      ? `${diff.changes.length} change(s), ${diff.level}`
+      : `version ${diff.fromVersion} -> ${diff.toVersion}, no contract changes`;
   report({
     rule: "contract-drift",
     file: options.out,
-    message: `${options.out} differs from ${against} (${diff.changes.length} change(s), ${diff.level}). Run "typedintl contract pull --from ${against}".`,
+    message: `${options.out} differs from ${against} (${what}). Run "typedintl contract pull --from ${against}".`,
   });
   return { diff, against };
 }

@@ -95,13 +95,14 @@ describe("import-registry --from mirai-v3 (synthetic fixture)", () => {
     expect(result.issues).toEqual([]);
     expect(result.codes).toBe(7);
     expect(result.registry).toMatchObject({ name: "mirai", version: "3.0.0" });
+    // A set: sorted in code-unit order by the canonical projection.
     expect(result.registry["surfaces"]).toEqual([
-      "toast",
+      "checkout",
       "field",
       "form",
-      "screen",
-      "checkout",
       "media",
+      "screen",
+      "toast",
     ]);
     expect(result.registry["retired"]).toEqual([
       { code: "auth.locked" },

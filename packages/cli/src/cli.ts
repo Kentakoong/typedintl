@@ -26,7 +26,7 @@ Usage:
   typedintl migrate --from <i18next|next-intl|json> [--to <icu|ts>] [options]
   typedintl export --format <json|po|xliff> --in <file> [--locale <loc>] [--out <file>]
   typedintl import --format <json|po|xliff> --in <file> [--out <file>] [--flat]
-  typedintl gen errors --lang <ts|json|go|py> --registry <file> [--out <file>] [--public]
+  typedintl gen errors --lang <ts|json|go|py> --registry <file> [--out <file>] [--public] [--check]
   typedintl contract pull [--from <path|https URL|git+https URL>] [--gen <ts|json|go|py>:<file>]
   typedintl contract check [--against <path|URL>] [--format <pretty|json|github>]
   typedintl contract diff <old> <new> [--require-bump] [--format <pretty|json|github>]
@@ -142,6 +142,8 @@ Options:
       --registry <file>     Registry: .json, or a module exporting a defineErrors registry (required)
       --out <file>          Write to a file instead of stdout (required for --lang go)
       --public              Strip descriptions, owners, extensions and internal codes
+      --check               Write nothing; exit 1 when --out (or a Go runtime file next to it) is
+                            missing or differs from what would be generated (CI)
       --name <identifier>   Constant name for --lang ts (default: apiErrors)
       --package <name>      Go package name for --lang go (default: apierrors)
       --export <name>       Export to read from a module registry (default: the first registry)
@@ -153,6 +155,7 @@ Example:
   typedintl gen errors --lang json --public --registry src/contract/errors.ts --out public/errors.registry.json
   typedintl gen errors --lang go --package apierrors --registry errors.registry.json --out internal/apierrors/errors_gen.go
   typedintl gen errors --lang py --registry errors.registry.json --out app/api_errors.py
+  typedintl gen errors --lang go --registry errors.registry.json --out internal/apierrors/errors_gen.go --check
 `;
 
 const CONTRACT_HELP = `Usage: typedintl contract <pull|check|diff> [options]
@@ -561,6 +564,37 @@ async function runImport(ctx: CommandContext): Promise<number> {
   return 0;
 }
 
+/** `gen errors --check`: exit 1 when a file is missing or differs (line endings ignored). */
+async function checkGenerated(
+  ctx: CommandContext,
+  sources: SourceProvider,
+  files: readonly { readonly name: string; readonly content: string }[],
+): Promise<number> {
+  const { normalizeEol } = await import("./contract/registry-hash.js");
+  const stale: string[] = [];
+  for (const file of files) {
+    let current: string | undefined;
+    try {
+      // oxlint-disable-next-line no-await-in-loop -- Few files, read in order.
+      current = await sources.readFile(file.name);
+    } catch {
+      current = undefined;
+    }
+    if (current === undefined) stale.push(`${file.name} (missing)`);
+    else if (normalizeEol(current) !== normalizeEol(file.content)) stale.push(file.name);
+  }
+  if (stale.length > 0) {
+    ctx.io.stderr(
+      `${ERROR_PREFIX} Generated error files are stale: ${stale.join(", ")}. Run "typedintl gen errors" without --check.`,
+    );
+    return 1;
+  }
+  ctx.io.stdout(
+    `Generated error files are up to date: ${files.map((file) => file.name).join(", ")}`,
+  );
+  return 0;
+}
+
 async function runGen(ctx: CommandContext): Promise<number> {
   const { values, positionals } = withArgsErrors("gen", () =>
     parseArgs({
@@ -570,6 +604,7 @@ async function runGen(ctx: CommandContext): Promise<number> {
         registry: { type: "string" },
         out: { type: "string" },
         public: { type: "boolean", default: false },
+        check: { type: "boolean", default: false },
         name: { type: "string" },
         export: { type: "string" },
         package: { type: "string" },
@@ -585,6 +620,9 @@ async function runGen(ctx: CommandContext): Promise<number> {
     return ctx.fail('Missing or invalid --lang. Expected: "ts" | "json" | "go" | "py".');
   if (values.registry === undefined || values.registry.length === 0) {
     return ctx.fail("Missing required --registry <file> argument.");
+  }
+  if (values.check && (values.out === undefined || values.out.length === 0)) {
+    return ctx.fail("--check compares generated files: pass --out <file>.");
   }
   const sources = ctx.getProvider(values.cwd);
   // Loaded on demand so other commands never import typedintl/errors.
@@ -605,6 +643,8 @@ async function runGen(ctx: CommandContext): Promise<number> {
     ctx.io.stderr(lines.join("\n"));
     return 1;
   }
+  const files = [{ name: values.out ?? "", content: result.content }, ...result.files];
+  if (values.check) return checkGenerated(ctx, sources, files);
   await emitOutput(ctx, sources, values.out, result.content);
   await Promise.all(result.files.map((file) => sources.writeFile(file.name, file.content)));
   if (values.out !== undefined && values.out.length > 0) {
