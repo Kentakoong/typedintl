@@ -44,6 +44,7 @@ describe("errorClient.toFormErrors", () => {
         { path: "plan", code: "files.tags", params: { tags: ["x"] } },
         { path: "internal_id", code: "validation.required" },
       ],
+      unmatched: [],
     });
   });
 

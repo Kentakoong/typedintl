@@ -36,6 +36,8 @@ export type {
   ErrorClientIntl,
   ErrorClientIssue,
   ErrorTranslator,
+  FormErrorPayload,
+  FormFieldName,
   FieldProblem,
   KnownProblem,
   Presentation,

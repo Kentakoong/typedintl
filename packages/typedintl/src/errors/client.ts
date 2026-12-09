@@ -1,5 +1,5 @@
 import { isFn, remapPath } from "@typedintl/shared";
-import type { ApiErrorPayload, ApiFieldErrorInput } from "../forms/types.js";
+import type { ApiFieldErrorInput } from "../forms/types.js";
 import {
   codeDef,
   decodeCode,
@@ -19,6 +19,7 @@ import type {
   ErrorBinding,
   ErrorClient,
   ErrorClientIntl,
+  FormErrorPayload,
   Presentation,
   ResponseLike,
   ToFormErrorsOptions,
@@ -180,19 +181,24 @@ function toFormErrors(
   env: Env,
   problem: AnyProblem,
   options: ToFormErrorsOptions = {},
-): ApiErrorPayload {
-  const known = options.fields === undefined ? undefined : new Set(options.fields);
+): FormErrorPayload {
+  // Declared fields are whole-segment prefixes in dot form: `items`, `items[0]` take `items.0.name`.
+  const known = options.fields?.map((name) => `${remapPath(name, "dot")}.`);
   const fields: ApiFieldErrorInput[] = [];
+  const unmatched: ApiFieldErrorInput[] = [];
   let banner: unknown;
   for (const field of problem.fields) {
-    const name = remapPath(field.path, "dot", options.fieldMap);
+    const path = remapPath(field.path, "dot", options.fieldMap);
     const entry = formEntry(env, renderable(field));
-    if (known === undefined || known.has(name)) fields.push({ path: name, ...entry });
-    else banner ??= entry;
+    if (known?.some((prefix) => `${path}.`.startsWith(prefix)) === false) {
+      banner ??= entry;
+      unmatched.push({ path, ...entry });
+    } else fields.push({ path, ...entry });
   }
   return {
     ...formEntry(env, renderable(problem)),
     fields,
+    unmatched,
     ...(banner === undefined ? {} : { form: banner }),
   };
 }

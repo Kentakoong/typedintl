@@ -143,7 +143,9 @@ const BUDGETS: readonly SizeBudget[] = [
     name: "typedintl/errors (client)",
     entry: "packages/typedintl/dist/errors/index.js",
     exports: ["createErrorClient", "errorMessages"],
-    maxGzipBytes: 6187,
+    // Includes Retry-After parsing, status-based `retryable`, gRPC `domain` codes, the in-process
+    // `ProblemError` wire form and `toFormErrors` prefixes + `unmatched` (~290 B).
+    maxGzipBytes: 6425,
   },
   {
     name: "typedintl/errors (contract)",
@@ -184,7 +186,7 @@ const BUDGETS: readonly SizeBudget[] = [
     name: "app: errors client + bindErrors",
     entry: "packages/typedintl/dist/errors/index.js",
     exports: ["bindErrors", "createErrorClient", "errorMessages"],
-    maxGzipBytes: 6325,
+    maxGzipBytes: 6465,
   },
 ];
 
