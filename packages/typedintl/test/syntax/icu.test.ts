@@ -332,9 +332,7 @@ describe("typedintl/syntax/icu robustness", () => {
   // The `Map.prototype.set` spy records every `set` in the process, so the loop stays at 1k calls
   // (any per-locale entry would show up on the first one) and errors are collected rather than
   // asserted per call: fast on a loaded machine, with an explicit timeout as headroom.
-  it("keeps no per-locale state for invalid locales, and a bounded amount for valid ones", {
-    timeout: 30_000,
-  }, () => {
+  it("keeps no per-locale state for invalid locales, and a bounded amount for valid ones", () => {
     const syntax = createICUSyntax();
     const set = vi.spyOn(Map.prototype, "set");
     const failures: unknown[] = [];
@@ -360,5 +358,5 @@ describe("typedintl/syntax/icu robustness", () => {
       expect(syntax.format("{n, number}", { n: 1 }, `en-x-a${idx}`)).toBe("1");
     }
     expect(syntax.format("{n, number}", { n: 1234 }, "en")).toBe("1,234");
-  });
+  }, 30_000);
 });
