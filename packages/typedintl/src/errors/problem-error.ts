@@ -48,7 +48,10 @@ export interface ProblemDocument {
   readonly title: string;
   /** HTTP status. */
   readonly status: number;
-  /** `urn:<contract>:request:<requestId>` when a request id is known. */
+  /**
+   * `urn:typedintl:<contract>:request:<requestId>` (both parts percent-encoded) when a request id
+   * is known; always set on 5xx.
+   */
   readonly instance?: string | undefined;
   /** Registry code. */
   readonly code: string;

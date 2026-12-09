@@ -269,7 +269,7 @@ describe("createProblems", () => {
       type: "https://errors.example.com/auth.email_taken",
       title: "Email already registered",
       status: 409,
-      instance: "urn:example-api:request:req_1",
+      instance: "urn:typedintl:example-api:request:req_1",
       code: "auth.email_taken",
       params: { email: "a@example.com" },
       requestId: "req_1",
@@ -848,7 +848,7 @@ describe("unsafe property names and response statuses", () => {
     expect(status).toBe(500);
     expect(body).toMatchObject({
       code: "internal.unexpected",
-      instance: "urn:w:request:req_fixed",
+      instance: "urn:typedintl:w:request:req_fixed",
       requestId: "req_fixed",
     });
     expect(onInternal).toHaveBeenCalledTimes(1);
@@ -865,7 +865,7 @@ describe("client-origin codes on the server", () => {
     expect(status).toBe(500);
     expect(body).toMatchObject({
       code: "internal.unexpected",
-      instance: "urn:example-api:request:req_1",
+      instance: "urn:typedintl:example-api:request:req_1",
       requestId: "req_1",
     });
     expect(onInternal).toHaveBeenCalledTimes(1);

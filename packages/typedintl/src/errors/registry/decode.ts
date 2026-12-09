@@ -1,8 +1,9 @@
 import { isObj, isSafeKey } from "@typedintl/shared";
 import type { CodeDef, ParamDef, ParamType, RegistryLike } from "./types.js";
 
-const DATETIME_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z$/u;
-const DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/u;
+/** RFC 3339 UTC timestamp; the date part is checked by `isValidDate`. Hours 00-23, no leap second. */
+const DATETIME_RE = /^(\d{4}-\d{2}-\d{2})T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d{1,9})?Z$/u;
+const DATE_RE = /^\d{4}-\d{2}-\d{2}$/u;
 const CURRENCY_RE = /^[A-Z]{3}$/u;
 
 /** An enum value outside the registry's values, kept as is and reported. */
@@ -30,14 +31,11 @@ interface DecodeEnv {
   readonly unknownEnums: UnknownEnum[];
 }
 
+/** `YYYY-MM-DD` naming a real calendar day (no February 30), years 0000 to 9999. */
 function isValidDate(value: string): boolean {
-  const match = DATE_RE.exec(value);
-  if (!match) return false;
-  const [, year, month, day] = match.map(Number);
-  const date = new Date(Date.UTC(year ?? 0, (month ?? 1) - 1, day ?? 1));
-  return (
-    date.getUTCFullYear() === year && date.getUTCMonth() + 1 === month && date.getUTCDate() === day
-  );
+  const time = DATE_RE.test(value) ? Date.parse(`${value}T00:00:00Z`) : Number.NaN;
+  // Engines that roll an out-of-range day over (to March 2) fail the round trip.
+  return !Number.isNaN(time) && new Date(time).toISOString().startsWith(value);
 }
 
 const isNonNegativeInt = (value: unknown): boolean =>
@@ -94,8 +92,7 @@ const DECODERS: Readonly<Record<ParamType, Decoder>> = {
   string: /* @__PURE__ */ scalar((value) => typeof value === "string"),
   boolean: /* @__PURE__ */ scalar((value) => typeof value === "boolean"),
   datetime: /* @__PURE__ */ scalar(
-    (value) =>
-      typeof value === "string" && DATETIME_RE.test(value) && !Number.isNaN(Date.parse(value)),
+    (value) => typeof value === "string" && isValidDate(DATETIME_RE.exec(value)?.[1] ?? ""),
   ),
   date: /* @__PURE__ */ scalar((value) => typeof value === "string" && isValidDate(value)),
   duration_seconds: /* @__PURE__ */ scalar(isNonNegativeInt),
