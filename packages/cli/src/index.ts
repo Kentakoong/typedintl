@@ -89,11 +89,13 @@ export { scanSourceFiles, type ScanBatchOptions, type ScanItem } from "./check/s
 export {
   isReportableStaticWording,
   scanSourceFile,
+  type DynamicKeyFinding,
   type ExtractedKeyRef,
   type FileScanResult,
   type HardcodedTextFinding,
   type KeyRefKind,
   type ScanOptions,
+  type SourceParseError,
 } from "./check/scanner.js";
 export {
   compileGlobs,
@@ -110,6 +112,7 @@ export {
   type ImportCatalogResult,
   type TmsFormat,
 } from "./convert/tms.js";
+export { CHECK_RULE_IDS } from "./types.js";
 export type {
   CheckResult,
   CheckRuleId,

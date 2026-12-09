@@ -91,6 +91,10 @@ const RULE_DESCRIPTIONS: Readonly<Record<CheckRuleId, string>> = {
   "extra-key": "A key exists in another locale but not in the default locale.",
   "undefined-key": "Source code uses a key the default-locale catalog does not define.",
   "unused-key": "A default-locale key is not referenced from source code.",
+  "dynamic-key":
+    "A translation call's key (or its translator's namespace) cannot be resolved statically, so it is not checked; list its prefix in dynamicPrefixes or its keys in ignoreUnused. Info by default.",
+  "duplicate-key":
+    "A catalog defines the same key twice (a duplicate JSON key, a dotted key next to the nested one, or two files for one namespace); one message is lost.",
   "icu-syntax": "A message is not valid ICU MessageFormat.",
   "icu-parity": "A translation's placeholders or tags differ from the default locale.",
   "plural-completeness": "A plural message lacks CLDR categories the locale uses.",
@@ -99,6 +103,8 @@ const RULE_DESCRIPTIONS: Readonly<Record<CheckRuleId, string>> = {
   "missing-param": "A call does not pass a param the message uses.",
   "unknown-param": "A call passes a param the message does not use.",
   "invalid-catalog": "A catalog file could not be parsed.",
+  "source-parse-error":
+    "A source file has a syntax error, so its translation calls were not (all) checked.",
   "no-files": "No source files matched the include patterns.",
   "error-registry-invalid": "The configured error registry cannot be loaded or is invalid.",
   "error-message-missing": "An error code has no message in a locale.",

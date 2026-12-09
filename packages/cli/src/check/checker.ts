@@ -162,6 +162,8 @@ function resolveUndefinedKey(
       return ref.matchValue === undefined || base.leaves.has(`${ref.key}.${ref.matchValue}`);
     case "scope":
       return base.containers.has(ref.key);
+    case "message":
+      return hasKeyOrPluralForm(base, ref.key, syntax) || base.containers.has(ref.key);
     default:
       return false;
   }
@@ -284,11 +286,39 @@ function recordReference(
   usage.allRefs.push(ref);
   if (ref.kind !== "key") {
     usage.usedContainers.add(ref.key);
-    return;
+    // A view node may be a message as well as a section.
+    if (ref.kind !== "message") return;
   }
   usage.usedExactKeys.add(ref.key);
   if (syntax !== "i18next") return;
   for (const suffix of I18NEXT_PLURAL_SUFFIXES) usage.usedExactKeys.add(`${ref.key}${suffix}`);
+}
+
+const DYNAMIC_KEY_HINT =
+  'list their prefix in "dynamicPrefixes" (or the keys in "ignoreUnused") so they are not reported as unused.';
+
+/** Parse errors (the file's references are incomplete) and calls whose key is unresolvable. */
+function reportScanProblems(emit: Emit, scan: FileScanResult): void {
+  for (const error of scan.parseErrors) {
+    emit("source-parse-error", "error", {
+      file: error.file,
+      line: error.line,
+      column: error.column,
+      message: `Cannot parse ${error.file}: ${error.message}. Its translation calls were not (all) checked.`,
+    });
+  }
+  for (const finding of scan.dynamicKeys) {
+    const what =
+      finding.reason === "namespace"
+        ? `The namespace of \`${finding.expression}\` is not static: calls through this translator are not checked. Pass a string literal, or`
+        : `The key of \`${finding.expression}\` cannot be resolved statically, so it is not checked. If it uses catalog keys,`;
+    emit("dynamic-key", "info", {
+      file: finding.file,
+      line: finding.line,
+      column: finding.column,
+      message: `${what} ${DYNAMIC_KEY_HINT}`,
+    });
+  }
 }
 
 /** Collect code references & dynamic prefixes; Check 9: UI-sink hardcoded static wordings. */
@@ -303,6 +333,7 @@ function collectUsage(ctx: CheckContext, scanResults: readonly FileScanResult[])
     allRefs: [],
   };
   for (const scan of scanResults) {
+    reportScanProblems(emit, scan);
     for (const prefix of scan.dynamicPrefixes) usage.dynamicPrefixes.add(prefix);
     for (const ref of scan.references) recordReference(usage, ref, config.syntax);
     for (const finding of scan.hardcodedTexts) {

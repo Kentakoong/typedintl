@@ -4,32 +4,39 @@ export type DiagnosticSeverity = "error" | "warning" | "info";
 /** Configured severity for a rule; `"off"` disables it. */
 export type RuleSeverity = DiagnosticSeverity | "off";
 
+/** Every `typedintl check` rule ID (the valid keys of config `rules`). */
+export const CHECK_RULE_IDS = [
+  "missing-key",
+  "extra-key",
+  "undefined-key",
+  "unused-key",
+  "dynamic-key",
+  "duplicate-key",
+  "icu-syntax",
+  "icu-parity",
+  "plural-completeness",
+  "duplicate-value",
+  "hardcoded-text",
+  "missing-param",
+  "unknown-param",
+  "invalid-catalog",
+  "source-parse-error",
+  "no-files",
+  "error-registry-invalid",
+  "error-message-missing",
+  "error-message-orphan",
+  "error-param-undeclared",
+  "error-param-optional-in-message",
+  "error-param-type-mismatch",
+  "error-enum-label-missing",
+  "error-generic-missing",
+  "error-title-has-params",
+  "error-action-parity",
+  "error-render-failed",
+] as const;
+
 /** Identifier of a `typedintl check` rule, as used in config `rules` and in diagnostics. */
-export type CheckRuleId =
-  | "missing-key"
-  | "extra-key"
-  | "undefined-key"
-  | "unused-key"
-  | "icu-syntax"
-  | "icu-parity"
-  | "plural-completeness"
-  | "duplicate-value"
-  | "hardcoded-text"
-  | "missing-param"
-  | "unknown-param"
-  | "invalid-catalog"
-  | "no-files"
-  | "error-registry-invalid"
-  | "error-message-missing"
-  | "error-message-orphan"
-  | "error-param-undeclared"
-  | "error-param-optional-in-message"
-  | "error-param-type-mismatch"
-  | "error-enum-label-missing"
-  | "error-generic-missing"
-  | "error-title-has-params"
-  | "error-action-parity"
-  | "error-render-failed";
+export type CheckRuleId = (typeof CHECK_RULE_IDS)[number];
 
 /** Message syntax the catalogs are written in. */
 export type SyntaxKind = "icu" | "simple" | "i18next";
