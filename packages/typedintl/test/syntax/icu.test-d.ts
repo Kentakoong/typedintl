@@ -58,6 +58,11 @@ describe("typedintl/syntax/icu types", () => {
       readonly name: string | number;
     }>();
 
+    // `'>` starts quoted text too, as in formatjs: `{x}` is literal.
+    expectTypeOf<ParseICUParams<"a '>{x}' c {y}">>().toEqualTypeOf<{
+      readonly y: string | number;
+    }>();
+
     expectTypeOf<
       InferSyntaxParams<
         "icu",

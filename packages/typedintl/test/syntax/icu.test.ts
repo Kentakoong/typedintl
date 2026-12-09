@@ -104,10 +104,32 @@ describe("typedintl/syntax/icu", () => {
         "1 box with 3 items (1 total)",
       );
 
+      // As in formatjs (intl-messageformat 12), `#` in a select nested in a plural is text.
       const selectInPlural =
         "{n, plural, one {{g, select, m {He has #} other {They have #}}} other {Many (#)}}";
-      expect(icuSyntax.format(selectInPlural, { n: 1, g: "m" }, "en")).toBe("He has 1");
+      expect(icuSyntax.format(selectInPlural, { n: 1, g: "m" }, "en")).toBe("He has #");
       expect(icuSyntax.format(selectInPlural, { n: 4, g: "m" }, "en")).toBe("Many (4)");
+      const tagInPlural = "{n, plural, other {<b># {g, select, other {#}}</b>}}";
+      expect(
+        icuSyntax.format(tagInPlural, { n: 3, g: "x", b: (c: unknown) => `[${String(c)}]` }, "en"),
+      ).toBe("[3 #]");
+    });
+
+    it("quotes like formatjs: `'>` always, `'#` only inside plural cases", () => {
+      // Expected values are intl-messageformat 12's output for the same templates.
+      const cases: readonly (readonly [string, Record<string, unknown>, string])[] = [
+        ["a '>{x}' c", { x: "X" }, "a >{x} c"],
+        ["a '>}' c", {}, "a >} c"],
+        ["a '#' c", {}, "a '#' c"],
+        ["a '#{x}' c", { x: "X" }, "a '#X' c"],
+        ["{n, plural, other {a '#' c}}", { n: 2 }, "a # c"],
+        ["{n, plural, other {'#}' x}}", { n: 2 }, "#} x"],
+        ["{n, plural, other {{g, select, other {'#' {x}}}}}", { n: 2, g: "a", x: "X" }, "'#' X"],
+      ];
+      for (const [template, params, expected] of cases) {
+        expect(icuSyntax.format(template, params, "en")).toBe(expected);
+      }
+      expect(parseICU("a '>{x}' c").params).toEqual([]);
     });
 
     it("evaluates selectordinal and select safely", () => {
