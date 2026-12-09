@@ -150,14 +150,16 @@ const BUDGETS: readonly SizeBudget[] = [
     entry: "packages/typedintl/dist/errors/index.js",
     exports: ["defineErrors", "p", "validationCodes"],
     // The registry validator is dev-only: esbuild defines NODE_ENV=production (browser + minify).
-    maxGzipBytes: 1386,
+    // Includes the `validation.{greater_than,less_than,min_date,max_date}` preset codes (~20 B).
+    maxGzipBytes: 1420,
   },
   {
     name: "typedintl/errors (server)",
     entry: "packages/typedintl/dist/errors/index.js",
     exports: ["createProblems", "defineErrors", "p", "validationCodes"],
     // Production wire safety: declared-only encoding, param checks, never-throw rendering.
-    maxGzipBytes: 5163,
+    // Includes the date / exclusive / bigint issue mapping and the new preset codes (~210 B).
+    maxGzipBytes: 5410,
   },
   {
     name: "typedintl/forms (core helpers)",
