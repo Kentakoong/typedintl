@@ -30,14 +30,15 @@ pnpm add -D @typedintl/cli
 
 ### Requirements
 
-| Requirement | Version                                                           |
-| ----------- | ----------------------------------------------------------------- |
-| Node.js     | 22.12 or newer                                                    |
-| TypeScript  | 5.0 or newer (verified on 5.6 to 7.0); `lib` of `es2022` or newer |
-| Modules     | ESM only (`"type": "module"` or a bundler); no CommonJS build     |
-| React       | 18 or 19 (optional)                                               |
-| Next.js     | 14, 15 or 16 (optional)                                           |
-| Zod         | 4 (optional, only for the Zod error maps)                         |
+| Requirement        | Version                                                                                                                                        |
+| ------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| Node.js            | 22.12 or newer (22.18+ for the CLI to load `typedintl.config.ts`). CommonJS code can `require()` the packages on these versions                |
+| TypeScript         | 5.4 or newer (the published types use `NoInfer`); CI type-checks them with 5.4 and 7.0. `lib` of `es2022` or newer                             |
+| `moduleResolution` | `bundler`, `node16` or `nodenext`. The legacy `node` (`node10`) resolver cannot resolve subpath imports such as `typedintl/providers/react`    |
+| Modules            | ESM only (`"type": "module"` or a bundler); no CommonJS build                                                                                  |
+| React              | 18 or 19 (optional). The types are checked with 18 and 19; the tests and examples run on 19. `useTranslations(promise)` needs React 19 (`use`) |
+| Next.js            | 14, 15 or 16 (optional); the tests and examples run on 16.4. The CLI's `withTypedintl()` build plugin needs 15.5+ or 16.4+                     |
+| Zod                | 4 (optional, only for the Zod error maps)                                                                                                      |
 
 ## Quick example
 
