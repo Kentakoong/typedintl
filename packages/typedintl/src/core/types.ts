@@ -154,6 +154,15 @@ export type InferSyntaxParams<
   ? SyntaxParamMap<S>[TId]
   : { readonly [key: string]: unknown };
 
+/** Instance settings `createIntl` passes to a syntax adapter's `format` and `formatToParts`. */
+export interface FormatContext {
+  /**
+   * IANA time zone for dates in messages (`createIntl({ timeZone })`); `undefined` leaves it to
+   * the adapter (the host's zone unless the adapter has its own default).
+   */
+  readonly timeZone?: string | undefined;
+}
+
 /**
  * Pluggable message syntax used by `createIntl` (simple `{var}`, ICU, i18next, or your own).
  *
@@ -187,6 +196,7 @@ export interface SyntaxAdapter<TId extends string = string> {
    * @param template - Catalog message.
    * @param params - Call params.
    * @param locale - Locale whose catalog supplied `template`.
+   * @param context - Instance settings such as the time zone; absent when the instance sets none.
    * @returns A string, or a part list when tag renderers return non-strings.
    * @throws Whatever the adapter considers a formatting error (never escapes `t()`).
    */
@@ -194,6 +204,7 @@ export interface SyntaxAdapter<TId extends string = string> {
     template: string,
     params: Record<string, unknown> | undefined,
     locale: string,
+    context?: FormatContext,
   ): string | readonly unknown[];
   /**
    * Optional structured formatting used by rich-text providers.
@@ -201,12 +212,14 @@ export interface SyntaxAdapter<TId extends string = string> {
    * @param template - Catalog message.
    * @param params - Call params.
    * @param locale - Locale whose catalog supplied `template`.
+   * @param context - Instance settings such as the time zone; absent when the instance sets none.
    * @returns Text and tag parts.
    */
   formatToParts?(
     template: string,
     params: Record<string, unknown> | undefined,
     locale: string,
+    context?: FormatContext,
   ): MessagePart[];
 }
 
@@ -499,6 +512,15 @@ export interface CreateIntlOptions<
    * @default undefined
    */
   readonly onMissing?: ((event: MissingTranslationEvent) => void) | undefined;
+  /**
+   * IANA time zone (`"Europe/Paris"`, `"UTC"`) for dates formatted in messages, passed to the
+   * syntax adapter (ICU `{d, date}`, `{t, time}`, date skeletons, i18next `datetime`). Set it on
+   * servers so server and browser render the same text; a named ICU style with its own
+   * `timeZone` keeps it.
+   *
+   * @default undefined (the adapter's `timeZone` option, else the host's zone)
+   */
+  readonly timeZone?: string | undefined;
   /**
    * Result of `t()` / `t.match()` when no locale can produce the message. `t.list()` returns `[]`
    * and `t.map()` returns `{}` regardless.
@@ -906,7 +928,8 @@ export interface IntlInstance<
   loadNamespace(namespace: string, locale?: TLocale): Promise<void>;
   /**
    * Check whether a string message exists for `locale` or its fallback chain. Does not format and
-   * does not call `onMissing`.
+   * does not call `onMissing`. Keys a syntax derives from a count exist too: with the i18next
+   * syntax, `has("item")` is `true` when `item_one` / `item_other` exist (as `t("item", { count })`).
    *
    * @param key - Dotted key.
    * @param locale - Locale whose chain is searched.
