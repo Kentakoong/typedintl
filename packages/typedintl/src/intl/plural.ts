@@ -1,10 +1,11 @@
 import { DEFAULT_CACHE_SIZE } from "@typedintl/shared";
 
 /**
- * Default ceiling of a {@link NumberMemo}: far past the distinct counts an app formats, kept only so
- * a server formatting untrusted numbers cannot grow memory without limit.
+ * Default ceiling of the sparse part of a {@link NumberMemo} (numbers outside the dense 0-1023
+ * array): past the distinct non-small numbers an app formats repeatedly, and small enough that a
+ * long-lived server formatting untrusted numbers keeps each memo under ~0.5 MB.
  */
-export const DEFAULT_MEMO_SIZE = 65_536;
+export const DEFAULT_MEMO_SIZE = 4096;
 
 /** Non-negative integers below this live in an array (an indexed read), others in a Map. */
 const DENSE_LIMIT = 1024;

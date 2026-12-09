@@ -44,7 +44,7 @@ export interface ICUSyntaxOptions {
    * 0-1023 (held in an array). Results are pure, so this only trades memory for speed: `Infinity`
    * never evicts, `0` turns every memo off.
    *
-   * @default 65536
+   * @default 4096
    */
   readonly memoSize?: number | undefined;
 }
