@@ -27,8 +27,8 @@ Usage:
   typedintl export --format <json|po|xliff> --in <file> [--source <file>] [--locale <loc>] [--out <file>]
   typedintl import --format <json|po|xliff> --in <file> [--out <file>] [--flat] [--include-fuzzy] [--source-fallback]
   typedintl gen errors --lang <ts|json|go|py> --registry <file> [--out <file>] [--public]
-  typedintl contract pull [--from <path|https URL|git+https URL>] [--gen <ts|json|go|py>:<file>]
-  typedintl contract check [--against <path|URL>] [--format <pretty|json|github>]
+  typedintl contract pull [--from <path|https URL|git+https URL>] [--from-format <auto|typedintl|mirai-v3>] [--gen <ts|json|go|py>:<file>]
+  typedintl contract check [--against <path|URL>] [--from-format <auto|typedintl|mirai-v3>] [--format <pretty|json|github>]
   typedintl contract diff <old> <new> [--require-bump] [--format <pretty|json|github>]
   typedintl import-registry --from <mirai-v3|typedintl> <file> [--out <file>]
 
@@ -184,7 +184,8 @@ classify changes between versions.
     Copy (path) or fetch (https:// URL, or git+https://host/repo.git#[ref:]path with git) the
     registry, validate it, write it to --out, generate --gen files from it and write the lock
     (with the hash of every generated file, Go runtime files included). --from defaults to the
-    lock's source.
+    lock's source. A mirai registry.public.json is converted first (see --from-format); the lock
+    records "sourceFormat": "mirai-v3".
 
   typedintl contract check [--out <file>] [--lock <file>] [--against <src>] [--format <f>]
     CI: exit 1 when --out does not match the lock hash, generated files are missing or stale, or
@@ -203,6 +204,9 @@ Options:
                             go:<file>[,package=<name>] (default package apierrors) or py:<file>
       --against <src>       Compare the vendored registry with this source (check; default: the
                             lock's source when it is a local path)
+      --from-format <f>     Format of --from, --against and the diff inputs: auto | typedintl |
+                            mirai-v3 (default: auto, which converts a mirai schema v3 registry,
+                            detected by its numeric "version": 3, like import-registry does)
       --require-bump        Fail when the version bump is smaller than the changes (diff)
   -f, --format <format>     pretty | json | github (default: pretty)
       --cwd <dir>           Project root (default: current directory)
@@ -211,6 +215,7 @@ Options:
 Example:
   typedintl contract pull --from git+https://github.com/acme/api.git#contract/errors.registry.json --gen ts:src/errors.registry.ts
   typedintl contract check --format github
+  typedintl contract pull --from git+https://github.com/acme/mirai.git#contracts/registry.public.json --from-format mirai-v3
   typedintl contract diff base/errors.registry.json errors.registry.json --require-bump
 `;
 
@@ -218,14 +223,19 @@ const IMPORT_REGISTRY_HELP = `Usage: typedintl import-registry --from <mirai-v3|
 
 Convert an error registry to the canonical typedintl/errors-registry@1 JSON. mirai-v3 maps
 mirai's registry.public.json (origin "auth" becomes "server"; legacy numeric codes, details and
-original origins are kept in extensions["x-mirai"]). The result is validated before it is written.
+original origins, unknown param types such as "uuid" (imported as "string") are kept in
+extensions["x-mirai"]). The result is validated before it is written. contract pull / check /
+diff read mirai registries directly too (--from-format).
 
 Options:
       --from <format>       mirai-v3 | typedintl (required)
       --out <file>          Output (default: errors.registry.json)
-      --name <name>         Contract name (default: the file's name, else "mirai")
+      --name <name>         Contract name (default: the registry's "name" field, else "mirai")
       --contract-version <v>
-                            Contract semver (default: 1.0.0; mirai's "version" is its schema version)
+                            Contract semver (default: the registry's "contractVersion" or
+                            "registryVersion" field, else 1.0.0 with a warning). mirai's
+                            "version" is its schema version, so without either every import is
+                            1.0.0 and "contract diff --require-bump" cannot see a bump: pass it
       --cwd <dir>           Project root (default: current directory)
   -h, --help                Print this help
 
@@ -700,6 +710,15 @@ interface ContractValues {
   readonly against?: string | undefined;
   readonly "require-bump": boolean;
   readonly format: "pretty" | "json" | "github";
+  /** `--from-format`: format of `--from`, `--against` and the `diff` inputs. */
+  readonly sourceFormat: "auto" | "typedintl" | "mirai-v3";
+  readonly onWarning: (message: string) => void;
+}
+
+function isRegistrySourceFormat(
+  value: string | undefined,
+): value is ContractValues["sourceFormat"] {
+  return value === "auto" || value === "typedintl" || value === "mirai-v3";
 }
 
 async function runContractPull(
@@ -716,9 +735,10 @@ async function runContractPull(
     );
     return 1;
   }
-  const { name, version, source } = result.lock;
+  const { name, version, source, sourceFormat } = result.lock;
+  const converted = sourceFormat === undefined ? "" : ` (converted from ${sourceFormat})`;
   ctx.io.stdout(
-    `Pulled ${name}@${version} (${result.codes} codes) from ${source} -> ${result.written.join(", ")}`,
+    `Pulled ${name}@${version} (${result.codes} codes) from ${source}${converted} -> ${result.written.join(", ")}`,
   );
   return 0;
 }
@@ -737,8 +757,8 @@ async function runContractDiff(
   const { diffRegistries } = await import("./contract/diff.js");
   const { formatContractDiff } = await import("./contract/vendor.js");
   const [old, next] = await Promise.all([
-    loadRegistrySource(sources, before),
-    loadRegistrySource(sources, after),
+    loadRegistrySource(sources, before, values),
+    loadRegistrySource(sources, after, values),
   ]);
   const diff = diffRegistries(old.raw, next.raw);
   const requireBump = values["require-bump"];
@@ -759,6 +779,7 @@ async function runContract(ctx: CommandContext): Promise<number> {
         against: { type: "string" },
         "require-bump": { type: "boolean", default: false },
         format: { type: "string", short: "f", default: "pretty" },
+        "from-format": { type: "string", default: "auto" },
         cwd: { type: "string" },
       },
       allowPositionals: true,
@@ -769,8 +790,17 @@ async function runContract(ctx: CommandContext): Promise<number> {
   if (!isContractFormat(format)) {
     return ctx.fail(`Invalid format "${format ?? ""}". Expected: pretty | json | github.`);
   }
+  const sourceFormat = values["from-format"];
+  if (!isRegistrySourceFormat(sourceFormat)) {
+    return ctx.fail(
+      `Invalid --from-format "${sourceFormat ?? ""}". Expected: auto | typedintl | mirai-v3.`,
+    );
+  }
   const sources = ctx.getProvider(values.cwd);
-  const options: ContractValues = { ...values, format };
+  const onWarning = (message: string): void => {
+    ctx.io.stderr(`${ERROR_PREFIX} warning: ${message}`);
+  };
+  const options: ContractValues = { ...values, format, sourceFormat, onWarning };
   // Loaded on demand so other commands never import the contract tooling.
   if (action === "pull") return runContractPull(ctx, sources, options);
   if (action === "diff") return runContractDiff(ctx, sources, options, files);

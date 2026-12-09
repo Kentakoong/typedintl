@@ -18,6 +18,8 @@ import {
 export interface ContractLock {
   /** The `--from` source: a path, an https URL or a git+https URL. */
   readonly source: string;
+  /** Format of `source` when it is not a typedintl registry (it was converted when pulled). */
+  readonly sourceFormat?: "mirai-v3" | undefined;
   /** Registry `name`. */
   readonly name: string;
   /** Registry `version`. */
@@ -264,6 +266,7 @@ export async function pullContract(
   }
   const lock: ContractLock = {
     source: loaded.spec,
+    ...(loaded.format === "mirai-v3" ? { sourceFormat: loaded.format } : {}),
     name: typeof json["name"] === "string" ? json["name"] : "",
     version: typeof json["version"] === "string" ? json["version"] : "",
     sha256: registryHash(loaded.raw),
