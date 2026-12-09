@@ -138,6 +138,19 @@
       "surface": "field",
       "title": "Invalid format"
     },
+    "validation.greater_than": {
+      "origin": "both",
+      "params": {
+        "min": {
+          "type": "number"
+        }
+      },
+      "retryable": false,
+      "safeDetails": false,
+      "status": 422,
+      "surface": "field",
+      "title": "Value too small"
+    },
     "validation.length": {
       "origin": "both",
       "params": {
@@ -156,6 +169,19 @@
       "surface": "field",
       "title": "Wrong length"
     },
+    "validation.less_than": {
+      "origin": "both",
+      "params": {
+        "max": {
+          "type": "number"
+        }
+      },
+      "retryable": false,
+      "safeDetails": false,
+      "status": 422,
+      "surface": "field",
+      "title": "Value too large"
+    },
     "validation.max": {
       "origin": "both",
       "params": {
@@ -168,6 +194,19 @@
       "status": 422,
       "surface": "field",
       "title": "Value too large"
+    },
+    "validation.max_date": {
+      "origin": "both",
+      "params": {
+        "max": {
+          "type": "datetime"
+        }
+      },
+      "retryable": false,
+      "safeDetails": false,
+      "status": 422,
+      "surface": "field",
+      "title": "Date too late"
     },
     "validation.max_length": {
       "origin": "both",
@@ -199,6 +238,19 @@
       "status": 422,
       "surface": "field",
       "title": "Value too small"
+    },
+    "validation.min_date": {
+      "origin": "both",
+      "params": {
+        "min": {
+          "type": "datetime"
+        }
+      },
+      "retryable": false,
+      "safeDetails": false,
+      "status": 422,
+      "surface": "field",
+      "title": "Date too early"
     },
     "validation.min_length": {
       "origin": "both",

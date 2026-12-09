@@ -10,13 +10,23 @@ import {
   type CodeDef,
   type ErrorRegistry,
 } from "./registry/index.js";
-import { isMarkedDecoded, markDecoded } from "./trust.js";
+import { isMarkedDecoded, markDecoded, wireFormOf } from "./trust.js";
 import type { ErrorWireAdapter, NormalizedError, NormalizedFieldError } from "./types.js";
-import { copyParams } from "./utils.js";
+import { copyParams, domainCode } from "./utils.js";
 
+/** First 4xx status. */
+export const CLIENT_ERROR = 400;
 /** First 5xx status. */
 export const SERVER_ERROR = 500;
+/**
+ * Statuses a retry may fix, used when the registry has no say (no readable body, or a code it
+ * does not know): 408 Request Timeout, 425 Too Early, 429 Too Many Requests, 502 Bad Gateway,
+ * 503 Service Unavailable, 504 Gateway Timeout. A plain 500 is a server bug: not retryable.
+ */
+export const RETRYABLE_STATUSES: readonly number[] = [408, 425, 429, 502, 503, 504];
 const CONTRACT_HEADER = "Typedintl-Contract";
+/** An IMF-fixdate (or obsolete RFC 850) `Retry-After`, e.g. `Wed, 21 Oct 2026 07:28:00 GMT`. */
+const HTTP_DATE_RE = /GMT$/u;
 /** Messages of fetch network failures: Chrome, Firefox, Safari, undici. */
 const NETWORK_MESSAGE_RE = /fetch|network|load failed/iu;
 /** Default wire adapters of the error client. */
@@ -34,8 +44,16 @@ export type AnyField = FieldProblem;
 export interface DecodeEnv {
   readonly registry: ErrorRegistry;
   readonly adapters: readonly ErrorWireAdapter[];
-  readonly supportId: ((problem: AnyProblem) => string | undefined) | undefined;
+  /** Never throws (a throwing user callback counts as `undefined`). */
+  readonly supportId: (problem: AnyProblem) => string | undefined;
+  /** Never throws. */
   readonly report: (issue: ErrorClientIssue) => void;
+}
+
+/** What the response around a body says: its status and `Retry-After` header. */
+export interface DecodeHint {
+  readonly status?: number | undefined;
+  readonly retryAfterSeconds?: number | undefined;
 }
 
 /** Outcome of decoding one code and its params. */
@@ -101,16 +119,14 @@ function decodeField(env: DecodeEnv, input: NormalizedFieldError): AnyField {
   const decoded = decodeCode(env, input.code, input.params, field);
   const base = { path: input.path, field, code: input.code, params: decoded.params };
   if (decoded.kind === "degraded") {
-    return markDecoded({
-      ...base,
-      kind: "degraded",
-      code: input.code ?? "",
-      invalid: decoded.invalid,
-    });
+    return markDecoded(
+      { ...base, kind: "degraded", code: input.code ?? "", invalid: decoded.invalid },
+      env.registry,
+    );
   }
   const draft = { ...base, kind: decoded.kind };
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Erased registry: known/unknown share this runtime shape.
-  return markDecoded(draft as AnyField);
+  return markDecoded(draft as AnyField, env.registry);
 }
 
 /**
@@ -127,6 +143,16 @@ export function needsSupport(
   status: number | undefined,
 ): boolean {
   return kind === "unknown" || code === INTERNAL_UNEXPECTED || (status ?? 0) >= SERVER_ERROR;
+}
+
+/**
+ * Whether a status is one a retry may fix, for problems the registry has no default for.
+ *
+ * @param status - HTTP status.
+ * @returns Whether `status` is in {@link RETRYABLE_STATUSES}.
+ */
+export function isRetryableStatus(status: number | undefined): boolean {
+  return status !== undefined && RETRYABLE_STATUSES.includes(status);
 }
 
 /** Registry-derived fields of a problem: surface/origin (not for unknown), invalid (degraded). */
@@ -161,22 +187,23 @@ function buildProblem(
     kind: decoded.kind,
     code,
     params: decoded.params,
-    retryable: retryable ?? def?.retryable === true,
+    // Without a registry default, the status decides (see RETRYABLE_STATUSES).
+    retryable: retryable ?? (def ? def.retryable === true : isRetryableStatus(status)),
     ...safeDetail(def, status, detail),
     ...registryFields(def, decoded),
   };
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Erased registry: the draft has the runtime shape of Problem.
   const problem = draft as AnyProblem;
   const generated = needsSupport(code, decoded.kind, status) ? generateRef("c") : undefined;
-  const supportId = env.supportId?.(problem) ?? wireSupportId ?? meta.requestId ?? generated;
-  return markDecoded(supportId === undefined ? problem : { ...problem, supportId });
+  const supportId = env.supportId(problem) ?? wireSupportId ?? meta.requestId ?? generated;
+  return markDecoded(supportId === undefined ? problem : { ...problem, supportId }, env.registry);
 }
 
 /** A known transport problem (`network.*`, `response.invalid`, `internal.unexpected`). */
 function transportProblem(
   env: DecodeEnv,
   code: string,
-  meta: Partial<ProblemMeta> = {},
+  meta: Omit<Meta, "fields"> = {},
 ): AnyProblem {
   return buildProblem(
     env,
@@ -189,27 +216,27 @@ function transportProblem(
 function decodeNormalized(
   env: DecodeEnv,
   normalized: NormalizedError,
-  statusHint?: number,
+  hint: DecodeHint,
 ): AnyProblem {
-  const status = normalized.status ?? statusHint;
+  const status = normalized.status ?? hint.status;
+  const code = domainCode(env.registry.codes, normalized.code, normalized.domain);
   const fields = (normalized.fields ?? []).map((field) => decodeField(env, field));
-  const decoded = decodeCode(env, normalized.code, normalized.params);
+  const decoded = decodeCode(env, code, normalized.params);
   const meta = {
     ...(status === undefined ? {} : { status }),
     requestId: normalized.requestId,
     supportId: normalized.supportId,
     retryable: normalized.retryable,
-    retryAfterSeconds: normalized.retryAfterSeconds,
+    retryAfterSeconds: normalized.retryAfterSeconds ?? hint.retryAfterSeconds,
     detail: normalized.detail,
   };
-  if (decoded.kind !== "known" && (status ?? 0) >= SERVER_ERROR) {
-    // Any 5xx that does not decode to a registry code renders as internal.unexpected.
-    return transportProblem(env, INTERNAL_UNEXPECTED, {
-      ...meta,
-      retryable: meta.retryable ?? false,
-    });
-  }
-  return buildProblem(env, normalized.code, decoded, { ...meta, fields });
+  // Any 5xx that does not decode to a registry code is internal.unexpected, retryable by status.
+  return decoded.kind !== "known" && (status ?? 0) >= SERVER_ERROR
+    ? transportProblem(env, INTERNAL_UNEXPECTED, {
+        ...meta,
+        retryable: meta.retryable ?? isRetryableStatus(status),
+      })
+    : buildProblem(env, code, decoded, { ...meta, fields });
 }
 
 function hasContent(parsed: NormalizedError): boolean {
@@ -221,7 +248,7 @@ function hasContent(parsed: NormalizedError): boolean {
 function normalize(env: DecodeEnv, raw: unknown): NormalizedError | undefined {
   for (const adapter of env.adapters) {
     try {
-      const parsed = adapter.parse(raw);
+      const parsed = adapter.parse(raw, env);
       if (parsed && hasContent(parsed)) return parsed;
     } catch {
       // A throwing adapter must never break decoding; try the next one.
@@ -252,37 +279,52 @@ export function isDecodedProblem(value: unknown): value is AnyProblem {
   return isMarkedDecoded(value) && "retryable" in value;
 }
 
-/** A server-side `ProblemError` payload (`{ code, params, fields }`) as a wire body. */
+/** A hand-made server-side `ProblemError` payload (`{ code, params, fields }`) as a wire body. */
 function serverProblemBody(problem: unknown): unknown {
   if (!isObj(problem) || !Array.isArray(problem["fields"])) return problem;
   return { code: problem["code"], params: problem["params"], fields: problem["fields"] };
 }
 
 /**
- * Decode a parsed body, thrown error, `ProblemError` or already decoded problem.
+ * Decode a parsed body, thrown error, `ProblemError` or already decoded problem. A `ProblemError`
+ * from `problems.problem()` (in-process: SSR loaders, error boundaries) decodes from the same
+ * sanitized document `toBody` sends, rendered without the server's `onInternal` side effects.
  *
  * @param env - Decode environment.
  * @param input - Anything.
- * @param statusHint - HTTP status of the response the body came from.
+ * @param hint - Status and `Retry-After` of the response the body came from.
  * @returns The decoded problem.
  */
-export function fromValue(env: DecodeEnv, input: unknown, statusHint?: number): AnyProblem {
+export function fromValue(env: DecodeEnv, input: unknown, hint: DecodeHint = {}): AnyProblem {
   if (isDecodedProblem(input)) return input;
   if (input instanceof ProblemError) {
+    const render = wireFormOf(input);
+    if (render) return fromValue(env, render(true));
     const payload: unknown = input.problem;
     return isDecodedProblem(payload) ? payload : fromValue(env, serverProblemBody(payload));
   }
   const transport = transportCode(input);
   if (transport !== undefined) return transportProblem(env, transport);
-  const normalized = normalize(env, input);
-  if (normalized) return decodeNormalized(env, normalized, statusHint);
-  env.report({ kind: "unknown-code", code: undefined });
-  const statusMeta = statusHint === undefined ? {} : { status: statusHint };
-  if ((statusHint ?? 0) >= SERVER_ERROR) {
-    return transportProblem(env, INTERNAL_UNEXPECTED, statusMeta);
-  }
-  const unknown: Decoded = { kind: "unknown", params: {}, invalid: [] };
-  return buildProblem(env, undefined, unknown, { ...statusMeta, fields: [] });
+  // A body nothing reads: `unknown` with the response's status (`internal.unexpected` for 5xx).
+  return decodeNormalized(env, normalize(env, input) ?? {}, hint);
+}
+
+/**
+ * Seconds from a `Retry-After` header: delta-seconds or an HTTP-date (0 when it is past).
+ *
+ * @param value - Header value.
+ * @param now - Current time in milliseconds.
+ * @returns Seconds, or `undefined` when missing or malformed.
+ */
+export function parseRetryAfter(
+  value: string | null,
+  now: number = Date.now(),
+): number | undefined {
+  const text = value?.trim() ?? "";
+  let seconds = Number.NaN;
+  if (/^\d+$/u.test(text)) seconds = Number(text);
+  else if (HTTP_DATE_RE.test(text)) seconds = Math.ceil((Date.parse(text) - now) / 1000);
+  return Number.isSafeInteger(seconds) ? Math.max(0, seconds) : undefined;
 }
 
 function checkContract(env: DecodeEnv, response: Response): void {
@@ -292,8 +334,11 @@ function checkContract(env: DecodeEnv, response: Response): void {
 }
 
 /**
- * Decode a fetch `Response`: non-JSON bodies become `response.invalid` (or
- * `internal.unexpected` for 5xx), a differing `Typedintl-Contract` header is reported.
+ * Decode a fetch `Response`. An empty or non-JSON error body (4xx/5xx) decodes like a body no
+ * adapter reads: `unknown` with the status (`internal.unexpected` for 5xx), retryable by
+ * {@link RETRYABLE_STATUSES}; a non-JSON body on another status is `response.invalid`. The
+ * `Retry-After` header fills `retryAfterSeconds` when the body has none, and a differing
+ * `Typedintl-Contract` header is reported.
  *
  * @param env - Decode environment.
  * @param response - The response.
@@ -302,18 +347,19 @@ function checkContract(env: DecodeEnv, response: Response): void {
 export async function parseResponse(env: DecodeEnv, response: Response): Promise<AnyProblem> {
   checkContract(env, response);
   const { status } = response;
+  const hint = { status, retryAfterSeconds: parseRetryAfter(response.headers.get("Retry-After")) };
   let text: string;
   try {
     text = await response.text();
   } catch (error) {
-    return fromValue(env, error, status);
+    return fromValue(env, error, hint);
   }
   let body: unknown;
   try {
     body = JSON.parse(text);
   } catch {
-    const code = status >= SERVER_ERROR ? INTERNAL_UNEXPECTED : "response.invalid";
-    return transportProblem(env, code, { status });
+    // An empty or non-JSON error body decodes like a body no adapter reads.
+    if (status < CLIENT_ERROR) return transportProblem(env, "response.invalid", { status });
   }
-  return fromValue(env, body, status);
+  return fromValue(env, body, hint);
 }

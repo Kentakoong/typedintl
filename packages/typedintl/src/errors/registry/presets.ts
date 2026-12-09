@@ -1,9 +1,12 @@
 import { defineErrors } from "../contract.js";
 
 /**
- * Preset for request validation: `validation.{failed,required,min,max,min_length,max_length,
- * length,one_of,format,type}` and `request.{malformed,not_found,body_too_large}`. Zod and other
- * Standard Schema issues map onto these codes on both the client and the server.
+ * Preset for request validation: `validation.{failed,required,min,max,greater_than,less_than,
+ * min_date,max_date,min_length,max_length,length,one_of,format,type}` and
+ * `request.{malformed,not_found,body_too_large}`. Zod and other Standard Schema issues map onto
+ * these codes on both the client and the server: inclusive number bounds to `min` / `max`,
+ * exclusive ones (`gt`, `lt`, `positive`) to `greater_than` / `less_than`, date bounds to
+ * `min_date` / `max_date` with an RFC 3339 `datetime` param.
  *
  * @example
  * ```ts
@@ -45,6 +48,34 @@ export const validationCodes = /* @__PURE__ */ defineErrors({
       surface: "field",
       params: { max: { type: "number" } },
       title: "Value too large",
+    },
+    "validation.greater_than": {
+      origin: "both",
+      status: 422,
+      surface: "field",
+      params: { min: { type: "number" } },
+      title: "Value too small",
+    },
+    "validation.less_than": {
+      origin: "both",
+      status: 422,
+      surface: "field",
+      params: { max: { type: "number" } },
+      title: "Value too large",
+    },
+    "validation.min_date": {
+      origin: "both",
+      status: 422,
+      surface: "field",
+      params: { min: { type: "datetime" } },
+      title: "Date too early",
+    },
+    "validation.max_date": {
+      origin: "both",
+      status: 422,
+      surface: "field",
+      params: { max: { type: "datetime" } },
+      title: "Date too late",
     },
     "validation.min_length": {
       origin: "both",

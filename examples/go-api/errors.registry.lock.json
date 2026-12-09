@@ -2,7 +2,7 @@
   "source": "../api-contract/errors.registry.json",
   "name": "shop-api",
   "version": "1.0.0",
-  "sha256": "28df8aa0c94fbf85f3eac845f85c88bddee2f6c60dba357ffb815caabf5605c9",
+  "sha256": "9279e8bb4fe6cf67831a2c2dac08afee7d22212722275466b0dadeb8462fbb3f",
   "targets": [
     {
       "lang": "go",
@@ -11,7 +11,7 @@
     }
   ],
   "generated": {
-    "internal/apierrors/errors_gen.go": "sha256:4f68bddc164db90d1c609bfe5f35040f7f2a69795adb946b99d059d8edc9936f",
+    "internal/apierrors/errors_gen.go": "sha256:db0043937eca13a09d0568ade2460688aed5e23a595a50a39e377b80b74a8510",
     "internal/apierrors/problem.go": "sha256:4cba222019fce9eb1b58427f962282eb091ca4ce5e48c88e29dd65dda3d60e1c",
     "internal/apierrors/problem_release.go": "sha256:e32368b2caa39c7018bf29d3447db6573b99e244b2ea8275aadcdd68beb5170f",
     "internal/apierrors/problem_strict.go": "sha256:2c4359dc0d06f559d065022699e9ccc143c1a93c3c3a104124b497199d167629"

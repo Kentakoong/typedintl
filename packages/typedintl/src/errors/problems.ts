@@ -560,7 +560,11 @@ function makeProblem(env: Env, code: string, params: unknown, options?: ProblemI
     ...(options?.retryAfter === undefined ? {} : { retryAfter: options.retryAfter }),
   };
   const error = new ProblemError(problem, { cause: options?.cause });
-  setWireForm(error, () => render(env, error).body);
+  // `quiet` (in-process `errors.from`) renders without `onInternal`: the response logs once.
+  setWireForm(error, (quiet) => {
+    const quietEnv = { ...env, options: { ...env.options, onInternal: undefined } };
+    return render(quiet === true ? quietEnv : env, error).body;
+  });
   return error;
 }
 
