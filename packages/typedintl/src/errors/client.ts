@@ -8,6 +8,7 @@ import {
   isDecodedProblem,
   needsSupport,
   parseResponse,
+  CLIENT_ERROR,
   SERVER_ERROR,
   type AnyField,
   type AnyProblem,
@@ -27,8 +28,8 @@ import type { CatalogHasErrorMessages } from "./messages.js";
 import { ProblemError } from "./problem-error.js";
 import { formatArgs, TRANSPORT_CODES, type CodeDef, type ErrorRegistry } from "./registry/index.js";
 import { isMarkedDecoded } from "./trust.js";
+import { guarded } from "./utils.js";
 
-const CLIENT_ERROR = 400;
 const FALLBACK_MESSAGE = "Something went wrong.";
 
 interface Env extends DecodeEnv {
@@ -254,9 +255,10 @@ export function createErrorClient<TRegistry extends ErrorRegistry, TIntl extends
     prefix: namespace.length > 0 ? `${namespace}.` : "",
     adapters: options.adapters ?? DEFAULT_ADAPTERS,
     timeZone: options.timeZone,
+    // User callbacks never break decoding (a throwing `supportId` falls back to the default).
     // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Erase the registry generic for the untyped internals.
-    supportId: options.supportId as Env["supportId"],
-    report: options.onIssue ?? (() => undefined),
+    supportId: guarded(options.supportId as Env["supportId"] | undefined),
+    report: guarded(options.onIssue),
   };
   const client = {
     registry,

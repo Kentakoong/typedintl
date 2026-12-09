@@ -522,9 +522,11 @@ describe("createErrorClient decoding", () => {
   it("maps non-JSON bodies and 5xx", async () => {
     const { errors } = setup();
     const html = await errors.parse(new Response("<html>", { status: 404 }));
-    expect(html).toMatchObject({ code: "response.invalid", status: 404 });
+    expect(html).toMatchObject({ kind: "unknown", code: undefined, status: 404, retryable: false });
+    const ok = await errors.parse(new Response("<html>", { status: 200 }));
+    expect(ok).toMatchObject({ code: "response.invalid", status: 200 });
     const gateway = await errors.parse(new Response("<html>", { status: 502 }));
-    expect(gateway).toMatchObject({ code: "internal.unexpected", status: 502 });
+    expect(gateway).toMatchObject({ code: "internal.unexpected", status: 502, retryable: true });
     expect(gateway.supportId).toMatch(/^c_/u);
     const odd = await errors.parse(
       Response.json({ code: "db.down", title: "x", status: 503 }, { status: 503 }),

@@ -12,6 +12,7 @@ export { createErrorResolver } from "./resolver.js";
 export type {
   CreateErrorResolverOptions,
   ErrorResolver,
+  ErrorAdapterContext,
   ErrorResolverIssue,
   ErrorWireAdapter,
   FieldPath,

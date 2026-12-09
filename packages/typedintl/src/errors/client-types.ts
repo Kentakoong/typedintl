@@ -19,9 +19,12 @@ export interface ProblemMeta {
   readonly requestId?: string | undefined;
   /** Id to show to users ("Error ID: …"): the request id, or a generated ref for client codes. */
   readonly supportId?: string | undefined;
-  /** Whether retrying may succeed (wire `retryable`, else the registry default). */
+  /**
+   * Whether retrying may succeed: wire `retryable`, else the registry default, else (unknown
+   * codes, unreadable bodies) whether the status is 408, 425, 429, 502, 503 or 504.
+   */
   readonly retryable: boolean;
-  /** Seconds before retrying. */
+  /** Seconds before retrying: wire `retryAfter`, else the `Retry-After` header. */
   readonly retryAfterSeconds?: number | undefined;
   /** Server `detail` text, only kept for codes with `safeDetails` below 500. */
   readonly detail?: string | undefined;
@@ -245,7 +248,10 @@ export interface CreateErrorClientOptions<TRegistry extends ErrorRegistry> {
    * @returns The id, or `undefined` for the default (request id, else a generated ref when shown).
    */
   readonly supportId?: ((problem: Problem<TRegistry>) => string | undefined) | undefined;
-  /** Diagnostics (unknown codes, invalid params, unknown enum values, contract skew, missing messages). */
+  /**
+   * Diagnostics (unknown codes, invalid params, unknown enum values, contract skew, missing
+   * messages). A throwing `onIssue` (or `supportId`) is ignored: decoding never throws.
+   */
   readonly onIssue?: ((issue: ErrorClientIssue) => void) | undefined;
 }
 
