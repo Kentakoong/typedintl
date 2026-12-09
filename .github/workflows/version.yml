@@ -1,0 +1,54 @@
+name: Version
+
+# Keeps the "Version Packages" pull request up to date: on every push to main that leaves
+# changesets pending, changesets/action runs `pnpm version-packages` on the
+# `changeset-release/main` branch and opens or updates the pull request. Merging it is the release:
+# CI passes on main, then release.yml publishes to npm and creates the tags and GitHub releases.
+#
+# A pull request or push made with GITHUB_TOKEN starts no workflows, so this job dispatches CI on
+# the version branch itself; the required checks then report on the pull request's head commit.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: version
+  cancel-in-progress: true
+
+jobs:
+  version-pr:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write # push the version branch
+      pull-requests: write # open or update the pull request
+      actions: write # dispatch CI on the version branch
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The changelog looks up the commit that added each changeset.
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: package.json
+          package-manager-cache: false
+      - run: pnpm install --frozen-lockfile
+      - uses: changesets/action@ae32849d5ba541f9ae29e40e22a623bc13562f51 # v2.1.2
+        id: changesets
+        with:
+          version-script: pnpm version-packages
+          commit-message: "chore(release): version packages"
+          pr-title: "chore(release): version packages"
+      - name: Run CI on the version pull request
+        if: steps.changesets.outputs.pr-number != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh workflow run ci.yml --ref changeset-release/main
