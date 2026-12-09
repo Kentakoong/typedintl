@@ -5,6 +5,9 @@ on:
     branches: [main]
   # Every pull request, including ones stacked on another feature branch.
   pull_request:
+  # Version.yml runs CI on the "Version Packages" pull request, which GITHUB_TOKEN opened (such
+  # pull requests start no workflows on their own).
+  workflow_dispatch:
 
 permissions:
   contents: read
