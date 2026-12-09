@@ -49,7 +49,7 @@ const formatjsSetup = (locales: readonly Locale[]): string =>
 
 const SPECS: Record<AdapterId, Spec> = {
   "typedintl-simple": {
-    imports: `import { createIntl } from "typedintl";\nimport { selectPlural } from "typedintl/intl";`,
+    imports: `import { createIntl } from "@typedintl/core";\nimport { selectPlural } from "@typedintl/core/intl";`,
     setup: (locales) =>
       `${typedintlSetup("")(locales)}\nconst pk = (n) => (n === 0 ? "zero" : selectPlural(intl.getLocale(), n));`,
     text: `intl.t(KEY)`,
@@ -57,16 +57,16 @@ const SPECS: Record<AdapterId, Spec> = {
     plural: `intl.t.match(KEY, pk(3), { count: 3 })`,
   },
   "typedintl-icu": {
-    imports: `import { createIntl } from "typedintl";\nimport { icuSyntax } from "typedintl/syntax/icu";`,
+    imports: `import { createIntl } from "@typedintl/core";\nimport { icuSyntax } from "@typedintl/core/syntax/icu";`,
     setup: typedintlSetup(", syntax: icuSyntax"),
     text: `intl.t(KEY)`,
     interp: `intl.t(KEY, P)`,
     plural: `intl.t(KEY, { count: 3 })`,
   },
   "typedintl-icu-precompiled": {
-    // What the build plugin produces: the precompiled module instead of `typedintl/syntax/icu`,
+    // What the build plugin produces: the precompiled module instead of `@typedintl/core/syntax/icu`,
     // and catalog modules that register their packed IR.
-    imports: `import { createIntl } from "typedintl";\nimport { icuSyntax } from "typedintl/syntax/icu/precompiled";`,
+    imports: `import { createIntl } from "@typedintl/core";\nimport { icuSyntax } from "@typedintl/core/syntax/icu/precompiled";`,
     setup: typedintlSetup(", syntax: icuSyntax"),
     text: `intl.t(KEY)`,
     interp: `intl.t(KEY, P)`,

@@ -144,9 +144,9 @@ function snippetTsconfig(): object {
       noUnusedParameters: false,
       paths: {
         "@typedintl/shared": rel("packages/shared/src/index.ts"),
-        typedintl: rel("packages/typedintl/src/core/index.ts"),
-        "typedintl/providers/next": rel("packages/typedintl/src/providers/next/client.ts"),
-        "typedintl/*": rel("packages/typedintl/src/*/index.ts"),
+        "@typedintl/core": rel("packages/typedintl/src/core/index.ts"),
+        "@typedintl/core/providers/next": rel("packages/typedintl/src/providers/next/client.ts"),
+        "@typedintl/core/*": rel("packages/typedintl/src/*/index.ts"),
         "@typedintl/cli": rel("packages/cli/src/index.ts"),
         "@typedintl/cli/vite": rel("packages/cli/src/plugins/vite.ts"),
         "@typedintl/cli/next": rel("packages/cli/src/plugins/next.ts"),

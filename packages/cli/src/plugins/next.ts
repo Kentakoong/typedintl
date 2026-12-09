@@ -262,7 +262,7 @@ function loadersFor(setup: BuildSetup, options: TypedintlBuildOptions): Loaders 
  *
  * - A loader appends `registerCompiled({...IR})` to each catalog module (the `catalogs` globs of
  *   `typedintl.config.ts`, `.ts`/`.js` or `.json`) and fails the build on an invalid ICU message.
- * - `typedintl/syntax/icu` resolves to `typedintl/syntax/icu/precompiled` (webpack
+ * - `@typedintl/core/syntax/icu` resolves to `@typedintl/core/syntax/icu/precompiled` (webpack
  *   `resolve.alias` with an exact `$` key, Turbopack `resolveAlias`), so no parser ships. The
  *   alias applies to every importer, `node_modules` included; importers matching `exclude` are
  *   pointed at the real parser instead.

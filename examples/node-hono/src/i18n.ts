@@ -1,7 +1,7 @@
 import { apiErrors } from "@typedintl-examples/api-contract";
-import { defineI18n } from "typedintl";
-import { bindErrors, createProblems } from "typedintl/errors";
-import { icuSyntax } from "typedintl/syntax/icu";
+import { defineI18n } from "@typedintl/core";
+import { bindErrors, createProblems } from "@typedintl/core/errors";
+import { icuSyntax } from "@typedintl/core/syntax/icu";
 import config from "../typedintl.config.ts";
 import * as de from "./locales/de/index.ts";
 import * as en from "./locales/en/index.ts";

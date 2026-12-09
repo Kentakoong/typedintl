@@ -1,4 +1,4 @@
-import type { TagChildren } from "typedintl";
+import type { TagChildren } from "@typedintl/core";
 
 type WS = " " | "\t" | "\n" | "\r";
 
@@ -264,7 +264,7 @@ export type ParseICUParams<S extends string> = string extends S
       // oxlint-disable-next-line typescript/no-generated-empty-object-type -- Empty parameter map requires keyof = never for HasRequiredParams.
       Record<never, never>;
 
-declare module "typedintl" {
+declare module "@typedintl/core" {
   interface SyntaxParamMap<S extends string> {
     icu: ParseICUParams<S>;
   }

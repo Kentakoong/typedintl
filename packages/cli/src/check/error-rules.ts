@@ -1,10 +1,10 @@
-import { isObj } from "@typedintl/shared";
 import {
   TRANSPORT_CODES,
   toRegistryJson,
   validateRegistry,
   type RegistryJson,
-} from "typedintl/errors";
+} from "@typedintl/core/errors";
+import { isObj } from "@typedintl/shared";
 import type { LocaleCatalog } from "../catalog/catalog.js";
 import { loadRegistryFile } from "../codegen/generate.js";
 import type { CheckRuleId, Diagnostic, SourceProvider } from "../types.js";

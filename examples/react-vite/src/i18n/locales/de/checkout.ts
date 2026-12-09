@@ -1,4 +1,4 @@
-import type { LocaleShape } from "typedintl";
+import type { LocaleShape } from "@typedintl/core";
 import type { checkout as enCheckout } from "../en/checkout";
 
 export const checkout: LocaleShape<typeof enCheckout> = {

@@ -17,8 +17,8 @@ function oneCall(style: Style): number {
   const key = catalog.keyOf(3, 1);
   const icu = style === "icu";
   const usage = [
-    `import { createIntl, messagesOf, msg } from "typedintl";`,
-    icu ? `import { icuSyntax } from "typedintl/syntax/icu";` : "",
+    `import { createIntl, messagesOf, msg } from "@typedintl/core";`,
+    icu ? `import { icuSyntax } from "@typedintl/core/syntax/icu";` : "",
     `import { en } from "./catalog.js";`,
     `const { t } = createIntl({ defaultLocale: "en", locales: { en }${icu ? ", syntax: icuSyntax" : ""} });`,
     `const m = messagesOf(t);`,

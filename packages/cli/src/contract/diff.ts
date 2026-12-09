@@ -1,5 +1,5 @@
+import { toRegistryJson } from "@typedintl/core/errors";
 import { isObj } from "@typedintl/shared";
-import { toRegistryJson } from "typedintl/errors";
 
 /** Compatibility class of one registry change, from safest to never allowed. */
 export type ChangeClass = "patch" | "minor" | "major" | "forbidden";

@@ -526,7 +526,7 @@ export type ReactErrorsPart<TRegistry> = [TRegistry] extends [never]
     : unknown;
 
 /**
- * What `defineI18n` returns from `"typedintl/providers/react"`: the i18n object plus bound hooks
+ * What `defineI18n` returns from `"@typedintl/core/providers/react"`: the i18n object plus bound hooks
  * (and `useErrorClient` with an `errors` binding).
  */
 export type ReactI18n<
@@ -549,11 +549,11 @@ function useBoundErrorClient(binding: ErrorBindingLike): unknown {
 }
 
 /**
- * `defineI18n` from `"typedintl"` plus `IntlProvider`, `useTranslations`, `useLocale`,
+ * `defineI18n` from `"@typedintl/core"` plus `IntlProvider`, `useTranslations`, `useLocale`,
  * `useOnLocaleChange`, `T` and `useNow` bound to the instance: fully typed, no `Register`. With
  * `errors: bindErrors(registry)` it also returns `errors` and `useErrorClient`.
  *
- * @param options - See `defineI18n` in `"typedintl"`.
+ * @param options - See `defineI18n` in `"@typedintl/core"`.
  * @returns The i18n object with bound React hooks and components.
  * @example
  * ```tsx

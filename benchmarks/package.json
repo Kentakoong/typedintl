@@ -17,6 +17,7 @@
     "@inlang/sdk": "4.3.0",
     "@lingui/cli": "6.12.0",
     "@lingui/core": "6.12.0",
+    "@typedintl/core": "workspace:*",
     "@types/node": "26.6.11",
     "esbuild": "0.28.2",
     "i18next": "27.2.10",
@@ -26,7 +27,6 @@
     "react": "19.3.1",
     "rosetta": "1.1.0",
     "tsx": "4.23.15",
-    "typedintl": "workspace:*",
     "typesafe-i18n": "5.27.1",
     "typescript": "7.0.2",
     "use-intl": "4.15.1"

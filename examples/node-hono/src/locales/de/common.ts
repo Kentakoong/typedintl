@@ -1,4 +1,4 @@
-import type { LocaleShape } from "typedintl";
+import type { LocaleShape } from "@typedintl/core";
 import type { common as enCommon } from "../en/common.ts";
 
 export const common: LocaleShape<typeof enCommon> = {

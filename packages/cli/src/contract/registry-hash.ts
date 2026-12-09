@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
+import { toRegistryJson } from "@typedintl/core/errors";
 import { isObj } from "@typedintl/shared";
-import { toRegistryJson } from "typedintl/errors";
 
 /**
  * The one canonical contract hash, shared by the lock (`contract pull`), the headers of generated

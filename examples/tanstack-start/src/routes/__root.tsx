@@ -1,6 +1,6 @@
 import { HeadContent, Outlet, Scripts, createRootRoute, useParams } from "@tanstack/react-router";
+import { getLocaleInfo } from "@typedintl/core/seo";
 import type { ReactNode } from "react";
-import { getLocaleInfo } from "typedintl/seo";
 import { i18n } from "../i18n";
 
 export const Route = createRootRoute({

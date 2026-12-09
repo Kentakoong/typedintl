@@ -1,4 +1,4 @@
-import { defineConfig } from "typedintl/config";
+import { defineConfig } from "@typedintl/core/config";
 
 // Read by the app (`defineI18n({ config })`), the CLI (`typedintl check`) and the Vite plugin.
 export default defineConfig({

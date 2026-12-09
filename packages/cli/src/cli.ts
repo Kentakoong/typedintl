@@ -68,7 +68,7 @@ Example:
 
 const COMPILE_HELP = `Usage: typedintl compile [options]
 
-Precompile ICU messages for typedintl/syntax/icu/runtime (keeps the ICU parser out of bundles).
+Precompile ICU messages for @typedintl/core/syntax/icu/runtime (keeps the ICU parser out of bundles).
 
 Options:
   -c, --config <file>       Config file (default: typedintl.config.{ts,mts,json} or .typedintlrc.json)

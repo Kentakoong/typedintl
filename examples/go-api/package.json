@@ -8,6 +8,6 @@
   },
   "devDependencies": {
     "@typedintl/cli": "workspace:*",
-    "typedintl": "workspace:*"
+    "@typedintl/core": "workspace:*"
   }
 }

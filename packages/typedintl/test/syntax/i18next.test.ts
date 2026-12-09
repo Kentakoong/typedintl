@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { createIntl, createTestIntl } from "../../src/core/index.js";
 import { i18nextSyntax } from "../../src/syntax/i18next/index.js";
 
-describe("typedintl/syntax/i18next", () => {
+describe("@typedintl/core/syntax/i18next", () => {
   it("interpolates {{var}} placeholders including whitespace, zero, empty string, and repeats", () => {
     const syntax = i18nextSyntax();
     expect(syntax.id).toBe("i18next");

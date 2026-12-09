@@ -1,5 +1,8 @@
 import { createStart } from "@tanstack/react-start";
-import { localeFunctionMiddleware, localeMiddleware } from "typedintl/providers/tanstack-start";
+import {
+  localeFunctionMiddleware,
+  localeMiddleware,
+} from "@typedintl/core/providers/tanstack-start";
 import { i18n } from "./i18n";
 
 // `localeMiddleware` runs for every server request: it detects the locale (path, `locale` cookie,

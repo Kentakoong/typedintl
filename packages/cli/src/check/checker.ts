@@ -1,4 +1,4 @@
-import { ICUSyntaxError, parseICU, type IRPart } from "typedintl/syntax/icu";
+import { ICUSyntaxError, parseICU, type IRPart } from "@typedintl/core/syntax/icu";
 import {
   listCatalogFiles,
   loadCatalogs,

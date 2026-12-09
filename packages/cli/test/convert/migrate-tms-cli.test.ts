@@ -1,5 +1,5 @@
+import { parseICU } from "@typedintl/core/syntax/icu";
 import { isObj } from "@typedintl/shared";
-import { parseICU } from "typedintl/syntax/icu";
 
 function readNestedStr(val: unknown, key: string): unknown {
   return isObj(val) ? val[key] : undefined;
@@ -87,7 +87,7 @@ describe("migrateCatalogs", () => {
     const frTs = await sources.readFile("locales/fr.ts");
     expect(enTs).toContain("export const en =");
     expect(enTs).toContain("as const;");
-    expect(frTs).toContain('import type { LocaleShape } from "typedintl";');
+    expect(frTs).toContain('import type { LocaleShape } from "@typedintl/core";');
     expect(frTs).toContain("as const satisfies LocaleShape<typeof en>;");
   });
 

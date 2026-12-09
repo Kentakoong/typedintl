@@ -175,7 +175,7 @@ describe("typedintl gen errors", () => {
     writeFileSync(
       join(dir, "use.ts"),
       [
-        'import type { CodeOf, ParamsOf } from "typedintl/errors";',
+        'import type { CodeOf, ParamsOf } from "@typedintl/core/errors";',
         'import { apiErrors } from "./registry.js";',
         "type R = typeof apiErrors;",
         'const code: CodeOf<R> = "checkout.cart.price_changed";',
@@ -203,9 +203,9 @@ describe("typedintl gen errors", () => {
           typeRoots: [join(REPO, "node_modules/@types")],
           skipLibCheck: true,
           paths: {
-            "typedintl/errors": src("typedintl/src/errors/index.ts"),
-            "typedintl/*": src("typedintl/src/*/index.ts"),
-            typedintl: src("typedintl/src/core/index.ts"),
+            "@typedintl/core/errors": src("typedintl/src/errors/index.ts"),
+            "@typedintl/core/*": src("typedintl/src/*/index.ts"),
+            "@typedintl/core": src("typedintl/src/core/index.ts"),
             "@typedintl/shared": src("shared/src/index.ts"),
           },
         },

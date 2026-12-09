@@ -4,7 +4,7 @@ import { ICUNotCompiledError } from "../errors.js";
 import type { ParseICUResult } from "../parser.js";
 import { getCompiled } from "../registry.js";
 
-// Same public surface as `typedintl/syntax/icu` (asserted by test/icu-precompiled.test.ts), so the
+// Same public surface as `@typedintl/core/syntax/icu` (asserted by test/icu-precompiled.test.ts), so the
 // build plugin can alias that specifier here and user code type-checks identically.
 export { ICU_COMPILED_VERSION, type ICUCompiledMessages } from "../compiled.js";
 export { ICUSyntaxError } from "../errors.js";
@@ -40,7 +40,7 @@ export const icuSyntax: SyntaxAdapter<"icu"> = createICUSyntax();
 
 /**
  * Unavailable here: ICU messages are precompiled by the typedintl build plugin, so the parser is
- * not bundled. Import from `typedintl/syntax/icu` in code the plugin does not alias.
+ * not bundled. Import from `@typedintl/core/syntax/icu` in code the plugin does not alias.
  *
  * @param _source - ICU template.
  * @returns Never.

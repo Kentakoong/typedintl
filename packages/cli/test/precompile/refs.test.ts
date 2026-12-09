@@ -2,9 +2,9 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { icuSyntax } from "typedintl/syntax/icu";
-import { createICUSyntax } from "typedintl/syntax/icu/precompiled";
-import { hasCompiled } from "typedintl/syntax/icu/runtime";
+import { icuSyntax } from "@typedintl/core/syntax/icu";
+import { createICUSyntax } from "@typedintl/core/syntax/icu/precompiled";
+import { hasCompiled } from "@typedintl/core/syntax/icu/runtime";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { transformCatalogModule, transformJsonCatalog } from "../../src/precompile/transform.js";
 import { parseCliConfig } from "../../src/project/config.js";
@@ -102,7 +102,7 @@ describe("refs: evaluated modules", () => {
         templates;
       const [spaced, numeric, unicode] = templates.slice(11);
       const code = [
-        'import type { LocaleShape } from "typedintl";',
+        'import type { LocaleShape } from "@typedintl/core";',
         `const standalone = ${JSON.stringify(signUp)};`,
         "export const home = {",
         `  greet: ${JSON.stringify(greet)},`,
@@ -214,8 +214,8 @@ describe("refs: evaluated modules", () => {
       t("Lokal {name} definiert und dann komponiert"),
     ];
     const code = [
-      'import { composeCatalogs } from "typedintl";',
-      'import { errorMessages } from "typedintl/errors";',
+      'import { composeCatalogs } from "@typedintl/core";',
+      'import { errorMessages } from "@typedintl/core/errors";',
       `const local = { item: ${JSON.stringify(templates[2])} };`,
       `export default composeCatalogs(local, { more: ${JSON.stringify(templates[0])} });`,
       `export const errors = errorMessages({})({ e: { message: ${JSON.stringify(templates[1])} } });`,
@@ -240,7 +240,7 @@ describe("refs: evaluated modules", () => {
         id: path.join(root, "src/unsafe.ts"),
         config,
         root,
-        parserImport: "typedintl/syntax/icu",
+        parserImport: "@typedintl/core/syntax/icu",
       });
       expect(refsIn(result?.code ?? "")).toEqual([]);
     }
@@ -251,7 +251,7 @@ describe("refs: evaluated modules", () => {
     // the ref `cat.t` would register the wrong text under a slice of the original key.
     const original = tag("getter")("Original {name} lang genug für einen Ref hier");
     const code = [
-      'import { composeCatalogs } from "typedintl";',
+      'import { composeCatalogs } from "@typedintl/core";',
       'import { evil } from "./getter-dep.mjs";',
       `export const cat = { t: ${JSON.stringify(original)} };`,
       "export default composeCatalogs(cat, evil);",
@@ -299,7 +299,7 @@ describe("refs: evaluated modules", () => {
       PAD,
     ].join("\n");
     expect(
-      refsOf(`import { composeCatalogs } from "typedintl";\n${withDefault}`).toSorted(),
+      refsOf(`import { composeCatalogs } from "@typedintl/core";\n${withDefault}`).toSorted(),
     ).toEqual(["shared.t"]);
     const one = `const s = { t: ${JSON.stringify(single)} };\nexport const only = { s, u: ${JSON.stringify(extra)} };\n${PAD}`;
     expect(refsOf(one).toSorted()).toEqual(["only.u", "s.t"]);

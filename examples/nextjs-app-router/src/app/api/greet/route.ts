@@ -1,4 +1,4 @@
-import { detectLocale, runWithLocale } from "typedintl/server";
+import { detectLocale, runWithLocale } from "@typedintl/core/server";
 import { getTranslations, routes } from "../../../i18n";
 
 /**

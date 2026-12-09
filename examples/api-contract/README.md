@@ -22,6 +22,6 @@ pnpm gen:json         # typedintl contract pull --from src/errors.ts
 pnpm contract:check   # typedintl contract check (compares with the lock source, src/errors.ts)
 ```
 
-`errors.registry.json` follows the JSON Schema shipped as `typedintl/schema/errors-registry-1.json`. A service in Go, Python or any other language can read it to know every code, status and param. `gen:json` also writes `errors.registry.lock.json` (source, name, version and the contract's sha256). `pnpm check` fails when the committed JSON was edited by hand or no longer matches `src/errors.ts`, and prints each change with its compatibility class (patch, minor, major).
+`errors.registry.json` follows the JSON Schema shipped as `@typedintl/core/schema/errors-registry-1.json`. A service in Go, Python or any other language can read it to know every code, status and param. `gen:json` also writes `errors.registry.lock.json` (source, name, version and the contract's sha256). `pnpm check` fails when the committed JSON was edited by hand or no longer matches `src/errors.ts`, and prints each change with its compatibility class (patch, minor, major).
 
 `typedintl gen errors --lang go` and `--lang py` are planned but do not exist yet: today the generator supports `--lang ts` and `--lang json` only, so a Go service reads the JSON file with its own code.

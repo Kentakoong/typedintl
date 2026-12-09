@@ -248,7 +248,7 @@ type LoadedSyntax<TSyntax extends string> = TSyntax extends SyntaxId
   ? unknown
   : {
       readonly [
-        TKey in `[typedintl] syntax "${TSyntax}" is not loaded: import "typedintl/syntax/${TSyntax}" or pass its adapter (e.g. icuSyntax)`
+        TKey in `[typedintl] syntax "${TSyntax}" is not loaded: import "@typedintl/core/syntax/${TSyntax}" or pass its adapter (e.g. icuSyntax)`
       ]: true;
     };
 

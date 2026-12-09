@@ -31,16 +31,16 @@ export interface TypedintlBuildOptions {
   /** Config file relative to `root` (the CLI's `--config`). @default the CLI's lookup (`typedintl.config.ts`, ...) */
   readonly configPath?: string | undefined;
   /**
-   * `false` keeps the ICU parser: `typedintl/syntax/icu` is not replaced and catalogs are only
+   * `false` keeps the ICU parser: `@typedintl/core/syntax/icu` is not replaced and catalogs are only
    * checked for ICU syntax errors, not precompiled. Under Vitest (`VITEST` set, or Vite's mode is
-   * `test`) the Vite plugin leaves `typedintl/syntax/icu` alone unless this is `true`, so tests that
+   * `test`) the Vite plugin leaves `@typedintl/core/syntax/icu` alone unless this is `true`, so tests that
    * format inline messages keep working; catalogs are still precompiled.
    *
    * @default true
    */
   readonly precompile?: boolean | undefined;
   /**
-   * Importers (globs relative to `root`, such as `"src/admin/**"`) whose `typedintl/syntax/icu`
+   * Importers (globs relative to `root`, such as `"src/admin/**"`) whose `@typedintl/core/syntax/icu`
    * imports keep the full parser, for code that formats messages that are not in a catalog. The
    * parser then ships in the chunks that import it.
    */
@@ -57,11 +57,11 @@ export interface BuildSetup {
   readonly config: CliConfig;
   /** Absolute path of the config file, when there is one. */
   readonly configFile: string | undefined;
-  /** Whether `typedintl/syntax/icu` is replaced by the parser-free build and IR is registered. */
+  /** Whether `@typedintl/core/syntax/icu` is replaced by the parser-free build and IR is registered. */
   readonly precompile: boolean;
   /** Compiles templates with the app's own typedintl (the copy the bundle formats them with). */
   readonly compiler: IcuCompiler;
-  /** Absolute path of the app's `typedintl/syntax/icu`, imported by runtime fallbacks. */
+  /** Absolute path of the app's `@typedintl/core/syntax/icu`, imported by runtime fallbacks. */
   readonly parserImport: string | undefined;
   /** The `exclude` option. */
   readonly exclude: readonly string[];
@@ -169,7 +169,7 @@ async function loadAppCompiler(
 }
 
 /**
- * The app's own `packCompiled` (`typedintl/syntax/icu/build`), so the compact payload matches the
+ * The app's own `packCompiled` (`@typedintl/core/syntax/icu/build`), so the compact payload matches the
  * registry that reads it. It takes templates or `{ template, ref, ir }` entries (the IR comes from
  * the same typedintl's `parseICU`). `undefined` for a typedintl without it: registrations then use
  * verbose IR.
@@ -208,7 +208,7 @@ function uncoveredWarning(
   );
   if (uncovered.length === 0) return undefined;
   const shown = uncovered.slice(0, 3).join(", ") + (uncovered.length > 3 ? ", ..." : "");
-  return `[typedintl] These catalogs cannot be precompiled: ${shown} (outside the workspace root ${setup.workspaceRoot}, or not a .ts/.js/.json module). Precompilation is OFF: \`typedintl/syntax/icu\` keeps the ICU parser so their messages still format. Move them inside the workspace to precompile.`;
+  return `[typedintl] These catalogs cannot be precompiled: ${shown} (outside the workspace root ${setup.workspaceRoot}, or not a .ts/.js/.json module). Precompilation is OFF: \`@typedintl/core/syntax/icu\` keeps the ICU parser so their messages still format. Move them inside the workspace to precompile.`;
 }
 
 /**
@@ -256,10 +256,12 @@ export async function loadBuildSetup(
   return { ...base, workspaceRoot, catalogFiles, precompile, ...(await loadAppCompiler(root)) };
 }
 
-/** Real path of the installed `typedintl` package, so its own modules are never aliased. */
+/** Real path of the installed `@typedintl/core` package, so its own modules are never aliased. */
 export function typedintlPackageDir(root: string): string | undefined {
   try {
-    const pkg = createRequire(path.join(root, "package.json")).resolve("typedintl/package.json");
+    const pkg = createRequire(path.join(root, "package.json")).resolve(
+      "@typedintl/core/package.json",
+    );
     return realpathSync(path.dirname(pkg));
   } catch {
     return undefined;

@@ -1,5 +1,5 @@
-import { createIntl } from "typedintl";
-import { icuSyntax } from "typedintl/syntax/icu";
+import { createIntl } from "@typedintl/core";
+import { icuSyntax } from "@typedintl/core/syntax/icu";
 import { home } from "./i18n/locales/en/home";
 
 /** Render the home messages in `locale`; `de` is a lazy chunk with its own IR. */
