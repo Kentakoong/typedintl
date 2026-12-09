@@ -137,7 +137,9 @@ function toOriginUrl(origin: string, path: string, trailingSlash: boolean): stri
   const base = new URL(origin);
   const basePath = base.pathname.replace(TRAILING_SLASHES_RE, "");
   const url = new URL(
-    path === "/" && basePath !== "" ? `${basePath}${trailingSlash ? "/" : ""}` : `${basePath}${path}`,
+    path === "/" && basePath !== ""
+      ? `${basePath}${trailingSlash ? "/" : ""}`
+      : `${basePath}${path}`,
     base,
   );
   return url.origin === base.origin ? url.toString() : new URL("/", base).toString();
@@ -163,7 +165,7 @@ function alternateLanguages<TLocale extends string>(
   available: readonly TLocale[],
   defaultLocale: TLocale,
 ): Record<string, string> {
-  const hrefs = available.map(urlFor);
+  const hrefs = available.map((locale) => urlFor(locale));
   const languages: Record<string, string> = {};
   for (const [index, href] of hrefs.entries()) {
     const locale = available[index];
@@ -250,12 +252,13 @@ export function getSitemapEntries<TLocale extends string = string>(
   const seenUrls = new Set<string>();
 
   for (const routeKey of paths ?? Object.keys(routes.pathnames)) {
-    const paramSets = dynamicParams?.[routeKey];
-    const pages: readonly (Record<string, string> | undefined)[] =
-      paramSets && paramSets.length > 0 ? paramSets : isDynamicTemplate(routeKey) ? [] : [undefined];
-    for (const params of pages) {
+    const paramSets = dynamicParams?.[routeKey] ?? [];
+    // A dynamic route without param sets has no concrete URL.
+    if (paramSets.length === 0 && isDynamicTemplate(routeKey)) continue;
+    for (const params of paramSets.length > 0 ? paramSets : [undefined]) {
       const available = routes.getAvailableLocales(routeKey);
-      const pathFor = (locale: TLocale): string => routes.withLocale.unsafe(routeKey, locale, params);
+      const pathFor = (locale: TLocale): string =>
+        routes.withLocale.unsafe(routeKey, locale, params);
       const urlFor = (locale: TLocale): string =>
         toOriginUrl(origin, pathFor(locale), routes.trailingSlash);
       const languages = alternateLanguages(urlFor, available, routes.defaultLocale);

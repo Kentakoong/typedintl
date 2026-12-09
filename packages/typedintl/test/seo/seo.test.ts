@@ -419,13 +419,14 @@ describe("typedintl/seo", () => {
         changeFrequency: (page) => (page.routeKey === "/" ? "daily" : undefined),
         priority: (page) => (page.locale === "en" ? 1 : 0.5),
       });
-      expect(entries.map(({ url, changeFrequency, priority }) => [url, changeFrequency, priority]))
-        .toEqual([
-          ["https://example.com/", "daily", 1],
-          ["https://example.com/fr", "daily", 0.5],
-          ["https://example.com/blog/a", undefined, 1],
-          ["https://example.com/fr/articles/a", undefined, 0.5],
-        ]);
+      expect(
+        entries.map(({ url, changeFrequency, priority }) => [url, changeFrequency, priority]),
+      ).toEqual([
+        ["https://example.com/", "daily", 1],
+        ["https://example.com/fr", "daily", 0.5],
+        ["https://example.com/blog/a", undefined, 1],
+        ["https://example.com/fr/articles/a", undefined, 0.5],
+      ]);
       expect(entries.every((entry) => entry.lastModified === lastModified)).toBe(true);
       expect(Object.hasOwn(entries[2] ?? {}, "changeFrequency")).toBe(false);
     });

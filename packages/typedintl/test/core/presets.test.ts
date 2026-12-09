@@ -128,7 +128,9 @@ describe("typedintl/next createProxy (prefixMode: always)", () => {
       vary: null,
     });
     // The cookie already holds the URL's locale: nothing to write.
-    expect(proxy(request("/de/kasse", { cookie: "locale=de" })).headers.get("Set-Cookie")).toBeNull();
+    expect(
+      proxy(request("/de/kasse", { cookie: "locale=de" })).headers.get("Set-Cookie"),
+    ).toBeNull();
   });
 
   it("redirects (308) the internal slug to its public URL", () => {
@@ -213,9 +215,9 @@ describe("typedintl/next createProxy (prefixMode: as-needed)", () => {
       cookie: null,
       vary: "Accept-Language, Cookie",
     });
-    expect(proxy(request("/checkout?x=1", { "accept-language": "de" })).headers.get("location")).toBe(
-      "http://shop.test/de/kasse?x=1",
-    );
+    expect(
+      proxy(request("/checkout?x=1", { "accept-language": "de" })).headers.get("location"),
+    ).toBe("http://shop.test/de/kasse?x=1");
   });
 
   it("rewrites an unprefixed URL to the default locale when that is what detection finds", () => {

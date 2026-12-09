@@ -12,6 +12,8 @@ import {
   runWithLocale,
 } from "../../src/server/index.js";
 
+const respond = (): Promise<Response> => Promise.resolve(new Response("ok"));
+
 const delay = (ms: number): Promise<void> =>
   new Promise((resolve) => {
     setTimeout(resolve, ms);
@@ -390,7 +392,6 @@ describe("typedintl/server", () => {
     });
 
     it("varies only on the headers detection read", async () => {
-      const respond = () => Promise.resolve(new Response("ok"));
       const config = { locales: ["en", "fr"] as const, defaultLocale: "en" as const };
       const negotiated = new Request("https://example.com/pricing", {
         headers: { cookie: "locale=fr" },

@@ -18,6 +18,16 @@ const rewrite = (url: URL): Response =>
 const redirect = (url: URL, status: 307 | 308): Response =>
   new Response(null, { status, headers: { Location: url.href } });
 
+/** `path` (with the request's query) as an absolute URL under the `basePath`. */
+const toUrl = (request: ProxyRequest, path: string, trailingSlash: boolean): URL => {
+  const basePath = request.nextUrl?.basePath ?? "";
+  const full =
+    path === "/" && basePath !== ""
+      ? `${basePath}${trailingSlash ? "/" : ""}`
+      : `${basePath}${path}`;
+  return new URL(`${full}${request.nextUrl?.search ?? new URL(request.url).search}`, request.url);
+};
+
 /**
  * A Fetch `Request`; `NextRequest` adds `nextUrl`, whose `pathname` excludes the `basePath` (which
  * the proxy adds back to every URL it builds).
@@ -110,7 +120,9 @@ export function createProxy<TLocale extends string>(
     if (routes.prefixMode === "never") {
       // No URL has a prefix in this mode: one switches the locale and is dropped.
       const end = pathname.indexOf("/", 1);
-      const prefixed = byLowerCase.get(pathname.slice(1, end === -1 ? undefined : end).toLowerCase());
+      const prefixed = byLowerCase.get(
+        pathname.slice(1, end === -1 ? undefined : end).toLowerCase(),
+      );
       if (prefixed !== undefined) {
         return {
           named: prefixed,
@@ -125,14 +137,20 @@ export function createProxy<TLocale extends string>(
     };
   };
 
-  return (request) => {
-    const { pathname, search } = request.nextUrl ?? new URL(request.url);
-    const basePath = request.nextUrl?.basePath ?? "";
-    const toUrl = (path: string): URL =>
-      new URL(
-        `${path === "/" && basePath !== "" ? `${basePath}${routes.trailingSlash ? "/" : ""}` : `${basePath}${path}`}${search}`,
-        request.url,
+  /** Adds `Set-Cookie` when the URL named a locale other than the request cookie's. */
+  const rememberLocale = (request: Request, response: Response, named: TLocale): void => {
+    if (cookieOptions === undefined) return;
+    const current = detectLocaleDetails(request, { ...detection, ignoreAcceptLanguage: true });
+    if (current.source !== "cookie" || current.locale !== named) {
+      response.headers.append(
+        "Set-Cookie",
+        serializeCookie(detection.cookieName, named, cookieOptions),
       );
+    }
+  };
+
+  return (request) => {
+    const { pathname } = request.nextUrl ?? new URL(request.url);
     const { named, canonical } = resolve(pathname);
     const negotiated = named === undefined && localeDetection;
     const locale =
@@ -141,25 +159,19 @@ export function createProxy<TLocale extends string>(
 
     let response: Response;
     if (target === pathname) {
-      response = rewrite(toUrl(`/${locale}${canonical === "/" ? "" : canonical}`));
+      const internal = `/${locale}${canonical === "/" ? "" : canonical}`;
+      response = rewrite(toUrl(request, internal, routes.trailingSlash));
     } else {
       // Permanent only when the redirect depends on nothing but this URL and the target URL names
       // the locale itself, so a cached redirect can never skip a needed cookie update.
       const targetNamesLocale =
         routes.prefixMode === "always" ||
         (routes.prefixMode === "as-needed" && locale !== defaultLocale);
-      response = redirect(toUrl(target), !negotiated && targetNamesLocale ? 308 : 307);
+      const status = !negotiated && targetNamesLocale ? 308 : 307;
+      response = redirect(toUrl(request, target, routes.trailingSlash), status);
     }
 
-    if (named !== undefined && cookieOptions !== undefined) {
-      const current = detectLocaleDetails(request, { ...detection, ignoreAcceptLanguage: true });
-      if (current.source !== "cookie" || current.locale !== named) {
-        response.headers.append(
-          "Set-Cookie",
-          serializeCookie(detection.cookieName, named, cookieOptions),
-        );
-      }
-    }
+    if (named !== undefined) rememberLocale(request, response, named);
     if (negotiated) applyVaryHeader(response.headers, { cookie: cookieOptions !== undefined });
     return response;
   };
