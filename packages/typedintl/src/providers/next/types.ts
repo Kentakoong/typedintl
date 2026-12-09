@@ -37,7 +37,11 @@ export interface NextNavigationAdapter<TLocale extends string = string> {
   readonly usePathname?: (() => string) | undefined;
   /** Router hook override; defaults to `useRouter` from `next/navigation` in the client entry. */
   readonly useRouter?: (() => NextRouterLike) | undefined;
-  /** Locale to use when no `<IntlProvider>` (client) or request locale (server) is available. */
+  /**
+   * Locale for links and the router. Client: used where no `<IntlProvider>` is above. Server:
+   * consulted before the request locale (return `undefined` to fall back to it). `createNextIntl`
+   * uses yours when given, else its own (the client instance's locale, or the request locale).
+   */
   readonly getLocale?: (() => TLocale | undefined) | undefined;
   /** Called after the router navigates with an explicit, different `locale`. */
   readonly onLocaleChange?: ((locale: TLocale) => void) | undefined;
@@ -107,7 +111,14 @@ export interface LocalizedNavigation<
 > {
   /** The bound route table. */
   readonly routes: LocalizedRoutes<TLocale, TPathnames>;
-  /** Link that localizes `href` with the bound routes. */
+  /**
+   * Link that localizes `href` with the bound routes. Without a `locale` prop it uses the active
+   * locale: on the client the nearest `<IntlProvider>`'s; in Server Components the request locale,
+   * which must already be known when the link renders: set it with `setRequestLocale()` in the
+   * layout or page (or await `getLocale()` / `getTranslations()` there first), else the link falls
+   * back to the default locale. A link that switches to the default locale in `"as-needed"` mode
+   * keeps the `/<locale>` prefix, so the proxy records the switch in the cookie.
+   */
   readonly Link: ComponentType<LocalizedLinkProps<TLocale>>;
   /** Current pathname with the locale prefix removed (client only; throws on the server). */
   readonly usePathname: () => string;
@@ -247,6 +258,22 @@ export type NextIntlOptions<
   "routes" | "prefixMode" | "pathnames" | "getRootParamLocale" | "resolveLocale" | "navigation"
 >;
 
+/**
+ * A locale's catalog, or some of its namespaces, for a client `<IntlProvider messages>`: what
+ * `getMessages()` returns. Plain data, so a Server Component can pass it as a prop.
+ */
+export interface ClientMessages<TLocale extends string = string> {
+  /** Locale of `catalog`. */
+  readonly locale: TLocale;
+  /** The messages, nested as in the catalog. */
+  readonly catalog: Readonly<Record<string, unknown>>;
+  /**
+   * Precompiled ICU messages of `catalog`, when the typedintl build plugin compiled it, so the client
+   * formats them without the ICU parser.
+   */
+  readonly icu?: Readonly<Record<string, unknown>> | undefined;
+}
+
 /** What `createNextIntl` returns; the same shape on the client and the server. */
 export interface NextIntlInstance<
   TCatalog,
@@ -262,6 +289,21 @@ export interface NextIntlInstance<
   /** The request locale (server) or the client instance's locale (client). */
   readonly getLocale: () => Promise<TLocale>;
   /**
+   * The request locale's (or `locale`'s) messages for `<IntlProvider messages>`: the whole catalog,
+   * or only `namespaces`, so client components can render a lazily loaded locale on the server
+   * without bundling every locale into the client.
+   *
+   * @example
+   * ```tsx
+   * // app/[locale]/layout.tsx (Server Component)
+   * <Providers messages={await getMessages({ namespaces: ["common", "checkout"] })}>
+   * ```
+   */
+  readonly getMessages: (options?: {
+    readonly locale?: TLocale | undefined;
+    readonly namespaces?: readonly ScopePaths<TCatalog>[] | undefined;
+  }) => Promise<ClientMessages<TLocale>>;
+  /**
    * Server: pin the locale for the current request (throws outside an RSC request or a
    * conflicting `runWithLocale()` scope). Client: switch the client instance's locale.
    */
@@ -270,8 +312,14 @@ export interface NextIntlInstance<
   readonly IntlProvider: ComponentType<{
     /** Override the bound intl instance. */
     readonly intl?: IntlInstance<TCatalog, TLocale, TSyntaxId> | undefined;
-    /** Controlled locale. */
+    /** Controlled locale; defaults to the locale of `messages`. */
     readonly locale?: TLocale | undefined;
+    /**
+     * Messages from `getMessages()` on the server. When their locale is loaded lazily, the subtree
+     * renders with them (on the server too) through an instance of its own, so requests never share
+     * it. Ignored when the locale's catalog is bundled in `locales`.
+     */
+    readonly messages?: ClientMessages<TLocale> | undefined;
     /** Fixed "current time" for `useNow()`. */
     readonly now?: Date | number | undefined;
     /** The subtree that can use the hooks. */

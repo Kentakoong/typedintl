@@ -95,7 +95,9 @@ describe("createNextIntl(i18n) with an errors binding", () => {
     const nextIntl = ClientNext.createNextIntl(i18n);
     const th = await nextIntl.getErrorClient({ locale: "th" });
     expect(th.message(th.from(body))).toBe("a@x ถูกใช้แล้ว");
+    vi.stubGlobal("window", {}); // the browser: setRequestLocale is a no-op during SSR
     nextIntl.setRequestLocale("th"); // loads the Thai catalog into the client instance
+    vi.unstubAllGlobals();
     await vi.waitFor(async () => {
       expect(await nextIntl.getLocale()).toBe("th");
     });

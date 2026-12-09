@@ -2,7 +2,7 @@
 
 import { usePathname as useNextPathname, useRouter as useNextRouter } from "next/navigation.js";
 import { createElement, useContext, useMemo, useSyncExternalStore, type ReactNode } from "react";
-import { createIntl, type SyntaxAdapter } from "../../core/index.js";
+import { createIntl, type IntlInstance, type SyntaxAdapter } from "../../core/index.js";
 import {
   defineLocalizedRoutes,
   type DefineLocalizedRoutesConfig,
@@ -13,18 +13,25 @@ import { IntlContext, IntlProvider, useLocale, useTranslations } from "../react/
 import { reportRejection, retypeAtBoundary, type ErasedIntl } from "../react/internal.js";
 import {
   createErrorClients,
+  createGetMessages,
   createGetTranslations,
   errorBindingOf,
+  isLazyLocale,
   isLocalizedRoutes,
+  localizeHref,
   localizePathname,
   renderLocalizedLink,
   resolveLocalizedHref,
+  seedCompiled,
+  throwUnsupportedLocale,
   toNextIntlConfig,
+  type ErasedNextIntlConfig,
   type ErrorBindingLike,
   type ErrorRegistry,
   type IntlFor,
 } from "./shared.js";
 import type {
+  ClientMessages,
   GetTranslationsFn,
   LocalizedLinkProps,
   LocalizedNavigation,
@@ -56,6 +63,7 @@ export {
 } from "../react/index.js";
 
 export type {
+  ClientMessages,
   GetTranslationsFn,
   NextErrorsPart,
   LocalizedLinkProps,
@@ -221,7 +229,10 @@ export function createLocalizedNavigation<
     ): { readonly target: string | undefined; readonly rest: Record<string, unknown> } => {
       const targetLocale = options?.locale ?? activeLocale;
       const target = resolveLocalizedHref(href, (pathname) =>
-        routes.withLocale.unsafe(pathname, targetLocale, options?.params),
+        localizeHref(routes, pathname, targetLocale, {
+          params: options?.params,
+          switching: targetLocale !== activeLocale,
+        }),
       );
       const { locale: _locale, params: _params, ...rest } = options ?? {};
       if (
@@ -285,15 +296,7 @@ const createClientIntlFor = ({
       if (hasLoader && !locales[active]) await intl.preloadLocale(active);
       return intl;
     }
-    if (!Object.hasOwn(locales, requested)) {
-      const message = `[typedintl] getTranslations(): unsupported locale "${requested}"`;
-      // Inline dev check so production bundles keep only the short message.
-      throw new RangeError(
-        typeof process !== "undefined" && process.env.NODE_ENV !== "production"
-          ? `${message}. Expected one of: ${Object.keys(locales).join(", ")}.`
-          : message,
-      );
-    }
+    if (!Object.hasOwn(locales, requested)) throwUnsupportedLocale(requested, locales);
     const pinned = pinnedFor(requested);
     if (hasLoader && !locales[requested]) await pinned.preloadLocale(requested);
     return pinned;
@@ -369,6 +372,71 @@ export function createNextIntl(input: unknown, options?: object): unknown {
   return createFromConfig(toNextIntlConfig(input, options), errorBindingOf(input));
 }
 
+/**
+ * The client `<IntlProvider>`. With `messages` of a lazily loaded locale it renders through an
+ * instance of its own seeded with them: requests rendered concurrently on the server never share it,
+ * and the shared client instance stays untouched.
+ */
+function createBoundProvider<TCatalog, TLocale extends string, TSyntaxId extends string>(
+  config: ErasedNextIntlConfig,
+  clientIntl: IntlInstance<TCatalog, TLocale, TSyntaxId>,
+): NextIntlInstance<TCatalog, TLocale, TSyntaxId>["IntlProvider"] {
+  const seededIntl = (messages: ClientMessages<TLocale>): typeof clientIntl | undefined => {
+    const { locale, catalog, icu } = messages;
+    if (!isLazyLocale(config, locale)) return undefined;
+    seedCompiled(icu);
+    return retypeAtBoundary<typeof clientIntl>(
+      createIntl({ ...config, locale, locales: { ...config.locales, [locale]: catalog } }),
+    );
+  };
+  // Bounded: configured locales only.
+  const warnedLocales = new Set<string>();
+
+  return (props) => {
+    const { messages } = props;
+    const seeded = useMemo(() => (messages ? seededIntl(messages) : undefined), [messages]);
+    const locale = props.locale ?? messages?.locale;
+    if (
+      typeof process !== "undefined" &&
+      process.env.NODE_ENV !== "production" &&
+      typeof window === "undefined" &&
+      !props.intl &&
+      !seeded &&
+      locale !== undefined &&
+      isLazyLocale(config, locale) &&
+      !warnedLocales.has(locale)
+    ) {
+      warnedLocales.add(locale);
+      console.warn(
+        `[typedintl] <IntlProvider locale="${locale}"> renders on the server without the lazily loaded "${locale}" catalog, so client components fall back to "${config.defaultLocale}". Pass messages={await getMessages()} from a Server Component.`,
+      );
+    }
+    return createElement(
+      IntlProvider<TCatalog, TLocale, TSyntaxId>,
+      { intl: props.intl ?? seeded ?? clientIntl, locale, now: props.now },
+      props.children,
+    );
+  };
+}
+
+/** The client `setRequestLocale`: switches the client instance, in the browser only. */
+const createSetRequestLocale =
+  <TLocale extends string>(intl: { setLocale(locale: TLocale): Promise<void> }) =>
+  (locale: TLocale): void => {
+    // Server rendering shares this module between requests: switching the one client instance
+    // there would leak the locale into concurrent requests. Use <IntlProvider locale> instead.
+    if (typeof window === "undefined") {
+      if (typeof process !== "undefined" && process.env.NODE_ENV !== "production") {
+        console.warn(
+          "[typedintl] setRequestLocale() in a client module does nothing during server rendering; pass the locale to <IntlProvider locale> instead.",
+        );
+      }
+      return;
+    }
+    // Sync API by contract; the catalog load is observed so it can never reject unhandled.
+    reportRejection(intl.setLocale(locale));
+  };
+
 function createFromConfig<
   TLocales extends Record<string, object | undefined>,
   TDefaultLocale extends keyof TLocales & string = keyof TLocales & string,
@@ -407,7 +475,7 @@ function createFromConfig<
 
   const nav = createLocalizedNavigation(routes, {
     ...config.navigation,
-    getLocale: clientIntl.getLocale,
+    getLocale: config.navigation?.getLocale ?? clientIntl.getLocale,
     onLocaleChange: (locale) => {
       // Fire-and-forget from a sync navigation call; failures are reported, never unhandled.
       reportRejection(clientIntl.setLocale(locale));
@@ -415,27 +483,18 @@ function createFromConfig<
     },
   });
 
-  const BoundProvider: NextIntlInstance<
-    TCatalog,
-    TLocale,
-    TSyntax["id"],
-    TPathnames
-  >["IntlProvider"] = (props) =>
-    createElement(
-      IntlProvider<TCatalog, TLocale, TSyntax["id"]>,
-      {
-        intl: props.intl ?? clientIntl,
-        locale: props.locale,
-        now: props.now,
-      },
-      props.children,
-    );
-
   const intlFor = createClientIntlFor({
     intl: erasedClientIntl,
     locales: config.locales,
     hasLoader: config.load !== undefined,
     createLocaleIntl,
+  });
+
+  const getMessages = createGetMessages(config, (requested) => {
+    const locale =
+      requested !== undefined && requested.length > 0 ? requested : clientIntl.getLocale();
+    if (!Object.hasOwn(config.locales, locale)) throwUnsupportedLocale(locale, config.locales);
+    return Promise.resolve(locale);
   });
 
   return {
@@ -445,11 +504,9 @@ function createFromConfig<
       createGetTranslations(intlFor),
     ),
     getLocale: () => Promise.resolve(clientIntl.getLocale()),
-    setRequestLocale: (locale) => {
-      // Sync API by contract; the catalog load is observed so it can never reject unhandled.
-      reportRejection(clientIntl.setLocale(locale));
-    },
-    IntlProvider: BoundProvider,
+    getMessages: retypeAtBoundary<NextIntlInstance<TCatalog, TLocale>["getMessages"]>(getMessages),
+    setRequestLocale: createSetRequestLocale(clientIntl),
+    IntlProvider: createBoundProvider(config, clientIntl),
     useTranslations,
     useLocale,
   };

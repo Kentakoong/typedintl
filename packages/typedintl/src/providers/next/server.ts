@@ -1,4 +1,4 @@
-import { isFn } from "@typedintl/shared";
+import { isArr, isFn, isObj, isSafeKey } from "@typedintl/shared";
 import * as React from "react";
 import { createElement, Fragment, type ReactNode } from "react";
 import { createIntl, type SyntaxAdapter } from "../../core/index.js";
@@ -10,6 +10,7 @@ import {
   type PathnameEntry,
 } from "../../seo/index.js";
 import { getRequestLocale } from "../../server/context.js";
+import { getCompiled } from "../../syntax/icu/registry.js";
 import type {
   IntlContext as ClientIntlContext,
   IntlProvider as ClientIntlProvider,
@@ -21,12 +22,15 @@ import type {
 } from "../react/index.js";
 import { retypeAtBoundary, type ErasedIntl } from "../react/internal.js";
 import {
+  createCatalogCache,
   createErrorClients,
   createGetTranslations,
   errorBindingOf,
   isLocalizedRoutes,
   localizePathname,
+  createGetMessages,
   renderLocalizedLink,
+  throwUnsupportedLocale,
   toNextIntlConfig,
   type ErasedNextIntlConfig,
   type ErrorBindingLike,
@@ -55,6 +59,7 @@ export type {
 } from "../react/index.js";
 
 export type {
+  ClientMessages,
   GetTranslationsFn,
   NextErrorsPart,
   LocalizedLinkProps,
@@ -261,15 +266,6 @@ interface LocaleResolvers<TLocale extends string> {
   readonly resolveLocale: (() => string | undefined | Promise<string | undefined>) | undefined;
 }
 
-function throwUnsupportedLocale(requested: string, locales: object): never {
-  const message = `[typedintl] getTranslations(): unsupported locale "${requested}"`;
-  throw new RangeError(
-    typeof process !== "undefined" && process.env.NODE_ENV !== "production"
-      ? `${message}. Expected one of: ${Object.keys(locales).join(", ")}.`
-      : message,
-  );
-}
-
 /** Request locale: request scope, then root params, then `resolveLocale`, then the default. */
 const resolveRequestLocale = async <TLocale extends string>({
   isSupported,
@@ -290,30 +286,38 @@ const resolveRequestLocale = async <TLocale extends string>({
 };
 
 /**
- * The request's (or an explicit locale's) instance, cached per request scope and locale, with its
- * catalog loaded.
+ * The request's (or an explicit locale's) instance, cached per request scope and locale. Its
+ * catalog comes from `catalogsFor`, which loads each lazy locale once per process.
  */
 function createRequestIntlFor(
   config: ErasedNextIntlConfig,
-  isSupported: (locale: unknown) => locale is string,
-  getLocale: () => Promise<string>,
+  catalogsFor: (locale: string) => Promise<Readonly<Record<string, object | undefined>>>,
+  localeFor: (requested: string | undefined) => Promise<string>,
 ): IntlFor {
   // Used outside an RSC request scope. Bounded: keys are validated configured locales.
   const sharedIntls = new Map<string, ErasedIntl>();
   return async (requested) => {
-    if (requested !== undefined && requested.length > 0 && !isSupported(requested)) {
-      throwUnsupportedLocale(requested, config.locales);
-    }
-    const locale = isSupported(requested) ? requested : await getLocale();
+    const locale = await localeFor(requested);
+    const locales = await catalogsFor(locale);
     const intls = getIntlCacheFor(config, sharedIntls);
     let intl = intls.get(locale);
     if (!intl) {
-      intl = retypeAtBoundary<ErasedIntl>(createIntl({ ...config, locale }));
+      intl = retypeAtBoundary<ErasedIntl>(createIntl({ ...config, locales, locale }));
       intls.set(locale, intl);
     }
-    if (config.load && !config.locales[locale]) await intl.preloadLocale(locale);
     return intl;
   };
+}
+
+/** Precompiled ICU messages (from the realm-global registry) for every message under `node`. */
+function collectCompiled(node: unknown, out: Record<string, unknown>): Record<string, unknown> {
+  if (typeof node === "string") {
+    const ir = isSafeKey(node) && !Object.hasOwn(out, node) ? getCompiled(node) : undefined;
+    if (ir !== undefined) out[node] = ir;
+  } else if (isObj(node) || isArr(node)) {
+    for (const value of Object.values(node)) collectCompiled(value, out);
+  }
+  return out;
 }
 
 /**
@@ -415,14 +419,27 @@ function createFromConfig<
       resolveLocale: config.resolveLocale,
     });
 
-  const intlFor = createRequestIntlFor(config, isSupported, getLocale);
+  const localeFor = (requested: string | undefined): Promise<TLocale> => {
+    if (requested !== undefined && requested.length > 0 && !isSupported(requested)) {
+      throwUnsupportedLocale(requested, config.locales);
+    }
+    return isSupported(requested) ? Promise.resolve(requested) : getLocale();
+  };
+  const catalogsFor = createCatalogCache(config);
+  const intlFor = createRequestIntlFor(config, catalogsFor, localeFor);
+  const getMessages = createGetMessages(config, localeFor, {
+    catalogsFor,
+    compiledOf: (catalog) => (config.syntax?.id === "icu" ? collectCompiled(catalog, {}) : {}),
+  });
 
   const nav = createLocalizedNavigation(routes, {
     ...config.navigation,
-    getLocale: () => {
-      const requestLocale = getCurrentRequestLocale();
-      return isSupported(requestLocale) ? requestLocale : config.defaultLocale;
-    },
+    getLocale:
+      config.navigation?.getLocale ??
+      (() => {
+        const requestLocale = getCurrentRequestLocale();
+        return isSupported(requestLocale) ? requestLocale : config.defaultLocale;
+      }),
   });
 
   return {
@@ -432,6 +449,7 @@ function createFromConfig<
       createGetTranslations(intlFor),
     ),
     getLocale,
+    getMessages: retypeAtBoundary<NextIntlInstance<TCatalog, TLocale>["getMessages"]>(getMessages),
     setRequestLocale: setScopedRequestLocale,
     IntlProvider: ({ children }) => createElement(Fragment, null, children),
     useTranslations: () => throwClientOnly("useTranslations"),

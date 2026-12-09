@@ -1,4 +1,4 @@
-import { isFn, isObj } from "@typedintl/shared";
+import { isFn, isObj, mergeObj, own } from "@typedintl/shared";
 import { createElement, type ReactNode } from "react";
 import type { ErrorBindingLike } from "../../core/define-types.js";
 import type { SyntaxAdapter } from "../../core/index.js";
@@ -9,13 +9,20 @@ import type {
   LocalizedRoutes,
   PathnameEntry,
 } from "../../seo/index.js";
+import { ICU_COMPILED_VERSION } from "../../syntax/icu/packed.js";
+import { registerCompiled } from "../../syntax/icu/registry.js";
 import {
   retypeAtBoundary,
   toReactTranslationFn,
   type ErasedIntl,
   type ErasedReactTranslationFn,
 } from "../react/internal.js";
-import type { LocalizedLinkProps, NextIntlConfig, NextNavigationAdapter } from "./types.js";
+import type {
+  ClientMessages,
+  LocalizedLinkProps,
+  NextIntlConfig,
+  NextNavigationAdapter,
+} from "./types.js";
 
 const EXTERNAL_HREF_RE = /^(?:[a-z][a-z\d+.-]*:|\/\/)/iu;
 const URL_SCHEME_RE = /^[a-z][a-z\d+.-]*$/u;
@@ -84,6 +91,34 @@ export const resolveLocalizedHref = (
 };
 
 /**
+ * `pathname` localized for `locale`. A link that switches to the default locale in `"as-needed"` mode
+ * keeps its `/<locale>` prefix (`/en/checkout`): its unprefixed URL would send the visitor back to
+ * the locale the proxy detects, while the prefixed one makes the proxy store the choice in the
+ * cookie and redirect to the unprefixed URL.
+ */
+export const localizeHref = <TLocale extends string>(
+  routes: LocalizedRouteHelpers<TLocale>,
+  pathname: string,
+  locale: TLocale,
+  options: {
+    readonly params?: Record<string, string> | undefined;
+    /** Whether `locale` differs from the active one. */
+    readonly switching: boolean;
+  },
+): string => {
+  const { params, switching } = options;
+  const href = routes.withLocale.unsafe(pathname, locale, params);
+  if (!switching || routes.prefixMode !== "as-needed" || locale !== routes.defaultLocale) {
+    return href;
+  }
+  // `/`, `/?q` and `/#h` keep their suffix after the bare prefix.
+  const root = href === "/" || href.startsWith("/?") || href.startsWith("/#");
+  return root
+    ? `/${locale}${routes.trailingSlash ? "/" : ""}${href.slice(1)}`
+    : `/${locale}${href}`;
+};
+
+/**
  * `getPathname()` for both entries: external hrefs pass through, others are localized, and unsafe
  * schemes (`javascript:`, `data:`, ... in any case) throw, since the result is typically handed to
  * `redirect()` or rendered.
@@ -134,7 +169,10 @@ export function renderLocalizedLink<TLocale extends string>(
   const targetLocale = requested !== undefined && requested.length > 0 ? requested : undefined;
   const resolvedHref = resolveLocalizedHref(href, (pathname) =>
     activeRoutes && targetLocale !== undefined
-      ? activeRoutes.withLocale.unsafe(pathname, targetLocale, params)
+      ? localizeHref(activeRoutes, pathname, targetLocale, {
+          params,
+          switching: targetLocale !== activeLocale,
+        })
       : prefixFallback(pathname, targetLocale),
   );
 
@@ -187,6 +225,123 @@ export function errorBindingOf(input: unknown): ErrorBindingLike | undefined {
 }
 
 export type { ErrorBindingLike, ErrorRegistry };
+
+/** Throws the `RangeError` for a locale missing from `locales` (with the list in development). */
+export function throwUnsupportedLocale(requested: string, locales: object): never {
+  const message = `[typedintl] getTranslations(): unsupported locale "${requested}"`;
+  // Inline dev check so production bundles keep only the short message.
+  throw new RangeError(
+    typeof process !== "undefined" && process.env.NODE_ENV !== "production"
+      ? `${message}. Expected one of: ${Object.keys(locales).join(", ")}.`
+      : message,
+  );
+}
+
+/** A loaded catalog: an ES module namespace object stands for its `default` export. */
+const unwrapCatalog = (raw: unknown): Record<string, unknown> | undefined => {
+  const data: unknown = isObj(raw) && Symbol.toStringTag in raw ? raw["default"] : raw;
+  return isObj(data) ? data : undefined;
+};
+
+/**
+ * Each configured locale's `locales` map with its whole catalog in place, loading a lazy one through
+ * `config.load` once per process: catalogs are immutable, so requests share them and only the
+ * locale-pinned instances are per request. A failed load is retried by the next call.
+ *
+ * @param config - The `createNextIntl` config.
+ * @returns `locale` (a validated, configured locale) to its `locales` map.
+ */
+export function createCatalogCache(
+  config: ErasedNextIntlConfig,
+): (locale: string) => Promise<Readonly<Record<string, object | undefined>>> {
+  // Bounded: callers pass configured locales only.
+  const cache = new Map<string, Promise<Readonly<Record<string, object | undefined>>>>();
+  return (locale) => {
+    let pending = cache.get(locale);
+    if (pending === undefined) {
+      const { load, locales } = config;
+      pending =
+        load === undefined || locales[locale] !== undefined
+          ? Promise.resolve(locales)
+          : Promise.resolve(load(locale)).then((raw) => ({
+              ...locales,
+              [locale]: unwrapCatalog(raw),
+            }));
+      cache.set(locale, pending);
+      pending.catch(() => cache.delete(locale));
+    }
+    return pending;
+  };
+}
+
+/** The `namespaces` (dotted paths) of `catalog`, nested as in it; all of it without any. */
+function pickNamespaces(
+  catalog: Record<string, unknown>,
+  namespaces: readonly string[] | undefined,
+): Record<string, unknown> {
+  if (namespaces === undefined) return catalog;
+  let picked: Record<string, unknown> = {};
+  for (const namespace of namespaces) {
+    const path = namespace.split(".");
+    let node: unknown = catalog;
+    for (const segment of path) node = isObj(node) ? own(node, segment) : undefined;
+    if (node !== undefined) {
+      let wrapped: Record<string, unknown> = { [path.at(-1) ?? ""]: node };
+      for (const segment of path.slice(0, -1).toReversed()) wrapped = { [segment]: wrapped };
+      picked = mergeObj(picked, wrapped);
+    }
+  }
+  return picked;
+}
+
+/** Whether `locale` is configured without a catalog, to be loaded through `config.load`. */
+export const isLazyLocale = (config: ErasedNextIntlConfig, locale: string): boolean =>
+  config.load !== undefined && Object.hasOwn(config.locales, locale) && !config.locales[locale];
+
+/**
+ * `getMessages` for both entries.
+ *
+ * @param config - The `createNextIntl` config.
+ * @param localeFor - Validates the requested locale, or resolves the active / request one.
+ * @param options - The entry's catalog cache, and the precompiled ICU messages of a catalog (server).
+ * @returns `getMessages`.
+ */
+export function createGetMessages(
+  config: ErasedNextIntlConfig,
+  localeFor: (requested: string | undefined) => Promise<string>,
+  options: {
+    readonly catalogsFor?: ReturnType<typeof createCatalogCache> | undefined;
+    readonly compiledOf?:
+      | ((catalog: Record<string, unknown>) => Record<string, unknown>)
+      | undefined;
+  } = {},
+): (options?: {
+  readonly locale?: string | undefined;
+  readonly namespaces?: readonly string[] | undefined;
+}) => Promise<ClientMessages> {
+  const { catalogsFor = createCatalogCache(config), compiledOf } = options;
+  return async (request) => {
+    const locale = await localeFor(request?.locale);
+    // The client bundles every other catalog already (same `locales`): nothing to send.
+    if (!isLazyLocale(config, locale)) return { locale, catalog: {} };
+    const loaded = (await catalogsFor(locale))[locale];
+    const catalog = pickNamespaces(isObj(loaded) ? loaded : {}, request?.namespaces);
+    const icu = compiledOf?.(catalog) ?? {};
+    return Object.keys(icu).length > 0 ? { locale, catalog, icu } : { locale, catalog };
+  };
+}
+
+/**
+ * Registers the precompiled ICU messages that came with `getMessages()` output, so the parser-free
+ * client formats them (the locale's own catalog chunk, which would register them, never loaded).
+ */
+export const seedCompiled = (icu: Readonly<Record<string, unknown>> | undefined): void => {
+  if (icu)
+    registerCompiled(
+      retypeAtBoundary<Parameters<typeof registerCompiled>[0]>(icu),
+      ICU_COMPILED_VERSION,
+    );
+};
 
 /** The instance for a requested locale (`undefined`: the active or request locale), loaded. */
 export type IntlFor = (requested: string | undefined) => Promise<ErasedIntl>;
