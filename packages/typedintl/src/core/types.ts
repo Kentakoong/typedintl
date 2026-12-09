@@ -210,9 +210,32 @@ export interface SyntaxAdapter<TId extends string = string> {
   ): MessagePart[];
 }
 
+/** Plural forms of an i18next plural group besides `_other`, which every locale must have. */
+type OptionalPluralSuffix = "zero" | "one" | "two" | "few" | "many";
+
+/**
+ * Keys of `T` that are optional plural forms (`item_one` next to `item_other`): a locale only has
+ * the forms its plural rules use (Thai and Japanese only `_other`, Russian adds `_few`, `_many`).
+ */
+export type OptionalPluralKeys<
+  T,
+  K extends keyof T = keyof T,
+> = K extends `${infer Base}_${OptionalPluralSuffix}`
+  ? `${Base}_other` extends keyof T
+    ? K
+    : never
+  : never;
+
+type ObjectShape<T, TOptional extends keyof T> = [TOptional] extends [never]
+  ? { readonly [K in keyof T]: LocaleShape<T[K]> }
+  : { readonly [K in Exclude<keyof T, TOptional>]: LocaleShape<T[K]> } & {
+      readonly [K in TOptional]?: LocaleShape<T[K]>;
+    };
+
 /**
  * Shape a translation must have to match a default-locale catalog: same keys, any strings, equal
- * tuple lengths (except `VariableList`s).
+ * tuple lengths (except `VariableList`s). In an i18next plural group (`item_one`, `item_other`)
+ * only `_other` is required: the other forms depend on the locale's plural rules.
  */
 export type LocaleShape<T> = T extends VariableList
   ? readonly string[]
@@ -223,7 +246,9 @@ export type LocaleShape<T> = T extends VariableList
         ? readonly LocaleShape<T[number]>[]
         : { readonly [K in keyof T]: LocaleShape<T[K]> }
       : T extends object
-        ? { readonly [K in keyof T]: LocaleShape<T[K]> }
+        ? [Extract<keyof T, `${string}_other`>] extends [never]
+          ? { readonly [K in keyof T]: LocaleShape<T[K]> }
+          : ObjectShape<T, OptionalPluralKeys<T>>
         : never;
 
 /** Selector result pointing at a message (or array); carries its path and value type. */
