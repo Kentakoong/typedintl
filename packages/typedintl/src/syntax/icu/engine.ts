@@ -19,6 +19,49 @@ import {
 import { ICUSyntaxError } from "./errors.js";
 import type { ICUNamedStyles, IRMatch, IRMessage, IRPart } from "./ir.js";
 
+/** A template's IR, or what parsing it threw (thrown again on every use). */
+type ParseEntry = IRMessage | { readonly failed: unknown };
+
+/**
+ * `parse` memoized in a bounded map with random replacement: a hit is one `Map#get`, and once
+ * `maxSize` templates are kept each new one replaces a random entry. Unlike clearing everything
+ * (or LRU, which misses every time once a cycle of templates outgrows it), templates in use mostly
+ * stay compiled when more templates than `maxSize` are in use. Failures are cached too, so a
+ * malformed template is parsed once; each call still throws, so `createIntl` reports every use.
+ *
+ * @param parse - Template to IR; may throw.
+ * @param maxSize - Most templates kept.
+ * @returns The memoized parser.
+ */
+export function cachedParse(
+  parse: (template: string) => IRMessage,
+  maxSize: number,
+): (template: string) => IRMessage {
+  const entries = new Map<string, ParseEntry>();
+  /** The keys of `entries`, so a random one is found in O(1). */
+  const keys: string[] = [];
+  return (template) => {
+    let entry = entries.get(template);
+    if (entry === undefined) {
+      try {
+        entry = parse(template);
+      } catch (error) {
+        entry = { failed: error };
+      }
+      if (keys.length < maxSize) {
+        keys.push(template);
+      } else {
+        const index = Math.floor(Math.random() * keys.length);
+        entries.delete(keys[index] ?? "");
+        keys[index] = template;
+      }
+      entries.set(template, entry);
+    }
+    if ("failed" in entry) throw entry.failed;
+    return entry;
+  };
+}
+
 /** Options shared by `createICUSyntax` and `createICURuntimeSyntax`. */
 export interface ICUSyntaxOptions {
   /** Custom named styles for `{n, number, name}`, `{d, date, name}` and `{t, time, name}`. */
