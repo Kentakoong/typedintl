@@ -35,8 +35,8 @@ const REPORT_MISSING = Symbol.for("typedintl.reportMissing");
 const PIN_LOCALE = Symbol.for("typedintl.pinLocale");
 /**
  * Internal hook: `instance[WITH_TIME_ZONE](timeZone)` returns a sibling instance (same locale
- * behavior, catalogs, loads and subscriptions) whose messages format dates in `timeZone`
- * (`undefined`: the adapter's default). Used by `<IntlProvider timeZone>`.
+ * behavior, catalogs, loads and subscriptions) whose messages format dates in `timeZone` (the
+ * instance itself for an empty zone). Used by `<IntlProvider timeZone>`.
  */
 const WITH_TIME_ZONE = Symbol.for("typedintl.withTimeZone");
 const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/u;
@@ -470,7 +470,7 @@ function createView<TLocale extends string>(
   const pin = (target: string): View<TLocale> | undefined =>
     deps.isKnown(target) ? deps.viewOf(target, timeZone) : undefined;
   const withTimeZone = (zone: unknown): View<TLocale> =>
-    deps.viewOf(pinned, typeof zone === "string" && zone.length > 0 ? zone : undefined);
+    typeof zone === "string" && zone.length > 0 ? deps.viewOf(pinned, zone) : instance;
   const instance: IntlInstance<unknown, TLocale, string> = {
     t: createT<string>(engine, ""),
     getLocale,

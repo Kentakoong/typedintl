@@ -204,6 +204,8 @@ export interface DefineI18nOptions<
   readonly onMissing?: ((event: MissingTranslationEvent) => void) | undefined;
   /** See `CreateIntlOptions.missing`. */
   readonly missing?: MissingBehavior | undefined;
+  /** See `CreateIntlOptions.timeZone`: the IANA time zone of dates in messages. */
+  readonly timeZone?: string | undefined;
 }
 
 /** Locale union resolved from `config`, inline `locales`, or `"en"` plus the `load` map keys. */

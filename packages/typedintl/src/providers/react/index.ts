@@ -92,6 +92,12 @@ export interface IntlProviderProps<
    * server's request time to keep relative dates hydration-safe.
    */
   readonly now?: Date | number | undefined;
+  /**
+   * IANA time zone of dates formatted in messages (ICU `{d, date}`, i18next `datetime`), over
+   * the instance's `timeZone`. Pass the same zone on the server and in the browser so dates
+   * hydrate without a mismatch.
+   */
+  readonly timeZone?: string | undefined;
   /** The subtree that can use the translation hooks. */
   readonly children?: ReactNode;
 }
@@ -156,6 +162,15 @@ const toDate = (value: Date | number | undefined): Date =>
 /** Same well-known symbol as `core/intl.ts`: returns the instance's sibling pinned to a locale. */
 const PIN_LOCALE = Symbol.for("typedintl.pinLocale");
 
+/** Same well-known symbol as `core/intl.ts`: returns the instance's sibling in a time zone. */
+const WITH_TIME_ZONE = Symbol.for("typedintl.withTimeZone");
+
+/** `intl`'s sibling instance formatting dates in `timeZone`, or `intl` itself. */
+const withTimeZone = (intl: ErasedIntl, timeZone: string | undefined): ErasedIntl => {
+  const zone: unknown = timeZone === undefined ? undefined : Reflect.get(intl, WITH_TIME_ZONE);
+  return isFn(zone) ? retypeAtBoundary<ErasedIntl>(zone(timeZone)) : intl;
+};
+
 /** `intl`'s sibling instance fixed to `locale` (sharing its catalogs), or `undefined`. */
 const pinLocale = (intl: object, locale: string): ErasedIntl | undefined => {
   const pin: unknown = Reflect.get(intl, PIN_LOCALE);
@@ -184,7 +199,7 @@ export function IntlProvider<
   TLocale extends string = string,
   TSyntaxId extends string = "simple",
 >(props: IntlProviderProps<TCatalog, TLocale, TSyntaxId>): ReactNode {
-  const { intl, locale, now, children } = props;
+  const { intl, locale, now, timeZone, children } = props;
   const erased = retypeAtBoundary<ErasedIntl>(intl);
   const active = useSyncExternalStore(intl.subscribe, intl.getLocale, intl.getLocale);
   const wanted = locale !== undefined && locale.length > 0 ? locale : undefined;
@@ -202,10 +217,9 @@ export function IntlProvider<
     }
   }, [intl, wanted]);
   // Stable value: consumers re-render only when the instance or `now` actually changes.
-  const value = useMemo(
-    (): IntlContextValue => ({ intl: pinned ?? erased, now }),
-    [pinned, erased, now],
-  );
+  // Views are cached by the instance, so this is stable across renders.
+  const provided = withTimeZone(pinned ?? erased, timeZone);
+  const value = useMemo((): IntlContextValue => ({ intl: provided, now }), [provided, now]);
   return createElement(IntlContext.Provider, { value }, children);
 }
 

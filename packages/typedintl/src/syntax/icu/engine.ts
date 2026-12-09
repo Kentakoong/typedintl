@@ -8,7 +8,7 @@ import {
   toFiniteNumber,
   type BoundedCache,
 } from "@typedintl/shared";
-import type { MessagePart, SyntaxAdapter } from "../../core/types.js";
+import type { FormatContext, MessagePart, SyntaxAdapter } from "../../core/types.js";
 import {
   createNumberMemo,
   DEFAULT_MEMO_SIZE,
@@ -23,6 +23,15 @@ import type { ICUNamedStyles, IRMatch, IRMessage, IRPart } from "./ir.js";
 export interface ICUSyntaxOptions {
   /** Custom named styles for `{n, number, name}`, `{d, date, name}` and `{t, time, name}`. */
   readonly styles?: ICUNamedStyles | undefined;
+  /**
+   * IANA time zone (`"UTC"`, `"Europe/Paris"`) of every date and time in messages: `{d}` with a
+   * `Date`, `{d, date}`, `{t, time}`, their named styles and `::` skeletons. A named style with
+   * its own `timeZone` keeps it, and `createIntl({ timeZone })` overrides this per instance. Set
+   * one on servers: the host's zone differs between server and browser (hydration mismatches).
+   *
+   * @default undefined (the host's time zone)
+   */
+  readonly timeZone?: string | undefined;
   /**
    * Maximum number of `Intl` formatter instances kept by this adapter. Compiled templates are
    * kept separately, once per distinct template.
@@ -65,7 +74,11 @@ interface ICUState {
   /** Formatters by locale and options, shared by parts with equal options; bounded. */
   readonly cache: BoundedCache<object>;
   readonly styles: ICUNamedStyles | undefined;
+  /** The adapter's default time zone, and the tools of each locale in it. */
+  readonly timeZone: string | undefined;
   readonly locales: Map<string, LocaleTools>;
+  /** Tools of each locale in other time zones (`createIntl({ timeZone })`). */
+  readonly zones: Map<string, Map<string, LocaleTools>>;
   readonly memoSize: number;
 }
 
@@ -74,6 +87,7 @@ interface Env {
   readonly st: ICUState;
   readonly params: Params;
   readonly locale: string;
+  readonly timeZone: string | undefined;
   /** `formatToParts`: tags become tag parts instead of calling the tag callbacks. */
   readonly toParts: boolean;
   tools?: LocaleTools | undefined;
@@ -106,9 +120,21 @@ function toPluralNumber(raw: unknown): number {
 /** Locales an adapter keeps tools for; past it they are dropped (their formatters stay in `cache`). */
 const MAX_LOCALES = 1024;
 
+/** Locale tools in the call's time zone (formatters depend on it). */
+function localesOf(st: ICUState, timeZone: string | undefined): Map<string, LocaleTools> {
+  if (timeZone === st.timeZone || timeZone === undefined) return st.locales;
+  let locales = st.zones.get(timeZone);
+  if (locales === undefined) {
+    if (st.zones.size >= MAX_LOCALES) st.zones.clear();
+    locales = new Map();
+    st.zones.set(timeZone, locales);
+  }
+  return locales;
+}
+
 function toolsOf(env: Env): LocaleTools {
   if (env.tools !== undefined) return env.tools;
-  const { locales } = env.st;
+  const locales = localesOf(env.st, env.timeZone);
   let tools = locales.get(env.locale);
   if (tools === undefined) {
     // An invalid tag throws here (as the `Intl` constructors would), before it takes an entry.
@@ -157,8 +183,17 @@ function createFormatter(env: Env, part: FormatPart): Formatter {
     return newFormat(env, Intl.NumberFormat, custom ?? numberPreset(style));
   }
   const preset = DATE_STYLES.find((name) => name === style) ?? "medium";
-  const fallback = part.kind === "date" ? { dateStyle: preset } : { timeStyle: preset };
-  return newFormat(env, Intl.DateTimeFormat, custom ?? fallback);
+  const options: Intl.DateTimeFormatOptions =
+    custom ?? (part.kind === "date" ? { dateStyle: preset } : { timeStyle: preset });
+  // The call's time zone, unless a named style sets its own.
+  const { timeZone } = env;
+  return newFormat(
+    env,
+    Intl.DateTimeFormat,
+    timeZone === undefined || Object.hasOwn(options, "timeZone")
+      ? options
+      : { ...options, timeZone },
+  );
 }
 
 /** The formatter of `part` for the call's locale, created once. */
@@ -329,14 +364,24 @@ export function createICUAdapter(
   const st: ICUState = {
     cache: createBoundedCache<object>(options?.cacheSize ?? DEFAULT_CACHE_SIZE),
     styles: options?.styles,
+    timeZone: options?.timeZone === "" ? undefined : options?.timeZone,
     locales: new Map(),
+    zones: new Map(),
     memoSize: options?.memoSize ?? DEFAULT_MEMO_SIZE,
   };
-  const run = (template: string, params: Params, locale: string, toParts: boolean): unknown[] => {
+  // oxlint-disable-next-line eslint/max-params -- Hot path: an options object would allocate per call.
+  const run = (
+    template: string,
+    params: Params,
+    locale: string,
+    context: FormatContext | undefined,
+    toParts: boolean,
+  ): unknown[] => {
     const ir = resolve(template);
     const out: unknown[] = [];
+    const timeZone = context?.timeZone ?? st.timeZone;
     try {
-      evalParts({ st, params, locale, toParts }, ir.parts, undefined, out);
+      evalParts({ st, params, locale, timeZone, toParts }, ir.parts, undefined, out);
     } catch (error) {
       throw contextError(error, template, locale);
     }
@@ -350,15 +395,15 @@ export function createICUAdapter(
 
   return {
     id: "icu",
-    format(template, params, locale) {
+    format(template, params, locale, context) {
       if (!NEEDS_PARSE_RE.test(template)) return template;
-      return finish(run(template, params, locale, false));
+      return finish(run(template, params, locale, context, false));
     },
-    formatToParts(template, params, locale) {
+    formatToParts(template, params, locale, context) {
       if (!NEEDS_PARSE_RE.test(template)) {
         return template.length > 0 ? [{ type: "text", value: template }] : [];
       }
-      return toMessageParts(run(template, params, locale, true));
+      return toMessageParts(run(template, params, locale, context, true));
     },
   };
 }
