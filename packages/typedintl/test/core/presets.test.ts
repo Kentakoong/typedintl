@@ -1,7 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
 import { defineI18n } from "../../src/core/index.js";
 import { createProxy } from "../../src/next/index.js";
-import { localeMiddleware } from "../../src/providers/tanstack-start/index.js";
+import {
+  LOCALE_HEADER,
+  localeFunctionMiddleware,
+  localeMiddleware,
+} from "../../src/providers/tanstack-start/index.js";
 import { defineLocalizedRoutes } from "../../src/seo/index.js";
 import { i18nMiddleware, type HonoContextLike } from "../../src/server/hono/index.js";
 import { getRequestLocale } from "../../src/server/index.js";
@@ -371,8 +375,21 @@ describe("typedintl/next createProxy (prefixMode: never)", () => {
   });
 });
 
+/** Runs a TanStack request middleware; `next` reports the locale it ran in. */
+const runMiddleware = (middleware: ReturnType<typeof localeMiddleware>, incoming: Request) =>
+  middleware.options.server({
+    request: incoming,
+    next: () => ({ response: new Response("ok"), locale: getRequestLocale() }),
+  });
+
+/** A TanStack server function request carrying the page's locale. */
+const serverFnRequest = (locale: string): Request =>
+  new Request("http://x/_serverFn/abc", {
+    headers: { "x-tsr-serverFn": "true", [LOCALE_HEADER]: locale, cookie: "locale=en" },
+  });
+
 describe("typedintl/providers/tanstack-start localeMiddleware", () => {
-  it("is a request middleware that runs next inside runWithLocale and adds Vary", async () => {
+  it("is a request middleware that runs next inside runWithLocale; no Vary for a path locale", async () => {
     const middleware = localeMiddleware(i18n);
     expect(middleware.options.type).toBe("request");
     const next = vi.fn<() => { response: Response; locale: string | undefined }>(() => ({
@@ -385,8 +402,15 @@ describe("typedintl/providers/tanstack-start localeMiddleware", () => {
     });
     expect(next).toHaveBeenCalledWith();
     expect(result.locale).toBe("de");
-    expect(result.response.headers.get("Vary")).toBe("Accept-Language, Cookie");
+    expect(result.response.headers.get("Vary")).toBeNull();
     expect(i18n.forLocale("de").t("hello", { name: "Ada" })).toBe("Hallo, Ada!");
+
+    const negotiated = await runMiddleware(
+      middleware,
+      new Request("http://x/page", { headers: { "accept-language": "de" } }),
+    );
+    expect(negotiated.locale).toBe("de");
+    expect(negotiated.response.headers.get("Vary")).toBe("Accept-Language, Cookie");
   });
 
   it("copies responses with immutable headers and honours options", async () => {
@@ -399,5 +423,40 @@ describe("typedintl/providers/tanstack-start localeMiddleware", () => {
     expect(result.locale).toBe("en");
     expect(result.response.status).toBe(302);
     expect(result.response.headers.get("Vary")).toBe("Accept-Language");
+  });
+
+  it("runs server functions in the locale the page sent, validated exactly", async () => {
+    const middleware = localeMiddleware(i18n);
+    const sent = await runMiddleware(middleware, serverFnRequest("de"));
+    expect(sent.locale).toBe("de");
+    expect(sent.response.headers.get("Vary")).toBe(`${LOCALE_HEADER}, Accept-Language, Cookie`);
+    // Not a configured locale (not even after negotiation): ignored, the cookie decides.
+    expect((await runMiddleware(middleware, serverFnRequest("de-AT"))).locale).toBe("en");
+    expect((await runMiddleware(middleware, serverFnRequest("fr"))).locale).toBe("en");
+    // Page requests never read the header.
+    const page = new Request("http://x/page", { headers: { [LOCALE_HEADER]: "de" } });
+    expect((await runMiddleware(middleware, page)).locale).toBe("en");
+  });
+});
+
+describe("typedintl/providers/tanstack-start localeFunctionMiddleware", () => {
+  const i18nLike = { intl: { getLocale: () => "de" } };
+
+  it("sends the page locale from the browser only", async () => {
+    const middleware = localeFunctionMiddleware(i18nLike);
+    expect(middleware.options.type).toBe("function");
+    const next = vi.fn<(context?: { readonly headers?: HeadersInit }) => Promise<string>>(() =>
+      Promise.resolve("result"),
+    );
+    // Server rendering: the call already runs in the page request's locale.
+    expect(await middleware.options.client({ next })).toBe("result");
+    expect(next).toHaveBeenLastCalledWith();
+    vi.stubGlobal("window", {});
+    try {
+      await middleware.options.client({ next });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    expect(next).toHaveBeenLastCalledWith({ headers: { [LOCALE_HEADER]: "de" } });
   });
 });
