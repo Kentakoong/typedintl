@@ -28,15 +28,24 @@ type Trim<S extends string> = S extends ` ${infer R}`
     ? Trim<L>
     : S;
 
-type IsValidTagName<T extends string> = T extends ""
-  ? false
-  : T extends
-        | `${string} ${string}`
-        | `${string}<${string}`
-        | `${string}>${string}`
-        | `${string}/${string}`
-    ? false
-    : true;
+type TrimEnd<S extends string> = S extends `${infer L} ` ? TrimEnd<L> : S;
+
+// prettier-ignore
+type TagNameChar =
+  | "a" | "b" | "c" | "d" | "e" | "f" | "g" | "h" | "i" | "j" | "k" | "l" | "m"
+  | "n" | "o" | "p" | "q" | "r" | "s" | "t" | "u" | "v" | "w" | "x" | "y" | "z"
+  | "A" | "B" | "C" | "D" | "E" | "F" | "G" | "H" | "I" | "J" | "K" | "L" | "M"
+  | "N" | "O" | "P" | "Q" | "R" | "S" | "T" | "U" | "V" | "W" | "X" | "Y" | "Z"
+  | "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "_" | "-";
+
+/** A tag name the runtime parses: one or more ASCII letters, digits, `_` or `-` (`[\w-]+`). */
+type IsValidTagName<T extends string> = T extends `${infer C}${infer Rest}`
+  ? C extends TagNameChar
+    ? Rest extends ""
+      ? true
+      : IsValidTagName<Rest>
+    : false
+  : false;
 
 type ExtractPlaceholders<S extends string> = string extends S
   ? never
@@ -58,7 +67,11 @@ type ExtractTags<
   : S extends `${string}<${infer After}`
     ? After extends `${infer Tag}>${infer Rest}`
       ? Tag extends `${infer Name}/`
-        ? ExtractTags<Rest, IsValidTagName<Name> extends true ? Acc | Name : Acc, [...Depth, 1]>
+        ? ExtractTags<
+            Rest,
+            IsValidTagName<TrimEnd<Name>> extends true ? Acc | TrimEnd<Name> : Acc,
+            [...Depth, 1]
+          >
         : IsValidTagName<Tag> extends true
           ? Rest extends `${infer Inner}</${Tag}>${string}`
             ? ExtractTags<

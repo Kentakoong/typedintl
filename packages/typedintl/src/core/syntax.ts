@@ -1,8 +1,18 @@
 import { isFn, own, primitiveStr } from "@typedintl/shared";
 import type { MessagePart, SyntaxAdapter } from "./types.js";
 
+/** The name of the placeholder `text[start - 1 .. end]`, spaces trimmed (`{ name }`) as the types do. */
+const paramName = (text: string, start: number, end: number): string => {
+  let from = start;
+  let to = end;
+  while (from < to && text[from] === " ") from++;
+  while (to > from && text[to - 1] === " ") to--;
+  return text.slice(from, to);
+};
+
 /**
- * Replaces `{name}` with primitive params; unknown or non-primitive params stay verbatim.
+ * Replaces `{name}` (or `{ name }`) with primitive params; unknown or non-primitive params stay
+ * verbatim.
  *
  * Same matches as `/\{([^{}]+)\}/gu` (a brace pair with a non-empty, brace-free name), found with
  * `indexOf` instead: about 3x faster than `replaceAll` with a callback and allocation-free when
@@ -25,7 +35,7 @@ const interpolate = (text: string, params?: Record<string, unknown>): string => 
       continue;
     }
     const value =
-      close > open + 1 ? primitiveStr(own(params, text.slice(open + 1, close))) : undefined;
+      close > open + 1 ? primitiveStr(own(params, paramName(text, open + 1, close))) : undefined;
     if (value !== undefined) {
       out += text.slice(copied, open) + value;
       copied = close + 1;
