@@ -1,5 +1,4 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import { stringifySetCookie } from "cookie";
 import { detectLocaleDetails, type DetectLocaleConfig } from "./detect.js";
 
 /** Options for building the `Vary` response header. */
@@ -188,28 +187,41 @@ export function applyVaryHeader(headers: Headers, options: VaryHeaderOptions = {
   return headers;
 }
 
-const SAME_SITE_MAP = {
-  Lax: "lax",
-  Strict: "strict",
-  None: "none",
-} as const;
+/** RFC 6265 cookie-name, path-value and domain-value: anything else would corrupt the header. */
+const COOKIE_NAME_RE = /^[\u0021-\u003A\u003C\u003E-\u007E]+$/u;
+const COOKIE_PATH_RE = /^[\u0020-\u003A\u003D-\u007E]*$/u;
+const COOKIE_DOMAIN_RE =
+  /^\.?[a-z\d](?:[a-z\d-]{0,61}[a-z\d])?(?:\.[a-z\d](?:[a-z\d-]{0,61}[a-z\d])?)*$/iu;
 
-/** Locale `Set-Cookie` value (internal: shared with the framework presets). */
+/**
+ * Locale `Set-Cookie` value (internal: shared with the framework presets).
+ *
+ * @throws TypeError for a name, path, domain or `maxAge` that is not valid in a cookie.
+ */
 export function serializeCookie(
   name: string,
   value: string,
   options: SetLocaleCookieOptions,
 ): string {
-  return stringifySetCookie({
-    name,
-    value,
-    path: options.path ?? "/",
-    ...(options.domain === undefined ? {} : { domain: options.domain }),
-    ...(options.maxAge === undefined ? {} : { maxAge: Math.trunc(options.maxAge) }),
-    sameSite: SAME_SITE_MAP[options.sameSite ?? "Lax"],
-    ...(options.httpOnly === true ? { httpOnly: true } : {}),
-    ...(options.secure === true ? { secure: true } : {}),
-  });
+  const { path = "/", domain } = options;
+  const maxAge = options.maxAge === undefined ? undefined : Math.trunc(options.maxAge);
+  if (
+    !COOKIE_NAME_RE.test(name) ||
+    !COOKIE_PATH_RE.test(path) ||
+    (domain !== undefined && !COOKIE_DOMAIN_RE.test(domain)) ||
+    (maxAge !== undefined && !Number.isSafeInteger(maxAge))
+  ) {
+    throw new TypeError(
+      `[typedintl] Invalid locale cookie: ${JSON.stringify({ name, path, domain, maxAge })}`,
+    );
+  }
+  let cookie = `${name}=${encodeURIComponent(value)}`;
+  if (maxAge !== undefined) cookie += `; Max-Age=${maxAge}`;
+  if (domain !== undefined) cookie += `; Domain=${domain}`;
+  if (path !== "") cookie += `; Path=${path}`;
+  if (options.httpOnly === true) cookie += "; HttpOnly";
+  if (options.secure === true) cookie += "; Secure";
+  return `${cookie}; SameSite=${options.sameSite ?? "Lax"}`;
 }
 
 /**

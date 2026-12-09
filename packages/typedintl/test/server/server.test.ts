@@ -434,5 +434,29 @@ describe("typedintl/server", () => {
         "locale=fr; Max-Age=60; Domain=.example.com; Path=/; Secure; SameSite=None",
       );
     });
+
+    it("rejects cookie options that would corrupt the Set-Cookie header", async () => {
+      const config = { locales: ["en", "fr"] as const, defaultLocale: "en" as const };
+      const request = new Request("https://example.com/fr");
+      const invalid = [
+        { name: "lo cale" },
+        { path: "/;evil" },
+        { domain: "example.com; Secure" },
+        { maxAge: Number.POSITIVE_INFINITY },
+      ].map((setCookie) => createLocaleMiddleware({ ...config, setCookie })(request, respond));
+      for (const result of await Promise.allSettled(invalid)) {
+        expect(result.status).toBe("rejected");
+        expect(String(result.status === "rejected" ? result.reason : "")).toContain(
+          "Invalid locale cookie",
+        );
+      }
+      const res = await createLocaleMiddleware({
+        ...config,
+        setCookie: { path: "/shop", httpOnly: true, sameSite: "Strict" },
+      })(request, respond);
+      expect(res.headers.get("Set-Cookie")).toBe(
+        "locale=fr; Path=/shop; HttpOnly; SameSite=Strict",
+      );
+    });
   });
 });
