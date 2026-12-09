@@ -137,6 +137,17 @@ export interface FormatOptions {
    * require one (SARIF). The CLI passes the config file. @default "typedintl.config.json"
    */
   readonly fallbackFile?: string | undefined;
+  /**
+   * Directory prepended to every file path in `github` and `sarif` output, so paths are relative to
+   * the repository root GitHub resolves them against (e.g. `"apps/web"` for `--cwd apps/web`).
+   * Build it with `resolveReportPaths`. @default ""
+   */
+  readonly pathPrefix?: string | undefined;
+  /**
+   * Absolute directory the prefixed paths are relative to (the repository root); SARIF records it as
+   * the `uri` of `%SRCROOT%`. Left out of the log when unset.
+   */
+  readonly sourceRoot?: string | undefined;
 }
 
 /** Renders a {@link CheckResult} in one {@link DiagnosticFormat}. */

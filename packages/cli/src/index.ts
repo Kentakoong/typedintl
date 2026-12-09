@@ -73,7 +73,11 @@ export {
   githubFormatter,
   jsonFormatter,
   prettyFormatter,
+  resolveReportPaths,
   sarifFormatter,
+  toReportPath,
+  type ReportPathInputs,
+  type ReportPaths,
 } from "./check/formatters.js";
 export {
   formatTsCatalog,
