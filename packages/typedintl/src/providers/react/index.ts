@@ -150,10 +150,11 @@ const useIntlContext = (): IntlContextValue => {
 const isThenable = (value: unknown): value is PromiseLike<unknown> =>
   (isObj(value) || isFn(value)) && isFn(Reflect.get(value, "then"));
 
-function getReactUse(): ((promise: PromiseLike<unknown>) => unknown) | undefined {
-  if (!("use" in React)) return undefined;
-  const candidate: unknown = React.use;
-  return isFn(candidate) ? candidate : undefined;
+/** React 19 `use(promise)`; React 18 has none, and a promise could not suspend there. */
+function use(promise: PromiseLike<unknown>): unknown {
+  const candidate: unknown = "use" in React ? React.use : undefined;
+  if (!isFn(candidate)) throw new Error("[typedintl] useTranslations(promise) needs React 19");
+  return candidate(promise);
 }
 
 const toDate = (value: Date | number | undefined): Date =>
@@ -305,11 +306,10 @@ export function useTranslations(
   const { intl } = useIntlContext();
   // Bumps on every change visible to t(): locale switch or namespace loaded.
   const snapshot = useSyncExternalStore(intl.subscribe, intl.getSnapshot, intl.getSnapshot);
-  const reactUse = getReactUse();
-  if (isThenable(pending) && reactUse) reactUse(pending);
+  if (isThenable(pending)) use(pending);
   let namespace: string | undefined;
   if (isThenable(namespaceOrPromise)) {
-    const resolved = reactUse?.(namespaceOrPromise);
+    const resolved = use(namespaceOrPromise);
     if (typeof resolved === "string") namespace = resolved;
   } else {
     namespace = namespaceOrPromise;

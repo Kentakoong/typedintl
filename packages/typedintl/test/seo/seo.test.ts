@@ -66,19 +66,62 @@ describe("typedintl/seo", () => {
         pathname: "/about",
         routeKey: "/about",
         params: {},
+        localeSource: "prefix",
       });
       expect(routes.match("/fr/articles/hello-v1")).toEqual({
         locale: "fr",
         pathname: "/blog/hello-v1",
         routeKey: "/blog/[slug]",
         params: { slug: "hello-v1" },
+        localeSource: "prefix",
       });
       expect(routes.match("/about")).toEqual({
         locale: "en",
         pathname: "/about",
         routeKey: "/about",
         params: {},
+        localeSource: "none",
       });
+      // A pathname only one locale uses names that locale; one several share names none.
+      expect(routes.match("/a-propos")).toMatchObject({ locale: "fr", localeSource: "pathname" });
+      expect(routes.match("/articles/x")).toMatchObject({ locale: "fr", localeSource: "pathname" });
+      expect(routes.match("/blog/x")).toMatchObject({ locale: "en", localeSource: "none" });
+    });
+
+    it("tells a shared localized pathname from a locale's own one", () => {
+      const routes = defineLocalizedRoutes({
+        locales: ["en", "de", "fr"] as const,
+        defaultLocale: "en",
+        prefixMode: "as-needed",
+        pathnames: {
+          "/about": "/ueber",
+          "/shop": { en: "/store", de: "/laden", fr: "/laden" },
+        },
+      });
+      expect(routes.match("/ueber")).toMatchObject({ pathname: "/about", localeSource: "none" });
+      expect(routes.match("/store")).toMatchObject({ locale: "en", localeSource: "pathname" });
+      expect(routes.match("/laden")).toMatchObject({ pathname: "/shop", localeSource: "none" });
+    });
+
+    it("ends URLs with a slash when trailingSlash is set, and matches both forms", () => {
+      const routes = defineLocalizedRoutes({
+        locales: ["en", "de"] as const,
+        defaultLocale: "en",
+        prefixMode: "as-needed",
+        trailingSlash: true,
+        pathnames: { "/": "/", "/checkout": { en: "/checkout", de: "/kasse" } },
+      });
+      expect(routes.trailingSlash).toBe(true);
+      expect(routes.withLocale("/", "en")).toBe("/");
+      expect(routes.withLocale("/", "de")).toBe("/de/");
+      expect(routes.withLocale("/checkout", "de")).toBe("/de/kasse/");
+      expect(routes.withLocale.unsafe("/checkout?x=1#y", "en")).toBe("/checkout/?x=1#y");
+      expect(routes.withLocale.unsafe("/de/kasse/", "de")).toBe("/de/kasse/");
+      expect(routes.match("/de/kasse/")).toMatchObject({ locale: "de", pathname: "/checkout" });
+      expect(routes.withoutLocale("/de/kasse/")).toBe("/checkout");
+      expect(defineLocalizedRoutes({ ...routes, trailingSlash: false }).withLocale("/", "de")).toBe(
+        "/de",
+      );
     });
 
     it("handles prefixMode: 'always'", () => {
@@ -101,8 +144,15 @@ describe("typedintl/seo", () => {
         pathname: "/pricing",
         routeKey: "/pricing",
         params: {},
+        localeSource: "prefix",
       });
-      expect(routes.match("/pricing")).toBeNull();
+      // Not a page URL in "always" mode: nothing in it names a locale.
+      expect(routes.match("/pricing")).toMatchObject({ locale: "en", localeSource: "none" });
+      expect(routes.match("/tarifs")).toMatchObject({
+        locale: "fr",
+        pathname: "/pricing",
+        localeSource: "pathname",
+      });
     });
 
     it("handles prefixMode: 'never'", () => {
@@ -124,12 +174,14 @@ describe("typedintl/seo", () => {
         pathname: "/about",
         routeKey: "/about",
         params: {},
+        localeSource: "pathname",
       });
       expect(routes.match("/")).toEqual({
         locale: "en",
         pathname: "/",
         routeKey: "/",
         params: {},
+        localeSource: "none",
       });
     });
   });
@@ -220,6 +272,84 @@ describe("typedintl/seo", () => {
     });
   });
 
+  describe("getSeoMetadata URLs", () => {
+    it("emits no hreflang for locales that share one URL (prefixMode 'never')", () => {
+      const routes = defineLocalizedRoutes({
+        locales: ["en", "de", "fr"] as const,
+        defaultLocale: "en",
+        prefixMode: "never",
+        pathnames: {
+          "/about": "/about",
+          "/checkout": { en: "/checkout", de: "/kasse", fr: "/kasse" },
+        },
+      });
+      const shared = getSeoMetadata({
+        origin: "https://x.test",
+        locale: "de",
+        pathname: "/about",
+        routes,
+      });
+      expect(shared.canonical).toBe("https://x.test/about");
+      expect(shared.alternates).toEqual([]);
+      expect(shared.languages).toEqual({});
+      // de and fr share `/kasse`; en's own URL keeps its alternate and x-default.
+      const partly = getSeoMetadata({
+        origin: "https://x.test",
+        locale: "en",
+        pathname: "/checkout",
+        routes,
+      });
+      expect(partly.languages).toEqual({
+        en: "https://x.test/checkout",
+        "x-default": "https://x.test/checkout",
+      });
+    });
+
+    it("keeps the origin's path as a base path, with or without trailing slashes", () => {
+      const config = {
+        locales: ["en", "de"] as const,
+        defaultLocale: "en" as const,
+        prefixMode: "as-needed" as const,
+        pathnames: { "/": "/", "/checkout": { en: "/checkout", de: "/kasse" } },
+      };
+      const routes = defineLocalizedRoutes(config);
+      const home = getSeoMetadata({
+        origin: "https://x.test/shop/",
+        locale: "de",
+        pathname: "/",
+        routes,
+      });
+      expect(home.canonical).toBe("https://x.test/shop/de");
+      expect(home.languages).toEqual({
+        en: "https://x.test/shop",
+        de: "https://x.test/shop/de",
+        "x-default": "https://x.test/shop",
+      });
+      const slashed = defineLocalizedRoutes({ ...config, trailingSlash: true });
+      const checkout = getSeoMetadata({
+        origin: "https://x.test/shop",
+        locale: "de",
+        pathname: "/checkout",
+        routes: slashed,
+      });
+      expect(checkout.canonical).toBe("https://x.test/shop/de/kasse/");
+      const home2 = getSeoMetadata({
+        origin: "https://x.test/shop",
+        locale: "en",
+        pathname: "/",
+        routes: slashed,
+      });
+      expect(home2.canonical).toBe("https://x.test/shop/");
+      const [entry] = getSitemapEntries({
+        origin: "https://x.test/shop",
+        routes: slashed,
+        paths: ["/checkout"],
+      });
+      expect(entry?.url).toBe("https://x.test/shop/checkout/");
+      expect(entry?.alternates.languages["de"]).toBe("https://x.test/shop/de/kasse/");
+    });
+  });
+
   describe("getSitemapEntries", () => {
     it("builds sitemap entries with xhtml:link alternates and expands dynamicParams", () => {
       const routes = defineLocalizedRoutes({
@@ -253,44 +383,52 @@ describe("typedintl/seo", () => {
         url: "https://example.com/",
         locale: "en",
         pathname: "/",
-        "xhtml:link": [
-          { rel: "alternate", hreflang: "en", href: "https://example.com/" },
-          { rel: "alternate", hreflang: "fr", href: "https://example.com/fr" },
-          {
-            rel: "alternate",
-            hreflang: "x-default",
-            href: "https://example.com/",
+        alternates: {
+          languages: {
+            en: "https://example.com/",
+            fr: "https://example.com/fr",
+            "x-default": "https://example.com/",
           },
-        ],
+        },
       });
 
       const blogFr = entries.find((e) => e.url === "https://example.com/fr/articles/launch");
-      expect(blogFr?.["xhtml:link"]).toEqual([
-        {
-          rel: "alternate",
-          hreflang: "en",
-          href: "https://example.com/blog/launch",
-        },
-        {
-          rel: "alternate",
-          hreflang: "fr",
-          href: "https://example.com/fr/articles/launch",
-        },
-        {
-          rel: "alternate",
-          hreflang: "x-default",
-          href: "https://example.com/blog/launch",
-        },
-      ]);
+      expect(blogFr?.alternates.languages).toEqual({
+        en: "https://example.com/blog/launch",
+        fr: "https://example.com/fr/articles/launch",
+        "x-default": "https://example.com/blog/launch",
+      });
 
       const frOnly = entries.find((e) => e.url === "https://example.com/fr/seulement-fr");
-      expect(frOnly?.["xhtml:link"]).toEqual([
-        {
-          rel: "alternate",
-          hreflang: "fr",
-          href: "https://example.com/fr/seulement-fr",
-        },
+      expect(frOnly?.alternates.languages).toEqual({ fr: "https://example.com/fr/seulement-fr" });
+    });
+
+    it("passes lastModified, changeFrequency and priority through, per page or for all", () => {
+      const routes = defineLocalizedRoutes({
+        locales: ["en", "fr"] as const,
+        defaultLocale: "en",
+        prefixMode: "as-needed",
+        pathnames: { "/": "/", "/blog/[slug]": { en: "/blog/[slug]", fr: "/articles/[slug]" } },
+      });
+      const lastModified = new Date("2026-01-02T00:00:00Z");
+      const entries = getSitemapEntries({
+        origin: "https://example.com",
+        routes,
+        dynamicParams: { "/blog/[slug]": [{ slug: "a" }] },
+        lastModified,
+        changeFrequency: (page) => (page.routeKey === "/" ? "daily" : undefined),
+        priority: (page) => (page.locale === "en" ? 1 : 0.5),
+      });
+      expect(
+        entries.map(({ url, changeFrequency, priority }) => [url, changeFrequency, priority]),
+      ).toEqual([
+        ["https://example.com/", "daily", 1],
+        ["https://example.com/fr", "daily", 0.5],
+        ["https://example.com/blog/a", undefined, 1],
+        ["https://example.com/fr/articles/a", undefined, 0.5],
       ]);
+      expect(entries.every((entry) => entry.lastModified === lastModified)).toBe(true);
+      expect(Object.hasOwn(entries[2] ?? {}, "changeFrequency")).toBe(false);
     });
 
     it("deduplicates identical URLs when prefixMode is 'never'", () => {
@@ -314,6 +452,13 @@ describe("typedintl/seo", () => {
         "https://example.com/about",
         "https://example.com/a-propos",
       ]);
+      // `/` is every locale's URL: no hreflang can tell them apart, so none is emitted.
+      expect(entries[0]?.alternates.languages).toEqual({});
+      expect(entries[1]?.alternates.languages).toEqual({
+        en: "https://example.com/about",
+        fr: "https://example.com/a-propos",
+        "x-default": "https://example.com/about",
+      });
     });
   });
 

@@ -12,6 +12,8 @@ import {
   runWithLocale,
 } from "../../src/server/index.js";
 
+const respond = (): Promise<Response> => Promise.resolve(new Response("ok"));
+
 const delay = (ms: number): Promise<void> =>
   new Promise((resolve) => {
     setTimeout(resolve, ms);
@@ -171,6 +173,17 @@ describe("typedintl/server", () => {
         headers: { "accept-language": "en;q=0.9" },
       });
       expect(detectLocale(reqPrimary, multiRegionConfig)).toBe("en-US");
+    });
+
+    it("matches the path segment exactly, never by truncating it", () => {
+      const headers = { cookie: "locale=ja" };
+      expect(detectLocale(new Request("https://example.com/fr-route", { headers }), config)).toBe(
+        "ja",
+      );
+      expect(detectLocale(new Request("https://example.com/en-route/x"), config)).toBe("en-US");
+      expect(
+        detectLocaleDetails(new Request("https://example.com/es-es/x", { headers }), config),
+      ).toEqual({ locale: "es-ES", source: "path" });
     });
 
     it("respects ignorePath, ignoreCookie, and ignoreAcceptLanguage flags", () => {
@@ -345,7 +358,8 @@ describe("typedintl/server", () => {
       });
 
       expect(await res.text()).toBe("locale:fr:fr");
-      expect(res.headers.get("Vary")).toBe("Accept-Encoding, Accept-Language, Cookie");
+      // The path named the locale, so the response does not depend on Cookie / Accept-Language.
+      expect(res.headers.get("Vary")).toBe("Accept-Encoding");
       expect(res.headers.get("Content-Language")).toBe("fr");
       expect(res.headers.get("Set-Cookie")).toContain("locale=fr");
       expect(res.headers.get("Set-Cookie")).toContain("Path=/");
@@ -373,8 +387,76 @@ describe("typedintl/server", () => {
 
       for (const item of responses) {
         expect(item.body).toBe(`${item.expected}:${item.expected}`);
-        expect(item.vary).toBe("Accept-Language, Cookie");
+        expect(item.vary).toBeNull();
       }
+    });
+
+    it("varies only on the headers detection read", async () => {
+      const config = { locales: ["en", "fr"] as const, defaultLocale: "en" as const };
+      const negotiated = new Request("https://example.com/pricing", {
+        headers: { cookie: "locale=fr" },
+      });
+      const all = await createLocaleMiddleware(config)(negotiated, respond);
+      expect(all.headers.get("Vary")).toBe("Accept-Language, Cookie");
+      const noCookie = await createLocaleMiddleware({ ...config, ignoreCookie: true })(
+        negotiated,
+        respond,
+      );
+      expect(noCookie.headers.get("Vary")).toBe("Accept-Language");
+      const noHeader = await createLocaleMiddleware({ ...config, ignoreAcceptLanguage: true })(
+        negotiated,
+        respond,
+      );
+      expect(noHeader.headers.get("Vary")).toBe("Cookie");
+      const neither = await createLocaleMiddleware({
+        ...config,
+        ignoreCookie: true,
+        ignoreAcceptLanguage: true,
+      })(negotiated, respond);
+      expect(neither.headers.get("Vary")).toBeNull();
+      const explicit = await createLocaleMiddleware({ ...config, vary: { cookie: true } })(
+        negotiated,
+        respond,
+      );
+      expect(explicit.headers.get("Vary")).toBe("Accept-Language, Cookie");
+    });
+
+    it("serializes cookie attributes, including Domain", async () => {
+      const withLocale = createLocaleMiddleware({
+        locales: ["en", "fr"] as const,
+        defaultLocale: "en",
+        setCookie: { domain: ".example.com", secure: true, sameSite: "None", maxAge: 60 },
+      });
+      const res = await withLocale(new Request("https://example.com/fr"), () =>
+        Promise.resolve(new Response("ok")),
+      );
+      expect(res.headers.get("Set-Cookie")).toBe(
+        "locale=fr; Max-Age=60; Domain=.example.com; Path=/; Secure; SameSite=None",
+      );
+    });
+
+    it("rejects cookie options that would corrupt the Set-Cookie header", async () => {
+      const config = { locales: ["en", "fr"] as const, defaultLocale: "en" as const };
+      const request = new Request("https://example.com/fr");
+      const invalid = [
+        { name: "lo cale" },
+        { path: "/;evil" },
+        { domain: "example.com; Secure" },
+        { maxAge: Number.POSITIVE_INFINITY },
+      ].map((setCookie) => createLocaleMiddleware({ ...config, setCookie })(request, respond));
+      for (const result of await Promise.allSettled(invalid)) {
+        expect(result.status).toBe("rejected");
+        expect(String(result.status === "rejected" ? result.reason : "")).toContain(
+          "Invalid locale cookie",
+        );
+      }
+      const res = await createLocaleMiddleware({
+        ...config,
+        setCookie: { path: "/shop", httpOnly: true, sameSite: "Strict" },
+      })(request, respond);
+      expect(res.headers.get("Set-Cookie")).toBe(
+        "locale=fr; Path=/shop; HttpOnly; SameSite=Strict",
+      );
     });
   });
 });

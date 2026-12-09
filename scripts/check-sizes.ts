@@ -55,13 +55,13 @@ const BUDGETS: readonly SizeBudget[] = [
   {
     name: "typedintl/server",
     entry: "packages/typedintl/dist/server/index.js",
-    maxGzipBytes: 3550,
+    maxGzipBytes: 3230,
   },
   {
     name: "typedintl/server/hono",
     entry: "packages/typedintl/dist/server/hono/index.js",
     exports: ["i18nMiddleware"],
-    maxGzipBytes: 3480,
+    maxGzipBytes: 3080,
   },
   {
     name: "typedintl/server/hono (problemHandler)",
@@ -122,23 +122,23 @@ const BUDGETS: readonly SizeBudget[] = [
     exports: ["defineI18n"],
     maxGzipBytes: 7520,
   },
-  { name: "typedintl/seo", entry: "packages/typedintl/dist/seo/index.js", maxGzipBytes: 3070 },
+  { name: "typedintl/seo", entry: "packages/typedintl/dist/seo/index.js", maxGzipBytes: 3250 },
   {
     name: "typedintl/providers/next/client",
     entry: "packages/typedintl/dist/providers/next/client.js",
-    maxGzipBytes: 7725,
+    maxGzipBytes: 8500,
   },
   {
     name: "typedintl/providers/next/server",
     entry: "packages/typedintl/dist/providers/next/server.js",
-    maxGzipBytes: 7060,
+    maxGzipBytes: 8720,
   },
   {
     name: "typedintl/providers/tanstack-start",
     entry: "packages/typedintl/dist/providers/tanstack-start/index.js",
-    maxGzipBytes: 4130,
+    maxGzipBytes: 4000,
   },
-  { name: "typedintl/next", entry: "packages/typedintl/dist/next/index.js", maxGzipBytes: 2830 },
+  { name: "typedintl/next", entry: "packages/typedintl/dist/next/index.js", maxGzipBytes: 3420 },
   {
     name: "typedintl/errors (1 adapter)",
     entry: "packages/typedintl/dist/errors/index.js",

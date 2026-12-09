@@ -5,7 +5,7 @@ A small shop on TanStack Start (React) with the locale in the URL and SSR-safe i
 ## What it shows
 
 - Locale in the URL (`/$locale/...`), typed `Link`, a locale switcher that keeps the route (`to="."`).
-- `src/start.ts` is `localeMiddleware(i18n)`: path, cookie and `Accept-Language` detection, `runWithLocale` and the `Vary` header; `/` redirects to the detected locale through a server function.
+- `src/start.ts` registers `localeMiddleware(i18n)`: path, cookie and `Accept-Language` detection, `runWithLocale`, and a `Vary` header when the locale was negotiated rather than named by the path; `/` redirects to the detected locale through a server function. It also registers `localeFunctionMiddleware(i18n)`, so server functions called from the browser run in the locale the page shows.
 - One `defineI18n` instance with `glob(import.meta.glob(..., { eager: true }))` loaders. `<IntlProvider locale>` renders each request in its own locale without touching the shared instance, so the server and the browser render the same text (no hydration mismatch) and concurrent requests never mix languages. The loaders and the per-render instance are gone: the catalogs are small, so every locale is bundled.
 - `head` with a localized title (`i18n.forLocale(locale).t`), canonical, `hreflang`/`x-default` and `og:locale` from `getSeoMetadata`; `<html lang dir>` from `getLocaleInfo`.
 - Catalogs: `src/i18n/locales/<locale>/<namespace>.ts` (TypeScript `as const` for typed keys and ICU parameters, one file per namespace, `de` checked with `LocaleShape<typeof en>`).
