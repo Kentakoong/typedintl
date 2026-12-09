@@ -259,6 +259,7 @@ const PY_MODULE_NAMES = [
   "datetime",
   "math",
   "problem_response",
+  "quote",
   "re",
   "secrets",
   "timedelta",
@@ -467,6 +468,7 @@ class PyEmitter {
       `from collections.abc import ${abc.join(", ")}`,
       "from datetime import UTC, date, datetime, timedelta",
       `from typing import ${typing.join(", ")}`,
+      "from urllib.parse import quote",
     ];
   }
 

@@ -131,8 +131,9 @@ describe("typedintl gen errors --lang go|py", () => {
     expect(go.content).toContain('CodeAuthEmailTaken2 Code = "auth_email.taken"');
     expect(go.content).toContain("func NewAuthEmailTaken2(p AuthEmailTaken2Params) *Problem");
     expect(go.content).toContain("type Code2 string");
-    expect(go.content).toMatch(/Code2AB\s+Code2 = "a_b"/u);
-    expect(go.content).toMatch(/Code2AB2\s+Code2 = "aB"/u);
+    // Enum values are a set, allocated in canonical (code-unit) order: "aB" < "a_b".
+    expect(go.content).toMatch(/Code2AB\s+Code2 = "aB"/u);
+    expect(go.content).toMatch(/Code2AB2\s+Code2 = "a_b"/u);
     expect(go.content).toMatch(/FooBar\s+int64\s+`json:"fooBar"`/u);
     expect(go.content).toMatch(/FooBar2 string\s+`json:"foo_bar"`/u);
     const py = await generateErrors(sources, { lang: "py", registry: "r.json" });

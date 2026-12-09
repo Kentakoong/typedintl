@@ -16,6 +16,7 @@ import secrets
 from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, date, datetime, timedelta
 from typing import Final, Literal, TypedDict, TypeVar
+from urllib.parse import quote
 
 # Stand-ins for names the generated module defines before the runtime.
 CONTRACT_NAME: Final = "example"
@@ -295,8 +296,11 @@ def _problem_document(
         "title": meta.title or problem.code,
         "status": meta.status,
     }
+    if not request_id and meta.status >= 500:
+        # Every 5xx carries a request id, like internal.unexpected.
+        request_id = _new_request_id()
     if request_id:
-        body["instance"] = f"urn:{CONTRACT_NAME}:request:{request_id}"
+        body["instance"] = _instance_uri(request_id)
     body["code"] = problem.code
     if params:
         body["params"] = params
@@ -317,14 +321,31 @@ def _problem_document(
     return meta.status, body
 
 
+# Kept unencoded besides A-Za-z0-9_.-~ (as encodeURIComponent does).
+_URN_SAFE: Final = "!*'()"
+
+
+def _new_request_id() -> str:
+    return f"req_{secrets.token_hex(6)}"
+
+
+def _instance_uri(request_id: str) -> str:
+    """urn:typedintl:<contract>:request:<request id>, a valid URN.
+
+    Both parts are percent-encoded like JavaScript's encodeURIComponent.
+    """
+    name = quote(CONTRACT_NAME, safe=_URN_SAFE, errors="replace")
+    return f"urn:typedintl:{name}:request:{quote(request_id, safe=_URN_SAFE, errors='replace')}"
+
+
 def _internal_document(request_id: str | None, type_base: str) -> dict[str, object]:
-    request_id = request_id or f"req_{secrets.token_hex(6)}"
+    request_id = request_id or _new_request_id()
     meta = REGISTRY.get(_INTERNAL)
     return {
         "type": type_base + _INTERNAL,
         "title": (meta.title if meta is not None else None) or _INTERNAL,
         "status": 500,
-        "instance": f"urn:{CONTRACT_NAME}:request:{request_id}",
+        "instance": _instance_uri(request_id),
         "code": _INTERNAL,
         "requestId": request_id,
         "retryable": meta is not None and meta.retryable,
