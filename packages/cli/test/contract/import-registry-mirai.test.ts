@@ -108,12 +108,12 @@ describe("import-registry --from mirai-v3: robustness", () => {
       importRegistry(input, options).registry,
     );
     expect(importRegistry(reversed, options).registry["surfaces"]).toEqual([
-      "toast",
+      "checkout",
       "field",
       "form",
-      "screen",
-      "checkout",
       "media",
+      "screen",
+      "toast",
     ]);
   });
 

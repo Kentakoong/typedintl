@@ -178,10 +178,10 @@
     }
   ],
   "surfaces": [
-    "toast",
     "field",
     "form",
-    "screen"
+    "screen",
+    "toast"
   ],
   "typeBase": "https://errors.example.com/",
   "version": "1.3.0"
