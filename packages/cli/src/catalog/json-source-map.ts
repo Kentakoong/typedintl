@@ -1,6 +1,20 @@
 const PRIM_DELIM_RE = /[\s,\]}]/u;
 const JSON_PRIMITIVE_RE = /^(?:true|false|null|-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?)$/u;
 
+/** A key that appears twice in one JSON object: the later value replaces the earlier one. */
+export interface DuplicateObjectKey {
+  /** The repeated key (one segment, relative to its object). */
+  readonly key: string;
+  /** 1-based line of the value that was replaced. */
+  readonly previousLine: number;
+  /** 1-based column of the value that was replaced. */
+  readonly previousColumn: number;
+  /** 1-based line of the value that replaced it. */
+  readonly line: number;
+  /** 1-based column of the value that replaced it. */
+  readonly column: number;
+}
+
 export type ParsedValueNode =
   | {
       readonly kind: "string";
@@ -19,6 +33,8 @@ export type ParsedValueNode =
       readonly value: ReadonlyMap<string, ParsedValueNode>;
       readonly line: number;
       readonly column: number;
+      /** Keys written more than once in this object (JSON allows it; the last one wins). */
+      readonly duplicates?: readonly DuplicateObjectKey[] | undefined;
     };
 
 function isJsonWhitespace(code: number | undefined): boolean {
@@ -138,6 +154,13 @@ function nextSeparator(cur: JsonCursor, close: "}" | "]"): boolean {
 function parseObject(cur: JsonCursor, loc: Loc): ParsedValueNode {
   cur.pos++;
   const map = new Map<string, ParsedValueNode>();
+  let duplicates: DuplicateObjectKey[] | undefined;
+  const done = (): ParsedValueNode => ({
+    kind: "object",
+    value: map,
+    ...loc,
+    ...(duplicates === undefined ? {} : { duplicates }),
+  });
   skipWs(cur);
   if (cur.source[cur.pos] === "}") {
     cur.pos++;
@@ -150,8 +173,20 @@ function parseObject(cur: JsonCursor, loc: Loc): ParsedValueNode {
     skipWs(cur);
     if (cur.source[cur.pos] !== ":") throw new SyntaxError("Expected ':' after JSON key");
     cur.pos++;
-    map.set(key, parseVal(cur));
-    if (!nextSeparator(cur, "}")) return { kind: "object", value: map, ...loc };
+    const value = parseVal(cur);
+    const previous = map.get(key);
+    if (previous !== undefined) {
+      duplicates ??= [];
+      duplicates.push({
+        key,
+        previousLine: previous.line,
+        previousColumn: previous.column,
+        line: value.line,
+        column: value.column,
+      });
+    }
+    map.set(key, value);
+    if (!nextSeparator(cur, "}")) return done();
   }
   throw new SyntaxError("Unterminated JSON object");
 }

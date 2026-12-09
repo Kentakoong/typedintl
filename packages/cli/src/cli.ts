@@ -54,10 +54,16 @@ Options:
       --verbose             Print debug lines (worker pool, fallbacks) to stderr
       --render-errors       Render every error code in every locale with sample params
                             (needs errors.registry in the config)
+      --path-prefix <dir>   Prefix github/sarif paths with <dir>, the project root relative to the
+                            repository root (default: from GITHUB_WORKSPACE when set, else none)
   -h, --help                Print this help
+
+Config defaults differ by file type: JSON configs default to syntax "icu" and defaultLocale "en";
+TypeScript/JavaScript configs (defineI18n) default to syntax "simple" and their first locale.
 
 Example:
   typedintl check --format github --fail-on-warnings
+  typedintl check --cwd apps/web --format sarif --path-prefix apps/web
 `;
 
 const COMPILE_HELP = `Usage: typedintl compile [options]
@@ -347,6 +353,7 @@ async function runCheck(ctx: CommandContext): Promise<number> {
         "allow-empty": { type: "boolean", default: false },
         verbose: { type: "boolean", default: false },
         "render-errors": { type: "boolean", default: false },
+        "path-prefix": { type: "string" },
       },
       allowPositionals: true,
     }),
@@ -387,9 +394,15 @@ async function runCheck(ctx: CommandContext): Promise<number> {
         ".typedintlrc.json",
       ])
     )[0];
-  const { formatDiagnostics } = await import("./check/formatters.js");
+  const { formatDiagnostics, resolveReportPaths } = await import("./check/formatters.js");
+  const reportPaths = resolveReportPaths({
+    root: sources.root,
+    pathPrefix: values["path-prefix"],
+    workspace: process.env["GITHUB_WORKSPACE"],
+  });
   const rendered = formatDiagnostics(result, format, {
     fallbackFile: configFile ?? "package.json",
+    ...reportPaths,
   });
   if (rendered.length > 0) ctx.io.stdout(rendered);
   const matchedNoFiles = result.stats.filesScanned === 0 && !values["allow-empty"];

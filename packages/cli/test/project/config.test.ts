@@ -77,4 +77,37 @@ describe("CLI config schema (zod/mini)", () => {
     });
     expect((await loadCliConfig(bom)).defaultLocale).toBe("fr");
   });
+
+  it("rejects unknown keys in JSON configs with a suggestion (CLI-12)", async () => {
+    const typo = createMemorySourceProvider({
+      "typedintl.config.json": JSON.stringify({
+        $schema: "./node_modules/@typedintl/cli/schema.json",
+        ignoreUnsed: ["legacy."],
+        errors: { registry: "errors.json", namespaces: "x" },
+      }),
+    });
+    const message = await loadCliConfig(typo).then(
+      () => "",
+      (err: unknown) => (err instanceof Error ? err.message : ""),
+    );
+    const lines = message.split("\n").toSorted();
+    expect(lines).toHaveLength(2);
+    expect(lines[0]).toMatch(
+      /^Invalid config typedintl\.config\.json: \(root\): unknown key "ignoreUnsed" \(did you mean "ignoreUnused"\?\); valid keys: /u,
+    );
+    expect(lines[1]).toMatch(/errors: unknown key "namespaces" \(did you mean "namespace"\?\)/u);
+    expect(safeParseCliConfig({ notAKey: true }).success).toBe(false);
+  });
+
+  it("keys rules by rule ID and lists the valid ones (CLI-12)", async () => {
+    const typo = createMemorySourceProvider({
+      "typedintl.config.json": JSON.stringify({ rules: { "missing-keys": "off" } }),
+    });
+    await expect(loadCliConfig(typo)).rejects.toThrow(
+      /rules: unknown rule "missing-keys" \(did you mean "missing-key"\?\); valid rules: missing-key, /u,
+    );
+    expect(
+      parseCliConfig({ rules: { "dynamic-key": "off", "duplicate-key": "warning" } }).rules,
+    ).toEqual({ "dynamic-key": "off", "duplicate-key": "warning" });
+  });
 });
