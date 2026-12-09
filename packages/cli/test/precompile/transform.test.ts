@@ -2,9 +2,9 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { parseICU } from "typedintl/syntax/icu";
-import { ICU_PACKED_VERSION, packCompiled } from "typedintl/syntax/icu/build";
-import { hasCompiled, ICU_COMPILED_VERSION } from "typedintl/syntax/icu/runtime";
+import { parseICU } from "@typedintl/core/syntax/icu";
+import { ICU_PACKED_VERSION, packCompiled } from "@typedintl/core/syntax/icu/build";
+import { hasCompiled, ICU_COMPILED_VERSION } from "@typedintl/core/syntax/icu/runtime";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
   CatalogTransformError,
@@ -91,7 +91,7 @@ describe("isCatalogModule", () => {
 describe("transformCatalogModule", () => {
   it("appends the IR of every template that needs parsing, keyed by template", () => {
     const code = [
-      'import type { LocaleShape } from "typedintl";',
+      'import type { LocaleShape } from "@typedintl/core";',
       'const shared = { bye: "Tschüss {name}" };',
       "export const home = {",
       '  plain: "Hallo",',
@@ -106,7 +106,7 @@ describe("transformCatalogModule", () => {
     expect(out).not.toBeNull();
     expect(out?.code.startsWith(code)).toBe(true);
     expect(out?.code).toContain(
-      'import { registerCompiled as __typedintl_registerCompiled } from "typedintl/syntax/icu/runtime";',
+      'import { registerCompiled as __typedintl_registerCompiled } from "@typedintl/core/syntax/icu/runtime";',
     );
     const messages = registered(out?.code ?? "");
     expect(Object.keys(messages)).toEqual([
@@ -128,7 +128,7 @@ describe("transformCatalogModule", () => {
 
   it("unwraps errorMessages and composeCatalogs, and reads default exports", () => {
     const code = [
-      'import { errorMessages } from "typedintl/errors";',
+      'import { errorMessages } from "@typedintl/core/errors";',
       'import { apiErrors } from "../../contract";',
       'export default errorMessages(apiErrors)({ taken: { title: "{email} ist vergeben" } });',
       "",

@@ -1,5 +1,5 @@
-import { createIntl, type InferSyntaxParams, type LocalizedString } from "typedintl";
-import { i18nextSyntax, type ParseI18nextParams } from "typedintl/syntax/i18next";
+import { createIntl, type InferSyntaxParams, type LocalizedString } from "@typedintl/core";
+import { i18nextSyntax, type ParseI18nextParams } from "@typedintl/core/syntax/i18next";
 import { describe, expectTypeOf, it } from "vitest";
 
 const en = {

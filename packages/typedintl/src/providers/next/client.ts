@@ -314,7 +314,7 @@ function useNextErrorClient(binding: ErrorBindingLike, fallback: ErasedIntl): un
 /**
  * Create the Next.js integration for the **client** bundle (the default export condition).
  *
- * Why there are two `createNextIntl`s: `typedintl/providers/next` resolves to `server.ts`
+ * Why there are two `createNextIntl`s: `@typedintl/core/providers/next` resolves to `server.ts`
  * under the `react-server` condition and to this file otherwise. Both return the same
  * {@link NextIntlInstance} shape so one shared `i18n.ts` works in both graphs, but the
  * implementations differ: this one owns a single client intl instance driven by

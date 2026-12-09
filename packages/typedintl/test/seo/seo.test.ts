@@ -12,7 +12,7 @@ function restoreGetTextInfo(descriptor: PropertyDescriptor | undefined): void {
   }
 }
 
-describe("typedintl/seo", () => {
+describe("@typedintl/core/seo", () => {
   describe("defineLocalizedRoutes", () => {
     it("handles prefixMode: 'as-needed' with localized pathnames and dynamic params", () => {
       const routes = defineLocalizedRoutes({

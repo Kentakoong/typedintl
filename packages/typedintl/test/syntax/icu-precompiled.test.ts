@@ -109,7 +109,7 @@ describe("typedintl/syntax/icu/runtime registry", () => {
   });
 });
 
-describe("typedintl/syntax/icu/precompiled", () => {
+describe("@typedintl/core/syntax/icu/precompiled", () => {
   it("exports the same names as typedintl/syntax/icu", () => {
     expect(Object.keys(precompiled).toSorted()).toEqual(Object.keys(full).toSorted());
     expect(exportNames("../../src/syntax/icu/precompiled/index.ts")).toEqual(

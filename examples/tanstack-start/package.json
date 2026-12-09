@@ -13,9 +13,9 @@
   "dependencies": {
     "@tanstack/react-router": "^1.170.46",
     "@tanstack/react-start": "^1.170.0",
+    "@typedintl/core": "workspace:*",
     "react": "^19.3.1",
-    "react-dom": "^19.3.1",
-    "typedintl": "workspace:*"
+    "react-dom": "^19.3.1"
   },
   "devDependencies": {
     "@typedintl/cli": "workspace:*",

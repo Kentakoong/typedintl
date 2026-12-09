@@ -13,10 +13,10 @@ name: Release
 #    finishes a partial release), with its npm dist-tag (prereleases never go to `latest`). It
 #    packs those packages and uploads the tarballs, release notes and plan.json.
 # 4. `publish` runs in the `npm` environment. It never checks out or installs the repository. In
-#    plan order (typedintl before @typedintl/cli), it publishes each tarball through npm trusted
+#    plan order (@typedintl/core before @typedintl/cli), it publishes each tarball through npm trusted
 #    publishing (OIDC, provenance generated automatically) under its dist-tag, then creates the
 #    `<name>@<version>` tag and GitHub release (marked prerelease, and "latest" only for a stable
-#    typedintl release).
+#    @typedintl/core release).
 #
 # Nothing happens until the repository variable RELEASE_ENABLED is "true".
 

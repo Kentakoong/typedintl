@@ -18,7 +18,7 @@ export interface ICURuntimeSyntaxOptions extends ICUSyntaxOptions {
   readonly compiled: ICUCompiledMessages;
   /**
    * Parser for templates missing from `compiled` (e.g. strings loaded from a TMS at runtime).
-   * Pass `parseICU` from `typedintl/syntax/icu` to opt back into runtime parsing; without it, an
+   * Pass `parseICU` from `@typedintl/core/syntax/icu` to opt back into runtime parsing; without it, an
    * unknown template makes `format()` throw, which `createIntl` reports as a `"format-error"`
    * and answers with the fallback chain.
    */
@@ -41,7 +41,7 @@ const readVersion = (compiled: { readonly version: unknown }): unknown => compil
  * `typedintl compile`).
  * @example
  * ```ts
- * import { createICURuntimeSyntax } from "typedintl/syntax/icu/runtime";
+ * import { createICURuntimeSyntax } from "@typedintl/core/syntax/icu/runtime";
  * import { compiled } from "./i18n/icu.compiled.js";
  *
  * const intl = createIntl({ defaultLocale: "en", locales: { en }, syntax: createICURuntimeSyntax({ compiled }) });

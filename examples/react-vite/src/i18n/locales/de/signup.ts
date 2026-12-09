@@ -1,4 +1,4 @@
-import type { LocaleShape } from "typedintl";
+import type { LocaleShape } from "@typedintl/core";
 import type { signup as enSignup } from "../en/signup";
 
 export const signup: LocaleShape<typeof enSignup> = {

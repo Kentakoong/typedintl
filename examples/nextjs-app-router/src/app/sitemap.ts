@@ -1,5 +1,5 @@
+import { getSitemapEntries } from "@typedintl/core/seo";
 import type { MetadataRoute } from "next";
-import { getSitemapEntries } from "typedintl/seo";
 import { SITE_ORIGIN, routes } from "../i18n";
 
 // `/sitemap.xml`: one entry per localized URL, each listing its translations as `hreflang`

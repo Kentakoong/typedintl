@@ -1,4 +1,4 @@
-import { defineErrors, p, validationCodes } from "typedintl/errors";
+import { defineErrors, p, validationCodes } from "@typedintl/core/errors";
 
 export const contractErrors = defineErrors({
   name: "module-api",

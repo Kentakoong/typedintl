@@ -1,4 +1,4 @@
-import { createIntl } from "typedintl";
+import { createIntl } from "@typedintl/core";
 import { describe, expect, it, vi } from "vitest";
 import { createIntl as createSrcIntl } from "../../src/core/index.js";
 import {
@@ -20,7 +20,7 @@ function captureSyntaxError(fn: () => unknown): ICUSyntaxError {
   throw new Error("Expected error to be thrown");
 }
 
-describe("typedintl/syntax/icu", () => {
+describe("@typedintl/core/syntax/icu", () => {
   describe("parseICU & IR", () => {
     it("parses plain text, variables, formats, matches, and tags into IR", () => {
       const res = parseICU(

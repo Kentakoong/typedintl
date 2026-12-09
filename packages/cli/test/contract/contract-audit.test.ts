@@ -1,4 +1,4 @@
-import { defineErrors, toRegistryJson } from "typedintl/errors";
+import { defineErrors, toRegistryJson } from "@typedintl/core/errors";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { runCli } from "../../src/cli.js";
 import { diffRegistries } from "../../src/contract/diff.js";

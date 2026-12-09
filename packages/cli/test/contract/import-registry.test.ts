@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { toRegistryJson, validateRegistry } from "typedintl/errors";
+import { toRegistryJson, validateRegistry } from "@typedintl/core/errors";
 import { afterAll, describe, expect, it } from "vitest";
 import { runCli } from "../../src/cli.js";
 import { generateErrors } from "../../src/codegen/generate.js";
@@ -67,9 +67,9 @@ function typecheck(moduleSource: string, use: string): string {
         typeRoots: [join(REPO, "node_modules/@types")],
         skipLibCheck: true,
         paths: {
-          "typedintl/errors": src("typedintl/src/errors/index.ts"),
-          "typedintl/*": src("typedintl/src/*/index.ts"),
-          typedintl: src("typedintl/src/core/index.ts"),
+          "@typedintl/core/errors": src("typedintl/src/errors/index.ts"),
+          "@typedintl/core/*": src("typedintl/src/*/index.ts"),
+          "@typedintl/core": src("typedintl/src/core/index.ts"),
           "@typedintl/shared": src("shared/src/index.ts"),
         },
       },
@@ -282,7 +282,7 @@ describe.skipIf(MIRAI_REGISTRY === "" || !existsSync(MIRAI_REGISTRY))(
       );
       if (first === undefined) throw new Error("no code with params");
       const use = [
-        'import type { CodeOf, ParamsOf } from "typedintl/errors";',
+        'import type { CodeOf, ParamsOf } from "@typedintl/core/errors";',
         'import { apiErrors } from "./registry.js";',
         "type R = typeof apiErrors;",
         `const code: CodeOf<R> = ${JSON.stringify(first["code"])};`,

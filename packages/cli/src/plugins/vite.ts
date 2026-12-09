@@ -25,7 +25,7 @@ import { normalizePosixPath } from "../project/source-provider.js";
 
 export type { TypedintlBuildOptions as TypedintlPluginOptions } from "../precompile/setup.js";
 
-const ICU_SPECIFIER_RE = /^typedintl\/syntax\/icu$/u;
+const ICU_SPECIFIER_RE = /^@typedintl\/core\/syntax\/icu$/u;
 const NODE_MODULES_RE = /[\\/]node_modules[\\/]/u;
 const JSON_ID_RE = /\.json(?:$|\?)/u;
 const MODULE_ID_RE = /\.[cm]?[jt]sx?(?:$|[?#])/u;
@@ -93,7 +93,7 @@ interface PluginState {
   readonly options: TypedintlBuildOptions;
   setup: Promise<BuildSetup> | undefined;
   viteRoot: string;
-  /** Running under Vitest: `typedintl/syntax/icu` is only aliased with `precompile: true`. */
+  /** Running under Vitest: `@typedintl/core/syntax/icu` is only aliased with `precompile: true`. */
   testMode: boolean;
   packageDir: string | undefined;
   /** Root `setup` was loaded for (Vite's root, unless the `root` option is set). */
@@ -280,8 +280,8 @@ function jsonPlugin(state: PluginState): Plugin {
  *
  * - Each catalog module (the `catalogs` globs of `typedintl.config.ts`, `.ts`/`.js` or `.json`)
  *   gets `registerCompiled({...IR})` appended, so a lazily loaded locale chunk carries its own IR.
- * - `typedintl/syntax/icu` imported from application code resolves to
- *   `typedintl/syntax/icu/precompiled`, the same API without the parser (client and SSR). Imports
+ * - `@typedintl/core/syntax/icu` imported from application code resolves to
+ *   `@typedintl/core/syntax/icu/precompiled`, the same API without the parser (client and SSR). Imports
  *   from `node_modules` and from the `exclude` globs keep the parser; so do tests under Vitest,
  *   unless `precompile: true`.
  * - An invalid ICU message fails the build, or shows in the dev error overlay, at its

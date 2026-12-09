@@ -1,4 +1,4 @@
-import { defineConfig } from "typedintl/config";
+import { defineConfig } from "@typedintl/core/config";
 
 // Read by the app (`defineI18n({ config })`) and by the CLI (`typedintl check`).
 export default defineConfig({

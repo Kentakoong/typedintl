@@ -326,7 +326,7 @@ function collectCompiled(node: unknown, out: Record<string, unknown>): Record<st
  *
  * Why it differs from the client `createNextIntl`: there is no long-lived intl instance on
  * the server. The request locale lives in a per-request `React.cache` scope (or the
- * `runWithLocale()` AsyncLocalStorage scope from `typedintl/server` in route handlers and
+ * `runWithLocale()` AsyncLocalStorage scope from `@typedintl/core/server` in route handlers and
  * server actions), `getTranslations()` builds locale-pinned instances, and client hooks throw.
  * Both versions return the same {@link NextIntlInstance} shape. `createNextServerIntl` is an alias.
  *

@@ -1,5 +1,5 @@
-import { defineI18n, glob, type LocaleOf } from "typedintl/providers/react";
-import { icuSyntax } from "typedintl/syntax/icu";
+import { defineI18n, glob, type LocaleOf } from "@typedintl/core/providers/react";
+import { icuSyntax } from "@typedintl/core/syntax/icu";
 import config from "../../typedintl.config";
 import * as en from "./locales/en";
 

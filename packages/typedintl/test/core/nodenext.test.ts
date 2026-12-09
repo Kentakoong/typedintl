@@ -20,7 +20,7 @@ const check = (module: string, moduleResolution: string) => (): string =>
     { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] },
   );
 
-// The fixture imports `typedintl` by name, so it resolves through package.json `exports` to the
+// The fixture imports `@typedintl/core` by name, so it resolves through package.json `exports` to the
 // built declarations, like an installed consumer. Its `@ts-expect-error` lines (missing or
 // mistyped ICU / i18next params) fail the run if a resolution mode stops applying the syntax's
 // param types. Needs `pnpm build` first (`pnpm verify` and CI build before testing).

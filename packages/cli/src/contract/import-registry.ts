@@ -1,10 +1,10 @@
-import { isObj } from "@typedintl/shared";
 import {
   toRegistryJson,
   validateRegistry,
   type RegistryIssue,
   type RegistryJson,
-} from "typedintl/errors";
+} from "@typedintl/core/errors";
+import { isObj } from "@typedintl/shared";
 
 /** Input formats of `typedintl import-registry`. */
 export type ImportRegistryFormat = "mirai-v3" | "typedintl";

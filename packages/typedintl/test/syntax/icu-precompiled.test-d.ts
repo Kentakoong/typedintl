@@ -1,6 +1,6 @@
-import { createIntl } from "typedintl";
-import * as full from "typedintl/syntax/icu";
-import * as precompiled from "typedintl/syntax/icu/precompiled";
+import { createIntl } from "@typedintl/core";
+import * as full from "@typedintl/core/syntax/icu";
+import * as precompiled from "@typedintl/core/syntax/icu/precompiled";
 import { describe, expectTypeOf, it } from "vitest";
 
 const en = {

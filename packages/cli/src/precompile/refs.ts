@@ -52,7 +52,7 @@ const IDENTIFIER_RE = /^[A-Za-z_$][\w$]*$/u;
 const INDEX_RE = /^(?:0|[1-9]\d{0,8})$/u;
 /** Keys `JSON.stringify` leaves line terminators in: not valid in a `["key"]` ref. */
 const UNSAFE_KEY_RE = /[\u2028\u2029]/u;
-const LIBRARY_RE = /^typedintl(?:\/|$)/u;
+const LIBRARY_RE = /^@typedintl\/core(?:\/|$)/u;
 /**
  * typedintl helpers that never mutate their arguments: `composeCatalogs` returns a fresh deep copy,
  * `variableList` its argument unchanged.

@@ -205,7 +205,7 @@ export interface NextIntlConfig<
 }
 
 /**
- * A `defineI18n` result (from `"typedintl"` or `"typedintl/providers/react"`) passed to
+ * A `defineI18n` result (from `"@typedintl/core"` or `"@typedintl/core/providers/react"`) passed to
  * `createNextIntl(i18n, options)`: its catalogs, loaders, syntax and locales are reused.
  */
 export interface NextI18nSource<

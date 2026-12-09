@@ -151,7 +151,7 @@ function keyDefinitions(random: Random, options: ProjectOptions): KeyDef[] {
 }
 
 const tsModule = (catalog: unknown): string =>
-  `import { composeCatalogs } from "typedintl";\n\nconst base = ${JSON.stringify(catalog, null, 2)} as const;\n\nexport default composeCatalogs(base);\n`;
+  `import { composeCatalogs } from "@typedintl/core";\n\nconst base = ${JSON.stringify(catalog, null, 2)} as const;\n\nexport default composeCatalogs(base);\n`;
 
 function writeCatalogs(
   random: Random,

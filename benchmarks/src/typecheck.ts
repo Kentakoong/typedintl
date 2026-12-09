@@ -108,21 +108,21 @@ function project(lib: TypedLib, messages: readonly ScaleMessage[]): Project {
       return {
         files: {
           "catalog.ts": catalogTs(nest(messages, simpleText)),
-          "usage.ts": `import { createIntl } from "typedintl";\nimport { en } from "./catalog.ts";\nconst { t } = createIntl({ defaultLocale: "en", locales: { en } });\n${calls(messages, (m, k) => (m.kind === "text" ? `t("${k}")` : m.kind === "interp" ? `t("${k}", ${P})` : `t.match("${k}", "one", { count: 3 })`))}\n`,
+          "usage.ts": `import { createIntl } from "@typedintl/core";\nimport { en } from "./catalog.ts";\nconst { t } = createIntl({ defaultLocale: "en", locales: { en } });\n${calls(messages, (m, k) => (m.kind === "text" ? `t("${k}")` : m.kind === "interp" ? `t("${k}", ${P})` : `t.match("${k}", "one", { count: 3 })`))}\n`,
         },
       };
     case "typedintl-messages":
       return {
         files: {
           "catalog.ts": catalogTs(nest(messages, simpleText)),
-          "usage.ts": `import { createIntl, messagesOf } from "typedintl";\nimport { en } from "./catalog.ts";\nconst { t } = createIntl({ defaultLocale: "en", locales: { en } });\nconst m = messagesOf(t);\n${calls(messages, (msg, k) => (msg.kind === "text" ? `m.${k}()` : msg.kind === "interp" ? `m.${k}(${P})` : `m.${k}("one", { count: 3 })`))}\n`,
+          "usage.ts": `import { createIntl, messagesOf } from "@typedintl/core";\nimport { en } from "./catalog.ts";\nconst { t } = createIntl({ defaultLocale: "en", locales: { en } });\nconst m = messagesOf(t);\n${calls(messages, (msg, k) => (msg.kind === "text" ? `m.${k}()` : msg.kind === "interp" ? `m.${k}(${P})` : `m.${k}("one", { count: 3 })`))}\n`,
         },
       };
     case "typedintl-icu":
       return {
         files: {
           "catalog.ts": catalogTs(nest(messages, icuText)),
-          "usage.ts": `import { createIntl } from "typedintl";\nimport { icuSyntax } from "typedintl/syntax/icu";\nimport { en } from "./catalog.ts";\nconst { t } = createIntl({ defaultLocale: "en", locales: { en }, syntax: icuSyntax });\n${calls(messages, (m, k) => (m.kind === "text" ? `t("${k}")` : m.kind === "interp" ? `t("${k}", ${P})` : `t("${k}", { count: 3 })`))}\n`,
+          "usage.ts": `import { createIntl } from "@typedintl/core";\nimport { icuSyntax } from "@typedintl/core/syntax/icu";\nimport { en } from "./catalog.ts";\nconst { t } = createIntl({ defaultLocale: "en", locales: { en }, syntax: icuSyntax });\n${calls(messages, (m, k) => (m.kind === "text" ? `t("${k}")` : m.kind === "interp" ? `t("${k}", ${P})` : `t("${k}", { count: 3 })`))}\n`,
         },
       };
     case "i18next": {

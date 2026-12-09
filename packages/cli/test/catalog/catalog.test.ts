@@ -13,7 +13,7 @@ import {
 import type { SourceProvider } from "../../src/types.js";
 
 const ERRORS_EN = `
-import { errorMessages } from "typedintl/errors";
+import { errorMessages } from "@typedintl/core/errors";
 import { apiErrors } from "../../contract";
 
 export const errors = errorMessages(apiErrors, "icu")({
@@ -24,7 +24,7 @@ export const errors = errorMessages(apiErrors, "icu")({
 `;
 
 const ERRORS_DE = `
-import { errorMessages } from "typedintl/errors";
+import { errorMessages } from "@typedintl/core/errors";
 import { apiErrors } from "../../contract";
 
 const checked = errorMessages(apiErrors);

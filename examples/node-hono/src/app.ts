@@ -1,5 +1,5 @@
+import { i18nMiddleware, problemHandler, type I18nEnv } from "@typedintl/core/server/hono";
 import { Hono } from "hono";
-import { i18nMiddleware, problemHandler, type I18nEnv } from "typedintl/server/hono";
 import * as z from "zod";
 import { renderWelcomeEmail } from "./emails.ts";
 import { i18n, problems } from "./i18n.ts";

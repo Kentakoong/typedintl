@@ -8,7 +8,7 @@ import type { IRMatch, IRMessage, IRPart } from "./ir.js";
 export const ICU_COMPILED_VERSION = 1;
 
 /**
- * Version of the packed format that `packCompiled` (`typedintl/syntax/icu/build`) writes and
+ * Version of the packed format that `packCompiled` (`@typedintl/core/syntax/icu/build`) writes and
  * `registerCompiled` decodes. Independent of `ICU_COMPILED_VERSION`, which versions the verbose IR
  * of `typedintl compile`; bumped whenever the packed encoding changes.
  */

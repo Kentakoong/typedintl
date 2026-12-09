@@ -1,7 +1,7 @@
 "use client";
 
+import type { ClientMessages } from "@typedintl/core/providers/next";
 import type { ReactNode } from "react";
-import type { ClientMessages } from "typedintl/providers/next";
 import { IntlProvider, type Locale } from "../../i18n";
 
 /**

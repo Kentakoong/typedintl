@@ -4,13 +4,13 @@ Stateless CI checker, catalog migrator, ICU precompiler and error-contract toolk
 
 ## Requirements
 
-| Requirement | Version                                                                                                      |
-| ----------- | ------------------------------------------------------------------------------------------------------------ |
-| Node.js     | 22.12 or newer; 22.18 or newer to load a `typedintl.config.ts` or a TypeScript registry (type stripping)     |
-| Modules     | ESM only                                                                                                     |
-| `typedintl` | Peer dependency: the CLI uses the copy your app installs, so `typedintl compile` always matches your runtime |
-| Vite        | 6.4+, 7.3+ or 8.4+, only for `@typedintl/cli/vite`                                                           |
-| Next.js     | 15.5+ or 16.4+, only for `@typedintl/cli/next`                                                               |
+| Requirement       | Version                                                                                                      |
+| ----------------- | ------------------------------------------------------------------------------------------------------------ |
+| Node.js           | 22.12 or newer; 22.18 or newer to load a `typedintl.config.ts` or a TypeScript registry (type stripping)     |
+| Modules           | ESM only                                                                                                     |
+| `@typedintl/core` | Peer dependency: the CLI uses the copy your app installs, so `typedintl compile` always matches your runtime |
+| Vite              | 6.4+, 7.3+ or 8.4+, only for `@typedintl/cli/vite`                                                           |
+| Next.js           | 15.5+ or 16.4+, only for `@typedintl/cli/next`                                                               |
 
 ## Install
 
@@ -38,7 +38,7 @@ typedintl import-registry --from <mirai-v3|typedintl> <file> [--out <file>]
 | Command           | What it does                                                                                                                                                                                                                                                                                |
 | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `check`           | Validate catalogs and sources. Output as `pretty`, `json`, `github` annotations or `sarif`; in a monorepo, `--path-prefix` (default: from `GITHUB_WORKSPACE`) makes their paths repository-relative. `--render-errors` renders every error code in every locale.                            |
-| `compile`         | Precompile ICU messages for `typedintl/syntax/icu/runtime` so the ICU parser stays out of your bundle (`--check` fails when the output is missing or stale).                                                                                                                                |
+| `compile`         | Precompile ICU messages for `@typedintl/core/syntax/icu/runtime` so the ICU parser stays out of your bundle (`--check` fails when the output is missing or stale).                                                                                                                          |
 | `migrate`         | Convert i18next or next-intl catalogs to ICU (plurals, ordinals, `_male`/`_female` context keys), or generate `as const` TypeScript catalogs. Writes to `--out <dir>` (keeping the `{lng}/{ns}` layout) or `--in-place`; `--dry-run` previews. Every result is checked with the ICU parser. |
 | `export`          | Write a JSON catalog as JSON, PO or XLIFF. With `--source`, keys the catalog lacks are exported untranslated (`msgstr ""`, XLIFF `needs-translation`).                                                                                                                                      |
 | `import`          | Read a translated PO, XLIFF or JSON file back into a JSON catalog. Untranslated and fuzzy entries are left out (and listed) unless `--include-fuzzy` or `--source-fallback`.                                                                                                                |
@@ -80,7 +80,7 @@ Every command exits `2` on a usage error (unknown command or flag, bad value, `m
 
 ## Build plugins
 
-Both plugins precompile the ICU messages of every catalog module (the `catalogs` globs of your config) at build time, report an invalid message at its `file:line:column`, and point `typedintl/syntax/icu` at `typedintl/syntax/icu/precompiled`: the same API without the ICU parser. Removing a plugin keeps the app working, with the parser bundled. Options: `root`, `configPath`, `exclude` (importers that keep the parser) and `precompile: false` (check only).
+Both plugins precompile the ICU messages of every catalog module (the `catalogs` globs of your config) at build time, report an invalid message at its `file:line:column`, and point `@typedintl/core/syntax/icu` at `@typedintl/core/syntax/icu/precompiled`: the same API without the ICU parser. Removing a plugin keeps the app working, with the parser bundled. Options: `root`, `configPath`, `exclude` (importers that keep the parser) and `precompile: false` (check only).
 
 ```ts
 // vite.config.ts
@@ -104,11 +104,11 @@ export default withTypedintl(config, { root: import.meta.dirname });
 
 ## Configuration
 
-The CLI and the plugins read the first of `typedintl.config.ts`, `typedintl.config.mts`, `typedintl.config.json` and `.typedintlrc.json` in the project root (or `--config <file>`). A TypeScript config is the one your app imports too, through `defineConfig` from `typedintl/config`:
+The CLI and the plugins read the first of `typedintl.config.ts`, `typedintl.config.mts`, `typedintl.config.json` and `.typedintlrc.json` in the project root (or `--config <file>`). A TypeScript config is the one your app imports too, through `defineConfig` from `@typedintl/core/config`:
 
 ```ts
 // typedintl.config.ts
-import { defineConfig } from "typedintl/config";
+import { defineConfig } from "@typedintl/core/config";
 
 export default defineConfig({
   locales: ["en", "fr"], // the first is the default locale

@@ -1,4 +1,4 @@
-import { defineErrors, p, validationCodes } from "typedintl/errors";
+import { defineErrors, p, validationCodes } from "@typedintl/core/errors";
 
 /**
  * The error contract of the shop API. The server throws these codes, the browser renders them,

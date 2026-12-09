@@ -1,5 +1,5 @@
 import { apiErrors } from "@typedintl-examples/api-contract";
-import { errorMessages } from "typedintl/errors";
+import { errorMessages } from "@typedintl/core/errors";
 
 // Every API error code of the contract, plus the generic copy, checked against the registry where
 // it is written: a missing code, an undeclared {param} or a wrong placeholder type is a compile

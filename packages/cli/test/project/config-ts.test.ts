@@ -13,8 +13,8 @@ import {
 } from "../../src/project/source-provider.js";
 
 // Erasable TypeScript only, like a real `typedintl.config.ts`. The type-only import is stripped,
-// so the file loads without `typedintl` installed in the temp dir.
-const TS_CONFIG = `import type { TypedintlConfig } from "typedintl/config";
+// so the file loads without `@typedintl/core` installed in the temp dir.
+const TS_CONFIG = `import type { TypedintlConfig } from "@typedintl/core/config";
 const config = {
   locales: ["de", "en"],
   syntax: "icu",

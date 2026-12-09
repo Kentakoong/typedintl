@@ -441,7 +441,7 @@ export type CatalogLoader<TLocale extends string = string> = (
 /**
  * Reported through `onMissing` when a message is not found in the active locale. Four cases:
  * served from a fallback locale (`fallbackLocale` set), a syntax adapter threw while formatting
- * (`reason: "format-error"`), the message exists but `typedintl/errors` could not supply all of
+ * (`reason: "format-error"`), the message exists but `@typedintl/core/errors` could not supply all of
  * its params (`reason: "missing-params"`), or nothing in the chain had it (none set).
  */
 export interface MissingTranslationEvent {
@@ -964,7 +964,7 @@ export interface IntlInstance<
  * ```ts
  * export const intl = createIntl({ defaultLocale: "en", locales: { en, fr } });
  *
- * declare module "typedintl" {
+ * declare module "@typedintl/core" {
  *   interface Register {
  *     intl: typeof intl;
  *   }
