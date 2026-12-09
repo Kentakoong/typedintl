@@ -1,5 +1,5 @@
+import type { FormatContext, LeafPaths, LookupPath, SyntaxAdapter } from "@typedintl/core";
 import { own, primitiveStr } from "@typedintl/shared";
-import type { FormatContext, LeafPaths, LookupPath, SyntaxAdapter } from "typedintl";
 import { selectPlural } from "../../intl/plural.js";
 
 type Trim<S extends string> = S extends ` ${infer R}`
@@ -79,7 +79,7 @@ export type I18nextPluralKeys<TCatalog> = {
   >;
 };
 
-declare module "typedintl" {
+declare module "@typedintl/core" {
   interface SyntaxParamMap<S extends string> {
     i18next: ParseI18nextParams<S>;
   }

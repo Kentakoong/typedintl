@@ -1,5 +1,5 @@
 {
-  // Standalone on purpose: no tsconfig.base.json `paths`, so `typedintl` resolves through
+  // Standalone on purpose: no tsconfig.base.json `paths`, so `@typedintl/core` resolves through
   // package.json `exports` to the built dist, as it does for an installed consumer.
   "compilerOptions": {
     "target": "ES2023",

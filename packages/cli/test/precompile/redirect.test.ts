@@ -12,9 +12,9 @@ describe("exclude", () => {
     expect(isExcludedImporter(path.join(root, "src/app.ts"), root, ["src/admin/**"])).toBe(false);
     expect(isExcludedImporter(path.join(root, "src/app.ts"), root, [])).toBe(false);
     const code = [
-      'import { parseICU } from "typedintl/syntax/icu";',
-      "const lazy = () => import('typedintl/syntax/icu');",
-      'import { x } from "typedintl/syntax/icu/runtime";',
+      'import { parseICU } from "@typedintl/core/syntax/icu";',
+      "const lazy = () => import('@typedintl/core/syntax/icu');",
+      'import { x } from "@typedintl/core/syntax/icu/runtime";',
       "",
     ].join("\n");
     const out = redirectParserImports(code, "/a.ts", "/abs/icu/index.js");
@@ -22,7 +22,7 @@ describe("exclude", () => {
       [
         'import { parseICU } from "/abs/icu/index.js";',
         'const lazy = () => import("/abs/icu/index.js");',
-        'import { x } from "typedintl/syntax/icu/runtime";',
+        'import { x } from "@typedintl/core/syntax/icu/runtime";',
         "",
       ].join("\n"),
     );

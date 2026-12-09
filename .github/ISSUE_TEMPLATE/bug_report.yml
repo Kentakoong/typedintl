@@ -6,7 +6,7 @@ body:
     id: package
     attributes:
       label: Package
-      options: [typedintl, "@typedintl/cli", GitHub Action]
+      options: ["@typedintl/core", "@typedintl/cli", GitHub Action]
     validations:
       required: true
   - type: input

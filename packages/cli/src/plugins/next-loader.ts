@@ -19,7 +19,7 @@ export interface TypedintlLoaderOptions {
   /**
    * `"catalog"`: precompile a `.ts`/`.js` catalog module (or barrel). `"json"`: turn a JSON
    * catalog into a JavaScript module that registers its IR. `"redirect"`: point an excluded
-   * importer's `typedintl/syntax/icu` imports at the real parser. @default "catalog"
+   * importer's `@typedintl/core/syntax/icu` imports at the real parser. @default "catalog"
    */
   readonly mode?: "catalog" | "json" | "redirect" | undefined;
   /** The plugin's `exclude` globs (for `"redirect"`). */

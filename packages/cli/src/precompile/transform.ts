@@ -1,9 +1,9 @@
 import { existsSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
+import { ICU_COMPILED_VERSION, parseICU } from "@typedintl/core/syntax/icu";
+import { packCompiled, type PackEntry } from "@typedintl/core/syntax/icu/build";
 import { MagicString, SourceMap, type DecodedSourceMap } from "magic-string";
-import { ICU_COMPILED_VERSION, parseICU } from "typedintl/syntax/icu";
-import { packCompiled, type PackEntry } from "typedintl/syntax/icu/build";
 import {
   extractJsonCatalog,
   extractModuleCatalog,
@@ -15,13 +15,13 @@ import { compileGlobs, matchesAnyGlob } from "../project/source-provider.js";
 import { chooseRefs, DEFAULT_BINDING, refCandidates, refRoot, type RefCandidate } from "./refs.js";
 
 /** The specifier the plugins alias in application code. */
-export const ICU_SPECIFIER = "typedintl/syntax/icu";
+export const ICU_SPECIFIER = "@typedintl/core/syntax/icu";
 /** Parser-free build with the same exports, reading IR from the registry. */
-export const PRECOMPILED_SPECIFIER = "typedintl/syntax/icu/precompiled";
+export const PRECOMPILED_SPECIFIER = "@typedintl/core/syntax/icu/precompiled";
 /** Module that exports `registerCompiled`. */
-export const RUNTIME_SPECIFIER = "typedintl/syntax/icu/runtime";
+export const RUNTIME_SPECIFIER = "@typedintl/core/syntax/icu/runtime";
 /** Build-only module that exports `packCompiled`, the compact registry encoder. */
-export const BUILD_SPECIFIER = "typedintl/syntax/icu/build";
+export const BUILD_SPECIFIER = "@typedintl/core/syntax/icu/build";
 
 /** Same test as the ICU adapter's fast path: other templates are returned as-is, without IR. */
 const NEEDS_PARSE_RE = /[<{}'\\]/u;
@@ -59,7 +59,7 @@ export interface IcuCompiler {
   readonly version: number;
   /**
    * Encodes templates as the runtime's compact registry payload (`packCompiled` from
-   * `typedintl/syntax/icu/build`). Without it, registrations carry verbose IR at `version`.
+   * `@typedintl/core/syntax/icu/build`). Without it, registrations carry verbose IR at `version`.
    */
   readonly pack?: ((templates: readonly string[]) => RegistryPayload) | undefined;
   /**
@@ -170,7 +170,7 @@ export interface TransformCatalogOptions extends CatalogScopeOptions {
   readonly id: string;
   /**
    * Specifier of the real ICU parser module, imported by modules that cannot be resolved
-   * statically. Must not be aliased. @default the resolved path of `typedintl/syntax/icu`
+   * statically. Must not be aliased. @default the resolved path of `@typedintl/core/syntax/icu`
    */
   readonly parserImport?: string | undefined;
   /** Receives non-fatal problems (a catalog that keeps the parser). */
@@ -646,7 +646,7 @@ function unparsed(
  * Precompile the ICU messages of one catalog module: statically extract its strings (nothing is
  * executed), parse each template once, and append
  * `registerCompiled({ template: IR, ... }, ICU_COMPILED_VERSION)` so the parser-free
- * `typedintl/syntax/icu/precompiled` adapter can format them. Exports and types are untouched.
+ * `@typedintl/core/syntax/icu/precompiled` adapter can format them. Exports and types are untouched.
  * `index` barrels matching the `catalogs` globs are handled too.
  *
  * A module whose exports cannot be resolved statically (computed values, imports from non-catalog

@@ -1,5 +1,5 @@
+import { getSeoMetadata } from "@typedintl/core/seo";
 import type { Metadata } from "next";
-import { getSeoMetadata } from "typedintl/seo";
 import { SITE_ORIGIN, getTranslations, routes, setRequestLocale } from "../../../../i18n";
 
 type Props = { params: Promise<{ locale: string; id: string }> };

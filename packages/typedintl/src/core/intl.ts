@@ -23,7 +23,7 @@ const RESOLVED = Promise.resolve();
 /** Returned by `tryFormat` when the adapter threw (avoids a wrapper allocation per call). */
 const FORMAT_FAILED = Symbol("failed");
 /**
- * Internal hook (not part of the public `IntlInstance` type) that lets `typedintl/errors` report
+ * Internal hook (not part of the public `IntlInstance` type) that lets `@typedintl/core/errors` report
  * through the instance's `onMissing`. `Symbol.for` keeps it identical across bundled entry points.
  */
 const REPORT_MISSING = Symbol.for("typedintl.reportMissing");
@@ -489,7 +489,7 @@ function createView<TLocale extends string>(
     getSnapshot: deps.getSnapshot,
     subscribe: deps.subscribe,
   };
-  // Non-enumerable internal hooks: the `onMissing` reporter for `typedintl/errors`, `pin` and
+  // Non-enumerable internal hooks: the `onMissing` reporter for `@typedintl/core/errors`, `pin` and
   // `withTimeZone`.
   return Object.defineProperties(instance, {
     [REPORT_MISSING]: { value: engine.reportMissing },

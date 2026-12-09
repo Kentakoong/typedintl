@@ -4,7 +4,7 @@ import { compileGlobs, matchesAnyGlob } from "../project/source-provider.js";
 import { cleanModuleId, type TransformCatalogResult } from "./transform.js";
 
 /** The aliased specifier as a string literal (an import, `export from`, `import()` or `require`). */
-const SPECIFIER_RE = /(["'])typedintl\/syntax\/icu\1/gu;
+const SPECIFIER_RE = /(["'])@typedintl\/core\/syntax\/icu\1/gu;
 
 const compiled = new WeakMap<readonly string[], readonly RegExp[]>();
 
@@ -29,13 +29,13 @@ export function isExcludedImporter(id: string, root: string, globs: readonly str
 }
 
 /**
- * Point the `"typedintl/syntax/icu"` specifiers of a module at the real parser module, so the
+ * Point the `"@typedintl/core/syntax/icu"` specifiers of a module at the real parser module, so the
  * bundler's alias (keyed on that exact specifier) skips it: how `exclude` works where an alias
  * cannot depend on the importer (Turbopack, and webpack for consistency).
  *
  * @param code - Module source.
  * @param file - Module path (for the source map).
- * @param parserImport - Absolute path of the real `typedintl/syntax/icu` module.
+ * @param parserImport - Absolute path of the real `@typedintl/core/syntax/icu` module.
  * @returns The rewritten module, or `null` when it does not mention the specifier.
  */
 export function redirectParserImports(

@@ -8,7 +8,7 @@ import {
   toRegistryJson,
   validateRegistry,
   type ErrorRegistry,
-} from "typedintl/errors";
+} from "@typedintl/core/errors";
 import { afterAll, describe, expect, it } from "vitest";
 import { generateErrors } from "../../src/codegen/generate.js";
 import { createMemorySourceProvider } from "../../src/project/source-provider.js";

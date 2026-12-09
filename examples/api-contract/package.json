@@ -13,7 +13,7 @@
     "check": "pnpm typecheck && pnpm contract:check"
   },
   "dependencies": {
-    "typedintl": "workspace:*"
+    "@typedintl/core": "workspace:*"
   },
   "devDependencies": {
     "@typedintl/cli": "workspace:*",

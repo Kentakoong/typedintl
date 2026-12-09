@@ -1,5 +1,5 @@
-import { createICUSyntax, icuSyntax } from "typedintl/syntax/icu/precompiled";
-import { type ICUPackedMessages, registerCompiled } from "typedintl/syntax/icu/runtime";
+import { createICUSyntax, icuSyntax } from "@typedintl/core/syntax/icu/precompiled";
+import { type ICUPackedMessages, registerCompiled } from "@typedintl/core/syntax/icu/runtime";
 import { catalogFile, importGenerated } from "../paths.ts";
 import { icuAdapter } from "./typedintl-icu-shared.ts";
 

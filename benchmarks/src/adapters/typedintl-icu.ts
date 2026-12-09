@@ -1,4 +1,4 @@
-import { createICUSyntax, icuSyntax } from "typedintl/syntax/icu";
+import { createICUSyntax, icuSyntax } from "@typedintl/core/syntax/icu";
 import { icuAdapter } from "./typedintl-icu-shared.ts";
 
 export default icuAdapter(

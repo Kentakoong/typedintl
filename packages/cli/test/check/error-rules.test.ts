@@ -27,7 +27,7 @@ const REGISTRY = {
 };
 
 const EN = `
-import { errorMessages } from "typedintl/errors";
+import { errorMessages } from "@typedintl/core/errors";
 export const errors = errorMessages(apiErrors)({
   auth: { email_taken: { message: "{email} is already registered.", title: "Email taken" } },
   credits: { insufficient: { message: "You need {required, plural, one {# credit} other {# credits}}." } },

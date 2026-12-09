@@ -1,4 +1,4 @@
-import type { LocaleShape } from "typedintl";
+import type { LocaleShape } from "@typedintl/core";
 import type { emails as enEmails } from "../en/emails.ts";
 
 export const emails: LocaleShape<typeof enEmails> = {

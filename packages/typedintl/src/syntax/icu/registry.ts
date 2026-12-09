@@ -53,12 +53,12 @@ function checkVersion(found: number, expected: number, format: string): void {
 
 /**
  * Register precompiled ICU messages in the realm-global registry read by
- * `typedintl/syntax/icu/precompiled`. Called by code the typedintl build plugin appends to each
+ * `@typedintl/core/syntax/icu/precompiled`. Called by code the typedintl build plugin appends to each
  * catalog module; safe to call repeatedly (later entries for the same template replace earlier ones).
  *
  * Accepts either verbose IR (`{ template: IR }`, as in `ICUCompiledMessages["messages"]`, with
  * `ICU_COMPILED_VERSION`) or the packed array written by `packCompiled` from
- * `typedintl/syntax/icu/build` (with its `ICU_PACKED_VERSION`). Packed messages are decoded on
+ * `@typedintl/core/syntax/icu/build` (with its `ICU_PACKED_VERSION`). Packed messages are decoded on
  * their first lookup; a malformed one makes that lookup throw, which `t()` reports as a
  * `"format-error"`.
  *

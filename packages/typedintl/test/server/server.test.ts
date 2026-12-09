@@ -27,7 +27,7 @@ function pickAtMod(items: readonly string[], idx: number): string {
   return item;
 }
 
-describe("typedintl/server", () => {
+describe("@typedintl/core/server", () => {
   describe("canonicalizeLocale & isValidLocale", () => {
     it("normalizes valid BCP-47 tags to canonical casing", () => {
       expect(canonicalizeLocale("en-us")).toBe("en-US");

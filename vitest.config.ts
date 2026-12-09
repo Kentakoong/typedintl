@@ -58,7 +58,7 @@ export default defineConfig({
         replacement: fileURLToPath(new URL("./packages/shared/src/index.ts", import.meta.url)),
       },
       ...Object.entries(packageEntries).map(([subpath, entry]) => ({
-        find: new RegExp(`^typedintl${subpath}$`, "u"),
+        find: new RegExp(`^@typedintl/core${subpath}$`, "u"),
         replacement: fileURLToPath(new URL(`./packages/typedintl/src/${entry}`, import.meta.url)),
       })),
     ],

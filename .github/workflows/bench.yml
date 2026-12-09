@@ -37,7 +37,7 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       # `typedintl...` also builds its workspace dependency @typedintl/shared (a fresh checkout has no dist).
-      - run: pnpm --filter "typedintl..." build
+      - run: pnpm --filter "@typedintl/core..." build
       - run: pnpm --filter @typedintl/benchmarks typecheck
       - run: pnpm bench:compare
         env:

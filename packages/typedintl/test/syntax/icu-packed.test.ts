@@ -119,7 +119,7 @@ function* randomTemplates(count: number): Generator<string> {
   for (let i = 0; i < count; i++) yield gen(0, false);
 }
 
-describe("packCompiled (typedintl/syntax/icu/build)", () => {
+describe("packCompiled (@typedintl/core/syntax/icu/build)", () => {
   it("emits a compact array expression and the packed version", () => {
     const packed = packCompiled(["Hi {name}!"]);
     expect(packed).toEqual({ source: '["Hi {name}!",[0,["name"],9]]', version: 2, count: 1 });

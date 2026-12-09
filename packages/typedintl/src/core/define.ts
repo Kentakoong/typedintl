@@ -58,8 +58,8 @@ function resolveSyntax(
   ) {
     throw new Error(
       `[typedintl] config.syntax is "${configured}" but defineI18n uses the "${adapter.id}" syntax: ` +
-        'pass syntax: icuSyntax ("typedintl/syntax/icu"), createICURuntimeSyntax(...) ' +
-        '("typedintl/syntax/icu/runtime") or i18nextSyntax() ("typedintl/syntax/i18next")',
+        'pass syntax: icuSyntax ("@typedintl/core/syntax/icu"), createICURuntimeSyntax(...) ' +
+        '("@typedintl/core/syntax/icu/runtime") or i18nextSyntax() ("@typedintl/core/syntax/i18next")',
     );
   }
   return adapter;
@@ -224,7 +224,7 @@ function createPinning({ intl, isLocale, loaded, defaultLocale, binding }: Pinni
  * typed from `messages` and locales from the config, so no `Register` augmentation is needed.
  * Uses the built-in simple syntax (`{name}`) unless `syntax` passes an adapter, so the ICU parser
  * is only bundled on opt-in (`syntax: icuSyntax`). `errors: bindErrors(registry)` adds a bound
- * error client. `typedintl/providers/react` exports the same function with bound hooks.
+ * error client. `@typedintl/core/providers/react` exports the same function with bound hooks.
  *
  * @param options - Config (or inline locales), `messages`, `load`, `syntax`, `errors`, `persist`,
  * `onMissing`.
@@ -234,7 +234,7 @@ function createPinning({ intl, isLocale, loaded, defaultLocale, binding }: Pinni
  * import config from "../typedintl.config.ts";
  * import * as en from "./locales/en/index.ts";
  * import * as de from "./locales/de/index.ts";
- * import { icuSyntax } from "typedintl/syntax/icu"; // config.syntax: "icu"
+ * import { icuSyntax } from "@typedintl/core/syntax/icu"; // config.syntax: "icu"
  * export const i18n = defineI18n({ config, messages: en, load: { de }, syntax: icuSyntax });
  * export type Locale = LocaleOf<typeof i18n>;
  * ```

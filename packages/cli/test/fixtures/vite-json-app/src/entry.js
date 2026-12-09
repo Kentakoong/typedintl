@@ -1,6 +1,6 @@
 // JSON catalogs: the default locale is bundled, `de` is a lazy chunk that registers its own IR.
-import { createIntl } from "typedintl";
-import { icuSyntax } from "typedintl/syntax/icu";
+import { createIntl } from "@typedintl/core";
+import { icuSyntax } from "@typedintl/core/syntax/icu";
 import en, { home } from "./locales/en.json";
 
 /**

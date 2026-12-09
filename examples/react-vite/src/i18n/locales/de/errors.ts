@@ -1,5 +1,5 @@
 import { apiErrors } from "@typedintl-examples/api-contract";
-import { errorMessages } from "typedintl/errors";
+import { errorMessages } from "@typedintl/core/errors";
 
 // Checked against the contract like the English catalog: a missing or stale code, an undeclared
 // {param} or a wrong placeholder type is a compile error naming the key.

@@ -70,7 +70,7 @@ const rotate = <T>(list: readonly T[], by: number): T[] =>
 
 /** Every package whose version is recorded (libraries, then the measuring tools). */
 const PACKAGES = [
-  "typedintl",
+  "@typedintl/core",
   "i18next",
   "i18next-icu",
   "intl-messageformat",

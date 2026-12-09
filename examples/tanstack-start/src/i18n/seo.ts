@@ -1,4 +1,4 @@
-import { defineLocalizedRoutes, getSeoMetadata } from "typedintl/seo";
+import { defineLocalizedRoutes, getSeoMetadata } from "@typedintl/core/seo";
 import { i18n, type Locale } from "./index";
 
 export const SITE_ORIGIN = "http://localhost:3000";

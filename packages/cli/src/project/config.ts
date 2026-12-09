@@ -322,7 +322,7 @@ const loadConfigFile = async (sources: SourceProvider, file: string): Promise<Cl
  * Load and validate the CLI config: `configPath` when given, else the first of
  * `typedintl.config.ts`, `typedintl.config.mts`, `typedintl.config.json`, `.typedintlrc.json`,
  * else the defaults. TypeScript configs are imported with Node's type stripping (Node.js >= 22.18)
- * and may use `defineConfig` from `typedintl/config`.
+ * and may use `defineConfig` from `@typedintl/core/config`.
  *
  * @param sources - Provider the config file is read from (TypeScript configs need a disk provider).
  * @param configPath - Explicit config path relative to the provider root.

@@ -1,4 +1,4 @@
-import type { JsonValue, ParamType, RegistryJson } from "typedintl/errors";
+import type { JsonValue, ParamType, RegistryJson } from "@typedintl/core/errors";
 import { registryHash } from "../contract/registry-hash.js";
 
 /**

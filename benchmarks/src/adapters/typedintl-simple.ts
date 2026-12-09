@@ -1,5 +1,5 @@
-import { createIntl } from "typedintl";
-import { getDateTimeFormat, getNumberFormat, selectPlural } from "typedintl/intl";
+import { createIntl } from "@typedintl/core";
+import { getDateTimeFormat, getNumberFormat, selectPlural } from "@typedintl/core/intl";
 import { type Adapter, lengthOf } from "../adapter.ts";
 import type { simple } from "../messages.ts";
 import { loadCatalog } from "../paths.ts";
@@ -18,12 +18,12 @@ const pluralKey = (locale: "en" | "de", count: number): PluralKey =>
 const adapter: Adapter = {
   id: "typedintl-simple",
   label: "typedintl (simple syntax)",
-  packages: ["typedintl"],
+  packages: ["@typedintl/core"],
   notes: {
     plural:
-      "`t.match` + `selectPlural` from `typedintl/intl` in app code (the simple syntax has no plural)",
+      "`t.match` + `selectPlural` from `@typedintl/core/intl` in app code (the simple syntax has no plural)",
     select: "`t.match` on a sub-object",
-    numberDate: "values pre-formatted with `typedintl/intl` cached formatters",
+    numberDate: "values pre-formatted with `@typedintl/core/intl` cached formatters",
   },
   async cases() {
     const en = await loadCatalog<En>("typedintl-simple", "scenario", "en");

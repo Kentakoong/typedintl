@@ -1,5 +1,5 @@
+import { getSeoMetadata } from "@typedintl/core/seo";
 import type { Metadata } from "next";
-import { getSeoMetadata } from "typedintl/seo";
 import { Inbox } from "../../components/inbox";
 import { SITE_ORIGIN, getLocale, getTranslations, routes, setRequestLocale } from "../../i18n";
 

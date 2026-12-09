@@ -8,7 +8,7 @@ export const DEFAULT_CACHE_SIZE = 4096;
 /**
  * Small LRU cache with an optional get-or-create overload.
  *
- * Internal plumbing: re-exported from `typedintl/intl` only so callers can pass their own cache to
+ * Internal plumbing: re-exported from `@typedintl/core/intl` only so callers can pass their own cache to
  * the `get*Format` helpers. Not covered by semver; prefer the defaults.
  */
 export interface BoundedCache<TValue> {
@@ -67,7 +67,7 @@ function createNoopCache<TValue>(): BoundedCache<TValue> {
 /**
  * Create a bounded Map-based LRU cache.
  *
- * Internal plumbing: re-exported from `typedintl/intl` only so callers can pass their own cache to
+ * Internal plumbing: re-exported from `@typedintl/core/intl` only so callers can pass their own cache to
  * the `get*Format` helpers. Not covered by semver; prefer the defaults.
  *
  * @param maxSize - Maximum entries; `0`, negative or `NaN` disables caching (every `get` misses).

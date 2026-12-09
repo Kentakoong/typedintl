@@ -247,6 +247,9 @@ importers:
       '@lingui/core':
         specifier: 6.12.0
         version: 6.12.0(@babel/core@7.29.13(supports-color@7.2.0))
+      '@typedintl/core':
+        specifier: workspace:*
+        version: link:../packages/typedintl
       '@types/node':
         specifier: 26.6.11
         version: 26.6.11
@@ -274,9 +277,6 @@ importers:
       tsx:
         specifier: 4.23.15
         version: 4.23.15
-      typedintl:
-        specifier: workspace:*
-        version: link:../packages/typedintl
       typesafe-i18n:
         specifier: 5.27.1
         version: 5.27.1(typescript@7.0.2)
@@ -289,7 +289,7 @@ importers:
 
   examples/api-contract:
     dependencies:
-      typedintl:
+      '@typedintl/core':
         specifier: workspace:*
         version: link:../../packages/typedintl
     devDependencies:
@@ -308,12 +308,15 @@ importers:
       '@typedintl/cli':
         specifier: workspace:*
         version: link:../../packages/cli
-      typedintl:
+      '@typedintl/core':
         specifier: workspace:*
         version: link:../../packages/typedintl
 
   examples/nextjs-app-router:
     dependencies:
+      '@typedintl/core':
+        specifier: workspace:*
+        version: link:../../packages/typedintl
       next:
         specifier: ^16.4.6
         version: 16.4.6(@babel/core@7.29.13(supports-color@7.2.0))(@types/node@26.6.11)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
@@ -323,9 +326,6 @@ importers:
       react-dom:
         specifier: ^19.3.1
         version: 19.3.1(react@19.3.1)
-      typedintl:
-        specifier: workspace:*
-        version: link:../../packages/typedintl
     devDependencies:
       '@typedintl/cli':
         specifier: workspace:*
@@ -351,12 +351,12 @@ importers:
       '@typedintl-examples/api-contract':
         specifier: workspace:*
         version: link:../api-contract
+      '@typedintl/core':
+        specifier: workspace:*
+        version: link:../../packages/typedintl
       hono:
         specifier: ^4.13.23
         version: 4.13.23
-      typedintl:
-        specifier: workspace:*
-        version: link:../../packages/typedintl
       zod:
         specifier: ^4.6.7
         version: 4.6.7
@@ -376,6 +376,9 @@ importers:
       '@typedintl-examples/api-contract':
         specifier: workspace:*
         version: link:../api-contract
+      '@typedintl/core':
+        specifier: workspace:*
+        version: link:../../packages/typedintl
       react:
         specifier: ^19.3.1
         version: 19.3.1
@@ -385,9 +388,6 @@ importers:
       react-hook-form:
         specifier: ^7.92.0
         version: 7.92.0(@types/react@19.3.3)(react@19.3.1)
-      typedintl:
-        specifier: workspace:*
-        version: link:../../packages/typedintl
       zod:
         specifier: ^4.6.7
         version: 4.6.7
@@ -422,15 +422,15 @@ importers:
       '@tanstack/react-start':
         specifier: ^1.170.0
         version: 1.170.0(@types/react@19.3.3)(esbuild@0.28.2)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(rolldown@1.3.3)(supports-color@7.2.0)(vite@8.4.0(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1))
+      '@typedintl/core':
+        specifier: workspace:*
+        version: link:../../packages/typedintl
       react:
         specifier: ^19.3.1
         version: 19.3.1
       react-dom:
         specifier: ^19.3.1
         version: 19.3.1(react@19.3.1)
-      typedintl:
-        specifier: workspace:*
-        version: link:../../packages/typedintl
     devDependencies:
       '@typedintl/cli':
         specifier: workspace:*
@@ -475,12 +475,12 @@ importers:
         specifier: ^4.6.7
         version: 4.6.7
     devDependencies:
+      '@typedintl/core':
+        specifier: workspace:*
+        version: link:../typedintl
       '@typedintl/shared':
         specifier: workspace:*
         version: link:../shared
-      typedintl:
-        specifier: workspace:*
-        version: link:../typedintl
       vite:
         specifier: ^8.4.0
         version: 8.4.0(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1)

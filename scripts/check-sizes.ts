@@ -42,23 +42,23 @@ const BUDGETS: readonly SizeBudget[] = [
     maxGzipBytes: 6990,
   },
   {
-    name: "typedintl/config",
+    name: "@typedintl/core/config",
     entry: "packages/typedintl/dist/config/index.js",
     maxGzipBytes: 183,
   },
   {
-    name: "typedintl/intl",
+    name: "@typedintl/core/intl",
     entry: "packages/typedintl/dist/intl/index.js",
     // Includes `selectPlural` (~230 B): cached `Intl.PluralRules` with memoized counts.
     maxGzipBytes: 2380,
   },
   {
-    name: "typedintl/server",
+    name: "@typedintl/core/server",
     entry: "packages/typedintl/dist/server/index.js",
     maxGzipBytes: 3230,
   },
   {
-    name: "typedintl/server/hono",
+    name: "@typedintl/core/server/hono",
     entry: "packages/typedintl/dist/server/hono/index.js",
     exports: ["i18nMiddleware"],
     maxGzipBytes: 3080,
@@ -71,12 +71,12 @@ const BUDGETS: readonly SizeBudget[] = [
     maxGzipBytes: 794,
   },
   {
-    name: "typedintl/syntax/icu",
+    name: "@typedintl/core/syntax/icu",
     entry: "packages/typedintl/dist/syntax/icu/index.js",
     maxGzipBytes: 11950,
   },
   {
-    name: "typedintl/syntax/icu/runtime",
+    name: "@typedintl/core/syntax/icu/runtime",
     entry: "packages/typedintl/dist/syntax/icu/runtime/index.js",
     // Includes `registerCompiled` / `hasCompiled` (the build plugins' realm-global registry, which
     // accepts verbose IR and the packed format; the packed decoder itself tree-shakes away here),
@@ -84,8 +84,8 @@ const BUDGETS: readonly SizeBudget[] = [
     maxGzipBytes: 3510,
   },
   {
-    // The build plugins alias `typedintl/syntax/icu` here: same API, IR from the global registry.
-    name: "typedintl/syntax/icu/precompiled",
+    // The build plugins alias `@typedintl/core/syntax/icu` here: same API, IR from the global registry.
+    name: "@typedintl/core/syntax/icu/precompiled",
     entry: "packages/typedintl/dist/syntax/icu/precompiled/index.js",
     // Includes the lazy packed-format decoder (~0.9 KB with its registry code): it saves ~10-25 B
     // gzip per message.
@@ -96,13 +96,13 @@ const BUDGETS: readonly SizeBudget[] = [
     ],
   },
   {
-    name: "typedintl/syntax/i18next",
+    name: "@typedintl/core/syntax/i18next",
     entry: "packages/typedintl/dist/syntax/i18next/index.js",
     // Includes `selectPlural` with its memo.
     maxGzipBytes: 1170,
   },
   {
-    name: "typedintl/providers/react",
+    name: "@typedintl/core/providers/react",
     entry: "packages/typedintl/dist/providers/react/index.js",
     exports: [
       "createReactIntl",
@@ -122,23 +122,31 @@ const BUDGETS: readonly SizeBudget[] = [
     exports: ["defineI18n"],
     maxGzipBytes: 7520,
   },
-  { name: "typedintl/seo", entry: "packages/typedintl/dist/seo/index.js", maxGzipBytes: 3250 },
   {
-    name: "typedintl/providers/next/client",
+    name: "@typedintl/core/seo",
+    entry: "packages/typedintl/dist/seo/index.js",
+    maxGzipBytes: 3250,
+  },
+  {
+    name: "@typedintl/core/providers/next/client",
     entry: "packages/typedintl/dist/providers/next/client.js",
     maxGzipBytes: 8500,
   },
   {
-    name: "typedintl/providers/next/server",
+    name: "@typedintl/core/providers/next/server",
     entry: "packages/typedintl/dist/providers/next/server.js",
     maxGzipBytes: 8720,
   },
   {
-    name: "typedintl/providers/tanstack-start",
+    name: "@typedintl/core/providers/tanstack-start",
     entry: "packages/typedintl/dist/providers/tanstack-start/index.js",
     maxGzipBytes: 4000,
   },
-  { name: "typedintl/next", entry: "packages/typedintl/dist/next/index.js", maxGzipBytes: 3420 },
+  {
+    name: "@typedintl/core/next",
+    entry: "packages/typedintl/dist/next/index.js",
+    maxGzipBytes: 3420,
+  },
   {
     name: "typedintl/errors (1 adapter)",
     entry: "packages/typedintl/dist/errors/index.js",
@@ -213,105 +221,105 @@ const NO_RUNTIME = (): string => "–";
 
 const README_ROWS: readonly ReadmeRow[] = [
   {
-    path: "typedintl",
+    path: "@typedintl/core",
     what: (size) =>
       `\`defineI18n\` (${size("typedintl (defineI18n)")} with \`glob\`), \`createIntl\` (${size("typedintl (createIntl)")} alone), \`messagesOf\`, \`createTestIntl\`, \`msg\`, \`composeCatalogs\`, \`simpleSyntax\`, types`,
     gzip: (size) => size("typedintl (full barrel)"),
   },
   {
-    path: "typedintl/config",
+    path: "@typedintl/core/config",
     what: () => "`defineConfig` for a `typedintl.config.ts` that the app and the CLI share",
-    gzip: (size) => size("typedintl/config"),
+    gzip: (size) => size("@typedintl/core/config"),
   },
   {
-    path: "typedintl/intl",
+    path: "@typedintl/core/intl",
     what: () =>
       "Locale-bound formatters (numbers, dates, relative time, lists, collation, graphemes) and `selectPlural`",
-    gzip: (size) => size("typedintl/intl"),
+    gzip: (size) => size("@typedintl/core/intl"),
   },
   {
-    path: "typedintl/server",
+    path: "@typedintl/core/server",
     what: () =>
       "`detectLocale`, `createLocaleMiddleware`, `runWithLocale`, `Vary` and cookie helpers",
-    gzip: (size) => size("typedintl/server"),
+    gzip: (size) => size("@typedintl/core/server"),
   },
   {
-    path: "typedintl/server/hono",
+    path: "@typedintl/core/server/hono",
     what: (size) =>
       `Hono \`i18nMiddleware\` and \`problemHandler\` (${size("typedintl/server/hono (problemHandler)")} alone) for \`createProblems\` errors`,
-    gzip: (size) => size("typedintl/server/hono"),
+    gzip: (size) => size("@typedintl/core/server/hono"),
   },
   {
-    path: "typedintl/seo",
+    path: "@typedintl/core/seo",
     what: () => "`defineLocalizedRoutes`, `getSeoMetadata`, `getSitemapEntries`, `getLocaleInfo`",
-    gzip: (size) => size("typedintl/seo"),
+    gzip: (size) => size("@typedintl/core/seo"),
   },
   {
-    path: "typedintl/syntax/icu",
+    path: "@typedintl/core/syntax/icu",
     what: () => "`icuSyntax`, `createICUSyntax`, `parseICU`",
-    gzip: (size) => size("typedintl/syntax/icu"),
+    gzip: (size) => size("@typedintl/core/syntax/icu"),
   },
   {
-    path: "typedintl/syntax/icu/runtime",
+    path: "@typedintl/core/syntax/icu/runtime",
     what: () =>
       "`createICURuntimeSyntax` for messages precompiled by `typedintl compile` (no ICU parser)",
-    gzip: (size) => size("typedintl/syntax/icu/runtime"),
+    gzip: (size) => size("@typedintl/core/syntax/icu/runtime"),
   },
   {
-    path: "typedintl/syntax/icu/precompiled",
+    path: "@typedintl/core/syntax/icu/precompiled",
     what: () =>
-      "What the Vite and Next.js plugins alias `typedintl/syntax/icu` to: the same API, reading messages they precompiled (no ICU parser)",
-    gzip: (size) => size("typedintl/syntax/icu/precompiled"),
+      "What the Vite and Next.js plugins alias `@typedintl/core/syntax/icu` to: the same API, reading messages they precompiled (no ICU parser)",
+    gzip: (size) => size("@typedintl/core/syntax/icu/precompiled"),
   },
   {
-    path: "typedintl/syntax/icu/build",
+    path: "@typedintl/core/syntax/icu/build",
     what: () => "`packCompiled` and `ICU_PACKED_VERSION` for build tools (build time only)",
     gzip: NO_RUNTIME,
   },
   {
-    path: "typedintl/syntax/i18next",
+    path: "@typedintl/core/syntax/i18next",
     what: () => "`i18nextSyntax`",
-    gzip: (size) => size("typedintl/syntax/i18next"),
+    gzip: (size) => size("@typedintl/core/syntax/i18next"),
   },
   {
-    path: "typedintl/providers/react",
+    path: "@typedintl/core/providers/react",
     what: (size) =>
       `\`createReactIntl\`, \`IntlProvider\`, \`useTranslations\`, \`useLocale\`, \`T\`, \`useNow\`; \`defineI18n\` (${size("typedintl/providers/react (defineI18n)")})`,
-    gzip: (size) => size("typedintl/providers/react"),
+    gzip: (size) => size("@typedintl/core/providers/react"),
   },
   {
-    path: "typedintl/providers/next",
+    path: "@typedintl/core/providers/next",
     what: () => "`createNextIntl`, localized `Link` and navigation (server and client entries)",
     gzip: (size) =>
-      `${size("typedintl/providers/next/client")} client, ${size("typedintl/providers/next/server")} server`,
+      `${size("@typedintl/core/providers/next/client")} client, ${size("@typedintl/core/providers/next/server")} server`,
   },
   {
-    path: "typedintl/providers/tanstack-start",
+    path: "@typedintl/core/providers/tanstack-start",
     what: () =>
       "`localeMiddleware` and `localeFunctionMiddleware` for TanStack Start requests and server functions",
-    gzip: (size) => size("typedintl/providers/tanstack-start"),
+    gzip: (size) => size("@typedintl/core/providers/tanstack-start"),
   },
   {
-    path: "typedintl/next",
+    path: "@typedintl/core/next",
     what: () =>
       "`createProxy`: locale detection and redirects for a Next.js `proxy.ts` (or `middleware.ts`)",
-    gzip: (size) => size("typedintl/next"),
+    gzip: (size) => size("@typedintl/core/next"),
   },
   {
-    path: "typedintl/errors",
+    path: "@typedintl/core/errors",
     what: (size) =>
       `Error contract: \`defineErrors\` (${size("typedintl/errors (contract)")}), \`createProblems\` (${size("typedintl/errors (server)")} with the contract), \`createErrorClient\` (${size("typedintl/errors (client)")}); \`createErrorResolver\` with one wire adapter (${size("typedintl/errors (1 adapter)")})`,
     gzip: (size) =>
       `${size("typedintl/errors (contract)").replace(" KB", "")} to ${size("typedintl/errors (client)")}`,
   },
   {
-    path: "typedintl/forms",
+    path: "@typedintl/core/forms",
     what: () =>
       "Error maps and helpers for Zod, Valibot, TanStack Form, React Hook Form, Conform (core helpers)",
     gzip: (size) => size("typedintl/forms (core helpers)"),
   },
   {
-    path: "typedintl/schema/*",
+    path: "@typedintl/core/schema/*",
     what: () => "JSON Schema for error registry files (`errors-registry-1.json`), for editors",
     gzip: NO_RUNTIME,
   },

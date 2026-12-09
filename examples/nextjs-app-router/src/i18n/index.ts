@@ -1,7 +1,7 @@
+import { defineI18n, type LocaleOf } from "@typedintl/core";
+import { createNextIntl } from "@typedintl/core/providers/next";
+import { icuSyntax } from "@typedintl/core/syntax/icu";
 import NextLink from "next/link";
-import { defineI18n, type LocaleOf } from "typedintl";
-import { createNextIntl } from "typedintl/providers/next";
-import { icuSyntax } from "typedintl/syntax/icu";
 import config from "../../typedintl.config";
 import * as en from "./locales/en";
 
