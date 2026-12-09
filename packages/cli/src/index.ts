@@ -50,7 +50,11 @@ export {
   type RegistryDiff,
   type VersionBump,
 } from "./contract/diff.js";
-export { loadRegistrySource, type RegistrySourceOptions } from "./contract/source.js";
+export {
+  loadRegistrySource,
+  type RegistrySourceFormat,
+  type RegistrySourceOptions,
+} from "./contract/source.js";
 export {
   importRegistry,
   type ImportRegistryFormat,
@@ -107,6 +111,7 @@ export {
   exportCatalog,
   importCatalog,
   type ExportCatalogOptions,
+  type ImportCatalogOptions,
   type ImportCatalogResult,
   type TmsFormat,
 } from "./convert/tms.js";

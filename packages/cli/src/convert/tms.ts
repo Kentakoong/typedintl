@@ -13,7 +13,11 @@ export interface ExportCatalogOptions {
   readonly defaultLocale?: string | undefined;
   /** Target-locale catalog (nested or flat). */
   readonly messages: Record<string, unknown>;
-  /** Source-locale catalog: PO `#. source:` comments and XLIFF `<source>` (else the target text). */
+  /**
+   * Source-locale catalog: PO `#. source:` comments and XLIFF `<source>` (else the target text).
+   * Its keys missing from `messages` are exported untranslated (PO `msgstr ""`, XLIFF
+   * `<target state="needs-translation"/>`) so translators see them.
+   */
   readonly sourceMessages?: Record<string, unknown> | undefined;
   /** Output format. */
   readonly format: TmsFormat;
@@ -25,11 +29,77 @@ export interface ImportCatalogResult {
   readonly locale?: string | undefined;
   /** Imported messages (nested unless `unflatten: false`); unsafe keys are dropped. */
   readonly messages: Record<string, unknown>;
+  /** Entries left out of `messages` (dotted keys). */
+  readonly skipped: {
+    /** Empty PO `msgstr`, XLIFF units without a usable `<target>` (`new`, `needs-translation`, …). */
+    readonly untranslated: readonly string[];
+    /** PO `#, fuzzy` and XLIFF `needs-review-*` entries (kept with `includeFuzzy`). */
+    readonly fuzzy: readonly string[];
+  };
+  /** Entries filled with their source text (`sourceFallback`). */
+  readonly fromSource: readonly string[];
 }
 
-const LINE_BREAK_RE = /[\r\n]/gu;
+/** Options for {@link importCatalog}. */
+export interface ImportCatalogOptions {
+  /** `false` returns flat dotted keys instead of the original nesting. @default true */
+  readonly unflatten?: boolean | undefined;
+  /** Import PO `#, fuzzy` and XLIFF `needs-review-*` entries as translated. @default false */
+  readonly includeFuzzy?: boolean | undefined;
+  /**
+   * Fill untranslated (and skipped fuzzy) entries with their source text: XLIFF `<source>`, PO
+   * `#. source:` comment. Off by default: a source-language string would hide the missing
+   * translation from `typedintl check` and the runtime's missing-key fallback. @default false
+   */
+  readonly sourceFallback?: boolean | undefined;
+}
+
+/** Imported exchange entries before unflattening. */
+interface ParsedExchange {
+  readonly locale?: string | undefined;
+  readonly flat: Record<string, string>;
+  readonly untranslated: string[];
+  readonly fuzzy: string[];
+  readonly fromSource: string[];
+}
+
+/** One exchange entry as read from a file. */
+interface ExchangeEntry {
+  readonly id: string;
+  /** Translation; `undefined` or `""` when untranslated. */
+  readonly target: string | undefined;
+  readonly source: string | undefined;
+  readonly fuzzy: boolean;
+  /** Marked untranslated by its state (XLIFF `new`, `needs-translation`, …). */
+  readonly untranslated?: boolean | undefined;
+}
+
+/** Sort one entry into translated, fuzzy, untranslated or source-filled. */
+function addEntry(out: ParsedExchange, entry: ExchangeEntry, options: ImportCatalogOptions): void {
+  const missing = entry.untranslated === true || entry.target === undefined || entry.target === "";
+  const skippedFuzzy = entry.fuzzy && options.includeFuzzy !== true;
+  if (!missing && !skippedFuzzy && entry.target !== undefined) {
+    out.flat[entry.id] = entry.target;
+    return;
+  }
+  if (options.sourceFallback === true && entry.source !== undefined && entry.source !== "") {
+    out.flat[entry.id] = entry.source;
+    out.fromSource.push(entry.id);
+    return;
+  }
+  (missing ? out.untranslated : out.fuzzy).push(entry.id);
+}
+
 const LINE_SPLIT_RE = /\r?\n/u;
 const PO_LANG_RE = /^Language:\s*([^\n\\]+)/mu;
+const PO_SOURCE_COMMENT = "#. source: ";
+/** XLIFF 1.2 target states without a usable translation. */
+const XLIFF_UNTRANSLATED_STATES = new Set([
+  "new",
+  "needs-translation",
+  "needs-adaptation",
+  "needs-l10n",
+]);
 const KEY_ESCAPE_RE = /[\\.]/gu;
 
 /**
@@ -122,6 +192,15 @@ function unescapePo(val: string): string {
   return out;
 }
 
+/** A `#.` comment stays on one line: backslashes, tabs and line breaks are escaped as in PO strings. */
+function escapePoComment(val: string): string {
+  return val
+    .replaceAll("\\", "\\\\")
+    .replaceAll("\t", "\\t")
+    .replaceAll("\r", "\\r")
+    .replaceAll("\n", "\\n");
+}
+
 function unescapeXmlEntities(val: string): string {
   return val
     .replaceAll("&apos;", "'")
@@ -169,6 +248,8 @@ export function exportCatalog(options: ExportCatalogOptions): string {
 
   const flat = flattenForExchange(messages);
   const flatSource = sourceMessages ? flattenForExchange(sourceMessages) : undefined;
+  // Every source key (untranslated ones too), then target-only keys.
+  const keys = [...new Set([...Object.keys(flatSource ?? {}), ...Object.keys(flat)])];
 
   if (format === "po") {
     const lines: string[] = [
@@ -178,22 +259,23 @@ export function exportCatalog(options: ExportCatalogOptions): string {
       `"Language: ${escapePo(locale)}\\n"`,
       "",
     ];
-    for (const [key, value] of Object.entries(flat)) {
+    for (const key of keys) {
       const src = flatSource?.[key];
-      if (src !== undefined) {
-        lines.push(`#. source: ${src.replaceAll(LINE_BREAK_RE, " ")}`);
-      }
-      lines.push(`msgid "${escapePo(key)}"`, `msgstr "${escapePo(value)}"`, "");
+      if (src !== undefined) lines.push(`${PO_SOURCE_COMMENT}${escapePoComment(src)}`);
+      lines.push(`msgid "${escapePo(key)}"`, `msgstr "${escapePo(flat[key] ?? "")}"`, "");
     }
     return lines.join("\n");
   }
 
   // XLIFF 1.2 via fast-xml-parser XMLBuilder
-  const units = Object.entries(flat).map(([key, value]) => ({
-    "@_id": key,
-    source: flatSource?.[key] ?? value,
-    target: value,
-  }));
+  const units = keys.map((key) => {
+    const value = flat[key];
+    return {
+      "@_id": key,
+      source: flatSource?.[key] ?? value ?? "",
+      target: value ?? { "@_state": "needs-translation" },
+    };
+  });
 
   const xml: unknown = xliffBuilder.build({
     "?xml": { "@_version": "1.0", "@_encoding": "UTF-8" },
@@ -220,52 +302,86 @@ function extractPoQuoted(raw: string): string {
   return "";
 }
 
-function parsePo(content: string): { locale?: string | undefined; flat: Record<string, string> } {
-  const flat: Record<string, string> = {};
+const emptyExchange = (): ParsedExchange => ({
+  flat: {},
+  untranslated: [],
+  fuzzy: [],
+  fromSource: [],
+});
+
+/** The PO entry being read. */
+interface PoEntry {
+  field: "msgid" | "msgstr" | undefined;
+  id: string;
+  str: string;
+  source: string | undefined;
+  fuzzy: boolean;
+}
+
+const newPoEntry = (): PoEntry => ({
+  field: undefined,
+  id: "",
+  str: "",
+  source: undefined,
+  fuzzy: false,
+});
+
+/** `#, fuzzy` flags and `#. source:` comments; other comments are ignored. */
+function readPoComment(entry: PoEntry, line: string): void {
+  if (
+    line.startsWith("#,") &&
+    line
+      .slice(2)
+      .split(",")
+      .some((flag) => flag.trim() === "fuzzy")
+  ) {
+    entry.fuzzy = true;
+  } else if (line.startsWith(PO_SOURCE_COMMENT)) {
+    entry.source = unescapePo(line.slice(PO_SOURCE_COMMENT.length));
+  }
+}
+
+/** `msgid`, `msgstr` and continuation lines. */
+function readPoField(entry: PoEntry, line: string): void {
+  if (line.startsWith("msgid ")) {
+    entry.field = "msgid";
+    entry.id = extractPoQuoted(line.slice("msgid ".length));
+  } else if (line.startsWith("msgstr ")) {
+    entry.field = "msgstr";
+    entry.str = extractPoQuoted(line.slice("msgstr ".length));
+  } else if (line.startsWith('"') && entry.field !== undefined) {
+    const part = extractPoQuoted(line);
+    if (entry.field === "msgid") entry.id += part;
+    else entry.str += part;
+  }
+}
+
+function parsePo(content: string, options: ImportCatalogOptions): ParsedExchange {
+  const out = emptyExchange();
   let locale: string | undefined;
-  let currentField: "msgid" | "msgstr" | undefined;
-  let currentId = "";
-  let currentStr = "";
-  let hasEntry = false;
+  let entry = newPoEntry();
 
   const flush = (): void => {
-    if (!hasEntry) return;
-    if (currentId === "") {
-      const langMatch = PO_LANG_RE.exec(currentStr);
+    if (entry.field !== undefined && entry.id === "") {
+      const langMatch = PO_LANG_RE.exec(entry.str);
       if (langMatch?.[1] !== undefined && langMatch[1].length > 0) locale = langMatch[1].trim();
-    } else {
-      flat[currentId] = currentStr;
+    } else if (entry.field !== undefined) {
+      addEntry(out, { ...entry, target: entry.str }, options);
     }
-    currentId = "";
-    currentStr = "";
-    currentField = undefined;
-    hasEntry = false;
+    entry = newPoEntry();
   };
 
   for (const rawLine of content.split(LINE_SPLIT_RE)) {
     const line = rawLine.trim();
-    if (line.length === 0 || line.startsWith("#")) {
-      if (line.length === 0) flush();
-      continue;
-    }
-    if (line.startsWith("msgid ")) {
-      flush();
-      hasEntry = true;
-      currentField = "msgid";
-      currentId = extractPoQuoted(line.slice(6));
-    } else if (line.startsWith("msgstr ")) {
-      hasEntry = true;
-      currentField = "msgstr";
-      currentStr = extractPoQuoted(line.slice(7));
-    } else if (line.startsWith('"') && currentField !== undefined) {
-      const part = extractPoQuoted(line);
-      if (currentField === "msgid") currentId += part;
-      else currentStr += part;
-    }
+    // Comments and `msgid` start an entry: flush the previous one when it has its `msgstr`.
+    const startsEntry = line.startsWith("#") || line.startsWith("msgid ");
+    if (line.length === 0 || (startsEntry && entry.field === "msgstr")) flush();
+    if (line.startsWith("#")) readPoComment(entry, line);
+    else readPoField(entry, line);
   }
   flush();
 
-  return { locale, flat };
+  return { ...out, locale };
 }
 
 function readXmlText(val: unknown): string | undefined {
@@ -278,8 +394,11 @@ function readXmlText(val: unknown): string | undefined {
   return undefined;
 }
 
-function readXliffUnits(fileNode: Record<string, unknown>): Record<string, string> {
-  const flat: Record<string, string> = {};
+function readXliffUnits(
+  fileNode: Record<string, unknown>,
+  out: ParsedExchange,
+  options: ImportCatalogOptions,
+): void {
   const body = isObj(fileNode["body"]) ? fileNode["body"] : undefined;
   const units = isArr(body?.["trans-unit"]) ? body["trans-unit"] : [];
   for (const unit of units) {
@@ -287,59 +406,81 @@ function readXliffUnits(fileNode: Record<string, unknown>): Record<string, strin
     const rawId = unit["@_id"];
     const id = typeof rawId === "string" ? unescapeXmlEntities(rawId) : "";
     if (id.length === 0) continue;
-    flat[id] = readXmlText(unit["target"]) ?? readXmlText(unit["source"]) ?? "";
+    const target = unit["target"];
+    const state = isObj(target) && typeof target["@_state"] === "string" ? target["@_state"] : "";
+    addEntry(
+      out,
+      {
+        id,
+        target: readXmlText(target),
+        source: readXmlText(unit["source"]),
+        fuzzy: state.startsWith("needs-review"),
+        untranslated: XLIFF_UNTRANSLATED_STATES.has(state),
+      },
+      options,
+    );
   }
-  return flat;
 }
 
-function parseXliff(content: string): {
-  locale?: string | undefined;
-  flat: Record<string, string>;
-} {
+function parseXliff(content: string, options: ImportCatalogOptions): ParsedExchange {
+  const out = emptyExchange();
   const parsedDoc: unknown = xliffParser.parse(content);
-  if (!isObj(parsedDoc) || !isObj(parsedDoc["xliff"])) return { flat: {} };
+  if (!isObj(parsedDoc) || !isObj(parsedDoc["xliff"])) return out;
   const rawFile = parsedDoc["xliff"]["file"];
   const fileNode = isArr(rawFile) ? rawFile[0] : rawFile;
-  if (!isObj(fileNode)) return { flat: {} };
+  if (!isObj(fileNode)) return out;
 
   const rawLang = fileNode["@_target-language"];
   const locale =
     typeof rawLang === "string" && rawLang.length > 0 ? unescapeXmlEntities(rawLang) : undefined;
-  const flat = readXliffUnits(fileNode);
-
-  return { locale, flat };
+  readXliffUnits(fileNode, out, options);
+  return { ...out, locale };
 }
 
 /**
  * Import a JSON, Gettext PO, or XLIFF 1.2 file back into a catalog object.
  *
+ * Untranslated entries (PO `msgstr ""`; XLIFF units with no or an empty `<target>`, or state `new`,
+ * `needs-translation`, `needs-adaptation`, `needs-l10n`) and fuzzy ones (PO `#, fuzzy`, XLIFF
+ * `needs-review-*`) are left out and listed in `skipped`: an empty or source-language string would
+ * count as translated at runtime and in `typedintl check`. Opt in with `includeFuzzy` /
+ * `sourceFallback`.
+ *
  * @param content - File contents.
  * @param format - Format of `content`.
- * @param options - `unflatten: false` returns flat dotted keys instead of the original nesting.
- * @returns The locale (when the file declares one) and the messages.
+ * @param options - `unflatten: false` returns flat dotted keys; `includeFuzzy`, `sourceFallback`.
+ * @returns The locale (when the file declares one), the messages and the skipped entries.
  * @example
  * ```ts
- * const { locale, messages } = importCatalog(await readFile("fr.po", "utf8"), "po");
+ * const { locale, messages, skipped } = importCatalog(await readFile("fr.po", "utf8"), "po");
  * ```
  */
 export function importCatalog(
   content: string,
   format: TmsFormat,
-  options: { readonly unflatten?: boolean | undefined } = {},
+  options: ImportCatalogOptions = {},
 ): ImportCatalogResult {
   const unflatten = options.unflatten ?? true;
 
   if (format === "json") {
     const rawJson: unknown = JSON.parse(content);
-    return { messages: sanitizeRecord(rawJson) };
+    return {
+      messages: sanitizeRecord(rawJson),
+      skipped: { untranslated: [], fuzzy: [] },
+      fromSource: [],
+    };
   }
 
-  const parsed = format === "po" ? parsePo(content) : parseXliff(content);
+  const parsed = format === "po" ? parsePo(content, options) : parseXliff(content, options);
+  const dotted = (keys: readonly string[]): string[] =>
+    keys.map((key) => splitExchangeKey(key).join("."));
   return {
     ...(parsed.locale === undefined ? {} : { locale: parsed.locale }),
     messages: unflatten
       ? unflattenMessages(parsed.flat, splitExchangeKey)
       : sanitizeRecord(flatDottedKeys(parsed.flat)),
+    skipped: { untranslated: dotted(parsed.untranslated), fuzzy: dotted(parsed.fuzzy) },
+    fromSource: dotted(parsed.fromSource),
   };
 }
 
