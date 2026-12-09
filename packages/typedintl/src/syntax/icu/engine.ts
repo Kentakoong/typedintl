@@ -96,6 +96,8 @@ type FormatPart = Extract<IRPart, { type: "format" }>;
 type NumberPart = Extract<FormatPart, { kind: "number" }>;
 type Leaf = Exclude<IRPart, { type: "text" | "match" | "tag" }>;
 type Params = Record<string, unknown> | undefined;
+/** The number `#` stands for: a plural's (offset) count, `undefined` outside plurals. */
+type Pound = number | bigint | undefined;
 type DateStyle = NonNullable<Intl.DateTimeFormatOptions["dateStyle"]>;
 /** Both accept a number: a count, or a date's epoch milliseconds. */
 type Formatter = Intl.NumberFormat | Intl.DateTimeFormat;
@@ -151,13 +153,25 @@ const isPartList = (val: unknown): val is readonly IRPart[] => Array.isArray(val
 const isTagPart = (val: unknown): val is MessagePart => isObj(val) && val["type"] === "tag";
 
 /**
- * Plural input: numbers, bigints and canonical numeric strings (`"3"`, as servers often send counts);
- * anything else is `NaN` (missing).
+ * Plural input: numbers and canonical numeric strings (`"3"`, as servers often send counts);
+ * anything else is `NaN` (missing). Bigints take their own path ({@link evalBigPlural}).
  */
 function toPluralNumber(raw: unknown): number {
   if (typeof raw === "number") return raw;
-  if (typeof raw === "bigint") return Number(raw);
   return toFiniteNumber(raw) ?? Number.NaN;
+}
+
+const SAFE_MAX = BigInt(Number.MAX_SAFE_INTEGER);
+const MILLION = 1_000_000n;
+
+/**
+ * A number with the plural category of `value` (`Intl.PluralRules` rejects bigints). Past the safe
+ * integer range the last six digits are kept above a million: plural rules read an integer's
+ * residues mod 10, 100, 1000 and 1e6 and whether it is large, never more of it.
+ */
+function bigCategoryNumber(value: bigint): number {
+  const abs = value < 0n ? -value : value;
+  return abs <= SAFE_MAX ? Number(value) : Number((abs % MILLION) + MILLION);
 }
 
 /** Locales an adapter keeps tools for; past it they are dropped (their formatters stay in `cache`). */
@@ -256,6 +270,12 @@ function defaultNumber(env: Env, num: number): string {
   return memoGet(memo, num) ?? memoSet(memo, num, formatterFor(env, DEFAULT_NUMBER).format(num));
 }
 
+/** The locale's default number format of a bigint, exact (not memoized). */
+function bigNumber(env: Env, value: bigint): string {
+  const fmt = formatterFor(env, DEFAULT_NUMBER);
+  return fmt instanceof Intl.NumberFormat ? fmt.format(value) : String(value);
+}
+
 /** The plural category of `count` for the call's locale, memoized. */
 function pluralCategory(env: Env, ordinal: boolean, count: number): string {
   const tools = toolsOf(env);
@@ -266,6 +286,17 @@ function pluralCategory(env: Env, ordinal: boolean, count: number): string {
     ? (tools.ord ??= newFormat(env, Intl.PluralRules, ORDINAL))
     : (tools.card ??= newFormat(env, Intl.PluralRules, CARDINAL));
   return memoSet(memo, count, rules.select(count));
+}
+
+/** `{n, number…}` with a bigint: formatted exactly, unless a skeleton scales it. */
+function formatBigNumber(env: Env, part: NumberPart, value: bigint): string {
+  const fmt = formatterFor(env, part);
+  const scale = part.skeletonScale ?? 1;
+  const exact =
+    part.parsedOptions === undefined ||
+    (part.skeletonPercent === true ? scale === 100 : scale === 1);
+  if (exact && fmt instanceof Intl.NumberFormat) return fmt.format(value);
+  return fmt.format(scaleNumber(part, Number(value)));
 }
 
 /** Applies the skeleton scale (and percent adjustment) to a number before formatting. */
@@ -284,19 +315,24 @@ function toTime(value: unknown): number | undefined {
   return typeof value === "number" ? value : undefined;
 }
 
-function evalLeaf(env: Env, part: Leaf, pound: number | undefined): string {
+function evalLeaf(env: Env, part: Leaf, pound: Pound): string {
   if (part.type === "pound") {
-    return pound === undefined ? "#" : defaultNumber(env, pound);
+    if (pound === undefined) return "#";
+    return typeof pound === "bigint" ? bigNumber(env, pound) : defaultNumber(env, pound);
   }
   const { name } = part;
   const value = own(env.params, name);
   if (part.type === "var") {
     if (typeof value === "number") return defaultNumber(env, value);
     if (value instanceof Date) return formatterFor(env, DEFAULT_DATE).format(value.getTime());
+    if (typeof value === "bigint") return bigNumber(env, value);
     return primitiveStr(value) ?? `{${name}}`;
   }
   if (value == null) return `{${name}}`;
-  if (part.kind === "number") return formatterFor(env, part).format(scaleNumber(part, value));
+  if (part.kind === "number") {
+    if (typeof value === "bigint") return formatBigNumber(env, part, value);
+    return formatterFor(env, part).format(scaleNumber(part, value));
+  }
   const time = toTime(value);
   return time === undefined ? `{${name}}` : formatterFor(env, part).format(time);
 }
@@ -330,11 +366,15 @@ function branch(cases: IRMatch["cases"], key: string): readonly IRPart[] {
   return isPartList(raw) ? raw : [];
 }
 
-function evalMatch(env: Env, part: IRMatch, pound: number | undefined, out: unknown[]): void {
+function evalMatch(env: Env, part: IRMatch, pound: Pound, out: unknown[]): void {
   const { cases, kind } = part;
   const raw = own(env.params, part.name);
   if (kind === "select") {
     evalParts(env, branch(cases, primitiveStr(raw) ?? ""), pound, out);
+    return;
+  }
+  if (typeof raw === "bigint") {
+    evalBigPlural(env, part, raw, out);
     return;
   }
   const count = toPluralNumber(raw);
@@ -350,10 +390,21 @@ function evalMatch(env: Env, part: IRMatch, pound: number | undefined, out: unkn
   evalParts(env, list, adjusted, out);
 }
 
+/** A plural or selectordinal of a bigint count: `=n` and `#` stay exact. */
+function evalBigPlural(env: Env, part: IRMatch, count: bigint, out: unknown[]): void {
+  const { cases, kind } = part;
+  const adjusted = count - BigInt(part.offset ?? 0);
+  const exact = own(cases, `=${count}`);
+  const list = isPartList(exact)
+    ? exact
+    : branch(cases, pluralCategory(env, kind === "selectordinal", bigCategoryNumber(adjusted)));
+  evalParts(env, list, adjusted, out);
+}
+
 function evalTag(
   env: Env,
   part: Extract<IRPart, { type: "tag" }>,
-  pound: number | undefined,
+  pound: Pound,
   out: unknown[],
 ): void {
   const children: unknown[] = [];
@@ -367,12 +418,7 @@ function evalTag(
   else for (const child of children) emitValue(out, child);
 }
 
-function evalParts(
-  env: Env,
-  parts: readonly IRPart[],
-  pound: number | undefined,
-  out: unknown[],
-): void {
+function evalParts(env: Env, parts: readonly IRPart[], pound: Pound, out: unknown[]): void {
   for (const part of parts) {
     if (part.type === "text") emitText(out, part.value);
     else if (part.type === "match") evalMatch(env, part, pound, out);
