@@ -356,8 +356,9 @@ describe("typedintl/providers/next", () => {
         'en:Home:About:<a href="/"></a>',
         'fr:Accueil:À propos:<a href="/fr"></a>',
       ]);
-      // Only 1 load per request (4 requests total, not 8 despite 2 getTranslations calls per request)
-      expect(load).toHaveBeenCalledTimes(4);
+      // One load per chain locale per request despite 2 getTranslations calls: en requests load
+      // en, fr requests load fr and its (lazy) fallback en.
+      expect(load).toHaveBeenCalledTimes(6);
 
       vi.doUnmock("react");
       vi.resetModules();

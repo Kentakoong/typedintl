@@ -449,7 +449,8 @@ export interface CreateIntlOptions<
    */
   readonly syntax?: TSyntax | undefined;
   /**
-   * Fetches locale catalogs and namespaces on demand.
+   * Fetches locale catalogs and namespaces on demand. Loading a locale (or a namespace) also loads
+   * it for the lazy locales of its fallback chain, so fallbacks never miss an unloaded catalog.
    *
    * @default undefined
    */
@@ -836,8 +837,8 @@ export interface IntlInstance<
    */
   readonly getLocale: () => TLocale;
   /**
-   * Switch the active locale, loading its catalog first when needed. A newer call wins over a
-   * slower older one.
+   * Switch the active locale, first loading the catalogs its fallback chain needs (the locale, its
+   * BCP 47 parents and `fallbackLocale`, when lazy). A newer call wins over a slower older one.
    *
    * @param locale - Target locale.
    * @returns Resolves once the locale is active (or superseded).
@@ -847,7 +848,7 @@ export interface IntlInstance<
    */
   setLocale(locale: TLocale): Promise<void>;
   /**
-   * Load a locale catalog without activating it.
+   * Load a locale catalog, and the lazy catalogs of its fallback chain, without activating it.
    *
    * @param locale - Locale to load.
    * @returns Resolves when loaded. Concurrent calls share one request.
@@ -855,7 +856,8 @@ export interface IntlInstance<
    */
   preloadLocale(locale: TLocale): Promise<void>;
   /**
-   * Load a namespace (dotted path, e.g. `"checkout.cart"`) and merge it into the catalog.
+   * Load a namespace (dotted path, e.g. `"checkout.cart"`) and merge it into the catalog. The
+   * locales of the fallback chain that do not hold the namespace yet load it too.
    *
    * @param namespace - Namespace passed to `load` and used as the merge path.
    * @param locale - Locale to load into.

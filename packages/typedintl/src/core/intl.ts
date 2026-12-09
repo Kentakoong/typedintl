@@ -352,20 +352,46 @@ const createChainResolver = (
   };
 };
 
-const createNamespaceLoader = <TLocale extends string>(
-  load: CatalogLoader<TLocale> | undefined,
-  locales: Readonly<Record<string, unknown>>,
-  catalogs: Map<string, Catalog>,
-  notify: () => void,
-): ((locale: TLocale, namespace?: string) => Promise<void>) => {
+/** Lazy loading of base catalogs and namespaces, for a locale and its whole fallback chain. */
+interface Loader {
+  /**
+   * Loads `namespace` (the base catalog when empty) of `locale` and of every locale of its fallback
+   * chain that does not hold it yet, in parallel. Requests are deduplicated.
+   */
+  readonly loadChain: (locale: string, namespace?: string) => Promise<void>;
+  /** `true` when the base catalog of every locale in `locale`'s chain is in memory. */
+  readonly chainReady: (locale: string) => boolean;
+}
+
+interface LoaderDeps {
+  readonly load: CatalogLoader | undefined;
+  readonly locales: Readonly<Record<string, unknown>>;
+  readonly catalogs: Map<string, Catalog>;
+  readonly chainFor: (locale: string) => readonly string[];
+  readonly notify: () => void;
+}
+
+const settleAll = (requests: readonly Promise<void>[]): Promise<void> => {
+  const [only] = requests;
+  return requests.length === 1 && only !== undefined
+    ? only
+    : Promise.all(requests).then(() => undefined);
+};
+
+const createLoader = ({ load, locales, catalogs, chainFor, notify }: LoaderDeps): Loader => {
   const inflight = new Map<string, Promise<void>>();
-  return (locale, namespace = "") => {
-    if (!load || (namespace.length === 0 && own(locales, locale) !== undefined)) return RESOLVED;
+  /** Locales given as `undefined` in `locales` whose base catalog has loaded. */
+  const loadedBase = new Set<string>();
+  const baseReady = (locale: string): boolean =>
+    own(locales, locale) !== undefined || loadedBase.has(locale);
+
+  const loadOne = (loader: CatalogLoader, locale: string, namespace: string): Promise<void> => {
     const requestKey = `${locale}\0${namespace}`;
     const pending = inflight.get(requestKey);
     if (pending !== undefined) return pending;
     const request = (async () => {
-      const data = unwrapModuleDefault(await load(locale, namespace || undefined));
+      const data = unwrapModuleDefault(await loader(locale, namespace || undefined));
+      if (namespace.length === 0) loadedBase.add(locale);
       if (isObj(data)) {
         const path = namespace.length > 0 ? namespace.split(".") : [];
         catalogs.set(locale, mergeAtPath(catalogs.get(locale), path, 0, data));
@@ -378,13 +404,30 @@ const createNamespaceLoader = <TLocale extends string>(
     inflight.set(requestKey, request);
     return request;
   };
+
+  return {
+    loadChain: (locale, namespace = "") => {
+      if (!load) return RESOLVED;
+      const requests: Promise<void>[] = [];
+      for (const candidate of chainFor(locale)) {
+        // The requested locale's namespace always loads (once); a fallback's only when it lacks it.
+        const wanted =
+          namespace.length === 0
+            ? !baseReady(candidate)
+            : candidate === locale || !isObj(getVal(catalogs.get(candidate), namespace));
+        if (wanted) requests.push(loadOne(load, candidate, namespace));
+      }
+      return requests.length === 0 ? RESOLVED : settleAll(requests);
+    },
+    chainReady: (locale) => !load || chainFor(locale).every((candidate) => baseReady(candidate)),
+  };
 };
 
 /** State shared by an instance and its locale-pinned views. */
 interface ViewDeps<TLocale extends string> {
   readonly engine: Omit<EngineDeps, "getLocale">;
   readonly setLocale: (locale: TLocale) => Promise<void>;
-  readonly loadNamespaceInto: (locale: TLocale, namespace?: string) => Promise<void>;
+  readonly loadChain: (locale: string, namespace?: string) => Promise<void>;
   readonly getSnapshot: () => number;
   readonly subscribe: (listener: (locale: TLocale) => void) => () => void;
   readonly pinned: Map<string, IntlInstance<unknown, TLocale, string>>;
@@ -411,8 +454,8 @@ function createView<TLocale extends string>(
     t: createT<string>(engine, ""),
     getLocale,
     setLocale: deps.setLocale,
-    preloadLocale: (locale) => deps.loadNamespaceInto(locale),
-    loadNamespace: (namespace, locale = getLocale()) => deps.loadNamespaceInto(locale, namespace),
+    preloadLocale: (locale) => deps.loadChain(locale),
+    loadNamespace: (namespace, locale = getLocale()) => deps.loadChain(locale, namespace),
     has: (key, locale = getLocale()) =>
       chainFor(locale).some(
         (candidate) => engine.findIn(candidate, key, undefined, isStr) !== undefined,
@@ -483,8 +526,14 @@ export function createIntl<
   };
 
   let switchSeq = 0;
-  const loadNamespaceInto = createNamespaceLoader<TLocale>(load, locales, catalogs, notify);
   const chainFor = createChainResolver(locales, fallbackLocale, defaultLocale);
+  const { loadChain, chainReady } = createLoader({
+    load,
+    locales,
+    catalogs,
+    chainFor,
+    notify,
+  });
 
   const setLocale = (locale: TLocale): Promise<void> => {
     if (!isKnown(locale) || (!load && !catalogs.has(locale))) {
@@ -497,17 +546,17 @@ export function createIntl<
         notify();
       }
     };
-    if (!load || locales[locale] !== undefined) {
+    if (chainReady(locale)) {
       activate();
       return RESOLVED;
     }
-    return loadNamespaceInto(locale).then(activate);
+    return loadChain(locale).then(activate);
   };
 
   const shared: ViewDeps<TLocale> = {
     engine: { catalogs, syntax, chainFor, onMissing, missing },
     setLocale,
-    loadNamespaceInto,
+    loadChain,
     getSnapshot: () => snapshot,
     subscribe: (listener) => {
       listeners.add(listener);
