@@ -287,7 +287,8 @@ const README_ROWS: readonly ReadmeRow[] = [
   },
   {
     path: "typedintl/providers/tanstack-start",
-    what: () => "`localeMiddleware` for TanStack Start request middleware",
+    what: () =>
+      "`localeMiddleware` and `localeFunctionMiddleware` for TanStack Start requests and server functions",
     gzip: (size) => size("typedintl/providers/tanstack-start"),
   },
   {

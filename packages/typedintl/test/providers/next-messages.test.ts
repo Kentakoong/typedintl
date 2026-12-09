@@ -47,3 +47,31 @@ describe("next getMessages() with precompiled ICU catalogs", () => {
     expect(html).toBe("<p>Salut Ada, only-in-payload</p>");
   });
 });
+
+describe("next server catalog cache", () => {
+  it("loads a lazy locale's whole fallback chain (BCP 47 parent and default)", async () => {
+    const catalogs = {
+      en: { home: { title: "Hello", tagline: "Fast", footer: "Bye" } },
+      de: { home: { title: "Hallo", tagline: "Schnell" } },
+      "de-AT": { home: { title: "Servus" } },
+    };
+    const loaded: string[] = [];
+    const server = ServerNext.createNextIntl({
+      defaultLocale: "en" as const,
+      locales: {
+        en: undefined as typeof catalogs.en | undefined,
+        de: undefined as typeof catalogs.de | undefined,
+        "de-AT": undefined as (typeof catalogs)["de-AT"] | undefined,
+      },
+      load: (locale: "en" | "de" | "de-AT") => {
+        loaded.push(locale);
+        return Promise.resolve(catalogs[locale]);
+      },
+    });
+    const t = await server.getTranslations({ locale: "de-AT", namespace: "home" });
+    expect([t("title"), t("tagline"), t("footer")]).toEqual(["Servus", "Schnell", "Bye"]);
+    await server.getTranslations({ locale: "de", namespace: "home" });
+    // Each lazy locale is loaded once per process, shared by every chain that needs it.
+    expect(loaded.toSorted()).toEqual(["de", "de-AT", "en"]);
+  });
+});

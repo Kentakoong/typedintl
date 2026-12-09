@@ -30,7 +30,7 @@ typedintl export --format <json|po|xliff> --in <file> [--source <file>] [--local
 typedintl import --format <json|po|xliff> --in <file> [--out <file>] [--flat] [--include-fuzzy] [--source-fallback]
 typedintl gen errors --lang <ts|json|go|py> --registry <file> [--out <file>] [--public] [--check]
 typedintl contract pull [--from <path|https URL|git+https URL>] [--from-format <auto|typedintl|mirai-v3>] [--gen <ts|json|go|py>:<file>]
-typedintl contract check [--against <path|URL>] [--from-format <auto|typedintl|mirai-v3>] [--format <pretty|json|github>]
+typedintl contract check [--against <path|URL>] [--from-format <auto|typedintl|mirai-v3>] [--format <pretty|json|github>] [--path-prefix <dir>]
 typedintl contract diff <old> <new> [--require-bump] [--format <pretty|json|github>]
 typedintl import-registry --from <mirai-v3|typedintl> <file> [--out <file>]
 ```

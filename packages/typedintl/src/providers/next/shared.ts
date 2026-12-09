@@ -243,8 +243,13 @@ const unwrapCatalog = (raw: unknown): Record<string, unknown> | undefined => {
   return isObj(data) ? data : undefined;
 };
 
+/** Whether `locale` is configured without a catalog, to be loaded through `config.load`. */
+export const isLazyLocale = (config: ErasedNextIntlConfig, locale: string): boolean =>
+  config.load !== undefined && Object.hasOwn(config.locales, locale) && !config.locales[locale];
+
 /**
- * Each configured locale's `locales` map with its whole catalog in place, loading a lazy one through
+ * Each configured locale's `locales` map with its whole fallback chain in place (the locale, its
+ * BCP 47 parents, `fallbackLocale`, `defaultLocale`), loading each lazy locale through
  * `config.load` once per process: catalogs are immutable, so requests share them and only the
  * locale-pinned instances are per request. A failed load is retried by the next call.
  *
@@ -254,21 +259,42 @@ const unwrapCatalog = (raw: unknown): Record<string, unknown> | undefined => {
 export function createCatalogCache(
   config: ErasedNextIntlConfig,
 ): (locale: string) => Promise<Readonly<Record<string, object | undefined>>> {
-  // Bounded: callers pass configured locales only.
-  const cache = new Map<string, Promise<Readonly<Record<string, object | undefined>>>>();
-  return (locale) => {
-    let pending = cache.get(locale);
+  const { load, locales, fallbackLocale, defaultLocale } = config;
+  // Bounded: callers pass configured locales only (and chains hold configured locales).
+  const loaded = new Map<string, Promise<object | undefined>>();
+  const maps = new Map<string, Promise<Readonly<Record<string, object | undefined>>>>();
+  const loadOne = (locale: string): Promise<object | undefined> => {
+    let pending = loaded.get(locale);
     if (pending === undefined) {
-      const { load, locales } = config;
+      pending = Promise.resolve(load?.(locale)).then(unwrapCatalog);
+      loaded.set(locale, pending);
+      pending.catch(() => loaded.delete(locale));
+    }
+    return pending;
+  };
+  const lazyChain = (locale: string): string[] => {
+    const chain = [locale];
+    for (let at = locale.lastIndexOf("-"); at > 0; at = locale.lastIndexOf("-", at - 1)) {
+      chain.push(locale.slice(0, at));
+    }
+    if (fallbackLocale !== undefined) chain.push(fallbackLocale);
+    chain.push(defaultLocale);
+    return [...new Set(chain)].filter((candidate) => isLazyLocale(config, candidate));
+  };
+  return (locale) => {
+    let pending = maps.get(locale);
+    if (pending === undefined) {
+      const lazy = load === undefined ? [] : lazyChain(locale);
       pending =
-        load === undefined || locales[locale] !== undefined
+        lazy.length === 0
           ? Promise.resolve(locales)
-          : Promise.resolve(load(locale)).then((raw) => ({
-              ...locales,
-              [locale]: unwrapCatalog(raw),
-            }));
-      cache.set(locale, pending);
-      pending.catch(() => cache.delete(locale));
+          : Promise.all(lazy.map((name) => loadOne(name))).then((catalogs) => {
+              const map: Record<string, object | undefined> = { ...locales };
+              for (const [index, name] of lazy.entries()) map[name] = catalogs[index];
+              return map;
+            });
+      maps.set(locale, pending);
+      pending.catch(() => maps.delete(locale));
     }
     return pending;
   };
@@ -293,10 +319,6 @@ function pickNamespaces(
   }
   return picked;
 }
-
-/** Whether `locale` is configured without a catalog, to be loaded through `config.load`. */
-export const isLazyLocale = (config: ErasedNextIntlConfig, locale: string): boolean =>
-  config.load !== undefined && Object.hasOwn(config.locales, locale) && !config.locales[locale];
 
 /**
  * `getMessages` for both entries.
