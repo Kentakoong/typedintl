@@ -37,14 +37,14 @@ function ruleDescriptions(): [string, string][] {
     ([, id, text]): [string, string] => [id ?? "", String(JSON.parse(text ?? '""'))],
   );
 
-  // The CheckRuleId union is the source of truth; RULE_DESCRIPTIONS is typed to cover all of it.
+  // CHECK_RULE_IDS (CheckRuleId) is the source of truth; RULE_DESCRIPTIONS is typed to cover it.
   const types = readFileSync(resolve(ROOT, "packages/cli/src/types.ts"), "utf8");
-  const union = /export type CheckRuleId =([^;]+);/u.exec(types)?.[1] ?? "";
+  const union = /export const CHECK_RULE_IDS = \[([^\]]+)\]/u.exec(types)?.[1] ?? "";
   const ids = [...union.matchAll(/"([a-z][a-z-]*)"/gu)].map(([, id]) => id);
   const described = entries.map(([id]) => id);
   if (ids.length === 0 || ids.toSorted(byText).join() !== described.toSorted(byText).join()) {
     fail(
-      `could not read the same rules from CheckRuleId (${ids.join(", ")}) and RULE_DESCRIPTIONS ` +
+      `could not read the same rules from CHECK_RULE_IDS (${ids.join(", ")}) and RULE_DESCRIPTIONS ` +
         `(${described.join(", ")}): update the parser in scripts/check-docs.ts`,
     );
   }
