@@ -289,9 +289,10 @@ export interface NextIntlInstance<
   /** The request locale (server) or the client instance's locale (client). */
   readonly getLocale: () => Promise<TLocale>;
   /**
-   * The request locale's (or `locale`'s) messages for `<IntlProvider messages>`: the whole catalog,
-   * or only `namespaces`, so client components can render a lazily loaded locale on the server
-   * without bundling every locale into the client.
+   * Server: the request locale's (or `locale`'s) messages for `<IntlProvider messages>`: the whole
+   * catalog, or only `namespaces`, so client components can render a lazily loaded locale on the
+   * server without bundling every locale into the client. An empty catalog for a locale bundled in
+   * `locales`. Client: rejects (a server API).
    *
    * @example
    * ```tsx
@@ -305,7 +306,9 @@ export interface NextIntlInstance<
   }) => Promise<ClientMessages<TLocale>>;
   /**
    * Server: pin the locale for the current request (throws outside an RSC request or a
-   * conflicting `runWithLocale()` scope). Client: switch the client instance's locale.
+   * conflicting `runWithLocale()` scope). Client: switch the client instance's locale in the
+   * browser; a no-op during server rendering, where the instance is shared between requests (use
+   * `<IntlProvider locale>`).
    */
   readonly setRequestLocale: (locale: TLocale) => void;
   /** Client: `<IntlProvider>` bound to the client instance. Server: a passthrough `Fragment`. */

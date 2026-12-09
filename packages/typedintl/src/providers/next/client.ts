@@ -13,7 +13,6 @@ import { IntlContext, IntlProvider, useLocale, useTranslations } from "../react/
 import { reportRejection, retypeAtBoundary, type ErasedIntl } from "../react/internal.js";
 import {
   createErrorClients,
-  createGetMessages,
   createGetTranslations,
   errorBindingOf,
   isLazyLocale,
@@ -408,7 +407,7 @@ function createBoundProvider<TCatalog, TLocale extends string, TSyntaxId extends
     ) {
       warnedLocales.add(locale);
       console.warn(
-        `[typedintl] <IntlProvider locale="${locale}"> renders on the server without the lazily loaded "${locale}" catalog, so client components fall back to "${config.defaultLocale}". Pass messages={await getMessages()} from a Server Component.`,
+        `[typedintl] <IntlProvider locale="${locale}"> rendered on the server without its lazy catalog; pass messages={await getMessages()}`,
       );
     }
     return createElement(
@@ -428,7 +427,7 @@ const createSetRequestLocale =
     if (typeof window === "undefined") {
       if (typeof process !== "undefined" && process.env.NODE_ENV !== "production") {
         console.warn(
-          "[typedintl] setRequestLocale() in a client module does nothing during server rendering; pass the locale to <IntlProvider locale> instead.",
+          "[typedintl] setRequestLocale() in a client module is a no-op on the server; use <IntlProvider locale>",
         );
       }
       return;
@@ -490,13 +489,6 @@ function createFromConfig<
     createLocaleIntl,
   });
 
-  const getMessages = createGetMessages(config, (requested) => {
-    const locale =
-      requested !== undefined && requested.length > 0 ? requested : clientIntl.getLocale();
-    if (!Object.hasOwn(config.locales, locale)) throwUnsupportedLocale(locale, config.locales);
-    return Promise.resolve(locale);
-  });
-
   return {
     ...nav,
     ...createErrorClients(binding, intlFor, (bound) => useNextErrorClient(bound, erasedClientIntl)),
@@ -504,7 +496,11 @@ function createFromConfig<
       createGetTranslations(intlFor),
     ),
     getLocale: () => Promise.resolve(clientIntl.getLocale()),
-    getMessages: retypeAtBoundary<NextIntlInstance<TCatalog, TLocale>["getMessages"]>(getMessages),
+    // Hands messages from the server to the client: no use in a client module.
+    getMessages: () =>
+      Promise.reject(
+        new Error("[typedintl] getMessages is a server API; call it in a Server Component"),
+      ),
     setRequestLocale: createSetRequestLocale(clientIntl),
     IntlProvider: createBoundProvider(config, clientIntl),
     useTranslations,

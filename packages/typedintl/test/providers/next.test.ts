@@ -590,10 +590,7 @@ describe("typedintl/providers/next", () => {
       expect(enHtml).toBe("<h1>Home</h1>");
       expect(load).not.toHaveBeenCalled();
       expect(await client.getLocale()).toBe("en");
-      expect(await client.getMessages({ locale: "fr", namespaces: ["nav"] })).toEqual({
-        locale: "fr",
-        catalog: { nav: fr.nav },
-      });
+      await expect(client.getMessages()).rejects.toThrow("getMessages is a server API");
     });
 
     it("warns once in development when a lazy locale renders on the server without messages", () => {
@@ -609,7 +606,9 @@ describe("typedintl/providers/next", () => {
       expect(render()).toBe("<h1>Home</h1>");
       render();
       expect(warn).toHaveBeenCalledTimes(1);
-      expect(warn.mock.calls[0]?.[0]).toContain('<IntlProvider locale="fr"> renders on the server');
+      expect(warn.mock.calls[0]?.[0]).toContain(
+        '<IntlProvider locale="fr"> rendered on the server',
+      );
       warn.mockRestore();
     });
 
@@ -626,7 +625,7 @@ describe("typedintl/providers/next", () => {
       // ...request B, rendered after it in the same process, must still be English.
       const html = renderToString(createElement(client.Link, { href: "/about" }));
       expect(html).toBe('<a href="/about"></a>');
-      expect(warn.mock.calls[0]?.[0]).toContain("does nothing during server rendering");
+      expect(warn.mock.calls[0]?.[0]).toContain("is a no-op on the server");
       warn.mockRestore();
     });
 
