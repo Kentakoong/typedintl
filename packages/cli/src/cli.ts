@@ -23,8 +23,8 @@ const HELP_TEXT = `typedintl v${TYPEDINTL_CLI_VERSION}
 Usage:
   typedintl check [options]
   typedintl compile [--out <file>] [--check] [options]
-  typedintl migrate --from <i18next|next-intl|json> [--to <icu|ts>] [options]
-  typedintl export --format <json|po|xliff> --in <file> [--locale <loc>] [--out <file>]
+  typedintl migrate --from <i18next|next-intl|json> (--out <dir> | --in-place | --dry-run) [options]
+  typedintl export --format <json|po|xliff> --in <file> [--source <file>] [--locale <loc>] [--out <file>]
   typedintl import --format <json|po|xliff> --in <file> [--out <file>] [--flat]
   typedintl gen errors --lang <ts|json|go|py> --registry <file> [--out <file>] [--public]
   typedintl contract pull [--from <path|https URL|git+https URL>] [--gen <ts|json|go|py>:<file>]
@@ -77,22 +77,33 @@ Example:
   typedintl compile --check
 `;
 
-const MIGRATE_HELP = `Usage: typedintl migrate --from <i18next|next-intl|json> [options]
+const MIGRATE_HELP = `Usage: typedintl migrate --from <i18next|next-intl|json> (--out <dir> | --in-place | --dry-run) [options]
 
-Convert catalogs to ICU message syntax (and optionally TypeScript modules).
+Convert catalogs to ICU message syntax (and optionally TypeScript modules). Pass --out to write a
+copy, or --in-place to write next to the inputs (with --to icu that OVERWRITES the input JSON).
+
+i18next: {{var}} becomes {var}; key_one/key_other become {count, plural, ...} under "key";
+key_ordinal_* becomes {count, selectordinal, ...}; key_male/key_female next to "key" become
+{context, select, ...}; literal ', {, } and # are escaped. Every result is checked with the ICU
+parser; $t() nesting and anything lossy is reported as a warning.
 
 Options:
       --from <source>       Source format: i18next | next-intl | json (required)
-      --to <target>         Output: icu | ts
-      --in <path>           Input .json file or directory (default: catalog discovery)
-      --out <dir>           Output directory (default: rewrite in place)
+      --to <target>         Output: icu | ts (default: ts for json, else icu)
+      --in <path>           Input .json file or directory (default: locales/**/*.json)
+      --out <dir>           Output directory; paths below the input directory are kept
+                            (locales/en/common.json -> <dir>/en/common.json)
+      --in-place            Write next to the inputs instead (--to icu rewrites them)
       --default-locale <l>  Default locale (default: config defaultLocale, else en)
       --dry-run             Print planned changes without writing files
       --cwd <dir>           Project root (default: current directory)
   -h, --help                Print this help
 
+Locales for --to ts come from the {lng} directory (locales/{lng}/{ns}.json) or the file name
+(locales/{lng}.json). Two inputs that map to the same output file are an error.
+
 Example:
-  typedintl migrate --from i18next --to icu --in locales --dry-run
+  typedintl migrate --from i18next --to icu --in locales --out locales-icu --dry-run
 `;
 
 const EXPORT_HELP = `Usage: typedintl export --in <file> [options]
@@ -415,6 +426,18 @@ async function runCompile(ctx: CommandContext): Promise<number> {
   return 0;
 }
 
+/** `migrate` writes only where asked: `--out <dir>`, `--in-place`, or nothing with `--dry-run`. */
+function migrateOutputError(values: {
+  readonly out?: string | undefined;
+  readonly "in-place": boolean;
+  readonly "dry-run": boolean;
+}): string | undefined {
+  const hasOut = values.out !== undefined && values.out.length > 0;
+  if (hasOut && values["in-place"]) return "Pass either --out <dir> or --in-place, not both.";
+  if (hasOut || values["in-place"] || values["dry-run"]) return undefined;
+  return "Pass --out <dir> to write migrated catalogs to a directory, or --in-place to write them next to the inputs (--to icu overwrites them). Add --dry-run to preview.";
+}
+
 async function runMigrate(ctx: CommandContext): Promise<number> {
   const { values } = withArgsErrors("migrate", () =>
     parseArgs({
@@ -427,6 +450,7 @@ async function runMigrate(ctx: CommandContext): Promise<number> {
         cwd: { type: "string" },
         "default-locale": { type: "string" },
         "dry-run": { type: "boolean", default: false },
+        "in-place": { type: "boolean", default: false },
       },
       allowPositionals: true,
     }),
@@ -438,6 +462,8 @@ async function runMigrate(ctx: CommandContext): Promise<number> {
   if (values.to !== undefined && !isMigrateTarget(values.to)) {
     return ctx.fail('Invalid --to. Expected: "icu" | "ts".');
   }
+  const outputError = migrateOutputError(values);
+  if (outputError !== undefined) return ctx.fail(outputError);
 
   const sources = ctx.getProvider(values.cwd);
   const defaultLocale = values["default-locale"] ?? (await loadConfig(sources)).defaultLocale;
