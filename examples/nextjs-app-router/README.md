@@ -6,11 +6,13 @@ A small shop on Next.js 16 (App Router) with type-safe i18n. Guide: [Integrating
 
 - `[locale]` segment, `generateStaticParams`, `setRequestLocale`: pages stay statically rendered.
 - `defineI18n` + `createNextIntl(i18n, { prefixMode, pathnames, navigation })`, shared by Server and Client Components (one `src/i18n/index.ts`, as small as the Vite example's).
-- `src/proxy.ts` (`middleware.ts` before Next 16) is `createProxy(i18n, { routes })`: locale detection (cookie, `Accept-Language`), redirects to the canonical localized URL, rewrites of localized pathnames (`/de/kasse` to `/de/checkout`), `Vary` header, locale cookie.
+- `src/proxy.ts` (`middleware.ts` before Next 16) is `createProxy(i18n, { routes })`: rewrites of localized pathnames (`/de/kasse` to `/de/checkout`), the locale a URL names remembered in the locale cookie, and for URLs without a locale, detection (cookie, `Accept-Language`), a redirect to the localized URL and a `Vary` header.
+- German is loaded on demand (`load: { de: () => import("./locales/de") }`), so the client bundle carries only English. The layout passes `messages={await getMessages({ namespaces: [...] })}` to the client `IntlProvider`: Client Components render German on the server and hydrate without loading the catalog chunk.
 - `typedintl.config.ts` shared by the app (`defineI18n({ config })`), the CLI and `withTypedintl`.
 - `withTypedintl(config, { root: import.meta.dirname })` from `@typedintl/cli/next` in `next.config.ts`: ICU catalogs are precompiled at build time with webpack and Turbopack, and `typedintl/syntax/icu` resolves to its parser-free build, so the client bundle has no ICU parser (`pnpm build` builds with both bundlers and runs `scripts/assert-no-icu-parser.mjs`).
 - Typed routes (`pathnames`) and the localized `Link`, `useLocalizedPathname` for a locale switcher.
 - `getSeoMetadata` in `generateMetadata`: canonical, `hreflang` and `x-default`, OpenGraph locales.
+- `src/app/sitemap.ts` returns `getSitemapEntries(...)` as `MetadataRoute.Sitemap`: `/sitemap.xml` with `hreflang` alternates.
 - ICU plurals and rich text in Server and Client Components, a route handler with `runWithLocale`.
 - Catalogs: `src/i18n/locales/<locale>/<namespace>.ts`. TypeScript with `as const` types keys and ICU parameters; one file per namespace (`common` shared, `home`, `checkout`, `product` per feature); `de` is checked with `LocaleShape<typeof en>`; `checkout.payment.card.errors.expired` shows nesting.
 
@@ -20,6 +22,7 @@ A small shop on Next.js 16 (App Router) with type-safe i18n. Guide: [Integrating
 src/proxy.ts
 src/i18n/{index.ts,locales/<locale>/{index,<namespace>}.ts}
 src/app/[locale]/{layout,providers,page}.tsx, checkout/, products/[id]/
+src/app/sitemap.ts
 src/app/api/greet/route.ts
 src/components/{inbox,locale-switcher,checkout-form}.tsx
 typedintl.config.ts
@@ -47,4 +50,4 @@ Checks (also run in CI): `pnpm check` (typecheck and `typedintl check`) and `pnp
 
 ## What to copy
 
-`src/i18n/` (structure, `defineI18n` and `createNextIntl` calls), `src/proxy.ts` (three lines), `src/app/[locale]/layout.tsx` and `providers.tsx`, and the `generateMetadata` pattern. Replace `NEXT_PUBLIC_SITE_ORIGIN` with your origin.
+`src/i18n/` (structure, `defineI18n` and `createNextIntl` calls), `src/proxy.ts` (three lines), `src/app/[locale]/layout.tsx` and `providers.tsx`, the `generateMetadata` pattern and `src/app/sitemap.ts`. Replace `NEXT_PUBLIC_SITE_ORIGIN` with your origin.

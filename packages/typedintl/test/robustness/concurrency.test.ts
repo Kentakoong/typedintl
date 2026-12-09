@@ -220,7 +220,8 @@ describe("locale isolation under 1,000+ interleaved requests", () => {
       expect(result.current).toBe(locale);
       // oxlint-disable-next-line no-await-in-loop -- reading bodies in order keeps failures readable
       expect(await result.response.text()).toBe(`[${locale}] Hello ${id}`);
-      expect(result.response.headers.get("Vary")).toBe("Accept-Language, Cookie");
+      // The path names the locale: the response does not vary on request headers.
+      expect(result.response.headers.get("Vary")).toBeNull();
     }
   });
 });

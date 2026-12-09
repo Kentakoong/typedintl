@@ -1,5 +1,5 @@
 import { own, primitiveStr } from "@typedintl/shared";
-import type { LeafPaths, LookupPath, SyntaxAdapter } from "typedintl";
+import type { FormatContext, LeafPaths, LookupPath, SyntaxAdapter } from "typedintl";
 import { selectPlural } from "../../intl/plural.js";
 
 type Trim<S extends string> = S extends ` ${infer R}`
@@ -8,39 +8,74 @@ type Trim<S extends string> = S extends ` ${infer R}`
     ? Trim<L>
     : S;
 
-type ExtractI18nextPlaceholders<S extends string> = string extends S
-  ? never
-  : S extends `${string}{{${infer K}}}${infer Rest}`
-    ? | (Trim<K> extends "" | `${string}{{${string}` ? never : Trim<K>)
-      | ExtractI18nextPlaceholders<Rest>
-    : never;
+/** Every `{{…}}` placeholder body of `S`, untrimmed (`" price, currency "`). */
+type RawPlaceholders<S extends string> = S extends `${string}{{${infer K}}}${infer Rest}`
+  ? (K extends `${string}{{${string}` ? never : K) | RawPlaceholders<Rest>
+  : never;
 
-/** Params of an i18next message: every `{{name}}` placeholder as `string | number`. */
+/** Param name of a placeholder body: the text before a `,` format, trimmed. */
+type PlaceholderName<K extends string> = Trim<K extends `${infer N},${string}` ? N : K>;
+
+/** Param value of a placeholder body: dates for a `datetime` format, else strings and numbers. */
+type PlaceholderValue<K extends string> = K extends `${string},${infer F}`
+  ? Trim<F> extends `datetime${string}`
+    ? Date | number | string
+    : string | number
+  : string | number;
+
+/**
+ * Params of an i18next message: every `{{name}}` placeholder as `string | number`. A formatted
+ * placeholder is named by the text before its comma (`{{price, currency(EUR)}}` needs `price`); a
+ * `datetime` one also takes a `Date`.
+ */
 export type ParseI18nextParams<S extends string> = string extends S
   ? { readonly [key: string]: unknown }
-  : [ExtractI18nextPlaceholders<S>] extends [never]
+  : [PlaceholderName<RawPlaceholders<S>>] extends [""]
     ? // oxlint-disable-next-line typescript/no-generated-empty-object-type -- Empty parameter map requires keyof = never for HasRequiredParams.
       Record<never, never>
-    : { readonly [K in ExtractI18nextPlaceholders<S>]: string | number };
+    : {
+        readonly [
+          K in RawPlaceholders<S> as PlaceholderName<K> extends "" ? never : PlaceholderName<K>
+        ]: PlaceholderValue<K>;
+      };
 
 type PluralSuffix = "zero" | "one" | "two" | "few" | "many" | "other";
 
 type PluralBase<P> = P extends `${infer Base}_${PluralSuffix}` ? Base : never;
+type OrdinalBase<P> = P extends `${infer Base}_ordinal_${PluralSuffix}` ? Base : never;
 
 type Prettify<T> = { [K in keyof T]: T[K] };
 
+/** `ordinal`: required for an ordinal-only group, optional when the base has cardinal forms too. */
+type OrdinalParam<B extends string, Leaves> = [B] extends [OrdinalBase<Leaves>]
+  ? `${B}_other` extends Leaves
+    ? { readonly ordinal?: boolean }
+    : { readonly ordinal: true }
+  : unknown;
+
 /**
- * Plural base keys (`item` for `item_one` / `item_other`) that are not catalog leaves themselves,
- * mapped to `count: number` plus the merged params of every plural variant.
+ * Plural base keys (`item` for `item_one` / `item_other`, `place` for `place_ordinal_one` /
+ * `place_ordinal_other`) that are not catalog leaves themselves, mapped to `count: number` (plus
+ * `ordinal: true` for ordinal groups) and the merged params of every plural variant.
  */
 export type I18nextPluralKeys<TCatalog> = {
-  readonly [B in Exclude<PluralBase<LeafPaths<TCatalog>>, LeafPaths<TCatalog>>]: Prettify<
-    { readonly count: number } & Omit<
-      ParseI18nextParams<
-        LookupPath<TCatalog, Extract<LeafPaths<TCatalog>, `${B}_${PluralSuffix}`>> & string
-      >,
-      "count"
+  readonly [
+    B in Exclude<
+      PluralBase<LeafPaths<TCatalog>> | OrdinalBase<LeafPaths<TCatalog>>,
+      LeafPaths<TCatalog>
     >
+  ]: Prettify<
+    { readonly count: number } & OrdinalParam<B, LeafPaths<TCatalog>> &
+      Omit<
+        ParseI18nextParams<
+          LookupPath<
+            TCatalog,
+            Extract<LeafPaths<TCatalog>, `${B}_${PluralSuffix}` | `${B}_ordinal_${PluralSuffix}`>
+          > &
+            string
+        >,
+        "count" | "ordinal"
+      >
   >;
 };
 
@@ -54,13 +89,75 @@ declare module "typedintl" {
 }
 
 const I18NEXT_RE = /\{\{([^{}]+)\}\}/gu;
+/** `name(options)` of a placeholder format: `currency(EUR)`, `number(minimumFractionDigits: 2)`. */
+const FORMAT_RE = /^(\w+)\s*(?:\((.*)\))?$/su;
+const MAX_FORMATTERS = 256;
+
+type Formatter = Intl.NumberFormat | Intl.DateTimeFormat;
+
+/** `key: value; key: value` options, numbers and booleans converted; a bare value is `currency`. */
+function parseOptions(raw: string | undefined): Record<string, unknown> {
+  const options: Record<string, unknown> = {};
+  for (const entry of raw?.split(";") ?? []) {
+    const colon = entry.indexOf(":");
+    const key = colon === -1 ? "currency" : entry.slice(0, colon).trim();
+    const text = entry.slice(colon + 1).trim();
+    if (key.length === 0 || text.length === 0 || key === "__proto__") continue;
+    const num = Number(text);
+    if (text === "true" || text === "false") options[key] = text === "true";
+    else options[key] = Number.isNaN(num) ? text : num;
+  }
+  return options;
+}
+
+/** The `Intl` formatter of a placeholder format, or `undefined` for an unknown one. */
+function createFormatter(
+  format: string,
+  locale: string,
+  timeZone: string | undefined,
+): Formatter | undefined {
+  const [, name, args] = FORMAT_RE.exec(format) ?? [];
+  const options = parseOptions(args);
+  if (name === "number") return new Intl.NumberFormat(locale, options);
+  // Without a currency code there is nothing to format with: the value stays as it is.
+  if (name === "currency") {
+    return typeof options["currency"] === "string"
+      ? new Intl.NumberFormat(locale, { ...options, style: "currency" })
+      : undefined;
+  }
+  if (name === "datetime") {
+    return new Intl.DateTimeFormat(
+      locale,
+      timeZone === undefined ? options : { timeZone, ...options },
+    );
+  }
+  return undefined;
+}
+
+/** Epoch milliseconds of a date value, or `undefined`. */
+function toTime(value: unknown): number | undefined {
+  if (value instanceof Date) return value.getTime();
+  if (typeof value === "string") return new Date(value).getTime();
+  return typeof value === "number" ? value : undefined;
+}
 
 /**
- * Create an i18next-compatible syntax adapter: `{{var}}` interpolation and
- * `_zero`/`_one`/`_two`/`_few`/`_many`/`_other` plural keys selected by a numeric `count` param.
+ * Create an i18next-compatible syntax adapter: `{{var}}` interpolation, `{{var, format}}`
+ * formatting and `_zero`/`_one`/`_two`/`_few`/`_many`/`_other` plural keys selected by a numeric
+ * `count` param (`_ordinal_<category>` keys with `ordinal: true`).
+ *
+ * Formats (i18next's built-in names): `number` and `number(minimumFractionDigits: 2)`,
+ * `currency(EUR)` or `currency(currency: EUR)`, `datetime` and `datetime(dateStyle: short)` (in
+ * the instance's `timeZone`), all through `Intl` in the message's locale. A format this adapter
+ * does not know (`relativetime`, `list`, custom formatters), a `currency` without a code, and a
+ * value of the wrong type leave the value unformatted.
+ *
+ * Not supported: context keys (`friend_male` with `context`), nesting (`$t(key)`),
+ * `formatParams` options, the unescaped `{{- var}}` prefix and custom interpolation prefixes.
  *
  * @returns A `SyntaxAdapter<"i18next">`.
- * @throws Never; `format` leaves unknown placeholders verbatim.
+ * @throws Never; `format` leaves unknown placeholders verbatim. Invalid format options (an
+ * unknown currency code) throw from `format`, which `createIntl` reports as a format error.
  * @example
  * ```ts
  * const intl = createIntl({
@@ -72,23 +169,53 @@ const I18NEXT_RE = /\{\{([^{}]+)\}\}/gu;
  * ```
  */
 export function i18nextSyntax(): SyntaxAdapter<"i18next"> {
+  const formatters = new Map<string, Formatter | undefined>();
+  const formatValue = (
+    value: unknown,
+    format: string,
+    locale: string,
+    context: FormatContext | undefined,
+  ): string | undefined => {
+    const id = `${locale}\0${context?.timeZone ?? ""}\0${format}`;
+    let formatter = formatters.get(id);
+    if (formatter === undefined && !formatters.has(id)) {
+      formatter = createFormatter(format, locale, context?.timeZone);
+      if (formatters.size >= MAX_FORMATTERS) formatters.clear();
+      formatters.set(id, formatter);
+    }
+    if (formatter instanceof Intl.DateTimeFormat) {
+      const time = toTime(value);
+      return time === undefined || Number.isNaN(time) ? undefined : formatter.format(time);
+    }
+    return formatter !== undefined && (typeof value === "number" || typeof value === "bigint")
+      ? formatter.format(value)
+      : undefined;
+  };
   return {
     id: "i18next",
     resolveKey(key, locale, params, has) {
       const n = own(params, "count");
-      if (typeof n === "number") {
-        if (n === 0 && has(`${key}_zero`)) return `${key}_zero`;
-        const c = `${key}_${selectPlural(locale, n)}`;
-        if (has(c)) return c;
-        if (has(`${key}_other`)) return `${key}_other`;
+      if (typeof n !== "number") return undefined;
+      if (own(params, "ordinal") === true) {
+        const ordinal = `${key}_ordinal_${selectPlural(locale, n, "ordinal")}`;
+        if (has(ordinal)) return ordinal;
+        return has(`${key}_ordinal_other`) ? `${key}_ordinal_other` : undefined;
       }
-      return undefined;
+      if (n === 0 && has(`${key}_zero`)) return `${key}_zero`;
+      const c = `${key}_${selectPlural(locale, n)}`;
+      if (has(c)) return c;
+      return has(`${key}_other`) ? `${key}_other` : undefined;
     },
-    format(template, params) {
+    format(template, params, locale, context) {
       if (!params) return template;
-      return template.replaceAll(I18NEXT_RE, (m, k: string) => {
-        const text = primitiveStr(own(params, k.trim()));
-        return text ?? m;
+      return template.replaceAll(I18NEXT_RE, (m, body: string) => {
+        const comma = body.indexOf(",");
+        const value = own(params, (comma === -1 ? body : body.slice(0, comma)).trim());
+        const formatted =
+          comma === -1
+            ? undefined
+            : formatValue(value, body.slice(comma + 1).trim(), locale, context);
+        return formatted ?? primitiveStr(value) ?? m;
       });
     },
   };

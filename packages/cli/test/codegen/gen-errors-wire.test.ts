@@ -884,4 +884,76 @@ func main() {
     const go: unknown = JSON.parse(run("go", ["run", "."], goDir));
     expect(go).toEqual([ts[0]?.body, ts[2]?.body, ts[3]?.body, ts[4]?.body]);
   }, 180_000);
+
+  it("render instance as a valid URN and give registered 5xx a request id, like createProblems", async () => {
+    // A scoped contract name and a request id with spaces, slashes, colons, % and non-ASCII.
+    const registry = JSON.stringify({ ...JSON.parse(FIXTURE), name: "@acme/codegen-api" });
+    const hostileId = "req 1/ä:%!'()*~";
+    const expectedInstance =
+      "urn:typedintl:%40acme%2Fcodegen-api:request:req%201%2F%C3%A4%3A%25!'()*~";
+    const goDir = await goModule(
+      registry,
+      `package main
+
+import (
+	"encoding/json"
+	"os"
+
+	e "wiretest/apierrors"
+)
+
+func main() {
+	_, _, hostile := e.RenderProblem(e.NewAuthEmailTaken(e.AuthEmailTakenParams{Email: "a@b.c"}), ${JSON.stringify(hostileId)}, e.WriteOptions{})
+	logged := ""
+	opts := e.WriteOptions{OnInternal: func(_ error, id string) { logged = id }}
+	_, _, down := e.RenderProblem(e.NewBillingProviderDown(), "", opts)
+	_ = json.NewEncoder(os.Stdout).Encode([]any{json.RawMessage(hostile), json.RawMessage(down), logged})
+}
+`,
+    );
+    const pyDir = await pyModule(
+      registry,
+      `import json
+import apierrors as e
+_, _, hostile = e.problem_response(e.auth_email_taken(email="a@b.c"), request_id=${JSON.stringify(hostileId)})
+logged = []
+_, _, down = e.problem_response(e.billing_provider_down(), on_internal=lambda _c, rid: logged.append(rid))
+print(json.dumps([hostile, down, logged[0]]))
+`,
+    );
+    const json = toRegistryJson(JSON.parse(registry));
+    if (!isErrorRegistry(json)) throw new TypeError("invalid registry");
+    let logged = "";
+    const problems = createProblems(json, {
+      onInternal: (_cause, id) => {
+        logged = id;
+      },
+    });
+    const loose: LooseProblems = problems;
+    const tsHostile = createProblems(json, { requestId: () => hostileId }).toBody(
+      loose.problem("auth.email_taken", { email: "a@b.c" }),
+    ).body;
+    const tsDown = problems.toBody(loose.problem("billing.provider_down")).body;
+    for (const output of [run("go", ["run", "."], goDir), run("python3", ["main.py"], pyDir)]) {
+      const rendered: unknown = JSON.parse(output);
+      if (!Array.isArray(rendered)) throw new TypeError(output);
+      const items: readonly unknown[] = rendered;
+      const [hostile, down, id] = items;
+      expect(hostile).toEqual(tsHostile);
+      expect(hostile).toMatchObject({ instance: expectedInstance, requestId: hostileId });
+      // Generated ids differ per run: same shape, instance built from the id onInternal got.
+      expect(id).toMatch(/^req_[0-9a-f]{12}$/u);
+      expect(down).toEqual({
+        ...tsDown,
+        requestId: id,
+        instance: `urn:typedintl:%40acme%2Fcodegen-api:request:${String(id)}`,
+      });
+    }
+    expect(tsDown).toMatchObject({
+      status: 503,
+      requestId: logged,
+      instance: `urn:typedintl:%40acme%2Fcodegen-api:request:${logged}`,
+    });
+    expect(logged).toMatch(/^req_/u);
+  }, 180_000);
 });

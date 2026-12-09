@@ -48,7 +48,67 @@ const PARAM_TYPES = new Set([
 ]);
 const ORIGINS = new Set(["server", "client", "both"]);
 
+/** Known keys at each level of the format (`additionalProperties: false` in the JSON Schema). */
+const REGISTRY_KEYS: ReadonlySet<string> = new Set([
+  "$schema",
+  "name",
+  "version",
+  "typeBase",
+  "surfaces",
+  "domains",
+  "enums",
+  "codes",
+  "retired",
+  "extensions",
+]);
+const DOMAIN_KEYS: ReadonlySet<string> = new Set(["id", "owner", "description"]);
+const CODE_KEYS: ReadonlySet<string> = new Set([
+  "origin",
+  "status",
+  "surface",
+  "retryable",
+  "safeDetails",
+  "params",
+  "since",
+  "title",
+  "description",
+  "visibility",
+  "deprecated",
+]);
+const DEPRECATED_KEYS: ReadonlySet<string> = new Set(["since", "replacedBy", "reason"]);
+const RETIRED_KEYS: ReadonlySet<string> = new Set(["code", "since", "reason"]);
+const PARAM_BASE_KEYS = ["type", "optional", "description"];
+/** Keys of a param definition, by type (`enum`, `of` and `fields` only where they apply). */
+const paramKeys = (type: string): ReadonlySet<string> =>
+  new Set([
+    ...PARAM_BASE_KEYS,
+    ...(type === "enum" ? ["enum"] : []),
+    ...(type === "list" ? ["of"] : []),
+    ...(type === "object" ? ["fields"] : []),
+  ]);
+
 type Report = (path: string, message: string) => void;
+
+const join = (path: string, key: string): string => (path === "" ? key : `${path}.${key}`);
+
+/** Reports every own key of `value` outside `known`. */
+function checkKeys(path: string, value: object, known: ReadonlySet<string>, report: Report): void {
+  for (const key of Object.keys(value)) {
+    if (!known.has(key)) report(join(path, key), `unknown field "${key}"`);
+  }
+}
+
+/** Reports `value[key]` when it is set but not a string. */
+function checkString(
+  path: string,
+  value: Record<string, unknown>,
+  key: string,
+  report: Report,
+): void {
+  if (value[key] !== undefined && typeof value[key] !== "string") {
+    report(join(path, key), "must be a string");
+  }
+}
 
 interface CodeContext {
   readonly codes: Readonly<Record<string, unknown>>;
@@ -68,6 +128,11 @@ function collectDomains(raw: unknown, report: Report): Set<string> {
   }
   raw.forEach((entry: unknown, index) => {
     const id = isObj(entry) ? entry["id"] : entry;
+    if (isObj(entry)) {
+      checkKeys(`domains.${index}`, entry, DOMAIN_KEYS, report);
+      checkString(`domains.${index}`, entry, "owner", report);
+      checkString(`domains.${index}`, entry, "description", report);
+    }
     if (typeof id !== "string" || !SEGMENT_RE.test(id)) {
       report(`domains.${index}`, "domain id must match ^[a-z][a-z0-9_]*$");
     } else if (RESERVED_SEGMENTS.includes(id)) {
@@ -88,7 +153,12 @@ function collectStrings(raw: unknown, path: string, report: Report): Set<string>
     report(path, "must be an array of non-empty strings");
     return new Set();
   }
-  return new Set<string>(raw.filter((item) => typeof item === "string"));
+  const values = new Set<string>();
+  for (const item of raw.filter((entry) => typeof entry === "string")) {
+    if (values.has(item)) report(path, `duplicate value "${item}"`);
+    values.add(item);
+  }
+  return values;
 }
 
 function collectEnums(raw: unknown, report: Report): Set<string> {
@@ -132,9 +202,18 @@ function collectRetired(raw: unknown, report: Report): Set<string> {
     return codes;
   }
   raw.forEach((entry: unknown, index) => {
-    const code = isObj(entry) ? entry["code"] : undefined;
-    if (typeof code === "string") codes.add(code);
-    else report(`retired.${index}`, "must be an object with a string `code`");
+    const path = `retired.${index}`;
+    if (!isObj(entry) || typeof entry["code"] !== "string") {
+      report(path, "must be an object with a string `code`");
+      return;
+    }
+    const { code } = entry;
+    checkKeys(path, entry, RETIRED_KEYS, report);
+    checkString(path, entry, "since", report);
+    checkString(path, entry, "reason", report);
+    if (!CODE_RE.test(code)) report(`${path}.code`, `"${code}" is not a valid code`);
+    else if (codes.has(code)) report(`${path}.code`, `"${code}" is retired twice`);
+    codes.add(code);
   });
   return codes;
 }
@@ -147,6 +226,9 @@ function checkParam(path: string, def: unknown, ctx: CodeContext, inList: boolea
     return;
   }
   const { type, optional } = def;
+  checkKeys(path, def, paramKeys(type), report);
+  checkString(path, def, "description", report);
+  // Builders from `p` carry an `optional()` method; JSON registries a boolean.
   if (optional !== undefined && typeof optional !== "boolean" && typeof optional !== "function") {
     report(`${path}.optional`, "must be a boolean");
   }
@@ -262,20 +344,53 @@ function checkFlags(path: string, def: Record<string, unknown>, ctx: CodeContext
   }
 }
 
+/**
+ * `deprecated` is a `{ since, replacedBy, reason }` object; `replacedBy` names another code of
+ * the registry, and a public code is never replaced by an internal one.
+ */
+function checkDeprecated(code: string, def: Record<string, unknown>, ctx: CodeContext): void {
+  const path = `codes.${code}.deprecated`;
+  const { deprecated } = def;
+  if (deprecated === undefined) return;
+  if (!isObj(deprecated)) {
+    ctx.report(path, "must be an object { since?, replacedBy?, reason? }");
+    return;
+  }
+  checkKeys(path, deprecated, DEPRECATED_KEYS, ctx.report);
+  for (const key of DEPRECATED_KEYS) checkString(path, deprecated, key, ctx.report);
+  const { replacedBy } = deprecated;
+  if (typeof replacedBy !== "string") return;
+  const target = Object.hasOwn(ctx.codes, replacedBy) ? ctx.codes[replacedBy] : undefined;
+  if (replacedBy === code) {
+    ctx.report(`${path}.replacedBy`, "a code cannot replace itself");
+  } else if (ctx.retired.has(replacedBy)) {
+    ctx.report(`${path}.replacedBy`, `"${replacedBy}" is retired`);
+  } else if (target === undefined) {
+    ctx.report(`${path}.replacedBy`, `"${replacedBy}" is not a code of this registry`);
+  } else if (
+    def["visibility"] !== "internal" &&
+    isObj(target) &&
+    target["visibility"] === "internal"
+  ) {
+    ctx.report(
+      `${path}.replacedBy`,
+      `"${replacedBy}" is internal; a public code cannot be replaced by an internal one`,
+    );
+  }
+}
+
 function checkCodeDef(code: string, def: unknown, ctx: CodeContext): void {
   const path = `codes.${code}`;
   if (!isObj(def)) {
     ctx.report(path, "must be an object");
     return;
   }
+  checkKeys(path, def, CODE_KEYS, ctx.report);
+  for (const key of ["since", "title", "description"]) checkString(path, def, key, ctx.report);
   checkStatus(path, def, ctx);
   checkFlags(path, def, ctx);
   checkParams(`${path}.params`, def["params"], ctx);
-  const deprecated = def["deprecated"];
-  const replacedBy = isObj(deprecated) ? deprecated["replacedBy"] : undefined;
-  if (typeof replacedBy === "string" && !Object.hasOwn(ctx.codes, replacedBy)) {
-    ctx.report(`${path}.deprecated.replacedBy`, `"${replacedBy}" is not a code of this registry`);
-  }
+  checkDeprecated(code, def, ctx);
   const params = def["params"];
   if (Object.hasOwn(TRANSPORT_CODES, code) && isObj(params) && Object.keys(params).length > 0) {
     ctx.report(`${path}.params`, "transport codes cannot declare params");
@@ -283,6 +398,11 @@ function checkCodeDef(code: string, def: unknown, ctx: CodeContext): void {
 }
 
 function checkHeader(input: Record<string, unknown>, report: Report): void {
+  checkKeys("", input, REGISTRY_KEYS, report);
+  checkString("", input, "$schema", report);
+  if (input["extensions"] !== undefined && !isObj(input["extensions"])) {
+    report("extensions", "must be an object");
+  }
   const { name, version, typeBase } = input;
   if (typeof name !== "string" || !NAME_RE.test(name)) {
     report("name", "must match ^[A-Za-z0-9@][A-Za-z0-9@._/-]*$, e.g. example-api or @acme/api");
@@ -296,10 +416,12 @@ function checkHeader(input: Record<string, unknown>, report: Report): void {
 }
 
 /**
- * Validate a registry against the `typedintl/errors-registry@1` rules: shape, code naming
- * (2 to 4 segments, declared domain first, reserved sections), the no-prefix rule, retired reuse,
- * param types and enum references. `defineErrors` runs it in development; the CLI runs it on JSON
- * registries.
+ * Validate a registry against the `typedintl/errors-registry@1` rules: shape (unknown fields are
+ * rejected at every level, as the JSON Schema's `additionalProperties: false`), code naming
+ * (2 to 4 segments, declared domain first, reserved sections), the no-prefix rule, retired codes
+ * (valid, unique, never reused), deprecations (`replacedBy` names another non-retired code, never
+ * an internal one for a public code), param types and enum references. `defineErrors` runs it in
+ * development; the CLI runs it on JSON registries.
  *
  * @param input - A registry object (untrusted JSON is fine).
  * @returns Every issue found; empty when the registry is valid.
@@ -345,7 +467,16 @@ export function validateRegistry(input: unknown): readonly RegistryIssue[] {
  * @param input - A registry object.
  */
 export function assertValidRegistry(input: unknown): void {
-  const issues = validateRegistry(input);
+  throwIfInvalid(input, validateRegistry(input));
+}
+
+/**
+ * Throw a `TypeError` listing `issues` (of the registry `input`) unless there are none.
+ *
+ * @param input - The registry the issues belong to (its `name` heads the message).
+ * @param issues - Issues found.
+ */
+export function throwIfInvalid(input: unknown, issues: readonly RegistryIssue[]): void {
   if (issues.length === 0) return;
   const name = isObj(input) && typeof input["name"] === "string" ? input["name"] : "registry";
   const lines = issues.map((issue) => `  - ${issue.path}: ${issue.message}`);

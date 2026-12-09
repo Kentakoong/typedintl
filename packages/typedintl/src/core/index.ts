@@ -32,6 +32,7 @@ export type {
   CatalogValue,
   CreateIntlOptions,
   ExactParamsArgs,
+  FormatContext,
   InferSyntaxParams,
   IntlInstance,
   KeyParams,

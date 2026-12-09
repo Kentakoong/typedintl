@@ -92,6 +92,12 @@ export interface IntlProviderProps<
    * server's request time to keep relative dates hydration-safe.
    */
   readonly now?: Date | number | undefined;
+  /**
+   * IANA time zone of dates formatted in messages (ICU `{d, date}`, i18next `datetime`), over
+   * the instance's `timeZone`. Pass the same zone on the server and in the browser so dates
+   * hydrate without a mismatch.
+   */
+  readonly timeZone?: string | undefined;
   /** The subtree that can use the translation hooks. */
   readonly children?: ReactNode;
 }
@@ -144,10 +150,11 @@ const useIntlContext = (): IntlContextValue => {
 const isThenable = (value: unknown): value is PromiseLike<unknown> =>
   (isObj(value) || isFn(value)) && isFn(Reflect.get(value, "then"));
 
-function getReactUse(): ((promise: PromiseLike<unknown>) => unknown) | undefined {
-  if (!("use" in React)) return undefined;
-  const candidate: unknown = React.use;
-  return isFn(candidate) ? candidate : undefined;
+/** React 19 `use(promise)`; React 18 has none, and a promise could not suspend there. */
+function use(promise: PromiseLike<unknown>): unknown {
+  const candidate: unknown = "use" in React ? React.use : undefined;
+  if (!isFn(candidate)) throw new Error("[typedintl] useTranslations(promise) needs React 19");
+  return candidate(promise);
 }
 
 const toDate = (value: Date | number | undefined): Date =>
@@ -155,6 +162,15 @@ const toDate = (value: Date | number | undefined): Date =>
 
 /** Same well-known symbol as `core/intl.ts`: returns the instance's sibling pinned to a locale. */
 const PIN_LOCALE = Symbol.for("typedintl.pinLocale");
+
+/** Same well-known symbol as `core/intl.ts`: returns the instance's sibling in a time zone. */
+const WITH_TIME_ZONE = Symbol.for("typedintl.withTimeZone");
+
+/** `intl`'s sibling instance formatting dates in `timeZone`, or `intl` itself. */
+const withTimeZone = (intl: ErasedIntl, timeZone: string | undefined): ErasedIntl => {
+  const zone: unknown = timeZone === undefined ? undefined : Reflect.get(intl, WITH_TIME_ZONE);
+  return isFn(zone) ? retypeAtBoundary<ErasedIntl>(zone(timeZone)) : intl;
+};
 
 /** `intl`'s sibling instance fixed to `locale` (sharing its catalogs), or `undefined`. */
 const pinLocale = (intl: object, locale: string): ErasedIntl | undefined => {
@@ -184,7 +200,7 @@ export function IntlProvider<
   TLocale extends string = string,
   TSyntaxId extends string = "simple",
 >(props: IntlProviderProps<TCatalog, TLocale, TSyntaxId>): ReactNode {
-  const { intl, locale, now, children } = props;
+  const { intl, locale, now, timeZone, children } = props;
   const erased = retypeAtBoundary<ErasedIntl>(intl);
   const active = useSyncExternalStore(intl.subscribe, intl.getLocale, intl.getLocale);
   const wanted = locale !== undefined && locale.length > 0 ? locale : undefined;
@@ -202,10 +218,9 @@ export function IntlProvider<
     }
   }, [intl, wanted]);
   // Stable value: consumers re-render only when the instance or `now` actually changes.
-  const value = useMemo(
-    (): IntlContextValue => ({ intl: pinned ?? erased, now }),
-    [pinned, erased, now],
-  );
+  // Views are cached by the instance, so this is stable across renders.
+  const provided = withTimeZone(pinned ?? erased, timeZone);
+  const value = useMemo((): IntlContextValue => ({ intl: provided, now }), [provided, now]);
   return createElement(IntlContext.Provider, { value }, children);
 }
 
@@ -291,11 +306,10 @@ export function useTranslations(
   const { intl } = useIntlContext();
   // Bumps on every change visible to t(): locale switch or namespace loaded.
   const snapshot = useSyncExternalStore(intl.subscribe, intl.getSnapshot, intl.getSnapshot);
-  const reactUse = getReactUse();
-  if (isThenable(pending) && reactUse) reactUse(pending);
+  if (isThenable(pending)) use(pending);
   let namespace: string | undefined;
   if (isThenable(namespaceOrPromise)) {
-    const resolved = reactUse?.(namespaceOrPromise);
+    const resolved = use(namespaceOrPromise);
     if (typeof resolved === "string") namespace = resolved;
   } else {
     namespace = namespaceOrPromise;

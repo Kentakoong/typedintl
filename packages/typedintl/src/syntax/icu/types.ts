@@ -6,7 +6,7 @@ type TrimLeft<S extends string> = S extends `${WS}${infer R}` ? TrimLeft<R> : S;
 type TrimRight<S extends string> = S extends `${infer L}${WS}` ? TrimRight<L> : S;
 type Trim<S extends string> = TrimLeft<TrimRight<S>>;
 
-type QuoteTrigger = "{" | "}" | "<";
+type QuoteTrigger = "{" | "}" | "<" | ">";
 
 /**
  * Param key emitted when a message exceeds the type-level parser's limits. The key is required, so

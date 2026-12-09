@@ -1,7 +1,8 @@
 # Dependabot version updates. Security updates are separate (repository settings).
 #
 # Every entry waits 7 days after a release before proposing it (cooldown), the same
-# supply-chain margin the lockfile policy uses. Groups are matched in order: a dependency
+# supply-chain margin as `minimumReleaseAge: 10080` in pnpm-workspace.yaml, which pnpm
+# enforces when it resolves versions and verifies the lockfile. Groups are matched in order: a dependency
 # goes to the first group that matches it.
 version: 2
 updates:

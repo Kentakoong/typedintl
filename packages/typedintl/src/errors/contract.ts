@@ -1,6 +1,7 @@
 import { isObj } from "@typedintl/shared";
 import { TRANSPORT_CODES, TRANSPORT_DOMAINS, type TransportCodes } from "./registry/transport.js";
 import type {
+  CodeDef,
   CodesRecord,
   DomainDef,
   EnumsRecord,
@@ -8,25 +9,39 @@ import type {
   RegistryInput,
   RetiredCode,
 } from "./registry/types.js";
-import { assertValidRegistry, DEFAULT_SURFACES } from "./registry/validate.js";
+import {
+  DEFAULT_SURFACES,
+  throwIfInvalid,
+  validateRegistry,
+  type RegistryIssue,
+} from "./registry/validate.js";
 
 type Flatten<TType> = { [TKey in keyof TType]: TType[TKey] };
 // oxlint-disable-next-line typescript/no-generated-empty-object-type -- Neutral element of the code/enum intersections below.
 type Empty = Record<never, never>;
 
+type OmitKeys<TType, TKey> = {
+  [TProp in keyof TType as TProp extends TKey ? never : TProp]: TType[TProp];
+};
+type FieldOf<TRegistry, TField extends "codes" | "enums"> = TRegistry extends {
+  readonly [TProp in TField]: infer TValue;
+}
+  ? TValue
+  : Empty;
+
+/**
+ * Codes or enums of the `extends` parents; the first parent defining a name wins, as at runtime
+ * (parents that define it differently are reported by the development-time validation).
+ */
 type ExtendsField<TExtends, TField extends "codes" | "enums"> = TExtends extends readonly [
   infer THead,
   ...infer Rest,
 ]
-  ? (THead extends { readonly [TProp in TField]: infer TValue } ? TValue : Empty) &
-      ExtendsField<Rest, TField>
+  ? FieldOf<THead, TField> & OmitKeys<ExtendsField<Rest, TField>, keyof FieldOf<THead, TField>>
   : Empty;
 
 type ExtendsOf<TRegistry> = TRegistry extends { readonly extends: infer TExtends } ? TExtends : [];
 type OwnEnums<TRegistry> = TRegistry extends { readonly enums: infer TExtends } ? TExtends : Empty;
-type OmitKeys<TType, TKey> = {
-  [TProp in keyof TType as TProp extends TKey ? never : TProp]: TType[TProp];
-};
 
 /** Codes of `defineErrors(TRegistry)`: own codes, then `extends` codes, then transport codes. */
 export type MergedCodes<TRegistry extends RegistryInput> = Flatten<
@@ -124,8 +139,17 @@ type ObjectParams<TDef> = TDef extends { readonly params: infer TParams }
     }[keyof TParams & string]
   : never;
 
-/** Type-level definition issues of code `TKey`: status, surface, top-level objects. */
+/** Fields of `TDef` the format does not know (`additionalProperties: false`), e.g. `retriable`. */
+type UnknownFieldIssue<TKey extends string, TDef> =
+  Exclude<keyof TDef, keyof CodeDef> extends infer TName extends string
+    ? TName extends unknown
+      ? `[typedintl] code "${TKey}": unknown field "${TName}"`
+      : never
+    : never;
+
+/** Type-level definition issues of code `TKey`: status, surface, top-level objects, unknown fields. */
 type DefIssue<TKey extends string, TDef, TSurface extends string> =
+  | UnknownFieldIssue<TKey, TDef>
   | (TDef extends { readonly status: number }
       ? never
       : TDef extends { readonly origin: "client" }
@@ -187,16 +211,67 @@ function mergeDomains(lists: readonly (readonly (string | DomainDef)[])[]): Doma
   return [...byId.values()];
 }
 
-function unique(values: readonly string[]): string[] {
+function unique<TValue>(values: readonly TValue[]): TValue[] {
   return [...new Set(values)];
 }
 
-/** Builds the merged runtime registry: own definitions win over `extends`, which win over transport codes. */
+/** JSON of a definition with sorted keys; functions (the `optional()` builders) are dropped. */
+function shapeOf(value: unknown): string {
+  return JSON.stringify(value, (_key, entry: unknown) =>
+    isObj(entry)
+      ? Object.fromEntries(
+          Object.entries(entry).toSorted(([left], [right]) => (left < right ? -1 : 1)),
+        )
+      : entry,
+  );
+}
+
+/** Enum values compare as a set. */
+const enumShape = (values: unknown): string =>
+  shapeOf(Array.isArray(values) ? values.map(String).toSorted() : values);
+
+/**
+ * Codes and enums two `extends` parents define differently (the merge would silently keep one).
+ * Own codes and enums override parents on purpose and are not compared.
+ *
+ * @param input - The `defineErrors` input.
+ * @returns One issue per conflicting code or enum, at the later parent.
+ */
+export function extendsIssues(input: RegistryInput): RegistryIssue[] {
+  const issues: RegistryIssue[] = [];
+  const seen = {
+    codes: new Map<string, [number, string]>(),
+    enums: new Map<string, [number, string]>(),
+  };
+  (input.extends ?? []).forEach((parent, index) => {
+    for (const field of ["codes", "enums"] as const) {
+      const entries: Record<string, unknown> = isObj(parent[field]) ? parent[field] : {};
+      for (const [name, def] of Object.entries(entries)) {
+        const shape = field === "enums" ? enumShape(def) : shapeOf(def);
+        const first = seen[field].get(name);
+        if (first === undefined) seen[field].set(name, [index, shape]);
+        else if (first[1] !== shape) {
+          issues.push({
+            path: `extends.${index}.${field}.${name}`,
+            message: `conflicts with extends.${first[0]}, which defines "${name}" differently`,
+          });
+        }
+      }
+    }
+  });
+  return issues;
+}
+
+/**
+ * Builds the merged runtime registry: own definitions win over `extends` (the first parent
+ * defining a name wins), which win over transport codes.
+ */
 export function buildRegistry(input: RegistryInput): ErrorRegistry {
   const parents = input.extends ?? [];
   const codes: Record<string, CodesRecord[string]> = { ...TRANSPORT_CODES };
   const enums: Record<string, readonly string[]> = {};
-  for (const parent of parents) {
+  // Assigned last to first, so the first parent defining a name wins.
+  for (const parent of parents.toReversed()) {
     Object.assign(codes, parent.codes);
     Object.assign(enums, parent.enums);
   }
@@ -206,10 +281,11 @@ export function buildRegistry(input: RegistryInput): ErrorRegistry {
     ...(input.surfaces ?? DEFAULT_SURFACES),
     ...parents.flatMap((parent) => parent.surfaces),
   ]);
-  const retired: RetiredCode[] = [
+  // An entry inherited through several parents (a shared base) is the same object: listed once.
+  const retired: RetiredCode[] = unique([
     ...(input.retired ?? []),
     ...parents.flatMap((parent) => parent.retired),
-  ];
+  ]);
   return {
     name: input.name,
     version: input.version,
@@ -272,7 +348,7 @@ export function defineErrors<const TRegistry extends RegistryInput>(
     process.env.NODE_ENV !== "production" &&
     options.validate !== false
   ) {
-    assertValidRegistry(merged);
+    throwIfInvalid(merged, [...extendsIssues(registry), ...validateRegistry(merged)]);
   }
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- The merged runtime object is exactly what DefinedRegistry<TRegistry> computes at the type level.
   return merged as DefinedRegistry<TRegistry>;

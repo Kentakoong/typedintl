@@ -34,7 +34,7 @@ Written by hand from the run below: a GitHub-hosted runner (2 vCPU, AMD EPYC) th
 
 <!-- bench:results:start -->
 
-Last run: 2026-11-29 · AMD EPYC 9V74 80-Core Processor (2 cores, 8 GiB) · linux 7.0.0-1020-azure (x64) · Node v24.22.3 · typedintl `b7cb2f0` · 5 rounds · load average [2.41,0.7,0.24] → [2.03,1.68,0.95]
+Last run: 2026-11-29 · AMD EPYC 9V74 80-Core Processor (2 cores, 8 GiB) · linux 7.0.0-1020-azure (x64) · Node v24.22.3 · typedintl `2b2aed9` · 5 rounds · load average [2.41,0.7,0.24] → [2.03,1.68,0.95]
 
 Versions: `typedintl@0.0.0`, `i18next@27.2.10`, `i18next-icu@2.7.1`, `intl-messageformat@12.2.1`, `@formatjs/intl@6.2.1`, `@formatjs/cli@6.23.1`, `use-intl@4.15.1`, `@lingui/core@6.12.0`, `@lingui/cli@6.12.0`, `@inlang/paraglide-js@3.2.2`, `@inlang/plugin-message-format@4.6.2`, `typesafe-i18n@5.27.1`, `rosetta@1.1.0`, `esbuild@0.28.2`, `mitata@1.0.34`, `typescript@7.0.2`.
 

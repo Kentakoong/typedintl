@@ -1,50 +1,181 @@
 name: Release
 
+# Publishes typedintl and @typedintl/cli to npm. The steps:
+#
+# 1. A maintainer runs `pnpm version-packages` on a branch and opens a pull request. CI runs on
+#    it like on any other pull request, so the version bump is reviewed and tested. (GITHUB_TOKEN
+#    cannot open pull requests in this repository, and pull requests it opened would get no CI.)
+# 2. The pull request is merged into main. This workflow starts only after CI has passed on that
+#    exact commit (workflow_run), so publishing waits on every CI job: examples, minimum Node,
+#    Windows/macOS, codegen.
+# 3. `build` (read-only token, no secrets) plans the release with scripts/release-plan.ts: every
+#    package whose version is not on npm yet, or whose GitHub release is missing (so a re-run
+#    finishes a partial release), with its npm dist-tag (prereleases never go to `latest`). It
+#    packs those packages and uploads the tarballs, release notes and plan.json.
+# 4. `publish` runs in the `npm` environment. It never checks out or installs the repository. In
+#    plan order (typedintl before @typedintl/cli), it publishes each tarball through npm trusted
+#    publishing (OIDC, provenance generated automatically) under its dist-tag, then creates the
+#    `<name>@<version>` tag and GitHub release (marked prerelease, and "latest" only for a stable
+#    typedintl release).
+#
+# Nothing happens until the repository variable RELEASE_ENABLED is "true".
+
 on:
-  push:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
     branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: release
   cancel-in-progress: false
 
 jobs:
-  release:
-    # Publishing is on hold until the repository variable RELEASE_ENABLED is set to "true"
-    # (Settings → Secrets and variables → Actions → Variables). Until then this job is skipped,
-    # so merges to main never open a version PR or publish to npm.
-    if: vars.RELEASE_ENABLED == 'true'
+  build:
+    if: >-
+      vars.RELEASE_ENABLED == 'true' &&
+      (github.event_name == 'workflow_dispatch' ||
+       (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push'))
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     permissions:
-      contents: write
-      pull-requests: write
-      id-token: write
+      contents: read
+      actions: read
+    outputs:
+      publish: ${{ steps.plan.outputs.publish }}
+      sha: ${{ steps.sha.outputs.sha }}
     steps:
+      - id: sha
+        env:
+          RUN_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: echo "sha=${RUN_SHA:-$GITHUB_SHA}" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      # pnpm version comes from the packageManager field in package.json.
+        with:
+          ref: ${{ steps.sha.outputs.sha }}
+          persist-credentials: false
+      # A manual run must still point at a commit whose CI passed on main.
+      - name: Require green CI for this commit
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ steps.sha.outputs.sha }}
+        run: |
+          conclusion=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$SHA&branch=main&event=push" \
+            --jq '[.workflow_runs[] | select(.status == "completed")][0].conclusion')
+          if [ "$conclusion" != "success" ]; then
+            echo "::error::CI has not passed on main for $SHA (conclusion: ${conclusion:-none})."
+            exit 1
+          fi
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version-file: package.json
-          cache: pnpm
-          registry-url: https://registry.npmjs.org
-      - run: pnpm install --frozen-lockfile
-      # Never publish an untested build: the full gate (format, build, lint, typecheck, tests,
-      # type tests, size budgets) plus a packed-tarball install into a throwaway consumer.
-      - run: pnpm verify
-      - run: pnpm pack:smoke
-      - uses: changesets/action@ae32849d5ba541f9ae29e40e22a623bc13562f51 # v2.1.2
-        with:
-          version: pnpm version-packages
-          publish: pnpm release
-          title: "chore: version packages"
-          commit: "chore: version packages"
+          # No dependency cache in release builds.
+          package-manager-cache: false
+      - name: Plan
+        id: plan
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          # Provenance needs a public repository. Publishing needs either the NPM_TOKEN
-          # secret or npm trusted publishing configured for both packages on npmjs.com.
-          NPM_CONFIG_PROVENANCE: "true"
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: node scripts/release-plan.ts "$RUNNER_TEMP/release"
+      - name: Install
+        if: steps.plan.outputs.publish != ''
+        run: pnpm install --frozen-lockfile
+      - name: Build and pack
+        if: steps.plan.outputs.publish != ''
+        env:
+          DIRS: ${{ steps.plan.outputs.publish }}
+        run: |
+          pnpm build
+          pnpm pack:smoke
+          for dir in $DIRS; do
+            # pnpm pack rewrites workspace: ranges to real versions.
+            (cd "$dir" && pnpm pack --pack-destination "$RUNNER_TEMP/release")
+          done
+          # Every planned tarball must exist under the name the plan expects.
+          jq -r '.[].tarball' "$RUNNER_TEMP/release/plan.json" | while read -r tgz; do
+            test -f "$RUNNER_TEMP/release/$tgz" || { echo "::error::Missing $tgz"; exit 1; }
+          done
+          ls -l "$RUNNER_TEMP/release"
+          cat "$RUNNER_TEMP/release/plan.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.plan.outputs.publish != ''
+        with:
+          name: release-tarballs
+          path: ${{ runner.temp }}/release
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    needs: build
+    if: needs.build.outputs.publish != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # Trusted publishers on npmjs.com are bound to this workflow file and this environment.
+    environment: npm
+    permissions:
+      contents: write # tags and GitHub releases
+      id-token: write # npm trusted publishing (OIDC) and provenance
+    steps:
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+          package-manager-cache: false
+      - name: Check npm version
+        # Trusted publishing needs npm 11.5.1 or later.
+        run: |
+          npm --version
+          node -e 'const [a,b,c]=process.argv[1].split(".").map(Number); if (a<11||(a===11&&(b<5||(b===5&&c<1)))) { console.error("npm >= 11.5.1 is required for trusted publishing"); process.exit(1) }' "$(npm --version)"
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: release-tarballs
+          path: release
+      - name: Publish to npm
+        working-directory: release
+        run: |
+          jq -c '.[]' plan.json | while read -r entry; do
+            tgz=$(jq -r .tarball <<<"$entry")
+            name=$(jq -r .name <<<"$entry")
+            version=$(jq -r .version <<<"$entry")
+            dist_tag=$(jq -r .distTag <<<"$entry")
+            # The tarball must be the version the plan names.
+            packed=$(tar -xOzf "$tgz" package/package.json | jq -r '.name + "@" + .version')
+            if [ "$packed" != "$name@$version" ]; then
+              echo "::error::$tgz contains $packed, expected $name@$version"
+              exit 1
+            fi
+            if npm view "$name@$version" version >/dev/null 2>&1; then
+              echo "$name@$version is already on npm, skipping."
+              continue
+            fi
+            # No token: npm exchanges the GitHub OIDC token for a short-lived publish token.
+            npm publish "./$tgz" --access public --tag "$dist_tag"
+            echo "::notice::Published $name@$version under \"$dist_tag\"."
+          done
+      - name: Tag and create GitHub releases
+        working-directory: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ needs.build.outputs.sha }}
+        run: |
+          jq -c '.[]' plan.json | while read -r entry; do
+            tag=$(jq -r .tag <<<"$entry")
+            if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+              echo "Release $tag exists, skipping."
+              continue
+            fi
+            flags=()
+            if [ "$(jq -r .prerelease <<<"$entry")" = "true" ]; then flags+=(--prerelease); fi
+            if [ "$(jq -r .githubLatest <<<"$entry")" = "true" ]; then
+              flags+=(--latest)
+            else
+              flags+=(--latest=false)
+            fi
+            gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$SHA" \
+              --title "$tag" --notes-file "$(jq -r .notes <<<"$entry")" "${flags[@]}"
+          done

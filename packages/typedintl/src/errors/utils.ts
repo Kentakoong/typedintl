@@ -67,3 +67,40 @@ export function normalizeFields(raw: unknown): NormalizedFieldError[] | undefine
   }
   return out.length > 0 ? out : undefined;
 }
+
+/**
+ * Wraps a user callback so it never throws (diagnostics and hooks are best effort).
+ *
+ * @param fn - The callback, if any.
+ * @returns A function that calls `fn` and returns `undefined` when it throws or is missing.
+ */
+export function guarded<TArgs extends unknown[], TResult>(
+  fn: ((...args: TArgs) => TResult) | undefined,
+): (...args: TArgs) => TResult | undefined {
+  return (...args) => {
+    try {
+      return fn?.(...args);
+    } catch {
+      return undefined;
+    }
+  };
+}
+
+/**
+ * The registry code a `domain` + `reason` pair names: `reason` when it is a registry code, else
+ * `<domain>.<reason in lower case>` when that is one (gRPC `ErrorInfo`: `auth` + `EXPIRED`).
+ *
+ * @param codes - Registry codes.
+ * @param code - Code or reason from the wire.
+ * @param domain - Error domain from the wire.
+ * @returns The registry code, else `code` unchanged.
+ */
+export function domainCode(
+  codes: object,
+  code: string | undefined,
+  domain: string | undefined,
+): string | undefined {
+  if (code === undefined || domain === undefined || Object.hasOwn(codes, code)) return code;
+  const scoped = `${domain}.${code.toLowerCase()}`;
+  return Object.hasOwn(codes, scoped) ? scoped : code;
+}

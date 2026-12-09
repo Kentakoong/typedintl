@@ -14,8 +14,12 @@ const LENGTH_UNITS: Readonly<Record<string, string>> = {
   set: "items",
 };
 
+/** A finite number; a `bigint` only when a number holds it exactly. */
 function toNumber(value: unknown): number | undefined {
-  if (typeof value === "bigint") return Number(value);
+  if (typeof value === "bigint") {
+    const number = Number(value);
+    return BigInt(number) === value ? number : undefined;
+  }
   return typeof value === "number" && Number.isFinite(value) ? value : undefined;
 }
 
@@ -24,11 +28,46 @@ const mapped = (code: string, params: Record<string, unknown> = {}): MappedIssue
   params,
 });
 
+/** Codes of exclusive number bounds. */
+const EXCLUSIVE_CODES = { min: "greater_than", max: "less_than" } as const;
+
+/**
+ * A value bound: `validation.min` / `max`, or `validation.greater_than` / `less_than` when it is
+ * exclusive (`gt`, `lt`, `positive`); dates (Zod reports them as epoch milliseconds) map to
+ * `validation.min_date` / `max_date` with an RFC 3339 bound, an exclusive one moved by 1 ms
+ * (dates are whole milliseconds, so `> d` is `>= d + 1ms`). A bound no number holds exactly (a
+ * `bigint` such as 2^53 + 1) maps to `validation.format` with `format: "range"`.
+ */
+function mapBound(
+  bound: "min" | "max",
+  raw: unknown,
+  exclusive: boolean,
+  isDate: boolean,
+): MappedIssueCode {
+  let code = `${bound}_date`;
+  let value: unknown;
+  if (isDate || raw instanceof Date) {
+    // `Number(date)` is its time; an invalid bound gives an invalid date.
+    const date = new Date(Number(raw) + Number(exclusive) * (bound === "min" ? 1 : -1));
+    value = Number.isNaN(date.getTime()) ? undefined : date.toISOString().replace(".000Z", "Z");
+  } else {
+    code = exclusive ? EXCLUSIVE_CODES[bound] : bound;
+    value = toNumber(raw);
+  }
+  return value === undefined
+    ? mapped("validation.format", { format: "range" })
+    : mapped(`validation.${code}`, { [bound]: value });
+}
+
 /** `too_small` / `too_big`: length codes for strings and collections, value codes otherwise. */
 function mapSize(issue: Record<string, unknown>, bound: "min" | "max"): MappedIssueCode {
-  const value = toNumber(issue[bound === "min" ? "minimum" : "maximum"]) ?? 0;
-  const unit = LENGTH_UNITS[str(issue["origin"]) ?? ""];
-  if (unit === undefined) return mapped(`validation.${bound}`, { [bound]: value });
+  const raw = issue[bound === "min" ? "minimum" : "maximum"];
+  const origin = str(issue["origin"]) ?? "";
+  const unit = LENGTH_UNITS[origin];
+  if (unit === undefined) {
+    return mapBound(bound, raw, issue["inclusive"] === false, origin === "date");
+  }
+  const value = toNumber(raw) ?? 0;
   if (issue["exact"] === true) return mapped("validation.length", { length: value, unit });
   return mapped(`validation.${bound}_length`, { [bound]: value, unit });
 }
@@ -92,25 +131,31 @@ const VALIBOT_LENGTH: Readonly<Record<string, string>> = {
   max_length: "max_length",
   length: "length",
 };
-const VALIBOT_VALUE: Readonly<Record<string, string>> = { min_value: "min", max_value: "max" };
+/** Value bound actions: the bound and whether it is exclusive. */
+const VALIBOT_VALUE: Readonly<Record<string, readonly ["min" | "max", boolean]>> = {
+  min_value: ["min", false],
+  max_value: ["max", false],
+  gt_value: ["min", true],
+  lt_value: ["max", true],
+};
 const VALIBOT_BOUND_PARAM: Readonly<Record<string, string>> = {
   min_length: "min",
   max_length: "max",
   length: "length",
-  min_value: "min",
-  max_value: "max",
 };
 
 /** Valibot v1 issue types. */
 function mapValibot(issue: Record<string, unknown>, type: string): MappedIssueCode {
-  const requirement = toNumber(issue["requirement"]) ?? 0;
-  const param = VALIBOT_BOUND_PARAM[type] ?? "min";
   const lengthCode = VALIBOT_LENGTH[type];
   if (lengthCode !== undefined) {
+    const param = VALIBOT_BOUND_PARAM[type] ?? "min";
+    const requirement = toNumber(issue["requirement"]) ?? 0;
     return mapped(`validation.${lengthCode}`, { [param]: requirement, unit: "characters" });
   }
-  const valueCode = VALIBOT_VALUE[type];
-  if (valueCode !== undefined) return mapped(`validation.${valueCode}`, { [param]: requirement });
+  const valueBound = VALIBOT_VALUE[type];
+  if (valueBound !== undefined) {
+    return mapBound(valueBound[0], issue["requirement"], valueBound[1], false);
+  }
   if (type === "picklist" || type === "enum") return mapValues(issue["options"]);
   if (str(issue["kind"]) === "schema") {
     return issue["input"] === undefined && Object.hasOwn(issue, "input")
@@ -132,7 +177,10 @@ const ALWAYS_FALSE = (): boolean => false;
  * | `invalid_type`, input missing | `validation.required` | |
  * | `invalid_type` | `validation.type` | `expected` |
  * | `too_small` / `too_big`, string/array/set | `validation.min_length` / `max_length` (`length` when exact) | `min` / `max`, `unit` |
- * | `too_small` / `too_big`, other | `validation.min` / `max` | `min` / `max` |
+ * | `too_small` / `too_big`, numbers | `validation.min` / `max` | `min` / `max` |
+ * | `too_small` / `too_big`, numbers, exclusive (`gt`, `lt`) | `validation.greater_than` / `less_than` | `min` / `max` |
+ * | `too_small` / `too_big`, dates | `validation.min_date` / `max_date` | `min` / `max` (RFC 3339) |
+ * | `too_small` / `too_big`, `bigint` no number holds exactly | `validation.format` | `format: "range"` |
  * | `invalid_format` | `validation.format` | `format` |
  * | `invalid_value` | `validation.one_of` | `values` |
  * | `custom` with `params.code` in the registry | that code | `params.params` |

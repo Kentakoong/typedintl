@@ -50,7 +50,11 @@ export {
   type RegistryDiff,
   type VersionBump,
 } from "./contract/diff.js";
-export { loadRegistrySource, type RegistrySourceOptions } from "./contract/source.js";
+export {
+  loadRegistrySource,
+  type RegistrySourceFormat,
+  type RegistrySourceOptions,
+} from "./contract/source.js";
 export {
   importRegistry,
   type ImportRegistryFormat,
@@ -73,7 +77,11 @@ export {
   githubFormatter,
   jsonFormatter,
   prettyFormatter,
+  resolveReportPaths,
   sarifFormatter,
+  toReportPath,
+  type ReportPathInputs,
+  type ReportPaths,
 } from "./check/formatters.js";
 export {
   formatTsCatalog,
@@ -89,11 +97,13 @@ export { scanSourceFiles, type ScanBatchOptions, type ScanItem } from "./check/s
 export {
   isReportableStaticWording,
   scanSourceFile,
+  type DynamicKeyFinding,
   type ExtractedKeyRef,
   type FileScanResult,
   type HardcodedTextFinding,
   type KeyRefKind,
   type ScanOptions,
+  type SourceParseError,
 } from "./check/scanner.js";
 export {
   compileGlobs,
@@ -107,9 +117,11 @@ export {
   exportCatalog,
   importCatalog,
   type ExportCatalogOptions,
+  type ImportCatalogOptions,
   type ImportCatalogResult,
   type TmsFormat,
 } from "./convert/tms.js";
+export { CHECK_RULE_IDS } from "./types.js";
 export type {
   CheckResult,
   CheckRuleId,

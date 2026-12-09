@@ -4,6 +4,7 @@ import { simpleSyntax } from "./syntax.js";
 import type {
   CatalogLoader,
   CreateIntlOptions,
+  FormatContext,
   IntlInstance,
   MessageDescriptor,
   MissingBehavior,
@@ -32,7 +33,22 @@ const REPORT_MISSING = Symbol.for("typedintl.reportMissing");
  * `<IntlProvider locale>` to render the controlled locale from the first (server) render.
  */
 const PIN_LOCALE = Symbol.for("typedintl.pinLocale");
+/**
+ * Internal hook: `instance[WITH_TIME_ZONE](timeZone)` returns a sibling instance (same locale
+ * behavior, catalogs, loads and subscriptions) whose messages format dates in `timeZone` (the
+ * instance itself for an empty zone). Used by `<IntlProvider timeZone>`.
+ */
+const WITH_TIME_ZONE = Symbol.for("typedintl.withTimeZone");
 const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/u;
+/**
+ * Params `has()` passes to `resolveKey` when the key itself is not a message, so the virtual keys
+ * a syntax derives from a count exist too (an i18next plural base key, served by `item_one` /
+ * `item_other`, or an ordinal one, served by `place_ordinal_other`).
+ */
+const COUNT_PROBES: readonly Readonly<Record<string, unknown>>[] = [
+  { count: 1 },
+  { count: 1, ordinal: true },
+];
 
 const isStr: Expect = (value) => typeof value === "string";
 
@@ -146,10 +162,12 @@ interface EngineDeps {
   readonly chainFor: (locale: string) => readonly string[];
   readonly onMissing: ((event: MissingTranslationEvent) => void) | undefined;
   readonly missing: MissingBehavior;
+  /** Passed to the adapter's `format`; one object per view, so formatting allocates nothing. */
+  readonly context: FormatContext | undefined;
 }
 
 const createEngine = (deps: EngineDeps): Engine => {
-  const { catalogs, syntax, getLocale, chainFor, onMissing, missing } = deps;
+  const { catalogs, syntax, getLocale, chainFor, onMissing, missing, context } = deps;
 
   const reportMissing = (
     key: string,
@@ -190,7 +208,7 @@ const createEngine = (deps: EngineDeps): Engine => {
   /** Formats one template; a throwing adapter is reported and yields `FORMAT_FAILED`. */
   const tryFormat = (key: string, template: string, params: Params, locale: string): unknown => {
     try {
-      return syntax.format(template, params, locale);
+      return syntax.format(template, params, locale, context);
     } catch (error) {
       reportMissing(key, { reason: "format-error", error });
       return FORMAT_FAILED;
@@ -352,20 +370,46 @@ const createChainResolver = (
   };
 };
 
-const createNamespaceLoader = <TLocale extends string>(
-  load: CatalogLoader<TLocale> | undefined,
-  locales: Readonly<Record<string, unknown>>,
-  catalogs: Map<string, Catalog>,
-  notify: () => void,
-): ((locale: TLocale, namespace?: string) => Promise<void>) => {
+/** Lazy loading of base catalogs and namespaces, for a locale and its whole fallback chain. */
+interface Loader {
+  /**
+   * Loads `namespace` (the base catalog when empty) of `locale` and of every locale of its fallback
+   * chain that does not hold it yet, in parallel. Requests are deduplicated.
+   */
+  readonly loadChain: (locale: string, namespace?: string) => Promise<void>;
+  /** `true` when the base catalog of every locale in `locale`'s chain is in memory. */
+  readonly chainReady: (locale: string) => boolean;
+}
+
+interface LoaderDeps {
+  readonly load: CatalogLoader | undefined;
+  readonly locales: Readonly<Record<string, unknown>>;
+  readonly catalogs: Map<string, Catalog>;
+  readonly chainFor: (locale: string) => readonly string[];
+  readonly notify: () => void;
+}
+
+const settleAll = (requests: readonly Promise<void>[]): Promise<void> => {
+  const [only] = requests;
+  return requests.length === 1 && only !== undefined
+    ? only
+    : Promise.all(requests).then(() => undefined);
+};
+
+const createLoader = ({ load, locales, catalogs, chainFor, notify }: LoaderDeps): Loader => {
   const inflight = new Map<string, Promise<void>>();
-  return (locale, namespace = "") => {
-    if (!load || (namespace.length === 0 && own(locales, locale) !== undefined)) return RESOLVED;
+  /** Locales given as `undefined` in `locales` whose base catalog has loaded. */
+  const loadedBase = new Set<string>();
+  const baseReady = (locale: string): boolean =>
+    own(locales, locale) !== undefined || loadedBase.has(locale);
+
+  const loadOne = (loader: CatalogLoader, locale: string, namespace: string): Promise<void> => {
     const requestKey = `${locale}\0${namespace}`;
     const pending = inflight.get(requestKey);
     if (pending !== undefined) return pending;
     const request = (async () => {
-      const data = unwrapModuleDefault(await load(locale, namespace || undefined));
+      const data = unwrapModuleDefault(await loader(locale, namespace || undefined));
+      if (namespace.length === 0) loadedBase.add(locale);
       if (isObj(data)) {
         const path = namespace.length > 0 ? namespace.split(".") : [];
         catalogs.set(locale, mergeAtPath(catalogs.get(locale), path, 0, data));
@@ -378,53 +422,100 @@ const createNamespaceLoader = <TLocale extends string>(
     inflight.set(requestKey, request);
     return request;
   };
+
+  return {
+    loadChain: (locale, namespace = "") => {
+      if (!load) return RESOLVED;
+      const requests: Promise<void>[] = [];
+      for (const candidate of chainFor(locale)) {
+        // The requested locale's namespace always loads (once); a fallback's only when it lacks it.
+        const wanted =
+          namespace.length === 0
+            ? !baseReady(candidate)
+            : candidate === locale || !isObj(getVal(catalogs.get(candidate), namespace));
+        if (wanted) requests.push(loadOne(load, candidate, namespace));
+      }
+      return requests.length === 0 ? RESOLVED : settleAll(requests);
+    },
+    chainReady: (locale) => !load || chainFor(locale).every((candidate) => baseReady(candidate)),
+  };
 };
 
-/** State shared by an instance and its locale-pinned views. */
+type View<TLocale extends string> = IntlInstance<unknown, TLocale, string>;
+
+/** State shared by an instance and its locale-pinned and time-zoned views. */
 interface ViewDeps<TLocale extends string> {
-  readonly engine: Omit<EngineDeps, "getLocale">;
+  readonly engine: Omit<EngineDeps, "getLocale" | "context">;
+  readonly getActive: () => TLocale;
   readonly setLocale: (locale: TLocale) => Promise<void>;
-  readonly loadNamespaceInto: (locale: TLocale, namespace?: string) => Promise<void>;
+  readonly loadChain: (locale: string, namespace?: string) => Promise<void>;
   readonly getSnapshot: () => number;
   readonly subscribe: (listener: (locale: TLocale) => void) => () => void;
-  readonly pinned: Map<string, IntlInstance<unknown, TLocale, string>>;
+  /** The view pinned to `locale` (`undefined`: following the active locale) in `timeZone`. */
+  readonly viewOf: (locale: TLocale | undefined, timeZone: string | undefined) => View<TLocale>;
   readonly isKnown: (locale: string) => locale is TLocale;
 }
 
-/** One instance view over the shared state, reading its locale through `getLocale`. */
+/** One instance view over the shared state: pinned to a locale, or following the active one. */
 function createView<TLocale extends string>(
   deps: ViewDeps<TLocale>,
-  getLocale: () => TLocale,
-): IntlInstance<unknown, TLocale, string> {
+  pinned: TLocale | undefined,
+  timeZone: string | undefined,
+): View<TLocale> {
   const { chainFor } = deps.engine;
-  const engine = createEngine({ ...deps.engine, getLocale });
-  const pin = (locale: string): IntlInstance<unknown, TLocale, string> | undefined => {
-    if (!deps.isKnown(locale)) return undefined;
-    let view = deps.pinned.get(locale);
-    if (!view) {
-      view = createView(deps, () => locale);
-      deps.pinned.set(locale, view);
-    }
-    return view;
-  };
+  const probeKeys = deps.engine.syntax.resolveKey !== undefined;
+  const getLocale = pinned === undefined ? deps.getActive : () => pinned;
+  const context = timeZone === undefined || timeZone === "" ? undefined : { timeZone };
+  const engine = createEngine({ ...deps.engine, getLocale, context });
+  const pin = (target: string): View<TLocale> | undefined =>
+    deps.isKnown(target) ? deps.viewOf(target, timeZone) : undefined;
+  const withTimeZone = (zone: unknown): View<TLocale> =>
+    typeof zone === "string" && zone.length > 0 ? deps.viewOf(pinned, zone) : instance;
   const instance: IntlInstance<unknown, TLocale, string> = {
     t: createT<string>(engine, ""),
     getLocale,
     setLocale: deps.setLocale,
-    preloadLocale: (locale) => deps.loadNamespaceInto(locale),
-    loadNamespace: (namespace, locale = getLocale()) => deps.loadNamespaceInto(locale, namespace),
-    has: (key, locale = getLocale()) =>
-      chainFor(locale).some(
-        (candidate) => engine.findIn(candidate, key, undefined, isStr) !== undefined,
+    preloadLocale: (locale) => deps.loadChain(locale),
+    loadNamespace: (namespace, locale = getLocale()) => deps.loadChain(locale, namespace),
+    has: (key, target = getLocale()) =>
+      chainFor(target).some(
+        (candidate) =>
+          engine.findIn(candidate, key, undefined, isStr) !== undefined ||
+          (probeKeys &&
+            COUNT_PROBES.some(
+              (probe) => engine.findIn(candidate, key, probe, isStr) !== undefined,
+            )),
       ),
     getSnapshot: deps.getSnapshot,
     subscribe: deps.subscribe,
   };
-  // Non-enumerable internal hooks: the `onMissing` reporter for `typedintl/errors`, and `pin`.
+  // Non-enumerable internal hooks: the `onMissing` reporter for `typedintl/errors`, `pin` and
+  // `withTimeZone`.
   return Object.defineProperties(instance, {
     [REPORT_MISSING]: { value: engine.reportMissing },
     [PIN_LOCALE]: { value: pin },
+    [WITH_TIME_ZONE]: { value: withTimeZone },
   });
+}
+
+/** `viewOf` over `deps`: one view per pinned locale and time zone, created on first use. */
+function createViewCache<TLocale extends string>(
+  deps: Omit<ViewDeps<TLocale>, "viewOf">,
+): ViewDeps<TLocale>["viewOf"] {
+  const views = new Map<string, View<TLocale>>();
+  const viewOf: ViewDeps<TLocale>["viewOf"] = (pinned, zone) => {
+    const id = `${pinned ?? ""}\0${zone ?? ""}`;
+    let view = views.get(id);
+    if (view === undefined) {
+      // Only keys of `locales` are pinned, but time zones come from callers: stay bounded.
+      if (views.size >= DEFAULT_CACHE_SIZE) views.clear();
+      view = createView(shared, pinned, zone);
+      views.set(id, view);
+    }
+    return view;
+  };
+  const shared: ViewDeps<TLocale> = { ...deps, viewOf };
+  return viewOf;
 }
 
 /**
@@ -464,6 +555,7 @@ export function createIntl<
     onMissing,
     locales,
     missing = "key",
+    timeZone,
   } = options;
   const isKnown = (locale: string): locale is TLocale => Object.hasOwn(locales, locale);
 
@@ -483,8 +575,14 @@ export function createIntl<
   };
 
   let switchSeq = 0;
-  const loadNamespaceInto = createNamespaceLoader<TLocale>(load, locales, catalogs, notify);
   const chainFor = createChainResolver(locales, fallbackLocale, defaultLocale);
+  const { loadChain, chainReady } = createLoader({
+    load,
+    locales,
+    catalogs,
+    chainFor,
+    notify,
+  });
 
   const setLocale = (locale: TLocale): Promise<void> => {
     if (!isKnown(locale) || (!load && !catalogs.has(locale))) {
@@ -497,17 +595,18 @@ export function createIntl<
         notify();
       }
     };
-    if (!load || locales[locale] !== undefined) {
+    if (chainReady(locale)) {
       activate();
       return RESOLVED;
     }
-    return loadNamespaceInto(locale).then(activate);
+    return loadChain(locale).then(activate);
   };
 
-  const shared: ViewDeps<TLocale> = {
+  const viewOf = createViewCache<TLocale>({
     engine: { catalogs, syntax, chainFor, onMissing, missing },
+    getActive: () => activeLocale,
     setLocale,
-    loadNamespaceInto,
+    loadChain,
     getSnapshot: () => snapshot,
     subscribe: (listener) => {
       listeners.add(listener);
@@ -515,12 +614,10 @@ export function createIntl<
         listeners.delete(listener);
       };
     },
-    // Bounded: only keys of `locales` are ever pinned.
-    pinned: new Map(),
     isKnown,
-  };
+  });
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Narrow the erased view to the default locale catalog and syntax types
-  return createView(shared, () => activeLocale) as Instance;
+  return viewOf(undefined, timeZone) as Instance;
 }
 
 /** Options for `createTestIntl`; every field is optional. */

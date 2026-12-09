@@ -43,7 +43,7 @@ export interface IntlFormattersConfig {
   numberingSystem?: string | undefined;
   /**
    * Maximum cached `Intl` instances; `0` disables caching.
-   * @default 256
+   * @default 4096
    */
   cacheSize?: number | undefined;
 }

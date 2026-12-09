@@ -1,6 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import { stringifySetCookie } from "cookie";
-import { detectLocale, type DetectLocaleConfig } from "./detect.js";
+import { detectLocaleDetails, type DetectLocaleConfig } from "./detect.js";
 
 /** Options for building the `Vary` response header. */
 export interface VaryHeaderOptions {
@@ -33,6 +32,11 @@ export interface SetLocaleCookieOptions {
    */
   path?: string | undefined;
   /**
+   * Cookie `Domain`, e.g. `".example.com"` to share the locale across subdomains.
+   * @default undefined (host-only cookie)
+   */
+  domain?: string | undefined;
+  /**
    * Cookie lifetime in seconds (truncated to an integer).
    * @default undefined (session cookie)
    */
@@ -59,7 +63,9 @@ export interface LocaleMiddlewareConfig<
   TLocale extends string = string,
 > extends DetectLocaleConfig<TLocale> {
   /**
-   * Add a CDN-safe `Vary` header; pass options to customize it, `false` to disable.
+   * Add a CDN-safe `Vary` header; pass options to customize it, `false` to disable. Only added when
+   * the locale was negotiated (cookie, `Accept-Language` or the default), not when the path named
+   * it, and without the headers that `ignoreCookie` / `ignoreAcceptLanguage` exclude.
    * @default true
    */
   vary?: boolean | VaryHeaderOptions | undefined;
@@ -181,27 +187,41 @@ export function applyVaryHeader(headers: Headers, options: VaryHeaderOptions = {
   return headers;
 }
 
-const SAME_SITE_MAP = {
-  Lax: "lax",
-  Strict: "strict",
-  None: "none",
-} as const;
+/** RFC 6265 cookie-name, path-value and domain-value: anything else would corrupt the header. */
+const COOKIE_NAME_RE = /^[\u0021-\u003A\u003C\u003E-\u007E]+$/u;
+const COOKIE_PATH_RE = /^[\u0020-\u003A\u003D-\u007E]*$/u;
+const COOKIE_DOMAIN_RE =
+  /^\.?[a-z\d](?:[a-z\d-]{0,61}[a-z\d])?(?:\.[a-z\d](?:[a-z\d-]{0,61}[a-z\d])?)*$/iu;
 
-/** Locale `Set-Cookie` value (internal: shared with the framework presets). */
+/**
+ * Locale `Set-Cookie` value (internal: shared with the framework presets).
+ *
+ * @throws TypeError for a name, path, domain or `maxAge` that is not valid in a cookie.
+ */
 export function serializeCookie(
   name: string,
   value: string,
   options: SetLocaleCookieOptions,
 ): string {
-  return stringifySetCookie({
-    name,
-    value,
-    path: options.path ?? "/",
-    ...(options.maxAge === undefined ? {} : { maxAge: Math.trunc(options.maxAge) }),
-    sameSite: SAME_SITE_MAP[options.sameSite ?? "Lax"],
-    ...(options.httpOnly === true ? { httpOnly: true } : {}),
-    ...(options.secure === true ? { secure: true } : {}),
-  });
+  const { path = "/", domain } = options;
+  const maxAge = options.maxAge === undefined ? undefined : Math.trunc(options.maxAge);
+  if (
+    !COOKIE_NAME_RE.test(name) ||
+    !COOKIE_PATH_RE.test(path) ||
+    (domain !== undefined && !COOKIE_DOMAIN_RE.test(domain)) ||
+    (maxAge !== undefined && !Number.isSafeInteger(maxAge))
+  ) {
+    throw new TypeError(
+      `[typedintl] Invalid locale cookie: ${JSON.stringify({ name, path, domain, maxAge })}`,
+    );
+  }
+  let cookie = `${name}=${encodeURIComponent(value)}`;
+  if (maxAge !== undefined) cookie += `; Max-Age=${maxAge}`;
+  if (domain !== undefined) cookie += `; Domain=${domain}`;
+  if (path !== "") cookie += `; Path=${path}`;
+  if (options.httpOnly === true) cookie += "; HttpOnly";
+  if (options.secure === true) cookie += "; Secure";
+  return `${cookie}; SameSite=${options.sameSite ?? "Lax"}`;
 }
 
 /**
@@ -228,10 +248,11 @@ export function createLocaleMiddleware<const TLocale extends string = string>(
   next: (request: Request, locale: TLocale) => Response | Promise<Response>,
 ) => Promise<Response> {
   return async (request, next) => {
-    const locale = detectLocale(request, config);
+    const { locale, source } = detectLocaleDetails(request, config);
     const response = await runWithLocale(locale, () => next(request, locale));
 
-    const shouldVary = config.vary !== false;
+    // A locale named by the path does not depend on the request headers.
+    const shouldVary = config.vary !== false && source !== "path";
     const shouldSetCookie = Boolean(config.setCookie);
     const shouldSetHeader = Boolean(config.headerName);
 
@@ -242,8 +263,11 @@ export function createLocaleMiddleware<const TLocale extends string = string>(
     const headers = new Headers(response.headers);
 
     if (shouldVary) {
-      const varyOptions = typeof config.vary === "object" ? config.vary : {};
-      applyVaryHeader(headers, varyOptions);
+      applyVaryHeader(headers, {
+        acceptLanguage: config.ignoreAcceptLanguage !== true,
+        cookie: config.ignoreCookie !== true,
+        ...(typeof config.vary === "object" ? config.vary : {}),
+      });
     }
 
     if (config.headerName !== undefined && config.headerName.length > 0) {

@@ -330,7 +330,7 @@ func RenderProblem(err error, requestID string, opts WriteOptions) (int, http.He
 		doc = internalDocument(requestID, typeBase)
 		notify(opts, cause, doc.RequestID)
 	} else if doc.Status >= http.StatusInternalServerError {
-		notify(opts, err, requestID)
+		notify(opts, err, doc.RequestID)
 	}
 	body, marshalErr := marshalJSON(doc)
 	if marshalErr != nil {
@@ -378,6 +378,10 @@ func buildDocument(err error, requestID, typeBase string) (*problemDocument, err
 		Errors:    fields,
 		Retryable: meta.Retryable,
 	}
+	if requestID == "" && meta.Status >= http.StatusInternalServerError {
+		// Every 5xx carries a request id, like internal.unexpected.
+		requestID = newRequestID()
+	}
 	setRequestID(doc, requestID)
 	if p.RetryAfter != nil && *p.RetryAfter >= 0 {
 		seconds := int64(*p.RetryAfter / time.Second)
@@ -424,8 +428,28 @@ func setRequestID(doc *problemDocument, requestID string) {
 	if requestID == "" {
 		return
 	}
-	doc.Instance = "urn:" + ContractName + ":request:" + requestID
+	doc.Instance = "urn:typedintl:" + urnPart(ContractName) + ":request:" + urnPart(requestID)
 	doc.RequestID = requestID
+}
+
+// urnPart percent-encodes every byte outside A-Za-z0-9-_.!~*'() (uppercase hex), like
+// JavaScript's encodeURIComponent, so instance is a valid URN whatever the contract name and
+// request id contain.
+func urnPart(s string) string {
+	const hexDigits = "0123456789ABCDEF"
+	var b strings.Builder
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if 'A' <= c && c <= 'Z' || 'a' <= c && c <= 'z' || '0' <= c && c <= '9' ||
+			strings.IndexByte("-_.!~*'()", c) >= 0 {
+			b.WriteByte(c)
+			continue
+		}
+		b.WriteByte('%')
+		b.WriteByte(hexDigits[c>>4])
+		b.WriteByte(hexDigits[c&0x0f])
+	}
+	return b.String()
 }
 
 func titleOf(code Code, meta Meta) string {

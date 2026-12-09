@@ -26,6 +26,10 @@ export const errors = errorMessages(
     required: { message: "This field is required." },
     min: { message: "Must be at least {min, number}." },
     max: { message: "Must be at most {max, number}." },
+    greater_than: { message: "Must be greater than {min, number}." },
+    less_than: { message: "Must be less than {max, number}." },
+    min_date: { message: "Must be {min} or later." },
+    max_date: { message: "Must be {max} or earlier." },
     min_length: {
       message: "Must be at least {min, plural, one {# character} other {# characters}}.",
     },

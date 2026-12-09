@@ -26,6 +26,13 @@ export interface DefineLocalizedRoutesConfig<
    * @default {}
    */
   pathnames?: TPathnames | undefined;
+  /**
+   * End localized URLs other than `/` with a slash (`/de/kasse/`). Set it to the app's own setting
+   * (Next.js `trailingSlash`), so the proxy, links and SEO URLs agree with the framework's redirect.
+   * Matching accepts both forms either way.
+   * @default false
+   */
+  trailingSlash?: boolean | undefined;
 }
 
 /** Result of {@link LocalizedRoutes.match}. */
@@ -38,6 +45,12 @@ export interface LocalizedRouteMatch<TLocale extends string = string> {
   routeKey: string;
   /** Dynamic segment values extracted from the URL. */
   params: Record<string, string>;
+  /**
+   * What in the URL named `locale`: its `/<locale>` prefix, a pathname that only that locale uses
+   * (`/kasse` for `de`), or nothing (`"none"`; `locale` is then the default locale, or the first
+   * locale whose pathname matched). A proxy detects the locale when it is `"none"`.
+   */
+  localeSource: "prefix" | "pathname" | "none";
 }
 
 type SegmentName<
@@ -149,6 +162,8 @@ export interface LocalizedRouteHelpers<TLocale extends string = string> {
   readonly defaultLocale: TLocale;
   /** Prefix strategy. */
   readonly prefixMode: PrefixMode;
+  /** Whether localized URLs other than `/` end with a slash. */
+  readonly trailingSlash: boolean;
   /** Localizer; only its unchecked `unsafe` form is available without the route table type. */
   readonly withLocale: UnsafeLocalize<TLocale>;
   /** Alias of `withLocale`. */
@@ -161,12 +176,14 @@ export interface LocalizedRouteHelpers<TLocale extends string = string> {
    */
   withoutLocale(pathname: string): string;
   /**
-   * Match a URL pathname against the route table.
+   * Match a URL pathname against the route table. Every pathname matches: an unknown one is its own
+   * canonical pathname. Check `localeSource` to tell whether the URL named the locale (in
+   * `"always"` mode a URL without a prefix is not a page URL).
    *
    * @param pathname - Request pathname.
-   * @returns The match, or `null` when `prefixMode` is `"always"` and the locale prefix is missing.
+   * @returns The match.
    */
-  match(pathname: string): LocalizedRouteMatch<TLocale> | null;
+  match(pathname: string): LocalizedRouteMatch<TLocale>;
   /**
    * List locales that have a pathname for the route.
    *
@@ -393,6 +410,7 @@ interface RouteContext<TLocale extends string> {
   readonly locales: readonly TLocale[];
   readonly defaultLocale: TLocale;
   readonly prefixMode: PrefixMode;
+  readonly trailingSlash: boolean;
   readonly pathnames: Readonly<Record<string, PathnameEntry<TLocale>>>;
   readonly routeKeys: readonly string[];
   /** Lower-cased locale to configured locale, for case-insensitive prefix matching. */
@@ -586,13 +604,12 @@ function applyPrefix<TLocale extends string>(
   locale: TLocale,
 ): string {
   const normalized = normalizePath(path);
-  if (context.prefixMode === "never") {
-    return normalized;
-  }
-  if (context.prefixMode === "as-needed" && locale === context.defaultLocale) {
-    return normalized;
-  }
-  return normalized === "/" ? `/${locale}` : `/${locale}${normalized}`;
+  const prefixed =
+    context.prefixMode === "never" ||
+    (context.prefixMode === "as-needed" && locale === context.defaultLocale)
+      ? normalized
+      : `/${locale}${normalized === "/" ? "" : normalized}`;
+  return context.trailingSlash && prefixed !== "/" ? `${prefixed}/` : prefixed;
 }
 
 function withLocale<TLocale extends string>(
@@ -636,32 +653,41 @@ function withoutLocale<TLocale extends string>(
   return `${resolved ? resolved.canonicalPath : strippedPath}${suffix}`;
 }
 
+/** Whether `locale`'s pathname for `routeKey` is its own: no other locale uses the same one. */
+function isOwnPathname<TLocale extends string>(
+  context: RouteContext<TLocale>,
+  routeKey: string,
+  locale: TLocale,
+): boolean {
+  const entry = context.pathnames[routeKey];
+  const own = typeof entry === "object" ? entry[locale] : undefined;
+  if (typeof entry !== "object" || own === undefined) return false;
+  const { normalized } = templateInfo(context, own);
+  return context.locales.every((other) => {
+    const template = other === locale ? undefined : entry[other];
+    return template === undefined || templateInfo(context, template).normalized !== normalized;
+  });
+}
+
 function matchRoute<TLocale extends string>(
   context: RouteContext<TLocale>,
   pathname: string,
-): LocalizedRouteMatch<TLocale> | null {
+): LocalizedRouteMatch<TLocale> {
   const { path } = splitPathSuffix(pathname);
   const { prefixLocale, strippedPath } = stripLocalePrefix(context, normalizePath(path));
-
-  if (context.prefixMode === "always" && prefixLocale === undefined) {
-    return null;
-  }
-
   const resolved = findCanonicalFromLocalized(context, strippedPath, prefixLocale);
-  if (resolved) {
-    return {
-      locale: prefixLocale ?? resolved.locale ?? context.defaultLocale,
-      pathname: resolved.canonicalPath,
-      routeKey: resolved.routeKey,
-      params: resolved.params,
-    };
+  const locale = prefixLocale ?? resolved?.locale ?? context.defaultLocale;
+  let localeSource: LocalizedRouteMatch["localeSource"] = "none";
+  if (prefixLocale !== undefined) localeSource = "prefix";
+  else if (resolved?.locale !== undefined && isOwnPathname(context, resolved.routeKey, locale)) {
+    localeSource = "pathname";
   }
-
   return {
-    locale: prefixLocale ?? context.defaultLocale,
-    pathname: strippedPath,
-    routeKey: strippedPath,
-    params: {},
+    locale,
+    pathname: resolved ? resolved.canonicalPath : strippedPath,
+    routeKey: resolved ? resolved.routeKey : strippedPath,
+    params: resolved ? resolved.params : {},
+    localeSource,
   };
 }
 
@@ -706,6 +732,7 @@ export function defineLocalizedRoutes<
 >(config: DefineLocalizedRoutesConfig<TLocale, TPathnames>): LocalizedRoutes<TLocale, TPathnames> {
   const locales = [...config.locales];
   const { defaultLocale, prefixMode } = config;
+  const trailingSlash = config.trailingSlash === true;
   const routeEntries: Readonly<Record<string, PathnameEntry<TLocale>>> = config.pathnames ?? {};
   // @ts-expect-error Preserving caller's TPathnames literal shape when config.pathnames is omitted
   const pathnames: TPathnames = routeEntries;
@@ -714,6 +741,7 @@ export function defineLocalizedRoutes<
     locales,
     defaultLocale,
     prefixMode,
+    trailingSlash,
     pathnames: routeEntries,
     routeKeys: Object.keys(routeEntries),
     localesByLowerCase: new Map(locales.map((locale) => [locale.toLowerCase(), locale])),
@@ -732,6 +760,7 @@ export function defineLocalizedRoutes<
     locales,
     defaultLocale,
     prefixMode,
+    trailingSlash,
     pathnames,
     withLocale: build,
     withoutLocale: (pathname) => withoutLocale(context, pathname),
