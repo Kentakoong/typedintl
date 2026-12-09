@@ -7,6 +7,7 @@ import {
   type LoadedCatalogs,
   type LocaleCatalog,
 } from "../catalog/catalog.js";
+import type { CatalogDuplicateKey, CatalogPosition } from "../catalog/flatten.js";
 import {
   getRuleSeverity,
   parseCliConfig,
@@ -745,6 +746,29 @@ function reportInvalidCatalogs(emit: Emit, errors: readonly CatalogLoadError[]):
   }
 }
 
+const formatPosition = (at: CatalogPosition): string => `${at.file}:${at.line}:${at.column}`;
+
+/** Keys defined twice for a locale, reported at both definitions. */
+function reportDuplicateKeys(emit: Emit, duplicates: readonly CatalogDuplicateKey[]): void {
+  for (const duplicate of duplicates) {
+    const { key, locale, previous } = duplicate;
+    emit("duplicate-key", "error", {
+      locale,
+      key,
+      file: duplicate.file,
+      line: duplicate.line,
+      column: duplicate.column,
+      message: `Duplicate key "${key}" in locale "${locale}": this definition replaces the one at ${formatPosition(previous)}.`,
+    });
+    emit("duplicate-key", "error", {
+      locale,
+      key,
+      ...previous,
+      message: `Duplicate key "${key}" in locale "${locale}": this definition is ignored, ${formatPosition(duplicate)} replaces it.`,
+    });
+  }
+}
+
 interface ProjectInputs {
   readonly loaded: LoadedCatalogs;
   readonly codeFiles: readonly string[];
@@ -834,6 +858,7 @@ export async function checkProject(
   const diagnostics: Diagnostic[] = [];
   const emit = createEmitter(config, diagnostics);
   reportInvalidCatalogs(emit, loaded.errors);
+  reportDuplicateKeys(emit, loaded.duplicates);
   const locales = Array.from(catalogs.keys()).toSorted();
   const ctx: CheckContext = { config, catalogs, locales, emit, icuCache: new Map() };
 
