@@ -108,12 +108,12 @@ Start with [Getting started](https://github.com/Kentakoong/typedintl/wiki/Gettin
 
 ## Examples
 
-| Example                                                                                                      | What it shows                                                                         |
-| ------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------- |
-| [`examples/nextjs-app-router`](https://github.com/Kentakoong/typedintl/tree/main/examples/nextjs-app-router) | Next.js App Router with localized routes, middleware and server and client components |
-| [`examples/tanstack-start`](https://github.com/Kentakoong/typedintl/tree/main/examples/tanstack-start)       | TanStack Start with SSR, server functions and typed routes                            |
-| [`examples/react-vite`](https://github.com/Kentakoong/typedintl/tree/main/examples/react-vite)               | A client-rendered React app with lazy-loaded locales                                  |
-| [`examples/node-hono`](https://github.com/Kentakoong/typedintl/tree/main/examples/node-hono)                 | A Hono API with locale detection and translated errors                                |
+| Example                                                                                                      | What it shows                                                                                                              |
+| ------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------- |
+| [`examples/nextjs-app-router`](https://github.com/Kentakoong/typedintl/tree/main/examples/nextjs-app-router) | Next.js App Router with localized routes, a `proxy.ts`, server and client components, a lazily loaded locale and a sitemap |
+| [`examples/tanstack-start`](https://github.com/Kentakoong/typedintl/tree/main/examples/tanstack-start)       | TanStack Start with SSR, locale-aware server functions and typed routes                                                    |
+| [`examples/react-vite`](https://github.com/Kentakoong/typedintl/tree/main/examples/react-vite)               | A client-rendered React app with lazy-loaded locales                                                                       |
+| [`examples/node-hono`](https://github.com/Kentakoong/typedintl/tree/main/examples/node-hono)                 | A Hono API with locale detection and translated errors                                                                     |
 
 ## Related packages
 

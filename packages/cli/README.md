@@ -25,37 +25,38 @@ The binary is named `typedintl`.
 ```text
 typedintl check [options]
 typedintl compile [--out <file>] [--check] [options]
-typedintl migrate --from <i18next|next-intl|json> [--to <icu|ts>] [options]
-typedintl export --format <json|po|xliff> --in <file> [--locale <loc>] [--out <file>]
-typedintl import --format <json|po|xliff> --in <file> [--out <file>] [--flat]
-typedintl gen errors --lang <ts|json|go|py> --registry <file> [--out <file>] [--public]
-typedintl contract pull [--from <path|https URL|git+https URL>] [--gen <ts|json|go|py>:<file>]
-typedintl contract check [--against <path|URL>] [--format <pretty|json|github>]
+typedintl migrate --from <i18next|next-intl|json> (--out <dir> | --in-place | --dry-run) [options]
+typedintl export --format <json|po|xliff> --in <file> [--source <file>] [--locale <loc>] [--out <file>]
+typedintl import --format <json|po|xliff> --in <file> [--out <file>] [--flat] [--include-fuzzy] [--source-fallback]
+typedintl gen errors --lang <ts|json|go|py> --registry <file> [--out <file>] [--public] [--check]
+typedintl contract pull [--from <path|https URL|git+https URL>] [--from-format <auto|typedintl|mirai-v3>] [--gen <ts|json|go|py>:<file>]
+typedintl contract check [--against <path|URL>] [--from-format <auto|typedintl|mirai-v3>] [--format <pretty|json|github>]
 typedintl contract diff <old> <new> [--require-bump] [--format <pretty|json|github>]
 typedintl import-registry --from <mirai-v3|typedintl> <file> [--out <file>]
 ```
 
-| Command           | What it does                                                                                                                                                                       |
-| ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `check`           | Validate catalogs and sources. Output as `pretty`, `json`, `github` annotations or `sarif`. `--render-errors` renders every error code in every locale.                            |
-| `compile`         | Precompile ICU messages for `typedintl/syntax/icu/runtime` so the ICU parser stays out of your bundle (`--check` fails when the output is missing or stale).                       |
-| `migrate`         | Convert `{{name}}` and `_one`/`_other` keys to ICU, or generate `as const` TypeScript catalogs.                                                                                    |
-| `export`          | Write a JSON catalog as JSON, PO or XLIFF.                                                                                                                                         |
-| `import`          | Read a translated PO, XLIFF or JSON file back into a JSON catalog.                                                                                                                 |
-| `gen errors`      | Generate code from an error registry: a `defineErrors` TypeScript module, the canonical JSON (`--public` strips internal codes and descriptions), a Go package or a Python module. |
-| `contract pull`   | Copy or fetch an error registry (path, `https://` or `git+https://`), validate it, vendor it with a lock file and generate code from it (`--gen`).                                 |
-| `contract check`  | CI drift check of a vendored registry: lock hash, generated files, and (with `--against`) the upstream source.                                                                     |
-| `contract diff`   | Classify the changes between two registries as patch, minor, major or forbidden; `--require-bump` also checks the version bump.                                                    |
-| `import-registry` | Convert an error registry (`mirai-v3`, or `typedintl` to validate and normalize one) to the canonical `typedintl/errors-registry@1` JSON.                                          |
+| Command           | What it does                                                                                                                                                                                                                                                                                |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `check`           | Validate catalogs and sources. Output as `pretty`, `json`, `github` annotations or `sarif`; in a monorepo, `--path-prefix` (default: from `GITHUB_WORKSPACE`) makes their paths repository-relative. `--render-errors` renders every error code in every locale.                            |
+| `compile`         | Precompile ICU messages for `typedintl/syntax/icu/runtime` so the ICU parser stays out of your bundle (`--check` fails when the output is missing or stale).                                                                                                                                |
+| `migrate`         | Convert i18next or next-intl catalogs to ICU (plurals, ordinals, `_male`/`_female` context keys), or generate `as const` TypeScript catalogs. Writes to `--out <dir>` (keeping the `{lng}/{ns}` layout) or `--in-place`; `--dry-run` previews. Every result is checked with the ICU parser. |
+| `export`          | Write a JSON catalog as JSON, PO or XLIFF. With `--source`, keys the catalog lacks are exported untranslated (`msgstr ""`, XLIFF `needs-translation`).                                                                                                                                      |
+| `import`          | Read a translated PO, XLIFF or JSON file back into a JSON catalog. Untranslated and fuzzy entries are left out (and listed) unless `--include-fuzzy` or `--source-fallback`.                                                                                                                |
+| `gen errors`      | Generate code from an error registry: a `defineErrors` TypeScript module, the canonical JSON (`--public` strips internal codes and descriptions), a Go package or a Python module. `--check` fails when `--out` is missing or stale.                                                        |
+| `contract pull`   | Copy or fetch an error registry (path, `https://` or `git+https://`), validate it, vendor it with a lock file and generate code from it (`--gen`). A mirai `registry.public.json` is converted on the way (`--from-format`).                                                                |
+| `contract check`  | CI drift check of a vendored registry: lock hash, generated files, and (with `--against`) the upstream source.                                                                                                                                                                              |
+| `contract diff`   | Classify the changes between two registries as patch, minor, major or forbidden; `--require-bump` also checks the version bump.                                                                                                                                                             |
+| `import-registry` | Convert an error registry (`mirai-v3`, or `typedintl` to validate and normalize one) to the canonical `typedintl/errors-registry@1` JSON.                                                                                                                                                   |
 
 Run `typedintl <command> --help` for every flag. `--allow-outside-root` lets a config or registry module that resolves outside the workspace root load (the CLI imports and runs those modules).
 
 ```bash
 typedintl check --format github --fail-on-warnings
 typedintl compile --check
-typedintl migrate --from i18next --to icu --in locales --dry-run
-typedintl export --format po --locale fr --in locales/fr.json --out fr.po
+typedintl migrate --from i18next --to icu --in locales --out locales-icu --dry-run
+typedintl export --format po --locale fr --in locales/fr.json --source locales/en.json --out fr.po
 typedintl import --format po --in fr.po --out locales/fr.json
+typedintl check --cwd apps/web --format sarif --path-prefix apps/web
 typedintl gen errors --lang go --package apierrors --registry errors.registry.json --out internal/apierrors/errors_gen.go
 typedintl contract pull --from git+https://github.com/acme/api.git#contract/errors.registry.json --gen ts:src/errors.registry.ts
 typedintl contract diff base/errors.registry.json errors.registry.json --require-bump
@@ -63,7 +64,7 @@ typedintl contract diff base/errors.registry.json errors.registry.json --require
 
 ### Exit codes
 
-Every command exits `2` on a usage error (unknown command or flag, bad value) or a runtime error (for example an unreadable file or an invalid config). Otherwise:
+Every command exits `2` on a usage error (unknown command or flag, bad value, `migrate` without `--out`, `--in-place` or `--dry-run`) or a runtime error (for example an unreadable file or an invalid config). Otherwise:
 
 | Command            | `0`                      | `1`                                                                                                                   |
 | ------------------ | ------------------------ | --------------------------------------------------------------------------------------------------------------------- |
@@ -71,7 +72,7 @@ Every command exits `2` on a usage error (unknown command or flag, bad value) or
 | `compile`          | Written, or up to date   | An invalid ICU message or unparsable catalog; with `--check`, output missing or stale                                 |
 | `migrate`          | Converted (warnings too) | Never                                                                                                                 |
 | `export`, `import` | Written                  | Never                                                                                                                 |
-| `gen errors`       | Generated                | The registry fails validation                                                                                         |
+| `gen errors`       | Generated, or up to date | The registry fails validation; with `--check`, output missing or stale                                                |
 | `contract pull`    | Vendored                 | The registry fails validation (nothing is written)                                                                    |
 | `contract check`   | No drift                 | Any finding: lock hash mismatch, generated files missing or stale, or a difference from `--against`                   |
 | `contract diff`    | Compatible changes       | A forbidden change, or with `--require-bump` a version bump smaller than the changes                                  |
@@ -119,7 +120,7 @@ export default defineConfig({
 });
 ```
 
-The defaults differ by file type. A TypeScript or JavaScript config follows `defineI18n`: the default locale is the first of `locales` and the syntax is `"simple"`. A JSON config, or no config at all, defaults to `defaultLocale: "en"` and `syntax: "icu"`. Every key of a JSON config is optional:
+The defaults differ by file type. A TypeScript or JavaScript config follows `defineI18n`: the default locale is the first of `locales` and the syntax is `"simple"`. A JSON config, or no config at all, defaults to `defaultLocale: "en"` and `syntax: "icu"`. Every key of a JSON config is optional, and an unknown key (or a `rules` key that is not a rule ID) is an error that suggests the closest name:
 
 ```json
 {
@@ -141,6 +142,8 @@ The defaults differ by file type. A TypeScript or JavaScript config follows `def
 ```
 
 ### Rules
+
+`check` reads `t()` calls, the namespaces of `useTranslations` and `getTranslations` (including `getTranslations({ namespace })`), `messagesOf` views, and keys built from conditionals, `||` / `??` and `const` strings; `.js`, `.mjs` and `.cjs` files are parsed as JSX. A key it cannot resolve is reported as `dynamic-key` (info) instead of being checked.
 
 `rules` sets a rule to `off`, `info`, `warning` or `error`. The full reference is in [CLI reference](https://github.com/Kentakoong/typedintl/wiki/CLI-Reference#rules).
 
