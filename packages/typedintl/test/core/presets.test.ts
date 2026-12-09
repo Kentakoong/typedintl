@@ -89,36 +89,76 @@ describe("typedintl/server/hono i18nMiddleware", () => {
 const request = (path: string, headers: Record<string, string> = {}) =>
   new Request(new URL(path, "http://shop.test"), { headers });
 
-describe("typedintl/next createProxy", () => {
+/** A `NextRequest`-like request under a `basePath`: `nextUrl.pathname` excludes it. */
+const basePathRequest = (basePath: string, path: string) => {
+  const url = new URL(`${basePath}${path}`, "http://shop.test");
+  return Object.assign(new Request(url), {
+    nextUrl: { pathname: path, search: url.search, basePath },
+  });
+};
+
+const pathnames = { "/": "/", "/checkout": { en: "/checkout", de: "/kasse" } };
+const DE_COOKIE = "locale=de; Max-Age=31536000; Path=/; SameSite=Lax";
+const EN_COOKIE = "locale=en; Max-Age=31536000; Path=/; SameSite=Lax";
+
+/** The parts of a proxy response the tests compare. */
+const summary = (response: Response) => ({
+  status: response.status,
+  location: response.headers.get("location"),
+  rewrite: response.headers.get("x-middleware-rewrite"),
+  cookie: response.headers.get("Set-Cookie"),
+  vary: response.headers.get("Vary"),
+});
+
+describe("typedintl/next createProxy (prefixMode: always)", () => {
   const routes = defineLocalizedRoutes({
     locales: ["en", "de"],
     defaultLocale: "en",
     prefixMode: "always",
-    pathnames: { "/": "/", "/checkout": { en: "/checkout", de: "/kasse" } },
+    pathnames,
   });
   const proxy = createProxy(i18n, { routes });
 
-  it("rewrites a localized URL to the internal route and sets the cookie", () => {
-    const response = proxy(request("/de/kasse?x=1"));
-    expect(response.headers.get("x-middleware-rewrite")).toBe("http://shop.test/de/checkout?x=1");
-    expect(response.headers.get("Set-Cookie")).toBe(
-      "locale=de; Max-Age=31536000; Path=/; SameSite=Lax",
-    );
-    expect(response.headers.get("Vary")).toBe("Accept-Language, Cookie");
+  it("rewrites a localized URL to the internal route, sets the cookie and adds no Vary", () => {
+    expect(summary(proxy(request("/de/kasse?x=1")))).toEqual({
+      status: 200,
+      location: null,
+      rewrite: "http://shop.test/de/checkout?x=1",
+      cookie: DE_COOKIE,
+      vary: null,
+    });
+    // The cookie already holds the URL's locale: nothing to write.
+    expect(proxy(request("/de/kasse", { cookie: "locale=de" })).headers.get("Set-Cookie")).toBeNull();
   });
 
   it("redirects (308) the internal slug to its public URL", () => {
     const response = proxy(request("/de/checkout"));
     expect(response.status).toBe(308);
     expect(response.headers.get("location")).toBe("http://shop.test/de/kasse");
+    expect(response.headers.get("Vary")).toBeNull();
   });
 
-  it("redirects unprefixed URLs to the detected locale", () => {
+  it("redirects unprefixed URLs to the detected locale, varying on its inputs", () => {
     const fromHeader = proxy(request("/checkout", { "accept-language": "de" }));
-    expect(fromHeader.status).toBe(307);
-    expect(fromHeader.headers.get("location")).toBe("http://shop.test/de/kasse");
+    expect(summary(fromHeader)).toEqual({
+      status: 307,
+      location: "http://shop.test/de/kasse",
+      rewrite: null,
+      cookie: null,
+      vary: "Accept-Language, Cookie",
+    });
     const fromCookie = proxy(request("/", { cookie: "locale=de" }));
     expect(fromCookie.headers.get("location")).toBe("http://shop.test/de");
+  });
+
+  it("prefers the locale a localized slug names over detection", () => {
+    expect(summary(proxy(request("/kasse", { cookie: "locale=en" })))).toEqual({
+      status: 308,
+      location: "http://shop.test/de/kasse",
+      rewrite: null,
+      cookie: DE_COOKIE,
+      vary: null,
+    });
   });
 
   it("still accepts the route table as its first argument", () => {
@@ -126,18 +166,206 @@ describe("typedintl/next createProxy", () => {
     expect(response.headers.get("x-middleware-rewrite")).toBe("http://shop.test/de/checkout");
   });
 
-  it("passes canonical unknown routes through and can disable the cookie", () => {
+  it("can disable the cookie, and rewrites unknown routes under their locale", () => {
     const noCookie = createProxy(i18n, { routes, cookie: false });
-    const response = noCookie(request("/en"));
-    expect(response.headers.get("Set-Cookie")).toBeNull();
-    expect(response.headers.get("Vary")).toBe("Accept-Language");
-    const unmatched = {
-      ...routes,
-      match: () => null,
-      withLocale: { unsafe: (path: string) => path },
-    };
-    const passthrough = createProxy(i18n, { routes: unmatched })(request("/missing"));
-    expect(passthrough.headers.get("x-middleware-next")).toBe("1");
+    expect(summary(noCookie(request("/de/missing")))).toEqual({
+      status: 200,
+      location: null,
+      rewrite: "http://shop.test/de/missing",
+      cookie: null,
+      vary: null,
+    });
+    expect(noCookie(request("/missing", { cookie: "locale=de" })).headers.get("location")).toBe(
+      "http://shop.test/en/missing",
+    );
+    expect(noCookie(request("/missing")).headers.get("Vary")).toBe("Accept-Language");
+  });
+
+  it("writes cookie attributes", () => {
+    const custom = createProxy(i18n, {
+      routes,
+      cookie: { name: "lang", domain: ".shop.test", secure: true, sameSite: "Strict", maxAge: 60 },
+    });
+    expect(custom(request("/de")).headers.get("Set-Cookie")).toBe(
+      "lang=de; Max-Age=60; Domain=.shop.test; Path=/; Secure; SameSite=Strict",
+    );
+    expect(custom(request("/", { cookie: "lang=de" })).headers.get("location")).toBe(
+      "http://shop.test/de",
+    );
+  });
+});
+
+describe("typedintl/next createProxy (prefixMode: as-needed)", () => {
+  const routes = defineLocalizedRoutes({
+    locales: ["en", "de"],
+    defaultLocale: "en",
+    prefixMode: "as-needed",
+    pathnames,
+  });
+  const proxy = createProxy(i18n, { routes });
+
+  it("redirects an unprefixed URL to the detected non-default locale, keeping its cookie", () => {
+    const response = proxy(request("/", { cookie: "locale=de", "accept-language": "de" }));
+    expect(summary(response)).toEqual({
+      status: 307,
+      location: "http://shop.test/de",
+      rewrite: null,
+      cookie: null,
+      vary: "Accept-Language, Cookie",
+    });
+    expect(proxy(request("/checkout?x=1", { "accept-language": "de" })).headers.get("location")).toBe(
+      "http://shop.test/de/kasse?x=1",
+    );
+  });
+
+  it("rewrites an unprefixed URL to the default locale when that is what detection finds", () => {
+    expect(summary(proxy(request("/checkout", { "accept-language": "fr" })))).toEqual({
+      status: 200,
+      location: null,
+      rewrite: "http://shop.test/en/checkout",
+      cookie: null,
+      vary: "Accept-Language, Cookie",
+    });
+  });
+
+  it("serves a prefixed URL as named, and switches the cookie to it", () => {
+    expect(summary(proxy(request("/de/kasse", { cookie: "locale=en" })))).toEqual({
+      status: 200,
+      location: null,
+      rewrite: "http://shop.test/de/checkout",
+      cookie: DE_COOKIE,
+      vary: null,
+    });
+  });
+
+  it("redirects a default-locale prefix to the unprefixed URL (307) and remembers the choice", () => {
+    expect(summary(proxy(request("/en/checkout", { cookie: "locale=de" })))).toEqual({
+      status: 307,
+      location: "http://shop.test/checkout",
+      rewrite: null,
+      cookie: EN_COOKIE,
+      vary: null,
+    });
+    // The next request then stays in English.
+    expect(
+      proxy(request("/checkout", { cookie: "locale=en", "accept-language": "de" })).headers.get(
+        "x-middleware-rewrite",
+      ),
+    ).toBe("http://shop.test/en/checkout");
+  });
+
+  it("redirects a non-default locale's slug without its prefix (308)", () => {
+    expect(summary(proxy(request("/kasse")))).toEqual({
+      status: 308,
+      location: "http://shop.test/de/kasse",
+      rewrite: null,
+      cookie: DE_COOKIE,
+      vary: null,
+    });
+  });
+
+  it("serves the default locale without detection, cookie or Vary when localeDetection is off", () => {
+    const fixed = createProxy(i18n, { routes, localeDetection: false });
+    expect(summary(fixed(request("/", { cookie: "locale=de", "accept-language": "de" })))).toEqual({
+      status: 200,
+      location: null,
+      rewrite: "http://shop.test/en",
+      cookie: null,
+      vary: null,
+    });
+    expect(fixed(request("/de/kasse")).headers.get("Set-Cookie")).toBeNull();
+  });
+
+  it("keeps the basePath on redirects and rewrites", () => {
+    expect(proxy(basePathRequest("/shop", "/de/checkout")).headers.get("location")).toBe(
+      "http://shop.test/shop/de/kasse",
+    );
+    expect(proxy(basePathRequest("/shop", "/de/kasse")).headers.get("x-middleware-rewrite")).toBe(
+      "http://shop.test/shop/de/checkout",
+    );
+    expect(proxy(basePathRequest("/shop", "/en")).headers.get("location")).toBe(
+      "http://shop.test/shop",
+    );
+    expect(proxy(basePathRequest("/shop", "/")).headers.get("x-middleware-rewrite")).toBe(
+      "http://shop.test/shop/en",
+    );
+  });
+
+  it("follows the trailingSlash setting instead of fighting Next's own redirect", () => {
+    expect(proxy(request("/de/kasse/")).headers.get("location")).toBe("http://shop.test/de/kasse");
+    const slashed = createProxy(i18n, {
+      routes: defineLocalizedRoutes({ ...routes, trailingSlash: true }),
+    });
+    expect(slashed(request("/de/kasse/")).headers.get("x-middleware-rewrite")).toBe(
+      "http://shop.test/de/checkout",
+    );
+    expect(slashed(request("/de/kasse")).headers.get("location")).toBe(
+      "http://shop.test/de/kasse/",
+    );
+    expect(slashed(basePathRequest("/shop", "/en/")).headers.get("location")).toBe(
+      "http://shop.test/shop/",
+    );
+  });
+});
+
+describe("typedintl/next createProxy (prefixMode: never)", () => {
+  const routes = defineLocalizedRoutes({
+    locales: ["en", "de"],
+    defaultLocale: "en",
+    prefixMode: "never",
+    pathnames: { ...pathnames, "/about": "/about" },
+  });
+  const proxy = createProxy(i18n, { routes });
+
+  it("serves a shared URL in the detected locale without resetting the cookie", () => {
+    expect(summary(proxy(request("/about", { cookie: "locale=de" })))).toEqual({
+      status: 200,
+      location: null,
+      rewrite: "http://shop.test/de/about",
+      cookie: null,
+      vary: "Accept-Language, Cookie",
+    });
+    expect(
+      proxy(request("/about", { "accept-language": "de" })).headers.get("x-middleware-rewrite"),
+    ).toBe("http://shop.test/de/about");
+  });
+
+  it("serves a locale's own slug in that locale and remembers it", () => {
+    expect(summary(proxy(request("/kasse", { cookie: "locale=en" })))).toEqual({
+      status: 200,
+      location: null,
+      rewrite: "http://shop.test/de/checkout",
+      cookie: DE_COOKIE,
+      vary: null,
+    });
+  });
+
+  it("redirects to the detected locale's slug", () => {
+    expect(summary(proxy(request("/checkout", { cookie: "locale=de" })))).toEqual({
+      status: 307,
+      location: "http://shop.test/kasse",
+      rewrite: null,
+      cookie: null,
+      vary: "Accept-Language, Cookie",
+    });
+  });
+
+  it("drops a /<locale> prefix and switches the locale with it", () => {
+    expect(summary(proxy(request("/de/kasse", { cookie: "locale=en" })))).toEqual({
+      status: 307,
+      location: "http://shop.test/kasse",
+      rewrite: null,
+      cookie: DE_COOKIE,
+      vary: null,
+    });
+    expect(summary(proxy(request("/DE/about")))).toEqual({
+      status: 307,
+      location: "http://shop.test/about",
+      rewrite: null,
+      cookie: DE_COOKIE,
+      vary: null,
+    });
+    expect(proxy(request("/de")).headers.get("location")).toBe("http://shop.test/");
   });
 });
 
