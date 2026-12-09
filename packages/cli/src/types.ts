@@ -1,35 +1,53 @@
+import type { CheckRuleId as ConfigCheckRuleId } from "typedintl/config";
+
 /** Severity attached to a reported {@link Diagnostic}. */
 export type DiagnosticSeverity = "error" | "warning" | "info";
 
 /** Configured severity for a rule; `"off"` disables it. */
 export type RuleSeverity = DiagnosticSeverity | "off";
 
+/** Every `typedintl check` rule ID (the valid keys of config `rules`). */
+export const CHECK_RULE_IDS = [
+  "missing-key",
+  "extra-key",
+  "undefined-key",
+  "unused-key",
+  "dynamic-key",
+  "duplicate-key",
+  "icu-syntax",
+  "icu-parity",
+  "plural-completeness",
+  "duplicate-value",
+  "hardcoded-text",
+  "missing-param",
+  "unknown-param",
+  "invalid-catalog",
+  "source-parse-error",
+  "no-files",
+  "error-registry-invalid",
+  "error-message-missing",
+  "error-message-orphan",
+  "error-param-undeclared",
+  "error-param-optional-in-message",
+  "error-param-type-mismatch",
+  "error-enum-label-missing",
+  "error-generic-missing",
+  "error-title-has-params",
+  "error-action-parity",
+  "error-render-failed",
+] as const;
+
 /** Identifier of a `typedintl check` rule, as used in config `rules` and in diagnostics. */
-export type CheckRuleId =
-  | "missing-key"
-  | "extra-key"
-  | "undefined-key"
-  | "unused-key"
-  | "icu-syntax"
-  | "icu-parity"
-  | "plural-completeness"
-  | "duplicate-value"
-  | "hardcoded-text"
-  | "missing-param"
-  | "unknown-param"
-  | "invalid-catalog"
-  | "no-files"
-  | "error-registry-invalid"
-  | "error-message-missing"
-  | "error-message-orphan"
-  | "error-param-undeclared"
-  | "error-param-optional-in-message"
-  | "error-param-type-mismatch"
-  | "error-enum-label-missing"
-  | "error-generic-missing"
-  | "error-title-has-params"
-  | "error-action-parity"
-  | "error-render-failed";
+export type CheckRuleId = (typeof CHECK_RULE_IDS)[number];
+
+// `typedintl/config` types `rules` keys with its own copy of the IDs; fail the build if they drift.
+type SameRuleIds = [CheckRuleId] extends [ConfigCheckRuleId]
+  ? [ConfigCheckRuleId] extends [CheckRuleId]
+    ? true
+    : false
+  : false;
+const sameRuleIds: SameRuleIds = true;
+void sameRuleIds;
 
 /** Message syntax the catalogs are written in. */
 export type SyntaxKind = "icu" | "simple" | "i18next";
@@ -130,6 +148,17 @@ export interface FormatOptions {
    * require one (SARIF). The CLI passes the config file. @default "typedintl.config.json"
    */
   readonly fallbackFile?: string | undefined;
+  /**
+   * Directory prepended to every file path in `github` and `sarif` output, so paths are relative to
+   * the repository root GitHub resolves them against (e.g. `"apps/web"` for `--cwd apps/web`).
+   * Build it with `resolveReportPaths`. @default ""
+   */
+  readonly pathPrefix?: string | undefined;
+  /**
+   * Absolute directory the prefixed paths are relative to (the repository root); SARIF records it as
+   * the `uri` of `%SRCROOT%`. Left out of the log when unset.
+   */
+  readonly sourceRoot?: string | undefined;
 }
 
 /** Renders a {@link CheckResult} in one {@link DiagnosticFormat}. */

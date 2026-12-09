@@ -269,7 +269,7 @@ describe("createProblems", () => {
       type: "https://errors.example.com/auth.email_taken",
       title: "Email already registered",
       status: 409,
-      instance: "urn:example-api:request:req_1",
+      instance: "urn:typedintl:example-api:request:req_1",
       code: "auth.email_taken",
       params: { email: "a@example.com" },
       requestId: "req_1",
@@ -522,9 +522,11 @@ describe("createErrorClient decoding", () => {
   it("maps non-JSON bodies and 5xx", async () => {
     const { errors } = setup();
     const html = await errors.parse(new Response("<html>", { status: 404 }));
-    expect(html).toMatchObject({ code: "response.invalid", status: 404 });
+    expect(html).toMatchObject({ kind: "unknown", code: undefined, status: 404, retryable: false });
+    const ok = await errors.parse(new Response("<html>", { status: 200 }));
+    expect(ok).toMatchObject({ code: "response.invalid", status: 200 });
     const gateway = await errors.parse(new Response("<html>", { status: 502 }));
-    expect(gateway).toMatchObject({ code: "internal.unexpected", status: 502 });
+    expect(gateway).toMatchObject({ code: "internal.unexpected", status: 502, retryable: true });
     expect(gateway.supportId).toMatch(/^c_/u);
     const odd = await errors.parse(
       Response.json({ code: "db.down", title: "x", status: 503 }, { status: 503 }),
@@ -848,7 +850,7 @@ describe("unsafe property names and response statuses", () => {
     expect(status).toBe(500);
     expect(body).toMatchObject({
       code: "internal.unexpected",
-      instance: "urn:w:request:req_fixed",
+      instance: "urn:typedintl:w:request:req_fixed",
       requestId: "req_fixed",
     });
     expect(onInternal).toHaveBeenCalledTimes(1);
@@ -865,7 +867,7 @@ describe("client-origin codes on the server", () => {
     expect(status).toBe(500);
     expect(body).toMatchObject({
       code: "internal.unexpected",
-      instance: "urn:example-api:request:req_1",
+      instance: "urn:typedintl:example-api:request:req_1",
       requestId: "req_1",
     });
     expect(onInternal).toHaveBeenCalledTimes(1);

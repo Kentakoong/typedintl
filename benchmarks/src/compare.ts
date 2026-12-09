@@ -93,7 +93,14 @@ function packageVersion(name: string): string {
   return (JSON.parse(readFileSync(file, "utf8")) as { version: string }).version;
 }
 
+/**
+ * The commit that was benchmarked: the workflow passes the SHA it checked out (`github.sha`), and a
+ * local run reads HEAD. A run on a branch that is later squash-merged records the branch commit:
+ * update `typedintlCommit` in results/latest.json to the merged commit when committing the results.
+ */
 function gitCommit(): string {
+  const fromCi = process.env["BENCH_COMMIT"];
+  if (fromCi !== undefined && fromCi !== "") return fromCi.slice(0, 7);
   try {
     return execFileSync("git", ["rev-parse", "--short", "HEAD"], {
       cwd: ROOT,

@@ -1,6 +1,7 @@
 import { isObj, parseFieldPath, primitiveStr, str } from "@typedintl/shared";
-import type { ErrorWireAdapter, NormalizedFieldError } from "../types.js";
-import { copyParams } from "../utils.js";
+import type { ParamType } from "../registry/types.js";
+import type { ErrorAdapterContext, ErrorWireAdapter, NormalizedFieldError } from "../types.js";
+import { copyParams, domainCode } from "../utils.js";
 
 /** gRPC status code for `INVALID_ARGUMENT`, which signals request validation failures. */
 const GRPC_INVALID_ARGUMENT = 3;
@@ -111,8 +112,46 @@ function hasGrpcSignal(raw: Record<string, unknown>, hasMetadata: boolean): bool
   return Array.isArray(raw["details"]) || hasMetadata || typeof raw["rawMessage"] === "string";
 }
 
+/** Param types whose `ErrorInfo.metadata` string holds a number. */
+const NUMERIC_TYPES: ReadonlySet<ParamType> = /* @__PURE__ */ new Set<ParamType>([
+  "integer",
+  "number",
+  "duration_seconds",
+  "bytes",
+]);
+
 /**
- * Wire adapter for gRPC-Web / Connect (`ErrorInfo` + `BadRequest.FieldViolation`).
+ * `ErrorInfo.metadata` is `map<string, string>`: converts canonical numeric strings (`"3"`, not
+ * `"03"` or `"1e3"`) of numeric params and `"true"` / `"false"` of boolean params to their
+ * declared types (of the code `reason` names, see `domainCode`). Everything else stays as sent,
+ * for the registry to check. Needs the error client's registry; the resolver passes none.
+ */
+function typedParams(
+  parsed: ParsedDetails,
+  context: ErrorAdapterContext | undefined,
+): Record<string, unknown> | undefined {
+  const { params } = parsed;
+  const codes = context?.registry.codes;
+  if (!params || !codes) return params;
+  const code = domainCode(codes, parsed.reason, parsed.domain);
+  const def = code !== undefined && Object.hasOwn(codes, code) ? codes[code] : undefined;
+  for (const [name, paramDef] of Object.entries(def?.params ?? {})) {
+    const value = Object.hasOwn(params, name) ? params[name] : undefined;
+    if (typeof value === "string") params[name] = fromString(paramDef.type, value);
+  }
+  return params;
+}
+
+/** A metadata string as `type`: canonical numbers and booleans, else the string itself. */
+function fromString(type: ParamType, value: string): unknown {
+  if (type === "boolean" && (value === "true" || value === "false")) return value === "true";
+  return NUMERIC_TYPES.has(type) && String(Number(value)) === value ? Number(value) : value;
+}
+
+/**
+ * Wire adapter for gRPC-Web / Connect (`ErrorInfo` + `BadRequest.FieldViolation`). In an error
+ * client, string metadata of numeric and boolean params is converted to the declared type, and
+ * a `reason` that is not a registry code resolves as `<domain>.<reason in lower case>`.
  *
  * @example
  * ```ts
@@ -126,7 +165,7 @@ function hasGrpcSignal(raw: Record<string, unknown>, hasMetadata: boolean): bool
  */
 export const grpcWebAdapter: ErrorWireAdapter = {
   name: "grpcWeb",
-  parse(raw) {
+  parse(raw, context) {
     if (!isObj(raw)) return undefined;
     const grpcCode = raw["code"];
     const status = parseStatusCode(grpcCode);
@@ -138,7 +177,8 @@ export const grpcWebAdapter: ErrorWireAdapter = {
 
     const details = Array.isArray(raw["details"]) ? raw["details"] : [];
     const parsed = parseDetails(details, topMetadata ? copyParams(topMetadata) : undefined);
-    const { params, fields } = parsed;
+    const { fields } = parsed;
+    const params = typedParams(parsed, context);
 
     const supportId = params ? (str(params["supportId"]) ?? str(params["support_id"])) : undefined;
     const isValidation = fields.length > 0 && grpcCode === GRPC_INVALID_ARGUMENT;

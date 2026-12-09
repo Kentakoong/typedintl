@@ -271,6 +271,7 @@ export function defineI18n<
     fallbackLocale: options.fallbackLocale,
     onMissing: options.onMissing,
     missing: options.missing,
+    timeZone: options.timeZone,
   };
   const intl: ErasedIntl = createIntl(intlOptions);
   const isLocale = (value: unknown): value is string =>

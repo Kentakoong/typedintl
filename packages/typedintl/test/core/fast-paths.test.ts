@@ -2,8 +2,11 @@ import { describe, expect, it } from "vitest";
 import { createIntl, simpleSyntax } from "../../src/core/index.js";
 import { defineLocalizedRoutes, getLocaleInfo } from "../../src/seo/index.js";
 
-/** The regex-based interpolation `simpleSyntax` used before the `indexOf` scan. */
-const PLACEHOLDER_RE = /\{([^{}]+)\}/gu;
+/**
+ * The regex-based interpolation `simpleSyntax` used before the `indexOf` scan, with names trimmed
+ * of spaces (`{ name }`) as the types do.
+ */
+const PLACEHOLDER_RE = /\{ *([^{}]*?) *\}/gu;
 const primitive = (value: unknown): string | undefined =>
   typeof value === "string" ||
   typeof value === "number" ||
@@ -13,7 +16,7 @@ const primitive = (value: unknown): string | undefined =>
     : undefined;
 const referenceInterpolate = (text: string, params: Record<string, unknown>): string =>
   text.replaceAll(PLACEHOLDER_RE, (placeholder, name: string) =>
-    name !== "__proto__" && Object.hasOwn(params, name)
+    name !== "" && name !== "__proto__" && Object.hasOwn(params, name)
       ? (primitive(params[name]) ?? placeholder)
       : placeholder,
   );

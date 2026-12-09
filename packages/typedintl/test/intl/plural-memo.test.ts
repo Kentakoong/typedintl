@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createIntl } from "../../src/core/index.js";
 import { selectPlural } from "../../src/intl/index.js";
+import { createNumberMemo, memoGet, memoSet } from "../../src/intl/plural.js";
 import { createICUSyntax } from "../../src/syntax/icu/index.js";
 
 /** Small counts (memoized), their edges, and values that must bypass the memo. */
@@ -58,6 +59,17 @@ describe("selectPlural", () => {
     selectPlural("en-GB", -0);
     selectPlural("en-GB", -0);
     expect(select).toHaveBeenCalledTimes(6);
+  });
+
+  it("bounds the sparse memo at 4096 numbers by default, keeping the dense range", () => {
+    const memo = createNumberMemo();
+    expect(memo.limit).toBe(4096);
+    for (let value = 0; value < 20_000; value++) memoSet(memo, value + 0.5, String(value));
+    for (let value = 0; value < 1024; value++) memoSet(memo, value, String(value));
+    expect(memo.sparse.size).toBeLessThanOrEqual(4096);
+    expect(memo.dense).toHaveLength(1024);
+    expect(memoGet(memo, 19_999.5)).toBe("19999");
+    expect(memoGet(memo, 7)).toBe("7");
   });
 
   it("throws RangeError for an invalid locale, every time", () => {

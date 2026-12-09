@@ -1,8 +1,16 @@
 # @typedintl/cli
 
-Stateless CI checker, catalog migrator and translation-tool bridge for [typedintl](https://github.com/Kentakoong/typedintl/tree/main/packages/typedintl). It validates catalogs and source code (missing and unused keys, ICU syntax, locale parity, plural categories, hardcoded text), converts i18next and next-intl catalogs to ICU, and exports and imports PO and XLIFF files.
+Stateless CI checker, catalog migrator, ICU precompiler and error-contract toolkit for [typedintl](https://github.com/Kentakoong/typedintl/tree/main/packages/typedintl). It validates catalogs and source code (missing and unused keys, ICU syntax, locale parity, plural categories, hardcoded text, error messages against an error registry), precompiles ICU messages so the parser stays out of your bundle (from the command line or through the Vite and Next.js plugins), converts i18next and next-intl catalogs to ICU, exports and imports PO and XLIFF files, and generates and shares typed error registries across TypeScript, Go and Python.
 
-Requires Node.js 22.12 or newer (22.18 or newer to load a `typedintl.config.ts` or TypeScript registry, through type stripping). ESM only.
+## Requirements
+
+| Requirement | Version                                                                                                      |
+| ----------- | ------------------------------------------------------------------------------------------------------------ |
+| Node.js     | 22.12 or newer; 22.18 or newer to load a `typedintl.config.ts` or a TypeScript registry (type stripping)     |
+| Modules     | ESM only                                                                                                     |
+| `typedintl` | Peer dependency: the CLI uses the copy your app installs, so `typedintl compile` always matches your runtime |
+| Vite        | 6.4+, 7.3+ or 8.4+, only for `@typedintl/cli/vite`                                                           |
+| Next.js     | 15.5+ or 16.4+, only for `@typedintl/cli/next`                                                               |
 
 ## Install
 
@@ -10,38 +18,109 @@ Requires Node.js 22.12 or newer (22.18 or newer to load a `typedintl.config.ts` 
 pnpm add -D @typedintl/cli
 ```
 
-`typedintl` is a peer dependency: the CLI uses the copy your app installs, so `typedintl compile` always matches your runtime. The binary is named `typedintl`.
+The binary is named `typedintl`.
 
 ## Commands
 
 ```text
 typedintl check [options]
 typedintl compile [--out <file>] [--check] [options]
-typedintl migrate --from <i18next|next-intl|json> [--to <icu|ts>] [options]
-typedintl export --format <json|po|xliff> --in <file> [--locale <loc>] [--out <file>]
-typedintl import --format <json|po|xliff> --in <file> [--out <file>] [--flat]
+typedintl migrate --from <i18next|next-intl|json> (--out <dir> | --in-place | --dry-run) [options]
+typedintl export --format <json|po|xliff> --in <file> [--source <file>] [--locale <loc>] [--out <file>]
+typedintl import --format <json|po|xliff> --in <file> [--out <file>] [--flat] [--include-fuzzy] [--source-fallback]
+typedintl gen errors --lang <ts|json|go|py> --registry <file> [--out <file>] [--public] [--check]
+typedintl contract pull [--from <path|https URL|git+https URL>] [--from-format <auto|typedintl|mirai-v3>] [--gen <ts|json|go|py>:<file>]
+typedintl contract check [--against <path|URL>] [--from-format <auto|typedintl|mirai-v3>] [--format <pretty|json|github>] [--path-prefix <dir>]
+typedintl contract diff <old> <new> [--require-bump] [--format <pretty|json|github>]
+typedintl import-registry --from <mirai-v3|typedintl> <file> [--out <file>]
 ```
 
-| Command   | What it does                                                                                     |
-| --------- | ------------------------------------------------------------------------------------------------ |
-| `check`   | Validate catalogs and sources. Output as `pretty`, `json`, `github` annotations or `sarif`.      |
-| `compile` | Precompile ICU messages so the ICU parser stays out of your bundle (`--check` fails when stale). |
-| `migrate` | Convert `{{name}}` and `_one`/`_other` keys to ICU, or generate `as const` TypeScript catalogs.  |
-| `export`  | Write a JSON catalog as JSON, PO or XLIFF.                                                       |
-| `import`  | Read a translated PO, XLIFF or JSON file back into a JSON catalog.                               |
+| Command           | What it does                                                                                                                                                                                                                                                                                |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `check`           | Validate catalogs and sources. Output as `pretty`, `json`, `github` annotations or `sarif`; in a monorepo, `--path-prefix` (default: from `GITHUB_WORKSPACE`) makes their paths repository-relative. `--render-errors` renders every error code in every locale.                            |
+| `compile`         | Precompile ICU messages for `typedintl/syntax/icu/runtime` so the ICU parser stays out of your bundle (`--check` fails when the output is missing or stale).                                                                                                                                |
+| `migrate`         | Convert i18next or next-intl catalogs to ICU (plurals, ordinals, `_male`/`_female` context keys), or generate `as const` TypeScript catalogs. Writes to `--out <dir>` (keeping the `{lng}/{ns}` layout) or `--in-place`; `--dry-run` previews. Every result is checked with the ICU parser. |
+| `export`          | Write a JSON catalog as JSON, PO or XLIFF. With `--source`, keys the catalog lacks are exported untranslated (`msgstr ""`, XLIFF `needs-translation`).                                                                                                                                      |
+| `import`          | Read a translated PO, XLIFF or JSON file back into a JSON catalog. Untranslated and fuzzy entries are left out (and listed) unless `--include-fuzzy` or `--source-fallback`.                                                                                                                |
+| `gen errors`      | Generate code from an error registry: a `defineErrors` TypeScript module, the canonical JSON (`--public` strips internal codes and descriptions), a Go package or a Python module. `--check` fails when `--out` is missing or stale.                                                        |
+| `contract pull`   | Copy or fetch an error registry (path, `https://` or `git+https://`), validate it, vendor it with a lock file and generate code from it (`--gen`). A mirai `registry.public.json` is converted on the way (`--from-format`).                                                                |
+| `contract check`  | CI drift check of a vendored registry: lock hash, generated files, and (with `--against`) the upstream source.                                                                                                                                                                              |
+| `contract diff`   | Classify the changes between two registries as patch, minor, major or forbidden; `--require-bump` also checks the version bump.                                                                                                                                                             |
+| `import-registry` | Convert an error registry (`mirai-v3`, or `typedintl` to validate and normalize one) to the canonical `typedintl/errors-registry@1` JSON.                                                                                                                                                   |
 
-Run `typedintl <command> --help` for every flag. Exit codes: `0` success, `1` the check failed (including when **no source files matched**; pass `--allow-empty` if that is expected), `2` usage or runtime error.
+Run `typedintl <command> --help` for every flag. `--allow-outside-root` lets a config or registry module that resolves outside the workspace root load (the CLI imports and runs those modules).
 
 ```bash
 typedintl check --format github --fail-on-warnings
-typedintl migrate --from i18next --to icu --in locales --dry-run
-typedintl export --format po --locale fr --in locales/fr.json --out fr.po
+typedintl compile --check
+typedintl migrate --from i18next --to icu --in locales --out locales-icu --dry-run
+typedintl export --format po --locale fr --in locales/fr.json --source locales/en.json --out fr.po
 typedintl import --format po --in fr.po --out locales/fr.json
+typedintl check --cwd apps/web --format sarif --path-prefix apps/web
+typedintl gen errors --lang go --package apierrors --registry errors.registry.json --out internal/apierrors/errors_gen.go
+typedintl contract pull --from git+https://github.com/acme/api.git#contract/errors.registry.json --gen ts:src/errors.registry.ts
+typedintl contract diff base/errors.registry.json errors.registry.json --require-bump
+```
+
+### Exit codes
+
+Every command exits `2` on a usage error (unknown command or flag, bad value, `migrate` without `--out`, `--in-place` or `--dry-run`) or a runtime error (for example an unreadable file or an invalid config). Otherwise:
+
+| Command            | `0`                      | `1`                                                                                                                   |
+| ------------------ | ------------------------ | --------------------------------------------------------------------------------------------------------------------- |
+| `check`            | No errors                | Errors, warnings with `--fail-on-warnings`, or **no source files matched** (pass `--allow-empty` if that is expected) |
+| `compile`          | Written, or up to date   | An invalid ICU message or unparsable catalog; with `--check`, output missing or stale                                 |
+| `migrate`          | Converted (warnings too) | Never                                                                                                                 |
+| `export`, `import` | Written                  | Never                                                                                                                 |
+| `gen errors`       | Generated, or up to date | The registry fails validation; with `--check`, output missing or stale                                                |
+| `contract pull`    | Vendored                 | The registry fails validation (nothing is written)                                                                    |
+| `contract check`   | No drift                 | Any finding: lock hash mismatch, generated files missing or stale, or a difference from `--against`                   |
+| `contract diff`    | Compatible changes       | A forbidden change, or with `--require-bump` a version bump smaller than the changes                                  |
+| `import-registry`  | Written                  | The converted registry fails validation                                                                               |
+
+## Build plugins
+
+Both plugins precompile the ICU messages of every catalog module (the `catalogs` globs of your config) at build time, report an invalid message at its `file:line:column`, and point `typedintl/syntax/icu` at `typedintl/syntax/icu/precompiled`: the same API without the ICU parser. Removing a plugin keeps the app working, with the parser bundled. Options: `root`, `configPath`, `exclude` (importers that keep the parser) and `precompile: false` (check only).
+
+```ts
+// vite.config.ts
+import { typedintl } from "@typedintl/cli/vite";
+import react from "@vitejs/plugin-react";
+import { defineConfig } from "vite";
+
+export default defineConfig({ plugins: [typedintl(), react()] });
+```
+
+```ts
+// next.config.ts
+import { withTypedintl } from "@typedintl/cli/next";
+import type { NextConfig } from "next";
+
+const config: NextConfig = { reactStrictMode: true };
+
+// webpack and Turbopack, server and client compilations alike.
+export default withTypedintl(config, { root: import.meta.dirname });
 ```
 
 ## Configuration
 
-Create `typedintl.config.json` (or `.typedintlrc.json`) in the project root. Every key is optional:
+The CLI and the plugins read the first of `typedintl.config.ts`, `typedintl.config.mts`, `typedintl.config.json` and `.typedintlrc.json` in the project root (or `--config <file>`). A TypeScript config is the one your app imports too, through `defineConfig` from `typedintl/config`:
+
+```ts
+// typedintl.config.ts
+import { defineConfig } from "typedintl/config";
+
+export default defineConfig({
+  locales: ["en", "fr"], // the first is the default locale
+  syntax: "icu",
+  catalogs: "locales/{locale}.json",
+  include: ["src/**/*.{ts,tsx}"],
+  ignoreUnused: ["legal."],
+  rules: { "unused-key": "off", "extra-key": "error" },
+});
+```
+
+The defaults differ by file type. A TypeScript or JavaScript config follows `defineI18n`: the default locale is the first of `locales` and the syntax is `"simple"`. A JSON config, or no config at all, defaults to `defaultLocale: "en"` and `syntax: "icu"`. Every key of a JSON config is optional, and an unknown key (or a `rules` key that is not a rule ID) is an error that suggests the closest name:
 
 ```json
 {
@@ -49,18 +128,56 @@ Create `typedintl.config.json` (or `.typedintlrc.json`) in the project root. Eve
   "locales": ["en", "fr"],
   "catalogs": ["locales/**/*.{json,ts,mts,js,mjs}"],
   "include": ["src/**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}"],
-  "exclude": ["**/node_modules/**", "**/dist/**", "**/*.d.ts"],
+  "exclude": ["**/node_modules/**", "**/dist/**", "**/.tsbuild/**", "**/*.d.ts"],
   "syntax": "icu",
   "dynamicPrefixes": ["errors."],
   "ignoreUnused": ["legal."],
   "allowedStrings": ["OK"],
   "failOnWarnings": false,
   "workers": true,
+  "compileOut": "src/i18n/icu.compiled.ts",
+  "errors": { "registry": "errors.registry.json" },
   "rules": { "unused-key": "off", "extra-key": "error" }
 }
 ```
 
-Rules (`rules` values are `off`, `info`, `warning` or `error`): `missing-key`, `extra-key`, `undefined-key`, `unused-key`, `icu-syntax`, `icu-parity`, `plural-completeness`, `duplicate-value`, `missing-param`, `unknown-param`, `hardcoded-text` and `no-files`. The full reference is in [CLI reference](https://github.com/Kentakoong/typedintl/wiki/CLI-Reference).
+### Rules
+
+`check` reads `t()` calls, the namespaces of `useTranslations` and `getTranslations` (including `getTranslations({ namespace })`), `messagesOf` views, and keys built from conditionals, `||` / `??` and `const` strings; `.js`, `.mjs` and `.cjs` files are parsed as JSX. A key it cannot resolve is reported as `dynamic-key` (info) instead of being checked.
+
+`rules` sets a rule to `off`, `info`, `warning` or `error`. The full reference is in [CLI reference](https://github.com/Kentakoong/typedintl/wiki/CLI-Reference#rules).
+
+<!-- cli-rules:start -->
+
+- `missing-key`: A default-locale key is missing in another locale.
+- `extra-key`: A key exists in another locale but not in the default locale.
+- `undefined-key`: Source code uses a key the default-locale catalog does not define.
+- `unused-key`: A default-locale key is not referenced from source code.
+- `dynamic-key`: A translation call's key (or its translator's namespace) cannot be resolved statically, so it is not checked; list its prefix in dynamicPrefixes or its keys in ignoreUnused. Info by default.
+- `duplicate-key`: A catalog defines the same key twice (a duplicate JSON key, a dotted key next to the nested one, or two files for one namespace); one message is lost.
+- `icu-syntax`: A message is not valid ICU MessageFormat.
+- `icu-parity`: A translation's placeholders or tags differ from the default locale.
+- `plural-completeness`: A plural message lacks CLDR categories the locale uses.
+- `duplicate-value`: Several default-locale keys share the same text.
+- `hardcoded-text`: User-visible text is written inline instead of through a catalog.
+- `missing-param`: A call does not pass a param the message uses.
+- `unknown-param`: A call passes a param the message does not use.
+- `invalid-catalog`: A catalog file could not be parsed.
+- `source-parse-error`: A source file has a syntax error, so its translation calls were not (all) checked.
+- `no-files`: No source files matched the include patterns.
+- `error-registry-invalid`: The configured error registry cannot be loaded or is invalid.
+- `error-message-missing`: An error code has no message in a locale.
+- `error-message-orphan`: An error message exists for a code that is not in the registry.
+- `error-param-undeclared`: An error message uses a param its code does not declare.
+- `error-param-optional-in-message`: An error message uses an optional param.
+- `error-param-type-mismatch`: An error message formats a param in a way its declared type does not allow.
+- `error-enum-label-missing`: A registry enum value has no label in a locale.
+- `error-generic-missing`: The generic error copy (generic.client/server/network, support) is missing.
+- `error-title-has-params`: An error title or action uses a placeholder (they render without params).
+- `error-action-parity`: An error action exists in some locales but not in the default locale.
+- `error-render-failed`: An error message failed to render with sample params (check --render-errors).
+
+<!-- cli-rules:end -->
 
 ## GitHub Action
 
@@ -95,6 +212,7 @@ Without the action, run the CLI directly:
 
 ```yaml
 - run: pnpm exec typedintl check --format github
+- run: pnpm exec typedintl compile --check
 ```
 
 See [CI](https://github.com/Kentakoong/typedintl/wiki/CI) for details.
@@ -102,18 +220,19 @@ See [CI](https://github.com/Kentakoong/typedintl/wiki/CI) for details.
 ## Guides and integrations
 
 - [Organizing translations](https://github.com/Kentakoong/typedintl/wiki/Organizing-Translations): file layouts the CLI understands, namespaces, working with translators (`export` and `import`)
-- [Message syntax](https://github.com/Kentakoong/typedintl/wiki/Message-Syntax): ICU, plural categories per locale, precompiling with `compile`
+- [Message syntax](https://github.com/Kentakoong/typedintl/wiki/Message-Syntax): ICU, plural categories per locale, precompiling with `compile` and the build plugins
+- [Error contract](https://github.com/Kentakoong/typedintl/wiki/Error-Contract): registries, `gen errors` and `contract`
 - [CLI reference](https://github.com/Kentakoong/typedintl/wiki/CLI-Reference) and [CI](https://github.com/Kentakoong/typedintl/wiki/CI)
 - [Migrating](https://github.com/Kentakoong/typedintl/wiki/Migrating-to-typedintl): from next-intl, i18next and react-i18next, react-intl
 - Integrations: [React](https://github.com/Kentakoong/typedintl/wiki/Integrating-with-React), [React with Vite](https://github.com/Kentakoong/typedintl/wiki/Integrating-with-React-and-Vite), [Next.js App Router](https://github.com/Kentakoong/typedintl/wiki/Integrating-with-Next.js), [TanStack Start](https://github.com/Kentakoong/typedintl/wiki/Integrating-with-TanStack-Start), [Node servers](https://github.com/Kentakoong/typedintl/wiki/Integrating-with-Node-Servers), [Forms](https://github.com/Kentakoong/typedintl/wiki/Integrating-with-Forms), [API errors](https://github.com/Kentakoong/typedintl/wiki/Integrating-with-API-Errors)
 
 ## Examples
 
-Runnable apps in the repository: [`nextjs-app-router`](https://github.com/Kentakoong/typedintl/tree/main/examples/nextjs-app-router), [`tanstack-start`](https://github.com/Kentakoong/typedintl/tree/main/examples/tanstack-start), [`react-vite`](https://github.com/Kentakoong/typedintl/tree/main/examples/react-vite) and [`node-hono`](https://github.com/Kentakoong/typedintl/tree/main/examples/node-hono).
+Runnable apps in the repository: [`nextjs-app-router`](https://github.com/Kentakoong/typedintl/tree/main/examples/nextjs-app-router), [`tanstack-start`](https://github.com/Kentakoong/typedintl/tree/main/examples/tanstack-start), [`react-vite`](https://github.com/Kentakoong/typedintl/tree/main/examples/react-vite), [`node-hono`](https://github.com/Kentakoong/typedintl/tree/main/examples/node-hono), and the error contract shared with a Go service: [`api-contract`](https://github.com/Kentakoong/typedintl/tree/main/examples/api-contract) and [`go-api`](https://github.com/Kentakoong/typedintl/tree/main/examples/go-api).
 
 ## Programmatic API
 
-The package exports `checkProject`, `migrateCatalogs`, `exportCatalog`, `importCatalog`, `formatDiagnostics`, `parseCliConfig`, `runCli` and in-memory and disk `SourceProvider`s. The `typedintl` binary is the supported interface.
+The package exports the functions behind the commands (`checkProject`, `compileProject`, `migrateCatalogs`, `exportCatalog`, `importCatalog`, `generateErrors`, `pullContract`, `checkContract`, `diffRegistries`, `importRegistry`), `formatDiagnostics`, `loadCliConfig`, `parseCliConfig`, `runCli` and in-memory and disk `SourceProvider`s. The `typedintl` binary and the plugins are the supported interface.
 
 ## License
 

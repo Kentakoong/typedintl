@@ -148,4 +148,99 @@ describe("typedintl/syntax/i18next", () => {
     expect(tDyn("items", { count: 2 })).toBe("2 items");
     expect(intl.missing).toEqual([{ locale: "th", key: "items", fallbackLocale: "en" }]);
   });
+
+  it("has() finds plural base keys like t() does", () => {
+    const intl = createIntl({
+      defaultLocale: "en",
+      locales: {
+        en: { item_one: "{{count}} item", item_other: "{{count}} items", plain: "Plain" },
+        th: { item_other: "{{count}} ชิ้น" },
+      },
+      syntax: i18nextSyntax(),
+    });
+    expect(intl.has("item")).toBe(true);
+    expect(intl.has("item", "th")).toBe(true);
+    expect(intl.has("plain")).toBe(true);
+    expect(intl.has("nope")).toBe(false);
+    expect(intl.has("plain_one")).toBe(false);
+  });
+
+  it("names a formatted placeholder by the text before its comma and formats it", () => {
+    const syntax = i18nextSyntax();
+    const date = new Date(Date.UTC(2026, 0, 2, 3, 4));
+    expect(syntax.format("{{count, number}} pts", { count: 1234.5 }, "en")).toBe("1,234.5 pts");
+    expect(syntax.format("{{ n , number(minimumFractionDigits: 2) }}", { n: 3 }, "de")).toBe(
+      "3,00",
+    );
+    expect(syntax.format("{{price, currency(EUR)}}", { price: 9.5 }, "en")).toBe("€9.50");
+    expect(syntax.format("{{price, currency(currency: USD)}}", { price: 9.5 }, "en")).toBe("$9.50");
+    expect(syntax.format("{{price, currency}}", { price: 9.5 }, "en")).toBe("9.5");
+    expect(
+      syntax.format("{{d, datetime(dateStyle: medium)}}", { d: date }, "en", { timeZone: "UTC" }),
+    ).toBe("Jan 2, 2026");
+    expect(
+      syntax.format("{{d, datetime(timeStyle: short)}}", { d: date }, "en", {
+        timeZone: "Asia/Bangkok",
+      }),
+    ).toBe("10:04 AM");
+    // Unknown formats and unformattable values stay as they are.
+    expect(syntax.format("{{x, uppercase}} {{y, number}}", { x: "a", y: "b" }, "en")).toBe("a b");
+    expect(syntax.format("{{missing, number}}", { other: 1 }, "en")).toBe("{{missing, number}}");
+  });
+
+  it("reports an invalid format option as a format error and falls back", () => {
+    const intl = createTestIntl({
+      defaultLocale: "en",
+      locales: { en: { price: "{{p, currency(NOPE!)}}" } },
+      syntax: i18nextSyntax(),
+    });
+    expect(intl.t("price", { p: 1 })).toBe("price");
+    expect(intl.missing[0]?.reason).toBe("format-error");
+  });
+
+  it("selects _ordinal_ keys with ordinal: true", () => {
+    const intl = createIntl({
+      defaultLocale: "en",
+      locales: {
+        en: {
+          place_ordinal_one: "{{count}}st",
+          place_ordinal_two: "{{count}}nd",
+          place_ordinal_few: "{{count}}rd",
+          place_ordinal_other: "{{count}}th",
+        },
+        th: { place_ordinal_other: "ที่ {{count}}" },
+      },
+      syntax: i18nextSyntax(),
+    });
+    expect([1, 2, 3, 4, 11, 22].map((count) => intl.t("place", { count, ordinal: true }))).toEqual([
+      "1st",
+      "2nd",
+      "3rd",
+      "4th",
+      "11th",
+      "22nd",
+    ]);
+    expect(intl.has("place")).toBe(true);
+    void intl.setLocale("th");
+    expect(intl.t("place", { count: 2, ordinal: true })).toBe("ที่ 2");
+  });
+
+  it("formats datetime placeholders in the instance's timeZone", () => {
+    const en = { at: "{{d, datetime(timeStyle: short)}}" } as const;
+    const d = new Date(Date.UTC(2026, 0, 2, 3, 4));
+    const utc = createIntl({
+      defaultLocale: "en",
+      locales: { en },
+      syntax: i18nextSyntax(),
+      timeZone: "UTC",
+    });
+    const tokyo = createIntl({
+      defaultLocale: "en",
+      locales: { en },
+      syntax: i18nextSyntax(),
+      timeZone: "Asia/Tokyo",
+    });
+    expect(utc.t("at", { d })).toBe("3:04 AM");
+    expect(tokyo.t("at", { d })).toBe("12:04 PM");
+  });
 });

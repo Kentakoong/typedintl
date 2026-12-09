@@ -13,26 +13,59 @@ pnpm install
 
 ## Everyday commands
 
-| Command                             | What it does                                                                                   |
-| ----------------------------------- | ---------------------------------------------------------------------------------------------- |
-| `pnpm verify`                       | Format check, build, lint, typecheck, tests, type tests and bundle-size budgets (what CI runs) |
-| `pnpm test` / `pnpm test:types`     | Runtime tests / type-level tests                                                               |
-| `pnpm test:coverage`                | Tests with coverage thresholds                                                                 |
-| `pnpm check:sizes`                  | Gzip size budgets per subpath                                                                  |
-| `pnpm pack:smoke`                   | Packs the packages and installs them into a throwaway consumer                                 |
-| `pnpm bench:compare`                | Compares typedintl with other i18n libraries ([benchmarks/](benchmarks/README.md), ~10 min)    |
-| `pnpm format:fix` / `pnpm lint:fix` | Auto-fix formatting and lint issues                                                            |
+| Command                             | What it does                                                                                                                                                 |
+| ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `pnpm verify`                       | Format check, build, lint, typecheck, tests, type tests, bundle-size budgets and README checks (CI runs `verify:ci`, the same with the tests under coverage) |
+| `pnpm test` / `pnpm test:types`     | Runtime tests / type-level tests                                                                                                                             |
+| `pnpm test:coverage`                | Tests with coverage thresholds                                                                                                                               |
+| `pnpm check:sizes`                  | Gzip size budgets per subpath, and checks the README size tables match (`--write` updates them)                                                              |
+| `pnpm check:docs`                   | Type-checks the README code samples and checks the generated CLI rule list (`--write` updates it)                                                            |
+| `pnpm pack:smoke`                   | Packs the packages and installs them into throwaway consumers: imports, bundles, the CLI, `require()` and the published types                                |
+| `pnpm bench:compare`                | Compares typedintl with other i18n libraries ([benchmarks/](benchmarks/README.md), ~10 min)                                                                  |
+| `pnpm format:fix` / `pnpm lint:fix` | Auto-fix formatting and lint issues                                                                                                                          |
 
 ## Pull requests
 
 - Add a changeset for any user-facing change: `pnpm changeset`.
 - Keep public API changes documented in JSDoc and in the [wiki](https://github.com/Kentakoong/typedintl/wiki). The wiki is a separate git repository (`https://github.com/Kentakoong/typedintl.wiki.git`); update the matching page when you change behavior.
-- Code samples (` ```ts ` and ` ```tsx ` blocks) in the wiki and the READMEs should compile against the current source. This is not checked automatically, so when you change a public API, update the samples that use it and try them in a scratch file or one of the `examples/` apps. Multi-file samples use `title="path"` on the fence.
+- Code samples (` ```ts ` and ` ```tsx ` blocks) in the wiki and the READMEs should compile against the current source. `pnpm check:docs` type-checks the README samples against the workspace sources (wiki samples are not checked: try them in a scratch file or one of the `examples/` apps). A sample is split into files at `// name.ts` header lines, or named with `title="path"` on the fence; mark a sample that is not meant to compile with ` ```ts nocheck ` or a `<!-- skip-check -->` line above it.
 - Internal links in repository Markdown files are relative, except in `packages/*/README.md`, which use absolute `https://github.com/Kentakoong/typedintl/blob/main/...` URLs because npm cannot resolve relative links. Links to documentation point at wiki pages, `https://github.com/Kentakoong/typedintl/wiki/<Page>`.
 - Documentation layout (wiki pages): `Getting-Started`, guides (concepts), `Integrating-with-*` (frameworks and libraries), `*-Reference` (one page per entry point), `CI`. Add new pages to `Home` and `_Sidebar`.
 
 ## Releases
 
-Publishing is on hold until it is switched on. The release workflow (`.github/workflows/release.yml`) only runs when the repository variable `RELEASE_ENABLED` is `"true"` (Settings → Secrets and variables → Actions → Variables); until then, merges to `main` neither open a version pull request nor publish.
+Releases are published only by `.github/workflows/release.yml`; there is no local publish script. Nothing runs until the repository variable `RELEASE_ENABLED` is `"true"` (Settings → Secrets and variables → Actions → Variables).
 
-Once enabled, every push to `main` runs `pnpm verify` and `pnpm pack:smoke`, then Changesets opens or updates a "version packages" pull request. Merging that pull request publishes both packages to npm with provenance. Publishing needs the `NPM_TOKEN` repository secret (an npm automation token with publish rights to `typedintl` and `@typedintl/cli`), or npm trusted publishing configured for both packages on npmjs.com.
+1. **Version.** On a branch, run `pnpm version-packages`. This consumes the pending changesets, bumps `typedintl` and `@typedintl/cli` (they are linked) and writes their `CHANGELOG.md`. Open a pull request; CI runs on it like on any other.
+2. **Merge.** When the pull request is merged, the Release workflow starts only after CI has passed on that merge commit, so every CI job gates the publish. A run that finds unversioned changesets does nothing.
+3. **Plan and pack.** The `build` job (read-only token, no secrets) runs `scripts/release-plan.ts`, which picks every package whose version is not on npm yet or whose GitHub release is missing, and its npm dist-tag. It packs those packages and uploads the tarballs, release notes (the version's `CHANGELOG.md` section) and `plan.json`.
+4. **Publish.** The `publish` job runs in the `npm` environment (a maintainer approves it), never installs or runs repository code, and in plan order (`typedintl` first) publishes each tarball through npm trusted publishing (OIDC, no token, provenance generated by npm). It then creates the `<name>@<version>` tag on the released commit and its GitHub release.
+
+A failed or half-finished run can be re-run from the Actions tab (`workflow_dispatch`): versions already on npm are skipped, and their missing tags and GitHub releases are created. A manual run still refuses a commit whose CI did not pass on `main`.
+
+### Versions, dist-tags, tags and releases
+
+| Version                         | npm dist-tag                           | GitHub release                     |
+| ------------------------------- | -------------------------------------- | ---------------------------------- |
+| Stable, newer than `latest`     | `latest`                               | `typedintl@x.y.z` is marked Latest |
+| Stable, older line (a backport) | `release-<major>.<minor>`              | not Latest                         |
+| Prerelease (`x.y.z-beta.0`)     | the pre-mode tag, else `beta`, `rc`, … | marked Pre-release                 |
+
+- Prereleases never go to `latest`. Start a prerelease series with `pnpm changeset pre enter <tag>` (for example `next` or `beta`), version and merge as usual, and leave it with `pnpm changeset pre exit`.
+- Tags are `typedintl@<version>` and `@typedintl/cli@<version>`, created by the workflow only. The "Protect release tags" ruleset blocks deleting or moving them, and releases are immutable once published, so a bad release is fixed with a new version (and `npm deprecate` for the bad one), never by retagging.
+- `@typedintl/shared` is private and bundled into both packages; the benchmarks and examples are private and ignored by changesets.
+
+### npm setup (once)
+
+- Both packages publish from the `typedintl` npm organization's maintainers. Trusted publishing is configured per package on npmjs.com (package → Settings → Trusted publishing → GitHub Actions): owner `Kentakoong`, repository `typedintl`, workflow `release.yml`, environment `npm`, allowed action `npm publish`.
+- npm only offers trusted publishing for a package that already exists, so each name is reserved once by hand with a placeholder (`0.0.1-reserved.0`, `npm publish --access public --tag reserved` with 2FA). A new trusted-publisher connection expires if it is not used within 2 days, so add it shortly before the first CI release.
+- After the first CI release succeeds:
+  - set each package's Publishing access to "Require two-factor authentication and disallow tokens";
+  - remove the placeholder's dist-tag and deprecate it (trusted publishing cannot do this, so a maintainer runs it with 2FA):
+
+    ```sh
+    npm dist-tag rm typedintl reserved
+    npm dist-tag rm @typedintl/cli reserved
+    npm deprecate typedintl@0.0.1-reserved.0 "Placeholder. Install typedintl@latest."
+    npm deprecate @typedintl/cli@0.0.1-reserved.0 "Placeholder. Install @typedintl/cli@latest."
+    ```

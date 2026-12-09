@@ -204,6 +204,8 @@ export interface DefineI18nOptions<
   readonly onMissing?: ((event: MissingTranslationEvent) => void) | undefined;
   /** See `CreateIntlOptions.missing`. */
   readonly missing?: MissingBehavior | undefined;
+  /** See `CreateIntlOptions.timeZone`: the IANA time zone of dates in messages. */
+  readonly timeZone?: string | undefined;
 }
 
 /** Locale union resolved from `config`, inline `locales`, or `"en"` plus the `load` map keys. */
@@ -430,12 +432,27 @@ type DottedLeaves<
         >;
       }[keyof TValue & string];
 
+/** Leaves of `TAll` that are optional i18next plural forms (`a.item_one` next to `a.item_other`). */
+type OptionalPluralLeaves<
+  TLeaf extends string,
+  TAll extends string = TLeaf,
+> = TLeaf extends `${infer TBase}_${"zero" | "one" | "two" | "few" | "many"}`
+  ? `${TBase}_other` extends TAll
+    ? TLeaf
+    : never
+  : never;
+
+type MissingLeaves<TDefault, TOther> =
+  DottedLeaves<TDefault> extends infer TLeaves extends string
+    ? Exclude<TLeaves, DottedLeaves<TOther> | OptionalPluralLeaves<TLeaves>>
+    : never;
+
 type LocaleProblems<TDefault, TOthers> = {
   [TLocale in keyof TOthers & string]: [TOthers[TLocale]] extends [LocaleShape<TDefault>]
     ? never
     : AssertionFailure<
         TLocale,
-        Exclude<DottedLeaves<TDefault>, DottedLeaves<TOthers[TLocale]>>,
+        MissingLeaves<TDefault, TOthers[TLocale]>,
         Exclude<DottedLeaves<TOthers[TLocale]>, DottedLeaves<TDefault>>
       >;
 }[keyof TOthers & string];

@@ -218,7 +218,7 @@ describe("runCli commands", () => {
     expect(await runCli(["check", "--format", "json"], io)).toBe(1);
 
     // Migrate i18next -> icu
-    expect(await runCli(["migrate", "--from", "i18next", "--to", "icu"], io)).toBe(0);
+    expect(await runCli(["migrate", "--from", "i18next", "--to", "icu", "--in-place"], io)).toBe(0);
     expect(JSON.parse(await memory.readFile("locales/en.json"))).toEqual({
       hello: "Hello {name}",
     });
@@ -320,7 +320,9 @@ describe("runCli UX", () => {
       "locales/de.json": JSON.stringify({ a: "A" }),
       "locales/fr.json": JSON.stringify({ a: "A" }),
     });
-    expect(await runCli(["migrate", "--from", "json", "--to", "ts"], migrate.io)).toBe(0);
+    expect(
+      await runCli(["migrate", "--from", "json", "--to", "ts", "--in-place"], migrate.io),
+    ).toBe(0);
     const fr = await migrate.io.createProvider().readFile("locales/fr.ts");
     expect(fr).toContain("satisfies LocaleShape<typeof de>");
   });

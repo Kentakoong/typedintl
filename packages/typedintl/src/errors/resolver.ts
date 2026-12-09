@@ -18,7 +18,7 @@ import type {
   ResolvedError,
   ResolvedFieldError,
 } from "./types.js";
-import { copyParams } from "./utils.js";
+import { copyParams, guarded } from "./utils.js";
 
 /** Splits error codes into segments on `.`, `:`, `/` and `_`. */
 const CODE_SEPARATOR_RE = /[.:/_]/u;
@@ -396,7 +396,8 @@ export function createErrorResolver<
     unknownKey: `${keyPrefix}unknown`,
     adapters: options.adapters,
     allowServerMessage: options.allowServerMessage,
-    onIssue: options.onIssue,
+    // A throwing `onIssue` is ignored: the resolver never throws.
+    onIssue: guarded(options.onIssue),
     paramFormatters: options.paramFormatters,
     contextParams: options.contextParams,
   };

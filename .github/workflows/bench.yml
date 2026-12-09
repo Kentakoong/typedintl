@@ -1,7 +1,8 @@
 name: Bench
 
-# Comparison with other i18n libraries (benchmarks/). On demand only: a shared runner is noisy,
-# so the committed tables come from a quiet machine and this run is for a second opinion.
+# Comparison with other i18n libraries (benchmarks/). On demand only. The committed tables come
+# from this workflow's GitHub-hosted runner (the run is named in the commit that adds them); a
+# shared runner is noisy, so compare ratios between libraries rather than absolute numbers.
 on:
   workflow_dispatch:
     inputs:
@@ -43,6 +44,9 @@ jobs:
           BENCH_ROUNDS: ${{ inputs.rounds }}
           BENCH_ONLY: ${{ inputs.only }}
           BENCH_SKIP: ${{ inputs.skip }}
+          # Recorded as `typedintlCommit`. If the branch is squash-merged later, point the committed
+          # results at the merged commit.
+          BENCH_COMMIT: ${{ github.sha }}
       - name: Tables to the job summary
         run: sed -n '/bench:results:start/,/bench:results:end/p' benchmarks/README.md >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

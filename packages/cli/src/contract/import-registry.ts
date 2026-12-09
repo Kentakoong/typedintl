@@ -15,7 +15,10 @@ export interface ImportRegistryOptions {
   readonly from: ImportRegistryFormat;
   /** Contract `name` (mirai-v3 files have none). @default input `name`, else `"mirai"` */
   readonly name?: string | undefined;
-  /** Contract `version` (mirai-v3 `version` is the schema version). @default `"1.0.0"` */
+  /**
+   * Contract `version` (mirai-v3 `version` is the schema version). @default the input
+   * `contractVersion` (or `registryVersion`), else `"1.0.0"` with a warning
+   */
   readonly version?: string | undefined;
 }
 
@@ -27,7 +30,7 @@ export interface ImportRegistryResult {
   readonly issues: readonly RegistryIssue[];
   /** Fields that were mapped lossily or dropped. */
   readonly warnings: readonly string[];
-  /** Number of codes read from the input. */
+  /** Number of codes imported (duplicates dropped). */
   readonly codes: number;
 }
 
@@ -49,6 +52,13 @@ const PARAM_TYPES = new Set([
   "bytes",
   "currency",
 ]);
+/**
+ * mirai param types with no typedintl equivalent that are strings on the wire: imported as
+ * `string` without a warning, the original kept in `extensions["x-mirai"].paramTypes`.
+ */
+const STRING_PARAM_TYPES = new Set(["uuid", "ulid", "email", "url", "uri"]);
+/** Input fields read as the contract version, in order (mirai `version` is the schema version). */
+const CONTRACT_VERSION_FIELDS = ["contractVersion", "registryVersion"] as const;
 /** mirai-v3 code fields with a direct typedintl equivalent. */
 const KNOWN_CODE_FIELDS = new Set([
   "code",
@@ -69,13 +79,25 @@ const KNOWN_CODE_FIELDS = new Set([
 
 /** Per-code mirai fields with no typedintl equivalent, kept in `extensions["x-mirai"]`. */
 type Extensions = Readonly<
-  Record<"origin" | "status" | "legacyNumericCodes" | "detail" | "fields", Record<string, unknown>>
+  Record<
+    "origin" | "status" | "legacyNumericCodes" | "detail" | "fields" | "paramTypes",
+    Record<string, unknown>
+  >
 >;
 
 interface MapContext {
   readonly warnings: string[];
   readonly ext: Extensions;
-  readonly surfaces: string[];
+  /** Surfaces declared by the input (or the defaults). */
+  readonly surfaces: readonly string[];
+  /** Surfaces codes use beyond the declared ones. */
+  readonly extraSurfaces: Set<string>;
+}
+
+/** A param inside a code: `path` is relative to the code's `params` (`chapters.of.fields.id`). */
+interface ParamRef {
+  readonly code: string;
+  readonly path: string;
 }
 
 function pick(source: Json, keys: readonly string[]): Json {
@@ -85,23 +107,38 @@ function pick(source: Json, keys: readonly string[]): Json {
   return out;
 }
 
-function mapParam(path: string, def: unknown, ctx: MapContext): Json {
+/** Keep a param's original mirai type in `x-mirai.paramTypes[code][path]`. */
+function keepParamType(ref: ParamRef, type: unknown, ctx: MapContext): void {
+  const existing = ctx.ext.paramTypes[ref.code];
+  ctx.ext.paramTypes[ref.code] = { ...(isObj(existing) ? existing : {}), [ref.path]: type };
+}
+
+function mapParam(ref: ParamRef, def: unknown, ctx: MapContext): Json {
   const param = isObj(def) ? def : {};
   const type = param["type"];
+  const optional = param["optional"] === true ? { optional: true } : {};
   if (typeof type !== "string" || !PARAM_TYPES.has(type)) {
-    ctx.warnings.push(`${path}: unknown param type ${JSON.stringify(type)}, imported as "string"`);
-    return { type: "string", ...(param["optional"] === true ? { optional: true } : {}) };
+    keepParamType(ref, type, ctx);
+    if (typeof type !== "string" || !STRING_PARAM_TYPES.has(type)) {
+      ctx.warnings.push(
+        `codes.${ref.code}.params.${ref.path}: unknown param type ${JSON.stringify(type)}, imported as "string" (the original is kept in extensions["x-mirai"].paramTypes)`,
+      );
+    }
+    const description =
+      typeof param["description"] === "string" ? { description: param["description"] } : {};
+    return { type: "string", ...optional, ...description };
   }
-  const out: Json = { type };
-  if (param["optional"] === true) out["optional"] = true;
+  const out: Json = { type, ...optional };
   if (typeof param["enum"] === "string") out["enum"] = param["enum"];
   if (typeof param["description"] === "string") out["description"] = param["description"];
-  if (param["of"] !== undefined) out["of"] = mapParam(`${path}.of`, param["of"], ctx);
+  if (param["of"] !== undefined) {
+    out["of"] = mapParam({ code: ref.code, path: `${ref.path}.of` }, param["of"], ctx);
+  }
   if (isObj(param["fields"])) {
     out["fields"] = Object.fromEntries(
       Object.entries(param["fields"]).map(([name, field]) => [
         name,
-        mapParam(`${path}.fields.${name}`, field, ctx),
+        mapParam({ code: ref.code, path: `${ref.path}.fields.${name}` }, field, ctx),
       ]),
     );
   }
@@ -154,7 +191,9 @@ function mapExtras(code: string, def: Json, ctx: MapContext): void {
 function mapCode(code: string, def: Json, ctx: MapContext): Json {
   const origin = mapOrigin(code, def["origin"], ctx);
   const surface = def["surface"];
-  if (typeof surface === "string" && !ctx.surfaces.includes(surface)) ctx.surfaces.push(surface);
+  if (typeof surface === "string" && !ctx.surfaces.includes(surface)) {
+    ctx.extraSurfaces.add(surface);
+  }
   const params = isObj(def["params"]) ? def["params"] : {};
   const out: Json = {
     ...pick(def, ["title", "description", "surface", "retryable", "safeDetails", "visibility"]),
@@ -167,7 +206,7 @@ function mapCode(code: string, def: Json, ctx: MapContext): Json {
     params: Object.fromEntries(
       Object.entries(params).map(([name, param]) => [
         name,
-        mapParam(`codes.${code}.params.${name}`, param, ctx),
+        mapParam({ code, path: name }, param, ctx),
       ]),
     ),
   };
@@ -207,6 +246,13 @@ function mapDomains(raw: unknown): Json[] {
   });
 }
 
+function contractVersion(input: Json): string | undefined {
+  for (const field of CONTRACT_VERSION_FIELDS) {
+    if (typeof input[field] === "string") return input[field];
+  }
+  return undefined;
+}
+
 function miraiExtensions(input: Json, ext: Extensions): Json {
   const out: Json = { schemaVersion: input["version"] };
   for (const [key, value] of Object.entries(ext)) {
@@ -217,11 +263,27 @@ function miraiExtensions(input: Json, ext: Extensions): Json {
 }
 
 /**
+ * Whether `input` is a mirai schema v3 registry: a numeric `"version": 3` (a typedintl registry's
+ * `version` is a semver string).
+ *
+ * @param input - A parsed registry.
+ * @returns `true` for mirai v3.
+ */
+export function isMiraiV3(input: unknown): boolean {
+  return isObj(input) && input["version"] === 3;
+}
+
+/**
  * Map a mirai schema v3 `registry.public.json` to a `typedintl/errors-registry@1` registry.
  *
  * - codes (a list of `{ code, ... }`), status, surface, retryable, safeDetails, title, since
  *   (kept as written, e.g. `"2026-10"`), deprecated, params and their types map 1:1;
- * - surfaces mirai adds (`checkout`, `media`) are declared in `surfaces`;
+ * - surfaces mirai adds (`checkout`, `media`) are declared in `surfaces` (sorted, after the
+ *   declared or default ones, so the result does not depend on code order);
+ * - param types with no typedintl equivalent (`uuid`, ...) become `string`, the original kept in
+ *   `extensions["x-mirai"].paramTypes[code][paramPath]`;
+ * - the contract version is `options.version`, else the input `contractVersion` /
+ *   `registryVersion`, else `"1.0.0"` (with a warning: imports then never look bumped);
  * - `origin: "auth"` becomes `server`; client codes lose their `status: 0`;
  * - `legacyNumericCodes`, `detail`, original origins and unknown fields go to
  *   `extensions["x-mirai"]`, keyed by code; retired codes (strings) become `{ code }`.
@@ -239,10 +301,11 @@ export function importMiraiV3(
   }
   const ctx: MapContext = {
     warnings: [],
-    ext: { origin: {}, status: {}, legacyNumericCodes: {}, detail: {}, fields: {} },
+    ext: { origin: {}, status: {}, legacyNumericCodes: {}, detail: {}, fields: {}, paramTypes: {} },
     surfaces: Array.isArray(input["surfaces"])
       ? input["surfaces"].map(String)
       : [...DEFAULT_SURFACES],
+    extraSurfaces: new Set(),
   };
   const entries = codeEntries(input["codes"]);
   // A Map (then Object.fromEntries): a "__proto__" code stays a key, so validation reports it.
@@ -257,16 +320,17 @@ export function importMiraiV3(
     byCode.set(code, mapCode(code, def, ctx));
   }
   const codes = Object.fromEntries(byCode);
-  if (options.version === undefined && typeof input["contractVersion"] !== "string") {
-    ctx.warnings.push('mirai-v3 has no contract version: using "1.0.0" (pass --contract-version)');
+  const version = options.version ?? contractVersion(input);
+  if (version === undefined) {
+    ctx.warnings.push(
+      'mirai-v3 has no contract version (contractVersion): using "1.0.0". Pass --contract-version, or "contract diff --require-bump" cannot tell imports apart',
+    );
   }
   const registry = toRegistryJson({
     name: options.name ?? (typeof input["name"] === "string" ? input["name"] : "mirai"),
-    version:
-      options.version ??
-      (typeof input["contractVersion"] === "string" ? input["contractVersion"] : "1.0.0"),
+    version: version ?? "1.0.0",
     typeBase: typeof input["typeBase"] === "string" ? input["typeBase"] : undefined,
-    surfaces: ctx.surfaces,
+    surfaces: [...ctx.surfaces, ...[...ctx.extraSurfaces].toSorted()],
     domains: mapDomains(input["domains"]),
     enums: isObj(input["enums"]) ? input["enums"] : {},
     codes,
@@ -277,7 +341,7 @@ export function importMiraiV3(
     registry,
     issues: validateRegistry(registry),
     warnings: ctx.warnings,
-    codes: entries.length,
+    codes: byCode.size,
   };
 }
 
@@ -300,6 +364,10 @@ export function importRegistry(
     ...(options.name === undefined ? {} : { name: options.name }),
     ...(options.version === undefined ? {} : { version: options.version }),
   });
-  const codes = isObj(registry["codes"]) ? Object.keys(registry["codes"]).length : 0;
+  // Codes the input defines (as for mirai-v3), not the transport codes the projection adds.
+  const output = isObj(registry["codes"]) ? registry["codes"] : {};
+  const codes = Object.keys(isObj(source["codes"]) ? source["codes"] : {}).filter((code) =>
+    Object.hasOwn(output, code),
+  ).length;
   return { registry, issues: validateRegistry(registry), warnings: [], codes };
 }

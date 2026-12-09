@@ -8,8 +8,10 @@ export const REGISTRY_SCHEMA_URL = "https://typedintl.dev/schema/errors-registry
 /** Options for {@link toRegistryJson}. */
 export interface RegistryJsonOptions {
   /**
-   * Public projection: strips `description`, domain `owner`, `extensions` and codes with
-   * `visibility: "internal"`.
+   * Public projection: strips `description`, domain `owner`, `extensions`, codes with
+   * `visibility: "internal"` (and the domains and enums only they use), deprecation and
+   * retirement `reason`s, and `deprecated.replacedBy` pointing at a code it strips. The result
+   * still validates.
    */
   readonly public?: boolean | undefined;
 }
@@ -35,9 +37,22 @@ const CODE_DEFAULTS = { origin: "server", retryable: false, safeDetails: false, 
 // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Object.create(null) is typed any; the map starts empty
 const map = <TValue>(): Record<string, TValue> => Object.create(null) as Record<string, TValue>;
 
+/**
+ * Code-unit order of strings. Never `localeCompare`: the canonical form (and the contract hash
+ * computed from it) must not depend on the host's ICU locale.
+ *
+ * @param left - First string.
+ * @param right - Second string.
+ * @returns Negative, zero or positive, as `Array.prototype.sort` expects.
+ */
+function compareCodeUnits(left: string, right: string): number {
+  if (left === right) return 0;
+  return left < right ? -1 : 1;
+}
+
 function sortKeys(value: Record<string, Json>): Record<string, Json> {
   const out = map<Json>();
-  for (const key of Object.keys(value).toSorted()) {
+  for (const key of Object.keys(value).toSorted(compareCodeUnits)) {
     const entry = value[key];
     if (entry !== undefined) out[key] = entry;
   }
@@ -82,8 +97,16 @@ function stripParams(params: Record<string, unknown>): Record<string, unknown> {
   return out;
 }
 
-function normalizeDomains(raw: unknown, isPublic: boolean): Record<string, unknown>[] {
+/** First segment of a code (its domain). */
+const domainOf = (code: string): string => code.split(".", 1)[0] ?? "";
+
+function normalizeDomains(
+  raw: unknown,
+  isPublic: boolean,
+  codes: Record<string, unknown>,
+): Record<string, unknown>[] {
   const list: readonly unknown[] = Array.isArray(raw) ? raw : [];
+  const used = new Set(Object.keys(codes).map((code) => domainOf(code)));
   const byId = new Map<string, Record<string, unknown>>();
   for (const entry of [...list, ...TRANSPORT_DOMAINS]) {
     const domain: unknown = typeof entry === "string" ? { id: entry } : entry;
@@ -91,15 +114,59 @@ function normalizeDomains(raw: unknown, isPublic: boolean): Record<string, unkno
       byId.set(domain["id"], isPublic ? omit(domain, ["owner", "description"]) : domain);
     }
   }
-  return [...byId.values()].toSorted((left, right) =>
-    String(left["id"]).localeCompare(String(right["id"])),
-  );
+  // The public projection declares only the domains of its (public) codes.
+  return [...byId.values()]
+    .filter((domain) => !isPublic || used.has(String(domain["id"])))
+    .toSorted((left, right) => compareCodeUnits(String(left["id"]), String(right["id"])));
+}
+
+/** Adds the enum names a param definition references (through list items and object fields). */
+function collectEnumRefs(def: unknown, out: Set<string>): void {
+  if (!isObj(def)) return;
+  if (def["type"] === "enum" && typeof def["enum"] === "string") out.add(def["enum"]);
+  collectEnumRefs(def["of"], out);
+  if (isObj(def["fields"])) {
+    for (const field of Object.values(def["fields"])) collectEnumRefs(field, out);
+  }
+}
+
+/** A string list is a set: sorted copy. Anything else is kept as is (validation reports it). */
+function sortedSet(value: unknown): unknown {
+  if (!Array.isArray(value) || !value.every((item) => typeof item === "string")) return value;
+  return value.toSorted(compareCodeUnits);
+}
+
+/** Enums with sorted values; the public projection keeps only those its codes reference. */
+function normalizeEnums(raw: unknown, isPublic: boolean, codes: Record<string, unknown>): unknown {
+  if (!isObj(raw)) return raw;
+  const used = new Set<string>();
+  for (const def of Object.values(codes)) {
+    if (isObj(def) && isObj(def["params"])) {
+      for (const param of Object.values(def["params"])) collectEnumRefs(param, used);
+    }
+  }
+  const out = map<unknown>();
+  for (const [name, values] of Object.entries(raw)) {
+    if (!isPublic || used.has(name)) out[name] = sortedSet(values);
+  }
+  return out;
+}
+
+/**
+ * Public deprecation notice: no `reason`, and no `replacedBy` pointing outside the public codes
+ * (it would leak an internal code, and the projection would not validate).
+ */
+function publicDeprecation(deprecated: unknown, codes: Record<string, unknown>): unknown {
+  if (!isObj(deprecated)) return deprecated;
+  const target = deprecated["replacedBy"];
+  const keep = typeof target === "string" && Object.hasOwn(codes, target);
+  return omit(deprecated, keep ? ["reason"] : ["reason", "replacedBy"]);
 }
 
 function normalizeCodes(raw: unknown, isPublic: boolean): Record<string, unknown> {
-  const out = map<unknown>();
+  const out = map<Record<string, unknown>>();
   const all: Record<string, unknown> = { ...TRANSPORT_CODES, ...(isObj(raw) ? raw : {}) };
-  for (const code of Object.keys(all).toSorted()) {
+  for (const code of Object.keys(all).toSorted(compareCodeUnits)) {
     const def = all[code];
     if (!isObj(def) || (isPublic && def["visibility"] === "internal")) continue;
     const full = { ...CODE_DEFAULTS, params: {}, ...def };
@@ -110,17 +177,29 @@ function normalizeCodes(raw: unknown, isPublic: boolean): Record<string, unknown
         }
       : full;
   }
+  if (isPublic) {
+    for (const def of Object.values(out)) {
+      if (def["deprecated"] !== undefined) {
+        def["deprecated"] = publicDeprecation(def["deprecated"], out);
+      }
+    }
+  }
   return out;
 }
 
-function normalizeRetired(raw: unknown): unknown[] {
+/** Retired entries sorted by code; the public projection drops their `reason`. */
+function normalizeRetired(raw: unknown, isPublic: boolean): unknown[] {
   const list = Array.isArray(raw) ? raw.filter((entry) => isObj(entry)) : [];
-  return list.toSorted((left, right) => String(left["code"]).localeCompare(String(right["code"])));
+  return list
+    .map((entry) => (isPublic ? omit(entry, ["reason"]) : entry))
+    .toSorted((left, right) => compareCodeUnits(String(left["code"]), String(right["code"])));
 }
 
 /**
- * Canonical JSON projection of a registry (`typedintl/errors-registry@1`): sorted keys, defaults
- * filled in (`origin`, `surface`, `retryable`, `safeDetails`, `params`), domains as objects,
+ * Canonical JSON projection of a registry (`typedintl/errors-registry@1`): sorted keys, sets
+ * sorted (`surfaces`, enum values, domains by id, retired by code; code-unit order, independent
+ * of the host locale), defaults filled in (`origin`, `surface`, `retryable`, `safeDetails`,
+ * `params`), domains as objects,
  * transport codes and domains included (as `defineErrors` merges them), `extends` already merged. Use it to serve
  * `/.well-known/errors.registry.json` or to share the contract with other languages; the CLI's
  * `gen errors --lang json` writes it.
@@ -132,16 +211,17 @@ function normalizeRetired(raw: unknown): unknown[] {
 export function toRegistryJson(registry: unknown, options: RegistryJsonOptions = {}): RegistryJson {
   const source = isObj(registry) ? registry : {};
   const isPublic = options.public === true;
+  const codes = normalizeCodes(source["codes"], isPublic);
   const projection: Record<string, unknown> = {
     $schema: REGISTRY_SCHEMA_URL,
     name: source["name"],
     version: source["version"],
     typeBase: source["typeBase"],
-    surfaces: source["surfaces"] ?? DEFAULT_SURFACES,
-    domains: normalizeDomains(source["domains"], isPublic),
-    enums: source["enums"] ?? {},
-    codes: normalizeCodes(source["codes"], isPublic),
-    retired: normalizeRetired(source["retired"]),
+    surfaces: sortedSet(source["surfaces"] ?? DEFAULT_SURFACES),
+    domains: normalizeDomains(source["domains"], isPublic, codes),
+    enums: normalizeEnums(source["enums"] ?? {}, isPublic, codes),
+    codes,
+    retired: normalizeRetired(source["retired"], isPublic),
     extensions: isPublic ? undefined : source["extensions"],
   };
   const out = map<Json>();

@@ -584,9 +584,9 @@ describe("contract pull --gen go: / py:", () => {
     expect(hashed).toEqual([
       "app/api_errors.py",
       go,
+      "internal/billing/problem.go",
       "internal/billing/problem_release.go",
       "internal/billing/problem_strict.go",
-      "internal/billing/problem.go",
     ]);
     expect(await read(sources, go)).toContain("package billing");
     expect(await read(sources, "internal/billing/problem.go")).toContain("package billing");

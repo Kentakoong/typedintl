@@ -430,12 +430,12 @@ function negotiateValue(
   return value == null || value.length === 0 ? -1 : negotiateOne(value, entries, defaultLocale);
 }
 
-/** Index of the locale named by the first path segment (exact or truncated match), or -1. */
+/** Index of the locale named exactly (case-insensitively) by the first path segment, or -1: `/en-route` is not `en`. */
 function pathIndex(request: Request, config: DetectLocaleConfig, index: LocaleIndex): number {
   if (config.ignorePath === true) return -1;
   const segment = getPathFirstSegment(request, config.pathname);
   const canonical = segment === undefined ? undefined : canonicalizeLocale(segment);
-  return canonical === undefined ? -1 : lookupLocale(canonical, index.entries, true);
+  return canonical === undefined ? -1 : lookupLocale(canonical, index.entries, false);
 }
 
 /** Index of the locale stored in the locale cookie, or -1. */

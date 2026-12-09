@@ -12,13 +12,18 @@ import {
   type JSXOpeningElement,
   type Node,
   type ObjectExpression,
+  type ParseResult,
   type TemplateElement,
 } from "oxc-parser";
 import { buildLineStarts, offsetToLineCol } from "../catalog/json-source-map.js";
 import { parseModule } from "../catalog/parse-module.js";
 
-/** How a key was referenced: `t()`, `t.list()`, `t.map()`, `t.match()` or a scope. */
-export type KeyRefKind = "key" | "list" | "map" | "match" | "scope";
+/**
+ * How a key was referenced: `t()`, `t.list()`, `t.map()`, `t.match()`, a scope, or a
+ * `messagesOf()` view node read without a call or called with an argument that may be params or a
+ * `t.match()` value (`"message"`: the key may be a message or a map).
+ */
+export type KeyRefKind = "key" | "list" | "map" | "match" | "scope" | "message";
 
 /** A statically resolved translation key reference. */
 export interface ExtractedKeyRef {
@@ -54,6 +59,32 @@ export interface HardcodedTextFinding {
   readonly column: number;
 }
 
+/** A translation call whose key (or translator namespace) cannot be resolved statically. */
+export interface DynamicKeyFinding {
+  /** What is dynamic: the key argument, or the namespace of the translator. */
+  readonly reason: "key" | "namespace";
+  /** The call's source, whitespace collapsed and shortened. */
+  readonly expression: string;
+  /** File containing the call. */
+  readonly file: string;
+  /** 1-based line of the call. */
+  readonly line: number;
+  /** 1-based column of the call. */
+  readonly column: number;
+}
+
+/** A syntax error in a source file: the scan of that file is incomplete. */
+export interface SourceParseError {
+  /** Parser message. */
+  readonly message: string;
+  /** File that failed to parse. */
+  readonly file: string;
+  /** 1-based line of the error. */
+  readonly line: number;
+  /** 1-based column of the error. */
+  readonly column: number;
+}
+
 /** Everything found in one source file. */
 export interface FileScanResult {
   /** The scanned file. */
@@ -62,8 +93,12 @@ export interface FileScanResult {
   readonly references: readonly ExtractedKeyRef[];
   /** Prefixes of dynamic keys (template literals), treated as using every key below them. */
   readonly dynamicPrefixes: readonly string[];
+  /** Calls whose key could not be resolved at all (no static prefix either). */
+  readonly dynamicKeys: readonly DynamicKeyFinding[];
   /** Inline UI text that should probably be translated. */
   readonly hardcodedTexts: readonly HardcodedTextFinding[];
+  /** Syntax errors; when present, references in the file may be missing. */
+  readonly parseErrors: readonly SourceParseError[];
 }
 
 /** Options for the source scanner. */
@@ -92,7 +127,9 @@ const ALLOWED_VISIBLE_PROPS = new Set([
 ]);
 
 const DEFAULT_IGNORE_COMPONENTS = new Set(["Code", "Pre", "Icon", "Svg"]);
+/** `useTranslations(namespace?)` / `getTranslations(namespace | { locale, namespace })`. */
 const TRANSLATION_HOOKS = new Set(["useTranslations", "getTranslations"]);
+const MESSAGES_OF = "messagesOf";
 
 const TEST_FILE_RE = /\.(test|spec)\.[^/]+$/iu;
 const TESTS_DIR_RE = /(^|\/)__tests__(\/|$)/iu;
@@ -238,47 +275,158 @@ function quasiText(quasi: TemplateElement): string {
   return quasi.value.cooked ?? quasi.value.raw;
 }
 
-function extractTemplateKey(
-  expr: Extract<Expression, { type: "TemplateLiteral" }>,
-): { staticKey?: string; dynamicPrefix?: string } | undefined {
-  if (expr.expressions.length === 0) return { staticKey: expr.quasis.map(quasiText).join("") };
-  const first = expr.quasis[0];
-  const lead = first ? quasiText(first) : "";
-  return lead.length > 0 ? { dynamicPrefix: lead } : undefined;
+/**
+ * What a name is bound to in a block scope: a translation function with its key prefix, a
+ * `messagesOf()` view with its prefix, a `const` string, or a translator whose namespace is not
+ * static (`opaque`: calls through it are not checked, and the name no longer means the global `t`),
+ * or a `msg("key")` descriptor (its key is recorded where `msg()` is called).
+ */
+type Binding =
+  | { readonly kind: "translator"; readonly prefix: string }
+  | { readonly kind: "messages"; readonly prefix: string }
+  | { readonly kind: "literal"; readonly value: string }
+  | { readonly kind: "descriptor" }
+  | { readonly kind: "opaque" };
+
+const ROOT_TRANSLATOR: Binding = { kind: "translator", prefix: "" };
+const OPAQUE: Binding = { kind: "opaque" };
+const DESCRIPTOR: Binding = { kind: "descriptor" };
+
+const translatorAt = (prefix: string): Binding =>
+  prefix.length === 0 ? ROOT_TRANSLATOR : { kind: "translator", prefix };
+
+/** Name bindings visible to call resolution: block scopes plus configured function names. */
+interface Bindings {
+  readonly scopes: readonly Map<string, Binding>[];
+  readonly translationFunctions: ReadonlySet<string>;
 }
 
-function extractSelectorKey(
+function lookupBinding(bindings: Bindings, name: string): Binding | undefined {
+  const { scopes } = bindings;
+  for (let i = scopes.length - 1; i >= 0; i--) {
+    const found = scopes[i]?.get(name);
+    if (found !== undefined) return found;
+  }
+  return undefined;
+}
+
+/**
+ * The string `expr` always evaluates to: a string literal, a template or `+` concatenation of
+ * static parts, or a `const` bound to one. Numbers count only inside a concatenation.
+ */
+function staticString(expr: Expression, bindings: Bindings, inConcat = false): string | undefined {
+  const node = unwrapExpr(expr);
+  if (node.type === "Literal") {
+    if (typeof node.value === "string") return node.value;
+    return inConcat && typeof node.value === "number" ? String(node.value) : undefined;
+  }
+  if (node.type === "TemplateLiteral") {
+    const lead = templateLead(node, bindings);
+    return lead.complete ? lead.text : undefined;
+  }
+  if (node.type === "Identifier") {
+    const bound = lookupBinding(bindings, node.name);
+    return bound?.kind === "literal" ? bound.value : undefined;
+  }
+  if (node.type !== "BinaryExpression" || node.operator !== "+") return undefined;
+  const left = staticString(node.left, bindings, true);
+  if (left === undefined) return undefined;
+  const right = staticString(node.right, bindings, true);
+  return right === undefined ? undefined : left + right;
+}
+
+/** Static text of a template up to its first dynamic expression; `complete` when there is none. */
+function templateLead(
+  node: Extract<Expression, { type: "TemplateLiteral" }>,
+  bindings: Bindings,
+): { text: string; complete: boolean } {
+  let text = "";
+  for (const [index, quasi] of node.quasis.entries()) {
+    text += quasiText(quasi);
+    const inner = node.expressions[index];
+    if (inner === undefined) continue;
+    const value = staticString(inner, bindings, true);
+    if (value === undefined) return { text, complete: false };
+    text += value;
+  }
+  return { text, complete: true };
+}
+
+/** Static leading text of a dynamic template or `+` concatenation (`""` when there is none). */
+function leadingText(expr: Expression, bindings: Bindings): string {
+  const node = unwrapExpr(expr);
+  if (node.type === "TemplateLiteral") return templateLead(node, bindings).text;
+  if (node.type !== "BinaryExpression" || node.operator !== "+") return "";
+  const left = staticString(node.left, bindings, true);
+  return left === undefined
+    ? leadingText(node.left, bindings)
+    : left + leadingText(node.right, bindings);
+}
+
+/** Keys a key argument can evaluate to, and prefixes of the dynamic ones. */
+interface KeyCandidates {
+  readonly staticKeys: string[];
+  readonly dynamicPrefixes: string[];
+  /** Some branch resolves to neither a key nor a key prefix. */
+  unresolved: boolean;
+}
+
+function collectSelectorCandidates(
   expr: ArrowFunctionExpression | FunctionNode,
-): { staticKey?: string; dynamicPrefix?: string } | undefined {
+  out: KeyCandidates,
+): void {
   const sel = extractSelectorPath(expr);
   if (sel?.staticPath !== undefined && sel.staticPath.length > 0) {
-    return { staticKey: sel.staticPath };
+    out.staticKeys.push(sel.staticPath);
+  } else if (sel?.dynamicPrefix !== undefined && sel.dynamicPrefix.length > 0) {
+    out.dynamicPrefixes.push(sel.dynamicPrefix);
+  } else {
+    out.unresolved = true;
   }
-  if (sel?.dynamicPrefix !== undefined && sel.dynamicPrefix.length > 0) {
-    return { dynamicPrefix: sel.dynamicPrefix };
-  }
-  return undefined;
 }
 
-function extractKeyArg(
-  arg: Argument | undefined,
-): { staticKey?: string; dynamicPrefix?: string } | undefined {
+/**
+ * Every key `expr` can be: both branches of `c ? "a" : "b"`, both sides of `a || "b"` / `a ?? "b"`,
+ * the right side of `c && "b"`, `const` strings, and selectors (`($) => $.a.b`). Templates and
+ * concatenations with a static lead give a dynamic prefix.
+ */
+function collectKeyCandidates(expr: Expression, bindings: Bindings, out: KeyCandidates): void {
+  const node = unwrapExpr(expr);
+  const text = staticString(node, bindings);
+  if (text !== undefined) {
+    out.staticKeys.push(text);
+  } else if (node.type === "ConditionalExpression") {
+    collectKeyCandidates(node.consequent, bindings, out);
+    collectKeyCandidates(node.alternate, bindings, out);
+  } else if (node.type === "LogicalExpression") {
+    if (node.operator !== "&&") collectKeyCandidates(node.left, bindings, out);
+    collectKeyCandidates(node.right, bindings, out);
+  } else if (node.type === "ArrowFunctionExpression" || node.type === "FunctionExpression") {
+    collectSelectorCandidates(node, out);
+  } else if (node.type === "Identifier") {
+    // `const d = msg("a"); t(d)`: the key is recorded at `msg()`.
+    if (lookupBinding(bindings, node.name)?.kind !== "descriptor") out.unresolved = true;
+  } else if (node.type === "CallExpression") {
+    if (!isMsgCall(node)) out.unresolved = true;
+  } else {
+    const lead = leadingText(node, bindings);
+    if (lead.length > 0) out.dynamicPrefixes.push(lead);
+    else out.unresolved = true;
+  }
+}
+
+function keyCandidates(arg: Argument, bindings: Bindings): KeyCandidates {
+  const out: KeyCandidates = { staticKeys: [], dynamicPrefixes: [], unresolved: false };
+  if (arg.type === "SpreadElement") out.unresolved = true;
+  else collectKeyCandidates(arg, bindings, out);
+  return out;
+}
+
+/** A single static, non-empty key (scope and namespace arguments). */
+function extractStaticKey(arg: Argument | undefined, bindings: Bindings): string | undefined {
   if (!arg || arg.type === "SpreadElement") return undefined;
-  const expr = unwrapExpr(arg);
-  if (expr.type === "Literal" && typeof expr.value === "string") {
-    return { staticKey: expr.value };
-  }
-  if (expr.type === "TemplateLiteral") return extractTemplateKey(expr);
-  if (expr.type === "BinaryExpression" && expr.operator === "+") {
-    const left = unwrapExpr(expr.left);
-    const isLeadingText =
-      left.type === "Literal" && typeof left.value === "string" && left.value.length > 0;
-    return isLeadingText ? { dynamicPrefix: left.value } : undefined;
-  }
-  if (expr.type === "ArrowFunctionExpression" || expr.type === "FunctionExpression") {
-    return extractSelectorKey(expr);
-  }
-  return undefined;
+  const key = staticString(arg, bindings);
+  return key === undefined || key.length === 0 ? undefined : key;
 }
 
 function extractStaticLiterals(
@@ -328,12 +476,6 @@ function collectIgnoreLines(comments: readonly Comment[], starts: readonly numbe
   return ignored;
 }
 
-/** Name bindings visible to call resolution: block scopes plus configured function names. */
-interface Bindings {
-  readonly scopes: readonly Map<string, string>[];
-  readonly translationFunctions: ReadonlySet<string>;
-}
-
 function joinPrefix(prefix: string, key: string): string {
   return prefix.length > 0 ? `${prefix}.${key}` : key;
 }
@@ -351,36 +493,121 @@ function scopeMemberObject(callee: Expression): Expression | undefined {
   return undefined;
 }
 
-function resolveScopedPrefix(
-  object: Expression,
-  arg: Argument | undefined,
-  bindings: Bindings,
-): string | undefined {
-  const basePrefix = resolveCalleePrefix(object, bindings);
-  if (basePrefix === undefined) return undefined;
-  const extracted = extractKeyArg(arg);
-  if (extracted?.staticKey === undefined || extracted.staticKey.length === 0) return undefined;
-  return joinPrefix(basePrefix, extracted.staticKey);
+/** `x.loadNamespace(...)`: the promise `useTranslations(promise)` suspends on (root-scoped). */
+function isLoadNamespaceCall(expr: Expression): boolean {
+  if (expr.type !== "CallExpression") return false;
+  const callee = unwrapExpr(expr.callee);
+  return (
+    callee.type === "MemberExpression" &&
+    !callee.computed &&
+    callee.property.type === "Identifier" &&
+    callee.property.name === "loadNamespace"
+  );
 }
 
-function getScopeBindingFromInit(initExpr: Expression, bindings: Bindings): string | undefined {
-  let expr = unwrapExpr(initExpr);
-  if (expr.type === "AwaitExpression") {
-    expr = unwrapExpr(expr.argument);
-  }
-  // Aliases: `const translate = intl.t`, `const s = t`, `const s = t.scope("a")`.
-  if (expr.type !== "CallExpression") return resolveCalleePrefix(expr, bindings);
-  const callee = unwrapExpr(expr.callee);
+function propertyName(prop: Extract<ObjectExpression["properties"][number], { type: "Property" }>) {
+  if (prop.computed) return undefined;
+  if (prop.key.type === "Identifier") return prop.key.name;
+  return prop.key.type === "Literal" && typeof prop.key.value === "string"
+    ? prop.key.value
+    : undefined;
+}
 
-  if (callee.type === "Identifier" && TRANSLATION_HOOKS.has(callee.name)) {
-    const arg0 = expr.arguments[0];
-    if (!arg0) return "";
-    return extractKeyArg(arg0)?.staticKey ?? "";
+/** `getTranslations({ locale, namespace })`: a static `namespace`, else opaque. */
+function namespaceOption(options: ObjectExpression, bindings: Bindings): Binding {
+  let binding: Binding = ROOT_TRANSLATOR;
+  for (const prop of options.properties) {
+    // A spread or computed key may set `namespace`.
+    if (prop.type === "SpreadElement" || prop.computed) return OPAQUE;
+    if (propertyName(prop) !== "namespace") continue;
+    const value = unwrapExpr(prop.value);
+    if (value.type === "Identifier" && value.name === "undefined") {
+      binding = ROOT_TRANSLATOR;
+      continue;
+    }
+    const namespace = staticString(value, bindings);
+    binding = namespace === undefined ? OPAQUE : translatorAt(namespace);
   }
+  return binding;
+}
 
+/**
+ * Translator returned by `useTranslations(...)` / `getTranslations(...)`: no argument, a static
+ * namespace, an options object or `intl.loadNamespace(...)` resolve; anything else is opaque.
+ */
+function hookBinding(call: CallExpression, bindings: Bindings): Binding {
+  const arg0 = call.arguments[0];
+  if (!arg0) return ROOT_TRANSLATOR;
+  if (arg0.type === "SpreadElement") return OPAQUE;
+  const expr = unwrapExpr(arg0);
+  if (expr.type === "ObjectExpression") return namespaceOption(expr, bindings);
+  const namespace = staticString(expr, bindings);
+  if (namespace !== undefined) return translatorAt(namespace);
+  return isLoadNamespaceCall(expr) ? ROOT_TRANSLATOR : OPAQUE;
+}
+
+/** `messagesOf(<translator>)`: a view keyed below that translator's prefix. */
+function messagesBinding(arg: Argument | undefined, bindings: Bindings): Binding | undefined {
+  if (!arg || arg.type === "SpreadElement") return undefined;
+  const base = translatorBinding(arg, bindings);
+  if (base?.kind === "translator") return { kind: "messages", prefix: base.prefix };
+  return base?.kind === "opaque" ? OPAQUE : undefined;
+}
+
+/** Binding of a call result: a hook, `messagesOf(...)` or `<translator>.scope("a")`. */
+function callBinding(call: CallExpression, bindings: Bindings): Binding | undefined {
+  const callee = unwrapExpr(call.callee);
+  if (callee.type === "Identifier") {
+    if (TRANSLATION_HOOKS.has(callee.name)) return hookBinding(call, bindings);
+    return callee.name === MESSAGES_OF ? messagesBinding(call.arguments[0], bindings) : undefined;
+  }
   const scopeObject = scopeMemberObject(callee);
   if (scopeObject === undefined) return undefined;
-  return resolveScopedPrefix(scopeObject, expr.arguments[0], bindings);
+  const base = translatorBinding(scopeObject, bindings);
+  if (base?.kind !== "translator") return base?.kind === "opaque" ? OPAQUE : undefined;
+  const namespace = extractStaticKey(call.arguments[0], bindings);
+  return namespace === undefined ? OPAQUE : translatorAt(joinPrefix(base.prefix, namespace));
+}
+
+/**
+ * What `expr` evaluates to when it is a translator or a `messagesOf()` view: `t`, a bound name
+ * (hook result, alias, scope, view), `<expr>.t`, a configured `translationFunctions` entry, a hook
+ * call, `messagesOf(...)` or `<translator>.scope("a")`, optionally awaited.
+ */
+function translatorBinding(expr: Expression, bindings: Bindings): Binding | undefined {
+  let node = unwrapExpr(expr);
+  if (node.type === "AwaitExpression") node = unwrapExpr(node.argument);
+  if (node.type === "Identifier") {
+    const found = lookupBinding(bindings, node.name);
+    if (found !== undefined)
+      return found.kind === "literal" || found.kind === "descriptor" ? undefined : found;
+    return node.name === "t" || bindings.translationFunctions.has(node.name)
+      ? ROOT_TRANSLATOR
+      : undefined;
+  }
+  if (node.type === "MemberExpression") {
+    if (node.computed) return undefined;
+    if (node.property.name === "t") return ROOT_TRANSLATOR;
+    const path = memberPath(node);
+    return path !== undefined && bindings.translationFunctions.has(path)
+      ? ROOT_TRANSLATOR
+      : undefined;
+  }
+  return node.type === "CallExpression" ? callBinding(node, bindings) : undefined;
+}
+
+/** What a declarator binds: a translator or view (see {@link translatorBinding}), or a `const` string. */
+function bindingOfInit(
+  init: Expression,
+  bindings: Bindings,
+  isConst: boolean,
+): Binding | undefined {
+  const translator = translatorBinding(init, bindings);
+  if (translator !== undefined) return translator;
+  if (isMsgCall(init)) return DESCRIPTOR;
+  if (!isConst) return undefined;
+  const value = staticString(init, bindings);
+  return value === undefined ? undefined : { kind: "literal", value };
 }
 
 /** `a.b.c` for an identifier / non-computed member chain, else `undefined`. */
@@ -393,30 +620,10 @@ function memberPath(expr: Expression): string | undefined {
   return objectPath === undefined ? undefined : `${objectPath}.${node.property.name}`;
 }
 
-/**
- * Key prefix when `expr` is a translation function: `t`, a bound name (hook result, alias, scope),
- * `<expr>.t`, a configured `translationFunctions` entry, or `<translator>.scope("a")`.
- */
+/** Key prefix when `expr` is a translation function (see {@link translatorBinding}). */
 function resolveCalleePrefix(expr: Expression, bindings: Bindings): string | undefined {
-  const node = unwrapExpr(expr);
-  if (node.type === "Identifier") {
-    const { scopes } = bindings;
-    for (let i = scopes.length - 1; i >= 0; i--) {
-      const found = scopes[i]?.get(node.name);
-      if (found !== undefined) return found;
-    }
-    return node.name === "t" || bindings.translationFunctions.has(node.name) ? "" : undefined;
-  }
-  if (node.type === "MemberExpression") {
-    if (node.computed) return undefined;
-    if (node.property.name === "t") return "";
-    const path = memberPath(node);
-    return path !== undefined && bindings.translationFunctions.has(path) ? "" : undefined;
-  }
-  if (node.type !== "CallExpression") return undefined;
-  const scopeObject = scopeMemberObject(unwrapExpr(node.callee));
-  if (scopeObject === undefined) return undefined;
-  return resolveScopedPrefix(scopeObject, node.arguments[0], bindings);
+  const binding = translatorBinding(expr, bindings);
+  return binding?.kind === "translator" ? binding.prefix : undefined;
 }
 
 function isAstNode(val: unknown): val is Node {
@@ -425,6 +632,7 @@ function isAstNode(val: unknown): val is Node {
 
 interface ScanState {
   readonly file: string;
+  readonly source: string;
   readonly starts: readonly number[];
   readonly ignoreLines: ReadonlySet<number>;
   readonly skipUiSinks: boolean;
@@ -432,9 +640,12 @@ interface ScanState {
   readonly ignoreComponents: ReadonlySet<string>;
   readonly references: ExtractedKeyRef[];
   readonly dynamicPrefixes: Set<string>;
+  readonly dynamicKeys: DynamicKeyFinding[];
   readonly hardcodedTexts: HardcodedTextFinding[];
-  readonly scopes: Map<string, string>[];
+  readonly scopes: Map<string, Binding>[];
   readonly translationFunctions: ReadonlySet<string>;
+  /** The file mentions `messagesOf`: only then are member reads checked for views. */
+  readonly usesMessagesOf: boolean;
   ignoredComponentDepth: number;
 }
 
@@ -473,19 +684,41 @@ function pushStaticLiterals(state: ScanState, expr: Expression): void {
   for (const lit of literals) pushHardcoded(state, lit.text, lit.start);
 }
 
-function isStaticKey(extracted: { staticKey?: string } | undefined): extracted is {
-  staticKey: string;
-} {
-  return extracted?.staticKey !== undefined && extracted.staticKey.length > 0;
+const MAX_EXPRESSION_LENGTH = 60;
+
+/** A call whose key cannot be resolved (`typedintl-ignore-next-line` silences it). */
+function pushDynamicKey(state: ScanState, node: Node, reason: DynamicKeyFinding["reason"]): void {
+  const loc = offsetToLineCol(state.starts, node.start);
+  if (state.ignoreLines.has(loc.line)) return;
+  const source = state.source.slice(node.start, node.end).replaceAll(MULTI_WS_RE, " ");
+  const expression =
+    source.length > MAX_EXPRESSION_LENGTH
+      ? `${source.slice(0, MAX_EXPRESSION_LENGTH - 1)}…`
+      : source;
+  state.dynamicKeys.push({
+    reason,
+    expression,
+    file: state.file,
+    line: loc.line,
+    column: loc.column,
+  });
 }
 
-function recordDynamicPrefix(
-  state: ScanState,
-  prefix: string,
-  extracted: { dynamicPrefix?: string } | undefined,
-): void {
-  if (extracted?.dynamicPrefix === undefined || extracted.dynamicPrefix.length === 0) return;
-  state.dynamicPrefixes.add(joinPrefix(prefix, extracted.dynamicPrefix));
+/**
+ * Static keys the first argument of `call` can be, joined to `prefix`. Dynamic prefixes are
+ * recorded, and an argument with no static key or prefix is reported as a dynamic key.
+ */
+function resolveKeyArg(state: ScanState, call: CallExpression, prefix: string): string[] {
+  const arg0 = call.arguments[0];
+  if (!arg0) return [];
+  const candidates = keyCandidates(arg0, state);
+  for (const dynamicPrefix of candidates.dynamicPrefixes) {
+    state.dynamicPrefixes.add(joinPrefix(prefix, dynamicPrefix));
+  }
+  if (candidates.unresolved) pushDynamicKey(state, call, "key");
+  return candidates.staticKeys
+    .filter((key) => key.length > 0)
+    .map((key) => joinPrefix(prefix, key));
 }
 
 function isMsgCall(arg: Argument | undefined): boolean {
@@ -530,14 +763,11 @@ function recordDirectCall(state: ScanState, node: CallExpression, directPrefix: 
   const arg0 = node.arguments[0];
   // Avoid double-recording t(msg(...))
   if (isMsgCall(arg0)) return;
-  const extracted = extractKeyArg(arg0);
-  if (isStaticKey(extracted)) {
-    const key = joinPrefix(directPrefix, extracted.staticKey);
-    const params = node.arguments.length > 2 ? undefined : staticParamNames(node.arguments[1]);
-    pushReference(state, { kind: "key", key, offset: (arg0 ?? node).start, params });
-    return;
-  }
-  recordDynamicPrefix(state, directPrefix, extracted);
+  const keys = resolveKeyArg(state, node, directPrefix);
+  if (keys.length === 0) return;
+  const params = node.arguments.length > 2 ? undefined : staticParamNames(node.arguments[1]);
+  const offset = (arg0 ?? node).start;
+  for (const key of keys) pushReference(state, { kind: "key", key, offset, params });
 }
 
 const MEMBER_KEY_METHODS = new Map<string, KeyRefKind>([
@@ -559,40 +789,107 @@ function recordMemberCall(
   if (kind === undefined) return;
   const basePrefix = resolveCalleePrefix(callee.object, state);
   if (basePrefix === undefined) return;
-  const arg0 = node.arguments[0];
-  const extracted = extractKeyArg(arg0);
-  if (extracted?.dynamicPrefix !== undefined && extracted.dynamicPrefix.length > 0) {
-    recordDynamicPrefix(state, basePrefix, extracted);
-    return;
+  const offset = (node.arguments[0] ?? node).start;
+  const matchValue = kind === "match" ? matchLiteralOf(node.arguments[1]) : undefined;
+  for (const key of resolveKeyArg(state, node, basePrefix)) {
+    pushReference(state, { kind, key, offset, matchValue });
   }
-  if (!isStaticKey(extracted)) return;
-  const key = joinPrefix(basePrefix, extracted.staticKey);
-  const offset = (arg0 ?? node).start;
-  if (kind === "match") {
-    pushReference(state, {
-      kind: "match",
-      key,
-      offset,
-      matchValue: matchLiteralOf(node.arguments[1]),
-    });
-  } else {
-    pushReference(state, { kind, key, offset });
+}
+
+/** A `messagesOf()` view member chain: the view's prefix plus the static segments read. */
+interface ViewPath {
+  readonly key: string;
+  /** A computed segment is dynamic (`m.errors[code]`): `key` is only a prefix. */
+  readonly dynamic: boolean;
+}
+
+/** `m.a.b` (or `messagesOf(t).a.b`) when its root is a `messagesOf()` view. */
+function viewPath(state: ScanState, expr: Expression): ViewPath | undefined {
+  const walked = walkSelectorMembers(expr);
+  if (!walked) return undefined;
+  const { root } = walked;
+  if (root.type !== "Identifier" && root.type !== "CallExpression") return undefined;
+  const binding = translatorBinding(root, state);
+  if (binding?.kind !== "messages") return undefined;
+  return {
+    key: [binding.prefix, ...walked.segments].filter((part) => part.length > 0).join("."),
+    dynamic: walked.hasDynamicSegment,
+  };
+}
+
+function recordDynamicViewPath(state: ScanState, node: Node, path: ViewPath): void {
+  if (path.key.length > 0) state.dynamicPrefixes.add(`${path.key}.`);
+  else pushDynamicKey(state, node, "key");
+}
+
+/**
+ * The reference a view call makes. As in `messagesOf`: a string or number first argument is a
+ * `t.match()` value, anything else is params for `t()`; an argument that may be either is a
+ * `"message"` reference.
+ */
+function viewCallRef(call: CallExpression, key: string): KeyRefInput {
+  const offset = call.start;
+  const arg0 = call.arguments[0];
+  if (!arg0) return { kind: "key", key, offset, params: [] };
+  if (arg0.type !== "SpreadElement") {
+    const expr = unwrapExpr(arg0);
+    if (expr.type === "ObjectExpression") {
+      return { kind: "key", key, offset, params: objectLiteralKeys(expr) };
+    }
+    if (
+      expr.type === "Literal" &&
+      (typeof expr.value === "string" || typeof expr.value === "number")
+    ) {
+      return { kind: "match", key, offset, matchValue: String(expr.value) };
+    }
+    // Only `t.match()` takes a second argument.
+    if (call.arguments.length > 1) return { kind: "match", key, offset };
   }
+  return { kind: "message", key, offset };
+}
+
+/** `m.home.title()`, `m.greeting({ name })`, `m.status(404)` on a `messagesOf()` view. */
+function recordViewCall(
+  state: ScanState,
+  node: CallExpression,
+  callee: Extract<Expression, { type: "MemberExpression" }>,
+): boolean {
+  const path = viewPath(state, callee);
+  if (path === undefined) return false;
+  if (path.dynamic) recordDynamicViewPath(state, node, path);
+  else pushReference(state, viewCallRef(node, path.key));
+  return true;
+}
+
+/** A view node read without a call (`<Menu labels={m.nav} />`): uses it and everything below. */
+function recordViewRead(state: ScanState, node: Extract<Node, { type: "MemberExpression" }>): void {
+  const path = viewPath(state, node);
+  if (path === undefined) return;
+  if (path.dynamic) recordDynamicViewPath(state, node, path);
+  else pushReference(state, { kind: "message", key: path.key, offset: node.start });
+}
+
+/** `useTranslations(ns)` / `getTranslations({ namespace })` with a namespace that is not static. */
+function reportOpaqueHook(state: ScanState, node: CallExpression): void {
+  if (hookBinding(node, state).kind === "opaque") pushDynamicKey(state, node, "namespace");
 }
 
 function recordKeyCall(state: ScanState, node: CallExpression): void {
   const callee = unwrapExpr(node.callee);
 
-  // msg(...)
-  if (callee.type === "Identifier" && callee.name === "msg") {
-    const arg0 = node.arguments[0];
-    const extracted = extractKeyArg(arg0);
-    if (isStaticKey(extracted)) {
-      pushReference(state, { kind: "key", key: extracted.staticKey, offset: (arg0 ?? node).start });
-    } else if (extracted?.dynamicPrefix !== undefined && extracted.dynamicPrefix.length > 0) {
-      state.dynamicPrefixes.add(extracted.dynamicPrefix);
+  if (callee.type === "Identifier") {
+    // msg(...)
+    if (callee.name === "msg") {
+      const offset = (node.arguments[0] ?? node).start;
+      for (const key of resolveKeyArg(state, node, "")) {
+        pushReference(state, { kind: "key", key, offset });
+      }
+      return;
     }
-    return;
+    if (TRANSLATION_HOOKS.has(callee.name)) {
+      reportOpaqueHook(state, node);
+      return;
+    }
   }
 
   const directPrefix = resolveCalleePrefix(callee, state);
@@ -600,7 +897,9 @@ function recordKeyCall(state: ScanState, node: CallExpression): void {
     recordDirectCall(state, node, directPrefix);
     return;
   }
-  if (callee.type === "MemberExpression") recordMemberCall(state, node, callee);
+  if (callee.type !== "MemberExpression") return;
+  if (state.usesMessagesOf && recordViewCall(state, node, callee)) return;
+  recordMemberCall(state, node, callee);
 }
 
 function jsxAttr(node: JSXOpeningElement, name: string): JSXAttribute | undefined {
@@ -679,24 +978,43 @@ function bindDestructuredTranslators(
     const name = prop.key.name;
     if (name !== "t" && !state.translationFunctions.has(name)) continue;
     const target = prop.value.type === "AssignmentPattern" ? prop.value.left : prop.value;
-    if (target.type === "Identifier") state.scopes.at(-1)?.set(target.name, "");
+    if (target.type === "Identifier") state.scopes.at(-1)?.set(target.name, ROOT_TRANSLATOR);
   }
 }
 
-function inspectNode(state: ScanState, node: Node, parentType: string | undefined): void {
-  if (node.type === "VariableDeclarator" && node.init) {
-    if (node.id.type === "Identifier") {
-      const boundPrefix = getScopeBindingFromInit(node.init, state);
-      if (boundPrefix !== undefined) state.scopes.at(-1)?.set(node.id.name, boundPrefix);
-    } else if (node.id.type === "ObjectPattern") {
-      bindDestructuredTranslators(state, node.id);
-    }
+/** A member chain's outermost node that is not called (`x.a.b` in `f(x.a.b)`, not in `x.a.b()`). */
+function isUncalledChainEnd(node: Node, parent: Node | undefined): boolean {
+  if (parent?.type === "MemberExpression") return parent.object !== node;
+  return parent?.type !== "CallExpression" || parent.callee !== node;
+}
+
+/** `const x = …` binds translators, views, descriptors and `const` strings; `{ t } = …` translators. */
+function bindDeclarator(
+  state: ScanState,
+  node: Extract<Node, { type: "VariableDeclarator" }>,
+  parent: Node | undefined,
+): void {
+  if (!node.init) return;
+  if (node.id.type === "Identifier") {
+    const isConst = parent?.type === "VariableDeclaration" && parent.kind === "const";
+    const binding = bindingOfInit(node.init, state, isConst);
+    if (binding !== undefined) state.scopes.at(-1)?.set(node.id.name, binding);
+  } else if (node.id.type === "ObjectPattern") {
+    bindDestructuredTranslators(state, node.id);
+  }
+}
+
+function inspectNode(state: ScanState, node: Node, parent: Node | undefined): void {
+  if (node.type === "VariableDeclarator") {
+    bindDeclarator(state, node, parent);
   } else if (node.type === "CallExpression") {
     recordKeyCall(state, node);
   } else if (node.type === "JSXOpeningElement") {
     recordTElement(state, node);
+  } else if (node.type === "MemberExpression") {
+    if (state.usesMessagesOf && isUncalledChainEnd(node, parent)) recordViewRead(state, node);
   } else if (!state.skipUiSinks && state.ignoredComponentDepth === 0) {
-    scanUiSink(state, node, parentType);
+    scanUiSink(state, node, parent?.type);
   }
 }
 
@@ -747,15 +1065,15 @@ function visitChildren(state: ScanState, node: Node): void {
     if (child == null) continue;
     if (isArr(child)) {
       for (const item of child) {
-        if (isAstNode(item)) visit(state, item, node.type);
+        if (isAstNode(item)) visit(state, item, node);
       }
     } else if (isAstNode(child)) {
-      visit(state, child, node.type);
+      visit(state, child, node);
     }
   }
 }
 
-function visit(state: ScanState, node: Node | null | undefined, parentType?: string): void {
+function visit(state: ScanState, node: Node | null | undefined, parent?: Node): void {
   if (!node || typeof node !== "object") return;
 
   const isBlockScope = isBlockScopeNode(node);
@@ -766,11 +1084,29 @@ function visit(state: ScanState, node: Node | null | undefined, parentType?: str
     state.ignoreComponents.has(getJSXElementBaseName(node.openingElement.name));
   if (enteredIgnoredComponent) state.ignoredComponentDepth++;
 
-  inspectNode(state, node, parentType);
+  inspectNode(state, node, parent);
   visitChildren(state, node);
 
   if (enteredIgnoredComponent) state.ignoredComponentDepth--;
   if (isBlockScope) state.scopes.pop();
+}
+
+/** oxc severities that are not syntax errors. */
+const NOT_SYNTAX_ERRORS: ReadonlySet<string> = new Set(["Warning", "Advice"]);
+
+/** oxc's errors (warnings and advice are not syntax errors). */
+function parseErrorsOf(
+  file: string,
+  errors: ParseResult["errors"],
+  starts: readonly number[],
+): SourceParseError[] {
+  const out: SourceParseError[] = [];
+  for (const error of errors) {
+    if (NOT_SYNTAX_ERRORS.has(error.severity)) continue;
+    const loc = offsetToLineCol(starts, error.labels[0]?.start ?? 0);
+    out.push({ message: error.message, file, line: loc.line, column: loc.column });
+  }
+  return out;
 }
 
 /** Scan a single source file in one AST pass using `oxc-parser`. */
@@ -783,6 +1119,7 @@ export function scanSourceFile(
   const parsed = parseModule(file, sourceText);
   const state: ScanState = {
     file,
+    source: sourceText,
     starts,
     ignoreLines: collectIgnoreLines(parsed.comments, starts),
     skipUiSinks: isTestFile(file),
@@ -790,9 +1127,11 @@ export function scanSourceFile(
     ignoreComponents: new Set(options.ignoreComponents ?? Array.from(DEFAULT_IGNORE_COMPONENTS)),
     references: [],
     dynamicPrefixes: new Set(),
+    dynamicKeys: [],
     hardcodedTexts: [],
-    scopes: [new Map<string, string>()],
+    scopes: [new Map<string, Binding>()],
     translationFunctions: new Set(options.translationFunctions ?? []),
+    usesMessagesOf: sourceText.includes(MESSAGES_OF),
     ignoredComponentDepth: 0,
   };
 
@@ -802,6 +1141,8 @@ export function scanSourceFile(
     file,
     references: state.references,
     dynamicPrefixes: Array.from(state.dynamicPrefixes),
+    dynamicKeys: state.dynamicKeys,
     hardcodedTexts: state.hardcodedTexts,
+    parseErrors: parseErrorsOf(file, parsed.errors, starts),
   };
 }

@@ -1,0 +1,257 @@
+import { createICUSyntax, parseICU } from "typedintl/syntax/icu";
+import { describe, expect, it } from "vitest";
+import { runCli } from "../../src/cli.js";
+import { migrateCatalogObject, migrateCatalogs } from "../../src/convert/migrate.js";
+import { createMemorySourceProvider } from "../../src/project/source-provider.js";
+
+const icu = createICUSyntax();
+
+function migrate(catalog: Record<string, unknown>): {
+  out: Record<string, unknown>;
+  notes: string[];
+} {
+  const notes = new Set<string>();
+  const out = migrateCatalogObject(catalog, "i18next", notes);
+  return { out, notes: [...notes] };
+}
+
+function render(message: unknown, params: Record<string, unknown>, locale = "en"): string {
+  if (typeof message !== "string") throw new TypeError("Expected a string message");
+  return String(icu.format(message, params, locale));
+}
+
+function makeIo(files: Record<string, string>) {
+  const stdout: string[] = [];
+  const stderr: string[] = [];
+  const memory = createMemorySourceProvider(files);
+  return {
+    stdout,
+    stderr,
+    memory,
+    io: {
+      stdout: (message: string) => stdout.push(message),
+      stderr: (message: string) => stderr.push(message),
+      createProvider: () => memory,
+    },
+  };
+}
+
+describe("migrate --from i18next: ICU correctness", () => {
+  it("selects plurals by count, never by the first placeholder", () => {
+    const { out } = migrate({
+      cart_one: "{{name}} has {{count}} item",
+      cart_other: "{{name}} has {{count}} items",
+    });
+    expect(out["cart"]).toBe(
+      "{count, plural, one {{name} has {count} item} other {{name} has {count} items}}",
+    );
+    expect(render(out["cart"], { name: "Ada", count: 2 })).toBe("Ada has 2 items");
+  });
+
+  it("escapes literal braces, apostrophes and # so they render as written", () => {
+    const { out, notes } = migrate({
+      braces: "Use {braces} and }{",
+      apostrophe: "It's '{{x}}'",
+      hash_one: "#{{count}} item",
+      hash_other: "#{{count}} items",
+      plain_hash: "Tag #1",
+    });
+    expect(notes).toEqual([]);
+    expect(render(out["braces"], {})).toBe("Use {braces} and }{");
+    expect(render(out["apostrophe"], { x: "y" })).toBe("It's 'y'");
+    expect(render(out["hash"], { count: 3 })).toBe("#3 items");
+    expect(render(out["plain_hash"], {})).toBe("Tag #1");
+  });
+
+  it("converts ordinals to selectordinal under the base key", () => {
+    const { out } = migrate({
+      rank_ordinal_one: "{{count}}st",
+      rank_ordinal_two: "{{count}}nd",
+      rank_ordinal_few: "{{count}}rd",
+      rank_ordinal_other: "{{count}}th",
+    });
+    expect(Object.keys(out)).toEqual(["rank"]);
+    expect(out["rank"]).toBe(
+      "{count, selectordinal, one {{count}st} two {{count}nd} few {{count}rd} other {{count}th}}",
+    );
+    expect(render(out["rank"], { count: 22 })).toBe("22nd");
+    expect(render(out["rank"], { count: 11 })).toBe("11th");
+  });
+
+  it("keeps cardinal and ordinal forms of one base apart", () => {
+    const { out, notes } = migrate({
+      place_one: "{{count}} place",
+      place_other: "{{count}} places",
+      place_ordinal_one: "{{count}}st",
+      place_ordinal_other: "{{count}}th",
+    });
+    expect(out["place"]).toMatch(/^\{count, plural,/u);
+    expect(out["place_ordinal"]).toMatch(/^\{count, selectordinal,/u);
+    expect(notes).toContain(
+      '"place" already exists; the selectordinal forms were written to "place_ordinal".',
+    );
+  });
+
+  it("converts context variants to {context, select} when the base message exists", () => {
+    const { out, notes } = migrate({
+      friend: "A friend",
+      friend_male: "A boyfriend",
+      friend_female: "A girlfriend",
+    });
+    expect(out).toEqual({
+      friend: "{context, select, female {A girlfriend} male {A boyfriend} other {A friend}}",
+    });
+    expect(notes).toEqual([]);
+    expect(render(out["friend"], { context: "female" })).toBe("A girlfriend");
+    expect(render(out["friend"], { context: "x" })).toBe("A friend");
+  });
+
+  it("warns about $t() nesting, orphan contexts, context plurals and a missing other form", () => {
+    const { out, notes } = migrate({
+      nested: "See $t(common.help)",
+      title_male: "Mr",
+      friend: "A friend",
+      friend_male_one: "{{count}} boyfriend",
+      friend_male_other: "{{count}} boyfriends",
+      only_one: "one thing",
+    });
+    expect(out["nested"]).toBe("See $t(common.help)");
+    expect(notes).toEqual([
+      '"title_male" looks like an i18next context variant, but "title" does not exist; it was kept as a separate key. Add the base message to convert it to {context, select, …}.',
+      '"friend_male" combines an i18next context and plural forms; it was converted as a separate plural message. Merge it into {context, select, …} by hand.',
+      '"nested": i18next nesting "$t(common.help)" is not supported and was kept as literal text; inline the referenced message or pass it as an argument.',
+      '"only": no "_other" form; the "one" form was copied to "other".',
+    ]);
+  });
+
+  it("does not let a plural group silently replace a plain message with the same key", () => {
+    const { out, notes } = migrate({
+      item: "Item",
+      item_one: "{{count}} item",
+      item_other: "{{count}} items",
+    });
+    expect(out["item"]).toBe("Item");
+    expect(out["item_plural"]).toMatch(/^\{count, plural,/u);
+    expect(notes).toEqual([
+      '"item" already exists; the plural forms were written to "item_plural".',
+    ]);
+  });
+
+  it("validates every result with the ICU parser and warns on failures", () => {
+    const notes = new Set<string>();
+    migrateCatalogObject({ ok: "{n, number}", bad: "{n, plural, one {x}" }, "next-intl", notes);
+    expect([...notes]).toEqual([
+      expect.stringMatching(/^"bad" is not valid ICU after conversion/u),
+    ]);
+  });
+
+  it("produces parseable ICU for a mixed catalog", () => {
+    const { out, notes } = migrate({
+      a: "{weird} '{{x}}' # {{y, number}}",
+      b: { c_one: "'#' {{count}}", c_other: "{{count}} {}" },
+      arr: ["{x}", "{{x}}"],
+    });
+    expect(notes).toEqual([]);
+    const strings: string[] = [];
+    const walk = (node: unknown): void => {
+      if (typeof node === "string") strings.push(node);
+      else if (node !== null && typeof node === "object") {
+        for (const child of Object.values(node)) walk(child);
+      }
+    };
+    walk(out);
+    expect(strings).toHaveLength(4);
+    for (const message of strings) expect(() => parseICU(message)).not.toThrow();
+  });
+});
+
+describe("migrate output paths", () => {
+  const files = {
+    "locales/en/common.json": JSON.stringify({ hi: "Hi {{name}}" }),
+    "locales/th/common.json": JSON.stringify({ hi: "สวัสดี {{name}}" }),
+    "locales/en/auth.json": JSON.stringify({ login: "Log in" }),
+  };
+
+  it("keeps {lng}/{ns}.json paths under --out instead of colliding on the basename", async () => {
+    const sources = createMemorySourceProvider(files);
+    const result = await migrateCatalogs({ from: "i18next", outDir: "out" }, sources);
+    expect(result.files.map((file) => [file.targetPath, file.locale])).toEqual([
+      ["out/en/auth.json", "en"],
+      ["out/en/common.json", "en"],
+      ["out/th/common.json", "th"],
+    ]);
+    expect(JSON.parse(await sources.readFile("out/th/common.json"))).toEqual({
+      hi: "สวัสดี {name}",
+    });
+    expect(JSON.parse(await sources.readFile("out/en/common.json"))).toEqual({ hi: "Hi {name}" });
+  });
+
+  it("infers the locale from the {lng} directory for --to ts and imports the default-locale namespace", async () => {
+    const sources = createMemorySourceProvider(files);
+    const result = await migrateCatalogs(
+      { from: "i18next", to: "ts", outDir: "src/i18n", defaultLocale: "en" },
+      sources,
+    );
+    expect(result.warnings).toEqual([]);
+    const th = await sources.readFile("src/i18n/th/common.ts");
+    expect(th).toContain('import type en from "../en/common.js";');
+    expect(th).toContain("export const th = ");
+    expect(th).toContain("satisfies LocaleShape<typeof en>");
+    expect(await sources.readFile("src/i18n/en/common.ts")).toContain("export const en = ");
+  });
+
+  it("keeps the flat {lng}.json layout and in-place outputs", async () => {
+    const sources = createMemorySourceProvider({
+      "locales/en.json": JSON.stringify({ a: "A" }),
+      "locales/fr.json": JSON.stringify({ a: "A" }),
+    });
+    const result = await migrateCatalogs({ from: "json", to: "ts" }, sources);
+    expect(result.files.map((file) => file.targetPath)).toEqual(["locales/en.ts", "locales/fr.ts"]);
+    expect(await sources.readFile("locales/fr.ts")).toContain('import type en from "./en.js";');
+  });
+
+  it("takes the locale from the directory of a single namespaced file", async () => {
+    const sources = createMemorySourceProvider(files);
+    const result = await migrateCatalogs(
+      {
+        from: "i18next",
+        to: "ts",
+        inputPatterns: ["locales/th/common.json"],
+        outDir: "o",
+        dryRun: true,
+      },
+      sources,
+    );
+    expect(result.files[0]?.locale).toBe("th");
+  });
+
+  it("fails before writing anything when two inputs map to one output", async () => {
+    const sources = createMemorySourceProvider({
+      "a/en.json": JSON.stringify({ x: "1" }),
+      "b/en.json": JSON.stringify({ x: "2" }),
+    });
+    await expect(
+      migrateCatalogs(
+        { from: "json", to: "icu", inputPatterns: ["a/*.json", "b/*.json"], outDir: "out" },
+        sources,
+      ),
+    ).rejects.toThrow(/out\/en\.json <- a\/en\.json, b\/en\.json/u);
+    await expect(sources.readFile("out/en.json")).rejects.toThrow(/not found/u);
+  });
+});
+
+describe("migrate CLI: explicit output mode", () => {
+  it("requires --out, --in-place or --dry-run (the in-place rewrite is opt-in)", async () => {
+    const original = JSON.stringify({ hello: "Hello {{name}}" });
+    const { io, stderr, memory } = makeIo({ "locales/en.json": original });
+    expect(await runCli(["migrate", "--from", "i18next"], io)).toBe(2);
+    expect(stderr.join("\n")).toContain("--in-place");
+    expect(await memory.readFile("locales/en.json")).toBe(original);
+
+    expect(await runCli(["migrate", "--from", "i18next", "--out", "o", "--in-place"], io)).toBe(2);
+    expect(await runCli(["migrate", "--from", "i18next", "--dry-run"], io)).toBe(0);
+    expect(await memory.readFile("locales/en.json")).toBe(original);
+    expect(await runCli(["migrate", "--from", "i18next", "--in-place"], io)).toBe(0);
+    expect(JSON.parse(await memory.readFile("locales/en.json"))).toEqual({ hello: "Hello {name}" });
+  });
+});

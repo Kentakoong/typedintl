@@ -64,7 +64,7 @@ export default defineConfig({
     ],
   },
   test: {
-    include: ["packages/*/test/**/*.test.{ts,tsx}"],
+    include: ["packages/*/test/**/*.test.{ts,tsx}", "scripts/**/*.test.ts"],
     // Heavy scaling, memory, soak and multi-worker tests run with `pnpm test:scale`.
     exclude: ["**/node_modules/**", "**/dist/**", ".claude/**", "**/*.scale.test.ts"],
     typecheck: {

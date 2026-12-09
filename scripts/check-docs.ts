@@ -1,0 +1,204 @@
+// `pnpm check:docs` keeps the READMEs honest:
+//
+// 1. The rule list in packages/cli/README.md (between `<!-- cli-rules:start -->` and
+//    `<!-- cli-rules:end -->`) is generated from RULE_DESCRIPTIONS in
+//    packages/cli/src/check/formatters.ts. The check fails when it is stale; `--write` rewrites it.
+// 2. Every ```ts / ```tsx fence in the root and package READMEs is type-checked against the
+//    workspace sources. A fence is split into files at `// name.ts` header lines (or named by
+//    `title="name.ts"` in its info string), so `import ... from "./i18n"` works across them. Skip a
+//    fence with `nocheck` in its info string (```ts nocheck) or a `<!-- skip-check -->` line
+//    right above it.
+import { execFileSync } from "node:child_process";
+import { mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { ROOT, replaceBlock, syncReadmes } from "./readme-blocks.js";
+
+const SNIPPET_READMES = ["README.md", "packages/typedintl/README.md", "packages/cli/README.md"];
+const CLI_README = "packages/cli/README.md";
+const OUT_DIR = resolve(ROOT, ".tmp/readme-snippets");
+
+function fail(message: string): never {
+  throw new Error(`[typedintl] check-docs: ${message}`);
+}
+
+const byText = (left: string | undefined, right: string | undefined): number =>
+  (left ?? "").localeCompare(right ?? "");
+
+// --- 1. CLI rule list -------------------------------------------------------------------------
+
+/** `"rule-id": "Description."` entries of the RULE_DESCRIPTIONS object literal. */
+function ruleDescriptions(): [string, string][] {
+  const source = readFileSync(resolve(ROOT, "packages/cli/src/check/formatters.ts"), "utf8");
+  const start = source.indexOf("const RULE_DESCRIPTIONS");
+  const end = source.indexOf("\n};", start);
+  if (start === -1 || end === -1) fail("RULE_DESCRIPTIONS not found in formatters.ts");
+  const body = source.slice(source.indexOf("{", start) + 1, end);
+  const entries = [...body.matchAll(/"([a-z][a-z-]*)":\s*("(?:[^"\\]|\\.)*")/gu)].map(
+    ([, id, text]): [string, string] => [id ?? "", String(JSON.parse(text ?? '""'))],
+  );
+
+  // CHECK_RULE_IDS (CheckRuleId) is the source of truth; RULE_DESCRIPTIONS is typed to cover it.
+  const types = readFileSync(resolve(ROOT, "packages/cli/src/types.ts"), "utf8");
+  const union = /export const CHECK_RULE_IDS = \[([^\]]+)\]/u.exec(types)?.[1] ?? "";
+  const ids = [...union.matchAll(/"([a-z][a-z-]*)"/gu)].map(([, id]) => id);
+  const described = entries.map(([id]) => id);
+  if (ids.length === 0 || ids.toSorted(byText).join() !== described.toSorted(byText).join()) {
+    fail(
+      `could not read the same rules from CHECK_RULE_IDS (${ids.join(", ")}) and RULE_DESCRIPTIONS ` +
+        `(${described.join(", ")}): update the parser in scripts/check-docs.ts`,
+    );
+  }
+  return entries;
+}
+
+function syncRuleList(write: boolean): string[] {
+  const list = ruleDescriptions()
+    .map(([id, text]) => `- \`${id}\`: ${text}`)
+    .join("\n");
+  return syncReadmes(
+    [CLI_README],
+    (content, file) => replaceBlock(content, file, "cli-rules", list),
+    write,
+  );
+}
+
+// --- 2. Snippet type-check --------------------------------------------------------------------
+
+interface Fence {
+  readonly readme: string;
+  readonly line: number;
+  readonly lang: "ts" | "tsx";
+  readonly title: string | undefined;
+  readonly code: string;
+}
+
+function fencesOf(readme: string): Fence[] {
+  const lines = readFileSync(resolve(ROOT, readme), "utf8").split("\n");
+  const fences: Fence[] = [];
+  for (let idx = 0; idx < lines.length; idx += 1) {
+    const open = /^```(tsx?)\b(.*)$/u.exec(lines[idx] ?? "");
+    if (open === null) continue;
+    const end = lines.indexOf("```", idx + 1);
+    if (end === -1) fail(`${readme}:${idx + 1}: unclosed code fence`);
+    const info = open[2] ?? "";
+    const above = lines.slice(0, idx).findLast((line) => line.trim() !== "");
+    const skipped = /\bnocheck\b/u.test(info) || above?.trim() === "<!-- skip-check -->";
+    if (!skipped) {
+      fences.push({
+        readme,
+        line: idx + 1,
+        lang: open[1] === "tsx" ? "tsx" : "ts",
+        title: /title="([^"]+)"/u.exec(info)?.[1],
+        code: lines.slice(idx + 1, end).join("\n"),
+      });
+    }
+    idx = end;
+  }
+  return fences;
+}
+
+const FILE_HEADER = /^\/\/ ([\w./-]+\.(?:[cm]?tsx?))$/u;
+
+/** Splits a fence into files at `// name.ts` header lines. */
+function filesOf(fence: Fence): [string, string][] {
+  if (fence.title !== undefined) return [[fence.title, fence.code]];
+  const files: [string, string][] = [];
+  let name = `snippet.${fence.lang}`;
+  let current: string[] = [];
+  for (const line of fence.code.split("\n")) {
+    const header = FILE_HEADER.exec(line);
+    if (header?.[1] !== undefined) {
+      if (current.some((text) => text.trim() !== "")) files.push([name, current.join("\n")]);
+      name = header[1];
+    }
+    current = header === null ? [...current, line] : [line];
+  }
+  files.push([name, current.join("\n")]);
+  return files;
+}
+
+/**
+ * Framework packages the snippets import, linked into the fixture's node_modules from the
+ * workspace packages that depend on them (so their `exports` resolve as in an app).
+ */
+const LINKED_PACKAGES: Readonly<Record<string, string>> = {
+  vite: "packages/cli/node_modules/vite",
+  next: "packages/cli/node_modules/next",
+  "@vitejs/plugin-react": "examples/react-vite/node_modules/@vitejs/plugin-react",
+};
+
+/** A path from the fixture directory, as a one-element `paths` / `files` list. */
+const rel = (path: string): string[] => [`../../${path}`];
+
+/** Workspace sources (as in tsconfig.base.json) for typedintl and the CLI. */
+function snippetTsconfig(): object {
+  return {
+    extends: "../../tsconfig.base.json",
+    compilerOptions: {
+      declaration: false,
+      declarationMap: false,
+      sourceMap: false,
+      jsx: "react-jsx",
+      // Snippets show one piece of an app: an unused import or local is not a mistake in them.
+      noUnusedLocals: false,
+      noUnusedParameters: false,
+      paths: {
+        "@typedintl/shared": rel("packages/shared/src/index.ts"),
+        typedintl: rel("packages/typedintl/src/core/index.ts"),
+        "typedintl/providers/next": rel("packages/typedintl/src/providers/next/client.ts"),
+        "typedintl/*": rel("packages/typedintl/src/*/index.ts"),
+        "@typedintl/cli": rel("packages/cli/src/index.ts"),
+        "@typedintl/cli/vite": rel("packages/cli/src/plugins/vite.ts"),
+        "@typedintl/cli/next": rel("packages/cli/src/plugins/next.ts"),
+      },
+    },
+    // The build-time `define` constants the sources declare.
+    files: [...rel("packages/typedintl/src/env.d.ts"), ...rel("packages/cli/src/env.d.ts")],
+    include: ["**/*"],
+    exclude: ["node_modules"],
+  };
+}
+
+function checkSnippets(): number {
+  rmSync(OUT_DIR, { recursive: true, force: true });
+  const fences = SNIPPET_READMES.flatMap((readme) => fencesOf(readme));
+  for (const fence of fences) {
+    const dir = join(OUT_DIR, `${fence.readme.replaceAll(/[^\w]+/gu, "_")}_L${fence.line}`);
+    for (const [name, code] of filesOf(fence)) {
+      const file = join(dir, name);
+      mkdirSync(dirname(file), { recursive: true });
+      // A `.ts` header naming a module that holds JSX (`// i18n.ts` in a ```tsx fence) stays `.ts`.
+      writeFileSync(file, `${code}\n`);
+    }
+  }
+  for (const [name, target] of Object.entries(LINKED_PACKAGES)) {
+    const link = join(OUT_DIR, "node_modules", name);
+    mkdirSync(dirname(link), { recursive: true });
+    symlinkSync(resolve(ROOT, target), link, "junction");
+  }
+  writeFileSync(join(OUT_DIR, "tsconfig.json"), JSON.stringify(snippetTsconfig(), null, 2));
+  execFileSync(
+    process.execPath,
+    [resolve(ROOT, "node_modules/typescript/bin/tsc"), "-p", OUT_DIR, "--pretty", "false"],
+    { cwd: ROOT, stdio: "inherit" },
+  );
+  return fences.length;
+}
+
+const write = process.argv.includes("--write");
+const stale = syncRuleList(write);
+if (stale.length > 0 && !write) {
+  console.error(
+    `[typedintl] check-docs: the rule list is stale in ${stale.join(", ")}: run \`pnpm check:docs --write\``,
+  );
+  process.exitCode = 1;
+} else if (stale.length > 0) {
+  console.log(`Updated the rule list in ${stale.join(", ")}`);
+}
+try {
+  const count = checkSnippets();
+  console.log(`check:docs: ${count} README code samples type-check`);
+} catch {
+  console.error("[typedintl] check-docs: README code samples do not type-check (errors above)");
+  process.exitCode = 1;
+}

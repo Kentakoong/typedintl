@@ -28,15 +28,24 @@ type Trim<S extends string> = S extends ` ${infer R}`
     ? Trim<L>
     : S;
 
-type IsValidTagName<T extends string> = T extends ""
-  ? false
-  : T extends
-        | `${string} ${string}`
-        | `${string}<${string}`
-        | `${string}>${string}`
-        | `${string}/${string}`
-    ? false
-    : true;
+type TrimEnd<S extends string> = S extends `${infer L} ` ? TrimEnd<L> : S;
+
+// prettier-ignore
+type TagNameChar =
+  | "a" | "b" | "c" | "d" | "e" | "f" | "g" | "h" | "i" | "j" | "k" | "l" | "m"
+  | "n" | "o" | "p" | "q" | "r" | "s" | "t" | "u" | "v" | "w" | "x" | "y" | "z"
+  | "A" | "B" | "C" | "D" | "E" | "F" | "G" | "H" | "I" | "J" | "K" | "L" | "M"
+  | "N" | "O" | "P" | "Q" | "R" | "S" | "T" | "U" | "V" | "W" | "X" | "Y" | "Z"
+  | "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "_" | "-";
+
+/** A tag name the runtime parses: one or more ASCII letters, digits, `_` or `-` (`[\w-]+`). */
+type IsValidTagName<T extends string> = T extends `${infer C}${infer Rest}`
+  ? C extends TagNameChar
+    ? Rest extends ""
+      ? true
+      : IsValidTagName<Rest>
+    : false
+  : false;
 
 type ExtractPlaceholders<S extends string> = string extends S
   ? never
@@ -58,7 +67,11 @@ type ExtractTags<
   : S extends `${string}<${infer After}`
     ? After extends `${infer Tag}>${infer Rest}`
       ? Tag extends `${infer Name}/`
-        ? ExtractTags<Rest, IsValidTagName<Name> extends true ? Acc | Name : Acc, [...Depth, 1]>
+        ? ExtractTags<
+            Rest,
+            IsValidTagName<TrimEnd<Name>> extends true ? Acc | TrimEnd<Name> : Acc,
+            [...Depth, 1]
+          >
         : IsValidTagName<Tag> extends true
           ? Rest extends `${infer Inner}</${Tag}>${string}`
             ? ExtractTags<
@@ -141,6 +154,15 @@ export type InferSyntaxParams<
   ? SyntaxParamMap<S>[TId]
   : { readonly [key: string]: unknown };
 
+/** Instance settings `createIntl` passes to a syntax adapter's `format` and `formatToParts`. */
+export interface FormatContext {
+  /**
+   * IANA time zone for dates in messages (`createIntl({ timeZone })`); `undefined` leaves it to
+   * the adapter (the host's zone unless the adapter has its own default).
+   */
+  readonly timeZone?: string | undefined;
+}
+
 /**
  * Pluggable message syntax used by `createIntl` (simple `{var}`, ICU, i18next, or your own).
  *
@@ -174,6 +196,7 @@ export interface SyntaxAdapter<TId extends string = string> {
    * @param template - Catalog message.
    * @param params - Call params.
    * @param locale - Locale whose catalog supplied `template`.
+   * @param context - Instance settings such as the time zone; absent when the instance sets none.
    * @returns A string, or a part list when tag renderers return non-strings.
    * @throws Whatever the adapter considers a formatting error (never escapes `t()`).
    */
@@ -181,6 +204,7 @@ export interface SyntaxAdapter<TId extends string = string> {
     template: string,
     params: Record<string, unknown> | undefined,
     locale: string,
+    context?: FormatContext,
   ): string | readonly unknown[];
   /**
    * Optional structured formatting used by rich-text providers.
@@ -188,18 +212,43 @@ export interface SyntaxAdapter<TId extends string = string> {
    * @param template - Catalog message.
    * @param params - Call params.
    * @param locale - Locale whose catalog supplied `template`.
+   * @param context - Instance settings such as the time zone; absent when the instance sets none.
    * @returns Text and tag parts.
    */
   formatToParts?(
     template: string,
     params: Record<string, unknown> | undefined,
     locale: string,
+    context?: FormatContext,
   ): MessagePart[];
 }
 
+/** Plural forms of an i18next plural group besides `_other`, which every locale must have. */
+type OptionalPluralSuffix = "zero" | "one" | "two" | "few" | "many";
+
+/**
+ * Keys of `T` that are optional plural forms (`item_one` next to `item_other`): a locale only has
+ * the forms its plural rules use (Thai and Japanese only `_other`, Russian adds `_few`, `_many`).
+ */
+export type OptionalPluralKeys<
+  T,
+  K extends keyof T = keyof T,
+> = K extends `${infer Base}_${OptionalPluralSuffix}`
+  ? `${Base}_other` extends keyof T
+    ? K
+    : never
+  : never;
+
+type ObjectShape<T, TOptional extends keyof T> = [TOptional] extends [never]
+  ? { readonly [K in keyof T]: LocaleShape<T[K]> }
+  : { readonly [K in Exclude<keyof T, TOptional>]: LocaleShape<T[K]> } & {
+      readonly [K in TOptional]?: LocaleShape<T[K]>;
+    };
+
 /**
  * Shape a translation must have to match a default-locale catalog: same keys, any strings, equal
- * tuple lengths (except `VariableList`s).
+ * tuple lengths (except `VariableList`s). In an i18next plural group (`item_one`, `item_other`)
+ * only `_other` is required: the other forms depend on the locale's plural rules.
  */
 export type LocaleShape<T> = T extends VariableList
   ? readonly string[]
@@ -210,7 +259,9 @@ export type LocaleShape<T> = T extends VariableList
         ? readonly LocaleShape<T[number]>[]
         : { readonly [K in keyof T]: LocaleShape<T[K]> }
       : T extends object
-        ? { readonly [K in keyof T]: LocaleShape<T[K]> }
+        ? [Extract<keyof T, `${string}_other`>] extends [never]
+          ? { readonly [K in keyof T]: LocaleShape<T[K]> }
+          : ObjectShape<T, OptionalPluralKeys<T>>
         : never;
 
 /** Selector result pointing at a message (or array); carries its path and value type. */
@@ -449,7 +500,8 @@ export interface CreateIntlOptions<
    */
   readonly syntax?: TSyntax | undefined;
   /**
-   * Fetches locale catalogs and namespaces on demand.
+   * Fetches locale catalogs and namespaces on demand. Loading a locale (or a namespace) also loads
+   * it for the lazy locales of its fallback chain, so fallbacks never miss an unloaded catalog.
    *
    * @default undefined
    */
@@ -460,6 +512,15 @@ export interface CreateIntlOptions<
    * @default undefined
    */
   readonly onMissing?: ((event: MissingTranslationEvent) => void) | undefined;
+  /**
+   * IANA time zone (`"Europe/Paris"`, `"UTC"`) for dates formatted in messages, passed to the
+   * syntax adapter (ICU `{d, date}`, `{t, time}`, date skeletons, i18next `datetime`). Set it on
+   * servers so server and browser render the same text; a named ICU style with its own
+   * `timeZone` keeps it.
+   *
+   * @default undefined (the adapter's `timeZone` option, else the host's zone)
+   */
+  readonly timeZone?: string | undefined;
   /**
    * Result of `t()` / `t.match()` when no locale can produce the message. `t.list()` returns `[]`
    * and `t.map()` returns `{}` regardless.
@@ -836,8 +897,8 @@ export interface IntlInstance<
    */
   readonly getLocale: () => TLocale;
   /**
-   * Switch the active locale, loading its catalog first when needed. A newer call wins over a
-   * slower older one.
+   * Switch the active locale, first loading the catalogs its fallback chain needs (the locale, its
+   * BCP 47 parents and `fallbackLocale`, when lazy). A newer call wins over a slower older one.
    *
    * @param locale - Target locale.
    * @returns Resolves once the locale is active (or superseded).
@@ -847,7 +908,7 @@ export interface IntlInstance<
    */
   setLocale(locale: TLocale): Promise<void>;
   /**
-   * Load a locale catalog without activating it.
+   * Load a locale catalog, and the lazy catalogs of its fallback chain, without activating it.
    *
    * @param locale - Locale to load.
    * @returns Resolves when loaded. Concurrent calls share one request.
@@ -855,7 +916,8 @@ export interface IntlInstance<
    */
   preloadLocale(locale: TLocale): Promise<void>;
   /**
-   * Load a namespace (dotted path, e.g. `"checkout.cart"`) and merge it into the catalog.
+   * Load a namespace (dotted path, e.g. `"checkout.cart"`) and merge it into the catalog. The
+   * locales of the fallback chain that do not hold the namespace yet load it too.
    *
    * @param namespace - Namespace passed to `load` and used as the merge path.
    * @param locale - Locale to load into.
@@ -866,7 +928,8 @@ export interface IntlInstance<
   loadNamespace(namespace: string, locale?: TLocale): Promise<void>;
   /**
    * Check whether a string message exists for `locale` or its fallback chain. Does not format and
-   * does not call `onMissing`.
+   * does not call `onMissing`. Keys a syntax derives from a count exist too: with the i18next
+   * syntax, `has("item")` is `true` when `item_one` / `item_other` exist (as `t("item", { count })`).
    *
    * @param key - Dotted key.
    * @param locale - Locale whose chain is searched.

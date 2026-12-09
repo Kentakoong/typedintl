@@ -3,11 +3,17 @@ import { defineI18n, type LocaleOf } from "typedintl";
 import { createNextIntl } from "typedintl/providers/next";
 import { icuSyntax } from "typedintl/syntax/icu";
 import config from "../../typedintl.config";
-import * as de from "./locales/de";
 import * as en from "./locales/en";
 
-// Locales, catalogs and syntax, shared with the CLI through `typedintl.config.ts`.
-export const i18n = defineI18n({ config, messages: en, load: { de }, syntax: icuSyntax });
+// Locales, catalogs and syntax, shared with the CLI through `typedintl.config.ts`. German is
+// loaded on demand: the client bundle carries only English, and the layout hands Client
+// Components the German messages they need (`getMessages`).
+export const i18n = defineI18n({
+  config,
+  messages: en,
+  load: { de: () => import("./locales/de") },
+  syntax: icuSyntax,
+});
 
 /**
  * The single place that creates the Next.js integration. The same module is imported by Server
@@ -18,6 +24,7 @@ export const {
   routes,
   getTranslations,
   getLocale,
+  getMessages,
   setRequestLocale,
   IntlProvider,
   useTranslations,

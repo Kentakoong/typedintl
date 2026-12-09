@@ -10,7 +10,11 @@ import type {
 import { moduleRefs, refAccessor } from "../precompile/refs.js";
 import type { CliConfig } from "../project/config.js";
 import type { SourceProvider } from "../types.js";
-import { flattenCatalogNode, type MutableLocaleCatalog } from "./flatten.js";
+import {
+  flattenCatalogNode,
+  type CatalogDuplicateKey,
+  type MutableLocaleCatalog,
+} from "./flatten.js";
 import {
   parseJsonWithLocations,
   offsetToLineCol,
@@ -736,6 +740,8 @@ export interface LoadedCatalogs {
   readonly catalogFiles: ReadonlySet<string>;
   /** Catalog files that failed to parse (reported as `invalid-catalog`, not thrown). */
   readonly errors: readonly CatalogLoadError[];
+  /** Keys defined twice for a locale, in merge order (reported as `duplicate-key`). */
+  readonly duplicates: readonly CatalogDuplicateKey[];
 }
 
 function toLoadError(file: string, error: unknown): CatalogLoadError {
@@ -772,6 +778,10 @@ export async function loadCatalogs(
   const map = new Map<string, MutableLocaleCatalog>();
   const catalogFiles = new Set<string>();
   const errors: CatalogLoadError[] = [];
+  const duplicates: CatalogDuplicateKey[] = [];
+  const onDuplicate = (duplicate: CatalogDuplicateKey): void => {
+    duplicates.push(duplicate);
+  };
 
   const ensureLocale = (locale: string): MutableLocaleCatalog => localeEntry(map, locale);
 
@@ -794,7 +804,7 @@ export async function loadCatalogs(
       catalogFiles.add(file);
       const target = ensureLocale(locale);
       target.files.push(file);
-      flattenCatalogNode(root, namespace, { file, target });
+      flattenCatalogNode(root, namespace, { file, target, onDuplicate });
     };
   };
 
@@ -836,6 +846,7 @@ export async function loadCatalogs(
     catalogs: map,
     catalogFiles,
     errors: errors.toSorted((left, right) => left.file.localeCompare(right.file)),
+    duplicates,
   };
 }
 
