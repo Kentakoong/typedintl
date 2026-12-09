@@ -21,6 +21,9 @@ function fail(message: string): never {
   throw new Error(`[typedintl] check-docs: ${message}`);
 }
 
+const byText = (left: string | undefined, right: string | undefined): number =>
+  (left ?? "").localeCompare(right ?? "");
+
 // --- 1. CLI rule list -------------------------------------------------------------------------
 
 /** `"rule-id": "Description."` entries of the RULE_DESCRIPTIONS object literal. */
@@ -39,7 +42,7 @@ function ruleDescriptions(): [string, string][] {
   const union = /export type CheckRuleId =([^;]+);/u.exec(types)?.[1] ?? "";
   const ids = [...union.matchAll(/"([a-z][a-z-]*)"/gu)].map(([, id]) => id);
   const described = entries.map(([id]) => id);
-  if (ids.length === 0 || ids.toSorted().join() !== described.toSorted().join()) {
+  if (ids.length === 0 || ids.toSorted(byText).join() !== described.toSorted(byText).join()) {
     fail(
       `could not read the same rules from CheckRuleId (${ids.join(", ")}) and RULE_DESCRIPTIONS ` +
         `(${described.join(", ")}): update the parser in scripts/check-docs.ts`,
@@ -124,9 +127,11 @@ const LINKED_PACKAGES: Readonly<Record<string, string>> = {
   "@vitejs/plugin-react": "examples/react-vite/node_modules/@vitejs/plugin-react",
 };
 
+/** A path from the fixture directory, as a one-element `paths` / `files` list. */
+const rel = (path: string): string[] => [`../../${path}`];
+
 /** Workspace sources (as in tsconfig.base.json) for typedintl and the CLI. */
 function snippetTsconfig(): object {
-  const rel = (path: string): string[] => [`../../${path}`];
   return {
     extends: "../../tsconfig.base.json",
     compilerOptions: {
