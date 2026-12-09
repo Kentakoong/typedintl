@@ -292,7 +292,12 @@ export function useTranslations(
   // Bumps on every change visible to t(): locale switch or namespace loaded.
   const snapshot = useSyncExternalStore(intl.subscribe, intl.getSnapshot, intl.getSnapshot);
   const reactUse = getReactUse();
-  if (isThenable(pending) && reactUse) reactUse(pending);
+  const awaited = isThenable(pending) ? pending : namespaceOrPromise;
+  if (isThenable(awaited) && !reactUse) {
+    // Without `use` the promise could not suspend: t() would silently render before it settles.
+    throw new Error("[typedintl] useTranslations(promise) needs React 19 (React.use)");
+  }
+  if (isThenable(pending)) reactUse?.(pending);
   let namespace: string | undefined;
   if (isThenable(namespaceOrPromise)) {
     const resolved = reactUse?.(namespaceOrPromise);
