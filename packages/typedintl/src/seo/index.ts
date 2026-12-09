@@ -22,8 +22,10 @@ export {
   type HreflangAlternate,
   type OpenGraphLocaleMetadata,
   type SeoMetadata,
-  type SitemapAlternate,
+  type SitemapChangeFrequency,
   type SitemapEntry,
+  type SitemapField,
+  type SitemapPage,
 } from "./metadata.js";
 
 export { getLocaleInfo, type LocaleInfo, type TextDirection } from "./locale-info.js";

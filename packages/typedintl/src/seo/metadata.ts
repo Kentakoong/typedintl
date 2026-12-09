@@ -20,7 +20,11 @@ export interface OpenGraphLocaleMetadata {
 export interface SeoMetadata {
   /** Absolute canonical URL of the current page. */
   canonical: string;
-  /** `hreflang` alternates, including `x-default` when the default locale is available. */
+  /**
+   * `hreflang` alternates, including `x-default` when the default locale is available. A locale
+   * whose URL another locale shares (`prefixMode: "never"` without localized pathnames) is left out:
+   * one URL cannot be the page in two languages.
+   */
   alternates: HreflangAlternate[];
   /** Same alternates as a `{ hreflang: href }` map (the shape Next.js `alternates.languages` expects). */
   languages: Record<string, string>;
@@ -30,7 +34,10 @@ export interface SeoMetadata {
 
 /** Options for {@link getSeoMetadata}. */
 export interface GetSeoMetadataOptions<TLocale extends string = string> {
-  /** Site origin, e.g. `"https://example.com"`. */
+  /**
+   * Site origin, e.g. `"https://example.com"`. A path is kept as the base path of every URL
+   * (`"https://example.com/shop"` for a Next.js `basePath` of `/shop`).
+   */
   origin: string;
   /** Locale of the current page. */
   locale: TLocale;
@@ -50,17 +57,20 @@ export interface GetSeoMetadataOptions<TLocale extends string = string> {
   params?: Record<string, string> | undefined;
 }
 
-/** One `xhtml:link` alternate in a sitemap entry. */
-export interface SitemapAlternate {
-  /** Always `"alternate"`. */
-  rel: "alternate";
-  /** Locale tag, or `"x-default"`. */
-  hreflang: string;
-  /** Absolute URL of the localized page. */
-  href: string;
-}
+/** How often a page changes, as the sitemap protocol spells it. */
+export type SitemapChangeFrequency =
+  | "always"
+  | "hourly"
+  | "daily"
+  | "weekly"
+  | "monthly"
+  | "yearly"
+  | "never";
 
-/** One sitemap `<url>` entry. */
+/**
+ * One sitemap `<url>` entry, in the shape Next.js `app/sitemap.ts` returns (`MetadataRoute.Sitemap`
+ * items), so `getSitemapEntries()` can be returned from it as is.
+ */
 export interface SitemapEntry {
   /** Absolute URL (`<loc>`). */
   url: string;
@@ -68,13 +78,34 @@ export interface SitemapEntry {
   locale: string;
   /** Localized pathname that `url` was built from. */
   pathname: string;
-  /** Alternate-language links for this page. */
-  "xhtml:link": SitemapAlternate[];
+  /** Alternate-language URLs (`xhtml:link rel="alternate"`), keyed by `hreflang`, with `x-default`. */
+  alternates: { languages: Record<string, string> };
+  /** `<lastmod>`, from the `lastModified` option. */
+  lastModified?: Date | string | undefined;
+  /** `<changefreq>`, from the `changeFrequency` option. */
+  changeFrequency?: SitemapChangeFrequency | undefined;
+  /** `<priority>`, from the `priority` option. */
+  priority?: number | undefined;
 }
+
+/** The page a sitemap field is computed for. */
+export interface SitemapPage<TLocale extends string = string> {
+  /** Route key (`"/blog/[slug]"`). */
+  routeKey: string;
+  /** The param set of a dynamic route. */
+  params: Record<string, string> | undefined;
+  /** Locale of the entry. */
+  locale: TLocale;
+}
+
+/** A value for every entry, or one computed per page (`undefined` leaves the field out). */
+export type SitemapField<TValue, TLocale extends string = string> =
+  | TValue
+  | ((page: SitemapPage<TLocale>) => TValue | undefined);
 
 /** Options for {@link getSitemapEntries}. */
 export interface GetSitemapEntriesOptions<TLocale extends string = string> {
-  /** Site origin, e.g. `"https://example.com"`. */
+  /** Site origin, e.g. `"https://example.com"`; a path is kept as the base path of every URL. */
   origin: string;
   /** Route helpers from `defineLocalizedRoutes` (any route table). */
   routes: LocalizedRouteHelpers<TLocale> & { readonly pathnames: object };
@@ -88,12 +119,27 @@ export interface GetSitemapEntriesOptions<TLocale extends string = string> {
    * @default undefined
    */
   dynamicParams?: Record<string, readonly Record<string, string>[]> | undefined;
+  /** `lastModified` of each entry. */
+  lastModified?: SitemapField<Date | string, TLocale> | undefined;
+  /** `changeFrequency` of each entry. */
+  changeFrequency?: SitemapField<SitemapChangeFrequency, TLocale> | undefined;
+  /** `priority` of each entry, from 0 to 1. */
+  priority?: SitemapField<number, TLocale> | undefined;
 }
 
-/** Joins origin and path; a path that escapes `origin` (e.g. `//evil.com`) falls back to the origin root. */
-function toOriginUrl(origin: string, localizedPath: string): string {
+const TRAILING_SLASHES_RE = /\/+$/u;
+
+/**
+ * Joins origin (and its path, kept as a base path) with a localized path; a path that escapes
+ * `origin` (e.g. `//evil.com`) falls back to the origin root.
+ */
+function toOriginUrl(origin: string, path: string, trailingSlash: boolean): string {
   const base = new URL(origin);
-  const url = new URL(localizedPath, base);
+  const basePath = base.pathname.replace(TRAILING_SLASHES_RE, "");
+  const url = new URL(
+    path === "/" && basePath !== "" ? `${basePath}${trailingSlash ? "/" : ""}` : `${basePath}${path}`,
+    base,
+  );
   return url.origin === base.origin ? url.toString() : new URL("/", base).toString();
 }
 
@@ -108,17 +154,26 @@ function toOgLocale(locale: string): string {
   return region === undefined ? language : `${language}_${region.toUpperCase()}`;
 }
 
-function resolveAvailableLocales<TLocale extends string>(
-  routes: LocalizedRouteHelpers<TLocale>,
-  pathname: string,
-  explicitAvailable?: readonly TLocale[],
-): TLocale[] {
-  const routeAvailable = routes.getAvailableLocales(pathname);
-  if (!explicitAvailable) {
-    return routeAvailable;
+/**
+ * `hreflang` to URL for each locale in `available` whose URL no other one shares, then `x-default`
+ * (the default locale's URL) when the default locale is among them.
+ */
+function alternateLanguages<TLocale extends string>(
+  urlFor: (locale: TLocale) => string,
+  available: readonly TLocale[],
+  defaultLocale: TLocale,
+): Record<string, string> {
+  const hrefs = available.map(urlFor);
+  const languages: Record<string, string> = {};
+  for (const [index, href] of hrefs.entries()) {
+    const locale = available[index];
+    if (locale !== undefined && hrefs.indexOf(href) === hrefs.lastIndexOf(href)) {
+      languages[locale] = href;
+    }
   }
-  const allowed = new Set<TLocale>(explicitAvailable);
-  return routeAvailable.filter((candidate) => allowed.has(candidate));
+  const defaultHref = languages[defaultLocale];
+  if (defaultHref !== undefined) languages["x-default"] = defaultHref;
+  return languages;
 }
 
 /**
@@ -139,40 +194,24 @@ export function getSeoMetadata<TLocale extends string = string>(
   options: GetSeoMetadataOptions<TLocale>,
 ): SeoMetadata {
   const { origin, locale, pathname, routes, availableLocales, params } = options;
+  const urlFor = (target: TLocale): string =>
+    toOriginUrl(origin, routes.withLocale.unsafe(pathname, target, params), routes.trailingSlash);
 
-  const available = resolveAvailableLocales(routes, pathname, availableLocales);
-  const canonicalPath = routes.withLocale.unsafe(pathname, locale, params);
-  const canonical = toOriginUrl(origin, canonicalPath);
-
-  const alternates: HreflangAlternate[] = [];
-  const languages: Record<string, string> = {};
-
-  for (const availableLocale of available) {
-    const href = toOriginUrl(origin, routes.withLocale.unsafe(pathname, availableLocale, params));
-    alternates.push({ hreflang: availableLocale, href });
-    languages[availableLocale] = href;
-  }
-
-  if (available.includes(routes.defaultLocale)) {
-    const defaultHref = toOriginUrl(
-      origin,
-      routes.withLocale.unsafe(pathname, routes.defaultLocale, params),
-    );
-    alternates.push({ hreflang: "x-default", href: defaultHref });
-    languages["x-default"] = defaultHref;
-  }
-
-  const alternateLocale = available
-    .filter((candidate) => candidate !== locale)
-    .map((candidate) => toOgLocale(candidate));
+  const routeAvailable = routes.getAvailableLocales(pathname);
+  const available = availableLocales
+    ? routeAvailable.filter((candidate) => availableLocales.includes(candidate))
+    : routeAvailable;
+  const languages = alternateLanguages(urlFor, available, routes.defaultLocale);
 
   return {
-    canonical,
-    alternates,
+    canonical: urlFor(locale),
+    alternates: Object.entries(languages).map(([hreflang, href]) => ({ hreflang, href })),
     languages,
     openGraph: {
       locale: toOgLocale(locale),
-      alternateLocale,
+      alternateLocale: available
+        .filter((candidate) => candidate !== locale)
+        .map((candidate) => toOgLocale(candidate)),
     },
   };
 }
@@ -182,90 +221,63 @@ function isDynamicTemplate(path: string): boolean {
   return path.includes("[") || path.includes(":");
 }
 
+/** A sitemap field's value for `page`. */
+const fieldOf = <TValue extends Date | string | number, TLocale extends string>(
+  field: SitemapField<TValue, TLocale> | undefined,
+  page: SitemapPage<TLocale>,
+): TValue | undefined => (typeof field === "function" ? field(page) : field);
+
 /**
- * Generates localized sitemap entries with `xhtml:link` `rel="alternate"`
- * `hreflang` links (and conditional `x-default` when available in `defaultLocale`).
+ * Generates localized sitemap entries with `hreflang` alternates (`alternates.languages`, with
+ * `x-default` when the page is available in `defaultLocale`), in the shape Next.js `app/sitemap.ts`
+ * returns.
  *
- * @param options - Origin, routes, and optional route keys / dynamic param sets.
+ * @param options - Origin, routes, optional route keys / dynamic param sets, and per-entry fields.
  * @returns One entry per localized URL, deduplicated by URL.
  * @example
  * ```ts
- * const entries = getSitemapEntries({ origin: "https://example.com", routes, paths: ["/", "/about"] });
+ * // app/sitemap.ts
+ * export default function sitemap(): MetadataRoute.Sitemap {
+ *   return getSitemapEntries({ origin: "https://example.com", routes, changeFrequency: "weekly" });
+ * }
  * ```
  */
 export function getSitemapEntries<TLocale extends string = string>(
   options: GetSitemapEntriesOptions<TLocale>,
 ): SitemapEntry[] {
   const { origin, routes, paths, dynamicParams } = options;
-  const routeKeys = paths ? [...paths] : Object.keys(routes.pathnames);
-
-  const targets: Array<{
-    pathname: string;
-    params?: Record<string, string> | undefined;
-  }> = [];
-
-  for (const key of routeKeys) {
-    const paramSets = dynamicParams?.[key];
-    if (paramSets && paramSets.length > 0) {
-      for (const params of paramSets) {
-        targets.push({ pathname: key, params });
-      }
-    } else if (!isDynamicTemplate(key)) {
-      targets.push({ pathname: key });
-    }
-  }
-
   const entries: SitemapEntry[] = [];
   const seenUrls = new Set<string>();
 
-  for (const target of targets) {
-    const available = routes.getAvailableLocales(target.pathname);
-    if (available.length === 0) {
-      continue;
-    }
+  for (const routeKey of paths ?? Object.keys(routes.pathnames)) {
+    const paramSets = dynamicParams?.[routeKey];
+    const pages: readonly (Record<string, string> | undefined)[] =
+      paramSets && paramSets.length > 0 ? paramSets : isDynamicTemplate(routeKey) ? [] : [undefined];
+    for (const params of pages) {
+      const available = routes.getAvailableLocales(routeKey);
+      const pathFor = (locale: TLocale): string => routes.withLocale.unsafe(routeKey, locale, params);
+      const urlFor = (locale: TLocale): string =>
+        toOriginUrl(origin, pathFor(locale), routes.trailingSlash);
+      const languages = alternateLanguages(urlFor, available, routes.defaultLocale);
 
-    const xhtmlLinks: SitemapAlternate[] = available.map((availableLocale) => ({
-      rel: "alternate",
-      hreflang: availableLocale,
-      href: toOriginUrl(
-        origin,
-        routes.withLocale.unsafe(target.pathname, availableLocale, target.params),
-      ),
-    }));
-
-    if (available.includes(routes.defaultLocale)) {
-      xhtmlLinks.push({
-        rel: "alternate",
-        hreflang: "x-default",
-        href: toOriginUrl(
-          origin,
-          routes.withLocale.unsafe(target.pathname, routes.defaultLocale, target.params),
-        ),
-      });
-    }
-
-    for (const availableLocale of available) {
-      const localizedPath = routes.withLocale.unsafe(
-        target.pathname,
-        availableLocale,
-        target.params,
-      );
-      const url = toOriginUrl(origin, localizedPath);
-      if (seenUrls.has(url)) {
-        continue;
+      for (const locale of available) {
+        const url = urlFor(locale);
+        if (seenUrls.has(url)) continue;
+        seenUrls.add(url);
+        const page: SitemapPage<TLocale> = { routeKey, params, locale };
+        const lastModified = fieldOf(options.lastModified, page);
+        const changeFrequency = fieldOf(options.changeFrequency, page);
+        const priority = fieldOf(options.priority, page);
+        entries.push({
+          url,
+          locale,
+          pathname: pathFor(locale),
+          alternates: { languages: { ...languages } },
+          ...(lastModified === undefined ? {} : { lastModified }),
+          ...(changeFrequency === undefined ? {} : { changeFrequency }),
+          ...(priority === undefined ? {} : { priority }),
+        });
       }
-      seenUrls.add(url);
-
-      entries.push({
-        url,
-        locale: availableLocale,
-        pathname: localizedPath,
-        "xhtml:link": xhtmlLinks.map((link) => ({
-          rel: link.rel,
-          hreflang: link.hreflang,
-          href: link.href,
-        })),
-      });
     }
   }
 
