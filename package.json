@@ -23,7 +23,6 @@
     "test:coverage": "vitest run --coverage",
     "changeset": "changeset",
     "version-packages": "changeset version",
-    "release": "pnpm build && changeset publish",
     "examples:check": "pnpm -r --filter \"./examples/**\" check",
     "examples:build": "pnpm -r --filter \"./examples/**\" build",
     "examples:test": "pnpm -r --filter \"./examples/**\" --if-present test"
