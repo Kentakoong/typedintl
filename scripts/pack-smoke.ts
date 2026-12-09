@@ -89,7 +89,7 @@ function readVersion(packageJsonPath: string): string {
 // string literal "zod" as an issue-kind tag, which is not a dependency leak.
 const CLIENT_FORBIDDEN = ["async_hooks", "zod/", "cookie", "icu-messageformat-parser"];
 
-/** The ICU parser packages: only `typedintl/syntax/icu` may bundle them. */
+/** The ICU parser packages: only `@typedintl/core/syntax/icu` may bundle them. */
 const ICU_PARSER_INPUTS = ["@formatjs/icu-messageformat-parser", "@formatjs/icu-skeleton-parser"];
 
 interface PackedTarballs {
@@ -99,7 +99,7 @@ interface PackedTarballs {
   readonly cliVersion: string;
 }
 
-/** Step 0: packs `typedintl` and the CLI exactly as they would be published. */
+/** Step 0: packs `@typedintl/core` and the CLI exactly as they would be published. */
 function packTarballs(root: string, tarballDir: string): PackedTarballs {
   const typedintlVersion = readVersion(resolve(root, "packages/typedintl/package.json"));
   if (typedintlVersion.length === 0) {
@@ -122,7 +122,7 @@ function installFixture(appDir: string, tarballs: PackedTarballs): void {
         name: "typedintl-pack-smoke-consumer",
         private: true,
         type: "module",
-        dependencies: { typedintl: fileSpec(tarballs.typedintlTarball) },
+        dependencies: { "@typedintl/core": fileSpec(tarballs.typedintlTarball) },
         devDependencies: { "@typedintl/cli": fileSpec(tarballs.cliTarball) },
       },
       null,
@@ -131,7 +131,7 @@ function installFixture(appDir: string, tarballs: PackedTarballs): void {
   );
   writeFileSync(
     join(appDir, "pnpm-workspace.yaml"),
-    `overrides:\n  typedintl: ${JSON.stringify(fileSpec(tarballs.typedintlTarball))}\n`,
+    `overrides:\n  "@typedintl/core": ${JSON.stringify(fileSpec(tarballs.typedintlTarball))}\n`,
   );
   run(PNPM, ["install", "--no-lockfile"], appDir);
 }
@@ -144,22 +144,22 @@ function checkNodeImports(appDir: string, typedintlVersion: string): void {
       "--input-type=module",
       "-e",
       [
-        `import { createIntl, TYPEDINTL_VERSION } from "typedintl";`,
-        `import { createIntlFormatters } from "typedintl/intl";`,
-        `import { detectLocale, runWithLocale } from "typedintl/server";`,
-        `import { defineLocalizedRoutes, getLocaleInfo } from "typedintl/seo";`,
-        `import { createICUSyntax, icuSyntax, parseICU, ICU_COMPILED_VERSION } from "typedintl/syntax/icu";`,
-        `import { createICURuntimeSyntax, registerCompiled } from "typedintl/syntax/icu/runtime";`,
-        `import * as icuPrecompiled from "typedintl/syntax/icu/precompiled";`,
-        `import { ICU_PACKED_VERSION, packCompiled } from "typedintl/syntax/icu/build";`,
-        `import { i18nextSyntax } from "typedintl/syntax/i18next";`,
-        `import { createErrorResolver, structuredCodeAdapter } from "typedintl/errors";`,
-        `import { formatError, applyApiErrors } from "typedintl/forms";`,
-        `import { defineI18n, glob } from "typedintl";`,
-        `import { defineConfig } from "typedintl/config";`,
-        `import { i18nMiddleware, problemHandler } from "typedintl/server/hono";`,
-        `import { localeMiddleware } from "typedintl/providers/tanstack-start";`,
-        `import { bindErrors, createErrorClient, createProblems, defineErrors, p } from "typedintl/errors";`,
+        `import { createIntl, TYPEDINTL_VERSION } from "@typedintl/core";`,
+        `import { createIntlFormatters } from "@typedintl/core/intl";`,
+        `import { detectLocale, runWithLocale } from "@typedintl/core/server";`,
+        `import { defineLocalizedRoutes, getLocaleInfo } from "@typedintl/core/seo";`,
+        `import { createICUSyntax, icuSyntax, parseICU, ICU_COMPILED_VERSION } from "@typedintl/core/syntax/icu";`,
+        `import { createICURuntimeSyntax, registerCompiled } from "@typedintl/core/syntax/icu/runtime";`,
+        `import * as icuPrecompiled from "@typedintl/core/syntax/icu/precompiled";`,
+        `import { ICU_PACKED_VERSION, packCompiled } from "@typedintl/core/syntax/icu/build";`,
+        `import { i18nextSyntax } from "@typedintl/core/syntax/i18next";`,
+        `import { createErrorResolver, structuredCodeAdapter } from "@typedintl/core/errors";`,
+        `import { formatError, applyApiErrors } from "@typedintl/core/forms";`,
+        `import { defineI18n, glob } from "@typedintl/core";`,
+        `import { defineConfig } from "@typedintl/core/config";`,
+        `import { i18nMiddleware, problemHandler } from "@typedintl/core/server/hono";`,
+        `import { localeMiddleware } from "@typedintl/core/providers/tanstack-start";`,
+        `import { bindErrors, createErrorClient, createProblems, defineErrors, p } from "@typedintl/core/errors";`,
         `if (TYPEDINTL_VERSION !== ${JSON.stringify(typedintlVersion)}) throw new Error("version mismatch");`,
         `const intl = createIntl({ defaultLocale: "en", locales: { en: { hi: "Hi {name}" } } });`,
         `if (intl.t("hi", { name: "Smoke" }) !== "Hi Smoke") throw new Error("core failed");`,
@@ -178,7 +178,7 @@ function checkNodeImports(appDir: string, typedintlVersion: string): void {
         `const withRef = packCompiled([{ template: refCatalog.greet, ref: "refCatalog.greet", ir: parseICU(refCatalog.greet).ir }]);`,
         `registerCompiled(new Function("refCatalog", "return " + withRef.source)(refCatalog), withRef.version);`,
         `if (icuPrecompiled.icuSyntax.format("Ref {name}", { name: "Pk" }, "en") !== "Ref Pk") throw new Error("icu packed ref failed");`,
-        `if (Object.keys(icuPrecompiled).sort().join() !== Object.keys(await import("typedintl/syntax/icu")).sort().join()) throw new Error("icu precompiled exports differ");`,
+        `if (Object.keys(icuPrecompiled).sort().join() !== Object.keys(await import("@typedintl/core/syntax/icu")).sort().join()) throw new Error("icu precompiled exports differ");`,
         `if (typeof createErrorResolver !== "function" || typeof structuredCodeAdapter !== "object") throw new Error("errors failed");`,
         `if (typeof formatError !== "function" || typeof applyApiErrors !== "function") throw new Error("forms failed");`,
         `const config = defineConfig({ locales: ["en", "de"] });`,
@@ -210,42 +210,42 @@ interface BundleCheck {
 const BUNDLE_CHECKS: readonly BundleCheck[] = [
   {
     label: "client:typedintl",
-    code: `export { createIntl } from "typedintl";`,
+    code: `export { createIntl } from "@typedintl/core";`,
     forbid: CLIENT_FORBIDDEN,
   },
   {
     label: "client:typedintl-barrel",
-    code: `export * from "typedintl";`,
+    code: `export * from "@typedintl/core";`,
     // `defineI18n({ persist: "cookie" })` writes `document.cookie` by design.
     forbid: CLIENT_FORBIDDEN.filter((forbidden) => forbidden !== "cookie"),
-    // `defineI18n` only bundles the simple syntax: ICU is opt-in through `typedintl/syntax/icu`.
+    // `defineI18n` only bundles the simple syntax: ICU is opt-in through `@typedintl/core/syntax/icu`.
     forbidInputs: ICU_PARSER_INPUTS,
   },
   {
     label: "client:react",
-    code: `export { IntlProvider, useTranslations } from "typedintl/providers/react";`,
+    code: `export { IntlProvider, useTranslations } from "@typedintl/core/providers/react";`,
     forbid: CLIENT_FORBIDDEN,
   },
   {
     label: "client:react-defineI18n",
-    code: `export { defineI18n } from "typedintl/providers/react";`,
+    code: `export { defineI18n } from "@typedintl/core/providers/react";`,
     forbid: CLIENT_FORBIDDEN.filter((forbidden) => forbidden !== "cookie"),
     forbidInputs: ICU_PARSER_INPUTS,
   },
   {
     label: "server:next-proxy",
-    code: `export { createProxy } from "typedintl/next";`,
+    code: `export { createProxy } from "@typedintl/core/next";`,
     forbid: ["icu-messageformat-parser"],
     forbidInputs: ICU_PARSER_INPUTS,
   },
   {
     label: "client:next-default",
-    code: `export { createNextIntl } from "typedintl/providers/next";`,
+    code: `export { createNextIntl } from "@typedintl/core/providers/next";`,
     forbid: CLIENT_FORBIDDEN,
   },
   {
     label: "rsc:next-react-server",
-    code: `export { createNextIntl } from "typedintl/providers/next";`,
+    code: `export { createNextIntl } from "@typedintl/core/providers/next";`,
     conditions: ["react-server"],
     // The RSC bundle runs on the server, so it may use `cookie` and `AsyncLocalStorage`.
     forbid: CLIENT_FORBIDDEN.filter(
@@ -254,21 +254,21 @@ const BUNDLE_CHECKS: readonly BundleCheck[] = [
   },
   {
     label: "client:icu-runtime",
-    code: `export { createICURuntimeSyntax } from "typedintl/syntax/icu/runtime";`,
+    code: `export { createICURuntimeSyntax } from "@typedintl/core/syntax/icu/runtime";`,
     forbid: CLIENT_FORBIDDEN,
     // The point of the runtime entry: no ICU message/skeleton parser in the bundle.
     forbidInputs: ICU_PARSER_INPUTS,
   },
   {
     label: "client:icu-precompiled",
-    code: `export * from "typedintl/syntax/icu/precompiled";`,
+    code: `export * from "@typedintl/core/syntax/icu/precompiled";`,
     forbid: CLIENT_FORBIDDEN,
-    // What the build plugins alias `typedintl/syntax/icu` to: same API, no parser.
+    // What the build plugins alias `@typedintl/core/syntax/icu` to: same API, no parser.
     forbidInputs: ICU_PARSER_INPUTS,
   },
   {
     label: "client:forms",
-    code: `export { formatError, applyApiErrors } from "typedintl/forms";`,
+    code: `export { formatError, applyApiErrors } from "@typedintl/core/forms";`,
     forbid: CLIENT_FORBIDDEN,
   },
 ];
@@ -382,7 +382,7 @@ function installTypesFixture(root: string, typesDir: string, tarballs: PackedTar
         private: true,
         type: "module",
         dependencies: {
-          typedintl: fileSpec(tarballs.typedintlTarball),
+          "@typedintl/core": fileSpec(tarballs.typedintlTarball),
           next: workspaceVersion(root, "packages/cli/node_modules/next"),
           react: workspaceVersion(root, "node_modules/react"),
           vite: workspaceVersion(root, "packages/cli/node_modules/vite"),
@@ -410,7 +410,7 @@ function installTypesFixture(root: string, typesDir: string, tarballs: PackedTar
   );
   writeFileSync(
     join(typesDir, "pnpm-workspace.yaml"),
-    `overrides:\n  typedintl: ${JSON.stringify(fileSpec(tarballs.typedintlTarball))}\n`,
+    `overrides:\n  "@typedintl/core": ${JSON.stringify(fileSpec(tarballs.typedintlTarball))}\n`,
   );
   run(PNPM, ["install", "--no-lockfile"], typesDir);
 }
@@ -514,7 +514,7 @@ async function main(): Promise<void> {
     }
     installTypesFixture(root, typesDir, tarballs);
     const specifiers = [
-      ...packageSpecifiers(typesDir, "typedintl"),
+      ...packageSpecifiers(typesDir, "@typedintl/core"),
       ...packageSpecifiers(typesDir, "@typedintl/cli"),
     ];
     if (!typesOnly) checkRequire(typesDir, specifiers);

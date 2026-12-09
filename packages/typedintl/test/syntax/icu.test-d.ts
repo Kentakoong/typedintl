@@ -3,8 +3,8 @@ import {
   type InferSyntaxParams,
   type LocalizedString,
   type TagChildren,
-} from "typedintl";
-import { icuSyntax, type ParseICUParams } from "typedintl/syntax/icu";
+} from "@typedintl/core";
+import { icuSyntax, type ParseICUParams } from "@typedintl/core/syntax/icu";
 import { describe, expectTypeOf, it } from "vitest";
 
 const en = {

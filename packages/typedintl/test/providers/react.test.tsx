@@ -354,7 +354,7 @@ function SsrPageView() {
   );
 }
 
-describe("typedintl/providers/react", () => {
+describe("@typedintl/core/providers/react", () => {
   let dom: ReturnType<typeof installMockDom>;
   let errorSpy: MockInstance;
   let warnSpy: MockInstance;

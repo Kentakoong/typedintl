@@ -1,4 +1,4 @@
-import type { LocaleShape } from "typedintl";
+import type { LocaleShape } from "@typedintl/core";
 import type { product as enProduct } from "../en/product";
 
 export const product: LocaleShape<typeof enProduct> = {

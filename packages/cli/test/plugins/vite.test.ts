@@ -114,7 +114,7 @@ describe.skipIf(!existsSync(typedintlDist))("typedintl() Vite plugin (vite.build
     const run = await buildFixture("ssr", { precompile: true });
     const all = [...run.files.values()].join("\n");
     expect(all).not.toContain(PARSER_MARKER);
-    expect(all).not.toMatch(/from "typedintl\/syntax\/icu"/u);
+    expect(all).not.toMatch(/from "@typedintl\/core\/syntax\/icu"/u);
     const render = await renderFrom(run);
     await expect(render("en")).resolves.toBe(
       "Welcome back, Ada | 2 new messages | Your shop at a glance.",
@@ -174,12 +174,12 @@ function resolveFrom(
   } finally {
     if (vitest !== undefined) process.env["VITEST"] = vitest;
   }
-  return Promise.resolve(callHook(main, "resolveId", "typedintl/syntax/icu", importer, {}));
+  return Promise.resolve(callHook(main, "resolveId", "@typedintl/core/syntax/icu", importer, {}));
 }
 
 describe.skipIf(!existsSync(typedintlDist))("typedintl() resolveId", () => {
   const app = path.join(fixture, "src/entry.ts");
-  const precompiled = { id: "resolved:typedintl/syntax/icu/precompiled" };
+  const precompiled = { id: "resolved:@typedintl/core/syntax/icu/precompiled" };
 
   it("aliases app code, but not node_modules, exclude globs or test mode", async () => {
     await expect(resolveFrom({}, app)).resolves.toEqual(precompiled);

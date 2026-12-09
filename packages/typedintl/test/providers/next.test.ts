@@ -70,7 +70,7 @@ function pickCatalog(locale: "en" | "fr"): typeof en | typeof fr {
   return locale === "fr" ? fr : en;
 }
 
-describe("typedintl/providers/next", () => {
+describe("@typedintl/core/providers/next", () => {
   describe("RSC / Client bundle isolation & conditional export parity", () => {
     it("keeps node:async_hooks out of the client bundle and client-only React APIs out of the server bundle", async () => {
       const cwd = process.cwd();

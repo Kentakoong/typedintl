@@ -160,7 +160,7 @@ function packMessage(template: string, ir: IRMessage): Tokens {
  * @throws ICUSyntaxError for an invalid template; TypeError for an invalid `ref`.
  * @example
  * ```ts
- * import { packCompiled } from "typedintl/syntax/icu/build";
+ * import { packCompiled } from "@typedintl/core/syntax/icu/build";
  *
  * const { source, version } = packCompiled(["Hi {name}!"]);
  * // source: '["Hi {name}!",[0,["name"],9]]', version: 2

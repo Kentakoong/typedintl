@@ -1,6 +1,6 @@
 // Separate program: augmenting `Register` is global, so it cannot share the main test program.
-import { createIntl } from "typedintl";
-import { icuSyntax } from "typedintl/syntax/icu";
+import { createIntl } from "@typedintl/core";
+import { icuSyntax } from "@typedintl/core/syntax/icu";
 
 // Nested ICU namespaces, shaped like examples/tanstack-start.
 const checkout = {
@@ -43,7 +43,7 @@ function createAppIntl(locale: "en" | "fr", messages: Record<string, Record<stri
 
 export const intl = createAppIntl("en", {});
 
-declare module "typedintl" {
+declare module "@typedintl/core" {
   interface Register {
     intl: typeof intl;
   }

@@ -43,7 +43,7 @@ describe("checkProject (9-point stateless validator)", () => {
         export default en;
       `,
       "locales/fr.ts": `
-        import type { LocaleShape } from "typedintl";
+        import type { LocaleShape } from "@typedintl/core";
         import type en from "./en.js";
         export const fr = {
           greeting: "Bonjour, <bold>{name}</bold> !",

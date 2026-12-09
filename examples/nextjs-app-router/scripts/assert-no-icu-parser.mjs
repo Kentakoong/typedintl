@@ -1,5 +1,5 @@
 // Fails the build if the ICU message parser reaches the client bundle: `withTypedintl` in
-// next.config.ts aliases "typedintl/syntax/icu" to its parser-free build and precompiles catalogs.
+// next.config.ts aliases "@typedintl/core/syntax/icu" to its parser-free build and precompiles catalogs.
 import { readdirSync, readFileSync } from "node:fs";
 import { gzipSync } from "node:zlib";
 

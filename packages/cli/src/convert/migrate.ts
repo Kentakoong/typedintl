@@ -1,6 +1,6 @@
 import path from "node:path";
+import { parseICU } from "@typedintl/core/syntax/icu";
 import { isArr, isObj } from "@typedintl/shared";
-import { parseICU } from "typedintl/syntax/icu";
 import { normalizePosixPath } from "../project/source-provider.js";
 import type { SourceProvider } from "../types.js";
 
@@ -377,7 +377,7 @@ export function formatTsCatalog(
   }
 
   return [
-    `import type { LocaleShape } from "typedintl";`,
+    `import type { LocaleShape } from "@typedintl/core";`,
     `import type ${defaultIdent} from ${JSON.stringify(defaultLocaleImportPath)};`,
     "",
     `export const ${ident} = ${body} as const satisfies LocaleShape<typeof ${defaultIdent}>;`,

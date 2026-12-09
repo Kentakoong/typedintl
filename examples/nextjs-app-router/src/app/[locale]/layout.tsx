@@ -1,6 +1,6 @@
+import { getLocaleInfo } from "@typedintl/core/seo";
 import { notFound } from "next/navigation";
 import type { ReactNode } from "react";
-import { getLocaleInfo } from "typedintl/seo";
 import { LocaleSwitcher } from "../../components/locale-switcher";
 import { Link, getMessages, getTranslations, routes, setRequestLocale } from "../../i18n";
 import { Providers } from "./providers";

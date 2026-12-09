@@ -1,9 +1,9 @@
 // Type-only fixture (never executed): checked by `tsc -p` from nodenext.test.ts under node16,
 // nodenext and bundler resolution. Each syntax must type ICU / i18next params identically.
-import { createIntl } from "typedintl";
-import { i18nextSyntax } from "typedintl/syntax/i18next";
-import { createICUSyntax, icuSyntax } from "typedintl/syntax/icu";
-import { ICU_COMPILED_VERSION, createICURuntimeSyntax } from "typedintl/syntax/icu/runtime";
+import { createIntl } from "@typedintl/core";
+import { i18nextSyntax } from "@typedintl/core/syntax/i18next";
+import { createICUSyntax, icuSyntax } from "@typedintl/core/syntax/icu";
+import { ICU_COMPILED_VERSION, createICURuntimeSyntax } from "@typedintl/core/syntax/icu/runtime";
 
 const en = {
   greeting: "Hello {name}",

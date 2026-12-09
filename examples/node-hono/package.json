@@ -14,8 +14,8 @@
   "dependencies": {
     "@hono/node-server": "^2.1.11",
     "@typedintl-examples/api-contract": "workspace:*",
+    "@typedintl/core": "workspace:*",
     "hono": "^4.13.23",
-    "typedintl": "workspace:*",
     "zod": "^4.6.7"
   },
   "devDependencies": {

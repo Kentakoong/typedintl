@@ -11,7 +11,7 @@ import {
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { ICU_COMPILED_VERSION } from "typedintl/syntax/icu/runtime";
+import { ICU_COMPILED_VERSION } from "@typedintl/core/syntax/icu/runtime";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
   isUncoveredCatalog,
@@ -76,15 +76,18 @@ describe("loadBuildSetup", () => {
   it("fails clearly when the app's typedintl cannot read precompiled messages", async () => {
     write("ws/old/typedintl.config.json", icuConfig(["locales/*.ts"]));
     write(
-      "ws/old/node_modules/typedintl/package.json",
+      "ws/old/node_modules/@typedintl/core/package.json",
       JSON.stringify({
         name: "typedintl",
         type: "module",
         exports: { "./syntax/icu": "./icu.js", "./syntax/icu/runtime": "./runtime.js" },
       }),
     );
-    write("ws/old/node_modules/typedintl/icu.js", "export function parseICU() { return {}; }\n");
-    write("ws/old/node_modules/typedintl/runtime.js", "export const other = 1;\n");
+    write(
+      "ws/old/node_modules/@typedintl/core/icu.js",
+      "export function parseICU() { return {}; }\n",
+    );
+    write("ws/old/node_modules/@typedintl/core/runtime.js", "export const other = 1;\n");
     await expect(loadBuildSetup({}, path.join(tmp, "ws/old"))).rejects.toThrow(
       "cannot read precompiled ICU messages",
     );
@@ -136,6 +139,6 @@ describe.skipIf(!existsSync(cliDist))("without typedintl installed", () => {
       env,
       encoding: "utf8",
     });
-    expect(out).toContain('Cannot resolve "typedintl/syntax/icu"');
+    expect(out).toContain('Cannot resolve "@typedintl/core/syntax/icu"');
   });
 });

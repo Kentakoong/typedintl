@@ -69,14 +69,14 @@ describe("release plan", () => {
       ),
     ).toBeUndefined();
     const main = planPackage(
-      { dir: "packages/typedintl", name: "typedintl", version: "0.2.0-rc.1" },
+      { dir: "packages/typedintl", name: "@typedintl/core", version: "0.2.0-rc.1" },
       { versions: ["0.1.0"], latest: "0.1.0", hasRelease: false },
     );
     expect(main).toMatchObject({ distTag: "rc", prerelease: true, githubLatest: false });
   });
 
   it("names tarballs like pnpm pack and extracts changelog sections", () => {
-    expect(tarballName("typedintl", "0.1.0")).toBe("typedintl-0.1.0.tgz");
+    expect(tarballName("@typedintl/core", "0.1.0")).toBe("typedintl-core-0.1.0.tgz");
     const log = "# typedintl\n\n## 0.2.0\n\n### Minor Changes\n\n- b\n\n## 0.1.0\n\n- a\n";
     expect(changelogSection(log, "0.2.0")).toBe("### Minor Changes\n\n- b");
     expect(changelogSection(log, "0.1.0")).toBe("- a");

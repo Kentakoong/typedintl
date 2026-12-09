@@ -12,7 +12,7 @@ import { compileProject, writeOutput } from "@inlang/paraglide-js";
 import messageFormatPlugin from "@inlang/plugin-message-format";
 import { type InlangPlugin, loadProjectFromDirectory } from "@inlang/sdk";
 import { createCompiledCatalog } from "@lingui/cli/api";
-import { ICU_PACKED_VERSION, packCompiled, type PackEntry } from "typedintl/syntax/icu/build";
+import { ICU_PACKED_VERSION, packCompiled, type PackEntry } from "@typedintl/core/syntax/icu/build";
 import {
   flatten,
   i18next,
@@ -134,7 +134,7 @@ function templatesWithRefs(value: unknown, ref: string, out: PackEntry[]): void 
 export function typedintlPrecompiledModule(catalog: unknown): string {
   const entries: PackEntry[] = [];
   templatesWithRefs(catalog, "catalog", entries);
-  const head = `import { registerCompiled as __typedintl_registerCompiled } from "typedintl/syntax/icu/runtime";\nconst catalog = ${JSON.stringify(catalog, null, 1)};\nexport default catalog;\n`;
+  const head = `import { registerCompiled as __typedintl_registerCompiled } from "@typedintl/core/syntax/icu/runtime";\nconst catalog = ${JSON.stringify(catalog, null, 1)};\nexport default catalog;\n`;
   // The payload is also exported so the cold-start scenario can re-register it (which drops the
   // decoded IR, as on a fresh page load). Bundlers drop the unused export.
   const withPayload = (source: string): string =>

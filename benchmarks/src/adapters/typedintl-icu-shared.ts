@@ -1,4 +1,4 @@
-import { createIntl, type SyntaxAdapter } from "typedintl";
+import { createIntl, type SyntaxAdapter } from "@typedintl/core";
 import { type Adapter, type Cases, lengthOf, type ScaleInstance } from "../adapter.ts";
 import type { icu, ScaleMessage } from "../messages.ts";
 import { type CatalogSet, loadCatalog } from "../paths.ts";
@@ -84,7 +84,7 @@ export function icuAdapter(
 ): Adapter {
   return {
     ...meta,
-    packages: ["typedintl"],
+    packages: ["@typedintl/core"],
     cases: async () => icuCases(await variant()),
     scale: async (set, messages) => icuScale(await variant(), set, messages),
   };

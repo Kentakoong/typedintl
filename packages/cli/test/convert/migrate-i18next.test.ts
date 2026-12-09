@@ -1,4 +1,4 @@
-import { createICUSyntax, parseICU } from "typedintl/syntax/icu";
+import { createICUSyntax, parseICU } from "@typedintl/core/syntax/icu";
 import { describe, expect, it } from "vitest";
 import { runCli } from "../../src/cli.js";
 import { migrateCatalogObject, migrateCatalogs } from "../../src/convert/migrate.js";

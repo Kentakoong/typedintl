@@ -19,7 +19,7 @@ export type SyntaxName = "icu" | "simple" | "i18next";
 
 /**
  * The part of `typedintl.config.ts` that `defineI18n` reads. `defineConfig` from
- * `typedintl/config` returns a superset of this (the CLI options).
+ * `@typedintl/core/config` returns a superset of this (the CLI options).
  */
 export interface I18nConfig {
   /** Supported locales. The first one is the default unless `defaultLocale` is set. */
@@ -168,15 +168,15 @@ export interface DefineI18nOptions<
   readonly defaultLocale?: TDefault;
   /**
    * Message syntax adapter. Only `"simple"` is built in, so the ICU parser is never bundled
-   * unless you opt in: `icuSyntax` from `"typedintl/syntax/icu"`, `createICURuntimeSyntax(...)`
-   * from `"typedintl/syntax/icu/runtime"` or `i18nextSyntax()` from `"typedintl/syntax/i18next"`.
+   * unless you opt in: `icuSyntax` from `"@typedintl/core/syntax/icu"`, `createICURuntimeSyntax(...)`
+   * from `"@typedintl/core/syntax/icu/runtime"` or `i18nextSyntax()` from `"@typedintl/core/syntax/i18next"`.
    * Required when `config.syntax` is `"icu"` or `"i18next"`, and its id must match.
    *
    * @default "simple"
    */
   readonly syntax?: TSyntax;
   /**
-   * Error registry bound with `bindErrors` from `"typedintl/errors"`. The default catalog's
+   * Error registry bound with `bindErrors` from `"@typedintl/core/errors"`. The default catalog's
    * errors section is checked against it, and `i18n.errors` / `forLocale(locale).errors` are
    * error clients bound to the instance.
    */
@@ -243,8 +243,8 @@ export type ResolvedSyntax<TConfig, TSyntax> = [TSyntax] extends [never]
   : SyntaxIdOf<TSyntax>;
 
 type SyntaxHint<TName> = TName extends "icu"
-  ? 'pass syntax: icuSyntax from "typedintl/syntax/icu" (or createICURuntimeSyntax from "typedintl/syntax/icu/runtime")'
-  : 'pass syntax: i18nextSyntax() from "typedintl/syntax/i18next"';
+  ? 'pass syntax: icuSyntax from "@typedintl/core/syntax/icu" (or createICURuntimeSyntax from "@typedintl/core/syntax/icu/runtime")'
+  : 'pass syntax: i18nextSyntax() from "@typedintl/core/syntax/i18next"';
 
 /**
  * `unknown` when the `syntax` option fits `config.syntax`; otherwise a required
@@ -337,7 +337,7 @@ export type ErrorsPart<TRegistry> = [TRegistry] extends [never]
     : unknown;
 
 /**
- * What `defineI18n` returns from `"typedintl"`; with an `errors` binding (`TRegistry`), also
+ * What `defineI18n` returns from `"@typedintl/core"`; with an `errors` binding (`TRegistry`), also
  * `errors`, an error client bound to the instance.
  */
 export type I18n<
@@ -485,5 +485,5 @@ export type AssertLocales<
       : LocaleProblems<TDefault, TOthers>),
 > = LocaleParity<TDefault, TOthers>;
 
-/** Keeps the ICU params augmentation reachable from declaration output of `"typedintl"`. */
+/** Keeps the ICU params augmentation reachable from declaration output of `"@typedintl/core"`. */
 export type IcuParams<TMessage extends string> = ParseICUParams<TMessage>;

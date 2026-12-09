@@ -1,5 +1,5 @@
+import { toRegistryJson, validateRegistry, type RegistryIssue } from "@typedintl/core/errors";
 import { isObj } from "@typedintl/shared";
-import { toRegistryJson, validateRegistry, type RegistryIssue } from "typedintl/errors";
 import { escapeGithubMessage, escapeGithubProp, toReportPath } from "../check/formatters.js";
 import { generateErrors, type GenErrorsLang } from "../codegen/generate.js";
 import { isGoPackageName } from "../codegen/go/generate.js";

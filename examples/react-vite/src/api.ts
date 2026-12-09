@@ -1,5 +1,5 @@
 import { apiErrors } from "@typedintl-examples/api-contract";
-import { createProblems } from "typedintl/errors";
+import { createProblems } from "@typedintl/core/errors";
 import type { SignUpValues } from "./components/signup-form";
 
 const problems = createProblems(apiErrors);

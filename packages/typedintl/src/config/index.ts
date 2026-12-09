@@ -83,7 +83,7 @@ export interface TypedintlConfig extends I18nConfig {
  * @example
  * ```ts
  * // typedintl.config.ts
- * import { defineConfig } from "typedintl/config";
+ * import { defineConfig } from "@typedintl/core/config";
  * export default defineConfig({
  *   locales: ["en", "de"],
  *   catalogs: "src/i18n/locales/{locale}/{namespace}.ts",

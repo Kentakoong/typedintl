@@ -1,12 +1,12 @@
 import { apiErrors } from "@typedintl-examples/api-contract";
-import { useState } from "react";
-import { useForm } from "react-hook-form";
 import {
   applyApiErrorsRHF,
   createZodV4ErrorMap,
   formatFieldError,
   typedResolver,
-} from "typedintl/forms";
+} from "@typedintl/core/forms";
+import { useState } from "react";
+import { useForm } from "react-hook-form";
 import * as z from "zod";
 import { signUp } from "../api";
 import { useErrorClient, useTranslations } from "../i18n";

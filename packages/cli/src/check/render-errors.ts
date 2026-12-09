@@ -1,13 +1,13 @@
-import { isObj } from "@typedintl/shared";
-import { createIntl, simpleSyntax, type SyntaxAdapter } from "typedintl";
+import { createIntl, simpleSyntax, type SyntaxAdapter } from "@typedintl/core";
 import {
   createErrorClient,
   type ErrorClientIssue,
   type ErrorRegistry,
   type RegistryJson,
-} from "typedintl/errors";
-import { i18nextSyntax } from "typedintl/syntax/i18next";
-import { createICUSyntax } from "typedintl/syntax/icu";
+} from "@typedintl/core/errors";
+import { i18nextSyntax } from "@typedintl/core/syntax/i18next";
+import { createICUSyntax } from "@typedintl/core/syntax/icu";
+import { isObj } from "@typedintl/shared";
 import type { LocaleCatalog } from "../catalog/catalog.js";
 import { unflattenMessages } from "../catalog/flatten.js";
 import type { SyntaxKind } from "../types.js";

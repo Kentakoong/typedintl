@@ -10,7 +10,7 @@
 // - The npm dist-tag: a prerelease goes to its prerelease channel (the changesets pre-mode tag,
 //   else its first identifier, such as `beta`), never to `latest`. A stable version goes to
 //   `latest` when it is newer than the current `latest`, else to `release-<major>.<minor>`.
-// - Packages are listed in dependency order: `typedintl` before `@typedintl/cli`.
+// - Packages are listed in dependency order: `@typedintl/core` before `@typedintl/cli`.
 //
 // Uses only Node built-ins so it runs before `pnpm install` (Node strips the types).
 
@@ -190,7 +190,7 @@ export function planPackage(
     distTag,
     onNpm,
     prerelease,
-    githubLatest: pkg.name === "typedintl" && distTag === "latest",
+    githubLatest: pkg.name === "@typedintl/core" && distTag === "latest",
     notes: `${pkg.name.replace("/", "__")}.notes.md`,
   };
 }

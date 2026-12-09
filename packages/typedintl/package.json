@@ -1,5 +1,5 @@
 {
-  "name": "typedintl",
+  "name": "@typedintl/core",
   "version": "0.1.0",
   "description": "Type-safe, lightweight internationalization for TypeScript and modern web frameworks — no codegen.",
   "keywords": [

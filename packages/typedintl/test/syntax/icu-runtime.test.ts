@@ -17,7 +17,7 @@ const compiled: ICUCompiledMessages = {
   messages: { [GREET]: parseICU(GREET).ir, [ITEMS]: parseICU(ITEMS).ir },
 };
 
-describe("typedintl/syntax/icu/runtime", () => {
+describe("@typedintl/core/syntax/icu/runtime", () => {
   it("formats precompiled templates like icuSyntax, with the same syntax id", () => {
     const runtime = createICURuntimeSyntax({ compiled });
     expect(runtime.id).toBe(icuSyntax.id);

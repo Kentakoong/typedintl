@@ -2,7 +2,7 @@ import { execFile } from "node:child_process";
 import { mkdtemp, readFile, realpath, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { toRegistryJson } from "typedintl/errors";
+import { toRegistryJson } from "@typedintl/core/errors";
 import { loadRegistryFile } from "../codegen/generate.js";
 import { resolveProjectFile } from "../project/project-path.js";
 import type { SourceProvider } from "../types.js";

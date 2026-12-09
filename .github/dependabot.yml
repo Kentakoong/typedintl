@@ -48,7 +48,7 @@ updates:
           - "hono"
           - "@hono/*"
           - "react-hook-form"
-      # What the published packages install (typedintl, @typedintl/cli).
+      # What the published packages install (@typedintl/core, @typedintl/cli).
       runtime-dependencies:
         dependency-type: production
       # Build, lint, test and type tooling.

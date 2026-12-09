@@ -1,11 +1,16 @@
+import type {
+  LeafPaths,
+  RegisteredCatalog,
+  RegisteredLocale,
+  RegisteredSyntax,
+} from "@typedintl/core";
+import { createErrorResolver, structuredCodeAdapter } from "@typedintl/core/errors";
+import { tiError } from "@typedintl/core/forms";
+import type { GetTranslationsFn } from "@typedintl/core/providers/next";
+import { T, useLocale, useOnLocaleChange, useTranslations } from "@typedintl/core/providers/react";
 /* oxlint-disable react/react-in-jsx-scope -- automatic JSX runtime ("jsx": "react-jsx") */
 // Type-only fixture (never executed): checked by `tsc -p` from register.test.ts.
 import type { ReactNode } from "react";
-import type { LeafPaths, RegisteredCatalog, RegisteredLocale, RegisteredSyntax } from "typedintl";
-import { createErrorResolver, structuredCodeAdapter } from "typedintl/errors";
-import { tiError } from "typedintl/forms";
-import type { GetTranslationsFn } from "typedintl/providers/next";
-import { T, useLocale, useOnLocaleChange, useTranslations } from "typedintl/providers/react";
 import { expectTypeOf } from "vitest";
 import { intl } from "./intl.js";
 

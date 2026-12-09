@@ -125,7 +125,7 @@ describe("withTypedintl", () => {
     expect(userCalled).toBe(true);
     expect(webpackConfig.resolve.alias).toEqual({
       mine: "x",
-      "typedintl/syntax/icu$": "typedintl/syntax/icu/precompiled",
+      "@typedintl/core/syntax/icu$": "@typedintl/core/syntax/icu/precompiled",
     });
     const [rule] = webpackConfig.module.rules;
     expect(rule?.enforce).toBe("pre");
@@ -145,7 +145,7 @@ describe("withTypedintl", () => {
     const config = await make("phase-development-server", ctx);
     expect(get(config, "turbopack", "resolveAlias")).toEqual({
       a: "b",
-      "typedintl/syntax/icu": "typedintl/syntax/icu/precompiled",
+      "@typedintl/core/syntax/icu": "@typedintl/core/syntax/icu/precompiled",
     });
     expect(get(config, "turbopack", "rules", "*", 0)).toEqual({ loaders: ["other-loader"] });
     const ours = get(config, "turbopack", "rules", "*", 1);
@@ -219,7 +219,7 @@ describe("next loader modes", () => {
   });
 
   it("redirect: points an excluded importer at the real parser", async () => {
-    const source = 'import { icuSyntax } from "typedintl/syntax/icu";\n';
+    const source = 'import { icuSyntax } from "@typedintl/core/syntax/icu";\n';
     const exclude = ["src/admin/**"];
     const run = await runLoader(path.join(fixture, "src/admin/a.ts"), source, true, {
       mode: "redirect",
