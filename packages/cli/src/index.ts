@@ -107,6 +107,7 @@ export {
   exportCatalog,
   importCatalog,
   type ExportCatalogOptions,
+  type ImportCatalogOptions,
   type ImportCatalogResult,
   type TmsFormat,
 } from "./convert/tms.js";

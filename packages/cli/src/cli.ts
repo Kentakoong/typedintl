@@ -25,7 +25,7 @@ Usage:
   typedintl compile [--out <file>] [--check] [options]
   typedintl migrate --from <i18next|next-intl|json> (--out <dir> | --in-place | --dry-run) [options]
   typedintl export --format <json|po|xliff> --in <file> [--source <file>] [--locale <loc>] [--out <file>]
-  typedintl import --format <json|po|xliff> --in <file> [--out <file>] [--flat]
+  typedintl import --format <json|po|xliff> --in <file> [--out <file>] [--flat] [--include-fuzzy] [--source-fallback]
   typedintl gen errors --lang <ts|json|go|py> --registry <file> [--out <file>] [--public]
   typedintl contract pull [--from <path|https URL|git+https URL>] [--gen <ts|json|go|py>:<file>]
   typedintl contract check [--against <path|URL>] [--format <pretty|json|github>]
@@ -115,7 +115,9 @@ Options:
   -f, --format <format>     json | po | xliff (default: po)
   -l, --locale <locale>     Locale of the catalog (default: config defaultLocale, else en)
       --default-locale <l>  Source locale for XLIFF (default: config defaultLocale, else en)
-      --source <file>       Source-language catalog JSON for reference strings
+      --source <file>       Source-language catalog JSON: reference strings, and its keys the
+                            catalog lacks are exported untranslated (PO msgstr "", XLIFF
+                            <target state="needs-translation">)
       --out <file>          Write to a file instead of stdout
       --cwd <dir>           Project root (default: current directory)
   -h, --help                Print this help
@@ -133,8 +135,15 @@ Options:
   -f, --format <format>     json | po | xliff (default: po)
       --out <file>          Write to a file instead of stdout
       --flat                Keep dotted keys instead of unflattening to nested objects
+      --include-fuzzy       Import PO "#, fuzzy" and XLIFF needs-review-* entries as translated
+      --source-fallback     Fill untranslated entries with their source text (XLIFF <source>,
+                            PO "#. source:" comment) instead of leaving them out
       --cwd <dir>           Project root (default: current directory)
   -h, --help                Print this help
+
+Untranslated entries (PO msgstr "", XLIFF units with no or an empty <target>, or state new /
+needs-translation) and fuzzy entries are left out of the catalog and reported, so missing
+translations stay visible to "typedintl check" and the runtime's fallback locale.
 
 Example:
   typedintl import --format po --in fr.po --out locales/fr.json
@@ -566,6 +575,8 @@ async function runImport(ctx: CommandContext): Promise<number> {
         in: { type: "string" },
         out: { type: "string" },
         flat: { type: "boolean", default: false },
+        "include-fuzzy": { type: "boolean", default: false },
+        "source-fallback": { type: "boolean", default: false },
         cwd: { type: "string" },
       },
       allowPositionals: true,
@@ -582,9 +593,47 @@ async function runImport(ctx: CommandContext): Promise<number> {
   const sources = ctx.getProvider(values.cwd);
   const content = await sources.readFile(values.in);
   const { importCatalog } = await import("./convert/tms.js");
-  const imported = importCatalog(content, values.format, { unflatten: !values.flat });
+  const imported = importCatalog(content, values.format, {
+    unflatten: !values.flat,
+    includeFuzzy: values["include-fuzzy"],
+    sourceFallback: values["source-fallback"],
+  });
   await emitOutput(ctx, sources, values.out, `${JSON.stringify(imported.messages, null, 2)}\n`);
+  reportImportGaps(ctx, imported);
   return 0;
+}
+
+const SAMPLE_KEYS = 5;
+const sample = (keys: readonly string[]): string =>
+  `${keys.slice(0, SAMPLE_KEYS).join(", ")}${keys.length > SAMPLE_KEYS ? ", …" : ""}`;
+
+/** `N untranslated entries (a, b, …)` on stderr, so gaps never pass silently. */
+function reportImportGaps(
+  ctx: CommandContext,
+  imported: {
+    readonly skipped: {
+      readonly untranslated: readonly string[];
+      readonly fuzzy: readonly string[];
+    };
+    readonly fromSource: readonly string[];
+  },
+): void {
+  const { untranslated, fuzzy } = imported.skipped;
+  if (untranslated.length > 0) {
+    ctx.io.stderr(
+      `${ERROR_PREFIX} warning: skipped ${untranslated.length} untranslated entries (${sample(untranslated)}); pass --source-fallback to fill them with the source text.`,
+    );
+  }
+  if (fuzzy.length > 0) {
+    ctx.io.stderr(
+      `${ERROR_PREFIX} warning: skipped ${fuzzy.length} fuzzy entries (${sample(fuzzy)}); pass --include-fuzzy to import them.`,
+    );
+  }
+  if (imported.fromSource.length > 0) {
+    ctx.io.stderr(
+      `${ERROR_PREFIX} warning: filled ${imported.fromSource.length} entries with the source text (${sample(imported.fromSource)}).`,
+    );
+  }
 }
 
 async function runGen(ctx: CommandContext): Promise<number> {
