@@ -13,16 +13,16 @@ pnpm install
 
 ## Everyday commands
 
-| Command                             | What it does                                                                                                  |
-| ----------------------------------- | ------------------------------------------------------------------------------------------------------------- |
-| `pnpm verify`                       | Format check, build, lint, typecheck, tests, type tests, bundle-size budgets and README checks (what CI runs) |
-| `pnpm test` / `pnpm test:types`     | Runtime tests / type-level tests                                                                              |
-| `pnpm test:coverage`                | Tests with coverage thresholds                                                                                |
-| `pnpm check:sizes`                  | Gzip size budgets per subpath, and checks the README size tables match (`--write` updates them)               |
-| `pnpm check:docs`                   | Type-checks the README code samples and checks the generated CLI rule list (`--write` updates it)             |
-| `pnpm pack:smoke`                   | Packs the packages and installs them into a throwaway consumer                                                |
-| `pnpm bench:compare`                | Compares typedintl with other i18n libraries ([benchmarks/](benchmarks/README.md), ~10 min)                   |
-| `pnpm format:fix` / `pnpm lint:fix` | Auto-fix formatting and lint issues                                                                           |
+| Command                             | What it does                                                                                                                                                 |
+| ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `pnpm verify`                       | Format check, build, lint, typecheck, tests, type tests, bundle-size budgets and README checks (CI runs `verify:ci`, the same with the tests under coverage) |
+| `pnpm test` / `pnpm test:types`     | Runtime tests / type-level tests                                                                                                                             |
+| `pnpm test:coverage`                | Tests with coverage thresholds                                                                                                                               |
+| `pnpm check:sizes`                  | Gzip size budgets per subpath, and checks the README size tables match (`--write` updates them)                                                              |
+| `pnpm check:docs`                   | Type-checks the README code samples and checks the generated CLI rule list (`--write` updates it)                                                            |
+| `pnpm pack:smoke`                   | Packs the packages and installs them into throwaway consumers: imports, bundles, the CLI, `require()` and the published types                                |
+| `pnpm bench:compare`                | Compares typedintl with other i18n libraries ([benchmarks/](benchmarks/README.md), ~10 min)                                                                  |
+| `pnpm format:fix` / `pnpm lint:fix` | Auto-fix formatting and lint issues                                                                                                                          |
 
 ## Pull requests
 
