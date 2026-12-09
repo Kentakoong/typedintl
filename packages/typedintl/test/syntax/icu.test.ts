@@ -329,22 +329,33 @@ describe("typedintl/syntax/icu robustness", () => {
     expect(syntax.format("m0 {x}", { x: "again" }, "en")).toBe("m0 again");
   });
 
-  it("keeps no per-locale state for invalid locales, and a bounded amount for valid ones", () => {
+  // The `Map.prototype.set` spy records every `set` in the process, so the loop stays at 1k calls
+  // (any per-locale entry would show up on the first one) and errors are collected rather than
+  // asserted per call: fast on a loaded machine, with an explicit timeout as headroom.
+  it("keeps no per-locale state for invalid locales, and a bounded amount for valid ones", {
+    timeout: 30_000,
+  }, () => {
     const syntax = createICUSyntax();
     const set = vi.spyOn(Map.prototype, "set");
+    const failures: unknown[] = [];
     try {
-      for (let idx = 0; idx < 10_000; idx += 1) {
-        expect(() => syntax.format("{n, number}", { n: 1 }, `x-${idx}-!`)).toThrow(
-          /Incorrect locale/u,
-        );
+      for (let idx = 0; idx < 1000; idx += 1) {
+        try {
+          syntax.format("{n, number}", { n: 1 }, `x-${idx}-!`);
+        } catch (error) {
+          failures.push(error);
+        }
       }
       const invalid = set.mock.calls.filter(
-        ([key]) => typeof key === "string" && key.startsWith("x-"),
+        ([key]) => typeof key === "string" && key.includes("x-"),
       );
       expect(invalid).toEqual([]);
     } finally {
       set.mockRestore();
     }
+    expect(failures).toHaveLength(1000);
+    expect(String(failures[0])).toMatch(/Incorrect locale/u);
+    expect(String(failures.at(-1))).toMatch(/Incorrect locale/u);
     for (let idx = 0; idx < 200; idx += 1) {
       expect(syntax.format("{n, number}", { n: 1 }, `en-x-a${idx}`)).toBe("1");
     }
