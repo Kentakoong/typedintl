@@ -244,7 +244,13 @@ export type NextIntlOptions<
   >,
 > = Pick<
   NextIntlConfig<Record<TLocale, object | undefined>, TLocale, SyntaxAdapter, TPathnames>,
-  "routes" | "prefixMode" | "pathnames" | "getRootParamLocale" | "resolveLocale" | "navigation"
+  | "routes"
+  | "prefixMode"
+  | "pathnames"
+  | "getRootParamLocale"
+  | "resolveLocale"
+  | "navigation"
+  | "timeZone"
 >;
 
 /** What `createNextIntl` returns; the same shape on the client and the server. */

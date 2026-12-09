@@ -128,4 +128,38 @@ describe("typedintl/syntax/i18next types", () => {
     // @ts-expect-error base key without plural variants is not a key
     intl.t("cart");
   });
+
+  it("names formatted placeholders by the text before the comma", () => {
+    expectTypeOf<
+      ParseI18nextParams<"{{price, currency(EUR)}} / {{ count , number }}">
+    >().toEqualTypeOf<{
+      readonly price: string | number;
+      readonly count: string | number;
+    }>();
+    expectTypeOf<ParseI18nextParams<"On {{when, datetime}}">>().toEqualTypeOf<{
+      readonly when: Date | number | string;
+    }>();
+  });
+
+  it("types ordinal base keys with count and ordinal", () => {
+    const intl = createIntl({
+      defaultLocale: "en",
+      locales: {
+        en: {
+          place_ordinal_one: "{{count}}st",
+          place_ordinal_other: "{{count}}th",
+          rank_one: "{{count}} rank",
+          rank_other: "{{count}} ranks",
+          rank_ordinal_one: "{{count}}st rank",
+          rank_ordinal_other: "{{count}}th rank",
+        },
+      },
+      syntax: i18nextSyntax(),
+    });
+    expectTypeOf(intl.t("place", { count: 1, ordinal: true })).toEqualTypeOf<LocalizedString>();
+    expectTypeOf(intl.t("rank", { count: 1 })).toEqualTypeOf<LocalizedString>();
+    expectTypeOf(intl.t("rank", { count: 1, ordinal: true })).toEqualTypeOf<LocalizedString>();
+    // @ts-expect-error an ordinal-only group needs ordinal: true
+    intl.t("place", { count: 1 });
+  });
 });

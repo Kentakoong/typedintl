@@ -1,6 +1,6 @@
 import type { SyntaxAdapter } from "../../../core/types.js";
 import { ICU_COMPILED_VERSION, type ICUCompiledMessages } from "../compiled.js";
-import { createICUAdapter, type ICUSyntaxOptions } from "../engine.js";
+import { cachedParse, createICUAdapter, type ICUSyntaxOptions } from "../engine.js";
 import { ICUNotCompiledError } from "../errors.js";
 import type { IRMessage } from "../ir.js";
 
@@ -55,18 +55,13 @@ export function createICURuntimeSyntax(options: ICURuntimeSyntaxOptions): Syntax
     );
   }
   const known = new Map<string, IRMessage>(Object.entries(options.compiled.messages));
-  const parsed = new Map<string, IRMessage>();
   const { parse } = options;
+  const parsed =
+    parse === undefined ? undefined : cachedParse((template) => parse(template).ir, MAX_PARSED);
   return createICUAdapter(options, (template) => {
     const found = known.get(template);
     if (found !== undefined) return found;
-    if (parse === undefined) throw new ICUNotCompiledError(template);
-    let ir = parsed.get(template);
-    if (ir === undefined) {
-      ir = parse(template).ir;
-      if (parsed.size >= MAX_PARSED) parsed.clear();
-      parsed.set(template, ir);
-    }
-    return ir;
+    if (parsed === undefined) throw new ICUNotCompiledError(template);
+    return parsed(template);
   });
 }

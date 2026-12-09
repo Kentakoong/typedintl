@@ -29,12 +29,40 @@ export interface ParseICUResult {
   readonly tags: readonly string[];
 }
 
-const isQuotedStart = (next: string | undefined): boolean =>
-  next === "'" || next === "{" || next === "}" || next === "<" || next === "#";
+/**
+ * Whether `'` followed by `next` starts quoted text: as in formatjs (and ICU), before `'`, `{`,
+ * `}`, `<` and `>`, and before `#` only inside a plural or selectordinal case.
+ */
+const isQuotedStart = (next: string | undefined, inPlural: boolean): boolean =>
+  next === "'" ||
+  next === "{" ||
+  next === "}" ||
+  next === "<" ||
+  next === ">" ||
+  (inPlural && next === "#");
+
+/** What a `{` opened, for {@link checkBraceLimits}: an argument other than plural / selectordinal. */
+const ARG = 0;
+/** A plural or selectordinal argument. */
+const PLURAL_ARG = 1;
+/** A case of a non-plural argument (a select's cases, also inside a plural). */
+const CASE = 2;
+/** A case of a plural or selectordinal argument, where `#` is special. */
+const PLURAL_CASE = 3;
+
+/** After an argument's `{`: its name and a plural type (`count, plural,`). */
+const PLURAL_ARG_RE = /\s*[^\s,{}]+\s*,\s*(?:plural|selectordinal)\s*,/uy;
+
+/** The frame the `{` at `at` opens inside `top` (`undefined`: the message itself). */
+function frameOf(source: string, at: number, top: number | undefined): number {
+  if (top === ARG || top === PLURAL_ARG) return top === PLURAL_ARG ? PLURAL_CASE : CASE;
+  PLURAL_ARG_RE.lastIndex = at + 1;
+  return PLURAL_ARG_RE.test(source) ? PLURAL_ARG : ARG;
+}
 
 /** Pre-validate brace nesting depth <= 32 and reject stray top-level `}` in O(N). */
 function checkBraceLimits(source: string): void {
-  let depth = 0;
+  const frames: number[] = [];
   let quoted = false;
   for (let i = 0; i < source.length; i++) {
     const ch = source[i];
@@ -45,21 +73,17 @@ function checkBraceLimits(source: string): void {
       }
       continue;
     }
+    const top = frames.at(-1);
     if (ch === "'") {
       if (source[i + 1] === "'") i++;
-      else if (isQuotedStart(source[i + 1])) quoted = true;
-      continue;
-    }
-    if (ch === "{") {
-      depth++;
-      if (depth > MAX_DEPTH) {
+      else if (isQuotedStart(source[i + 1], top === PLURAL_CASE)) quoted = true;
+    } else if (ch === "{") {
+      if (frames.length >= MAX_DEPTH) {
         throw new ICUSyntaxError(`Maximum ICU nesting depth (${MAX_DEPTH}) exceeded`, source, i);
       }
-    } else if (ch === "}") {
-      depth--;
-      if (depth < 0) {
-        throw new ICUSyntaxError("Unexpected '}'", source, i);
-      }
+      frames.push(frameOf(source, i, top));
+    } else if (ch === "}" && frames.pop() === undefined) {
+      throw new ICUSyntaxError("Unexpected '}'", source, i);
     }
   }
 }
@@ -147,7 +171,7 @@ function pushPluralLiteral(raw: string, out: IRPart[]): void {
       if (raw[i + 1] === "'") {
         buf += "'";
         i++;
-      } else if (isQuotedStart(raw[i + 1])) {
+      } else if (isQuotedStart(raw[i + 1], true)) {
         quoted = true;
       } else {
         buf += "'";
@@ -201,18 +225,14 @@ function convertLiteral(
   }
 }
 
-function convertMatch(
-  ctx: ConvertContext,
-  el: MatchElement,
-  depth: number,
-  inPlural: boolean,
-): IRMatch {
+function convertMatch(ctx: ConvertContext, el: MatchElement, depth: number): IRMatch {
   ctx.params.add(el.value);
   const plural = isPluralElement(el);
   const cases: Record<string, readonly IRPart[]> = {};
   for (const [key, option] of Object.entries(el.options)) {
-    if (isSafeKey(key))
-      cases[key] = convertElements(ctx, option.value, depth + 1, plural || inPlural);
+    // `#` is the number only directly in a plural's cases (and tags there), not in a nested
+    // select's: there it is text, as in formatjs.
+    if (isSafeKey(key)) cases[key] = convertElements(ctx, option.value, depth + 1, plural);
   }
   let kind: IRMatch["kind"] = "select";
   if (plural) kind = el.pluralType === "ordinal" ? "selectordinal" : "plural";
@@ -265,7 +285,7 @@ function convertElements(
         break;
       case TYPE.select:
       case TYPE.plural:
-        out.push(convertMatch(ctx, el, depth, inPlural));
+        out.push(convertMatch(ctx, el, depth));
         break;
       case TYPE.tag:
         out.push(convertTag(ctx, el, depth, inPlural));

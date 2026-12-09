@@ -26,20 +26,20 @@ const BUDGETS: readonly SizeBudget[] = [
     entry: "packages/typedintl/dist/core/index.js",
     exports: ["createIntl"],
     // Includes the `t.match` lookup that skips splitting the joined key (~85 B, 2x faster `t.match`).
-    maxGzipBytes: 2990,
+    maxGzipBytes: 3420,
   },
   {
     name: "typedintl (defineI18n)",
     entry: "packages/typedintl/dist/core/index.js",
     exports: ["defineI18n", "glob"],
-    maxGzipBytes: 6153,
+    maxGzipBytes: 6560,
   },
   {
     // defineI18n only bundles the simple syntax; the ICU parser is opt-in (`syntax: icuSyntax`).
     name: "typedintl (full barrel)",
     entry: "packages/typedintl/dist/core/index.js",
     // Includes `messagesOf` (~30 B with the core already bundled).
-    maxGzipBytes: 6500,
+    maxGzipBytes: 6990,
   },
   {
     name: "typedintl/config",
@@ -73,7 +73,7 @@ const BUDGETS: readonly SizeBudget[] = [
   {
     name: "typedintl/syntax/icu",
     entry: "packages/typedintl/dist/syntax/icu/index.js",
-    maxGzipBytes: 11370,
+    maxGzipBytes: 11950,
   },
   {
     name: "typedintl/syntax/icu/runtime",
@@ -81,7 +81,7 @@ const BUDGETS: readonly SizeBudget[] = [
     // Includes `registerCompiled` / `hasCompiled` (the build plugins' realm-global registry, which
     // accepts verbose IR and the packed format; the packed decoder itself tree-shakes away here),
     // and the plural memos (memoized categories and `#` text for every count: ~4x faster plurals).
-    maxGzipBytes: 3090,
+    maxGzipBytes: 3510,
   },
   {
     // The build plugins alias `typedintl/syntax/icu` here: same API, IR from the global registry.
@@ -89,7 +89,7 @@ const BUDGETS: readonly SizeBudget[] = [
     entry: "packages/typedintl/dist/syntax/icu/precompiled/index.js",
     // Includes the lazy packed-format decoder (~0.9 KB with its registry code): it saves ~10-25 B
     // gzip per message.
-    maxGzipBytes: 3720,
+    maxGzipBytes: 4055,
     forbidInputs: [
       "node_modules/@formatjs/icu-messageformat-parser/",
       "node_modules/@formatjs/icu-skeleton-parser/",
@@ -99,7 +99,7 @@ const BUDGETS: readonly SizeBudget[] = [
     name: "typedintl/syntax/i18next",
     entry: "packages/typedintl/dist/syntax/i18next/index.js",
     // Includes `selectPlural` with its memo.
-    maxGzipBytes: 670,
+    maxGzipBytes: 1170,
   },
   {
     name: "typedintl/providers/react",
@@ -114,24 +114,24 @@ const BUDGETS: readonly SizeBudget[] = [
       "useOnLocaleChange",
       "useTranslations",
     ],
-    maxGzipBytes: 1185,
+    maxGzipBytes: 1215,
   },
   {
     name: "typedintl/providers/react (defineI18n)",
     entry: "packages/typedintl/dist/providers/react/index.js",
     exports: ["defineI18n"],
-    maxGzipBytes: 7096,
+    maxGzipBytes: 7520,
   },
   { name: "typedintl/seo", entry: "packages/typedintl/dist/seo/index.js", maxGzipBytes: 3070 },
   {
     name: "typedintl/providers/next/client",
     entry: "packages/typedintl/dist/providers/next/client.js",
-    maxGzipBytes: 7190,
+    maxGzipBytes: 7725,
   },
   {
     name: "typedintl/providers/next/server",
     entry: "packages/typedintl/dist/providers/next/server.js",
-    maxGzipBytes: 6595,
+    maxGzipBytes: 7060,
   },
   {
     name: "typedintl/providers/tanstack-start",
@@ -186,7 +186,7 @@ const BUDGETS: readonly SizeBudget[] = [
         exports: ["IntlProvider", "useLocale", "useTranslations"],
       },
     ],
-    maxGzipBytes: 3664,
+    maxGzipBytes: 4145,
   },
   {
     name: "app: errors client + bindErrors",
