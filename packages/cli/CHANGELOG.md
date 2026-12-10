@@ -1,5 +1,11 @@
 # @typedintl/cli
 
+## 0.1.1
+
+### Patch Changes
+
+- cc42e12: Update `oxc-parser` to 0.161, which types object methods and accessors separately from plain properties.
+
 ## 0.1.0
 
 ### Minor Changes

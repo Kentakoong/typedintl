@@ -1,6 +1,6 @@
 {
   "name": "@typedintl/cli",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Stateless CI validator, migrator, TMS bridge and ICU build plugins (Vite, Next.js) for typedintl.",
   "keywords": [
     "ci",
