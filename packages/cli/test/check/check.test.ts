@@ -28,9 +28,14 @@ function onlyDiagnostic(diagnostics: readonly Diagnostic[], rule: string): Diagn
 }
 
 describe("checkProject (9-point stateless validator)", () => {
-  it("passes cleanly on valid multi-locale TS/JSON catalogs and code", async () => {
-    const sources = createMemorySourceProvider({
-      "locales/en.ts": `
+  // The first test in the file pays for building the TypeScript program (over 5 s on a cold
+  // Windows runner); the rest take well under a second.
+  it(
+    "passes cleanly on valid multi-locale TS/JSON catalogs and code",
+    { timeout: 30_000 },
+    async () => {
+      const sources = createMemorySourceProvider({
+        "locales/en.ts": `
         export const en = {
           greeting: "Hello, <bold>{name}</bold>!",
           items: "{count, plural, one {# item} other {# items}}",
@@ -42,7 +47,7 @@ describe("checkProject (9-point stateless validator)", () => {
         } as const;
         export default en;
       `,
-      "locales/fr.ts": `
+        "locales/fr.ts": `
         import type { LocaleShape } from "@typedintl/core";
         import type en from "./en.js";
         export const fr = {
@@ -56,7 +61,7 @@ describe("checkProject (9-point stateless validator)", () => {
         } as const satisfies LocaleShape<typeof en>;
         export default fr;
       `,
-      "src/App.tsx": `
+        "src/App.tsx": `
         export function App({ t, msg, code, status }: any) {
           const tAuth = t.scope("auth");
           const d = msg("greeting", { name: "Ada", bold: (c: string) => c });
@@ -69,15 +74,16 @@ describe("checkProject (9-point stateless validator)", () => {
           return <div>{t(d)}{tAuth("login")}{countText}{stepList}{statusMap.open}{matched}{deep}{errMsg}</div>;
         }
       `,
-    });
+      });
 
-    const result = await checkProject(sources);
-    expect(result.diagnostics).toEqual([]);
-    expect(result.passed).toBe(true);
-    expect(result.errors).toBe(0);
-    expect(result.warnings).toBe(0);
-    expect(result.stats.locales).toEqual(["en", "fr"]);
-  });
+      const result = await checkProject(sources);
+      expect(result.diagnostics).toEqual([]);
+      expect(result.passed).toBe(true);
+      expect(result.errors).toBe(0);
+      expect(result.warnings).toBe(0);
+      expect(result.stats.locales).toEqual(["en", "fr"]);
+    },
+  );
 
   it("1 & 2. detects missing keys and extra/orphaned keys across locales", async () => {
     const sources = createMemorySourceProvider({
