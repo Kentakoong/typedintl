@@ -70,7 +70,7 @@
   "devDependencies": {
     "@typedintl/core": "workspace:*",
     "@typedintl/shared": "workspace:*",
-    "vite": "^8.4.0"
+    "vite": "^8.4.1"
   },
   "peerDependencies": {
     "@typedintl/core": "workspace:^",
