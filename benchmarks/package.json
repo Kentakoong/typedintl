@@ -10,7 +10,7 @@
     "typecheck": "tsc --noEmit -p tsconfig.json"
   },
   "devDependencies": {
-    "@formatjs/cli": "6.23.1",
+    "@formatjs/cli": "6.23.2",
     "@formatjs/intl": "6.2.1",
     "@inlang/paraglide-js": "3.2.2",
     "@inlang/plugin-message-format": "4.6.2",
