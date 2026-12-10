@@ -2,6 +2,7 @@ import { isObj } from "@typedintl/shared";
 import type {
   ExportNamedDeclaration,
   Expression,
+  ObjectMethodProperty,
   ObjectProperty,
   Program,
   VariableDeclaration,
@@ -198,7 +199,11 @@ function isLocalData(expr: Node, scope: ModuleScope, depth: number): boolean {
   return isPureCall(node, scope, depth);
 }
 
-function isPureProperty(prop: ObjectProperty, scope: ModuleScope, depth: number): boolean {
+function isPureProperty(
+  prop: ObjectProperty | ObjectMethodProperty,
+  scope: ModuleScope,
+  depth: number,
+): boolean {
   if (prop.kind !== "init") return false;
   if (prop.computed && prop.key.type !== "Literal") return false;
   return isPure(prop.value, scope, depth + 1);
@@ -347,7 +352,7 @@ export function refAccessor(key: string): string | undefined {
   return UNSAFE_KEY_RE.test(key) ? undefined : `[${JSON.stringify(key)}]`;
 }
 
-function propertyKey(prop: ObjectProperty): string | undefined {
+function propertyKey(prop: ObjectProperty | ObjectMethodProperty): string | undefined {
   const { key } = prop;
   if (!prop.computed && key.type === "Identifier") return key.name;
   if (key.type !== "Literal") return undefined;
