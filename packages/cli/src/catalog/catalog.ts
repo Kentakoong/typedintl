@@ -3,6 +3,7 @@ import type {
   BindingPattern,
   BindingRestElement,
   Expression,
+  ObjectMethodProperty,
   ObjectProperty,
   Program,
   VariableDeclarator,
@@ -74,7 +75,7 @@ function unwrapExpression(expr: Expression): Expression {
   return curr;
 }
 
-function getPropertyKeyName(prop: ObjectProperty): string | undefined {
+function getPropertyKeyName(prop: ObjectProperty | ObjectMethodProperty): string | undefined {
   if (prop.computed) return undefined;
   if (prop.key.type === "Identifier") return prop.key.name;
   if (prop.key.type === "Literal") {
