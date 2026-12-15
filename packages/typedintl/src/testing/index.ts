@@ -19,6 +19,11 @@ export interface TranslationMockOptions {
 /** Values passed to a mocked call: `{name}` placeholders, and tag renderers. */
 export type TranslationMockValues = Readonly<Record<string, unknown>>;
 
+/** Values with no tag renderer: a call with these (or none) always returns a string. */
+export type TranslationMockPlainValues = Readonly<
+  Record<string, string | number | bigint | boolean | Date | null | undefined>
+>;
+
 /** A mocked translator: callable like `t`, with `.scope`. */
 export interface TranslationMock {
   /**
@@ -26,6 +31,7 @@ export interface TranslationMock {
    * `<tag>chunks</tag>` (or `<tag/>`) that has a renderer in `values` rendered by it, as `t` renders
    * tags. A plain string when no tag has a renderer, else the parts in order (React renders arrays).
    */
+  (key: string, values?: TranslationMockPlainValues): string;
   (input: unknown, values?: TranslationMockValues): string | readonly unknown[];
   /** A mock for `t.scope(namespace)`: its keys are prefixed with `namespace`. */
   scope(namespace: string): TranslationMock;
@@ -112,20 +118,20 @@ function mockAt(
       values,
     );
   };
-  return Object.assign(
-    (input: unknown, values?: TranslationMockValues) => {
-      const all = valuesOf(input, values);
-      const message = text(input, all);
-      // Only a call that passes a renderer scans for tags, so an echo stays one lookup.
-      return all !== undefined && Object.values(all).some((value) => isFn(value))
-        ? renderTags(message, all)
-        : message;
-    },
-    {
-      scope: (scope: string) => mockAt(messages, namespace, `${prefix}${scope}.`),
-      has: (input: unknown) => messages === undefined || own(messages, pathOf(input)) !== undefined,
-    },
-  );
+  function translate(key: string, values?: TranslationMockPlainValues): string;
+  function translate(input: unknown, values?: TranslationMockValues): string | readonly unknown[];
+  function translate(input: unknown, values?: TranslationMockValues): string | readonly unknown[] {
+    const all = valuesOf(input, values);
+    const message = text(input, all);
+    // Only a call that passes a renderer scans for tags, so an echo stays one lookup.
+    return all !== undefined && Object.values(all).some((value) => isFn(value))
+      ? renderTags(message, all)
+      : message;
+  }
+  return Object.assign(translate, {
+    scope: (scope: string) => mockAt(messages, namespace, `${prefix}${scope}.`),
+    has: (input: unknown) => messages === undefined || own(messages, pathOf(input)) !== undefined,
+  });
 }
 
 /**
