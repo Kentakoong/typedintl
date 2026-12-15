@@ -267,6 +267,7 @@ async function scanCode(
     allowedStrings: config.allowedStrings,
     ignoreComponents: config.ignoreComponents,
     translationFunctions: config.translationFunctions,
+    translationHooks: config.translationHooks,
     useWorkers,
     maxWorkers,
     onDebug,

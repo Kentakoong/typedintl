@@ -59,6 +59,11 @@ export interface TypedintlConfig extends I18nConfig {
   readonly ignoreComponents?: readonly string[] | undefined;
   /** Extra translation function names the scanner follows. */
   readonly translationFunctions?: readonly string[] | undefined;
+  /**
+   * Extra hook names the scanner reads like `useTranslations(namespace)`: what they return, or its
+   * `t` (`const { t } = getServerTranslations("auth", ctx)`), translates in that namespace.
+   */
+  readonly translationHooks?: readonly string[] | undefined;
   /** Severity of `duplicate-value`. */
   readonly duplicateSeverity?: RuleSeverity | undefined;
   /** Minimum length for `duplicate-value`. */
