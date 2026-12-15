@@ -162,6 +162,7 @@ describe("glob(): namespace-first layouts", () => {
       "en:pages.auth",
       "th:pages.courses.[courseId].edit",
       "en:pages.{-$locale}.short-links",
+      "en:pages.index",
     ]);
   });
 

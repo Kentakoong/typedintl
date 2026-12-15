@@ -824,17 +824,26 @@ export async function loadCatalogs(
     };
   };
 
+  // Declared locales are the project's locales: a mounted catalog that ships more (a shared
+  // package with twelve locales in an app that serves two) adds none.
+  const declared = config.locales === undefined ? undefined : new Set(config.locales);
+  const isDeclared = (locale: string): boolean => declared === undefined || declared.has(locale);
+
   let merges: (() => void)[];
   if (config.catalogPatterns !== undefined && Array.isArray(config.catalogs)) {
     const files = await listPatternFiles(sources, config, config.catalogPatterns);
-    merges = await Promise.all(files.map((it) => loadFile(it.file, it.locale, it.namespace)));
+    merges = await Promise.all(
+      files
+        .filter((it) => isDeclared(it.locale))
+        .map((it) => loadFile(it.file, it.locale, it.namespace)),
+    );
   } else if (Array.isArray(config.catalogs)) {
     const patterns = config.catalogs;
     const files = await sources.listFiles(patterns, config.exclude);
     merges = await Promise.all(
-      files.map((file) => {
+      files.flatMap((file) => {
         const { locale, namespace } = inferLocaleAndNamespace(file, patterns, config.locales);
-        return loadFile(file, locale, namespace);
+        return isDeclared(locale) ? [loadFile(file, locale, namespace)] : [];
       }),
     );
   } else {

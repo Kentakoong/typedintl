@@ -29,7 +29,7 @@ export interface GlobOptions {
  * Wrap a bundler glob of catalog modules so `defineI18n` can load locales and namespaces by
  * convention: the module path is split into `{locale}` and `{namespace}` by the config `catalogs`
  * pattern, namespaces in `config.lazy` load on `intl.loadNamespace(name)`, every other namespace
- * loads with its locale, and `index` modules (barrels) are skipped. A module's catalog is its
+ * loads with its locale, and `index` modules of a locale-first layout (barrels) are skipped. A module's catalog is its
  * export named like the namespace, else its default export, else the module itself.
  * Default-locale modules that `messages` already holds are skipped; leave them out of the glob
  * too (`"!./locales/en/**"`) so the bundler does not report ineffective dynamic imports.
@@ -86,8 +86,11 @@ const toSource = (text: string, namespace: string): string =>
     },
   );
 
-/** A pattern compiled for matching module paths, with its mount prefix (`""` for none). */
-type CompiledPattern = readonly [regex: RegExp, mount: string];
+/**
+ * A pattern compiled for matching module paths, with its mount prefix (`""` for none) and whether
+ * its namespace comes first (a folder path, where `index` is a namespace like any other).
+ */
+type CompiledPattern = readonly [regex: RegExp, mount: string, namespaceFirst: boolean];
 
 /**
  * Regex for a module path (leading `./` and `../` removed). A module path is relative to the
@@ -114,7 +117,11 @@ function compilePattern(entry: CatalogPattern): CompiledPattern | undefined {
     pattern.slice(start),
     namespaceFirst ? "(?<namespace>.+)" : "(?<namespace>[^/.]+)",
   );
-  return [new RegExp(`(?:^|/)(?<folders>${optional}${required})${tail}$`, "u"), mount];
+  return [
+    new RegExp(`(?:^|/)(?<folders>${optional}${required})${tail}$`, "u"),
+    mount,
+    namespaceFirst,
+  ];
 }
 
 /** One catalog module: its locale, namespace (`""` for a whole-locale module) and getter. */
@@ -127,6 +134,14 @@ export interface GlobEntry {
 const mounted = (mount: string, name: string): string =>
   mount && name ? `${mount}.${name}` : mount || name;
 
+/** A matched module path: its locale and namespace, and whether it is an `index` barrel. */
+interface PathMatch {
+  readonly locale: string;
+  readonly namespace: string;
+  /** `locales/en/index.ts` of a locale-first pattern: a barrel, never a namespace. */
+  readonly barrel: boolean;
+}
+
 /**
  * Locale and dotted namespace of a module path: the matching pattern that shows the most of its
  * folders wins (the first on a tie). Without a configured pattern, `{locale}.ext` matches too.
@@ -136,21 +151,25 @@ function matchPath(
   patterns: readonly CompiledPattern[],
   single: boolean,
   isKnown: (locale: string | undefined) => locale is string,
-): Omit<GlobEntry, "value"> | undefined {
+): PathMatch | undefined {
   const relative = path.replace(LEADING_RELATIVE, "");
-  let best: Omit<GlobEntry, "value"> | undefined;
+  let best: PathMatch | undefined;
   let shown = -1;
-  for (const [regex, mount] of patterns) {
+  for (const [regex, mount, namespaceFirst] of patterns) {
     const groups = regex.exec(relative)?.groups;
     if (groups === undefined) continue;
     const { locale, folders = "", namespace = "" } = groups;
     if (folders.length > shown && isKnown(locale)) {
-      best = { locale, namespace: mounted(mount, namespace.replaceAll("/", ".")) };
+      best = {
+        locale,
+        namespace: mounted(mount, namespace.replaceAll("/", ".")),
+        barrel: !namespaceFirst && namespace === "index",
+      };
       shown = folders.length;
     }
   }
   const locale = single ? SINGLE_FILE.exec(path)?.groups?.["locale"] : undefined;
-  return best ?? (isKnown(locale) ? { locale, namespace: "" } : undefined);
+  return best ?? (isKnown(locale) ? { locale, namespace: "", barrel: false } : undefined);
 }
 
 /** Split glob paths into entries; `knownLocales` filters (and disambiguates) when given. */
@@ -168,10 +187,8 @@ export function parseGlob(
   for (const [path, value] of Object.entries(modules)) {
     const match = matchPath(path, patterns, pattern === undefined, isKnown);
     if (match === undefined) continue;
-    const { locale, namespace } = match;
-    if (namespace !== "index" && !namespace.endsWith(".index")) {
-      entries.push({ locale, namespace, value });
-    }
+    const { locale, namespace, barrel } = match;
+    if (!barrel) entries.push({ locale, namespace, value });
   }
   return entries;
 }
