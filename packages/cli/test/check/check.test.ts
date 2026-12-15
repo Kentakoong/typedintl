@@ -132,6 +132,31 @@ describe("checkProject (9-point stateless validator)", () => {
     ]);
   });
 
+  it("3b. reads tiError() and typedIntlError() codes as full keys, and leaves registry calls alone", async () => {
+    const sources = createMemorySourceProvider({
+      "locales/en.json": JSON.stringify({
+        signup: { name: { required: "Enter a name" } },
+        validation: { tooShort: "Too short" },
+      }),
+      "src/schema.ts": `
+        const CODE = "validation.tooShort";
+        z.string().min(1, encodeError(tiError("signup.name.required")));
+        z.string().min(3, encodeError(typedIntlError(CODE)));
+        tiError("signup.name.missing");
+        tiError(apiErrors, "auth.email_taken");
+        tiError(code);
+      `,
+    });
+
+    const result = await checkProject(sources);
+    const keysOf = (rule: string) =>
+      result.diagnostics.filter((d) => d.rule === rule).map((d) => d.key);
+
+    expect(keysOf("undefined-key")).toEqual(["signup.name.missing"]);
+    expect(keysOf("unused-key")).toEqual([]);
+    expect(keysOf("dynamic-key")).toEqual([]);
+  });
+
   it("4. detects unused keys while respecting dynamicPrefixes, ignoreUnused, and template prefixes", async () => {
     const sources = createMemorySourceProvider({
       "locales/en.json": JSON.stringify({

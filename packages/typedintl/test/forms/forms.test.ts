@@ -17,6 +17,7 @@ import {
   formatError,
   formatFieldError,
   formatPath,
+  formErrors,
   mapStandardIssue,
   mapValibotIssue,
   mapZodV4Issue,
@@ -586,5 +587,43 @@ describe("typedintl/forms review fixes", () => {
     expect(parseFieldPath("user.__proto__.isAdmin")).toEqual([]);
     expect(parseFieldPath("items.0.x")).toEqual(["items", 0, "x"]);
     expect(parseFieldPath("items[0].x")).toEqual(["items", 0, "x"]);
+  });
+});
+
+describe("typedintl/forms formErrors and untranslated errors", () => {
+  const catalog = {
+    signup: {
+      name: { required: "Enter a name", tooLong: "Use at most {max} characters" },
+    },
+  } as const;
+  const intl = createIntl({ defaultLocale: "en", locales: { en: catalog } });
+  const t = intl.t.scope("signup");
+  const error = formErrors<(typeof catalog)["signup"]>();
+
+  it("encodes a namespace's codes for a schema and formats them with its translator", () => {
+    const schema = z.object({
+      name: z
+        .string()
+        .min(1, error("name.required"))
+        .max(3, error("name.tooLong", { max: 3 })),
+    });
+    const empty = expectSafeParseFailure(schema.safeParse({ name: "" }));
+    const long = expectSafeParseFailure(schema.safeParse({ name: "Adaline" }));
+
+    expect(decodeError(error("name.required"))).toEqual({ code: "name.required" });
+    expect(formatError(empty, t, { namespace: "" })).toBe("Enter a name");
+    expect(formatError(long, t, { namespace: "" })).toBe("Use at most 3 characters");
+  });
+
+  it("hides plain strings and untranslated library issues with untranslated: hide", () => {
+    const issues = expectSafeParseFailure(z.object({ n: z.number() }).safeParse({ n: "x" }));
+    const hide = { namespace: "", untranslated: "hide" } as const;
+
+    expect(formatError("Required", t, hide)).toBe("");
+    expect(formatError(issues, t, hide)).toBe("");
+    expect(formatError(error("name.required"), t, hide)).toBe("Enter a name");
+    expect(formatError("Required", t, { namespace: "" })).toBe("Required");
+    expect(formatError(issues, t, { namespace: "" }).length).toBeGreaterThan(0);
+    expect(createFormErrorFormatter(t, hide)(error("name.required"))).toBe("Enter a name");
   });
 });
