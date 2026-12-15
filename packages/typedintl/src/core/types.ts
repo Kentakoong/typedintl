@@ -882,6 +882,13 @@ export interface TranslationFn<TCatalog, TSyntaxId extends string = "simple", TR
   scope<TScope extends ScopePaths<TCatalog>>(
     namespace: TScope,
   ): TranslationFn<LookupPath<TCatalog, TScope>, TSyntaxId, TRich>;
+
+  /**
+   * Whether a string message exists at `key`, relative to this translator's namespace, in the active
+   * locale or its fallback chain: `intl.has` for the joined key. Does not format and does not call
+   * `onMissing`. For a key that arrives at runtime (an error code, a server value) before `t(key)`.
+   */
+  has(key: string): boolean;
 }
 
 /** A message of a {@link Messages} view: `m.greeting({ name })` formats `t("greeting", { name })`. */

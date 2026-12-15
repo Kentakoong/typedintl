@@ -325,6 +325,7 @@ const cached = <TValue>(
 const createT = <TSyntaxId extends string>(
   engine: Engine,
   prefix: string,
+  hasKey: (key: string) => boolean,
 ): TranslationFn<unknown, TSyntaxId> => {
   // A scoped key is joined once and reused: a fresh `prefix + key` on every call would defeat V8's
   // `split` cache and re-walk every segment of a deep namespace. Scoped translators hold only
@@ -365,8 +366,9 @@ const createT = <TSyntaxId extends string>(
         cached(
           (scopes ??= new Map<string, TranslationFn<unknown, TSyntaxId>>()),
           namespace,
-          (name) => createT<TSyntaxId>(engine, `${prefix}${name}.`),
+          (name) => createT<TSyntaxId>(engine, `${prefix}${name}.`, hasKey),
         ),
+      has: (key: string) => hasKey(prefix + key),
     },
   );
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Conditional mapped overloads of TranslationFn cannot be proven at runtime object construction
@@ -498,21 +500,20 @@ function createView<TLocale extends string>(
     deps.isKnown(target) ? deps.viewOf(target, timeZone) : undefined;
   const withTimeZone = (zone: unknown): View<TLocale> =>
     typeof zone === "string" && zone.length > 0 ? deps.viewOf(pinned, zone) : instance;
+  const has = (key: string, target: string = getLocale()): boolean =>
+    chainFor(target).some(
+      (candidate) =>
+        engine.findIn(candidate, key, undefined, isStr) !== undefined ||
+        (probeKeys &&
+          COUNT_PROBES.some((probe) => engine.findIn(candidate, key, probe, isStr) !== undefined)),
+    );
   const instance: IntlInstance<unknown, TLocale, string> = {
-    t: createT<string>(engine, ""),
+    t: createT<string>(engine, "", (key) => has(key)),
     getLocale,
     setLocale: deps.setLocale,
     preloadLocale: (locale) => deps.loadChain(locale),
     loadNamespace: (namespace, locale = getLocale()) => deps.loadChain(locale, namespace),
-    has: (key, target = getLocale()) =>
-      chainFor(target).some(
-        (candidate) =>
-          engine.findIn(candidate, key, undefined, isStr) !== undefined ||
-          (probeKeys &&
-            COUNT_PROBES.some(
-              (probe) => engine.findIn(candidate, key, probe, isStr) !== undefined,
-            )),
-      ),
+    has,
     getSnapshot: deps.getSnapshot,
     subscribe: deps.subscribe,
   };

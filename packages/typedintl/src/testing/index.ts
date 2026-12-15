@@ -29,6 +29,11 @@ export interface TranslationMock {
   (input: unknown, values?: TranslationMockValues): string | readonly unknown[];
   /** A mock for `t.scope(namespace)`: its keys are prefixed with `namespace`. */
   scope(namespace: string): TranslationMock;
+  /**
+   * Whether the message exists, as `t.has` answers: with fixture `messages`, whether one is at the
+   * key; without them every key exists (each echoes its path).
+   */
+  has(input: unknown): boolean;
 }
 
 const PLACEHOLDER_RE = /\{(?<name>[A-Za-z0-9_]+)\}/gu;
@@ -116,7 +121,10 @@ function mockAt(
         ? renderTags(message, all)
         : message;
     },
-    { scope: (scope: string) => mockAt(messages, namespace, `${prefix}${scope}.`) },
+    {
+      scope: (scope: string) => mockAt(messages, namespace, `${prefix}${scope}.`),
+      has: (input: unknown) => messages === undefined || own(messages, pathOf(input)) !== undefined,
+    },
   );
 }
 

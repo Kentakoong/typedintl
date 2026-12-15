@@ -649,4 +649,21 @@ describe("typedintl/forms formErrors and untranslated errors", () => {
     // Only own entries render: a code named like an Object method is translated as usual.
     expect(formatError("toString", t, { namespace: "", render, untranslated: "hide" })).toBe("");
   });
+
+  it("skips a namespace without the code through t.has, even when missing messages read as copy", () => {
+    const shared = { auth: { email: "Enter an email" }, fields: { tooLong: "Too long" } } as const;
+    const production = createIntl({
+      defaultLocale: "en",
+      locales: { en: shared },
+      missing: () => "Something is missing",
+    });
+    const options = { namespace: "", untranslated: "hide" } as const;
+    const auth = createFormErrorFormatter(production.t.scope("auth"), options);
+    const fields = createFormErrorFormatter(production.t.scope("fields"), options);
+    const formatBoth = (issue: unknown): string => auth(issue) || fields(issue);
+
+    expect(formatBoth(encodeError({ code: "email" }))).toBe("Enter an email");
+    expect(formatBoth(encodeError({ code: "tooLong" }))).toBe("Too long");
+    expect(formatBoth(encodeError({ code: "nowhere" }))).toBe("");
+  });
 });
