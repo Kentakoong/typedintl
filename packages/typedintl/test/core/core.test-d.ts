@@ -459,7 +459,7 @@ describe("t.has", () => {
       locales: { en: { ...shared, app: { title: "App" } } },
       syntax: icuSyntax,
     });
-    expectTypeOf(wide.t).toMatchTypeOf<TranslationFn<typeof shared, "icu">>();
-    expectTypeOf(wide).toMatchTypeOf<Pick<IntlInstance<typeof shared, "en", "icu">, "t" | "has">>();
+    expectTypeOf(wide.t).toExtend<TranslationFn<typeof shared, "icu">>();
+    expectTypeOf(wide).toExtend<Pick<IntlInstance<typeof shared, "en", "icu">, "t" | "has">>();
   });
 });
