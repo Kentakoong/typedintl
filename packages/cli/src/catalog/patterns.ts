@@ -20,7 +20,11 @@ export interface CompiledCatalogPattern {
   readonly namespaceFirst: boolean;
   /** Glob that lists the pattern's files. */
   readonly glob: string;
-  /** Glob of `index` barrels in the namespace position, excluded from the listing. */
+  /**
+   * Glob of `index` barrels in the namespace position of a locale-first pattern, excluded from the
+   * listing. A namespace-first pattern has none: its namespace is a folder path, and an `index`
+   * folder (a route's index page) is a namespace like any other.
+   */
   readonly barrels: string | undefined;
   /** Matches a root-relative POSIX path; groups `locale` and `namespace`. */
   readonly regex: RegExp;
@@ -64,9 +68,7 @@ export function compileCatalogPattern(input: string | CatalogPatternInput): Comp
     mount,
     namespaceFirst,
     glob: toGlob(namespaceFirst ? "**" : "*"),
-    barrels: pattern.includes(NAMESPACE_TOKEN)
-      ? toGlob(namespaceFirst ? "**/index" : "index")
-      : undefined,
+    barrels: pattern.includes(NAMESPACE_TOKEN) && !namespaceFirst ? toGlob("index") : undefined,
     regex: new RegExp(`^${source}$`, "u"),
   };
 }
@@ -92,7 +94,9 @@ export function matchCatalogFile(
     const locale = groups?.["locale"];
     if (locale === undefined || (locales !== undefined && !locales.includes(locale))) continue;
     const name = (groups?.["namespace"] ?? "").replaceAll("/", ".");
-    if (name === "index" || name.endsWith(".index")) return undefined;
+    // `locales/en/index.ts` of a locale-first pattern is a barrel; a namespace-first `index`
+    // folder is a namespace.
+    if (!pattern.namespaceFirst && name === "index") return undefined;
     return { locale, namespace: mounted(pattern.mount, name) };
   }
   return undefined;
