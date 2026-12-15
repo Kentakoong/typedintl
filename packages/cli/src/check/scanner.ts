@@ -129,6 +129,11 @@ export interface ScanOptions {
    * recognised.
    */
   readonly translationFunctions?: readonly string[] | undefined;
+  /**
+   * Extra hooks read like `useTranslations(namespace)` / `getTranslations(namespace)`: their
+   * result, destructured `t` or `.t` translates in the namespace given as the first argument.
+   */
+  readonly translationHooks?: readonly string[] | undefined;
 }
 
 const ALLOWED_VISIBLE_PROPS = new Set([
@@ -317,6 +322,7 @@ const translatorAt = (prefix: string): Binding =>
 interface Bindings {
   readonly scopes: readonly Map<string, Binding>[];
   readonly translationFunctions: ReadonlySet<string>;
+  readonly translationHooks: ReadonlySet<string>;
 }
 
 function lookupBinding(bindings: Bindings, name: string): Binding | undefined {
@@ -576,7 +582,9 @@ function messagesBinding(arg: Argument | undefined, bindings: Bindings): Binding
 function callBinding(call: CallExpression, bindings: Bindings): Binding | undefined {
   const callee = unwrapExpr(call.callee);
   if (callee.type === "Identifier") {
-    if (TRANSLATION_HOOKS.has(callee.name)) return hookBinding(call, bindings);
+    if (TRANSLATION_HOOKS.has(callee.name) || bindings.translationHooks.has(callee.name)) {
+      return hookBinding(call, bindings);
+    }
     return callee.name === MESSAGES_OF ? messagesBinding(call.arguments[0], bindings) : undefined;
   }
   const scopeObject = scopeMemberObject(callee);
@@ -605,13 +613,25 @@ function translatorBinding(expr: Expression, bindings: Bindings): Binding | unde
   }
   if (node.type === "MemberExpression") {
     if (node.computed) return undefined;
-    if (node.property.name === "t") return ROOT_TRANSLATOR;
+    // `useTranslations("auth").t` keeps the hook's namespace; `intl.t` is the root translator.
+    if (node.property.name === "t") return translatorOfObject(node.object, bindings);
     const path = memberPath(node);
     return path !== undefined && bindings.translationFunctions.has(path)
       ? ROOT_TRANSLATOR
       : undefined;
   }
   return node.type === "CallExpression" ? callBinding(node, bindings) : undefined;
+}
+
+/**
+ * The translator an object's `t` is: the hook's namespace when the object is a hook call (awaited
+ * or not), `useTranslations("auth")` or `getTranslations({ namespace })`, else the root translator.
+ */
+function translatorOfObject(object: Expression, bindings: Bindings): Binding {
+  let node = unwrapExpr(object);
+  if (node.type === "AwaitExpression") node = unwrapExpr(node.argument);
+  const base = node.type === "CallExpression" ? callBinding(node, bindings) : undefined;
+  return base?.kind === "translator" || base?.kind === "opaque" ? base : ROOT_TRANSLATOR;
 }
 
 /** What a declarator binds: a translator or view (see {@link translatorBinding}), or a `const` string. */
@@ -666,6 +686,7 @@ interface ScanState {
   readonly translatorNames: Set<string>;
   readonly scopes: Map<string, Binding>[];
   readonly translationFunctions: ReadonlySet<string>;
+  readonly translationHooks: ReadonlySet<string>;
   /** The file mentions `messagesOf`: only then are member reads checked for views. */
   readonly usesMessagesOf: boolean;
   /** The file may build zod schemas (and is not a test): only then are calls checked for messages. */
@@ -1152,18 +1173,23 @@ function recordTranslatorEscape(
   });
 }
 
-/** `const { t } = intl` / `const { t: translate } = useTranslation()`. */
+/**
+ * `const { t } = intl` / `const { t: translate } = useTranslation()`: the root translator, or the
+ * hook's namespace for `const { t } = useTranslations("auth")`.
+ */
 function bindDestructuredTranslators(
   state: ScanState,
   pattern: Extract<Node, { type: "ObjectPattern" }>,
+  init: Expression,
 ): void {
+  const binding = translatorOfObject(init, state);
   for (const prop of pattern.properties) {
     if (prop.type !== "Property" || prop.computed || prop.key.type !== "Identifier") continue;
     const name = prop.key.name;
     if (name !== "t" && !state.translationFunctions.has(name)) continue;
     const target = prop.value.type === "AssignmentPattern" ? prop.value.left : prop.value;
     if (target.type === "Identifier") {
-      state.scopes.at(-1)?.set(target.name, ROOT_TRANSLATOR);
+      state.scopes.at(-1)?.set(target.name, binding);
       state.translatorNames.add(target.name);
     }
   }
@@ -1190,7 +1216,7 @@ function bindDeclarator(
       state.translatorNames.add(node.id.name);
     }
   } else if (node.id.type === "ObjectPattern") {
-    bindDestructuredTranslators(state, node.id);
+    bindDestructuredTranslators(state, node.id, node.init);
   }
 }
 
@@ -1339,6 +1365,7 @@ export function scanSourceFile(
     translatorNames: new Set(),
     scopes: [new Map<string, Binding>()],
     translationFunctions: new Set(options.translationFunctions ?? []),
+    translationHooks: new Set(options.translationHooks ?? []),
     usesMessagesOf: sourceText.includes(MESSAGES_OF),
     usesZod: !isTestFile(file) && ZOD_HINT_RE.test(sourceText),
     ignoredComponentDepth: 0,

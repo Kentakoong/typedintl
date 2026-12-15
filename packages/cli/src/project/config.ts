@@ -69,6 +69,7 @@ const configShape = {
   allowedStrings: zod.prefault(zod.array(zod.string()), []),
   ignoreComponents: zod.prefault(zod.array(zod.string()), ["Code", "Pre", "Icon", "Svg"]),
   translationFunctions: zod.prefault(zod.array(zod.string()), []),
+  translationHooks: zod.prefault(zod.array(zod.string()), []),
   duplicateSeverity: zod.prefault(RuleSeveritySchema, "warning"),
   duplicateMinLength: zod.prefault(zod.number(), 4),
   hardcodedSeverity: zod.prefault(RuleSeveritySchema, "warning"),
