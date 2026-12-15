@@ -24,6 +24,7 @@ import {
   type ParsedValueNode,
 } from "./json-source-map.js";
 import { parseModule } from "./parse-module.js";
+import { type CompiledCatalogPattern, matchCatalogFile } from "./patterns.js";
 
 /** One message string in a loaded catalog, with its source location. */
 export interface CatalogLeaf {
@@ -693,6 +694,20 @@ function stripExtension(name: string): string {
   return name.replace(MODULE_EXT_RE, "");
 }
 
+/** Files of the pattern forms of `catalogs`, with the locale and namespace their pattern gives. */
+async function listPatternFiles(
+  sources: SourceProvider,
+  config: CliConfig,
+  patterns: readonly CompiledCatalogPattern[],
+): Promise<{ file: string; locale: string; namespace: string }[]> {
+  const globs = Array.isArray(config.catalogs) ? config.catalogs : [];
+  const files = await sources.listFiles(globs, config.exclude);
+  return files.flatMap((file) => {
+    const match = matchCatalogFile(file, patterns, undefined);
+    return match === undefined ? [] : [{ file, ...match }];
+  });
+}
+
 /** Infer `{ locale, namespace }` from a catalog file path and glob patterns. */
 export function inferLocaleAndNamespace(
   filePath: string,
@@ -810,7 +825,10 @@ export async function loadCatalogs(
   };
 
   let merges: (() => void)[];
-  if (Array.isArray(config.catalogs)) {
+  if (config.catalogPatterns !== undefined && Array.isArray(config.catalogs)) {
+    const files = await listPatternFiles(sources, config, config.catalogPatterns);
+    merges = await Promise.all(files.map((it) => loadFile(it.file, it.locale, it.namespace)));
+  } else if (Array.isArray(config.catalogs)) {
     const patterns = config.catalogs;
     const files = await sources.listFiles(patterns, config.exclude);
     merges = await Promise.all(
@@ -870,5 +888,11 @@ export async function listCatalogFiles(
   const lists = await Promise.all(
     groups.map((patterns) => sources.listFiles(patterns, config.exclude)),
   );
-  return new Set(lists.flat());
+  const { catalogPatterns } = config;
+  const files = lists.flat();
+  return new Set(
+    catalogPatterns === undefined
+      ? files
+      : files.filter((file) => matchCatalogFile(file, catalogPatterns, undefined) !== undefined),
+  );
 }

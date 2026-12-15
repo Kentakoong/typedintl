@@ -225,6 +225,58 @@ describe("migrate output paths", () => {
     expect(result.files[0]?.locale).toBe("th");
   });
 
+  it("migrates the namespace-first layout and writes the default-locale barrel", async () => {
+    const sources = createMemorySourceProvider({
+      "locales/pages/auth/en.json": JSON.stringify({ title: "Sign in" }),
+      "locales/pages/auth/th.json": JSON.stringify({ title: "เข้าสู่ระบบ" }),
+      "locales/pages/courses/en.json": JSON.stringify({ list: "Courses" }),
+      "locales/pages/courses/[courseId]/edit/en.json": JSON.stringify({ save: "Save" }),
+      "locales/pages/courses/[courseId]/edit/th.json": JSON.stringify({ save: "บันทึก" }),
+    });
+    const result = await migrateCatalogs({ from: "json", to: "ts" }, sources);
+    expect(result.warnings).toEqual([]);
+    expect(result.files.map((file) => `${file.locale}:${file.targetPath}`)).toEqual([
+      "en:locales/pages/auth/en.ts",
+      "th:locales/pages/auth/th.ts",
+      "en:locales/pages/courses/[courseId]/edit/en.ts",
+      "th:locales/pages/courses/[courseId]/edit/th.ts",
+      "en:locales/pages/courses/en.ts",
+      "en:locales/index.ts",
+    ]);
+    expect(await sources.readFile("locales/pages/auth/th.ts")).toContain(
+      'import type en from "./en.js";',
+    );
+    const barrel = await sources.readFile("locales/index.ts");
+    expect(barrel).toContain('import pagesAuth from "./pages/auth/en.js";');
+    expect(barrel).toContain(
+      'import pagesCoursesCourseIdEdit from "./pages/courses/[courseId]/edit/en.js";',
+    );
+    expect(barrel).toContain('"courses": {\n      ...pagesCourses,\n      "[courseId]": {');
+    expect(barrel).toContain("} as const;");
+  });
+
+  it("keeps a two-letter first folder locale-first unless --layout says otherwise", async () => {
+    const uiFiles = { "locales/ui/button/en.json": JSON.stringify({ ok: "OK" }) };
+    const auto = await migrateCatalogs(
+      { from: "json", to: "ts", dryRun: true },
+      createMemorySourceProvider(uiFiles),
+    );
+    expect(auto.files.map((file) => file.locale)).toEqual(["ui"]);
+    const forced = await migrateCatalogs(
+      { from: "json", to: "ts", dryRun: true, layout: "namespace-first" },
+      createMemorySourceProvider(uiFiles),
+    );
+    expect(forced.files.map((file) => `${file.locale}:${file.targetPath}`)).toEqual([
+      "en:locales/ui/button/en.ts",
+      "en:locales/index.ts",
+    ]);
+    const { io, stderr } = makeIo(uiFiles);
+    expect(
+      await runCli(["migrate", "--from", "json", "--layout", "sideways", "--dry-run"], io),
+    ).toBe(2);
+    expect(stderr.join("\n")).toContain("--layout");
+  });
+
   it("fails before writing anything when two inputs map to one output", async () => {
     const sources = createMemorySourceProvider({
       "a/en.json": JSON.stringify({ x: "1" }),

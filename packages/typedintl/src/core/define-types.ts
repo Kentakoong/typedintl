@@ -2,6 +2,7 @@ import type { ErrorBinding, ErrorClient, ErrorClientIntl } from "../errors/clien
 import type { CheckErrorCatalog } from "../errors/messages.js";
 import type { ErrorRegistry } from "../errors/registry/types.js";
 import type { ParseICUParams } from "../syntax/icu/types.js";
+import type { ResolvedSource, SourceSetup } from "./glob.js";
 import type { LoadErrorHandler } from "./persist.js";
 import type {
   CatalogLoader,
@@ -34,12 +35,14 @@ export interface I18nConfig {
    */
   readonly syntax?: SyntaxName | undefined;
   /**
-   * Where catalogs live: a `{locale}/{namespace}` pattern such as
-   * `"src/i18n/locales/{locale}/{namespace}.ts"`, globs, or a per-locale glob map. `glob()` reads
-   * the pattern form to split module paths into locale and namespace.
+   * Where catalogs live: a pattern such as `"src/i18n/locales/{locale}/{namespace}.ts"` (or
+   * namespace first, `"locales/{namespace}/{locale}.ts"`, where the folder path is the namespace),
+   * a list of patterns with mounts, globs, or a per-locale glob map. `glob()` and
+   * `catalogFromGlob()` read the pattern forms to split module paths into locale and namespace.
    */
   readonly catalogs?:
     | string
+    | readonly CatalogMount[]
     | readonly string[]
     | Readonly<Record<string, string | readonly string[]>>
     | undefined;
@@ -83,16 +86,29 @@ export type DefaultLocaleOf<TSource> = TSource extends {
 type SyntaxIdOf<TSyntax> =
   TSyntax extends SyntaxAdapter<infer TId> ? TId : TSyntax extends SyntaxName ? TSyntax : "simple";
 
+/**
+ * A catalog pattern whose namespaces go under `mount`: e.g. a shared package's
+ * `{ pattern: "../../packages/ui/locales/{namespace}/{locale}.ts", mount: "components.ui" }`.
+ */
+export interface CatalogMount {
+  /** `{locale}/{namespace}` or `{namespace}/{locale}` pattern (see `CatalogPattern`). */
+  readonly pattern: string;
+  /** Dotted prefix for every namespace the pattern matches. @default "" */
+  readonly mount?: string | undefined;
+}
+
 /** Bundler glob result wrapped by `glob()`; `defineI18n` splits it into locales and namespaces. */
 export interface GlobSource {
   /** Brand checked by `defineI18n`. */
   readonly kind: "typedintl/glob";
   /** `import.meta.glob(...)` result: module path → module (eager) or `() => Promise<module>`. */
   readonly modules: Readonly<Record<string, unknown>>;
-  /** Pattern overriding `config.catalogs`. */
-  readonly pattern?: string | undefined;
+  /** Pattern(s) overriding `config.catalogs`. */
+  readonly pattern?: string | readonly (string | CatalogMount)[] | undefined;
   /** Lazy namespaces overriding `config.lazy`. */
   readonly lazy?: readonly string[] | undefined;
+  /** Splits `modules` into locales and namespaces (set by `glob()`). */
+  readonly resolve: (source: GlobSource, setup: SourceSetup) => ResolvedSource;
 }
 
 /** Dynamic import of one whole locale catalog, e.g. `() => import("./locales/de")`. */

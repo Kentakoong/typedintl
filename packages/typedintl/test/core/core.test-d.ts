@@ -391,6 +391,28 @@ describe("path depth limit", () => {
     // oxlint-disable-next-line typescript/no-unsafe-return -- the selected path is intentionally an error type
     intl.t(($) => $.x.b.c.d.e.f.g.h.i);
   });
+
+  it("types a scope deep in the catalog, as folder-path namespaces produce", () => {
+    const catalog = {
+      pages: {
+        courses: {
+          "[courseId]": {
+            learn: {
+              components: {
+                content: { quiz: { title: "Quiz", score: "{score} of {total}" } },
+              },
+            },
+          },
+        },
+      },
+    } as const;
+    const intl = createIntl({ defaultLocale: "en", locales: { en: catalog } });
+    const t = intl.t.scope("pages.courses.[courseId].learn.components.content.quiz");
+    expectTypeOf(t("title")).toEqualTypeOf<LocalizedString>();
+    t("score", { score: 1, total: 2 });
+    // @ts-expect-error unknown key in the scope
+    t("nope");
+  });
 });
 
 describe("IntlInstance members", () => {
