@@ -7,7 +7,7 @@
  */
 import { isFn, isObj, own, primitiveStr, str } from "@typedintl/shared";
 import { keyOf } from "../core/helpers.js";
-import type { TranslationFn } from "../core/types.js";
+import type { LookupPath, ScopePaths, TranslationFn } from "../core/types.js";
 
 /** Options for {@link createTranslationMock}. */
 export interface TranslationMockOptions {
@@ -254,4 +254,88 @@ export function translateByKey(
   values?: TranslationMockValues,
 ): unknown {
   return Reflect.apply(t, undefined, values === undefined ? [key] : [key, values]);
+}
+
+/**
+ * A mock of an app's bound `useTranslations` hook (`createReactIntl(intl).useTranslations`, or
+ * `defineI18n`'s), with each of its overloads: no argument, a namespace, a namespace-loading
+ * promise, or both. Pass `ReactNode` as `TRich` to match a React app's hook.
+ */
+export interface TranslationsHookMock<
+  TCatalog,
+  TSyntaxId extends string = "simple",
+  TRich = never,
+> {
+  (): TranslationFn<TCatalog, TSyntaxId, TRich>;
+  <TScope extends ScopePaths<TCatalog>>(
+    namespace: TScope,
+  ): TranslationFn<LookupPath<TCatalog, TScope>, TSyntaxId, TRich>;
+  (promise: Promise<unknown>): TranslationFn<TCatalog, TSyntaxId, TRich>;
+  <TScope extends ScopePaths<TCatalog>>(
+    namespace: TScope,
+    promise: Promise<unknown>,
+  ): TranslationFn<LookupPath<TCatalog, TScope>, TSyntaxId, TRich>;
+}
+
+/**
+ * A stand-in for an app's bound `useTranslations` hook, typed by its catalog: a
+ * `vi.mock(import("./i18n"), …)` factory that returns it is checked against the real hook, and so
+ * is every call a test makes. A call echoes keys relative to the hook's namespace, as
+ * {@link createTranslationMock} with that `namespace` does. Each namespace gets one mock for the
+ * life of the hook, so `t` keeps its identity between renders as the real hook's does.
+ *
+ * @param options - Fixture `messages` (keyed by path relative to each call's namespace) and how
+ *   values are written; a `namespace` here is ignored, since each call names its own.
+ * @returns The mocked hook.
+ * @example
+ * ```ts
+ * vi.mock(import("@/i18n/adapter"), async (importOriginal) => ({
+ *   ...(await importOriginal()),
+ *   useTranslations: createUseTranslationsMock<Catalog, "icu", ReactNode>({ values: "echo" }),
+ * }));
+ * ```
+ */
+export function createUseTranslationsMock<
+  TCatalog,
+  TSyntaxId extends string = "simple",
+  TRich = never,
+>(options: TranslationMockOptions = {}): TranslationsHookMock<TCatalog, TSyntaxId, TRich> {
+  const byNamespace = new Map<string, TranslationMock>();
+  const hook = (scope?: unknown): TranslationMock => {
+    const namespace = typeof scope === "string" ? scope : "";
+    const cached = byNamespace.get(namespace);
+    if (cached !== undefined) return cached;
+    const mock = createTranslationMock({ ...options, namespace });
+    byNamespace.set(namespace, mock);
+    return mock;
+  };
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- One runtime hook answers every overload: each returns the mock of its namespace, which implements every member of TranslationFn
+  return hook as unknown as TranslationsHookMock<TCatalog, TSyntaxId, TRich>;
+}
+
+/**
+ * A stand-in for an app's bound `useLocale` hook: the `[locale, setLocale]` tuple, typed by the
+ * app's locales. `setLocale` resolves at once and calls `onChange` when given.
+ *
+ * @param locale - The locale the hook answers.
+ * @param onChange - Called with each locale the component asks for.
+ * @returns The mocked hook.
+ * @example
+ * ```ts
+ * vi.mock(import("@/i18n/adapter"), async (importOriginal) => ({
+ *   ...(await importOriginal()),
+ *   useLocale: createUseLocaleMock<Locale>("en"),
+ * }));
+ * ```
+ */
+export function createUseLocaleMock<TLocale extends string>(
+  locale: NoInfer<TLocale>,
+  onChange?: (locale: TLocale) => void,
+): () => readonly [TLocale, (locale: TLocale) => Promise<void>] {
+  const setLocale = (next: TLocale): Promise<void> => {
+    onChange?.(next);
+    return Promise.resolve();
+  };
+  const tuple = [locale, setLocale] as const;
+  return () => tuple;
 }

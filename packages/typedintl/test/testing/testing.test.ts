@@ -4,6 +4,8 @@ import { icuSyntax } from "../../src/syntax/icu/index.js";
 import {
   createTranslationMock,
   createTypedTranslationMock,
+  createUseLocaleMock,
+  createUseTranslationsMock,
   resolveTranslationMockPath,
   translateByKey,
 } from "../../src/testing/index.js";
@@ -129,5 +131,35 @@ describe("createTypedTranslationMock", () => {
     const t = createTypedTranslationMock<typeof catalog>({ values: "echo" });
 
     expect(t.scope("home")("title")).toBe("home.title");
+  });
+});
+
+describe("createUseTranslationsMock", () => {
+  const catalog = { pages: { home: { title: "Home", greeting: "Hello {name}" } } } as const;
+
+  it("echoes keys relative to each call's namespace, one mock per namespace", () => {
+    const useTranslations = createUseTranslationsMock<typeof catalog>({ values: "echo" });
+    const t = useTranslations("pages.home");
+
+    expect(t("title")).toBe("title");
+    expect(t("greeting", { name: "Ada" })).toBe("greeting(name=Ada)");
+    expect(useTranslations("pages.home")).toBe(t);
+    expect(useTranslations()("pages.home.title")).toBe("pages.home.title");
+    expect(useTranslations("pages.home", Promise.resolve())).toBe(t);
+  });
+});
+
+describe("createUseLocaleMock", () => {
+  it("answers its locale, and reports each locale a component asks for", async () => {
+    const asked: string[] = [];
+    const useLocale = createUseLocaleMock<"en" | "th">("en", (locale) => {
+      asked.push(locale);
+    });
+    const [locale, setLocale] = useLocale();
+
+    expect(locale).toBe("en");
+    expect(useLocale()).toBe(useLocale());
+    await setLocale("th");
+    expect(asked).toEqual(["th"]);
   });
 });

@@ -1,6 +1,13 @@
+import type { ReactNode } from "react";
 import { describe, expectTypeOf, it } from "vitest";
 import type { LocalizedString, TranslationFn } from "../../src/core/index.js";
-import { createTranslationMock, createTypedTranslationMock } from "../../src/testing/index.js";
+import type { ReactIntl } from "../../src/providers/react/index.js";
+import {
+  createTranslationMock,
+  createTypedTranslationMock,
+  createUseLocaleMock,
+  createUseTranslationsMock,
+} from "../../src/testing/index.js";
 
 describe("createTranslationMock types", () => {
   const t = createTranslationMock({ namespace: "pages.home" });
@@ -36,5 +43,34 @@ describe("createTypedTranslationMock types", () => {
     t("greeting");
     // @ts-expect-error A param the message does not take.
     t("greeting", { nam: "Ada" });
+  });
+});
+
+describe("hook mock types", () => {
+  const catalog = { pages: { home: { title: "Home", greeting: "Hello {name}" } } } as const;
+  type App = ReactIntl<typeof catalog, "en" | "th">;
+
+  it("stand where the bound hooks go", () => {
+    const useTranslations: App["useTranslations"] = createUseTranslationsMock<
+      typeof catalog,
+      "simple",
+      ReactNode
+    >();
+    const useLocale: App["useLocale"] = createUseLocaleMock<"en" | "th">("en");
+    expectTypeOf(useLocale()[0]).toEqualTypeOf<"en" | "th">();
+    expectTypeOf(useTranslations).toBeFunction();
+  });
+
+  it("refuses what the bound hooks refuse", () => {
+    const useTranslations = createUseTranslationsMock<typeof catalog>();
+    const t = useTranslations("pages.home");
+    // @ts-expect-error A namespace the catalog lacks.
+    useTranslations("pages.about");
+    // @ts-expect-error A key outside the namespace.
+    t("subtitle");
+    // @ts-expect-error A message with a param called without it.
+    t("greeting");
+    // @ts-expect-error A locale the app lacks.
+    createUseLocaleMock<"en" | "th">("xx");
   });
 });
