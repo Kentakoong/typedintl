@@ -23,7 +23,7 @@ export interface CliIo {
 const HELP_TEXT = `typedintl v${TYPEDINTL_CLI_VERSION}
 
 Usage:
-  typedintl check [--workspace] [options]
+  typedintl check [--workspace] [--strict] [options]
   typedintl compile [--out <file>] [--check] [options]
   typedintl migrate --from <i18next|next-intl|json> (--out <dir> | --in-place | --dry-run) [options]
   typedintl export --format <json|po|xliff> --in <file> [--source <file>] [--locale <loc>] [--out <file>]
@@ -41,7 +41,7 @@ Global options:
                          workspace (or project) root (the CLI imports and runs those modules)
 `;
 
-const CHECK_HELP = `Usage: typedintl check [--workspace] [options]
+const CHECK_HELP = `Usage: typedintl check [--workspace] [--strict] [options]
 
 Validate catalogs and source code (missing/unused keys, ICU syntax, parity, hardcoded text).
 
@@ -54,6 +54,8 @@ Options:
       --cwd <dir>           Project root (default: current directory)
       --default-locale <l>  Override the default locale from config
       --fail-on-warnings    Exit 1 when warnings are reported
+      --strict              Report dynamic-key, hardcoded-text, hardcoded-zod-message and
+                            translator-escape as errors (config "rules" entries still win)
       --no-workers          Scan files on the main thread
       --allow-empty         Do not fail when no source files match the include patterns
       --verbose             Print debug lines (worker pool, fallbacks) to stderr
@@ -373,6 +375,7 @@ async function runCheck(ctx: CommandContext): Promise<number> {
         "render-errors": { type: "boolean", default: false },
         "path-prefix": { type: "string" },
         workspace: { type: "boolean", short: "w", default: false },
+        strict: { type: "boolean", default: false },
       },
       allowPositionals: true,
     }),
@@ -418,6 +421,7 @@ interface CheckOverrides {
   readonly "fail-on-warnings"?: boolean | undefined;
   readonly "no-workers"?: boolean | undefined;
   readonly "allow-empty"?: boolean | undefined;
+  readonly strict?: boolean | undefined;
   readonly config?: string | undefined;
 }
 
@@ -435,6 +439,7 @@ function applyOverrides(loaded: CliConfig, values: CheckOverrides): CliConfigInp
     ...(values["default-locale"] === undefined ? {} : { defaultLocale: values["default-locale"] }),
     ...(values["fail-on-warnings"] === true ? { failOnWarnings: true } : {}),
     ...(values["no-workers"] === true ? { workers: false } : {}),
+    ...(values.strict === true ? { strict: true } : {}),
     ...(values["allow-empty"] === true ? { rules: { ...loaded.rules, "no-files": "off" } } : {}),
   };
 }

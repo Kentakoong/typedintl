@@ -72,6 +72,7 @@ const configShape = {
   duplicateSeverity: zod.prefault(RuleSeveritySchema, "warning"),
   duplicateMinLength: zod.prefault(zod.number(), 4),
   hardcodedSeverity: zod.prefault(RuleSeveritySchema, "warning"),
+  strict: zod.prefault(zod.boolean(), false),
   failOnWarnings: zod.prefault(zod.boolean(), false),
   workers: zod.prefault(zod.union([zod.boolean(), zod.number()]), true),
   compileOut: zod.prefault(zod.string(), "src/i18n/icu.compiled.ts"),
@@ -195,7 +196,18 @@ function toSafeResult(
     : { success: false, error: result.error };
 }
 
-/** Resolve the effective severity for a rule after applying config overrides. */
+/** Rules the `strict` preset turns into errors. */
+export const STRICT_RULES: ReadonlySet<CheckRuleId> = new Set([
+  "dynamic-key",
+  "hardcoded-text",
+  "hardcoded-zod-message",
+  "translator-escape",
+]);
+
+/**
+ * Resolve the effective severity for a rule: a `rules` entry, else `error` under `strict` for
+ * {@link STRICT_RULES}, else the `duplicateSeverity` / `hardcodedSeverity` knob, else the default.
+ */
 export function getRuleSeverity(
   config: CliConfig,
   rule: CheckRuleId,
@@ -203,8 +215,10 @@ export function getRuleSeverity(
 ): RuleSeverity {
   const override = config.rules?.[rule];
   if (override !== undefined) return override;
+  if (config.strict && STRICT_RULES.has(rule)) return "error";
   if (rule === "duplicate-value") return config.duplicateSeverity;
-  if (rule === "hardcoded-text") return config.hardcodedSeverity;
+  if (rule === "hardcoded-text" || rule === "hardcoded-zod-message")
+    return config.hardcodedSeverity;
   return defaultSeverity;
 }
 

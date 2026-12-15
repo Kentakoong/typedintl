@@ -59,6 +59,18 @@ export interface HardcodedTextFinding {
   readonly column: number;
 }
 
+/** A translator from `useTranslations` / `getTranslations` passed on as a value. */
+export interface TranslatorEscapeFinding {
+  /** The translator's local name. */
+  readonly name: string;
+  /** File containing the reference. */
+  readonly file: string;
+  /** 1-based line of the reference. */
+  readonly line: number;
+  /** 1-based column of the reference. */
+  readonly column: number;
+}
+
 /** A translation call whose key (or translator namespace) cannot be resolved statically. */
 export interface DynamicKeyFinding {
   /** What is dynamic: the key argument, or the namespace of the translator. */
@@ -97,6 +109,10 @@ export interface FileScanResult {
   readonly dynamicKeys: readonly DynamicKeyFinding[];
   /** Inline UI text that should probably be translated. */
   readonly hardcodedTexts: readonly HardcodedTextFinding[];
+  /** Literal validation messages passed to zod (`.min(1, "Required")`). */
+  readonly zodMessages: readonly HardcodedTextFinding[];
+  /** Translators passed on as values (arguments, props, return values, object or array items). */
+  readonly translatorEscapes: readonly TranslatorEscapeFinding[];
   /** Syntax errors; when present, references in the file may be missing. */
   readonly parseErrors: readonly SourceParseError[];
 }
@@ -130,6 +146,8 @@ const DEFAULT_IGNORE_COMPONENTS = new Set(["Code", "Pre", "Icon", "Svg"]);
 /** `useTranslations(namespace?)` / `getTranslations(namespace | { locale, namespace })`. */
 const TRANSLATION_HOOKS = new Set(["useTranslations", "getTranslations"]);
 const MESSAGES_OF = "messagesOf";
+/** A file that may build zod schemas: it names zod, uses a `z.` namespace, or adds issues. */
+const ZOD_HINT_RE = /zod|\bz\.|addIssue/u;
 
 const TEST_FILE_RE = /\.(test|spec)\.[^/]+$/iu;
 const TESTS_DIR_RE = /(^|\/)__tests__(\/|$)/iu;
@@ -642,10 +660,16 @@ interface ScanState {
   readonly dynamicPrefixes: Set<string>;
   readonly dynamicKeys: DynamicKeyFinding[];
   readonly hardcodedTexts: HardcodedTextFinding[];
+  readonly zodMessages: HardcodedTextFinding[];
+  readonly translatorEscapes: TranslatorEscapeFinding[];
+  /** Names ever bound to a translator in this file: the cheap test before a scope lookup. */
+  readonly translatorNames: Set<string>;
   readonly scopes: Map<string, Binding>[];
   readonly translationFunctions: ReadonlySet<string>;
   /** The file mentions `messagesOf`: only then are member reads checked for views. */
   readonly usesMessagesOf: boolean;
+  /** The file may build zod schemas (and is not a test): only then are calls checked for messages. */
+  readonly usesZod: boolean;
   ignoredComponentDepth: number;
 }
 
@@ -968,6 +992,166 @@ function scanUiSink(state: ScanState, node: Node, parentType: string | undefined
   }
 }
 
+/**
+ * Zod methods whose last argument is a validation message (`.min(1, "Too short")`, or
+ * `{ message }` / `{ error }`). Value-taking methods (`default`, `catch`, `transform`) and string
+ * methods that share zod's names (`includes`, `startsWith`) are left out.
+ */
+const ZOD_MESSAGE_METHODS: ReadonlySet<string> = new Set([
+  "min",
+  "max",
+  "length",
+  "nonempty",
+  "gt",
+  "gte",
+  "lt",
+  "lte",
+  "int",
+  "positive",
+  "negative",
+  "nonnegative",
+  "nonpositive",
+  "multipleOf",
+  "finite",
+  "email",
+  "url",
+  "uuid",
+  "cuid",
+  "cuid2",
+  "ulid",
+  "regex",
+  "datetime",
+  "date",
+  "time",
+  "ip",
+  "refine",
+  "nonoptional",
+]);
+/** Object properties that hold a zod message. */
+const ZOD_MESSAGE_PROPS: ReadonlySet<string> = new Set([
+  "message",
+  "error",
+  "required_error",
+  "invalid_type_error",
+]);
+/** A catalog key or error code (`errors.required`, `too_short`): translated by an error map. */
+const MESSAGE_KEY_RE = /^[a-z0-9_-]+(?:\.[\w-]+)*$/u;
+/** Two words, a capital first letter, or letters outside ASCII: text a person reads. */
+const MESSAGE_TEXT_RE = /\p{L}\s+\p{L}|^\p{Lu}|[^\p{ASCII}\P{L}]/u;
+
+/** Report `node` when it is a string literal (or plain template) that reads as a message. */
+function pushZodLiteral(state: ScanState, node: Node): void {
+  let text: string;
+  if (node.type === "Literal" && typeof node.value === "string") text = node.value;
+  else if (node.type === "TemplateLiteral" && node.expressions.length === 0 && node.quasis[0]) {
+    text = quasiText(node.quasis[0]);
+  } else return;
+  const trimmed = text.trim();
+  if (MESSAGE_KEY_RE.test(trimmed) || !MESSAGE_TEXT_RE.test(trimmed)) return;
+  if (state.allowedSet.has(trimmed)) return;
+  const loc = offsetToLineCol(state.starts, node.start);
+  if (state.ignoreLines.has(loc.line)) return;
+  state.zodMessages.push({ text: trimmed, file: state.file, line: loc.line, column: loc.column });
+}
+
+/** `arg` itself when `withString` and it is a literal, else its `message` / `error` properties. */
+function pushZodMessages(state: ScanState, arg: Argument | undefined, withString: boolean): void {
+  if (!arg) return;
+  if (arg.type === "ObjectExpression") {
+    for (const prop of arg.properties) {
+      if (prop.type !== "Property" || prop.computed) continue;
+      const name = propertyName(prop);
+      if (name !== undefined && ZOD_MESSAGE_PROPS.has(name)) pushZodLiteral(state, prop.value);
+    }
+  } else if (withString) {
+    pushZodLiteral(state, arg);
+  }
+}
+
+/** `.min(1, "Required")`, `.refine(fn, { message: "…" })`, `ctx.addIssue({ message: "…" })`, `z.string({ error: "…" })`. */
+function recordZodMessage(state: ScanState, call: CallExpression): void {
+  const callee = call.callee;
+  if (callee.type !== "MemberExpression" || callee.computed) return;
+  if (callee.property.type !== "Identifier") return;
+  const method = callee.property.name;
+  if (method === "addIssue") pushZodMessages(state, call.arguments[0], false);
+  else if (ZOD_MESSAGE_METHODS.has(method)) pushZodMessages(state, call.arguments.at(-1), true);
+  else if (callee.object.type === "Identifier" && callee.object.name === "z") {
+    for (const arg of call.arguments) pushZodMessages(state, arg, false);
+  }
+}
+
+/** React hooks whose last argument is a dependency array: a translator listed there is fine. */
+const DEPENDENCY_HOOKS: ReadonlySet<string> = new Set([
+  "useEffect",
+  "useLayoutEffect",
+  "useInsertionEffect",
+  "useMemo",
+  "useCallback",
+  "useImperativeHandle",
+]);
+
+/** The called name: `f` in `f()`, `b` in `a.b()`. */
+function calledName(callee: Expression): string | undefined {
+  if (callee.type === "Identifier") return callee.name;
+  if (callee.type === "MemberExpression" && callee.property.type === "Identifier") {
+    return callee.property.name;
+  }
+  return undefined;
+}
+
+function isDependencyArray(array: Node, call: Node | undefined): boolean {
+  if (call?.type !== "CallExpression" || call.arguments.at(-1) !== array) return false;
+  const name = calledName(unwrapExpr(call.callee));
+  return name !== undefined && DEPENDENCY_HOOKS.has(name);
+}
+
+/** Parents that always hand a child expression on as a value. */
+const VALUE_SINKS: ReadonlySet<string> = new Set([
+  "JSXExpressionContainer",
+  "ReturnStatement",
+  "SpreadElement",
+  "ExportDefaultDeclaration",
+  "YieldExpression",
+]);
+
+/** `node` hands the translator on as a value (an argument, prop, return value or item). */
+function escapesAsValue(node: Node, parent: Node, grandparent: Node | undefined): boolean {
+  if (VALUE_SINKS.has(parent.type)) return true;
+  if (parent.type === "CallExpression" || parent.type === "NewExpression") {
+    return parent.callee !== node;
+  }
+  if (parent.type === "ArrowFunctionExpression") return parent.body === node;
+  if (parent.type === "AssignmentExpression") return parent.right === node;
+  if (parent.type === "ConditionalExpression") return parent.test !== node;
+  // A shorthand `{ t }` has separate key and value nodes: report the value only.
+  if (parent.type === "Property") {
+    return parent.value === node && grandparent?.type === "ObjectExpression";
+  }
+  if (parent.type === "ArrayExpression") return !isDependencyArray(parent, grandparent);
+  return false;
+}
+
+/** A translator binding used as a value: calls made through it elsewhere are not checked. */
+function recordTranslatorEscape(
+  state: ScanState,
+  node: Extract<Node, { type: "Identifier" }>,
+  parent: Node | undefined,
+  grandparent: Node | undefined,
+): void {
+  if (!parent || !escapesAsValue(node, parent, grandparent)) return;
+  const kind = lookupBinding(state, node.name)?.kind;
+  if (kind !== "translator" && kind !== "opaque") return;
+  const loc = offsetToLineCol(state.starts, node.start);
+  if (state.ignoreLines.has(loc.line)) return;
+  state.translatorEscapes.push({
+    name: node.name,
+    file: state.file,
+    line: loc.line,
+    column: loc.column,
+  });
+}
+
 /** `const { t } = intl` / `const { t: translate } = useTranslation()`. */
 function bindDestructuredTranslators(
   state: ScanState,
@@ -978,7 +1162,10 @@ function bindDestructuredTranslators(
     const name = prop.key.name;
     if (name !== "t" && !state.translationFunctions.has(name)) continue;
     const target = prop.value.type === "AssignmentPattern" ? prop.value.left : prop.value;
-    if (target.type === "Identifier") state.scopes.at(-1)?.set(target.name, ROOT_TRANSLATOR);
+    if (target.type === "Identifier") {
+      state.scopes.at(-1)?.set(target.name, ROOT_TRANSLATOR);
+      state.translatorNames.add(target.name);
+    }
   }
 }
 
@@ -999,16 +1186,29 @@ function bindDeclarator(
     const isConst = parent?.type === "VariableDeclaration" && parent.kind === "const";
     const binding = bindingOfInit(node.init, state, isConst);
     if (binding !== undefined) state.scopes.at(-1)?.set(node.id.name, binding);
+    if (binding?.kind === "translator" || binding?.kind === "opaque") {
+      state.translatorNames.add(node.id.name);
+    }
   } else if (node.id.type === "ObjectPattern") {
     bindDestructuredTranslators(state, node.id);
   }
 }
 
-function inspectNode(state: ScanState, node: Node, parent: Node | undefined): void {
+function inspectNode(
+  state: ScanState,
+  node: Node,
+  parent: Node | undefined,
+  grandparent: Node | undefined,
+): void {
   if (node.type === "VariableDeclarator") {
     bindDeclarator(state, node, parent);
   } else if (node.type === "CallExpression") {
     recordKeyCall(state, node);
+    if (state.usesZod) recordZodMessage(state, node);
+  } else if (node.type === "Identifier") {
+    if (state.translatorNames.has(node.name) && !state.skipUiSinks) {
+      recordTranslatorEscape(state, node, parent, grandparent);
+    }
   } else if (node.type === "JSXOpeningElement") {
     recordTElement(state, node);
   } else if (node.type === "MemberExpression") {
@@ -1058,22 +1258,27 @@ function childKeysOf(type: string): readonly string[] {
   return keys;
 }
 
-function visitChildren(state: ScanState, node: Node): void {
+function visitChildren(state: ScanState, node: Node, parent: Node | undefined): void {
   for (const key of childKeysOf(node.type)) {
     // Direct property reads: copying every node into a Map dominated scan time.
     const child: unknown = Reflect.get(node, key);
     if (child == null) continue;
     if (isArr(child)) {
       for (const item of child) {
-        if (isAstNode(item)) visit(state, item, node);
+        if (isAstNode(item)) visit(state, item, node, parent);
       }
     } else if (isAstNode(child)) {
-      visit(state, child, node);
+      visit(state, child, node, parent);
     }
   }
 }
 
-function visit(state: ScanState, node: Node | null | undefined, parent?: Node): void {
+function visit(
+  state: ScanState,
+  node: Node | null | undefined,
+  parent?: Node,
+  grandparent?: Node,
+): void {
   if (!node || typeof node !== "object") return;
 
   const isBlockScope = isBlockScopeNode(node);
@@ -1084,8 +1289,8 @@ function visit(state: ScanState, node: Node | null | undefined, parent?: Node): 
     state.ignoreComponents.has(getJSXElementBaseName(node.openingElement.name));
   if (enteredIgnoredComponent) state.ignoredComponentDepth++;
 
-  inspectNode(state, node, parent);
-  visitChildren(state, node);
+  inspectNode(state, node, parent, grandparent);
+  visitChildren(state, node, parent);
 
   if (enteredIgnoredComponent) state.ignoredComponentDepth--;
   if (isBlockScope) state.scopes.pop();
@@ -1129,9 +1334,13 @@ export function scanSourceFile(
     dynamicPrefixes: new Set(),
     dynamicKeys: [],
     hardcodedTexts: [],
+    zodMessages: [],
+    translatorEscapes: [],
+    translatorNames: new Set(),
     scopes: [new Map<string, Binding>()],
     translationFunctions: new Set(options.translationFunctions ?? []),
     usesMessagesOf: sourceText.includes(MESSAGES_OF),
+    usesZod: !isTestFile(file) && ZOD_HINT_RE.test(sourceText),
     ignoredComponentDepth: 0,
   };
 
@@ -1143,6 +1352,8 @@ export function scanSourceFile(
     dynamicPrefixes: Array.from(state.dynamicPrefixes),
     dynamicKeys: state.dynamicKeys,
     hardcodedTexts: state.hardcodedTexts,
+    zodMessages: state.zodMessages,
+    translatorEscapes: state.translatorEscapes,
     parseErrors: parseErrorsOf(file, parsed.errors, starts),
   };
 }

@@ -18,6 +18,8 @@ export type CheckRuleId =
   | "plural-completeness"
   | "duplicate-value"
   | "hardcoded-text"
+  | "hardcoded-zod-message"
+  | "translator-escape"
   | "missing-param"
   | "unknown-param"
   | "invalid-catalog"
@@ -61,8 +63,13 @@ export interface TypedintlConfig extends I18nConfig {
   readonly duplicateSeverity?: RuleSeverity | undefined;
   /** Minimum length for `duplicate-value`. */
   readonly duplicateMinLength?: number | undefined;
-  /** Severity of `hardcoded-text`. */
+  /** Severity of `hardcoded-text` and `hardcoded-zod-message`. */
   readonly hardcodedSeverity?: RuleSeverity | undefined;
+  /**
+   * Strict preset: `dynamic-key`, `hardcoded-text`, `hardcoded-zod-message` and
+   * `translator-escape` become errors (`rules` entries still win). Also `typedintl check --strict`.
+   */
+  readonly strict?: boolean | undefined;
   /** Exit non-zero on warnings. */
   readonly failOnWarnings?: boolean | undefined;
   /** Worker threads for scanning: `true` (auto), `false` or a count. */

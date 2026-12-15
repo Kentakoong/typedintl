@@ -1,0 +1,179 @@
+import { describe, expect, it } from "vitest";
+import { checkProject } from "../../src/check/checker.js";
+import { scanSourceFile } from "../../src/check/scanner.js";
+import { runCli } from "../../src/cli.js";
+import { createMemorySourceProvider } from "../../src/project/source-provider.js";
+import type { CheckRuleId, Diagnostic } from "../../src/types.js";
+
+const zodTexts = (source: string, file = "src/schema.ts"): string[] =>
+  scanSourceFile(file, source).zodMessages.map((finding) => finding.text);
+
+const escapes = (source: string, file = "src/page.tsx"): string[] =>
+  scanSourceFile(file, source).translatorEscapes.map(
+    (finding) => `${finding.name}@${finding.line}:${finding.column}`,
+  );
+
+describe("hardcoded-zod-message (scanner)", () => {
+  it("finds literal messages in zod's message slots", () => {
+    const source = [
+      'const a = z.string().min(1, "Required");',
+      'const b = z.string().max(10, { message: "Too long for a title" });',
+      'const c = z.string().refine((v) => v !== "x", { error: "Pick another value" });',
+      'const d = z.object({}).superRefine((v, ctx) => ctx.addIssue({ code: "custom", message: "Dates overlap" }));',
+      'const e = z.string({ error: "Name is required" });',
+      "const f = z.email(`Enter an email address`);",
+      'const g = z.string().regex(/^\\d+$/, "กรุณากรอกตัวเลข");',
+    ].join("\n");
+    expect(zodTexts(source)).toEqual([
+      "Required",
+      "Too long for a title",
+      "Pick another value",
+      "Dates overlap",
+      "Name is required",
+      "Enter an email address",
+      "กรุณากรอกตัวเลข",
+    ]);
+  });
+
+  it("leaves keys, codes, values, msg() and string methods alone", () => {
+    const source = [
+      'const a = z.string().min(1, "errors.required");',
+      'const b = z.string().min(1, { message: "too_short" });',
+      'const c = z.string().min(1, { message: msg("errors.required") });',
+      'const d = z.string().default("Untitled course");',
+      'const e = title.includes("hello world");',
+      'const f = z.literal("Draft version");',
+      "// typedintl-ignore-next-line",
+      'const g = z.string().min(1, "Required");',
+    ].join("\n");
+    expect(zodTexts(source)).toEqual([]);
+  });
+
+  it("skips test files", () => {
+    expect(zodTexts('z.string().min(1, "Required");', "src/schema.test.ts")).toEqual([]);
+  });
+});
+
+describe("translator-escape (scanner)", () => {
+  it("reports a translator passed on as a value", () => {
+    const source = [
+      'const t = useTranslations("auth");',
+      "format(t);",
+      "const el = <Field t={t} />;",
+      "const box = { t, other: t };",
+      "const list = [t];",
+      "const pick = ok ? t : fallback;",
+      "const get = () => t;",
+      "function f() { return t; }",
+    ].join("\n");
+    expect(escapes(source)).toEqual([
+      "t@2:8",
+      "t@3:22",
+      "t@4:15",
+      "t@4:25",
+      "t@5:15",
+      "t@6:19",
+      "t@7:19",
+      "t@8:23",
+    ]);
+  });
+
+  it("allows calls, members, aliases and React dependency arrays", () => {
+    const source = [
+      'const t = useTranslations("auth");',
+      "const { t: tr } = useTranslation();",
+      't("title"); t.rich("terms", {}); t.scope("form")("label"); tr("x");',
+      "const alias = t;",
+      'const label = useMemo(() => t("title"), [t]);',
+      "useEffect(() => {}, [locale, tr]);",
+      "// typedintl-ignore-next-line",
+      "format(t);",
+      // A plain `t` with no translator binding is not tracked.
+      "helper(other);",
+    ].join("\n");
+    expect(escapes(source)).toEqual([]);
+  });
+
+  it("reports aliases and destructured translators too", () => {
+    const source = ["const { t } = useTranslation();", "const alias = t;", "send(alias);"].join(
+      "\n",
+    );
+    expect(escapes(source)).toEqual(["alias@3:6"]);
+  });
+});
+
+/** One project with a dynamic key, inline JSX text, a zod message and an escaped translator. */
+function project(config: Record<string, unknown>) {
+  return createMemorySourceProvider({
+    ".typedintlrc.json": JSON.stringify({ defaultLocale: "en", ...config }),
+    "locales/en.json": JSON.stringify({ title: "Title" }),
+    "src/page.tsx": [
+      "const t = useTranslations();",
+      't("title"); t(name);',
+      "export const el = <p>Hello there</p>;",
+      'export const schema = z.string().min(1, "Required");',
+      "render(t);",
+    ].join("\n"),
+  });
+}
+
+const severities = (diagnostics: readonly Diagnostic[]): Partial<Record<CheckRuleId, string>> =>
+  Object.fromEntries(
+    diagnostics
+      .filter((d) =>
+        ["dynamic-key", "hardcoded-text", "hardcoded-zod-message", "translator-escape"].includes(
+          d.rule,
+        ),
+      )
+      .map((d) => [d.rule, d.severity]),
+  );
+
+describe("strict preset", () => {
+  it("defaults: zod messages warn like hardcoded text, escapes are info", async () => {
+    const result = await checkProject(project({}), {});
+    expect(severities(result.diagnostics)).toEqual({
+      "dynamic-key": "info",
+      "hardcoded-text": "warning",
+      "hardcoded-zod-message": "warning",
+      "translator-escape": "info",
+    });
+  });
+
+  it("strict turns the four rules into errors; rules entries still win", async () => {
+    const strict = await checkProject(project({}), { strict: true });
+    expect(severities(strict.diagnostics)).toEqual({
+      "dynamic-key": "error",
+      "hardcoded-text": "error",
+      "hardcoded-zod-message": "error",
+      "translator-escape": "error",
+    });
+    const overridden = await checkProject(project({}), {
+      strict: true,
+      rules: { "translator-escape": "warning", "dynamic-key": "off" },
+    });
+    expect(severities(overridden.diagnostics)).toEqual({
+      "hardcoded-text": "error",
+      "hardcoded-zod-message": "error",
+      "translator-escape": "warning",
+    });
+  });
+
+  it("hardcodedSeverity off also silences zod messages", async () => {
+    const result = await checkProject(project({}), { hardcodedSeverity: "off" });
+    expect(Object.keys(severities(result.diagnostics)).toSorted()).toEqual([
+      "dynamic-key",
+      "translator-escape",
+    ]);
+  });
+
+  it("typedintl check --strict fails on what only warned before", async () => {
+    const io = (sources: ReturnType<typeof project>) => ({
+      stdout: () => undefined,
+      stderr: () => undefined,
+      createProvider: () => sources,
+    });
+    const lenient = project({ rules: { "unused-key": "off" } });
+    expect(await runCli(["check"], io(lenient))).toBe(0);
+    expect(await runCli(["check", "--strict"], io(lenient))).toBe(1);
+  });
+});
