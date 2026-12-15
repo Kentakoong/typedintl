@@ -626,4 +626,27 @@ describe("typedintl/forms formErrors and untranslated errors", () => {
     expect(formatError(issues, t, { namespace: "" }).length).toBeGreaterThan(0);
     expect(createFormErrorFormatter(t, hide)(error("name.required"))).toBe("Enter a name");
   });
+
+  it("renders a raw-encoded code through its render entry, before the translator", () => {
+    const tooLong = error.raw("name.tooLong", { maxBytes: 2048 });
+    const render = {
+      "name.tooLong": (params: Readonly<Record<string, unknown>>) =>
+        typeof params["maxBytes"] === "number"
+          ? t("name.tooLong", { max: params["maxBytes"] / 1024 })
+          : undefined,
+    };
+
+    expect(decodeError(tooLong)).toEqual({ code: "name.tooLong", params: { maxBytes: 2048 } });
+    expect(formatError(tooLong, t, { namespace: "", render })).toBe("Use at most 2 characters");
+    expect(formatError(error("name.required"), t, { namespace: "", render })).toBe("Enter a name");
+    expect(
+      formatError(error.raw("name.tooLong", {}), t, {
+        namespace: "",
+        render,
+        untranslated: "hide",
+      }),
+    ).toBe("");
+    // Only own entries render: a code named like an Object method is translated as usual.
+    expect(formatError("toString", t, { namespace: "", render, untranslated: "hide" })).toBe("");
+  });
 });

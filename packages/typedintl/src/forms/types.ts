@@ -163,6 +163,12 @@ export type FormTranslator =
   | ((key: never, params?: never) => unknown)
   | TranslationFn<never, string>;
 
+/**
+ * Renders one code's message from the params its error carries, for a message whose params the
+ * display derives (a duration from seconds, a size from bytes); `undefined` when it cannot.
+ */
+export type FormErrorRenderer = (params: Readonly<Record<string, unknown>>) => string | undefined;
+
 /** A bound error formatter, as `createFormErrorFormatter` returns it. */
 export type FormErrorFormatter = (error: unknown) => string;
 
@@ -195,6 +201,11 @@ export interface IssueMapOptions {
    * @default "show"
    */
   readonly untranslated?: "hide" | "show" | undefined;
+  /**
+   * Renderers by code, tried before the translator: a code here is rendered from its error's
+   * params (see `formErrors().raw`); `undefined` from a renderer counts as untranslated.
+   */
+  readonly render?: Readonly<Record<string, FormErrorRenderer>> | undefined;
 }
 
 /** Options for the Zod error maps. */

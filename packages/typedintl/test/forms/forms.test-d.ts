@@ -101,5 +101,9 @@ describe("typedintl/forms formErrors types", () => {
     expectTypeOf(scoped("taken", { email: "a@b.c" })).toEqualTypeOf<EncodedError>();
     // @ts-expect-error a key of another namespace
     scoped("validation.required");
+
+    expectTypeOf(error.raw("validation.too_small", { bytes: 3 })).toEqualTypeOf<EncodedError>();
+    // @ts-expect-error raw still checks the code against the catalog
+    error.raw("validation.nonexistent", { bytes: 3 });
   });
 });
