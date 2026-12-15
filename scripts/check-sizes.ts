@@ -25,6 +25,8 @@ const BUDGETS: readonly SizeBudget[] = [
     name: "typedintl (createIntl)",
     entry: "packages/typedintl/dist/core/index.js",
     exports: ["createIntl"],
+    // The test mock is its own subpath: it must never reach an app bundle.
+    forbidInputs: ["dist/testing/"],
     // Includes the `t.match` lookup that skips splitting the joined key (~85 B, 2x faster `t.match`).
     maxGzipBytes: 3500,
   },
@@ -98,6 +100,12 @@ const BUDGETS: readonly SizeBudget[] = [
     ],
   },
   {
+    // createTranslationMock + resolveTranslationMockPath (tests only).
+    name: "@typedintl/core/testing",
+    entry: "packages/typedintl/dist/testing/index.js",
+    maxGzipBytes: 1000,
+  },
+  {
     name: "@typedintl/core/syntax/i18next",
     entry: "packages/typedintl/dist/syntax/i18next/index.js",
     // Includes `selectPlural` with its memo.
@@ -124,6 +132,7 @@ const BUDGETS: readonly SizeBudget[] = [
     exports: ["defineI18n"],
     // Without `glob()`: its path matching is carried by the glob source, not by `defineI18n`.
     maxGzipBytes: 7000,
+    forbidInputs: ["dist/testing/"],
   },
   {
     name: "@typedintl/core/seo",
@@ -321,6 +330,12 @@ const README_ROWS: readonly ReadmeRow[] = [
     what: () =>
       "Error maps and helpers for Zod, Valibot, TanStack Form, React Hook Form, Conform (core helpers)",
     gzip: (size) => size("typedintl/forms (core helpers)"),
+  },
+  {
+    path: "@typedintl/core/testing",
+    what: () =>
+      "`createTranslationMock` for component tests: echoes keys or fixture messages, with `.rich`, `.has` and `.scope`",
+    gzip: (size) => size("@typedintl/core/testing"),
   },
   {
     path: "@typedintl/core/schema/*",

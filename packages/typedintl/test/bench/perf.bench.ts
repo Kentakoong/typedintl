@@ -84,6 +84,16 @@ describe("typedintl performance benchmarks", () => {
     }).run({ time: 150 });
   });
 
+  it("benchmarks the test translation mock", async ({ bench }) => {
+    const { createTranslationMock } = await import("../../src/testing/index.js");
+    const echo = createTranslationMock({ namespace: "pages.home" });
+    const fixtures = createTranslationMock({ messages: { hello: "Hello {name}, {count} new" } });
+    await bench("mock t() echo + fixture with params", () => {
+      echo("pages.home.hero.title");
+      fixtures("hello", { name: "Ada", count: 3 });
+    }).run({ time: 100 });
+  });
+
   it("benchmarks the scanner on a form component (translators + zod schema)", async ({ bench }) => {
     const { scanSourceFile } = await import("../../../cli/src/index.js");
     await bench("scanSourceFile form component", () => {
