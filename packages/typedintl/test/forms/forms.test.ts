@@ -679,3 +679,38 @@ describe("typedintl/forms formErrors and untranslated errors", () => {
     expect(formatBoth(encodeError({ code: "nowhere" }))).toBe("");
   });
 });
+
+describe("formErrors().rendered", () => {
+  const catalog = {
+    quiz: { timeLimit: { max: "Set a time limit of {duration} or less." } },
+  } as const;
+  const intl = createIntl({ defaultLocale: "en", locales: { en: catalog } });
+  const error = formErrors<typeof catalog>();
+  const tooLong = error.rendered("quiz.timeLimit.max", { maximum: "number" });
+  const formatter = createFormErrorFormatter(intl.t, {
+    namespace: "",
+    untranslated: "hide",
+    render: {
+      ...tooLong.render(({ maximum }) =>
+        intl.t(tooLong.code, { duration: `${String(maximum / 60)} hours` }),
+      ),
+    },
+  });
+
+  it("encodes the code with its values and renders it from them", () => {
+    const encoded = tooLong({ maximum: 120 });
+
+    expect(decodeError(encoded)).toEqual({ code: "quiz.timeLimit.max", params: { maximum: 120 } });
+    expect(formatter(encoded)).toBe("Set a time limit of 2 hours or less.");
+    expect(tooLong.code).toBe("quiz.timeLimit.max");
+    expect(tooLong.shape).toEqual({ maximum: "number" });
+  });
+
+  it("does not run the renderer for values of another shape", () => {
+    const wrongKind = encodeError({ code: "quiz.timeLimit.max", params: { maximum: "120" } });
+    const missing = encodeError({ code: "quiz.timeLimit.max", params: {} });
+
+    expect(formatter(wrongKind)).toBe("");
+    expect(formatter(missing)).toBe("");
+  });
+});

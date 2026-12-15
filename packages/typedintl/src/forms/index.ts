@@ -1,6 +1,13 @@
 export { formatPath, parseFieldPath, toBracketPath, toDotPath } from "@typedintl/shared";
 export { decodeError, encodeError, formErrors, tiError, typedIntlError } from "./codec.js";
-export type { EncodedError, FormErrorEncoder } from "./codec.js";
+export type {
+  EncodedError,
+  FormErrorEncoder,
+  RenderedError,
+  RenderedParamKind,
+  RenderedParamShape,
+  RenderedParams,
+} from "./codec.js";
 export { formatConformErrors } from "./conform.js";
 export { createFormErrorFormatter, formatError } from "./format.js";
 export {

@@ -107,3 +107,27 @@ describe("typedintl/forms formErrors types", () => {
     error.raw("validation.nonexistent", { bytes: 3 });
   });
 });
+
+describe("formErrors().rendered types", () => {
+  const catalog = { quiz: { max: "At most {duration}." } } as const;
+  const error = formErrors<typeof catalog>();
+
+  it("types its values by the shape and its code by the catalog", () => {
+    const tooLong = error.rendered("quiz.max", { maximum: "number", unit: "string" });
+
+    expectTypeOf(tooLong.code).toEqualTypeOf<"quiz.max">();
+    expectTypeOf(tooLong({ maximum: 60, unit: "min" })).toEqualTypeOf<EncodedError>();
+    tooLong.render((params) => {
+      expectTypeOf(params).toEqualTypeOf<{ readonly maximum: number; readonly unit: string }>();
+      return undefined;
+    });
+    // @ts-expect-error A value of the wrong kind.
+    tooLong({ maximum: "60", unit: "min" });
+    // @ts-expect-error A value the shape names, missing.
+    tooLong({ maximum: 60 });
+    // @ts-expect-error A code the catalog lacks.
+    error.rendered("quiz.min", { maximum: "number" });
+    // @ts-expect-error A kind that is no typeof name.
+    error.rendered("quiz.max", { maximum: "date" });
+  });
+});
