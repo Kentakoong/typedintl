@@ -1,9 +1,9 @@
 import { isFn, isObj, primitiveStr, str } from "@typedintl/shared";
 import { TI_PREFIX } from "./codec.js";
 import { mapStandardIssue } from "./mappers.js";
-import type { FormTranslator, IssueMapOptions } from "./types.js";
+import type { FormErrorFormatter, FormTranslator, IssueMapOptions } from "./types.js";
 
-/** Translates `key`; `""` means missing (probed via `translate.has` / `has` when present, else by echoed key). */
+/** Translates `key`; `""` means missing (probed via `translate.has` / `has` when present, else by the echoed key, plain or scoped). */
 function callTranslator(
   translate: unknown,
   key: string,
@@ -16,8 +16,12 @@ function callTranslator(
   if (present === false) return "";
   const result = translate(key, params);
   if (typeof result !== "string") return "";
-  return present === undefined && result === key ? "" : result;
+  return present === undefined && echoesKey(result, key) ? "" : result;
 }
+
+/** Whether `result` is the key a missing message echoes: `key`, or a scoped `t`'s full `ns.key`. */
+const echoesKey = (result: string, key: string): boolean =>
+  result === key || result.endsWith(`.${key}`);
 
 /**
  * Translates a code as `<namespace>.<code>`, then as `<code>`, then as `<namespace>.<code>.message`
@@ -62,19 +66,33 @@ export function formatError(error: unknown, t: FormTranslator, options?: IssueMa
   if (error == null || error === false || error === "") return "";
   if (Array.isArray(error)) return formatError(error[0], t, options);
   const translate: unknown = t;
-  if (typeof error === "string") {
-    if (!error.startsWith(TI_PREFIX)) return error;
-  } else if (isObj(error)) {
-    const direct = formatEncodedObject(error, translate, options?.has);
-    if (direct !== undefined) return direct;
-  } else {
-    return primitiveStr(error) ?? "";
-  }
+  const show = options?.untranslated !== "hide";
+  const direct = formatDirect(error, translate, options?.has);
+  if (direct !== undefined) return direct.translated || show ? direct.text : "";
   const mapped = mapStandardIssue(error, options);
   const translated = translateCode(translate, mapped.code, mapped.params, options);
   if (translated.length > 0) return translated;
+  if (!show) return "";
   if (mapped.message !== undefined && mapped.message.length > 0) return mapped.message;
   return mapped.code;
+}
+
+/**
+ * What `error` reads as without mapping it: a plain string or primitive (untranslated), an
+ * already-translated or descriptor object (translated); `undefined` for an encoded string or an
+ * issue, which `formatError` maps to a code.
+ */
+function formatDirect(
+  error: unknown,
+  translate: unknown,
+  has: unknown,
+): { readonly text: string; readonly translated: boolean } | undefined {
+  if (typeof error === "string") {
+    return error.startsWith(TI_PREFIX) ? undefined : { text: error, translated: false };
+  }
+  if (!isObj(error)) return { text: primitiveStr(error) ?? "", translated: false };
+  const text = formatEncodedObject(error, translate, has);
+  return text === undefined ? undefined : { text, translated: true };
 }
 
 /** Already-translated or encoded-key objects resolve directly; anything else is `undefined`. */
@@ -99,6 +117,6 @@ function formatEncodedObject(
  * @returns A function formatting one error.
  */
 export const createFormErrorFormatter =
-  (t: FormTranslator, options?: IssueMapOptions) =>
+  (t: FormTranslator, options?: IssueMapOptions): FormErrorFormatter =>
   (error: unknown): string =>
     formatError(error, t, options);

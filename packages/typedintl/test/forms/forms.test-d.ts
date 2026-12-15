@@ -9,8 +9,10 @@ import {
   formatConformErrors,
   formatError,
   formatFieldError,
+  formErrors,
   tiError,
   typedResolver,
+  type EncodedError,
   type TypedIntlError,
 } from "../../src/forms/index.js";
 
@@ -79,5 +81,25 @@ describe("typedintl/forms type-level guarantees", () => {
     expectTypeOf(msg2).toEqualTypeOf<string>();
     expectTypeOf(arr).toEqualTypeOf<string[]>();
     expectTypeOf(rec).toEqualTypeOf<{ email: string[]; name: string[] }>();
+  });
+});
+
+describe("typedintl/forms formErrors types", () => {
+  it("types codes and params by the catalog, and returns an encoded error", () => {
+    const error = formErrors<typeof en>();
+    expectTypeOf(error("validation.required")).toEqualTypeOf<EncodedError>();
+    expectTypeOf(error("validation.too_small", { minimum: 3 })).toExtend<string>();
+
+    // @ts-expect-error missing required params
+    error("validation.too_small");
+    // @ts-expect-error unexpected params for 0-arg key
+    error("validation.required", { minimum: 3 });
+    // @ts-expect-error non-existent catalog key
+    error("validation.nonexistent");
+
+    const scoped = formErrors<(typeof en)["auth"]>();
+    expectTypeOf(scoped("taken", { email: "a@b.c" })).toEqualTypeOf<EncodedError>();
+    // @ts-expect-error a key of another namespace
+    scoped("validation.required");
   });
 });
