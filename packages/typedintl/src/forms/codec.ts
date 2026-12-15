@@ -152,14 +152,45 @@ export const encodeError = (error: TypedIntlError): EncodedError =>
  * formatError(issue, useTranslations("signup"));
  * ```
  */
-export function formErrors<TCatalog, TSyntaxId extends string = RegisteredSyntax>() {
-  return <TKey extends LeafPaths<TCatalog>>(
+export function formErrors<
+  TCatalog,
+  TSyntaxId extends string = RegisteredSyntax,
+>(): FormErrorEncoder<TCatalog, TSyntaxId> {
+  return Object.assign(
+    (code: string, ...params: readonly unknown[]) => encodeCode(code, params[0]),
+    { raw: encodeCode },
+  );
+}
+
+/** Encode `code` with `values` when they are an object, else alone. */
+const encodeCode = (code: string, values: unknown): EncodedError =>
+  encodeError(isObj(values) ? { code, params: values } : { code });
+
+/**
+ * The encoder {@link formErrors} returns: a call encodes a code with its message's params; `raw`
+ * encodes a code with other values the display turns into the message's params (a `render` entry
+ * of `formatError`), such as seconds that a page writes as a duration in the reader's words.
+ */
+export interface FormErrorEncoder<TCatalog, TSyntaxId extends string> {
+  /**
+   * Encode a code of the catalog with its message's params.
+   *
+   * @param code - Key of the catalog.
+   * @param params - The message's params; required when it has placeholders.
+   * @returns The encoded error.
+   */
+  <TKey extends LeafPaths<TCatalog>>(
     code: TKey,
     ...params: ParamsArgs<InferSyntaxParams<TSyntaxId, LookupPath<TCatalog, TKey> & string>>
-  ): EncodedError => {
-    const [values]: readonly unknown[] = params;
-    return encodeError(isObj(values) ? { code, params: values } : { code });
-  };
+  ): EncodedError;
+  /**
+   * Encode a code of the catalog with values its `render` entry turns into the message's params.
+   *
+   * @param code - Key of the catalog.
+   * @param params - JSON-safe values the display reads.
+   * @returns The encoded error.
+   */
+  raw(code: LeafPaths<TCatalog>, params: Readonly<Record<string, unknown>>): EncodedError;
 }
 
 /**
