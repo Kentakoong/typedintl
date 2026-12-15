@@ -100,10 +100,11 @@ const BUDGETS: readonly SizeBudget[] = [
     ],
   },
   {
-    // createTranslationMock + resolveTranslationMockPath (tests only).
+    // createTranslationMock (call, list, map, match, scope, has; values: "echo"),
+    // createTypedTranslationMock, resolveTranslationMockPath, translateByKey (tests only).
     name: "@typedintl/core/testing",
     entry: "packages/typedintl/dist/testing/index.js",
-    maxGzipBytes: 1000,
+    maxGzipBytes: 1500,
   },
   {
     name: "@typedintl/core/syntax/i18next",
@@ -335,7 +336,7 @@ const README_ROWS: readonly ReadmeRow[] = [
   {
     path: "@typedintl/core/testing",
     what: () =>
-      "`createTranslationMock` for component tests: echoes keys or fixture messages, renders tags, with `.scope`",
+      "`createTranslationMock` / `createTypedTranslationMock` for component tests: echoes keys or fixture messages, renders tags, answers every translator member",
     gzip: (size) => size("@typedintl/core/testing"),
   },
   {
