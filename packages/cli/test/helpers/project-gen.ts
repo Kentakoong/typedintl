@@ -301,3 +301,39 @@ export function generateProject(root: string, options: ProjectOptions): void {
   };
   write("typedintl.config.json", `${JSON.stringify(config, null, 2)}\n`);
 }
+
+/** Locales of the generated workspaces: mirai-web's twelve. */
+export const TWELVE_LOCALES = [
+  "en",
+  "th",
+  "ja",
+  "ko",
+  "zh-CN",
+  "zh-TW",
+  "vi",
+  "id",
+  "ms",
+  "fr",
+  "de",
+  "es",
+] as const;
+
+/**
+ * A pnpm workspace in `root`: `packages/p<i>` generated projects (each with a `package.json`), and
+ * a `pnpm-workspace.yaml` listing them. Returns the package directories, relative to `root`.
+ */
+export function generateWorkspace(
+  root: string,
+  packages: number,
+  options: Omit<ProjectOptions, "seed">,
+): string[] {
+  const write = writer(root);
+  write("pnpm-workspace.yaml", 'packages:\n  - "packages/*"\n');
+  write("package.json", `${JSON.stringify({ name: "workspace", private: true })}\n`);
+  return Array.from({ length: packages }, (_, index) => {
+    const dir = `packages/p${index}`;
+    generateProject(path.join(root, dir), { ...options, seed: 1000 + index });
+    write(`${dir}/package.json`, `${JSON.stringify({ name: `p${index}` })}\n`);
+    return dir;
+  });
+}

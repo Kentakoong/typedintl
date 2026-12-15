@@ -94,7 +94,21 @@ export {
   type MigrateTarget,
   type MigratedFile,
 } from "./convert/migrate.js";
-export { scanSourceFiles, type ScanBatchOptions, type ScanItem } from "./check/scan-worker.js";
+export {
+  createScanPool,
+  scanSourceFiles,
+  type ScanBatchOptions,
+  type ScanItem,
+  type ScanPool,
+} from "./check/scan-worker.js";
+export {
+  checkWorkspace,
+  findWorkspacePackages,
+  parseWorkspaceYaml,
+  type WorkspaceCheckOptions,
+  type WorkspaceCheckResult,
+  type WorkspacePackageResult,
+} from "./check/workspace.js";
 export {
   isReportableStaticWording,
   scanSourceFile,
