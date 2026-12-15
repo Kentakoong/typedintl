@@ -19,6 +19,8 @@ export const CHECK_RULE_IDS = [
   "plural-completeness",
   "duplicate-value",
   "hardcoded-text",
+  "hardcoded-zod-message",
+  "translator-escape",
   "missing-param",
   "unknown-param",
   "invalid-catalog",

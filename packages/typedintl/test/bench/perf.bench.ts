@@ -83,7 +83,38 @@ describe("typedintl performance benchmarks", () => {
       });
     }).run({ time: 150 });
   });
+
+  it("benchmarks the scanner on a form component (translators + zod schema)", async ({ bench }) => {
+    const { scanSourceFile } = await import("../../../cli/src/index.js");
+    await bench("scanSourceFile form component", () => {
+      scanSourceFile("src/forms/SignUp.tsx", FORM_COMPONENT);
+    }).run({ time: 150 });
+  });
 });
+
+/** A sign-up form: scoped translators, many calls, a zod schema and a translator in deps arrays. */
+const FORM_COMPONENT = Array.from(
+  { length: 20 },
+  (_, index) => `
+export function Field${index}({ name }: { name: string }) {
+  const t = useTranslations("forms.signUp.field${index}");
+  const tc = useTranslations("common");
+  const schema = z.object({
+    email: z.string().email({ message: msg("errors.email") }).min(3, { message: msg("errors.short") }),
+    name: z.string().min(1, "errors.required").max(80, { message: msg("errors.long") }),
+  });
+  const label = useMemo(() => t("label", { name }), [t, name]);
+  const onSubmit = useCallback(() => tc("saved"), [tc]);
+  return (
+    <form onSubmit={onSubmit} aria-label={t("aria")}>
+      <label>{label}</label>
+      <input placeholder={t("placeholder")} />
+      <p>{t.rich("help", { b: (chunks) => <b>{chunks}</b> })}</p>
+      <button>{tc("submit")}</button>
+    </form>
+  );
+}`,
+).join("\n");
 
 describe("t() hot path (simple syntax)", () => {
   it("benchmarks flat / nested keys with and without params", async ({ bench }) => {
