@@ -334,7 +334,7 @@ const README_ROWS: readonly ReadmeRow[] = [
   {
     path: "@typedintl/core/testing",
     what: () =>
-      "`createTranslationMock` for component tests: echoes keys or fixture messages, with `.rich`, `.has` and `.scope`",
+      "`createTranslationMock` for component tests: echoes keys or fixture messages, renders tags, with `.scope`",
     gzip: (size) => size("@typedintl/core/testing"),
   },
   {

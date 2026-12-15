@@ -144,7 +144,7 @@ export function Field${index}({ name }: { name: string }) {
     <form onSubmit={onSubmit} aria-label={t("aria")}>
       <label>{label}</label>
       <input placeholder={t("placeholder")} />
-      <p>{t.rich("help", { b: (chunks) => <b>{chunks}</b> })}</p>
+      <p>{t("help", { b: (chunks) => <b>{chunks}</b> })}</p>
       <button>{tc("submit")}</button>
     </form>
   );
