@@ -24,6 +24,7 @@ export default defineConfig({
     "next/index": "src/next/index.ts",
     "errors/index": "src/errors/index.ts",
     "forms/index": "src/forms/index.ts",
+    "testing/index": "src/testing/index.ts",
   },
   format: ["esm"],
   define: { __TYPEDINTL_VERSION__: JSON.stringify(version) },

@@ -21,6 +21,7 @@ const packageEntries: Record<string, string> = {
   "/next": "next/index.ts",
   "/errors": "errors/index.ts",
   "/forms": "forms/index.ts",
+  "/testing": "testing/index.ts",
 };
 
 /** Version from a package's package.json, as baked in by its tsdown `define`. */
