@@ -187,7 +187,8 @@ describe("catalogs pattern", () => {
   it("expands namespace-first patterns to folder-path globs", () => {
     const config = parseCliConfig({ catalogs: "locales/{namespace}/{locale}.{json,ts}" });
     expect(config.catalogs).toEqual(["locales/**/*.{json,ts}"]);
-    expect(config.exclude).toContain("locales/**/index/*.{json,ts}");
+    // A namespace folder named `index` (a route's index page) is a namespace, not a barrel.
+    expect(config.exclude.some((glob) => glob.includes("index"))).toBe(false);
     expect(config.catalogPatterns?.[0]?.namespaceFirst).toBe(true);
   });
 
@@ -229,6 +230,36 @@ describe("catalogs pattern", () => {
       "undefined-key:pages.auth.nope",
       "unused-key:pages.auth.extra",
     ]);
+  });
+
+  it("checks only the declared locales of a mounted catalog that ships more, index folders included", async () => {
+    const memory = createMemorySourceProvider({
+      "apps/web/locales/pages/auth/en.ts": 'export default { title: "Sign in" } as const;\n',
+      "apps/web/locales/pages/auth/th.ts": 'export default { title: "เข้าสู่ระบบ" };\n',
+      "apps/web/locales/pages/index/en.ts": 'export default { hero: "Welcome" } as const;\n',
+      "apps/web/locales/pages/index/th.ts": 'export default { hero: "ยินดีต้อนรับ" };\n',
+      "packages/ui/locales/button/en.ts": 'export default { ok: "OK" } as const;\n',
+      "packages/ui/locales/button/th.ts": 'export default { ok: "ตกลง" };\n',
+      "packages/ui/locales/button/de.ts": 'export default { ok: "OK" };\n',
+      "packages/ui/locales/button/ja.ts": 'export default { ok: "OK" };\n',
+      "apps/web/src/App.tsx": [
+        'export const A = () => t("pages.auth.title");',
+        'export const B = () => t("components.ui.button.ok");',
+        'export const C = () => t("pages.index.hero");',
+        "",
+      ].join("\n"),
+    });
+    const config = parseCliConfig({
+      locales: ["en", "th"],
+      catalogs: [
+        { pattern: "apps/web/locales/{namespace}/{locale}.ts" },
+        { pattern: "packages/ui/locales/{namespace}/{locale}.ts", mount: "components.ui" },
+      ],
+      include: ["apps/web/src/**/*.tsx"],
+    });
+    const result = await checkProject(memory, { ...config, workers: false });
+    expect(result.stats.locales).toEqual(["en", "th"]);
+    expect(result.diagnostics.map((diagnostic) => diagnostic.rule)).toEqual([]);
   });
 
   it("keeps glob lists and per-locale maps unchanged", () => {
