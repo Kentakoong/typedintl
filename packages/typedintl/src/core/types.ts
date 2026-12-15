@@ -886,10 +886,20 @@ export interface TranslationFn<TCatalog, TSyntaxId extends string = "simple", TR
   /**
    * Whether a string message exists at `key`, relative to this translator's namespace, in the active
    * locale or its fallback chain: `intl.has` for the joined key. Does not format and does not call
-   * `onMissing`. For a key that arrives at runtime (an error code, a server value) before `t(key)`.
+   * `onMissing`. For a key that arrives at runtime (an error code, a server value) before `t(key)`:
+   * a `true` answer narrows `key` to the namespace's keys, so `t(key)` needs no cast.
+   *
+   * @example
+   * ```ts
+   * const key = `reasons.${code}`;
+   * return t.has(key) ? t(key) : t("reasons.unknown");
+   * ```
    */
-  has(key: string): boolean;
+  has(key: string): key is HasKey<TCatalog>;
 }
+
+/** What `t.has` narrows a key to: the catalog's keys, or any string for an untyped catalog. */
+type HasKey<TCatalog> = unknown extends TCatalog ? string : LeafPaths<TCatalog> & string;
 
 /** A message of a {@link Messages} view: `m.greeting({ name })` formats `t("greeting", { name })`. */
 export type MessageFn<S extends string, TSyntaxId extends string = "simple", TRich = never> = <
@@ -1005,6 +1015,10 @@ export interface IntlInstance<
  * for catalogs keyed by deep folder paths. Set it no higher than the deepest key needs: every
  * declaration typed against a generic catalog expands to it.
  *
+ * `syntax` names the message syntax (`"icu"`) when no single instance is registered, as in a
+ * monorepo of several apps with one syntax: helpers that read params from messages (`formErrors`,
+ * `useTranslations<Catalog>`) then default to it instead of `"simple"`.
+ *
  * @example
  * ```ts
  * export const intl = createIntl({ defaultLocale: "en", locales: { en, fr } });
@@ -1013,6 +1027,13 @@ export interface IntlInstance<
  *   interface Register {
  *     intl: typeof intl;
  *     maxDepth: 16; // optional: catalogs deeper than 8 levels
+ *   }
+ * }
+ *
+ * // Several apps, one syntax, no app-wide instance:
+ * declare module "@typedintl/core" {
+ *   interface Register {
+ *     syntax: "icu";
  *   }
  * }
  * ```
@@ -1040,7 +1061,12 @@ export type RegisteredLocale = [RegisteredParts] extends [never]
   ? string
   : RegisteredParts["locale"];
 
-/** Syntax id of the registered intl instance, or `"simple"` when {@link Register} is empty. */
-export type RegisteredSyntax = [RegisteredParts] extends [never]
-  ? "simple"
-  : RegisteredParts["syntax"];
+/**
+ * Syntax id of every catalog: `Register["syntax"]`, else the registered intl instance's, else
+ * `"simple"`.
+ */
+export type RegisteredSyntax = Register extends { readonly syntax: infer TSyntaxId extends string }
+  ? TSyntaxId
+  : [RegisteredParts] extends [never]
+    ? "simple"
+    : RegisteredParts["syntax"];
