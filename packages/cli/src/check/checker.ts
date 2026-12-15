@@ -27,6 +27,7 @@ import {
   mapWithConcurrency,
   scanSourceFiles,
   type ScanItem,
+  type ScanPool,
 } from "./scan-worker.js";
 import type { ExtractedKeyRef, FileScanResult } from "./scanner.js";
 
@@ -247,7 +248,7 @@ async function scanCode(
   sources: SourceProvider,
   config: CliConfig,
   codeFiles: readonly string[],
-  onDebug: CheckOptions["onDebug"],
+  { onDebug, pool }: CheckOptions,
 ): Promise<readonly FileScanResult[]> {
   const workerOption = config.workers;
   const useWorkers = sources.kind === "disk" && workerOption !== false && workerOption !== 0;
@@ -269,6 +270,7 @@ async function scanCode(
     useWorkers,
     maxWorkers,
     onDebug,
+    pool,
   });
 }
 
@@ -783,14 +785,14 @@ interface ProjectInputs {
 async function loadProjectInputs(
   sources: SourceProvider,
   config: CliConfig,
-  onDebug: CheckOptions["onDebug"],
+  options: CheckOptions,
 ): Promise<ProjectInputs> {
   const catalogFiles = await listCatalogFiles(sources, config);
   const discovered = await sources.listFiles(config.include, config.exclude);
   const codeFiles = discovered.filter((file) => !catalogFiles.has(file));
   const [loaded, scans] = await Promise.allSettled([
     loadCatalogs(sources, config),
-    scanCode(sources, config, codeFiles, onDebug),
+    scanCode(sources, config, codeFiles, options),
   ]);
   if (loaded.status === "rejected") throw loaded.reason;
   if (scans.status === "rejected") throw scans.reason;
@@ -828,6 +830,8 @@ export interface CheckOptions {
    * needs `errors.registry`.
    */
   readonly renderErrors?: boolean | undefined;
+  /** Scan threads to reuse (see `createScanPool`); `checkWorkspace` shares one across packages. */
+  readonly pool?: ScanPool | undefined;
 }
 
 /**
@@ -852,7 +856,7 @@ export async function checkProject(
   options: CheckOptions = {},
 ): Promise<CheckResult> {
   const config = parseCliConfig(rawConfig ?? {});
-  const { loaded, codeFiles, scans } = await loadProjectInputs(sources, config, options.onDebug);
+  const { loaded, codeFiles, scans } = await loadProjectInputs(sources, config, options);
   const { catalogs } = loaded;
 
   const diagnostics: Diagnostic[] = [];

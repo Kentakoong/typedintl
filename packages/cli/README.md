@@ -23,7 +23,7 @@ The binary is named `typedintl`.
 ## Commands
 
 ```text
-typedintl check [options]
+typedintl check [--workspace] [options]
 typedintl compile [--out <file>] [--check] [options]
 typedintl migrate --from <i18next|next-intl|json> (--out <dir> | --in-place | --dry-run) [options]
 typedintl export --format <json|po|xliff> --in <file> [--source <file>] [--locale <loc>] [--out <file>]
@@ -35,18 +35,18 @@ typedintl contract diff <old> <new> [--require-bump] [--format <pretty|json|gith
 typedintl import-registry --from <mirai-v3|typedintl> <file> [--out <file>]
 ```
 
-| Command           | What it does                                                                                                                                                                                                                                                                                                     |
-| ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `check`           | Validate catalogs and sources. Output as `pretty`, `json`, `github` annotations or `sarif`; in a monorepo, `--path-prefix` (default: from `GITHUB_WORKSPACE`) makes their paths repository-relative. `--render-errors` renders every error code in every locale.                                                 |
-| `compile`         | Precompile ICU messages for `@typedintl/core/syntax/icu/runtime` so the ICU parser stays out of your bundle (`--check` fails when the output is missing or stale).                                                                                                                                               |
-| `migrate`         | Convert i18next or next-intl catalogs to ICU (plurals, ordinals, `_male`/`_female` context keys), or generate `as const` TypeScript catalogs. Writes to `--out <dir>` (keeping the `{lng}/{ns}` or `{ns path}/{lng}` layout) or `--in-place`; `--dry-run` previews. Every result is checked with the ICU parser. |
-| `export`          | Write a JSON catalog as JSON, PO or XLIFF. With `--source`, keys the catalog lacks are exported untranslated (`msgstr ""`, XLIFF `needs-translation`).                                                                                                                                                           |
-| `import`          | Read a translated PO, XLIFF or JSON file back into a JSON catalog. Untranslated and fuzzy entries are left out (and listed) unless `--include-fuzzy` or `--source-fallback`.                                                                                                                                     |
-| `gen errors`      | Generate code from an error registry: a `defineErrors` TypeScript module, the canonical JSON (`--public` strips internal codes and descriptions), a Go package or a Python module. `--check` fails when `--out` is missing or stale.                                                                             |
-| `contract pull`   | Copy or fetch an error registry (path, `https://` or `git+https://`), validate it, vendor it with a lock file and generate code from it (`--gen`). A mirai `registry.public.json` is converted on the way (`--from-format`).                                                                                     |
-| `contract check`  | CI drift check of a vendored registry: lock hash, generated files, and (with `--against`) the upstream source.                                                                                                                                                                                                   |
-| `contract diff`   | Classify the changes between two registries as patch, minor, major or forbidden; `--require-bump` also checks the version bump.                                                                                                                                                                                  |
-| `import-registry` | Convert an error registry (`mirai-v3`, or `typedintl` to validate and normalize one) to the canonical `typedintl/errors-registry@1` JSON.                                                                                                                                                                        |
+| Command           | What it does                                                                                                                                                                                                                                                                                                                                                                       |
+| ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `check`           | Validate catalogs and sources. Output as `pretty`, `json`, `github` annotations or `sarif`; in a monorepo, `--path-prefix` (default: from `GITHUB_WORKSPACE`) makes their paths repository-relative. `--workspace` checks every package of a pnpm or npm workspace that has a typedintl config and reports one result. `--render-errors` renders every error code in every locale. |
+| `compile`         | Precompile ICU messages for `@typedintl/core/syntax/icu/runtime` so the ICU parser stays out of your bundle (`--check` fails when the output is missing or stale).                                                                                                                                                                                                                 |
+| `migrate`         | Convert i18next or next-intl catalogs to ICU (plurals, ordinals, `_male`/`_female` context keys), or generate `as const` TypeScript catalogs. Writes to `--out <dir>` (keeping the `{lng}/{ns}` or `{ns path}/{lng}` layout) or `--in-place`; `--dry-run` previews. Every result is checked with the ICU parser.                                                                   |
+| `export`          | Write a JSON catalog as JSON, PO or XLIFF. With `--source`, keys the catalog lacks are exported untranslated (`msgstr ""`, XLIFF `needs-translation`).                                                                                                                                                                                                                             |
+| `import`          | Read a translated PO, XLIFF or JSON file back into a JSON catalog. Untranslated and fuzzy entries are left out (and listed) unless `--include-fuzzy` or `--source-fallback`.                                                                                                                                                                                                       |
+| `gen errors`      | Generate code from an error registry: a `defineErrors` TypeScript module, the canonical JSON (`--public` strips internal codes and descriptions), a Go package or a Python module. `--check` fails when `--out` is missing or stale.                                                                                                                                               |
+| `contract pull`   | Copy or fetch an error registry (path, `https://` or `git+https://`), validate it, vendor it with a lock file and generate code from it (`--gen`). A mirai `registry.public.json` is converted on the way (`--from-format`).                                                                                                                                                       |
+| `contract check`  | CI drift check of a vendored registry: lock hash, generated files, and (with `--against`) the upstream source.                                                                                                                                                                                                                                                                     |
+| `contract diff`   | Classify the changes between two registries as patch, minor, major or forbidden; `--require-bump` also checks the version bump.                                                                                                                                                                                                                                                    |
+| `import-registry` | Convert an error registry (`mirai-v3`, or `typedintl` to validate and normalize one) to the canonical `typedintl/errors-registry@1` JSON.                                                                                                                                                                                                                                          |
 
 Run `typedintl <command> --help` for every flag. `--allow-outside-root` lets a config or registry module that resolves outside the workspace root load (the CLI imports and runs those modules).
 
@@ -57,10 +57,22 @@ typedintl migrate --from i18next --to icu --in locales --out locales-icu --dry-r
 typedintl export --format po --locale fr --in locales/fr.json --source locales/en.json --out fr.po
 typedintl import --format po --in fr.po --out locales/fr.json
 typedintl check --cwd apps/web --format sarif --path-prefix apps/web
+typedintl check --workspace --format github
 typedintl gen errors --lang go --package apierrors --registry errors.registry.json --out internal/apierrors/errors_gen.go
 typedintl contract pull --from git+https://github.com/acme/api.git#contract/errors.registry.json --gen ts:src/errors.registry.ts
 typedintl contract diff base/errors.registry.json errors.registry.json --require-bump
 ```
+
+### Monorepos
+
+`typedintl check --workspace` reads the packages from `pnpm-workspace.yaml` (or the root `package.json` `workspaces`) and checks each package that has a typedintl config, using that package's own config. The result is the same as running `typedintl check --cwd <package>` in every package, combined into one report:
+
+- file paths are relative to the workspace root, so `github` and `sarif` annotations land on the right files;
+- `--format json` adds a `packages` list with each package's counts;
+- the run fails when any package fails, or when a package matches no source files (unless `--allow-empty`);
+- flags such as `--fail-on-warnings` and `--default-locale` apply to every package; `--config` is refused.
+
+Packages are checked one at a time and share one scanner thread pool, so the run costs about the same time as checking each package in turn and peaks at about one package's memory. Use `checkWorkspace()` for the same check from code.
 
 ### Exit codes
 

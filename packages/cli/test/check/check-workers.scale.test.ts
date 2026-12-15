@@ -11,7 +11,7 @@ import { Worker } from "node:worker_threads";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { inSequence } from "../../../typedintl/test/helpers/complexity.js";
 import type * as CliModule from "../../src/index.js";
-import { generateProject, readJsonObject } from "../helpers/project-gen.js";
+import { generateProject, generateWorkspace, readJsonObject } from "../helpers/project-gen.js";
 
 const DIST = fileURLToPath(new URL("../../dist/", import.meta.url));
 const BIN = path.join(DIST, "bin.js");
@@ -269,3 +269,129 @@ describe("scan worker pool robustness", () => {
     },
   );
 });
+
+describe("typedintl check --workspace on one pool (built CLI)", () => {
+  const WS_FILES = 600;
+  let wsRoot = "";
+  let packages: string[] = [];
+
+  beforeAll(() => {
+    wsRoot = mkdtempSync(path.join(tmpdir(), "typedintl-ws-pool-"));
+    // Each package is over the 500-file worker threshold, so each scans on the pool.
+    packages = generateWorkspace(wsRoot, 3, {
+      files: WS_FILES,
+      locales: ["en", "de", "fr", "ja"],
+      keys: 1500,
+      namespaces: 6,
+      codes: 0,
+      padding: 10,
+    });
+  }, TIMEOUT);
+
+  afterAll(() => {
+    rmSync(wsRoot, { recursive: true, force: true });
+  });
+
+  it(
+    "scans every package on the same threads, stops them, and matches per-package checks",
+    { timeout: TIMEOUT },
+    async () => {
+      const tracker = trackWorkers();
+      const debug: string[] = [];
+      let workspace: Awaited<ReturnType<typeof cli.checkWorkspace>>;
+      try {
+        workspace = await cli.checkWorkspace(cli.createDiskSourceProvider(wsRoot), {
+          onDebug: (line) => {
+            debug.push(line);
+          },
+        });
+      } finally {
+        tracker.restore();
+      }
+      const pooled = debug.filter((line) => line.includes("worker threads"));
+      expect(pooled).toHaveLength(packages.length);
+      const size = Number(/on (\d+) worker threads/u.exec(pooled[0] ?? "")?.[1]);
+      // Three packages, one pool: no more threads than one package uses.
+      expect(tracker.count()).toBe(size);
+      expect(tracker.stopped()).toBe(true);
+
+      const each = await inSequence(packages.length, async (index) => {
+        const sources = cli.createDiskSourceProvider(path.join(wsRoot, packages[index] ?? ""));
+        return cli.checkProject(sources, await cli.loadCliConfig(sources));
+      });
+      expect(workspace.packages.map((entry) => entry.errors)).toEqual(
+        each.map((result) => result.errors),
+      );
+      expect(workspace.diagnostics).toHaveLength(
+        each.reduce((sum, result) => sum + result.diagnostics.length, 0),
+      );
+    },
+  );
+
+  it("exits on its own from the CLI", { timeout: TIMEOUT }, () => {
+    const run = spawnSync(
+      process.execPath,
+      [BIN, "check", "--workspace", "--format", "json", "--cwd", wsRoot],
+      // The report of three 600-file packages is over spawnSync's default 1 MB buffer.
+      { encoding: "utf8", timeout: 60_000, killSignal: "SIGKILL", maxBuffer: 64 * 2 ** 20 },
+    );
+    expect(run.status).toBe(1);
+    expect(readPackages(run.stdout)).toEqual(packages);
+  });
+
+  it(
+    "peaks at about one package's memory: packages are checked one at a time",
+    { timeout: TIMEOUT },
+    () => {
+      const one = JSON.stringify(path.join(wsRoot, packages[0] ?? ""));
+      const single = Math.min(
+        ...[0, 1].map(() =>
+          peak(
+            `const s = cli.createDiskSourceProvider(${one}); await cli.checkProject(s, await cli.loadCliConfig(s));`,
+          ),
+        ),
+      );
+      const all = Math.min(
+        ...[0, 1].map(() =>
+          peak(
+            `await cli.checkWorkspace(cli.createDiskSourceProvider(${JSON.stringify(wsRoot)}));`,
+          ),
+        ),
+      );
+      if (process.env["TYPEDINTL_SCALE_LOG"] !== undefined) {
+        process.stdout.write(
+          `[scale] peak RSS: workspace of 3 ${(all / 2 ** 20).toFixed(0)} MB vs 1 package ${(single / 2 ** 20).toFixed(0)} MB (limit 2x)\n`,
+        );
+      }
+      // V8 keeps its grown heap between packages, so RSS rises after the first one; holding every
+      // package's state at once would cost about 3x.
+      expect(all).toBeLessThan(single * 2);
+    },
+  );
+});
+
+/** Peak RSS, in bytes, of a fresh Node process that loads the built CLI and runs `call`. */
+function peak(call: string): number {
+  const script = `
+    const cli = await import(${JSON.stringify(pathToFileURL(path.join(DIST, "index.js")).href)});
+    ${call}
+    process.stdout.write(String(process.resourceUsage().maxRSS));`;
+  const run = spawnSync(process.execPath, ["--input-type=module", "-e", script], {
+    encoding: "utf8",
+    timeout: 120_000,
+  });
+  if (run.status !== 0) throw new Error(run.stderr);
+  return Number(run.stdout) * 1024;
+}
+
+/** Package directories of a `typedintl check --workspace --format json` report. */
+function readPackages(stdout: string): string[] {
+  const report: unknown = JSON.parse(stdout);
+  const list: unknown =
+    typeof report === "object" && report !== null && "packages" in report ? report.packages : [];
+  return Array.isArray(list)
+    ? list.map((entry: unknown) =>
+        typeof entry === "object" && entry !== null && "dir" in entry ? String(entry.dir) : "",
+      )
+    : [];
+}
