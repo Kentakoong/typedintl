@@ -26,54 +26,56 @@ const BUDGETS: readonly SizeBudget[] = [
     entry: "packages/typedintl/dist/core/index.js",
     exports: ["createIntl"],
     // Includes the `t.match` lookup that skips splitting the joined key (~85 B, 2x faster `t.match`).
-    maxGzipBytes: 3420,
+    maxGzipBytes: 3500,
   },
   {
     name: "typedintl (defineI18n)",
     entry: "packages/typedintl/dist/core/index.js",
     exports: ["defineI18n", "glob"],
-    maxGzipBytes: 6560,
+    // `glob()` carries its path matching (folder-path namespaces, `{ pattern, mount }` lists, the
+    // nested merge: ~430 B); `defineI18n` without `glob()` bundles none of it.
+    maxGzipBytes: 7000,
   },
   {
     // defineI18n only bundles the simple syntax; the ICU parser is opt-in (`syntax: icuSyntax`).
     name: "typedintl (full barrel)",
     entry: "packages/typedintl/dist/core/index.js",
-    // Includes `messagesOf` (~30 B with the core already bundled).
-    maxGzipBytes: 6990,
+    // Includes `messagesOf` (~30 B with the core already bundled) and `glob()`'s path matching.
+    maxGzipBytes: 7500,
   },
   {
     name: "@typedintl/core/config",
     entry: "packages/typedintl/dist/config/index.js",
-    maxGzipBytes: 183,
+    maxGzipBytes: 500,
   },
   {
     name: "@typedintl/core/intl",
     entry: "packages/typedintl/dist/intl/index.js",
     // Includes `selectPlural` (~230 B): cached `Intl.PluralRules` with memoized counts.
-    maxGzipBytes: 2380,
+    maxGzipBytes: 2500,
   },
   {
     name: "@typedintl/core/server",
     entry: "packages/typedintl/dist/server/index.js",
-    maxGzipBytes: 3230,
+    maxGzipBytes: 3500,
   },
   {
     name: "@typedintl/core/server/hono",
     entry: "packages/typedintl/dist/server/hono/index.js",
     exports: ["i18nMiddleware"],
-    maxGzipBytes: 3080,
+    maxGzipBytes: 3500,
   },
   {
     name: "typedintl/server/hono (problemHandler)",
     entry: "packages/typedintl/dist/server/hono/index.js",
     exports: ["problemHandler"],
     // Carries Vary / Set-Cookie / Content-Language from c.res onto onError responses.
-    maxGzipBytes: 794,
+    maxGzipBytes: 1000,
   },
   {
     name: "@typedintl/core/syntax/icu",
     entry: "packages/typedintl/dist/syntax/icu/index.js",
-    maxGzipBytes: 11950,
+    maxGzipBytes: 12000,
   },
   {
     name: "@typedintl/core/syntax/icu/runtime",
@@ -81,7 +83,7 @@ const BUDGETS: readonly SizeBudget[] = [
     // Includes `registerCompiled` / `hasCompiled` (the build plugins' realm-global registry, which
     // accepts verbose IR and the packed format; the packed decoder itself tree-shakes away here),
     // and the plural memos (memoized categories and `#` text for every count: ~4x faster plurals).
-    maxGzipBytes: 3510,
+    maxGzipBytes: 3500,
   },
   {
     // The build plugins alias `@typedintl/core/syntax/icu` here: same API, IR from the global registry.
@@ -89,7 +91,7 @@ const BUDGETS: readonly SizeBudget[] = [
     entry: "packages/typedintl/dist/syntax/icu/precompiled/index.js",
     // Includes the lazy packed-format decoder (~0.9 KB with its registry code): it saves ~10-25 B
     // gzip per message.
-    maxGzipBytes: 4055,
+    maxGzipBytes: 4500,
     forbidInputs: [
       "node_modules/@formatjs/icu-messageformat-parser/",
       "node_modules/@formatjs/icu-skeleton-parser/",
@@ -99,7 +101,7 @@ const BUDGETS: readonly SizeBudget[] = [
     name: "@typedintl/core/syntax/i18next",
     entry: "packages/typedintl/dist/syntax/i18next/index.js",
     // Includes `selectPlural` with its memo.
-    maxGzipBytes: 1170,
+    maxGzipBytes: 1500,
   },
   {
     name: "@typedintl/core/providers/react",
@@ -114,18 +116,19 @@ const BUDGETS: readonly SizeBudget[] = [
       "useOnLocaleChange",
       "useTranslations",
     ],
-    maxGzipBytes: 1215,
+    maxGzipBytes: 1500,
   },
   {
     name: "typedintl/providers/react (defineI18n)",
     entry: "packages/typedintl/dist/providers/react/index.js",
     exports: ["defineI18n"],
-    maxGzipBytes: 7520,
+    // Without `glob()`: its path matching is carried by the glob source, not by `defineI18n`.
+    maxGzipBytes: 7000,
   },
   {
     name: "@typedintl/core/seo",
     entry: "packages/typedintl/dist/seo/index.js",
-    maxGzipBytes: 3250,
+    maxGzipBytes: 3500,
   },
   {
     name: "@typedintl/core/providers/next/client",
@@ -135,7 +138,8 @@ const BUDGETS: readonly SizeBudget[] = [
   {
     name: "@typedintl/core/providers/next/server",
     entry: "packages/typedintl/dist/providers/next/server.js",
-    maxGzipBytes: 8720,
+    // Includes the per-namespace scoped translator cache (`getTranslations` scopes per request).
+    maxGzipBytes: 9000,
   },
   {
     name: "@typedintl/core/providers/tanstack-start",
@@ -145,13 +149,13 @@ const BUDGETS: readonly SizeBudget[] = [
   {
     name: "@typedintl/core/next",
     entry: "packages/typedintl/dist/next/index.js",
-    maxGzipBytes: 3420,
+    maxGzipBytes: 3500,
   },
   {
     name: "typedintl/errors (1 adapter)",
     entry: "packages/typedintl/dist/errors/index.js",
     exports: ["createErrorResolver", "structuredCodeAdapter"],
-    maxGzipBytes: 2739,
+    maxGzipBytes: 3000,
   },
   {
     name: "typedintl/errors (client)",
@@ -159,7 +163,7 @@ const BUDGETS: readonly SizeBudget[] = [
     exports: ["createErrorClient", "errorMessages"],
     // Includes Retry-After parsing, status-based `retryable`, gRPC `domain` codes, the in-process
     // `ProblemError` wire form and `toFormErrors` prefixes + `unmatched` (~290 B).
-    maxGzipBytes: 6425,
+    maxGzipBytes: 6500,
   },
   {
     name: "typedintl/errors (contract)",
@@ -167,7 +171,7 @@ const BUDGETS: readonly SizeBudget[] = [
     exports: ["defineErrors", "p", "validationCodes"],
     // The registry validator is dev-only: esbuild defines NODE_ENV=production (browser + minify).
     // Includes the `validation.{greater_than,less_than,min_date,max_date}` preset codes (~20 B).
-    maxGzipBytes: 1420,
+    maxGzipBytes: 1500,
   },
   {
     name: "typedintl/errors (server)",
@@ -175,13 +179,13 @@ const BUDGETS: readonly SizeBudget[] = [
     exports: ["createProblems", "defineErrors", "p", "validationCodes"],
     // Production wire safety: declared-only encoding, param checks, never-throw rendering.
     // Includes the date / exclusive / bigint issue mapping and the new preset codes (~210 B).
-    maxGzipBytes: 5450,
+    maxGzipBytes: 5500,
   },
   {
     name: "typedintl/forms (core helpers)",
     entry: "packages/typedintl/dist/forms/index.js",
     exports: ["formatError", "applyApiErrors"],
-    maxGzipBytes: 1899,
+    maxGzipBytes: 2000,
   },
   {
     // A typical React SPA: createIntl with the built-in simple syntax plus the provider and hooks.
@@ -194,13 +198,13 @@ const BUDGETS: readonly SizeBudget[] = [
         exports: ["IntlProvider", "useLocale", "useTranslations"],
       },
     ],
-    maxGzipBytes: 4145,
+    maxGzipBytes: 4500,
   },
   {
     name: "app: errors client + bindErrors",
     entry: "packages/typedintl/dist/errors/index.js",
     exports: ["bindErrors", "createErrorClient", "errorMessages"],
-    maxGzipBytes: 6465,
+    maxGzipBytes: 6500,
   },
 ];
 

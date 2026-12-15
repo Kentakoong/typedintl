@@ -1,5 +1,5 @@
 import { parseArgs } from "node:util";
-import type { MigrateSource, MigrateTarget } from "./convert/migrate.js";
+import type { MigrateLayout, MigrateSource, MigrateTarget } from "./convert/migrate.js";
 import type { TmsFormat } from "./convert/tms.js";
 // Command modules are imported on demand: `--version`, `--help` and each command load only what
 // they use (the scanner, ICU parser, zod and XML tooling are slow to load).
@@ -101,12 +101,16 @@ Options:
                             (locales/en/common.json -> <dir>/en/common.json)
       --in-place            Write next to the inputs instead (--to icu rewrites them)
       --default-locale <l>  Default locale (default: config defaultLocale, else en)
+      --layout <layout>     auto | locale-first | namespace-first (default: auto)
       --dry-run             Print planned changes without writing files
       --cwd <dir>           Project root (default: current directory)
   -h, --help                Print this help
 
 Locales for --to ts come from the {lng} directory (locales/{lng}/{ns}.json) or the file name
-(locales/{lng}.json). Two inputs that map to the same output file are an error.
+(locales/{lng}.json). In the namespace-first layout (locales/pages/auth/{lng}.json, picked per
+file by auto when the file name is a locale and the first folder is not) the folders are the
+namespace, and --to ts also writes locales/index.ts, the default locale's catalog nested by
+namespace, to pass as messages. Two inputs that map to the same output file are an error.
 
 Example:
   typedintl migrate --from i18next --to icu --in locales --out locales-icu --dry-run
@@ -281,6 +285,10 @@ function isMigrateSource(value: string | undefined): value is MigrateSource {
 
 function isMigrateTarget(value: string | undefined): value is MigrateTarget {
   return value === "icu" || value === "ts";
+}
+
+function isMigrateLayout(value: string): value is MigrateLayout {
+  return value === "auto" || value === "locale-first" || value === "namespace-first";
 }
 
 function isGenErrorsLang(value: string | undefined): value is "ts" | "json" | "go" | "py" {
@@ -488,6 +496,7 @@ async function runMigrate(ctx: CommandContext): Promise<number> {
         "default-locale": { type: "string" },
         "dry-run": { type: "boolean", default: false },
         "in-place": { type: "boolean", default: false },
+        layout: { type: "string" },
       },
       allowPositionals: true,
     }),
@@ -498,6 +507,9 @@ async function runMigrate(ctx: CommandContext): Promise<number> {
   }
   if (values.to !== undefined && !isMigrateTarget(values.to)) {
     return ctx.fail('Invalid --to. Expected: "icu" | "ts".');
+  }
+  if (values.layout !== undefined && !isMigrateLayout(values.layout)) {
+    return ctx.fail('Invalid --layout. Expected: "auto" | "locale-first" | "namespace-first".');
   }
   const outputError = migrateOutputError(values);
   if (outputError !== undefined) return ctx.fail(outputError);
@@ -523,6 +535,7 @@ async function runMigrate(ctx: CommandContext): Promise<number> {
       inputPatterns,
       outDir: values.out,
       dryRun: values["dry-run"],
+      layout: values.layout,
     },
     sources,
   );

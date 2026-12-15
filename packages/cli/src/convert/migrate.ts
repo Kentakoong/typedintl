@@ -9,6 +9,14 @@ export type MigrateSource = "i18next" | "next-intl" | "json";
 /** Output format: ICU JSON catalogs, or typed `.ts` catalog modules. */
 export type MigrateTarget = "icu" | "ts";
 
+/**
+ * Catalog layout below the input root. `locale-first`: `{locale}/{ns}.json` or `{locale}.json`.
+ * `namespace-first`: `{ns path}/{locale}.json`, the namespace being the folder path
+ * (`pages/auth/en.json` → `pages.auth`). `auto` picks namespace-first per file when the file
+ * name is a locale tag and the first folder is not.
+ */
+export type MigrateLayout = "auto" | "locale-first" | "namespace-first";
+
 /** Options for {@link migrateCatalogs}. */
 export interface MigrateOptions {
   /** Source catalog format. */
@@ -27,6 +35,8 @@ export interface MigrateOptions {
   readonly outDir?: string | undefined;
   /** Compute outputs without writing them. */
   readonly dryRun?: boolean | undefined;
+  /** Catalog layout below the input root. @default "auto" */
+  readonly layout?: MigrateLayout | undefined;
 }
 
 /** One migrated catalog. */
@@ -399,14 +409,29 @@ function globRoot(pattern: string): string {
 interface CatalogPath {
   readonly root: string;
   readonly rel: string;
+  /** `{ns path}/{locale}.json`: the locale is the file name, the folders the namespace. */
+  readonly namespaceFirst?: boolean | undefined;
 }
 
-function splitAtRoot(filePath: string, roots: readonly string[]): CatalogPath {
+const fileStem = (rel: string): string => path.posix.basename(rel, path.posix.extname(rel));
+
+function isNamespaceFirst(rel: string, layout: MigrateLayout): boolean {
+  if (layout !== "auto") return layout === "namespace-first" && rel.includes("/");
+  const [first] = rel.split("/");
+  return rel.includes("/") && LOCALE_TAG_RE.test(fileStem(rel)) && !LOCALE_TAG_RE.test(first ?? "");
+}
+
+function splitAtRoot(
+  filePath: string,
+  roots: readonly string[],
+  layout: MigrateLayout,
+): CatalogPath {
   const norm = normalizePosixPath(filePath);
   const root = roots
     .filter((candidate) => norm.startsWith(candidate))
     .reduce((longest, candidate) => (candidate.length > longest.length ? candidate : longest), "");
-  return { root, rel: norm.slice(root.length) };
+  const rel = norm.slice(root.length);
+  return { root, rel, namespaceFirst: isNamespaceFirst(rel, layout) };
 }
 
 /**
@@ -414,7 +439,8 @@ function splitAtRoot(filePath: string, roots: readonly string[]): CatalogPath {
  * `{lng}/{ns}.json`), else the file name (`en.json`); a single file whose name is not a locale tag
  * (`en/common.json` passed as `--in`) takes its directory's name.
  */
-function inferLocale({ root, rel }: CatalogPath): string {
+function inferLocale({ root, rel, namespaceFirst }: CatalogPath): string {
+  if (namespaceFirst === true) return fileStem(rel);
   const segments = rel.split("/");
   if (segments.length > 1 && segments[0] !== undefined) return segments[0];
   const name = path.posix.basename(rel, path.posix.extname(rel));
@@ -425,7 +451,10 @@ function inferLocale({ root, rel }: CatalogPath): string {
 }
 
 /** `rel` with the locale segment (or file name) replaced by `locale`. */
-function counterpartRel(rel: string, locale: string): string {
+function counterpartRel({ rel, namespaceFirst }: CatalogPath, locale: string): string {
+  if (namespaceFirst === true) {
+    return path.posix.join(path.posix.dirname(rel), `${locale}${path.posix.extname(rel)}`);
+  }
   const segments = rel.split("/");
   if (segments.length > 1) return [locale, ...segments.slice(1)].join("/");
   return `${locale}${path.posix.extname(rel)}`;
@@ -479,7 +508,7 @@ function renderTs(
   if (locale !== ctx.defaultLocale && (nested || LOCALE_TAG_RE.test(locale))) {
     const counterpart = {
       root: planned.file.root,
-      rel: counterpartRel(planned.file.rel, ctx.defaultLocale),
+      rel: counterpartRel(planned.file, ctx.defaultLocale),
     };
     if (!ctx.inputs.has(`${counterpart.root}${counterpart.rel}`)) {
       ctx.warnings.push(
@@ -494,6 +523,89 @@ function renderTs(
     locale,
     content: formatTsCatalog(locale, planned.migrated, ctx.defaultLocale, importPath),
   };
+}
+
+/** A JS identifier for a namespace path, unique within `taken`. */
+function namespaceIdent(namespace: readonly string[], taken: Set<string>): string {
+  const base = toSafeIdentifier(
+    namespace
+      .map((segment) => segment.replaceAll(NON_IDENT_RE, ""))
+      .filter((segment) => segment.length > 0)
+      .map((segment, index) =>
+        index === 0 ? segment : `${segment.charAt(0).toUpperCase()}${segment.slice(1)}`,
+      )
+      .join("") || "catalog",
+  );
+  let ident = base;
+  for (let suffix = 2; taken.has(ident); suffix++) ident = `${base}${suffix}`;
+  taken.add(ident);
+  return ident;
+}
+
+interface BarrelNode {
+  ident?: string;
+  readonly children: Map<string, BarrelNode>;
+}
+
+function renderBarrelNode(node: BarrelNode, indent: string): string {
+  const inner = `${indent}  `;
+  const parts = [
+    ...(node.ident === undefined ? [] : [`${inner}...${node.ident},`]),
+    ...[...node.children].map(
+      ([key, child]) => `${inner}${JSON.stringify(key)}: ${renderBarrelNode(child, inner)},`,
+    ),
+  ];
+  return `{\n${parts.join("\n")}\n${indent}}`;
+}
+
+/**
+ * For namespace-first `.ts` output, one barrel per input root (`<root>/index.ts`) that nests the
+ * default locale's modules by namespace path: the typed catalog to pass as `messages`. The
+ * runtime glob and the CLI skip `index` barrels.
+ */
+function renderBarrels(
+  planned: readonly PlannedFile[],
+  defaultLocale: string,
+  outDir: string | undefined,
+): MigratedFile[] {
+  const byRoot = new Map<string, PlannedFile[]>();
+  for (const entry of planned) {
+    if (entry.file.namespaceFirst !== true || inferLocale(entry.file) !== defaultLocale) continue;
+    byRoot.set(entry.file.root, [...(byRoot.get(entry.file.root) ?? []), entry]);
+  }
+  return [...byRoot].map(([root, entries]) => {
+    const targetPath = outputPath({ root, rel: "index.json" }, outDir, ".ts");
+    const taken = new Set<string>();
+    const tree: BarrelNode = { children: new Map() };
+    const imports: string[] = [];
+    for (const entry of entries.toSorted((left, right) =>
+      left.file.rel.localeCompare(right.file.rel),
+    )) {
+      const namespace = path.posix.dirname(entry.file.rel).split("/");
+      const ident = namespaceIdent(namespace, taken);
+      const from = relativeImport(targetPath, outputPath(entry.file, outDir, ".ts"));
+      imports.push(`import ${ident} from ${JSON.stringify(from)};`);
+      let node = tree;
+      for (const segment of namespace) {
+        let child = node.children.get(segment);
+        if (child === undefined) {
+          child = { children: new Map() };
+          node.children.set(segment, child);
+        }
+        node = child;
+      }
+      node.ident = ident;
+    }
+    const content = [
+      ...imports,
+      "",
+      `export const messages = ${renderBarrelNode(tree, "")} as const;`,
+      "",
+      "export default messages;",
+      "",
+    ].join("\n");
+    return { sourcePath: `${root}*`, targetPath, locale: defaultLocale, content };
+  });
 }
 
 /**
@@ -522,6 +634,7 @@ export async function migrateCatalogs(
   const defaultLocale = options.defaultLocale ?? "en";
   const targetFormat: MigrateTarget = options.to ?? (options.from === "json" ? "ts" : "icu");
   const patterns = options.inputPatterns ?? ["locales/**/*.json"];
+  const layout = options.layout ?? "auto";
   const roots = patterns.map((pattern) => globRoot(pattern));
   const inputFiles = await sources.listFiles(patterns, ["**/node_modules/**", "**/dist/**"]);
   const jsonFiles = inputFiles.filter((filePath) => JSON_EXT_RE.test(filePath));
@@ -535,11 +648,11 @@ export async function migrateCatalogs(
     const notes: MigrateNotes = new Set();
     const migrated = migrateCatalogObject(parsed, options.from, notes);
     for (const note of notes) warnings.push(`${sourcePath}: ${note}`);
-    planned.push({ file: splitAtRoot(sourcePath, roots), sourcePath, migrated });
+    planned.push({ file: splitAtRoot(sourcePath, roots, layout), sourcePath, migrated });
   }
 
   const inputs = new Set(planned.map((entry) => `${entry.file.root}${entry.file.rel}`));
-  const files = planned.map((entry): MigratedFile =>
+  const files: MigratedFile[] = planned.map((entry): MigratedFile =>
     targetFormat === "ts"
       ? renderTs(entry, { defaultLocale, inputs, outDir: options.outDir, warnings })
       : {
@@ -549,6 +662,7 @@ export async function migrateCatalogs(
           content: `${JSON.stringify(entry.migrated, null, 2)}\n`,
         },
   );
+  if (targetFormat === "ts") files.push(...renderBarrels(planned, defaultLocale, options.outDir));
   assertNoCollisions(files);
   if (options.dryRun !== true) {
     await Promise.all(files.map((file) => sources.writeFile(file.targetPath, file.content)));

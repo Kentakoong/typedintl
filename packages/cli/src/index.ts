@@ -90,6 +90,7 @@ export {
   type MigrateOptions,
   type MigrateResult,
   type MigrateSource,
+  type MigrateLayout,
   type MigrateTarget,
   type MigratedFile,
 } from "./convert/migrate.js";

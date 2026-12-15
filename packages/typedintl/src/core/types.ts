@@ -276,8 +276,12 @@ export interface SelectorBranch<TPath extends string = string, TVal = CatalogObj
   readonly [SELECTOR_VAL]: TVal;
 }
 
-/** Maximum catalog nesting depth that path and selector types expand. */
-type MaxDepth = 8;
+/**
+ * Maximum catalog nesting depth that path and selector types expand: 8, or `Register["maxDepth"]`.
+ * A higher limit costs nothing for a shallow catalog, but every declaration typed against a generic
+ * catalog expands to it, so it is opt-in (about +55% instantiations with `skipLibCheck: false`).
+ */
+type MaxDepth = Register extends { readonly maxDepth: infer TDepth extends number } ? TDepth : 8;
 
 /**
  * Placed in key unions where a catalog nests deeper than `MaxDepth`, so the limit shows up in
@@ -287,9 +291,17 @@ type TooDeepPath<P extends string> =
   `${P}.[typedintl] nesting deeper than ${MaxDepth} levels is not typed`;
 
 /** Selector node past `MaxDepth`: not a `SelectorLeaf`, so selecting below it fails to type-check. */
-interface TooDeepSelector<P extends string> {
-  readonly "[typedintl] nesting deeper than 8 levels is not typed": P;
-}
+type TooDeepSelector<P extends string> = {
+  readonly [K in `[typedintl] nesting deeper than ${MaxDepth} levels is not typed`]: P;
+};
+
+/**
+ * Paths under `Prefix` of a catalog typed with a `string` index signature (an erased or generic
+ * catalog such as `CatalogObject`): any dotted string. Recursing into it would only build
+ * `${string}.${string}…` templates until `MaxDepth`, which is costly and can exceed the compiler's
+ * instantiation limit.
+ */
+type WidePaths<Prefix extends string> = Prefix extends "" ? string : `${Prefix}.${string}`;
 
 type JoinKey<Prefix extends string, K extends string | number> = Prefix extends ""
   ? `${K}`
@@ -332,11 +344,17 @@ export type LeafPaths<T, Prefix extends string = "", Depth extends 1[] = []> = T
     ? never
     : Depth["length"] extends MaxDepth
       ? TooDeepPath<Prefix>
-      : T extends object
-        ? {
-            [K in keyof T & (string | number)]: LeafPaths<T[K], JoinKey<Prefix, K>, [...Depth, 1]>;
-          }[keyof T & (string | number)]
-        : never;
+      : string extends keyof T
+        ? WidePaths<Prefix>
+        : T extends object
+          ? {
+              [K in keyof T & (string | number)]: LeafPaths<
+                T[K],
+                JoinKey<Prefix, K>,
+                [...Depth, 1]
+              >;
+            }[keyof T & (string | number)]
+          : never;
 
 /** Dotted paths of string arrays (usable with `t.list`). */
 export type ListPaths<
@@ -349,11 +367,17 @@ export type ListPaths<
     ? never
     : Depth["length"] extends MaxDepth
       ? TooDeepPath<Prefix>
-      : T extends object
-        ? {
-            [K in keyof T & (string | number)]: ListPaths<T[K], JoinKey<Prefix, K>, [...Depth, 1]>;
-          }[keyof T & (string | number)]
-        : never;
+      : string extends keyof T
+        ? WidePaths<Prefix>
+        : T extends object
+          ? {
+              [K in keyof T & (string | number)]: ListPaths<
+                T[K],
+                JoinKey<Prefix, K>,
+                [...Depth, 1]
+              >;
+            }[keyof T & (string | number)]
+          : never;
 
 type IsObjectArray<T> = T extends readonly (infer Elem)[]
   ? Elem extends string
@@ -371,15 +395,17 @@ export type ArrayMapPaths<T, Prefix extends string = "", Depth extends 1[] = []>
       ? never
       : Depth["length"] extends MaxDepth
         ? TooDeepPath<Prefix>
-        : T extends object
-          ? {
-              [K in keyof T & (string | number)]: ArrayMapPaths<
-                T[K],
-                JoinKey<Prefix, K>,
-                [...Depth, 1]
-              >;
-            }[keyof T & (string | number)]
-          : never;
+        : string extends keyof T
+          ? WidePaths<Prefix>
+          : T extends object
+            ? {
+                [K in keyof T & (string | number)]: ArrayMapPaths<
+                  T[K],
+                  JoinKey<Prefix, K>,
+                  [...Depth, 1]
+                >;
+              }[keyof T & (string | number)]
+            : never;
 
 type IsFlatStringMap<T> = T extends readonly unknown[]
   ? false
@@ -398,12 +424,14 @@ export type MapPaths<T, Prefix extends string = "", Depth extends 1[] = []> = T 
   ? never
   : Depth["length"] extends MaxDepth
     ? TooDeepPath<Prefix>
-    : T extends object
-      ? | (IsFlatStringMap<T> extends true ? (Prefix extends "" ? never : Prefix) : never)
-        | {
-            [K in keyof T & (string | number)]: MapPaths<T[K], JoinKey<Prefix, K>, [...Depth, 1]>;
-          }[keyof T & (string | number)]
-      : never;
+    : string extends keyof T
+      ? WidePaths<Prefix>
+      : T extends object
+        ? | (IsFlatStringMap<T> extends true ? (Prefix extends "" ? never : Prefix) : never)
+          | {
+              [K in keyof T & (string | number)]: MapPaths<T[K], JoinKey<Prefix, K>, [...Depth, 1]>;
+            }[keyof T & (string | number)]
+        : never;
 
 /** Dotted paths of objects (usable with `t.scope`). */
 export type ScopePaths<T, Prefix extends string = "", Depth extends 1[] = []> = T extends
@@ -412,12 +440,18 @@ export type ScopePaths<T, Prefix extends string = "", Depth extends 1[] = []> = 
   ? never
   : Depth["length"] extends MaxDepth
     ? TooDeepPath<Prefix>
-    : T extends object
-      ? | (Prefix extends "" ? never : Prefix)
-        | {
-            [K in keyof T & (string | number)]: ScopePaths<T[K], JoinKey<Prefix, K>, [...Depth, 1]>;
-          }[keyof T & (string | number)]
-      : never;
+    : string extends keyof T
+      ? (Prefix extends "" ? never : Prefix) | WidePaths<Prefix>
+      : T extends object
+        ? | (Prefix extends "" ? never : Prefix)
+          | {
+              [K in keyof T & (string | number)]: ScopePaths<
+                T[K],
+                JoinKey<Prefix, K>,
+                [...Depth, 1]
+              >;
+            }[keyof T & (string | number)]
+        : never;
 
 /** JSON-serializable reference to a message plus its params (see `msg`). */
 export interface MessageDescriptor<
@@ -960,6 +994,10 @@ export interface IntlInstance<
  * `useOnLocaleChange`), Next's `GetTranslationsFn`, `createErrorResolver` and `tiError` against
  * one app-wide intl instance. Leave it empty to keep the untyped defaults.
  *
+ * `maxDepth` raises how many levels of nesting key, scope and selector types expand (default 8),
+ * for catalogs keyed by deep folder paths. Set it no higher than the deepest key needs: every
+ * declaration typed against a generic catalog expands to it.
+ *
  * @example
  * ```ts
  * export const intl = createIntl({ defaultLocale: "en", locales: { en, fr } });
@@ -967,6 +1005,7 @@ export interface IntlInstance<
  * declare module "@typedintl/core" {
  *   interface Register {
  *     intl: typeof intl;
+ *     maxDepth: 16; // optional: catalogs deeper than 8 levels
  *   }
  * }
  * ```

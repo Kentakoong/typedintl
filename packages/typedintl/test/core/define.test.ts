@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { defineConfig } from "../../src/config/index.js";
-import { parseGlob } from "../../src/core/glob.js";
+import { catalogFromGlob, parseGlob } from "../../src/core/glob.js";
 import { defineI18n, glob } from "../../src/core/index.js";
 
 const en = { hello: "Hello, {name}!", nav: { home: "Home" } } as const;
@@ -138,6 +138,139 @@ describe("defineI18n: load sources", () => {
     });
     await i18n.intl.setLocale("de");
     expect(i18n.intl.t("nav.home")).toBe("Start");
+  });
+});
+
+const ids = (entries: readonly { locale: string; namespace: string }[]): string[] =>
+  entries.map(({ locale, namespace }) => `${locale}:${namespace}`);
+
+describe("glob(): namespace-first layouts", () => {
+  it("reads the folder path as a dotted namespace when {namespace} comes first", () => {
+    const entries = parseGlob(
+      {
+        "./locales/pages/auth/en.ts": {},
+        "./locales/pages/courses/[courseId]/edit/th.ts": {},
+        "./locales/pages/{-$locale}/short-links/en.json": {},
+        "./locales/index.ts": {},
+        "./locales/pages/index/en.ts": {},
+        "./locales/pages/auth/xx.ts": {},
+      },
+      "src/locales/{namespace}/{locale}.{ts,json}",
+      ["en", "th"],
+    );
+    expect(ids(entries)).toEqual([
+      "en:pages.auth",
+      "th:pages.courses.[courseId].edit",
+      "en:pages.{-$locale}.short-links",
+    ]);
+  });
+
+  it("keeps one namespace segment for locale-first patterns", () => {
+    const entries = parseGlob(
+      { "./locales/en/checkout/cart.ts": {}, "./locales/en/checkout.ts": {} },
+      "locales/{locale}/{namespace}.ts",
+      ["en"],
+    );
+    expect(ids(entries)).toEqual(["en:checkout"]);
+  });
+
+  it("puts mounted patterns under their mount, the most specific pattern first", () => {
+    const entries = parseGlob(
+      {
+        "./locales/pages/auth/en.ts": {},
+        "../../../packages/i18n/locales/components/ui/button/en.ts": {},
+        "../../../packages/i18n/locales/components/ui/en.ts": {},
+      },
+      [
+        { pattern: "locales/{namespace}/{locale}.ts" },
+        {
+          pattern: "../../packages/i18n/locales/components/ui/{namespace}/{locale}.ts",
+          mount: "shared.ui",
+        },
+        { pattern: "../../packages/i18n/locales/components/ui/{locale}.ts", mount: "shared.ui" },
+      ],
+      ["en"],
+    );
+    expect(ids(entries)).toEqual(["en:pages.auth", "en:shared.ui.button", "en:shared.ui"]);
+  });
+
+  it("matches a pattern that starts with {namespace} from the path start", () => {
+    const entries = parseGlob(
+      { "./pages/auth/th.ts": {}, "../shared/th.ts": {} },
+      "{namespace}/{locale}.ts",
+      ["th"],
+    );
+    expect(ids(entries)).toEqual(["th:pages.auth", "th:shared"]);
+  });
+
+  it("merges one locale of an eager glob into a nested catalog", () => {
+    const catalog = catalogFromGlob(
+      {
+        "./pages/courses/th.ts": { default: { title: "คอร์ส" } },
+        "./pages/courses/[courseId]/th.ts": { default: { title: "คอร์สหนึ่ง" } },
+        "./pages/courses/en.ts": { default: { title: "Courses" } },
+        "./common/th.ts": { common: { ok: "ตกลง" } },
+      },
+      { pattern: "{namespace}/{locale}.ts", locale: "th" },
+    );
+    expect(catalog).toEqual({
+      pages: { courses: { title: "คอร์ส", "[courseId]": { title: "คอร์สหนึ่ง" } } },
+      common: { ok: "ตกลง" },
+    });
+  });
+
+  it("drops namespaces whose folders are unsafe keys", () => {
+    const catalog = catalogFromGlob(
+      {
+        "./__proto__/polluted/en.ts": { default: { x: "y" } },
+        "./ok/en.ts": { default: { x: "y" } },
+      },
+      { pattern: "{namespace}/{locale}.ts", locale: "en" },
+    );
+    expect(catalog).toEqual({ ok: { x: "y" } });
+    const probe: Record<string, unknown> = {};
+    expect(probe["polluted"]).toBeUndefined();
+  });
+
+  it("loads a dotted lazy namespace through defineI18n", async () => {
+    const i18n = defineI18n({
+      config: {
+        locales: ["en", "th"],
+        catalogs: "locales/{namespace}/{locale}.ts",
+        lazy: ["pages.reports"],
+      },
+      messages: { pages: { home: { title: "Home" }, reports: { title: "Reports" } } },
+      load: glob({
+        "./locales/pages/home/th.ts": () => Promise.resolve({ default: { title: "หน้าแรก" } }),
+        "./locales/pages/reports/th.ts": () => Promise.resolve({ default: { title: "รายงาน" } }),
+      }),
+    });
+    await i18n.intl.setLocale("th");
+    expect(i18n.intl.t("pages.home.title")).toBe("หน้าแรก");
+    // Not loaded yet: the bundled default locale answers.
+    expect(i18n.intl.t("pages.reports.title")).toBe("Reports");
+    await i18n.intl.loadNamespace("pages.reports");
+    expect(i18n.intl.t("pages.reports.title")).toBe("รายงาน");
+  });
+
+  it("reads mounts from config catalogs", async () => {
+    const i18n = defineI18n({
+      config: {
+        locales: ["en", "th"],
+        catalogs: [
+          { pattern: "locales/{namespace}/{locale}.ts" },
+          { pattern: "../ui/locales/{namespace}/{locale}.ts", mount: "components.ui" },
+        ],
+      },
+      messages: { pages: { a: { t: "A" } }, components: { ui: { button: { ok: "OK" } } } },
+      load: glob({
+        "./locales/pages/a/th.ts": { default: { t: "ก" } },
+        "../ui/locales/button/th.ts": { default: { ok: "ตกลง" } },
+      }),
+    });
+    await i18n.intl.setLocale("th");
+    expect(i18n.intl.t("pages.a.t")).toBe("ก");
+    expect(i18n.intl.t("components.ui.button.ok")).toBe("ตกลง");
   });
 });
 

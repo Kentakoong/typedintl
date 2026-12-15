@@ -35,18 +35,18 @@ typedintl contract diff <old> <new> [--require-bump] [--format <pretty|json|gith
 typedintl import-registry --from <code-list-v3|typedintl> <file> [--out <file>]
 ```
 
-| Command           | What it does                                                                                                                                                                                                                                                                                |
-| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `check`           | Validate catalogs and sources. Output as `pretty`, `json`, `github` annotations or `sarif`; in a monorepo, `--path-prefix` (default: from `GITHUB_WORKSPACE`) makes their paths repository-relative. `--render-errors` renders every error code in every locale.                            |
-| `compile`         | Precompile ICU messages for `@typedintl/core/syntax/icu/runtime` so the ICU parser stays out of your bundle (`--check` fails when the output is missing or stale).                                                                                                                          |
-| `migrate`         | Convert i18next or next-intl catalogs to ICU (plurals, ordinals, `_male`/`_female` context keys), or generate `as const` TypeScript catalogs. Writes to `--out <dir>` (keeping the `{lng}/{ns}` layout) or `--in-place`; `--dry-run` previews. Every result is checked with the ICU parser. |
-| `export`          | Write a JSON catalog as JSON, PO or XLIFF. With `--source`, keys the catalog lacks are exported untranslated (`msgstr ""`, XLIFF `needs-translation`).                                                                                                                                      |
-| `import`          | Read a translated PO, XLIFF or JSON file back into a JSON catalog. Untranslated and fuzzy entries are left out (and listed) unless `--include-fuzzy` or `--source-fallback`.                                                                                                                |
-| `gen errors`      | Generate code from an error registry: a `defineErrors` TypeScript module, the canonical JSON (`--public` strips internal codes and descriptions), a Go package or a Python module. `--check` fails when `--out` is missing or stale.                                                        |
-| `contract pull`   | Copy or fetch an error registry (path, `https://` or `git+https://`), validate it, vendor it with a lock file and generate code from it (`--gen`). A code-list `registry.public.json` is converted on the way (`--from-format`).                                                                |
-| `contract check`  | CI drift check of a vendored registry: lock hash, generated files, and (with `--against`) the upstream source.                                                                                                                                                                              |
-| `contract diff`   | Classify the changes between two registries as patch, minor, major or forbidden; `--require-bump` also checks the version bump.                                                                                                                                                             |
-| `import-registry` | Convert an error registry (`code-list-v3`, or `typedintl` to validate and normalize one) to the canonical `typedintl/errors-registry@1` JSON.                                                                                                                                                   |
+| Command           | What it does                                                                                                                                                                                                                                                                                                     |
+| ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `check`           | Validate catalogs and sources. Output as `pretty`, `json`, `github` annotations or `sarif`; in a monorepo, `--path-prefix` (default: from `GITHUB_WORKSPACE`) makes their paths repository-relative. `--render-errors` renders every error code in every locale.                                                 |
+| `compile`         | Precompile ICU messages for `@typedintl/core/syntax/icu/runtime` so the ICU parser stays out of your bundle (`--check` fails when the output is missing or stale).                                                                                                                                               |
+| `migrate`         | Convert i18next or next-intl catalogs to ICU (plurals, ordinals, `_male`/`_female` context keys), or generate `as const` TypeScript catalogs. Writes to `--out <dir>` (keeping the `{lng}/{ns}` or `{ns path}/{lng}` layout) or `--in-place`; `--dry-run` previews. Every result is checked with the ICU parser. |
+| `export`          | Write a JSON catalog as JSON, PO or XLIFF. With `--source`, keys the catalog lacks are exported untranslated (`msgstr ""`, XLIFF `needs-translation`).                                                                                                                                                           |
+| `import`          | Read a translated PO, XLIFF or JSON file back into a JSON catalog. Untranslated and fuzzy entries are left out (and listed) unless `--include-fuzzy` or `--source-fallback`.                                                                                                                                     |
+| `gen errors`      | Generate code from an error registry: a `defineErrors` TypeScript module, the canonical JSON (`--public` strips internal codes and descriptions), a Go package or a Python module. `--check` fails when `--out` is missing or stale.                                                                             |
+| `contract pull`   | Copy or fetch an error registry (path, `https://` or `git+https://`), validate it, vendor it with a lock file and generate code from it (`--gen`). A code-list `registry.public.json` is converted on the way (`--from-format`).                                                                                     |
+| `contract check`  | CI drift check of a vendored registry: lock hash, generated files, and (with `--against`) the upstream source.                                                                                                                                                                                                   |
+| `contract diff`   | Classify the changes between two registries as patch, minor, major or forbidden; `--require-bump` also checks the version bump.                                                                                                                                                                                  |
+| `import-registry` | Convert an error registry (`code-list-v3`, or `typedintl` to validate and normalize one) to the canonical `typedintl/errors-registry@1` JSON.                                                                                                                                                                        |
 
 Run `typedintl <command> --help` for every flag. `--allow-outside-root` lets a config or registry module that resolves outside the workspace root load (the CLI imports and runs those modules).
 
@@ -140,6 +140,25 @@ The defaults differ by file type. A TypeScript or JavaScript config follows `def
   "rules": { "unused-key": "off", "extra-key": "error" }
 }
 ```
+
+### Catalog layouts
+
+`catalogs` is a list of globs, a map from locale to globs, or a pattern with `{locale}` and `{namespace}`. With `{locale}` first (`locales/{locale}/{namespace}.ts`), the namespace is the file name. With `{namespace}` first (`locales/{namespace}/{locale}.ts`), it is the folder path: `locales/pages/auth/en.ts` holds the `pages.auth` namespace. A list of `{ pattern, mount }` puts the namespaces of a pattern under a dotted prefix, for catalogs shared from another package:
+
+```ts
+// typedintl.config.ts
+import { defineConfig } from "@typedintl/core/config";
+
+export default defineConfig({
+  locales: ["en", "th"],
+  catalogs: [
+    { pattern: "locales/{namespace}/{locale}.ts" },
+    { pattern: "../../packages/ui/locales/{namespace}/{locale}.ts", mount: "components.ui" },
+  ],
+});
+```
+
+`index` files in the namespace position are barrels and are skipped. `typedintl migrate --from json --to ts` converts the namespace-first layout too (detected per file, or `--layout namespace-first`) and writes `locales/index.ts`, the default locale's catalog nested by namespace, to pass as `messages`.
 
 ### Rules
 

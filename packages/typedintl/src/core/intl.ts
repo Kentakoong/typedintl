@@ -301,11 +301,37 @@ const translateMapObject = (
   return out;
 };
 
+/**
+ * `cache.get(key)`, else `make()`, stored. A full cache starts over: keys can come from callers
+ * (locales, time zones, dynamic keys), and rebuilding an entry is cheap.
+ */
+const cached = <TValue>(
+  cache: Map<string, TValue>,
+  key: string,
+  make: (key: string) => TValue,
+): TValue => {
+  let value = cache.get(key);
+  if (value === undefined) {
+    if (cache.size >= DEFAULT_CACHE_SIZE) cache.clear();
+    cache.set(key, (value = make(key)));
+  }
+  return value;
+};
+
 const createT = <TSyntaxId extends string>(
   engine: Engine,
   prefix: string,
 ): TranslationFn<unknown, TSyntaxId> => {
-  const keyFor = (arg: unknown): string => prefix + keyOf(arg);
+  // A scoped key is joined once and reused: a fresh `prefix + key` on every call would defeat V8's
+  // `split` cache and re-walk every segment of a deep namespace. Scoped translators hold only
+  // `engine` and a prefix, so one per namespace is reused too (servers scope on every request).
+  // Both maps are created on first use: most translators never scope, the root never joins.
+  let joined: Map<string, string> | undefined;
+  let scopes: Map<string, TranslationFn<unknown, TSyntaxId>> | undefined;
+  const join = (key: string): string => prefix + key;
+  const keyFor = prefix
+    ? (arg: unknown): string => cached((joined ??= new Map<string, string>()), keyOf(arg), join)
+    : keyOf;
   const fn = Object.assign(
     (
       arg: string | ((root: never) => unknown) | MessageDescriptor,
@@ -331,7 +357,12 @@ const createT = <TSyntaxId extends string>(
           sub.includes(".") ? undefined : { key, base, sub },
         );
       },
-      scope: (namespace: string) => createT<TSyntaxId>(engine, `${prefix}${namespace}.`),
+      scope: (namespace: string) =>
+        cached(
+          (scopes ??= new Map<string, TranslationFn<unknown, TSyntaxId>>()),
+          namespace,
+          (name) => createT<TSyntaxId>(engine, `${prefix}${name}.`),
+        ),
     },
   );
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Conditional mapped overloads of TranslationFn cannot be proven at runtime object construction
@@ -359,15 +390,7 @@ const createChainResolver = (
     list.push(defaultLocale);
     return [...new Set(list)];
   };
-  return (locale) => {
-    let chain = chains.get(locale);
-    if (chain === undefined) {
-      if (chains.size >= DEFAULT_CACHE_SIZE) chains.clear();
-      chain = build(locale);
-      chains.set(locale, chain);
-    }
-    return chain;
-  };
+  return (locale) => cached(chains, locale, build);
 };
 
 /** Lazy loading of base catalogs and namespaces, for a locale and its whole fallback chain. */
@@ -503,17 +526,9 @@ function createViewCache<TLocale extends string>(
   deps: Omit<ViewDeps<TLocale>, "viewOf">,
 ): ViewDeps<TLocale>["viewOf"] {
   const views = new Map<string, View<TLocale>>();
-  const viewOf: ViewDeps<TLocale>["viewOf"] = (pinned, zone) => {
-    const id = `${pinned ?? ""}\0${zone ?? ""}`;
-    let view = views.get(id);
-    if (view === undefined) {
-      // Only keys of `locales` are pinned, but time zones come from callers: stay bounded.
-      if (views.size >= DEFAULT_CACHE_SIZE) views.clear();
-      view = createView(shared, pinned, zone);
-      views.set(id, view);
-    }
-    return view;
-  };
+  // Only keys of `locales` are pinned, but time zones come from callers: stay bounded.
+  const viewOf: ViewDeps<TLocale>["viewOf"] = (pinned, zone) =>
+    cached(views, `${pinned ?? ""}\0${zone ?? ""}`, () => createView(shared, pinned, zone));
   const shared: ViewDeps<TLocale> = { ...deps, viewOf };
   return viewOf;
 }
