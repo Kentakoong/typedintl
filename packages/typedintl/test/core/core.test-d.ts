@@ -12,6 +12,8 @@ import {
   type ExactParamsArgs,
   type TagChildren,
   type UnknownParam,
+  type IntlInstance,
+  type TranslationFn,
 } from "../../src/core/index.js";
 import { icuSyntax } from "../../src/syntax/icu/index.js";
 
@@ -448,5 +450,16 @@ describe("t.has", () => {
     }
     // @ts-expect-error an unchecked string is not a key
     t(key);
+  });
+
+  it("keeps a wider catalog's translator assignable to a narrower catalog's", () => {
+    const shared = { reasons: { quota: "Out of quota" } } as const;
+    const wide = createIntl({
+      defaultLocale: "en",
+      locales: { en: { ...shared, app: { title: "App" } } },
+      syntax: icuSyntax,
+    });
+    expectTypeOf(wide.t).toMatchTypeOf<TranslationFn<typeof shared, "icu">>();
+    expectTypeOf(wide).toMatchTypeOf<Pick<IntlInstance<typeof shared, "en", "icu">, "t" | "has">>();
   });
 });
