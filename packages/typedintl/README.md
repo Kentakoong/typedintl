@@ -65,6 +65,8 @@ export const App = () => (
 
 That is the whole setup: `t("hello")` without `name` is a compile error, and so is a misspelled key. Add a `typedintl.config.ts` for more locales (the CLI reads it too), `syntax: icuSyntax` for ICU plurals, and `errors: bindErrors(apiErrors)` for a typed error contract shared by your server and client. See [Getting started](https://github.com/Kentakoong/typedintl/wiki/Getting-Started), the [error contract guide](https://github.com/Kentakoong/typedintl/wiki/Error-Contract) and the [examples](https://github.com/Kentakoong/typedintl/blob/main/examples), and the [FAQ](https://github.com/Kentakoong/typedintl/wiki/FAQ#why-do-i-have-to-write-as-const).
 
+The default locale's `messages` is bundled so `t()` works on first render. When every locale loads with its route, pass `messages: lazyMessages<typeof en>()` instead: it types `t()` the same way, and `load` supplies English like any other locale (`await i18n.preload("en")` before a server render).
+
 ## Subpath exports
 
 Sizes are minified plus gzip, measured by `pnpm check:sizes` on the built output and enforced as budgets in CI; the table is generated from those measurements. A dash means the entry adds no runtime code to an app bundle (a build-time helper or a JSON Schema).
@@ -73,7 +75,7 @@ Sizes are minified plus gzip, measured by `pnpm check:sizes` on the built output
 
 | Import                                     | What it gives you                                                                                                                                                        | Gzip                         |
 | ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------- |
-| `@typedintl/core`                          | `defineI18n` (6.8 KB with `glob`), `createIntl` (3.4 KB alone), `messagesOf`, `createTestIntl`, `msg`, `composeCatalogs`, `simpleSyntax`, types                          | 7.2 KB                       |
+| `@typedintl/core`                          | `defineI18n` (6.8 KB with `glob`), `createIntl` (3.4 KB alone), `messagesOf`, `createTestIntl`, `msg`, `composeCatalogs`, `simpleSyntax`, types                          | 7.3 KB                       |
 | `@typedintl/core/config`                   | `defineConfig` for a `typedintl.config.ts` that the app and the CLI share                                                                                                | 0.2 KB                       |
 | `@typedintl/core/intl`                     | Locale-bound formatters (numbers, dates, relative time, lists, collation, graphemes) and `selectPlural`                                                                  | 2.3 KB                       |
 | `@typedintl/core/server`                   | `detectLocale`, `createLocaleMiddleware`, `runWithLocale`, `Vary` and cookie helpers                                                                                     | 3.1 KB                       |
@@ -84,7 +86,7 @@ Sizes are minified plus gzip, measured by `pnpm check:sizes` on the built output
 | `@typedintl/core/syntax/icu/precompiled`   | What the Vite and Next.js plugins alias `@typedintl/core/syntax/icu` to: the same API, reading messages they precompiled (no ICU parser)                                 | 3.9 KB                       |
 | `@typedintl/core/syntax/icu/build`         | `packCompiled` and `ICU_PACKED_VERSION` for build tools (build time only)                                                                                                | –                            |
 | `@typedintl/core/syntax/i18next`           | `i18nextSyntax`                                                                                                                                                          | 1.1 KB                       |
-| `@typedintl/core/providers/react`          | `createReactIntl`, `IntlProvider`, `useTranslations`, `useLocale`, `T`, `useNow`; `defineI18n` (6.6 KB)                                                                  | 1.2 KB                       |
+| `@typedintl/core/providers/react`          | `createReactIntl`, `IntlProvider`, `useTranslations`, `useLocale`, `T`, `useNow`; `defineI18n` (6.7 KB)                                                                  | 1.2 KB                       |
 | `@typedintl/core/providers/next`           | `createNextIntl`, localized `Link` and navigation (server and client entries)                                                                                            | 8.2 KB client, 8.6 KB server |
 | `@typedintl/core/providers/tanstack-start` | `localeMiddleware` and `localeFunctionMiddleware` for TanStack Start requests and server functions                                                                       | 3.8 KB                       |
 | `@typedintl/core/next`                     | `createProxy`: locale detection and redirects for a Next.js `proxy.ts` (or `middleware.ts`)                                                                              | 3.3 KB                       |
