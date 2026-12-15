@@ -544,16 +544,51 @@ function namespaceIdent(namespace: readonly string[], taken: Set<string>): strin
 
 interface BarrelNode {
   ident?: string;
+  /** The module's catalog, to find which of its objects a child namespace extends. */
+  data?: Record<string, unknown>;
   readonly children: Map<string, BarrelNode>;
 }
 
-function renderBarrelNode(node: BarrelNode, indent: string): string {
+/** An object some module already holds at a node's path, spread before the node's own keys. */
+interface BarrelSource {
+  readonly expression: string;
+  readonly data: Record<string, unknown>;
+}
+
+const IDENTIFIER_RE = /^[A-Za-z_$][\w$]*$/u;
+
+const isPlainRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+const memberAccess = (expression: string, key: string): string =>
+  IDENTIFIER_RE.test(key) ? `${expression}.${key}` : `${expression}[${JSON.stringify(key)}]`;
+
+/**
+ * One barrel object. A module whose catalog has a key that a child namespace also nests under
+ * (`pages/item/en.json` with `components.Card`, beside `pages/item/components/Price/en.json`)
+ * keeps its own keys there: the child's object spreads the module's object at that key first.
+ */
+function renderBarrelNode(
+  node: BarrelNode,
+  indent: string,
+  inherited: readonly BarrelSource[] = [],
+): string {
   const inner = `${indent}  `;
+  const sources =
+    node.ident === undefined || node.data === undefined
+      ? inherited
+      : [...inherited, { expression: node.ident, data: node.data }];
   const parts = [
-    ...(node.ident === undefined ? [] : [`${inner}...${node.ident},`]),
-    ...[...node.children].map(
-      ([key, child]) => `${inner}${JSON.stringify(key)}: ${renderBarrelNode(child, inner)},`,
-    ),
+    ...sources.map((source) => `${inner}...${source.expression},`),
+    ...[...node.children].map(([key, child]) => {
+      const childSources = sources.flatMap((source) => {
+        const value = source.data[key];
+        return isPlainRecord(value)
+          ? [{ expression: memberAccess(source.expression, key), data: value }]
+          : [];
+      });
+      return `${inner}${JSON.stringify(key)}: ${renderBarrelNode(child, inner, childSources)},`;
+    }),
   ];
   return `{\n${parts.join("\n")}\n${indent}}`;
 }
@@ -595,6 +630,7 @@ function renderBarrels(
         node = child;
       }
       node.ident = ident;
+      node.data = entry.migrated;
     }
     const content = [
       ...imports,

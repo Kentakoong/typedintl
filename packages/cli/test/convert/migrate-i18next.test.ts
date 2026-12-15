@@ -255,6 +255,28 @@ describe("migrate output paths", () => {
     expect(barrel).toContain("} as const;");
   });
 
+  it("keeps a namespace's own keys under a folder that a child namespace also nests in", async () => {
+    const sources = createMemorySourceProvider({
+      "locales/pages/[id]/en.json": JSON.stringify({
+        components: { Card: { title: "Card" } },
+        heading: "Item",
+      }),
+      "locales/pages/[id]/components/Price/en.json": JSON.stringify({ total: "Total" }),
+    });
+    await migrateCatalogs({ from: "json", to: "ts" }, sources);
+    const barrel = await sources.readFile("locales/index.ts");
+    expect(barrel).toContain(
+      [
+        '    "[id]": {',
+        "      ...pagesId,",
+        '      "components": {',
+        "        ...pagesId.components,",
+        '        "Price": {',
+        "          ...pagesIdComponentsPrice,",
+      ].join("\n"),
+    );
+  });
+
   it("keeps a two-letter first folder locale-first unless --layout says otherwise", async () => {
     const uiFiles = { "locales/ui/button/en.json": JSON.stringify({ ok: "OK" }) };
     const auto = await migrateCatalogs(
