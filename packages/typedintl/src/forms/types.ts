@@ -163,6 +163,9 @@ export type FormTranslator =
   | ((key: never, params?: never) => unknown)
   | TranslationFn<never, string>;
 
+/** A bound error formatter, as `createFormErrorFormatter` returns it. */
+export type FormErrorFormatter = (error: unknown) => string;
+
 /** Options for mapping schema issues to {@link TypedIntlError}. */
 export interface IssueMapOptions {
   /**
@@ -184,6 +187,14 @@ export interface IssueMapOptions {
    * counts as missing.
    */
   readonly has?: ((key: string) => boolean) | undefined;
+  /**
+   * What `formatError` does with an error that carries no code: a plain string, or a library issue
+   * whose code has no translation. `"show"` returns its library message; `"hide"` returns `""`, so
+   * a UI never shows untranslated library text (`""` reads as "no error to show").
+   *
+   * @default "show"
+   */
+  readonly untranslated?: "hide" | "show" | undefined;
 }
 
 /** Options for the Zod error maps. */

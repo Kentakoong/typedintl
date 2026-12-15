@@ -21,6 +21,15 @@ import type { TypedIntlError } from "./types.js";
  */
 export const TI_PREFIX = "\u001Eti:";
 
+declare const encodedErrorBrand: unique symbol;
+
+/**
+ * A {@link TypedIntlError} encoded into a string by {@link encodeError} or a {@link formErrors}
+ * encoder: what a string-only channel (a schema's `message`, a form library's error) carries until
+ * `formatError` translates it. The brand lets an API ask for an encoded error rather than any text.
+ */
+export type EncodedError = string & { readonly [encodedErrorBrand]: true };
+
 /**
  * Create a form error descriptor for a code of an error-contract registry, with params typed by
  * the registry. Use it in refinements (`.refine(check, { params: tiError(apiErrors, code) })`)
@@ -122,9 +131,36 @@ function toJsonSafe(value: unknown): unknown {
  * @param error - Error to encode.
  * @returns The encoded string; decode it with {@link decodeError}.
  */
-export const encodeError = (error: TypedIntlError): string =>
-  TI_PREFIX +
-  JSON.stringify(error.params === undefined ? error.code : [error.code, toJsonSafe(error.params)]);
+export const encodeError = (error: TypedIntlError): EncodedError =>
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Nominal EncodedError brand on the encoded string
+  (TI_PREFIX +
+    JSON.stringify(
+      error.params === undefined ? error.code : [error.code, toJsonSafe(error.params)],
+    )) as EncodedError;
+
+/**
+ * An encoder of form errors typed by one catalog, or by one namespace of it: `code` is a key of
+ * `TCatalog` and the params are those of its message, required when it has placeholders. The
+ * result is a string a schema can take as its message (`z.string().min(1, error("required"))`);
+ * `formatError` with the translator of the same catalog (or namespace) renders it.
+ *
+ * @returns `(code, params?) => EncodedError`.
+ * @example
+ * ```ts
+ * const error = formErrors<typeof en.signup>();
+ * const schema = z.object({ name: z.string().min(1, error("name.required")) });
+ * formatError(issue, useTranslations("signup"));
+ * ```
+ */
+export function formErrors<TCatalog, TSyntaxId extends string = RegisteredSyntax>() {
+  return <TKey extends LeafPaths<TCatalog>>(
+    code: TKey,
+    ...params: ParamsArgs<InferSyntaxParams<TSyntaxId, LookupPath<TCatalog, TKey> & string>>
+  ): EncodedError => {
+    const [values]: readonly unknown[] = params;
+    return encodeError(isObj(values) ? { code, params: values } : { code });
+  };
+}
 
 /**
  * Decode a `\u001Eti:`-encoded string back into a TypedIntlError, or undefined for plain strings.
