@@ -151,3 +151,26 @@ function mockAt(
 export function createTranslationMock(options: TranslationMockOptions = {}): TranslationMock {
   return mockAt(options.messages, options.namespace, "");
 }
+
+/**
+ * Formats `key` with `values` through a typed translator by its runtime string, as `t(key, values)`
+ * renders it. For a test that sweeps every message of a catalog: its keys and values come from the
+ * catalog itself, so no literal key type exists and `t`'s typed overloads cannot take them. Keep it
+ * in tests; product code narrows a runtime key with `t.has(key)`.
+ *
+ * @param t - The translator under test (an instance's `t`, a scoped `t` or a React `t`).
+ * @param key - A dotted key relative to the translator's namespace.
+ * @param values - The message's params.
+ * @returns What `t(key, values)` returns: a string, or rich-text parts when a tag has a renderer.
+ * @example
+ * ```ts
+ * for (const [key, text] of flatten(messages)) translateByKey(view.t, key, sampleValues(text));
+ * ```
+ */
+export function translateByKey(
+  t: (...args: never[]) => unknown,
+  key: string,
+  values?: TranslationMockValues,
+): unknown {
+  return Reflect.apply(t, undefined, values === undefined ? [key] : [key, values]);
+}
