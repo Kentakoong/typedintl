@@ -615,6 +615,18 @@ describe("typedintl/forms formErrors and untranslated errors", () => {
     expect(formatError(long, t, { namespace: "" })).toBe("Use at most 3 characters");
   });
 
+  it("formats nothing for an object that is no issue, even where validation.invalid exists", () => {
+    const withGeneric = createIntl({
+      defaultLocale: "en",
+      locales: { en: { validation: { invalid: "Invalid" } } },
+    });
+    // A form library's marker in a field's errors: no message, code or type.
+    expect(formatError({ typedRefusals: ["start"] }, withGeneric.t)).toBe("");
+    expect(formatError({}, withGeneric.t)).toBe("");
+    // A code-less issue still maps to the generic code.
+    expect(formatError({ message: "Bad" }, withGeneric.t)).toBe("Invalid");
+  });
+
   it("hides plain strings and untranslated library issues with untranslated: hide", () => {
     const issues = expectSafeParseFailure(z.object({ n: z.number() }).safeParse({ n: "x" }));
     const hide = { namespace: "", untranslated: "hide" } as const;
