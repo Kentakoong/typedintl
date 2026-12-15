@@ -80,6 +80,35 @@ describe("scanner: translation call forms", () => {
       "key:c.four()",
     ]);
   });
+
+  it("keeps a hook's namespace through a destructured or member t", () => {
+    expect(
+      refs(`
+        const { t } = useTranslations("auth.signin");
+        t("title");
+        const { t: tc } = await getTranslations({ namespace: "common" });
+        tc("save");
+        useTranslations("nav").t("home");
+        const { t: dynamic } = useTranslations(namespace);
+        dynamic("x");
+        const { t: root } = intl;
+        root("plain");
+      `),
+    ).toEqual(["key:auth.signin.title()", "key:common.save()", "key:nav.home()", "key:plain()"]);
+  });
+
+  it("supports translationHooks for hooks of the app's own", () => {
+    const code = `
+      const { t } = getServerTranslations("pages.home", controller);
+      t("hero.title");
+      const scoped = useAppTranslations("errors");
+      scoped("generic");
+    `;
+    expect(refs(code)).toEqual(["key:hero.title()"]);
+    expect(
+      refs(code, { translationHooks: ["getServerTranslations", "useAppTranslations"] }),
+    ).toEqual(["key:pages.home.hero.title()", "key:errors.generic()"]);
+  });
 });
 
 describe("scanner: TypeScript syntax around calls", () => {

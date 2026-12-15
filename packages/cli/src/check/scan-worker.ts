@@ -273,6 +273,7 @@ function workerScanOptions(options: ScanOptions): ScanOptions {
     allowedStrings: options.allowedStrings,
     ignoreComponents: options.ignoreComponents,
     translationFunctions: options.translationFunctions,
+    translationHooks: options.translationHooks,
   };
 }
 
