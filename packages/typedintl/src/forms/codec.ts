@@ -13,7 +13,7 @@ import type {
   HasRequiredParams,
   ParamsInputOf,
 } from "../errors/registry/types.js";
-import type { TypedIntlError } from "./types.js";
+import type { FormErrorRenderer, TypedIntlError } from "./types.js";
 
 /**
  * Prefix marking an encoded error. U+001E (record separator) is a control character that never
@@ -158,8 +158,81 @@ export function formErrors<
 >(): FormErrorEncoder<TCatalog, TSyntaxId> {
   return Object.assign(
     (code: string, ...params: readonly unknown[]) => encodeCode(code, params[0]),
-    { raw: encodeCode },
+    { raw: encodeCode, rendered: renderedError },
   );
+}
+
+/** The kind of one value a {@link RenderedError} carries, as `typeof` names it. */
+export type RenderedParamKind = "string" | "number" | "boolean";
+
+/** The values a {@link RenderedError} carries: each name with its kind. */
+export type RenderedParamShape = Readonly<Record<string, RenderedParamKind>>;
+
+interface RenderedParamTypes {
+  readonly string: string;
+  readonly number: number;
+  readonly boolean: boolean;
+}
+
+/** The values of `TShape`, typed: `{ maximum: "number" }` is `{ readonly maximum: number }`. */
+export type RenderedParams<TShape extends RenderedParamShape> = {
+  readonly [TName in keyof TShape]: RenderedParamTypes[TShape[TName]];
+};
+
+/**
+ * A code its display renders from values rather than translating with them, as
+ * `formErrors().rendered` declares it. A call encodes it with its values, typed by its shape;
+ * `render` gives the `render` entry of `createFormErrorFormatter` / `formatError` that turns them
+ * into the message, called only when the decoded values have that shape.
+ */
+export interface RenderedError<TKey extends string, TShape extends RenderedParamShape> {
+  /**
+   * Encode the code with its values.
+   *
+   * @param params - The values the display reads.
+   * @returns The encoded error.
+   */
+  (params: RenderedParams<TShape>): EncodedError;
+  /** The code, a key of the catalog: the message the renderer formats. */
+  readonly code: TKey;
+  /** The values the code carries, each with its kind. */
+  readonly shape: TShape;
+  /**
+   * The `render` entry for this code, to spread into a formatter's `render` option. The renderer
+   * receives the values typed by the shape, and runs only when every value has its kind (an error
+   * encoded elsewhere with other values renders as untranslated).
+   *
+   * @param renderer - Writes the message from the values; `undefined` counts as untranslated.
+   * @returns `{ [code]: renderer }`.
+   */
+  render(
+    renderer: (params: RenderedParams<TShape>) => string | undefined,
+  ): Readonly<Record<string, FormErrorRenderer>>;
+}
+
+/** Whether `params` holds each value of `shape` with its kind. */
+function hasShape<TShape extends RenderedParamShape>(
+  params: Readonly<Record<string, unknown>>,
+  shape: TShape,
+): params is RenderedParams<TShape> {
+  return Object.keys(shape).every(
+    (name) => Object.hasOwn(params, name) && typeof params[name] === shape[name],
+  );
+}
+
+function renderedError<TKey extends string, const TShape extends RenderedParamShape>(
+  code: TKey,
+  shape: TShape,
+): RenderedError<TKey, TShape> {
+  return Object.assign((params: RenderedParams<TShape>) => encodeCode(code, params), {
+    code,
+    shape,
+    render: (renderer: (params: RenderedParams<TShape>) => string | undefined) => {
+      const entry: FormErrorRenderer = (params) =>
+        hasShape(params, shape) ? renderer(params) : undefined;
+      return { [code]: entry };
+    },
+  });
 }
 
 /** Encode `code` with `values` when they are an object, else alone. */
@@ -191,6 +264,27 @@ export interface FormErrorEncoder<TCatalog, TSyntaxId extends string> {
    * @returns The encoded error.
    */
   raw(code: LeafPaths<TCatalog>, params: Readonly<Record<string, unknown>>): EncodedError;
+  /**
+   * Declare a code of the catalog that the display renders from values of `shape` (seconds a page
+   * writes as a duration in the reader's words, say): typed where the schema encodes it and where
+   * the formatter renders it, checked at runtime before the renderer runs. Prefer it to `raw`.
+   *
+   * @param code - Key of the catalog.
+   * @param shape - Each value's name and kind, e.g. `{ maximum: "number" }`.
+   * @returns The rendered error: call it to encode, `.render(fn)` for the formatter's entry.
+   * @example
+   * ```ts
+   * const tooLong = error.rendered("duration.tooLong", { maximum: "number" });
+   * z.number().max(60, tooLong({ maximum: 60 }));
+   * createFormErrorFormatter(t, {
+   *   render: { ...tooLong.render(({ maximum }) => t(tooLong.code, { duration: minutes(maximum) })) },
+   * });
+   * ```
+   */
+  rendered<TKey extends LeafPaths<TCatalog>, const TShape extends RenderedParamShape>(
+    code: TKey,
+    shape: TShape,
+  ): RenderedError<TKey, TShape>;
 }
 
 /**
