@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { msg } from "../../src/core/index.js";
-import { createTranslationMock, resolveTranslationMockPath } from "../../src/testing/index.js";
+import { createIntl, msg } from "../../src/core/index.js";
+import { icuSyntax } from "../../src/syntax/icu/index.js";
+import {
+  createTranslationMock,
+  resolveTranslationMockPath,
+  translateByKey,
+} from "../../src/testing/index.js";
 
 describe("resolveTranslationMockPath", () => {
   it("resolves keys, msg() descriptors and selectors, minus the namespace", () => {
@@ -58,5 +63,21 @@ describe("createTranslationMock", () => {
     expect(fixtures.scope("form").has("ok")).toBe(true);
     expect(fixtures.has("missing")).toBe(false);
     expect(createTranslationMock({ namespace: "auth" }).has("auth.anything")).toBe(true);
+  });
+});
+
+describe("translateByKey", () => {
+  const intl = createIntl({
+    defaultLocale: "en",
+    locales: { en: { a: { title: "Edit", count: "{n, plural, one {# item} other {# items}}" } } },
+    syntax: icuSyntax,
+  });
+
+  it("formats a runtime key with its values as t does", () => {
+    for (const key of ["a.title", "a.count"]) {
+      expect(translateByKey(intl.t, key, { n: 2 })).toBe(key === "a.title" ? "Edit" : "2 items");
+    }
+    expect(translateByKey(intl.t.scope("a"), "count", { n: 1 })).toBe("1 item");
+    expect(translateByKey(intl.t, "a.title")).toBe("Edit");
   });
 });
