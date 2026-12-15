@@ -1,4 +1,4 @@
-import { DEFAULT_CACHE_SIZE, isObj, isSafeKey, mergeObj, own } from "@typedintl/shared";
+import { DEFAULT_CACHE_SIZE, isObj, isSafeKey, isSafeTree, mergeObj, own } from "@typedintl/shared";
 import { keyOf } from "./helpers.js";
 import { simpleSyntax } from "./syntax.js";
 import type {
@@ -107,7 +107,9 @@ function getDescriptorParams(arg: unknown): Params {
 /**
  * Copy-on-write merge of `data` at `path`. Only the ancestors on the path are shallow-copied and
  * only `data` (plus any existing subtree at the path) is sanitized, so loading N namespaces costs
- * O(N) instead of re-cloning the whole accumulated catalog on every load.
+ * O(N) instead of re-cloning the whole accumulated catalog on every load. Into an empty slot, data
+ * with only safe keys is stored as it is, like the catalogs given to `createIntl` (copying an
+ * 8k-key locale took ~1 ms); nothing here mutates a stored catalog.
  */
 function mergeAtPath(
   base: Catalog | undefined,
@@ -116,7 +118,9 @@ function mergeAtPath(
   data: Catalog,
 ): Catalog {
   const segment = path[index];
-  if (segment === undefined) return mergeObj(base ?? {}, data);
+  if (segment === undefined) {
+    return base === undefined && isSafeTree(data) ? data : mergeObj(base ?? {}, data);
+  }
   if (!isSafeKey(segment)) return base ?? {};
   const child = own(base, segment);
   return {

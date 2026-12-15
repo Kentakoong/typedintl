@@ -4,6 +4,7 @@ export {
   isFn,
   isObj,
   isSafeKey,
+  isSafeTree,
   mergeObj,
   own,
   PLACEHOLDER_RE,
