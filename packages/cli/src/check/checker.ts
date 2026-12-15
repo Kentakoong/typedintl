@@ -324,6 +324,26 @@ function reportScanProblems(emit: Emit, scan: FileScanResult): void {
   }
 }
 
+/** Literal zod messages, and translators passed on as values. */
+function reportZodAndEscapes(emit: Emit, scan: FileScanResult): void {
+  for (const finding of scan.zodMessages) {
+    emit("hardcoded-zod-message", "warning", {
+      file: finding.file,
+      line: finding.line,
+      column: finding.column,
+      message: `Hardcoded validation message "${finding.text}" should come from a translation catalog: pass msg("key"), or a key your zod error map translates.`,
+    });
+  }
+  for (const finding of scan.translatorEscapes) {
+    emit("translator-escape", "info", {
+      file: finding.file,
+      line: finding.line,
+      column: finding.column,
+      message: `Translator \`${finding.name}\` is passed on as a value, so the keys used through it are not checked. Call it here and pass the strings (or msg() descriptors) instead.`,
+    });
+  }
+}
+
 /** Collect code references & dynamic prefixes; Check 9: UI-sink hardcoded static wordings. */
 function collectUsage(ctx: CheckContext, scanResults: readonly FileScanResult[]): UsageInfo {
   const { config, emit } = ctx;
@@ -347,6 +367,7 @@ function collectUsage(ctx: CheckContext, scanResults: readonly FileScanResult[])
         message: `Hardcoded UI text "${finding.text}" should be extracted to a translation catalog.`,
       });
     }
+    reportZodAndEscapes(emit, scan);
   }
   return usage;
 }

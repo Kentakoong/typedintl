@@ -176,6 +176,11 @@ export default defineConfig({
 
 `check` reads `t()` calls, the namespaces of `useTranslations` and `getTranslations` (including `getTranslations({ namespace })`), `messagesOf` views, and keys built from conditionals, `||` / `??` and `const` strings; `.js`, `.mjs` and `.cjs` files are parsed as JSX. A key it cannot resolve is reported as `dynamic-key` (info) instead of being checked.
 
+**Strict preset.** `"strict": true` in the config (or `typedintl check --strict`) reports `dynamic-key`, `hardcoded-text`, `hardcoded-zod-message` and `translator-escape` as errors, so every key is checked and every string a user reads comes from a catalog. Entries in `rules` still win.
+
+- `hardcoded-zod-message` finds literal messages in zod's message slots: `.min(1, "Required")`, `{ message: "…" }` / `{ error: "…" }` on checks and `refine`, `ctx.addIssue({ message: "…" })`, `z.string({ error: "…" })`. Catalog keys and lowercase codes (`"errors.required"`, `"too_short"`) and `msg()` descriptors are left alone. It follows `hardcodedSeverity` (a warning by default).
+- `translator-escape` finds a translator from `useTranslations` / `getTranslations` used as a value: passed as an argument or prop, returned, or put in an object or array. The calls made through it elsewhere are not checked, so call it where it is created and pass the strings or `msg()` descriptors instead. Calls, `t.rich` / `t.scope`, aliases and React dependency arrays are fine. Info by default.
+
 `rules` sets a rule to `off`, `info`, `warning` or `error`. The full reference is in [CLI reference](https://github.com/Kentakoong/typedintl/wiki/CLI-Reference#rules).
 
 <!-- cli-rules:start -->
@@ -191,6 +196,8 @@ export default defineConfig({
 - `plural-completeness`: A plural message lacks CLDR categories the locale uses.
 - `duplicate-value`: Several default-locale keys share the same text.
 - `hardcoded-text`: User-visible text is written inline instead of through a catalog.
+- `hardcoded-zod-message`: A zod validation message is written inline instead of coming from a catalog.
+- `translator-escape`: A translator is passed on as a value, so the calls made through it are not checked.
 - `missing-param`: A call does not pass a param the message uses.
 - `unknown-param`: A call passes a param the message does not use.
 - `invalid-catalog`: A catalog file could not be parsed.

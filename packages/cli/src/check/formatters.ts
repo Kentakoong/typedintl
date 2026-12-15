@@ -179,6 +179,10 @@ const RULE_DESCRIPTIONS: Readonly<Record<CheckRuleId, string>> = {
   "plural-completeness": "A plural message lacks CLDR categories the locale uses.",
   "duplicate-value": "Several default-locale keys share the same text.",
   "hardcoded-text": "User-visible text is written inline instead of through a catalog.",
+  "hardcoded-zod-message":
+    "A zod validation message is written inline instead of coming from a catalog.",
+  "translator-escape":
+    "A translator is passed on as a value, so the calls made through it are not checked.",
   "missing-param": "A call does not pass a param the message uses.",
   "unknown-param": "A call passes a param the message does not use.",
   "invalid-catalog": "A catalog file could not be parsed.",
