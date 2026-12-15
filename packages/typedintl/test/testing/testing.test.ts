@@ -3,6 +3,7 @@ import { createIntl, msg } from "../../src/core/index.js";
 import { icuSyntax } from "../../src/syntax/icu/index.js";
 import {
   createTranslationMock,
+  createTypedTranslationMock,
   resolveTranslationMockPath,
   translateByKey,
 } from "../../src/testing/index.js";
@@ -79,5 +80,54 @@ describe("translateByKey", () => {
     }
     expect(translateByKey(intl.t.scope("a"), "count", { n: 1 })).toBe("1 item");
     expect(translateByKey(intl.t, "a.title")).toBe("Edit");
+  });
+});
+
+describe("createTranslationMock with values: echo", () => {
+  it("writes the values a call gave after the key, without its tag renderers", () => {
+    const t = createTranslationMock({ namespace: "pages.home", values: "echo" });
+
+    expect(t("title")).toBe("title");
+    expect(t("pages.home.greeting", { name: "Ada", count: 2 })).toBe("greeting(name=Ada, count=2)");
+    expect(t("terms", { link: (chunks: string) => chunks, year: 2026 })).toBe("terms(year=2026)");
+    expect(t.scope("hero")("title", { name: "Ada" })).toBe("hero.title(name=Ada)");
+  });
+
+  it("keeps filling a fixture message's placeholders", () => {
+    const t = createTranslationMock({ messages: { hello: "Hello {name}" }, values: "echo" });
+
+    expect(t("hello", { name: "Ada" })).toBe("Hello Ada");
+    expect(t("bye", { name: "Ada" })).toBe("bye(name=Ada)");
+  });
+});
+
+describe("createTypedTranslationMock", () => {
+  const catalog = {
+    home: {
+      title: "Home",
+      greeting: "Hello {name}",
+      reasons: { network: "Offline", unknown: "Something failed" },
+      steps: ["One", "Two"],
+    },
+  } as const;
+
+  it("answers every member of the translator with echoes", () => {
+    const t = createTypedTranslationMock<(typeof catalog)["home"]>({
+      namespace: "home",
+      values: "echo",
+    });
+
+    expect(t("title")).toBe("title");
+    expect(t("greeting", { name: "Ada" })).toBe("greeting(name=Ada)");
+    expect(t.has("title")).toBe(true);
+    expect(t.match("reasons", "network")).toBe("reasons.network");
+    expect(t.map("reasons").unknown).toBe("reasons.unknown");
+    expect(t.list("steps")).toEqual(["steps"]);
+  });
+
+  it("scopes as the real translator does", () => {
+    const t = createTypedTranslationMock<typeof catalog>({ values: "echo" });
+
+    expect(t.scope("home")("title")).toBe("home.title");
   });
 });

@@ -1,5 +1,6 @@
 import { describe, expectTypeOf, it } from "vitest";
-import { createTranslationMock } from "../../src/testing/index.js";
+import type { LocalizedString, TranslationFn } from "../../src/core/index.js";
+import { createTranslationMock, createTypedTranslationMock } from "../../src/testing/index.js";
 
 describe("createTranslationMock types", () => {
   const t = createTranslationMock({ namespace: "pages.home" });
@@ -15,5 +16,25 @@ describe("createTranslationMock types", () => {
       string | readonly unknown[]
     >();
     expectTypeOf(t({ key: "terms" })).toEqualTypeOf<string | readonly unknown[]>();
+  });
+});
+
+describe("createTypedTranslationMock types", () => {
+  const catalog = { home: { title: "Home", greeting: "Hello {name}" } } as const;
+  type Home = (typeof catalog)["home"];
+  const t = createTypedTranslationMock<Home>({ namespace: "home" });
+
+  it("is typed as the catalog's translator", () => {
+    expectTypeOf(t).toEqualTypeOf<TranslationFn<Home>>();
+    expectTypeOf(t("title")).toEqualTypeOf<LocalizedString>();
+  });
+
+  it("refuses what the real translator refuses", () => {
+    // @ts-expect-error A key the catalog lacks.
+    t("titel");
+    // @ts-expect-error A message with a param called without it.
+    t("greeting");
+    // @ts-expect-error A param the message does not take.
+    t("greeting", { nam: "Ada" });
   });
 });
