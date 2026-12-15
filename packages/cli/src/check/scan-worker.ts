@@ -25,7 +25,28 @@ export interface ScanBatchOptions extends ScanOptions {
   readonly root?: string | undefined;
   /** Receives debug lines (pool size, fallbacks), e.g. for `typedintl check --verbose`. */
   readonly onDebug?: ((message: string) => void) | undefined;
+  /**
+   * Threads to scan on, kept running between calls (`typedintl check --workspace` scans every
+   * package on one pool). Without it each call starts its own threads and stops them after.
+   */
+  readonly pool?: ScanPool | undefined;
 }
+
+/**
+ * Scan threads shared by several {@link scanSourceFiles} calls. Create one with
+ * {@link createScanPool} and `close()` it when done: running threads keep the process alive.
+ */
+export interface ScanPool {
+  /** Most threads the pool starts; threads start on the first batch big enough to need them. */
+  readonly size: number;
+  /** Stops every thread. The pool can be used again: it starts new threads on demand. */
+  close(): Promise<void>;
+}
+
+const RUN_EVENTS = ["message", "error", "exit"] as const;
+
+/** Each pool's threads, `count` of them at most (`size` when `count` exceeds it), started on demand. */
+const poolThreads = new WeakMap<ScanPool, (count: number) => Worker[]>();
 
 interface WorkerResponse {
   readonly id: number;
@@ -90,8 +111,8 @@ const mod = await import(workerData.moduleUrl);
 parentPort.on("message", (batch) => {
   try {
     const results = batch.tasks.map((task) => {
-      const content = task.content ?? readFileSync(path.resolve(workerData.root, task.file), "utf8");
-      return mod.scanSourceFile(task.file, content, workerData.options);
+      const content = task.content ?? readFileSync(path.resolve(batch.root, task.file), "utf8");
+      return mod.scanSourceFile(task.file, content, batch.options);
     });
     parentPort.postMessage({ id: batch.id, results });
   } catch (err) {
@@ -121,7 +142,7 @@ function toBatches(items: readonly ScanItem[], size: number): ScanItem[][] {
 
 async function runWorkerPool(
   items: readonly ScanItem[],
-  options: ScanOptions,
+  options: ScanBatchOptions,
   root: string | undefined,
   workerCount: number,
 ): Promise<FileScanResult[]> {
@@ -129,8 +150,13 @@ async function runWorkerPool(
   const batchSize = Math.min(MAX_BATCH_SIZE, Math.ceil(items.length / (poolSize * 4)));
   const batches = toBatches(items, batchSize);
   const results = Array.from<FileScanResult>({ length: items.length });
-  const workers: Worker[] = [];
-  const state = { nextIndex: 0, completed: 0, settled: false };
+  const owned = options.pool === undefined;
+  const pool = options.pool ?? createScanPool(poolSize);
+  const take = poolThreads.get(pool);
+  if (!take) throw new Error("Not a scan pool from createScanPool().");
+  const workers = take(poolSize);
+  const scanOptions = workerScanOptions(options);
+  const state = { nextIndex: 0, completed: 0, settled: false, failed: false };
   const dispatchNext = (worker: Worker): void => {
     if (state.settled) return;
     const index = state.nextIndex++;
@@ -138,14 +164,14 @@ async function runWorkerPool(
     if (!batch) return;
     const tasks = batch.map((item) => ({ file: item.file, content: item.content }));
     // oxlint-disable-next-line unicorn/require-post-message-target-origin -- worker_threads API, not window
-    worker.postMessage({ id: index, tasks });
+    worker.postMessage({ id: index, tasks, root, options: scanOptions });
   };
-
   try {
     await new Promise<void>((resolve, reject) => {
       const fail = (err: unknown): void => {
         if (state.settled) return;
         state.settled = true;
+        state.failed = true;
         reject(err instanceof Error ? err : new Error(String(err)));
       };
 
@@ -177,27 +203,69 @@ async function runWorkerPool(
         dispatchNext(worker);
       };
 
-      const workerData = {
-        moduleUrl: scannerModuleUrl(),
-        options: workerScanOptions(options),
-        root,
-      };
-      for (let workerIndex = 0; workerIndex < poolSize; workerIndex++) {
-        const worker = new Worker(WORKER_BOOTSTRAP, {
-          eval: true,
-          workerData,
-          resourceLimits: { maxYoungGenerationSizeMb: WORKER_YOUNG_GENERATION_MB },
-        });
-        workers.push(worker);
-        attachWorker(worker);
-      }
+      for (const worker of workers) attachWorker(worker);
     });
   } finally {
-    await Promise.all(workers.map((worker) => worker.terminate()));
+    if (owned || state.failed) {
+      // Listeners stay until the threads stop: another thread's late `error` event with no
+      // listener would crash the process. A failed run's in-flight replies die with its threads.
+      await pool.close();
+    } else {
+      // Pool threads outlive this run: only this run's listeners go (the pool adds none).
+      for (const worker of workers)
+        for (const event of RUN_EVENTS) worker.removeAllListeners(event);
+    }
   }
 
   return results;
 }
+
+/**
+ * Start scan threads that several {@link scanSourceFiles} calls share through `options.pool`.
+ *
+ * @param size - Most threads to run. @default min(availableParallelism() - 1, 8)
+ * @returns The pool; `close()` it when done.
+ * @example
+ * ```ts
+ * const pool = createScanPool();
+ * try {
+ *   for (const pkg of packages) await scanSourceFiles(pkg.items, { useWorkers: true, pool });
+ * } finally {
+ *   await pool.close();
+ * }
+ * ```
+ */
+export function createScanPool(size = defaultPoolSize()): ScanPool {
+  let threads: Worker[] = [];
+  const take = (count: number): Worker[] => {
+    const wanted = Math.min(count, size);
+    // A thread that exited since the last run (`threadId` -1) would never answer.
+    threads = threads.filter((worker) => worker.threadId !== -1);
+    while (threads.length < wanted) {
+      threads.push(
+        new Worker(WORKER_BOOTSTRAP, {
+          eval: true,
+          workerData: { moduleUrl: scannerModuleUrl() },
+          resourceLimits: { maxYoungGenerationSizeMb: WORKER_YOUNG_GENERATION_MB },
+        }),
+      );
+    }
+    return threads.slice(0, wanted);
+  };
+  const pool: ScanPool = {
+    size,
+    close: async () => {
+      const stopping = threads;
+      threads = [];
+      await Promise.all(stopping.map((worker) => worker.terminate()));
+    },
+  };
+  poolThreads.set(pool, take);
+  return pool;
+}
+
+const defaultPoolSize = (): number =>
+  Math.max(1, Math.min(availableParallelism() - 1, MAX_DEFAULT_WORKERS));
 
 /** Only the scanner's options cross the thread boundary (callbacks cannot be cloned). */
 function workerScanOptions(options: ScanOptions): ScanOptions {
@@ -210,7 +278,7 @@ function workerScanOptions(options: ScanOptions): ScanOptions {
 
 /** Explicit `maxWorkers`, else one thread per CPU minus the main one, at most 8. */
 function resolvePoolSize(options: ScanBatchOptions, itemCount: number): number {
-  const limit = options.maxWorkers ?? Math.min(availableParallelism() - 1, MAX_DEFAULT_WORKERS);
+  const limit = options.maxWorkers ?? options.pool?.size ?? defaultPoolSize();
   return Math.min(limit, itemCount);
 }
 

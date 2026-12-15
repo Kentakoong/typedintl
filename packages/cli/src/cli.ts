@@ -1,11 +1,13 @@
+import path from "node:path";
 import { parseArgs } from "node:util";
+import type { CheckOptions } from "./check/checker.js";
 import type { MigrateLayout, MigrateSource, MigrateTarget } from "./convert/migrate.js";
 import type { TmsFormat } from "./convert/tms.js";
 // Command modules are imported on demand: `--version`, `--help` and each command load only what
 // they use (the scanner, ICU parser, zod and XML tooling are slow to load).
 import type { CliConfig, CliConfigInput } from "./project/config.js";
 import { createDiskSourceProvider } from "./project/source-provider.js";
-import type { DiagnosticFormat, SourceProvider } from "./types.js";
+import type { CheckResult, DiagnosticFormat, SourceProvider } from "./types.js";
 import { TYPEDINTL_CLI_VERSION } from "./version.js";
 
 /** Output sinks and file access for {@link runCli}; override them to run the CLI in-process. */
@@ -21,7 +23,7 @@ export interface CliIo {
 const HELP_TEXT = `typedintl v${TYPEDINTL_CLI_VERSION}
 
 Usage:
-  typedintl check [options]
+  typedintl check [--workspace] [options]
   typedintl compile [--out <file>] [--check] [options]
   typedintl migrate --from <i18next|next-intl|json> (--out <dir> | --in-place | --dry-run) [options]
   typedintl export --format <json|po|xliff> --in <file> [--source <file>] [--locale <loc>] [--out <file>]
@@ -39,12 +41,15 @@ Global options:
                          workspace (or project) root (the CLI imports and runs those modules)
 `;
 
-const CHECK_HELP = `Usage: typedintl check [options]
+const CHECK_HELP = `Usage: typedintl check [--workspace] [options]
 
 Validate catalogs and source code (missing/unused keys, ICU syntax, parity, hardcoded text).
 
 Options:
   -c, --config <file>       Config file (default: typedintl.config.{ts,mts,json} or .typedintlrc.json)
+  -w, --workspace           Check every workspace package (pnpm-workspace.yaml or package.json
+                            "workspaces") that has a typedintl config, each with its own config,
+                            and report one result with paths relative to --cwd
   -f, --format <format>     Output format: pretty | json | github | sarif (default: pretty)
       --cwd <dir>           Project root (default: current directory)
       --default-locale <l>  Override the default locale from config
@@ -367,6 +372,7 @@ async function runCheck(ctx: CommandContext): Promise<number> {
         verbose: { type: "boolean", default: false },
         "render-errors": { type: "boolean", default: false },
         "path-prefix": { type: "string" },
+        workspace: { type: "boolean", short: "w", default: false },
       },
       allowPositionals: true,
     }),
@@ -376,37 +382,22 @@ async function runCheck(ctx: CommandContext): Promise<number> {
   if (!isDiagnosticFormat(format)) {
     return ctx.fail(`Invalid format "${format ?? ""}". Expected: pretty | json | github | sarif.`);
   }
+  if (values.workspace && values.config !== undefined) {
+    return ctx.fail("--config cannot be used with --workspace: each package uses its own config.");
+  }
 
   const sources = ctx.getProvider(values.cwd);
-  const loaded = await loadConfig(sources, values.config);
-  const merged: CliConfigInput = {
-    ...loaded,
-    ...(values["default-locale"] === undefined ? {} : { defaultLocale: values["default-locale"] }),
-    ...(values["fail-on-warnings"] ? { failOnWarnings: true } : {}),
-    ...(values["no-workers"] ? { workers: false } : {}),
-    ...(values["allow-empty"] ? { rules: { ...loaded.rules, "no-files": "off" } } : {}),
-  };
-
   const onDebug = values.verbose
     ? (message: string): void => {
         ctx.io.stderr(`${ERROR_PREFIX} debug: ${message}`);
       }
     : undefined;
   const renderErrors = values["render-errors"];
-  if (renderErrors) warnWithoutRegistry(ctx, merged);
-  const { checkProject } = await import("./check/checker.js");
-  const result = await checkProject(sources, merged, { onDebug, renderErrors });
-  // SARIF needs a location for every result; project-level findings point at the config file.
-  const configFile =
-    values.config ??
-    (
-      await sources.listFiles([
-        "typedintl.config.ts",
-        "typedintl.config.mts",
-        "typedintl.config.json",
-        ".typedintlrc.json",
-      ])
-    )[0];
+  const run = values.workspace
+    ? await checkWorkspaceRun(ctx, sources, values, { onDebug, renderErrors })
+    : await checkProjectRun(ctx, sources, values, { onDebug, renderErrors });
+  if (typeof run === "number") return run;
+  const { result, configFile, emptyRun } = run;
   const { formatDiagnostics, resolveReportPaths } = await import("./check/formatters.js");
   const reportPaths = resolveReportPaths({
     root: sources.root,
@@ -418,8 +409,94 @@ async function runCheck(ctx: CommandContext): Promise<number> {
     ...reportPaths,
   });
   if (rendered.length > 0) ctx.io.stdout(rendered);
-  const matchedNoFiles = result.stats.filesScanned === 0 && !values["allow-empty"];
-  return result.passed && !matchedNoFiles ? 0 : 1;
+  return result.passed && !(emptyRun && !values["allow-empty"]) ? 0 : 1;
+}
+
+/** `typedintl check` flags that override values of the loaded config. */
+interface CheckOverrides {
+  readonly "default-locale"?: string | undefined;
+  readonly "fail-on-warnings"?: boolean | undefined;
+  readonly "no-workers"?: boolean | undefined;
+  readonly "allow-empty"?: boolean | undefined;
+  readonly config?: string | undefined;
+}
+
+interface CheckRun {
+  readonly result: CheckResult;
+  /** File project-level findings point at (SARIF needs a location for every result). */
+  readonly configFile: string | undefined;
+  /** No source file matched (in some package, for a workspace): fails without `--allow-empty`. */
+  readonly emptyRun: boolean;
+}
+
+function applyOverrides(loaded: CliConfig, values: CheckOverrides): CliConfigInput {
+  return {
+    ...loaded,
+    ...(values["default-locale"] === undefined ? {} : { defaultLocale: values["default-locale"] }),
+    ...(values["fail-on-warnings"] === true ? { failOnWarnings: true } : {}),
+    ...(values["no-workers"] === true ? { workers: false } : {}),
+    ...(values["allow-empty"] === true ? { rules: { ...loaded.rules, "no-files": "off" } } : {}),
+  };
+}
+
+async function checkProjectRun(
+  ctx: CommandContext,
+  sources: SourceProvider,
+  values: CheckOverrides,
+  options: CheckOptions,
+): Promise<CheckRun> {
+  const merged = applyOverrides(await loadConfig(sources, values.config), values);
+  if (options.renderErrors === true) warnWithoutRegistry(ctx, merged);
+  const { checkProject } = await import("./check/checker.js");
+  const result = await checkProject(sources, merged, options);
+  const configFile =
+    values.config ??
+    (
+      await sources.listFiles([
+        "typedintl.config.ts",
+        "typedintl.config.mts",
+        "typedintl.config.json",
+        ".typedintlrc.json",
+      ])
+    )[0];
+  return { result, configFile, emptyRun: result.stats.filesScanned === 0 };
+}
+
+async function checkWorkspaceRun(
+  ctx: CommandContext,
+  sources: SourceProvider,
+  values: CheckOverrides,
+  options: CheckOptions,
+): Promise<CheckRun | number> {
+  const { checkWorkspace, findWorkspacePackages } = await import("./check/workspace.js");
+  const packages = await findWorkspacePackages(sources);
+  if (packages.length === 0) {
+    return ctx.fail(
+      'No workspace package has a typedintl config (packages come from pnpm-workspace.yaml or package.json "workspaces").',
+    );
+  }
+  const root = sources.root;
+  const result = await checkWorkspace(sources, {
+    ...options,
+    packages,
+    configure: (loaded) => {
+      const merged = applyOverrides(loaded, values);
+      if (options.renderErrors === true) warnWithoutRegistry(ctx, merged);
+      return merged;
+    },
+    // The CLI's own provider factory, so warnings reach stderr as they do without --workspace.
+    providerFor: root === undefined ? undefined : (dir) => ctx.getProvider(path.join(root, dir)),
+  });
+  const [manifest] = await sources.listFiles([
+    "pnpm-workspace.yaml",
+    "pnpm-workspace.yml",
+    "package.json",
+  ]);
+  return {
+    result,
+    configFile: manifest,
+    emptyRun: result.packages.some((pkg) => pkg.stats.filesScanned === 0),
+  };
 }
 
 async function runCompile(ctx: CommandContext): Promise<number> {
