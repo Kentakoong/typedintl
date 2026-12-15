@@ -51,4 +51,12 @@ describe("createTranslationMock", () => {
     expect(form("hint")).toBe("form.hint");
     expect(form.scope("inner")("x")).toBe("form.inner.x");
   });
+
+  it("answers has as t.has does: fixture keys only, or every key without fixtures", () => {
+    const fixtures = createTranslationMock({ messages: { title: "Edit", "form.ok": "OK" } });
+    expect(fixtures.has("title")).toBe(true);
+    expect(fixtures.scope("form").has("ok")).toBe(true);
+    expect(fixtures.has("missing")).toBe(false);
+    expect(createTranslationMock({ namespace: "auth" }).has("auth.anything")).toBe(true);
+  });
 });

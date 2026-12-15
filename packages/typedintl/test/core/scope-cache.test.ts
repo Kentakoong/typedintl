@@ -47,3 +47,24 @@ describe("scoped translators", () => {
     expect(Reflect.apply(intl.t.scope("ns"), undefined, ["k9"])).toBe("v9");
   });
 });
+
+describe("t.has", () => {
+  it("answers for keys relative to its namespace, through the fallback chain", async () => {
+    const intl = createIntl({
+      defaultLocale: "en",
+      fallbackLocale: "en",
+      locales: { en, th: undefined },
+      load: () => Promise.resolve(th),
+    });
+    const edit = intl.t.scope("pages.courses.[courseId].edit");
+    expect(edit.has("title")).toBe(true);
+    expect(edit.scope("form").has("ok")).toBe(true);
+    expect(edit.has("form")).toBe(false);
+    expect(edit.has("missing")).toBe(false);
+    expect(intl.t.has("pages.courses.[courseId].edit.save")).toBe(true);
+    await intl.setLocale("th");
+    // Only English has `title`: Thai reaches it through the fallback chain, as intl.has does.
+    expect(edit.has("title")).toBe(intl.has("pages.courses.[courseId].edit.title"));
+    expect(edit.has("title")).toBe(true);
+  });
+});
