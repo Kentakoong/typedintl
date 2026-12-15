@@ -887,7 +887,10 @@ export interface TranslationFn<TCatalog, TSyntaxId extends string = "simple", TR
    * Whether a string message exists at `key`, relative to this translator's namespace, in the active
    * locale or its fallback chain: `intl.has` for the joined key. Does not format and does not call
    * `onMissing`. For a key that arrives at runtime (an error code, a server value) before `t(key)`:
-   * a `true` answer narrows `key` to the namespace's keys, so `t(key)` needs no cast.
+   * a `true` answer narrows `key` to the namespace's keys, so `t(key)` needs no cast. Generic in the
+   * key it is given so a translator over a wider catalog stays assignable to one over a narrower
+   * catalog (an app's instance where a shared package's catalog type is expected): a plain
+   * `key is Keys` predicate would be checked covariantly and refuse it.
    *
    * @example
    * ```ts
@@ -895,7 +898,7 @@ export interface TranslationFn<TCatalog, TSyntaxId extends string = "simple", TR
    * return t.has(key) ? t(key) : t("reasons.unknown");
    * ```
    */
-  has(key: string): key is HasKey<TCatalog>;
+  has<TKey extends string>(key: TKey): key is TKey & HasKey<TCatalog>;
 }
 
 /** What `t.has` narrows a key to: the catalog's keys, or any string for an untyped catalog. */
