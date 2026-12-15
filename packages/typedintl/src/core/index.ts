@@ -1,7 +1,7 @@
 /** Library version. */
 export const TYPEDINTL_VERSION: string = __TYPEDINTL_VERSION__;
 
-export { defineI18n } from "./define.js";
+export { defineI18n, lazyMessages } from "./define.js";
 export type {
   AssertLocales,
   CatalogMount,

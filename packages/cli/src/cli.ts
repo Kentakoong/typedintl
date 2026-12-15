@@ -565,6 +565,16 @@ function migrateOutputError(values: {
   return "Pass --out <dir> to write migrated catalogs to a directory, or --in-place to write them next to the inputs (--to icu overwrites them). Add --dry-run to preview.";
 }
 
+/**
+ * `file` relative to the project root when it is absolute: the source provider takes root-relative
+ * paths, and dropped the leading `/` of an absolute one, so `--out /tmp/x` wrote to `<cwd>/tmp/x`.
+ * A path outside the root then goes through the provider's `--allow-outside-root` check.
+ */
+const projectRelative = (sources: SourceProvider, file: string | undefined): string | undefined =>
+  file !== undefined && sources.root !== undefined && path.isAbsolute(file)
+    ? path.relative(sources.root, file).replaceAll(path.sep, "/") || "."
+    : file;
+
 async function runMigrate(ctx: CommandContext): Promise<number> {
   const { values } = withArgsErrors("migrate", () =>
     parseArgs({
@@ -598,7 +608,7 @@ async function runMigrate(ctx: CommandContext): Promise<number> {
 
   const sources = ctx.getProvider(values.cwd);
   const defaultLocale = values["default-locale"] ?? (await loadConfig(sources)).defaultLocale;
-  const inputPath = values.in;
+  const inputPath = projectRelative(sources, values.in);
   const inputPatterns =
     inputPath !== undefined && inputPath.length > 0
       ? [
@@ -615,7 +625,7 @@ async function runMigrate(ctx: CommandContext): Promise<number> {
       to: values.to,
       defaultLocale,
       inputPatterns,
-      outDir: values.out,
+      outDir: projectRelative(sources, values.out),
       dryRun: values["dry-run"],
       layout: values.layout,
     },

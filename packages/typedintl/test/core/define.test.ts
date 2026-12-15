@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { defineConfig } from "../../src/config/index.js";
 import { catalogFromGlob, parseGlob } from "../../src/core/glob.js";
-import { defineI18n, glob } from "../../src/core/index.js";
+import { defineI18n, glob, lazyMessages } from "../../src/core/index.js";
 
 const en = { hello: "Hello, {name}!", nav: { home: "Home" } } as const;
 const de = { hello: "Hallo, {name}!", nav: { home: "Start" } };
@@ -504,5 +504,42 @@ describe("ready() and persistence", () => {
     await i18n.ready();
     expect(error).toHaveBeenCalledWith('[typedintl] Failed to load locale "de":', new Error("x"));
     error.mockRestore();
+  });
+});
+
+describe("defineI18n: lazyMessages()", () => {
+  const th = { hello: "สวัสดี {name}", nav: { home: "หน้าแรก" } };
+
+  it("loads the default locale through `load`, like every other locale", async () => {
+    const enLoads = vi.fn<() => Promise<{ default: typeof en }>>(() =>
+      Promise.resolve({ default: en }),
+    );
+    const i18n = defineI18n({
+      messages: lazyMessages<typeof en>(),
+      locales: ["en", "th"],
+      missing: "empty",
+      load: { en: enLoads, th: () => Promise.resolve({ default: th }) },
+    });
+    expect(i18n.intl.t("nav.home")).toBe("");
+    expect(enLoads).not.toHaveBeenCalled();
+    const view = await i18n.preload("en");
+    expect(enLoads).toHaveBeenCalledOnce();
+    expect(view.t("hello", { name: "Ada" })).toBe("Hello, Ada!");
+    expect((await i18n.preload("th")).t("nav.home")).toBe("หน้าแรก");
+  });
+
+  it("loads every default-locale module of a glob instead of skipping it as bundled", async () => {
+    const modules = {
+      "./locales/nav/en.ts": () => Promise.resolve({ default: en.nav }),
+      "./locales/nav/th.ts": () => Promise.resolve({ default: th.nav }),
+    };
+    const i18n = defineI18n({
+      messages: lazyMessages<{ nav: { home: string } }>(),
+      locales: ["en", "th"],
+      load: glob(modules, { pattern: "locales/{namespace}/{locale}.ts" }),
+    });
+    expect((await i18n.preload("en")).t("nav.home")).toBe("Home");
+    await i18n.intl.setLocale("th");
+    expect(i18n.intl.t("nav.home")).toBe("หน้าแรก");
   });
 });

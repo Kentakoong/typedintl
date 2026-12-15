@@ -147,6 +147,29 @@ function warnUndeclared(
   }
 }
 
+const LAZY_MESSAGES: unique symbol = Symbol.for("typedintl.lazyMessages");
+
+/**
+ * The `messages` of a `defineI18n` whose default locale loads like every other locale: it types
+ * `t()` with `TCatalog` but bundles nothing, so the default locale's catalog comes from `load`
+ * (`await i18n.preload(defaultLocale)` on servers; route loaders or `ready()` in the browser).
+ * Until it loads, `t()` follows the `missing` option. Use it when every locale is lazy, so the
+ * default locale's catalog stays out of the entry chunk.
+ * @returns A placeholder typed as `TCatalog`.
+ * @example
+ * ```ts
+ * import type en from "./locales/en";
+ * defineI18n({ messages: lazyMessages<typeof en>(), load: glob(import.meta.glob("./locales/*\/*.ts")) });
+ * ```
+ */
+// oxlint-disable-next-line typescript/no-unnecessary-type-parameters -- The catalog type is the whole point: it types `t()` with no value behind it
+export function lazyMessages<TCatalog extends CatalogObject>(): TCatalog {
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- A sentinel stands in for the catalog until `load` supplies it
+  return Object.freeze({ [LAZY_MESSAGES]: true }) as unknown as TCatalog;
+}
+
+const isLazyMessages = (messages: object): boolean => Object.hasOwn(messages, LAZY_MESSAGES);
+
 /** Resolve locales, default and catalogs from `config`, inline options and the `load` source. */
 function resolveSetup(options: {
   readonly config?: I18nConfig | undefined;
@@ -158,17 +181,18 @@ function resolveSetup(options: {
   const { config } = options;
   const declared = config?.locales ?? options.locales;
   const defaultLocale = config?.defaultLocale ?? options.defaultLocale ?? declared?.[0] ?? "en";
+  const lazyDefault = isLazyMessages(options.messages);
   const source = resolveSource(options.load, {
     catalogs: config?.catalogs,
     locales: declared,
     lazy: config?.lazy ?? [],
-    bundled: { locale: defaultLocale, catalog: options.messages },
+    bundled: lazyDefault ? undefined : { locale: defaultLocale, catalog: options.messages },
   });
   warnUndeclared(source.locales, declared);
   const locales = declared ?? [...new Set([defaultLocale, ...source.locales])];
   const catalogs: Record<string, object | undefined> = {};
   for (const locale of locales) catalogs[locale] = source.catalogs[locale];
-  catalogs[defaultLocale] = options.messages;
+  if (!lazyDefault) catalogs[defaultLocale] = options.messages;
   return { locales, defaultLocale, catalogs, load: source.load };
 }
 
