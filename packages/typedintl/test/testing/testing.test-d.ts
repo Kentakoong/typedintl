@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import { describe, expectTypeOf, it } from "vitest";
+import { createIntl } from "../../src/core/index.js";
 import type { LocalizedString, TranslationFn } from "../../src/core/index.js";
 import type { ReactIntl } from "../../src/providers/react/index.js";
 import {
@@ -72,5 +73,24 @@ describe("hook mock types", () => {
     t("greeting");
     // @ts-expect-error A locale the app lacks.
     createUseLocaleMock<"en" | "th">("xx");
+  });
+});
+
+describe("hook mock with intl types", () => {
+  const catalog = { pages: { home: { title: "Home" } } } as const;
+  const other = { other: { title: "Other" } } as const;
+  type App = ReactIntl<typeof catalog, "en">;
+
+  it("stands where the bound hook goes, and takes only an instance of the same catalog", () => {
+    const intl = createIntl({ defaultLocale: "en", locales: { en: catalog } });
+    const otherIntl = createIntl({ defaultLocale: "en", locales: { en: other } });
+    const useTranslations: App["useTranslations"] = createUseTranslationsMock<
+      typeof catalog,
+      "simple",
+      ReactNode
+    >({ intl });
+    expectTypeOf(useTranslations).toBeFunction();
+    // @ts-expect-error An instance of another catalog.
+    createUseTranslationsMock<typeof catalog>({ intl: otherIntl });
   });
 });

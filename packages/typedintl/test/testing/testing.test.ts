@@ -163,3 +163,20 @@ describe("createUseLocaleMock", () => {
     expect(asked).toEqual(["th"]);
   });
 });
+
+describe("createUseTranslationsMock with intl", () => {
+  const catalog = {
+    pages: { home: { title: "Home", greeting: "Hello {name}" } },
+  } as const;
+  const intl = createIntl({ defaultLocale: "en", locales: { en: catalog } });
+
+  it("answers each namespace with the instance's real messages, one translator per namespace", () => {
+    const useTranslations = createUseTranslationsMock<typeof catalog>({ intl });
+    const t = useTranslations("pages.home");
+
+    expect(t("title")).toBe("Home");
+    expect(t("greeting", { name: "Ada" })).toBe("Hello Ada");
+    expect(useTranslations("pages.home")).toBe(t);
+    expect(useTranslations()("pages.home.title")).toBe("Home");
+  });
+});

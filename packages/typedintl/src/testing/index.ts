@@ -277,6 +277,26 @@ export interface TranslationsHookMock<
   ): TranslationFn<LookupPath<TCatalog, TScope>, TSyntaxId, TRich>;
 }
 
+/** Options for {@link createUseTranslationsMock}. */
+export interface TranslationsHookMockOptions<
+  TCatalog,
+  TSyntaxId extends string = "simple",
+> extends TranslationMockOptions {
+  /**
+   * Real messages instead of echoes: an intl instance of the same catalog (`intl.forLocale("en")`),
+   * whose `t` answers each namespace through `t.scope(namespace)`. For a test that asserts the copy
+   * a reader sees; `messages` and `values` are then unused.
+   */
+  readonly intl?: { readonly t: TranslationFn<TCatalog, TSyntaxId, unknown> } | undefined;
+}
+
+/** The real translator of `namespace` (`t.scope(namespace)`), or `t` itself for none. */
+function scoped(t: { readonly scope: (namespace: never) => unknown }, namespace: string): unknown {
+  if (namespace.length === 0) return t;
+  // A namespace arrives as a runtime string here; the hook's overloads typed it at the call site.
+  return Reflect.apply(t.scope, t, [namespace]);
+}
+
 /**
  * A stand-in for an app's bound `useTranslations` hook, typed by its catalog: a
  * `vi.mock(import("./i18n"), …)` factory that returns it is checked against the real hook, and so
@@ -285,7 +305,8 @@ export interface TranslationsHookMock<
  * life of the hook, so `t` keeps its identity between renders as the real hook's does.
  *
  * @param options - Fixture `messages` (keyed by path relative to each call's namespace) and how
- *   values are written; a `namespace` here is ignored, since each call names its own.
+ *   values are written, or a real `intl` instance whose messages answer instead; a `namespace` here
+ *   is ignored, since each call names its own.
  * @returns The mocked hook.
  * @example
  * ```ts
@@ -299,17 +320,23 @@ export function createUseTranslationsMock<
   TCatalog,
   TSyntaxId extends string = "simple",
   TRich = never,
->(options: TranslationMockOptions = {}): TranslationsHookMock<TCatalog, TSyntaxId, TRich> {
-  const byNamespace = new Map<string, TranslationMock>();
-  const hook = (scope?: unknown): TranslationMock => {
+>(
+  options: TranslationsHookMockOptions<TCatalog, TSyntaxId> = {},
+): TranslationsHookMock<TCatalog, TSyntaxId, TRich> {
+  const byNamespace = new Map<string, unknown>();
+  const real = options.intl?.t;
+  const hook = (scope?: unknown): unknown => {
     const namespace = typeof scope === "string" ? scope : "";
     const cached = byNamespace.get(namespace);
     if (cached !== undefined) return cached;
-    const mock = createTranslationMock({ ...options, namespace });
+    const mock =
+      real === undefined
+        ? createTranslationMock({ ...options, namespace })
+        : scoped(real, namespace);
     byNamespace.set(namespace, mock);
     return mock;
   };
-  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- One runtime hook answers every overload: each returns the mock of its namespace, which implements every member of TranslationFn
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- One runtime hook answers every overload: each returns the translator of its namespace (a mock implementing every member of TranslationFn, or the real instance's scoped t)
   return hook as unknown as TranslationsHookMock<TCatalog, TSyntaxId, TRich>;
 }
 
