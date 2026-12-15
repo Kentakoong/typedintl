@@ -7,6 +7,7 @@
  */
 import { isFn, isObj, own, primitiveStr, str } from "@typedintl/shared";
 import { keyOf } from "../core/helpers.js";
+import type { TranslationFn } from "../core/types.js";
 
 /** Options for {@link createTranslationMock}. */
 export interface TranslationMockOptions {
@@ -14,6 +15,13 @@ export interface TranslationMockOptions {
   readonly messages?: Readonly<Record<string, string>> | undefined;
   /** Namespace of the translator under test (`useTranslations(namespace)`), stripped from keys. */
   readonly namespace?: string | undefined;
+  /**
+   * How a key with no fixture message writes the values it was given: `"fill"` (the default) fills
+   * `{name}` placeholders, of which an echoed path has none; `"echo"` writes them after the key,
+   * `key(name=value, …)`, so a test reads which values a component passed. Tag renderers are how a
+   * message is drawn, not what it says, so `"echo"` does not write them.
+   */
+  readonly values?: "fill" | "echo" | undefined;
 }
 
 /** Values passed to a mocked call: `{name}` placeholders, and tag renderers. */
@@ -35,6 +43,19 @@ export interface TranslationMock {
   (input: unknown, values?: TranslationMockValues): string | readonly unknown[];
   /** A mock for `t.scope(namespace)`: its keys are prefixed with `namespace`. */
   scope(namespace: string): TranslationMock;
+  /** A mock for `t.list(key)`: the key's one message, as a list of one. */
+  list(input: unknown, values?: TranslationMockValues): readonly (string | readonly unknown[])[];
+  /**
+   * A mock for `t.map(key)`: an object whose every property reads `key.property`, or, with a
+   * callback (an array of message objects), an empty list: the mock holds no array to map.
+   */
+  map(input: unknown, values?: unknown): unknown;
+  /** A mock for `t.match(key, value)`: the message at `key.value`. */
+  match(
+    input: unknown,
+    value: string | number,
+    values?: TranslationMockValues,
+  ): string | readonly unknown[];
   /**
    * Whether the message exists, as `t.has` answers: with fixture `messages`, whether one is at the
    * key; without them every key exists (each echoes its path).
@@ -102,10 +123,19 @@ function renderTags(text: string, values: TranslationMockValues | undefined) {
   return parts;
 }
 
+/** `key(name=value, …)`: the values a call wrote, without its tag renderers; the key alone without any. */
+function echoValues(key: string, values: TranslationMockValues | undefined): string {
+  const written =
+    values === undefined ? [] : Object.entries(values).filter(([, value]) => !isFn(value));
+  if (written.length === 0) return key;
+  return `${key}(${written.map(([name, value]) => `${name}=${String(value)}`).join(", ")})`;
+}
+
 function mockAt(
   messages: Readonly<Record<string, string>> | undefined,
   namespace: string | undefined,
   prefix: string,
+  echo: boolean,
 ): TranslationMock {
   const pathOf = (input: unknown): string => {
     const path = resolveTranslationMockPath(input, namespace);
@@ -113,10 +143,9 @@ function mockAt(
   };
   const text = (input: unknown, values: TranslationMockValues | undefined): string => {
     const path = pathOf(input);
-    return interpolate(
-      (messages === undefined ? undefined : str(own(messages, path))) ?? path,
-      values,
-    );
+    const fixture = messages === undefined ? undefined : str(own(messages, path));
+    if (fixture === undefined && echo) return echoValues(path, values);
+    return interpolate(fixture ?? path, values);
   };
   function translate(key: string, values?: TranslationMockPlainValues): string;
   function translate(input: unknown, values?: TranslationMockValues): string | readonly unknown[];
@@ -128,9 +157,26 @@ function mockAt(
       ? renderTags(message, all)
       : message;
   }
+  /** The key `input` names, relative to this mock's namespace, for a key under it. */
+  const relative = (input: unknown): string => resolveTranslationMockPath(input, namespace);
   return Object.assign(translate, {
-    scope: (scope: string) => mockAt(messages, namespace, `${prefix}${scope}.`),
+    scope: (scope: string) => mockAt(messages, namespace, `${prefix}${scope}.`, echo),
     has: (input: unknown) => messages === undefined || own(messages, pathOf(input)) !== undefined,
+    list: (input: unknown, values?: TranslationMockValues) => [translate(input, values)],
+    map: (input: unknown, values?: unknown): unknown => {
+      if (isFn(values)) return [];
+      const key = relative(input);
+      const entryValues = isObj(values) ? values : undefined;
+      return new Proxy(
+        {},
+        {
+          get: (_target, entry) =>
+            typeof entry === "string" ? translate(`${key}.${entry}`, entryValues) : undefined,
+        },
+      );
+    },
+    match: (input: unknown, value: string | number, values?: TranslationMockValues) =>
+      translate(`${relative(input)}.${String(value)}`, values),
   });
 }
 
@@ -155,7 +201,36 @@ function mockAt(
  * ```
  */
 export function createTranslationMock(options: TranslationMockOptions = {}): TranslationMock {
-  return mockAt(options.messages, options.namespace, "");
+  return mockAt(options.messages, options.namespace, "", options.values === "echo");
+}
+
+/**
+ * {@link createTranslationMock}, typed as the translator of `TCatalog`: the type a component's
+ * `useTranslations(namespace)` returns, so a mock stands where the real translator goes and a test
+ * that calls it with a key, a param or a tag the catalog lacks does not compile. `TCatalog` is the
+ * catalog the translator reads, the namespace's own subtree for a scoped one
+ * (`LookupPath<Catalog, Namespace>`), and `options.namespace` is that namespace, stripped from keys
+ * at runtime. The mock answers every member of the translator (call, `list`, `map`, `match`,
+ * `scope`, `has`) with echoes, as {@link createTranslationMock} describes; only the catalog's type
+ * is checked, its messages are never read.
+ *
+ * @param options - Fixture `messages`, the translator's `namespace` and how values are written.
+ * @returns The mocked translator, typed as the catalog's.
+ * @example
+ * ```ts
+ * vi.mock(import("@/i18n/adapter"), () => ({
+ *   useTranslations: <N extends ScopePaths<Catalog>>(namespace: N) =>
+ *     createTypedTranslationMock<LookupPath<Catalog, N>>({ namespace, values: "echo" }),
+ * }));
+ * ```
+ */
+export function createTypedTranslationMock<
+  TCatalog,
+  TSyntaxId extends string = "simple",
+  TRich = never,
+>(options: TranslationMockOptions = {}): TranslationFn<TCatalog, TSyntaxId, TRich> {
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- The mock implements every member of TranslationFn at runtime (call, list, map, match, scope, has); TCatalog only types the keys a test may pass
+  return createTranslationMock(options) as unknown as TranslationFn<TCatalog, TSyntaxId, TRich>;
 }
 
 /**
