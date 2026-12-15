@@ -1,0 +1,145 @@
+/**
+ * `@typedintl/core/testing`: a translator stand-in for component tests. It echoes keys (or returns
+ * fixture messages) instead of loading catalogs, so a test asserts which message a component asks
+ * for without depending on its wording.
+ *
+ * @module
+ */
+import { isFn, isObj, own, primitiveStr, str } from "@typedintl/shared";
+import { keyOf } from "../core/helpers.js";
+
+/** Options for {@link createTranslationMock}. */
+export interface TranslationMockOptions {
+  /** Fixture messages keyed by path relative to `namespace`; other keys echo their path. */
+  readonly messages?: Readonly<Record<string, string>> | undefined;
+  /** Namespace of the translator under test (`useTranslations(namespace)`), stripped from keys. */
+  readonly namespace?: string | undefined;
+}
+
+/** Values passed to a mocked call: `{name}` placeholders, and tag renderers for `.rich`. */
+export type TranslationMockValues = Readonly<Record<string, unknown>>;
+
+/** A mocked translator: callable like `t`, with `.rich`, `.has` and `.scope`. */
+export interface TranslationMock {
+  /** The fixture message for `input`, else its path, with `{name}` placeholders filled in. */
+  (input: unknown, values?: TranslationMockValues): string;
+  /**
+   * As the call, then `<tag>chunks</tag>` (and `<tag/>`) rendered by the function in `values[tag]`.
+   * A plain string when no tag has a renderer, else the parts in order (React renders arrays).
+   */
+  rich(input: unknown, values?: TranslationMockValues): string | readonly unknown[];
+  /** `true` for every key without `messages`; with them, whether the key has a fixture. */
+  has(input: unknown): boolean;
+  /** A mock for `t.scope(namespace)`: its keys are prefixed with `namespace`. */
+  scope(namespace: string): TranslationMock;
+}
+
+const PLACEHOLDER_RE = /\{(?<name>[A-Za-z0-9_]+)\}/gu;
+const TAG_RE =
+  /<(?<tag>[A-Za-z][\w-]*)\s*\/>|<(?<open>[A-Za-z][\w-]*)>(?<chunks>[\s\S]*?)<\/\k<open>>/gu;
+
+/**
+ * The path a mocked `t()` call resolves to: the key of a string, `msg()` descriptor or `($) => $.a.b`
+ * selector, without the `namespace.` prefix.
+ *
+ * @param input - What the component passed to `t()`.
+ * @param namespace - Namespace of the translator under test.
+ * @returns The key relative to `namespace`.
+ * @throws {TypeError} When `input` is not a key, descriptor or selector.
+ * @example
+ * ```ts
+ * resolveTranslationMockPath(msg("auth.title"), "auth"); // "title"
+ * ```
+ */
+export function resolveTranslationMockPath(input: unknown, namespace?: string): string {
+  const path = keyOf(input);
+  if (path.length === 0) {
+    throw new TypeError("Translation mock input must be a key, a msg() descriptor or a selector");
+  }
+  const prefix = namespace === undefined || namespace.length === 0 ? "" : `${namespace}.`;
+  return prefix.length > 0 && path.startsWith(prefix) ? path.slice(prefix.length) : path;
+}
+
+/** `{name}` placeholders of `message` filled from `values`; missing or non-primitive ones are kept. */
+function interpolate(message: string, values: TranslationMockValues | undefined): string {
+  if (values === undefined) return message;
+  return message.replaceAll(PLACEHOLDER_RE, (placeholder, name: string) => {
+    // Strings, numbers, booleans and bigints are written out; anything else keeps the placeholder.
+    return primitiveStr(own(values, name)) ?? placeholder;
+  });
+}
+
+/** Params a `msg()` descriptor carries, overridden by `values`. */
+function valuesOf(input: unknown, values: TranslationMockValues | undefined) {
+  const params: unknown = isObj(input) ? own(input, "params") : undefined;
+  return isObj(params) ? { ...params, ...values } : values;
+}
+
+/** `text` with each tag that has a renderer in `values` replaced by its output. */
+function renderTags(text: string, values: TranslationMockValues | undefined) {
+  const parts: unknown[] = [];
+  let last = 0;
+  let rendered = false;
+  for (const match of text.matchAll(TAG_RE)) {
+    const name = match.groups?.["tag"] ?? match.groups?.["open"] ?? "";
+    const renderer: unknown = values === undefined ? undefined : own(values, name);
+    if (!isFn(renderer)) continue;
+    if (match.index > last) parts.push(text.slice(last, match.index));
+    parts.push(renderer(match.groups?.["chunks"] ?? ""));
+    last = match.index + match[0].length;
+    rendered = true;
+  }
+  if (!rendered) return text;
+  if (last < text.length) parts.push(text.slice(last));
+  return parts;
+}
+
+function mockAt(
+  messages: Readonly<Record<string, string>> | undefined,
+  namespace: string | undefined,
+  prefix: string,
+): TranslationMock {
+  const pathOf = (input: unknown): string => {
+    const path = resolveTranslationMockPath(input, namespace);
+    return prefix + path;
+  };
+  const text = (input: unknown, values: TranslationMockValues | undefined): string => {
+    const path = pathOf(input);
+    return interpolate(
+      (messages === undefined ? undefined : str(own(messages, path))) ?? path,
+      values,
+    );
+  };
+  return Object.assign(
+    (input: unknown, values?: TranslationMockValues) => text(input, valuesOf(input, values)),
+    {
+      rich: (input: unknown, values?: TranslationMockValues) => {
+        const all = valuesOf(input, values);
+        return renderTags(text(input, all), all);
+      },
+      has: (input: unknown) => messages === undefined || Object.hasOwn(messages, pathOf(input)),
+      scope: (scope: string) => mockAt(messages, namespace, `${prefix}${scope}.`),
+    },
+  );
+}
+
+/**
+ * A translator for component tests, in place of the one `useTranslations` / `getTranslations`
+ * returns. Each call returns the fixture message for the key (relative to `namespace`), or the key
+ * itself, with `{name}` placeholders filled in, so tests assert on keys instead of copy.
+ *
+ * @param options - Fixture `messages` and the `namespace` of the translator under test.
+ * @returns The mocked translator.
+ * @example
+ * ```ts
+ * vi.mock("@/i18n", () => ({
+ *   useTranslations: (namespace?: string) => createTranslationMock({ namespace }),
+ * }));
+ * // In the component: t("title") -> "title"; t("hello", { name: "Ada" }) -> "hello"
+ * const t = createTranslationMock({ messages: { hello: "Hello {name}" } });
+ * t("hello", { name: "Ada" }); // "Hello Ada"
+ * ```
+ */
+export function createTranslationMock(options: TranslationMockOptions = {}): TranslationMock {
+  return mockAt(options.messages, options.namespace, "");
+}
