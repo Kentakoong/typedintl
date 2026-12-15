@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { createIntl, defineI18n } from "../../src/core/index.js";
+import { parseGlob } from "../../src/core/glob.js";
+import { type CatalogMount, createIntl, defineI18n } from "../../src/core/index.js";
 import { getNumberFormat } from "../../src/intl/index.js";
 import { defineLocalizedRoutes } from "../../src/seo/index.js";
 import { parseAcceptLanguage } from "../../src/server/index.js";
@@ -381,4 +382,96 @@ describe("linear (or better) setup and routing", () => {
       expect(above.ratio).toBeLessThan(capped);
     },
   );
+});
+
+/** `count` namespace-first catalog modules of one locale. */
+const modulesFor = (count: number): Record<string, unknown> => {
+  const modules: Record<string, unknown> = {};
+  for (let index = 0; index < count; index++) {
+    modules[`./locales/pages/group${index % 40}/page${index}/th.ts`] = {};
+  }
+  return modules;
+};
+
+/** One app pattern and `count - 1` mounted package patterns. */
+const patternsFor = (count: number): CatalogMount[] => [
+  { pattern: "locales/{namespace}/{locale}.ts" },
+  ...Array.from({ length: count - 1 }, (_, index) => ({
+    pattern: `../../packages/p${index}/locales/{namespace}/{locale}.ts`,
+    mount: `shared.p${index}`,
+  })),
+];
+
+describe("folder-path namespaces and mounts", () => {
+  const SEGMENTS = ["pages", "management", "courses", "[courseId]", "edit", "live-classes", "tabs"];
+
+  it(
+    "a scoped t() on a deep namespace costs about what the full literal key costs",
+    { timeout: TIMEOUT },
+    () => {
+      let node: unknown = { label: "Deep", other: "Other" };
+      for (const segment of SEGMENTS.toReversed()) node = { [segment]: node };
+      // Wide on purpose: the namespace is built at runtime.
+      const en: Record<string, unknown> = { root: node };
+      const intl = createIntl({ defaultLocale: "en", locales: { en } });
+      const namespace = `root.${SEGMENTS.join(".")}`;
+      const full = asT(intl);
+      const scoped = asT({ t: intl.t.scope(namespace) });
+      const fullKeys = [`${namespace}.label`, `${namespace}.other`];
+      const run = (which: number): number =>
+        which === 1
+          ? lookups(full, fullKeys, 200_000)
+          : lookups(scoped, ["label", "other"], 200_000);
+      // Joined scoped keys are memoized: a fresh `prefix + key` per call measured ~1.5x.
+      const growth = growthBelow(run, [1, 2], 1.3, { label: "scoped vs full-key t() at depth 8" });
+      expect(growth.ratio).toBeLessThan(1.3);
+    },
+  );
+
+  it("resolving a glob grows at most linearly with paths x patterns", { timeout: TIMEOUT }, () => {
+    const small = { modules: modulesFor(500), patterns: patternsFor(2) };
+    const large = { modules: modulesFor(4000), patterns: patternsFor(16) };
+    // 8x the paths and 8x the patterns: linear in their product is 64x, quadratic far more.
+    const threshold = midpoint(64, 4096);
+    const growth = growthBelow(
+      (size) => {
+        const { modules, patterns } = size === 1 ? small : large;
+        expect(parseGlob(modules, patterns, ["th"])).toHaveLength(size === 1 ? 500 : 4000);
+      },
+      [1, 64],
+      threshold,
+      { label: "parseGlob vs paths x patterns 1->64" },
+    );
+    expect(growth.ratio).toBeLessThan(threshold);
+  });
+
+  it("t() does not slow down as mounted catalogs grow from 1 to 60", { timeout: TIMEOUT }, () => {
+    const intlFor = new Map<number, (key: string) => unknown>();
+    const keysFor = new Map<number, string[]>();
+    for (const mounts of [1, 60]) {
+      const components: Record<string, Record<string, Record<string, string>>> = {};
+      for (let mount = 0; mount < mounts; mount++) {
+        const keys: Record<string, string> = {};
+        for (let key = 0; key < 140; key++) keys[`k${key}`] = `Mount ${mount} key ${key}`;
+        components[`m${mount}`] = { widget: keys };
+      }
+      intlFor.set(
+        mounts,
+        asT(createIntl({ defaultLocale: "en", locales: { en: { components } } })),
+      );
+      keysFor.set(
+        mounts,
+        Array.from({ length: 140 }, (_, index) => `components.m${index % mounts}.widget.k${index}`),
+      );
+    }
+    const threshold = midpoint(1, 60);
+    const growth = growthBelow(
+      (mounts) =>
+        lookups(intlFor.get(mounts) ?? asT({ t: undefined }), keysFor.get(mounts) ?? [], 200_000),
+      [1, 60],
+      threshold,
+      { label: "t() vs mounted catalogs 1->60" },
+    );
+    expect(growth.ratio).toBeLessThan(threshold);
+  });
 });

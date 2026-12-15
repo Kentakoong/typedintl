@@ -4,6 +4,7 @@ export const TYPEDINTL_VERSION: string = __TYPEDINTL_VERSION__;
 export { defineI18n } from "./define.js";
 export type {
   AssertLocales,
+  CatalogMount,
   CatalogSource,
   DefaultLocaleOf,
   DefineI18nOptions,
@@ -20,7 +21,7 @@ export type {
   PersistOptions,
   SyntaxName,
 } from "./define-types.js";
-export { glob, type GlobOptions } from "./glob.js";
+export { catalogFromGlob, glob, type CatalogPattern, type GlobOptions } from "./glob.js";
 export { composeCatalogs, msg, variableList } from "./helpers.js";
 export { createIntl, createTestIntl, type TestIntlOptions } from "./intl.js";
 export { messagesOf } from "./messages.js";

@@ -1,4 +1,6 @@
+import { isObj } from "@typedintl/shared";
 import * as zod from "zod/mini";
+import { compileCatalogPattern, type CompiledCatalogPattern } from "../catalog/patterns.js";
 import {
   CHECK_RULE_IDS,
   type CheckRuleId,
@@ -13,22 +15,30 @@ const SyntaxKindSchema = zod.enum(["icu", "simple", "i18next"]);
 const LOCALE_TOKEN = "{locale}";
 const NAMESPACE_TOKEN = "{namespace}";
 
-/** `{locale}/{namespace}` pattern: `{locale}` must come first (the CLI infers it from paths). */
-const CatalogPatternSchema = zod
-  .string()
-  .check(
-    zod.refine(
-      (pattern) =>
-        !pattern.includes(NAMESPACE_TOKEN) ||
-        (pattern.includes(LOCALE_TOKEN) &&
-          pattern.indexOf(LOCALE_TOKEN) < pattern.indexOf(NAMESPACE_TOKEN)),
-      { message: "a catalogs pattern needs {locale} before {namespace}" },
-    ),
-  );
+/**
+ * A `catalogs` pattern string: `{locale}/{namespace}` or namespace first, `{namespace}/{locale}`.
+ * Without `{locale}` it is a glob (the locale is then inferred from paths).
+ */
+const CatalogPatternSchema = zod.string().check(
+  zod.refine((pattern) => !pattern.includes(NAMESPACE_TOKEN) || pattern.includes(LOCALE_TOKEN), {
+    message: "a catalogs pattern with {namespace} needs {locale}",
+  }),
+);
+
+/** `{ pattern, mount }`: a pattern whose namespaces go under the dotted `mount` prefix. */
+const CatalogMountSchema = zod.object({
+  pattern: zod.string().check(
+    zod.refine((pattern) => pattern.includes(LOCALE_TOKEN), {
+      message: "a catalogs mount pattern needs {locale}",
+    }),
+  ),
+  mount: zod.optional(zod.string()),
+});
 
 const CatalogsSchema = zod.union([
   CatalogPatternSchema,
   zod.array(zod.string()),
+  zod.array(CatalogMountSchema),
   zod.record(zod.string(), zod.union([zod.string(), zod.array(zod.string())])),
 ]);
 
@@ -100,25 +110,69 @@ type ParsedCliConfig = zod.infer<typeof CliConfigSchema>;
  */
 export type CliConfig = Omit<ParsedCliConfig, "catalogs"> & {
   catalogs: string[] | Record<string, string | string[]>;
+  /**
+   * Compiled pattern forms of `catalogs` (a pattern string or mounts): files are assigned a locale
+   * and namespace by matching them, not by their folders. Absent for globs and per-locale maps.
+   */
+  catalogPatterns?: readonly CompiledCatalogPattern[] | undefined;
 };
 /** CLI config as written by users; every field is optional. */
 export type CliConfigInput = zod.input<typeof CliConfigSchema>;
 
 /**
- * Expand a `{locale}/{namespace}` pattern (e.g. `src/i18n/locales/{locale}/{namespace}.ts`) into a
- * glob, and exclude `index` barrels in the namespace position. Other strings are one glob.
+ * Expand the pattern forms of `catalogs` (a `{locale}`/`{namespace}` pattern string, or a list of
+ * `{ pattern, mount }`) into globs, excluding `index` barrels in the namespace position, and keep
+ * the compiled patterns so files are matched by them. A string without `{locale}` is one glob.
  */
 function expandCatalogs(config: ParsedCliConfig): CliConfig {
   const { catalogs } = config;
-  if (typeof catalogs !== "string") return { ...config, catalogs };
-  const toGlob = (namespace: string): string =>
-    catalogs.replaceAll(LOCALE_TOKEN, "*").replaceAll(NAMESPACE_TOKEN, namespace);
-  const barrels = catalogs.includes(NAMESPACE_TOKEN) ? [toGlob("index")] : [];
-  return { ...config, catalogs: [toGlob("*")], exclude: [...config.exclude, ...barrels] };
+  let inputs: readonly (string | { pattern: string; mount?: string | undefined })[];
+  if (typeof catalogs === "string") {
+    if (!catalogs.includes(LOCALE_TOKEN)) return { ...config, catalogs: [catalogs] };
+    inputs = [catalogs];
+  } else if (
+    Array.isArray(catalogs) &&
+    catalogs.length > 0 &&
+    catalogs.every((entry) => typeof entry === "object")
+  ) {
+    inputs = catalogs;
+  } else {
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the remaining union members: globs or a per-locale map
+    return { ...config, catalogs: catalogs as string[] | Record<string, string | string[]> };
+  }
+  const catalogPatterns = inputs.map((input) => compileCatalogPattern(input));
+  const barrels = catalogPatterns.flatMap((pattern) =>
+    pattern.barrels === undefined ? [] : [pattern.barrels],
+  );
+  return {
+    ...config,
+    catalogs: catalogPatterns.map((pattern) => pattern.glob),
+    exclude: [...config.exclude, ...barrels],
+    catalogPatterns,
+  };
 }
 
-/** Parse and validate a CLI configuration object using `zod/mini`. */
+const isCompiledPattern = (value: unknown): value is CompiledCatalogPattern =>
+  isObj(value) && value["regex"] instanceof RegExp && typeof value["mount"] === "string";
+
+const isStringList = (value: unknown): value is string[] =>
+  Array.isArray(value) && value.every((entry) => typeof entry === "string");
+
+/**
+ * Parse and validate a CLI configuration object using `zod/mini`. An already parsed config parses
+ * again to itself: its compiled `catalogPatterns` are kept with the globs they expanded to.
+ */
 export function parseCliConfig(input: unknown = {}): CliConfig {
+  if (isObj(input) && Array.isArray(input["catalogPatterns"])) {
+    const { catalogPatterns, ...rest } = input;
+    const parsed = CliConfigSchema.parse(rest);
+    const catalogs = isStringList(parsed.catalogs) ? parsed.catalogs : [];
+    return {
+      ...parsed,
+      catalogs,
+      catalogPatterns: catalogPatterns.filter((entry) => isCompiledPattern(entry)),
+    };
+  }
   return expandCatalogs(CliConfigSchema.parse(input ?? {}));
 }
 

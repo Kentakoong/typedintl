@@ -175,10 +175,60 @@ describe("catalogs pattern", () => {
     expect(config.exclude).not.toContain("locales/index.json");
   });
 
-  it("requires {locale} before {namespace}", () => {
-    const result = safeParseCliConfig({ catalogs: "locales/{namespace}/{locale}.json" });
+  it("requires {locale} with {namespace}", () => {
+    const result = safeParseCliConfig({ catalogs: "locales/{namespace}.json" });
     expect(result.success).toBe(false);
-    expect(result.error?.issues[0]?.message).toMatch(/\{locale\} before \{namespace\}/u);
+    expect(result.error?.issues[0]?.message).toMatch(/needs \{locale\}/u);
+    expect(safeParseCliConfig({ catalogs: [{ pattern: "ui/{namespace}.ts" }] }).success).toBe(
+      false,
+    );
+  });
+
+  it("expands namespace-first patterns to folder-path globs", () => {
+    const config = parseCliConfig({ catalogs: "locales/{namespace}/{locale}.{json,ts}" });
+    expect(config.catalogs).toEqual(["locales/**/*.{json,ts}"]);
+    expect(config.exclude).toContain("locales/**/index/*.{json,ts}");
+    expect(config.catalogPatterns?.[0]?.namespaceFirst).toBe(true);
+  });
+
+  it("checks namespace-first catalogs and mounted shared ones", async () => {
+    const memory = createMemorySourceProvider({
+      "apps/web/locales/pages/auth/en.ts":
+        'export default { title: "Sign in", extra: "x" } as const;\n',
+      "apps/web/locales/pages/auth/th.ts": 'export default { title: "เข้าสู่ระบบ" };\n',
+      "apps/web/locales/pages/courses/[courseId]/edit/en.json": '{ "save": "Save" }',
+      "apps/web/locales/pages/courses/[courseId]/edit/th.json": '{ "save": "บันทึก" }',
+      "packages/ui/locales/button/en.ts": 'export default { ok: "OK" } as const;\n',
+      "packages/ui/locales/button/th.ts": 'export default { ok: "ตกลง" };\n',
+      "packages/ui/locales/en.ts": 'export default { close: "Close" } as const;\n',
+      "packages/ui/locales/th.ts": 'export default { close: "ปิด" };\n',
+      "apps/web/src/App.tsx": [
+        'export const A = () => t("pages.auth.title");',
+        'export const B = () => t("pages.courses.[courseId].edit.save");',
+        'export const C = () => t("components.ui.button.ok");',
+        'export const D = () => t("components.ui.close");',
+        'export const E = () => t("pages.auth.nope");',
+        "",
+      ].join("\n"),
+    });
+    const config = parseCliConfig({
+      locales: ["en", "th"],
+      catalogs: [
+        { pattern: "apps/web/locales/{namespace}/{locale}.{ts,json}" },
+        { pattern: "packages/ui/locales/{namespace}/{locale}.ts", mount: "components.ui" },
+        { pattern: "packages/ui/locales/{locale}.ts", mount: "components.ui" },
+      ],
+      include: ["apps/web/src/**/*.tsx"],
+    });
+    const result = await checkProject(memory, { ...config, workers: false });
+    const rules = result.diagnostics.map(
+      (diagnostic) => `${diagnostic.rule}:${diagnostic.key ?? ""}`,
+    );
+    expect(rules.toSorted()).toEqual([
+      "missing-key:pages.auth.extra",
+      "undefined-key:pages.auth.nope",
+      "unused-key:pages.auth.extra",
+    ]);
   });
 
   it("keeps glob lists and per-locale maps unchanged", () => {

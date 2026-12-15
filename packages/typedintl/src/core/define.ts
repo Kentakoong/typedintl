@@ -159,7 +159,7 @@ function resolveSetup(options: {
   const declared = config?.locales ?? options.locales;
   const defaultLocale = config?.defaultLocale ?? options.defaultLocale ?? declared?.[0] ?? "en";
   const source = resolveSource(options.load, {
-    pattern: typeof config?.catalogs === "string" ? config.catalogs : undefined,
+    catalogs: config?.catalogs,
     locales: declared,
     lazy: config?.lazy ?? [],
     bundled: { locale: defaultLocale, catalog: options.messages },

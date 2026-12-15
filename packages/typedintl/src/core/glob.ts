@@ -1,16 +1,26 @@
-import { isFn, isObj, own } from "@typedintl/shared";
-import type { GlobSource } from "./define-types.js";
+import { isFn, isObj, isSafeKey, mergeObj, own } from "@typedintl/shared";
+import type { CatalogMount, GlobSource } from "./define-types.js";
 import type { CatalogLoader } from "./types.js";
+
+/**
+ * A catalog path pattern: `{locale}/{namespace}` (locale first, one namespace segment) or
+ * `{namespace}/{locale}` (namespace first: the namespace is the folder path, `pages/auth/en.ts` →
+ * `pages.auth`). The object form puts every namespace it matches under `mount`, e.g. a shared
+ * package's catalogs under `components.ui`.
+ */
+export type CatalogPattern = string | CatalogMount;
 
 /** Options for {@link glob}. */
 export interface GlobOptions {
   /**
-   * `{locale}/{namespace}` pattern used to split module paths; only the part from the `{locale}`
-   * segment on is matched, so it may keep the project-relative prefix of `config.catalogs`.
+   * Pattern(s) used to split module paths into locale and namespace. Only the tail of a pattern is
+   * matched (from the `{locale}` segment, or from the folder before `{namespace}` when it comes
+   * first), so it may keep the project-relative prefix of `config.catalogs`. When several match,
+   * the one with the longest folder before `{namespace}` wins.
    *
-   * @default config.catalogs when it is a pattern string, else "{locale}/{namespace}.*"
+   * @default config.catalogs when it is a pattern, else "{locale}/{namespace}.*"
    */
-  readonly pattern?: string | undefined;
+  readonly pattern?: string | readonly CatalogPattern[] | undefined;
   /** Namespaces to leave out of the base bundle. @default config.lazy */
   readonly lazy?: readonly string[] | undefined;
 }
@@ -40,7 +50,14 @@ export function glob(
   modules: Readonly<Record<string, unknown>>,
   options: GlobOptions = {},
 ): GlobSource {
-  return { kind: "typedintl/glob", modules, pattern: options.pattern, lazy: options.lazy };
+  return {
+    kind: "typedintl/glob",
+    modules,
+    pattern: options.pattern,
+    lazy: options.lazy,
+    // Carried by the source, so `defineI18n` without `glob()` bundles none of the path matching.
+    resolve: resolveGlob,
+  };
 }
 
 const DEFAULT_PATTERN = "{locale}/{namespace}.*";
@@ -49,19 +66,16 @@ const LOCALE_TAG = /^[a-z]{2,3}(?:[-_][a-z0-9]{2,8})*$/iu;
 const SINGLE_FILE = /(?:^|\/)(?<locale>[^/]+)\.[^/.]+$/u;
 const PATTERN_PART = /\{(locale|namespace)\}|\{([^{}]*)\}|\*|[.+?^$()|[\]\\]/gu;
 const REGEXP_SPECIAL = /[.*+?^${}()|[\]\\]/gu;
+const LEADING_RELATIVE = /^(?:\.{1,2}\/)+/u;
 
 const escapeRegExp = (text: string): string => text.replaceAll(REGEXP_SPECIAL, String.raw`\$&`);
 
-/** Regex for the tail of a module path, from the `{locale}` segment of `pattern` on. */
-function patternToRegExp(pattern: string): RegExp | undefined {
-  const start = pattern.indexOf("{locale}");
-  if (start === -1) return undefined;
-  const tail = pattern.slice(pattern.lastIndexOf("/", start) + 1);
-  const source = tail.replaceAll(
+/** Regex source for pattern text: tokens become groups, brace alternatives and `*` stay globs. */
+const toSource = (text: string, namespace: string): string =>
+  text.replaceAll(
     PATTERN_PART,
     (match: string, token: string | undefined, alternatives: string | undefined) => {
-      if (token === "locale") return "(?<locale>[^/]+)";
-      if (token === "namespace") return "(?<namespace>[^/.]+)";
+      if (token !== undefined) return token === "locale" ? "(?<locale>[^/]+)" : namespace;
       if (alternatives !== undefined) {
         return `(?:${alternatives
           .split(",")
@@ -71,7 +85,36 @@ function patternToRegExp(pattern: string): RegExp | undefined {
       return match === "*" ? "[^/]*" : `\\${match}`;
     },
   );
-  return new RegExp(`(?:^|/)${source}$`, "u");
+
+/** A pattern compiled for matching module paths, with its mount prefix (`""` for none). */
+type CompiledPattern = readonly [regex: RegExp, mount: string];
+
+/**
+ * Regex for a module path (leading `./` and `../` removed). A module path is relative to the
+ * importer and a pattern to the project, so the folders before the first token are matched as a
+ * suffix, each optional from the left, in group `folders`: the pattern that shows the most of
+ * them wins. Locale first: one namespace segment. Namespace first: the namespace spans folders
+ * and the last folder before it is required.
+ */
+function compilePattern(entry: CatalogPattern): CompiledPattern | undefined {
+  const { pattern, mount = "" } = typeof entry === "string" ? { pattern: entry } : entry;
+  const localeAt = pattern.indexOf("{locale}");
+  if (localeAt === -1) return undefined;
+  const namespaceAt = pattern.indexOf("{namespace}");
+  const namespaceFirst = namespaceAt !== -1 && namespaceAt < localeAt;
+  const start = pattern.lastIndexOf("/", namespaceFirst ? namespaceAt : localeAt) + 1;
+  const folders = pattern
+    .slice(0, start)
+    .split("/")
+    .filter((folder) => folder.length > 0 && folder !== "." && folder !== "..")
+    .map((folder) => `${toSource(folder, "[^/]+")}/`);
+  const required = namespaceFirst ? (folders.pop() ?? "") : "";
+  const optional = folders.reduce((inner, folder) => `(?:${inner}${folder})?`, "");
+  const tail = toSource(
+    pattern.slice(start),
+    namespaceFirst ? "(?<namespace>.+)" : "(?<namespace>[^/.]+)",
+  );
+  return [new RegExp(`(?:^|/)(?<folders>${optional}${required})${tail}$`, "u"), mount];
 }
 
 /** One catalog module: its locale, namespace (`""` for a whole-locale module) and getter. */
@@ -81,34 +124,52 @@ export interface GlobEntry {
   readonly value: unknown;
 }
 
-/** Locale and namespace groups of `path`; the default pattern falls back to `{locale}.ext`. */
+const mounted = (mount: string, name: string): string =>
+  mount && name ? `${mount}.${name}` : mount || name;
+
+/**
+ * Locale and dotted namespace of a module path: the matching pattern that shows the most of its
+ * folders wins (the first on a tie). Without a configured pattern, `{locale}.ext` matches too.
+ */
 function matchPath(
   path: string,
-  primary: RegExp | undefined,
-  strict: boolean,
-  isKnown: (locale: string) => boolean,
-): Partial<Record<string, string>> | undefined {
-  const groups = primary?.exec(path)?.groups;
-  const locale = groups?.["locale"];
-  if (strict || (locale !== undefined && isKnown(locale))) return groups;
-  return SINGLE_FILE.exec(path)?.groups;
+  patterns: readonly CompiledPattern[],
+  single: boolean,
+  isKnown: (locale: string | undefined) => locale is string,
+): Omit<GlobEntry, "value"> | undefined {
+  const relative = path.replace(LEADING_RELATIVE, "");
+  let best: Omit<GlobEntry, "value"> | undefined;
+  let shown = -1;
+  for (const [regex, mount] of patterns) {
+    const groups = regex.exec(relative)?.groups;
+    if (groups === undefined) continue;
+    const { locale, folders = "", namespace = "" } = groups;
+    if (folders.length > shown && isKnown(locale)) {
+      best = { locale, namespace: mounted(mount, namespace.replaceAll("/", ".")) };
+      shown = folders.length;
+    }
+  }
+  const locale = single ? SINGLE_FILE.exec(path)?.groups?.["locale"] : undefined;
+  return best ?? (isKnown(locale) ? { locale, namespace: "" } : undefined);
 }
 
 /** Split glob paths into entries; `knownLocales` filters (and disambiguates) when given. */
 export function parseGlob(
   modules: Readonly<Record<string, unknown>>,
-  pattern: string | undefined,
+  pattern: string | readonly CatalogPattern[] | undefined,
   knownLocales: readonly string[] | undefined,
 ): GlobEntry[] {
-  const primary = patternToRegExp(pattern ?? DEFAULT_PATTERN);
-  const isKnown = (locale: string): boolean =>
-    knownLocales?.includes(locale) ?? LOCALE_TAG.test(locale);
+  const patterns = (typeof pattern === "string" ? [pattern] : (pattern ?? [DEFAULT_PATTERN]))
+    .map((entry) => compilePattern(entry))
+    .filter((compiled) => compiled !== undefined);
+  const isKnown = (locale: string | undefined): locale is string =>
+    locale !== undefined && (knownLocales?.includes(locale) ?? LOCALE_TAG.test(locale));
   const entries: GlobEntry[] = [];
   for (const [path, value] of Object.entries(modules)) {
-    const groups = matchPath(path, primary, pattern !== undefined, isKnown);
-    const locale = groups?.["locale"];
-    const namespace = groups?.["namespace"] ?? "";
-    if (locale !== undefined && isKnown(locale) && namespace !== "index") {
+    const match = matchPath(path, patterns, pattern === undefined, isKnown);
+    if (match === undefined) continue;
+    const { locale, namespace } = match;
+    if (namespace !== "index" && !namespace.endsWith(".index")) {
       entries.push({ locale, namespace, value });
     }
   }
@@ -127,18 +188,63 @@ export function toCatalog(raw: unknown, namespace = ""): Record<string, unknown>
 const resolveEntry = (entry: GlobEntry): Promise<unknown> =>
   Promise.resolve(isFn(entry.value) ? entry.value() : entry.value);
 
-/** Merge whole-locale and namespace modules into one catalog. */
+/**
+ * Merge whole-locale and namespace modules into one catalog; dotted namespaces nest. Each module
+ * is put at its path, copying only the objects on the way, so modules are never mutated.
+ */
 function mergeEntries(
   entries: readonly GlobEntry[],
   modules: readonly unknown[],
 ): Record<string, unknown> {
   const catalog: Record<string, unknown> = {};
-  for (const [index, entry] of entries.entries()) {
-    const value = toCatalog(modules[index], entry.namespace);
-    if (entry.namespace.length === 0) Object.assign(catalog, value);
-    else catalog[entry.namespace] = value;
+  for (const [index, { namespace }] of entries.entries()) {
+    const path = namespace.length > 0 ? namespace.split(".") : [];
+    if (!path.every((segment) => isSafeKey(segment))) continue;
+    const leaf = path.pop();
+    let node = catalog;
+    for (const segment of path) {
+      const child = own(node, segment);
+      node = node[segment] = isObj(child) ? { ...child } : {};
+    }
+    const value = toCatalog(modules[index], leaf);
+    if (leaf === undefined) Object.assign(node, value);
+    else {
+      const existing = own(node, leaf);
+      node[leaf] = isObj(existing) ? mergeObj(existing, value) : value;
+    }
   }
   return catalog;
+}
+
+/**
+ * The catalog of one locale from an eager bundler glob of namespace modules, e.g. in a module
+ * that a locale map loads, so each locale is one chunk however many files it spans:
+ *
+ * @param modules - `import.meta.glob(..., { eager: true })` result.
+ * @param options - Pattern(s) splitting paths into locale and namespace, and the locale to keep.
+ * @returns The merged catalog; dotted namespaces nest (`pages/auth/th.ts` → `pages.auth`).
+ * @example
+ * ```ts
+ * // locales/th.catalog.ts, loaded by `load: { th: () => import("./locales/th.catalog") }`
+ * export default catalogFromGlob(import.meta.glob("./**\/th.ts", { eager: true }), {
+ *   pattern: "{namespace}/{locale}.ts",
+ *   locale: "th",
+ * });
+ * ```
+ */
+export function catalogFromGlob(
+  modules: Readonly<Record<string, unknown>>,
+  options: {
+    readonly pattern?: string | readonly CatalogPattern[] | undefined;
+    readonly locale?: string | undefined;
+  } = {},
+): Record<string, unknown> {
+  const { locale } = options;
+  const entries = parseGlob(modules, options.pattern, locale === undefined ? undefined : [locale]);
+  return mergeEntries(
+    entries,
+    entries.map((entry) => entry.value),
+  );
 }
 
 /** Catalogs, discovered locales and loader built from a `load` source. */
@@ -151,12 +257,12 @@ export interface ResolvedSource {
 }
 
 const isGlobSource = (source: unknown): source is GlobSource =>
-  isObj(source) && source["kind"] === "typedintl/glob";
+  isObj(source) && source["kind"] === "typedintl/glob" && isFn(source["resolve"]);
 
 /** How `defineI18n` resolves its `load` source. */
 export interface SourceSetup {
-  /** Config `catalogs` pattern. */
-  readonly pattern: string | undefined;
+  /** Config `catalogs`: a pattern or a list of `{ pattern, mount }` drives the glob. */
+  readonly catalogs: unknown;
   /** Declared locales. */
   readonly locales: readonly string[] | undefined;
   /** Config `lazy` namespaces. */
@@ -171,15 +277,36 @@ export interface SourceSetup {
  * namespaces kept out of `messages` (lazy ones) still load from the glob.
  */
 function isBundled(entry: GlobEntry, bundled: SourceSetup["bundled"]): boolean {
-  if (bundled === undefined || entry.locale !== bundled.locale) return false;
-  return entry.namespace.length === 0 || Object.hasOwn(bundled.catalog, entry.namespace);
+  return (
+    bundled?.locale === entry.locale &&
+    (entry.namespace.length === 0 ||
+      entry.namespace
+        .split(".")
+        .reduce<unknown>(
+          (node, segment) => (isObj(node) ? own(node, segment) : undefined),
+          bundled.catalog,
+        ) !== undefined)
+  );
+}
+
+const isMount = (entry: unknown): entry is CatalogMount =>
+  isObj(entry) && typeof entry["pattern"] === "string";
+
+/** The pattern forms of config `catalogs` (a pattern, or a list of `{ pattern, mount }`). */
+function configuredPattern(catalogs: unknown): string | readonly CatalogMount[] | undefined {
+  if (typeof catalogs === "string") return catalogs;
+  return Array.isArray(catalogs) && catalogs.length > 0 && catalogs.every((entry) => isMount(entry))
+    ? catalogs
+    : undefined;
 }
 
 /** Resolve a glob source against the config pattern, known locales and lazy namespaces. */
-function resolveGlob(source: GlobSource, setup: SourceSetup): ResolvedSource {
-  const entries = parseGlob(source.modules, source.pattern ?? setup.pattern, setup.locales).filter(
-    (entry) => !isBundled(entry, setup.bundled),
-  );
+export function resolveGlob(source: GlobSource, setup: SourceSetup): ResolvedSource {
+  const entries = parseGlob(
+    source.modules,
+    source.pattern ?? configuredPattern(setup.catalogs),
+    setup.locales,
+  ).filter((entry) => !isBundled(entry, setup.bundled));
   const lazy = source.lazy ?? setup.lazy;
   const baseOf = (locale: string): GlobEntry[] =>
     entries.filter((entry) => entry.locale === locale && !lazy.includes(entry.namespace));
@@ -200,7 +327,9 @@ function resolveGlob(source: GlobSource, setup: SourceSetup): ResolvedSource {
       return mergeEntries(base, await Promise.all(base.map((entry) => resolveEntry(entry))));
     }
     const entry = entries.find((item) => item.locale === locale && item.namespace === namespace);
-    return entry === undefined ? {} : toCatalog(await resolveEntry(entry), namespace);
+    return entry === undefined
+      ? {}
+      : toCatalog(await resolveEntry(entry), namespace.slice(namespace.lastIndexOf(".") + 1));
   };
   return { catalogs, locales, load };
 }
@@ -232,6 +361,6 @@ export function resolveSource(source: unknown, setup: SourceSetup): ResolvedSour
     };
     return { catalogs: {}, locales: [], load };
   }
-  if (isGlobSource(source)) return resolveGlob(source, setup);
+  if (isGlobSource(source)) return source.resolve(source, setup);
   return isObj(source) ? resolveMap(source) : { catalogs: {}, locales: [], load: undefined };
 }

@@ -1,5 +1,6 @@
 import { describe, it } from "vitest";
-import { createIntl, defineI18n } from "../../src/core/index.js";
+import { parseGlob } from "../../src/core/glob.js";
+import { catalogFromGlob, createIntl, defineI18n, glob } from "../../src/core/index.js";
 import { createErrorClient, createProblems } from "../../src/errors/index.js";
 import { createIntlFormatters } from "../../src/intl/index.js";
 import { defineLocalizedRoutes } from "../../src/seo/index.js";
@@ -308,5 +309,104 @@ describe("SEO routes and server negotiation", () => {
       }),
       { time: 100 },
     );
+  });
+});
+
+/**
+ * mirai-web-shaped catalogs: namespaces are folder paths (`locales/<ns path>/<locale>.ts`), the
+ * shared UI catalog (8.2k keys in about 600 modules) mounts under `components.ui`.
+ */
+const DEEP_NS = ["pages", "management", "courses", "[courseId]", "edit", "live-classes"] as const;
+const deepCatalog = (leaf: Record<string, unknown>): Record<string, unknown> =>
+  DEEP_NS.toReversed().reduce<Record<string, unknown>>(
+    (inner, segment) => ({ [segment]: inner }),
+    leaf,
+  );
+const nsLeaf = { title: "Live classes", greeting: "Hello {name}!" };
+/** Wide on purpose: the bench builds namespaces at runtime. */
+const deepEn: Record<string, unknown> = { ...deepCatalog(nsLeaf), common: nsLeaf };
+const deepIntl = createIntl({ defaultLocale: "en", locales: { en: deepEn } });
+// Literals, like real call sites (V8 caches `split` for them).
+const DEEP_KEY = "pages.management.courses.[courseId].edit.live-classes.greeting";
+const DEEP_SCOPE = "pages.management.courses.[courseId].edit.live-classes";
+
+const UI_MODULES = 600;
+const UI_LOCALES = ["en", "th", "ja", "ko", "zh", "vi", "id", "ms", "fr", "de", "es", "ar"];
+const uiModulePath = (index: number, locale: string): string =>
+  `../../packages/i18n/locales/components/ui/group${index % 30}/widget${index}/${locale}.ts`;
+const uiModule = (index: number): Record<string, string> => {
+  const keys: Record<string, string> = {};
+  for (let key = 0; key < 14; key++) keys[`k${key}`] = `Widget ${index} label ${key} {name}`;
+  return keys;
+};
+const uiEager: Record<string, unknown> = {};
+for (let index = 0; index < UI_MODULES; index++) {
+  uiEager[uiModulePath(index, "th")] = { default: uiModule(index) };
+}
+const uiAllLocales: Record<string, unknown> = {};
+for (const locale of UI_LOCALES) {
+  for (let index = 0; index < UI_MODULES; index++)
+    uiAllLocales[uiModulePath(index, locale)] = () => 0;
+}
+const UI_PATTERN = {
+  pattern: "../../packages/i18n/locales/components/ui/{namespace}/{locale}.ts",
+  mount: "components.ui",
+} as const;
+const APP_PATTERN = "locales/{namespace}/{locale}.ts";
+
+describe("deep namespaces and mounts", () => {
+  it("compares t() on a 6-segment namespace vs a 1-segment one", async ({ bench }) => {
+    await bench.compare(
+      bench("t 1-segment namespace", () => {
+        anyT(deepIntl, "common.greeting", { name: "Ada" });
+      }),
+      bench("t 6-segment namespace", () => {
+        anyT(deepIntl, DEEP_KEY, { name: "Ada" });
+      }),
+      { time: 100 },
+    );
+  });
+
+  it("benchmarks a scoped translator on a deep namespace", async ({ bench }) => {
+    const reused = { t: deepIntl.t.scope(DEEP_SCOPE) };
+    await bench.compare(
+      bench("t.scope(deep) create + t()", () => {
+        anyT({ t: deepIntl.t.scope(DEEP_SCOPE) }, "greeting", { name: "Ada" });
+      }),
+      bench("scoped t() (reused)", () => {
+        anyT(reused, "greeting", { name: "Ada" });
+      }),
+      { time: 100 },
+    );
+  });
+
+  it("benchmarks matching 7.2k module paths (600 namespaces x 12 locales)", async ({ bench }) => {
+    await bench("parseGlob 7.2k paths, 2 patterns + mount", () => {
+      parseGlob(uiAllLocales, [{ pattern: APP_PATTERN }, UI_PATTERN], UI_LOCALES);
+    }).run({ time: 100 });
+  });
+
+  it("benchmarks building one mounted 8.4k-key locale and its first t()", async ({ bench }) => {
+    await bench("catalogFromGlob 600 modules + createIntl + t", () => {
+      const th = catalogFromGlob(uiEager, { pattern: [UI_PATTERN], locale: "th" });
+      const intl = createIntl({ defaultLocale: "th", locales: { th } });
+      anyT(intl, "components.ui.group9.widget599.k13", { name: "Ada" });
+    }).run({ time: 100 });
+  });
+
+  it("benchmarks lazy-loading a dotted namespace", async ({ bench }) => {
+    const modules = {
+      "./locales/pages/home/th.ts": { default: { title: "หน้าแรก" } },
+      "./locales/pages/reports/th.ts": () => Promise.resolve({ default: { title: "รายงาน" } }),
+    };
+    await bench("setLocale + loadNamespace(pages.reports)", async () => {
+      const i18n = defineI18n({
+        config: { locales: ["en", "th"], catalogs: APP_PATTERN, lazy: ["pages.reports"] },
+        messages: { pages: { home: { title: "Home" }, reports: { title: "Reports" } } },
+        load: glob(modules),
+      });
+      await i18n.intl.setLocale("th");
+      await i18n.intl.loadNamespace("pages.reports");
+    }).run({ time: 100 });
   });
 });

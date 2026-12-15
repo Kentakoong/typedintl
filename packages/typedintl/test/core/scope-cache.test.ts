@@ -1,0 +1,49 @@
+import { describe, expect, it } from "vitest";
+import { createIntl } from "../../src/core/index.js";
+
+const en = {
+  pages: {
+    courses: { "[courseId]": { edit: { save: "Save {name}", title: "Edit", form: { ok: "OK" } } } },
+  },
+} as const;
+const th = { pages: { courses: { "[courseId]": { edit: { save: "บันทึก {name}" } } } } };
+
+/** Past the shared memo bound (`DEFAULT_CACHE_SIZE`, 4096). */
+const PAST_BOUND = 4200;
+
+describe("scoped translators", () => {
+  it("are reused per namespace and still follow locale switches and loads", async () => {
+    const intl = createIntl({
+      defaultLocale: "en",
+      locales: { en, th: undefined },
+      load: () => Promise.resolve(th),
+    });
+    const scoped = intl.t.scope("pages.courses.[courseId].edit");
+    expect(intl.t.scope("pages.courses.[courseId].edit")).toBe(scoped);
+    expect(scoped.scope("form")).toBe(scoped.scope("form"));
+    expect(scoped.scope("form")("ok")).toBe("OK");
+    expect(scoped("save", { name: "A" })).toBe("Save A");
+    await intl.setLocale("th");
+    expect(scoped("save", { name: "A" })).toBe("บันทึก A");
+    // Falls back per key, through the memoized joined key.
+    expect(scoped("title")).toBe("Edit");
+  });
+
+  it("stay correct past the joined-key and scope memo bounds", () => {
+    const keys: Record<string, string> = {};
+    for (let index = 0; index < PAST_BOUND; index++) keys[`k${index}`] = `v${index}`;
+    // Wide on purpose: keys and namespaces are built at runtime.
+    const catalog: Record<string, unknown> = { ns: keys };
+    const intl = createIntl({ defaultLocale: "en", locales: { en: catalog } });
+    const scoped = intl.t.scope("ns");
+    const call = (key: string): unknown => Reflect.apply(scoped, undefined, [key]);
+    for (let round = 0; round < 2; round++) {
+      for (let index = 0; index < PAST_BOUND; index++) {
+        expect(call(`k${index}`)).toBe(`v${index}`);
+      }
+    }
+    for (let index = 0; index < PAST_BOUND; index++) intl.t.scope(`ns${index}`);
+    expect(call("k7")).toBe("v7");
+    expect(Reflect.apply(intl.t.scope("ns"), undefined, ["k9"])).toBe("v9");
+  });
+});
