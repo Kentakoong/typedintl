@@ -886,10 +886,20 @@ export interface TranslationFn<TCatalog, TSyntaxId extends string = "simple", TR
   /**
    * Whether a string message exists at `key`, relative to this translator's namespace, in the active
    * locale or its fallback chain: `intl.has` for the joined key. Does not format and does not call
-   * `onMissing`. For a key that arrives at runtime (an error code, a server value) before `t(key)`.
+   * `onMissing`. For a key that arrives at runtime (an error code, a server value) before `t(key)`:
+   * a `true` answer narrows `key` to the namespace's keys, so `t(key)` needs no cast.
+   *
+   * @example
+   * ```ts
+   * const key = `reasons.${code}`;
+   * return t.has(key) ? t(key) : t("reasons.unknown");
+   * ```
    */
-  has(key: string): boolean;
+  has(key: string): key is HasKey<TCatalog>;
 }
+
+/** What `t.has` narrows a key to: the catalog's keys, or any string for an untyped catalog. */
+type HasKey<TCatalog> = unknown extends TCatalog ? string : LeafPaths<TCatalog> & string;
 
 /** A message of a {@link Messages} view: `m.greeting({ name })` formats `t("greeting", { name })`. */
 export type MessageFn<S extends string, TSyntaxId extends string = "simple", TRich = never> = <

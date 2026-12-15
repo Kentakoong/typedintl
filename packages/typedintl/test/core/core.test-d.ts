@@ -13,6 +13,7 @@ import {
   type TagChildren,
   type UnknownParam,
 } from "../../src/core/index.js";
+import { icuSyntax } from "../../src/syntax/icu/index.js";
 
 const en = {
   plain: "Welcome",
@@ -422,5 +423,30 @@ describe("IntlInstance members", () => {
     expectTypeOf(getLocale).toEqualTypeOf<() => "en" | "th">();
     // @ts-expect-error -- getLocale is readonly
     intl.getLocale = getLocale;
+  });
+});
+
+describe("t.has", () => {
+  const catalog = {
+    reasons: {
+      quota: "Out of quota",
+      expired: "Expired {days, number} days ago",
+      unknown: "Unknown",
+    },
+  } as const;
+  const intl = createIntl({ defaultLocale: "en", locales: { en: catalog }, syntax: icuSyntax });
+
+  it("narrows a runtime key to the namespace's keys", () => {
+    const t = intl.t.scope("reasons");
+    const key: string = `${String(Date.now())}`;
+    if (t.has(key)) {
+      expectTypeOf(key).toEqualTypeOf<"quota" | "expired" | "unknown">();
+    }
+    const plain = intl.t.scope("reasons");
+    if (plain.has(key) && key !== "expired") {
+      expectTypeOf(plain(key)).toBeString();
+    }
+    // @ts-expect-error an unchecked string is not a key
+    t(key);
   });
 });
