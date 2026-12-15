@@ -438,7 +438,7 @@ describe("t.has", () => {
 
   it("narrows a runtime key to the namespace's keys", () => {
     const t = intl.t.scope("reasons");
-    const key: string = `${String(Date.now())}`;
+    const key: string = String(Date.now());
     if (t.has(key)) {
       expectTypeOf(key).toEqualTypeOf<"quota" | "expired" | "unknown">();
     }
