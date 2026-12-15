@@ -74,7 +74,21 @@ export function formatError(error: unknown, t: FormTranslator, options?: IssueMa
   const show = options?.untranslated !== "hide";
   const direct = formatDirect(error, translate, options?.has);
   if (direct !== undefined) return direct.translated || show ? direct.text : "";
+  if (isObj(error) && !isIssueLike(error)) return "";
   return formatMapped(mapStandardIssue(error, options), translate, options, show);
+}
+
+/**
+ * Whether an object reads as an issue: it names a `message`, a `code` or a Valibot `type`. Any
+ * other object (a form library's own marker in a field's errors) is unusable input, not a
+ * code-less issue, so it never falls back to `<prefix>.invalid`.
+ */
+function isIssueLike(error: Record<string, unknown>): boolean {
+  return (
+    str(error["message"]) !== undefined ||
+    str(error["code"]) !== undefined ||
+    str(error["type"]) !== undefined
+  );
 }
 
 /** A mapped error's text: its render entry or translation, else (when shown) its library message or code. */
