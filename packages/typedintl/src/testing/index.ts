@@ -16,20 +16,17 @@ export interface TranslationMockOptions {
   readonly namespace?: string | undefined;
 }
 
-/** Values passed to a mocked call: `{name}` placeholders, and tag renderers for `.rich`. */
+/** Values passed to a mocked call: `{name}` placeholders, and tag renderers. */
 export type TranslationMockValues = Readonly<Record<string, unknown>>;
 
-/** A mocked translator: callable like `t`, with `.rich`, `.has` and `.scope`. */
+/** A mocked translator: callable like `t`, with `.scope`. */
 export interface TranslationMock {
-  /** The fixture message for `input`, else its path, with `{name}` placeholders filled in. */
-  (input: unknown, values?: TranslationMockValues): string;
   /**
-   * As the call, then `<tag>chunks</tag>` (and `<tag/>`) rendered by the function in `values[tag]`.
-   * A plain string when no tag has a renderer, else the parts in order (React renders arrays).
+   * The fixture message for `input`, else its path, with `{name}` placeholders filled in and each
+   * `<tag>chunks</tag>` (or `<tag/>`) that has a renderer in `values` rendered by it, as `t` renders
+   * tags. A plain string when no tag has a renderer, else the parts in order (React renders arrays).
    */
-  rich(input: unknown, values?: TranslationMockValues): string | readonly unknown[];
-  /** `true` for every key without `messages`; with them, whether the key has a fixture. */
-  has(input: unknown): boolean;
+  (input: unknown, values?: TranslationMockValues): string | readonly unknown[];
   /** A mock for `t.scope(namespace)`: its keys are prefixed with `namespace`. */
   scope(namespace: string): TranslationMock;
 }
@@ -111,22 +108,23 @@ function mockAt(
     );
   };
   return Object.assign(
-    (input: unknown, values?: TranslationMockValues) => text(input, valuesOf(input, values)),
-    {
-      rich: (input: unknown, values?: TranslationMockValues) => {
-        const all = valuesOf(input, values);
-        return renderTags(text(input, all), all);
-      },
-      has: (input: unknown) => messages === undefined || Object.hasOwn(messages, pathOf(input)),
-      scope: (scope: string) => mockAt(messages, namespace, `${prefix}${scope}.`),
+    (input: unknown, values?: TranslationMockValues) => {
+      const all = valuesOf(input, values);
+      const message = text(input, all);
+      // Only a call that passes a renderer scans for tags, so an echo stays one lookup.
+      return all !== undefined && Object.values(all).some((value) => isFn(value))
+        ? renderTags(message, all)
+        : message;
     },
+    { scope: (scope: string) => mockAt(messages, namespace, `${prefix}${scope}.`) },
   );
 }
 
 /**
  * A translator for component tests, in place of the one `useTranslations` / `getTranslations`
  * returns. Each call returns the fixture message for the key (relative to `namespace`), or the key
- * itself, with `{name}` placeholders filled in, so tests assert on keys instead of copy.
+ * itself, with `{name}` placeholders filled in and tags rendered by the given renderers, so tests
+ * assert on keys instead of copy.
  *
  * @param options - Fixture `messages` and the `namespace` of the translator under test.
  * @returns The mocked translator.
@@ -138,6 +136,8 @@ function mockAt(
  * // In the component: t("title") -> "title"; t("hello", { name: "Ada" }) -> "hello"
  * const t = createTranslationMock({ messages: { hello: "Hello {name}" } });
  * t("hello", { name: "Ada" }); // "Hello Ada"
+ * createTranslationMock({ messages: { help: "Read <b>this</b>" } })("help", { b: (c) => [c] });
+ * // ["Read ", ["this"]]
  * ```
  */
 export function createTranslationMock(options: TranslationMockOptions = {}): TranslationMock {

@@ -32,10 +32,11 @@ describe("createTranslationMock", () => {
     expect(fixtures("missing")).toBe("missing");
   });
 
-  it("renders tags with the renderers given to .rich", () => {
+  it("renders tags with the renderers given to the call, as t does", () => {
     const t = createTranslationMock({ messages: { terms: "Read <link>the terms</link><br/>now" } });
-    expect(t.rich("terms", {})).toBe("Read <link>the terms</link><br/>now");
-    expect(t.rich("terms", { link: (chunks: string) => `[${chunks}]`, br: () => "|" })).toEqual([
+    expect(t("terms")).toBe("Read <link>the terms</link><br/>now");
+    expect(t("terms", { name: "Ada" })).toBe("Read <link>the terms</link><br/>now");
+    expect(t("terms", { link: (chunks: string) => `[${chunks}]`, br: () => "|" })).toEqual([
       "Read ",
       "[the terms]",
       "|",
@@ -43,11 +44,8 @@ describe("createTranslationMock", () => {
     ]);
   });
 
-  it("answers has() and builds scoped mocks", () => {
-    expect(createTranslationMock().has("anything")).toBe(true);
+  it("builds scoped mocks", () => {
     const t = createTranslationMock({ namespace: "auth", messages: { "form.label": "Email" } });
-    expect(t.has("form.label")).toBe(true);
-    expect(t.has("form.other")).toBe(false);
     const form = t.scope("form");
     expect(form("label")).toBe("Email");
     expect(form("hint")).toBe("form.hint");
