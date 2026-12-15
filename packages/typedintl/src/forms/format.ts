@@ -1,7 +1,12 @@
 import { isFn, isObj, primitiveStr, str } from "@typedintl/shared";
 import { TI_PREFIX } from "./codec.js";
 import { mapStandardIssue } from "./mappers.js";
-import type { FormErrorFormatter, FormTranslator, IssueMapOptions } from "./types.js";
+import type {
+  FormErrorFormatter,
+  FormTranslator,
+  IssueMapOptions,
+  TypedIntlError,
+} from "./types.js";
 
 /** Translates `key`; `""` means missing (probed via `translate.has` / `has` when present, else by the echoed key, plain or scoped). */
 function callTranslator(
@@ -69,12 +74,33 @@ export function formatError(error: unknown, t: FormTranslator, options?: IssueMa
   const show = options?.untranslated !== "hide";
   const direct = formatDirect(error, translate, options?.has);
   if (direct !== undefined) return direct.translated || show ? direct.text : "";
-  const mapped = mapStandardIssue(error, options);
-  const translated = translateCode(translate, mapped.code, mapped.params, options);
+  return formatMapped(mapStandardIssue(error, options), translate, options, show);
+}
+
+/** A mapped error's text: its render entry or translation, else (when shown) its library message or code. */
+function formatMapped(
+  mapped: TypedIntlError,
+  translate: unknown,
+  options: IssueMapOptions | undefined,
+  show: boolean,
+): string {
+  const translated =
+    renderCode(options?.render, mapped.code, mapped.params) ??
+    translateCode(translate, mapped.code, mapped.params, options);
   if (translated.length > 0) return translated;
   if (!show) return "";
   if (mapped.message !== undefined && mapped.message.length > 0) return mapped.message;
   return mapped.code;
+}
+
+/** A `render` entry's text for `code` (own entries only); `undefined` when there is none. */
+function renderCode(
+  render: IssueMapOptions["render"],
+  code: string,
+  params: Readonly<Record<string, unknown>> | undefined,
+): string | undefined {
+  if (render === undefined || !Object.hasOwn(render, code)) return undefined;
+  return render[code]?.(params ?? {}) ?? "";
 }
 
 /**
