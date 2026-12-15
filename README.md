@@ -90,7 +90,7 @@ Sizes are minified plus gzip, measured by `pnpm check:sizes` on the built output
 | `@typedintl/core/next`                     | `createProxy`: locale detection and redirects for a Next.js `proxy.ts` (or `middleware.ts`)                                                                              | 3.3 KB                       |
 | `@typedintl/core/errors`                   | Error contract: `defineErrors` (1.4 KB), `createProblems` (5.3 KB with the contract), `createErrorClient` (6.2 KB); `createErrorResolver` with one wire adapter (2.6 KB) | 1.4 to 6.2 KB                |
 | `@typedintl/core/forms`                    | Error maps and helpers for Zod, Valibot, TanStack Form, React Hook Form, Conform (core helpers)                                                                          | 2.0 KB                       |
-| `@typedintl/core/testing`                  | `createTranslationMock` / `createTypedTranslationMock` for component tests: echoes keys or fixture messages, renders tags, answers every translator member               | 1.1 KB                       |
+| `@typedintl/core/testing`                  | `createTranslationMock` / `createTypedTranslationMock` for component tests: echoes keys or fixture messages, renders tags, answers every translator member               | 1.3 KB                       |
 | `@typedintl/core/schema/*`                 | JSON Schema for error registry files (`errors-registry-1.json`), for editors                                                                                             | –                            |
 
 <!-- sizes:end -->
