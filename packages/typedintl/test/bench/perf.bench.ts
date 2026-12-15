@@ -43,6 +43,17 @@ for (let i = 0; i < 40; i++) {
 const anyT = (intl: { t: unknown }, ...args: unknown[]): unknown =>
   typeof intl.t === "function" ? Reflect.apply(intl.t, undefined, args) : undefined;
 
+/** a large app's shared UI catalog shape: 164 groups of 50 keys. */
+const uiCatalog = (tag: string): Record<string, Record<string, string>> =>
+  Object.fromEntries(
+    Array.from({ length: 164 }, (_group, g) => [
+      `g${g}`,
+      Object.fromEntries(
+        Array.from({ length: 50 }, (_key, k) => [`k${k}`, `Label ${tag} ${g}.${k}`]),
+      ),
+    ]),
+  );
+
 describe("typedintl performance benchmarks", () => {
   it("compares simple string key vs selector lookup", async ({ bench }) => {
     await bench.compare(
@@ -82,6 +93,20 @@ describe("typedintl performance benchmarks", () => {
         include: ["src/**/*.tsx"],
       });
     }).run({ time: 150 });
+  });
+
+  it("benchmarks first load of an 8k-key locale", async ({ bench }) => {
+    const enUi = uiCatalog("en");
+    const thUi = uiCatalog("th");
+    await bench("createIntl + setLocale(th) + t, 8.2k keys", async () => {
+      const intl = createIntl({
+        defaultLocale: "en",
+        locales: { en: enUi, th: undefined },
+        load: () => thUi,
+      });
+      await intl.setLocale("th");
+      return intl.t("g7.k3");
+    }).run({ time: 200 });
   });
 
   it("benchmarks the test translation mock", async ({ bench }) => {

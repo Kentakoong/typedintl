@@ -123,6 +123,23 @@ export function safeSet(
 }
 
 /**
+ * Whether every key of `value`'s nested plain objects passes {@link isSafeKey}, checked in place
+ * (no allocation). Arrays are not walked: {@link mergeObj} copies them without sanitizing either.
+ *
+ * @param value - Object to check.
+ * @returns `true` when `mergeObj({}, value)` would drop nothing.
+ */
+export function isSafeTree(value: Record<string, unknown>): boolean {
+  for (const key in value) {
+    if (!Object.hasOwn(value, key)) continue;
+    if (!isSafeKey(key)) return false;
+    const child = value[key];
+    if (isObj(child) && !isSafeTree(child)) return false;
+  }
+  return true;
+}
+
+/**
  * Immutable deep merge of plain objects: nested objects merge recursively, arrays and
  * other values from `source` replace those in `target`, and unsafe keys are skipped.
  *
