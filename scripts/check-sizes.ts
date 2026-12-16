@@ -54,6 +54,7 @@ const BUDGETS: readonly SizeBudget[] = [
     // `t.scope()` and `resolveKey` probes.
     // +~50 B: split namespaces' on-demand fallbacks (a load skips the fallbacks the split source
     // defers; the source reads stored catalogs to find the ones a page needs).
+    // +~10 B: `has()` never calls `onMissing`.
     maxGzipBytes: 3770,
   },
   {
@@ -67,7 +68,8 @@ const BUDGETS: readonly SizeBudget[] = [
     // +~150 B: the review fixes counted at `typedintl (createIntl)`.
     // +~50 B: split namespaces' on-demand fallbacks (a load skips the fallbacks the split source
     // defers; the source reads stored catalogs to find the ones a page needs).
-    maxGzipBytes: 6830,
+    // +~15 B: `has()` never calls `onMissing`.
+    maxGzipBytes: 6850,
   },
   {
     // defineI18n only bundles the simple syntax; the ICU parser is opt-in (`syntax: icuSyntax`).
@@ -190,7 +192,8 @@ const BUDGETS: readonly SizeBudget[] = [
     name: "@typedintl/core/syntax/i18next",
     entry: "packages/typedintl/dist/syntax/i18next/index.js",
     // Includes `selectPlural` with its memo.
-    maxGzipBytes: 1180,
+    // +~10 B: 1% headroom (`createI18nextSyntax` takes `cacheSize`).
+    maxGzipBytes: 1190,
   },
   {
     name: "@typedintl/core/providers/react",
@@ -246,6 +249,7 @@ const BUDGETS: readonly SizeBudget[] = [
     // +~25 B: security review: `Link` validates the locale segment it prefixes, and `withLocale`
     // encodes the `?query#hash` suffix (both needed: they keep request input out of hrefs).
     // Measured 9456 B with both on top of each other, hence 9460 rather than the larger of the two.
+    // +~15 B: `has()` never calls `onMissing`.
     maxGzipBytes: 9460,
   },
   {
