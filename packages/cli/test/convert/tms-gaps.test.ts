@@ -42,6 +42,7 @@ describe("TMS export with --source: untranslated keys are exported", () => {
         untranslated: ["auth.logout", "multi", "extra"],
         fuzzy: [],
         inline: [],
+        plural: [],
       });
       expect(imported.fromSource).toEqual([]);
     },
@@ -88,6 +89,7 @@ describe("TMS import skips untranslated and fuzzy entries", () => {
       untranslated: ["logout"],
       fuzzy: ["login"],
       inline: [],
+      plural: [],
     });
     expect(importCatalog(po, "po", { includeFuzzy: true }).messages).toEqual({
       login: "Connexion?",
@@ -115,6 +117,7 @@ describe("TMS import skips untranslated and fuzzy entries", () => {
       untranslated: ["a", "b", "c", "f"],
       fuzzy: ["d"],
       inline: [],
+      plural: [],
     });
     expect(importCatalog(xliff, "xliff", { includeFuzzy: true }).messages).toEqual({
       d: "Dé",
@@ -302,5 +305,150 @@ describe("PO import and export edge cases", () => {
     expect(() =>
       exportCatalog({ format: "po", locale: "fr", messages: { "": "x", t: "y" } }),
     ).toThrow('The empty key "" cannot be exported to PO');
+  });
+});
+
+/** `typedintl import ... --out fr.json` on in-memory files: exit code, stderr, the output file. */
+async function runImportCli(
+  files: Record<string, string>,
+  args: readonly string[],
+): Promise<{ code: number; stderr: string; out: string }> {
+  const stderr: string[] = [];
+  const memory = createMemorySourceProvider(files);
+  const io = {
+    stdout: () => {},
+    stderr: (message: string) => stderr.push(message),
+    createProvider: () => memory,
+  };
+  const code = await runCli(["import", ...args, "--out", "fr.json"], io);
+  return { code, stderr: stderr.join("\n"), out: await memory.readFile("fr.json") };
+}
+
+describe("import refuses what it cannot read instead of writing an empty catalog", () => {
+  const existing = JSON.stringify({ kept: "Gardé" });
+
+  it("rejects XLIFF 2.0 and a document without an <xliff> root, leaving the catalog untouched", async () => {
+    const xliff2 =
+      '<?xml version="1.0"?><xliff version="2.0" srcLang="en" trgLang="fr"><file id="f"><unit id="a"><segment><source>A</source><target>A fr</target></segment></unit></file></xliff>';
+    const results = await Promise.all(
+      [xliff2, "<html><body>not xliff</body></html>", "garbage"].map((content) =>
+        runImportCli({ "fr.xlf": content, "fr.json": existing }, [
+          "--format",
+          "xliff",
+          "--in",
+          "fr.xlf",
+        ]),
+      ),
+    );
+    for (const result of results) {
+      expect(result.code).not.toBe(0);
+      expect(result.stderr).toContain('Unsupported XLIFF: expected <xliff version="1.2">');
+      expect(result.out).toBe(existing);
+    }
+    expect(() => importCatalog(xliff2, "xliff")).toThrow('found <xliff version="2.0">');
+  });
+
+  it("rejects a file that is not PO, naming the line, and leaves the catalog untouched", async () => {
+    const result = await runImportCli(
+      { "fr.po": "hello world\nthis is not gettext\n", "fr.json": existing },
+      ["--in", "fr.po"],
+    );
+    expect(result.code).not.toBe(0);
+    expect(result.stderr).toContain("PO line 1 is not a PO keyword, string or comment");
+    expect(result.out).toBe(existing);
+    expect(() => importCatalog('msgid "a"\nmsgstr unquoted\n', "po")).toThrow(
+      "PO line 2: expected a quoted string",
+    );
+    expect(() => importCatalog("# only a comment\n", "po")).toThrow("has no entries");
+    // An empty file and a header-only file are empty catalogs, not errors.
+    expect(importCatalog("", "po").messages).toEqual({});
+    expect(importCatalog('msgid ""\nmsgstr "Language: fr\\n"\n', "po").locale).toBe("fr");
+  });
+
+  it("rejects JSON that is not an object", () => {
+    expect(() => importCatalog("[1, 2]", "json")).toThrow("Expected JSON object");
+    expect(() => importCatalog('"text"', "json")).toThrow("Expected JSON object");
+  });
+});
+
+describe("PO plural entries", () => {
+  const po = [
+    'msgid ""',
+    'msgstr "Language: fr\\n"',
+    "",
+    'msgid "items"',
+    'msgid_plural "items"',
+    '"-plural"',
+    'msgstr[0] "un élément"',
+    'msgstr[1] "des "',
+    '"éléments"',
+    "",
+    'msgid "hello"',
+    '"-world"',
+    'msgstr "Bonjour"',
+    '" le monde"',
+    "",
+  ].join("\n");
+
+  it("are listed as skipped plural entries, not untranslated, and continuations keep the key", () => {
+    const imported = importCatalog(po, "po");
+    expect(imported.messages).toEqual({ "hello-world": "Bonjour le monde" });
+    expect(imported.skipped).toEqual({
+      untranslated: [],
+      fuzzy: [],
+      inline: [],
+      plural: ["items"],
+    });
+  });
+
+  it("the CLI warns about them", async () => {
+    const stderr: string[] = [];
+    const memory = createMemorySourceProvider({ "fr.po": po });
+    const io = {
+      stdout: () => {},
+      stderr: (message: string) => stderr.push(message),
+      createProvider: () => memory,
+    };
+    expect(await runCli(["import", "--in", "fr.po", "--out", "fr.json"], io)).toBe(0);
+    expect(stderr.join("\n")).toContain("skipped 1 PO plural entries (items)");
+  });
+});
+
+describe("XLIFF export refuses characters XML cannot carry", () => {
+  it("throws for a C0 control or a lone surrogate in a key, message or source", () => {
+    for (const messages of [{ a: "x\u0001y" }, { "b\u000B": "x" }, { c: "\uD800" }]) {
+      expect(() => exportCatalog({ format: "xliff", locale: "fr", messages })).toThrow(
+        "cannot be exported to XLIFF",
+      );
+    }
+    expect(() =>
+      exportCatalog({
+        format: "xliff",
+        locale: "fr",
+        messages: {},
+        sourceMessages: { s: "\u001B" },
+      }),
+    ).toThrow("cannot be exported to XLIFF");
+    // Tabs and line breaks are fine, and PO still exports controls (escaped or as is).
+    const ok = exportCatalog({ format: "xliff", locale: "fr", messages: { a: "x\ty\nz" } });
+    expect(importCatalog(ok, "xliff").messages).toEqual({ a: "x\ty\nz" });
+    expect(exportCatalog({ format: "po", locale: "fr", messages: { a: "x\u0001" } })).toContain(
+      'msgid "a"',
+    );
+  });
+});
+
+describe("conflicting keys on import", () => {
+  it("a key that is a message and the parent of another is an error, not a silent loss", () => {
+    const po = 'msgid "a"\nmsgstr "A"\n\nmsgid "a.b"\nmsgstr "AB"\n';
+    expect(() => importCatalog(po, "po")).toThrow('The keys "a" and "a.b" conflict');
+    const reversed = 'msgid "a.b"\nmsgstr "AB"\n\nmsgid "a"\nmsgstr "A"\n';
+    expect(() => importCatalog(reversed, "po")).toThrow('The keys "a" and "a.b" conflict');
+    // Flat output has no nesting, so both keys stay.
+    expect(importCatalog(po, "po", { unflatten: false }).messages).toEqual({ a: "A", "a.b": "AB" });
+    // An escaped dot is part of the segment: "a\.b" is the flat key "a.b", no conflict.
+    expect(
+      importCatalog('msgid "a"\nmsgstr "A"\n\nmsgid "a\\\\.b"\nmsgstr "AB"\n', "po").messages,
+    ).toEqual({ a: "A", "a.b": "AB" });
   });
 });

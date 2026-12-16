@@ -644,7 +644,8 @@ async function runMigrate(ctx: CommandContext): Promise<number> {
   if (outputError !== undefined) return ctx.fail(outputError);
 
   const sources = ctx.getProvider(values.cwd);
-  const defaultLocale = values["default-locale"] ?? (await loadConfig(sources)).defaultLocale;
+  const config = await loadConfig(sources);
+  const defaultLocale = values["default-locale"] ?? config.defaultLocale;
   const inputPath = projectRelative(sources, values.in);
   const inputPatterns =
     inputPath !== undefined && inputPath.length > 0
@@ -661,6 +662,7 @@ async function runMigrate(ctx: CommandContext): Promise<number> {
       outDir: projectRelative(sources, values.out),
       dryRun: values["dry-run"],
       layout: values.layout,
+      locales: config.locales,
     },
     sources,
   );
@@ -784,11 +786,17 @@ function reportImportGaps(
       readonly untranslated: readonly string[];
       readonly fuzzy: readonly string[];
       readonly inline: readonly string[];
+      readonly plural: readonly string[];
     };
     readonly fromSource: readonly string[];
   },
 ): void {
-  const { untranslated, fuzzy, inline } = imported.skipped;
+  const { untranslated, fuzzy, inline, plural } = imported.skipped;
+  if (plural.length > 0) {
+    ctx.io.stderr(
+      `${ERROR_PREFIX} warning: skipped ${plural.length} PO plural entries (${sample(plural)}); a typedintl message holds its plural forms in one ICU string ({n, plural, ...}), so write those in the catalog.`,
+    );
+  }
   if (inline.length > 0) {
     ctx.io.stderr(
       `${ERROR_PREFIX} warning: skipped ${inline.length} entries with inline XLIFF elements such as <g> or <x/> (${sample(inline)}); a message cannot keep them, so translate those as plain text.`,
