@@ -68,6 +68,45 @@ describe("params with validateParams off", () => {
   });
 });
 
+describe("enum params on the server", () => {
+  // The generated Go and Python runtimes refuse enum values the registry does not declare; the
+  // TypeScript server did send them (the client then fell back to `_other` or generic copy).
+  const undeclared = (fields: readonly unknown[] = []): ProblemError =>
+    new ProblemError({ code: "credits.plan", params: { plan: "enterprise" }, fields });
+
+  it("sends a declared value", () => {
+    const problems = createProblems(apiErrors);
+    const { body } = problems.toBody(problems.problem("credits.plan", { plan: "pro" }));
+    expect(body.code).toBe("credits.plan");
+    expect(body.params).toEqual({ plan: "pro" });
+  });
+
+  it("renders an undeclared value as internal.unexpected, like an ill-typed param", () => {
+    const onInternal = vi.fn();
+    const problems = createProblems(apiErrors, { onInternal });
+    const { body, status } = problems.toBody(undeclared());
+    expect(status).toBe(500);
+    expect(body.code).toBe("internal.unexpected");
+    expect(body.params).toBeUndefined();
+    const [cause] = onInternal.mock.calls[0] ?? [];
+    expect(String(cause)).toContain("credits.plan: plan");
+  });
+
+  it("checks enum values of field problems too", () => {
+    const problems = createProblems(apiErrors);
+    const field = { field: "plan", code: "credits.plan", params: { plan: "enterprise" } };
+    const error = new ProblemError({ code: "validation.failed", params: {}, fields: [field] });
+    expect(problems.toBody(error).body.code).toBe("internal.unexpected");
+  });
+
+  it("drops an undeclared value with validateParams off", () => {
+    const problems = createProblems(apiErrors, { validateParams: false });
+    const { body } = problems.toBody(undeclared());
+    expect(body.code).toBe("credits.plan");
+    expect(body.params).toBeUndefined();
+  });
+});
+
 describe("error client hardening", () => {
   it("drops request and support ids that are not short identifiers", () => {
     const errors = client();
