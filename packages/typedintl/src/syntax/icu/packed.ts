@@ -117,10 +117,28 @@ function decodeMatch(st: DecodeState, node: readonly unknown[], depth: number): 
   return { type: "match", kind, name, offset, cases };
 }
 
+/**
+ * Parts with nothing but a name are shared by every decoded message (IR is never mutated): a
+ * catalog repeats a few param names and `#` thousands of times.
+ */
+const POUND_PART: IRPart = { type: "pound" };
+const VAR_PARTS = new Map<string, IRPart>();
+const META_MARKUP = { hasMarkup: true } as const;
+const META_PLAIN = { hasMarkup: false } as const;
+
+const varPart = (name: string): IRPart => {
+  let part = VAR_PARTS.get(name);
+  if (part === undefined) {
+    if (VAR_PARTS.size >= 4096) VAR_PARTS.clear();
+    VAR_PARTS.set(name, (part = { type: "var", name }));
+  }
+  return part;
+};
+
 function decodeNode(st: DecodeState, node: unknown, depth: number): IRPart {
   check(isArr(node));
   const [op, name, third, fourth] = node;
-  if (typeof op === "string") return { type: "var", name: op };
+  if (typeof op === "string") return varPart(op);
   check(typeof name === "string");
   if (op === OP_NUMBER) return { type: "format", name, kind: "number", style: optString(third) };
   if (op === OP_SKELETON) {
@@ -167,12 +185,13 @@ function decodeList(st: DecodeState, data: unknown, depth: number): IRPart[] {
       out.push({ type: "text", value: template.slice(item, end) });
       if (sized) idx++;
     } else if (typeof item === "string") {
-      out.push(item === POUND ? { type: "pound" } : { type: "text", value: item });
+      out.push(item === POUND ? POUND_PART : { type: "text", value: item });
     } else {
       out.push(decodeNode(st, item, depth));
     }
   }
-  return out;
+  // An array grown by `push` keeps 17+ slots; the registry keeps an exact-size copy.
+  return out.slice();
 }
 
 /**
@@ -186,5 +205,5 @@ function decodeList(st: DecodeState, data: unknown, depth: number): IRPart[] {
 export function decodePacked(template: string, data: unknown): IRMessage {
   const st: DecodeState = { template, hasMarkup: false, budget: 2 * template.length + 16 };
   const parts = decodeList(st, data, 0);
-  return { parts, meta: { hasMarkup: st.hasMarkup } };
+  return { parts, meta: st.hasMarkup ? META_MARKUP : META_PLAIN };
 }

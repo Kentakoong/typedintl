@@ -81,3 +81,75 @@ describe("ICU template cache", () => {
     expect(parse).toHaveBeenCalledTimes(1);
   });
 });
+
+/**
+ * Formatter cache writes while `run` formats: how many, and the largest size of the cache (the
+ * `Map` keyed `<Format name><locale>\0<options>`) right after one.
+ */
+function formatterCacheWrites(run: () => void): {
+  readonly writes: number;
+  readonly peak: number;
+} {
+  const original: unknown = Reflect.get(Map.prototype, "set");
+  if (typeof original !== "function") throw new TypeError("Map.prototype.set");
+  let writes = 0;
+  let peak = 0;
+  const spy = vi.spyOn(Map.prototype, "set").mockImplementation(function (
+    this: Map<unknown, unknown>,
+    key: unknown,
+    value: unknown,
+  ) {
+    Reflect.apply(original, this, [key, value]);
+    if (typeof key === "string" && /^(?:NumberFormat|PluralRules)[^\0]*\0/u.test(key)) {
+      writes++;
+      peak = Math.max(peak, this.size);
+    }
+    return this;
+  });
+  try {
+    run();
+  } finally {
+    spy.mockRestore();
+  }
+  return { writes, peak };
+}
+
+describe("ICU formatter cache", () => {
+  /** 16 messages with distinct number options (`::.0` to `::.0000000000000000`). */
+  const catalog = Object.fromEntries(
+    Array.from({ length: 16 }, (_, index) => [
+      `n${index}`,
+      `{n, number, ::.${"0".repeat(index + 1)}}`,
+    ]),
+  );
+  const formatAll = (cacheSize: number | undefined): void => {
+    const intl = createIntl({
+      defaultLocale: "en",
+      locales: { en: catalog },
+      syntax: createICUSyntax(cacheSize === undefined ? undefined : { cacheSize }),
+    });
+    for (let round = 0; round < 2; round++) {
+      for (const key of Object.keys(catalog)) {
+        expect(intl.t(key, { n: 1 })).toMatch(/^1\.0+$/u);
+      }
+    }
+  };
+
+  const writesWith = (cacheSize: number | undefined): { writes: number; peak: number } =>
+    formatterCacheWrites(() => {
+      formatAll(cacheSize);
+    });
+
+  it("never holds more formatters than cacheSize", () => {
+    const { writes, peak } = writesWith(3);
+    expect(writes).toBeGreaterThanOrEqual(16);
+    expect(peak).toBeGreaterThan(0);
+    expect(peak).toBeLessThanOrEqual(3);
+  });
+
+  it("keeps every formatter under the default bound, and none with cacheSize 0", () => {
+    expect(writesWith(undefined).peak).toBe(16);
+    expect(writesWith(0).writes).toBe(0);
+    expect(writesWith(Number.NaN).writes).toBe(0);
+  });
+});

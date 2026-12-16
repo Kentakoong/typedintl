@@ -171,6 +171,10 @@ const createEngine = (deps: EngineDeps): Engine => {
     return event;
   };
 
+  const reportFallback = (key: string, fallbackLocale: string): void => {
+    if (onMissing !== undefined) reportMissing(key, { fallbackLocale });
+  };
+
   const findIn: Engine["findIn"] = (locale, key, params, expect) => {
     const catalog = catalogs.get(locale);
     if (!catalog) return undefined;
@@ -210,7 +214,7 @@ const createEngine = (deps: EngineDeps): Engine => {
     for (const locale of chainFor(active)) {
       const value = findIn(locale, key, params, expect);
       if (value !== undefined) {
-        if (locale !== active) reportMissing(key, { fallbackLocale: locale });
+        if (locale !== active) reportFallback(key, locale);
         return { value, locale };
       }
     }
@@ -219,13 +223,16 @@ const createEngine = (deps: EngineDeps): Engine => {
   };
 
   const formatMessage: Engine["formatMessage"] = (key, params) => {
-    const active = getLocale();
-    for (const locale of chainFor(active)) {
+    const chain = chainFor(getLocale());
+    // An indexed loop: with `for…of` here, `t("simple")` was ~20% slower.
+    for (let index = 0; index < chain.length; index++) {
+      const locale = chain[index] ?? "";
       const template = findIn(locale, key, params, isStr);
       if (typeof template !== "string") continue;
       const result = tryFormat(key, template, params, locale);
       if (result !== FORMAT_FAILED) {
-        if (locale !== active) reportMissing(key, { fallbackLocale: locale });
+        // The chain starts with the active locale.
+        if (index > 0) reportFallback(key, locale);
         return result;
       }
     }
@@ -307,6 +314,13 @@ const cached = <TValue>(
   return value;
 };
 
+/** `t.match` keys under `base`, one string per value (a fresh key is re-hashed by every lookup). */
+const matchKeys = (base: string): ((value: string) => string) => {
+  const keys = new Map<string, string>();
+  const join = (value: string): string => `${base}.${value}`;
+  return (value) => cached(keys, value, join);
+};
+
 const createT = <TSyntaxId extends string>(
   engine: Engine,
   prefix: string,
@@ -317,6 +331,7 @@ const createT = <TSyntaxId extends string>(
   // `engine` and a prefix, so one per namespace is reused too (servers scope on every request).
   // Both maps are created on first use: most translators never scope, the root never joins.
   let joined: Map<string, string> | undefined;
+  let matched: Map<string, (value: string) => string> | undefined;
   let scopes: Map<string, TranslationFn<unknown, TSyntaxId>> | undefined;
   const join = (key: string): string => prefix + key;
   const keyFor = prefix
@@ -340,7 +355,14 @@ const createT = <TSyntaxId extends string>(
           : translateMapObject(engine, keyFor(arg), paramsOrCb),
       // The joined key is fresh per call; its walk is memoized per catalog like any other key.
       match: (arg: unknown, value: string | number, params?: Record<string, unknown>) =>
-        engine.formatMessage(`${keyFor(arg)}.${String(value)}`, params),
+        engine.formatMessage(
+          cached(
+            (matched ??= new Map<string, (value: string) => string>()),
+            keyFor(arg),
+            matchKeys,
+          )(String(value)),
+          params,
+        ),
       scope: (namespace: string) =>
         cached(
           (scopes ??= new Map<string, TranslationFn<unknown, TSyntaxId>>()),
@@ -492,13 +514,17 @@ function createView<TLocale extends string>(
     deps.isKnown(target) ? deps.viewOf(target, timeZone) : undefined;
   const withTimeZone = (zone: unknown): View<TLocale> =>
     typeof zone === "string" && zone.length > 0 ? deps.viewOf(pinned, zone) : instance;
-  const has = (key: string, target: string = getLocale()): boolean =>
-    chainFor(target).some(
-      (candidate) =>
-        engine.findIn(candidate, key, undefined, isStr) !== undefined ||
-        (probeKeys &&
-          COUNT_PROBES.some((probe) => engine.findIn(candidate, key, probe, isStr) !== undefined)),
-    );
+  const has = (key: string, target: string = getLocale()): boolean => {
+    for (const candidate of chainFor(target)) {
+      if (engine.findIn(candidate, key, undefined, isStr) !== undefined) return true;
+      if (probeKeys) {
+        for (const probe of COUNT_PROBES) {
+          if (engine.findIn(candidate, key, probe, isStr) !== undefined) return true;
+        }
+      }
+    }
+    return false;
+  };
   const instance: IntlInstance<unknown, TLocale, string> = {
     t: createT<string>(engine, "", (key) => has(key)),
     getLocale,
@@ -557,10 +583,27 @@ export function createIntl<
 >(
   options: CreateIntlOptions<TLocales, TDefaultLocale, TSyntax>,
 ): IntlInstance<NonNullable<TLocales[TDefaultLocale]>, keyof TLocales & string, TSyntax["id"]> {
+  return createIntlWith(options, simpleSyntax);
+}
+
+/**
+ * `createIntl` with `defaultSyntax` for an omitted `options.syntax`. The ICU entries pass their own
+ * adapter, so an app that never uses the simple syntax does not bundle it.
+ *
+ * @internal
+ */
+export function createIntlWith<
+  TLocales extends Record<string, object | undefined>,
+  TDefaultLocale extends keyof TLocales & string,
+  TSyntax extends SyntaxAdapter,
+>(
+  options: CreateIntlOptions<TLocales, TDefaultLocale, TSyntax>,
+  defaultSyntax: SyntaxAdapter,
+): IntlInstance<NonNullable<TLocales[TDefaultLocale]>, keyof TLocales & string, TSyntax["id"]> {
   type TLocale = keyof TLocales & string;
   type Instance = IntlInstance<NonNullable<TLocales[TDefaultLocale]>, TLocale, TSyntax["id"]>;
   const {
-    syntax = simpleSyntax,
+    syntax = defaultSyntax,
     fallbackLocale,
     defaultLocale,
     load,

@@ -4,7 +4,12 @@ import { gzipSync } from "node:zlib";
 import { describe, expect, it } from "vitest";
 import { createIntl } from "../../src/core/index.js";
 import { ICU_PACKED_VERSION, packCompiled } from "../../src/syntax/icu/build/index.js";
-import { ICUSyntaxError, parseICU } from "../../src/syntax/icu/index.js";
+import {
+  ICUSyntaxError,
+  parseICU,
+  type IRMessage,
+  type IRPart,
+} from "../../src/syntax/icu/index.js";
 import { decodePacked } from "../../src/syntax/icu/packed.js";
 import * as precompiled from "../../src/syntax/icu/precompiled/index.js";
 import {
@@ -133,6 +138,59 @@ describe("packCompiled (@typedintl/core/syntax/icu/build)", () => {
     for (const template of CORPUS) {
       expect(decoded.get(template), `template ${template}`).toStrictEqual(parseICU(template).ir);
     }
+  });
+
+  it("shares name-only parts and meta between decoded messages, never parts lists or text", () => {
+    const templates = [
+      "Hi {name}!",
+      "Bye {name}",
+      "{n, plural, one {# file} other {# files}}",
+      "{n, plural, other {# rows of {name}}}",
+      "<b>{name}</b>",
+      "<i>Bye</i>",
+    ];
+    const pairs = evaluate(packCompiled(templates).source);
+    const decoded = new Map<string, IRMessage>();
+    for (let index = 0; index < pairs.length; index += 2) {
+      const key = pairs[index];
+      if (typeof key !== "string") throw new TypeError("key");
+      decoded.set(key, decodePacked(key, pairs[index + 1]));
+    }
+    const ir = (template: string): IRMessage => {
+      const message = decoded.get(template);
+      if (message === undefined) throw new Error(template);
+      return message;
+    };
+    const find = (parts: readonly IRPart[], type: IRPart["type"]): IRPart | undefined => {
+      for (const part of parts) {
+        if (part.type === type) return part;
+        let nested: readonly IRPart[] = [];
+        if (part.type === "match") nested = Object.values(part.cases).flat();
+        else if (part.type === "tag") nested = part.children;
+        const found = find(nested, type);
+        if (found !== undefined) return found;
+      }
+      return undefined;
+    };
+    const parts = templates.map((template) => ir(template).parts);
+
+    // One `{name}` part, at any depth, and one `#` part.
+    const names = [0, 1, 3, 4].map((index) => find(parts[index] ?? [], "var"));
+    expect(names[0]).toEqual({ type: "var", name: "name" });
+    for (const part of names) expect(part).toBe(names[0]);
+    expect(find(parts[2] ?? [], "pound")).toBe(find(parts[3] ?? [], "pound"));
+    // One meta object per value.
+    expect(ir("Hi {name}!").meta).toBe(ir("Bye {name}").meta);
+    expect(ir("<b>{name}</b>").meta).toBe(ir("<i>Bye</i>").meta);
+    expect(ir("<b>{name}</b>").meta).toEqual({ hasMarkup: true });
+    expect(ir("Hi {name}!").meta).toEqual({ hasMarkup: false });
+    // Parts lists and text stay per message.
+    expect(new Set(parts).size).toBe(parts.length);
+    expect(find(parts[1] ?? [], "text")).not.toBe(find(parts[5] ?? [], "text"));
+    // Decoding again gives equal IR with the same shared parts.
+    const again = decodePacked("Hi {name}!", pairs[1]);
+    expect(again).toStrictEqual(ir("Hi {name}!"));
+    expect(find(again.parts, "var")).toBe(names[0]);
   });
 
   it("round-trips every ICU template literal in the existing ICU test suites", () => {
