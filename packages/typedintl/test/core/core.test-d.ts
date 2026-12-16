@@ -14,6 +14,7 @@ import {
   type UnknownParam,
   type IntlInstance,
   type TranslationFn,
+  type CatalogObject,
 } from "../../src/core/index.js";
 import { icuSyntax } from "../../src/syntax/icu/index.js";
 
@@ -428,13 +429,19 @@ describe("IntlInstance members", () => {
   });
 });
 
+/** One of two values, typed as their union. */
+const pick = <T>(a: T, b: T): T => (Date.now() % 2 === 0 ? a : b);
+
 describe("t.has", () => {
   const catalog = {
     reasons: {
       quota: "Out of quota",
       expired: "Expired {days, number} days ago",
+      late: "Late by {days, number} days",
+      banned: "Banned by {name}",
       unknown: "Unknown",
     },
+    page: { title: "Title" },
   } as const;
   const intl = createIntl({ defaultLocale: "en", locales: { en: catalog }, syntax: icuSyntax });
 
@@ -442,14 +449,53 @@ describe("t.has", () => {
     const t = intl.t.scope("reasons");
     const key: string = String(Date.now());
     if (t.has(key)) {
-      expectTypeOf(key).toEqualTypeOf<"quota" | "expired" | "unknown">();
+      expectTypeOf(key).toEqualTypeOf<"quota" | "expired" | "late" | "banned" | "unknown">();
     }
     const plain = intl.t.scope("reasons");
-    if (plain.has(key) && key !== "expired") {
+    if (plain.has(key) && key !== "expired" && key !== "late" && key !== "banned") {
       expectTypeOf(plain(key)).toBeString();
+      // @ts-expect-error no message of the narrowed key takes params
+      plain(key, { days: 1 });
     }
     // @ts-expect-error an unchecked string is not a key
     t(key);
+  });
+
+  it("requires the params of every message a narrowed key may name", () => {
+    const code = String(Date.now());
+    const key = `reasons.${code}` as const;
+    if (intl.t.has(key)) {
+      expectTypeOf(key).toEqualTypeOf<
+        "reasons.quota" | "reasons.expired" | "reasons.late" | "reasons.banned" | "reasons.unknown"
+      >();
+      // @ts-expect-error expired, late and banned take params
+      intl.t(key);
+      // @ts-expect-error banned also takes name
+      intl.t(key, { days: 1 });
+      expectTypeOf(intl.t(key, { days: 1, name: "Ada" })).toEqualTypeOf<LocalizedString>();
+      // @ts-expect-error no message takes `extra`
+      intl.t(key, { days: 1, name: "Ada", extra: 1 });
+    }
+  });
+
+  it("leaves the key unchanged when the answer is false", () => {
+    const key = pick("reasons.quota" as const, "reasons.expired" as const);
+    if (intl.t.has(key)) {
+      expectTypeOf(key).toEqualTypeOf<"reasons.quota" | "reasons.expired">();
+    } else {
+      // A key of the catalog can still be missing from the active locale.
+      expectTypeOf(key).toEqualTypeOf<"reasons.quota" | "reasons.expired">();
+    }
+  });
+
+  it("does not check params for a plain string narrowed over a whole translator", () => {
+    // Narrowed to every key of the translator: checking would parse every message.
+    const t = intl.t.scope("reasons");
+    const key: string = String(Date.now());
+    if (t.has(key)) {
+      expectTypeOf(t(key)).toEqualTypeOf<LocalizedString>();
+      expectTypeOf(t(key, { days: 1 })).toEqualTypeOf<LocalizedString>();
+    }
   });
 
   it("keeps a wider catalog's translator assignable to a narrower catalog's", () => {
@@ -461,5 +507,90 @@ describe("t.has", () => {
     });
     expectTypeOf(wide.t).toExtend<TranslationFn<typeof shared, "icu">>();
     expectTypeOf(wide).toExtend<Pick<IntlInstance<typeof shared, "en", "icu">, "t" | "has">>();
+  });
+});
+
+describe("union keys", () => {
+  const catalog = {
+    reasons: {
+      quota: "Out of quota",
+      expired: "Expired {days, number} days ago",
+      late: "Late by {days, number} days",
+      banned: "Banned by {name}",
+      unknown: "Unknown",
+    },
+  } as const;
+  const { t } = createIntl({ defaultLocale: "en", locales: { en: catalog }, syntax: icuSyntax });
+
+  it("requires the params every member takes", () => {
+    const key = pick("reasons.expired" as const, "reasons.late" as const);
+    // @ts-expect-error both messages take days
+    t(key);
+    expectTypeOf(t(key, { days: 2 })).toEqualTypeOf<LocalizedString>();
+    // @ts-expect-error days is a number
+    t(key, { days: "2" });
+  });
+
+  it("intersects the params of members that take different ones", () => {
+    const key = pick("reasons.expired" as const, "reasons.banned" as const);
+    // @ts-expect-error banned takes name
+    t(key, { days: 2 });
+    expectTypeOf(t(key, { days: 2, name: "Ada" })).toEqualTypeOf<LocalizedString>();
+  });
+
+  it("requires params when one member of a mixed union takes them", () => {
+    const key = pick("reasons.quota" as const, "reasons.expired" as const);
+    // @ts-expect-error expired takes days
+    t(key);
+    expectTypeOf(t(key, { days: 2 })).toEqualTypeOf<LocalizedString>();
+  });
+
+  it("takes no params when no member takes them", () => {
+    const key = pick("reasons.quota" as const, "reasons.unknown" as const);
+    expectTypeOf(t(key)).toEqualTypeOf<LocalizedString>();
+    // @ts-expect-error neither message takes params
+    t(key, { days: 2 });
+  });
+
+  it("checks union keys of a scoped translator the same way", () => {
+    const scoped = t.scope("reasons");
+    const key = pick("expired" as const, "unknown" as const);
+    // @ts-expect-error expired takes days
+    scoped(key);
+    expectTypeOf(scoped(key, { days: 2 })).toEqualTypeOf<LocalizedString>();
+  });
+
+  it("checks the params of a catalog's only message", () => {
+    const one = createIntl({
+      defaultLocale: "en",
+      locales: { en: { only: "Hi {name}" } as const },
+      syntax: icuSyntax,
+    });
+    // @ts-expect-error only takes name
+    one.t("only");
+    expectTypeOf(one.t("only", { name: "Ada" })).toEqualTypeOf<LocalizedString>();
+    const scoped = createIntl({
+      defaultLocale: "en",
+      locales: { en: { page: { title: "Hi {name}" }, other: "Other" } as const },
+      syntax: icuSyntax,
+    }).t.scope("page");
+    // @ts-expect-error title takes name
+    scoped("title");
+    expectTypeOf(scoped("title", { name: "Ada" })).toEqualTypeOf<LocalizedString>();
+  });
+});
+
+/** A translator over an erased catalog, as `useTranslations()` returns without `Register`. */
+declare const untyped: TranslationFn<CatalogObject, "icu">;
+
+describe("untyped translators", () => {
+  it("translate any map entry with t.match", () => {
+    expectTypeOf(untyped.match("status", "active")).toExtend<string | readonly unknown[]>();
+    expectTypeOf(untyped.match("errors.http", 404, { url: "/" })).toExtend<
+      string | readonly unknown[]
+    >();
+    expectTypeOf(untyped("any.key", { any: 1 })).toExtend<string | readonly unknown[]>();
+    const key: string = String(Date.now());
+    if (untyped.has(key)) expectTypeOf(key).toEqualTypeOf<string>();
   });
 });

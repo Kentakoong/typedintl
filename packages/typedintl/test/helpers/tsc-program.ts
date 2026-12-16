@@ -10,6 +10,8 @@ const TSC = join(ROOT, "node_modules/typescript/bin/tsc");
 /** `tsc --extendedDiagnostics` counters of one program. */
 export interface TscStats {
   readonly instantiations: number;
+  /** Check time in seconds. */
+  readonly checkTime: number;
 }
 
 /** A catalog of `sections × keys` messages, nested (`s0.k1`) or flat (`s0_k1`). */
@@ -68,6 +70,7 @@ export function tscStats(files: Readonly<Record<string, string>>): TscStats {
     );
     return {
       instantiations: Number(/Instantiations:\s+(\d+)/u.exec(output)?.[1]),
+      checkTime: Number(/Check time:\s+([\d.]+)s/u.exec(output)?.[1]),
     };
   } catch (error) {
     const stdout: unknown =

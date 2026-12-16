@@ -50,9 +50,59 @@ describe("type-checking cost", () => {
   it("a single call does not type every message of the catalog", { timeout: 120_000 }, () => {
     // The string-key overload's `P` constraint and params were evaluated with `TPath` still at its
     // constraint (every key), and the descriptor overload fell back to every key for a string
-    // argument: one ICU call with params added ~660k instantiations on 2,000 keys. Now ~33k.
+    // argument: one ICU call with params added ~660k instantiations on 2,000 keys. Now ~45k.
     for (const style of ["simple", "icu", "messagesOf", "descriptor"] as const) {
       expect(oneCall(style)).toBeLessThan(100_000);
     }
+  });
+
+  it("thousands of root calls on 25,000 keys stay within budget", { timeout: 300_000 }, () => {
+    const sections = 250;
+    const catalog = syntheticCatalog(sections, 100, message, false);
+    const calls = 2000;
+    const call = (index: number): string => {
+      const section = index % sections;
+      const key = (index * 7) % 100;
+      const params = key % 5 === 0 ? `{ count: 2 }` : `{ firstName: "Ada", lastName: "Lovelace" }`;
+      return `t("${catalog.keyOf(section, key)}", ${params})`;
+    };
+    const head = [
+      `import { createIntl } from "@typedintl/core";`,
+      `import { icuSyntax } from "@typedintl/core/syntax/icu";`,
+      `import { en } from "./catalog.js";`,
+      `const { t } = createIntl({ defaultLocale: "en", locales: { en }, syntax: icuSyntax });`,
+    ].join("\n");
+    // One array of calls: a statement per call would also measure TypeScript's control-flow walk
+    // back to `t` from each reference, which grows with the number of statements before it.
+    const one = tscStats({
+      "catalog.ts": catalog.source,
+      "usage.ts": `${head}\nexport const out = [${call(0)}];\n`,
+    });
+    const many = tscStats({
+      "catalog.ts": catalog.source,
+      "usage.ts": [
+        head,
+        `export const out = [`,
+        ...Array.from({ length: calls }, (_, index) => `  ${call(index)},`),
+        `];`,
+        // A mistyped key, and a plain string narrowed by `t.has` over the whole translator, typed
+        // every message of the catalog (millions of instantiations, then "excessively deep").
+        `// @ts-expect-error a mistyped key`,
+        `export const typo = t("s1.nope", { firstName: "Ada" });`,
+        `export const narrowed = (code: string) => (t.has(code) ? t(code) : "");`,
+        "",
+      ].join("\n"),
+    });
+    const instantiations = (many.instantiations - one.instantiations) / calls;
+    const milliseconds = ((many.checkTime - one.checkTime) * 1000) / calls;
+    if (process.env["TYPEDINTL_SCALE_LOG"] !== undefined) {
+      process.stdout.write(
+        `[types] ${calls} root calls on 25,000 keys: ${instantiations.toFixed(0)} instantiations, ${milliseconds.toFixed(3)} ms per call\n`,
+      );
+    }
+    // ~290 instantiations (parsing each call's message included) and 0.4-1 ms per call on a
+    // loaded laptop (TypeScript 7.0). Before, the mistyped key alone added ~2,900 per call.
+    expect(instantiations).toBeLessThan(400);
+    expect(milliseconds).toBeLessThan(2);
   });
 });
