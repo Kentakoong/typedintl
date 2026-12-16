@@ -6,11 +6,11 @@
     { "id": "checkout" },
     { "id": "media" },
     { "id": "client" },
-    { "id": "course" }
+    { "id": "document" }
   ],
   "enums": {
-    "publish_step": ["title", "price", "chapters"],
-    "chapter_missing": ["video", "quiz"]
+    "publish_step": ["title", "summary", "sections"],
+    "section_missing": ["heading", "body"]
   },
   "codes": [
     {
@@ -95,20 +95,20 @@
       "deprecated": null
     },
     {
-      "code": "course.publish.missing_steps",
+      "code": "document.publish.missing_steps",
       "origin": "server",
       "status": 422,
       "title": "Missing steps",
       "params": {
         "missing": { "type": "list", "of": { "type": "enum", "enum": "publish_step" } },
-        "chapters": {
+        "sections": {
           "type": "list",
           "optional": true,
           "of": {
             "type": "object",
             "fields": {
               "id": { "type": "string" },
-              "missing": { "type": "enum", "enum": "chapter_missing" }
+              "missing": { "type": "enum", "enum": "section_missing" }
             }
           }
         }

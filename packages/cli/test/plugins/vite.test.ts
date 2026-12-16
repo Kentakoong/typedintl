@@ -432,4 +432,39 @@ describe("typedintl() transform: other syntaxes", () => {
     );
     expect(errors).toHaveLength(1);
   });
+
+  it("leaves a CommonJS (.cjs) catalog untouched, so the build does not mix module systems", async () => {
+    const root = mkdtempSync(path.join(tmpdir(), "typedintl-vite-cjs-"));
+    outDirs.push(root);
+    writeFileSync(
+      path.join(root, "typedintl.config.json"),
+      JSON.stringify({ syntax: "icu", catalogs: ["src/locales/*.cjs"] }),
+    );
+    const [main] = typedintl({ root });
+    const warnings: string[] = [];
+    const hookThis = {
+      ...ctx,
+      warn: (message: string) => {
+        warnings.push(message);
+      },
+      debug: () => undefined,
+      error: (message: string) => {
+        throw new Error(message);
+      },
+    };
+    const call = (name: "buildStart" | "transform", ...args: unknown[]): Promise<unknown> => {
+      const hook: unknown = main?.[name];
+      const handler: unknown =
+        typeof hook === "object" && hook !== null ? Reflect.get(hook, "handler") : hook;
+      if (typeof handler !== "function") throw new TypeError(`no ${name} hook`);
+      return Promise.resolve(Reflect.apply(handler, hookThis, args));
+    };
+    mkdirSync(path.join(root, "src/locales"), { recursive: true });
+    const file = path.join(root, "src/locales/de.cjs");
+    const code = 'module.exports = { hi: "Hallo {name}" };\n';
+    writeFileSync(file, code);
+    await call("buildStart");
+    expect(warnings.join("\n")).toContain("CommonJS .cjs module");
+    await expect(call("transform", code, file)).resolves.toBeNull();
+  });
 });

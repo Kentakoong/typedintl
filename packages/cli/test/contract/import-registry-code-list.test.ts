@@ -164,7 +164,9 @@ describe("contract pull / check / diff from a code-list-v3 registry", () => {
     );
     expect(JSON.parse(loaded.text)).toEqual(loaded.raw);
     expect(warnings).toEqual([
-      expect.stringMatching(/^upstream\/registry\.public\.json: code-list-v3 has no contract version/u),
+      expect.stringMatching(
+        /^upstream\/registry\.public\.json: code-list-v3 has no contract version/u,
+      ),
     ]);
 
     const forced = loadRegistrySource(
@@ -189,11 +191,11 @@ describe("contract pull / check / diff from a code-list-v3 registry", () => {
     expect(pulled.lock).toMatchObject({
       source: upstream,
       sourceFormat: "code-list-v3",
-      name: "code-list",
+      name: "errors",
     });
     const vendored: unknown = JSON.parse(await sources.readFile("errors.registry.json"));
     expect(vendored).toMatchObject({
-      name: "code-list",
+      name: "errors",
       codes: { "auth.otp.expired": { origin: "server" } },
     });
     expect(pulled.lock?.sha256).toBe(registryHash(vendored));
@@ -201,7 +203,7 @@ describe("contract pull / check / diff from a code-list-v3 registry", () => {
     // In sync: the lock's source is converted again and compared.
     expect((await checkContract(sources)).findings).toEqual([]);
 
-    // Upstream code-list change: a new required param is drift, classified.
+    // Upstream change: a new required param is drift, classified.
     const changed = fixture();
     const otp = obj(changed.codes[1]);
     changed.codes[1] = { ...otp, params: { ...obj(otp["params"]), attempt: { type: "integer" } } };
@@ -215,11 +217,11 @@ describe("contract pull / check / diff from a code-list-v3 registry", () => {
 
   it("CLI: --from-format on pull, check --against and diff", async () => {
     const run = cli({ [upstream]: FIXTURE_TEXT });
-    expect(await run.run("contract", "pull", "--from", upstream, "--from-format", "code-list-v3")).toBe(
-      0,
-    );
+    expect(
+      await run.run("contract", "pull", "--from", upstream, "--from-format", "code-list-v3"),
+    ).toBe(0);
     expect(run.stdout.at(-1)).toMatch(
-      /^Pulled code-list@1\.0\.0 \(11 codes\) from upstream\/registry\.public\.json \(converted from code-list-v3\) -> /u,
+      /^Pulled errors@1\.0\.0 \(11 codes\) from upstream\/registry\.public\.json \(converted from code-list-v3\) -> /u,
     );
     expect(run.stderr.join("\n")).toContain("code-list-v3 has no contract version");
     const lock = obj(JSON.parse(await run.sources.readFile("errors.registry.lock.json")));

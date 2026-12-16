@@ -318,10 +318,11 @@ export interface NextIntlInstance<
     readonly namespaces?: readonly ScopePaths<TCatalog>[] | undefined;
   }) => Promise<ClientMessages<TLocale>>;
   /**
-   * Server: pin the locale for the current request (throws outside an RSC request or a
-   * conflicting `runWithLocale()` scope). Client: switch the client instance's locale in the
-   * browser; a no-op during server rendering, where the instance is shared between requests (use
-   * `<IntlProvider locale>`).
+   * Server: pin the locale for the current request. Throws a `RangeError` for a locale the config
+   * does not list (check `params.locale` first, e.g. call `notFound()`), and an `Error` outside an
+   * RSC request or in a conflicting `runWithLocale()` scope. Client: switch the client instance's
+   * locale in the browser; a no-op during server rendering, where the instance is shared between
+   * requests (use `<IntlProvider locale>`).
    */
   readonly setRequestLocale: (locale: TLocale) => void;
   /**

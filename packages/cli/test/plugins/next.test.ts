@@ -19,6 +19,16 @@ interface LoaderRun {
   readonly warnings: readonly Error[];
 }
 
+/** Whether `text` holds a raw C0 or C1 control character. */
+function isRaw(text: string | undefined): boolean {
+  const value = text ?? "";
+  for (let index = 0; index < value.length; index++) {
+    const code = value.codePointAt(index) ?? 0;
+    if (code < 0x20 || (code >= 0x7f && code <= 0x9f)) return true;
+  }
+  return false;
+}
+
 /** Run the loader against a minimal webpack loader context. */
 function runLoader(
   resourcePath: string,
@@ -87,6 +97,23 @@ describe("next loader", () => {
     expect(run.error).toBeNull();
     expect(run.warnings[0]?.message).toContain("cannot be precompiled statically");
     expect(run.content).toContain("__typedintl_parseICU");
+  });
+
+  it("escapes terminal control sequences of file names and messages in warnings and errors", async () => {
+    // ESC starts an ANSI/OSC sequence (here a hyperlink and a colour), BEL ends it.
+    const evil = path.join(fixture, "src/i18n/locales/de", "x\u001B]8;;evil\u0007\u001B[31m.ts");
+    const warned = await runLoader(evil, "export const home = { title: globalThis.x };\n");
+    expect(warned.warnings.length).toBeGreaterThan(0);
+    for (const warning of warned.warnings) {
+      expect(isRaw(warning.message)).toBe(false);
+      expect(warning.message).toContain("x\\u001B]8;;evil\\u0007\\u001B[31m.ts");
+    }
+    const failed = await runLoader(
+      evil,
+      'export const home = { title: "{n, plural, \\u001B[2J" };\n',
+    );
+    expect(failed.error?.message).toContain("\\u001B[31m.ts");
+    expect(isRaw(failed.error?.message)).toBe(false);
   });
 
   it("only validates and marks when register is false", async () => {

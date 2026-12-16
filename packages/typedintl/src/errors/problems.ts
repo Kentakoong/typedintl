@@ -387,6 +387,11 @@ function resolveProblem(env: Env, error: unknown): Resolved {
   if (!isServerProblem(candidate) || def?.origin === "client") {
     return internalProblem(env, error, requestId);
   }
+  // So do `visibility: "internal"` codes, on the problem or a field: the public projection strips
+  // them, so neither the code nor its developer title may reach the wire. `onInternal` gets them.
+  if (entriesOf(candidate).some((entry) => codeDef(env, entry.code)?.visibility === "internal")) {
+    return internalProblem(env, error, requestId);
+  }
   // Unknown codes (e.g. validation.failed without the validationCodes preset) are always
   // reported, by name; params only when validateParams is on.
   const invalid = env.validate || !def ? findInvalidParams(env, candidate) : undefined;

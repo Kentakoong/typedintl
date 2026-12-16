@@ -233,6 +233,77 @@ describe("typedintl compile", () => {
     );
   });
 
+  it("refuses values it cannot read statically unless --allow-dynamic, as the plugins warn", async () => {
+    const sources = createMemorySourceProvider({
+      "typedintl.config.json": JSON.stringify({
+        syntax: "icu",
+        locales: ["en"],
+        catalogs: "locales/{locale}/{namespace}.ts",
+      }),
+      "locales/en/base.ts": 'export default { hi: "Hi {name}" };\n',
+      "locales/en/home.ts": [
+        'import base from "./base";',
+        'import { shared } from "../../src/shared";',
+        "const n = 3;",
+        'export default { ...base, ...shared, count: `${n} items`, ok: "{x} ok" };',
+        "",
+      ].join("\n"),
+    });
+    const { io, stdout, stderr } = captureIo(sources);
+    expect(await runCli(["compile"], io)).toBe(1);
+    const errors = stderr.join("\n");
+    // Imports from other catalogs are fine: those compile from their own files.
+    expect(errors).not.toContain('"base"');
+    expect(errors).toContain('locales/en/home.ts:4:30 Cannot compile statically: "shared"');
+    expect(errors).toContain("template literal with expressions");
+    expect(errors).toContain("pass --allow-dynamic");
+    await expect(sources.readFile("src/i18n/icu.compiled.ts")).rejects.toThrow(
+      /Virtual file not found/u,
+    );
+    expect(await runCli(["compile", "--check"], io)).toBe(1);
+
+    expect(await runCli(["compile", "--allow-dynamic"], io)).toBe(0);
+    expect(stderr.at(-1)).toContain("warning: not compiled");
+    expect(stdout.at(-1)).toContain("Compiled 2 ICU messages");
+    expect(await runCli(["compile", "--check", "--allow-dynamic"], io)).toBe(0);
+    const result = await compileProject(sources, {
+      syntax: "icu",
+      locales: ["en"],
+      catalogs: "locales/{locale}/{namespace}.ts",
+    });
+    expect(result.unresolved.map((value) => value.reason)).toEqual([
+      '"shared" is not a top-level constant',
+      "template literal with expressions",
+    ]);
+  });
+
+  it("fails when no catalog matches instead of writing an empty module", async () => {
+    const sources = createMemorySourceProvider({
+      "typedintl.config.json": JSON.stringify({ catalogs: ["locale/*.json"] }),
+    });
+    const { io, stderr } = captureIo(sources);
+    expect(await runCli(["compile"], io)).toBe(2);
+    expect(stderr.at(-1)).toContain('No catalog files match ["locale/*.json"]');
+    await expect(sources.readFile("src/i18n/icu.compiled.ts")).rejects.toThrow(
+      /Virtual file not found/u,
+    );
+  });
+
+  it("refuses a --cwd that is not an existing directory, creating nothing", async () => {
+    const { existsSync } = await import("node:fs");
+    const missing = `${import.meta.dirname}/typedintl-missing-${process.pid}-${Date.now()}`;
+    const stderr: string[] = [];
+    const io = {
+      stdout: () => undefined,
+      stderr: (message: string) => {
+        stderr.push(message);
+      },
+    };
+    expect(await runCli(["compile", "--cwd", missing], io)).toBe(2);
+    expect(stderr.at(-1)).toContain("is not an existing directory");
+    expect(existsSync(missing)).toBe(false);
+  });
+
   it("refuses non-ICU catalogs", async () => {
     const sources = project({ "typedintl.config.json": JSON.stringify({ syntax: "i18next" }) });
     const { io, stderr } = captureIo(sources);

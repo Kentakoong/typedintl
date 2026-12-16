@@ -22,15 +22,15 @@ function run(
   });
 }
 
-/** Format of a registry source: canonical typedintl, code-list schema v3, or `auto` (detected). */
+/** Format of a registry source: canonical typedintl, code-list v3, or `auto` (detected). */
 export type RegistrySourceFormat = "auto" | "typedintl" | "code-list-v3";
 
 /** Source format, network limits and test seams for {@link loadRegistrySource}. */
 export interface RegistrySourceOptions {
   /**
-   * Format of the source. `code-list-v3` sources (a code-list `registry.public.json`) are converted to the
-   * canonical registry as `import-registry --from code-list-v3` does; `auto` detects them by their
-   * numeric `"version": 3`. @default "auto"
+   * Format of the source. `code-list-v3` sources (a schema v3 registry with a list of codes) are
+   * converted to the canonical registry as `import-registry --from code-list-v3` does; `auto`
+   * detects them by their numeric `"version": 3`. @default "auto"
    */
   readonly sourceFormat?: RegistrySourceFormat | undefined;
   /** Receives the lossy mappings of a converted (code-list-v3) source. */
@@ -54,7 +54,7 @@ export interface LoadedRegistrySource {
    * projection; converted (code-list-v3) sources as their canonical projection.
    */
   readonly text: string;
-  /** Format the source was read as; a `code-list-v3` source's `raw` and `text` are the conversion. */
+  /** Format the source was read as; for `code-list-v3`, `raw` and `text` are the conversion. */
   readonly format: "typedintl" | "code-list-v3";
 }
 
@@ -320,7 +320,7 @@ async function readSource(
  * Read a registry from a project path (`.json` copied as is, or a module registry), an `https://`
  * URL (redirects only to https, size limit, timeout) or `git+https://host/repo.git#[ref:]path`
  * (a shallow sparse clone; needs git). Paths must resolve inside the workspace root unless
- * `--allow-outside-root` is set. A code-list schema v3 registry (`sourceFormat: "code-list-v3"`, or
+ * `--allow-outside-root` is set. A code-list v3 registry (`sourceFormat: "code-list-v3"`, or
  * detected with the default `"auto"`) is converted to the canonical registry first.
  *
  * @param sources - Project file access.

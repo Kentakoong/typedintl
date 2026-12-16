@@ -131,7 +131,9 @@ export interface GetSitemapEntriesOptions<TLocale extends string = string> {
   priority?: SitemapField<number, TLocale> | undefined;
 }
 
-const TRAILING_SLASHES_RE = /\/+$/u;
+// The lookbehind starts a match only at the start of a run, so a long run that does not end the
+// string is not rescanned from each of its positions (quadratic).
+const TRAILING_SLASHES_RE = /(?<!\/)\/+$/u;
 
 /**
  * Joins origin (and its path, kept as a base path) with a localized path; a path that escapes

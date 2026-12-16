@@ -40,6 +40,11 @@ export interface ImportCatalogResult {
      * cannot keep: importing their text alone would drop part of the translation.
      */
     readonly inline: readonly string[];
+    /**
+     * PO plural entries (`msgid_plural` with `msgstr[n]`): a typedintl message carries its plural
+     * forms inside one ICU string (`{n, plural, ...}`), so gettext forms are not guessed into one.
+     */
+    readonly plural: readonly string[];
   };
   /** Entries filled with their source text (`sourceFallback`). */
   readonly fromSource: readonly string[];
@@ -66,6 +71,7 @@ interface ParsedExchange {
   readonly untranslated: string[];
   readonly fuzzy: string[];
   readonly inline: string[];
+  readonly plural: string[];
   readonly fromSource: string[];
 }
 
@@ -298,6 +304,7 @@ export function exportCatalog(options: ExportCatalogOptions): string {
   }
 
   // XLIFF 1.2 via fast-xml-parser XMLBuilder
+  refuseXmlIllegal(keys, flat, flatSource);
   const units = keys.map((key) => {
     const value = flat[key];
     return {
@@ -324,12 +331,44 @@ export function exportCatalog(options: ExportCatalogOptions): string {
   return typeof xml === "string" ? xml : "";
 }
 
-function extractPoQuoted(raw: string): string {
+/**
+ * Characters XML 1.0 cannot carry, not even as a character reference: C0 controls other than tab,
+ * line feed and carriage return, lone surrogates, U+FFFE and U+FFFF. A parser rejects the file.
+ */
+function hasXmlIllegal(text: string): boolean {
+  if (!text.isWellFormed()) return true;
+  for (const char of text) {
+    const code = char.codePointAt(0) ?? 0;
+    if ((code < 0x20 && code !== 0x09 && code !== 0x0a && code !== 0x0d) || code === 0xfffe) {
+      return true;
+    }
+    if (code === 0xffff) return true;
+  }
+  return false;
+}
+
+/** Throws for the first key or text XLIFF cannot hold. */
+function refuseXmlIllegal(
+  keys: readonly string[],
+  flat: Readonly<Record<string, string>>,
+  flatSource: Readonly<Record<string, string>> | undefined,
+): void {
+  for (const key of keys) {
+    const texts = [key, flat[key] ?? "", flatSource?.[key] ?? ""];
+    if (!texts.some((text) => hasXmlIllegal(text))) continue;
+    throw new Error(
+      `${JSON.stringify(key)} holds a character XML cannot carry (a control character other than tab or a line break, or a lone surrogate), so it cannot be exported to XLIFF. Remove it, or export to PO or JSON.`,
+    );
+  }
+}
+
+/** Unescaped `"..."` of a PO keyword line or continuation; throws when it is not quoted. */
+function extractPoQuoted(raw: string, lineNumber: number): string {
   const trimmed = raw.trim();
   if (trimmed.startsWith('"') && trimmed.endsWith('"') && trimmed.length >= 2) {
     return unescapePo(trimmed.slice(1, -1));
   }
-  return "";
+  throw new Error(`PO line ${lineNumber}: expected a quoted string, found ${JSON.stringify(raw)}.`);
 }
 
 const emptyExchange = (): ParsedExchange => ({
@@ -337,15 +376,19 @@ const emptyExchange = (): ParsedExchange => ({
   untranslated: [],
   fuzzy: [],
   inline: [],
+  plural: [],
   fromSource: [],
 });
 
-/** The PO entry being read. */
+/** The PO entry being read. `msgstr[n]` forms are the `plural` field, by index. */
 interface PoEntry {
-  field: "msgctxt" | "msgid" | "msgstr" | undefined;
+  field: "msgctxt" | "msgid" | "msgid_plural" | "msgstr" | number | undefined;
   context: string | undefined;
   id: string;
   str: string;
+  /** `msgid_plural`, when the entry is a plural one. */
+  plural: string | undefined;
+  forms: string[];
   source: string | undefined;
   fuzzy: boolean;
 }
@@ -355,9 +398,13 @@ const newPoEntry = (): PoEntry => ({
   context: undefined,
   id: "",
   str: "",
+  plural: undefined,
+  forms: [],
   source: undefined,
   fuzzy: false,
 });
+
+const PO_FORM_RE = /^msgstr\[(\d{1,3})\] /u;
 
 /** `#, fuzzy` flags and `#. source:` comments; other comments are ignored. */
 function readPoComment(entry: PoEntry, line: string): void {
@@ -376,24 +423,50 @@ function readPoComment(entry: PoEntry, line: string): void {
   }
 }
 
-/** `msgid`, `msgstr` and continuation lines. */
-function readPoField(entry: PoEntry, line: string): void {
+/** Appends a continuation line to the field it continues. */
+function continuePoField(entry: PoEntry, part: string): void {
+  const { field } = entry;
+  if (typeof field === "number") entry.forms[field] = `${entry.forms[field] ?? ""}${part}`;
+  else if (field === "msgctxt") entry.context = `${entry.context ?? ""}${part}`;
+  else if (field === "msgid") entry.id += part;
+  else if (field === "msgid_plural") entry.plural = `${entry.plural ?? ""}${part}`;
+  else entry.str += part;
+}
+
+/**
+ * `msgctxt`, `msgid`, `msgid_plural`, `msgstr`, `msgstr[n]` and continuation lines. Anything else
+ * throws: a file that is not PO must not import as an empty catalog.
+ */
+function readPoField(entry: PoEntry, line: string, lineNumber: number): void {
+  const form = PO_FORM_RE.exec(line);
   if (line.startsWith("msgctxt ")) {
     entry.field = "msgctxt";
-    entry.context = extractPoQuoted(line.slice("msgctxt ".length));
+    entry.context = extractPoQuoted(line.slice("msgctxt ".length), lineNumber);
   } else if (line.startsWith("msgid ")) {
     entry.field = "msgid";
-    entry.id = extractPoQuoted(line.slice("msgid ".length));
+    entry.id = extractPoQuoted(line.slice("msgid ".length), lineNumber);
+  } else if (line.startsWith("msgid_plural ")) {
+    entry.field = "msgid_plural";
+    entry.plural = extractPoQuoted(line.slice("msgid_plural ".length), lineNumber);
   } else if (line.startsWith("msgstr ")) {
     entry.field = "msgstr";
-    entry.str = extractPoQuoted(line.slice("msgstr ".length));
+    entry.str = extractPoQuoted(line.slice("msgstr ".length), lineNumber);
+  } else if (form) {
+    const index = Number(form[1]);
+    entry.field = index;
+    entry.forms[index] = extractPoQuoted(line.slice(form[0].length), lineNumber);
   } else if (line.startsWith('"') && entry.field !== undefined) {
-    const part = extractPoQuoted(line);
-    if (entry.field === "msgctxt") entry.context = `${entry.context ?? ""}${part}`;
-    else if (entry.field === "msgid") entry.id += part;
-    else entry.str += part;
+    continuePoField(entry, extractPoQuoted(line, lineNumber));
+  } else {
+    throw new Error(
+      `PO line ${lineNumber} is not a PO keyword, string or comment: ${JSON.stringify(line.slice(0, 80))}.`,
+    );
   }
 }
+
+/** Whether `entry` has its translation field (`msgstr`, or a `msgstr[n]` form). */
+const hasTranslationField = (entry: PoEntry): boolean =>
+  entry.field === "msgstr" || typeof entry.field === "number";
 
 const describeContext = (context: string | undefined): string =>
   context === undefined ? "no msgctxt" : `msgctxt "${context}"`;
@@ -406,7 +479,9 @@ function parsePo(content: string, options: ImportCatalogOptions): ParsedExchange
   // the same msgid (another msgctxt) would silently replace the first.
   const contexts = new Map<string, string | undefined>();
 
+  let entries = 0;
   const flush = (): void => {
+    if (entry.field !== undefined) entries++;
     if (entry.field !== undefined && entry.id === "" && entry.context === undefined) {
       const language = PO_LANG_RE.exec(entry.str)?.[1]?.trim();
       if (language !== undefined && language.length > 0) locale = language;
@@ -418,12 +493,16 @@ function parsePo(content: string, options: ImportCatalogOptions): ParsedExchange
         );
       }
       contexts.set(entry.id, entry.context);
-      addEntry(out, { ...entry, target: entry.str }, options);
+      if (entry.plural === undefined) addEntry(out, { ...entry, target: entry.str }, options);
+      else out.plural.push(entry.id);
     }
     entry = newPoEntry();
   };
 
-  for (const rawLine of content.split(LINE_SPLIT_RE)) {
+  for (const [index, rawLine] of content
+    .replace(/^\uFEFF/u, "")
+    .split(LINE_SPLIT_RE)
+    .entries()) {
     // Comments keep their trailing whitespace (a `#. source:` value may end in spaces).
     const start = rawLine.trimStart();
     const line = start.startsWith("#") ? start : start.trimEnd();
@@ -431,11 +510,15 @@ function parsePo(content: string, options: ImportCatalogOptions): ParsedExchange
     // `msgstr`.
     const startsEntry =
       line.startsWith("#") || line.startsWith("msgid ") || line.startsWith("msgctxt ");
-    if (line.length === 0 || (startsEntry && entry.field === "msgstr")) flush();
+    if (line.length === 0 || (startsEntry && hasTranslationField(entry))) flush();
+    if (line.length === 0) continue;
     if (line.startsWith("#")) readPoComment(entry, line);
-    else readPoField(entry, line);
+    else readPoField(entry, line, index + 1);
   }
   flush();
+  if (entries === 0 && content.trim().length > 0) {
+    throw new Error("The PO file has no entries (not even a header): nothing to import.");
+  }
 
   return { ...out, locale };
 }
@@ -505,8 +588,17 @@ function readXliffUnits(
 function parseXliff(content: string, options: ImportCatalogOptions): ParsedExchange {
   const out = emptyExchange();
   const parsedDoc: unknown = xliffParser.parse(content);
-  if (!isObj(parsedDoc) || !isObj(parsedDoc["xliff"])) return out;
-  const rawFiles = parsedDoc["xliff"]["file"];
+  const root = isObj(parsedDoc) ? parsedDoc["xliff"] : undefined;
+  const version = isObj(root) ? root["@_version"] : undefined;
+  if (!isObj(root) || version !== "1.2") {
+    const found = isObj(root)
+      ? `<xliff version=${JSON.stringify(typeof version === "string" ? version : "")}>`
+      : "no <xliff> root element";
+    throw new Error(
+      `Unsupported XLIFF: expected <xliff version="1.2">, found ${found}. Export XLIFF 1.2 from your translation tool.`,
+    );
+  }
+  const rawFiles = root["file"];
   const files = isArr(rawFiles) ? rawFiles.filter((file) => isObj(file)) : [];
   // Every <file> is read; they must translate into one language, the catalog's.
   const languages = new Set<string>();
@@ -552,10 +644,9 @@ export function importCatalog(
   const unflatten = options.unflatten ?? true;
 
   if (format === "json") {
-    const rawJson: unknown = JSON.parse(content);
     return {
-      messages: sanitizeRecord(rawJson),
-      skipped: { untranslated: [], fuzzy: [], inline: [] },
+      messages: sanitizeRecord(parseJsonObject(content, "the imported JSON")),
+      skipped: { untranslated: [], fuzzy: [], inline: [], plural: [] },
       fromSource: [],
     };
   }
@@ -572,6 +663,7 @@ export function importCatalog(
       untranslated: dotted(parsed.untranslated),
       fuzzy: dotted(parsed.fuzzy),
       inline: dotted(parsed.inline),
+      plural: dotted(parsed.plural),
     },
     fromSource: dotted(parsed.fromSource),
   };

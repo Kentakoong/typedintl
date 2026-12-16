@@ -6,14 +6,18 @@ import {
 } from "@typedintl/core/errors";
 import { isObj } from "@typedintl/shared";
 
-/** Input formats of `typedintl import-registry`. */
+/**
+ * Input formats of `typedintl import-registry`: `code-list-v3` is a registry with a numeric schema
+ * `"version": 3` whose codes are a list of `{ code, ... }` objects (often named
+ * `registry.public.json`); `typedintl` is the canonical registry.
+ */
 export type ImportRegistryFormat = "code-list-v3" | "typedintl";
 
 /** Options for {@link importRegistry}. */
 export interface ImportRegistryOptions {
   /** Input format. */
   readonly from: ImportRegistryFormat;
-  /** Contract `name` (code-list-v3 files have none). @default input `name`, else `"code-list"` */
+  /** Contract `name` (code-list-v3 files have none). @default input `name`, else `"errors"` */
   readonly name?: string | undefined;
   /**
    * Contract `version` (code-list-v3 `version` is the schema version). @default the input
@@ -57,7 +61,7 @@ const PARAM_TYPES = new Set([
  * `string` without a warning, the original kept in `extensions["x-code-list"].paramTypes`.
  */
 const STRING_PARAM_TYPES = new Set(["uuid", "ulid", "email", "url", "uri"]);
-/** Input fields read as the contract version, in order (code-list `version` is the schema version). */
+/** Input fields read as the contract version, in order (the code-list `version` is the schema). */
 const CONTRACT_VERSION_FIELDS = ["contractVersion", "registryVersion"] as const;
 /** code-list-v3 code fields with a direct typedintl equivalent. */
 const KNOWN_CODE_FIELDS = new Set([
@@ -78,8 +82,8 @@ const KNOWN_CODE_FIELDS = new Set([
 ]);
 
 /**
- * Per-code code-list fields with no typedintl equivalent, kept in `extensions["x-code-list"]`. Maps (then
- * `Object.fromEntries`), so a code named `__proto__` stays a key instead of setting a prototype.
+ * Per-code code-list fields with no typedintl equivalent, kept in `extensions["x-code-list"]`.
+ * Maps (then `Object.fromEntries`), so a code named `__proto__` stays a key instead of setting a prototype.
  */
 type Extensions = Readonly<
   Record<
@@ -100,7 +104,7 @@ interface MapContext {
   readonly extraSurfaces: Set<string>;
 }
 
-/** A param inside a code: `path` is relative to the code's `params` (`chapters.of.fields.id`). */
+/** A param inside a code: `path` is relative to the code's `params` (`sections.of.fields.id`). */
 interface ParamRef {
   readonly code: string;
   readonly path: string;
@@ -160,7 +164,10 @@ function mapParam(ref: ParamRef, def: unknown, ctx: MapContext): Json {
   return out;
 }
 
-/** `origin`: `auth` (and anything unknown) becomes `server`, the original kept in `x-code-list.origin`. */
+/**
+ * `origin`: `auth` (and anything unknown) becomes `server`, the original kept in
+ * `x-code-list.origin`.
+ */
 function mapOrigin(code: string, raw: unknown, ctx: MapContext): string | undefined {
   if (raw === undefined || raw === "server" || raw === "client" || raw === "both") {
     return typeof raw === "string" ? raw : undefined;
@@ -173,7 +180,7 @@ function mapOrigin(code: string, raw: unknown, ctx: MapContext): string | undefi
   return "server";
 }
 
-/** `status`: code-list writes `0` for client codes (no HTTP status). */
+/** `status`: code-list v3 writes `0` for client codes (no HTTP status). */
 function mapStatus(
   code: string,
   raw: unknown,
@@ -243,7 +250,7 @@ function mapCode(code: string, def: Json, ctx: MapContext): Json {
   return out;
 }
 
-/** code-list codes as `[code, definition]`: v3 writes a list of `{ code, ... }`; a map is accepted too. */
+/** Codes as `[code, definition]`: v3 writes a list of `{ code, ... }`; a map is accepted too. */
 function codeEntries(raw: unknown): [string, Json][] {
   if (Array.isArray(raw)) {
     return raw
@@ -290,7 +297,7 @@ function codeListExtensions(input: Json, ext: Extensions): Json {
 }
 
 /**
- * Whether `input` is a code-list schema v3 registry: a numeric `"version": 3` (a typedintl registry's
+ * Whether `input` is a code-list v3 registry: a numeric `"version": 3` (a typedintl registry's
  * `version` is a semver string).
  *
  * @param input - A parsed registry.
@@ -301,11 +308,11 @@ export function isCodeListV3(input: unknown): boolean {
 }
 
 /**
- * Map a code-list schema v3 `registry.public.json` to a `typedintl/errors-registry@1` registry.
+ * Map a code-list v3 `registry.public.json` to a `typedintl/errors-registry@1` registry.
  *
  * - codes (a list of `{ code, ... }`), status, surface, retryable, safeDetails, title, since
  *   (kept as written, e.g. `"2026-10"`), deprecated, params and their types map 1:1;
- * - surfaces code-list adds (`checkout`, `media`) are declared in `surfaces` (sorted, after the
+ * - surfaces the input adds (`checkout`, `media`) are declared in `surfaces` (sorted, after the
  *   declared or default ones, so the result does not depend on code order);
  * - param types with no typedintl equivalent (`uuid`, ...) become `string`, the original kept in
  *   `extensions["x-code-list"].paramTypes[code][paramPath]`;
@@ -361,7 +368,7 @@ export function importCodeListV3(
     );
   }
   const registry = toRegistryJson({
-    name: options.name ?? (typeof input["name"] === "string" ? input["name"] : "code-list"),
+    name: options.name ?? (typeof input["name"] === "string" ? input["name"] : "errors"),
     version: version ?? "1.0.0",
     typeBase: typeof input["typeBase"] === "string" ? input["typeBase"] : undefined,
     surfaces: [...ctx.surfaces, ...[...ctx.extraSurfaces].toSorted()],

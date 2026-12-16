@@ -302,6 +302,22 @@ describe("typedintl contract pull", () => {
     expect(text).toContain('Invalid --gen "rust:x.rs"');
   });
 
+  it("refuses the options of another contract subcommand", async () => {
+    const { run, stderr } = memory();
+    expect(await run("contract", "pull", "--from", "x.json", "--against", "y.json")).toBe(2);
+    expect(await run("contract", "check", "--gen", "ts:x.ts")).toBe(2);
+    expect(await run("contract", "check", "--frozen")).toBe(2);
+    expect(await run("contract", "diff", "a.json", "b.json", "--lock", "l.json")).toBe(2);
+    expect(await run("contract", "diff", "a.json", "b.json", "--path-prefix=web")).toBe(2);
+    const text = stderr.join("\n");
+    expect(text).toContain('Option "--against" does not apply to "contract pull"');
+    expect(text).toContain('Option "--gen" does not apply to "contract check"');
+    expect(text).toContain('Option "--frozen" does not apply to "contract check"');
+    expect(text).toContain('Option "--lock" does not apply to "contract diff"');
+    expect(text).toContain('Option "--path-prefix" does not apply to "contract diff"');
+    expect(text).toContain('Run "typedintl contract --help"');
+  });
+
   it("pulls a TypeScript registry module as its canonical projection", async () => {
     const dir = await tempProject();
     await mkdir(path.join(dir, "contract"));
@@ -316,7 +332,7 @@ describe("typedintl contract pull", () => {
     const parsed: unknown = JSON.parse(vendored);
     expect(parsed).toMatchObject({
       name: "shop-api",
-      $schema: "https://typedintl.dev/schema/errors-registry-1.json",
+      $schema: "https://unpkg.com/@typedintl/core/schema/errors-registry-1.json",
     });
     expect(result.lock?.sha256).toBe(registryHash(REGISTRY));
   });

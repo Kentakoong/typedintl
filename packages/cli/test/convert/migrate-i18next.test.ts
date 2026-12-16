@@ -119,9 +119,10 @@ describe("migrate --from i18next: ICU correctness", () => {
     expect(notes).toEqual([
       '"title_male" looks like an i18next context variant, but "title" does not exist; it was kept as a separate key. Add the base message to convert it to {context, select, …}.',
       '"friend_male" combines an i18next context and plural forms; it was converted as a separate plural message. Merge it into {context, select, …} by hand.',
+      '"only_one" end in plural categories but "only" has no "_other" form, so they were kept as separate keys. Add the "_other" form to convert them to {count, plural, …}.',
       '"nested": i18next nesting "$t(common.help)" is not supported and was kept as literal text; inline the referenced message or pass it as an argument.',
-      '"only": no "_other" form; the "one" form was copied to "other" (merged from "only_one").',
     ]);
+    expect(out["only_one"]).toBe("one thing");
   });
 
   it("reads only its own format table: {{v, constructor}} keeps no function source", () => {
@@ -137,15 +138,40 @@ describe("migrate --from i18next: ICU correctness", () => {
     expect(icu.format(String(out["d"]), { n: 1 }, "en")).toBe("'1'");
   });
 
-  it("keeps a lone _other key and names the keys a missing _other merges", () => {
-    const { out, notes } = migrate({ label_other: "Other", step_one: "Step one" });
-    expect(out["label_other"]).toBe("Other");
-    expect(out["label"]).toBeUndefined();
+  it("keeps a lone _other key, and category-suffixed keys without an _other form", () => {
+    const { out, notes } = migrate({
+      label_other: "Other",
+      step_one: "Step one",
+      step_two: "Step two",
+      item_one: "{{count}} item",
+      item_other: "{{count}} items",
+    });
+    expect(out).toEqual({
+      label_other: "Other",
+      step_one: "Step one",
+      step_two: "Step two",
+      item: "{count, plural, one {{count} item} other {{count} items}}",
+    });
     expect(notes).toContain(
       '"label_other" is the only plural form of "label"; it was kept as a separate key. Add the other forms to convert it to {count, plural, …}.',
     );
     expect(notes).toContain(
-      '"step": no "_other" form; the "one" form was copied to "other" (merged from "step_one").',
+      '"step_one", "step_two" end in plural categories but "step" has no "_other" form, so they were kept as separate keys. Add the "_other" form to convert them to {count, plural, …}.',
+    );
+  });
+
+  it("never replaces an existing <base>_plural key with the plural forms", () => {
+    const { out, notes } = migrate({
+      item: "Item",
+      item_plural: "Legacy plural",
+      item_one: "{{count}} item",
+      item_other: "{{count}} items",
+    });
+    expect(out["item"]).toBe("Item");
+    expect(out["item_plural"]).toBe("Legacy plural");
+    expect(out["item_plural_2"]).toBe("{count, plural, one {{count} item} other {{count} items}}");
+    expect(notes).toContain(
+      '"item" already exists; the plural forms were written to "item_plural_2".',
     );
   });
 
@@ -347,13 +373,32 @@ describe("migrate output paths", () => {
     );
   });
 
-  it("keeps a two-letter first folder locale-first unless --layout says otherwise", async () => {
+  it("tells a short namespace folder from a locale folder in the auto layout", async () => {
     const uiFiles = { "locales/ui/button/en.json": JSON.stringify({ ok: "OK" }) };
     const auto = await migrateCatalogs(
       { from: "json", to: "ts", dryRun: true },
       createMemorySourceProvider(uiFiles),
     );
-    expect(auto.files.map((file) => file.locale)).toEqual(["ui"]);
+    // "ui" is no language CLDR knows, "en" is: namespace-first.
+    expect(auto.files.map((file) => `${file.locale}:${file.targetPath}`)).toEqual([
+      "en:locales/ui/button/en.ts",
+      "en:locales/index.ts",
+    ]);
+    const faq = await migrateCatalogs(
+      { from: "json", to: "icu", dryRun: true },
+      createMemorySourceProvider({
+        "locales/faq/en.json": "{}",
+        "locales/nav/th.json": "{}",
+        "locales/de/common.json": "{}",
+      }),
+    );
+    expect(faq.files.map((file) => file.locale).toSorted()).toEqual(["de", "en", "th"]);
+    // Configured locales decide: "ui" is one here, so the folder is the locale.
+    const configured = await migrateCatalogs(
+      { from: "json", to: "icu", dryRun: true, locales: ["ui", "en"] },
+      createMemorySourceProvider(uiFiles),
+    );
+    expect(configured.files.map((file) => file.locale)).toEqual(["ui"]);
     const forced = await migrateCatalogs(
       { from: "json", to: "ts", dryRun: true, layout: "namespace-first" },
       createMemorySourceProvider(uiFiles),

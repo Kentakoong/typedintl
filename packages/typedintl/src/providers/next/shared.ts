@@ -56,11 +56,22 @@ const warnUnsafeHref = (href: string): void => {
   }
 };
 
-/** Prefix a root-relative `href` with `/{locale}` when no route table is available. */
+/**
+ * A locale that is safe as one URL path segment: ASCII letters, digits, `-` and `_` only (`en`,
+ * `pt-BR`, `zh_Hant`). Anything else (`/evil.example`, `\\host`, `..`, `%2F`) could turn the
+ * prefixed href into a protocol-relative or traversing URL.
+ */
+const LOCALE_SEGMENT_RE = /^[\w-]+$/u;
+
+/**
+ * Prefix a root-relative `href` with `/{locale}` when no route table is available. A locale that is
+ * not a plain path segment (see {@link LOCALE_SEGMENT_RE}) adds no prefix: it may come from the
+ * request, and `/{locale}` must never become `//host`.
+ */
 export const prefixFallback = (href: string, locale?: string): string => {
   if (
     locale === undefined ||
-    locale.length === 0 ||
+    !LOCALE_SEGMENT_RE.test(locale) ||
     isExternalHref(href) ||
     !href.startsWith("/")
   ) {

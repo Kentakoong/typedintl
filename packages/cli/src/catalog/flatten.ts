@@ -191,20 +191,42 @@ function finalizeUnflatten(node: Record<string, unknown>): Record<string, unknow
   return out;
 }
 
+/** The keys `a` and `a.b`: one would replace the other when nested. */
+function conflictError(message: string, nested: string): Error {
+  return new Error(
+    `The keys "${message}" and "${nested}" conflict: "${message}" is a message and also holds "${nested}", so one would be lost. Rename one of them.`,
+  );
+}
+
 /**
  * Write `value` at `parts` (all safe keys), creating plain objects: a numeric segment is an object
- * key like any other (`status.404`), never an array index, so no sparse array appears. A string
- * on the way is replaced by an object, and an object at the end by the string.
+ * key like any other (`status.404`), never an array index, so no sparse array appears.
+ *
+ * @throws When a message is on the way (`a` then `a.b`), or an object is at the end (`a.b` then
+ * `a`): nesting would lose one of them.
  */
-function setPath(root: Record<string, unknown>, parts: readonly string[], value: string): void {
+function setPath(
+  root: Record<string, unknown>,
+  parts: readonly string[],
+  value: string,
+  leaves: Map<string, string>,
+): void {
   let node = root;
   const last = parts.length - 1;
   for (const [index, part] of parts.entries()) {
+    const existing = Object.hasOwn(node, part) ? node[part] : undefined;
+    const path = parts.slice(0, index + 1).join(".");
     if (index === last) {
+      if (isObj(existing)) {
+        const nested = [...leaves.keys()].find((key) => key.startsWith(`${path}.`)) ?? path;
+        throw conflictError(leaves.get(path) ?? path, leaves.get(nested) ?? nested);
+      }
       node[part] = value;
       return;
     }
-    const existing = Object.hasOwn(node, part) ? node[part] : undefined;
+    if (typeof existing === "string") {
+      throw conflictError(leaves.get(path) ?? path, parts.join("."));
+    }
     if (isObj(existing)) {
       node = existing;
     } else {
@@ -222,16 +244,20 @@ function setPath(root: Record<string, unknown>, parts: readonly string[], value:
  * @param flat - Messages by dotted key.
  * @param splitKey - Splits a key into path segments. @default key.split(".")
  * @returns The nested catalog; unsafe keys (`__proto__`, …) are dropped.
+ * @throws When one key is a message and the parent of another (`a` and `a.b`).
  */
 export function unflattenMessages(
   flat: Record<string, string>,
   splitKey: (key: string) => readonly string[] = (key) => key.split("."),
 ): Record<string, unknown> {
   const root: Record<string, unknown> = {};
+  // Joined path -> the key as written, for conflict messages.
+  const leaves = new Map<string, string>();
   for (const [fullKey, value] of Object.entries(flat)) {
     const parts = splitKey(fullKey);
     if (parts.length === 0 || parts.some((part) => !isSafeKey(part))) continue;
-    setPath(root, parts, value);
+    setPath(root, parts, value, leaves);
+    leaves.set(parts.join("."), fullKey);
   }
   const finalized = finalizeUnflatten(root);
   return isObj(finalized) ? finalized : {};

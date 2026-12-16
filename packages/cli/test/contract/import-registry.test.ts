@@ -12,7 +12,7 @@ import { createMemorySourceProvider } from "../../src/project/source-provider.js
 const FIXTURE = join(import.meta.dirname, "../fixtures/import-registry/code-list-v3.json");
 const REPO = join(import.meta.dirname, "../../../..");
 /**
- * A real code-list schema v3 `registry.public.json`, read in place (it belongs to another repository and
+ * A real code-list v3 `registry.public.json`, read in place (it belongs to another repository and
  * is never copied here): `TYPEDINTL_CODE_LIST_REGISTRY=/path/to/registry.public.json pnpm test`.
  */
 const CODE_LIST_REGISTRY = process.env["TYPEDINTL_CODE_LIST_REGISTRY"] ?? "";
@@ -88,13 +88,17 @@ function typecheck(moduleSource: string, use: string): string {
 }
 
 describe("import-registry --from code-list-v3 (synthetic fixture)", () => {
-  const result = importRegistry(fixture, { from: "code-list-v3", name: "code-list", version: "3.0.0" });
+  const result = importRegistry(fixture, {
+    from: "code-list-v3",
+    name: "errors",
+    version: "3.0.0",
+  });
   const codes = codesOf(result.registry);
 
   it("imports every code and validates", () => {
     expect(result.issues).toEqual([]);
     expect(result.codes).toBe(7);
-    expect(result.registry).toMatchObject({ name: "code-list", version: "3.0.0" });
+    expect(result.registry).toMatchObject({ name: "errors", version: "3.0.0" });
     // A set: sorted in code-unit order by the canonical projection.
     expect(result.registry["surfaces"]).toEqual([
       "checkout",
@@ -132,14 +136,14 @@ describe("import-registry --from code-list-v3 (synthetic fixture)", () => {
       on: { type: "date", optional: true },
       label: { type: "string", optional: true },
     });
-    expect(codes["course.publish.missing_steps"]?.["params"]).toEqual({
+    expect(codes["document.publish.missing_steps"]?.["params"]).toEqual({
       missing: { type: "list", of: { type: "enum", enum: "publish_step" } },
-      chapters: {
+      sections: {
         type: "list",
         optional: true,
         of: {
           type: "object",
-          fields: { id: { type: "string" }, missing: { type: "enum", enum: "chapter_missing" } },
+          fields: { id: { type: "string" }, missing: { type: "enum", enum: "section_missing" } },
         },
       },
     });
@@ -155,12 +159,12 @@ describe("import-registry --from code-list-v3 (synthetic fixture)", () => {
         origin: { "auth.otp.expired": "auth" },
         legacyNumericCodes: {
           "checkout.cart.price_changed": [7001],
-          "course.publish.missing_steps": [6132],
+          "document.publish.missing_steps": [6132],
           "internal.unexpected": [1000, 11000],
         },
         detail: {
           "checkout.cart.price_changed": "Total is now {total}.",
-          "course.publish.missing_steps": "Missing steps: {missing}.",
+          "document.publish.missing_steps": "Missing steps: {missing}.",
         },
       },
     });
@@ -185,7 +189,7 @@ describe("import-registry --from code-list-v3 (synthetic fixture)", () => {
       'codes.internal.unexpected: kept unknown fields owner in extensions["x-code-list"].fields',
       'code-list-v3 has no contract version (contractVersion): using "1.0.0". Pass --contract-version, or "contract diff --require-bump" cannot tell imports apart',
     ]);
-    expect(imported.registry["name"]).toBe("code-list");
+    expect(imported.registry["name"]).toBe("errors");
     expect(() => importRegistry({ version: 2, codes: [] }, { from: "code-list-v3" })).toThrow(
       /version": 3/u,
     );
@@ -207,9 +211,9 @@ describe("import-registry --from code-list-v3 (synthetic fixture)", () => {
       "codes.internal.unexpected.params.x: dropped unknown fields format, min",
     );
     const extensions = imported.registry["extensions"];
-    const code-list = isJson(extensions) ? extensions["x-code-list"] : undefined;
-    const origin = isJson(code-list) ? code-list["origin"] : undefined;
-    const fields = isJson(code-list) ? code-list["fields"] : undefined;
+    const codeList = isJson(extensions) ? extensions["x-code-list"] : undefined;
+    const origin = isJson(codeList) ? codeList["origin"] : undefined;
+    const fields = isJson(codeList) ? codeList["fields"] : undefined;
     expect(isJson(origin) && Object.hasOwn(origin, "__proto__")).toBe(true);
     expect(isJson(fields) ? fields["internal.unexpected"] : undefined).toEqual({
       deprecated: true,
@@ -246,17 +250,22 @@ describe("import-registry --from code-list-v3 (synthetic fixture)", () => {
           "code-list-v3",
           "code-list.json",
           "--name",
-          "code-list",
+          "errors",
           "--contract-version",
           "3.0.0",
         ],
         io,
       ),
     ).toBe(0);
-    expect(stdout.join("\n")).toBe("Imported 7 codes (--from code-list-v3) -> errors.registry.json");
+    expect(stdout.join("\n")).toBe(
+      "Imported 7 codes (--from code-list-v3) -> errors.registry.json",
+    );
     expect(JSON.parse(await sources.readFile("errors.registry.json"))).toEqual(result.registry);
     expect(
-      await runCli(["import-registry", "--from", "code-list-v3", "broken.json", "--out", "b.json"], io),
+      await runCli(
+        ["import-registry", "--from", "code-list-v3", "broken.json", "--out", "b.json"],
+        io,
+      ),
     ).toBe(1);
     expect(stderr.join("\n")).toContain('codes.x.y: first segment "x" is not a declared domain');
     await expect(sources.readFile("b.json")).rejects.toThrow(/not found/u);
@@ -279,7 +288,11 @@ describe.skipIf(CODE_LIST_REGISTRY === "" || !existsSync(CODE_LIST_REGISTRY))(
   () => {
     const input: CodeListFile =
       CODE_LIST_REGISTRY === "" ? { version: 3, codes: [] } : readCodeList(CODE_LIST_REGISTRY);
-    const result = importRegistry(input, { from: "code-list-v3", name: "code-list", version: "3.0.0" });
+    const result = importRegistry(input, {
+      from: "code-list-v3",
+      name: "errors",
+      version: "3.0.0",
+    });
 
     it("imports every code and the result validates", () => {
       expect(result.issues).toEqual([]);
@@ -299,7 +312,9 @@ describe.skipIf(CODE_LIST_REGISTRY === "" || !existsSync(CODE_LIST_REGISTRY))(
     });
 
     it("gen errors --lang ts output type-checks", async () => {
-      const sources = createMemorySourceProvider({ "code-list.json": JSON.stringify(result.registry) });
+      const sources = createMemorySourceProvider({
+        "code-list.json": JSON.stringify(result.registry),
+      });
       const generated = await generateErrors(sources, { lang: "ts", registry: "code-list.json" });
       expect(generated.issues).toEqual([]);
       const first = input.codes.find(
