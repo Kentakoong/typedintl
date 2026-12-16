@@ -1,5 +1,5 @@
 import { isObj } from "@typedintl/shared";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createIntl, trustedCatalog } from "../../src/core/index.js";
 
 const parsed = (text: string): Record<string, unknown> => {
@@ -69,7 +69,13 @@ describe("trustedCatalog", () => {
     expect(trustedCatalog(null)).toBeNull();
   });
 
+  // The scan is skipped in production only: development checks the mark still holds (68-2).
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
   it("stores a trusted catalog without listing its keys", async () => {
+    vi.stubEnv("NODE_ENV", "production");
     const { proxy, listings } = counted({ hi: "Hallo", nested: { title: "Titel" } });
     const intl = await loadDe(trustedCatalog(proxy));
     expect(listings()).toBe(0);
@@ -78,6 +84,7 @@ describe("trustedCatalog", () => {
   });
 
   it("stores a trusted module's default export without listing its keys", async () => {
+    vi.stubEnv("NODE_ENV", "production");
     const { proxy, listings } = counted({ hi: "Hallo" });
     const module = { [Symbol.toStringTag]: "Module", default: trustedCatalog(proxy) };
     const intl = await loadDe(module);
@@ -89,6 +96,69 @@ describe("trustedCatalog", () => {
     const { proxy, listings } = counted({ hi: "Hallo" });
     await loadDe(proxy);
     expect(listings()).toBeGreaterThan(0);
+  });
+
+  // Review finding 68-2: the mark outlives the object's contents.
+  it("throws in development when a trusted catalog was mutated to hold an unsafe key", async () => {
+    const catalog = trustedCatalog<Record<string, unknown>>({ hi: "Hallo" });
+    Object.assign(catalog, parsed('{"nested":{"__proto__":{"polluted":"yes"}}}'));
+    await expect(loadDe(catalog)).rejects.toThrow("Do not mutate trusted catalogs");
+    // A clean trusted catalog loads in development (and is still stored as it is).
+    const clean = trustedCatalog({ hi: "Hallo" });
+    expect(lookup(await loadDe(clean), "hi")).toBe("Hallo");
+  });
+
+  it("keeps the mark without a scan in production, as documented", async () => {
+    vi.stubEnv("NODE_ENV", "production");
+    const catalog = trustedCatalog<Record<string, unknown>>({ hi: "Hallo" });
+    Object.assign(catalog, parsed('{"constructor":"c"}'));
+    expect(lookup(await loadDe(catalog), "constructor")).toBe("c");
+  });
+
+  // Review finding L9: a trusted catalog loaded into a slot that already holds data is merged
+  // (and sanitized) like any other, never stored as it is.
+  it("merges a trusted namespace into an existing subtree", async () => {
+    vi.stubEnv("NODE_ENV", "production");
+    const trusted = trustedCatalog<Record<string, unknown>>({ late: "Spät" });
+    const intl = createIntl({
+      defaultLocale: "en",
+      locales: { en: { hi: "Hi" }, de: undefined },
+      load: (_locale, namespace) =>
+        namespace === "ns" ? trusted : { hi: "Hallo", ns: { early: "Früh" } },
+    });
+    await intl.setLocale("de");
+    await intl.loadNamespace("ns");
+    expect(lookup(intl, "ns.early")).toBe("Früh");
+    expect(lookup(intl, "ns.late")).toBe("Spät");
+    expect(trusted).toEqual({ late: "Spät" });
+  });
+});
+
+const deep = (depth: number): Record<string, unknown> => {
+  let node: Record<string, unknown> = { leaf: "deep" };
+  for (let level = 0; level < depth; level++) node = { a: node };
+  return { hi: "Hallo", deep: node };
+};
+
+// Review finding 68-4: loader results are walked with a depth bound and cycles cut.
+describe("hostile loader results", () => {
+  it("loads a 20k-deep tree without overflowing the stack", async () => {
+    const intl = await loadDe(deep(20_000));
+    expect(lookup(intl, "hi")).toBe("Hallo");
+  });
+
+  it("loads a cyclic tree, dropping the cycle", async () => {
+    const cyclic: Record<string, unknown> = { hi: "Hallo", nested: { ok: "OK" } };
+    const nested = cyclic["nested"];
+    if (isObj(nested)) {
+      nested["self"] = nested;
+      nested["other"] = nested;
+    }
+    cyclic["root"] = cyclic;
+    const intl = await loadDe(cyclic);
+    expect(lookup(intl, "hi")).toBe("Hallo");
+    expect(lookup(intl, "nested.ok")).toBe("OK");
+    expect(lookup(intl, "nested.self.ok")).toBe("nested.self.ok");
   });
 });
 

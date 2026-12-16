@@ -265,7 +265,8 @@ function loadersFor(setup: BuildSetup, options: TypedintlBuildOptions): Loaders 
   };
   return {
     catalog: { loader, options: base },
-    json: setup.precompile ? { loader, options: { ...base, mode: "json" } } : undefined,
+    // Every syntax: keys are checked and verified catalogs marked trusted, precompiled or not.
+    json: { loader, options: { ...base, mode: "json" } },
     redirect: setup.precompile
       ? { loader, options: { ...base, mode: "redirect", exclude: setup.exclude } }
       : undefined,
@@ -278,6 +279,10 @@ function loadersFor(setup: BuildSetup, options: TypedintlBuildOptions): Loaders 
  *
  * - A loader appends `registerCompiled({...IR})` to each catalog module (the `catalogs` globs of
  *   `typedintl.config.ts`, `.ts`/`.js` or `.json`) and fails the build on an invalid ICU message.
+ * - For every syntax, and with `precompile: false`: a catalog key named `__proto__`,
+ *   `constructor` or `prototype` fails the build, and verified catalogs (JSON, or modules built
+ *   only from literal `const`s and exports) are marked with `trustedCatalog`, so loading them skips
+ *   the runtime key scan.
  * - `@typedintl/core/syntax/icu` resolves to `@typedintl/core/syntax/icu/precompiled` (webpack
  *   `resolve.alias` with an exact `$` key, Turbopack `resolveAlias`), so no parser ships. The
  *   importers in `node_modules` (as with the Vite plugin; not on Turbopack with Next 15, which has
@@ -306,7 +311,6 @@ export function withTypedintl<Config extends object>(
     const like: NextConfigLike = base;
     const setup = await loadBuildSetup(options, process.cwd());
     for (const warning of setup.warnings) console.warn(warning);
-    if (setup.config.syntax !== "icu") return base;
     const loaders = loadersFor(setup, options);
     return {
       ...base,

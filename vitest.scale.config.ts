@@ -17,7 +17,8 @@ export default defineConfig({
     exclude: ["**/node_modules/**", "**/dist/**", ".claude/**"],
     pool: "forks",
     // `--allow-natives-syntax`: string flatness checks (`%StringIsFlat`) in the memory tests.
-    execArgv: ["--expose-gc", "--allow-natives-syntax"],
+    // `--min-semi-space-size=16` (MB): fewer scavenges during heap and allocation measurements.
+    execArgv: ["--expose-gc", "--allow-natives-syntax", "--min-semi-space-size=16"],
     fileParallelism: false,
     testTimeout: 120_000,
     hookTimeout: 120_000,

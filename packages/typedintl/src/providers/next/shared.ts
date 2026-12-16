@@ -212,17 +212,7 @@ export function toNextIntlConfig(
   return retypeAtBoundary<ErasedNextIntlConfig>(isObj(setup) ? { ...setup, ...options } : input);
 }
 
-/** Same well-known symbol as `core/define.ts`: the `errors` binding of a `defineI18n` result. */
-const ERROR_BINDING = Symbol.for("typedintl.errorBinding");
-
-const isErrorBinding = (value: unknown): value is ErrorBindingLike =>
-  isObj(value) && isObj(value["registry"]) && isFn(value["create"]);
-
-/** The `errors` binding of a `defineI18n` result passed to `createNextIntl`, if any. */
-export function errorBindingOf(input: unknown): ErrorBindingLike | undefined {
-  const binding: unknown = isObj(input) ? Reflect.get(input, ERROR_BINDING) : undefined;
-  return isErrorBinding(binding) ? binding : undefined;
-}
+export { errorBindingOf } from "../../core/error-binding.js";
 
 export type { ErrorBindingLike, ErrorRegistry };
 

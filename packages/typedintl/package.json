@@ -109,6 +109,11 @@
       "import": "./dist/split/index.js",
       "default": "./dist/split/index.js"
     },
+    "./trust": {
+      "types": "./dist/trust/index.d.ts",
+      "import": "./dist/trust/index.js",
+      "default": "./dist/trust/index.js"
+    },
     "./providers/tanstack-start": {
       "types": "./dist/providers/tanstack-start/index.d.ts",
       "import": "./dist/providers/tanstack-start/index.js",

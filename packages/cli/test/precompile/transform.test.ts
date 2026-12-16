@@ -94,6 +94,11 @@ describe("isCatalogModule", () => {
   });
 });
 
+const onlyMarked = (out: { readonly code: string } | null): boolean =>
+  out !== null &&
+  out.code.includes("__typedintl_trustedCatalog(a)") &&
+  !out.code.includes("registerCompiled");
+
 describe("transformCatalogModule", () => {
   it("appends the IR of every template that needs parsing, keyed by template", () => {
     const code = [
@@ -143,21 +148,28 @@ describe("transformCatalogModule", () => {
     expect(Object.keys(registered(out?.code ?? ""))).toEqual(["{email} ist vergeben"]);
   });
 
-  it("leaves non-catalogs, non-ICU configs and plain-text catalogs alone", () => {
+  it("leaves non-catalogs alone; only marks non-ICU, plain-text and register: false catalogs", () => {
     const code = 'export const a = { greet: "Hi {name}" };\n';
     expect(
       transformCatalogModule({ code, id: path.join(root, "src/App.ts"), config, root }),
     ).toBeNull();
     const simple = parseCliConfig({ ...config, syntax: "simple" });
     expect(
-      transformCatalogModule({ code, id: catalog("en", "a"), config: simple, root }),
-    ).toBeNull();
+      onlyMarked(transformCatalogModule({ code, id: catalog("en", "a"), config: simple, root })),
+    ).toBe(true);
     const plain = 'export const a = { hi: "Hello" };\n';
     expect(
-      transformCatalogModule({ code: plain, id: catalog("en", "a"), config, root }),
-    ).toBeNull();
+      onlyMarked(transformCatalogModule({ code: plain, id: catalog("en", "a"), config, root })),
+    ).toBe(true);
     expect(
-      transformCatalogModule({ code, id: catalog("en", "a"), config, root, register: false }),
+      onlyMarked(
+        transformCatalogModule({ code, id: catalog("en", "a"), config, root, register: false }),
+      ),
+    ).toBe(true);
+    // Nothing to register and nothing provably static: untouched.
+    const dynamic = "export const a = makeCatalog();\n";
+    expect(
+      transformCatalogModule({ code: dynamic, id: catalog("en", "a"), config: simple, root }),
     ).toBeNull();
   });
 
@@ -456,16 +468,22 @@ describe("transformJsonCatalog", () => {
     expect(hasCompiled("Hallo {name}")).toBe(true);
   });
 
-  it("throws at the JSON line and column; skips non-catalogs and register: false", () => {
+  it("throws at the JSON line and column; skips non-catalogs; register: false only marks", () => {
     const bad = '{\n  "title": "Hallo {name"\n}\n';
     expect(() =>
       transformJsonCatalog({ json: bad, id: jsonCatalog(), config: jsonConfig, root }),
     ).toThrow("locales/de.json:2:12");
     const other = path.join(root, "src/data.json");
     expect(transformJsonCatalog({ json, id: other, config: jsonConfig, root })).toBeNull();
-    expect(
-      transformJsonCatalog({ json, id: jsonCatalog(), config: jsonConfig, root, register: false }),
-    ).toBeNull();
+    const unregistered = transformJsonCatalog({
+      json,
+      id: jsonCatalog(),
+      config: jsonConfig,
+      root,
+      register: false,
+    });
+    expect(unregistered?.code).toContain("__typedintl_trustedCatalog(__typedintl_json)");
+    expect(unregistered?.code).not.toContain("registerCompiled");
     expect(jsonToModule("[1]", jsonCatalog()).code).toContain("export default __typedintl_json;");
   });
 });

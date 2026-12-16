@@ -14,6 +14,7 @@ import type {
   SyntaxName,
   SyntaxRequirement,
 } from "./define-types.js";
+import { ERROR_BINDING } from "./error-binding.js";
 import { type ResolvedSource, resolveSource } from "./glob.js";
 import { createIntlWith } from "./intl.js";
 import { createReady } from "./persist.js";
@@ -40,8 +41,6 @@ const PIN_LOCALE = Symbol.for("typedintl.pinLocale");
  * providers (`createNextIntl(i18n)`) can build their own instances from the same setup.
  */
 const I18N_SETUP = Symbol.for("typedintl.i18nSetup");
-/** Well-known symbol holding the `errors` binding, for `createNextIntl(i18n)`'s error clients. */
-const ERROR_BINDING = Symbol.for("typedintl.errorBinding");
 
 /**
  * The syntax adapter: the `syntax` option, else `defaultSyntax` (the built-in simple syntax, or the
@@ -61,9 +60,11 @@ function resolveSyntax(
     configured !== adapter.id
   ) {
     throw new Error(
-      `[typedintl] config.syntax is "${configured}" but defineI18n uses the "${adapter.id}" syntax: ` +
-        'pass syntax: icuSyntax ("@typedintl/core/syntax/icu"), createICURuntimeSyntax(...) ' +
-        '("@typedintl/core/syntax/icu/runtime") or i18nextSyntax() ("@typedintl/core/syntax/i18next")',
+      `[typedintl] config.syntax is "${configured}" but defineI18n uses the "${adapter.id}" syntax: ${
+        configured === "simple"
+          ? `set config.syntax to "${adapter.id}", or use defineI18n from "@typedintl/core" without a syntax option`
+          : 'pass syntax: icuSyntax ("@typedintl/core/syntax/icu"), createICURuntimeSyntax(...) ("@typedintl/core/syntax/icu/runtime") or i18nextSyntax() ("@typedintl/core/syntax/i18next")'
+      }`,
     );
   }
   return adapter;
@@ -302,7 +303,9 @@ export function defineI18n<
 }
 
 /**
- * `defineI18n` with `defaultSyntax` for an omitted `syntax` option (see `createIntlWith`).
+ * `defineI18n` with `defaultSyntax` for an omitted `syntax` option (see `createIntlWith`). The
+ * syntax requirement is checked by each public `defineI18n` (the ICU entries reject a `"simple"`
+ * config too), not here.
  *
  * @internal
  */
@@ -316,7 +319,6 @@ export function defineI18nWith<
   const TErrors extends ErrorBindingLike = never,
 >(
   options: DefineI18nOptions<TCatalog, TConfig, TLocales, TDefault, TLoad, TSyntax, TErrors> &
-    SyntaxRequirement<TConfig, TSyntax> &
     ErrorsNamespaceRequirement<TConfig, TErrors> &
     ErrorsRequirement<TCatalog, TErrors, ResolvedSyntax<TConfig, TSyntax>>,
   defaultSyntax: SyntaxAdapter,

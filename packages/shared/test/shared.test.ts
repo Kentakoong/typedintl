@@ -4,6 +4,8 @@ import {
   formatPath,
   isObj,
   isSafeKey,
+  isSafeTree,
+  MAX_TREE_DEPTH,
   mergeObj,
   own,
   parseFieldPath,
@@ -152,5 +154,39 @@ describe("@typedintl/shared", () => {
     // Quotes around a safe bracket segment are removed.
     expect(parseFieldPath('items["email"]')).toEqual(["items", "email"]);
     expect(parseFieldPath("items['0'].email")).toEqual(["items", 0, "email"]);
+  });
+});
+
+const chain = (depth: number): Record<string, unknown> => {
+  let node: Record<string, unknown> = { leaf: "x" };
+  for (let level = 0; level < depth; level++) node = { a: node };
+  return node;
+};
+
+// Review finding 68-4: no unbounded recursion on loader results.
+describe("isSafeTree / mergeObj depth and cycles", () => {
+  it("treats a tree deeper than MAX_TREE_DEPTH (or cyclic) as unsafe, without overflowing", () => {
+    expect(isSafeTree(chain(MAX_TREE_DEPTH))).toBe(true);
+    expect(isSafeTree(chain(MAX_TREE_DEPTH + 1))).toBe(false);
+    expect(isSafeTree(chain(20_000))).toBe(false);
+    const cyclic: Record<string, unknown> = { ok: "OK" };
+    cyclic["self"] = cyclic;
+    cyclic["again"] = cyclic;
+    expect(isSafeTree(cyclic)).toBe(false);
+  });
+
+  it("drops what nests past MAX_TREE_DEPTH and cuts cycles, without overflowing", () => {
+    expect(mergeObj({}, chain(MAX_TREE_DEPTH))).toEqual(chain(MAX_TREE_DEPTH));
+    let node: unknown = mergeObj({}, chain(20_000));
+    let depth = 0;
+    while (isObj(node) && isObj(node["a"])) {
+      node = node["a"];
+      depth++;
+    }
+    expect(depth).toBe(MAX_TREE_DEPTH);
+    const cyclic: Record<string, unknown> = { ok: "OK", nested: { v: 1 } };
+    cyclic["self"] = cyclic;
+    cyclic["again"] = cyclic;
+    expect(mergeObj({}, cyclic)).toEqual({ ok: "OK", nested: { v: 1 } });
   });
 });
