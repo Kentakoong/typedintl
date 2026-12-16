@@ -56,6 +56,23 @@ interface Loaders {
   readonly redirect: Loader | undefined;
 }
 
+/**
+ * The loaders of the client compilation, and with `precompile: "client"` those of the server
+ * compilations (which check catalogs and register nothing).
+ */
+interface NextLoaders {
+  readonly client: Loaders;
+  readonly server: Loaders | undefined;
+}
+
+/** A Turbopack rule condition (Next 16+), as `withTypedintl` writes them. */
+type TurbopackCondition =
+  | string
+  | { readonly path: RegExp }
+  | { readonly content: RegExp }
+  | { readonly not: TurbopackCondition }
+  | { readonly all: readonly TurbopackCondition[] };
+
 const LEADING_RELATIVE_RE = /^(?:\.\.?\/)+/u;
 const JSON_PATH_RE = /\.json$/u;
 const CODE_EXT_RE = /\.[cm]?[jt]sx?$/u;
@@ -110,38 +127,59 @@ function appendRule(rules: Record<string, unknown>, key: string, rule: object): 
 }
 
 /** Next 16+: one rule per job, scoped by `condition` (never `node_modules` for catalogs). */
-function conditionRules(globs: readonly string[], setup: BuildSetup, loaders: Loaders) {
+function conditionRules(
+  globs: readonly string[],
+  setup: BuildSetup,
+  loaders: Loaders,
+  scope?: TurbopackCondition,
+) {
   const catalogs = { path: pathPattern(globs) };
+  const within = (first: TurbopackCondition, ...rest: TurbopackCondition[]): TurbopackCondition => {
+    if (scope !== undefined) return { all: [scope, first, ...rest] };
+    return rest.length === 0 ? first : { all: [first, ...rest] };
+  };
   const rules: [string, object][] = [
     [
       "*",
       {
-        condition: { all: [{ not: "foreign" }, { not: { path: JSON_PATH_RE } }, catalogs] },
+        condition: within({ not: "foreign" }, { not: { path: JSON_PATH_RE } }, catalogs),
         loaders: [loaders.catalog],
       },
     ],
   ];
   if (loaders.json !== undefined) {
-    const condition = { all: [{ not: "foreign" }, catalogs] };
+    const condition = within({ not: "foreign" }, catalogs);
     rules.push(["*.json", { condition, loaders: [loaders.json], as: "*.js" }]);
   }
   if (loaders.redirect !== undefined) {
     if (setup.exclude.length > 0) {
       rules.push([
         "*",
-        { condition: { path: pathPattern(setup.exclude) }, loaders: [loaders.redirect] },
+        { condition: within({ path: pathPattern(setup.exclude) }), loaders: [loaders.redirect] },
       ]);
     }
     // Dependencies keep the parser, as with Vite: only those that name the specifier are loaded.
     rules.push([
       "*",
       {
-        condition: { all: ["foreign", { content: SPECIFIER_CONTENT_RE }] },
+        condition: within("foreign", { content: SPECIFIER_CONTENT_RE }),
         loaders: [loaders.redirect],
       },
     ]);
   }
   return rules;
+}
+
+/**
+ * Next 16+ rules: one set for every compilation, or with `precompile: "client"` one set for the
+ * browser (precompiled) and one for the server (checked only, the parser kept).
+ */
+function conditionRuleSets(globs: readonly string[], setup: BuildSetup, loaders: NextLoaders) {
+  if (loaders.server === undefined) return conditionRules(globs, setup, loaders.client);
+  return [
+    ...conditionRules(globs, setup, loaders.client, "browser"),
+    ...conditionRules(globs, setup, loaders.server, { not: "browser" }),
+  ];
 }
 
 /**
@@ -192,22 +230,27 @@ function globRules(globs: readonly string[], setup: BuildSetup, loaders: Loaders
 function turbopackConfig(
   turbopack: TurbopackLike,
   setup: BuildSetup,
-  loaders: Loaders,
+  loaders: NextLoaders,
 ): TurbopackLike {
   const globs = catalogGlobs(setup.config);
   const major = nextMajor(setup.root);
   const rules: Record<string, unknown> = { ...turbopack.rules };
-  const ours =
-    major !== undefined && major < 16
-      ? globRules(globs, setup, loaders)
-      : conditionRules(globs, setup, loaders);
+  // Next 15 has no rule conditions: every compilation is precompiled there.
+  const next15 = major !== undefined && major < 16;
+  const ours = next15
+    ? globRules(globs, setup, loaders.client)
+    : conditionRuleSets(globs, setup, loaders);
   for (const [key, rule] of ours) appendRule(rules, key, rule);
+  if (!setup.precompile) return { ...turbopack, rules };
+  // A conditional alias (the browser only) where the server keeps the parser.
+  const target =
+    loaders.server === undefined || next15
+      ? PRECOMPILED_SPECIFIER
+      : { browser: PRECOMPILED_SPECIFIER };
   return {
     ...turbopack,
     rules,
-    ...(setup.precompile
-      ? { resolveAlias: { ...turbopack.resolveAlias, [ICU_SPECIFIER]: PRECOMPILED_SPECIFIER } }
-      : {}),
+    resolveAlias: { ...turbopack.resolveAlias, [ICU_SPECIFIER]: target },
   };
 }
 
@@ -237,15 +280,24 @@ function addWebpackRules(out: WebpackConfigLike, setup: BuildSetup, loaders: Loa
   }
 }
 
-function webpackFor(userWebpack: NextConfigLike["webpack"], setup: BuildSetup, loaders: Loaders) {
+/** Whether a webpack compilation is one of Next's server compilations (`context.isServer`). */
+const isServerCompilation = (context: unknown): boolean =>
+  typeof context === "object" && context !== null && Reflect.get(context, "isServer") === true;
+
+function webpackFor(
+  userWebpack: NextConfigLike["webpack"],
+  setup: BuildSetup,
+  loaders: NextLoaders,
+) {
   const webpack: WebpackFn = (webpackConfig, webpackContext) => {
     const returned: unknown =
       typeof userWebpack === "function"
         ? Reflect.apply(userWebpack, undefined, [webpackConfig, webpackContext])
         : webpackConfig;
     const out = isWebpackConfig(returned) ? returned : webpackConfig;
-    addWebpackRules(out, setup, loaders);
-    if (setup.precompile) {
+    const server = isServerCompilation(webpackContext) ? loaders.server : undefined;
+    addWebpackRules(out, setup, server ?? loaders.client);
+    if (setup.precompile && server === undefined) {
       out.resolve ??= {};
       const alias = out.resolve.alias ?? {};
       out.resolve.alias = Array.isArray(alias)
@@ -257,21 +309,27 @@ function webpackFor(userWebpack: NextConfigLike["webpack"], setup: BuildSetup, l
   return webpack;
 }
 
-function loadersFor(setup: BuildSetup, options: TypedintlBuildOptions): Loaders {
+function loadersOf(setup: BuildSetup, options: TypedintlBuildOptions, register: boolean): Loaders {
   const loader = loaderPath();
   const base: TypedintlLoaderOptions = {
     root: setup.root,
     ...(options.configPath === undefined ? {} : { configPath: options.configPath }),
-    register: setup.precompile,
+    register,
   };
   return {
     catalog: { loader, options: base },
     // Every syntax: keys are checked and verified catalogs marked trusted, precompiled or not.
     json: { loader, options: { ...base, mode: "json" } },
-    redirect: setup.precompile
+    redirect: register
       ? { loader, options: { ...base, mode: "redirect", exclude: setup.exclude } }
       : undefined,
   };
+}
+
+function loadersFor(setup: BuildSetup, options: TypedintlBuildOptions): NextLoaders {
+  const client = loadersOf(setup, options, setup.precompile);
+  const clientOnly = setup.precompile && options.precompile === "client";
+  return { client, server: clientOnly ? loadersOf(setup, options, false) : undefined };
 }
 
 /**
@@ -289,12 +347,17 @@ function loadersFor(setup: BuildSetup, options: TypedintlBuildOptions): Loaders 
  *   importers in `node_modules` (as with the Vite plugin; not on Turbopack with Next 15, which has
  *   no rule condition to select them) and those matching `exclude` are pointed at the real parser
  *   instead.
+ * - With `precompile: "client"`, only the browser compilation is precompiled: the server ones
+ *   (Node.js and edge) keep the parser and register no IR, and their catalogs are still checked
+ *   and marked trusted. Webpack reads `isServer`; Turbopack (Next 16+) the `browser` rule
+ *   condition. Turbopack with Next 15 has no rule conditions, so it precompiles every compilation.
  *
  * `root` defaults to `process.cwd()`: pass `{ root: import.meta.dirname }` when running
  * `next build <dir>` from another directory.
  *
  * @param nextConfig - Your config object or config function.
- * @param options - Root, config path, `exclude` globs, and `precompile: false` to keep the parser.
+ * @param options - Root, config path, `exclude` globs, and `precompile` (`false` keeps the parser
+ *   everywhere, `"client"` in the server compilations).
  * @returns A config function for `next.config.ts`.
  * @example
  * ```ts

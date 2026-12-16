@@ -1173,7 +1173,7 @@ export interface IntlInstance<
    * or has no catalog and no `load`; the active locale is unchanged. Rejects with the loader's
    * error when loading fails.
    */
-  setLocale(locale: TLocale): Promise<void>;
+  setLocale(this: void, locale: TLocale): Promise<void>;
   /**
    * Load a locale catalog, and the lazy catalogs of its fallback chain, without activating it.
    *
@@ -1181,7 +1181,7 @@ export interface IntlInstance<
    * @returns Resolves when loaded. Concurrent calls share one request.
    * @throws Rejects with the loader's error; a later call retries.
    */
-  preloadLocale(locale: TLocale): Promise<void>;
+  preloadLocale(this: void, locale: TLocale): Promise<void>;
   /**
    * Load a namespace (dotted path, e.g. `"checkout.cart"`) and merge it into the catalog. The
    * locales of the fallback chain that do not hold the namespace yet load it too.
@@ -1192,7 +1192,7 @@ export interface IntlInstance<
    * @returns Resolves when merged. Concurrent calls share one request.
    * @throws Rejects with the loader's error; a later call retries.
    */
-  loadNamespace(namespace: string, locale?: TLocale): Promise<void>;
+  loadNamespace(this: void, namespace: string, locale?: TLocale): Promise<void>;
   /**
    * Check whether a string message exists for `locale` or its fallback chain. Does not format and
    * does not call `onMissing`. Keys a syntax derives from a count exist too: with the i18next

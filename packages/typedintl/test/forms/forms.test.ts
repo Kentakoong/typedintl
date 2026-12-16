@@ -25,8 +25,10 @@ import {
   tiError,
   toServerValidateResult,
   typedResolver,
+  type IssueMapOptions,
   type RHFFieldError,
   type RHFSetErrorFn,
+  type UntranslatedFormError,
 } from "../../src/forms/index.js";
 import { extractPayload } from "../../src/forms/tanstack.js";
 
@@ -677,6 +679,76 @@ describe("typedintl/forms formErrors and untranslated errors", () => {
     expect(formatBoth(encodeError({ code: "email" }))).toBe("Enter an email");
     expect(formatBoth(encodeError({ code: "tooLong" }))).toBe("Too long");
     expect(formatBoth(encodeError({ code: "nowhere" }))).toBe("");
+  });
+});
+
+describe("typedintl/forms onUntranslated", () => {
+  const catalog = {
+    page: { title: { required: "Enter a title" } },
+    shared: { email: { invalid: "Enter a valid email" } },
+  } as const;
+  const intl = createIntl({ defaultLocale: "en", locales: { en: catalog } });
+  const error = formErrors<typeof catalog>();
+  const pageT = intl.t.scope("page");
+  const sharedT = intl.t.scope("shared");
+
+  it("chains a namespace's formatter to the next one, with no code lookup of its own", () => {
+    const shared = createFormErrorFormatter(sharedT, { namespace: "", untranslated: "hide" });
+    const page = createFormErrorFormatter(pageT, {
+      namespace: "",
+      untranslated: "hide",
+      onUntranslated: ({ error: issue }) => shared(issue) || undefined,
+    });
+    const pageError = formErrors<(typeof catalog)["page"]>();
+    const sharedError = formErrors<(typeof catalog)["shared"]>();
+
+    expect(page(pageError("title.required"))).toBe("Enter a title");
+    expect(page(sharedError("email.invalid"))).toBe("Enter a valid email");
+    expect(page({ message: sharedError("email.invalid") })).toBe("Enter a valid email");
+    expect(page("A library's own text")).toBe("");
+  });
+
+  it("receives each untranslated error with its code and text, and shows what it returns", () => {
+    const seen: UntranslatedFormError[] = [];
+    const translate = createFormErrorFormatter(pageT, {
+      namespace: "",
+      untranslated: "hide",
+      onUntranslated: (found) => {
+        seen.push(found);
+        return found.code === "missing.code" ? "Something went wrong" : undefined;
+      },
+    });
+    const issue = { code: "too_small", message: "Too small", path: ["title"], minimum: 3 };
+
+    expect(translate(error("page.title.required"))).toBe("");
+    expect(translate(encodeError({ code: "missing.code" }))).toBe("Something went wrong");
+    expect(translate("Plain text")).toBe("");
+    expect(translate(issue)).toBe("");
+    expect(translate({ $typedintl: 1, key: "nowhere" })).toBe("");
+    expect(seen).toEqual([
+      {
+        error: error("page.title.required"),
+        code: "page.title.required",
+        text: "page.title.required",
+      },
+      { error: encodeError({ code: "missing.code" }), code: "missing.code", text: "missing.code" },
+      { error: "Plain text", code: undefined, text: "Plain text" },
+      { error: issue, code: "validation.too_small", text: "Too small" },
+      { error: { $typedintl: 1, key: "nowhere" }, code: "nowhere", text: "nowhere" },
+    ]);
+  });
+
+  it("is not called for a translated error, and falls back to untranslated when it returns undefined", () => {
+    const onUntranslated = vi.fn<NonNullable<IssueMapOptions["onUntranslated"]>>();
+    const translate = createFormErrorFormatter(pageT, { namespace: "", onUntranslated });
+
+    expect(translate(formErrors<(typeof catalog)["page"]>()("title.required"))).toBe(
+      "Enter a title",
+    );
+    expect(translate({ message: "Done already", translated: true })).toBe("Done already");
+    expect(onUntranslated).not.toHaveBeenCalled();
+    expect(translate("Plain text")).toBe("Plain text");
+    expect(onUntranslated).toHaveBeenCalledOnce();
   });
 });
 

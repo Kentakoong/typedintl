@@ -172,6 +172,22 @@ export type FormErrorRenderer = (params: Readonly<Record<string, unknown>>) => s
 /** A bound error formatter, as `createFormErrorFormatter` returns it. */
 export type FormErrorFormatter = (error: unknown) => string;
 
+/** An error `formatError` could not translate, as {@link IssueMapOptions.onUntranslated} receives it. */
+export interface UntranslatedFormError {
+  /** The error as `formatError` received it (the first one, for an array). */
+  readonly error: unknown;
+  /**
+   * The catalog key it was looked up as: an issue's mapped code (`validation.too_small`), an
+   * encoded error's code or key. `undefined` for a plain string, which is not looked up.
+   */
+  readonly code: string | undefined;
+  /**
+   * The library message or plain string it carries, else its code. `untranslated: "show"` shows
+   * it, except for an encoded key (`{ $typedintl, key }`), which shows nothing either way.
+   */
+  readonly text: string;
+}
+
 /** Options for mapping schema issues to {@link TypedIntlError}. */
 export interface IssueMapOptions {
   /**
@@ -201,6 +217,25 @@ export interface IssueMapOptions {
    * @default "show"
    */
   readonly untranslated?: "hide" | "show" | undefined;
+  /**
+   * Called by `formatError` (and the helpers built on it, such as `createFormErrorFormatter`) for
+   * each error it cannot translate: a code the translator lacks, an encoded key it lacks, a plain
+   * string or a library issue with no translation. A string it returns is shown instead (another
+   * namespace's formatter, a generic message); `undefined` leaves the error to `untranslated`.
+   * For chaining formatters across namespaces, and for reporting untranslated errors.
+   *
+   * @example
+   * ```ts
+   * const shared = createFormErrorFormatter(tShared, { namespace: "" });
+   * const translate = createFormErrorFormatter(t, {
+   *   namespace: "",
+   *   onUntranslated: ({ error }) => shared(error) || undefined,
+   * });
+   * ```
+   */
+  readonly onUntranslated?:
+    | ((untranslated: UntranslatedFormError) => string | undefined)
+    | undefined;
   /**
    * Renderers by code, tried before the translator: a code here is rendered from its error's
    * params (see `formErrors().raw`); `undefined` from a renderer counts as untranslated.

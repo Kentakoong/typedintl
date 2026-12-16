@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { isArr, isObj, str } from "@typedintl/shared";
@@ -398,11 +398,23 @@ function checkCli(appDir: string, cliVersion: string): void {
   run(cliBin, ["compile", "--out", "src/icu.compiled.ts", "--check"], appDir);
 }
 
-/** Runs the three smoke checks against an installed fixture. */
+/** Check 4: both packages ship their release notes (`CHANGELOG.md`), README and license. */
+function checkPackageFiles(appDir: string): void {
+  for (const name of ["@typedintl/core", "@typedintl/cli"]) {
+    for (const file of ["CHANGELOG.md", "README.md", "LICENSE"]) {
+      if (!existsSync(join(appDir, "node_modules", name, file))) {
+        throw new Error(`[typedintl] pack-smoke: ${name} does not ship ${file}`);
+      }
+    }
+  }
+}
+
+/** Runs the smoke checks against an installed fixture. */
 async function runChecks(appDir: string, tarballs: PackedTarballs): Promise<void> {
   checkNodeImports(appDir, tarballs.typedintlVersion);
   await checkBundles(appDir);
   checkCli(appDir, tarballs.cliVersion);
+  checkPackageFiles(appDir);
 }
 
 /** An environment variable, or `fallback` when it is unset or empty. */
@@ -480,7 +492,7 @@ function packageSpecifiers(appDir: string, packageName: string): string[] {
     .map((subpath) => `${packageName}${subpath.slice(1)}`);
 }
 
-/** Check 4: CommonJS callers can `require()` every subpath (Node >= 22.12 loads ESM that way). */
+/** Check 5: CommonJS callers can `require()` every subpath (Node >= 22.12 loads ESM that way). */
 function checkRequire(typesDir: string, specifiers: readonly string[]): void {
   run(
     NODE,
@@ -494,7 +506,7 @@ function checkRequire(typesDir: string, specifiers: readonly string[]): void {
 }
 
 /**
- * Check 5: the published `.d.ts` files type-check (`skipLibCheck: false`) when a strict consumer
+ * Check 6: the published `.d.ts` files type-check (`skipLibCheck: false`) when a strict consumer
  * imports every subpath, with `moduleResolution` `bundler` and `node16`.
  */
 function checkTypes(typesDir: string, specifiers: readonly string[]): string {
@@ -575,7 +587,7 @@ async function main(): Promise<void> {
     console.log(
       typesOnly
         ? `pack:smoke --types-only PASSED (${tscVersion}, bundler and node16)`
-        : `pack:smoke PASSED (all subpaths, react-server, zero client leaks, CLI check, require(), types with ${tscVersion})`,
+        : `pack:smoke PASSED (all subpaths, react-server, zero client leaks, CLI check, shipped files, require(), types with ${tscVersion})`,
     );
   } finally {
     rmSync(workDir, { recursive: true, force: true });

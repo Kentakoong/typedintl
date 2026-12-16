@@ -1,7 +1,7 @@
 import { realpathSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
-import type { Plugin, ViteDevServer } from "vite";
+import type { Environment, Plugin, ViteDevServer } from "vite";
 import { isExcludedImporter } from "../precompile/redirect.js";
 import {
   isUncoveredCatalog,
@@ -114,6 +114,19 @@ function ready(state: PluginState): Promise<BuildSetup> {
     return loaded;
   });
   return state.setup;
+}
+
+/**
+ * Whether `environment` gets the parser-free build and registers IR: every environment when
+ * precompiling, only the client's (the browser) with `precompile: "client"`.
+ */
+function precompilesIn(
+  state: PluginState,
+  setup: BuildSetup,
+  environment: Pick<Environment, "config">,
+): boolean {
+  if (!setup.precompile) return false;
+  return state.options.precompile !== "client" || environment.config.consumer === "client";
 }
 
 /**
@@ -231,7 +244,8 @@ function mainPlugin(state: PluginState): Plugin {
       async handler(source, importer, resolveOptions) {
         if (source !== ICU_SPECIFIER) return null;
         const loaded = await ready(state);
-        if (!loaded.precompile || (state.testMode && options.precompile !== true)) return null;
+        if (!precompilesIn(state, loaded, this.environment)) return null;
+        if (state.testMode && options.precompile !== true) return null;
         if (keepsParser(state, loaded, importer)) return null;
         return this.resolve(PRECOMPILED_SPECIFIER, importer, { ...resolveOptions, skipSelf: true });
       },
@@ -246,7 +260,7 @@ function mainPlugin(state: PluginState): Plugin {
             ...loaded,
             code,
             id,
-            register: loaded.precompile,
+            register: precompilesIn(state, loaded, this.environment),
             onWarning: (message) => {
               this.warn(escapeControls(message));
             },
@@ -281,7 +295,7 @@ function jsonPlugin(state: PluginState): Plugin {
             json,
             module: code,
             id,
-            register: loaded.precompile,
+            register: precompilesIn(state, loaded, this.environment),
           });
         } catch (error) {
           if (!(error instanceof CatalogTransformError)) throw safeError(error);
@@ -307,13 +321,17 @@ function jsonPlugin(state: PluginState): Plugin {
  *   `@typedintl/core/syntax/icu/precompiled`, the same API without the parser (client and SSR). Imports
  *   from `node_modules` and from the `exclude` globs keep the parser; so do tests under Vitest,
  *   unless `precompile: true`.
+ * - With `precompile: "client"`, only the client environment is precompiled: server environments
+ *   (SSR, a Cloudflare Worker) keep the parser and register no IR, and their catalogs are still
+ *   checked and marked trusted. For a server bundle with a size cap.
  * - An invalid ICU message fails the build, or shows in the dev error overlay, at its
  *   `file:line:column`. Catalog edits hot-update like any module; editing the config restarts
  *   the dev server.
  *
  * Removing the plugin keeps the app working, with the parser bundled.
  *
- * @param options - Root, config path, `exclude` globs, and `precompile: false` to keep the parser.
+ * @param options - Root, config path, `exclude` globs, and `precompile` (`false` keeps the parser
+ *   everywhere, `"client"` in server environments).
  * @returns The Vite plugins (the main one is `enforce: "pre"`; JSON catalogs are handled after
  * `vite:json`).
  * @example

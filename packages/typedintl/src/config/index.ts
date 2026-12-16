@@ -79,6 +79,22 @@ export interface TypedintlConfig extends I18nConfig {
   readonly compileOut?: string | undefined;
   /** Per-rule severity overrides, keyed by rule ID. */
   readonly rules?: Readonly<Partial<Record<CheckRuleId, RuleSeverity>>> | undefined;
+  /**
+   * Rule severities for the findings in some files: `files` are globs relative to the root (as
+   * `include`), matched against the file a finding is in, a source or a catalog file. The last
+   * entry that matches and sets a rule wins over `rules` and `strict`.
+   *
+   * @example
+   * ```ts
+   * overrides: [{ files: ["src/admin/**"], rules: { "hardcoded-text": "off" } }]
+   * ```
+   */
+  readonly overrides?:
+    | readonly {
+        readonly files: readonly string[];
+        readonly rules: Readonly<Partial<Record<CheckRuleId, RuleSeverity>>>;
+      }[]
+    | undefined;
 }
 
 /**

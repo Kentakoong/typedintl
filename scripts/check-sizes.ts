@@ -277,7 +277,9 @@ const BUDGETS: readonly SizeBudget[] = [
     // +~500 B: `setupNamespaceHydration` (wraps the router's dehydrate/hydrate, streams what the
     // render records) and `hydrateNamespaces` with streamed state (shared with
     // `@typedintl/core/split` in an app bundle).
-    maxGzipBytes: 4590,
+    // +~170 B: `onLoadError` (a failed namespace load is reported, by default through
+    // `reportError` with the locale and namespaces, and hydration goes on). Measured 4763 B + 1%.
+    maxGzipBytes: 4810,
     allowImports: ["node:*"],
   },
   {
@@ -349,8 +351,9 @@ const BUDGETS: readonly SizeBudget[] = [
     name: "typedintl/forms (core helpers)",
     entry: "packages/typedintl/dist/forms/index.js",
     exports: ["formatError", "applyTanStackApiErrors"],
-    // Includes the non-issue object guard in formatError (~20 B).
-    maxGzipBytes: 2120,
+    // Includes the non-issue object guard in formatError (~20 B), and `onUntranslated` with the
+    // error, code and text it receives (~60 B). Measured 2181 B + 1%.
+    maxGzipBytes: 2200,
   },
   {
     // Every export: the Zod, Valibot, TanStack Form, React Hook Form and Conform helpers.

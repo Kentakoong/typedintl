@@ -25,7 +25,8 @@
   "files": [
     "dist",
     "!dist/**/*.map",
-    "schema"
+    "schema",
+    "CHANGELOG.md"
   ],
   "type": "module",
   "sideEffects": false,

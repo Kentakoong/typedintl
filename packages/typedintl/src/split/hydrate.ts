@@ -13,10 +13,11 @@ export const isName = (value: unknown): value is string =>
 export interface NamespacePreloader {
   readonly intl: object;
   preload(
+    this: void,
     locale: string,
     options?: { readonly namespaces?: readonly string[] | undefined },
   ): Promise<unknown>;
-  isLocale(value: unknown): boolean;
+  isLocale(this: void, value: unknown): boolean;
 }
 
 /** The namespaces a request loaded, by locale: `NamespaceSet.dehydrate()` output. */
@@ -35,11 +36,28 @@ export interface StreamedNamespaces {
 const isThenable = (value: unknown): value is PromiseLike<unknown> =>
   isObj(value) && isFn(value["then"]);
 
+/** A namespace load that failed while hydrating: the locale and the namespaces it asked for. */
+export interface NamespaceLoadFailure {
+  readonly locale: string;
+  readonly namespaces: readonly string[];
+}
+
+/** Options for {@link hydrateNamespaces}. */
+export interface HydrateNamespacesOptions {
+  /**
+   * Called with each load that fails, instead of rejecting: the promise then resolves once every
+   * load settled, so the page hydrates with what loaded. A namespace that failed loads again when
+   * a component asks for it. A throw from here rejects the promise.
+   */
+  readonly onLoadError?: ((error: unknown, failure: NamespaceLoadFailure) => void) | undefined;
+}
+
 /** Preloads the namespaces of `state`, spending `budget` names: unknown locales are skipped. */
 function preloadAll(
   i18n: NamespacePreloader,
   state: unknown,
   budget: { left: number },
+  onLoadError: HydrateNamespacesOptions["onLoadError"],
 ): Promise<unknown> {
   const loads: Promise<unknown>[] = [];
   if (isObj(state)) {
@@ -47,7 +65,14 @@ function preloadAll(
       if (!i18n.isLocale(locale) || !Array.isArray(paths)) continue;
       const namespaces = [...new Set(paths.slice(0, budget.left))].filter((path) => isName(path));
       budget.left -= namespaces.length;
-      loads.push(i18n.preload(locale, { namespaces }));
+      const load = i18n.preload(locale, { namespaces });
+      loads.push(
+        onLoadError === undefined
+          ? load
+          : load.catch((error: unknown) => {
+              onLoadError(error, { locale, namespaces });
+            }),
+      );
     }
   }
   return Promise.all(loads);
@@ -62,24 +87,30 @@ function preloadAll(
  *
  * @param i18n - The `defineI18n()` result.
  * @param state - The dehydrated namespaces.
- * @returns Resolves once they loaded (rejects when a load fails; a rendered list that never
- * arrives, because the server failed, counts as empty).
+ * @param options - `onLoadError`, to report a failed load instead of rejecting.
+ * @returns Resolves once they loaded (a rendered list that never arrives, because the server
+ * failed, counts as empty). Without `onLoadError`, rejects when a load fails.
  */
-export async function hydrateNamespaces(i18n: NamespacePreloader, state: unknown): Promise<void> {
+export async function hydrateNamespaces(
+  i18n: NamespacePreloader,
+  state: unknown,
+  options: HydrateNamespacesOptions = {},
+): Promise<void> {
   if (!isObj(state)) return;
+  const { onLoadError } = options;
   const budget = { left: MAX_PATHS };
   const preloaded = own(state, "preloaded");
   const rendered = own(state, "rendered");
   // A locale's list is an array, never an object or a promise: the two forms cannot be confused.
   if (isObj(preloaded) && isThenable(rendered)) {
     await Promise.all([
-      preloadAll(i18n, preloaded, budget),
+      preloadAll(i18n, preloaded, budget, onLoadError),
       Promise.resolve(rendered).then(
-        (late) => preloadAll(i18n, late, budget),
+        (late) => preloadAll(i18n, late, budget, onLoadError),
         () => undefined,
       ),
     ]);
     return;
   }
-  await preloadAll(i18n, state, budget);
+  await preloadAll(i18n, state, budget, onLoadError);
 }

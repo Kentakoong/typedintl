@@ -45,6 +45,7 @@ export type {
   TypedIntlError,
   TypedResolverOptions,
   TypedResolverResult,
+  UntranslatedFormError,
   ValibotIssueLike,
   ZodV4ErrorMap,
   ZodV4IssueLike,

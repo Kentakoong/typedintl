@@ -246,7 +246,6 @@ function createPinning({ intl, isLocale, loaded, defaultLocale, binding }: Pinni
   };
   const preload: ReturnType<typeof createPinning>["preload"] = async (locale, options) => {
     // A split source (`@typedintl/core/split`) loads `namespaces` with the locale.
-    // oxlint-disable-next-line typescript/unbound-method -- Instance methods are closures (no `this`)
     const preloadLocale: PreloadLocale = intl.preloadLocale;
     await preloadLocale(locale, options?.namespaces);
     return forLocale(locale);

@@ -27,6 +27,8 @@ import {
 export {
   type DehydratedNamespaces,
   hydrateNamespaces,
+  type HydrateNamespacesOptions,
+  type NamespaceLoadFailure,
   type NamespacePreloader,
   type StreamedNamespaces,
 } from "./hydrate.js";
