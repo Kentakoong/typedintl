@@ -1,16 +1,7 @@
-import { execFileSync } from "node:child_process";
-import {
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  realpathSync,
-  rmSync,
-  symlinkSync,
-  writeFileSync,
-} from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 import { ICU_COMPILED_VERSION } from "@typedintl/core/syntax/icu/runtime";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { isExcludedImporter } from "../../src/precompile/redirect.js";
@@ -22,7 +13,6 @@ import {
 import { isCatalogModule } from "../../src/precompile/transform.js";
 
 const fixture = fileURLToPath(new URL("../fixtures/vite-app/", import.meta.url));
-const cliDist = fileURLToPath(new URL("../../dist/index.js", import.meta.url));
 
 let tmp = "";
 
@@ -201,25 +191,5 @@ describe("setup helpers", () => {
     expect(isUncoveredCatalog(path.join(fixture, "src/other.yaml"), setup)).toBe(false);
     const anyFile = { ...setup, config: { ...setup.config, catalogs: ["src/i18n/locales/*/*"] } };
     expect(isUncoveredCatalog(path.join(locales, "new.yaml"), anyFile)).toBe(true);
-  });
-});
-
-describe.skipIf(!existsSync(cliDist))("without typedintl installed", () => {
-  it("wraps the resolution error of the fallback's parser import", () => {
-    const bare = path.join(tmp, "bare");
-    mkdirSync(bare, { recursive: true });
-    const script = `
-      import { transformCatalogModule } from ${JSON.stringify(pathToFileURL(cliDist).href)};
-      const config = { syntax: "icu", catalogs: ["*.ts"], exclude: [] };
-      try {
-        transformCatalogModule({ code: "export const a = globalThis.x;\\n", id: ${JSON.stringify(path.join(bare, "a.ts"))}, config, root: ${JSON.stringify(bare)} });
-        console.log("no error");
-      } catch (error) { console.log(error.message); }`;
-    const { NODE_PATH: _ignored, ...env } = process.env;
-    const out = execFileSync(process.execPath, ["--input-type=module", "-e", script], {
-      env,
-      encoding: "utf8",
-    });
-    expect(out).toContain('Cannot resolve "@typedintl/core/syntax/icu"');
   });
 });

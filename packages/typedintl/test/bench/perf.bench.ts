@@ -121,7 +121,7 @@ describe("typedintl performance benchmarks", () => {
   });
 
   it("benchmarks the scanner on a form component (translators + zod schema)", async ({ bench }) => {
-    const { scanSourceFile } = await import("../../../cli/src/index.js");
+    const { scanSourceFile } = await import("../../../cli/src/check/scanner.js");
     await bench("scanSourceFile form component", () => {
       scanSourceFile("src/forms/SignUp.tsx", FORM_COMPONENT);
     }).run({ time: 150 });

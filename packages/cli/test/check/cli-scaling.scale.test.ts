@@ -9,21 +9,21 @@ import {
   inSequence,
   midpoint,
 } from "../../../typedintl/test/helpers/complexity.js";
+import { flattenMessages } from "../../src/catalog/flatten.js";
+import { scanSourceFile } from "../../src/check/scanner.js";
 import {
   checkProject,
   checkWorkspace,
   createDiskSourceProvider,
   createMemorySourceProvider,
   loadCliConfig,
-  flattenMessages,
   generateErrors,
   parseCliConfig,
-  scanSourceFile,
   scanSourceFiles,
-  transformCatalogModule,
   type CliConfig,
+  type SourceProvider,
 } from "../../src/index.js";
-import type { SourceProvider } from "../../src/types.js";
+import { transformCatalogModule } from "../../src/precompile/transform.js";
 import {
   generateProject,
   generateWorkspace,

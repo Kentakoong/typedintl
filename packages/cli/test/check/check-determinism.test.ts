@@ -18,10 +18,9 @@ import {
   createMemorySourceProvider,
   parseCliConfig,
   runCli,
-  transformCatalogModule,
-  transformJsonCatalog,
   type SourceProvider,
 } from "../../src/index.js";
+import { transformCatalogModule, transformJsonCatalog } from "../../src/precompile/transform.js";
 import { generateProject, readJsonObject } from "../helpers/project-gen.js";
 
 /** Deterministic PRNG (mulberry32). */

@@ -285,7 +285,7 @@ Runnable apps in the repository: [`nextjs-app-router`](https://github.com/Kentak
 
 ## Programmatic API
 
-The package exports the functions behind the commands (`checkProject`, `compileProject`, `migrateCatalogs`, `exportCatalog`, `importCatalog`, `generateErrors`, `pullContract`, `checkContract`, `diffRegistries`, `importRegistry`), `formatDiagnostics`, `loadCliConfig`, `parseCliConfig`, `runCli` and in-memory and disk `SourceProvider`s. The `typedintl` binary and the plugins are the supported interface.
+The package root exports only the functions behind the commands (`checkProject`, `checkWorkspace`, `scanSourceFiles`, `compileProject`, `migrateCatalogs`, `exportCatalog`, `importCatalog`, `generateErrors`, `pullContract`, `checkContract`, `diffRegistries`, `importRegistry`), `formatDiagnostics`, `loadCliConfig`, `parseCliConfig`, `runCli`, in-memory and disk `SourceProvider`s, `CHECK_RULE_IDS` and their types. The scanner, transforms, formatters and other internals are not exported. The `typedintl` binary and the plugins are the supported interface.
 
 ## License
 
