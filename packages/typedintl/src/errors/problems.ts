@@ -338,12 +338,7 @@ function findInvalidParams(env: Env, problem: ServerProblem): string | undefined
   for (const entry of entriesOf(problem)) {
     const def = codeDef(env, entry.code);
     if (!def) return `unknown code ${entry.code}`;
-    const { invalid } = decodeParams(
-      env.registry,
-      def,
-      wireParams(def, entry.params),
-      env.enums,
-    );
+    const { invalid } = decodeParams(def, wireParams(def, entry.params), env.enums);
     if (invalid.length > 0) return `${entry.code}: ${invalid.join(", ")}`;
   }
   return undefined;

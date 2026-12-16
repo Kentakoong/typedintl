@@ -27,7 +27,7 @@ export interface DecodedParams {
 }
 
 /** The declared values of each enum of a registry, as sets (see {@link enumSets}). */
-export type EnumSets = ReadonlyMap<string, ReadonlySet<string>>;
+export type EnumSets = Map<string, ReadonlySet<string>>;
 
 /**
  * The declared values of each enum, built once per registry by `createProblems`.
@@ -39,14 +39,13 @@ export const enumSets = (registry: RegistryLike): EnumSets =>
   new Map(Object.entries(registry.enums).map(([name, values]) => [name, new Set(values)]));
 
 interface DecodeEnv {
-  readonly enums: RegistryLike["enums"];
-  readonly unknownEnums: UnknownEnum[];
   /**
-   * Set when encoding (server side): an enum value outside its declared values is invalid, as the
-   * generated Go and Python runtimes treat it. Decoding (client side) keeps and reports it instead,
-   * so a newer server's values still render.
+   * The registry's enums (decoding, client side: a value outside them is kept and reported, so a
+   * newer server's values still render), or their {@link enumSets} (encoding, server side: such a
+   * value is invalid, as the generated Go and Python runtimes treat it).
    */
-  readonly declared?: EnumSets | undefined;
+  readonly enums: RegistryLike["enums"] | EnumSets;
+  readonly unknownEnums: UnknownEnum[];
 }
 
 /** `YYYY-MM-DD` naming a real calendar day (no February 30), years 0000 to 9999. */
@@ -65,8 +64,9 @@ type Checked = unknown;
 function decodeEnum(def: ParamDef, value: unknown, name: string, env: DecodeEnv): Checked {
   if (typeof value !== "string") return INVALID;
   const enumName = def.enum ?? "";
-  if (env.declared) return env.declared.get(enumName)?.has(value) === true ? value : INVALID;
-  const values = Object.hasOwn(env.enums, enumName) ? env.enums[enumName] : undefined;
+  const { enums } = env;
+  if (enums instanceof Map) return enums.get(enumName)?.has(value) === true ? value : INVALID;
+  const values = Object.hasOwn(enums, enumName) ? enums[enumName] : undefined;
   if (values?.includes(value) !== true)
     env.unknownEnums.push({ param: name, enum: enumName, value });
   return value;
@@ -159,21 +159,19 @@ export const isOptionalParam = (def: ParamDef): boolean => def.optional === true
  * drop unknown extras, and collect invalid names (missing required or ill-typed) and unknown enum
  * values.
  *
- * @param registry - Registry providing enums.
  * @param def - Code definition.
  * @param raw - Untrusted params object from the wire.
- * @param declared - Server side: enum values outside these are invalid (else kept and reported).
+ * @param enums - The registry's enums, or their {@link enumSets} to refuse values outside them.
  * @returns Decoded params plus diagnostics.
  */
 export function decodeParams(
-  registry: RegistryLike,
   def: CodeDef,
   raw: unknown,
-  declared?: EnumSets,
+  enums: RegistryLike["enums"] | EnumSets,
 ): DecodedParams {
   const params: Record<string, unknown> = {};
   const invalid: string[] = [];
-  const env: DecodeEnv = { enums: registry.enums, unknownEnums: [], declared };
+  const env: DecodeEnv = { enums, unknownEnums: [] };
   const source = isObj(raw) ? raw : {};
   for (const [name, paramDef] of Object.entries(def.params ?? {})) {
     if (!isSafeKey(name)) continue;
@@ -210,9 +208,6 @@ function toWire(def: ParamDef, value: unknown): unknown {
   return value;
 }
 
-/** Encoding checks enum values against `declared` instead of the registry's lists. */
-const ENCODE_REGISTRY: RegistryLike = { codes: {}, enums: {} };
-
 /**
  * Declared params in JSON-native form (`Date` to RFC 3339, declared object fields only), not yet
  * checked against their declared types: what `validateParams` checks.
@@ -247,7 +242,7 @@ export function encodeParams(
   params: Readonly<Record<string, unknown>> | undefined,
   declared: EnumSets,
 ): Record<string, unknown> {
-  return decodeParams(ENCODE_REGISTRY, def, wireParams(def, params), declared).params;
+  return decodeParams(def, wireParams(def, params), declared).params;
 }
 
 function collectUndeclared(
