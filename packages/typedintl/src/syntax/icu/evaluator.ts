@@ -44,4 +44,4 @@ export function createICUSyntax(options?: ICUSyntaxOptions): SyntaxAdapter<"icu"
  * createIntl({ defaultLocale: "en", locales: { en }, syntax: icuSyntax });
  * ```
  */
-export const icuSyntax: SyntaxAdapter<"icu"> = createICUSyntax();
+export const icuSyntax: SyntaxAdapter<"icu"> = /*#__PURE__*/ createICUSyntax();

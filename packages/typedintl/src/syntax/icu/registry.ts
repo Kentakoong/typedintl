@@ -46,7 +46,7 @@ function bucket(name: string): Map<string, unknown> {
 function checkVersion(found: number, expected: number, format: string): void {
   if (found !== expected) {
     throw new Error(
-      `[typedintl] Precompiled ICU messages have ${format} version ${String(found)}, but this typedintl runtime expects ${expected}: they were compiled with a different typedintl version than the app uses. Install matching versions of typedintl and @typedintl/cli and rebuild.`,
+      `[typedintl] Precompiled ICU messages have ${format} version ${String(found)}, but this typedintl runtime expects ${expected}: install the same version of typedintl and @typedintl/cli, then rebuild.`,
     );
   }
 }

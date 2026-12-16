@@ -169,6 +169,7 @@ const RELATIVE_TIME_UNITS: readonly { unit: Intl.RelativeTimeFormatUnit; seconds
 /** Matches option names that only override the base preset instead of selecting a format. */
 const DATE_OVERRIDE_OPTION_RE = /^(calendar|numberingSystem|timeZone|hour12|hourCycle)$/u;
 const GRAPHEME_SEGMENTER_OPTIONS: Intl.SegmenterOptions = { granularity: "grapheme" };
+const CURRENCY_STYLE: Intl.NumberFormatOptions = { style: "currency" };
 
 const withTimeZone = (
   options: Intl.DateTimeFormatOptions,
@@ -176,12 +177,36 @@ const withTimeZone = (
 ): Intl.DateTimeFormatOptions =>
   timeZone !== undefined && timeZone.length > 0 ? { ...options, timeZone } : options;
 
+/** Values made once per caller options object and key. */
+type OptionsMemo<TKey, TValue> = WeakMap<object, Map<TKey, TValue>>;
+
+/**
+ * What `make()` returns for `options` and `key`, made once. Merging defaults into caller options
+ * made a new object per call, which missed the cache's identity tier (a call with hoisted options
+ * took ~3x one without). Options objects are treated as immutable once passed, as the cache
+ * treats them.
+ */
+const memoized = <TKey, TValue>(
+  memo: OptionsMemo<TKey, TValue>,
+  options: object,
+  key: TKey,
+  make: () => TValue,
+): TValue => {
+  let byKey = memo.get(options);
+  if (byKey === undefined) memo.set(options, (byKey = new Map<TKey, TValue>()));
+  let value = byKey.get(key);
+  if (value === undefined) byKey.set(key, (value = make()));
+  return value;
+};
+
 /** Locale-level settings shared by the date helpers. */
 interface DateEnv {
   readonly locale: string;
   readonly calendar: string;
   readonly numberingSystem: string;
   readonly cache: BoundedCache<object>;
+  /** Merged options per caller options object and preset. */
+  readonly merged: OptionsMemo<object, Intl.DateTimeFormatOptions>;
 }
 
 /** Zone, base options and preset for one kind of date formatting. */
@@ -203,11 +228,15 @@ const formatDateTime = (
 ): string => {
   const { locale, calendar, numberingSystem, cache } = env;
   if (options === undefined) return getDateTimeFormat(locale, preset, cache).format(date);
-  const hasFormatField = Object.keys(options).some((name) => !DATE_OVERRIDE_OPTION_RE.test(name));
-  const merged = hasFormatField
-    ? { calendar, numberingSystem, ...options }
-    : { ...base, ...options };
-  return getDateTimeFormat(locale, withTimeZone(merged, zone), cache).format(date);
+  // The zone is fixed per preset, or comes from `options` (`datetime`), so the pair decides it.
+  const resolved = memoized(env.merged, options, preset, () => {
+    const hasFormatField = Object.keys(options).some((name) => !DATE_OVERRIDE_OPTION_RE.test(name));
+    const merged = hasFormatField
+      ? { calendar, numberingSystem, ...options }
+      : { ...base, ...options };
+    return withTimeZone(merged, zone);
+  });
+  return getDateTimeFormat(locale, resolved, cache).format(date);
 };
 
 /** Parses `YYYY-MM-DD` as a UTC midnight date, rejecting overflow dates such as 2025-02-31. */
@@ -290,6 +319,48 @@ const truncateByGraphemes = (
   return text.slice(0, graphemes[cutAt > 0 ? cutAt : max]?.index) + (cutAt > 0 ? ellipsis : "");
 };
 
+/** `number` and `money` of {@link createIntlFormatters}. */
+const createNumberFormatters = (
+  locale: string,
+  numberingSystem: string,
+  cache: BoundedCache<object>,
+): Pick<IntlFormatters, "number" | "money"> => {
+  const numberDefaults: Intl.NumberFormatOptions = { numberingSystem, signDisplay: "negative" };
+  const numberMerged: OptionsMemo<undefined, Intl.NumberFormatOptions> = new WeakMap();
+  /** Per caller options (`numberDefaults` for none) and currency: digits and merged options. */
+  const moneyMerged: OptionsMemo<
+    string,
+    { readonly digits: number; readonly options: Intl.NumberFormatOptions }
+  > = new WeakMap();
+  return {
+    // `+ 0` turns -0 into 0 so "-0" is never printed.
+    number: (value, options) =>
+      getNumberFormat(
+        locale,
+        options === undefined
+          ? numberDefaults
+          : memoized(numberMerged, options, undefined, () => ({ ...numberDefaults, ...options })),
+        cache,
+      ).format(value + 0),
+    money: (minorUnits, currency, options) => {
+      const { digits, options: merged } = memoized(
+        moneyMerged,
+        options ?? numberDefaults,
+        currency,
+        () => {
+          const currencyOptions: Intl.NumberFormatOptions = { ...CURRENCY_STYLE, currency };
+          const resolved = getNumberFormat(locale, currencyOptions, cache).resolvedOptions();
+          return {
+            digits: resolved.maximumFractionDigits ?? 2,
+            options: { ...numberDefaults, ...options, ...currencyOptions },
+          };
+        },
+      );
+      return getNumberFormat(locale, merged, cache).format(minorUnits / 10 ** digits + 0);
+    },
+  };
+};
+
 /**
  * Create locale-bound formatters backed by an isolated bounded Intl cache.
  *
@@ -308,7 +379,7 @@ export function createIntlFormatters(config: IntlFormattersConfig): IntlFormatte
   const numberingSystem = config.numberingSystem ?? "latn";
   const cache = createBoundedCache<object>(cacheSize);
   const relativeTimeLocale = withNumberingSystem(locale, numberingSystem);
-  const dateEnv: DateEnv = { locale, calendar, numberingSystem, cache };
+  const dateEnv: DateEnv = { locale, calendar, numberingSystem, cache, merged: new WeakMap() };
 
   const getNow = (): number => Number(typeof now === "function" ? now() : (now ?? Date.now()));
 
@@ -318,16 +389,6 @@ export function createIntlFormatters(config: IntlFormattersConfig): IntlFormatte
   const plainUtcPreset = withTimeZone(dateBase, "UTC");
   const plainZonedPreset = withTimeZone(dateBase, timeZone ?? "UTC");
   const dateTimePreset = withTimeZone(dateTimeBase, timeZone);
-  const numberDefaults: Intl.NumberFormatOptions = { numberingSystem, signDisplay: "negative" };
-
-  // `+ 0` turns -0 into 0 so "-0" is never printed.
-  const formatNumber = (value: number, options?: Intl.NumberFormatOptions): string =>
-    getNumberFormat(
-      locale,
-      options === undefined ? numberDefaults : { ...numberDefaults, ...options },
-      cache,
-    ).format(value + 0);
-
   const segmentGraphemes = (text: string): Intl.SegmentData[] => [
     ...getSegmenter(locale, GRAPHEME_SEGMENTER_OPTIONS, cache).segment(text),
   ];
@@ -358,15 +419,7 @@ export function createIntlFormatters(config: IntlFormattersConfig): IntlFormatte
         preset: dateTimePreset,
       }),
 
-    number: formatNumber,
-
-    money(minorUnits, currency, options) {
-      const currencyOptions: Intl.NumberFormatOptions = { style: "currency", currency };
-      const fractionDigits =
-        getNumberFormat(locale, currencyOptions, cache).resolvedOptions().maximumFractionDigits ??
-        2;
-      return formatNumber(minorUnits / 10 ** fractionDigits, { ...options, ...currencyOptions });
-    },
+    ...createNumberFormatters(locale, numberingSystem, cache),
 
     relativeTime(
       valueOrDate: number | Date,

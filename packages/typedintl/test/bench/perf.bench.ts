@@ -17,6 +17,7 @@ const en = {
 } as const;
 
 const simpleIntl = createIntl({ defaultLocale: "en", locales: { en } });
+const scopedDeep = simpleIntl.t.scope("nested.deep");
 const icuIntl = createIntl({ defaultLocale: "en", locales: { en }, syntax: createICUSyntax() });
 const fmt = createIntlFormatters({ locale: "en-US", timeZone: "UTC" });
 
@@ -184,12 +185,41 @@ describe("t() hot path (simple syntax)", () => {
       bench("has() nested", () => {
         simpleIntl.has("nested.deep.label");
       }),
+      bench("scoped t.has()", () => {
+        scopedDeep.has("label");
+      }),
       { time: 100 },
     );
   });
 });
 
+const percent: Intl.NumberFormatOptions = { style: "percent" };
+const wholeMoney: Intl.NumberFormatOptions = { maximumFractionDigits: 0 };
+const longMonth: Intl.DateTimeFormatOptions = { month: "long" };
+
 describe("Intl formatter caching", () => {
+  it("benchmarks the options paths (hoisted options, money)", async ({ bench }) => {
+    const now = Date.UTC(2026, 10, 27);
+    await bench.compare(
+      bench("number(v, options)", () => {
+        fmt.number(0.5, percent);
+      }),
+      bench("money(v, currency)", () => {
+        fmt.money(1999, "USD");
+      }),
+      bench("money(v, currency, options)", () => {
+        fmt.money(1999, "USD", wholeMoney);
+      }),
+      bench("datetime(d, options)", () => {
+        fmt.datetime(now, longMonth);
+      }),
+      bench("plainDate(s, options)", () => {
+        fmt.plainDate("2026-11-27", longMonth);
+      }),
+      { time: 100 },
+    );
+  });
+
   it("benchmarks cached formatters", async ({ bench }) => {
     const now = Date.UTC(2026, 10, 27);
     await bench.compare(

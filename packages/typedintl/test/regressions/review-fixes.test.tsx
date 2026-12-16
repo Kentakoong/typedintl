@@ -149,7 +149,9 @@ describe("core prototype safety", () => {
     expect(intl.has("name", "constructor")).toBe(false);
     expect(intl.has("length", "constructor")).toBe(false);
     expect(intl.has("hello", "constructor")).toBe(true); // via the en fallback
-    await intl.loadNamespace("ns", "__proto__");
+    // Not a declared locale: rejected before the loader runs.
+    await expect(intl.loadNamespace("ns", "__proto__")).rejects.toThrow("Unknown locale");
+    expect(load).not.toHaveBeenCalled();
     const probe: Record<string, unknown> = {};
     expect(probe["ns"]).toBeUndefined();
     expect(Object.getPrototypeOf({})).toBe(Object.prototype);

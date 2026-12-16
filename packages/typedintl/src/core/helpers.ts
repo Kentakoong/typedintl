@@ -83,6 +83,8 @@ export function keyOf(arg: unknown): string {
 export function msg<TKey extends string>(key: TKey): MessageDescriptor<TKey, undefined>;
 /**
  * Create a message descriptor with params; they are checked when the descriptor is passed to `t()`.
+ * Params passed along with the descriptor (`t(descriptor, params)` at runtime, `<T msg params>`)
+ * replace these as a whole; they are not merged.
  *
  * @param key - Message key.
  * @param params - Params stored on the descriptor (kept as literal types).

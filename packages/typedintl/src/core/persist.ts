@@ -1,4 +1,3 @@
-import { matchLocale } from "../server/detect.js";
 import type { PersistOption } from "./define-types.js";
 
 const ONE_YEAR = 31_536_000;
@@ -66,6 +65,62 @@ export interface ReadyTarget {
 const browserLanguages = (): readonly string[] =>
   typeof navigator === "undefined" ? [] : (navigator.languages ?? [navigator.language]);
 
+/** Likely subtags of `tag` (`zh-TW` → `zh-Hant-TW`), or `undefined` for an invalid tag. */
+const likely = (tag: string): Intl.Locale | undefined => {
+  try {
+    return new Intl.Locale(tag).maximize();
+  } catch {
+    return undefined;
+  }
+};
+
+/** RFC 4647 lookup of `tag` in `same`: exact (ignoring case), then truncated (`de-CH` → `de`). */
+const lookup = (tag: string, same: readonly string[]): string | undefined => {
+  for (let at = tag.length; at > 0; at = tag.lastIndexOf("-", at - 1)) {
+    const prefix = tag.slice(0, at).toLowerCase();
+    const hit = same.find((locale) => locale.toLowerCase() === prefix);
+    if (hit !== undefined) return hit;
+  }
+  return undefined;
+};
+
+/**
+ * The best of `locales` for the browser's languages (best first), with the rules of
+ * `matchLocale` from `@typedintl/core/server`, which `defineI18n` does not bundle (~0.8 KB gzip):
+ * per language, among the locales of its likely script (`zh-TW` never matches `zh` or `zh-Hans`),
+ * an exact match, then a truncated one (`de-CH` → `de`), then a later language's exact variant of
+ * the same script, then the closest locale (same likely region, then `defaultLocale`, then
+ * declaration order). Navigator tags are already canonical, so they are compared ignoring case.
+ */
+function matchBrowserLocale(
+  preferred: readonly string[],
+  locales: readonly string[],
+  defaultLocale: string,
+): string | undefined {
+  const infos = locales.map((locale) => likely(locale));
+  for (const [index, tag] of preferred.entries()) {
+    const want = likely(tag);
+    const sameScript = (info: Intl.Locale | undefined): boolean =>
+      info?.language === want?.language && info?.script === want?.script;
+    const same = locales.filter((_, at) => want !== undefined && sameScript(infos[at]));
+    if (same.length === 0) continue;
+    const later = preferred.slice(index + 1).filter((other) => sameScript(likely(other)));
+    const explicit = [tag, ...later]
+      .map((other) => lookup(other, same))
+      .find((hit) => hit !== undefined);
+    if (explicit !== undefined) return explicit;
+    let best = same[0];
+    let top = -1;
+    for (const locale of same) {
+      const score =
+        (likely(locale)?.region === want?.region ? 2 : 0) + (locale === defaultLocale ? 1 : 0);
+      if (score > top) [best, top] = [locale, score];
+    }
+    return best;
+  }
+  return undefined;
+}
+
 /** Called when `ready()` cannot load the initial locale; the default locale stays active. */
 export type LoadErrorHandler = (error: unknown, context: { readonly locale: string }) => void;
 
@@ -101,7 +156,7 @@ export function createReady(
     const { locales, defaultLocale } = target;
     return stored !== undefined && locales.includes(stored)
       ? stored
-      : (matchLocale(browserLanguages(), locales, defaultLocale) ?? defaultLocale);
+      : (matchBrowserLocale(browserLanguages(), locales, defaultLocale) ?? defaultLocale);
   };
   const start = async (): Promise<void> => {
     if (!isBrowser()) return;

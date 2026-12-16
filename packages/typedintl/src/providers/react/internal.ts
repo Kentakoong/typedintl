@@ -37,22 +37,37 @@ const renderRichText = (value: unknown): unknown =>
 
 type LooseTranslationFn = ((key: unknown, params: unknown) => unknown) & {
   readonly match: (key: unknown, value: unknown, params: unknown) => unknown;
-  readonly scope: (namespace: string) => unknown;
+  readonly scope: (namespace: string) => object;
 };
 
 /**
  * Wrap a core translation function so rich-text results (segment arrays) render as a
  * `ReactNode`. Every other member (`list`, `map`, ...) is copied through unchanged, and
- * `scope()` returns a wrapped function too. The wrappers take the core functions' fixed
- * arity (rather than `...args`), so a `t()` call allocates no rest array.
+ * `scope()` returns a wrapped function too, one per namespace for the life of the wrapper (as
+ * the core `t.scope()` does), so `t.scope("a")` keeps its identity across renders until `t`
+ * itself changes. The wrappers take the core functions' fixed arity (rather than `...args`), so
+ * a `t()` call allocates no rest array.
  */
 export const toReactTranslationFn = (translate: unknown): ErasedReactTranslationFn => {
   const loose = retypeAtBoundary<LooseTranslationFn>(translate);
+  // Keyed by the core scoped translator (one per namespace, bounded by its own memo), and per
+  // wrapper: `useTranslations` makes a new `t` when its output changes, and its scopes follow.
+  // Created on first use: most translators never scope.
+  let scopes: WeakMap<object, ErasedReactTranslationFn> | undefined;
   return retypeAtBoundary<ErasedReactTranslationFn>(
     Object.assign((key: unknown, params: unknown) => renderRichText(loose(key, params)), loose, {
       match: (key: unknown, value: unknown, params: unknown) =>
         renderRichText(loose.match(key, value, params)),
-      scope: (namespace: string) => toReactTranslationFn(loose.scope(namespace)),
+      scope: (namespace: string) => {
+        const core = loose.scope(namespace);
+        scopes ??= new WeakMap<object, ErasedReactTranslationFn>();
+        let scoped = scopes.get(core);
+        if (scoped === undefined) {
+          scoped = toReactTranslationFn(core);
+          scopes.set(core, scoped);
+        }
+        return scoped;
+      },
     }),
   );
 };
