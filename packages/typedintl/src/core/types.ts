@@ -885,8 +885,25 @@ export type KeyParams<
  * Typed translation function. `TRich` replaces the rich-text part list in the return type when a
  * provider wraps it (React providers use `ReactNode`). The string-key overload is declared first
  * (most calls stop there) and last (a mistyped key reports against the key union).
+ *
+ * Covariant in `TCatalog`: a translator over a wider catalog (an app's, holding a shared package's
+ * catalog at the same paths) is assignable to one over the narrower catalog, and not the reverse.
+ * That holds where the wider catalog is a type parameter too, as in
+ * `<C extends Shared>(t: TranslationFn<C>): TranslationFn<Shared> => t`, and costs one comparison
+ * of the two catalogs instead of one of every overload.
  */
-export interface TranslationFn<TCatalog, TSyntaxId extends string = "simple", TRich = never> {
+export interface TranslationFn<
+  // `out` declares what TypeScript cannot check: its check of the annotation (TS2636) compares
+  // the members with the catalog as a type parameter, where the params and results of a key stay
+  // unresolved conditional types, and overloads compare with their type parameters erased to `any`.
+  // It holds for the catalogs it relates: a subtype of an `as const` catalog has the same message
+  // literal, so the same params, at each of its keys. A block comment, so the declaration files
+  // keep the directive (`pack:smoke` checks them with `skipLibCheck: false`).
+  /** @ts-expect-error TS2636: `out` is not checkable here; see above. */
+  out TCatalog,
+  TSyntaxId extends string = "simple",
+  TRich = never,
+> {
   /**
    * Translate a serializable `msg()` descriptor. `TKey` defaults to `never` so a call this overload
    * cannot infer (a string key) does not compute the params of every message of the catalog.
@@ -1060,10 +1077,6 @@ export interface TranslationFn<TCatalog, TSyntaxId extends string = "simple", TR
    * can still be missing from the active locale. A plain `string` narrows to every key of the
    * translator, whose params are not checked (that would parse every message): narrow by a prefix,
    * or scope the translator, to check them.
-   *
-   * Generic in the key it is given so a translator over a wider catalog stays assignable to one over
-   * a narrower catalog (an app's instance where a shared package's catalog type is expected): a plain
-   * `key is Keys` predicate would be checked covariantly and refuse it.
    *
    * @example
    * ```ts
