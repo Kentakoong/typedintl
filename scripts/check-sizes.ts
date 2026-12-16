@@ -179,7 +179,8 @@ const BUDGETS: readonly SizeBudget[] = [
       "useTranslations",
     ],
     // Includes the per-translator wrapper cache: consumers of one namespace share one `t` (~45 B).
-    maxGzipBytes: 1310,
+    // +~30 B: `<IntlProvider namespaces>` records what `useTranslations` renders, per request.
+    maxGzipBytes: 1345,
   },
   {
     name: "typedintl/providers/react (defineI18n)",
@@ -187,7 +188,8 @@ const BUDGETS: readonly SizeBudget[] = [
     exports: ["defineI18n"],
     // Without `glob()`: its path matching is carried by the glob source, not by `defineI18n`.
     // +~150 B: the review fixes counted at `typedintl (createIntl)`.
-    maxGzipBytes: 6640,
+    // +~30 B: `<IntlProvider namespaces>` records what `useTranslations` renders, per request.
+    maxGzipBytes: 6670,
     forbidInputs: ["dist/testing/"],
   },
   {
@@ -306,7 +308,8 @@ const BUDGETS: readonly SizeBudget[] = [
       },
     ],
     // +~150 B: the review fixes counted at `typedintl (createIntl)`.
-    maxGzipBytes: 4550,
+    // +~30 B: `<IntlProvider namespaces>` records what `useTranslations` renders, per request.
+    maxGzipBytes: 4565,
   },
   {
     // An ICU app that passes the precompiled `icuSyntax` to `createIntl` from the core entry: the

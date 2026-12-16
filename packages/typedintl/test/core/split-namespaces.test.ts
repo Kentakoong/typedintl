@@ -320,6 +320,56 @@ describe("split namespaces: server render state for hydration", () => {
     expect(request.dehydrate()).toEqual({ th: ["common", "pages.home", "pages.auth"] });
   });
 
+  it("a warm preload returns undefined, and each request records only its own", async () => {
+    const { calls, i18n } = splitMapApp();
+    const request = createNamespaceSet(i18n);
+    const cold = request.preload("th", ["common"]);
+    expect(cold).toBeInstanceOf(Promise);
+    await cold;
+    expect(request.preload("th", ["common"])).toBeUndefined();
+    const loaded = calls();
+    // The next request on the warm instance: no promise and no import for what loaded.
+    const next = createNamespaceSet(i18n);
+    expect(next.preload("th", ["common"])).toBeUndefined();
+    await next.preload("th", ["pages.home"]);
+    expect(next.preload("th", ["pages.home", "common"])).toBeUndefined();
+    expect(calls().length).toBeGreaterThan(loaded.length);
+    expect(request.dehydrate()).toEqual({ th: ["common"] });
+    expect(next.dehydrate()).toEqual({ th: ["common", "pages.home"] });
+    expect(createNamespaceSet(i18n).dehydrate()).toEqual({});
+  });
+
+  it("records names that are no module of their own by name", async () => {
+    const { i18n } = splitMapApp();
+    const request = createNamespaceSet(i18n);
+    await request.preload("th", ["pages.home"]);
+    // A path inside a loaded module and a name no module holds (outside the type, as names from
+    // requests can be): nothing to load.
+    const names = ["pages.home.title", "nope"];
+    expect(Reflect.apply(request.preload, undefined, ["th", names])).toBeUndefined();
+    expect(request.dehydrate()).toEqual({ th: ["pages.home", "pages.home.title", "nope"] });
+  });
+
+  it("a bundled default locale needs no load, so its preload returns undefined", async () => {
+    const { modules } = lazyGlob("th");
+    const i18n = defineI18n({
+      locales: ["en", "th"],
+      messages: {
+        pages: {
+          shared: "Pages",
+          home: { title: "Home", hello: "Hi {name}" },
+          auth: { title: "Sign in", login: { submit: "Log in" } },
+        },
+        common: { ok: "OK" },
+      },
+      load: splitNamespaces(modules, { pattern: PATTERN }),
+    });
+    const request = createNamespaceSet(i18n);
+    expect(request.preload("en", ["common", "pages.home"])).toBeUndefined();
+    await request.preload("th", ["common"]);
+    expect(request.dehydrate()).toEqual({ en: ["common", "pages.home"], th: ["common"] });
+  });
+
   it("hydrateNamespaces ignores unknown locales and values that are not namespace lists", async () => {
     const client = splitMapApp();
     await hydrateNamespaces(client.i18n, null);
