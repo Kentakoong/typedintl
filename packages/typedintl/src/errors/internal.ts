@@ -18,14 +18,11 @@ export function invokeTranslate(
  * @returns The prefix, `_`, and 12 random hex or base-36 characters.
  */
 export function generateRef(prefix: string): string {
-  const cryptoApi: unknown = Reflect.get(globalThis, "crypto");
-  const randomUUID: unknown =
-    typeof cryptoApi === "object" && cryptoApi !== null
-      ? Reflect.get(cryptoApi, "randomUUID")
-      : undefined;
-  if (isFn(randomUUID)) {
-    const uuid = randomUUID.call(cryptoApi);
-    if (typeof uuid === "string") return `${prefix}_${uuid.replaceAll("-", "").slice(0, 12)}`;
-  }
-  return `${prefix}_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+  // `randomUUID` exists only in secure contexts (not on plain-http pages) and not in older runtimes.
+  const uuid: unknown = globalThis.crypto?.randomUUID?.();
+  return `${prefix}_${
+    typeof uuid === "string"
+      ? uuid.replaceAll("-", "").slice(0, 12)
+      : Date.now().toString(36) + Math.random().toString(36).slice(2, 6)
+  }`;
 }

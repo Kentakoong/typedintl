@@ -289,24 +289,15 @@ export type MaxDepth = Register extends { readonly maxDepth: infer TDepth extend
   : 8;
 
 /**
- * Placed in key unions where a catalog nests deeper than `MaxDepth`, so the limit shows up in
- * "not assignable" errors instead of keys silently disappearing.
+ * Placed in key unions where a catalog nests deeper than `MaxDepth` (after the path down to it), so
+ * the limit shows up in "not assignable" errors instead of keys silently disappearing.
  */
-type TooDeepPath<P extends string> =
-  `${P}.[typedintl] nesting deeper than ${MaxDepth} levels is not typed`;
+type TooDeep = `[typedintl] nesting deeper than ${MaxDepth} levels is not typed`;
 
 /** Selector node past `MaxDepth`: not a `SelectorLeaf`, so selecting below it fails to type-check. */
 type TooDeepSelector<P extends string> = {
-  readonly [K in `[typedintl] nesting deeper than ${MaxDepth} levels is not typed`]: P;
+  readonly [K in TooDeep]: P;
 };
-
-/**
- * Paths under `Prefix` of a catalog typed with a `string` index signature (an erased or generic
- * catalog such as `CatalogObject`): any dotted string. Recursing into it would only build
- * `${string}.${string}…` templates until `MaxDepth`, which is costly and can exceed the compiler's
- * instantiation limit.
- */
-type WidePaths<Prefix extends string> = Prefix extends "" ? string : `${Prefix}.${string}`;
 
 type JoinKey<Prefix extends string, K extends string | number> = Prefix extends ""
   ? `${K}`
@@ -342,46 +333,86 @@ export type LookupPath<T, P extends string> = P extends ""
       ? LookupPath<LookupSegment<T, Head>, Tail>
       : LookupSegment<T, P>;
 
-/** Dotted paths of every string message in `T`, up to `MaxDepth` segments. */
-export type LeafPaths<T, Prefix extends string = "", Depth extends 1[] = []> = T extends string
-  ? Prefix
-  : T extends readonly unknown[]
+/*
+ * Path unions are built from the leaves up: a level maps its keys to `${K}` or `${K}.${paths below}`,
+ * so no prefix is carried down. A string message is answered in the mapped type itself (no alias
+ * instantiated per message, which halves the cost of typing a large catalog's keys); every other
+ * value goes through a distributive `…Below` helper. `Depth` is the number of segments of the node's
+ * path, and a node at `MaxDepth` yields `${path}.${TooDeep}`. A node typed with a `string` index
+ * signature (an erased or generic catalog such as `CatalogObject`) yields `${path}.${string}`:
+ * recursing into it would only build `${string}.${string}…` templates until `MaxDepth`. A level
+ * is wrapped in a conditional type: a union that is the body of an alias carries the alias's type
+ * arguments (the catalog object), and TypeScript then re-instantiates it, all 25,000 members, on
+ * every `t()` call whose constraint it is (~10x the check time). Levels that hold only strings
+ * contribute nothing to the list, map and scope unions, so those skip mapping them.
+ */
+
+type LeafBelow<V, K extends string | number, Depth extends 1[]> = V extends string
+  ? `${K}`
+  : V extends readonly unknown[]
     ? never
     : Depth["length"] extends MaxDepth
-      ? TooDeepPath<Prefix>
-      : string extends keyof T
-        ? WidePaths<Prefix>
-        : T extends object
-          ? {
-              [K in keyof T & (string | number)]: LeafPaths<
-                T[K],
-                JoinKey<Prefix, K>,
-                [...Depth, 1]
-              >;
-            }[keyof T & (string | number)]
+      ? `${K}.${TooDeep}`
+      : string extends keyof V
+        ? `${K}.${string}`
+        : V extends object
+          ? `${K}.${LeafLevel<V, Depth>}`
           : never;
 
-/** Dotted paths of string arrays (usable with `t.list`). */
-export type ListPaths<
-  T,
-  Prefix extends string = "",
-  Depth extends 1[] = [],
-> = T extends readonly string[]
-  ? Prefix
-  : T extends string | readonly unknown[]
+type LeafLevel<T, Depth extends 1[]> = T extends object
+  ? {
+      [K in keyof T & (string | number)]: T[K] extends string
+        ? `${K}`
+        : LeafBelow<T[K], K, [...Depth, 1]>;
+    }[keyof T & (string | number)]
+  : never;
+
+/** Dotted paths of every string message in `T`, up to `MaxDepth` segments. */
+export type LeafPaths<T> = T extends string
+  ? ""
+  : T extends readonly unknown[]
+    ? never
+    : 0 extends MaxDepth
+      ? `.${TooDeep}`
+      : string extends keyof T
+        ? string
+        : T extends object
+          ? LeafLevel<T, []>
+          : never;
+
+type ListBelow<V, K extends string | number, Depth extends 1[]> = V extends readonly string[]
+  ? `${K}`
+  : V extends string | readonly unknown[]
     ? never
     : Depth["length"] extends MaxDepth
-      ? TooDeepPath<Prefix>
+      ? `${K}.${TooDeep}`
+      : string extends keyof V
+        ? `${K}.${string}`
+        : V extends object
+          ? `${K}.${ListLevel<V, Depth>}`
+          : never;
+
+type ListLevel<T, Depth extends 1[]> = T extends object
+  ? T[keyof T] extends string
+    ? never
+    : {
+        [K in keyof T & (string | number)]: T[K] extends string
+          ? never
+          : ListBelow<T[K], K, [...Depth, 1]>;
+      }[keyof T & (string | number)]
+  : never;
+
+/** Dotted paths of string arrays (usable with `t.list`). */
+export type ListPaths<T> = T extends readonly string[]
+  ? ""
+  : T extends string | readonly unknown[]
+    ? never
+    : 0 extends MaxDepth
+      ? `.${TooDeep}`
       : string extends keyof T
-        ? WidePaths<Prefix>
+        ? string
         : T extends object
-          ? {
-              [K in keyof T & (string | number)]: ListPaths<
-                T[K],
-                JoinKey<Prefix, K>,
-                [...Depth, 1]
-              >;
-            }[keyof T & (string | number)]
+          ? ListLevel<T, []>
           : never;
 
 type IsObjectArray<T> = T extends readonly (infer Elem)[]
@@ -392,70 +423,118 @@ type IsObjectArray<T> = T extends readonly (infer Elem)[]
       : false
   : false;
 
-/** Dotted paths of arrays of message objects (usable with `t.map(key, cb)`). */
-export type ArrayMapPaths<T, Prefix extends string = "", Depth extends 1[] = []> =
-  IsObjectArray<T> extends true
-    ? Prefix
-    : T extends string | readonly unknown[]
+type ArrayMapBelow<V, K extends string | number, Depth extends 1[]> =
+  IsObjectArray<V> extends true
+    ? `${K}`
+    : V extends string | readonly unknown[]
       ? never
       : Depth["length"] extends MaxDepth
-        ? TooDeepPath<Prefix>
-        : string extends keyof T
-          ? WidePaths<Prefix>
-          : T extends object
-            ? {
-                [K in keyof T & (string | number)]: ArrayMapPaths<
-                  T[K],
-                  JoinKey<Prefix, K>,
-                  [...Depth, 1]
-                >;
-              }[keyof T & (string | number)]
+        ? `${K}.${TooDeep}`
+        : string extends keyof V
+          ? `${K}.${string}`
+          : V extends object
+            ? `${K}.${ArrayMapLevel<V, Depth>}`
             : never;
 
+type ArrayMapLevel<T, Depth extends 1[]> = T extends object
+  ? T[keyof T] extends string
+    ? never
+    : {
+        [K in keyof T & (string | number)]: T[K] extends string
+          ? never
+          : ArrayMapBelow<T[K], K, [...Depth, 1]>;
+      }[keyof T & (string | number)]
+  : never;
+
+/** Dotted paths of arrays of message objects (usable with `t.map(key, cb)`). */
+export type ArrayMapPaths<T> =
+  IsObjectArray<T> extends true
+    ? ""
+    : T extends string | readonly unknown[]
+      ? never
+      : 0 extends MaxDepth
+        ? `.${TooDeep}`
+        : string extends keyof T
+          ? string
+          : T extends object
+            ? ArrayMapLevel<T, []>
+            : never;
+
+/** Whether `T` is a non-empty object whose values are all strings. */
 type IsFlatStringMap<T> = T extends readonly unknown[]
   ? false
   : T extends object
     ? [keyof T] extends [never]
       ? false
-      : { [K in keyof T]: T[K] extends string ? true : false }[keyof T] extends true
+      : T[keyof T] extends string
         ? true
         : false
     : false;
 
-/** Dotted paths of flat string maps (usable with `t.map(key)` / `t.match`). */
-export type MapPaths<T, Prefix extends string = "", Depth extends 1[] = []> = T extends
+type MapBelow<V, K extends string | number, Depth extends 1[]> = V extends
   | string
   | readonly string[]
   ? never
   : Depth["length"] extends MaxDepth
-    ? TooDeepPath<Prefix>
-    : string extends keyof T
-      ? WidePaths<Prefix>
-      : T extends object
-        ? | (IsFlatStringMap<T> extends true ? (Prefix extends "" ? never : Prefix) : never)
-          | {
-              [K in keyof T & (string | number)]: MapPaths<T[K], JoinKey<Prefix, K>, [...Depth, 1]>;
-            }[keyof T & (string | number)]
+    ? `${K}.${TooDeep}`
+    : string extends keyof V
+      ? `${K}.${string}`
+      : V extends object
+        ? (IsFlatStringMap<V> extends true ? `${K}` : never) | `${K}.${MapLevel<V, Depth>}`
         : never;
 
-/** Dotted paths of objects (usable with `t.scope`). */
-export type ScopePaths<T, Prefix extends string = "", Depth extends 1[] = []> = T extends
+type MapLevel<T, Depth extends 1[]> = T extends object
+  ? T[keyof T] extends string
+    ? never
+    : {
+        [K in keyof T & (string | number)]: T[K] extends string
+          ? never
+          : MapBelow<T[K], K, [...Depth, 1]>;
+      }[keyof T & (string | number)]
+  : never;
+
+/** Dotted paths of flat string maps (usable with `t.map(key)` / `t.match`). */
+export type MapPaths<T> = T extends string | readonly string[]
+  ? never
+  : 0 extends MaxDepth
+    ? `.${TooDeep}`
+    : string extends keyof T
+      ? string
+      : T extends object
+        ? MapLevel<T, []>
+        : never;
+
+type ScopeBelow<V, K extends string | number, Depth extends 1[]> = V extends
   | string
   | readonly string[]
   ? never
   : Depth["length"] extends MaxDepth
-    ? TooDeepPath<Prefix>
+    ? `${K}.${TooDeep}`
+    : string extends keyof V
+      ? `${K}` | `${K}.${string}`
+      : V extends object
+        ? `${K}` | `${K}.${ScopeLevel<V, Depth>}`
+        : never;
+
+type ScopeLevel<T, Depth extends 1[]> = T extends object
+  ? T[keyof T] extends string
+    ? never
+    : {
+        [K in keyof T & (string | number)]: T[K] extends string
+          ? never
+          : ScopeBelow<T[K], K, [...Depth, 1]>;
+      }[keyof T & (string | number)]
+  : never;
+
+/** Dotted paths of objects (usable with `t.scope`). */
+export type ScopePaths<T> = T extends string | readonly string[]
+  ? never
+  : 0 extends MaxDepth
+    ? `.${TooDeep}`
     : string extends keyof T
-      ? (Prefix extends "" ? never : Prefix) | WidePaths<Prefix>
+      ? string
       : T extends object
-        ? | (Prefix extends "" ? never : Prefix)
-          | {
-              [K in keyof T & (string | number)]: ScopePaths<
-                T[K],
-                JoinKey<Prefix, K>,
-                [...Depth, 1]
-              >;
-            }[keyof T & (string | number)]
+        ? ScopeLevel<T, []>
         : never;
 
 /** JSON-serializable reference to a message plus its params (see `msg`). */
@@ -738,10 +817,14 @@ type ExtraKeys<TCatalog, TSyntaxId extends string> = TSyntaxId extends keyof Syn
   : // oxlint-disable-next-line typescript/no-generated-empty-object-type -- Unknown syntaxes contribute no virtual keys.
     Record<never, never>;
 
-/** Translatable string keys: catalog leaves plus syntax-specific virtual keys. */
-export type KeyPaths<TCatalog, TSyntaxId extends string = "simple"> =
-  | LeafPaths<TCatalog>
-  | (keyof ExtraKeys<TCatalog, TSyntaxId> & string);
+/**
+ * Translatable string keys: catalog leaves plus syntax-specific virtual keys. Behind an always-true
+ * conditional so the union is not an alias body carrying the catalog as a type argument (see
+ * `LeafLevel`): `t.has` and every call re-instantiated all of its members.
+ */
+export type KeyPaths<TCatalog, TSyntaxId extends string = "simple"> = [TCatalog] extends [unknown]
+  ? LeafPaths<TCatalog> | (keyof ExtraKeys<TCatalog, TSyntaxId> & string)
+  : never;
 
 /** Params of the string-key `t()` overload over every key of a translator: any, or none. */
 type EveryKeyParams = { readonly [key: string]: unknown };

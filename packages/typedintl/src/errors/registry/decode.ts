@@ -26,8 +26,25 @@ export interface DecodedParams {
   readonly unknownEnums: readonly UnknownEnum[];
 }
 
+/** The declared values of each enum of a registry, as sets (see {@link enumSets}). */
+export type EnumSets = Map<string, ReadonlySet<string>>;
+
+/**
+ * The declared values of each enum, built once per registry by `createProblems`.
+ *
+ * @param registry - Registry providing enums.
+ * @returns A set of values per enum name.
+ */
+export const enumSets = (registry: RegistryLike): EnumSets =>
+  new Map(Object.entries(registry.enums).map(([name, values]) => [name, new Set(values)]));
+
 interface DecodeEnv {
-  readonly enums: RegistryLike["enums"];
+  /**
+   * The registry's enums (decoding, client side: a value outside them is kept and reported, so a
+   * newer server's values still render), or their {@link enumSets} (encoding, server side: such a
+   * value is invalid, as the generated Go and Python runtimes treat it).
+   */
+  readonly enums: RegistryLike["enums"] | EnumSets;
   readonly unknownEnums: UnknownEnum[];
 }
 
@@ -47,7 +64,9 @@ type Checked = unknown;
 function decodeEnum(def: ParamDef, value: unknown, name: string, env: DecodeEnv): Checked {
   if (typeof value !== "string") return INVALID;
   const enumName = def.enum ?? "";
-  const values = Object.hasOwn(env.enums, enumName) ? env.enums[enumName] : undefined;
+  const { enums } = env;
+  if (enums instanceof Map) return enums.get(enumName)?.has(value) === true ? value : INVALID;
+  const values = Object.hasOwn(enums, enumName) ? enums[enumName] : undefined;
   if (values?.includes(value) !== true)
     env.unknownEnums.push({ param: name, enum: enumName, value });
   return value;
@@ -140,15 +159,19 @@ export const isOptionalParam = (def: ParamDef): boolean => def.optional === true
  * drop unknown extras, and collect invalid names (missing required or ill-typed) and unknown enum
  * values.
  *
- * @param registry - Registry providing enums.
  * @param def - Code definition.
  * @param raw - Untrusted params object from the wire.
+ * @param enums - The registry's enums, or their {@link enumSets} to refuse values outside them.
  * @returns Decoded params plus diagnostics.
  */
-export function decodeParams(registry: RegistryLike, def: CodeDef, raw: unknown): DecodedParams {
+export function decodeParams(
+  def: CodeDef,
+  raw: unknown,
+  enums: RegistryLike["enums"] | EnumSets,
+): DecodedParams {
   const params: Record<string, unknown> = {};
   const invalid: string[] = [];
-  const env: DecodeEnv = { enums: registry.enums, unknownEnums: [] };
+  const env: DecodeEnv = { enums, unknownEnums: [] };
   const source = isObj(raw) ? raw : {};
   for (const [name, paramDef] of Object.entries(def.params ?? {})) {
     if (!isSafeKey(name)) continue;
@@ -185,9 +208,6 @@ function toWire(def: ParamDef, value: unknown): unknown {
   return value;
 }
 
-/** Encoding accepts any enum value: the registry's enums only matter to the client. */
-const ENCODE_REGISTRY: RegistryLike = { codes: {}, enums: {} };
-
 /**
  * Declared params in JSON-native form (`Date` to RFC 3339, declared object fields only), not yet
  * checked against their declared types: what `validateParams` checks.
@@ -209,17 +229,20 @@ export function wireParams(
  * fields of objects, list items and `money` values), so an object passed as is
  * (`problem(code, user)`) never ships its other properties; `Date` values of `datetime` params
  * become RFC 3339 UTC strings (without milliseconds when they are zero). A value that still does
- * not match its declared type is dropped, even when `validateParams` is off.
+ * not match its declared type (an enum value the registry does not declare included) is dropped,
+ * even when `validateParams` is off.
  *
  * @param def - Code definition.
  * @param params - Params given to `problem()`.
+ * @param declared - Declared values of each enum ({@link enumSets}).
  * @returns JSON-native params.
  */
 export function encodeParams(
   def: CodeDef,
   params: Readonly<Record<string, unknown>> | undefined,
+  declared: EnumSets,
 ): Record<string, unknown> {
-  return decodeParams(ENCODE_REGISTRY, def, wireParams(def, params)).params;
+  return decodeParams(def, wireParams(def, params), declared).params;
 }
 
 function collectUndeclared(

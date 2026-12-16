@@ -27,7 +27,7 @@ import type {
 import { invokeTranslate } from "./internal.js";
 import type { CatalogHasErrorMessages } from "./messages.js";
 import { ProblemError } from "./problem-error.js";
-import { formatArgs, TRANSPORT_CODES, type CodeDef, type ErrorRegistry } from "./registry/index.js";
+import { formatArgs, isTransportCode, type CodeDef, type ErrorRegistry } from "./registry/index.js";
 import { isMarkedDecoded } from "./trust.js";
 import { guarded } from "./utils.js";
 
@@ -112,7 +112,7 @@ function messageRef(env: Env, problem: Renderable): KeyRef | undefined {
       // An unknown enum value without an `_other` label falls through to the title or generic copy.
       const params = args(env, def, problem.params);
       if (params !== undefined) return { key, params };
-    } else if (!Object.hasOwn(TRANSPORT_CODES, code)) {
+    } else if (!isTransportCode(code)) {
       env.report({ kind: "missing-message", code, key });
     }
   }

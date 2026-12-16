@@ -7,8 +7,15 @@ import {
   type ServerProblem,
   type WireFieldError,
 } from "./problem-error.js";
-import { decodeParams, encodeParams, undeclaredParams, wireParams } from "./registry/decode.js";
-import { INTERNAL_UNEXPECTED, TRANSPORT_CODES } from "./registry/transport.js";
+import {
+  decodeParams,
+  encodeParams,
+  enumSets,
+  undeclaredParams,
+  wireParams,
+  type EnumSets,
+} from "./registry/decode.js";
+import { INTERNAL_UNEXPECTED, UNEXPECTED_TITLE } from "./registry/transport.js";
 import type {
   CodeDef,
   CodeOf,
@@ -186,7 +193,8 @@ export interface CreateProblemsOptions<TRegistry extends ErrorRegistry> {
   readonly contractHeader?: boolean | undefined;
   /**
    * Validate params against their declared types in `toBody`; a mismatch (a negative `bytes`, a
-   * fractional `amountMinor`, `NaN`, a `bigint`) becomes `internal.unexpected`. @default true
+   * fractional `amountMinor`, `NaN`, a `bigint`, an enum value the registry does not declare)
+   * becomes `internal.unexpected`. When off, such a value is dropped from the body. @default true
    */
   readonly validateParams?: boolean | undefined;
 }
@@ -298,6 +306,8 @@ function isSchemaIssue(value: unknown): value is SchemaIssueLike {
 
 interface Env {
   readonly registry: ErrorRegistry;
+  /** Declared values of each enum: a param value outside them is invalid. */
+  readonly enums: EnumSets;
   readonly options: CreateProblemsOptions<ErrorRegistry>;
   readonly typeBase: string;
   readonly validate: boolean;
@@ -328,7 +338,7 @@ function findInvalidParams(env: Env, problem: ServerProblem): string | undefined
   for (const entry of entriesOf(problem)) {
     const def = codeDef(env, entry.code);
     if (!def) return `unknown code ${entry.code}`;
-    const { invalid } = decodeParams(env.registry, def, wireParams(def, entry.params));
+    const { invalid } = decodeParams(def, wireParams(def, entry.params), env.enums);
     if (invalid.length > 0) return `${entry.code}: ${invalid.join(", ")}`;
   }
   return undefined;
@@ -348,7 +358,7 @@ function reportUndeclared(env: Env, problem: ServerProblem, requestId: string | 
 
 function wireFields(env: Env, fields: readonly ServerFieldProblem[]): WireFieldError[] {
   return fields.map((field) => {
-    const params = encodeParams(codeDef(env, field.code) ?? {}, field.params);
+    const params = encodeParams(codeDef(env, field.code) ?? {}, field.params, env.enums);
     return Object.keys(params).length > 0
       ? { field: field.field, code: field.code, params }
       : { field: field.field, code: field.code };
@@ -429,7 +439,7 @@ function buildDocument(
 ): ProblemDocument {
   const { problem, def, requestId } = resolved;
   const status = def.status ?? SERVER_ERROR;
-  const params = encodeParams(def, problem.params);
+  const params = encodeParams(def, problem.params, env.enums);
   const safeDetail = def.safeDetails === true && status < SERVER_ERROR ? problem.detail : undefined;
   const detail = textOf(localized?.detail) ?? textOf(safeDetail);
   const retryAfter = retryAfterOf(problem.retryAfter);
@@ -457,7 +467,7 @@ function localizeProblem(
   const { localize } = env.options;
   if (localize === undefined) return {};
   if (typeof localize === "function") {
-    const params = encodeParams(resolved.def, resolved.problem.params);
+    const params = encodeParams(resolved.def, resolved.problem.params, env.enums);
     const text = localize(resolved.problem.code, params, locale);
     return { text, language: text === undefined ? undefined : locale };
   }
@@ -519,7 +529,7 @@ function renderFallback(env: Env, cause: unknown): Rendered {
   notify(env, cause, requestId);
   const body: ProblemDocument = {
     type: `${env.typeBase}${INTERNAL_UNEXPECTED}`,
-    title: TRANSPORT_CODES[INTERNAL_UNEXPECTED].title,
+    title: UNEXPECTED_TITLE,
     status: SERVER_ERROR,
     instance: instanceUri(env, requestId),
     code: INTERNAL_UNEXPECTED,
@@ -597,6 +607,7 @@ export function createProblems<TRegistry extends ErrorRegistry>(
 ): Problems<TRegistry> {
   const env: Env = {
     registry,
+    enums: enumSets(registry),
     options,
     typeBase: options.typeBase ?? registry.typeBase ?? "urn:typedintl:",
     validate: options.validateParams ?? true,

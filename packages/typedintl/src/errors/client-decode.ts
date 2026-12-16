@@ -103,7 +103,7 @@ export function decodeCode(
     env.report({ kind: "unknown-code", code, ...fieldInfo });
     return { kind: "unknown", params: copyParams(raw), invalid: [] };
   }
-  const decoded = decodeParams(env.registry, def, raw);
+  const decoded = decodeParams(def, raw, env.registry.enums);
   for (const entry of decoded.unknownEnums) {
     env.report({ kind: "unknown-enum-value", code, ...entry });
   }
