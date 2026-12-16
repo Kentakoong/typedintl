@@ -176,6 +176,12 @@ function use(promise: PromiseLike<unknown>): unknown {
   return candidate(promise);
 }
 
+/**
+ * Same well-known symbol as `split/index.ts`: `intl[ENSURE_NAMESPACE](namespace)` returns a promise
+ * while a split namespace (`@typedintl/core/split`) holding `namespace` still has to load.
+ */
+const ENSURE_NAMESPACE = Symbol.for("typedintl.ensure");
+
 const toDate = (value: Date | number | undefined): Date =>
   value instanceof Date ? value : new Date(value ?? Date.now());
 
@@ -249,6 +255,10 @@ export function IntlProvider<
  * The returned function keeps its identity across unrelated re-renders and changes only
  * when its output can change (locale switch, namespace loaded), so it is safe in
  * dependency arrays and as a prop to memoized children.
+ *
+ * With split namespaces (`@typedintl/core/split`), a namespace that has not loaded for the
+ * rendered locale suspends the component until it has (requires React 19): preload it in the
+ * route (`i18n.preload(locale, { namespaces })`) to skip the wait.
  *
  * Pass a namespace to scope keys, and/or a promise (e.g. from `intl.loadNamespace()`) to
  * suspend until it settles (requires React 19 `use`).
@@ -325,23 +335,21 @@ export function useTranslations(
   const { intl } = useIntlContext();
   // Bumps on every change visible to t(): locale switch or namespace loaded.
   const snapshot = useSyncExternalStore(intl.subscribe, intl.getSnapshot, intl.getSnapshot);
-  if (isThenable(pending)) use(pending);
-  let namespace: string | undefined;
-  if (isThenable(namespaceOrPromise)) {
-    const resolved = use(namespaceOrPromise);
-    if (typeof resolved === "string") namespace = resolved;
-  } else {
-    namespace = namespaceOrPromise;
-  }
+  const scope: unknown = isThenable(namespaceOrPromise)
+    ? use(namespaceOrPromise)
+    : namespaceOrPromise;
+  // `""`: no namespace.
+  const namespace = typeof scope === "string" ? scope : "";
+  // Wait for `pending`, else (split namespaces) for the namespace when it has not loaded: it loads
+  // now if no route preloaded it.
+  const ensure: unknown = namespace && Reflect.get(intl, ENSURE_NAMESPACE);
+  const loading: unknown = pending ?? (isFn(ensure) ? ensure(namespace) : 0);
+  if (isThenable(loading)) use(loading);
   // `snapshot` is a deliberate extra dependency: `intl.t` itself is stable, but its output
   // changes on locale switch / namespace load, so a new identity is what lets memoized
   // children (and effects depending on `t`) update. Otherwise the identity stays stable.
   return useMemo(
-    () =>
-      sharedReactT(
-        namespace !== undefined && namespace.length > 0 ? intl.t.scope(namespace) : intl.t,
-        snapshot,
-      ),
+    () => sharedReactT(namespace ? intl.t.scope(namespace) : intl.t, snapshot),
     [intl, namespace, snapshot],
   );
 }

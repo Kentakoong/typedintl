@@ -18,6 +18,7 @@ const packageEntries: Record<string, string> = {
   "/providers/react": "providers/react/index.ts",
   "/providers/next": "providers/next/client.ts",
   "/providers/tanstack-start": "providers/tanstack-start/index.ts",
+  "/split": "split/index.ts",
   "/next": "next/index.ts",
   "/errors": "errors/index.ts",
   "/forms": "forms/index.ts",

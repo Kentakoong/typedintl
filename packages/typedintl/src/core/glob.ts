@@ -1,6 +1,7 @@
 import { isFn, isObj, isSafeKey, mergeObj, own } from "@typedintl/shared";
 import type { CatalogMount, GlobSource } from "./define-types.js";
-import type { CatalogLoader } from "./types.js";
+import { trustedCatalogs } from "./trust.js";
+import type { CatalogLoader, CreateIntlOptions, IntlInstance, SyntaxAdapter } from "./types.js";
 
 /**
  * A catalog path pattern: `{locale}/{namespace}` (locale first, one namespace segment) or
@@ -193,27 +194,35 @@ export function parseGlob(
   return entries;
 }
 
-/** Plain-object copy of a catalog module (module namespace objects are not plain). */
+/**
+ * The catalog of a module: its export named like the namespace, else its default export (both by
+ * reference, so a build-verified `trustedCatalog` keeps its mark; nothing mutates them), else a
+ * plain-object copy of the module itself (module namespace objects are not plain).
+ */
 export function toCatalog(raw: unknown, namespace = ""): Record<string, unknown> {
   if (!isObj(raw)) return {};
   const named = namespace.length > 0 ? own(raw, namespace) : undefined;
-  if (isObj(named)) return { ...named };
+  if (isObj(named)) return named;
   const fallback = own(raw, "default");
-  return isObj(fallback) ? { ...fallback } : { ...raw };
+  return isObj(fallback) ? fallback : { ...raw };
 }
 
-const resolveEntry = (entry: GlobEntry): Promise<unknown> =>
+export const resolveEntry = (entry: GlobEntry): Promise<unknown> =>
   Promise.resolve(isFn(entry.value) ? entry.value() : entry.value);
 
 /**
  * Merge whole-locale and namespace modules into one catalog; dotted namespaces nest. Each module
- * is put at its path, copying only the objects on the way, so modules are never mutated.
+ * is put at its path, copying only the objects on the way, so modules are never mutated. When
+ * every module is build-verified (`trustedCatalog`), they are mounted by reference and the result
+ * (built under safe path segments only) is marked too, so loading it skips the key scan; one
+ * unverified module keeps the scan for the whole result.
  */
-function mergeEntries(
+export function mergeEntries(
   entries: readonly GlobEntry[],
   modules: readonly unknown[],
 ): Record<string, unknown> {
   const catalog: Record<string, unknown> = {};
+  let trusted = true;
   for (const [index, { namespace }] of entries.entries()) {
     const path = namespace.length > 0 ? namespace.split(".") : [];
     if (!path.every((segment) => isSafeKey(segment))) continue;
@@ -224,12 +233,14 @@ function mergeEntries(
       node = node[segment] = isObj(child) ? { ...child } : {};
     }
     const value = toCatalog(modules[index], leaf);
+    trusted &&= trustedCatalogs.has(value);
     if (leaf === undefined) Object.assign(node, value);
     else {
       const existing = own(node, leaf);
       node[leaf] = isObj(existing) ? mergeObj(existing, value) : value;
     }
   }
+  if (trusted && entries.length > 0) trustedCatalogs.add(catalog);
   return catalog;
 }
 
@@ -271,7 +282,18 @@ export interface ResolvedSource {
   /** Every locale the source provides. */
   readonly locales: readonly string[];
   readonly load: CatalogLoader | undefined;
+  /** Builds the instance in place of `createIntl` (split namespaces add their hooks). */
+  readonly create?:
+    | ((options: ErasedIntlOptions, syntax: SyntaxAdapter) => IntlInstance<object, string, string>)
+    | undefined;
 }
+
+/** `createIntl` options with their generics erased. */
+export type ErasedIntlOptions = CreateIntlOptions<
+  Record<string, object | undefined>,
+  string,
+  SyntaxAdapter
+>;
 
 const isGlobSource = (source: unknown): source is GlobSource =>
   isObj(source) && source["kind"] === "typedintl/glob" && isFn(source["resolve"]);
@@ -355,7 +377,7 @@ export function resolveGlob(source: GlobSource, setup: SourceSetup): ResolvedSou
     }
     const entry = byNamespace.get(`${locale}\0${namespace}`);
     return entry === undefined
-      ? {}
+      ? undefined
       : toCatalog(await resolveEntry(entry), namespace.slice(namespace.lastIndexOf(".") + 1));
   };
   return { catalogs, locales, load };

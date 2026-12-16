@@ -1,9 +1,10 @@
 import React, { Suspense, createElement } from "react";
 import { renderToReadableStream, renderToString } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
-import { createIntl, msg, type MessageDescriptor } from "../../src/core/index.js";
+import { createIntl, lazyMessages, msg, type MessageDescriptor } from "../../src/core/index.js";
 import {
   createReactIntl,
+  defineI18n,
   IntlProvider,
   T,
   useLocale,
@@ -11,6 +12,7 @@ import {
   useOnLocaleChange,
   useTranslations,
 } from "../../src/providers/react/index.js";
+import { createNamespaceSet, hydrateNamespaces, splitNamespaces } from "../../src/split/index.js";
 
 function detachFromParent(node: MockNode): void {
   const parent = node.parentNode;
@@ -896,6 +898,249 @@ describe("stable identities across renders", () => {
     expect(seen).toHaveLength(2);
     expect(seen[1]).toBe(seen[0]);
     expect(dom.container.textContent).toBe("1970-01-01T00:00:00.000Z");
+    React.act(() => {
+      root.unmount();
+    });
+  });
+});
+
+describe("split namespaces in React", () => {
+  type Pages = {
+    readonly home: { readonly title: string };
+    readonly about: { readonly title: string };
+  };
+  const files: Readonly<Record<string, Record<string, string>>> = {
+    "./locales/home/en.ts": { title: "Home" },
+    "./locales/home/th.ts": { title: "หน้าแรก" },
+    "./locales/about/en.ts": { title: "About" },
+    "./locales/about/th.ts": { title: "เกี่ยวกับ" },
+  };
+
+  /** A split app over a lazy glob of `files`; `fail` rejects the matching imports. */
+  function splitApp(fail?: string) {
+    const calls: string[] = [];
+    const modules: Record<string, () => Promise<unknown>> = {};
+    for (const [path, catalog] of Object.entries(files)) {
+      modules[path] = () => {
+        calls.push(path);
+        return fail !== undefined && path.includes(fail)
+          ? Promise.reject(new Error(`offline: ${path}`))
+          : Promise.resolve({ default: catalog });
+      };
+    }
+    const i18n = defineI18n({
+      locales: ["en", "th"],
+      messages: lazyMessages<Pages>(),
+      load: splitNamespaces(modules, { pattern: "locales/{namespace}/{locale}.ts" }),
+    });
+    function Title({ ns }: { readonly ns: "home" | "about" }): React.ReactNode {
+      const t = i18n.useTranslations(ns);
+      return createElement("p", null, t("title"));
+    }
+    return { calls, i18n, Title };
+  }
+
+  class Boundary extends React.Component<
+    { readonly children?: React.ReactNode },
+    { readonly error: string | undefined }
+  > {
+    override state: { readonly error: string | undefined } = { error: undefined };
+    static getDerivedStateFromError(error: unknown): { readonly error: string } {
+      return { error: error instanceof Error ? error.message : "error" };
+    }
+    override render(): React.ReactNode {
+      return this.state.error ?? this.props.children;
+    }
+  }
+
+  let dom: ReturnType<typeof installMockDom>;
+  let errorSpy: MockInstance;
+  let warnSpy: MockInstance;
+  beforeEach(() => {
+    dom = installMockDom();
+    errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+  });
+  afterEach(() => {
+    errorSpy.mockRestore();
+    warnSpy.mockRestore();
+    dom.cleanup();
+  });
+
+  it("a server render loads a namespace no route preloaded instead of rendering its keys", async () => {
+    const { calls, i18n, Title } = splitApp();
+    const stream = await renderToReadableStream(
+      createElement(i18n.IntlProvider, { locale: "th" }, createElement(Title, { ns: "home" })),
+    );
+    await stream.allReady;
+    const html = await new Response(stream).text();
+    expect(html).toContain("<p>หน้าแรก</p>");
+    expect(html).not.toContain("title");
+    expect(calls.toSorted()).toEqual(["./locales/home/en.ts", "./locales/home/th.ts"]);
+    expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('Namespace "home" (th)'));
+  });
+
+  it("hydrates the namespaces the server preloaded without a mismatch or another load", async () => {
+    const { hydrateRoot } = await import("react-dom/client");
+    const server = splitApp();
+    const request = createNamespaceSet(server.i18n);
+    await request.preload("th", ["home"]);
+    const tree = (app: ReturnType<typeof splitApp>) =>
+      createElement(
+        app.i18n.IntlProvider,
+        { locale: "th" },
+        createElement(app.Title, { ns: "home" }),
+      );
+    expect(renderToString(tree(server))).toBe("<p>หน้าแรก</p>");
+    const state: unknown = JSON.parse(JSON.stringify(request.dehydrate()));
+
+    const client = splitApp();
+    await hydrateNamespaces(client.i18n, state);
+    const loaded = [...client.calls];
+    expect(loaded.toSorted()).toEqual(["./locales/home/en.ts", "./locales/home/th.ts"]);
+    const p = new MockElement("p");
+    p.append(new MockText("หน้าแรก"));
+    dom.container.append(p);
+    const recoverable: unknown[] = [];
+    let root: ReturnType<typeof hydrateRoot> | undefined;
+    await React.act(async () => {
+      root = hydrateRoot(asRootContainer(dom.container), tree(client), {
+        onRecoverableError: (error) => {
+          recoverable.push(error);
+        },
+      });
+      await Promise.resolve();
+    });
+    expect(dom.container.toHTML()).toContain("<p>หน้าแรก</p>");
+    expect(recoverable).toEqual([]);
+    expect(client.calls).toEqual(loaded);
+    // The server renderer of the previous test shares the context object: React warns about the
+    // two renderers, which says nothing about hydration.
+    expect(errorSpy.mock.calls.flat().join("\n")).not.toMatch(/hydrat|match/iu);
+    React.act(() => {
+      root?.unmount();
+    });
+  });
+
+  it("suspends a browser render until the namespace loads", async () => {
+    const { createRoot } = await import("react-dom/client");
+    const { i18n, Title } = splitApp();
+    await i18n.preload("en", { namespaces: ["home"] });
+    const root = createRoot(asRootContainer(dom.container));
+    await React.act(async () => {
+      root.render(
+        createElement(
+          i18n.IntlProvider,
+          null,
+          createElement(Title, { ns: "home" }),
+          createElement(
+            Suspense,
+            { fallback: createElement("span", null, "…") },
+            createElement(Title, { ns: "about" }),
+          ),
+        ),
+      );
+      await Promise.resolve();
+    });
+    expect(dom.container.toHTML()).toContain("<p>Home</p>");
+    await React.act(async () => {
+      await i18n.intl.loadNamespace("about");
+    });
+    expect(dom.container.toHTML()).toContain("<p>About</p>");
+    expect(dom.container.textContent).not.toContain("title");
+    React.act(() => {
+      root.unmount();
+    });
+  });
+
+  it("renders a preloaded namespace below an ancestor module on the first server render", async () => {
+    type Nested = {
+      readonly pages: { readonly shared: string; readonly home: { readonly title: string } };
+    };
+    const modules: Record<string, () => Promise<unknown>> = {
+      "./locales/pages/en.ts": () => Promise.resolve({ default: { shared: "Pages" } }),
+      "./locales/pages/home/en.ts": () => Promise.resolve({ default: { title: "Home" } }),
+    };
+    const i18n = defineI18n({
+      locales: ["en"],
+      messages: lazyMessages<Nested>(),
+      load: splitNamespaces(modules, { pattern: "locales/{namespace}/{locale}.ts" }),
+    });
+    function Home(): React.ReactNode {
+      const t = i18n.useTranslations("pages.home");
+      return createElement("p", null, t("title"));
+    }
+    await createNamespaceSet(i18n).preload("en", ["pages.home"]);
+    const html = renderToString(
+      createElement(
+        i18n.IntlProvider,
+        { locale: "en" },
+        createElement(
+          Suspense,
+          { fallback: createElement("i", null, "fallback") },
+          createElement(Home),
+        ),
+      ),
+    );
+    expect(html).toBe("<!--$--><p>Home</p><!--/$-->");
+  });
+
+  it("a locale switch keeps mounted consumers rendered instead of suspending them", async () => {
+    const { createRoot } = await import("react-dom/client");
+    const { calls, i18n, Title } = splitApp();
+    await i18n.preload("en", { namespaces: ["about"] });
+    const root = createRoot(asRootContainer(dom.container));
+    await React.act(async () => {
+      root.render(
+        createElement(
+          i18n.IntlProvider,
+          null,
+          createElement(
+            Suspense,
+            { fallback: createElement("i", null, "fallback") },
+            createElement(Title, { ns: "about" }),
+          ),
+        ),
+      );
+      await Promise.resolve();
+    });
+    expect(dom.container.toHTML()).toContain("<p>About</p>");
+    await React.act(async () => {
+      await i18n.intl.setLocale("th");
+    });
+    expect(dom.container.toHTML()).toContain("<p>เกี่ยวกับ</p>");
+    expect(dom.container.toHTML()).not.toContain("fallback");
+    expect(calls).toContain("./locales/about/th.ts");
+    React.act(() => {
+      root.unmount();
+    });
+  });
+
+  it("a namespace that fails to load reaches the error boundary", async () => {
+    const { createRoot } = await import("react-dom/client");
+    const { i18n, Title } = splitApp("about/en");
+    const root = createRoot(asRootContainer(dom.container));
+    await React.act(async () => {
+      root.render(
+        createElement(
+          i18n.IntlProvider,
+          null,
+          createElement(
+            Boundary,
+            null,
+            createElement(
+              Suspense,
+              { fallback: createElement("span", null, "…") },
+              createElement(Title, { ns: "about" }),
+            ),
+          ),
+        ),
+      );
+      await new Promise((resolve) => {
+        setTimeout(resolve, 0);
+      });
+    });
+    expect(dom.container.textContent).toBe("offline: ./locales/about/en.ts");
     React.act(() => {
       root.unmount();
     });

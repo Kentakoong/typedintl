@@ -104,6 +104,11 @@
         "default": "./dist/providers/next/client.js"
       }
     },
+    "./split": {
+      "types": "./dist/split/index.d.ts",
+      "import": "./dist/split/index.js",
+      "default": "./dist/split/index.js"
+    },
     "./providers/tanstack-start": {
       "types": "./dist/providers/tanstack-start/index.d.ts",
       "import": "./dist/providers/tanstack-start/index.js",
