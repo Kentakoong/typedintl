@@ -119,7 +119,8 @@ describe("forms hardening", () => {
       if (process.env["TYPEDINTL_SCALE_LOG"] !== undefined) {
         process.stdout.write(`[types] one tiError call: ${added} instantiations\n`);
       }
-      expect(added).toBeLessThan(40_000);
+      // ~16k (TS 7.0); ~34k before catalog key unions were built from the leaves up.
+      expect(added).toBeLessThan(25_000);
     },
   );
 });

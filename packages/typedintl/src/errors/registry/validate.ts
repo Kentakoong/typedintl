@@ -1,5 +1,5 @@
 import { isObj } from "@typedintl/shared";
-import { TRANSPORT_CODES } from "./transport.js";
+import { isTransportCode } from "./transport.js";
 
 /** One problem found by {@link validateRegistry}. */
 export interface RegistryIssue {
@@ -399,7 +399,7 @@ function checkCodeDef(code: string, def: unknown, ctx: CodeContext): void {
   checkParams(`${path}.params`, def["params"], ctx);
   checkDeprecated(code, def, ctx);
   const params = def["params"];
-  if (Object.hasOwn(TRANSPORT_CODES, code) && isObj(params) && Object.keys(params).length > 0) {
+  if (isTransportCode(code) && isObj(params) && Object.keys(params).length > 0) {
     ctx.report(`${path}.params`, "transport codes cannot declare params");
   }
 }

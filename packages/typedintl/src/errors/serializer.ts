@@ -1,7 +1,7 @@
 import { isObj } from "@typedintl/shared";
 import type { Problem } from "./client-types.js";
 import { ProblemError } from "./problem-error.js";
-import { INTERNAL_UNEXPECTED, TRANSPORT_CODES } from "./registry/transport.js";
+import { INTERNAL_UNEXPECTED, UNEXPECTED_TITLE } from "./registry/transport.js";
 import { decodedRegistryOf, isMarkedDecoded, wireFormOf } from "./trust.js";
 
 /** Serialized form of a `ProblemError`: a wire problem document. */
@@ -16,7 +16,7 @@ const DEFAULT_TYPE_BASE = "urn:typedintl:";
 /** What a `ProblemError` nobody can vouch for serializes to. */
 const UNEXPECTED = {
   type: DEFAULT_TYPE_BASE + INTERNAL_UNEXPECTED,
-  title: TRANSPORT_CODES[INTERNAL_UNEXPECTED].title,
+  title: UNEXPECTED_TITLE,
   status: SERVER_ERROR,
   code: INTERNAL_UNEXPECTED,
   retryable: false,

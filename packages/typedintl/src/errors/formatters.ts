@@ -10,19 +10,17 @@ const SECONDS_PER_HOUR = 3600;
 
 /** Parses a `Date`, epoch or string; `plain` anchors `YYYY-MM-DD` at UTC midnight to avoid time zone shifts. */
 const toDate = (value: unknown, plain?: boolean): Date | undefined => {
-  if (value instanceof Date) return Number.isNaN(value.getTime()) ? undefined : value;
-  if (typeof value === "number") {
-    const date = new Date(value);
-    return Number.isNaN(date.getTime()) ? undefined : date;
+  let date: Date | undefined;
+  if (value instanceof Date) date = value;
+  else if (typeof value === "number") date = new Date(value);
+  else if (typeof value === "string") {
+    date = new Date(plain === true && PLAIN_DATE_RE.test(value) ? `${value}T00:00:00Z` : value);
   }
-  if (typeof value === "string") {
-    const date = new Date(
-      plain === true && PLAIN_DATE_RE.test(value) ? `${value}T00:00:00Z` : value,
-    );
-    return Number.isNaN(date.getTime()) ? undefined : date;
-  }
-  return undefined;
+  return date && !Number.isNaN(date.getTime()) ? date : undefined;
 };
+
+/** Date options shared by `plainDate` and `formatDateTime`: Gregorian, Latin digits. */
+const DATE_OPTIONS = { dateStyle: "medium", calendar: "gregory", numberingSystem: "latn" } as const;
 
 /**
  * Param formatter: byte count to a short size, e.g. `1536` (or `"1536"`) becomes "1.5 kB".
@@ -88,12 +86,7 @@ export const money: ParamFormatterFn = (value, locale, params) => {
 export const plainDate: ParamFormatterFn = (value, locale) => {
   const date = toDate(value, true);
   return date
-    ? new Intl.DateTimeFormat(locale, {
-        dateStyle: "medium",
-        timeZone: "UTC",
-        calendar: "gregory",
-        numberingSystem: "latn",
-      }).format(date)
+    ? new Intl.DateTimeFormat(locale, { ...DATE_OPTIONS, timeZone: "UTC" }).format(date)
     : value;
 };
 
@@ -106,10 +99,8 @@ export function formatDateTime(value: unknown, locale: string, timeZone?: string
   if (!date) return value;
   try {
     return new Intl.DateTimeFormat(locale, {
-      dateStyle: "medium",
+      ...DATE_OPTIONS,
       timeStyle: "short",
-      calendar: "gregory",
-      numberingSystem: "latn",
       ...(timeZone === undefined ? {} : { timeZone }),
     }).format(date);
   } catch {

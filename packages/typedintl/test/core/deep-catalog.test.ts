@@ -19,11 +19,11 @@ const TSC = join(
   "tsc",
 );
 /**
- * Whole program, typedintl sources included. Measured 4.58M (TS 7.0): 0.86M for the sources and
- * `createIntl`, 0.38M for 300 `t.scope()`, 1.72M for 9,000 scoped calls (about 190 each) and 1.62M
- * for 300 calls with full root keys (about 5.4k each, the costly style on a deep catalog).
+ * Whole program, typedintl sources included: `createIntl`, 300 `t.scope()`, 9,000 scoped calls and
+ * 300 calls with full root keys (the costly style on a deep catalog). Measured 2.6M (TS 7.0) with
+ * key unions built from the leaves up; 3.5M before.
  */
-const MAX_INSTANTIATIONS = 5_500_000;
+const MAX_INSTANTIATIONS = 3_200_000;
 
 /** Deterministic PRNG (mulberry32), so the catalog is the same on every run. */
 function random(seed: number): () => number {
