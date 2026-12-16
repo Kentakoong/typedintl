@@ -86,7 +86,8 @@ function transformFor(
   }
   if (options.mode === "json") {
     const result = transformJsonCatalog({ ...setup, json: source, id, register: options.register });
-    // The rule declared the output JavaScript: a JSON file that is not a catalog still becomes one.
+    // The rule declared the output JavaScript: a JSON file that is not a catalog still becomes one,
+    // holding its parsed value as data. A file that is not JSON fails the module.
     return result ?? jsonToModule(source, file);
   }
   return transformCatalogModule({
@@ -108,9 +109,9 @@ async function runLoader(
   source: string,
   map: object | undefined,
 ): Promise<void> {
-  const options = context.getOptions();
   let result: TransformCatalogResult | null;
   try {
+    const options = context.getOptions();
     result = transformFor(context, options, await setupFor(options), source);
   } catch (error) {
     callback(error instanceof Error ? error : new Error(String(error)));

@@ -218,6 +218,51 @@ describe("next loader modes", () => {
     expect(other.content).not.toContain("registerCompiled");
   });
 
+  it("json: a file that is not JSON fails the module instead of becoming JavaScript", async () => {
+    write(
+      "jsonbad/typedintl.config.json",
+      JSON.stringify({ syntax: "icu", catalogs: ["locales/{locale}/{namespace}.json"] }),
+    );
+    const root = path.join(tmp, "jsonbad");
+    const payload = '{"title": "Hello {name}"}\n;globalThis.__typedintlPwned = true;\n';
+    for (const file of [path.join(root, "locales/fr/common.json"), path.join(root, "data.json")]) {
+      for (const register of [true, false]) {
+        const run = await runLoader(file, payload, register, { mode: "json", root });
+        expect(run.content).toBeUndefined();
+        expect(run.error?.message).toContain(`${file.replaceAll("\\", "/")} is not valid JSON`);
+      }
+    }
+  });
+
+  it("json: emits the parsed value as data, never the file's text", async () => {
+    const json = '{ "__proto__": { "x": "y" }, "a": "\\u2028</script>" }';
+    const run = await runLoader(path.join(fixture, "src/data.json"), json, true, { mode: "json" });
+    expect(run.error).toBeNull();
+    const expected = JSON.stringify(JSON.stringify(JSON.parse(json)));
+    expect(run.content).toBe(
+      `const __typedintl_json = JSON.parse(${expected});\nexport default __typedintl_json;\n` +
+        'export const __proto__ = __typedintl_json["__proto__"];\n' +
+        'export const a = __typedintl_json["a"];\n',
+    );
+  });
+
+  it("calls back with the error when getOptions() throws", async () => {
+    const error = await new Promise<Error | null>((resolve) => {
+      const context: TypedintlLoaderContext = {
+        resourcePath: deHome,
+        getOptions: () => {
+          throw new Error("bad options");
+        },
+        emitWarning: () => undefined,
+        async: () => (err) => {
+          resolve(err);
+        },
+      };
+      typedintlLoader.call(context, "", undefined);
+    });
+    expect(error?.message).toBe("bad options");
+  });
+
   it("redirect: points an excluded importer at the real parser", async () => {
     const source = 'import { icuSyntax } from "@typedintl/core/syntax/icu";\n';
     const exclude = ["src/admin/**"];

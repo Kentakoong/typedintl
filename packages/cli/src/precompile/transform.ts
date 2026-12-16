@@ -744,21 +744,30 @@ function staticResult(
   return toResult(output, file);
 }
 
-/** `const __typedintl_json = <json>;` with a default export and identifier-safe named exports. */
-function jsonModule(json: string): MagicString {
-  const output = new MagicString(json);
-  output.prepend("const __typedintl_json = ");
-  output.append(";\nexport default __typedintl_json;\n");
+/**
+ * `const __typedintl_json = JSON.parse("…");` with a default export and identifier-safe named
+ * exports. The module holds the parsed value re-serialized as a string literal, never the file's
+ * text: a file that is not JSON throws instead of becoming JavaScript that runs at build time.
+ */
+function jsonModule(json: string, file: string): MagicString {
   let parsed: unknown;
   try {
     parsed = JSON.parse(json);
-  } catch {
-    parsed = undefined;
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    throw new SyntaxError(`[typedintl] ${toPosix(file)} is not valid JSON: ${reason}`, {
+      cause: error,
+    });
   }
+  const output = new MagicString(json);
+  const data = `JSON.parse(${JSON.stringify(JSON.stringify(parsed))})`;
+  if (json.length > 0) output.overwrite(0, json.length, data);
+  output.prepend(`const ${JSON_BINDING} = `);
+  output.append(`;\nexport default ${JSON_BINDING};\n`);
   if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return output;
   for (const key of Object.keys(parsed)) {
     if (IDENTIFIER_RE.test(key) && !RESERVED_WORDS.has(key)) {
-      output.append(`export const ${key} = __typedintl_json[${JSON.stringify(key)}];\n`);
+      output.append(`export const ${key} = ${JSON_BINDING}[${JSON.stringify(key)}];\n`);
     }
   }
   return output;
@@ -770,11 +779,12 @@ function jsonModule(json: string): MagicString {
  * JavaScript for a JSON file that turned out not to be a catalog.
  *
  * @param json - JSON text.
- * @param file - File path (for the source map).
+ * @param file - File path (for the source map and the error).
  * @returns The module and source map.
+ * @throws SyntaxError naming `file` when `json` is not valid JSON.
  */
 export function jsonToModule(json: string, file: string): TransformCatalogResult {
-  return toResult(jsonModule(json), file);
+  return toResult(jsonModule(json, file), file);
 }
 
 /**
@@ -841,7 +851,7 @@ function jsonResult(
   file: string,
 ): TransformCatalogResult {
   const { json, module, messages = new Map() } = analysis;
-  const output = module === undefined ? jsonModule(json) : new MagicString(module);
+  const output = module === undefined ? jsonModule(json, file) : new MagicString(module);
   if (messages.size === 0) return toResult(output, file);
   const extraction = module === undefined ? undefined : bundlerModuleRefs(file, module);
   const strings = module === undefined ? analysis.strings : (extraction?.strings ?? []);
