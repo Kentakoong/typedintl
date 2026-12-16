@@ -18,7 +18,22 @@ interface SizeBudget {
   forbidInputs?: readonly string[];
   /** More entries bundled together with `entry` (needs `exports`), for realistic app bundles. */
   also?: readonly { readonly entry: string; readonly exports: readonly string[] }[];
+  /**
+   * Modules kept out of the measurement (see `EXTERNAL`) that this entry may import: `zod` and
+   * `node:*` are external so that server entries measure only their own code, which means a leak
+   * of them would add 0 bytes. Every budget fails on an import of either that is not listed here.
+   */
+  allowImports?: readonly ("zod" | "node:*")[];
 }
+
+/** Never bundled: peers the app provides, and server-only modules (checked by `allowImports`). */
+const EXTERNAL = ["react", "react-dom", "next", "next/*", "zod", "zod/*", "node:*"];
+
+/** The `allowImports` group of an external import path, if it is one. */
+const importGroup = (path: string): "zod" | "node:*" | undefined => {
+  if (path === "zod" || path.startsWith("zod/")) return "zod";
+  return path.startsWith("node:") ? "node:*" : undefined;
+};
 
 const BUDGETS: readonly SizeBudget[] = [
   {
@@ -35,20 +50,21 @@ const BUDGETS: readonly SizeBudget[] = [
     entry: "packages/typedintl/dist/core/index.js",
     exports: ["defineI18n", "glob"],
     // `glob()` carries its path matching (folder-path namespaces, `{ pattern, mount }` lists, the
-    // nested merge: ~430 B); `defineI18n` without `glob()` bundles none of it.
-    maxGzipBytes: 7000,
+    // nested merge: ~430 B); `defineI18n` without `glob()` bundles none of it. `ready()` negotiates
+    // `navigator.languages` without `@typedintl/core/server`'s `matchLocale` (~0.8 KB).
+    maxGzipBytes: 6700,
   },
   {
     // defineI18n only bundles the simple syntax; the ICU parser is opt-in (`syntax: icuSyntax`).
     name: "typedintl (full barrel)",
     entry: "packages/typedintl/dist/core/index.js",
     // Includes `messagesOf` (~30 B with the core already bundled) and `glob()`'s path matching.
-    maxGzipBytes: 7500,
+    maxGzipBytes: 7200,
   },
   {
     name: "@typedintl/core/config",
     entry: "packages/typedintl/dist/config/index.js",
-    maxGzipBytes: 500,
+    maxGzipBytes: 250,
   },
   {
     name: "@typedintl/core/intl",
@@ -60,12 +76,14 @@ const BUDGETS: readonly SizeBudget[] = [
     name: "@typedintl/core/server",
     entry: "packages/typedintl/dist/server/index.js",
     maxGzipBytes: 3500,
+    allowImports: ["node:*"],
   },
   {
     name: "@typedintl/core/server/hono",
     entry: "packages/typedintl/dist/server/hono/index.js",
     exports: ["i18nMiddleware"],
     maxGzipBytes: 3500,
+    allowImports: ["node:*"],
   },
   {
     name: "typedintl/server/hono (problemHandler)",
@@ -78,6 +96,13 @@ const BUDGETS: readonly SizeBudget[] = [
     name: "@typedintl/core/syntax/icu",
     entry: "packages/typedintl/dist/syntax/icu/index.js",
     maxGzipBytes: 12000,
+  },
+  {
+    // `icuSyntax` is a `/*#__PURE__*/` instance: importing only the parser drops the evaluator.
+    name: "typedintl/syntax/icu (parseICU)",
+    entry: "packages/typedintl/dist/syntax/icu/index.js",
+    exports: ["parseICU"],
+    maxGzipBytes: 9600,
   },
   {
     name: "@typedintl/core/syntax/icu/runtime",
@@ -100,11 +125,19 @@ const BUDGETS: readonly SizeBudget[] = [
     ],
   },
   {
+    // `icuSyntax` is a `/*#__PURE__*/` instance: a constant alone bundles no runtime.
+    name: "typedintl/syntax/icu/precompiled (constant)",
+    entry: "packages/typedintl/dist/syntax/icu/precompiled/index.js",
+    exports: ["ICU_COMPILED_VERSION"],
+    maxGzipBytes: 200,
+  },
+  {
     // createTranslationMock (call, list, map, match, scope, has; values: "echo"),
-    // createTypedTranslationMock, resolveTranslationMockPath, translateByKey (tests only).
+    // createTypedTranslationMock, resolveTranslationMockPath, translateByKey (tests only). Fixtures
+    // are formatted by the real simple syntax (~0.5 KB), so the mock renders as `t` does.
     name: "@typedintl/core/testing",
     entry: "packages/typedintl/dist/testing/index.js",
-    maxGzipBytes: 1500,
+    maxGzipBytes: 1900,
   },
   {
     name: "@typedintl/core/syntax/i18next",
@@ -132,7 +165,7 @@ const BUDGETS: readonly SizeBudget[] = [
     entry: "packages/typedintl/dist/providers/react/index.js",
     exports: ["defineI18n"],
     // Without `glob()`: its path matching is carried by the glob source, not by `defineI18n`.
-    maxGzipBytes: 7000,
+    maxGzipBytes: 6500,
     forbidInputs: ["dist/testing/"],
   },
   {
@@ -154,17 +187,27 @@ const BUDGETS: readonly SizeBudget[] = [
     // Includes the per-namespace scoped translator cache (`getTranslations` scopes per request) and
     // the route index (see `@typedintl/core/seo`).
     maxGzipBytes: 9600,
+    allowImports: ["node:*"],
   },
   {
     name: "@typedintl/core/providers/tanstack-start",
     entry: "packages/typedintl/dist/providers/tanstack-start/index.js",
     // The lazily imported `server/context` chunk counts too (cookie and header validation).
     maxGzipBytes: 4200,
+    allowImports: ["node:*"],
   },
   {
     name: "@typedintl/core/next",
     entry: "packages/typedintl/dist/next/index.js",
     maxGzipBytes: 3500,
+    allowImports: ["node:*"],
+  },
+  {
+    // Every export of the subpath, as an app that imports `*` (or a bundler that cannot shake it)
+    // bundles it.
+    name: "@typedintl/core/errors",
+    entry: "packages/typedintl/dist/errors/index.js",
+    maxGzipBytes: 18000,
   },
   {
     name: "typedintl/errors (1 adapter)",
@@ -205,6 +248,12 @@ const BUDGETS: readonly SizeBudget[] = [
     exports: ["formatError", "applyApiErrors"],
     // Includes the non-issue object guard in formatError (~20 B).
     maxGzipBytes: 2500,
+  },
+  {
+    // Every export: the Zod, Valibot, TanStack Form, React Hook Form and Conform helpers.
+    name: "@typedintl/core/forms",
+    entry: "packages/typedintl/dist/forms/index.js",
+    maxGzipBytes: 5000,
   },
   {
     // A typical React SPA: createIntl with the built-in simple syntax plus the provider and hooks.
@@ -377,7 +426,7 @@ async function measureBudget(item: SizeBudget): Promise<Measured> {
     return { ok: false, line: `${item.name.padEnd(40)} MISSING: ${item.entry}` };
   }
 
-  const external = ["react", "react-dom", "next", "next/*", "zod", "zod/*", "node:*"];
+  const external = EXTERNAL;
   const result = await build(
     item.exports === undefined
       ? {
@@ -419,6 +468,20 @@ async function measureBudget(item: SizeBudget): Promise<Measured> {
   );
   if (leaked.length > 0) {
     return { ok: false, line: `${item.name.padEnd(40)} BUNDLES FORBIDDEN: ${leaked.join(", ")}` };
+  }
+
+  const imported = Object.values(result.metafile.outputs).flatMap((meta) =>
+    meta.imports.filter((entry) => entry.external === true).map((entry) => entry.path),
+  );
+  const unexpected = imported.filter((path) => {
+    const group = importGroup(path);
+    return group !== undefined && !(item.allowImports ?? []).includes(group);
+  });
+  if (unexpected.length > 0) {
+    return {
+      ok: false,
+      line: `${item.name.padEnd(40)} IMPORTS SERVER-ONLY: ${[...new Set(unexpected)].join(", ")}`,
+    };
   }
 
   const minBytes = output.contents.byteLength;

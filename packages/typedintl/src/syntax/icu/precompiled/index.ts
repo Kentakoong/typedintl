@@ -36,7 +36,7 @@ export function createICUSyntax(options?: ICUSyntaxOptions): SyntaxAdapter<"icu"
 }
 
 /** Default precompiled ICU adapter (a shared `createICUSyntax()` instance). */
-export const icuSyntax: SyntaxAdapter<"icu"> = createICUSyntax();
+export const icuSyntax: SyntaxAdapter<"icu"> = /*#__PURE__*/ createICUSyntax();
 
 /**
  * Unavailable here: ICU messages are precompiled by the typedintl build plugin, so the parser is

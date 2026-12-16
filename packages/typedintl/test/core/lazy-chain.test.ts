@@ -178,3 +178,92 @@ describe("defineI18n lazy chains", () => {
     warn.mockRestore();
   });
 });
+
+describe("loads are limited to declared locales", () => {
+  it("preloadLocale and loadNamespace reject an unknown locale before calling the loader", async () => {
+    const { calls, load } = recordingLoader({ fr: { a: "A-fr" } });
+    const intl = createIntl({
+      defaultLocale: "en",
+      locales: { en, fr: undefined as Shape | undefined },
+      load,
+    });
+    // The types reject unknown locales; a runtime string (a request path, a cookie) can still be one.
+    const loose: {
+      preloadLocale(locale: string): Promise<void>;
+      loadNamespace(namespace: string, locale?: string): Promise<void>;
+    } = intl;
+    await expect(loose.preloadLocale("../../etc/x0")).rejects.toThrow(
+      'Unknown locale "../../etc/x0"',
+    );
+    await expect(loose.loadNamespace("auth", "zz")).rejects.toThrow('Unknown locale "zz"');
+    expect(calls).toEqual([]);
+    await intl.preloadLocale("fr");
+    expect(calls).toEqual(["fr"]);
+  });
+
+  it("defineI18n preload rejects an unknown locale without loading it", async () => {
+    const { calls, load } = recordingLoader({});
+    const i18n = defineI18n({ locales: ["en", "fr"], messages: { a: "x" }, load });
+    // Typed for declared locales; a runtime string (a request path) can still be anything.
+    const preload = (locale: string): unknown => Reflect.apply(i18n.preload, i18n, [locale]);
+    await Promise.all(
+      [0, 1, 2].map((index) =>
+        expect(preload(`../../etc/x${index}`)).rejects.toThrow("Unknown locale"),
+      ),
+    );
+    expect(calls).toEqual([]);
+  });
+
+  it("a settled namespace load is not requested again", async () => {
+    const { calls, load } = recordingLoader({ "fr/extra": { x: "X" } });
+    const intl = createIntl({ defaultLocale: "fr", locales: { fr: { a: "A" } }, load });
+    await Promise.all([intl.loadNamespace("extra"), intl.loadNamespace("extra")]);
+    await intl.loadNamespace("extra");
+    expect(calls).toEqual(["fr/extra"]);
+    expect(anyT(intl.t, "extra.x")).toBe("X");
+  });
+});
+
+/** `fr-CA` -> `fr` -> `en`, with `fr` as the fallback locale and both French locales lazy. */
+const chainIntl = (load: ReturnType<typeof recordingLoader>["load"]) =>
+  createIntl({
+    defaultLocale: "en",
+    fallbackLocale: "fr",
+    locales: { en, fr: undefined as Shape | undefined, "fr-CA": undefined as Shape | undefined },
+    load,
+  });
+
+describe("one notification per chain load", () => {
+  it("notifies subscribers once when fr-CA -> fr -> en load together", async () => {
+    const { calls, load } = recordingLoader({
+      fr: { a: "A-fr" },
+      "fr-CA": { a: "A-ca" },
+      "fr-CA/extra": { x: "X-ca" },
+      "fr/extra": { x: "X-fr" },
+      "en/extra": { x: "X-en" },
+    });
+    const intl = chainIntl(load);
+    const listener = vi.fn<(locale: string) => void>();
+    intl.subscribe(listener);
+    await intl.preloadLocale("fr-CA");
+    expect(calls.toSorted()).toEqual(["fr", "fr-CA"]);
+    expect(listener).toHaveBeenCalledTimes(1);
+    listener.mockClear();
+    await intl.loadNamespace("extra", "fr-CA");
+    expect(calls).toHaveLength(5);
+    expect(listener).toHaveBeenCalledTimes(1);
+  });
+
+  it("still notifies for the locales that loaded when another one fails", async () => {
+    const { load } = recordingLoader({ "fr-CA": { a: "A-ca" } });
+    load.mockImplementation((locale) =>
+      locale === "fr" ? Promise.reject(new Error("offline")) : Promise.resolve({ a: "A-ca" }),
+    );
+    const intl = chainIntl(load);
+    const listener = vi.fn<(locale: string) => void>();
+    intl.subscribe(listener);
+    await expect(intl.preloadLocale("fr-CA")).rejects.toThrow("offline");
+    expect(listener).toHaveBeenCalledTimes(1);
+    expect(intl.getSnapshot()).toBe(1);
+  });
+});

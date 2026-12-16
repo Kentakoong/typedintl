@@ -66,6 +66,17 @@ describe("messagesOf", () => {
   it("never reaches the prototype chain", () => {
     expect(loose["__proto__"]?.()).toBe("__proto__");
     expect(loose["constructor"]?.()).toBe("constructor");
-    expect(loose["toString"]?.()).toBe("toString");
+    expect(loose["toString"]).toBeUndefined();
+  });
+
+  it('is never converted to a key string such as "plain.toString"', () => {
+    for (const node of [m, m.plain, m.nested.deep]) {
+      expect(Reflect.get(node, "toString")).toBeUndefined();
+      expect(Reflect.get(node, "valueOf")).toBeUndefined();
+      expect(Reflect.get(node, Symbol.toPrimitive)).toBeUndefined();
+    }
+    expect(() => String(m.plain)).toThrow(TypeError);
+    expect(() => String(m.nested.deep)).toThrow(TypeError);
+    expect(m.plain()).toBe("Willkommen");
   });
 });

@@ -11,14 +11,22 @@ type LooseT = ((key: string, params?: unknown) => unknown) & {
 const MAX_NODES = 65_536;
 
 /**
+ * Property names that are not message paths: `then` (a view is not a promise) and the conversions
+ * `String()` and template literals look up (`Symbol.toPrimitive` is a symbol, so excluded too).
+ */
+const isPath = (name: string | symbol): name is string =>
+  typeof name === "string" && name !== "then" && name !== "toString" && name !== "valueOf";
+
+/**
  * A property-access view of `t`: `m.home.title()` is `t("home.title")`, `m.greeting({ name })` is
  * `t("greeting", { name })`, and a flat string map is callable as `t.match`
  * (`m.status(404, params)` is `t.match("status", 404, params)`). Same lookups, fallbacks and
  * `onMissing` reports as `t`, which it calls. Each message's params are typed once per key instead
  * of per call, so it type-checks faster than `t("key")` on large catalogs.
  *
- * Accessing `then` returns `undefined` (so a view is never mistaken for a promise), and so do symbol
- * keys; use `t("then")` for a message keyed `then`. Arrays and syntax-specific virtual keys (i18next
+ * Accessing `then` returns `undefined` (so a view is never mistaken for a promise), and so do
+ * `toString`, `valueOf` and symbol keys (so `${m.title}` throws instead of printing
+ * `"title.toString"`); use `t("then")` for a message keyed `then`. Arrays and syntax-specific virtual keys (i18next
  * plural base keys) are not part of the view: use `t`.
  *
  * @param t - A translation function (`intl.t`, `useTranslations()`, `t.scope("ns")`).
@@ -54,8 +62,7 @@ export function messagesOf<TCatalog, TSyntaxId extends string, TRich = never>(
           ? call.match(key, first, params)
           : call(key, first);
       found = new Proxy(format, {
-        get: (_, name) =>
-          typeof name === "string" && name !== "then" ? child(children, key, name) : undefined,
+        get: (_, name) => (isPath(name) ? child(children, key, name) : undefined),
       });
       parent.set(prop, found);
     }
@@ -64,8 +71,7 @@ export function messagesOf<TCatalog, TSyntaxId extends string, TRich = never>(
   const root = new Proxy(
     {},
     {
-      get: (_, name) =>
-        typeof name === "string" && name !== "then" ? child(top, "", name) : undefined,
+      get: (_, name) => (isPath(name) ? child(top, "", name) : undefined),
     },
   );
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- A proxy cannot be typed structurally
