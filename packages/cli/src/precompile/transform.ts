@@ -12,6 +12,7 @@ import {
 } from "../catalog/catalog.js";
 import type { CliConfig } from "../project/config.js";
 import { compileGlobs, matchesAnyGlob } from "../project/source-provider.js";
+import { defaultExportIsJson } from "./json-module.js";
 import { chooseRefs, DEFAULT_BINDING, refCandidates, refRoot, type RefCandidate } from "./refs.js";
 
 /** The specifier the plugins alias in application code. */
@@ -846,6 +847,35 @@ function bundlerModuleRefs(file: string, module: string): ModuleCatalogExtractio
   }
 }
 
+/**
+ * Templates with no ref in the bundler's module (Vite's `JSON.parse("…")` form for JSON over
+ * 10 kB holds them in no string literal) get refs into the default export by the JSON's own paths,
+ * when that export is provably the JSON's value. Without them the registration repeats every
+ * template.
+ */
+function addDefaultPathRefs(
+  refs: Map<string, RefCandidate>,
+  input: {
+    readonly messages: ReadonlyMap<string, unknown>;
+    readonly json: string;
+    readonly module: string;
+    readonly file: string;
+  },
+): void {
+  const { messages, json, module, file } = input;
+  if ([...messages.keys()].every((template) => refs.has(template))) return;
+  if (!defaultExportIsJson(file, module, json)) return;
+  let strings: CatalogString[];
+  try {
+    strings = extractJsonCatalog(json, DEFAULT_BINDING);
+  } catch {
+    return;
+  }
+  for (const [template, candidate] of refCandidates(strings, json)) {
+    if (!refs.has(template)) refs.set(template, candidate);
+  }
+}
+
 function jsonResult(
   analysis: JsonAnalysis,
   compiler: IcuCompiler,
@@ -857,6 +887,9 @@ function jsonResult(
   const extraction = module === undefined ? undefined : bundlerModuleRefs(file, module);
   const strings = module === undefined ? analysis.strings : (extraction?.strings ?? []);
   const refs = refCandidates(strings, module ?? json);
+  if (module !== undefined && extraction?.defaultExport !== undefined) {
+    addDefaultPathRefs(refs, { messages, json, module, file });
+  }
   const { code, readsDefault } = registration(messages, compiler, refs);
   if (readsDefault && module !== undefined && extraction?.defaultExport !== undefined) {
     bindDefault(output, module, extraction.defaultExport);

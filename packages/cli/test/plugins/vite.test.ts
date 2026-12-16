@@ -1,4 +1,5 @@
 import {
+  cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -80,6 +81,25 @@ afterAll(() => {
 });
 
 /**
+ * The JSON fixture with a `de` namespace over 10 kB, which Vite emits as `JSON.parse("…")`, and
+ * over gzip's 32 kB window, so a ref beats a second copy of a template.
+ */
+function bigJsonFixture(): string {
+  const dir = mkdtempSync(path.join(path.dirname(jsonFixture), ".big-json-"));
+  outDirs.push(dir);
+  cpSync(jsonFixture, dir, { recursive: true });
+  const deFile = path.join(dir, "src/locales/de.json");
+  const de: unknown = JSON.parse(readFileSync(deFile, "utf8"));
+  const home: Record<string, unknown> = { ...readRecord(readRecord(de)["home"]) };
+  for (let index = 0; index < 1500; index++) home[`k${index}`] = `Füllnachricht ${index} mit {x}`;
+  writeFileSync(deFile, JSON.stringify({ home }));
+  return dir;
+}
+
+const readRecord = (value: unknown): Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value) ? { ...value } : {};
+
+/**
  * Matches a chunk that holds `template` and a packed registration entry for it, however the
  * bundler spaces it: the template itself, or a ref to the catalog's binding (`home.welcome`).
  * The render assertions check that the refs read the right strings.
@@ -129,6 +149,17 @@ describe.skipIf(!existsSync(typedintlDist))("typedintl() Vite plugin (vite.build
     const deChunk = [...run.files.entries()].find(([, code]) => code.includes("Willkommen zurück"));
     expect(deChunk?.[0].startsWith("entry")).toBe(false);
     expect(deChunk?.[1]).toMatch(registers("Willkommen zurück, {name}"));
+    await expect((await renderFrom(run))("de")).resolves.toBe(GERMAN);
+  }, 30_000);
+
+  it("JSON catalogs over 10 kB (Vite's JSON.parse form) register refs, not a second copy", async () => {
+    const run = await buildFixture("client", { precompile: true }, bigJsonFixture());
+    const deChunk = [...run.files.values()].find((code) => code.includes("Willkommen zurück"));
+    expect(deChunk).toContain("JSON.parse(");
+    expect(deChunk).toContain("registerCompiled(");
+    for (const template of ["Willkommen zurück, {name}", "neue Nachrichten}}"]) {
+      expect(deChunk?.split(template)).toHaveLength(2);
+    }
     await expect((await renderFrom(run))("de")).resolves.toBe(GERMAN);
   }, 30_000);
 
