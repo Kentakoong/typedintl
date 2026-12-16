@@ -153,13 +153,16 @@ export type ErrorCatalogIssues<
   | EnumIssues<TRegistry, TCatalog>
   | SectionIssues<TCatalog, TSyntax>;
 
-/** Dotted paths of the leaves of `TCatalog`, e.g. `"auth.email_taken.message"`. */
-type LeafPaths<TCatalog, TPrefix extends string = ""> = {
+/**
+ * Dotted paths of the leaves of `TCatalog`, e.g. `"auth.email_taken.message"`, built from the leaves
+ * up (no prefix carried down, so a string leaf instantiates nothing).
+ */
+type LeafPaths<TCatalog> = {
   [TKey in keyof TCatalog & string]: TCatalog[TKey] extends string
-    ? `${TPrefix}${TKey}`
+    ? TKey
     : TCatalog[TKey] extends object
-      ? LeafPaths<TCatalog[TKey], `${TPrefix}${TKey}.`>
-      : `${TPrefix}${TKey}`;
+      ? `${TKey}.${LeafPaths<TCatalog[TKey]>}`
+      : TKey;
 }[keyof TCatalog & string];
 
 type EnumLabelPaths<TRegistry extends RegistryLike> = {
