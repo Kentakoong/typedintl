@@ -1,8 +1,8 @@
 name: Bench
 
-# Comparison with other i18n libraries (benchmarks/). On demand only. The committed tables come
-# from this workflow's GitHub-hosted runner (the run is named in the commit that adds them); a
-# shared runner is noisy, so compare ratios between libraries rather than absolute numbers.
+# Comparison with other i18n libraries (benchmarks/). On demand only, for a quick check on a
+# GitHub-hosted runner. The committed tables come from a local run (`pnpm bench:compare`), which
+# records its machine and load; compare ratios between libraries rather than absolute numbers.
 on:
   workflow_dispatch:
     inputs:
