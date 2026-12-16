@@ -60,9 +60,35 @@ function frameOf(source: string, at: number, top: number | undefined): number {
   return PLURAL_ARG_RE.test(source) ? PLURAL_ARG : ARG;
 }
 
-/** Pre-validate brace nesting depth <= 32 and reject stray top-level `}` in O(N). */
+/**
+ * After a `<`: an opening tag's name and `>` (group 1 is `/` for a self-closing tag, which does
+ * not nest). The name is scanned up to the next delimiter, so every `<` is read once.
+ */
+const TAG_OPEN_RE = /[A-Za-z][^\s<>{}'/]*\s*(\/?)>/uy;
+
+/** Whether the `<` at `at` opens a tag that nests (`<b>`, not `<br/>` or `</b>`). */
+function opensTag(source: string, at: number): boolean {
+  TAG_OPEN_RE.lastIndex = at + 1;
+  return TAG_OPEN_RE.exec(source)?.[1] === "";
+}
+
+/** Tag nesting after the `<` at `at`: `</…` closes a tag, `<name>` opens one (within the cap). */
+function tagDepthAfter(source: string, at: number, tagDepth: number, braceDepth: number): number {
+  if (source[at + 1] === "/") return Math.max(0, tagDepth - 1);
+  if (!opensTag(source, at)) return tagDepth;
+  if (braceDepth + tagDepth >= MAX_DEPTH) {
+    throw new ICUSyntaxError(`Maximum ICU nesting depth (${MAX_DEPTH}) exceeded`, source, at);
+  }
+  return tagDepth + 1;
+}
+
+/**
+ * Pre-validate `{…}` plus tag nesting depth <= 32 and reject stray top-level `}` in O(N), so a
+ * deeply nested template never reaches the recursive parser.
+ */
 function checkBraceLimits(source: string): void {
   const frames: number[] = [];
+  let tagDepth = 0;
   let quoted = false;
   for (let i = 0; i < source.length; i++) {
     const ch = source[i];
@@ -78,24 +104,29 @@ function checkBraceLimits(source: string): void {
       if (source[i + 1] === "'") i++;
       else if (isQuotedStart(source[i + 1], top === PLURAL_CASE)) quoted = true;
     } else if (ch === "{") {
-      if (frames.length >= MAX_DEPTH) {
+      if (frames.length + tagDepth >= MAX_DEPTH) {
         throw new ICUSyntaxError(`Maximum ICU nesting depth (${MAX_DEPTH}) exceeded`, source, i);
       }
       frames.push(frameOf(source, i, top));
+    } else if (ch === "<") {
+      tagDepth = tagDepthAfter(source, i, tagDepth, frames.length);
     } else if (ch === "}" && frames.pop() === undefined) {
       throw new ICUSyntaxError("Unexpected '}'", source, i);
     }
   }
 }
 
-function isUnquotedSelfClosingTag(el: LiteralElement): string | undefined {
+/**
+ * The tag name when `el` is a self-closing tag (`<br/>`, `<br />`). formatjs reports one as a
+ * literal with the value normalised to `<br/>`, so the source span is what tells it from the quoted
+ * text `'<br/>'`.
+ */
+function isUnquotedSelfClosingTag(el: LiteralElement, source: string): string | undefined {
   if (el.rawValue !== undefined) return undefined;
-  const match = SELF_CLOSING_TAG_RE.exec(el.value);
-  if (!match) return undefined;
-  if (el.location && el.location.end.offset - el.location.start.offset !== el.value.length) {
-    return undefined;
-  }
-  return match[1];
+  const span = el.location
+    ? source.slice(el.location.start.offset, el.location.end.offset)
+    : el.value;
+  return SELF_CLOSING_TAG_RE.exec(span)?.[1];
 }
 
 function toNumberFormatOptions(opts: ExtendedNumberFormatOptions): Intl.NumberFormatOptions {
@@ -213,7 +244,7 @@ function convertLiteral(
   inPlural: boolean,
   out: IRPart[],
 ): void {
-  const selfTag = isUnquotedSelfClosingTag(el);
+  const selfTag = isUnquotedSelfClosingTag(el, ctx.source);
   if (selfTag !== undefined) {
     ctx.hasMarkup = true;
     ctx.tags.add(selfTag);
@@ -232,7 +263,16 @@ function convertMatch(ctx: ConvertContext, el: MatchElement, depth: number): IRM
   for (const [key, option] of Object.entries(el.options)) {
     // `#` is the number only directly in a plural's cases (and tags there), not in a nested
     // select's: there it is text, as in formatjs.
-    if (isSafeKey(key)) cases[key] = convertElements(ctx, option.value, depth + 1, plural);
+    if (!isSafeKey(key)) {
+      // Such a case could never be selected (lookups skip these keys): dropping it would silently
+      // send its value to `other`.
+      throw new ICUSyntaxError(
+        `"${key}" cannot be used as a ${plural ? "plural" : "select"} case`,
+        ctx.source,
+        option.location?.start.offset ?? el.location?.start.offset ?? 0,
+      );
+    }
+    cases[key] = convertElements(ctx, option.value, depth + 1, plural);
   }
   let kind: IRMatch["kind"] = "select";
   if (plural) kind = el.pluralType === "ordinal" ? "selectordinal" : "plural";
