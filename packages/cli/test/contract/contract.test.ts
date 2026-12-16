@@ -391,6 +391,48 @@ describe("https and git sources", () => {
     ).rejects.toThrow(/contains credentials/u);
   });
 
+  it("never echoes a fetched body, refuses query credentials, reports a malformed fragment", async () => {
+    const sources = createMemorySourceProvider({});
+    const secretPage = reply("<html>internal-hostname secret-session-id</html>");
+    const error: unknown = await loadRegistrySource(sources, "https://example.com/r.json", {
+      fetch: secretPage,
+    }).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(Error);
+    const message = error instanceof Error ? error.message : "";
+    expect(message).toMatch(/is not valid JSON/u);
+    expect(message).not.toContain("internal-hostname");
+    expect(message).not.toContain("<html>");
+
+    for (const spec of [
+      "https://example.com/r.json?token=abc",
+      "https://example.com/r.json?v=1&access_token=abc",
+      "git+https://example.com/api.git?private_token=abc#errors.json",
+    ]) {
+      // oxlint-disable-next-line no-await-in-loop -- One source at a time.
+      await expect(loadRegistrySource(sources, spec, { fetch: reply(TEXT) })).rejects.toThrow(
+        /contains credentials \(the query parameter/u,
+      );
+    }
+    // A redirect target may carry a signature: only the source as written goes to the lock.
+    const signed: typeof fetch = (input) =>
+      Promise.resolve(
+        urlOf(input).includes("X-Amz-Signature")
+          ? response(TEXT, { status: 200 })
+          : response("", {
+              status: 302,
+              headers: { location: "https://cdn.example.com/r.json?X-Amz-Signature=x" },
+            }),
+      );
+    const loaded = await loadRegistrySource(sources, "https://example.com/r.json?v=2", {
+      fetch: signed,
+    });
+    expect(loaded.text).toBe(TEXT);
+
+    expect(() => parseGitSource("git+https://example.com/api.git#bad%zz.json")).toThrow(
+      "has a malformed %-escape in its #<path>",
+    );
+  });
+
   it("parses git+https sources and rejects unsafe ones", () => {
     expect(parseGitSource("git+https://github.com/acme/api.git#contract/errors.json")).toEqual({
       repo: "https://github.com/acme/api.git",
