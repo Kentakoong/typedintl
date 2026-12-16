@@ -45,16 +45,27 @@ function inferDirectionFallback(language: string, script: string | undefined): T
     : "ltr";
 }
 
-/** Matches the `-` or `_` separator between locale subtags. */
-const LOCALE_SEP_RE = /[-_]/u;
+/** A script subtag: four letters (a four-character variant such as `1994` starts with a digit). */
+const SCRIPT_RE = /^[A-Za-z]{4}$/u;
+/** What a language tag is made of; anything else is not written into a `lang` attribute. */
+const TAG_RE = /^[A-Za-z0-9-]+$/u;
+
+function parseLocale(tag: string): Intl.Locale | undefined {
+  try {
+    return new Intl.Locale(tag);
+  } catch {
+    return undefined;
+  }
+}
 
 /**
  * Returns canonical language tag and text direction (`"ltr"` or `"rtl"`) for
  * a locale, preferring `Intl.Locale.prototype.getTextInfo?.().direction` with
- * an explicit script/language RTL fallback table.
+ * an explicit script/language RTL fallback table. `_` separators are read as `-`.
  *
  * @param locale - Locale tag; invalid tags are handled by a lenient fallback instead of throwing.
- * @returns The `lang` and `dir` values.
+ * @returns The `lang` and `dir` values; `lang` is `""` for a tag `Intl.Locale` rejects that has
+ * characters other than letters, digits and `-`.
  * @example
  * ```ts
  * getLocaleInfo("ar-EG"); // { lang: "ar-EG", dir: "rtl" }
@@ -62,32 +73,27 @@ const LOCALE_SEP_RE = /[-_]/u;
  */
 export function getLocaleInfo(locale: string): LocaleInfo {
   const trimmed = locale.trim();
+  const tag = trimmed.replaceAll("_", "-");
+  const parsed = parseLocale(trimmed) ?? parseLocale(tag);
 
-  try {
-    const parsed = new Intl.Locale(trimmed);
+  if (parsed !== undefined) {
     const textInfo = readTextInfo(parsed);
-
     const direction: TextDirection =
       textInfo?.direction === "rtl" || textInfo?.direction === "ltr"
         ? textInfo.direction
         : inferDirectionFallback(parsed.language, parsed.script);
-
-    return {
-      lang: parsed.toString(),
-      dir: direction,
-    };
-  } catch {
-    const parts = trimmed.split(LOCALE_SEP_RE);
-    const language = parts[0] ?? trimmed;
-    const maybeScript = parts.find((part) => part.length === 4);
-    const script =
-      maybeScript === undefined
-        ? undefined
-        : maybeScript.charAt(0).toUpperCase() + maybeScript.slice(1).toLowerCase();
-
-    return {
-      lang: trimmed,
-      dir: inferDirectionFallback(language, script),
-    };
+    return { lang: parsed.toString(), dir: direction };
   }
+
+  const [language = "", ...rest] = tag.split("-");
+  const maybeScript = rest.find((part) => SCRIPT_RE.test(part));
+  const script =
+    maybeScript === undefined
+      ? undefined
+      : maybeScript.charAt(0).toUpperCase() + maybeScript.slice(1).toLowerCase();
+
+  return {
+    lang: TAG_RE.test(tag) ? tag : "",
+    dir: inferDirectionFallback(language, script),
+  };
 }

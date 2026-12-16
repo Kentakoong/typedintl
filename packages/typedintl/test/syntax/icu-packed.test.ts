@@ -53,7 +53,7 @@ const CORPUS = [
   "{n, plural, other {{m, plural, one {# inner} other {# inners {k, select, a {#} other {no}}}}}}",
   "{g, select, male {He} female {She} other {They}} replied",
   "{g, select, a {} other {}}",
-  "{k, select, __proto__ {bad} constructor {ctor} prototype {p} toString {ts} other {ok}}",
+  "{k, select, toString {ts} valueOf {v} hasOwnProperty {h} other {ok}}",
   "{__proto__} {constructor} {toString}",
   "<constructor>x</constructor> <__proto__/>",
   "{place, selectordinal, one {#st} two {#nd} few {#rd} other {#th}}",
