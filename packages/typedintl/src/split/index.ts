@@ -358,8 +358,6 @@ interface Hooks {
   readonly missing: (
     behavior: MissingBehavior | undefined,
   ) => (event: MissingTranslationEvent) => string;
-  /** Namespaces that loaded during render, by locale (not preloaded by a route). */
-  readonly rendered: ReadonlyMap<string, ReadonlySet<string>>;
 }
 
 /** Starts loading the unloaded namespace a miss belongs to; `undefined` for any other miss. */
@@ -387,7 +385,6 @@ function createHooks(modules: Modules, instance: () => Instance | undefined): Ho
   const failedAt = new Map<string, number>();
   /** Render-time loads that settled: never suspend on them again (a message path stays absent). */
   const ensured = new Set<string>();
-  const rendered = new Map<string, Set<string>>();
   /** Snapshot at the last `not-loaded` report, by `locale\0namespace`: one report per change. */
   const reported = new Map<string, number>();
   const request = (locale: string, namespace: string): Promise<void> => {
@@ -407,7 +404,6 @@ function createHooks(modules: Modules, instance: () => Instance | undefined): Ho
           ensuring.delete(key);
           if (ensured.size >= MAX_PATHS) ensured.clear();
           ensured.add(key);
-          if (modules.isComplete(locale, namespace)) addTo(rendered, locale, namespace, MAX_PATHS);
           return undefined;
         },
         (error: unknown) => {
@@ -456,15 +452,11 @@ function createHooks(modules: Modules, instance: () => Instance | undefined): Ho
       if (typeof behavior === "function") return behavior(event);
       return behavior === "empty" ? "" : event.key;
     },
-    rendered,
   };
 }
 
 /** Tracking by instance, for {@link createNamespaceSet}. */
-const instances = new WeakMap<
-  object,
-  { readonly modules: Modules; readonly hooks: Hooks; readonly indexes: Indexes }
->();
+const instances = new WeakMap<object, { readonly modules: Modules; readonly indexes: Indexes }>();
 
 /**
  * Hooks shared with `createIntl` views and `useTranslations` (`Symbol.for`: the same in every
@@ -576,7 +568,7 @@ function createSplitSource(
         chainFor: createChainResolver(locales, fallbackLocale, defaultLocale),
         locales,
       };
-      instances.set(intl, { modules, hooks, indexes });
+      instances.set(intl, { modules, indexes });
       return intl;
     },
   };
@@ -693,8 +685,16 @@ export interface NamespaceSet<TI18n extends NamespacePreloader> {
     namespaces: readonly NamespaceOf<TI18n>[],
   ): Promise<void> | undefined;
   /**
-   * The namespaces preloaded so far, by locale: send them with the page and pass them to
-   * {@link hydrateNamespaces} in the browser before it hydrates.
+   * Records a namespace this request rendered. `<IntlProvider namespaces={set}>` calls it for each
+   * `useTranslations(namespace)`, loaded or not, so the page sends what it rendered with.
+   *
+   * @param locale - The rendered locale (others are skipped).
+   * @param namespace - The namespace.
+   */
+  record(this: void, locale: string, namespace: string): void;
+  /**
+   * The namespaces preloaded or rendered so far, by locale: send them with the page and pass them
+   * to {@link hydrateNamespaces} in the browser before it hydrates.
    *
    * @returns JSON-safe `{ [locale]: namespaces }`.
    */
@@ -731,10 +731,11 @@ function add([list, ordinals, marks, names]: Recorded, namespace: string): boole
  * and sends all of their namespaces. A set is cheap: it copies nothing from the catalog, and on a
  * warm server its `preload` checks and records each namespace without a load or a promise.
  *
- * Route preloads are what keep pages free of load waterfalls. A namespace that loads during render
- * instead (`useTranslations` or `t()` before it loaded) is a safety net: the server instance keeps
- * it, so `dehydrate()` adds such namespaces for the request's locales, and the browser loads what
- * the server may have rendered with.
+ * Route preloads are what keep pages free of load waterfalls. Pass the set to the request's
+ * `<IntlProvider namespaces={set}>` too: each `useTranslations(namespace)` then records its
+ * namespace on this set only (loaded during this render or by an earlier request), so the browser
+ * loads what the server rendered with. Other requests never see it. `t()` outside
+ * `useTranslations` records nothing: preload its namespace with the route.
  *
  * @param i18n - The `defineI18n()` result.
  * @returns A recorder whose `preload` route loaders call.
@@ -743,7 +744,7 @@ function add([list, ordinals, marks, names]: Recorded, namespace: string): boole
  * const namespaces = createNamespaceSet(i18n);
  * createRouter({
  *   routeTree,
- *   context: { namespaces },
+ *   context: { namespaces }, // and <IntlProvider locale={locale} namespaces={namespaces}>
  *   dehydrate: () => ({ namespaces: namespaces.dehydrate() }),
  *   hydrate: (state) => hydrateNamespaces(i18n, state.namespaces),
  * });
@@ -756,7 +757,7 @@ export function createNamespaceSet<TI18n extends NamespacePreloader>(
   const split = instances.get(i18n.intl);
   const recorded = new Map<string, Recorded>();
   /** Records namespaces once they loaded (a failed preload records nothing), `MAX_PATHS` a locale. */
-  const record = (locale: string, namespaces: readonly string[]): void => {
+  const record = (locale: string, namespaces: Iterable<string>): void => {
     if (!i18n.isLocale(locale)) return;
     let entry = recorded.get(locale);
     if (entry === undefined) {
@@ -793,24 +794,12 @@ export function createNamespaceSet<TI18n extends NamespacePreloader>(
         return undefined;
       });
     },
+    record: (locale, namespace) => {
+      if (isName(namespace)) record(locale, [namespace]);
+    },
     dehydrate: () => {
       const state: Record<string, readonly string[]> = {};
-      for (const [locale, entry] of recorded) {
-        // Namespaces loaded during render join the request's (see above).
-        for (const namespace of split?.hooks.rendered.get(locale) ?? []) {
-          if (
-            add(entry, namespace) &&
-            typeof process !== "undefined" &&
-            process.env.NODE_ENV !== "production"
-          ) {
-            warnOnce(
-              `[typedintl] Namespace "${namespace}" (${locale}) loaded during render: it is sent ` +
-                "with the page; preload it with its route",
-            );
-          }
-        }
-        state[locale] = [...entry[0]];
-      }
+      for (const [locale, entry] of recorded) state[locale] = [...entry[0]];
       return state;
     },
   };

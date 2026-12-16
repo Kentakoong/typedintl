@@ -980,6 +980,36 @@ describe("split namespaces in React", () => {
     expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('Namespace "home" (th)'));
   });
 
+  it("records what each request renders on its own set, never another request's", async () => {
+    const { i18n, Title } = splitApp();
+    const tree = (request: ReturnType<typeof createNamespaceSet>, ns: "home" | "about") =>
+      createElement(
+        i18n.IntlProvider,
+        { locale: "th", namespaces: request },
+        createElement(Title, { ns }),
+      );
+    const home = createNamespaceSet(i18n);
+    const about = createNamespaceSet(i18n);
+    // Two requests in flight at once, each loading its namespace during render.
+    const streams = await Promise.all([
+      renderToReadableStream(tree(home, "home")),
+      renderToReadableStream(tree(about, "about")),
+    ]);
+    await Promise.all(streams.map((stream) => stream.allReady));
+    expect(home.dehydrate()).toEqual({ th: ["home"] });
+    expect(about.dehydrate()).toEqual({ th: ["about"] });
+    // Later requests render with what loaded before: each sends what it rendered, at a flat size.
+    const sizes = new Set<number>();
+    for (let index = 0; index < 200; index += 1) {
+      const request = createNamespaceSet(i18n);
+      expect(renderToString(tree(request, "home"))).toBe("<p>หน้าแรก</p>");
+      expect(request.dehydrate()).toEqual({ th: ["home"] });
+      sizes.add(JSON.stringify(request.dehydrate()).length);
+    }
+    expect(sizes.size).toBe(1);
+    expect(createNamespaceSet(i18n).dehydrate()).toEqual({});
+  });
+
   it("hydrates the namespaces the server preloaded without a mismatch or another load", async () => {
     const { hydrateRoot } = await import("react-dom/client");
     const server = splitApp();

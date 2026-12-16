@@ -223,20 +223,25 @@ describe("split namespaces: failed render-time loads", () => {
 });
 
 describe("split namespaces: what one request sends", () => {
-  it("adds namespaces that loaded during render, so the browser renders what the server did", async () => {
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+  it("keeps what one request loaded during render off every other request's page", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
     const { i18n, t } = app();
     const first = createNamespaceSet(i18n);
     await first.preload("en", ["common"]);
     expect(t("en", "pages.home.title")).toBe("pages.home.title");
     await tick();
     await tick();
-    // The next request renders with what the first one loaded: its page must load it too.
     const second = createNamespaceSet(i18n);
     await second.preload("en", ["common"]);
     expect(t("en", "pages.home.title")).toBe("Home");
+    expect(first.dehydrate()).toEqual({ en: ["common"] });
+    expect(second.dehydrate()).toEqual({ en: ["common"] });
+    // What a render records (`<IntlProvider namespaces={set}>`) stays on its own set.
+    second.record("en", "pages.home");
+    second.record("xx", "pages.home");
+    second.record("en", "");
     expect(second.dehydrate()).toEqual({ en: ["common", "pages.home"] });
-    expect(warn).toHaveBeenCalledWith(expect.stringContaining("pages.home"));
+    expect(first.dehydrate()).toEqual({ en: ["common"] });
   });
 
   it("records namespaces only once they loaded, and warns at the cap", async () => {
