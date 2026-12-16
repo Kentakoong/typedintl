@@ -68,11 +68,13 @@ describe("params with validateParams off", () => {
   });
 });
 
+/** A plan the registry's `plan` enum does not declare. */
+const undeclared = (): ProblemError =>
+  new ProblemError({ code: "credits.plan", params: { plan: "enterprise" }, fields: [] });
+
 describe("enum params on the server", () => {
   // The generated Go and Python runtimes refuse enum values the registry does not declare; the
   // TypeScript server did send them (the client then fell back to `_other` or generic copy).
-  const undeclared = (fields: readonly unknown[] = []): ProblemError =>
-    new ProblemError({ code: "credits.plan", params: { plan: "enterprise" }, fields });
 
   it("sends a declared value", () => {
     const problems = createProblems(apiErrors);
@@ -82,7 +84,7 @@ describe("enum params on the server", () => {
   });
 
   it("renders an undeclared value as internal.unexpected, like an ill-typed param", () => {
-    const onInternal = vi.fn();
+    const onInternal = vi.fn<(error: unknown, requestId: string) => void>();
     const problems = createProblems(apiErrors, { onInternal });
     const { body, status } = problems.toBody(undeclared());
     expect(status).toBe(500);

@@ -361,9 +361,9 @@ type LeafBelow<V, K extends string | number, Depth extends 1[]> = V extends stri
 
 type LeafLevel<T, Depth extends 1[]> = T extends object
   ? {
-    [K in keyof T & (string | number)]: T[K] extends string
-      ? `${K}`
-      : LeafBelow<T[K], K, [...Depth, 1]>;
+      [K in keyof T & (string | number)]: T[K] extends string
+        ? `${K}`
+        : LeafBelow<T[K], K, [...Depth, 1]>;
     }[keyof T & (string | number)]
   : never;
 
@@ -399,7 +399,7 @@ type ListLevel<T, Depth extends 1[]> = T extends object
         [K in keyof T & (string | number)]: T[K] extends string
           ? never
           : ListBelow<T[K], K, [...Depth, 1]>;
-        }[keyof T & (string | number)]
+      }[keyof T & (string | number)]
   : never;
 
 /** Dotted paths of string arrays (usable with `t.list`). */
@@ -443,7 +443,7 @@ type ArrayMapLevel<T, Depth extends 1[]> = T extends object
         [K in keyof T & (string | number)]: T[K] extends string
           ? never
           : ArrayMapBelow<T[K], K, [...Depth, 1]>;
-        }[keyof T & (string | number)]
+      }[keyof T & (string | number)]
   : never;
 
 /** Dotted paths of arrays of message objects (usable with `t.map(key, cb)`). */
@@ -490,7 +490,7 @@ type MapLevel<T, Depth extends 1[]> = T extends object
         [K in keyof T & (string | number)]: T[K] extends string
           ? never
           : MapBelow<T[K], K, [...Depth, 1]>;
-        }[keyof T & (string | number)]
+      }[keyof T & (string | number)]
   : never;
 
 /** Dotted paths of flat string maps (usable with `t.map(key)` / `t.match`). */
@@ -523,7 +523,7 @@ type ScopeLevel<T, Depth extends 1[]> = T extends object
         [K in keyof T & (string | number)]: T[K] extends string
           ? never
           : ScopeBelow<T[K], K, [...Depth, 1]>;
-        }[keyof T & (string | number)]
+      }[keyof T & (string | number)]
   : never;
 
 /** Dotted paths of objects (usable with `t.scope`). */

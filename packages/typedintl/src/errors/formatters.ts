@@ -10,14 +10,12 @@ const SECONDS_PER_HOUR = 3600;
 
 /** Parses a `Date`, epoch or string; `plain` anchors `YYYY-MM-DD` at UTC midnight to avoid time zone shifts. */
 const toDate = (value: unknown, plain?: boolean): Date | undefined => {
-  const date =
-    value instanceof Date
-      ? value
-      : typeof value === "number"
-        ? new Date(value)
-        : typeof value === "string"
-          ? new Date(plain === true && PLAIN_DATE_RE.test(value) ? `${value}T00:00:00Z` : value)
-          : undefined;
+  let date: Date | undefined;
+  if (value instanceof Date) date = value;
+  else if (typeof value === "number") date = new Date(value);
+  else if (typeof value === "string") {
+    date = new Date(plain === true && PLAIN_DATE_RE.test(value) ? `${value}T00:00:00Z` : value);
+  }
   return date && !Number.isNaN(date.getTime()) ? date : undefined;
 };
 

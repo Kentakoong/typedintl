@@ -6,6 +6,10 @@ const message = (section: number, key: number): string =>
     ? `{count, plural, =0 {None in ${section}} one {# item ${key}} other {# items ${key}}}`
     : `Hello {firstName} {lastName}, notice ${key} in section ${section}`;
 
+/** Params of the message `message` builds for `key`. */
+const paramsOf = (key: number): string =>
+  key % 5 === 0 ? `{ count: 2 }` : `{ firstName: "Ada", lastName: "Lovelace" }`;
+
 type Style = "simple" | "icu" | "messagesOf" | "descriptor";
 
 /**
@@ -125,15 +129,13 @@ describe("type-checking cost", () => {
         "",
       ].join("\n"),
     });
-    const params = (key: number): string =>
-      key % 5 === 0 ? `{ count: 2 }` : `{ firstName: "Ada", lastName: "Lovelace" }`;
     const declared = tscStats(files("void t;")).instantiations;
     const used = tscStats(
       files(
         [
           `const scoped = t.scope("s3");`,
           `export const out = [`,
-          ...Array.from({ length: 30 }, (_, key) => `  scoped("k${key}", ${params(key)}),`),
+          ...Array.from({ length: 30 }, (_, key) => `  scoped("k${key}", ${paramsOf(key)}),`),
           `];`,
           `export const has = scoped.has("k4");`,
           `export const narrowed = (code: string) => (t.has(code) ? t(code) : "");`,
