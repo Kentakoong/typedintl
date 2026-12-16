@@ -92,7 +92,7 @@ Every command exits `2` on a usage error (unknown command or flag, bad value, `m
 
 ## Build plugins
 
-Both plugins precompile the ICU messages of every catalog module (the `catalogs` globs of your config) at build time, report an invalid message at its `file:line:column`, and point `@typedintl/core/syntax/icu` at `@typedintl/core/syntax/icu/precompiled`: the same API without the ICU parser. Removing a plugin keeps the app working, with the parser bundled. Options: `root`, `configPath`, `exclude` (importers that keep the parser) and `precompile: false` (check only).
+Both plugins precompile the ICU messages of every catalog module (the `catalogs` globs of your config) at build time, report an invalid message at its `file:line:column`, and point `@typedintl/core/syntax/icu` at `@typedintl/core/syntax/icu/precompiled`: the same API without the ICU parser. Importers in `node_modules` keep the parser (they may format templates no catalog glob lists; on Turbopack this needs Next 16). Removing a plugin keeps the app working, with the parser bundled. Options: `root`, `configPath`, `exclude` (more importers that keep the parser) and `precompile: false` (check only).
 
 ```ts
 // vite.config.ts

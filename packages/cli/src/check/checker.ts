@@ -8,6 +8,7 @@ import {
   type LocaleCatalog,
 } from "../catalog/catalog.js";
 import type { CatalogDuplicateKey, CatalogPosition } from "../catalog/flatten.js";
+import { needsParse } from "../catalog/icu-fast-path.js";
 import {
   getRuleSeverity,
   parseCliConfig,
@@ -423,6 +424,22 @@ function checkUndefinedKeys(
   }
 }
 
+/**
+ * Default-locale keys referenced from source, by name or through a container (`t.list("steps")`):
+ * never more than the catalog holds, unlike the set of referenced names, which also holds
+ * undefined keys and i18next plural suffixes.
+ */
+function countUsedKeys(baseCatalog: LocaleCatalog, usage: UsageInfo): number {
+  const none: ReadonlySet<string> = new Set();
+  let used = 0;
+  for (const key of baseCatalog.leaves.keys()) {
+    if (usage.usedExactKeys.has(key) || isCoveredByUsage(key, usage.usedContainers, none, [])) {
+      used++;
+    }
+  }
+  return used;
+}
+
 /** Check 4: Unused / dead keys in defaultLocale. */
 function checkUnusedKeys(ctx: CheckContext, baseCatalog: LocaleCatalog, usage: UsageInfo): void {
   const { config } = ctx;
@@ -529,8 +546,14 @@ function checkIcuPlural(ctx: CheckContext, site: MessageSite, plural: PluralNode
   });
 }
 
-/** Parse an ICU template into the metadata the rules read (pure, so outcomes are cacheable). */
+/**
+ * Parse an ICU template into the metadata the rules read (pure, so outcomes are cacheable). Plain
+ * text (no `<{}'\\`) is what the runtime returns as-is: no parse, nothing to report.
+ */
 function parseIcuOutcome(value: string): IcuOutcome {
+  if (!needsParse(value)) {
+    return { meta: { params: new Set(), args: [], tags: new Set(), pluralCases: [] } };
+  }
   let parsed: ReturnType<typeof parseICU>;
   try {
     parsed = parseICU(value);
@@ -939,7 +962,7 @@ export async function checkProject(
       filesScanned: codeFiles.length,
       locales,
       totalKeys: baseCatalog ? baseCatalog.leaves.size : 0,
-      usedKeys: usage.usedExactKeys.size,
+      usedKeys: baseCatalog ? countUsedKeys(baseCatalog, usage) : 0,
     },
   };
 }

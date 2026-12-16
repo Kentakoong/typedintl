@@ -7,6 +7,27 @@ import { cleanModuleId, type TransformCatalogResult } from "./transform.js";
 const SPECIFIER_RE = /(["'])@typedintl\/core\/syntax\/icu\1/gu;
 
 const compiled = new WeakMap<readonly string[], readonly RegExp[]>();
+const NODE_MODULES_RE = /[\\/]node_modules[\\/]/u;
+/**
+ * Matches a module that names the specifier (Turbopack's `content` condition). Flag-free: Turbopack
+ * hands it to its Rust regex engine.
+ */
+// oxlint-disable-next-line eslint/require-unicode-regexp -- passed to Turbopack, see above
+export const SPECIFIER_CONTENT_RE = /["']@typedintl\/core\/syntax\/icu["']/;
+
+/**
+ * Whether the importer `id` keeps the full ICU parser: a dependency in `node_modules` (it may
+ * format templates no catalog glob lists, and the Vite plugin keeps the parser for it too), or a
+ * match of the plugin's `exclude` globs.
+ *
+ * @param id - Importer module id (absolute path, optionally with a query).
+ * @param root - Project root the globs are relative to.
+ * @param globs - The `exclude` option.
+ * @returns `true` when the importer keeps the parser.
+ */
+export function keepsParserImporter(id: string, root: string, globs: readonly string[]): boolean {
+  return NODE_MODULES_RE.test(cleanModuleId(id)) || isExcludedImporter(id, root, globs);
+}
 
 /**
  * Whether the importer `id` matches one of the plugin's `exclude` globs (relative to `root`; a
@@ -43,6 +64,8 @@ export function redirectParserImports(
   file: string,
   parserImport: string,
 ): TransformCatalogResult | null {
+  // Most dependencies never name it (webpack runs this on every `node_modules` module).
+  if (!code.includes("@typedintl/core/syntax/icu")) return null;
   const output = new MagicString(code);
   for (const match of code.matchAll(SPECIFIER_RE)) {
     output.overwrite(match.index, match.index + match[0].length, JSON.stringify(parserImport));

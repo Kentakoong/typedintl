@@ -1,5 +1,5 @@
 import { statSync } from "node:fs";
-import { isExcludedImporter, redirectParserImports } from "../precompile/redirect.js";
+import { keepsParserImporter, redirectParserImports } from "../precompile/redirect.js";
 import { loadBuildSetup, resolveConfigFile, type BuildSetup } from "../precompile/setup.js";
 import {
   jsonToModule,
@@ -22,7 +22,7 @@ export interface TypedintlLoaderOptions {
    * importer's `@typedintl/core/syntax/icu` imports at the real parser. @default "catalog"
    */
   readonly mode?: "catalog" | "json" | "redirect" | undefined;
-  /** The plugin's `exclude` globs (for `"redirect"`). */
+  /** The plugin's `exclude` globs (for `"redirect"`, which also redirects `node_modules`). */
   readonly exclude?: readonly string[] | undefined;
 }
 
@@ -81,7 +81,7 @@ function transformFor(
   const id = `${file}${context.resourceQuery ?? ""}`;
   if (options.mode === "redirect") {
     if (setup.parserImport === undefined) return null;
-    if (!isExcludedImporter(file, setup.root, options.exclude ?? [])) return null;
+    if (!keepsParserImporter(file, setup.root, options.exclude ?? [])) return null;
     return redirectParserImports(source, file, setup.parserImport);
   }
   if (options.mode === "json") {

@@ -314,6 +314,8 @@ describe("withTypedintl: JSON catalogs, exclude and Next 15", () => {
     expect(get(jsonRule, "use", 0, "options", "mode")).toBe("json");
     expect(redirectRule?.test(path.join(fixture, "src/admin/a.ts"))).toBe(true);
     expect(redirectRule?.test(path.join(fixture, "src/app.ts"))).toBe(false);
+    // Dependencies keep the parser, as with the Vite plugin.
+    expect(redirectRule?.test(path.join(fixture, "node_modules/ui-kit/index.js"))).toBe(true);
   });
 
   it("Turbopack 16: a *.json rule emitting JavaScript and a redirect rule", async () => {
@@ -327,6 +329,20 @@ describe("withTypedintl: JSON catalogs, exclude and Next 15", () => {
     if (!(pattern instanceof RegExp)) throw new TypeError("no redirect condition");
     expect(pattern.test("src/admin/a.ts")).toBe(true);
     expect(get(redirect, "loaders", 0, "options", "mode")).toBe("redirect");
+    const foreign = get(config, "turbopack", "rules", "*", 2, "condition", "all");
+    expect(get(foreign, 0)).toBe("foreign");
+    const content = get(foreign, 1, "content");
+    if (!(content instanceof RegExp)) throw new TypeError("no content condition");
+    expect(content.test('import { icuSyntax } from "@typedintl/core/syntax/icu";')).toBe(true);
+    expect(content.test('import "@typedintl/core/syntax/icu/precompiled";')).toBe(false);
+  });
+
+  it("redirect: a node_modules importer keeps the parser without exclude globs", async () => {
+    const source = 'import { icuSyntax } from "@typedintl/core/syntax/icu";\n';
+    const run = await runLoader(path.join(fixture, "node_modules/ui-kit/index.js"), source, true, {
+      mode: "redirect",
+    });
+    expect(run.content).toMatch(/from ".*\/syntax\/icu\/index\.js";/u);
   });
 
   it("Turbopack 15: one rule per glob, without condition", async () => {

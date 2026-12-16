@@ -10,6 +10,7 @@ import {
   type CatalogString,
   type ModuleCatalogExtraction,
 } from "../catalog/catalog.js";
+import { NEEDS_PARSE_RE, needsParse } from "../catalog/icu-fast-path.js";
 import type { CliConfig } from "../project/config.js";
 import { compileGlobs, matchesAnyGlob } from "../project/source-provider.js";
 import { defaultExportIsJson } from "./json-module.js";
@@ -24,8 +25,6 @@ export const RUNTIME_SPECIFIER = "@typedintl/core/syntax/icu/runtime";
 /** Build-only module that exports `packCompiled`, the compact registry encoder. */
 export const BUILD_SPECIFIER = "@typedintl/core/syntax/icu/build";
 
-/** Same test as the ICU adapter's fast path: other templates are returned as-is, without IR. */
-const NEEDS_PARSE_RE = /[<{}'\\]/u;
 const SUFFIX_RE = /[?#]/u;
 /** Queries that still name the plain module: Vite's `?v=` / `?t=` cache busters and `?import`. */
 const CACHE_BUSTER_RE = /^\?(?:[vt]=[\w.-]*|import)(?:&(?:[vt]=[\w.-]*|import))*$/u;
@@ -35,7 +34,10 @@ const JS_EXT_RE = /\.([cm]?)js$/u;
 const BARREL_RE = /(?:^|\/)index\.[cm]?[jt]sx?$/u;
 const IDENTIFIER_RE = /^[A-Za-z_$][\w$]*$/u;
 const MODULE_EXTENSIONS = [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"] as const;
-/** IR cache bound: templates are few per app, but a dev server lives long. */
+/**
+ * IR cache bound: templates are few per app, but a dev server lives long. Least recently used
+ * entries go first, so a project past the bound keeps its hot templates.
+ */
 const MAX_CACHED = 20_000;
 /** Per-module result cache bound (client, SSR and edge builds transform the same modules). */
 const MAX_CACHED_MODULES = 1000;
@@ -216,9 +218,15 @@ function parseCached(compiler: IcuCompiler, template: string): CacheEntry {
     } catch (error) {
       entry = error instanceof Error ? error : new Error(String(error));
     }
-    if (cache.size >= MAX_CACHED) cache.clear();
-    cache.set(template, entry);
+    // A Map iterates in insertion order: its first key is the least recently used.
+    if (cache.size >= MAX_CACHED) {
+      const [oldest] = cache.keys();
+      if (oldest !== undefined) cache.delete(oldest);
+    }
+  } else {
+    cache.delete(template);
   }
+  cache.set(template, entry);
   return entry;
 }
 
@@ -485,7 +493,7 @@ const RUNTIME_COLLECT = `function __typedintl_compileValues(values, seed) {
   const seen = new Set();
   const visit = (value) => {
     if (typeof value === "string") {
-      if (/[<{}'\\\\]/u.test(value) && !(value in out)) {
+      if (/${NEEDS_PARSE_RE.source}/u.test(value) && !(value in out)) {
         try { out[value] = __typedintl_parseICU(value).ir; } catch {}
       }
     } else if (value !== null && typeof value === "object" && !seen.has(value)) {
@@ -539,7 +547,7 @@ function compileStrings(
 ): Map<string, unknown> {
   const messages = new Map<string, unknown>();
   for (const leaf of strings) {
-    if (!NEEDS_PARSE_RE.test(leaf.value) || messages.has(leaf.value)) continue;
+    if (!needsParse(leaf.value) || messages.has(leaf.value)) continue;
     const entry = parseCached(compiler, leaf.value);
     if (entry instanceof Error) {
       throw new CatalogTransformError(
