@@ -708,6 +708,29 @@ describe("typedintl/forms onUntranslated", () => {
     expect(page("A library's own text")).toBe("");
   });
 
+  it("tries several translators in order, mapping each error once", () => {
+    const translate = createFormErrorFormatter([pageT, sharedT], {
+      namespace: "",
+      untranslated: "hide",
+    });
+    const pageError = formErrors<(typeof catalog)["page"]>();
+    const sharedError = formErrors<(typeof catalog)["shared"]>();
+    const both = { page: { title: { required: "Page copy" } }, title: { required: "Shared copy" } };
+    const overlap = createIntl({ defaultLocale: "en", locales: { en: both } });
+    const first = createFormErrorFormatter([overlap.t.scope("page"), overlap.t], { namespace: "" });
+
+    expect(translate(pageError("title.required"))).toBe("Enter a title");
+    expect(translate(sharedError("email.invalid"))).toBe("Enter a valid email");
+    expect(translate({ message: sharedError("email.invalid") })).toBe("Enter a valid email");
+    expect(translate([{ code: "custom", message: "Library text", path: [] }])).toBe("");
+    expect(translate("A library's own text")).toBe("");
+    expect(first(encodeError({ code: "title.required" }))).toBe("Page copy");
+    expect(formatError(sharedError("email.invalid"), [pageT, sharedT], { namespace: "" })).toBe(
+      "Enter a valid email",
+    );
+    expect(formatError(pageError("title.required"), [], { namespace: "" })).toBe("title.required");
+  });
+
   it("receives each untranslated error with its code and text, and shows what it returns", () => {
     const seen: UntranslatedFormError[] = [];
     const translate = createFormErrorFormatter(pageT, {

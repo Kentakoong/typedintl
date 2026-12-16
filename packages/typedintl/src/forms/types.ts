@@ -164,6 +164,12 @@ export type FormTranslator =
   | TranslationFn<never, string>;
 
 /**
+ * One translator, or several tried in order (`[t, tShared]`): the first that has an error's code
+ * translates it.
+ */
+export type FormTranslators = FormTranslator | readonly FormTranslator[];
+
+/**
  * Renders one code's message from the params its error carries, for a message whose params the
  * display derives (a duration from seconds, a size from bytes); `undefined` when it cannot.
  */
@@ -222,14 +228,17 @@ export interface IssueMapOptions {
    * each error it cannot translate: a code the translator lacks, an encoded key it lacks, a plain
    * string or a library issue with no translation. A string it returns is shown instead (another
    * namespace's formatter, a generic message); `undefined` leaves the error to `untranslated`.
-   * For chaining formatters across namespaces, and for reporting untranslated errors.
+   * For reporting untranslated errors and for a last resort; to try another namespace's
+   * translator, pass the translators in order instead (`createFormErrorFormatter([t, tShared])`).
    *
    * @example
    * ```ts
-   * const shared = createFormErrorFormatter(tShared, { namespace: "" });
-   * const translate = createFormErrorFormatter(t, {
+   * const translate = createFormErrorFormatter([t, tShared], {
    *   namespace: "",
-   *   onUntranslated: ({ error }) => shared(error) || undefined,
+   *   onUntranslated: ({ code }) => {
+   *     reportUntranslated(code);
+   *     return tShared("form.invalid");
+   *   },
    * });
    * ```
    */

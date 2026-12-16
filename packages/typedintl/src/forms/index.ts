@@ -31,6 +31,7 @@ export type {
   FormErrorFormatter,
   FormErrorRenderer,
   FormTranslator,
+  FormTranslators,
   IssueMapOptions,
   PathStyle,
   RHFFieldError,

@@ -166,6 +166,13 @@ export interface FormatContext {
    * the adapter (the host's zone unless the adapter has its own default).
    */
   readonly timeZone?: string | undefined;
+  /**
+   * Reports an argument the template uses that the call did not pass (`undefined` or `null`),
+   * which only a call that bypasses the param types can do. `createIntl` sets it when it has
+   * `onMissing`, which gets a `reason: "missing-params"` event naming `param`. The adapter still
+   * renders its fallback (`{name}` for ICU).
+   */
+  readonly reportMissingParam?: ((name: string) => void) | undefined;
 }
 
 /**
@@ -561,8 +568,9 @@ export type CatalogLoader<TLocale extends string = string> = (
 /**
  * Reported through `onMissing` when a message is not found in the active locale. Four cases:
  * served from a fallback locale (`fallbackLocale` set), a syntax adapter threw while formatting
- * (`reason: "format-error"`), the message exists but `@typedintl/core/errors` could not supply all of
- * its params (`reason: "missing-params"`), or nothing in the chain had it (none set).
+ * (`reason: "format-error"`), the message exists but lacks params (`reason: "missing-params"`:
+ * `@typedintl/core/errors` could not supply all of them, or the ICU syntax met an argument the
+ * call did not pass, named by `param`), or nothing in the chain had it (none set).
  */
 export interface MissingTranslationEvent {
   /** Active locale when the lookup happened. */
@@ -573,11 +581,17 @@ export interface MissingTranslationEvent {
   readonly fallbackLocale?: string | undefined;
   /**
    * `"format-error"` when the syntax adapter threw; `"missing-params"` when an error message exists
-   * but its params were not supplied; `"not-loaded"` when the key's split namespace
+   * but its params were not supplied, or a message rendered without an argument it uses (`param`;
+   * it renders with the syntax's fallback); `"not-loaded"` when the key's split namespace
    * (`@typedintl/core/split`) had not loaded yet: its load starts, and the message appears on the
    * next render; absent for plain misses and fallbacks.
    */
   readonly reason?: "format-error" | "missing-params" | "not-loaded" | undefined;
+  /**
+   * The argument the call did not pass (with `reason: "missing-params"` from a syntax adapter's
+   * `reportMissingParam`).
+   */
+  readonly param?: string | undefined;
   /** The split namespace that had not loaded (only with `reason: "not-loaded"`). */
   readonly namespace?: string | undefined;
   /** The error the syntax adapter threw (only with `reason: "format-error"`). */

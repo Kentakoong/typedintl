@@ -202,6 +202,12 @@ function use(promise: PromiseLike<unknown>): unknown {
  * while a split namespace (`@typedintl/core/split`) holding `namespace` still has to load.
  */
 const ENSURE_NAMESPACE = Symbol.for("typedintl.ensure");
+/**
+ * Same well-known symbol as `split/index.ts`: `intl[RETAIN_NAMESPACE](namespace)` marks a namespace
+ * a mounted `useTranslations` reads (`""`: unscoped), until the function it returns is called; a
+ * locale switch loads those first.
+ */
+const RETAIN_NAMESPACE = Symbol.for("typedintl.retain");
 
 const toDate = (value: Date | number | undefined): Date =>
   value instanceof Date ? value : new Date(value ?? Date.now());
@@ -364,6 +370,14 @@ export function useTranslations(
     : namespaceOrPromise;
   // `""`: no namespace.
   const namespace = typeof scope === "string" ? scope : "";
+  const retain: unknown = Reflect.get(intl, RETAIN_NAMESPACE);
+  useEffect(() => {
+    const release: unknown = isFn(retain) ? retain(namespace) : undefined;
+    if (!isFn(release)) return undefined;
+    return () => {
+      release();
+    };
+  }, [retain, namespace]);
   // Wait for `pending`, else (split namespaces) for the namespace when it has not loaded: it loads
   // now if no route preloaded it.
   const ensure: unknown = namespace && Reflect.get(intl, ENSURE_NAMESPACE);

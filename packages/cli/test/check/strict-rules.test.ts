@@ -105,9 +105,13 @@ describe("translator-escape (scanner)", () => {
       "formatError(issue, t);",
       "function local(t) { return createFormErrorFormatter(t); }",
       "{ const createFormErrorFormatter = (x) => x; createFormErrorFormatter(t); }",
+      'const tShared = useTranslations("shared");',
+      "const both = createFormErrorFormatter([t, tShared], formErrorOptions);",
+      "send([t]);",
     ].join("\n");
-    // A helper of another module, and a local that shadows the import, still count.
-    expect(escapes(source)).toEqual(["t@7:20", "t@9:71"]);
+    // A helper of another module, a local that shadows the import, and a list passed elsewhere
+    // still count.
+    expect(escapes(source)).toEqual(["t@7:20", "t@9:71", "t@12:7"]);
   });
 
   it("reports aliases and destructured translators too", () => {

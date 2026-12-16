@@ -1687,9 +1687,13 @@ function markHelperArguments(
     state.helperArguments.add(arg);
     const value = unwrapExpr(arg);
     state.helperArguments.add(value);
-    if (value.type !== "ObjectExpression") continue;
-    for (const prop of value.properties) {
-      if (prop.type === "Property") state.helperArguments.add(prop.value);
+    // `{ t }` options, and `[t, tShared]` translator lists.
+    if (value.type === "ObjectExpression") {
+      for (const prop of value.properties) {
+        if (prop.type === "Property") state.helperArguments.add(prop.value);
+      }
+    } else if (value.type === "ArrayExpression") {
+      for (const element of value.elements) if (element) state.helperArguments.add(element);
     }
   }
 }

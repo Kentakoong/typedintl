@@ -304,6 +304,45 @@ describe("typedintl/syntax/icu robustness", () => {
     expect(icuSyntax.format(tpl, { n: true }, "en")).toBe("other");
   });
 
+  it("reports an argument the call did not pass as missing-params, and renders its fallback", () => {
+    const events: { key: string; reason?: string | undefined; param?: string | undefined }[] = [];
+    const intl = createSrcIntl({
+      defaultLocale: "en",
+      locales: {
+        en: {
+          hi: "Hi {name}",
+          total: "{n, number} of {max, number}",
+          when: "On {d, date, short}",
+          rich: "<b>{who}</b> {count, plural, one {# item} other {# items}}",
+          outer: "<x>a</x> {inner}",
+        },
+      },
+      syntax: createICUSyntax(),
+      onMissing: (event) => {
+        events.push({ key: event.key, reason: event.reason, param: event.param });
+      },
+    });
+    const call = (key: string, params?: Record<string, unknown>): unknown =>
+      Reflect.apply(intl.t, undefined, [key, params]);
+    expect(call("hi")).toBe("Hi {name}");
+    expect(call("hi", { name: null })).toBe("Hi {name}");
+    expect(call("total", { n: 1 })).toBe("1 of {max}");
+    expect(call("when", {})).toBe("On {d}");
+    expect(call("rich", { count: 2, b: (chunks: unknown) => chunks })).toBe("{who} 2 items");
+    // A tag renderer's own t() call reports its key, and the outer key stays the outer one's.
+    expect(call("outer", { x: () => call("hi") })).toBe("Hi {name} {inner}");
+    expect(call("hi", { name: "Ada" })).toBe("Hi Ada");
+    expect(events).toEqual([
+      { key: "hi", reason: "missing-params", param: "name" },
+      { key: "hi", reason: "missing-params", param: "name" },
+      { key: "total", reason: "missing-params", param: "max" },
+      { key: "when", reason: "missing-params", param: "d" },
+      { key: "rich", reason: "missing-params", param: "who" },
+      { key: "hi", reason: "missing-params", param: "name" },
+      { key: "outer", reason: "missing-params", param: "inner" },
+    ]);
+  });
+
   it("never throws from t(): reports format-error and falls back", () => {
     const events: { key: string; reason?: string | undefined; error?: unknown }[] = [];
     const intl = createSrcIntl({
