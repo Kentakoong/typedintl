@@ -197,6 +197,88 @@ describe("typedintl contract pull", () => {
     expect(JSON.parse(await read(sources, "c/r.lock.json"))).toMatchObject({ version: "1.1.0" });
   });
 
+  it("--frozen and --expect-sha256 refuse a registry with another hash, writing nothing", async () => {
+    const { sources, run, stderr } = memory();
+    expect(await run("contract", "pull", "--from", "upstream/errors.registry.json")).toBe(0);
+    const pinned = registryHash(REGISTRY);
+    expect(await run("contract", "pull", "--frozen")).toBe(0);
+    expect(await run("contract", "pull", "--expect-sha256", `sha256:${pinned}`)).toBe(0);
+
+    const changed = { ...REGISTRY, version: "1.1.0" };
+    await sources.writeFile("upstream/errors.registry.json", JSON.stringify(changed));
+    expect(await run("contract", "pull", "--frozen")).toBe(1);
+    expect(stderr.join("\n")).toContain(`pins ${pinned} (--frozen)`);
+    expect(await run("contract", "pull", "--expect-sha256", pinned)).toBe(1);
+    expect(stderr.join("\n")).toContain(`not the expected ${pinned} (--expect-sha256)`);
+    expect(await read(sources, "errors.registry.json")).toBe(TEXT);
+    expect(JSON.parse(await read(sources, "errors.registry.lock.json"))).toMatchObject({
+      version: "1.0.0",
+      sha256: pinned,
+    });
+
+    expect(await run("contract", "pull", "--expect-sha256", registryHash(changed))).toBe(0);
+    expect(JSON.parse(await read(sources, "errors.registry.lock.json"))).toMatchObject({
+      version: "1.1.0",
+    });
+  });
+
+  it("a re-pull without --gen regenerates the lock's targets instead of dropping them", async () => {
+    const { sources, run } = memory();
+    const gen = ["--gen", "ts:src/errors.registry.ts"];
+    expect(await run("contract", "pull", "--from", "upstream/errors.registry.json", ...gen)).toBe(
+      0,
+    );
+    await sources.writeFile(
+      "upstream/errors.registry.json",
+      JSON.stringify({ ...REGISTRY, version: "1.1.0" }),
+    );
+    expect(await run("contract", "pull")).toBe(0);
+    const lock: unknown = JSON.parse(await read(sources, "errors.registry.lock.json"));
+    expect(lock).toMatchObject({
+      version: "1.1.0",
+      targets: [{ lang: "ts", out: "src/errors.registry.ts" }],
+    });
+    expect(await read(sources, "src/errors.registry.ts")).toContain('"1.1.0"');
+    expect(await run("contract", "check")).toBe(0);
+  });
+
+  it("validates the registry as written, not only its canonical projection", async () => {
+    const broken = [
+      { ...REGISTRY, codes: { ...REGISTRY.codes, "auth.bad": 5 } },
+      { ...REGISTRY, codes: "nope" },
+      { ...REGISTRY, domains: "nope" },
+    ];
+    for (const registry of broken) {
+      const { sources, run } = memory({ "bad.json": JSON.stringify(registry) });
+      // oxlint-disable-next-line no-await-in-loop -- One registry at a time.
+      expect(await run("contract", "pull", "--from", "bad.json")).toBe(1);
+      // oxlint-disable-next-line no-await-in-loop -- One registry at a time.
+      await expect(read(sources, "errors.registry.json")).rejects.toThrow(/not found/u);
+    }
+
+    const { sources, run } = memory();
+    expect(await run("contract", "pull", "--from", "upstream/errors.registry.json")).toBe(0);
+    const bad = JSON.stringify(broken[0]);
+    await sources.writeFile("against.json", bad);
+    const against = await checkContract(sources, { against: "against.json" });
+    expect(against.findings.map((finding) => finding.rule)).toEqual(["contract-registry-invalid"]);
+    expect(against.diff).toBeUndefined();
+
+    expect(await run("contract", "diff", "upstream/errors.registry.json", "against.json")).toBe(2);
+
+    await sources.writeFile("errors.registry.json", bad);
+    const vendored = await checkContract(sources);
+    expect(vendored.findings.map((finding) => finding.rule)).toContain("contract-registry-invalid");
+  });
+
+  it("--frozen needs a lock", async () => {
+    const { run, stderr } = memory();
+    expect(
+      await run("contract", "pull", "--from", "upstream/errors.registry.json", "--frozen"),
+    ).toBe(2);
+    expect(stderr.join("\n")).toContain("--frozen needs errors.registry.lock.json");
+  });
+
   it("writes nothing for an invalid registry", async () => {
     const { sources, run, stderr } = memory({
       "bad.json": JSON.stringify({ ...REGISTRY, codes: { "nope.x": { status: 400 } } }),
@@ -307,6 +389,48 @@ describe("https and git sources", () => {
     await expect(
       loadRegistrySource(sources, "https://user:token@example.com/r.json", { fetch: html }),
     ).rejects.toThrow(/contains credentials/u);
+  });
+
+  it("never echoes a fetched body, refuses query credentials, reports a malformed fragment", async () => {
+    const sources = createMemorySourceProvider({});
+    const secretPage = reply("<html>internal-hostname secret-session-id</html>");
+    const error: unknown = await loadRegistrySource(sources, "https://example.com/r.json", {
+      fetch: secretPage,
+    }).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(Error);
+    const message = error instanceof Error ? error.message : "";
+    expect(message).toMatch(/is not valid JSON/u);
+    expect(message).not.toContain("internal-hostname");
+    expect(message).not.toContain("<html>");
+
+    for (const spec of [
+      "https://example.com/r.json?token=abc",
+      "https://example.com/r.json?v=1&access_token=abc",
+      "git+https://example.com/api.git?private_token=abc#errors.json",
+    ]) {
+      // oxlint-disable-next-line no-await-in-loop -- One source at a time.
+      await expect(loadRegistrySource(sources, spec, { fetch: reply(TEXT) })).rejects.toThrow(
+        /contains credentials \(the query parameter/u,
+      );
+    }
+    // A redirect target may carry a signature: only the source as written goes to the lock.
+    const signed: typeof fetch = (input) =>
+      Promise.resolve(
+        urlOf(input).includes("X-Amz-Signature")
+          ? response(TEXT, { status: 200 })
+          : response("", {
+              status: 302,
+              headers: { location: "https://cdn.example.com/r.json?X-Amz-Signature=x" },
+            }),
+      );
+    const loaded = await loadRegistrySource(sources, "https://example.com/r.json?v=2", {
+      fetch: signed,
+    });
+    expect(loaded.text).toBe(TEXT);
+
+    expect(() => parseGitSource("git+https://example.com/api.git#bad%zz.json")).toThrow(
+      "has a malformed %-escape in its #<path>",
+    );
   });
 
   it("parses git+https sources and rejects unsafe ones", () => {

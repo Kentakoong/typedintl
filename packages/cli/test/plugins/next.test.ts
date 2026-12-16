@@ -218,6 +218,52 @@ describe("next loader modes", () => {
     expect(other.content).not.toContain("registerCompiled");
   });
 
+  it("json: a file that is not JSON fails the module instead of becoming JavaScript", async () => {
+    write(
+      "jsonbad/typedintl.config.json",
+      JSON.stringify({ syntax: "icu", catalogs: ["locales/{locale}/{namespace}.json"] }),
+    );
+    const root = path.join(tmp, "jsonbad");
+    const payload = '{"title": "Hello {name}"}\n;globalThis.__typedintlPwned = true;\n';
+    for (const file of [path.join(root, "locales/fr/common.json"), path.join(root, "data.json")]) {
+      for (const register of [true, false]) {
+        // oxlint-disable-next-line no-await-in-loop -- One loader run at a time.
+        const run = await runLoader(file, payload, register, { mode: "json", root });
+        expect(run.content).toBeUndefined();
+        expect(run.error?.message).toContain(`${file.replaceAll("\\", "/")} is not valid JSON`);
+      }
+    }
+  });
+
+  it("json: emits the parsed value as data, never the file's text", async () => {
+    const json = '{ "__proto__": { "x": "y" }, "a": "\\u2028</script>" }';
+    const run = await runLoader(path.join(fixture, "src/data.json"), json, true, { mode: "json" });
+    expect(run.error).toBeNull();
+    const expected = JSON.stringify(JSON.stringify(JSON.parse(json)));
+    expect(run.content).toBe(
+      `const __typedintl_json = JSON.parse(${expected});\nexport default __typedintl_json;\n` +
+        'export const __proto__ = __typedintl_json["__proto__"];\n' +
+        'export const a = __typedintl_json["a"];\n',
+    );
+  });
+
+  it("calls back with the error when getOptions() throws", async () => {
+    const error = await new Promise<Error | null>((resolve) => {
+      const context: TypedintlLoaderContext = {
+        resourcePath: deHome,
+        getOptions: () => {
+          throw new Error("bad options");
+        },
+        emitWarning: () => undefined,
+        async: () => (err) => {
+          resolve(err);
+        },
+      };
+      typedintlLoader.call(context, "", undefined);
+    });
+    expect(error?.message).toBe("bad options");
+  });
+
   it("redirect: points an excluded importer at the real parser", async () => {
     const source = 'import { icuSyntax } from "@typedintl/core/syntax/icu";\n';
     const exclude = ["src/admin/**"];
@@ -269,6 +315,8 @@ describe("withTypedintl: JSON catalogs, exclude and Next 15", () => {
     expect(get(jsonRule, "use", 0, "options", "mode")).toBe("json");
     expect(redirectRule?.test(path.join(fixture, "src/admin/a.ts"))).toBe(true);
     expect(redirectRule?.test(path.join(fixture, "src/app.ts"))).toBe(false);
+    // Dependencies keep the parser, as with the Vite plugin.
+    expect(redirectRule?.test(path.join(fixture, "node_modules/ui-kit/index.js"))).toBe(true);
   });
 
   it("Turbopack 16: a *.json rule emitting JavaScript and a redirect rule", async () => {
@@ -282,6 +330,20 @@ describe("withTypedintl: JSON catalogs, exclude and Next 15", () => {
     if (!(pattern instanceof RegExp)) throw new TypeError("no redirect condition");
     expect(pattern.test("src/admin/a.ts")).toBe(true);
     expect(get(redirect, "loaders", 0, "options", "mode")).toBe("redirect");
+    const foreign = get(config, "turbopack", "rules", "*", 2, "condition", "all");
+    expect(get(foreign, 0)).toBe("foreign");
+    const content = get(foreign, 1, "content");
+    if (!(content instanceof RegExp)) throw new TypeError("no content condition");
+    expect(content.test('import { icuSyntax } from "@typedintl/core/syntax/icu";')).toBe(true);
+    expect(content.test('import "@typedintl/core/syntax/icu/precompiled";')).toBe(false);
+  });
+
+  it("redirect: a node_modules importer keeps the parser without exclude globs", async () => {
+    const source = 'import { icuSyntax } from "@typedintl/core/syntax/icu";\n';
+    const run = await runLoader(path.join(fixture, "node_modules/ui-kit/index.js"), source, true, {
+      mode: "redirect",
+    });
+    expect(run.content).toMatch(/from ".*\/syntax\/icu\/index\.js";/u);
   });
 
   it("Turbopack 15: one rule per glob, without condition", async () => {
@@ -310,6 +372,40 @@ describe("withTypedintl: JSON catalogs, exclude and Next 15", () => {
     expect(get(rules, "./src/locales/*/*.ts", "condition")).toBeUndefined();
     expect(get(rules, "./src/json/*.json", "as")).toBe("*.js");
     expect(get(rules, "./src/admin/**", "loaders", 0, "options", "mode")).toBe("redirect");
+  });
+});
+
+/** A workspace with a catalog above the app, and the app's Next.js `version`. */
+const setUp = (name: string, version: string): string => {
+  write(`${name}/pnpm-workspace.yaml`, "packages: [app, shared]\n");
+  write(`${name}/shared/locales/en.json`, JSON.stringify({ hi: "Hi {name}" }));
+  write(`${name}/app/node_modules/next/package.json`, JSON.stringify({ name: "next", version }));
+  write(
+    `${name}/app/typedintl.config.json`,
+    JSON.stringify({ syntax: "icu", catalogs: ["../shared/locales/*.json"] }),
+  );
+  // The logical path: macOS's tmpdir is behind a symlink, which the setup resolves.
+  return path.join(tmp, name, "app");
+};
+
+describe("withTypedintl: catalogs above the project, inside the workspace", () => {
+  const ctx = { defaultConfig: {} };
+
+  it("Turbopack 15: the rule key keeps its `../`, as Turbopack writes the path", async () => {
+    const make = withTypedintl({}, { root: setUp("up15", "15.5.29") });
+    const rules = get(await make("phase-production-build", ctx), "turbopack", "rules");
+    if (typeof rules !== "object" || rules === null) throw new TypeError("no rules");
+    expect(Object.keys(rules)).toEqual(["../shared/locales/*.json"]);
+  });
+
+  it("Turbopack 16: the path condition matches the file above the project", async () => {
+    const make = withTypedintl({}, { root: setUp("up16", "16.5.1") });
+    const config = await make("phase-production-build", ctx);
+    const pattern = get(config, "turbopack", "rules", "*.json", "condition", "all", 1, "path");
+    if (!(pattern instanceof RegExp)) throw new TypeError("no path condition");
+    expect(pattern.test("../shared/locales/en.json")).toBe(true);
+    expect(pattern.test("shared/locales/en.json")).toBe(true);
+    expect(pattern.test("../shared/other/en.json")).toBe(false);
   });
 });
 

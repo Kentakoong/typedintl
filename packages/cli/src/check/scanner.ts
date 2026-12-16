@@ -12,6 +12,7 @@ import {
   type JSXOpeningElement,
   type Node,
   type ObjectExpression,
+  type ParamPattern,
   type ParseResult,
   type TemplateElement,
 } from "oxc-parser";
@@ -168,7 +169,8 @@ const MIME_TYPE_RE = /^[a-z]+\/[a-z0-9.+-]+$/iu;
 const HAS_WS_RE = /\s/u;
 const SNAKE_CASE_RE = /^[a-zA-Z0-9]+(?:_[a-zA-Z0-9]+)+$/u;
 const KEBAB_CASE_RE = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)+$/u;
-const CAMEL_CASE_RE = /^[a-z][a-zA-Z0-9]*[A-Z][a-zA-Z0-9]*$/u;
+// The first run stops before the first capital, so the scan never backtracks.
+const CAMEL_CASE_RE = /^[a-z][a-z0-9]*[A-Z][a-zA-Z0-9]*$/u;
 const DOTTED_IDENT_RE = /^[a-zA-Z_$][\w$-]*(?:\.[a-zA-Z_$][\w$-]*)+$/u;
 const IGNORE_COMMENT_RE = /\btypedintl-ignore-next-line\b/u;
 const LEADING_WS_RE = /^\s*/u;
@@ -302,18 +304,21 @@ function quasiText(quasi: TemplateElement): string {
  * What a name is bound to in a block scope: a translation function with its key prefix, a
  * `messagesOf()` view with its prefix, a `const` string, or a translator whose namespace is not
  * static (`opaque`: calls through it are not checked, and the name no longer means the global `t`),
- * or a `msg("key")` descriptor (its key is recorded where `msg()` is called).
+ * or a `msg("key")` descriptor (its key is recorded where `msg()` is called), or anything else
+ * (`shadow`: a parameter or local that hides an outer binding, or the global `t`).
  */
 type Binding =
   | { readonly kind: "translator"; readonly prefix: string }
   | { readonly kind: "messages"; readonly prefix: string }
   | { readonly kind: "literal"; readonly value: string }
   | { readonly kind: "descriptor" }
-  | { readonly kind: "opaque" };
+  | { readonly kind: "opaque" }
+  | { readonly kind: "shadow" };
 
 const ROOT_TRANSLATOR: Binding = { kind: "translator", prefix: "" };
 const OPAQUE: Binding = { kind: "opaque" };
 const DESCRIPTOR: Binding = { kind: "descriptor" };
+const SHADOW: Binding = { kind: "shadow" };
 
 const translatorAt = (prefix: string): Binding =>
   prefix.length === 0 ? ROOT_TRANSLATOR : { kind: "translator", prefix };
@@ -605,8 +610,11 @@ function translatorBinding(expr: Expression, bindings: Bindings): Binding | unde
   if (node.type === "AwaitExpression") node = unwrapExpr(node.argument);
   if (node.type === "Identifier") {
     const found = lookupBinding(bindings, node.name);
-    if (found !== undefined)
-      return found.kind === "literal" || found.kind === "descriptor" ? undefined : found;
+    if (found !== undefined) {
+      return found.kind === "literal" || found.kind === "descriptor" || found.kind === "shadow"
+        ? undefined
+        : found;
+    }
     return node.name === "t" || bindings.translationFunctions.has(node.name)
       ? ROOT_TRANSLATOR
       : undefined;
@@ -1219,23 +1227,121 @@ function isUncalledChainEnd(node: Node, parent: Node | undefined): boolean {
   return parent?.type !== "CallExpression" || parent.callee !== node;
 }
 
+/** A binding pattern: a declarator's or parameter's target. */
+type PatternNode = Extract<Node, { type: "VariableDeclarator" }>["id"] | ParamPattern;
+
+/** Every name `pattern` declares (`a`, `{ b, c: d }`, `[e = 1, ...f]`, `private g`). */
+function patternNames(pattern: PatternNode, out: string[] = []): string[] {
+  if (pattern.type === "Identifier") {
+    out.push(pattern.name);
+  } else if (pattern.type === "ObjectPattern") {
+    for (const prop of pattern.properties) {
+      patternNames(prop.type === "RestElement" ? prop.argument : prop.value, out);
+    }
+  } else if (pattern.type === "ArrayPattern") {
+    for (const element of pattern.elements) {
+      if (element !== null) patternNames(element, out);
+    }
+  } else if (pattern.type === "AssignmentPattern") {
+    patternNames(pattern.left, out);
+  } else if (pattern.type === "RestElement") {
+    patternNames(pattern.argument, out);
+  } else {
+    patternNames(pattern.parameter, out);
+  }
+  return out;
+}
+
+const isTranslatorName = (state: ScanState, name: string): boolean =>
+  name === "t" || state.translationFunctions.has(name);
+
+/**
+ * Bind the names of `pattern` that hold no translator in the innermost scope as shadows, when they
+ * would otherwise resolve to something: the global `t`, a configured translation function or an
+ * outer binding. `const t = (k) => k` is then not the outer translator.
+ */
+function shadowPattern(state: ScanState, pattern: PatternNode, scope = state.scopes.at(-1)): void {
+  if (scope === undefined) return;
+  for (const name of patternNames(pattern)) {
+    if (scope.has(name)) continue;
+    if (isTranslatorName(state, name) || lookupBinding(state, name) !== undefined) {
+      scope.set(name, SHADOW);
+    }
+  }
+}
+
+/**
+ * A function's parameters hide outer bindings. One named `t` (or a configured translation
+ * function), such as a component's `{ t }` prop, is read as the root translator, as the global `t`
+ * is, never as an outer namespaced translator of the same name; other names are shadows.
+ */
+function bindFunctionParams(state: ScanState, params: readonly ParamPattern[]): void {
+  const scope = state.scopes.at(-1);
+  if (scope === undefined) return;
+  for (const param of params) {
+    for (const name of patternNames(param)) {
+      if (scope.has(name)) continue;
+      if (isTranslatorName(state, name)) scope.set(name, ROOT_TRANSLATOR);
+      else if (lookupBinding(state, name) !== undefined) scope.set(name, SHADOW);
+    }
+  }
+}
+
 /** `const x = …` binds translators, views, descriptors and `const` strings; `{ t } = …` translators. */
 function bindDeclarator(
   state: ScanState,
   node: Extract<Node, { type: "VariableDeclarator" }>,
   parent: Node | undefined,
 ): void {
+  // `let t;` is left alone: what it will hold is not known here.
   if (!node.init) return;
   if (node.id.type === "Identifier") {
     const isConst = parent?.type === "VariableDeclaration" && parent.kind === "const";
     const binding = bindingOfInit(node.init, state, isConst);
-    if (binding !== undefined) state.scopes.at(-1)?.set(node.id.name, binding);
+    if (binding === undefined) shadowPattern(state, node.id);
+    else state.scopes.at(-1)?.set(node.id.name, binding);
     if (binding?.kind === "translator" || binding?.kind === "opaque") {
       state.translatorNames.add(node.id.name);
     }
   } else if (node.id.type === "ObjectPattern") {
     bindDestructuredTranslators(state, node.id, node.init);
+    shadowPattern(state, node.id);
+  } else {
+    shadowPattern(state, node.id);
   }
+}
+
+/**
+ * A function's parameters, a `catch` parameter and a `for … of` / `for … in` variable, in the scope
+ * the node opened: they hide outer bindings of the same names. A function declaration's own name
+ * is bound in the enclosing scope.
+ */
+function bindParameters(state: ScanState, node: Node): void {
+  if (node.type === "CatchClause") {
+    if (node.param !== null) shadowPattern(state, node.param);
+    return;
+  }
+  // `for (const t of fns)`: the loop variable holds each item, not a translator.
+  if (
+    (node.type === "ForOfStatement" || node.type === "ForInStatement") &&
+    node.left.type === "VariableDeclaration"
+  ) {
+    for (const declarator of node.left.declarations) shadowPattern(state, declarator.id);
+    return;
+  }
+  if (
+    node.type !== "FunctionDeclaration" &&
+    node.type !== "FunctionExpression" &&
+    node.type !== "ArrowFunctionExpression"
+  ) {
+    return;
+  }
+  if (node.type === "FunctionDeclaration" && node.id !== null) {
+    shadowPattern(state, node.id, state.scopes.at(-2));
+  } else if (node.type === "FunctionExpression" && node.id !== null) {
+    shadowPattern(state, node.id);
+  }
+  bindFunctionParams(state, node.params);
 }
 
 function inspectNode(
@@ -1246,6 +1352,8 @@ function inspectNode(
 ): void {
   if (node.type === "VariableDeclarator") {
     bindDeclarator(state, node, parent);
+  } else if (isBlockScopeNode(node)) {
+    bindParameters(state, node);
   } else if (node.type === "CallExpression") {
     recordKeyCall(state, node);
     if (state.usesZod) recordZodMessage(state, node);
@@ -1262,13 +1370,22 @@ function inspectNode(
   }
 }
 
+/** Nodes that open a scope: blocks, functions, and the heads of `for`, `catch` and `switch`. */
+const SCOPE_NODES: ReadonlySet<string> = new Set([
+  "BlockStatement",
+  "FunctionDeclaration",
+  "FunctionExpression",
+  "ArrowFunctionExpression",
+  "ForStatement",
+  "ForInStatement",
+  "ForOfStatement",
+  "CatchClause",
+  "SwitchStatement",
+  "StaticBlock",
+]);
+
 function isBlockScopeNode(node: Node): boolean {
-  return (
-    node.type === "BlockStatement" ||
-    node.type === "FunctionDeclaration" ||
-    node.type === "FunctionExpression" ||
-    node.type === "ArrowFunctionExpression"
-  );
+  return SCOPE_NODES.has(node.type);
 }
 
 /**

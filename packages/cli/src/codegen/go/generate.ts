@@ -254,6 +254,20 @@ class GoEmitter {
         ...alignColumns(rows).map((row) => `\t${row}`),
         ")",
         "",
+        `// MarshalJSON refuses a value that is not one of ${type}'s.`,
+        `func (v ${type}) MarshalJSON() ([]byte, error) {`,
+        ...(constants.length === 0
+          ? [`\treturn encodeEnum(${quoteString(name)}, string(v), false)`]
+          : [
+              "\tswitch v {",
+              `\tcase ${constants.join(", ")}:`,
+              `\t\treturn encodeEnum(${quoteString(name)}, string(v), true)`,
+              "\tdefault:",
+              `\t\treturn encodeEnum(${quoteString(name)}, string(v), false)`,
+              "\t}",
+            ]),
+        "}",
+        "",
       );
     }
     return lines;

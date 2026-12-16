@@ -60,20 +60,26 @@ const isWorkspaceRoot = async (dir: string): Promise<boolean> =>
   exists(path.join(dir, ".git"));
 
 /**
- * Where config-referenced modules may live: the nearest ancestor of `realRoot` (itself included)
- * with `pnpm-workspace.yaml`, a `package.json` with `workspaces`, or a `.git` directory or file,
- * so sibling packages of a monorepo are reachable; else the project root itself.
+ * Where config-referenced modules may live: the nearest ancestor of `root` (itself included) with
+ * `pnpm-workspace.yaml`, a `package.json` with `workspaces`, or a `.git` directory or file, so
+ * sibling packages of a monorepo are reachable; else the project root itself. Returned as a real
+ * path, to compare with real paths.
+ *
+ * The ancestors searched are those of the logical root (`--cwd` as given), not of its real path: a
+ * project directory that is a symlink to elsewhere (`apps/web -> /tmp/x/web`) keeps the checkout
+ * as its boundary instead of moving it to the symlink target's ancestors.
  */
-async function findBoundary(realRoot: string): Promise<{ dir: string; kind: string }> {
-  const ancestors = [realRoot];
-  for (let dir = realRoot; path.dirname(dir) !== dir; dir = path.dirname(dir)) {
+async function findBoundary(root: string): Promise<{ dir: string; kind: string }> {
+  const logical = path.resolve(root);
+  const ancestors = [logical];
+  for (let dir = logical; path.dirname(dir) !== dir; dir = path.dirname(dir)) {
     ancestors.push(path.dirname(dir));
   }
   const matches = await Promise.all(ancestors.map((dir) => isWorkspaceRoot(dir)));
   const workspace = ancestors[matches.indexOf(true)];
   return workspace === undefined
-    ? { dir: realRoot, kind: "project" }
-    : { dir: workspace, kind: "workspace" };
+    ? { dir: await realOr(logical), kind: "project" }
+    : { dir: await realOr(workspace), kind: "workspace" };
 }
 
 /**
@@ -85,7 +91,7 @@ async function findBoundary(realRoot: string): Promise<{ dir: string; kind: stri
  * @returns The absolute real path of the boundary.
  */
 export async function findWorkspaceRoot(root: string): Promise<string> {
-  return (await findBoundary(await realOr(root))).dir;
+  return (await findBoundary(root)).dir;
 }
 
 /**
@@ -109,8 +115,7 @@ export async function resolveProjectFile(
   if (sources.root === undefined) return file;
   const resolved = path.resolve(sources.root, file);
   if (sources.allowOutsideRoot === true) return resolved;
-  const [realRoot, realFile] = await Promise.all([realOr(sources.root), realOr(resolved)]);
-  const boundary = await findBoundary(realRoot);
+  const [boundary, realFile] = await Promise.all([findBoundary(sources.root), realOr(resolved)]);
   if (!isInside(boundary.dir, realFile)) {
     throw new Error(
       `${what} "${file}" resolves outside the ${boundary.kind} root ${boundary.dir}. The CLI ` +
@@ -152,8 +157,7 @@ async function checkWrite(
     throw new Error(`Refusing to write "${file}": it is not a regular file.`);
   }
   if (options.allowOutsideRoot === true) return resolved;
-  const [realRoot, realFile] = await Promise.all([realOr(root), realOr(resolved)]);
-  const boundary = await findBoundary(realRoot);
+  const [boundary, realFile] = await Promise.all([findBoundary(root), realOr(resolved)]);
   if (!isInside(boundary.dir, realFile)) {
     throw new Error(
       `Output "${file}" resolves outside the ${boundary.kind} root ${boundary.dir}. The CLI only ` +

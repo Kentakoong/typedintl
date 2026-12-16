@@ -1,15 +1,11 @@
 import { TYPEDINTL_VERSION } from "@typedintl/core";
 import { ICU_COMPILED_VERSION, parseICU, type IRMessage } from "@typedintl/core/syntax/icu";
 import { loadCatalogs, type CatalogLoadError } from "../catalog/catalog.js";
+import { needsParse } from "../catalog/icu-fast-path.js";
 import { icuErrorReason } from "../check/checker.js";
 import { parseCliConfig, type CliConfigInput } from "../project/config.js";
 import type { SourceProvider } from "../types.js";
 
-/**
- * Same test as the ICU adapter's fast path: templates without these characters are returned as-is
- * at runtime, so they never need an IR.
- */
-const NEEDS_PARSE_RE = /[<{}'\\]/u;
 const TS_EXT_RE = /\.[mc]?ts$/u;
 const JS_EXT_RE = /\.([mc]?)js$/u;
 const CRLF_RE = /\r\n?/gu;
@@ -80,7 +76,7 @@ function compileTemplates(catalogs: Awaited<ReturnType<typeof loadCatalogs>>["ca
   const errors: CompileError[] = [];
   for (const [locale, catalog] of catalogs) {
     for (const [key, leaf] of catalog.leaves) {
-      if (!NEEDS_PARSE_RE.test(leaf.value) || messages.has(leaf.value)) continue;
+      if (!needsParse(leaf.value) || messages.has(leaf.value)) continue;
       try {
         messages.set(leaf.value, parseICU(leaf.value).ir);
       } catch (error) {

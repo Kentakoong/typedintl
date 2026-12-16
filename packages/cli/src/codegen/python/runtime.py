@@ -23,6 +23,7 @@ CONTRACT_NAME: Final = "example"
 TYPE_BASE: Final = "https://example.com/problems/"
 _CONTRACT_HEADER: Final = "example@1.0.0 sha256:0"
 Code = Literal["internal.unexpected"]
+_ENUM_VALUES: Final[dict[str, frozenset[str]]] = {}
 
 # typedintl:runtime:start
 @dataclasses.dataclass(frozen=True)
@@ -162,9 +163,16 @@ def _encode_number(value: float) -> float:
 
 
 def _encode_string(value: _S) -> _S:
-    """A string (enum values too; unknown enum values are sent as is)."""
+    """A string."""
     if not isinstance(value, str):
         raise TypeError(f"string param {value!r} must be a str")
+    return value
+
+
+def _encode_enum(value: _S, enum: str) -> _S:
+    """A value of the registry enum `enum`: an undeclared value is refused before it ships."""
+    if _encode_string(value) not in _ENUM_VALUES.get(enum, frozenset()):
+        raise ValueError(f"{value!r} is not a value of the {enum} enum")
     return value
 
 
@@ -366,13 +374,19 @@ def problem_response(
     valid wire values, becomes internal.unexpected: the cause goes to on_internal (with the
     request id) and is never sent. 5xx problems pass their cause to on_internal too. Never raises.
     """
+    # Checked up front, so the internal.unexpected fallback is built from valid values only.
+    if not isinstance(request_id, str):
+        request_id = None
+    if not isinstance(type_base, str):
+        type_base = TYPE_BASE
     cause: BaseException | None = None
     if isinstance(error, Problem):
         try:
             status, body = _problem_document(error, request_id, type_base)
             if status >= 500:
                 cause = error.cause or error
-        except (TypeError, ValueError) as invalid:
+        # Anything a Problem's values raise (RecursionError too): never raises.
+        except Exception as invalid:  # noqa: BLE001
             invalid.__cause__ = error
             status, body, cause = 500, _internal_document(request_id, type_base), invalid
     else:

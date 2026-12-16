@@ -191,6 +191,31 @@ describe("import-registry --from code-list-v3 (synthetic fixture)", () => {
     );
   });
 
+  it("warns about a non-object deprecated and unknown param fields; a __proto__ code stays a key", () => {
+    const odd = structuredClone(fixture);
+    odd.codes[0] = {
+      ...odd.codes[0],
+      deprecated: true,
+      params: { x: { type: "string", format: "email", min: 1 } },
+    };
+    odd.codes.push({ code: "__proto__", origin: "edge", status: 0 });
+    const imported = importRegistry(odd, { from: "code-list-v3", version: "1.0.0" });
+    expect(imported.warnings).toContain(
+      'codes.internal.unexpected.deprecated: true is not an object, so the code was not marked deprecated; kept in extensions["x-code-list"].fields',
+    );
+    expect(imported.warnings).toContain(
+      "codes.internal.unexpected.params.x: dropped unknown fields format, min",
+    );
+    const extensions = imported.registry["extensions"];
+    const code-list = isJson(extensions) ? extensions["x-code-list"] : undefined;
+    const origin = isJson(code-list) ? code-list["origin"] : undefined;
+    const fields = isJson(code-list) ? code-list["fields"] : undefined;
+    expect(isJson(origin) && Object.hasOwn(origin, "__proto__")).toBe(true);
+    expect(isJson(fields) ? fields["internal.unexpected"] : undefined).toEqual({
+      deprecated: true,
+    });
+  });
+
   it("writes the canonical file from the CLI (and validates first)", async () => {
     const stdout: string[] = [];
     const stderr: string[] = [];

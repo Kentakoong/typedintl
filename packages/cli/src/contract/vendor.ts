@@ -1,6 +1,11 @@
 import { toRegistryJson, validateRegistry, type RegistryIssue } from "@typedintl/core/errors";
 import { isObj } from "@typedintl/shared";
-import { escapeGithubMessage, escapeGithubProp, toReportPath } from "../check/formatters.js";
+import {
+  escapeControls,
+  escapeGithubMessage,
+  escapeGithubProp,
+  toReportPath,
+} from "../check/formatters.js";
 import { generateErrors, type GenErrorsLang } from "../codegen/generate.js";
 import { isGoPackageName } from "../codegen/go/generate.js";
 import { checkProjectOutput, resolveProjectFile } from "../project/project-path.js";
@@ -190,8 +195,21 @@ export interface PullOptions extends RegistrySourceOptions {
   readonly out?: string | undefined;
   /** Lock path. @default "errors.registry.lock.json" */
   readonly lock?: string | undefined;
-  /** Files to generate from the vendored registry. */
+  /**
+   * Files to generate from the vendored registry. `undefined` regenerates the targets the lock
+   * records; `[]` generates none (and records none).
+   */
   readonly gen?: readonly GenTarget[] | undefined;
+  /**
+   * Refuse a registry whose hash differs from the one the lock pins (`--frozen`, for CI): nothing
+   * is written. Needs the lock.
+   */
+  readonly frozen?: boolean | undefined;
+  /**
+   * Refuse a registry whose {@link registryHash} is not this hex digest (`--expect-sha256`; a
+   * `sha256:` prefix is allowed): nothing is written.
+   */
+  readonly expectSha256?: string | undefined;
 }
 
 /** Result of {@link pullContract}. */
@@ -206,16 +224,113 @@ export interface PullResult {
   readonly written: readonly string[];
 }
 
-async function resolveFrom(
-  sources: SourceProvider,
+function resolveFrom(
   options: PullOptions,
+  lock: ContractLock | undefined,
   lockFile: string,
-): Promise<string> {
+): string {
   if (options.from !== undefined && options.from.length > 0) return options.from;
-  const text = await readOptional(sources, lockFile, "Lock");
-  if (text === undefined)
+  if (lock === undefined)
     throw new Error(`Pass --from <path|https URL|git+https URL> (no ${lockFile} to read it from).`);
-  return parseLock(text, lockFile).source;
+  return lock.source;
+}
+
+const SHA256_PREFIX_RE = /^sha256:/iu;
+
+/** Why the pulled registry is refused under `frozen` / `expectSha256`, if it is. */
+function pinIssues(
+  hash: string,
+  options: PullOptions,
+  pinned: {
+    readonly lock: ContractLock | undefined;
+    readonly lockFile: string;
+    readonly spec: string;
+  },
+): RegistryIssue[] {
+  const issues: RegistryIssue[] = [];
+  const expected = options.expectSha256?.replace(SHA256_PREFIX_RE, "").toLowerCase();
+  if (expected !== undefined && expected !== hash) {
+    issues.push({
+      path: "sha256",
+      message: `${pinned.spec} has sha256 ${hash}, not the expected ${expected} (--expect-sha256). Nothing was written.`,
+    });
+  }
+  if (options.frozen === true && pinned.lock !== undefined && pinned.lock.sha256 !== hash) {
+    issues.push({
+      path: "sha256",
+      message: `${pinned.spec} has sha256 ${hash}, but ${pinned.lockFile} pins ${pinned.lock.sha256} (--frozen). Nothing was written; pull without --frozen to update the lock.`,
+    });
+  }
+  return issues;
+}
+
+/**
+ * Issues of a registry as written (what is vendored and what the generators read), then of its
+ * canonical projection: the projection drops what it cannot read (a code that is not an object, a
+ * `domains` that is not a list), so validating it alone accepts a broken file.
+ */
+function registryIssues(raw: unknown, json: unknown): readonly RegistryIssue[] {
+  const issues = validateRegistry(raw);
+  return issues.length > 0 ? issues : validateRegistry(json);
+}
+
+/**
+ * Validate a loaded registry as written and as projected (`contract diff` inputs).
+ *
+ * @param raw - The parsed registry.
+ * @returns Its issues; empty when valid.
+ */
+export function loadedRegistryIssues(raw: unknown): readonly RegistryIssue[] {
+  return registryIssues(raw, toRegistryJson(raw));
+}
+
+/** The lock as it is before the pull; `--frozen` requires one. */
+async function readPreviousLock(
+  sources: SourceProvider,
+  lockFile: string,
+  frozen: boolean,
+): Promise<ContractLock | undefined> {
+  const lockText = await readOptional(sources, lockFile, "Lock");
+  const previous = lockText === undefined ? undefined : parseLock(lockText, lockFile);
+  if (frozen && previous === undefined) {
+    throw new Error(`--frozen needs ${lockFile}: it pins the registry hash to accept.`);
+  }
+  return previous;
+}
+
+/**
+ * The targets to generate and record. No `gen` (no --gen flag) regenerates what the lock records,
+ * so a re-pull never drops targets.
+ */
+function lockTargets(
+  gen: readonly GenTarget[] | undefined,
+  previous: ContractLock | undefined,
+): LockTarget[] {
+  const targets: readonly GenTarget[] =
+    gen ??
+    (previous?.targets ?? []).map((target) => ({
+      lang: target.lang,
+      file: target.out,
+      package: target.package,
+    }));
+  return targets.map((target): LockTarget =>
+    target.lang === "go"
+      ? { lang: target.lang, out: target.file, package: target.package ?? "apierrors" }
+      : { lang: target.lang, out: target.file },
+  );
+}
+
+/** Every file the targets generate from the vendored registry, in memory. */
+async function generateTargets(
+  registry: { readonly file: string; readonly text: string },
+  targets: readonly LockTarget[],
+): Promise<Map<string, string>> {
+  const outputs = new Map<string, string>();
+  for (const target of targets) {
+    // oxlint-disable-next-line no-await-in-loop -- Targets are generated in order.
+    for (const [file, content] of await generate(registry, target)) outputs.set(file, content);
+  }
+  return outputs;
 }
 
 /**
@@ -233,28 +348,22 @@ export async function pullContract(
 ): Promise<PullResult> {
   const out = options.out ?? DEFAULT_REGISTRY_FILE;
   const lockFile = options.lock ?? DEFAULT_LOCK_FILE;
+  const previous = await readPreviousLock(sources, lockFile, options.frozen === true);
   const loaded = await loadRegistrySource(
     sources,
-    await resolveFrom(sources, options, lockFile),
+    resolveFrom(options, previous, lockFile),
     options,
   );
   const json = toRegistryJson(loaded.raw);
-  const issues = validateRegistry(json);
+  const issues = registryIssues(loaded.raw, json);
   if (issues.length > 0) return { issues, lock: undefined, codes: 0, written: [] };
+  const hash = registryHash(loaded.raw);
+  const refused = pinIssues(hash, options, { lock: previous, lockFile, spec: loaded.spec });
+  if (refused.length > 0) return { issues: refused, lock: undefined, codes: 0, written: [] };
   // Generate everything in memory first, then refuse before writing anything when any output
   // (registry, lock, generated and runtime files) is a symlink or resolves outside the workspace.
-  const outputs = new Map<string, string>();
-  const targets = (options.gen ?? []).map((target): LockTarget =>
-    target.lang === "go"
-      ? { lang: target.lang, out: target.file, package: target.package ?? "apierrors" }
-      : { lang: target.lang, out: target.file },
-  );
-  for (const target of targets) {
-    // oxlint-disable-next-line no-await-in-loop -- Targets are generated in order.
-    for (const [file, content] of await generate({ file: out, text: loaded.text }, target)) {
-      outputs.set(file, content);
-    }
-  }
+  const targets = lockTargets(options.gen, previous);
+  const outputs = await generateTargets({ file: out, text: loaded.text }, targets);
   const written = [out, lockFile, ...outputs.keys()];
   await Promise.all(written.map((file) => checkProjectOutput(sources, file)));
   await sources.writeFile(out, loaded.text);
@@ -269,7 +378,7 @@ export async function pullContract(
     ...(loaded.format === "code-list-v3" ? { sourceFormat: loaded.format } : {}),
     name: typeof json["name"] === "string" ? json["name"] : "",
     version: typeof json["version"] === "string" ? json["version"] : "",
-    sha256: registryHash(loaded.raw),
+    sha256: hash,
     targets,
     generated: Object.fromEntries(
       // Code-unit order (the keys are unique), never localeCompare: the lock must not depend on
@@ -418,6 +527,18 @@ async function checkAgainst(
   const against = await againstSource(sources, options, compared.lock);
   if (against === undefined) return { diff: undefined };
   const source: LoadedRegistrySource = await loadRegistrySource(sources, against, options);
+  const invalid = registryIssues(source.raw, toRegistryJson(source.raw));
+  if (invalid.length > 0) {
+    // A diff of what the projection could read would hide the broken parts.
+    for (const issue of invalid) {
+      report({
+        rule: "contract-registry-invalid",
+        file: against,
+        message: `${against}: ${issue.path}: ${issue.message}`,
+      });
+    }
+    return { diff: undefined, against };
+  }
   const { vendored } = compared;
   const diff = diffRegistries(vendored, source.raw);
   // Drift is a different registryHash with a classified change or a new version between the
@@ -493,7 +614,7 @@ export async function checkContract(
   }
   // Canonicalized and hashed once: a large registry costs milliseconds per pass.
   const json = toRegistryJson(vendored);
-  for (const issue of validateRegistry(json)) {
+  for (const issue of registryIssues(vendored, json)) {
     report({
       rule: "contract-registry-invalid",
       file: out,
@@ -532,7 +653,8 @@ export type ContractFormat = "pretty" | "json" | "github";
 /** One line per change: `  major  codes.auth.x.params.y: added required param`. */
 export function formatDiffLines(diff: RegistryDiff): string[] {
   return diff.changes.map(
-    (change) => `  ${change.class.padEnd(9)} ${change.path}: ${change.message}`,
+    (change) =>
+      `  ${change.class.padEnd(9)} ${escapeControls(change.path)}: ${escapeControls(change.message)}`,
   );
 }
 
@@ -581,12 +703,16 @@ export function formatContractCheck(
       result.diff === undefined
         ? []
         : [
-            `Documentation differs from ${result.against ?? "the source"} (informational):`,
+            escapeControls(
+              `Documentation differs from ${result.against ?? "the source"} (informational):`,
+            ),
             ...formatDiffLines(result.diff),
           ];
     return ["Error contract is in sync with its lock.", ...docs].join("\n");
   }
-  const lines = result.findings.map((finding) => `✖ [${finding.rule}] ${finding.message}`);
+  const lines = result.findings.map(
+    (finding) => `✖ [${finding.rule}] ${escapeControls(finding.message)}`,
+  );
   if (result.diff !== undefined) lines.push("Changes:", ...formatDiffLines(result.diff));
   return lines.join("\n");
 }
@@ -624,13 +750,16 @@ export function formatContractDiff(
     if (verdict !== undefined) lines.push(githubLine("error", undefined, verdict));
     return lines.join("\n");
   }
-  if (diff.changes.length === 0)
-    return `No contract changes (${diff.fromVersion} -> ${diff.toVersion}).`;
+  if (diff.changes.length === 0) {
+    return escapeControls(`No contract changes (${diff.fromVersion} -> ${diff.toVersion}).`);
+  }
   return [
-    `${diff.changes.length} change(s), ${diff.level} (${diff.fromVersion} -> ${diff.toVersion}, ${diff.bump} bump):`,
+    escapeControls(
+      `${diff.changes.length} change(s), ${diff.level} (${diff.fromVersion} -> ${diff.toVersion}, ${diff.bump} bump):`,
+    ),
     ...formatDiffLines(diff),
     ...[forbidden, verdict]
       .filter((line): line is string => line !== undefined)
-      .map((line) => `✖ ${line}`),
+      .map((line) => escapeControls(`✖ ${line}`)),
   ].join("\n");
 }

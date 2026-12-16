@@ -7,6 +7,7 @@ import type { TmsFormat } from "./convert/tms.js";
 // they use (the scanner, ICU parser, zod and XML tooling are slow to load).
 import type { CliConfig, CliConfigInput } from "./project/config.js";
 import { createDiskSourceProvider } from "./project/source-provider.js";
+import { escapeControls as shown } from "./terminal-text.js";
 import type { CheckResult, DiagnosticFormat, SourceProvider } from "./types.js";
 import { TYPEDINTL_CLI_VERSION } from "./version.js";
 
@@ -29,7 +30,7 @@ Usage:
   typedintl export --format <json|po|xliff> --in <file> [--source <file>] [--locale <loc>] [--out <file>]
   typedintl import --format <json|po|xliff> --in <file> [--out <file>] [--flat] [--include-fuzzy] [--source-fallback]
   typedintl gen errors --lang <ts|json|go|py> --registry <file> [--out <file>] [--public] [--check]
-  typedintl contract pull [--from <path|https URL|git+https URL>] [--from-format <auto|typedintl|code-list-v3>] [--gen <ts|json|go|py>:<file>]
+  typedintl contract pull [--from <path|https URL|git+https URL>] [--from-format <auto|typedintl|code-list-v3>] [--gen <ts|json|go|py>:<file>] [--frozen] [--expect-sha256 <hex>]
   typedintl contract check [--against <path|URL>] [--from-format <auto|typedintl|code-list-v3>] [--format <pretty|json|github>] [--path-prefix <dir>]
   typedintl contract diff <old> <new> [--require-bump] [--format <pretty|json|github>]
   typedintl import-registry --from <code-list-v3|typedintl> <file> [--out <file>]
@@ -205,7 +206,8 @@ classify changes between versions.
     registry, validate it, write it to --out, generate --gen files from it and write the lock
     (with the hash of every generated file, Go runtime files included). --from defaults to the
     lock's source. A code-list registry.public.json is converted first (see --from-format); the lock
-    records "sourceFormat": "code-list-v3".
+    records "sourceFormat": "code-list-v3". In CI, --frozen (the lock's hash) or --expect-sha256 pins
+    the registry: one with another hash is refused and nothing is written.
 
   typedintl contract check [--out <file>] [--lock <file>] [--against <src>] [--format <f>]
     CI: exit 1 when --out does not match the lock hash, generated files are missing or stale, or
@@ -224,6 +226,8 @@ Options:
                             go:<file>[,package=<name>] (default package apierrors) or py:<file>
       --against <src>       Compare the vendored registry with this source (check; default: the
                             lock's source when it is a local path)
+      --frozen              Refuse a registry whose hash differs from the lock's sha256 (pull)
+      --expect-sha256 <hex> Refuse a registry whose hash is not <hex> (pull; the lock's sha256)
       --from-format <f>     Format of --from, --against and the diff inputs: auto | typedintl |
                             code-list-v3 (default: auto, which converts a code-list schema v3 registry,
                             detected by its numeric "version": 3, like import-registry does)
@@ -321,6 +325,18 @@ function friendlyArgsError(command: string, err: Error): string {
 
 class ArgsError extends Error {}
 
+/**
+ * Refuse positional arguments past the first `allowed` (`typedintl check apps/web` used to check
+ * the whole project and ignore the path).
+ */
+function checkPositionals(command: string, positionals: readonly string[], allowed: number): void {
+  const extra = positionals[allowed];
+  if (extra === undefined) return;
+  throw new ArgsError(
+    `Unexpected argument "${extra}" for "${command}". Run "typedintl ${command} --help".`,
+  );
+}
+
 function withArgsErrors<Parsed>(command: string, parse: () => Parsed): Parsed {
   try {
     return parse();
@@ -360,7 +376,7 @@ function warnWithoutRegistry(ctx: CommandContext, config: CliConfigInput): void 
 }
 
 async function runCheck(ctx: CommandContext): Promise<number> {
-  const { values } = withArgsErrors("check", () =>
+  const { values, positionals } = withArgsErrors("check", () =>
     parseArgs({
       args: [...ctx.args],
       options: {
@@ -380,6 +396,7 @@ async function runCheck(ctx: CommandContext): Promise<number> {
       allowPositionals: true,
     }),
   );
+  checkPositionals("check", positionals, 0);
 
   const format = values.format;
   if (!isDiagnosticFormat(format)) {
@@ -392,7 +409,7 @@ async function runCheck(ctx: CommandContext): Promise<number> {
   const sources = ctx.getProvider(values.cwd);
   const onDebug = values.verbose
     ? (message: string): void => {
-        ctx.io.stderr(`${ERROR_PREFIX} debug: ${message}`);
+        ctx.io.stderr(`${ERROR_PREFIX} debug: ${shown(message)}`);
       }
     : undefined;
   const renderErrors = values["render-errors"];
@@ -400,7 +417,7 @@ async function runCheck(ctx: CommandContext): Promise<number> {
     ? await checkWorkspaceRun(ctx, sources, values, { onDebug, renderErrors })
     : await checkProjectRun(ctx, sources, values, { onDebug, renderErrors });
   if (typeof run === "number") return run;
-  const { result, configFile, emptyRun } = run;
+  const { result, configFile, empty } = run;
   const { formatDiagnostics, resolveReportPaths } = await import("./check/formatters.js");
   const reportPaths = resolveReportPaths({
     root: sources.root,
@@ -412,7 +429,13 @@ async function runCheck(ctx: CommandContext): Promise<number> {
     ...reportPaths,
   });
   if (rendered.length > 0) ctx.io.stdout(rendered);
-  return result.passed && !(emptyRun && !values["allow-empty"]) ? 0 : 1;
+  if (empty.length > 0) {
+    const where = values.workspace ? ` in ${shown(empty.join(", "))}` : "";
+    ctx.io.stderr(
+      `${ERROR_PREFIX} No source files matched the include patterns${where}, so no code was checked. Pass --allow-empty or set rules["no-files"] to "off" to allow it.`,
+    );
+  }
+  return result.passed && empty.length === 0 ? 0 : 1;
 }
 
 /** `typedintl check` flags that override values of the loaded config. */
@@ -429,9 +452,15 @@ interface CheckRun {
   readonly result: CheckResult;
   /** File project-level findings point at (SARIF needs a location for every result). */
   readonly configFile: string | undefined;
-  /** No source file matched (in some package, for a workspace): fails without `--allow-empty`. */
-  readonly emptyRun: boolean;
+  /**
+   * Where no source file matched while the `no-files` rule is on (`"."` for a single project, the
+   * package directories for a workspace): the run fails. `--allow-empty` or `rules: { "no-files":
+   * "off" }` (per package) allows an empty run.
+   */
+  readonly empty: readonly string[];
 }
+
+const allowsEmpty = (config: CliConfigInput): boolean => config.rules?.["no-files"] === "off";
 
 function applyOverrides(loaded: CliConfig, values: CheckOverrides): CliConfigInput {
   return {
@@ -464,7 +493,8 @@ async function checkProjectRun(
         ".typedintlrc.json",
       ])
     )[0];
-  return { result, configFile, emptyRun: result.stats.filesScanned === 0 };
+  const empty = result.stats.filesScanned === 0 && !allowsEmpty(merged) ? ["."] : [];
+  return { result, configFile, empty };
 }
 
 async function checkWorkspaceRun(
@@ -481,12 +511,14 @@ async function checkWorkspaceRun(
     );
   }
   const root = sources.root;
+  const emptyAllowed = new Set<string>();
   const result = await checkWorkspace(sources, {
     ...options,
     packages,
-    configure: (loaded) => {
+    configure: (loaded, dir) => {
       const merged = applyOverrides(loaded, values);
       if (options.renderErrors === true) warnWithoutRegistry(ctx, merged);
+      if (allowsEmpty(merged)) emptyAllowed.add(dir);
       return merged;
     },
     // The CLI's own provider factory, so warnings reach stderr as they do without --workspace.
@@ -500,12 +532,15 @@ async function checkWorkspaceRun(
   return {
     result,
     configFile: manifest,
-    emptyRun: result.packages.some((pkg) => pkg.stats.filesScanned === 0),
+    // Decided per package: a catalog-only package that turns `no-files` off fails nothing.
+    empty: result.packages
+      .filter((pkg) => pkg.stats.filesScanned === 0 && !emptyAllowed.has(pkg.dir))
+      .map((pkg) => pkg.dir),
   };
 }
 
 async function runCompile(ctx: CommandContext): Promise<number> {
-  const { values } = withArgsErrors("compile", () =>
+  const { values, positionals } = withArgsErrors("compile", () =>
     parseArgs({
       args: [...ctx.args],
       options: {
@@ -517,6 +552,7 @@ async function runCompile(ctx: CommandContext): Promise<number> {
       allowPositionals: true,
     }),
   );
+  checkPositionals("compile", positionals, 0);
 
   const sources = ctx.getProvider(values.cwd);
   const config = await loadConfig(sources, values.config);
@@ -524,11 +560,11 @@ async function runCompile(ctx: CommandContext): Promise<number> {
   const result = await compileProject(sources, config, { out: values.out, check: values.check });
   for (const err of result.invalidCatalogs) {
     const at = err.line === undefined ? err.file : `${err.file}:${err.line}:${err.column ?? 1}`;
-    ctx.io.stderr(`${ERROR_PREFIX} ${at} Cannot parse catalog: ${err.message}`);
+    ctx.io.stderr(`${ERROR_PREFIX} ${shown(at)} Cannot parse catalog: ${shown(err.message)}`);
   }
   for (const err of result.errors) {
     ctx.io.stderr(
-      `${ERROR_PREFIX} ${err.file}:${err.line}:${err.column} Invalid ICU syntax in "${err.key}" (${err.locale}): ${err.message}`,
+      `${ERROR_PREFIX} ${shown(err.file)}:${err.line}:${err.column} Invalid ICU syntax in "${shown(err.key)}" (${shown(err.locale)}): ${shown(err.message)}`,
     );
   }
   if (result.errors.length > 0 || result.invalidCatalogs.length > 0) return 1;
@@ -576,7 +612,7 @@ const projectRelative = (sources: SourceProvider, file: string | undefined): str
     : file;
 
 async function runMigrate(ctx: CommandContext): Promise<number> {
-  const { values } = withArgsErrors("migrate", () =>
+  const { values, positionals } = withArgsErrors("migrate", () =>
     parseArgs({
       args: [...ctx.args],
       options: {
@@ -593,6 +629,7 @@ async function runMigrate(ctx: CommandContext): Promise<number> {
       allowPositionals: true,
     }),
   );
+  checkPositionals("migrate", positionals, 0);
 
   if (!isMigrateSource(values.from)) {
     return ctx.fail('Missing or invalid --from. Expected: "i18next" | "next-intl" | "json".');
@@ -634,10 +671,11 @@ async function runMigrate(ctx: CommandContext): Promise<number> {
 
   for (const file of result.files) {
     ctx.io.stdout(
-      `${values["dry-run"] ? "[dry-run] " : ""}${file.sourcePath} -> ${file.targetPath}`,
+      `${values["dry-run"] ? "[dry-run] " : ""}${shown(file.sourcePath)} -> ${shown(file.targetPath)}`,
     );
   }
-  for (const warning of result.warnings) ctx.io.stderr(`${ERROR_PREFIX} warning: ${warning}`);
+  for (const warning of result.warnings)
+    ctx.io.stderr(`${ERROR_PREFIX} warning: ${shown(warning)}`);
   return 0;
 }
 
@@ -656,7 +694,7 @@ async function emitOutput(
 }
 
 async function runExport(ctx: CommandContext): Promise<number> {
-  const { values } = withArgsErrors("export", () =>
+  const { values, positionals } = withArgsErrors("export", () =>
     parseArgs({
       args: [...ctx.args],
       options: {
@@ -671,6 +709,7 @@ async function runExport(ctx: CommandContext): Promise<number> {
       allowPositionals: true,
     }),
   );
+  checkPositionals("export", positionals, 0);
 
   if (!isTmsFormat(values.format)) {
     return ctx.fail('Invalid --format. Expected: "json" | "po" | "xliff".');
@@ -700,7 +739,7 @@ async function runExport(ctx: CommandContext): Promise<number> {
 }
 
 async function runImport(ctx: CommandContext): Promise<number> {
-  const { values } = withArgsErrors("import", () =>
+  const { values, positionals } = withArgsErrors("import", () =>
     parseArgs({
       args: [...ctx.args],
       options: {
@@ -715,6 +754,7 @@ async function runImport(ctx: CommandContext): Promise<number> {
       allowPositionals: true,
     }),
   );
+  checkPositionals("import", positionals, 0);
 
   if (!isTmsFormat(values.format)) {
     return ctx.fail('Invalid --format. Expected: "json" | "po" | "xliff".');
@@ -738,7 +778,7 @@ async function runImport(ctx: CommandContext): Promise<number> {
 
 const SAMPLE_KEYS = 5;
 const sample = (keys: readonly string[]): string =>
-  `${keys.slice(0, SAMPLE_KEYS).join(", ")}${keys.length > SAMPLE_KEYS ? ", …" : ""}`;
+  `${shown(keys.slice(0, SAMPLE_KEYS).join(", "))}${keys.length > SAMPLE_KEYS ? ", …" : ""}`;
 
 /** `N untranslated entries (a, b, …)` on stderr, so gaps never pass silently. */
 function reportImportGaps(
@@ -747,11 +787,17 @@ function reportImportGaps(
     readonly skipped: {
       readonly untranslated: readonly string[];
       readonly fuzzy: readonly string[];
+      readonly inline: readonly string[];
     };
     readonly fromSource: readonly string[];
   },
 ): void {
-  const { untranslated, fuzzy } = imported.skipped;
+  const { untranslated, fuzzy, inline } = imported.skipped;
+  if (inline.length > 0) {
+    ctx.io.stderr(
+      `${ERROR_PREFIX} warning: skipped ${inline.length} entries with inline XLIFF elements such as <g> or <x/> (${sample(inline)}); a message cannot keep them, so translate those as plain text.`,
+    );
+  }
   if (untranslated.length > 0) {
     ctx.io.stderr(
       `${ERROR_PREFIX} warning: skipped ${untranslated.length} untranslated entries (${sample(untranslated)}); pass --source-fallback to fill them with the source text.`,
@@ -790,7 +836,7 @@ async function checkGenerated(
   }
   if (stale.length > 0) {
     ctx.io.stderr(
-      `${ERROR_PREFIX} Generated error files are stale: ${stale.join(", ")}. Run "typedintl gen errors" without --check.`,
+      `${ERROR_PREFIX} Generated error files are stale: ${shown(stale.join(", "))}. Run "typedintl gen errors" without --check.`,
     );
     return 1;
   }
@@ -818,6 +864,7 @@ async function runGen(ctx: CommandContext): Promise<number> {
       allowPositionals: true,
     }),
   );
+  checkPositionals("gen", positionals, 1);
   if (positionals[0] !== "errors") {
     return ctx.fail('Unknown generator. Expected: "typedintl gen errors".');
   }
@@ -843,7 +890,8 @@ async function runGen(ctx: CommandContext): Promise<number> {
   });
   if (result.issues.length > 0) {
     const lines = result.issues.map(
-      (issue) => `${ERROR_PREFIX} ${values.registry}: ${issue.path}: ${issue.message}`,
+      (issue) =>
+        `${ERROR_PREFIX} ${values.registry}: ${shown(issue.path)}: ${shown(issue.message)}`,
     );
     ctx.io.stderr(lines.join("\n"));
     return 1;
@@ -869,6 +917,8 @@ interface ContractValues {
   readonly gen?: string[] | undefined;
   readonly against?: string | undefined;
   readonly "require-bump": boolean;
+  readonly frozen: boolean;
+  readonly "expect-sha256"?: string | undefined;
   readonly format: "pretty" | "json" | "github";
   /** `--from-format`: format of `--from`, `--against` and the `diff` inputs. */
   readonly sourceFormat: "auto" | "typedintl" | "code-list-v3";
@@ -887,11 +937,18 @@ async function runContractPull(
   values: ContractValues,
 ): Promise<number> {
   const contract = await import("./contract/vendor.js");
-  const gen = (values.gen ?? []).map((spec) => contract.parseGenTarget(spec));
-  const result = await contract.pullContract(sources, { ...values, gen });
+  // `undefined` without --gen: the lock's targets are regenerated, not dropped.
+  const gen = values.gen?.map((spec) => contract.parseGenTarget(spec));
+  const result = await contract.pullContract(sources, {
+    ...values,
+    gen,
+    expectSha256: values["expect-sha256"],
+  });
   if (result.lock === undefined) {
     ctx.io.stderr(
-      result.issues.map((issue) => `${ERROR_PREFIX} ${issue.path}: ${issue.message}`).join("\n"),
+      result.issues
+        .map((issue) => `${ERROR_PREFIX} ${shown(issue.path)}: ${shown(issue.message)}`)
+        .join("\n"),
     );
     return 1;
   }
@@ -915,11 +972,16 @@ async function runContractDiff(
   }
   const { loadRegistrySource } = await import("./contract/source.js");
   const { diffRegistries } = await import("./contract/diff.js");
-  const { formatContractDiff } = await import("./contract/vendor.js");
+  const { formatContractDiff, loadedRegistryIssues } = await import("./contract/vendor.js");
   const [old, next] = await Promise.all([
     loadRegistrySource(sources, before, values),
     loadRegistrySource(sources, after, values),
   ]);
+  const invalid = [
+    ...loadedRegistryIssues(old.raw).map((issue) => `${before}: ${issue.path}: ${issue.message}`),
+    ...loadedRegistryIssues(next.raw).map((issue) => `${after}: ${issue.path}: ${issue.message}`),
+  ];
+  if (invalid.length > 0) return ctx.fail(invalid.join("\n"));
   const diff = diffRegistries(old.raw, next.raw);
   const requireBump = values["require-bump"];
   const rendered = formatContractDiff(diff, values.format, requireBump);
@@ -941,12 +1003,15 @@ async function runContract(ctx: CommandContext): Promise<number> {
         format: { type: "string", short: "f", default: "pretty" },
         "from-format": { type: "string", default: "auto" },
         "path-prefix": { type: "string" },
+        frozen: { type: "boolean", default: false },
+        "expect-sha256": { type: "string" },
         cwd: { type: "string" },
       },
       allowPositionals: true,
     }),
   );
   const [action, ...files] = positionals;
+  checkPositionals(`contract ${action ?? ""}`.trim(), positionals, action === "diff" ? 3 : 1);
   const { format } = values;
   if (!isContractFormat(format)) {
     return ctx.fail(`Invalid format "${format ?? ""}". Expected: pretty | json | github.`);
@@ -959,7 +1024,7 @@ async function runContract(ctx: CommandContext): Promise<number> {
   }
   const sources = ctx.getProvider(values.cwd);
   const onWarning = (message: string): void => {
-    ctx.io.stderr(`${ERROR_PREFIX} warning: ${message}`);
+    ctx.io.stderr(`${ERROR_PREFIX} warning: ${shown(message)}`);
   };
   const options: ContractValues = { ...values, format, sourceFormat, onWarning };
   // Loaded on demand so other commands never import the contract tooling.
@@ -994,6 +1059,7 @@ async function runImportRegistry(ctx: CommandContext): Promise<number> {
       allowPositionals: true,
     }),
   );
+  checkPositionals("import-registry", positionals, 1);
   if (values.from !== "code-list-v3" && values.from !== "typedintl") {
     return ctx.fail('Missing or invalid --from. Expected: "code-list-v3" | "typedintl".');
   }
@@ -1007,11 +1073,12 @@ async function runImportRegistry(ctx: CommandContext): Promise<number> {
     name: values.name,
     version: values["contract-version"],
   });
-  for (const warning of result.warnings) ctx.io.stderr(`${ERROR_PREFIX} warning: ${warning}`);
+  for (const warning of result.warnings)
+    ctx.io.stderr(`${ERROR_PREFIX} warning: ${shown(warning)}`);
   if (result.issues.length > 0) {
     ctx.io.stderr(
       result.issues
-        .map((issue) => `${ERROR_PREFIX} ${file}: ${issue.path}: ${issue.message}`)
+        .map((issue) => `${ERROR_PREFIX} ${file}: ${shown(issue.path)}: ${shown(issue.message)}`)
         .join("\n"),
     );
     return 1;
@@ -1056,7 +1123,7 @@ const COMMAND_RUNNERS: Readonly<Record<string, (ctx: CommandContext) => Promise<
  * ```
  */
 export async function runCli(argv: readonly string[], io: CliIo = DEFAULT_IO): Promise<number> {
-  if (argv.includes("--version") || argv.includes("-v")) {
+  if (argv[0] === "--version" || argv[0] === "-v") {
     io.stdout(TYPEDINTL_CLI_VERSION);
     return 0;
   }
@@ -1073,17 +1140,19 @@ export async function runCli(argv: readonly string[], io: CliIo = DEFAULT_IO): P
     return 0;
   }
 
+  // Every line prefixed, so text from a project (in an error message) never starts a line: no
+  // GitHub workflow command, and no control or format character reaches the terminal.
   const fail = (message: string): number => {
     io.stderr(
       message
         .split("\n")
-        .map((line) => `${ERROR_PREFIX} ${line}`)
+        .map((line) => `${ERROR_PREFIX} ${shown(line)}`)
         .join("\n"),
     );
     return 2;
   };
   const onWarning = (message: string): void => {
-    io.stderr(`${ERROR_PREFIX} warning: ${message}`);
+    io.stderr(`${ERROR_PREFIX} warning: ${shown(message)}`);
   };
   const getProvider =
     io.createProvider ??

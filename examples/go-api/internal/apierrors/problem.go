@@ -519,16 +519,51 @@ func encodeParams(params any) (json.RawMessage, error) {
 
 var durationSecondsType = reflect.TypeFor[DurationSeconds]()
 
+// encodeEnum is the MarshalJSON of the generated enum types: a value that is not one of the enum's
+// is refused before it ships, so the problem becomes internal.unexpected.
+func encodeEnum(enum string, value string, known bool) ([]byte, error) {
+	if !known {
+		return nil, fmt.Errorf("%q is not a value of the %s enum", value, enum)
+	}
+	return marshalJSON(value)
+}
+
+// visit is a pointer, map or slice checkIntegers is inside of, to stop at a cycle.
+type visit struct {
+	ptr  uintptr
+	kind reflect.Kind
+	len  int
+}
+
 // checkIntegers walks a params value and rejects Go integers (integer, bytes and money amounts)
 // beyond 2^53-1. Floats (number params) are not checked; a DurationSeconds is sent in seconds,
-// always in range.
+// always in range. A cycle is refused (JSON cannot encode one).
 func checkIntegers(value reflect.Value, path string) error {
+	return checkIntegersIn(value, path, map[visit]struct{}{})
+}
+
+func checkIntegersIn(value reflect.Value, path string, inside map[visit]struct{}) error {
+	switch value.Kind() {
+	case reflect.Pointer, reflect.Map, reflect.Slice:
+		if value.IsNil() {
+			return nil
+		}
+		key := visit{ptr: value.Pointer(), kind: value.Kind()}
+		if value.Kind() == reflect.Slice {
+			key.len = value.Len()
+		}
+		if _, seen := inside[key]; seen {
+			return fmt.Errorf("%s: params contain a cycle", strings.TrimPrefix(path, "."))
+		}
+		inside[key] = struct{}{}
+		defer delete(inside, key)
+	}
 	switch value.Kind() {
 	case reflect.Pointer, reflect.Interface:
 		if value.IsNil() {
 			return nil
 		}
-		return checkIntegers(value.Elem(), path)
+		return checkIntegersIn(value.Elem(), path, inside)
 	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
 		n := value.Int()
 		if value.Type() != durationSecondsType && (n > maxSafeInteger || n < -maxSafeInteger) {
@@ -548,20 +583,20 @@ func checkIntegers(value reflect.Value, path string) error {
 			if name == "" {
 				name = field.Name
 			}
-			if err := checkIntegers(value.Field(index), path+"."+name); err != nil {
+			if err := checkIntegersIn(value.Field(index), path+"."+name, inside); err != nil {
 				return err
 			}
 		}
 	case reflect.Slice, reflect.Array:
 		for index := range value.Len() {
-			if err := checkIntegers(value.Index(index), path+"."+strconv.Itoa(index)); err != nil {
+			if err := checkIntegersIn(value.Index(index), path+"."+strconv.Itoa(index), inside); err != nil {
 				return err
 			}
 		}
 	case reflect.Map:
 		iter := value.MapRange()
 		for iter.Next() {
-			if err := checkIntegers(iter.Value(), fmt.Sprintf("%s.%v", path, iter.Key())); err != nil {
+			if err := checkIntegersIn(iter.Value(), fmt.Sprintf("%s.%v", path, iter.Key()), inside); err != nil {
 				return err
 			}
 		}

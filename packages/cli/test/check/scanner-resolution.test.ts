@@ -211,3 +211,37 @@ describe("scanner: messagesOf views (CLI-07)", () => {
     ]);
   });
 });
+
+describe("scanner: shadowed translators", () => {
+  it("does not read an inner non-translator or a parameter as the outer translator", () => {
+    const code = `
+const t = useTranslations("home");
+export function A() { return t("title"); }
+export function B() { const t = (k) => k.toUpperCase(); return t("raw.label"); }
+export function C(t) { return t("other.key"); }
+export function D({ t }) { return t("b"); }
+export function E(tHome) { return tHome("x"); }
+const tHome = useTranslations("a");
+for (const t of fns) { t("loop.key"); }
+try { run(); } catch (t) { t("caught.key"); }
+switch (kind) { case 1: { const t = useTranslations("a"); t("x"); } }
+t("greeting");
+`;
+    expect(refs(code)).toEqual([
+      "key:home.title()",
+      "key:other.key()",
+      "key:b()",
+      "key:a.x()",
+      "key:home.greeting()",
+    ]);
+  });
+
+  it("keeps an outer const string from leaking into a function whose parameter shadows it", () => {
+    const code = `
+const K = "home.title";
+export function A(K) { return t(K); }
+t(K);
+`;
+    expect(refs(code)).toEqual(["key:home.title()"]);
+  });
+});

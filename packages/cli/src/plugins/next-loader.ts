@@ -1,5 +1,5 @@
 import { statSync } from "node:fs";
-import { isExcludedImporter, redirectParserImports } from "../precompile/redirect.js";
+import { keepsParserImporter, redirectParserImports } from "../precompile/redirect.js";
 import { loadBuildSetup, resolveConfigFile, type BuildSetup } from "../precompile/setup.js";
 import {
   jsonToModule,
@@ -22,7 +22,7 @@ export interface TypedintlLoaderOptions {
    * importer's `@typedintl/core/syntax/icu` imports at the real parser. @default "catalog"
    */
   readonly mode?: "catalog" | "json" | "redirect" | undefined;
-  /** The plugin's `exclude` globs (for `"redirect"`). */
+  /** The plugin's `exclude` globs (for `"redirect"`, which also redirects `node_modules`). */
   readonly exclude?: readonly string[] | undefined;
 }
 
@@ -81,12 +81,13 @@ function transformFor(
   const id = `${file}${context.resourceQuery ?? ""}`;
   if (options.mode === "redirect") {
     if (setup.parserImport === undefined) return null;
-    if (!isExcludedImporter(file, setup.root, options.exclude ?? [])) return null;
+    if (!keepsParserImporter(file, setup.root, options.exclude ?? [])) return null;
     return redirectParserImports(source, file, setup.parserImport);
   }
   if (options.mode === "json") {
     const result = transformJsonCatalog({ ...setup, json: source, id, register: options.register });
-    // The rule declared the output JavaScript: a JSON file that is not a catalog still becomes one.
+    // The rule declared the output JavaScript: a JSON file that is not a catalog still becomes one,
+    // holding its parsed value as data. A file that is not JSON fails the module.
     return result ?? jsonToModule(source, file);
   }
   return transformCatalogModule({
@@ -108,9 +109,9 @@ async function runLoader(
   source: string,
   map: object | undefined,
 ): Promise<void> {
-  const options = context.getOptions();
   let result: TransformCatalogResult | null;
   try {
+    const options = context.getOptions();
     result = transformFor(context, options, await setupFor(options), source);
   } catch (error) {
     callback(error instanceof Error ? error : new Error(String(error)));

@@ -29,7 +29,7 @@ typedintl migrate --from <i18next|next-intl|json> (--out <dir> | --in-place | --
 typedintl export --format <json|po|xliff> --in <file> [--source <file>] [--locale <loc>] [--out <file>]
 typedintl import --format <json|po|xliff> --in <file> [--out <file>] [--flat] [--include-fuzzy] [--source-fallback]
 typedintl gen errors --lang <ts|json|go|py> --registry <file> [--out <file>] [--public] [--check]
-typedintl contract pull [--from <path|https URL|git+https URL>] [--from-format <auto|typedintl|code-list-v3>] [--gen <ts|json|go|py>:<file>]
+typedintl contract pull [--from <path|https URL|git+https URL>] [--from-format <auto|typedintl|code-list-v3>] [--gen <ts|json|go|py>:<file>] [--frozen] [--expect-sha256 <hex>]
 typedintl contract check [--against <path|URL>] [--from-format <auto|typedintl|code-list-v3>] [--format <pretty|json|github>] [--path-prefix <dir>]
 typedintl contract diff <old> <new> [--require-bump] [--format <pretty|json|github>]
 typedintl import-registry --from <code-list-v3|typedintl> <file> [--out <file>]
@@ -41,7 +41,7 @@ typedintl import-registry --from <code-list-v3|typedintl> <file> [--out <file>]
 | `compile`         | Precompile ICU messages for `@typedintl/core/syntax/icu/runtime` so the ICU parser stays out of your bundle (`--check` fails when the output is missing or stale).                                                                                                                                                                                                                 |
 | `migrate`         | Convert i18next or next-intl catalogs to ICU (plurals, ordinals, `_male`/`_female` context keys), or generate `as const` TypeScript catalogs. Writes to `--out <dir>` (keeping the `{lng}/{ns}` or `{ns path}/{lng}` layout) or `--in-place`; `--dry-run` previews. Every result is checked with the ICU parser.                                                                   |
 | `export`          | Write a JSON catalog as JSON, PO or XLIFF. With `--source`, keys the catalog lacks are exported untranslated (`msgstr ""`, XLIFF `needs-translation`).                                                                                                                                                                                                                             |
-| `import`          | Read a translated PO, XLIFF or JSON file back into a JSON catalog. Untranslated and fuzzy entries are left out (and listed) unless `--include-fuzzy` or `--source-fallback`.                                                                                                                                                                                                       |
+| `import`          | Read a translated PO, XLIFF or JSON file back into a JSON catalog. Untranslated and fuzzy entries are left out (and listed) unless `--include-fuzzy` or `--source-fallback`; so are XLIFF units with inline elements (`<g>`, `<x/>`). PO entries that differ only by `msgctxt`, and XLIFF files in several languages, are refused.                                                 |
 | `gen errors`      | Generate code from an error registry: a `defineErrors` TypeScript module, the canonical JSON (`--public` strips internal codes and descriptions), a Go package or a Python module. `--check` fails when `--out` is missing or stale.                                                                                                                                               |
 | `contract pull`   | Copy or fetch an error registry (path, `https://` or `git+https://`), validate it, vendor it with a lock file and generate code from it (`--gen`). A code-list `registry.public.json` is converted on the way (`--from-format`).                                                                                                                                                       |
 | `contract check`  | CI drift check of a vendored registry: lock hash, generated files, and (with `--against`) the upstream source.                                                                                                                                                                                                                                                                     |
@@ -85,14 +85,14 @@ Every command exits `2` on a usage error (unknown command or flag, bad value, `m
 | `migrate`          | Converted (warnings too) | Never                                                                                                                 |
 | `export`, `import` | Written                  | Never                                                                                                                 |
 | `gen errors`       | Generated, or up to date | The registry fails validation; with `--check`, output missing or stale                                                |
-| `contract pull`    | Vendored                 | The registry fails validation (nothing is written)                                                                    |
+| `contract pull`    | Vendored                 | The registry fails validation, or its hash differs from `--frozen` / `--expect-sha256` (nothing is written)           |
 | `contract check`   | No drift                 | Any finding: lock hash mismatch, generated files missing or stale, or a difference from `--against`                   |
 | `contract diff`    | Compatible changes       | A forbidden change, or with `--require-bump` a version bump smaller than the changes                                  |
 | `import-registry`  | Written                  | The converted registry fails validation                                                                               |
 
 ## Build plugins
 
-Both plugins precompile the ICU messages of every catalog module (the `catalogs` globs of your config) at build time, report an invalid message at its `file:line:column`, and point `@typedintl/core/syntax/icu` at `@typedintl/core/syntax/icu/precompiled`: the same API without the ICU parser. Removing a plugin keeps the app working, with the parser bundled. Options: `root`, `configPath`, `exclude` (importers that keep the parser) and `precompile: false` (check only).
+Both plugins precompile the ICU messages of every catalog module (the `catalogs` globs of your config) at build time, report an invalid message at its `file:line:column`, and point `@typedintl/core/syntax/icu` at `@typedintl/core/syntax/icu/precompiled`: the same API without the ICU parser. Importers in `node_modules` keep the parser (they may format templates no catalog glob lists; on Turbopack this needs Next 16). Removing a plugin keeps the app working, with the parser bundled. Options: `root`, `configPath`, `exclude` (more importers that keep the parser) and `precompile: false` (check only).
 
 ```ts
 // vite.config.ts

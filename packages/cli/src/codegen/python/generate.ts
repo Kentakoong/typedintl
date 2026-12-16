@@ -294,6 +294,8 @@ const PY_RESERVED: ReadonlySet<string> = new Set([
   ...PY_BUILTINS,
   ...PY_MODULE_NAMES,
   ...PY_RUNTIME_NAMES,
+  // Emitted before the runtime, which reads it.
+  "_ENUM_VALUES",
 ]);
 
 /** Wire (TypedDict) type, keyword-argument type and checking encoder of each scalar param type. */
@@ -442,6 +444,7 @@ class PyEmitter {
           this.#literal(this.#enumTypes.get(name) ?? "", values),
         ),
       ),
+      ...this.#enumValues(),
       "",
       PY_RUNTIME,
       "",
@@ -470,6 +473,15 @@ class PyEmitter {
       `from typing import ${typing.join(", ")}`,
       "from urllib.parse import quote",
     ];
+  }
+
+  /** `_ENUM_VALUES`: the values of each enum, which enum params are checked against. */
+  #enumValues(): string[] {
+    const entries = this.#model.enums.map(
+      ({ name, values }) =>
+        `${INDENT}${quoteString(name)}: frozenset({${values.map((value) => quoteString(value)).join(", ")}}),`,
+    );
+    return ["_ENUM_VALUES: Final[dict[str, frozenset[str]]] = {", ...entries, "}", ""];
   }
 
   #literal(name: string, values: readonly string[]): string[] {
@@ -514,7 +526,9 @@ class PyEmitter {
     if (param.type === "object") {
       return `_instance(${value}, ${this.#item(key).cls}, "list item").to_wire()`;
     }
-    if (param.type === "enum") return `_encode_string(${value})`;
+    if (param.type === "enum") {
+      return `_encode_enum(${value}, ${quoteString(param.enumName ?? "")})`;
+    }
     return `${SCALARS[param.type]?.encode ?? "_encode_string"}(${value})`;
   }
 

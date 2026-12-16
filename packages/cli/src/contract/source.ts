@@ -71,19 +71,39 @@ const BACKSLASH_RE = /\\/gu;
 /** `true` when `spec` is a URL (`https://`, `git+https://`, ...) rather than a path. */
 export const isUrlSpec = (spec: string): boolean => SCHEME_RE.test(spec);
 
+const JSON_POSITION_RE = /\bposition (\d+)/u;
+
+/**
+ * Parse a registry. The error gives the position only: the engine's message quotes the text it
+ * read, and a fetched body (an HTML error page, a proxy's reply) must not reach logs.
+ */
 function parseJson(text: string, spec: string): unknown {
   try {
     return JSON.parse(text);
   } catch (error) {
-    const reason = error instanceof Error ? error.message : String(error);
-    throw new Error(`Registry "${spec}" is not valid JSON: ${reason}`, { cause: error });
+    const reason = error instanceof Error ? error.message : "";
+    const position = JSON_POSITION_RE.exec(reason)?.[1];
+    const at = position === undefined ? "" : ` (at position ${position})`;
+    // oxlint-disable-next-line eslint/preserve-caught-error -- The cause quotes the body.
+    throw new Error(`Registry "${spec}" is not valid JSON${at}.`);
   }
 }
 
-function assertNoCredentials(url: URL, spec: string): void {
-  if (url.username.length > 0 || url.password.length > 0) {
+/** Query parameters that carry a secret (`?token=`, `?access_token=`, `?X-Amz-Signature=`). */
+const SECRET_PARAM_RE = /token|secret|password|passwd|pwd|auth|key|sig|credential|session/iu;
+
+/**
+ * Refuse a URL with credentials, which would be written to the lock file: a user or password, or
+ * (`query`, for the source as written) a query parameter named like a secret.
+ */
+function assertNoCredentials(url: URL, spec: string, query = true): void {
+  const secret = query
+    ? [...url.searchParams.keys()].find((name) => SECRET_PARAM_RE.test(name))
+    : undefined;
+  if (url.username.length > 0 || url.password.length > 0 || secret !== undefined) {
+    const where = secret === undefined ? "" : ` (the query parameter "${secret}")`;
     throw new Error(
-      `"${spec}" contains credentials. They would be written to the lock file; use a git credential helper or a token-free URL.`,
+      `"${spec}" contains credentials${where}. They would be written to the lock file; use a git credential helper or a token-free URL.`,
     );
   }
 }
@@ -114,7 +134,8 @@ async function fetchHttps(spec: string, options: RegistrySourceOptions): Promise
         `Refusing to fetch "${url.href}" from "${spec}": only https URLs are allowed.`,
       );
     }
-    assertNoCredentials(url, spec);
+    // The lock records `spec`, not a redirect target: a signed redirect URL may carry a query.
+    assertNoCredentials(url, spec, hop === 0);
     // oxlint-disable-next-line no-await-in-loop -- Redirects are followed one hop at a time.
     const response = await fetchFn(url, {
       redirect: "manual",
@@ -153,7 +174,12 @@ export interface GitSource {
 export function parseGitSource(spec: string): GitSource {
   const hash = spec.indexOf("#");
   const repo = spec.slice("git+".length, hash < 0 ? undefined : hash);
-  const fragment = hash < 0 ? "" : decodeURIComponent(spec.slice(hash + 1));
+  let fragment = "";
+  try {
+    fragment = hash < 0 ? "" : decodeURIComponent(spec.slice(hash + 1));
+  } catch {
+    throw new Error(`"${spec}" has a malformed %-escape in its #<path>.`);
+  }
   const url = URL.canParse(repo) ? new URL(repo) : undefined;
   if (url?.protocol !== "https:") {
     throw new Error(`"${spec}" must be git+https://<host>/<repo>#<path> (only https is allowed).`);
