@@ -15,6 +15,7 @@ import {
   type ParamPattern,
   type ParseResult,
   type TemplateElement,
+  type TSType,
 } from "oxc-parser";
 import { buildLineStarts, offsetToLineCol } from "../catalog/json-source-map.js";
 import { parseModule } from "../catalog/parse-module.js";
@@ -74,8 +75,11 @@ export interface TranslatorEscapeFinding {
 
 /** A translation call whose key (or translator namespace) cannot be resolved statically. */
 export interface DynamicKeyFinding {
-  /** What is dynamic: the key argument, or the namespace of the translator. */
-  readonly reason: "key" | "namespace";
+  /**
+   * What is dynamic: the key argument, the namespace of the translator, or the catalog type of a
+   * `formErrors<…>()` encoder (`"encoder"`).
+   */
+  readonly reason: "key" | "namespace" | "encoder";
   /** The call's source, whitespace collapsed and shortened. */
   readonly expression: string;
   /** File containing the call. */
@@ -98,6 +102,51 @@ export interface SourceParseError {
   readonly column: number;
 }
 
+/**
+ * A `formErrors<…>()` encoder the file exports by name (`export const error = formErrors<…>()`,
+ * `export { error }`): other files that import it use its codes under `prefix`.
+ */
+export interface FormEncoderExport {
+  /** Exported name. */
+  readonly name: string;
+  /** Key prefix of its codes (`""` for the root catalog); `undefined` when it is not static. */
+  readonly prefix: string | undefined;
+}
+
+/** `export { a as b } from "./m"` (`imported: "a"`, `name: "b"`) or `export * from "./m"` (`"*"`). */
+export interface FormEncoderReExport {
+  /** Module specifier. */
+  readonly source: string;
+  /** Name exported by `source`, or `"*"` for `export * from`. */
+  readonly imported: string;
+  /** Name this file exports it as (`"*"` for `export * from`). */
+  readonly name: string;
+}
+
+/**
+ * A call through an imported name that may be a form error encoder (`error("required")`,
+ * `error.rendered("tooLong", shape)`, `error.raw("tooLong", values)` with `error` imported):
+ * `typedintl check` counts `code` as used once it finds the encoder `source` exports.
+ */
+export interface ImportedEncoderCall {
+  /** Module specifier of the import. */
+  readonly source: string;
+  /** Name `source` exports. */
+  readonly imported: string;
+  /** The code, relative to the encoder's catalog; with `dynamic`, only its static lead. */
+  readonly code: string;
+  /** The code is built at runtime: `code` is a prefix of it. */
+  readonly dynamic: boolean;
+  /** Param names of a direct call, as in {@link ExtractedKeyRef.params}. */
+  readonly params?: readonly string[] | undefined;
+  /** File containing the call. */
+  readonly file: string;
+  /** 1-based line of the call. */
+  readonly line: number;
+  /** 1-based column of the call. */
+  readonly column: number;
+}
+
 /** Everything found in one source file. */
 export interface FileScanResult {
   /** The scanned file. */
@@ -116,6 +165,12 @@ export interface FileScanResult {
   readonly translatorEscapes: readonly TranslatorEscapeFinding[];
   /** Syntax errors; when present, references in the file may be missing. */
   readonly parseErrors: readonly SourceParseError[];
+  /** `formErrors<…>()` encoders the file exports. */
+  readonly formEncoders: readonly FormEncoderExport[];
+  /** Named and `*` re-exports, through which an encoder may be exported. */
+  readonly formEncoderReExports: readonly FormEncoderReExport[];
+  /** Calls through imported names that may be encoders, resolved across files by `check`. */
+  readonly importedEncoderCalls: readonly ImportedEncoderCall[];
 }
 
 /** Options for the source scanner. */
@@ -301,10 +356,20 @@ function quasiText(quasi: TemplateElement): string {
 }
 
 /**
+ * A `formErrors<…>()` call bound to a name. Its key prefix comes from the type argument, read once
+ * the whole file is walked (a type alias may be declared below the call).
+ */
+interface EncoderSite {
+  /** The `formErrors<…>()` call. */
+  readonly call: CallExpression;
+}
+
+/**
  * What a name is bound to in a block scope: a translation function with its key prefix, a
  * `messagesOf()` view with its prefix, a `const` string, or a translator whose namespace is not
  * static (`opaque`: calls through it are not checked, and the name no longer means the global `t`),
- * or a `msg("key")` descriptor (its key is recorded where `msg()` is called), or anything else
+ * or a `msg("key")` descriptor (its key is recorded where `msg()` is called), a `formErrors<…>()`
+ * encoder, a named import (calls through it may use an encoder of another file), or anything else
  * (`shadow`: a parameter or local that hides an outer binding, or the global `t`).
  */
 type Binding =
@@ -312,6 +377,8 @@ type Binding =
   | { readonly kind: "messages"; readonly prefix: string }
   | { readonly kind: "literal"; readonly value: string }
   | { readonly kind: "descriptor" }
+  | { readonly kind: "encoder"; readonly site: EncoderSite }
+  | { readonly kind: "import"; readonly source: string; readonly imported: string }
   | { readonly kind: "opaque" }
   | { readonly kind: "shadow" };
 
@@ -611,9 +678,9 @@ function translatorBinding(expr: Expression, bindings: Bindings): Binding | unde
   if (node.type === "Identifier") {
     const found = lookupBinding(bindings, node.name);
     if (found !== undefined) {
-      return found.kind === "literal" || found.kind === "descriptor" || found.kind === "shadow"
-        ? undefined
-        : found;
+      return found.kind === "translator" || found.kind === "messages" || found.kind === "opaque"
+        ? found
+        : undefined;
     }
     return node.name === "t" || bindings.translationFunctions.has(node.name)
       ? ROOT_TRANSLATOR
@@ -642,7 +709,11 @@ function translatorOfObject(object: Expression, bindings: Bindings): Binding {
   return base?.kind === "translator" || base?.kind === "opaque" ? base : ROOT_TRANSLATOR;
 }
 
-/** What a declarator binds: a translator or view (see {@link translatorBinding}), or a `const` string. */
+/**
+ * What a declarator binds: a translator or view (see {@link translatorBinding}), a `msg()`
+ * descriptor, a `formErrors<…>()` encoder (or an alias of an encoder or import), or a `const`
+ * string.
+ */
 function bindingOfInit(
   init: Expression,
   bindings: Bindings,
@@ -651,9 +722,115 @@ function bindingOfInit(
   const translator = translatorBinding(init, bindings);
   if (translator !== undefined) return translator;
   if (isMsgCall(init)) return DESCRIPTOR;
+  const encoder = encoderOfInit(init, bindings);
+  if (encoder !== undefined) return encoder;
   if (!isConst) return undefined;
   const value = staticString(init, bindings);
   return value === undefined ? undefined : { kind: "literal", value };
+}
+
+/** The `@typedintl/core/forms` factory whose type argument types an encoder's codes. */
+const FORM_ERRORS = "formErrors";
+
+/** `formErrors<…>()` (a new encoder), or a name bound to an encoder or a named import (an alias). */
+function encoderOfInit(init: Expression, bindings: Bindings): Binding | undefined {
+  const node = unwrapExpr(init);
+  if (node.type === "Identifier") {
+    const found = lookupBinding(bindings, node.name);
+    return found?.kind === "encoder" || found?.kind === "import" ? found : undefined;
+  }
+  if (node.type !== "CallExpression" || calledName(unwrapExpr(node.callee)) !== FORM_ERRORS) {
+    return undefined;
+  }
+  return { kind: "encoder", site: { call: node } };
+}
+
+/** Deepest chain of type aliases followed when reading an encoder's catalog type. */
+const MAX_TYPE_ALIAS_DEPTH = 8;
+
+/** The text of a string literal type (`"error.form"`). */
+function literalTypeText(type: TSType): string | undefined {
+  if (type.type !== "TSLiteralType" || type.literal.type !== "Literal") return undefined;
+  const { value } = type.literal;
+  return typeof value === "string" ? value : undefined;
+}
+
+/** The last name of a type reference (`LookupPath` in `LookupPath<…>` or `core.LookupPath<…>`). */
+function typeRefName(type: Extract<TSType, { type: "TSTypeReference" }>): string | undefined {
+  const { typeName } = type;
+  if (typeName.type === "Identifier") return typeName.name;
+  return typeName.type === "TSQualifiedName" ? typeName.right.name : undefined;
+}
+
+/**
+ * The key prefix of a catalog type: as {@link typePrefix}, except that a reference to a type the
+ * file does not alias (`CatalogContract`, `RegisteredCatalog<unknown>`) is the root catalog. Used
+ * where the API takes a whole catalog: `LookupPath`'s first argument, an indexed access's object.
+ */
+function catalogTypePrefix(
+  type: TSType,
+  aliases: ReadonlyMap<string, TSType>,
+  depth: number,
+): string | undefined {
+  if (type.type === "TSTypeReference") {
+    const name = typeRefName(type);
+    const isAlias = type.typeName.type === "Identifier" && name !== undefined && aliases.has(name);
+    if (!isAlias && name !== "LookupPath") return "";
+  }
+  return typePrefix(type, aliases, depth);
+}
+
+/** `typeof en.a.b` is `"a.b"`: the first name is the whole catalog (`typeof en` is the root). */
+function typeQueryPrefix(type: Extract<TSType, { type: "TSTypeQuery" }>): string | undefined {
+  if (type.typeArguments !== null) return undefined;
+  const segments: string[] = [];
+  let name = type.exprName;
+  while (name.type === "TSQualifiedName") {
+    segments.unshift(name.right.name);
+    name = name.left;
+  }
+  return name.type === "Identifier" ? segments.join(".") : undefined;
+}
+
+/** `LookupPath<Catalog, "a.b">` is `"a.b"`; another reference is followed when it names a type alias. */
+function typeReferencePrefix(
+  type: Extract<TSType, { type: "TSTypeReference" }>,
+  aliases: ReadonlyMap<string, TSType>,
+  depth: number,
+): string | undefined {
+  const name = typeRefName(type);
+  if (name === "LookupPath") {
+    const [catalog, path, ...rest] = type.typeArguments?.params ?? [];
+    const namespace = path === undefined ? undefined : literalTypeText(path);
+    if (catalog === undefined || namespace === undefined || rest.length > 0) return undefined;
+    const base = catalogTypePrefix(catalog, aliases, depth + 1);
+    if (base === undefined || namespace.length === 0) return base;
+    return joinPrefix(base, namespace);
+  }
+  const isPlainName = type.typeName.type === "Identifier" && type.typeArguments === null;
+  const alias = isPlainName && name !== undefined ? aliases.get(name) : undefined;
+  return alias === undefined ? undefined : typePrefix(alias, aliases, depth + 1);
+}
+
+/**
+ * The key prefix of an encoder's catalog type: `LookupPath<Catalog, "a.b">` is `"a.b"`,
+ * `typeof en.a.b` is `"a.b"` (`typeof en` is the root), `Catalog["a"]["b"]` is `"a.b"`, and a type
+ * alias declared in the file is followed. Anything else is `undefined`: not static.
+ */
+function typePrefix(
+  type: TSType,
+  aliases: ReadonlyMap<string, TSType>,
+  depth: number,
+): string | undefined {
+  if (depth > MAX_TYPE_ALIAS_DEPTH) return undefined;
+  if (type.type === "TSParenthesizedType") return typePrefix(type.typeAnnotation, aliases, depth);
+  if (type.type === "TSTypeQuery") return typeQueryPrefix(type);
+  if (type.type === "TSTypeReference") return typeReferencePrefix(type, aliases, depth);
+  if (type.type !== "TSIndexedAccessType") return undefined;
+  const segment = literalTypeText(type.indexType);
+  if (segment === undefined || segment.length === 0) return undefined;
+  const base = catalogTypePrefix(type.objectType, aliases, depth + 1);
+  return base === undefined ? undefined : joinPrefix(base, segment);
 }
 
 /** `a.b.c` for an identifier / non-computed member chain, else `undefined`. */
@@ -699,7 +876,27 @@ interface ScanState {
   readonly usesMessagesOf: boolean;
   /** The file may build zod schemas (and is not a test): only then are calls checked for messages. */
   readonly usesZod: boolean;
+  /** Names ever bound to an encoder or a named import: the cheap test before a scope lookup. */
+  readonly encoderNames: Set<string>;
+  /** `formErrors<…>()` calls bound to a name. */
+  readonly encoderSites: Set<EncoderSite>;
+  /** Calls through local encoders, recorded once the encoders' prefixes are read. */
+  readonly encoderCalls: EncoderCall[];
+  /** Type aliases declared in the file (`type Form = LookupPath<Catalog, "form">`). */
+  readonly typeAliases: Map<string, TSType>;
+  /** Names the file exports without a `from` clause, with the local each one exports. */
+  readonly exportedLocals: { readonly name: string; readonly local: string }[];
+  readonly formEncoderReExports: FormEncoderReExport[];
+  readonly importedEncoderCalls: ImportedEncoderCall[];
   ignoredComponentDepth: number;
+}
+
+/** A call through a local encoder: its codes, kept until the encoder's prefix is known. */
+interface EncoderCall {
+  readonly site: EncoderSite;
+  readonly call: CallExpression;
+  readonly candidates: KeyCandidates;
+  readonly params: readonly string[] | undefined;
 }
 
 interface KeyRefInput {
@@ -961,6 +1158,9 @@ function recordKeyCall(state: ScanState, node: CallExpression): void {
       reportOpaqueHook(state, node);
       return;
     }
+    if (state.encoderNames.has(callee.name) && recordEncoderCall(state, node, callee.name, true)) {
+      return;
+    }
   }
 
   const directPrefix = resolveCalleePrefix(callee, state);
@@ -970,7 +1170,65 @@ function recordKeyCall(state: ScanState, node: CallExpression): void {
   }
   if (callee.type !== "MemberExpression") return;
   if (state.usesMessagesOf && recordViewCall(state, node, callee)) return;
+  if (recordEncoderMethodCall(state, node, callee)) return;
   recordMemberCall(state, node, callee);
+}
+
+/** Encoder methods whose first argument is a code: `error.rendered(code, shape)`, `error.raw(code, values)`. */
+const ENCODER_METHODS: ReadonlySet<string> = new Set(["rendered", "raw"]);
+
+/** `error.rendered("code", shape)` / `error.raw("code", values)` on an encoder or a named import. */
+function recordEncoderMethodCall(
+  state: ScanState,
+  node: CallExpression,
+  callee: Extract<Expression, { type: "MemberExpression" }>,
+): boolean {
+  if (callee.computed || !ENCODER_METHODS.has(callee.property.name)) return false;
+  const object = unwrapExpr(callee.object);
+  return (
+    object.type === "Identifier" &&
+    state.encoderNames.has(object.name) &&
+    recordEncoderCall(state, node, object.name, false)
+  );
+}
+
+/** A code an imported call may pass (`required`, `password.too_short`), or the lead of one. */
+const ENCODER_CODE_RE = /^[\w$-]+(?:\.[\w$-]+)*$/u;
+const ENCODER_CODE_LEAD_RE = /^[\w$.-]+$/u;
+
+/**
+ * A call through `name` when it is bound to an encoder (`direct`: `error(code, params)`, else a
+ * `rendered` / `raw` method) or to a named import. A local encoder's codes wait for its prefix;
+ * an import's code-shaped arguments are kept for `check` to match with the module's exports.
+ */
+function recordEncoderCall(
+  state: ScanState,
+  call: CallExpression,
+  name: string,
+  direct: boolean,
+): boolean {
+  const binding = lookupBinding(state, name);
+  if (binding?.kind !== "encoder" && binding?.kind !== "import") return false;
+  const arg0 = call.arguments[0];
+  if (!arg0) return true;
+  const candidates = keyCandidates(arg0, state);
+  // A direct call passes the message's params; `rendered` and `raw` pass other values.
+  const params =
+    direct && call.arguments.length <= 2 ? staticParamNames(call.arguments[1]) : undefined;
+  if (binding.kind === "encoder") {
+    state.encoderCalls.push({ site: binding.site, call, candidates, params });
+    return true;
+  }
+  const codes = candidates.staticKeys.filter((code) => ENCODER_CODE_RE.test(code));
+  const leads = candidates.dynamicPrefixes.filter((lead) => ENCODER_CODE_LEAD_RE.test(lead));
+  if (codes.length === 0 && leads.length === 0) return true;
+  const loc = offsetToLineCol(state.starts, arg0.start);
+  const base = { source: binding.source, imported: binding.imported, file: state.file, ...loc };
+  for (const code of codes) {
+    state.importedEncoderCalls.push({ ...base, code, dynamic: false, params });
+  }
+  for (const code of leads) state.importedEncoderCalls.push({ ...base, code, dynamic: true });
+  return true;
 }
 
 function jsxAttr(node: JSXOpeningElement, name: string): JSXAttribute | undefined {
@@ -1287,6 +1545,17 @@ function bindFunctionParams(state: ScanState, params: readonly ParamPattern[]): 
   }
 }
 
+/** Bind `name` in the innermost scope, noting translators and encoders for the cheap name tests. */
+function bindName(state: ScanState, name: string, binding: Binding): void {
+  state.scopes.at(-1)?.set(name, binding);
+  if (binding.kind === "translator" || binding.kind === "opaque") {
+    state.translatorNames.add(name);
+  } else if (binding.kind === "encoder" || binding.kind === "import") {
+    state.encoderNames.add(name);
+    if (binding.kind === "encoder") state.encoderSites.add(binding.site);
+  }
+}
+
 /** `const x = …` binds translators, views, descriptors and `const` strings; `{ t } = …` translators. */
 function bindDeclarator(
   state: ScanState,
@@ -1299,10 +1568,7 @@ function bindDeclarator(
     const isConst = parent?.type === "VariableDeclaration" && parent.kind === "const";
     const binding = bindingOfInit(node.init, state, isConst);
     if (binding === undefined) shadowPattern(state, node.id);
-    else state.scopes.at(-1)?.set(node.id.name, binding);
-    if (binding?.kind === "translator" || binding?.kind === "opaque") {
-      state.translatorNames.add(node.id.name);
-    }
+    else bindName(state, node.id.name, binding);
   } else if (node.id.type === "ObjectPattern") {
     bindDestructuredTranslators(state, node.id, node.init);
     shadowPattern(state, node.id);
@@ -1365,9 +1631,130 @@ function inspectNode(
     recordTElement(state, node);
   } else if (node.type === "MemberExpression") {
     if (state.usesMessagesOf && isUncalledChainEnd(node, parent)) recordViewRead(state, node);
-  } else if (!state.skipUiSinks && state.ignoredComponentDepth === 0) {
+  } else {
+    inspectOtherNode(state, node, parent);
+  }
+}
+
+/** Module statements (imports, exports, type aliases), else UI text sinks. */
+function inspectOtherNode(state: ScanState, node: Node, parent: Node | undefined): void {
+  if (MODULE_NODES.has(node.type)) inspectModuleNode(state, node);
+  else if (!state.skipUiSinks && state.ignoredComponentDepth === 0) {
     scanUiSink(state, node, parent?.type);
   }
+}
+
+/** Imports, exports and type aliases: what form error encoders are bound to across files. */
+const MODULE_NODES: ReadonlySet<string> = new Set([
+  "ImportDeclaration",
+  "ExportNamedDeclaration",
+  "ExportAllDeclaration",
+  "TSTypeAliasDeclaration",
+]);
+
+/** The name an import or export specifier names (`a`, or `"a"` as a string literal). */
+function moduleExportName(name: Extract<Node, { type: "ExportSpecifier" }>["local"]): string {
+  return name.type === "Literal" ? name.value : name.name;
+}
+
+/**
+ * Value imports bind their names to the module they come from (except translator names, which
+ * keep meaning the root translator); exports and re-exports are listed; type aliases are kept to
+ * read an encoder's catalog type.
+ */
+function inspectModuleNode(state: ScanState, node: Node): void {
+  if (node.type === "TSTypeAliasDeclaration") {
+    state.typeAliases.set(node.id.name, node.typeAnnotation);
+  } else if (node.type === "ImportDeclaration") {
+    if (node.importKind === "type") return;
+    for (const spec of node.specifiers) {
+      if (spec.type !== "ImportSpecifier" || spec.importKind === "type") continue;
+      const local = spec.local.name;
+      if (isTranslatorName(state, local)) continue;
+      const imported = moduleExportName(spec.imported);
+      state.scopes[0]?.set(local, { kind: "import", source: node.source.value, imported });
+      state.encoderNames.add(local);
+    }
+  } else if (node.type === "ExportAllDeclaration") {
+    // `export * as ns from` exports a namespace object, not the module's names.
+    if (node.exportKind === "type" || node.exported !== null) return;
+    state.formEncoderReExports.push({ source: node.source.value, imported: "*", name: "*" });
+  } else if (node.type === "ExportNamedDeclaration" && node.exportKind !== "type") {
+    recordNamedExport(state, node);
+  }
+}
+
+/** `export const a = …`, `export { a as b }` and `export { a as b } from "./m"`. */
+function recordNamedExport(
+  state: ScanState,
+  node: Extract<Node, { type: "ExportNamedDeclaration" }>,
+): void {
+  const { declaration, source } = node;
+  if (declaration?.type === "VariableDeclaration") {
+    for (const declarator of declaration.declarations) {
+      if (declarator.id.type === "Identifier") {
+        state.exportedLocals.push({ name: declarator.id.name, local: declarator.id.name });
+      }
+    }
+    return;
+  }
+  for (const spec of node.specifiers) {
+    if (spec.exportKind === "type") continue;
+    const local = moduleExportName(spec.local);
+    const name = moduleExportName(spec.exported);
+    if (source === null) state.exportedLocals.push({ name, local });
+    else state.formEncoderReExports.push({ source: source.value, imported: local, name });
+  }
+}
+
+/** Each encoder's prefix, read once every type alias is known; one that is not static is reported. */
+function readEncoderPrefixes(state: ScanState): Map<EncoderSite, string | undefined> {
+  const prefixes = new Map<EncoderSite, string | undefined>();
+  for (const site of state.encoderSites) {
+    const typeArg = site.call.typeArguments?.params[0];
+    const prefix = typeArg === undefined ? undefined : typePrefix(typeArg, state.typeAliases, 0);
+    prefixes.set(site, prefix);
+    if (prefix === undefined) pushDynamicKey(state, site.call, "encoder");
+  }
+  return prefixes;
+}
+
+/** The codes of a call through an encoder with a static prefix, as keys and key prefixes. */
+function recordEncoderCodes(state: ScanState, use: EncoderCall, prefix: string): void {
+  const { call, candidates, params } = use;
+  for (const lead of candidates.dynamicPrefixes) {
+    state.dynamicPrefixes.add(joinPrefix(prefix, lead));
+  }
+  if (candidates.unresolved) pushDynamicKey(state, call, "key");
+  const offset = (call.arguments[0] ?? call).start;
+  for (const code of candidates.staticKeys) {
+    if (code.length > 0) {
+      pushReference(state, { kind: "key", key: joinPrefix(prefix, code), offset, params });
+    }
+  }
+}
+
+/**
+ * Once the file is walked: record the codes of the calls through encoders whose prefix is static,
+ * and list the encoders the file exports (an exported import is a re-export).
+ */
+function finishEncoders(state: ScanState): FormEncoderExport[] {
+  const prefixes = readEncoderPrefixes(state);
+  for (const use of state.encoderCalls) {
+    const prefix = prefixes.get(use.site);
+    if (prefix !== undefined) recordEncoderCodes(state, use, prefix);
+  }
+  const exported: FormEncoderExport[] = [];
+  for (const { name, local } of state.exportedLocals) {
+    const binding = state.scopes[0]?.get(local);
+    if (binding?.kind === "encoder") {
+      exported.push({ name, prefix: prefixes.get(binding.site) });
+    } else if (binding?.kind === "import") {
+      const { source, imported } = binding;
+      state.formEncoderReExports.push({ source, imported, name });
+    }
+  }
+  return exported;
 }
 
 /** Nodes that open a scope: blocks, functions, and the heads of `for`, `catch` and `switch`. */
@@ -1503,10 +1890,18 @@ export function scanSourceFile(
     translationHooks: new Set(options.translationHooks ?? []),
     usesMessagesOf: sourceText.includes(MESSAGES_OF),
     usesZod: !isTestFile(file) && ZOD_HINT_RE.test(sourceText),
+    encoderNames: new Set(),
+    encoderSites: new Set(),
+    encoderCalls: [],
+    typeAliases: new Map(),
+    exportedLocals: [],
+    formEncoderReExports: [],
+    importedEncoderCalls: [],
     ignoredComponentDepth: 0,
   };
 
   visit(state, parsed.program);
+  const formEncoders = finishEncoders(state);
 
   return {
     file,
@@ -1517,5 +1912,8 @@ export function scanSourceFile(
     zodMessages: state.zodMessages,
     translatorEscapes: state.translatorEscapes,
     parseErrors: parseErrorsOf(file, parsed.errors, starts),
+    formEncoders,
+    formEncoderReExports: state.formEncoderReExports,
+    importedEncoderCalls: state.importedEncoderCalls,
   };
 }

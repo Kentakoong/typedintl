@@ -176,6 +176,17 @@ export default defineConfig({
 
 `check` reads `t()` calls, the namespaces of `useTranslations` and `getTranslations` (including `getTranslations({ namespace })`), `messagesOf` views, and keys built from conditionals, `||` / `??` and `const` strings; `.js`, `.mjs` and `.cjs` files are parsed as JSX. A key it cannot resolve is reported as `dynamic-key` (info) instead of being checked.
 
+**Form error codes count as used.** A code passed to a `formErrors<…>()` encoder from `@typedintl/core/forms` (`error("required")`, `error.rendered(code, shape)`, `error.raw(code, values)`) is a use of the full key, so codes need no `ignoreUnused` entry. The key prefix comes from the encoder's type argument: `LookupPath<Catalog, "error.form">` (codes under `error.form.`), `Catalog["error"]["form"]`, `typeof en.signup`, or a type alias of one of these declared in the same file. `check` follows an encoder exported from one file and imported in another, by relative path, path alias (`@/lib/forms`, matched against the end of the file path) or barrel re-export. An encoder whose type argument is not one of these (an imported alias, say) is reported as `dynamic-key`, and the codes passed through it are not checked.
+
+```ts nocheck
+// src/forms/errors.ts
+export const error = formErrors<LookupPath<CatalogContract, "error.form">>();
+
+// src/signup/schema.ts
+import { error } from "@/forms/errors";
+z.string().min(1, error("required")); // uses error.form.required
+```
+
 **Strict preset.** `"strict": true` in the config (or `typedintl check --strict`) reports `dynamic-key`, `hardcoded-text`, `hardcoded-zod-message` and `translator-escape` as errors, so every key is checked and every string a user reads comes from a catalog. Entries in `rules` still win.
 
 - `hardcoded-zod-message` finds literal messages in zod's message slots: `.min(1, "Required")`, `{ message: "…" }` / `{ error: "…" }` on checks and `refine`, `ctx.addIssue({ message: "…" })`, `z.string({ error: "…" })`. Catalog keys and lowercase codes (`"errors.required"`, `"too_short"`) and `msg()` descriptors are left alone. It follows `hardcodedSeverity` (a warning by default).
@@ -189,7 +200,7 @@ export default defineConfig({
 - `extra-key`: A key exists in another locale but not in the default locale.
 - `undefined-key`: Source code uses a key the default-locale catalog does not define.
 - `unused-key`: A default-locale key is not referenced from source code.
-- `dynamic-key`: A translation call's key (or its translator's namespace) cannot be resolved statically, so it is not checked; list its prefix in dynamicPrefixes or its keys in ignoreUnused. Info by default.
+- `dynamic-key`: A translation call's key (or its translator's namespace, or a form error encoder's catalog) cannot be resolved statically, so it is not checked; list its prefix in dynamicPrefixes or its keys in ignoreUnused. Info by default.
 - `duplicate-key`: A catalog defines the same key twice (a duplicate JSON key, a dotted key next to the nested one, or two files for one namespace); one message is lost.
 - `icu-syntax`: A message is not valid ICU MessageFormat.
 - `icu-parity`: A translation's placeholders or tags differ from the default locale.
