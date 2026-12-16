@@ -30,7 +30,7 @@ import {
   type ScanItem,
   type ScanPool,
 } from "./scan-worker.js";
-import type { ExtractedKeyRef, FileScanResult } from "./scanner.js";
+import type { DynamicKeyFinding, ExtractedKeyRef, FileScanResult } from "./scanner.js";
 
 const SIMPLE_PLACEHOLDER_RE = /\{\s*([a-zA-Z0-9_]+)\s*\}/gu;
 const I18NEXT_PLACEHOLDER_RE = /\{\{\s*(?:-\s*)?([a-zA-Z0-9_.-]+)\s*(?:,[^}]*)?\}\}/gu;
@@ -302,6 +302,26 @@ function recordReference(
 const DYNAMIC_KEY_HINT =
   'list their prefix in "dynamicPrefixes" (or the keys in "ignoreUnused") so they are not reported as unused.';
 
+const DYNAMIC_KEY_WHAT: Readonly<
+  Record<DynamicKeyFinding["reason"], (expression: string) => string>
+> = {
+  namespace: (expression) =>
+    `The namespace of \`${expression}\` is not static: calls through this translator are not checked. Pass a string literal, or`,
+  key: (expression) =>
+    `The key of \`${expression}\` cannot be resolved statically, so it is not checked. If it uses catalog keys,`,
+  encoder: (expression) =>
+    `The catalog of the form error encoder \`${expression}\` cannot be resolved statically, so the codes passed to it are not checked. Type it with LookupPath<Catalog, "namespace"> (or a type alias of it in the same file), or`,
+};
+
+function reportDynamicKey(emit: Emit, finding: DynamicKeyFinding): void {
+  emit("dynamic-key", "info", {
+    file: finding.file,
+    line: finding.line,
+    column: finding.column,
+    message: `${DYNAMIC_KEY_WHAT[finding.reason](finding.expression)} ${DYNAMIC_KEY_HINT}`,
+  });
+}
+
 /** Parse errors (the file's references are incomplete) and calls whose key is unresolvable. */
 function reportScanProblems(emit: Emit, scan: FileScanResult): void {
   for (const error of scan.parseErrors) {
@@ -312,18 +332,7 @@ function reportScanProblems(emit: Emit, scan: FileScanResult): void {
       message: `Cannot parse ${error.file}: ${error.message}. Its translation calls were not (all) checked.`,
     });
   }
-  for (const finding of scan.dynamicKeys) {
-    const what =
-      finding.reason === "namespace"
-        ? `The namespace of \`${finding.expression}\` is not static: calls through this translator are not checked. Pass a string literal, or`
-        : `The key of \`${finding.expression}\` cannot be resolved statically, so it is not checked. If it uses catalog keys,`;
-    emit("dynamic-key", "info", {
-      file: finding.file,
-      line: finding.line,
-      column: finding.column,
-      message: `${what} ${DYNAMIC_KEY_HINT}`,
-    });
-  }
+  for (const finding of scan.dynamicKeys) reportDynamicKey(emit, finding);
 }
 
 /** Literal zod messages, and translators passed on as values. */
