@@ -9,6 +9,7 @@ import {
   createUseLocaleMock,
   createUseTranslationsMock,
 } from "../../src/testing/index.js";
+import type { TranslationsHookMock } from "../../src/testing/index.js";
 
 describe("createTranslationMock types", () => {
   const t = createTranslationMock({ namespace: "pages.home" });
@@ -73,6 +74,92 @@ describe("hook mock types", () => {
     t("greeting");
     // @ts-expect-error A locale the app lacks.
     createUseLocaleMock<"en" | "th">("xx");
+  });
+});
+
+const routedCatalog = { pages: { home: { title: "Home", greeting: "Hello {name}" } } } as const;
+
+/** `vi.mock(import(path), factory)`: the factory returns part of the module, maybe async. */
+declare function mockModule<TModule>(
+  module: Promise<TModule>,
+  factory: () => Partial<TModule> | Promise<Partial<TModule>>,
+): void;
+
+/** `import("@/i18n")` of an app whose adapter exports the bound hooks. */
+declare const appModule: Promise<
+  Pick<ReactIntl<typeof routedCatalog, "en" | "th">, "useTranslations" | "useLocale">
+>;
+
+describe("hook mock typed by where it goes", () => {
+  const catalog = routedCatalog;
+  type App = ReactIntl<typeof catalog, "en" | "th">;
+
+  it("takes the hook's own type from an annotation or a vi.mock-style module", () => {
+    const useTranslations: App["useTranslations"] = createUseTranslationsMock({ values: "echo" });
+    expectTypeOf(createUseTranslationsMock<App["useTranslations"]>()).toEqualTypeOf<
+      App["useTranslations"]
+    >();
+    const module: Partial<Pick<App, "useTranslations">> = {
+      useTranslations: createUseTranslationsMock({ values: "echo" }),
+    };
+    expectTypeOf(module).not.toBeAny();
+    const t = useTranslations("pages.home");
+    // @ts-expect-error A key outside the namespace.
+    t("subtitle");
+    // @ts-expect-error A namespace the catalog lacks.
+    useTranslations("pages.about");
+  });
+
+  it("keeps an unknown catalog with nowhere to read a hook from", () => {
+    expectTypeOf(createUseTranslationsMock()).toEqualTypeOf<TranslationsHookMock<unknown>>();
+  });
+
+  it("refuses a place that is not a translations hook", () => {
+    // @ts-expect-error useLocale is not a translations hook.
+    const useLocale: App["useLocale"] = createUseTranslationsMock({ values: "echo" });
+    expectTypeOf(useLocale).toBeFunction();
+  });
+
+  it("takes the hook's type in a vi.mock-style factory, and refuses useLocale there", () => {
+    mockModule(appModule, () => ({
+      useTranslations: createUseTranslationsMock({ values: "echo" }),
+    }));
+    mockModule(appModule, async () => ({
+      ...(await appModule),
+      useTranslations: createUseTranslationsMock({ values: "echo" }),
+    }));
+    mockModule(appModule, () => ({
+      // @ts-expect-error useLocale is not a translations hook.
+      useLocale: createUseTranslationsMock({ values: "echo" }),
+    }));
+  });
+
+  it("keeps explicit type arguments typed by the catalog", () => {
+    expectTypeOf(createUseTranslationsMock<typeof catalog>()).toEqualTypeOf<
+      TranslationsHookMock<typeof catalog>
+    >();
+    expectTypeOf(
+      createUseTranslationsMock<typeof catalog, "simple", ReactNode>({ values: "echo" }),
+    ).toEqualTypeOf<TranslationsHookMock<typeof catalog, "simple", ReactNode>>();
+    const useTranslations: App["useTranslations"] = createUseTranslationsMock<
+      typeof catalog,
+      "simple",
+      ReactNode
+    >({ values: "echo" });
+    expectTypeOf(useTranslations).toEqualTypeOf<App["useTranslations"]>();
+  });
+
+  it("checks an intl option against the catalog where the hook goes", () => {
+    const intl = createIntl({ defaultLocale: "en", locales: { en: catalog } });
+    const otherIntl = createIntl({
+      defaultLocale: "en",
+      locales: { en: { other: { title: "Other" } } as const },
+    });
+    const useTranslations: App["useTranslations"] = createUseTranslationsMock({ intl });
+    expectTypeOf(useTranslations("pages.home")("title")).toBeString();
+    // @ts-expect-error An instance of another catalog.
+    const wrong: App["useTranslations"] = createUseTranslationsMock({ intl: otherIntl });
+    expectTypeOf(wrong).toBeFunction();
   });
 });
 

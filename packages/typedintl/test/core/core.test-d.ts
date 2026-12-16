@@ -560,6 +560,21 @@ describe("union keys", () => {
     expectTypeOf(scoped(key, { days: 2 })).toEqualTypeOf<LocalizedString>();
   });
 
+  it("does not check params for a union of every key of a translator", () => {
+    // Every key: the bound that keeps a mistyped key from typing every message.
+    const scoped = createIntl({
+      defaultLocale: "en",
+      locales: { en: { pair: { a: "A {x}", b: "B" } } as const },
+      syntax: icuSyntax,
+    }).t.scope("pair");
+    const key = pick("a" as const, "b" as const);
+    expectTypeOf(scoped(key)).toEqualTypeOf<LocalizedString>();
+    expectTypeOf(scoped(key, { any: 1 })).toEqualTypeOf<LocalizedString>();
+    // One key short of every key: checked.
+    // @ts-expect-error a takes x
+    scoped(pick("a" as const, "a" as const));
+  });
+
   it("checks the params of a catalog's only message", () => {
     const one = createIntl({
       defaultLocale: "en",
