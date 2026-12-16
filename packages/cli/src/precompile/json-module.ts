@@ -1,4 +1,4 @@
-import { isObj } from "@typedintl/shared";
+import { isObj, isSafeKey } from "@typedintl/shared";
 import type { Expression, Program } from "oxc-parser";
 import { parseModule } from "../catalog/parse-module.js";
 import { RESERVED_WORDS } from "../reserved-words.js";
@@ -118,10 +118,31 @@ function evalJsonParse(node: Expression, scope: Scope): Value {
   }
 }
 
+/** Wrappers that do not change a value: parentheses and TypeScript's `as`, `satisfies`, `!`, `<T>`. */
+function unwrap(expr: Expression): Expression {
+  let node = expr;
+  while (
+    node.type === "ParenthesizedExpression" ||
+    node.type === "TSAsExpression" ||
+    node.type === "TSSatisfiesExpression" ||
+    node.type === "TSNonNullExpression" ||
+    node.type === "TSTypeAssertion"
+  ) {
+    node = node.expression;
+  }
+  return node;
+}
+
 function evaluate(expr: Expression, scope: Scope, depth: number): Value {
   if (depth > MAX_DEPTH) return FAIL;
-  const node = expr.type === "ParenthesizedExpression" ? expr.expression : expr;
+  const node = unwrap(expr);
   if (node.type === "Literal") return evalLiteral(node.value);
+  if (node.type === "TemplateLiteral") {
+    const parts = node.quasis.map((quasi) => quasi.value.cooked);
+    return node.expressions.length === 0 && parts.every((part) => typeof part === "string")
+      ? parts.join("")
+      : FAIL;
+  }
   if (node.type === "UnaryExpression") {
     const value = node.operator === "-" ? evaluate(node.argument, scope, depth + 1) : FAIL;
     return typeof value === "number" ? -value : FAIL;
@@ -136,9 +157,34 @@ function evaluate(expr: Expression, scope: Scope, depth: number): Value {
 const evalLiteral = (value: unknown): Value =>
   value === null || ["string", "number", "boolean"].includes(typeof value) ? value : FAIL;
 
+/** Statements that only declare types (TypeScript modules), so they cannot change a value. */
+function isTypeOnly(stmt: Statement): boolean {
+  if (stmt.type === "TSTypeAliasDeclaration" || stmt.type === "TSInterfaceDeclaration") return true;
+  if (stmt.type === "ImportDeclaration") {
+    return (
+      stmt.importKind === "type" ||
+      (stmt.specifiers.length > 0 &&
+        stmt.specifiers.every(
+          (spec) => spec.type === "ImportSpecifier" && spec.importKind === "type",
+        ))
+    );
+  }
+  if (stmt.type !== "ExportNamedDeclaration") return false;
+  if (stmt.exportKind === "type") return true;
+  const { declaration } = stmt;
+  return (
+    declaration?.type === "TSTypeAliasDeclaration" || declaration?.type === "TSInterfaceDeclaration"
+  );
+}
+
+/** `export { a, b as c }` of the module's own bindings (no `from`): changes no value. */
+const isLocalExportList = (stmt: Statement): boolean =>
+  stmt.type === "ExportNamedDeclaration" && stmt.source === null && stmt.declaration === null;
+
 /** Top-level `const` initializers, or `undefined` when the module runs anything else. */
 function moduleConsts(
   program: Program,
+  typed = false,
 ): { consts: Map<string, Expression>; root?: Expression } | undefined {
   const consts = new Map<string, Expression>();
   let root: Expression | undefined;
@@ -151,6 +197,7 @@ function moduleConsts(
     return true;
   };
   for (const stmt of program.body) {
+    if (typed && (isTypeOnly(stmt) || isLocalExportList(stmt))) continue;
     if (stmt.type === "ExportNamedDeclaration") {
       if (stmt.source !== null || stmt.declaration === null || !addDeclaration(stmt.declaration)) {
         return undefined;
@@ -219,4 +266,48 @@ export function defaultExportIsJson(file: string, module: string, json: string):
   } catch {
     return false;
   }
+}
+
+/**
+ * The default export of a catalog module when it is built only from literals (strings, numbers,
+ * booleans, `null`, no-substitution template literals, arrays and plain object literals without
+ * computed keys, methods or `__proto__:`), top-level `const`s and `JSON.parse("…")`, and the module
+ * runs nothing else (type declarations and type-only imports aside). Such a value is exactly what
+ * the module evaluates to, so keys verified here are the keys the runtime receives.
+ *
+ * @param file - Module path (picks the parser dialect: `.ts`, `.tsx`, `.js`, ...).
+ * @param module - Module source.
+ * @returns `{ value }`, or `undefined` when the default export is not static that way.
+ */
+export function staticDefaultExport(file: string, module: string): { value: unknown } | undefined {
+  let program: Program;
+  try {
+    const parsed = parseModule(file, module);
+    if (parsed.errors.length > 0) return undefined;
+    program = parsed.program;
+  } catch {
+    return undefined;
+  }
+  const found = moduleConsts(program, true);
+  if (found?.root === undefined) return undefined;
+  const value = evaluate(found.root, { consts: found.consts, evaluated: new Map() }, 0);
+  return value === FAIL ? undefined : { value };
+}
+
+/**
+ * The first key named `__proto__`, `constructor` or `prototype` in a static value, at any depth
+ * (inside arrays too).
+ *
+ * @param value - A value from {@link staticDefaultExport}.
+ * @param depth - Current depth (values nest at most 64 levels).
+ * @returns The key, or `undefined` when every key is safe.
+ */
+export function firstUnsafeKey(value: unknown, depth = 0): string | undefined {
+  if (depth > MAX_DEPTH || typeof value !== "object" || value === null) return undefined;
+  for (const [key, child] of Object.entries(value)) {
+    if (!isSafeKey(key)) return key;
+    const found = firstUnsafeKey(child, depth + 1);
+    if (found !== undefined) return found;
+  }
+  return undefined;
 }

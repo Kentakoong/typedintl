@@ -92,7 +92,7 @@ Every command exits `2` on a usage error (unknown command or flag, bad value, `m
 
 ## Build plugins
 
-Both plugins precompile the ICU messages of every catalog module (the `catalogs` globs of your config) at build time, report an invalid message at its `file:line:column`, and point `@typedintl/core/syntax/icu` at `@typedintl/core/syntax/icu/precompiled`: the same API without the ICU parser. Importers in `node_modules` keep the parser (they may format templates no catalog glob lists; on Turbopack this needs Next 16). Removing a plugin keeps the app working, with the parser bundled. Options: `root`, `configPath`, `exclude` (more importers that keep the parser) and `precompile: false` (check only).
+Both plugins precompile the ICU messages of every catalog module (the `catalogs` globs of your config) at build time, report an invalid message at its `file:line:column`, and point `@typedintl/core/syntax/icu` at `@typedintl/core/syntax/icu/precompiled`: the same API without the ICU parser. Importers in `node_modules` keep the parser (they may format templates no catalog glob lists; on Turbopack this needs Next 16). A catalog key named `__proto__`, `constructor` or `prototype` fails the build, naming the key and the file; the plugins then mark JSON catalogs and catalog modules whose default export is a plain object literal with `trustedCatalog` from `@typedintl/core`, so loading them skips the runtime key scan (about 0.5 ms for an 8k-key locale). Catalogs from `fetch` or other runtime sources keep the scan. Removing a plugin keeps the app working, with the parser bundled. Options: `root`, `configPath`, `exclude` (more importers that keep the parser) and `precompile: false` (check only).
 
 ```ts
 // vite.config.ts

@@ -150,7 +150,39 @@ describe.skipIf(!existsSync(typedintlDist))("typedintl() Vite plugin (vite.build
     const deChunk = [...run.files.entries()].find(([, code]) => code.includes("Willkommen zurück"));
     expect(deChunk?.[0].startsWith("entry")).toBe(false);
     expect(deChunk?.[1]).toMatch(registers("Willkommen zurück, {name}"));
+    // The lazy chunk marks its verified catalog, so loading it skips the runtime key scan.
+    expect(deChunk?.[1]).toMatch(/trustedCatalog\(/u);
     await expect((await renderFrom(run))("de")).resolves.toBe(GERMAN);
+  }, 30_000);
+
+  it("refuses a catalog with an unsafe key, naming the key and the file", async () => {
+    const cases: readonly (readonly [file: string, content: string, key: string])[] = [
+      ["src/locales/de.json", '{"home":{"title":"Hallo","__proto__":{"x":"y"}}}', "__proto__"],
+      ["src/locales/de.json", '{"home":{"nested":[{"constructor":"x"}]}}', "constructor"],
+    ];
+    for (const [file, content, key] of cases) {
+      const dir = mkdtempSync(path.join(path.dirname(jsonFixture), ".poisoned-"));
+      outDirs.push(dir);
+      cpSync(jsonFixture, dir, { recursive: true });
+      writeFileSync(path.join(dir, file), content);
+      // oxlint-disable-next-line no-await-in-loop -- One build at a time.
+      await expect(buildFixture("client", { precompile: true }, dir)).rejects.toThrow(
+        new RegExp(`Unsafe catalog key "${key}" at ${file.replaceAll(".", "\\.")}`, "u"),
+      );
+    }
+  }, 60_000);
+
+  it("refuses a computed unsafe key in a TypeScript catalog", async () => {
+    const dir = mkdtempSync(path.join(path.dirname(fixture), ".poisoned-ts-"));
+    outDirs.push(dir);
+    cpSync(fixture, dir, { recursive: true });
+    writeFileSync(
+      path.join(dir, "src/i18n/locales/de/home.ts"),
+      'export const home = {\n  title: "Willkommen zurück, {name}",\n  ["prototype"]: "x",\n};\n',
+    );
+    await expect(buildFixture("client", { precompile: true }, dir)).rejects.toThrow(
+      /Unsafe catalog key "prototype" at src\/i18n\/locales\/de\/home\.ts:3:4/u,
+    );
   }, 30_000);
 
   it("JSON catalogs over 10 kB (Vite's JSON.parse form) register refs, not a second copy", async () => {
