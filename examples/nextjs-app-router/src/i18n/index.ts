@@ -36,7 +36,8 @@ export const {
   // "always": every URL names its locale (`/en/checkout`, `/de/kasse`). There is no unprefixed
   // default-locale URL for a cookie to fight with, and every page has one canonical URL.
   prefixMode: "always",
-  // Typed routes: only these keys are accepted by `Link`, `getPathname` and `getSeoMetadata`.
+  // Typed routes: `routes.withLocale()` accepts only these keys, with their params. `Link`,
+  // `getPathname` and `getSeoMetadata` take any path (concrete URLs, `usePathname()`), unchecked.
   pathnames: {
     "/": "/",
     "/checkout": { en: "/checkout", de: "/kasse" },

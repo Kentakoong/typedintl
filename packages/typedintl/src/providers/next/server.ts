@@ -1,6 +1,6 @@
 import { isArr, isFn, isObj, isSafeKey } from "@typedintl/shared";
 import * as React from "react";
-import { createElement, Fragment, type ReactNode } from "react";
+import type { ReactNode } from "react";
 import { createIntl, type SyntaxAdapter } from "../../core/index.js";
 import {
   defineLocalizedRoutes,
@@ -451,7 +451,9 @@ function createFromConfig<
     getLocale,
     getMessages: retypeAtBoundary<NextIntlInstance<TCatalog, TLocale>["getMessages"]>(getMessages),
     setRequestLocale: setScopedRequestLocale,
-    IntlProvider: ({ children }) => createElement(Fragment, null, children),
+    // Like the module-level export: a Server Component cannot provide client context, and a
+    // passthrough would drop `messages` and `locale` without a word.
+    IntlProvider: clientOnly("IntlProvider"),
     useTranslations: () => throwClientOnly("useTranslations"),
     useLocale: () => throwClientOnly("useLocale"),
   };

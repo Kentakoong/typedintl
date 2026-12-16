@@ -4,7 +4,7 @@ import { pick, seeded } from "../helpers/complexity.js";
 import { defineLocalizedRoutes as defineBaselineRoutes } from "../helpers/routes-baseline.js";
 
 /**
- * Differential test: the indexed route helpers against a frozen copy of the linear-scan ones
+ * Differential test: the indexed route helpers against a linear-scan reference of the same rules
  * (`helpers/routes-baseline.ts`), over generated route tables and request paths. Every result,
  * and every thrown message, must be identical.
  */
@@ -43,9 +43,29 @@ const TEMPLATE_SEGMENTS = [
   " ",
   "%2F",
   "ü",
+  "%C3%BC",
+  "%c3%bc",
+  "%E0%A4",
+  "a%2Fb",
 ];
 /** Values for dynamic segments in generated request paths. */
-const VALUES = ["x", "42", "hello world", "%2e%2e", "..", ".", "evil.com", "\t", "\\", "a b "];
+const VALUES = [
+  "x",
+  "42",
+  "hello world",
+  "%2e%2e",
+  "..",
+  ".",
+  "evil.com",
+  "\t",
+  "\\",
+  "a b ",
+  "",
+  "ü",
+  "%C3%BC",
+  "[id]",
+  ":id",
+];
 /** Request paths not built from a template: open redirects, controls, blanks, suffix-only. */
 const RAW_PATHS = [
   "",
@@ -70,6 +90,13 @@ const RAW_PATHS = [
   "/a  //",
   "\u0000/a",
   "/\u007Fa",
+  "/:x",
+  "/en/[x]",
+  "/de/[[...x]]",
+  "/foo/:id/bar",
+  "/de//evil.com",
+  "/%E0%A4/%ZZ",
+  "/\uD800",
 ];
 const PREFIXES = ["/", "/", "/", "", "//", "\\", " /"];
 const SUFFIXES = ["", "", "", "/", " /", "//", " "];
@@ -151,20 +178,6 @@ const PARAM_SETS: readonly (Record<string, string> | undefined)[] = [
 
 type Routes = ReturnType<typeof defineBaselineRoutes<string>>;
 
-/**
- * The current helpers in the baseline's shape: `match` without `localeSource`, and `null` for a URL
- * without a prefix in `"always"` mode (the baseline predates both). Everything else is compared as is.
- */
-function asBaseline(routes: ReturnType<typeof defineLocalizedRoutes<string>>): Routes {
-  return {
-    ...routes,
-    match: (path) => {
-      const { localeSource, ...rest } = routes.match(path);
-      return routes.prefixMode === "always" && localeSource !== "prefix" ? null : rest;
-    },
-  };
-}
-
 /** Every helper's outcome for `path`. */
 function outcomes(routes: Routes, path: string, random: Random): unknown[] {
   const params = PARAM_SETS[Math.floor(random() * PARAM_SETS.length)];
@@ -189,7 +202,7 @@ function compare(seed: number, tables: number, size: number, pathsPerTable: numb
     const prefixMode = pick(random, MODES);
     const { pathnames, templates } = table(random, locales, size);
     const config = { locales, defaultLocale, prefixMode, pathnames };
-    const current = asBaseline(defineLocalizedRoutes(config));
+    const current: Routes = defineLocalizedRoutes(config);
     const baseline = defineBaselineRoutes(config);
     for (let index = 0; index < pathsPerTable; index++) {
       const path = requestPath(random, locales, templates);
@@ -214,7 +227,7 @@ function compare(seed: number, tables: number, size: number, pathsPerTable: numb
 // ~1 s each alone; the default 5 s timeout was hit under parallel test:types runs on a loaded machine.
 const TIMEOUT = 30_000;
 
-describe("localized routes: indexed vs baseline", () => {
+describe("localized routes: indexed vs reference", () => {
   it("agree on small generated tables in every prefix mode", { timeout: TIMEOUT }, () => {
     expect(compare(1, 400, 8, 30)).toBeGreaterThan(50_000);
   });

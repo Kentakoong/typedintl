@@ -70,12 +70,13 @@ export interface LocaleMiddlewareConfig<
    */
   vary?: boolean | VaryHeaderOptions | undefined;
   /**
-   * Persist the detected locale in a `Set-Cookie` header.
+   * Persist the detected locale in a `Set-Cookie` header: only when it differs from the cookie the
+   * request sent, and never for a locale the path named (that response stays cacheable).
    * @default false
    */
   setCookie?: boolean | SetLocaleCookieOptions | undefined;
   /**
-   * Response header that receives the detected locale.
+   * Response header that receives the detected locale. Must be a valid header name.
    * @default undefined (no header)
    */
   headerName?: string | undefined;
@@ -194,6 +195,24 @@ const COOKIE_DOMAIN_RE =
   /^\.?[a-z\d](?:[a-z\d-]{0,61}[a-z\d])?(?:\.[a-z\d](?:[a-z\d-]{0,61}[a-z\d])?)*$/iu;
 
 /**
+ * Whether the request's `name` cookie already holds `locale` (internal: the presets write the
+ * cookie only when it would change).
+ */
+export function cookieHoldsLocale(request: Request, name: string, locale: string): boolean {
+  const current = detectLocaleDetails(request, {
+    locales: [locale],
+    defaultLocale: locale,
+    cookieName: name,
+    ignorePath: true,
+    ignoreAcceptLanguage: true,
+  });
+  return current.source === "cookie";
+}
+
+/** An RFC 9110 field name (token): anything else would corrupt the response headers. */
+const HEADER_NAME_RE = /^[!#$%&'*+\-.^_`|~\dA-Za-z]+$/u;
+
+/**
  * Locale `Set-Cookie` value (internal: shared with the framework presets).
  *
  * @throws TypeError for a name, path, domain or `maxAge` that is not valid in a cookie.
@@ -229,8 +248,13 @@ export function serializeCookie(
  * locale, executes `next` inside `runWithLocale`, and attaches CDN-safe `Vary`
  * (and optional locale/cookie) response headers.
  *
+ * Same policy as the other presets: `Vary` and `Set-Cookie` only when the locale was negotiated
+ * (not named by the path), and the cookie only when its value changes. A response that cannot be
+ * rebuilt (`101 Switching Protocols`, `Response.error()`) is returned untouched.
+ *
  * @param config - Detection config plus `vary`, `setCookie` and `headerName` response options.
  * @returns `(request, next) => Promise<Response>`; `next` receives the request and detected locale.
+ * @throws TypeError for an invalid `headerName` or cookie name, path, domain or `maxAge`.
  * @example
  * ```ts
  * const withLocale = createLocaleMiddleware({
@@ -247,16 +271,38 @@ export function createLocaleMiddleware<const TLocale extends string = string>(
   request: Request,
   next: (request: Request, locale: TLocale) => Response | Promise<Response>,
 ) => Promise<Response> {
+  const { headerName } = config;
+  if (headerName !== undefined && headerName.length > 0 && !HEADER_NAME_RE.test(headerName)) {
+    throw new TypeError(`[typedintl] Invalid headerName: ${JSON.stringify(headerName)}`);
+  }
+  const cookieOptions =
+    config.setCookie === undefined || config.setCookie === false
+      ? undefined
+      : { ...(config.setCookie === true ? {} : config.setCookie) };
+  const cookieName = cookieOptions?.name ?? config.cookieName ?? "locale";
+  // Fail at setup, not on the first request that writes the cookie.
+  if (cookieOptions) serializeCookie(cookieName, config.defaultLocale, cookieOptions);
+
   return async (request, next) => {
     const { locale, source } = detectLocaleDetails(request, config);
     const response = await runWithLocale(locale, () => next(request, locale));
 
-    // A locale named by the path does not depend on the request headers.
-    const shouldVary = config.vary !== false && source !== "path";
-    const shouldSetCookie = Boolean(config.setCookie);
-    const shouldSetHeader = Boolean(config.headerName);
+    // A locale named by the path does not depend on the request headers, and is no preference to
+    // store: the response stays cacheable.
+    const fromPath = source === "path";
+    const shouldVary = config.vary !== false && !fromPath;
+    const cookie =
+      cookieOptions === undefined || fromPath || cookieHoldsLocale(request, cookieName, locale)
+        ? undefined
+        : serializeCookie(cookieName, locale, cookieOptions);
+    const shouldSetHeader = headerName !== undefined && headerName.length > 0;
 
-    if (!shouldVary && !shouldSetCookie && !shouldSetHeader) {
+    // `new Response()` accepts statuses 200-599 only: a 101 or an error response stays as it is.
+    if (
+      (!shouldVary && cookie === undefined && !shouldSetHeader) ||
+      response.status < 200 ||
+      response.status > 599
+    ) {
       return response;
     }
 
@@ -270,15 +316,8 @@ export function createLocaleMiddleware<const TLocale extends string = string>(
       });
     }
 
-    if (config.headerName !== undefined && config.headerName.length > 0) {
-      headers.set(config.headerName, locale);
-    }
-
-    if (config.setCookie !== undefined && config.setCookie !== false) {
-      const cookieOptions = typeof config.setCookie === "object" ? config.setCookie : {};
-      const cookieName = cookieOptions.name ?? config.cookieName ?? "locale";
-      headers.append("Set-Cookie", serializeCookie(cookieName, locale, cookieOptions));
-    }
+    if (shouldSetHeader) headers.set(headerName, locale);
+    if (cookie !== undefined) headers.append("Set-Cookie", cookie);
 
     return new Response(response.body, {
       status: response.status,

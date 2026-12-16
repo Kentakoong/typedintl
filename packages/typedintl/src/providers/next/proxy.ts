@@ -1,6 +1,7 @@
 import type { LocalizedRouteHelpers } from "../../seo/routes.js";
 import {
   applyVaryHeader,
+  cookieHoldsLocale,
   serializeCookie,
   type SetLocaleCookieOptions,
 } from "../../server/context.js";
@@ -76,6 +77,9 @@ export interface CreateProxyOptions<TLocale extends string> {
  * - Any other URL is redirected to the public one: the internal slug (`/de/checkout`), a missing or
  *   superfluous prefix, or (`"never"` mode) a `/<locale>` prefix, which switches the locale.
  *
+ * Localized pathnames may be non-ASCII (`/th/เกี่ยวกับ`): request paths are compared decoded, and
+ * redirects go to the percent-encoded URL that `routes.withLocale` builds.
+ *
  * The cookie is written only when the URL named a locale other than the cookie's. `Vary:
  * Accept-Language, Cookie` is added only to responses that depended on detection, so pages whose URL
  * names the locale stay cacheable. The `basePath` (`nextUrl.basePath`) is kept on every URL. Domain
@@ -140,8 +144,7 @@ export function createProxy<TLocale extends string>(
   /** Adds `Set-Cookie` when the URL named a locale other than the request cookie's. */
   const rememberLocale = (request: Request, response: Response, named: TLocale): void => {
     if (cookieOptions === undefined) return;
-    const current = detectLocaleDetails(request, { ...detection, ignoreAcceptLanguage: true });
-    if (current.source !== "cookie" || current.locale !== named) {
+    if (!cookieHoldsLocale(request, detection.cookieName, named)) {
       response.headers.append(
         "Set-Cookie",
         serializeCookie(detection.cookieName, named, cookieOptions),

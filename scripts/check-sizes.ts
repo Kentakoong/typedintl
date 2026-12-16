@@ -138,23 +138,28 @@ const BUDGETS: readonly SizeBudget[] = [
   {
     name: "@typedintl/core/seo",
     entry: "packages/typedintl/dist/seo/index.js",
-    maxGzipBytes: 3500,
+    // Includes the route index built at define time (~0.5 KB): constant-time resolution at any
+    // table size, and decoded comparison of non-ASCII pathnames.
+    maxGzipBytes: 3900,
   },
   {
     name: "@typedintl/core/providers/next/client",
     entry: "packages/typedintl/dist/providers/next/client.js",
-    maxGzipBytes: 8500,
+    // Includes the route index (see `@typedintl/core/seo`).
+    maxGzipBytes: 9200,
   },
   {
     name: "@typedintl/core/providers/next/server",
     entry: "packages/typedintl/dist/providers/next/server.js",
-    // Includes the per-namespace scoped translator cache (`getTranslations` scopes per request).
-    maxGzipBytes: 9000,
+    // Includes the per-namespace scoped translator cache (`getTranslations` scopes per request) and
+    // the route index (see `@typedintl/core/seo`).
+    maxGzipBytes: 9600,
   },
   {
     name: "@typedintl/core/providers/tanstack-start",
     entry: "packages/typedintl/dist/providers/tanstack-start/index.js",
-    maxGzipBytes: 4000,
+    // The lazily imported `server/context` chunk counts too (cookie and header validation).
+    maxGzipBytes: 4200,
   },
   {
     name: "@typedintl/core/next",
