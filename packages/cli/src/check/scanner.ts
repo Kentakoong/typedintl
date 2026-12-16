@@ -106,8 +106,8 @@ export interface SourceParseError {
  * A value the file exports by name that `typedintl check` follows into other files: a
  * `formErrors<…>()` encoder with the key prefix of its codes (`""` for the root catalog,
  * `undefined` when it is not static), a top-level `const` string shaped like a code, or a named
- * function that calls one of its parameters as an encoder (`fn`: its id, see
- * {@link EncoderParamRef}).
+ * function that calls one of its parameters as an encoder or passes it on to another function
+ * (`fn`: its id, see {@link EncoderParamRef}).
  */
 export type ExportedValue =
   | { readonly kind: "encoder"; readonly prefix: string | undefined }
@@ -992,7 +992,7 @@ interface ScanState {
   readonly encoderCodes: EncoderCodeUse[];
   /** Start offsets of the functions bound to a name: their parameters may be handed encoders. */
   readonly namedFunctions: Set<number>;
-  /** Named functions that pass codes to a parameter. */
+  /** Named functions that pass codes to a parameter, or pass a parameter on to a function. */
   readonly encoderFunctions: Set<number>;
   /** Encoders passed to functions, resolved once the file is walked. */
   readonly pendingArguments: PendingArgument[];
@@ -1423,6 +1423,8 @@ function recordEncoderArguments(state: ScanState, call: CallExpression, callee: 
     target ??= argumentCallee(state, callee);
     if (target === null) return;
     state.pendingArguments.push({ callee: target, param, encoder });
+    // A function that passes its parameter on to another helper takes encoders too.
+    if (encoder.kind === "param") state.encoderFunctions.add(encoder.fn);
   }
 }
 

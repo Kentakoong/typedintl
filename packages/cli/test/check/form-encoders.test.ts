@@ -464,6 +464,53 @@ export const edit = inner(editError);
     );
   });
 
+  it("follows an encoder through helpers that only pass it on: nested, spread and curried", async () => {
+    const diagnostics = await checkForms({
+      "src/product.schema.ts": `${IMPORTS}${CREATE}
+const productVisibilityErrors = (formError: typeof createError) => ({
+  allowedDomainsInvalid: formError("field.name.invalid"),
+  typeInvalid: formError("field.photo.invalid"),
+});
+const productFormShape = (currency: string | undefined, formError: typeof createError) => ({
+  ...productSharedFields(currency).shape,
+  ...contentVisibilitySettingsSchema(productVisibilityErrors(formError)).shape,
+});
+const checkProductVisibility =
+  (formError: typeof createError) => (data: Data, ctx: z.RefinementCtx) => {
+    validateContentVisibilitySettings(data, ctx, productVisibilityErrors(formError));
+  };
+const remembered = (formError: typeof createError) => (data: Data) => formError.raw("reason.required", data);
+export const productCreateSchema = (currency?: string) =>
+  z
+    .object(productFormShape(currency, createError))
+    .refine(hasStock, { error: createError("name.required"), path: ["inStock"] })
+    .superRefine(checkProductVisibility(createError))
+    .superRefine(remembered(createError));
+`,
+    });
+    expect(keysOf(diagnostics, "unused-key")).toEqual(
+      allBut(
+        "create.name.required",
+        "create.field.name.invalid",
+        "create.field.photo.invalid",
+        "create.reason.required",
+      ),
+    );
+    expect(keysOf(diagnostics, "dynamic-key")).toEqual([]);
+  });
+
+  it("follows a forwarding helper exported from another file", async () => {
+    const diagnostics = await checkForms({
+      "src/shared.ts": `const visibility = (formError: (code: string) => string) => formError("reason.required");
+export const formShape = (currency: string, formError: (code: string) => string) => ({
+  ...visibility(formError),
+});
+`,
+      "src/edit.ts": `${IMPORTS}import { formShape } from "./shared";\n${EDIT}export const shape = formShape("THB", editError);\n`,
+    });
+    expect(keysOf(diagnostics, "unused-key")).toEqual(allBut("edit.reason.required"));
+  });
+
   it("reports a code a helper cannot resolve only once an encoder is passed to it", async () => {
     const diagnostics = await checkForms({
       "src/helpers.ts": `export function withEncoder(error: (code: string) => string, code: string) {
