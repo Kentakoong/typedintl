@@ -20,7 +20,7 @@ export interface ScanBatchOptions extends ScanOptions {
   readonly useWorkers?: boolean | undefined;
   /** Upper bound on pool size; `1` disables workers. @default min(availableParallelism() - 1, 8) */
   readonly maxWorkers?: number | undefined;
-  /** Smallest batch scanned on workers. @default 500 */
+  /** Smallest batch scanned on workers. @default 500, or 64 with a shared `pool` */
   readonly workerThreshold?: number | undefined;
   /** Directory that relative `file` paths resolve against when `content` is omitted. */
   readonly root?: string | undefined;
@@ -56,6 +56,11 @@ interface WorkerResponse {
 }
 
 const WORKER_THRESHOLD = 500;
+/**
+ * Threshold when the caller shares a pool (`checkWorkspace`): its threads outlive one package, so
+ * a small package's scan need not stay on the main thread, where it delays the catalog checks.
+ */
+const POOLED_WORKER_THRESHOLD = 64;
 const MAX_DEFAULT_WORKERS = 8;
 /**
  * Young-generation cap per scan worker. V8 sizes it from physical memory, which across eight
@@ -325,7 +330,9 @@ async function scanEachFile(
   const debug = (message: string): void => {
     options.onDebug?.(message);
   };
-  const threshold = options.workerThreshold ?? WORKER_THRESHOLD;
+  const threshold =
+    options.workerThreshold ??
+    (options.pool === undefined ? WORKER_THRESHOLD : POOLED_WORKER_THRESHOLD);
   const count = resolvePoolSize(options, items.length);
   const belowThreshold = items.length < threshold;
   const shouldUseWorkers =

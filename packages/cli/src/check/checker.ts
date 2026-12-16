@@ -4,6 +4,7 @@ import {
   loadCatalogs,
   type CatalogDuplicateKey,
   type CatalogLeaf,
+  type CatalogParseCache,
   type CatalogLoadError,
   type CatalogPosition,
   type LoadedCatalogs,
@@ -212,7 +213,7 @@ type Emit = (
 ) => void;
 
 /** One parse of an ICU template: its metadata, or the syntax error reason. */
-type IcuOutcome = { readonly meta: ParsedMessageMeta } | { readonly reason: string };
+export type IcuOutcome = { readonly meta: ParsedMessageMeta } | { readonly reason: string };
 
 interface CheckContext {
   readonly config: CliConfig;
@@ -826,12 +827,13 @@ async function loadProjectInputs(
   sources: SourceProvider,
   config: CliConfig,
   options: CheckOptions,
+  cache: CheckCache,
 ): Promise<ProjectInputs> {
   const catalogFiles = await listCatalogFiles(sources, config);
   const discovered = await sources.listFiles(config.include, config.exclude);
   const codeFiles = discovered.filter((file) => !catalogFiles.has(file));
   const [loaded, scans] = await Promise.allSettled([
-    loadCatalogs(sources, config),
+    loadCatalogs(sources, config, cache.catalogs),
     scanCode(sources, config, codeFiles, options),
   ]);
   if (loaded.status === "rejected") throw loaded.reason;
@@ -875,6 +877,17 @@ export interface CheckOptions {
 }
 
 /**
+ * What one check can reuse from an earlier one in the same run: parsed catalog files, by path and
+ * content, and ICU parse outcomes, by message. Packages of a workspace that mount one shared
+ * catalog then parse it, and its messages, once. Internal: `checkWorkspace` holds one per run.
+ */
+export interface CheckCache {
+  /** Parsed catalog files; unset, each check parses its own. */
+  readonly catalogs?: CatalogParseCache | undefined;
+  readonly icu: Map<string, IcuOutcome>;
+}
+
+/**
  * Run the stateless `typedintl` project check: missing, extra, undefined and unused keys, ICU
  * syntax and parity, plural completeness, call-site params, duplicate values and hardcoded text,
  * plus the error-contract rules when `errors.registry` is configured.
@@ -890,13 +903,23 @@ export interface CheckOptions {
  * process.exitCode = result.passed ? 0 : 1;
  * ```
  */
-export async function checkProject(
+export function checkProject(
   sources: SourceProvider,
   rawConfig?: CliConfigInput,
   options: CheckOptions = {},
 ): Promise<CheckResult> {
+  return checkProjectCached(sources, rawConfig, options, { icu: new Map() });
+}
+
+/** {@link checkProject}, reusing what `cache` holds from earlier checks of the same run. */
+export async function checkProjectCached(
+  sources: SourceProvider,
+  rawConfig: CliConfigInput | undefined,
+  options: CheckOptions,
+  cache: CheckCache,
+): Promise<CheckResult> {
   const config = parseCliConfig(rawConfig ?? {});
-  const { loaded, codeFiles, scans } = await loadProjectInputs(sources, config, options);
+  const { loaded, codeFiles, scans } = await loadProjectInputs(sources, config, options, cache);
   const { catalogs } = loaded;
 
   const diagnostics: Diagnostic[] = [];
@@ -904,7 +927,7 @@ export async function checkProject(
   reportInvalidCatalogs(emit, loaded.errors);
   reportDuplicateKeys(emit, loaded.duplicates);
   const locales = Array.from(catalogs.keys()).toSorted();
-  const ctx: CheckContext = { config, catalogs, locales, emit, icuCache: new Map() };
+  const ctx: CheckContext = { config, catalogs, locales, emit, icuCache: cache.icu };
 
   reportNoFiles(emit, config, codeFiles);
   const usage = collectUsage(ctx, scans);

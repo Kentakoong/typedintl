@@ -1,0 +1,215 @@
+/**
+ * `typedintl check --workspace` reuses work across packages: one parse per shared catalog file and
+ * one per ICU message, and small packages scan on the shared worker pool. None of that may change
+ * a byte of the report, and an entry is reused only for the same file with the same content.
+ */
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { checkWorkspace } from "../../src/check/workspace.js";
+import { runCli, type CliIo } from "../../src/cli.js";
+import { createDiskSourceProvider } from "../../src/project/source-provider.js";
+import type { SourceProvider } from "../../src/types.js";
+
+const LOCALES = ["en", "th", "fr"] as const;
+const SHARED_COMMON_EN = "packages/i18n/locales/common/en.json";
+
+/** Shared messages: plain, params, plurals and selects, with gaps and mistakes in some locales. */
+function sharedCommon(locale: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (let index = 0; index < 40; index++) {
+    if (locale === "th" && index % 13 === 5) continue; // missing in th
+    const kind = index % 4;
+    if (kind === 0) out[`k${index}`] = `Message ${index} (${locale})`;
+    else if (kind === 1) out[`k${index}`] = `Hello {name}, item ${index} (${locale})`;
+    else if (kind === 2) {
+      out[`k${index}`] =
+        locale === "fr" && index === 10
+          ? "{count, plural, other {# items}}"
+          : `{count, plural, one {# item} other {# items ${index}}}`;
+    } else out[`k${index}`] = `{gender, select, male {He} female {She} other {They}} ${index}`;
+  }
+  out["k1"] = locale === "fr" ? "Bonjour {nom}" : `Hello {name} (${locale})`; // param parity
+  if (locale === "fr") out["k3"] = "{gender, select, male {Il} other {Elle}"; // ICU syntax error
+  if (locale === "en") out["onlyEn"] = "Only in en"; // extra in en
+  return out;
+}
+
+function sharedNav(locale: string): string {
+  const entries = Array.from(
+    { length: 12 },
+    (_, index) => `  n${index}: "Nav ${index} ${index % 3 === 0 ? "{count, number}" : locale}",`,
+  );
+  return `export default {\n${entries.join("\n")}\n  nested: { deep: { leaf: "Leaf ${locale}" } },\n};\n`;
+}
+
+/** Call arguments matching each kind of shared message (`k<i>` is kind `i % 4`). */
+const COMMON_PARAMS = ["", ', { name: "n" }', ", { count: 2 }", ', { gender: "x" }'] as const;
+
+/** One app: its own `page` namespace plus the shared catalog mounted at `shared`. */
+function writeApp(write: (file: string, content: string) => void, dir: string, files: number) {
+  const locales = dir.endsWith("c") ? ["en", "th"] : LOCALES; // the mount ships more locales
+  write(`${dir}/package.json`, JSON.stringify({ name: dir }));
+  write(
+    `${dir}/typedintl.config.json`,
+    JSON.stringify({
+      defaultLocale: "en",
+      locales,
+      syntax: "icu",
+      catalogs: [
+        { pattern: "locales/{namespace}/{locale}.json" },
+        { pattern: "../../packages/i18n/locales/{namespace}/{locale}.json", mount: "shared" },
+        { pattern: "../../packages/i18n/locales/{namespace}/{locale}.ts", mount: "shared" },
+      ],
+      include: ["src/**/*.ts"],
+    }),
+  );
+  for (const locale of locales) {
+    write(
+      `${dir}/locales/page/${locale}.json`,
+      JSON.stringify({ title: `Title ${locale}`, greet: `Hi {name} ${locale}`, spare: "x" }),
+    );
+  }
+  for (let index = 0; index < files; index++) {
+    write(
+      `${dir}/src/f${index % 7}/file${index}.ts`,
+      [
+        `t("page.title");`,
+        `t("page.greet", { name: "a" });`,
+        `t("shared.common.k${(index * 7) % 40}"${COMMON_PARAMS[((index * 7) % 40) % 4] ?? ""});`,
+        `t("shared.nav.n${index % 12}"${index % 3 === 0 ? ", { count: 1 }" : ""});`,
+        index % 9 === 0
+          ? `t("shared.common.nope${index % 3}");`
+          : `t("shared.nav.nested.deep.leaf");`,
+        index % 11 === 0 ? `t(\`shared.common.\${key}\`);` : `t("page.title");`,
+        `const label = "Plain hardcoded words ${index}";`,
+      ].join("\n"),
+    );
+  }
+}
+
+/** A workspace of three apps (80, 10 and 70 source files) that mount `packages/i18n`. */
+function writeWorkspace(root: string): void {
+  const write = (file: string, content: string): void => {
+    const full = path.join(root, file);
+    mkdirSync(path.dirname(full), { recursive: true });
+    writeFileSync(full, content);
+  };
+  write("package.json", JSON.stringify({ name: "ws", private: true }));
+  write("pnpm-workspace.yaml", 'packages:\n  - "apps/*"\n  - "packages/*"\n');
+  write("packages/i18n/package.json", JSON.stringify({ name: "i18n" }));
+  write(
+    "packages/i18n/typedintl.config.json",
+    JSON.stringify({
+      defaultLocale: "en",
+      locales: LOCALES,
+      syntax: "icu",
+      catalogs: [
+        { pattern: "locales/{namespace}/{locale}.json" },
+        { pattern: "locales/{namespace}/{locale}.ts" },
+      ],
+      rules: { "no-files": "off" },
+    }),
+  );
+  for (const locale of LOCALES) {
+    write(`packages/i18n/locales/common/${locale}.json`, JSON.stringify(sharedCommon(locale)));
+    write(`packages/i18n/locales/nav/${locale}.ts`, sharedNav(locale));
+  }
+  writeApp(write, "apps/a", 80);
+  writeApp(write, "apps/b", 10);
+  writeApp(write, "apps/c", 70);
+}
+
+/** `provider` with `readFile` replaced, and without its root when `root` is false. */
+const wrap = (
+  provider: SourceProvider,
+  { keepRoot, readFile }: { keepRoot: boolean; readFile?: SourceProvider["readFile"] },
+): SourceProvider => ({
+  kind: provider.kind,
+  ...(keepRoot ? { root: provider.root } : {}),
+  allowOutsideRoot: provider.allowOutsideRoot,
+  listFiles: (patterns, ignore) => provider.listFiles(patterns, ignore),
+  readFile: readFile ?? ((file) => provider.readFile(file)),
+  writeFile: (file, content) => provider.writeFile(file, content),
+});
+
+/** `provider` without its root: nothing it reads is cached, and its files scan from content. */
+const rootless = (provider: SourceProvider): SourceProvider => wrap(provider, { keepRoot: false });
+
+let root: string;
+
+beforeAll(() => {
+  root = mkdtempSync(path.join(tmpdir(), "typedintl-ws-cache-"));
+  writeWorkspace(root);
+});
+
+afterAll(() => {
+  rmSync(root, { recursive: true, force: true });
+});
+
+// Providers see "/"-separated paths on every platform; path.relative uses "\\" on Windows.
+const toPosix = (file: string): string => file.split(path.sep).join("/");
+
+describe("typedintl check --workspace with a shared catalog", () => {
+  it("prints the same JSON report as before the cross-package caches", async () => {
+    const stdout: string[] = [];
+    const io: CliIo = {
+      stdout: (message) => {
+        stdout.push(message);
+      },
+      stderr: () => {},
+    };
+    expect(await runCli(["check", "--workspace", "--format", "json", "--cwd", root], io)).toBe(1);
+    const report = stdout.join("\n").replaceAll(root, "<root>");
+    expect(report).toContain('"rule": "icu-syntax"');
+    await expect(report).toMatchFileSnapshot("__snapshots__/workspace-shared-catalog.json.snap");
+  });
+
+  it("reports exactly what checks without the caches report", async () => {
+    const disk = createDiskSourceProvider(root);
+    const cached = await checkWorkspace(disk);
+    const uncached = await checkWorkspace(disk, {
+      providerFor: (dir) => rootless(createDiskSourceProvider(path.join(root, dir))),
+    });
+    expect(cached.packages.map((entry) => entry.dir)).toEqual([
+      "apps/a",
+      "apps/b",
+      "apps/c",
+      "packages/i18n",
+    ]);
+    expect(cached).toEqual(uncached);
+  });
+
+  it("parses a shared file again when a later package reads other content", async () => {
+    // apps/b reads an edited copy of the shared en catalog (as if it changed mid-run): k0 is gone.
+    const edited = JSON.stringify({ ...sharedCommon("en"), k0: undefined });
+    const sharedFromB = toPosix(
+      path.relative(path.join(root, "apps/b"), path.join(root, SHARED_COMMON_EN)),
+    );
+    const providerFor =
+      (keepRoot: boolean) =>
+      (dir: string): SourceProvider => {
+        const provider = createDiskSourceProvider(path.join(root, dir));
+        if (dir !== "apps/b") return wrap(provider, { keepRoot });
+        return wrap(provider, {
+          keepRoot,
+          readFile: (file) =>
+            toPosix(file) === sharedFromB ? Promise.resolve(edited) : provider.readFile(file),
+        });
+      };
+    const disk = createDiskSourceProvider(root);
+    const cached = await checkWorkspace(disk, { providerFor: providerFor(true) });
+    const uncached = await checkWorkspace(disk, { providerFor: providerFor(false) });
+    expect(cached).toEqual(uncached);
+    const k0Missing = (dir: string): boolean =>
+      cached.diagnostics.some(
+        (d) =>
+          d.rule === "undefined-key" &&
+          d.key === "shared.common.k0" &&
+          (d.file === undefined ? false : toPosix(d.file).startsWith(`${dir}/`)),
+      );
+    expect(k0Missing("apps/b")).toBe(true);
+    expect(k0Missing("apps/a")).toBe(false);
+  });
+});
