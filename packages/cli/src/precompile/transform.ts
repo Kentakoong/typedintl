@@ -13,6 +13,7 @@ import {
 import { NEEDS_PARSE_RE, needsParse } from "../catalog/icu-fast-path.js";
 import type { CliConfig } from "../project/config.js";
 import { compileGlobs, matchesAnyGlob } from "../project/source-provider.js";
+import { RESERVED_WORDS } from "../reserved-words.js";
 import { defaultExportIsJson } from "./json-module.js";
 import { chooseRefs, DEFAULT_BINDING, refCandidates, refRoot, type RefCandidate } from "./refs.js";
 
@@ -43,16 +44,6 @@ const MAX_CACHED = 20_000;
 const MAX_CACHED_MODULES = 1000;
 /** The binding `transformJsonCatalog` declares for the JSON value of a module it creates. */
 const JSON_BINDING = "__typedintl_json";
-
-/** Words that cannot be a named export binding of a JSON module. */
-const RESERVED_WORDS: ReadonlySet<string> = new Set(
-  (
-    "arguments await break case catch class const continue debugger default delete do else enum " +
-    "eval export extends false finally for function if implements import in instanceof interface " +
-    "let new null package private protected public return static super switch this throw true try " +
-    "typeof var void while with yield"
-  ).split(" "),
-);
 
 /** Parses templates to IR for one typedintl version (the app's own, when the plugins load it). */
 export interface IcuCompiler {
