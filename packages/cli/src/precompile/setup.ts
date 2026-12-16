@@ -8,6 +8,8 @@ import {
   compileGlobs,
   createDiskSourceProvider,
   matchesAnyGlob,
+  realDirOf,
+  realPathOf,
 } from "../project/source-provider.js";
 import {
   bundledCompiler,
@@ -117,11 +119,13 @@ export function isUncoveredCatalog(
   file: string,
   setup: Pick<BuildSetup, "config" | "root" | "workspaceRoot">,
 ): boolean {
-  const rel = path.relative(setup.root, file).replaceAll("\\", "/");
+  // The setup's root is a real path; a watcher may report the file under a symlinked one.
+  const real = realPathOf(file);
+  const rel = path.relative(setup.root, real).replaceAll("\\", "/");
   return (
     matchesAnyGlob(rel, compileGlobs(catalogGlobs(setup.config))) &&
     !matchesAnyGlob(rel, compileGlobs(setup.config.exclude)) &&
-    !isCoveredCatalog(file, setup)
+    !isCoveredCatalog(real, setup)
   );
 }
 
@@ -225,7 +229,10 @@ export async function loadBuildSetup(
   options: TypedintlBuildOptions,
   defaultRoot: string,
 ): Promise<BuildSetup> {
-  const root = path.resolve(options.root ?? defaultRoot);
+  const logicalRoot = path.resolve(options.root ?? defaultRoot);
+  // The real path, as bundlers report module ids and as the workspace root is found: a root
+  // under a symlink (macOS's /var is /private/var) then compares equal to its catalogs.
+  const root = realDirOf(logicalRoot);
   const warnings: string[] = [];
   const sources = createDiskSourceProvider(root, {
     onWarning: (message) => {
@@ -246,7 +253,8 @@ export async function loadBuildSetup(
     catalogFiles: [],
   };
   if (config.syntax !== "icu") return base;
-  const workspaceRoot = await findWorkspaceRoot(root);
+  // The boundary is searched from the logical root (a symlinked project dir keeps its checkout).
+  const workspaceRoot = await findWorkspaceRoot(logicalRoot);
   const files = await sources.listFiles(catalogGlobs(config), config.exclude);
   const catalogFiles = files.map((file) => path.resolve(root, file));
   const uncovered = uncoveredWarning(files, { config, root, workspaceRoot });

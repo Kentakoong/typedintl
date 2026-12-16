@@ -8,6 +8,7 @@ import type {
   Program,
   VariableDeclarator,
 } from "oxc-parser";
+import { compareCodeUnits } from "../compare.js";
 import { moduleRefs, refAccessor } from "../precompile/refs.js";
 import type { CliConfig } from "../project/config.js";
 import type { SourceProvider } from "../types.js";
@@ -105,6 +106,58 @@ interface EvalEnv {
   readonly unresolved?: UnresolvedCatalogValue[] | undefined;
   /** Top-level function declarations: references to them hold no message, so they are skipped. */
   readonly functions?: ReadonlySet<string> | undefined;
+  /** Each constant's value, evaluated once (`IN_PROGRESS` while it is: a cycle). */
+  readonly memo: Map<string, ParsedValueNode | undefined | typeof IN_PROGRESS>;
+  /** Values the expanded catalog may still hold; see {@link nodeBudget}. */
+  readonly budget: { remaining: number };
+}
+
+const IN_PROGRESS: unique symbol = Symbol("evaluating");
+/** Values a catalog module may expand to regardless of its size. */
+const BASE_NODE_BUDGET = 100_000;
+/** Further values per source byte: written-out catalogs hold far fewer than one per byte. */
+const NODES_PER_BYTE = 64;
+
+/**
+ * How many values (strings, objects, arrays) a module of `source` may expand to. Constants that
+ * reference each other (`const a1 = [a0, a0]`, `const a2 = [a1, a1]`, …) expand exponentially:
+ * 477 bytes would otherwise yield a million keys.
+ */
+const nodeBudget = (source: string): { remaining: number } => ({
+  remaining: BASE_NODE_BUDGET + NODES_PER_BYTE * source.length,
+});
+
+/** Expanded size of each value built by the evaluator (constants are shared, not copied). */
+const nodeSizes = new WeakMap<ParsedValueNode, number>();
+const sizeOf = (node: ParsedValueNode | undefined): number =>
+  node === undefined ? 0 : (nodeSizes.get(node) ?? 1);
+
+/** A catalog module whose constants expand beyond {@link nodeBudget}. */
+class CatalogExpansionError extends Error {
+  readonly line: number;
+  readonly column: number;
+
+  constructor(loc: { line: number; column: number }) {
+    super(
+      "The catalog's constants expand to too many values (constants that repeat each other grow exponentially). Write the messages out, or split the catalog.",
+    );
+    this.line = loc.line;
+    this.column = loc.column;
+  }
+}
+
+/** Count `size` values against the budget; throws past it. */
+function charge(env: EvalEnv, size: number, start: number): void {
+  env.budget.remaining -= size;
+  if (env.budget.remaining < 0) throw new CatalogExpansionError(offsetToLineCol(env.starts, start));
+}
+
+/** Record the expanded size of a new object or array (its children are already counted). */
+function sized(node: ParsedValueNode, children: Iterable<ParsedValueNode>): ParsedValueNode {
+  let size = 1;
+  for (const child of children) size += sizeOf(child);
+  nodeSizes.set(node, size);
+  return node;
 }
 
 function recordUnresolved(env: EvalEnv, start: number, reason: string, identifier?: string): void {
@@ -148,7 +201,7 @@ function evalArray(
     const evaluated = evalAstExpression(element, env);
     if (evaluated) items.push(evaluated);
   }
-  return { kind: "array", value: items, ...loc };
+  return sized({ kind: "array", value: items, ...loc }, items);
 }
 
 function mergeObjectInto(
@@ -182,7 +235,7 @@ function evalObject(
     const val = evalAstExpression(prop.value, env);
     if (val) map.set(key, val);
   }
-  return { kind: "object", value: map, ...loc };
+  return sized({ kind: "object", value: map, ...loc }, map.values());
 }
 
 /** Library helpers that return their (curried) argument unchanged: `errorMessages(registry)({...})`. */
@@ -244,7 +297,29 @@ function evalCall(
     if (arg.type === "SpreadElement") recordUnresolved(env, arg.start, "argument spread");
     else mergeObjectInto(merged, evalAstExpression(arg, env));
   }
-  return { kind: "object", value: merged, ...loc };
+  return sized({ kind: "object", value: merged, ...loc }, merged.values());
+}
+
+/**
+ * A top-level constant's value, evaluated once: later references share it (and count its whole
+ * expanded size against the budget). A constant that refers back to itself has no value.
+ */
+function evalConstant(
+  name: string,
+  bound: Expression,
+  env: EvalEnv,
+  start: number,
+): ParsedValueNode | undefined {
+  const known = env.memo.get(name);
+  if (known === IN_PROGRESS) return undefined;
+  if (known !== undefined || env.memo.has(name)) {
+    charge(env, sizeOf(known), start);
+    return known;
+  }
+  env.memo.set(name, IN_PROGRESS);
+  const value = evalAstExpression(bound, env);
+  env.memo.set(name, value);
+  return value;
 }
 
 function evalAstExpression(expr: Expression, env: EvalEnv): ParsedValueNode | undefined {
@@ -255,17 +330,20 @@ function evalAstExpression(expr: Expression, env: EvalEnv): ParsedValueNode | un
     if (literal === undefined && node.type === "TemplateLiteral") {
       recordUnresolved(env, node.start, "template literal with expressions");
     }
+    if (literal !== undefined) charge(env, 1, node.start);
     return literal;
   }
   if (node.type === "Identifier") {
     const bound = env.vars.get(node.name);
-    if (bound) return evalAstExpression(bound, env);
+    if (bound) return evalConstant(node.name, bound, env, node.start);
     if (env.functions?.has(node.name) === true) return undefined;
     recordUnresolved(env, node.start, `"${node.name}" is not a top-level constant`, node.name);
     return undefined;
   }
-  if (node.type === "ArrayExpression") return evalArray(node, env, loc);
-  if (node.type === "ObjectExpression") return evalObject(node, env, loc);
+  if (node.type === "ArrayExpression" || node.type === "ObjectExpression") {
+    charge(env, 1, node.start);
+    return node.type === "ArrayExpression" ? evalArray(node, env, loc) : evalObject(node, env, loc);
+  }
   if (node.type === "CallExpression") return evalCall(node, env, loc);
   if (!NON_MESSAGE_NODES.has(node.type)) recordUnresolved(env, node.start, node.type);
   return undefined;
@@ -353,7 +431,8 @@ function parseModuleCatalog(filePath: string, source: string): ParsedValueNode {
 
   const target = defaultExpr ?? firstExportedObj;
   const empty: ParsedValueNode = { kind: "object", value: new Map(), line: 1, column: 1 };
-  return target ? (evalAstExpression(target, { vars, starts }) ?? empty) : empty;
+  const env: EvalEnv = { vars, starts, memo: new Map(), budget: nodeBudget(source) };
+  return target ? (evalAstExpression(target, env) ?? empty) : empty;
 }
 
 /** A message string found by {@link extractModuleCatalog}. */
@@ -476,7 +555,14 @@ export function extractModuleCatalog(
   for (const stmt of program.body) visitStatement(stmt, acc);
 
   const unresolved = acc.unresolved;
-  const env: EvalEnv = { vars: acc.vars, starts, unresolved, functions: acc.functions };
+  const env: EvalEnv = {
+    vars: acc.vars,
+    starts,
+    unresolved,
+    functions: acc.functions,
+    memo: new Map(),
+    budget: nodeBudget(source),
+  };
   const strings: CatalogString[] = [];
   const refs = options?.refs === true ? refsByLocation(program, starts) : undefined;
   for (const root of acc.roots) {
@@ -762,7 +848,11 @@ export interface LoadedCatalogs {
 
 function toLoadError(file: string, error: unknown): CatalogLoadError {
   const message = error instanceof Error ? error.message : String(error);
-  if (error instanceof JsonLocationError || error instanceof ModuleParseError) {
+  if (
+    error instanceof JsonLocationError ||
+    error instanceof ModuleParseError ||
+    error instanceof CatalogExpansionError
+  ) {
     return { file, message, line: error.line, column: error.column };
   }
   return { file, message };
@@ -873,7 +963,7 @@ export async function loadCatalogs(
   return {
     catalogs: map,
     catalogFiles,
-    errors: errors.toSorted((left, right) => left.file.localeCompare(right.file)),
+    errors: errors.toSorted((left, right) => compareCodeUnits(left.file, right.file)),
     duplicates,
   };
 }

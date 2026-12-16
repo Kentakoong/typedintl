@@ -167,6 +167,22 @@ describe("stateless TMS exportCatalog & importCatalog", () => {
     },
   );
 
+  it.each(["po", "xliff", "json"] as const)(
+    "keeps numeric object keys as keys through %s (no sparse array)",
+    (format) => {
+      const messages = {
+        status: { "404": "Not found", "500": "Server error" },
+        list: ["a", "b"],
+        mixed: { "0": "zero", "2": "two" },
+      };
+      const exported = exportCatalog({ locale: "fr", messages, format });
+      const imported = importCatalog(exported, format).messages;
+      expect(imported).toEqual(messages);
+      expect(Array.isArray(readNestedStr(imported, "status"))).toBe(false);
+      expect(Array.isArray(readNestedStr(imported, "list"))).toBe(true);
+    },
+  );
+
   it("round-trips XLIFF 1.2 cleanly including ICU markup tags", () => {
     const exported = exportCatalog({
       locale: "de",
@@ -197,6 +213,35 @@ describe("stateless TMS exportCatalog & importCatalog", () => {
 });
 
 describe("runCli commands", () => {
+  it("refuses unexpected positionals and reads -v only as the first argument", async () => {
+    const stdout: string[] = [];
+    const stderr: string[] = [];
+    const io = {
+      stdout: (m: string) => stdout.push(m),
+      stderr: (m: string) => stderr.push(m),
+      createProvider: () =>
+        createMemorySourceProvider({
+          "locales/en.json": JSON.stringify({ hello: "Hello" }),
+          "src/app.ts": `t("hello");`,
+        }),
+    };
+    expect(await runCli(["check", "apps/web"], io)).toBe(2);
+    expect(stderr.at(-1)).toContain('Unexpected argument "apps/web" for "check".');
+    expect(await runCli(["gen", "errors", "extra"], io)).toBe(2);
+    expect(stderr.at(-1)).toContain('Unexpected argument "extra" for "gen".');
+    expect(await runCli(["contract", "diff", "a.json", "b.json", "c.json"], io)).toBe(2);
+    expect(stderr.at(-1)).toContain('Unexpected argument "c.json" for "contract diff".');
+    expect(await runCli(["import-registry", "a", "b", "--from", "typedintl"], io)).toBe(2);
+    expect(stderr.at(-1)).toContain('Unexpected argument "b" for "import-registry".');
+
+    // `-v` after a command is not --version: it is an unknown option there.
+    stdout.length = 0;
+    expect(await runCli(["check", "-v"], io)).toBe(2);
+    expect(stdout).not.toContain(TYPEDINTL_CLI_VERSION);
+    expect(await runCli(["-v"], io)).toBe(0);
+    expect(stdout.at(-1)).toBe(TYPEDINTL_CLI_VERSION);
+  });
+
   it("handles --version and check/migrate/export/import subcommands", async () => {
     const stdout: string[] = [];
     const stderr: string[] = [];
@@ -342,5 +387,21 @@ describe("runCli UX", () => {
     const lenient = makeIo(files);
     expect(await runCli(["check", "--format", "json", "--allow-empty"], lenient.io)).toBe(0);
     expect(lenient.stdout.join("")).not.toContain("no-files");
+  });
+
+  it("says why an empty run fails, and passes when the config turns no-files off", async () => {
+    const files = { "locales/en.json": JSON.stringify({ hello: "Hello" }) };
+    const strict = makeIo(files);
+    expect(await runCli(["check"], strict.io)).toBe(1);
+    expect(strict.stderr.join("\n")).toContain("No source files matched the include patterns");
+
+    const off = makeIo({
+      ...files,
+      "typedintl.config.json": JSON.stringify({
+        rules: { "no-files": "off", "unused-key": "off" },
+      }),
+    });
+    expect(await runCli(["check"], off.io)).toBe(0);
+    expect(off.stderr).toEqual([]);
   });
 });

@@ -84,6 +84,17 @@ describe("modules referenced by the config stay inside the project root", () => 
   });
 });
 
+/** A catalog-only package (no source files needed) at `pkgDir`. */
+const pkgFiles = async (pkgDir: string): Promise<void> => {
+  await mkdir(path.join(pkgDir, "locales"), { recursive: true });
+  await writeFile(path.join(pkgDir, "package.json"), "{}");
+  await writeFile(
+    path.join(pkgDir, ".typedintlrc.json"),
+    JSON.stringify({ rules: { "no-files": "off", "unused-key": "off" } }),
+  );
+  await writeFile(path.join(pkgDir, "locales", "en.json"), "{}");
+};
+
 describe("inside a workspace, the boundary is the workspace root", () => {
   let dir = "";
   let workspace = "";
@@ -127,6 +138,46 @@ describe("inside a workspace, the boundary is the workspace root", () => {
     );
     expect(ran()).toBeUndefined();
   });
+
+  it.skipIf(process.platform === "win32")(
+    "keeps the checkout as the boundary when the project directory is a symlink to elsewhere",
+    async () => {
+      // apps/web -> <dir>/elsewhere/web, whose parent is a workspace of its own.
+      await writeFile(path.join(workspace, "pnpm-workspace.yaml"), "packages:\n  - apps/*\n");
+      const elsewhere = path.join(dir, "elsewhere");
+      await mkdir(path.join(elsewhere, "web"), { recursive: true });
+      await writeFile(path.join(elsewhere, ".git"), "gitdir: x\n");
+      await writeFile(path.join(elsewhere, "web", "errors.mjs"), OUTSIDE_MODULE);
+      const linked = path.join(workspace, "apps", "linked");
+      await symlink(path.join(elsewhere, "web"), linked, "dir");
+      const sources = createDiskSourceProvider(linked);
+      await expect(loadRegistryFile(sources, "errors.mjs")).rejects.toThrow(
+        /outside the workspace root/u,
+      );
+      expect(ran()).toBeUndefined();
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "check --workspace leaves out packages whose real path is outside the workspace",
+    async () => {
+      await writeFile(
+        path.join(workspace, "pnpm-workspace.yaml"),
+        "packages:\n  - apps/*\n  - ../outside/*\n",
+      );
+      await pkgFiles(app);
+      await pkgFiles(path.join(dir, "outside", "pkg"));
+      const { findWorkspacePackages } = await import("../../src/check/workspace.js");
+      expect(await findWorkspacePackages(createDiskSourceProvider(workspace))).toEqual([
+        "apps/web",
+      ]);
+      expect(
+        await findWorkspacePackages(
+          createDiskSourceProvider(workspace, { allowOutsideRoot: true }),
+        ),
+      ).toEqual(["../outside/pkg", "apps/web"]);
+    },
+  );
 
   it("does not count a package.json without workspaces", async () => {
     await writeFile(path.join(workspace, "package.json"), '{ "name": "repo" }');

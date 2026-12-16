@@ -120,8 +120,57 @@ describe("migrate --from i18next: ICU correctness", () => {
       '"title_male" looks like an i18next context variant, but "title" does not exist; it was kept as a separate key. Add the base message to convert it to {context, select, …}.',
       '"friend_male" combines an i18next context and plural forms; it was converted as a separate plural message. Merge it into {context, select, …} by hand.',
       '"nested": i18next nesting "$t(common.help)" is not supported and was kept as literal text; inline the referenced message or pass it as an argument.',
-      '"only": no "_other" form; the "one" form was copied to "other".',
+      '"only": no "_other" form; the "one" form was copied to "other" (merged from "only_one").',
     ]);
+  });
+
+  it("reads only its own format table: {{v, constructor}} keeps no function source", () => {
+    const { out } = migrate({ a: "x {{v, constructor}} y", b: "p {{v, toString}}" });
+    expect(out).toEqual({ a: "x {v} y", b: "p {v}" });
+  });
+
+  it("escapes apostrophes and ICU syntax in one pass", () => {
+    const { out } = migrate({ a: "a {'} b", b: "}'{", c: "it's", d: "'{{n}}'" });
+    expect(icu.format(String(out["a"]), {}, "en")).toBe("a {'} b");
+    expect(icu.format(String(out["b"]), {}, "en")).toBe("}'{");
+    expect(icu.format(String(out["c"]), {}, "en")).toBe("it's");
+    expect(icu.format(String(out["d"]), { n: 1 }, "en")).toBe("'1'");
+  });
+
+  it("keeps a lone _other key and names the keys a missing _other merges", () => {
+    const { out, notes } = migrate({ label_other: "Other", step_one: "Step one" });
+    expect(out["label_other"]).toBe("Other");
+    expect(out["label"]).toBeUndefined();
+    expect(notes).toContain(
+      '"label_other" is the only plural form of "label"; it was kept as a separate key. Add the other forms to convert it to {count, plural, …}.',
+    );
+    expect(notes).toContain(
+      '"step": no "_other" form; the "one" form was copied to "other" (merged from "step_one").',
+    );
+  });
+
+  it("_zero is the CLDR zero category where the locale has one", () => {
+    const forms = { item_zero: "nulle", item_one: "viens", item_other: "citi" };
+    expect(migrateCatalogObject(forms, "i18next", undefined, "lv")["item"]).toBe(
+      "{count, plural, zero {nulle} one {viens} other {citi}}",
+    );
+    expect(migrateCatalogObject(forms, "i18next", undefined, "en")["item"]).toBe(
+      "{count, plural, =0 {nulle} one {viens} other {citi}}",
+    );
+  });
+
+  it("gives reserved-word locales and namespaces a binding name", async () => {
+    const sources = createMemorySourceProvider({
+      "locales/import/en.json": '{"t":"Imp"}',
+      "locales/delete/en.json": '{"t":"Del"}',
+    });
+    await migrateCatalogs({ from: "json", to: "ts" }, sources);
+    const barrel = await sources.readFile("locales/index.ts");
+    expect(barrel).toContain('import import_ from "./import/en.js";');
+    expect(barrel).toContain('import delete_ from "./delete/en.js";');
+    const flat = createMemorySourceProvider({ "locales/default.json": '{"a":"b"}' });
+    await migrateCatalogs({ from: "json", to: "ts", defaultLocale: "default" }, flat);
+    expect(await flat.readFile("locales/default.ts")).toContain("export const default_ = ");
   });
 
   it("does not let a plural group silently replace a plain message with the same key", () => {
@@ -253,6 +302,27 @@ describe("migrate output paths", () => {
     );
     expect(barrel).toContain('"courses": {\n      ...pagesCourses,\n      "[courseId]": {');
     expect(barrel).toContain("} as const;");
+  });
+
+  it("orders the barrel by code unit, not by the host's locale", async () => {
+    const sources = createMemorySourceProvider({
+      "locales/a/en.json": JSON.stringify({ x: "A" }),
+      "locales/B/en.json": JSON.stringify({ x: "B" }),
+    });
+    await migrateCatalogs({ from: "json", to: "ts" }, sources);
+    const barrel = await sources.readFile("locales/index.ts");
+    expect(barrel.indexOf('from "./B/en.js"')).toBeGreaterThan(-1);
+    expect(barrel.indexOf('from "./B/en.js"')).toBeLessThan(barrel.indexOf('from "./a/en.js"'));
+  });
+
+  it("names the file a JSON parse error comes from", async () => {
+    const sources = createMemorySourceProvider({
+      "locales/en.json": JSON.stringify({ a: "A" }),
+      "locales/fr.json": '{ "a": ',
+    });
+    await expect(migrateCatalogs({ from: "json", to: "ts" }, sources)).rejects.toThrow(
+      /^locales\/fr\.json is not valid JSON: /u,
+    );
   });
 
   it("keeps a namespace's own keys under a folder that a child namespace also nests in", async () => {

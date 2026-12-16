@@ -41,6 +41,7 @@ describe("TMS export with --source: untranslated keys are exported", () => {
       expect(imported.skipped).toEqual({
         untranslated: ["auth.logout", "multi", "extra"],
         fuzzy: [],
+        inline: [],
       });
       expect(imported.fromSource).toEqual([]);
     },
@@ -83,7 +84,11 @@ describe("TMS import skips untranslated and fuzzy entries", () => {
     const imported = importCatalog(po, "po");
     expect(imported.locale).toBe("fr");
     expect(imported.messages).toEqual({ help: "Aide" });
-    expect(imported.skipped).toEqual({ untranslated: ["logout"], fuzzy: ["login"] });
+    expect(imported.skipped).toEqual({
+      untranslated: ["logout"],
+      fuzzy: ["login"],
+      inline: [],
+    });
     expect(importCatalog(po, "po", { includeFuzzy: true }).messages).toEqual({
       login: "Connexion?",
       help: "Aide",
@@ -106,7 +111,11 @@ describe("TMS import skips untranslated and fuzzy entries", () => {
 </xliff>`;
     const imported = importCatalog(xliff, "xliff");
     expect(imported.messages).toEqual({ e: "É" });
-    expect(imported.skipped).toEqual({ untranslated: ["a", "b", "c", "f"], fuzzy: ["d"] });
+    expect(imported.skipped).toEqual({
+      untranslated: ["a", "b", "c", "f"],
+      fuzzy: ["d"],
+      inline: [],
+    });
     expect(importCatalog(xliff, "xliff", { includeFuzzy: true }).messages).toEqual({
       d: "Dé",
       e: "É",
@@ -195,5 +204,103 @@ describe("TMS import skips untranslated and fuzzy entries", () => {
       stderr: () => {},
     });
     expect(stdout.join("\n")).toMatch(/typedintl export .*--source <file>/u);
+  });
+});
+
+/** XLIFF 1.2 document, file and unit builders. */
+const xliffDoc = (files: string) => `<?xml version="1.0"?><xliff version="1.2">${files}</xliff>`;
+const xliffFile = (lang: string, body: string) =>
+  `<file target-language="${lang}"><body>${body}</body></file>`;
+const xliffUnit = (id: string, target: string) =>
+  `<trans-unit id="${id}"><source>s</source><target>${target}</target></trans-unit>`;
+
+describe("XLIFF import: entities, CDATA, inline elements, groups and files", () => {
+  it("decodes character references once, and never decodes CDATA", () => {
+    const imported = importCatalog(
+      xliffDoc(
+        xliffFile(
+          "fr",
+          xliffUnit("a", "C&#39;est &#x41; &amp;lt; &lt;b&gt;") +
+            xliffUnit("b", "<![CDATA[a &lt; b]]>"),
+        ),
+      ),
+      "xliff",
+    );
+    expect(imported.messages).toEqual({ a: "C'est A &lt; <b>", b: "a &lt; b" });
+  });
+
+  it("skips units with inline elements instead of importing part of their text", () => {
+    const imported = importCatalog(
+      xliffDoc(
+        xliffFile(
+          "fr",
+          xliffUnit("c", 'Hello <g id="1">bold</g> world<x id="2"/>!') + xliffUnit("d", "ok"),
+        ),
+      ),
+      "xliff",
+    );
+    expect(imported.messages).toEqual({ d: "ok" });
+    expect(imported.skipped.inline).toEqual(["c"]);
+  });
+
+  it("reads units in nested groups and in every file", () => {
+    const imported = importCatalog(
+      xliffDoc(
+        xliffFile(
+          "fr",
+          `<group><group>${xliffUnit("g", "in group")}</group></group>${xliffUnit("t", "top")}`,
+        ) + xliffFile("fr", xliffUnit("second", "deux")),
+      ),
+      "xliff",
+    );
+    expect(imported.locale).toBe("fr");
+    expect(imported.messages).toEqual({ g: "in group", t: "top", second: "deux" });
+  });
+
+  it("refuses files that translate into different languages", () => {
+    expect(() =>
+      importCatalog(
+        xliffDoc(xliffFile("fr", xliffUnit("a", "un")) + xliffFile("de", xliffUnit("b", "zwei"))),
+        "xliff",
+      ),
+    ).toThrow("several languages (fr, de)");
+  });
+});
+
+describe("PO import and export edge cases", () => {
+  it("reads an empty Language header as no locale, without running onto the next line", () => {
+    const po =
+      'msgid ""\nmsgstr ""\n"Language: \\n"\n"Plural-Forms: nplurals=2;\\n"\n\nmsgid "a"\nmsgstr "b"\n';
+    const imported = importCatalog(po, "po");
+    expect(imported.locale).toBeUndefined();
+    expect(imported.messages).toEqual({ a: "b" });
+  });
+
+  it("keeps a source's trailing whitespace and an empty source for --source-fallback", () => {
+    const po = exportCatalog({
+      format: "po",
+      locale: "fr",
+      messages: { a: "", b: "" },
+      sourceMessages: { a: "trailing space ", b: "" },
+    });
+    const imported = importCatalog(po, "po", { sourceFallback: true, unflatten: false });
+    expect(imported.messages).toEqual({ a: "trailing space " });
+    expect(imported.skipped.untranslated).toEqual(["b"]);
+  });
+
+  it("refuses two entries that differ only by msgctxt", () => {
+    const po =
+      'msgctxt "menu"\nmsgid "open"\nmsgstr "Ouvrir"\n\nmsgctxt "file"\nmsgid "open"\nmsgstr "Ouvert"\n';
+    expect(() => importCatalog(po, "po")).toThrow(
+      'PO entry "open" appears twice (msgctxt "menu", then msgctxt "file")',
+    );
+    const single = importCatalog('msgctxt "menu"\nmsgid "open"\nmsgstr "Ouvrir"\n', "po");
+    expect(single.messages).toEqual({ open: "Ouvrir" });
+  });
+
+  it("refuses to export the empty key as a second header", () => {
+    expect(() =>
+      exportCatalog({ format: "po", locale: "fr", messages: { "": "x", t: "y" } }),
+    ).toThrow('The empty key "" cannot be exported to PO');
   });
 });

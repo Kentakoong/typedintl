@@ -252,7 +252,8 @@ export function commentText(value: unknown): string {
 
 const WORD_SPLIT_RE = /[._]+/u;
 const LOWER_UPPER_RE = /([a-z0-9])([A-Z])/gu;
-const ACRONYM_RE = /([A-Z]+)([A-Z][a-z])/gu;
+/** The last capital of an acronym before a word (`HTTPServer`); a lookahead, so linear. */
+const ACRONYM_RE = /([A-Z])(?=[A-Z][a-z])/gu;
 const DIGIT_START_RE = /^\d/u;
 
 /**
@@ -265,7 +266,7 @@ const DIGIT_START_RE = /^\d/u;
 export function nameWords(name: string): string[] {
   return name
     .replaceAll(LOWER_UPPER_RE, "$1_$2")
-    .replaceAll(ACRONYM_RE, "$1_$2")
+    .replaceAll(ACRONYM_RE, "$1_")
     .split(WORD_SPLIT_RE)
     .filter((word) => word.length > 0);
 }
