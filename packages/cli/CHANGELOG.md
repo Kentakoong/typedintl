@@ -1,5 +1,227 @@
 # @typedintl/cli
 
+## 0.2.0
+
+### Minor Changes
+
+- 60c858e: `typedintl check` follows form error codes further, so valid codes are no longer reported as unused:
+
+  - A code kept in a `const` string exported by another file (`export const REASON = "reason.required"`, optionally `as const` or `satisfies …`) and passed to an encoder (`error(REASON)`) counts as used in that encoder's namespace. Re-exports, barrels and renamed imports are followed. A constant that cannot be read is still reported as `dynamic-key` (info).
+  - An encoder passed to a named function (`function photoErrors(raise: typeof error, key: "name" | "photo") { raise(\`field.${key}.invalid\`) }`, called as `photoErrors(createError, "photo")`) makes the codes the function passes to that parameter count as used in the namespace of every encoder its callers pass, in the same file or through imports, including helpers that pass the encoder on to another helper.
+
+- 0f98e6d: `typedintl check` counts the codes passed to a `formErrors<…>()` encoder (`error("required")`, `error.rendered(code, shape)`, `error.raw(code, values)`) as uses of their full keys, so they are no longer reported as unused and need no `ignoreUnused` entry. The key prefix comes from the encoder's type argument: `LookupPath<Catalog, "error.form">`, `Catalog["error"]["form"]`, `typeof en.signup`, or a type alias of one of them in the same file. An encoder exported from one file and imported in another is followed through relative imports, path aliases and barrel re-exports. An encoder whose prefix cannot be read is reported as `dynamic-key` (info), with the new `"encoder"` reason.
+- 0ea2118: `typedintl check` reads `tiError("key")` codes (a literal or a `const` string) as full catalog keys, the same as `msg("key")`: a missing key is reported and the key counts as used. A registry call (`tiError(registry, code)`) and a code that is not static are left alone.
+- fa5bda5: `typedintl check` keeps a hook's namespace through destructuring and `.t`: `const { t } = useTranslations("auth")` and `useTranslations("auth").t("title")` read `auth.title`, as `const t = useTranslations("auth")` already did. They used to read the key from the root, so every key looked unused and every call undefined.
+
+  The new config option `translationHooks` names an app's own hooks that take the namespace first, such as `getServerTranslations("pages.home", controller)`. They are read like `useTranslations`.
+
+- bacdfbe: `typedintl check` correctness fixes.
+
+  - **Breaking: missing catalogs fail the check.** A default locale without a catalog, and a `catalogs` pattern that matches no file, are `invalid-catalog` errors, so a path typo or a missing config no longer passes with `0 locale(s)`. Migration: fix the `catalogs` pattern or add the default locale's catalog. Without a default-locale catalog, the other locales are still compared with each other (`missing-key`).
+  - **Breaking: `icu-parity` compares argument types**: `{d, date, short}` in one locale and `{d, number}` in another is a mismatch. A plain `{d}` matches any type. Migration: give the argument the same type in every locale.
+  - **Renamed translator imports are followed**: `import { t as translate }` makes `translate("key")` a checked call.
+  - **`--workspace`**: an unindented `packages:` list (`- apps/*`) is read; a package nested in another is scanned only by itself; a catalog several packages load has its findings reported once, and its keys reported unused only when no package that loads it uses them.
+  - `.vue` and `.svelte` files matched by `include` get one clear error per extension instead of a parse error per file.
+  - The JSON report starts with `"schemaVersion": 1`.
+  - The SARIF location of a finding without a file names the config file the check actually read.
+  - Breaking: `duplicateSeverity` and `hardcodedSeverity` are removed (from the CLI config and the `@typedintl/core/config` types). Migration: use `rules: { "duplicate-value": "…", "hardcoded-text": "…", "hardcoded-zod-message": "…" }`.
+
+- bacdfbe: The registry import format for a schema `"version": 3` registry whose codes are a list of `{ code, ... }` objects is named `code-list-v3` (`import-registry --from code-list-v3`, `--from-format code-list-v3`, `"sourceFormat": "code-list-v3"` in the lock). Fields it has no typedintl equivalent for are kept in `extensions["x-code-list"]`, and an import without a `name` is called `errors`.
+
+  Breaking: the format, its extension key, the lock's `sourceFormat` value and the default contract name were renamed. Migration: pass `code-list-v3` where you passed 0.1.0's vendor-named schema v3 format (in `--from` and `--from-format`), read `extensions["x-code-list"]`, and re-run `typedintl contract pull` to rewrite the lock.
+
+- bacdfbe: `typedintl compile` lists every catalog value it cannot read without running the module (a
+  computed value, an import from a module that is not a catalog, a re-export from one) at its
+  `file:line:column` and exits 1 without writing, as the build plugins warn about the same values;
+  `--check` fails the same way. `--allow-dynamic` compiles the rest and prints them as warnings.
+  It also fails when no catalog file matches, and when `--cwd` is not an existing directory.
+
+  The build plugins leave CommonJS (`.cjs`) catalogs untouched instead of appending ES imports to
+  them, which broke the build: they are reported, and precompilation is turned off so their messages
+  still format. Each `contract` subcommand refuses the options of the others (`contract check
+  --gen` is an error).
+
+  Breaking: `compile` and `compile --check` now exit 1 for catalogs with values it cannot read
+  statically. Migration: make those values static, or pass `--allow-dynamic` to keep the old output.
+
+- bacdfbe: `import`, `export` and `migrate` refuse or keep what they cannot convert, instead of losing it silently.
+
+  - `import` fails, and writes nothing, for a file it cannot read: an XLIFF document without an `<xliff version="1.2">` root (XLIFF 2.0 included), a PO line that is not a keyword, quoted string or comment, a PO file with no entries at all, and JSON that is not an object.
+  - `import` lists PO plural entries (`msgid_plural`/`msgstr[n]`) as skipped plural entries (`skipped.plural`) with a warning, instead of reporting them untranslated; continuation lines of `msgid_plural` and `msgstr[n]` no longer leak into the key.
+  - `import` fails when one key is a message and the parent of another (`a` and `a.b`), instead of keeping one of them.
+  - `export --format xliff` fails for a key, message or source text with a character XML cannot carry (a control character other than tab or a line break, or a lone surrogate); PO and JSON still export it.
+  - `migrate --from i18next` converts category suffixes (`_one`, `_two`, ...) to a plural only when the set has an `_other` form; other keys ending in a category stay keys of their own, with a note. A plural whose base and `<base>_plural` are both taken goes to `<base>_plural_2` (and so on) instead of replacing a key.
+  - `migrate --layout auto` tells a locale folder or file name from a namespace by the config's `locales` (the new `locales` option of `migrateCatalogs`), else by whether CLDR knows the language, so `ui/en.json` or `faq/en.json` is namespace-first.
+
+  Breaking: `import` exits 1 on input it used to turn into `{}`. Migration: export XLIFF 1.2 (or PO) from your translation tool, and fix the reported line.
+  Breaking: i18next keys such as `step_one` without a `step_other` are no longer merged into a plural. Migration: add the `_other` form to keys meant as plurals.
+  Breaking: `import` of both `a` and `a.b` fails. Migration: rename one of the two keys.
+
+- 6736a81: `typedintl contract pull` takes `--frozen` (refuse a registry whose hash differs from the lock's)
+  and `--expect-sha256 <hex>` for CI, and without `--gen` it regenerates the targets the lock
+  records instead of dropping them. The contract commands validate a registry as written, not only
+  its canonical projection, and a rename now needs the same last segment or the same params.
+  Registry sources never echo a fetched body and refuse credentials in the query string.
+
+  The Next.js JSON loader emits parsed data, never a catalog's source text, and the JSON
+  source-map parser rejects what `JSON.parse` rejects. Reports escape control and format
+  characters (the GitHub formatter escapes ESC). `check --workspace` handles any number of
+  diagnostics; an empty run is decided per package and says why it fails; unexpected positionals
+  are refused and `-v` is read only as the first argument. The scanner binds parameters, local
+  shadows and `for`/`catch`/`switch` scopes. Named config files are found with `stat`, excluded
+  directories are pruned, and more cache directories are skipped. Workspace boundaries are anchored
+  at the logical root, and symlinked catalog directories outside the project are skipped. Catalog
+  constants are evaluated once within a node budget, and several regular expressions no longer
+  backtrack.
+
+  `import` keeps numeric keys as object keys. XLIFF import decodes character references, keeps
+  CDATA literal, skips units with inline elements, and reads groups and every file; PO import reads
+  an empty `Language` header, keeps a source's trailing whitespace, and refuses entries that differ
+  only by `msgctxt`. `migrate` escapes ICU text in one pass, keeps a lone `_other` key, maps `_zero`
+  to the CLDR `zero` category where a locale has one, gives reserved words a binding name, and
+  names the file of a JSON error. Vite JSON catalogs over 10 kB register refs instead of a second
+  copy, node_modules importers keep the ICU parser in Next.js as in Vite, and the IR cache evicts
+  the least recently used templates.
+
+  Generated code: `gen errors --lang ts` emits no `__proto__` key; the Go and Python runtimes
+  refuse enum values the registry does not declare; Python's `problem_response` never raises; Go
+  stops at cyclic params. `import-registry` warns about what it drops.
+
+  Breaking (behaviour changes, pre-1.0): `contract pull` without `--gen` keeps the lock's targets; commands
+  refuse unexpected positionals (`typedintl check apps/web` exits 2) and `-v` after a command is an
+  unknown option; `contract diff` exits 2 on an invalid registry; registry URLs with a secret-like
+  query parameter are refused; PO import refuses a msgid that appears twice, PO export refuses the
+  empty key, and XLIFF import refuses files in several languages (`importCatalog` results gain
+  `skipped.inline`); `migrate` keeps a lone `_other` key, writes `zero` instead of `=0` for locales
+  with a CLDR `zero` category, and appends `_` to reserved-word bindings; generated Go and Python
+  code refuses undeclared enum values.
+
+  The build plugins resolve the project root to its real path and compare module ids, importers
+  and watched files by real path too. A project under a symlinked directory (macOS's `/var` is
+  `/private/var`) precompiles `../` catalogs as its real path does, and Vite's hook filters match ids
+  under both paths (`resolve.preserveSymlinks`).
+
+  Migration: pass paths through `--cwd` or the config instead of positionals, put global flags such as `-v` before the command, fix registry URLs that carry credentials in the query (use a header or environment variable), remove duplicate PO msgids, and re-run `migrate` and `contract pull` to pick up the new output.
+
+- bacdfbe: The package root exports only the functions behind the commands (`checkProject`, `checkWorkspace`, `scanSourceFiles`, `compileProject`, `migrateCatalogs`, `exportCatalog`, `importCatalog`, `generateErrors`, `pullContract`, `checkContract`, `diffRegistries`, `importRegistry`), `formatDiagnostics`, `loadCliConfig`, `parseCliConfig`, `runCli`, the source providers, `CHECK_RULE_IDS` and their types.
+
+  Breaking: internals are no longer exported from `@typedintl/cli` (the scanner, catalog transforms, single formatters, `loadCatalogs`, workspace parsing, `createScanPool`, `CliConfigSchema`, glob helpers and similar). Migration: use the `typedintl` binary, the build plugins or the command functions above.
+
+- 90a7cd2: Folder-path namespaces and mounted catalogs.
+
+  - A catalogs pattern with `{namespace}` before `{locale}` (`locales/{namespace}/{locale}.ts`) reads the folder path as a dotted namespace: `locales/pages/auth/en.ts` holds `pages.auth`. `glob()`, `typedintl check` and the build plugins all read it; locale-first patterns behave as before.
+  - `catalogs` also takes a list of `{ pattern, mount }`, which puts a pattern's namespaces under a dotted prefix, such as a shared package's catalogs under `components.ui`.
+  - New `catalogFromGlob(modules, { pattern, locale })` merges one locale of an eager glob, so each locale can be one chunk.
+  - `Register["maxDepth"]` raises the 8-level limit of key and selector types (opt-in: a deeper limit costs type-checking time in projects with `skipLibCheck: false`). Erased catalogs (`Record<string, unknown>`) no longer hit "excessively deep" errors at any limit.
+  - `typedintl migrate` converts the namespace-first layout (`--layout`, detected per file by default) and, with `--to ts`, writes the default locale's barrel.
+  - Scoped translators are reused per namespace and memoize their joined keys: a scoped `t()` on a deep namespace is about 35% faster.
+  - `defineI18n` without `glob()` no longer bundles the glob path matching (about 700 B gzip less); `glob()` itself grows by about 430 B gzip.
+
+- a412ac9: Build-verified catalogs and lookups.
+
+  Build-verified catalogs:
+
+  - A module is marked only when every top-level `const` evaluates at build time, used or not: an unused `const` whose initializer runs code (an IIFE, `Object.assign`, a call) keeps the runtime scan.
+  - In development (`NODE_ENV` is not `"production"`), loading a trusted catalog still scans it and throws if it was changed to hold an unsafe key or nest deeper than 64 levels. Production bundles skip the scan. The mark is permanent: never mutate a trusted catalog.
+  - A catalog value nested deeper than 64 levels is not marked. A loaded catalog nested deeper, or containing itself, is copied without what lies past that depth or the cycle, instead of overflowing the stack.
+
+  Lookups:
+
+  - `t.match` caches its joined keys per translator, bounded: at most 4096 entries in total (then cleared), 64 values per key and values up to 256 characters; values past those bounds build their key per call, so a translator's memory stays bounded however many values it sees.
+  - A missing key with neither `onMissing` nor a `missing` function and `t.scope(namespace)` called per render do not allocate per call, and `has()` with a syntax that resolves keys (i18next) allocates no closure per lookup. Memoized keys longer than 256 characters are not stored.
+  - The ICU entry's `defineI18n` (and the precompiled one) accepts only `config.syntax: "icu"`; any other value is a type error, and the development error for a `"simple"` config names the fix.
+  - The ICU IR's shared parts are frozen, and the parser builds plural literal text from slices.
+
+- df6c119: Strict preset and two new `typedintl check` rules.
+
+  - `strict: true` in the config, or `typedintl check --strict`, reports `dynamic-key`, `hardcoded-text`, `hardcoded-zod-message` and `translator-escape` as errors. `rules` entries still win.
+  - `hardcoded-zod-message` reports literal messages in zod's message slots (`.min(1, "Required")`, `{ message }` / `{ error }`, `ctx.addIssue({ message })`, `z.string({ error })`); catalog keys, lowercase codes and `msg()` are left alone. Its severity is set with `rules["hardcoded-zod-message"]`.
+  - `translator-escape` (info by default) reports a translator from `useTranslations` / `getTranslations` passed on as a value, whose calls elsewhere are then not checked. Calls, members, aliases and React dependency arrays are fine.
+  - Both rules run in the scanner's existing single pass over each file.
+
+- 63703e7: Faster cold catalog loads: an 8.2k-key locale the build verified loads into a new instance without the runtime scan of every key for `__proto__`, `constructor` and `prototype`.
+
+  - `@typedintl/core`: new `trustedCatalog(catalog)` marks a catalog whose keys a build tool verified; loading it stores it as it is. The mark is kept by identity, so JSON data, a copy of a trusted catalog or a look-alike property never carries it. Every other loaded catalog keeps the scan, which is about twice as fast now.
+  - `@typedintl/cli`: the Vite plugin and the Next.js loader fail the build on a catalog key named `__proto__`, `constructor` or `prototype`, at any depth and in any form (identifier, string, computed literal, method or accessor; JSON included), naming the key and its `file:line:column`. They then mark JSON catalogs, and catalog modules whose top-level `const`s all evaluate at build time (the default export and every exported `const` object), with `trustedCatalog(...)` imported from the new `@typedintl/core/trust` subpath (about 120 B gzip), so those modules now import `@typedintl/core/trust`. This holds for every `config.syntax` and with `precompile: false` or `register: false`; the Next.js JSON loader is always installed, and Vite's `optimizeDeps.include` lists `@typedintl/core/trust`.
+
+  Breaking: a catalog with one of those keys, which the runtime used to drop silently on load, now fails the build. Migration: rename the key.
+
+- ea5ff85: `typedintl check --workspace` checks every package of a monorepo in one run.
+
+  - Packages come from `pnpm-workspace.yaml` or the root `package.json` `workspaces`; each package with a typedintl config is checked with its own config, as `typedintl check --cwd <package>` would.
+  - One combined report: paths relative to the workspace root (so `github` and `sarif` annotations resolve), and a `packages` summary in `--format json`. The run fails when any package fails.
+  - Packages run one at a time on one shared scanner thread pool: the run costs about what checking each package in turn does, and peaks at about one package's memory.
+  - New export: `checkWorkspace`.
+
+### Patch Changes
+
+- 428cb9a: `typedintl migrate --to ts` keeps a namespace's own keys under a folder that a child namespace also nests in: the barrel spreads the parent module's object at that key before the child's.
+- 63a7ea5: `typedintl check` checks only the locales a config declares: a mounted catalog that ships more
+  locales (a shared package with twelve, in an app that serves two) adds no locales and no
+  missing-key errors. In a namespace-first layout (`locales/{namespace}/{locale}.ts`) an `index`
+  folder, such as a route's index page, is a namespace like any other, in `check` and in `glob()`;
+  in a locale-first layout an `index` module is a barrel.
+- aecf4d4: Fewer false positives in `typedintl check`:
+
+  - `plural-completeness` no longer asks for a CLDR category that exact `=N` branches make unreachable. A category counts as covered when, in that locale, it matches only whole numbers that all have `=N` branches (with `offset:` applied): English and German `one` with `=1`, Arabic `zero` with `=0`. French `one` (also 0 and 1.5) and Russian `one` (1, 21, 31, …) are still reported. The sets are probed from `Intl.PluralRules` once per locale.
+  - A symlink out of the project root is still never followed, but the "Skipping symlink" warning now appears only when the check could have read it: a file the source or catalog patterns match and the ignore list keeps, or a directory a pattern reaches into. Symlinked tool configs such as `.oxfmtrc.json` are skipped silently.
+  - `hardcoded-text` skips text whose element is `<style>`, `<script>`, `<code>`, `<pre>`, `<kbd>` or `<samp>`, a single PascalCase name of two or more words (`DateField`), and lowercase host or path pieces without spaces (`preview.` before `{brand}`). Single words ("Save"), sentences ("Saved.") and bare lowercase words are still reported.
+
+- c6c0f3a: `typedintl check --workspace` runs faster on monorepos whose packages mount one shared catalog, with the same output byte for byte.
+
+  - Each catalog file is parsed once per run, and each ICU message once: a package that mounts a catalog another package already read reuses that parse while the file's content is unchanged.
+  - Catalog keys share one string across locales, so the cross-locale checks compare references.
+  - Listing files no longer calls `path.relative` for every entry of the walk.
+  - Packages with 64 source files or more scan on the shared worker pool instead of the main thread, which is then free for the catalog checks. `scanSourceFiles` with a `pool` uses the same 64-file threshold; without one it stays at 500.
+
+- 58d0fa9: `typedintl migrate --in` and `--out` take absolute paths: they lost their leading `/` and wrote below the project (`--out /tmp/x` wrote `<cwd>/tmp/x`). A path outside the workspace needs `--allow-outside-root`, as for other writes. The Vite peer range now includes every Vite 8 release (`^8.0.0`).
+- f8df210: Update oxc-parser to 0.162.
+- bacdfbe: Hardening from the pre-release security review:
+
+  - The build plugins escape terminal control characters (ANSI and OSC sequences, bidi overrides) in every warning and error that can show a file name or catalog text.
+  - Trailing-run regexes in workspace parsing, report path prefixes, `compile --check` and the Vite catalog filter are replaced by loops, so long runs of spaces, slashes or newlines take linear time.
+  - The build plugins refuse a catalog nested deeper than 64 levels, the runtime's limit, naming the key and its `file:line:column`. Such a catalog used to be marked trusted and then throw in development.
+  - Generated and vendored registries point `$schema` at `https://unpkg.com/@typedintl/core/schema/errors-registry-1.json`, the schema file of the published package.
+
+- Updated dependencies [63a7ea5]
+- Updated dependencies [fa5bda5]
+- Updated dependencies [bacdfbe]
+- Updated dependencies [1fe6ead]
+- Updated dependencies [bacdfbe]
+- Updated dependencies [90a7cd2]
+- Updated dependencies [0825e2e]
+- Updated dependencies [d5e2437]
+- Updated dependencies [0ea2118]
+- Updated dependencies [ac189ae]
+- Updated dependencies [e924223]
+- Updated dependencies [0825e2e]
+- Updated dependencies [af36465]
+- Updated dependencies [58d0fa9]
+- Updated dependencies [bf9ca64]
+- Updated dependencies [a27a2d3]
+- Updated dependencies [6a16895]
+- Updated dependencies [a412ac9]
+- Updated dependencies [98a6e1c]
+- Updated dependencies [6424798]
+- Updated dependencies [38f395f]
+- Updated dependencies [129b163]
+- Updated dependencies [26182c7]
+- Updated dependencies [df6c119]
+- Updated dependencies [6a16895]
+- Updated dependencies [af7761b]
+- Updated dependencies [6cef830]
+- Updated dependencies [b2fc28e]
+- Updated dependencies [0314931]
+- Updated dependencies [7da2681]
+- Updated dependencies [1765b19]
+- Updated dependencies [97b02ba]
+- Updated dependencies [7588610]
+- Updated dependencies [0825e2e]
+- Updated dependencies [63703e7]
+- Updated dependencies [9bd4b3a]
+- Updated dependencies [abfca59]
+  - @typedintl/core@0.2.0
+
 ## 0.1.0
 
 ### Minor Changes
