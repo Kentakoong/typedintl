@@ -453,7 +453,12 @@ function createFromConfig<
     // Validated first: the locale often comes straight from `params`, and an unsupported one must
     // never reach the request scope (the standalone `Link` builds hrefs from it).
     setRequestLocale: (locale) => {
-      if (!isSupported(locale)) throwUnsupportedLocale(locale, config.locales, "setRequestLocale");
+      if (!isSupported(locale)) {
+        // JSON-quoted: request input, so control characters stay escaped in logs.
+        throw new RangeError(
+          `[typedintl] setRequestLocale(): unsupported locale ${JSON.stringify(locale)}`,
+        );
+      }
       setScopedRequestLocale(locale);
     },
     // Like the module-level export: a Server Component cannot provide client context, and a

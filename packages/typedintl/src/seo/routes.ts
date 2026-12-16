@@ -291,23 +291,13 @@ function encodePath(path: string): string {
   return path.toWellFormed().replaceAll(UNENCODED_RE, (char) => encodeURIComponent(char));
 }
 
-/** {@link UNENCODED_RE} plus `'`, which a query or fragment may carry but an attribute must not. */
-const UNENCODED_SUFFIX_RE = /[^!-~]|["'<>`{}]/gu;
-
 /**
- * The `?query#hash` suffix as a URL can carry it: control characters stripped, lone surrogates made
- * U+FFFD, and space, quotes, `<`, `>`, `` ` ``, `{`, `}` and non-ASCII percent-encoded. `?`, `#`,
+ * The `?query#hash` suffix as a URL can carry it: control characters stripped, then encoded as a
+ * path is ({@link encodePath}), plus `'` (which `encodeURIComponent` leaves as written). `?`, `#`,
  * `&`, `=` and existing `%XX` escapes are kept, so a well-formed suffix comes out unchanged.
  */
-function encodeSuffix(suffix: string): string {
-  return (
-    suffix
-      .replaceAll(CONTROL_CHARS_RE, "")
-      .toWellFormed()
-      // `encodeURIComponent` leaves `'` as written.
-      .replaceAll(UNENCODED_SUFFIX_RE, (char) => (char === "'" ? "%27" : encodeURIComponent(char)))
-  );
-}
+const encodeSuffix = (suffix: string): string =>
+  encodePath(suffix.replaceAll(CONTROL_CHARS_RE, "")).replaceAll("'", "%27");
 
 interface ParamToken {
   name: string;

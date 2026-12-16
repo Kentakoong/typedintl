@@ -57,11 +57,11 @@ const warnUnsafeHref = (href: string): void => {
 };
 
 /**
- * A locale that is safe as one URL path segment: letters and digits in `-` or `_` separated
- * subtags (`en`, `pt-BR`, `zh_Hant`). Anything else (`/evil.example`, `\\host`, `..`) could turn
- * the prefixed href into a protocol-relative or traversing URL.
+ * A locale that is safe as one URL path segment: ASCII letters, digits, `-` and `_` only (`en`,
+ * `pt-BR`, `zh_Hant`). Anything else (`/evil.example`, `\\host`, `..`, `%2F`) could turn the
+ * prefixed href into a protocol-relative or traversing URL.
  */
-const LOCALE_SEGMENT_RE = /^[A-Za-z\d]+(?:[-_][A-Za-z\d]+)*$/u;
+const LOCALE_SEGMENT_RE = /^[\w-]+$/u;
 
 /**
  * Prefix a root-relative `href` with `/{locale}` when no route table is available. A locale that is
@@ -227,17 +227,9 @@ export { errorBindingOf } from "../../core/error-binding.js";
 
 export type { ErrorBindingLike, ErrorRegistry };
 
-/**
- * Throws the `RangeError` for a locale missing from `locales` (with the list in development).
- * `api` names the caller in the message.
- */
-export function throwUnsupportedLocale(
-  requested: string,
-  locales: object,
-  api = "getTranslations",
-): never {
-  // JSON-quoted: the locale may be request input, so control characters stay escaped in logs.
-  const message = `[typedintl] ${api}(): unsupported locale ${JSON.stringify(requested)}`;
+/** Throws the `RangeError` for a locale missing from `locales` (with the list in development). */
+export function throwUnsupportedLocale(requested: string, locales: object): never {
+  const message = `[typedintl] getTranslations(): unsupported locale "${requested}"`;
   // Inline dev check so production bundles keep only the short message.
   throw new RangeError(
     typeof process !== "undefined" && process.env.NODE_ENV !== "production"

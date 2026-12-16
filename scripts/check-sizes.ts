@@ -221,7 +221,10 @@ const BUDGETS: readonly SizeBudget[] = [
     // defers; the source reads stored catalogs to find the ones a page needs).
     // +~40 B: the React 18 error names unloaded split namespaces too (a namespace string threw a
     // promise-only message).
-    maxGzipBytes: 9440,
+    // +~25 B: security review: `Link` validates the locale segment it prefixes, and `withLocale`
+    // encodes the `?query#hash` suffix (both needed: they keep request input out of hrefs).
+    // Measured 9456 B with both on top of each other, hence 9460 rather than the larger of the two.
+    maxGzipBytes: 9460,
   },
   {
     name: "@typedintl/core/providers/next/server",
@@ -230,7 +233,10 @@ const BUDGETS: readonly SizeBudget[] = [
     // the route index (see `@typedintl/core/seo`).
     // Includes the allocation-free lookups of `createIntl` (~90 B).
     // +~150 B: the review fixes counted at `typedintl (createIntl)`.
-    maxGzipBytes: 9760,
+    // +~50 B: security review: `setRequestLocale` refuses unsupported locales, the standalone `Link`
+    // validates the locale segment it prefixes, and `withLocale` encodes the `?query#hash` suffix;
+    // measured 9805 B together with the split-namespace changes.
+    maxGzipBytes: 9810,
     allowImports: ["node:*"],
   },
   {
