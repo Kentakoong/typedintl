@@ -52,6 +52,11 @@ PlanTier = Literal[
     "pro",
 ]
 
+_ENUM_VALUES: Final[dict[str, frozenset[str]]] = {
+    "length_unit": frozenset({"characters", "items"}),
+    "plan_tier": frozenset({"enterprise", "free", "pro"}),
+}
+
 
 @dataclasses.dataclass(frozen=True)
 class Deprecation:
@@ -190,9 +195,16 @@ def _encode_number(value: float) -> float:
 
 
 def _encode_string(value: _S) -> _S:
-    """A string (enum values too; unknown enum values are sent as is)."""
+    """A string."""
     if not isinstance(value, str):
         raise TypeError(f"string param {value!r} must be a str")
+    return value
+
+
+def _encode_enum(value: _S, enum: str) -> _S:
+    """A value of the registry enum `enum`: an undeclared value is refused before it ships."""
+    if _encode_string(value) not in _ENUM_VALUES.get(enum, frozenset()):
+        raise ValueError(f"{value!r} is not a value of the {enum} enum")
     return value
 
 
@@ -394,13 +406,19 @@ def problem_response(
     valid wire values, becomes internal.unexpected: the cause goes to on_internal (with the
     request id) and is never sent. 5xx problems pass their cause to on_internal too. Never raises.
     """
+    # Checked up front, so the internal.unexpected fallback is built from valid values only.
+    if not isinstance(request_id, str):
+        request_id = None
+    if not isinstance(type_base, str):
+        type_base = TYPE_BASE
     cause: BaseException | None = None
     if isinstance(error, Problem):
         try:
             status, body = _problem_document(error, request_id, type_base)
             if status >= 500:
                 cause = error.cause or error
-        except (TypeError, ValueError) as invalid:
+        # Anything a Problem's values raise (RecursionError too): never raises.
+        except Exception as invalid:  # noqa: BLE001
             invalid.__cause__ = error
             status, body, cause = 500, _internal_document(request_id, type_base), invalid
     else:
@@ -470,7 +488,7 @@ def billing_price_changed(
 ) -> Problem:
     params: BillingPriceChangedParams = {
         "currency": _encode_currency(currency),
-        "tier": _encode_string(tier),
+        "tier": _encode_enum(tier, "plan_tier"),
         "total": _encode_money(total),
     }
     if changed_at is not None:
@@ -567,7 +585,7 @@ class OrdersUnavailableItemsItem:
             "sku": _encode_string(self.sku),
         }
         if self.kind is not None:
-            wire["kind"] = _encode_string(self.kind)
+            wire["kind"] = _encode_enum(self.kind, "plan_tier")
         if self.price is not None:
             wire["price"] = _encode_money(self.price)
         if self.until is not None:
@@ -592,7 +610,7 @@ def orders_unavailable(
 ) -> Problem:
     params: OrdersUnavailableParams = {
         "items": [_instance(_item, OrdersUnavailableItemsItem, "list item").to_wire() for _item in _items(items)],
-        "tiers": [_encode_string(_item) for _item in _items(tiers)],
+        "tiers": [_encode_enum(_item, "plan_tier") for _item in _items(tiers)],
     }
     if tags is not None:
         params["tags"] = [_encode_string(_item) for _item in _items(tags)]
@@ -630,7 +648,7 @@ class ValidationMinLengthParams(TypedDict):
 def validation_min_length(*, min: int, unit: LengthUnit | None = None) -> Problem:
     params: ValidationMinLengthParams = {"min": _encode_integer(min)}
     if unit is not None:
-        params["unit"] = _encode_string(unit)
+        params["unit"] = _encode_enum(unit, "length_unit")
     return Problem(code="validation.min_length", params=params)
 
 
@@ -643,7 +661,7 @@ def field_validation_min_length(
 ) -> FieldError:
     params: ValidationMinLengthParams = {"min": _encode_integer(min)}
     if unit is not None:
-        params["unit"] = _encode_string(unit)
+        params["unit"] = _encode_enum(unit, "length_unit")
     return FieldError(field=field, code="validation.min_length", params=params)
 
 
