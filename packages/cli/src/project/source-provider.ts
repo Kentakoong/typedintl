@@ -206,8 +206,11 @@ function collapseNestedDirs(dirs: Iterable<string>): string[] {
 /** Options for {@link createDiskSourceProvider}. */
 export interface DiskSourceProviderOptions {
   /**
-   * Receives problems that do not stop a run: unreadable directories and symlinks that point
-   * outside the project root (both skipped).
+   * Receives problems that do not stop a run: unreadable directories, broken symlinks, and
+   * symlinks that point outside the project root (all skipped). An outside symlink is reported
+   * only when it could have been an input: a file the patterns match and the ignore list keeps,
+   * or a directory a pattern reaches into. Others (a symlinked `.oxlintrc.json`) are skipped
+   * silently.
    */
   readonly onWarning?: ((message: string) => void) | undefined;
   /**
@@ -219,11 +222,26 @@ export interface DiskSourceProviderOptions {
   readonly allowOutsideRoot?: boolean | undefined;
 }
 
+/** A symlink the walk did not follow because it resolves outside the root. */
+interface SkippedSymlink {
+  /** Path relative to the root (POSIX). */
+  readonly rel: string;
+  readonly isDir: boolean;
+}
+
+/** What one directory walk found. */
+interface WalkResult {
+  readonly files: readonly string[];
+  readonly skipped: readonly SkippedSymlink[];
+}
+
 interface WalkContext {
   readonly root: string;
   /** Real path of `root`, for containment checks on symlink targets. */
   readonly realRoot: string;
   readonly out: string[];
+  /** Symlinks out of the root: whether to warn depends on the patterns of each listing. */
+  readonly skipped: SkippedSymlink[];
   readonly onWarning: ((message: string) => void) | undefined;
   /** Directories (relative, POSIX) whose every file is excluded: not walked. */
   readonly prune: readonly RegExp[];
@@ -299,7 +317,10 @@ const isPruned = (ctx: WalkContext, dir: string): boolean =>
   ctx.prune.length > 0 &&
   matchesAnyGlob(normalizePosixPath(path.relative(ctx.root, dir)), ctx.prune);
 
-/** Follow a symlink that stays inside the project root; warn about and skip the others. */
+/**
+ * Follow a symlink that stays inside the project root. One that leaves it is never followed, and
+ * recorded for the listing to report if its patterns could have read it.
+ */
 async function followSymlink(
   ctx: WalkContext,
   full: string,
@@ -316,34 +337,73 @@ async function followSymlink(
     ctx.onWarning?.(`Skipping broken symlink ${rel}.`);
     return;
   }
+  // A directory that is never walked is not reported either, wherever it points.
+  if (isDir && (isSkippedDir(name, where.atRoot) || isPruned(ctx, full))) return;
   if (!isInside(ctx.realRoot, target)) {
-    ctx.onWarning?.(`Skipping symlink ${rel}: it points outside the project root.`);
+    ctx.skipped.push({ rel, isDir });
     return;
   }
   if (!isDir) {
     ctx.out.push(rel);
     return;
   }
-  if (isSkippedDir(name, where.atRoot) || isPruned(ctx, full)) return;
   if (where.chain.includes(target)) return; // cycle back into an ancestor
   await walkDisk(ctx, full, target, where.chain);
 }
 
+/** Whether one segment of a glob (no `/`, not `**`) matches a path segment, cached. */
+const segmentMatchers = new Map<string, RegExp>();
+function segmentMatches(globSegment: string, segment: string): boolean {
+  let re = segmentMatchers.get(globSegment);
+  if (re === undefined) {
+    re = globToRegExp(globSegment);
+    segmentMatchers.set(globSegment, re);
+  }
+  return re.test(segment);
+}
+
+/** Whether `glob` (brace-free, POSIX) could match a file below directory `dir`. */
+function globReachesInto(glob: string, dir: string): boolean {
+  const globSegments = glob.split("/");
+  const dirSegments = dir.split("/");
+  for (const [index, segment] of dirSegments.entries()) {
+    const globSegment = globSegments[index];
+    if (globSegment === undefined) return false;
+    if (globSegment === "**") return true;
+    if (!segmentMatches(globSegment, segment)) return false;
+  }
+  return globSegments.length > dirSegments.length;
+}
+
 /**
- * Create a disk-backed `SourceProvider` rooted at `cwd`.
- *
- * Directory walks are cached per provider instance (keyed by static glob directory) so
- * repeated `listFiles` calls in one run cost a single traversal. The cache is dropped on
- * `writeFile`; create a new provider to observe files changed outside it.
- *
- * Symlinks are followed when their target stays inside the root (with a cycle guard); others are
- * skipped with a warning, a pattern's base directory included. `node_modules`, `.git`,
- * package-manager stores and framework caches are skipped at any depth, `dist`, `build`, `out` and
- * `coverage` only directly under the root, and directories an ignore pattern excludes whole
- * (`dir/** Directory walks (cached by ignore list, then directory) and named-file lookups under `root`. */
+ * Whether a symlink the walk skipped could have been an input of the listing: a file its patterns
+ * match and its ignore list keeps, or a directory a pattern reaches into that the ignore list does
+ * not exclude whole.
+ */
+function couldBeInput(
+  link: SkippedSymlink,
+  input: {
+    readonly includeMatchers: readonly RegExp[];
+    readonly excludeMatchers: readonly RegExp[];
+    readonly expanded: readonly string[];
+    readonly ignore: readonly string[];
+  },
+): boolean {
+  if (!link.isDir) {
+    return (
+      matchesAnyGlob(link.rel, input.includeMatchers) &&
+      !matchesAnyGlob(link.rel, input.excludeMatchers)
+    );
+  }
+  if (matchesAnyGlob(link.rel, pruneMatchers(input.ignore))) return false;
+  return input.expanded.some((glob) => globReachesInto(glob, link.rel));
+}
+
+/** Directory walks (cached by ignore list, then directory) and named-file lookups under `root`. */
 interface DiskWalker {
-  readonly walkDir: (dir: string, ignore: readonly string[]) => Promise<readonly string[]>;
-  readonly statFile: (rel: string) => Promise<boolean>;
+  readonly walkDir: (dir: string, ignore: readonly string[]) => Promise<WalkResult>;
+  /** A named file: found, missing, or a symlink out of the root (not followed). */
+  readonly statFile: (rel: string) => Promise<"file" | "missing" | "outside">;
   /** Forget cached walks (after a write). */
   readonly clear: () => void;
 }
@@ -355,16 +415,17 @@ function diskWalker(root: string, options: DiskSourceProviderOptions): DiskWalke
     return realRoot;
   };
   /** Walks by ignore list (which prunes them), then by static directory. */
-  const walkCache = new Map<string, Map<string, Promise<readonly string[]>>>();
+  const walkCache = new Map<string, Map<string, Promise<WalkResult>>>();
 
-  const walk = async (dir: string, prune: readonly RegExp[]): Promise<readonly string[]> => {
+  const walk = async (dir: string, prune: readonly RegExp[]): Promise<WalkResult> => {
     const resolvedRoot = await resolveRoot();
     const out: string[] = [];
+    const skipped: SkippedSymlink[] = [];
     const warnings: string[] = [];
     const onWarning = (message: string): void => {
       warnings.push(message);
     };
-    const ctx: WalkContext = { root, realRoot: resolvedRoot, out, onWarning, prune };
+    const ctx: WalkContext = { root, realRoot: resolvedRoot, out, skipped, onWarning, prune };
     const start = path.join(root, dir);
     const realStart = await realpath(start).catch(() => start);
     // A base directory inside the root that resolves outside it (a symlink) is skipped, as the
@@ -372,17 +433,15 @@ function diskWalker(root: string, options: DiskSourceProviderOptions): DiskWalke
     // is walked.
     const lexicallyInside = !dir.startsWith("../") && dir !== "..";
     if (lexicallyInside && !isInside(resolvedRoot, realStart)) {
-      const rel = dir.replace(TRAILING_SLASH_RE, "");
-      options.onWarning?.(`Skipping symlink ${rel}: it points outside the project root.`);
-      return out;
+      return { files: out, skipped: [{ rel: dir.replace(TRAILING_SLASH_RE, ""), isDir: true }] };
     }
     await walkDisk(ctx, start, realStart, []);
     // Subdirectories are walked concurrently: report warnings in a stable order.
     for (const warning of warnings.toSorted()) options.onWarning?.(warning);
-    return out;
+    return { files: out, skipped };
   };
 
-  const walkDir = (dir: string, ignore: readonly string[]): Promise<readonly string[]> => {
+  const walkDir = (dir: string, ignore: readonly string[]): Promise<WalkResult> => {
     const prune = pruneMatchers(ignore);
     const key = prune.map((re) => re.source).join("\0");
     let cache = walkCache.get(key);
@@ -392,8 +451,13 @@ function diskWalker(root: string, options: DiskSourceProviderOptions): DiskWalke
     }
     for (const [cachedDir, cached] of cache) {
       if (isNestedDir(dir, cachedDir)) {
-        return cached.then((files) =>
-          cachedDir === dir ? files : files.filter((file) => file.startsWith(dir)),
+        return cached.then((result) =>
+          cachedDir === dir
+            ? result
+            : {
+                files: result.files.filter((file) => file.startsWith(dir)),
+                skipped: result.skipped.filter((link) => link.rel.startsWith(dir)),
+              },
         );
       }
     }
@@ -403,20 +467,17 @@ function diskWalker(root: string, options: DiskSourceProviderOptions): DiskWalke
   };
 
   /** One named file, found with a `stat` instead of a walk, under the walk's skip rules. */
-  const statFile = async (rel: string): Promise<boolean> => {
+  const statFile = async (rel: string): Promise<"file" | "missing" | "outside"> => {
     const segments = rel.split("/");
     const dirs = segments.slice(0, -1);
-    if (dirs.some((name, index) => isSkippedDir(name, index === 0))) return false;
+    if (dirs.some((name, index) => isSkippedDir(name, index === 0))) return "missing";
     const full = path.join(root, rel);
     try {
       const real = await realpath(full);
-      if (!rel.startsWith("../") && !isInside(await resolveRoot(), real)) {
-        options.onWarning?.(`Skipping symlink ${rel}: it points outside the project root.`);
-        return false;
-      }
-      return (await stat(real)).isFile();
+      if (!rel.startsWith("../") && !isInside(await resolveRoot(), real)) return "outside";
+      return (await stat(real)).isFile() ? "file" : "missing";
     } catch {
-      return false;
+      return "missing";
     }
   };
 
@@ -429,7 +490,19 @@ function diskWalker(root: string, options: DiskSourceProviderOptions): DiskWalke
   };
 }
 
-/**`) are not entered. A pattern without wildcards is looked up with one `stat`.
+/**
+ * Create a disk-backed `SourceProvider` rooted at `cwd`.
+ *
+ * Directory walks are cached per provider instance (keyed by static glob directory) so
+ * repeated `listFiles` calls in one run cost a single traversal. The cache is dropped on
+ * `writeFile`; create a new provider to observe files changed outside it.
+ *
+ * Symlinks are followed when their target stays inside the root (with a cycle guard); others are
+ * skipped, a pattern's base directory included, with a warning when the patterns could have read
+ * them. `node_modules`, `.git`, package-manager stores and framework caches are skipped at any
+ * depth, `dist`, `build`, `out` and `coverage` only directly under the root, and directories an
+ * ignore pattern excludes whole (`dir/**`) are not entered. A pattern without wildcards is looked
+ * up with one `stat`.
  *
  * @param cwd - Root directory; paths passed to the provider are relative to it.
  * @param options - Warning sink for skipped symlinks and unreadable directories.
@@ -446,6 +519,8 @@ export function createDiskSourceProvider(
 ): SourceProvider {
   const root = path.resolve(cwd);
   const { walkDir, statFile, clear } = diskWalker(root, options);
+  /** Skipped symlinks already reported: walks are shared by listings, each warns once. */
+  const reported = new Set<string>();
 
   return {
     kind: "disk",
@@ -463,10 +538,27 @@ export function createDiskSourceProvider(
       const dirs = collapseNestedDirs(globs.map((glob) => globStaticDir(glob)));
       const [walks, found] = await Promise.all([
         Promise.all(dirs.map((dir) => walkDir(dir, ignore))),
-        Promise.all(named.map(async (file) => ((await statFile(file)) ? [file] : []))),
+        Promise.all(
+          named.map(async (file): Promise<WalkResult> => {
+            const state = await statFile(file);
+            if (state === "outside") return { files: [], skipped: [{ rel: file, isDir: false }] };
+            return { files: state === "file" ? [file] : [], skipped: [] };
+          }),
+        ),
       ]);
+      const results = [...walks, ...found];
+      const skipped = results.flatMap((result) => result.skipped);
+      if (skipped.length > 0) {
+        const input = { includeMatchers, excludeMatchers, expanded, ignore };
+        // Subdirectories are walked concurrently: report in a stable order.
+        for (const link of skipped.toSorted((left, right) => (left.rel < right.rel ? -1 : 1))) {
+          if (reported.has(link.rel) || !couldBeInput(link, input)) continue;
+          reported.add(link.rel);
+          options.onWarning?.(`Skipping symlink ${link.rel}: it points outside the project root.`);
+        }
+      }
       const matched = new Set<string>();
-      for (const files of [...walks, ...found]) {
+      for (const { files } of results) {
         for (const filePath of files) {
           if (
             matchesAnyGlob(filePath, includeMatchers) &&
@@ -487,6 +579,7 @@ export function createDiskSourceProvider(
         allowOutsideRoot: options.allowOutsideRoot,
       });
       clear();
+      reported.clear();
     },
   };
 }
