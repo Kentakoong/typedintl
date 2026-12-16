@@ -169,7 +169,8 @@ const MIME_TYPE_RE = /^[a-z]+\/[a-z0-9.+-]+$/iu;
 const HAS_WS_RE = /\s/u;
 const SNAKE_CASE_RE = /^[a-zA-Z0-9]+(?:_[a-zA-Z0-9]+)+$/u;
 const KEBAB_CASE_RE = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)+$/u;
-const CAMEL_CASE_RE = /^[a-z][a-zA-Z0-9]*[A-Z][a-zA-Z0-9]*$/u;
+// The first run stops before the first capital, so the scan never backtracks.
+const CAMEL_CASE_RE = /^[a-z][a-z0-9]*[A-Z][a-zA-Z0-9]*$/u;
 const DOTTED_IDENT_RE = /^[a-zA-Z_$][\w$-]*(?:\.[a-zA-Z_$][\w$-]*)+$/u;
 const IGNORE_COMMENT_RE = /\btypedintl-ignore-next-line\b/u;
 const LEADING_WS_RE = /^\s*/u;

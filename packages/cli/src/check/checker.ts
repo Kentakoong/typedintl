@@ -32,7 +32,7 @@ import {
 import type { ExtractedKeyRef, FileScanResult } from "./scanner.js";
 
 const SIMPLE_PLACEHOLDER_RE = /\{\s*([a-zA-Z0-9_]+)\s*\}/gu;
-const I18NEXT_PLACEHOLDER_RE = /\{\{\s*-?\s*([a-zA-Z0-9_.-]+)\s*(?:,[^}]*)?\}\}/gu;
+const I18NEXT_PLACEHOLDER_RE = /\{\{\s*(?:-\s*)?([a-zA-Z0-9_.-]+)\s*(?:,[^}]*)?\}\}/gu;
 const TAG_RE = /<\/?([A-Za-z_][\w-]*)\s*\/?>/gu;
 const I18NEXT_PLURAL_SUFFIX_RE = /^(.+)_(zero|one|two|few|many|other)$/u;
 const TAG_TRIM_RE = /^missing '|unexpected '|'$/gu;

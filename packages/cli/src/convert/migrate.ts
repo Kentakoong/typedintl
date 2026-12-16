@@ -65,7 +65,8 @@ const PLURAL_SUFFIX_RE = /^(.+)_(zero|one|two|few|many|other)$/u;
 /** i18next context values converted to `{context, select, …}` when the base key exists. */
 const CONTEXT_SUFFIX_RE = /^(.+)_(male|female)$/u;
 // `{{name}}`, `{{- name}}` (unescaped), `{{user.name}}`, `{{value, number}}`.
-const I18NEXT_INTERPOLATION_RE = /\{\{\s*(?:-\s*)?([^\s,{}]+)\s*(?:,\s*([^{}]*?))?\s*\}\}/gu;
+// No two quantifiers can match the same characters (a linear scan): the format is trimmed in code.
+const I18NEXT_INTERPOLATION_RE = /\{\{\s*(?:-\s*)?([^\s,{}]+)\s*(?:,([^{}]*))?\}\}/gu;
 const I18NEXT_NESTING_RE = /\$t\(([^)]*)\)/u;
 const NON_ICU_ARG_RE = /[^a-zA-Z0-9_]/gu;
 /** Runs of ICU syntax characters in literal text; `#` only matters inside plural branches. */
@@ -138,7 +139,7 @@ function convertI18nextMessage(value: string, ctx: ConvertContext): string {
   let last = 0;
   for (const match of value.matchAll(I18NEXT_INTERPOLATION_RE)) {
     out += escapeIcuText(value.slice(last, match.index), ctx.inPlural === true);
-    out += convertPlaceholder(match[1] ?? "", match[2], ctx.notes);
+    out += convertPlaceholder(match[1] ?? "", match[2]?.trim(), ctx.notes);
     last = match.index + match[0].length;
   }
   return out + escapeIcuText(value.slice(last), ctx.inPlural === true);
