@@ -35,6 +35,11 @@ export interface ImportCatalogResult {
     readonly untranslated: readonly string[];
     /** PO `#, fuzzy` and XLIFF `needs-review-*` entries (kept with `includeFuzzy`). */
     readonly fuzzy: readonly string[];
+    /**
+     * XLIFF units whose `<target>` holds inline elements (`<g>`, `<x/>`, …), which a plain message
+     * cannot keep: importing their text alone would drop part of the translation.
+     */
+    readonly inline: readonly string[];
   };
   /** Entries filled with their source text (`sourceFallback`). */
   readonly fromSource: readonly string[];
@@ -60,6 +65,7 @@ interface ParsedExchange {
   readonly flat: Record<string, string>;
   readonly untranslated: string[];
   readonly fuzzy: string[];
+  readonly inline: string[];
   readonly fromSource: string[];
 }
 
@@ -91,8 +97,11 @@ function addEntry(out: ParsedExchange, entry: ExchangeEntry, options: ImportCata
 }
 
 const LINE_SPLIT_RE = /\r?\n/u;
-const PO_LANG_RE = /^Language:\s*([^\n\\]+)/mu;
+/** The header's `Language:` value; `[ \t]*`, never `\s*`, so it cannot run onto the next line. */
+const PO_LANG_RE = /^Language:[ \t]*([^\n\\]+)/mu;
 const PO_SOURCE_COMMENT = "#. source: ";
+/** `#. source:` with its value (one space after the colon is part of the marker), to the line end. */
+const PO_SOURCE_PREFIX = "#. source:";
 /** XLIFF 1.2 target states without a usable translation. */
 const XLIFF_UNTRANSLATED_STATES = new Set([
   "new",
@@ -201,13 +210,23 @@ function escapePoComment(val: string): string {
     .replaceAll("\n", "\\n");
 }
 
+const XML_ENTITY_RE = /&(?:#(\d{1,7})|#x([\dA-Fa-f]{1,6})|(amp|lt|gt|quot|apos));/gu;
+const NAMED_ENTITIES: Readonly<Record<string, string>> = {
+  amp: "&",
+  lt: "<",
+  gt: ">",
+  quot: '"',
+  apos: "'",
+};
+const MAX_CODE_POINT = 0x10_ff_ff;
+
+/** Decode the predefined entities and character references in one pass (`&amp;lt;` is `&lt;`). */
 function unescapeXmlEntities(val: string): string {
-  return val
-    .replaceAll("&apos;", "'")
-    .replaceAll("&quot;", '"')
-    .replaceAll("&gt;", ">")
-    .replaceAll("&lt;", "<")
-    .replaceAll("&amp;", "&");
+  return val.replaceAll(XML_ENTITY_RE, (match, dec?: string, hex?: string, name?: string) => {
+    if (name !== undefined) return NAMED_ENTITIES[name] ?? match;
+    const code = dec === undefined ? Number.parseInt(hex ?? "", 16) : Number.parseInt(dec, 10);
+    return code > 0 && code <= MAX_CODE_POINT ? String.fromCodePoint(code) : match;
+  });
 }
 
 // oxlint-disable-next-line typescript/no-deprecated -- fast-xml-parser@5 exports XMLBuilder cleanly until v6 package split
@@ -219,6 +238,10 @@ const xliffBuilder = new XMLBuilder({
   suppressEmptyNode: false,
 });
 
+/** Where the parser keeps CDATA text, which is literal: never entity-decoded. */
+const CDATA = "__cdata";
+const ARRAY_TAGS: ReadonlySet<string> = new Set(["trans-unit", "group", "file"]);
+
 const xliffParser = new XMLParser({
   ignoreAttributes: false,
   attributeNamePrefix: "@_",
@@ -226,7 +249,8 @@ const xliffParser = new XMLParser({
   trimValues: false,
   parseTagValue: false,
   parseAttributeValue: false,
-  isArray: (tagName) => tagName === "trans-unit",
+  cdataPropName: CDATA,
+  isArray: (tagName) => ARRAY_TAGS.has(tagName),
 });
 
 /**
@@ -260,6 +284,11 @@ export function exportCatalog(options: ExportCatalogOptions): string {
       "",
     ];
     for (const key of keys) {
+      if (key === "") {
+        throw new Error(
+          'The empty key "" cannot be exported to PO: msgid "" is the header. Rename the key.',
+        );
+      }
       const src = flatSource?.[key];
       if (src !== undefined) lines.push(`${PO_SOURCE_COMMENT}${escapePoComment(src)}`);
       lines.push(`msgid "${escapePo(key)}"`, `msgstr "${escapePo(flat[key] ?? "")}"`, "");
@@ -306,12 +335,14 @@ const emptyExchange = (): ParsedExchange => ({
   flat: {},
   untranslated: [],
   fuzzy: [],
+  inline: [],
   fromSource: [],
 });
 
 /** The PO entry being read. */
 interface PoEntry {
-  field: "msgid" | "msgstr" | undefined;
+  field: "msgctxt" | "msgid" | "msgstr" | undefined;
+  context: string | undefined;
   id: string;
   str: string;
   source: string | undefined;
@@ -320,6 +351,7 @@ interface PoEntry {
 
 const newPoEntry = (): PoEntry => ({
   field: undefined,
+  context: undefined,
   id: "",
   str: "",
   source: undefined,
@@ -336,14 +368,19 @@ function readPoComment(entry: PoEntry, line: string): void {
       .some((flag) => flag.trim() === "fuzzy")
   ) {
     entry.fuzzy = true;
-  } else if (line.startsWith(PO_SOURCE_COMMENT)) {
-    entry.source = unescapePo(line.slice(PO_SOURCE_COMMENT.length));
+  } else if (line.startsWith(PO_SOURCE_PREFIX)) {
+    // The line keeps its trailing whitespace (part of the source); an empty source is `""`.
+    const value = line.slice(PO_SOURCE_PREFIX.length);
+    entry.source = unescapePo(value.startsWith(" ") ? value.slice(1) : value);
   }
 }
 
 /** `msgid`, `msgstr` and continuation lines. */
 function readPoField(entry: PoEntry, line: string): void {
-  if (line.startsWith("msgid ")) {
+  if (line.startsWith("msgctxt ")) {
+    entry.field = "msgctxt";
+    entry.context = extractPoQuoted(line.slice("msgctxt ".length));
+  } else if (line.startsWith("msgid ")) {
     entry.field = "msgid";
     entry.id = extractPoQuoted(line.slice("msgid ".length));
   } else if (line.startsWith("msgstr ")) {
@@ -351,7 +388,8 @@ function readPoField(entry: PoEntry, line: string): void {
     entry.str = extractPoQuoted(line.slice("msgstr ".length));
   } else if (line.startsWith('"') && entry.field !== undefined) {
     const part = extractPoQuoted(line);
-    if (entry.field === "msgid") entry.id += part;
+    if (entry.field === "msgctxt") entry.context = `${entry.context ?? ""}${part}`;
+    else if (entry.field === "msgid") entry.id += part;
     else entry.str += part;
   }
 }
@@ -360,21 +398,37 @@ function parsePo(content: string, options: ImportCatalogOptions): ParsedExchange
   const out = emptyExchange();
   let locale: string | undefined;
   let entry = newPoEntry();
+  // msgid -> msgctxt of its first entry: typedintl keys have no context, so a second entry with
+  // the same msgid (another msgctxt) would silently replace the first.
+  const contexts = new Map<string, string | undefined>();
 
   const flush = (): void => {
-    if (entry.field !== undefined && entry.id === "") {
-      const langMatch = PO_LANG_RE.exec(entry.str);
-      if (langMatch?.[1] !== undefined && langMatch[1].length > 0) locale = langMatch[1].trim();
+    if (entry.field !== undefined && entry.id === "" && entry.context === undefined) {
+      const language = PO_LANG_RE.exec(entry.str)?.[1]?.trim();
+      if (language !== undefined && language.length > 0) locale = language;
     } else if (entry.field !== undefined) {
+      if (contexts.has(entry.id)) {
+        const first = contexts.get(entry.id);
+        const ctx = (context: string | undefined): string =>
+          context === undefined ? "no msgctxt" : `msgctxt "${context}"`;
+        throw new Error(
+          `PO entry "${entry.id}" appears twice (${ctx(first)}, then ${ctx(entry.context)}); typedintl keys have no context: give each a key of its own.`,
+        );
+      }
+      contexts.set(entry.id, entry.context);
       addEntry(out, { ...entry, target: entry.str }, options);
     }
     entry = newPoEntry();
   };
 
   for (const rawLine of content.split(LINE_SPLIT_RE)) {
-    const line = rawLine.trim();
-    // Comments and `msgid` start an entry: flush the previous one when it has its `msgstr`.
-    const startsEntry = line.startsWith("#") || line.startsWith("msgid ");
+    // Comments keep their trailing whitespace (a `#. source:` value may end in spaces).
+    const start = rawLine.trimStart();
+    const line = start.startsWith("#") ? start : start.trimEnd();
+    // Comments, `msgctxt` and `msgid` start an entry: flush the previous one once it has its
+    // `msgstr`.
+    const startsEntry =
+      line.startsWith("#") || line.startsWith("msgid ") || line.startsWith("msgctxt ");
     if (line.length === 0 || (startsEntry && entry.field === "msgstr")) flush();
     if (line.startsWith("#")) readPoComment(entry, line);
     else readPoField(entry, line);
@@ -384,23 +438,41 @@ function parsePo(content: string, options: ImportCatalogOptions): ParsedExchange
   return { ...out, locale };
 }
 
-function readXmlText(val: unknown): string | undefined {
-  if (typeof val === "string") return unescapeXmlEntities(val);
+/** An XML element's text: `undefined` when it holds inline elements, or text and CDATA mixed. */
+type XmlText = { readonly text: string | undefined } | "inline";
+
+function readXmlText(val: unknown): XmlText {
+  if (typeof val === "string") return { text: unescapeXmlEntities(val) };
   const prim = primitiveStr(val);
-  if (prim !== undefined) return prim;
-  if (isObj(val) && typeof val["#text"] === "string") {
-    return unescapeXmlEntities(val["#text"]);
-  }
-  return undefined;
+  if (prim !== undefined) return { text: prim };
+  if (!isObj(val)) return { text: undefined };
+  const children = Object.keys(val).filter((key) => !key.startsWith("@_"));
+  if (children.length === 0) return { text: undefined };
+  if (children.length > 1) return "inline";
+  const [child] = children;
+  const value = child === undefined ? undefined : val[child];
+  if (child === "#text" && typeof value === "string") return { text: unescapeXmlEntities(value) };
+  // CDATA is literal text: `<![CDATA[a &lt; b]]>` means `a &lt; b`.
+  if (child === CDATA && typeof value === "string") return { text: value };
+  return "inline";
 }
+
+/** Every `<trans-unit>` of a `<body>` or `<group>`, nested groups included. */
+function collectUnits(node: Record<string, unknown>, units: unknown[], depth = 0): void {
+  if (isArr(node["trans-unit"])) units.push(...node["trans-unit"]);
+  if (!isArr(node["group"]) || depth > MAX_GROUP_DEPTH) return;
+  for (const group of node["group"]) if (isObj(group)) collectUnits(group, units, depth + 1);
+}
+
+const MAX_GROUP_DEPTH = 64;
 
 function readXliffUnits(
   fileNode: Record<string, unknown>,
   out: ParsedExchange,
   options: ImportCatalogOptions,
 ): void {
-  const body = isObj(fileNode["body"]) ? fileNode["body"] : undefined;
-  const units = isArr(body?.["trans-unit"]) ? body["trans-unit"] : [];
+  const units: unknown[] = [];
+  if (isObj(fileNode["body"])) collectUnits(fileNode["body"], units);
   for (const unit of units) {
     if (!isObj(unit)) continue;
     const rawId = unit["@_id"];
@@ -408,12 +480,18 @@ function readXliffUnits(
     if (id.length === 0) continue;
     const target = unit["target"];
     const state = isObj(target) && typeof target["@_state"] === "string" ? target["@_state"] : "";
+    const text = readXmlText(target);
+    if (text === "inline") {
+      out.inline.push(id);
+      continue;
+    }
+    const source = readXmlText(unit["source"]);
     addEntry(
       out,
       {
         id,
-        target: readXmlText(target),
-        source: readXmlText(unit["source"]),
+        target: text.text,
+        source: source === "inline" ? undefined : source.text,
         fuzzy: state.startsWith("needs-review"),
         untranslated: XLIFF_UNTRANSLATED_STATES.has(state),
       },
@@ -426,14 +504,23 @@ function parseXliff(content: string, options: ImportCatalogOptions): ParsedExcha
   const out = emptyExchange();
   const parsedDoc: unknown = xliffParser.parse(content);
   if (!isObj(parsedDoc) || !isObj(parsedDoc["xliff"])) return out;
-  const rawFile = parsedDoc["xliff"]["file"];
-  const fileNode = isArr(rawFile) ? rawFile[0] : rawFile;
-  if (!isObj(fileNode)) return out;
-
-  const rawLang = fileNode["@_target-language"];
-  const locale =
-    typeof rawLang === "string" && rawLang.length > 0 ? unescapeXmlEntities(rawLang) : undefined;
-  readXliffUnits(fileNode, out, options);
+  const rawFiles = parsedDoc["xliff"]["file"];
+  const files = isArr(rawFiles) ? rawFiles.filter((file) => isObj(file)) : [];
+  // Every <file> is read; they must translate into one language, the catalog's.
+  const languages = new Set<string>();
+  for (const file of files) {
+    const rawLang = file["@_target-language"];
+    if (typeof rawLang === "string" && rawLang.length > 0) {
+      languages.add(unescapeXmlEntities(rawLang));
+    }
+  }
+  if (languages.size > 1) {
+    throw new Error(
+      `The XLIFF files translate into several languages (${[...languages].join(", ")}); import one language at a time.`,
+    );
+  }
+  for (const file of files) readXliffUnits(file, out, options);
+  const [locale] = languages;
   return { ...out, locale };
 }
 
@@ -466,7 +553,7 @@ export function importCatalog(
     const rawJson: unknown = JSON.parse(content);
     return {
       messages: sanitizeRecord(rawJson),
-      skipped: { untranslated: [], fuzzy: [] },
+      skipped: { untranslated: [], fuzzy: [], inline: [] },
       fromSource: [],
     };
   }
@@ -479,7 +566,11 @@ export function importCatalog(
     messages: unflatten
       ? unflattenMessages(parsed.flat, splitExchangeKey)
       : sanitizeRecord(flatDottedKeys(parsed.flat)),
-    skipped: { untranslated: dotted(parsed.untranslated), fuzzy: dotted(parsed.fuzzy) },
+    skipped: {
+      untranslated: dotted(parsed.untranslated),
+      fuzzy: dotted(parsed.fuzzy),
+      inline: dotted(parsed.inline),
+    },
     fromSource: dotted(parsed.fromSource),
   };
 }

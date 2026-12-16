@@ -787,11 +787,17 @@ function reportImportGaps(
     readonly skipped: {
       readonly untranslated: readonly string[];
       readonly fuzzy: readonly string[];
+      readonly inline: readonly string[];
     };
     readonly fromSource: readonly string[];
   },
 ): void {
-  const { untranslated, fuzzy } = imported.skipped;
+  const { untranslated, fuzzy, inline } = imported.skipped;
+  if (inline.length > 0) {
+    ctx.io.stderr(
+      `${ERROR_PREFIX} warning: skipped ${inline.length} entries with inline XLIFF elements such as <g> or <x/> (${sample(inline)}); a message cannot keep them, so translate those as plain text.`,
+    );
+  }
   if (untranslated.length > 0) {
     ctx.io.stderr(
       `${ERROR_PREFIX} warning: skipped ${untranslated.length} untranslated entries (${sample(untranslated)}); pass --source-fallback to fill them with the source text.`,
