@@ -103,18 +103,26 @@ export interface SourceParseError {
 }
 
 /**
- * A `formErrors<…>()` encoder the file exports by name (`export const error = formErrors<…>()`,
- * `export { error }`): other files that import it use its codes under `prefix`.
+ * A value the file exports by name that `typedintl check` follows into other files: a
+ * `formErrors<…>()` encoder with the key prefix of its codes (`""` for the root catalog,
+ * `undefined` when it is not static), a top-level `const` string shaped like a code, or a named
+ * function that calls one of its parameters as an encoder (`fn`: its id, see
+ * {@link EncoderParamRef}).
  */
-export interface FormEncoderExport {
+export type ExportedValue =
+  | { readonly kind: "encoder"; readonly prefix: string | undefined }
+  | { readonly kind: "string"; readonly value: string }
+  | { readonly kind: "function"; readonly fn: number };
+
+/** A value the file exports (`export const a = …`, `export function a`, `export { a as b }`). */
+export interface ModuleExport {
   /** Exported name. */
   readonly name: string;
-  /** Key prefix of its codes (`""` for the root catalog); `undefined` when it is not static. */
-  readonly prefix: string | undefined;
+  readonly value: ExportedValue;
 }
 
 /** `export { a as b } from "./m"` (`imported: "a"`, `name: "b"`) or `export * from "./m"` (`"*"`). */
-export interface FormEncoderReExport {
+export interface ModuleReExport {
   /** Module specifier. */
   readonly source: string;
   /** Name exported by `source`, or `"*"` for `export * from`. */
@@ -123,28 +131,73 @@ export interface FormEncoderReExport {
   readonly name: string;
 }
 
-/**
- * A call through an imported name that may be a form error encoder (`error("required")`,
- * `error.rendered("tooLong", shape)`, `error.raw("tooLong", values)` with `error` imported):
- * `typedintl check` counts `code` as used once it finds the encoder `source` exports.
- */
-export interface ImportedEncoderCall {
+/** A named import: the name `source` exports as `imported`. */
+export interface ImportRef {
   /** Module specifier of the import. */
   readonly source: string;
   /** Name `source` exports. */
   readonly imported: string;
-  /** The code, relative to the encoder's catalog; with `dynamic`, only its static lead. */
-  readonly code: string;
-  /** The code is built at runtime: `code` is a prefix of it. */
-  readonly dynamic: boolean;
+}
+
+/**
+ * Parameter `param` (0-based) of the named function `fn` of the same file (`fn`: the offset the
+ * function starts at). The function may be handed a form error encoder there.
+ */
+export interface EncoderParamRef {
+  readonly fn: number;
+  readonly param: number;
+}
+
+/**
+ * What a code is passed to: a local encoder with a static prefix, a named import that may be an
+ * encoder another file exports, or a function parameter that may be handed encoders.
+ */
+export type EncoderRef =
+  | { readonly kind: "prefix"; readonly prefix: string }
+  | ({ readonly kind: "import" } & ImportRef)
+  | ({ readonly kind: "param" } & EncoderParamRef);
+
+/**
+ * The code argument: static, the static lead of a code built at runtime, a `const` string another
+ * file exports, or a value that cannot be resolved.
+ */
+export type EncoderCode =
+  | { readonly kind: "static"; readonly code: string }
+  | { readonly kind: "lead"; readonly code: string }
+  | ({ readonly kind: "const" } & ImportRef)
+  | { readonly kind: "unresolved" };
+
+/**
+ * A code passed to an encoder that only `typedintl check` can resolve, once it has every file:
+ * through an import (`error("required")` with `error` imported), through a helper's parameter
+ * (`function f(raise: typeof error) { raise("required") }`), or as a `const` another file exports
+ * (`error(REASON)` with `REASON` imported).
+ */
+export interface EncoderCodeUse {
+  readonly encoder: EncoderRef;
+  readonly code: EncoderCode;
   /** Param names of a direct call, as in {@link ExtractedKeyRef.params}. */
   readonly params?: readonly string[] | undefined;
-  /** File containing the call. */
+  /** Reported when the encoder resolves but the code does not; absent on an ignored line. */
+  readonly unresolved?: DynamicKeyFinding | undefined;
+  /** File containing the code argument. */
   readonly file: string;
-  /** 1-based line of the call. */
+  /** 1-based line of the code argument. */
   readonly line: number;
-  /** 1-based column of the call. */
+  /** 1-based column of the code argument. */
   readonly column: number;
+}
+
+/**
+ * An encoder passed as argument `param` (0-based) of a call to a named function: a function of the
+ * same file (`fn`) or a named import. Codes the function passes to that parameter use the encoder.
+ */
+export interface EncoderArgument {
+  readonly callee:
+    | ({ readonly kind: "local" } & Pick<EncoderParamRef, "fn">)
+    | ({ readonly kind: "import" } & ImportRef);
+  readonly param: number;
+  readonly encoder: EncoderRef;
 }
 
 /** Everything found in one source file. */
@@ -165,12 +218,14 @@ export interface FileScanResult {
   readonly translatorEscapes: readonly TranslatorEscapeFinding[];
   /** Syntax errors; when present, references in the file may be missing. */
   readonly parseErrors: readonly SourceParseError[];
-  /** `formErrors<…>()` encoders the file exports. */
-  readonly formEncoders: readonly FormEncoderExport[];
-  /** Named and `*` re-exports, through which an encoder may be exported. */
-  readonly formEncoderReExports: readonly FormEncoderReExport[];
-  /** Calls through imported names that may be encoders, resolved across files by `check`. */
-  readonly importedEncoderCalls: readonly ImportedEncoderCall[];
+  /** Encoders, code strings and encoder-taking functions the file exports. */
+  readonly exports: readonly ModuleExport[];
+  /** Named and `*` re-exports, through which those may be exported. */
+  readonly reExports: readonly ModuleReExport[];
+  /** Codes passed to encoders that are resolved across files by `check`. */
+  readonly encoderCodes: readonly EncoderCodeUse[];
+  /** Encoders passed to named functions, which may pass codes to them. */
+  readonly encoderArguments: readonly EncoderArgument[];
 }
 
 /** Options for the source scanner. */
@@ -393,8 +448,10 @@ interface EncoderSite {
  * `messagesOf()` view with its prefix, a `const` string, or a translator whose namespace is not
  * static (`opaque`: calls through it are not checked, and the name no longer means the global `t`),
  * or a `msg("key")` descriptor (its key is recorded where `msg()` is called), a `formErrors<…>()`
- * encoder, a named import (calls through it may use an encoder of another file), or anything else
- * (`shadow`: a parameter or local that hides an outer binding, or the global `t`).
+ * encoder, a named import (calls through it may use an encoder of another file), a named function
+ * (`function f`, `const f = () => …`, by its start offset), a parameter of one (it may be handed
+ * encoders), or anything else (`shadow`: a parameter or local that hides an outer binding, or the
+ * global `t`).
  */
 type Binding =
   | { readonly kind: "translator"; readonly prefix: string }
@@ -402,7 +459,9 @@ type Binding =
   | { readonly kind: "literal"; readonly value: string }
   | { readonly kind: "descriptor" }
   | { readonly kind: "encoder"; readonly site: EncoderSite }
-  | { readonly kind: "import"; readonly source: string; readonly imported: string }
+  | ({ readonly kind: "import" } & ImportRef)
+  | { readonly kind: "function"; readonly fn: number }
+  | ({ readonly kind: "param" } & EncoderParamRef)
   | { readonly kind: "opaque" }
   | { readonly kind: "shadow" };
 
@@ -487,6 +546,8 @@ function leadingText(expr: Expression, bindings: Bindings): string {
 interface KeyCandidates {
   readonly staticKeys: string[];
   readonly dynamicPrefixes: string[];
+  /** Named imports a branch is (`error(REASON)`): `const` strings of another file, maybe. */
+  readonly imports: ImportRef[];
   /** Some branch resolves to neither a key nor a key prefix. */
   unresolved: boolean;
 }
@@ -524,8 +585,11 @@ function collectKeyCandidates(expr: Expression, bindings: Bindings, out: KeyCand
   } else if (node.type === "ArrowFunctionExpression" || node.type === "FunctionExpression") {
     collectSelectorCandidates(node, out);
   } else if (node.type === "Identifier") {
+    const bound = lookupBinding(bindings, node.name);
     // `const d = msg("a"); t(d)`: the key is recorded at `msg()`.
-    if (lookupBinding(bindings, node.name)?.kind !== "descriptor") out.unresolved = true;
+    if (bound?.kind === "import")
+      out.imports.push({ source: bound.source, imported: bound.imported });
+    else if (bound?.kind !== "descriptor") out.unresolved = true;
   } else if (node.type === "CallExpression") {
     if (!isMsgCall(node)) out.unresolved = true;
   } else {
@@ -536,7 +600,12 @@ function collectKeyCandidates(expr: Expression, bindings: Bindings, out: KeyCand
 }
 
 function keyCandidates(arg: Argument, bindings: Bindings): KeyCandidates {
-  const out: KeyCandidates = { staticKeys: [], dynamicPrefixes: [], unresolved: false };
+  const out: KeyCandidates = {
+    staticKeys: [],
+    dynamicPrefixes: [],
+    imports: [],
+    unresolved: false,
+  };
   if (arg.type === "SpreadElement") out.unresolved = true;
   else collectKeyCandidates(arg, bindings, out);
   return out;
@@ -749,6 +818,10 @@ function bindingOfInit(
   const encoder = encoderOfInit(init, bindings);
   if (encoder !== undefined) return encoder;
   if (!isConst) return undefined;
+  const fn = unwrapExpr(init);
+  if (fn.type === "ArrowFunctionExpression" || fn.type === "FunctionExpression") {
+    return { kind: "function", fn: fn.start };
+  }
   const value = staticString(init, bindings);
   return value === undefined ? undefined : { kind: "literal", value };
 }
@@ -756,12 +829,17 @@ function bindingOfInit(
 /** The `@typedintl/core/forms` factory whose type argument types an encoder's codes. */
 const FORM_ERRORS = "formErrors";
 
-/** `formErrors<…>()` (a new encoder), or a name bound to an encoder or a named import (an alias). */
+/**
+ * `formErrors<…>()` (a new encoder), or a name bound to an encoder, a named import or a parameter
+ * that may be handed encoders (an alias).
+ */
 function encoderOfInit(init: Expression, bindings: Bindings): Binding | undefined {
   const node = unwrapExpr(init);
   if (node.type === "Identifier") {
     const found = lookupBinding(bindings, node.name);
-    return found?.kind === "encoder" || found?.kind === "import" ? found : undefined;
+    return found?.kind === "encoder" || found?.kind === "import" || found?.kind === "param"
+      ? found
+      : undefined;
   }
   if (node.type !== "CallExpression" || calledName(unwrapExpr(node.callee)) !== FORM_ERRORS) {
     return undefined;
@@ -910,9 +988,25 @@ interface ScanState {
   readonly typeAliases: Map<string, TSType>;
   /** Names the file exports without a `from` clause, with the local each one exports. */
   readonly exportedLocals: { readonly name: string; readonly local: string }[];
-  readonly formEncoderReExports: FormEncoderReExport[];
-  readonly importedEncoderCalls: ImportedEncoderCall[];
+  readonly reExports: ModuleReExport[];
+  readonly encoderCodes: EncoderCodeUse[];
+  /** Start offsets of the functions bound to a name: their parameters may be handed encoders. */
+  readonly namedFunctions: Set<number>;
+  /** Named functions that pass codes to a parameter. */
+  readonly encoderFunctions: Set<number>;
+  /** Encoders passed to functions, resolved once the file is walked. */
+  readonly pendingArguments: PendingArgument[];
   ignoredComponentDepth: number;
+}
+
+/**
+ * An encoder passed to a function, as seen during the walk: a local encoder's prefix is read once
+ * the file is walked, and a callee not bound yet may be a function declared below (`name`).
+ */
+interface PendingArgument {
+  readonly callee: EncoderArgument["callee"] | { readonly kind: "name"; readonly name: string };
+  readonly param: number;
+  readonly encoder: EncoderRef | { readonly kind: "site"; readonly site: EncoderSite };
 }
 
 /** A call through a local encoder: its codes, kept until the encoder's prefix is known. */
@@ -960,22 +1054,26 @@ function pushStaticLiterals(state: ScanState, expr: Expression): void {
 
 const MAX_EXPRESSION_LENGTH = 60;
 
-/** A call whose key cannot be resolved (`typedintl-ignore-next-line` silences it). */
-function pushDynamicKey(state: ScanState, node: Node, reason: DynamicKeyFinding["reason"]): void {
+/** A call whose key cannot be resolved; `undefined` on a `typedintl-ignore-next-line` line. */
+function dynamicKeyFinding(
+  state: ScanState,
+  node: Node,
+  reason: DynamicKeyFinding["reason"],
+): DynamicKeyFinding | undefined {
   const loc = offsetToLineCol(state.starts, node.start);
-  if (state.ignoreLines.has(loc.line)) return;
+  if (state.ignoreLines.has(loc.line)) return undefined;
   const source = state.source.slice(node.start, node.end).replaceAll(MULTI_WS_RE, " ");
   const expression =
     source.length > MAX_EXPRESSION_LENGTH
       ? `${source.slice(0, MAX_EXPRESSION_LENGTH - 1)}…`
       : source;
-  state.dynamicKeys.push({
-    reason,
-    expression,
-    file: state.file,
-    line: loc.line,
-    column: loc.column,
-  });
+  return { reason, expression, file: state.file, line: loc.line, column: loc.column };
+}
+
+/** Report a call whose key cannot be resolved (`typedintl-ignore-next-line` silences it). */
+function pushDynamicKey(state: ScanState, node: Node, reason: DynamicKeyFinding["reason"]): void {
+  const finding = dynamicKeyFinding(state, node, reason);
+  if (finding !== undefined) state.dynamicKeys.push(finding);
 }
 
 /**
@@ -989,7 +1087,8 @@ function resolveKeyArg(state: ScanState, call: CallExpression, prefix: string): 
   for (const dynamicPrefix of candidates.dynamicPrefixes) {
     state.dynamicPrefixes.add(joinPrefix(prefix, dynamicPrefix));
   }
-  if (candidates.unresolved) pushDynamicKey(state, call, "key");
+  // Imported constants are followed for encoder codes only.
+  if (candidates.unresolved || candidates.imports.length > 0) pushDynamicKey(state, call, "key");
   return candidates.staticKeys
     .filter((key) => key.length > 0)
     .map((key) => joinPrefix(prefix, key));
@@ -1162,6 +1261,7 @@ function recordErrorDescriptor(state: ScanState, node: CallExpression): void {
 
 function recordKeyCall(state: ScanState, node: CallExpression): void {
   const callee = unwrapExpr(node.callee);
+  if (state.encoderNames.size > 0) recordEncoderArguments(state, node, callee);
 
   if (callee.type === "Identifier") {
     // msg(...)
@@ -1222,8 +1322,9 @@ const ENCODER_CODE_LEAD_RE = /^[\w$.-]+$/u;
 
 /**
  * A call through `name` when it is bound to an encoder (`direct`: `error(code, params)`, else a
- * `rendered` / `raw` method) or to a named import. A local encoder's codes wait for its prefix;
- * an import's code-shaped arguments are kept for `check` to match with the module's exports.
+ * `rendered` / `raw` method), a named import or a named function's parameter. A local encoder's
+ * codes wait for its prefix; the code-shaped arguments of the others are kept for `check` to match
+ * with the encoders other files export or pass to the function.
  */
 function recordEncoderCall(
   state: ScanState,
@@ -1232,7 +1333,9 @@ function recordEncoderCall(
   direct: boolean,
 ): boolean {
   const binding = lookupBinding(state, name);
-  if (binding?.kind !== "encoder" && binding?.kind !== "import") return false;
+  if (binding?.kind !== "encoder" && binding?.kind !== "import" && binding?.kind !== "param") {
+    return false;
+  }
   const arg0 = call.arguments[0];
   if (!arg0) return true;
   const candidates = keyCandidates(arg0, state);
@@ -1243,16 +1346,95 @@ function recordEncoderCall(
     state.encoderCalls.push({ site: binding.site, call, candidates, params });
     return true;
   }
-  const codes = candidates.staticKeys.filter((code) => ENCODER_CODE_RE.test(code));
-  const leads = candidates.dynamicPrefixes.filter((lead) => ENCODER_CODE_LEAD_RE.test(lead));
-  if (codes.length === 0 && leads.length === 0) return true;
-  const loc = offsetToLineCol(state.starts, arg0.start);
-  const base = { source: binding.source, imported: binding.imported, file: state.file, ...loc };
-  for (const code of codes) {
-    state.importedEncoderCalls.push({ ...base, code, dynamic: false, params });
-  }
-  for (const code of leads) state.importedEncoderCalls.push({ ...base, code, dynamic: true });
+  const codes = deferredCodes(candidates, binding.kind === "param");
+  if (codes.length === 0) return true;
+  if (binding.kind === "param") state.encoderFunctions.add(binding.fn);
+  pushEncoderCodes(state, call, { encoder: binding, codes, params });
   return true;
+}
+
+/**
+ * The codes `candidates` hold for an encoder only `check` resolves: code-shaped static keys and
+ * leads, imported constants, and (`withUnresolved`) an argument that resolves to none of them.
+ * Through an import that is no encoder, such an argument is no code: only a parameter reports it,
+ * once an encoder is passed to it.
+ */
+function deferredCodes(candidates: KeyCandidates, withUnresolved: boolean): EncoderCode[] {
+  const codes: EncoderCode[] = [];
+  for (const code of candidates.staticKeys) {
+    if (ENCODER_CODE_RE.test(code)) codes.push({ kind: "static", code });
+  }
+  for (const code of candidates.dynamicPrefixes) {
+    if (ENCODER_CODE_LEAD_RE.test(code)) codes.push({ kind: "lead", code });
+  }
+  for (const { source, imported } of candidates.imports) {
+    codes.push({ kind: "const", source, imported });
+  }
+  if (withUnresolved && candidates.unresolved) codes.push({ kind: "unresolved" });
+  return codes;
+}
+
+const mayStayUnresolved = (code: EncoderCode): boolean =>
+  code.kind === "const" || code.kind === "unresolved";
+
+/** Codes of one call, passed to an encoder only `check` resolves. */
+interface DeferredCodes {
+  readonly encoder: EncoderRef;
+  readonly codes: readonly EncoderCode[];
+  readonly params: readonly string[] | undefined;
+}
+
+/** Keep the codes of `call` for `check`, which resolves them once it knows the encoder. */
+function pushEncoderCodes(
+  state: ScanState,
+  call: CallExpression,
+  { encoder, codes, params }: DeferredCodes,
+): void {
+  const loc = offsetToLineCol(state.starts, (call.arguments[0] ?? call).start);
+  const finding = codes.some((code) => mayStayUnresolved(code))
+    ? dynamicKeyFinding(state, call, "key")
+    : undefined;
+  for (const code of codes) {
+    const unresolved = mayStayUnresolved(code) ? finding : undefined;
+    state.encoderCodes.push({
+      encoder,
+      code,
+      ...(code.kind === "lead" || params === undefined ? {} : { params }),
+      ...(unresolved === undefined ? {} : { unresolved }),
+      file: state.file,
+      ...loc,
+    });
+  }
+}
+
+/**
+ * Encoders passed as plain arguments (`fields(error)`) to a named function of the file or a named
+ * import: the codes that function passes to the matching parameter use the encoder.
+ */
+function recordEncoderArguments(state: ScanState, call: CallExpression, callee: Expression): void {
+  let target: PendingArgument["callee"] | null | undefined;
+  for (const [param, arg] of call.arguments.entries()) {
+    if (arg.type !== "Identifier" || !state.encoderNames.has(arg.name)) continue;
+    const bound = lookupBinding(state, arg.name);
+    let encoder: PendingArgument["encoder"];
+    if (bound?.kind === "encoder") encoder = { kind: "site", site: bound.site };
+    else if (bound?.kind === "import" || bound?.kind === "param") encoder = bound;
+    else continue;
+    target ??= argumentCallee(state, callee);
+    if (target === null) return;
+    state.pendingArguments.push({ callee: target, param, encoder });
+  }
+}
+
+/** A callee that may take encoders: a named function, a named import, or a name not bound yet. */
+function argumentCallee(state: ScanState, callee: Expression): PendingArgument["callee"] | null {
+  if (callee.type !== "Identifier") return null;
+  const bound = lookupBinding(state, callee.name);
+  if (bound === undefined) return { kind: "name", name: callee.name };
+  if (bound.kind === "function") return { kind: "local", fn: bound.fn };
+  return bound.kind === "import"
+    ? { kind: "import", source: bound.source, imported: bound.imported }
+    : null;
 }
 
 function jsxAttr(node: JSXOpeningElement, name: string): JSXAttribute | undefined {
@@ -1567,12 +1749,22 @@ function shadowPattern(state: ScanState, pattern: PatternNode, scope = state.sco
 /**
  * A function's parameters hide outer bindings. One named `t` (or a configured translation
  * function), such as a component's `{ t }` prop, is read as the root translator, as the global `t`
- * is, never as an outer namespaced translator of the same name; other names are shadows.
+ * is, never as an outer namespaced translator of the same name. A plain parameter of a named
+ * function (`fn`) may be handed encoders; other names are shadows.
  */
-function bindFunctionParams(state: ScanState, params: readonly ParamPattern[]): void {
+function bindFunctionParams(
+  state: ScanState,
+  params: readonly ParamPattern[],
+  fn: number | undefined,
+): void {
   const scope = state.scopes.at(-1);
   if (scope === undefined) return;
-  for (const param of params) {
+  for (const [index, param] of params.entries()) {
+    if (fn !== undefined && param.type === "Identifier" && !isTranslatorName(state, param.name)) {
+      scope.set(param.name, { kind: "param", fn, param: index });
+      state.encoderNames.add(param.name);
+      continue;
+    }
     for (const name of patternNames(param)) {
       if (scope.has(name)) continue;
       if (isTranslatorName(state, name)) scope.set(name, ROOT_TRANSLATOR);
@@ -1581,14 +1773,24 @@ function bindFunctionParams(state: ScanState, params: readonly ParamPattern[]): 
   }
 }
 
-/** Bind `name` in the innermost scope, noting translators and encoders for the cheap name tests. */
-function bindName(state: ScanState, name: string, binding: Binding): void {
-  state.scopes.at(-1)?.set(name, binding);
+/**
+ * Bind `name` in the innermost scope (`scope`), noting translators, encoders and named functions
+ * for the cheap name tests.
+ */
+function bindName(
+  state: ScanState,
+  name: string,
+  binding: Binding,
+  scope = state.scopes.at(-1),
+): void {
+  scope?.set(name, binding);
   if (binding.kind === "translator" || binding.kind === "opaque") {
     state.translatorNames.add(name);
-  } else if (binding.kind === "encoder" || binding.kind === "import") {
+  } else if (binding.kind === "encoder" || binding.kind === "import" || binding.kind === "param") {
     state.encoderNames.add(name);
     if (binding.kind === "encoder") state.encoderSites.add(binding.site);
+  } else if (binding.kind === "function") {
+    state.namedFunctions.add(binding.fn);
   }
 }
 
@@ -1639,11 +1841,12 @@ function bindParameters(state: ScanState, node: Node): void {
     return;
   }
   if (node.type === "FunctionDeclaration" && node.id !== null) {
-    shadowPattern(state, node.id, state.scopes.at(-2));
+    bindName(state, node.id.name, { kind: "function", fn: node.start }, state.scopes.at(-2));
   } else if (node.type === "FunctionExpression" && node.id !== null) {
     shadowPattern(state, node.id);
   }
-  bindFunctionParams(state, node.params);
+  const named = state.namedFunctions.has(node.start);
+  bindFunctionParams(state, node.params, named ? node.start : undefined);
 }
 
 function inspectNode(
@@ -1714,13 +1917,15 @@ function inspectModuleNode(state: ScanState, node: Node): void {
   } else if (node.type === "ExportAllDeclaration") {
     // `export * as ns from` exports a namespace object, not the module's names.
     if (node.exportKind === "type" || node.exported !== null) return;
-    state.formEncoderReExports.push({ source: node.source.value, imported: "*", name: "*" });
+    state.reExports.push({ source: node.source.value, imported: "*", name: "*" });
   } else if (node.type === "ExportNamedDeclaration" && node.exportKind !== "type") {
     recordNamedExport(state, node);
   }
 }
 
-/** `export const a = …`, `export { a as b }` and `export { a as b } from "./m"`. */
+/**
+ * `export const a = …`, `export function a`, `export { a as b }` and `export { a as b } from "./m"`.
+ */
 function recordNamedExport(
   state: ScanState,
   node: Extract<Node, { type: "ExportNamedDeclaration" }>,
@@ -1734,12 +1939,16 @@ function recordNamedExport(
     }
     return;
   }
+  if (declaration?.type === "FunctionDeclaration" && declaration.id !== null) {
+    state.exportedLocals.push({ name: declaration.id.name, local: declaration.id.name });
+    return;
+  }
   for (const spec of node.specifiers) {
     if (spec.exportKind === "type") continue;
     const local = moduleExportName(spec.local);
     const name = moduleExportName(spec.exported);
     if (source === null) state.exportedLocals.push({ name, local });
-    else state.formEncoderReExports.push({ source: source.value, imported: local, name });
+    else state.reExports.push({ source: source.value, imported: local, name });
   }
 }
 
@@ -1768,29 +1977,90 @@ function recordEncoderCodes(state: ScanState, use: EncoderCall, prefix: string):
       pushReference(state, { kind: "key", key: joinPrefix(prefix, code), offset, params });
     }
   }
+  // `error(REASON)` with `REASON` imported: `check` reads the string the module exports.
+  if (candidates.imports.length === 0) return;
+  const codes = candidates.imports.map(({ source, imported }): EncoderCode => ({
+    kind: "const",
+    source,
+    imported,
+  }));
+  pushEncoderCodes(state, call, { encoder: { kind: "prefix", prefix }, codes, params });
+}
+
+/** What a file exports that other files follow, and the encoders it passes to functions. */
+interface ModuleLinks {
+  readonly exports: ModuleExport[];
+  readonly encoderArguments: EncoderArgument[];
 }
 
 /**
  * Once the file is walked: record the codes of the calls through encoders whose prefix is static,
- * and list the encoders the file exports (an exported import is a re-export).
+ * list the encoders, code strings and encoder-taking functions the file exports (an exported
+ * import is a re-export), and the encoders it passes to functions that may take them.
  */
-function finishEncoders(state: ScanState): FormEncoderExport[] {
+function finishEncoders(state: ScanState): ModuleLinks {
   const prefixes = readEncoderPrefixes(state);
   for (const use of state.encoderCalls) {
     const prefix = prefixes.get(use.site);
     if (prefix !== undefined) recordEncoderCodes(state, use, prefix);
   }
-  const exported: FormEncoderExport[] = [];
+  return {
+    exports: moduleExports(state, prefixes),
+    encoderArguments: passedEncoders(state, prefixes),
+  };
+}
+
+/** What the file exports that other files follow; an exported import is listed as a re-export. */
+function moduleExports(
+  state: ScanState,
+  prefixes: ReadonlyMap<EncoderSite, string | undefined>,
+): ModuleExport[] {
+  const exports: ModuleExport[] = [];
   for (const { name, local } of state.exportedLocals) {
     const binding = state.scopes[0]?.get(local);
     if (binding?.kind === "encoder") {
-      exported.push({ name, prefix: prefixes.get(binding.site) });
+      exports.push({ name, value: { kind: "encoder", prefix: prefixes.get(binding.site) } });
     } else if (binding?.kind === "import") {
       const { source, imported } = binding;
-      state.formEncoderReExports.push({ source, imported, name });
+      state.reExports.push({ source, imported, name });
+    } else if (binding?.kind === "literal" && ENCODER_CODE_RE.test(binding.value)) {
+      exports.push({ name, value: { kind: "string", value: binding.value } });
+    } else if (binding?.kind === "function" && state.encoderFunctions.has(binding.fn)) {
+      exports.push({ name, value: { kind: "function", fn: binding.fn } });
     }
   }
-  return exported;
+  return exports;
+}
+
+/**
+ * The encoders passed to functions that may take them: imports, and functions of the file that pass
+ * codes to a parameter (one called before its declaration is looked up in the module scope).
+ * Encoders whose prefix is not static are left out.
+ */
+function passedEncoders(
+  state: ScanState,
+  prefixes: ReadonlyMap<EncoderSite, string | undefined>,
+): EncoderArgument[] {
+  const out: EncoderArgument[] = [];
+  for (const { callee, param, encoder } of state.pendingArguments) {
+    const target = callee.kind === "name" ? hoistedFunction(state, callee.name) : callee;
+    if (target === undefined) continue;
+    if (target.kind === "local" && !state.encoderFunctions.has(target.fn)) continue;
+    if (encoder.kind !== "site") {
+      out.push({ callee: target, param, encoder });
+      continue;
+    }
+    const prefix = prefixes.get(encoder.site);
+    if (prefix !== undefined)
+      out.push({ callee: target, param, encoder: { kind: "prefix", prefix } });
+  }
+  return out;
+}
+
+/** A function declared at the top of the module, below a call to it. */
+function hoistedFunction(state: ScanState, name: string): EncoderArgument["callee"] | undefined {
+  const bound = state.scopes[0]?.get(name);
+  return bound?.kind === "function" ? { kind: "local", fn: bound.fn } : undefined;
 }
 
 /** Nodes that open a scope: blocks, functions, and the heads of `for`, `catch` and `switch`. */
@@ -1931,13 +2201,16 @@ export function scanSourceFile(
     encoderCalls: [],
     typeAliases: new Map(),
     exportedLocals: [],
-    formEncoderReExports: [],
-    importedEncoderCalls: [],
+    reExports: [],
+    encoderCodes: [],
+    namedFunctions: new Set(),
+    encoderFunctions: new Set(),
+    pendingArguments: [],
     ignoredComponentDepth: 0,
   };
 
   visit(state, parsed.program);
-  const formEncoders = finishEncoders(state);
+  const { exports, encoderArguments } = finishEncoders(state);
 
   return {
     file,
@@ -1948,8 +2221,9 @@ export function scanSourceFile(
     zodMessages: state.zodMessages,
     translatorEscapes: state.translatorEscapes,
     parseErrors: parseErrorsOf(file, parsed.errors, starts),
-    formEncoders,
-    formEncoderReExports: state.formEncoderReExports,
-    importedEncoderCalls: state.importedEncoderCalls,
+    exports,
+    reExports: state.reExports,
+    encoderCodes: state.encoderCodes,
+    encoderArguments,
   };
 }
