@@ -343,7 +343,8 @@ export type LookupPath<T, P extends string> = P extends ""
  * recursing into it would only build `${string}.${string}…` templates until `MaxDepth`. A level
  * is wrapped in a conditional type: a union that is the body of an alias carries the alias's type
  * arguments (the catalog object), and TypeScript then re-instantiates it, all 25,000 members, on
- * every `t()` call whose constraint it is (~10x the check time).
+ * every `t()` call whose constraint it is (~10x the check time). Levels that hold only strings
+ * contribute nothing to the list, map and scope unions, so those skip mapping them.
  */
 
 type LeafBelow<V, K extends string | number, Depth extends 1[]> = V extends string
@@ -392,11 +393,13 @@ type ListBelow<V, K extends string | number, Depth extends 1[]> = V extends read
           : never;
 
 type ListLevel<T, Depth extends 1[]> = T extends object
-  ? {
-    [K in keyof T & (string | number)]: T[K] extends string
-      ? never
-      : ListBelow<T[K], K, [...Depth, 1]>;
-    }[keyof T & (string | number)]
+  ? T[keyof T] extends string
+    ? never
+    : {
+        [K in keyof T & (string | number)]: T[K] extends string
+          ? never
+          : ListBelow<T[K], K, [...Depth, 1]>;
+        }[keyof T & (string | number)]
   : never;
 
 /** Dotted paths of string arrays (usable with `t.list`). */
@@ -434,11 +437,13 @@ type ArrayMapBelow<V, K extends string | number, Depth extends 1[]> =
             : never;
 
 type ArrayMapLevel<T, Depth extends 1[]> = T extends object
-  ? {
-    [K in keyof T & (string | number)]: T[K] extends string
-      ? never
-      : ArrayMapBelow<T[K], K, [...Depth, 1]>;
-    }[keyof T & (string | number)]
+  ? T[keyof T] extends string
+    ? never
+    : {
+        [K in keyof T & (string | number)]: T[K] extends string
+          ? never
+          : ArrayMapBelow<T[K], K, [...Depth, 1]>;
+        }[keyof T & (string | number)]
   : never;
 
 /** Dotted paths of arrays of message objects (usable with `t.map(key, cb)`). */
@@ -479,11 +484,13 @@ type MapBelow<V, K extends string | number, Depth extends 1[]> = V extends
         : never;
 
 type MapLevel<T, Depth extends 1[]> = T extends object
-  ? {
-    [K in keyof T & (string | number)]: T[K] extends string
-      ? never
-      : MapBelow<T[K], K, [...Depth, 1]>;
-    }[keyof T & (string | number)]
+  ? T[keyof T] extends string
+    ? never
+    : {
+        [K in keyof T & (string | number)]: T[K] extends string
+          ? never
+          : MapBelow<T[K], K, [...Depth, 1]>;
+        }[keyof T & (string | number)]
   : never;
 
 /** Dotted paths of flat string maps (usable with `t.map(key)` / `t.match`). */
@@ -510,11 +517,13 @@ type ScopeBelow<V, K extends string | number, Depth extends 1[]> = V extends
         : never;
 
 type ScopeLevel<T, Depth extends 1[]> = T extends object
-  ? {
-    [K in keyof T & (string | number)]: T[K] extends string
-      ? never
-      : ScopeBelow<T[K], K, [...Depth, 1]>;
-    }[keyof T & (string | number)]
+  ? T[keyof T] extends string
+    ? never
+    : {
+        [K in keyof T & (string | number)]: T[K] extends string
+          ? never
+          : ScopeBelow<T[K], K, [...Depth, 1]>;
+        }[keyof T & (string | number)]
   : never;
 
 /** Dotted paths of objects (usable with `t.scope`). */
