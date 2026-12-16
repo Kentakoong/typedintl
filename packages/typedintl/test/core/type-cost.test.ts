@@ -50,9 +50,10 @@ describe("type-checking cost", () => {
   it("a single call does not type every message of the catalog", { timeout: 120_000 }, () => {
     // The string-key overload's `P` constraint and params were evaluated with `TPath` still at its
     // constraint (every key), and the descriptor overload fell back to every key for a string
-    // argument: one ICU call with params added ~660k instantiations on 2,000 keys. Now ~45k.
+    // argument: one ICU call with params added ~660k instantiations on 2,000 keys. Then ~45k; ~28k
+    // since key unions are built from the leaves up (messagesOf ~12k, descriptor ~15k).
     for (const style of ["simple", "icu", "messagesOf", "descriptor"] as const) {
-      expect(oneCall(style)).toBeLessThan(100_000);
+      expect(oneCall(style)).toBeLessThan(40_000);
     }
   });
 
@@ -104,5 +105,49 @@ describe("type-checking cost", () => {
     // loaded laptop (TypeScript 7.0). Before, the mistyped key alone added ~2,900 per call.
     expect(instantiations).toBeLessThan(400);
     expect(milliseconds).toBeLessThan(2);
+  });
+
+  it("scopes, t.has and t.match on 25,000 keys stay within budget", { timeout: 300_000 }, () => {
+    const sections = 250;
+    const catalog = syntheticCatalog(sections, 100, message, false);
+    const source = catalog.source.replace(
+      / as const;\n$/u,
+      `;\nexport const en = { ...base, status: { "200": "OK", "404": "Not found {path}" } } as const;\n`,
+    );
+    const files = (usage: string) => ({
+      "catalog.ts": source.replace("export const en =", "const base ="),
+      "usage.ts": [
+        `import { createIntl } from "@typedintl/core";`,
+        `import { icuSyntax } from "@typedintl/core/syntax/icu";`,
+        `import { en } from "./catalog.js";`,
+        `const { t } = createIntl({ defaultLocale: "en", locales: { en }, syntax: icuSyntax });`,
+        usage,
+        "",
+      ].join("\n"),
+    });
+    const params = (key: number): string =>
+      key % 5 === 0 ? `{ count: 2 }` : `{ firstName: "Ada", lastName: "Lovelace" }`;
+    const declared = tscStats(files("void t;")).instantiations;
+    const used = tscStats(
+      files(
+        [
+          `const scoped = t.scope("s3");`,
+          `export const out = [`,
+          ...Array.from({ length: 30 }, (_, key) => `  scoped("k${key}", ${params(key)}),`),
+          `];`,
+          `export const has = scoped.has("k4");`,
+          `export const narrowed = (code: string) => (t.has(code) ? t(code) : "");`,
+          `export const matched = [t.match("status", "200"), t.match("status", "404", { path: "/x" })];`,
+        ].join("\n"),
+      ),
+    ).instantiations;
+    if (process.env["TYPEDINTL_SCALE_LOG"] !== undefined) {
+      process.stdout.write(
+        `[types] one scope with 30 calls, t.has and t.match on 25,000 keys: ${used - declared} instantiations\n`,
+      );
+    }
+    // ~222k: key unions are built from the leaves up, levels of only strings add no list, map or
+    // scope paths, and alias bodies over the catalog are not re-instantiated per call. Was ~1.1M.
+    expect(used - declared).toBeLessThan(300_000);
   });
 });
