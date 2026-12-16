@@ -7,6 +7,7 @@ import type { TmsFormat } from "./convert/tms.js";
 // they use (the scanner, ICU parser, zod and XML tooling are slow to load).
 import type { CliConfig, CliConfigInput } from "./project/config.js";
 import { createDiskSourceProvider } from "./project/source-provider.js";
+import { escapeControls as shown } from "./terminal-text.js";
 import type { CheckResult, DiagnosticFormat, SourceProvider } from "./types.js";
 import { TYPEDINTL_CLI_VERSION } from "./version.js";
 
@@ -392,7 +393,7 @@ async function runCheck(ctx: CommandContext): Promise<number> {
   const sources = ctx.getProvider(values.cwd);
   const onDebug = values.verbose
     ? (message: string): void => {
-        ctx.io.stderr(`${ERROR_PREFIX} debug: ${message}`);
+        ctx.io.stderr(`${ERROR_PREFIX} debug: ${shown(message)}`);
       }
     : undefined;
   const renderErrors = values["render-errors"];
@@ -524,11 +525,11 @@ async function runCompile(ctx: CommandContext): Promise<number> {
   const result = await compileProject(sources, config, { out: values.out, check: values.check });
   for (const err of result.invalidCatalogs) {
     const at = err.line === undefined ? err.file : `${err.file}:${err.line}:${err.column ?? 1}`;
-    ctx.io.stderr(`${ERROR_PREFIX} ${at} Cannot parse catalog: ${err.message}`);
+    ctx.io.stderr(`${ERROR_PREFIX} ${shown(at)} Cannot parse catalog: ${shown(err.message)}`);
   }
   for (const err of result.errors) {
     ctx.io.stderr(
-      `${ERROR_PREFIX} ${err.file}:${err.line}:${err.column} Invalid ICU syntax in "${err.key}" (${err.locale}): ${err.message}`,
+      `${ERROR_PREFIX} ${shown(err.file)}:${err.line}:${err.column} Invalid ICU syntax in "${shown(err.key)}" (${shown(err.locale)}): ${shown(err.message)}`,
     );
   }
   if (result.errors.length > 0 || result.invalidCatalogs.length > 0) return 1;
@@ -634,10 +635,10 @@ async function runMigrate(ctx: CommandContext): Promise<number> {
 
   for (const file of result.files) {
     ctx.io.stdout(
-      `${values["dry-run"] ? "[dry-run] " : ""}${file.sourcePath} -> ${file.targetPath}`,
+      `${values["dry-run"] ? "[dry-run] " : ""}${shown(file.sourcePath)} -> ${shown(file.targetPath)}`,
     );
   }
-  for (const warning of result.warnings) ctx.io.stderr(`${ERROR_PREFIX} warning: ${warning}`);
+  for (const warning of result.warnings) ctx.io.stderr(`${ERROR_PREFIX} warning: ${shown(warning)}`);
   return 0;
 }
 
@@ -738,7 +739,7 @@ async function runImport(ctx: CommandContext): Promise<number> {
 
 const SAMPLE_KEYS = 5;
 const sample = (keys: readonly string[]): string =>
-  `${keys.slice(0, SAMPLE_KEYS).join(", ")}${keys.length > SAMPLE_KEYS ? ", …" : ""}`;
+  `${shown(keys.slice(0, SAMPLE_KEYS).join(", "))}${keys.length > SAMPLE_KEYS ? ", …" : ""}`;
 
 /** `N untranslated entries (a, b, …)` on stderr, so gaps never pass silently. */
 function reportImportGaps(
@@ -790,7 +791,7 @@ async function checkGenerated(
   }
   if (stale.length > 0) {
     ctx.io.stderr(
-      `${ERROR_PREFIX} Generated error files are stale: ${stale.join(", ")}. Run "typedintl gen errors" without --check.`,
+      `${ERROR_PREFIX} Generated error files are stale: ${shown(stale.join(", "))}. Run "typedintl gen errors" without --check.`,
     );
     return 1;
   }
@@ -843,7 +844,8 @@ async function runGen(ctx: CommandContext): Promise<number> {
   });
   if (result.issues.length > 0) {
     const lines = result.issues.map(
-      (issue) => `${ERROR_PREFIX} ${values.registry}: ${issue.path}: ${issue.message}`,
+      (issue) =>
+        `${ERROR_PREFIX} ${values.registry}: ${shown(issue.path)}: ${shown(issue.message)}`,
     );
     ctx.io.stderr(lines.join("\n"));
     return 1;
@@ -891,7 +893,9 @@ async function runContractPull(
   const result = await contract.pullContract(sources, { ...values, gen });
   if (result.lock === undefined) {
     ctx.io.stderr(
-      result.issues.map((issue) => `${ERROR_PREFIX} ${issue.path}: ${issue.message}`).join("\n"),
+      result.issues
+        .map((issue) => `${ERROR_PREFIX} ${shown(issue.path)}: ${shown(issue.message)}`)
+        .join("\n"),
     );
     return 1;
   }
@@ -959,7 +963,7 @@ async function runContract(ctx: CommandContext): Promise<number> {
   }
   const sources = ctx.getProvider(values.cwd);
   const onWarning = (message: string): void => {
-    ctx.io.stderr(`${ERROR_PREFIX} warning: ${message}`);
+    ctx.io.stderr(`${ERROR_PREFIX} warning: ${shown(message)}`);
   };
   const options: ContractValues = { ...values, format, sourceFormat, onWarning };
   // Loaded on demand so other commands never import the contract tooling.
@@ -1007,11 +1011,11 @@ async function runImportRegistry(ctx: CommandContext): Promise<number> {
     name: values.name,
     version: values["contract-version"],
   });
-  for (const warning of result.warnings) ctx.io.stderr(`${ERROR_PREFIX} warning: ${warning}`);
+  for (const warning of result.warnings) ctx.io.stderr(`${ERROR_PREFIX} warning: ${shown(warning)}`);
   if (result.issues.length > 0) {
     ctx.io.stderr(
       result.issues
-        .map((issue) => `${ERROR_PREFIX} ${file}: ${issue.path}: ${issue.message}`)
+        .map((issue) => `${ERROR_PREFIX} ${file}: ${shown(issue.path)}: ${shown(issue.message)}`)
         .join("\n"),
     );
     return 1;
@@ -1073,17 +1077,19 @@ export async function runCli(argv: readonly string[], io: CliIo = DEFAULT_IO): P
     return 0;
   }
 
+  // Every line prefixed, so text from a project (in an error message) never starts a line: no
+  // GitHub workflow command, and no control or format character reaches the terminal.
   const fail = (message: string): number => {
     io.stderr(
       message
         .split("\n")
-        .map((line) => `${ERROR_PREFIX} ${line}`)
+        .map((line) => `${ERROR_PREFIX} ${shown(line)}`)
         .join("\n"),
     );
     return 2;
   };
   const onWarning = (message: string): void => {
-    io.stderr(`${ERROR_PREFIX} warning: ${message}`);
+    io.stderr(`${ERROR_PREFIX} warning: ${shown(message)}`);
   };
   const getProvider =
     io.createProvider ??

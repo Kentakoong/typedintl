@@ -4,6 +4,7 @@ import { escapeGithubMessage, escapeGithubProp, toReportPath } from "../check/fo
 import { generateErrors, type GenErrorsLang } from "../codegen/generate.js";
 import { isGoPackageName } from "../codegen/go/generate.js";
 import { checkProjectOutput, resolveProjectFile } from "../project/project-path.js";
+import { escapeControls } from "../terminal-text.js";
 import type { SourceProvider } from "../types.js";
 import { diffRegistries, type RegistryDiff } from "./diff.js";
 import { fileHash, normalizeEol, registryHash } from "./registry-hash.js";
@@ -532,7 +533,8 @@ export type ContractFormat = "pretty" | "json" | "github";
 /** One line per change: `  major  codes.auth.x.params.y: added required param`. */
 export function formatDiffLines(diff: RegistryDiff): string[] {
   return diff.changes.map(
-    (change) => `  ${change.class.padEnd(9)} ${change.path}: ${change.message}`,
+    (change) =>
+      `  ${change.class.padEnd(9)} ${escapeControls(change.path)}: ${escapeControls(change.message)}`,
   );
 }
 
@@ -581,12 +583,16 @@ export function formatContractCheck(
       result.diff === undefined
         ? []
         : [
-            `Documentation differs from ${result.against ?? "the source"} (informational):`,
+            escapeControls(
+              `Documentation differs from ${result.against ?? "the source"} (informational):`,
+            ),
             ...formatDiffLines(result.diff),
           ];
     return ["Error contract is in sync with its lock.", ...docs].join("\n");
   }
-  const lines = result.findings.map((finding) => `✖ [${finding.rule}] ${finding.message}`);
+  const lines = result.findings.map(
+    (finding) => `✖ [${finding.rule}] ${escapeControls(finding.message)}`,
+  );
   if (result.diff !== undefined) lines.push("Changes:", ...formatDiffLines(result.diff));
   return lines.join("\n");
 }
@@ -624,13 +630,16 @@ export function formatContractDiff(
     if (verdict !== undefined) lines.push(githubLine("error", undefined, verdict));
     return lines.join("\n");
   }
-  if (diff.changes.length === 0)
-    return `No contract changes (${diff.fromVersion} -> ${diff.toVersion}).`;
+  if (diff.changes.length === 0) {
+    return escapeControls(`No contract changes (${diff.fromVersion} -> ${diff.toVersion}).`);
+  }
   return [
-    `${diff.changes.length} change(s), ${diff.level} (${diff.fromVersion} -> ${diff.toVersion}, ${diff.bump} bump):`,
+    escapeControls(
+      `${diff.changes.length} change(s), ${diff.level} (${diff.fromVersion} -> ${diff.toVersion}, ${diff.bump} bump):`,
+    ),
     ...formatDiffLines(diff),
     ...[forbidden, verdict]
       .filter((line): line is string => line !== undefined)
-      .map((line) => `✖ ${line}`),
+      .map((line) => escapeControls(`✖ ${line}`)),
   ].join("\n");
 }
