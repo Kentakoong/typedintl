@@ -177,3 +177,47 @@ describe("loadCatalogs merge order", () => {
     }
   });
 });
+
+describe("catalog module constants", () => {
+  const config = parseCliConfig({ locales: ["en"], catalogs: ["locales/*.ts"] });
+
+  it("refuses constants that expand exponentially, naming where", async () => {
+    let src = 'const a0 = ["x", "y"];\n';
+    for (let level = 1; level <= 22; level++) src += `const a${level} = [a${level - 1}, a${level - 1}];\n`;
+    src += "export default { k: a22 };\n";
+    const started = performance.now();
+    const { catalogs, errors } = await loadCatalogs(
+      createMemorySourceProvider({ "locales/en.ts": src }),
+      config,
+    );
+    expect(performance.now() - started).toBeLessThan(5000);
+    expect(catalogs.get("en")?.leaves.size ?? 0).toBe(0);
+    expect(errors).toHaveLength(1);
+    expect(errors[0]?.message).toContain("expand to too many values");
+    expect(errors[0]?.line).toBeGreaterThan(1);
+  });
+
+  it("shares a constant used many times and survives constants that refer to each other", async () => {
+    const src = [
+      'const shared = { ok: "OK", cancel: "Cancel" };',
+      "const a = { self: b, x: shared };",
+      "const b = { back: a };",
+      "export default { one: shared, two: shared, three: { shared }, loop: a };",
+    ].join("\n");
+    const { catalogs, errors } = await loadCatalogs(
+      createMemorySourceProvider({ "locales/en.ts": src }),
+      config,
+    );
+    expect(errors).toEqual([]);
+    expect([...(catalogs.get("en")?.leaves.keys() ?? [])].toSorted()).toEqual([
+      "loop.x.cancel",
+      "loop.x.ok",
+      "one.cancel",
+      "one.ok",
+      "three.shared.cancel",
+      "three.shared.ok",
+      "two.cancel",
+      "two.ok",
+    ]);
+  });
+});
