@@ -1,12 +1,7 @@
 import type { FormatContext, LeafPaths, LookupPath, SyntaxAdapter } from "@typedintl/core";
 import { own, primitiveStr } from "@typedintl/shared";
+import type { Prettify, Trim } from "../../core/types.js";
 import { selectPlural } from "../../intl/plural.js";
-
-type Trim<S extends string> = S extends ` ${infer R}`
-  ? Trim<R>
-  : S extends `${infer L} `
-    ? Trim<L>
-    : S;
 
 /** Every `{{…}}` placeholder body of `S`, untrimmed (`" price, currency "`). */
 type RawPlaceholders<S extends string> = S extends `${string}{{${infer K}}}${infer Rest}`
@@ -43,8 +38,6 @@ type PluralSuffix = "zero" | "one" | "two" | "few" | "many" | "other";
 
 type PluralBase<P> = P extends `${infer Base}_${PluralSuffix}` ? Base : never;
 type OrdinalBase<P> = P extends `${infer Base}_ordinal_${PluralSuffix}` ? Base : never;
-
-type Prettify<T> = { [K in keyof T]: T[K] };
 
 /** `ordinal`: required for an ordinal-only group, optional when the base has cardinal forms too. */
 type OrdinalParam<B extends string, Leaves> = [B] extends [OrdinalBase<Leaves>]

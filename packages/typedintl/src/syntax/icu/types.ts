@@ -1,4 +1,4 @@
-import type { TagChildren } from "@typedintl/core";
+import type { Prettify, TagRenderers } from "../../core/types.js";
 
 type WS = " " | "\t" | "\n" | "\r";
 
@@ -225,15 +225,6 @@ type MergeEntryValue<Entries, K extends string> = [
 ] extends [(value: infer R) => void]
   ? R
   : never;
-
-type Prettify<T> = { [K in keyof T]: T[K] };
-
-/** Tags emitted as `<name>` contain nested markup, so their renderer may receive a part list. */
-type TagRenderers<Tags extends string> = {
-  readonly [N in Tags extends `<${infer Name}>` ? Name : Tags]: (
-    children: `<${N}>` extends Tags ? TagChildren : string,
-  ) => unknown;
-};
 
 type BuildICUParams<Entries, Tags extends string> = [Entries] extends [never]
   ? [Tags] extends [never]

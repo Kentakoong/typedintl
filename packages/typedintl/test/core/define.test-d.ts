@@ -219,4 +219,12 @@ describe("AssertLocales", () => {
     expectTypeOf<Report["missingKeys"]>().toEqualTypeOf<"nav.home">();
     expectTypeOf<Report["unknownKeys"]>().toEqualTypeOf<"nav.start">();
   });
+
+  it("reports keys as deep as t() types them", () => {
+    // Eight segments: the default depth of `LeafPaths`.
+    type Deep<T> = { a: { b: { c: { d: { e: { f: { g: T } } } } } } };
+    type Report = Exclude<LocaleParity<Deep<{ h: "H" }>, { de: Deep<{ i: string }> }>, true>;
+    expectTypeOf<Report["missingKeys"]>().toEqualTypeOf<"a.b.c.d.e.f.g.h">();
+    expectTypeOf<Report["unknownKeys"]>().toEqualTypeOf<"a.b.c.d.e.f.g.i">();
+  });
 });

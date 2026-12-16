@@ -162,4 +162,24 @@ describe("typedintl/syntax/i18next types", () => {
     // @ts-expect-error an ordinal-only group needs ordinal: true
     intl.t("place", { count: 1 });
   });
+
+  it("t.has knows plural base keys", () => {
+    const intl = createIntl({ defaultLocale: "en", locales: { en }, syntax: i18nextSyntax() });
+    const base = "nested.item" as const;
+    if (intl.t.has(base)) expectTypeOf(base).toEqualTypeOf<"nested.item">();
+    const key: string = String(Date.now());
+    const nested = intl.t.scope("nested");
+    if (nested.has(key)) {
+      expectTypeOf(key).toEqualTypeOf<"item" | "item_one" | "item_other">();
+    }
+    const counted = `nested.${key}` as const;
+    if (intl.t.has(counted)) {
+      expectTypeOf(counted).toEqualTypeOf<
+        "nested.item" | "nested.item_one" | "nested.item_other"
+      >();
+      expectTypeOf(intl.t(counted, { count: 2, user: "Ada" })).toEqualTypeOf<LocalizedString>();
+      // @ts-expect-error every form takes count and user
+      intl.t(counted, { count: 2 });
+    }
+  });
 });

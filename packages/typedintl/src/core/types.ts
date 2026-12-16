@@ -22,7 +22,8 @@ export type CatalogValue =
 /** A catalog (or sub-tree) object. */
 export type CatalogObject = { readonly [key: string]: CatalogValue };
 
-type Trim<S extends string> = S extends ` ${infer R}`
+/** `S` without leading and trailing spaces (shared with the i18next syntax; ICU also trims tabs and newlines). */
+export type Trim<S extends string> = S extends ` ${infer R}`
   ? Trim<R>
   : S extends `${infer L} `
     ? Trim<L>
@@ -90,7 +91,8 @@ type ExtractTags<
 /** Children passed to a tag renderer: a string, or a part list when nested markup rendered non-strings. */
 export type TagChildren = string | readonly unknown[];
 
-type TagRenderers<Tags extends string> = {
+/** Renderers for `Tags`; a tag emitted as `<name>` holds nested markup, so it may receive a part list. */
+export type TagRenderers<Tags extends string> = {
   readonly [N in Tags extends `<${infer Name}>` ? Name : Tags]: (
     children: `<${N}>` extends Tags ? TagChildren : string,
   ) => unknown;
@@ -103,7 +105,8 @@ type BuildSimpleParams<Placeholders extends string, Tags extends string> = ([Pla
   : { readonly [K in Placeholders]: string | number }) &
   ([Tags] extends [never] ? unknown : TagRenderers<Tags>);
 
-type Prettify<T> = { [K in keyof T]: T[K] };
+/** Flattens an intersection of object types into one object type. */
+export type Prettify<T> = { [K in keyof T]: T[K] };
 
 /**
  * Params of a `simpleSyntax` message: `{name}` placeholders and `<tag>` renderers. Messages without
@@ -281,7 +284,9 @@ export interface SelectorBranch<TPath extends string = string, TVal = CatalogObj
  * A higher limit costs nothing for a shallow catalog, but every declaration typed against a generic
  * catalog expands to it, so it is opt-in (about +55% instantiations with `skipLibCheck: false`).
  */
-type MaxDepth = Register extends { readonly maxDepth: infer TDepth extends number } ? TDepth : 8;
+export type MaxDepth = Register extends { readonly maxDepth: infer TDepth extends number }
+  ? TDepth
+  : 8;
 
 /**
  * Placed in key unions where a catalog nests deeper than `MaxDepth`, so the limit shows up in
@@ -683,6 +688,12 @@ type ListEntryParams<
   }[keyof TList & number]
 >;
 
+/**
+ * Values `t.match` accepts for the map `TMap`: its keys, or any string or number when the catalog is
+ * erased or generic (`CatalogObject`), where the map is only known as a `CatalogValue`.
+ */
+type MatchKey<TMap> = string extends TMap ? string | number : keyof TMap & (string | number);
+
 type SafeStringAt<T, K> = K extends keyof T ? (T[K] extends string ? T[K] : string) : string;
 
 type MatchParams<TMap, TVal, TSyntaxId extends string> = UnionToIntersection<
@@ -732,18 +743,44 @@ export type KeyPaths<TCatalog, TSyntaxId extends string = "simple"> =
   | LeafPaths<TCatalog>
   | (keyof ExtraKeys<TCatalog, TSyntaxId> & string);
 
+/** Params of the string-key `t()` overload over every key of a translator: any, or none. */
+type EveryKeyParams = { readonly [key: string]: unknown };
+
 /**
- * {@link KeyParams} once `TPath` is one key, for the `P` constraint and params of the string-key
- * `t()` overload. TypeScript also evaluates both while `TPath` is still at its own constraint (every
- * key); `KeyParams` of that union parsed the params of every message of the catalog (about 250k type
- * instantiations for 2,000 ICU messages, and on every call with params), so the union gets
- * `unknown` instead.
+ * Params of a key, or of a union of keys (typed as a union, or narrowed by `t.has`): the params of
+ * every member, intersected, since any of them may be the one looked up.
+ */
+type KeyUnionParams<TCatalog, TSyntaxId extends string, TPath extends string> = UnionToIntersection<
+  TPath extends unknown ? KeyParams<TCatalog, TSyntaxId, TPath> : never
+>;
+
+/**
+ * Params of the string-key `t()` overload: {@link KeyUnionParams}, except when `TPath` is every key
+ * of a translator with more than one message. That is `TPath` at its constraint, after a failed
+ * inference (a mistyped key, reported on the key), and a plain `string` narrowed by `t.has` over
+ * the whole translator: the params of every message would mean parsing all of them (millions of
+ * type instantiations on a large catalog, then "excessively deep"), so such a call takes any
+ * params, or none.
  */
 type KeyParamsBound<TCatalog, TSyntaxId extends string, TPath extends string> = [
-  UnionToIntersection<TPath>,
-] extends [never]
-  ? unknown
-  : KeyParams<TCatalog, TSyntaxId, TPath>;
+  KeyPaths<TCatalog, TSyntaxId>,
+] extends [TPath]
+  ? OneMessage<TCatalog> extends true
+    ? KeyUnionParams<TCatalog, TSyntaxId, TPath>
+    : EveryKeyParams
+  : KeyUnionParams<TCatalog, TSyntaxId, TPath>;
+
+/**
+ * Whether a catalog (or namespace) holds a single message, whose key is then every key. Walks the
+ * object keys level by level rather than the key union, which costs as much as it has keys.
+ */
+type OneMessage<T> = T extends string
+  ? true
+  : T extends readonly unknown[]
+    ? false
+    : [UnionToIntersection<keyof T>] extends [never]
+      ? false
+      : OneMessage<T[keyof T]>;
 
 /** Params accepted by the message (or virtual key) at `TPath`. */
 export type KeyParams<
@@ -788,11 +825,15 @@ export interface TranslationFn<TCatalog, TSyntaxId extends string = "simple", TR
   /** Translate a dotted string key. Never throws; misses follow the `missing` option. */
   <
     TPath extends LeafPaths<TCatalog> | (keyof ExtraKeys<TCatalog, TSyntaxId> & string),
-    P extends KeyParamsBound<TCatalog, TSyntaxId, TPath> = KeyParams<TCatalog, TSyntaxId, TPath>,
+    P extends KeyParamsBound<TCatalog, TSyntaxId, TPath> = KeyParamsBound<
+      TCatalog,
+      TSyntaxId,
+      TPath
+    >,
   >(
     key: TPath,
     ...args: ExactParamsArgs<KeyParamsBound<TCatalog, TSyntaxId, TPath>, P>
-  ): RichResult<KeyParams<TCatalog, TSyntaxId, TPath>, P, TRich>;
+  ): RichResult<KeyParamsBound<TCatalog, TSyntaxId, TPath>, P, TRich>;
 
   /** Format every string of an array message; `[]` when missing. */
   list<
@@ -866,7 +907,7 @@ export interface TranslationFn<TCatalog, TSyntaxId extends string = "simple", TR
 
   match<
     TPath extends MapPaths<TCatalog>,
-    TVal extends keyof LookupPath<TCatalog, TPath> & (string | number),
+    TVal extends MatchKey<LookupPath<TCatalog, TPath>>,
     P extends MatchParams<LookupPath<TCatalog, TPath>, TVal, TSyntaxId> = MatchParams<
       LookupPath<TCatalog, TPath>,
       TVal,
@@ -886,23 +927,39 @@ export interface TranslationFn<TCatalog, TSyntaxId extends string = "simple", TR
   /**
    * Whether a string message exists at `key`, relative to this translator's namespace, in the active
    * locale or its fallback chain: `intl.has` for the joined key. Does not format and does not call
-   * `onMissing`. For a key that arrives at runtime (an error code, a server value) before `t(key)`:
-   * a `true` answer narrows `key` to the namespace's keys, so `t(key)` needs no cast. Generic in the
-   * key it is given so a translator over a wider catalog stays assignable to one over a narrower
-   * catalog (an app's instance where a shared package's catalog type is expected): a plain
+   * `onMissing`. Keys a syntax derives from plural forms exist too (i18next `item` for `item_one`).
+   *
+   * For a key that arrives at runtime (an error code, a server value) before `t(key)`: a `true`
+   * answer narrows `key` to the namespace's keys it can be, so `t(key)` needs no cast, and requires
+   * the params of every message it may name. A `false` answer narrows nothing: a key of the catalog
+   * can still be missing from the active locale. A plain `string` narrows to every key of the
+   * translator, whose params are not checked (that would parse every message): narrow by a prefix,
+   * or scope the translator, to check them.
+   *
+   * Generic in the key it is given so a translator over a wider catalog stays assignable to one over
+   * a narrower catalog (an app's instance where a shared package's catalog type is expected): a plain
    * `key is Keys` predicate would be checked covariantly and refuse it.
    *
    * @example
    * ```ts
-   * const key = `reasons.${code}`;
+   * const key = `reasons.${code}` as const;
    * return t.has(key) ? t(key) : t("reasons.unknown");
    * ```
    */
-  has<TKey extends string>(key: TKey): key is TKey & HasKey<TCatalog>;
+  has(key: KeyPaths<TCatalog, TSyntaxId>): boolean;
+  /** A key that arrives at runtime: a `true` answer narrows it (see the first overload). */
+  has<TKey extends string>(key: TKey): key is TKey & HasKey<TCatalog, TSyntaxId>;
 }
 
-/** What `t.has` narrows a key to: the catalog's keys, or any string for an untyped catalog. */
-type HasKey<TCatalog> = unknown extends TCatalog ? string : LeafPaths<TCatalog> & string;
+/**
+ * What `t.has` narrows a key to: the keys `t()` takes ({@link KeyPaths}). An `unknown` catalog is
+ * the type every instance is assignable to (TypeScript erases an unconstrained catalog parameter
+ * to it, as in `createElement(IntlProvider, { intl })`): its `t()` takes no key and its `has`
+ * narrows to any string, so a typed instance's narrower answer still fits.
+ */
+type HasKey<TCatalog, TSyntaxId extends string> = unknown extends TCatalog
+  ? string
+  : KeyPaths<TCatalog, TSyntaxId>;
 
 /** A message of a {@link Messages} view: `m.greeting({ name })` formats `t("greeting", { name })`. */
 export type MessageFn<S extends string, TSyntaxId extends string = "simple", TRich = never> = <
