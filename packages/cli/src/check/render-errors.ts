@@ -5,7 +5,7 @@ import {
   type ErrorRegistry,
   type RegistryJson,
 } from "@typedintl/core/errors";
-import { i18nextSyntax } from "@typedintl/core/syntax/i18next";
+import { createI18nextSyntax } from "@typedintl/core/syntax/i18next";
 import { createICUSyntax } from "@typedintl/core/syntax/icu";
 import { isObj } from "@typedintl/shared";
 import type { LocaleCatalog } from "../catalog/catalog.js";
@@ -93,7 +93,7 @@ function isErrorRegistry(value: RegistryJson): value is RegistryJson & ErrorRegi
 
 function syntaxFor(kind: SyntaxKind): SyntaxAdapter {
   if (kind === "icu") return createICUSyntax();
-  return kind === "i18next" ? i18nextSyntax() : simpleSyntax;
+  return kind === "i18next" ? createI18nextSyntax() : simpleSyntax;
 }
 
 /**

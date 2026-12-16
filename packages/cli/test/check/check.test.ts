@@ -132,7 +132,7 @@ describe("checkProject (9-point stateless validator)", () => {
     ]);
   });
 
-  it("3b. reads tiError() and typedIntlError() codes as full keys, and leaves registry calls alone", async () => {
+  it("3b. reads tiError() codes as full keys, and leaves registry calls alone", async () => {
     const sources = createMemorySourceProvider({
       "locales/en.json": JSON.stringify({
         signup: { name: { required: "Enter a name" } },
@@ -141,7 +141,7 @@ describe("checkProject (9-point stateless validator)", () => {
       "src/schema.ts": `
         const CODE = "validation.tooShort";
         z.string().min(1, encodeError(tiError("signup.name.required")));
-        z.string().min(3, encodeError(typedIntlError(CODE)));
+        z.string().min(3, encodeError(tiError(CODE)));
         tiError("signup.name.missing");
         tiError(apiErrors, "auth.email_taken");
         tiError(code);

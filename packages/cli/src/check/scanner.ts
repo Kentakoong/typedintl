@@ -1248,7 +1248,7 @@ function reportOpaqueHook(state: ScanState, node: CallExpression): void {
 }
 
 /** Form error descriptors whose first argument, when a static string, is a full catalog key. */
-const ERROR_DESCRIPTORS: ReadonlySet<string> = new Set(["tiError", "typedIntlError"]);
+const ERROR_DESCRIPTORS: ReadonlySet<string> = new Set(["tiError"]);
 
 function recordErrorDescriptor(state: ScanState, node: CallExpression): void {
   const arg0 = node.arguments[0];
@@ -1272,7 +1272,7 @@ function recordKeyCall(state: ScanState, node: CallExpression): void {
       }
       return;
     }
-    // tiError("key") / typedIntlError("key"): a full key. A registry call (`tiError(registry,
+    // tiError("key"): a full key. A registry call (`tiError(registry,
     // code)`) or a code that is not static is no catalog key, so it is left alone.
     if (ERROR_DESCRIPTORS.has(callee.name)) {
       recordErrorDescriptor(state, node);
