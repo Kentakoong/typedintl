@@ -120,6 +120,25 @@ describe("checkWorkspace", () => {
     });
     await expect(checkWorkspace(sources, { packages: ["apps/a"] })).rejects.toThrow(/^apps\/a: /u);
   });
+  it("combines more diagnostics than a spread call takes as arguments", async () => {
+    const en: Record<string, string> = {};
+    for (let index = 0; index < 70_000; index++) en[`k${index}`] = "v";
+    const sources = createMemorySourceProvider({
+      "pnpm-workspace.yaml": "packages:\n  - apps/*\n",
+      "apps/a/package.json": "{}",
+      "apps/a/typedintl.config.json": JSON.stringify({
+        locales: ["en", "de", "fr"],
+        catalogs: "locales/{locale}.json",
+        rules: { "unused-key": "off", "no-files": "off" },
+      }),
+      "apps/a/locales/en.json": JSON.stringify(en),
+      "apps/a/locales/de.json": "{}",
+      "apps/a/locales/fr.json": "{}",
+    });
+    const result = await checkWorkspace(sources);
+    expect(result.diagnostics).toHaveLength(140_000);
+    expect(result.diagnostics[0]?.file).toMatch(/^apps\/a\/locales\//u);
+  });
 });
 
 describe("typedintl check --workspace", () => {

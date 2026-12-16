@@ -260,7 +260,10 @@ export async function checkWorkspace(
       const config = options.configure?.(loaded, dir) ?? loaded;
       const result = await checkProject(provider, config, { ...options, pool });
       /* oxlint-enable eslint/no-await-in-loop */
-      diagnostics.push(...rebase(dir, configFile, result.diagnostics));
+      // One push per diagnostic: spreading them as arguments overflows past ~125k.
+      for (const diagnostic of rebase(dir, configFile, result.diagnostics)) {
+        diagnostics.push(diagnostic);
+      }
       const { passed, errors, warnings, infos, stats } = result;
       packages.push({ dir, configFile, passed, errors, warnings, infos, stats });
     }
