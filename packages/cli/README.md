@@ -29,7 +29,7 @@ typedintl migrate --from <i18next|next-intl|json> (--out <dir> | --in-place | --
 typedintl export --format <json|po|xliff> --in <file> [--source <file>] [--locale <loc>] [--out <file>]
 typedintl import --format <json|po|xliff> --in <file> [--out <file>] [--flat] [--include-fuzzy] [--source-fallback]
 typedintl gen errors --lang <ts|json|go|py> --registry <file> [--out <file>] [--public] [--check]
-typedintl contract pull [--from <path|https URL|git+https URL>] [--from-format <auto|typedintl|mirai-v3>] [--gen <ts|json|go|py>:<file>]
+typedintl contract pull [--from <path|https URL|git+https URL>] [--from-format <auto|typedintl|mirai-v3>] [--gen <ts|json|go|py>:<file>] [--frozen] [--expect-sha256 <hex>]
 typedintl contract check [--against <path|URL>] [--from-format <auto|typedintl|mirai-v3>] [--format <pretty|json|github>] [--path-prefix <dir>]
 typedintl contract diff <old> <new> [--require-bump] [--format <pretty|json|github>]
 typedintl import-registry --from <mirai-v3|typedintl> <file> [--out <file>]
@@ -85,7 +85,7 @@ Every command exits `2` on a usage error (unknown command or flag, bad value, `m
 | `migrate`          | Converted (warnings too) | Never                                                                                                                 |
 | `export`, `import` | Written                  | Never                                                                                                                 |
 | `gen errors`       | Generated, or up to date | The registry fails validation; with `--check`, output missing or stale                                                |
-| `contract pull`    | Vendored                 | The registry fails validation (nothing is written)                                                                    |
+| `contract pull`    | Vendored                 | The registry fails validation, or its hash differs from `--frozen` / `--expect-sha256` (nothing is written)           |
 | `contract check`   | No drift                 | Any finding: lock hash mismatch, generated files missing or stale, or a difference from `--against`                   |
 | `contract diff`    | Compatible changes       | A forbidden change, or with `--require-bump` a version bump smaller than the changes                                  |
 | `import-registry`  | Written                  | The converted registry fails validation                                                                               |

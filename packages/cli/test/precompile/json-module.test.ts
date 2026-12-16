@@ -7,9 +7,9 @@ const quoted = (value: unknown): string => JSON.stringify(JSON.stringify(value))
 describe("defaultExportIsJson", () => {
   it("accepts Vite's JSON module forms", () => {
     const value: unknown = JSON.parse(json);
-    expect(defaultExportIsJson("de.json", `export default JSON.parse(${quoted(value)});`, json)).toBe(
-      true,
-    );
+    expect(
+      defaultExportIsJson("de.json", `export default JSON.parse(${quoted(value)});`, json),
+    ).toBe(true);
     const named = [
       `export const home = /*#__PURE__*/ JSON.parse(${quoted({ title: "Hi {name}" })});`,
       'export default { home, "a-b": [1, -2, true, null] };',

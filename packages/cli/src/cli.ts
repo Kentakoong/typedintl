@@ -30,7 +30,7 @@ Usage:
   typedintl export --format <json|po|xliff> --in <file> [--source <file>] [--locale <loc>] [--out <file>]
   typedintl import --format <json|po|xliff> --in <file> [--out <file>] [--flat] [--include-fuzzy] [--source-fallback]
   typedintl gen errors --lang <ts|json|go|py> --registry <file> [--out <file>] [--public] [--check]
-  typedintl contract pull [--from <path|https URL|git+https URL>] [--from-format <auto|typedintl|mirai-v3>] [--gen <ts|json|go|py>:<file>]
+  typedintl contract pull [--from <path|https URL|git+https URL>] [--from-format <auto|typedintl|mirai-v3>] [--gen <ts|json|go|py>:<file>] [--frozen] [--expect-sha256 <hex>]
   typedintl contract check [--against <path|URL>] [--from-format <auto|typedintl|mirai-v3>] [--format <pretty|json|github>] [--path-prefix <dir>]
   typedintl contract diff <old> <new> [--require-bump] [--format <pretty|json|github>]
   typedintl import-registry --from <mirai-v3|typedintl> <file> [--out <file>]
@@ -206,7 +206,8 @@ classify changes between versions.
     registry, validate it, write it to --out, generate --gen files from it and write the lock
     (with the hash of every generated file, Go runtime files included). --from defaults to the
     lock's source. A mirai registry.public.json is converted first (see --from-format); the lock
-    records "sourceFormat": "mirai-v3".
+    records "sourceFormat": "mirai-v3". In CI, --frozen (the lock's hash) or --expect-sha256 pins
+    the registry: one with another hash is refused and nothing is written.
 
   typedintl contract check [--out <file>] [--lock <file>] [--against <src>] [--format <f>]
     CI: exit 1 when --out does not match the lock hash, generated files are missing or stale, or
@@ -225,6 +226,8 @@ Options:
                             go:<file>[,package=<name>] (default package apierrors) or py:<file>
       --against <src>       Compare the vendored registry with this source (check; default: the
                             lock's source when it is a local path)
+      --frozen              Refuse a registry whose hash differs from the lock's sha256 (pull)
+      --expect-sha256 <hex> Refuse a registry whose hash is not <hex> (pull; the lock's sha256)
       --from-format <f>     Format of --from, --against and the diff inputs: auto | typedintl |
                             mirai-v3 (default: auto, which converts a mirai schema v3 registry,
                             detected by its numeric "version": 3, like import-registry does)
@@ -656,7 +659,8 @@ async function runMigrate(ctx: CommandContext): Promise<number> {
       `${values["dry-run"] ? "[dry-run] " : ""}${shown(file.sourcePath)} -> ${shown(file.targetPath)}`,
     );
   }
-  for (const warning of result.warnings) ctx.io.stderr(`${ERROR_PREFIX} warning: ${shown(warning)}`);
+  for (const warning of result.warnings)
+    ctx.io.stderr(`${ERROR_PREFIX} warning: ${shown(warning)}`);
   return 0;
 }
 
@@ -889,6 +893,8 @@ interface ContractValues {
   readonly gen?: string[] | undefined;
   readonly against?: string | undefined;
   readonly "require-bump": boolean;
+  readonly frozen: boolean;
+  readonly "expect-sha256"?: string | undefined;
   readonly format: "pretty" | "json" | "github";
   /** `--from-format`: format of `--from`, `--against` and the `diff` inputs. */
   readonly sourceFormat: "auto" | "typedintl" | "mirai-v3";
@@ -908,7 +914,11 @@ async function runContractPull(
 ): Promise<number> {
   const contract = await import("./contract/vendor.js");
   const gen = (values.gen ?? []).map((spec) => contract.parseGenTarget(spec));
-  const result = await contract.pullContract(sources, { ...values, gen });
+  const result = await contract.pullContract(sources, {
+    ...values,
+    gen,
+    expectSha256: values["expect-sha256"],
+  });
   if (result.lock === undefined) {
     ctx.io.stderr(
       result.issues
@@ -963,6 +973,8 @@ async function runContract(ctx: CommandContext): Promise<number> {
         format: { type: "string", short: "f", default: "pretty" },
         "from-format": { type: "string", default: "auto" },
         "path-prefix": { type: "string" },
+        frozen: { type: "boolean", default: false },
+        "expect-sha256": { type: "string" },
         cwd: { type: "string" },
       },
       allowPositionals: true,
@@ -1029,7 +1041,8 @@ async function runImportRegistry(ctx: CommandContext): Promise<number> {
     name: values.name,
     version: values["contract-version"],
   });
-  for (const warning of result.warnings) ctx.io.stderr(`${ERROR_PREFIX} warning: ${shown(warning)}`);
+  for (const warning of result.warnings)
+    ctx.io.stderr(`${ERROR_PREFIX} warning: ${shown(warning)}`);
   if (result.issues.length > 0) {
     ctx.io.stderr(
       result.issues

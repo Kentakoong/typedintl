@@ -41,7 +41,11 @@ function jsonParseArgument(node: Expression, scope: Scope): string | undefined {
     : undefined;
 }
 
-function evalObject(node: Extract<Expression, { type: "ObjectExpression" }>, scope: Scope, depth: number) {
+function evalObject(
+  node: Extract<Expression, { type: "ObjectExpression" }>,
+  scope: Scope,
+  depth: number,
+) {
   const out: Record<string, Value> = {};
   for (const prop of node.properties) {
     if (prop.type !== "Property" || prop.kind !== "init" || prop.method || prop.computed) {
@@ -105,7 +109,9 @@ function evaluate(expr: Expression, scope: Scope, depth: number): Value | typeof
 }
 
 /** Top-level `const` initializers, or `undefined` when the module runs anything else. */
-function moduleConsts(program: Program): { consts: Map<string, Expression>; root?: Expression } | undefined {
+function moduleConsts(
+  program: Program,
+): { consts: Map<string, Expression>; root?: Expression } | undefined {
   const consts = new Map<string, Expression>();
   let root: Expression | undefined;
   const addDeclaration = (stmt: Statement): boolean => {

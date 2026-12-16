@@ -197,6 +197,39 @@ describe("typedintl contract pull", () => {
     expect(JSON.parse(await read(sources, "c/r.lock.json"))).toMatchObject({ version: "1.1.0" });
   });
 
+  it("--frozen and --expect-sha256 refuse a registry with another hash, writing nothing", async () => {
+    const { sources, run, stderr } = memory();
+    expect(await run("contract", "pull", "--from", "upstream/errors.registry.json")).toBe(0);
+    const pinned = registryHash(REGISTRY);
+    expect(await run("contract", "pull", "--frozen")).toBe(0);
+    expect(await run("contract", "pull", "--expect-sha256", `sha256:${pinned}`)).toBe(0);
+
+    const changed = { ...REGISTRY, version: "1.1.0" };
+    await sources.writeFile("upstream/errors.registry.json", JSON.stringify(changed));
+    expect(await run("contract", "pull", "--frozen")).toBe(1);
+    expect(stderr.join("\n")).toContain(`pins ${pinned} (--frozen)`);
+    expect(await run("contract", "pull", "--expect-sha256", pinned)).toBe(1);
+    expect(stderr.join("\n")).toContain(`not the expected ${pinned} (--expect-sha256)`);
+    expect(await read(sources, "errors.registry.json")).toBe(TEXT);
+    expect(JSON.parse(await read(sources, "errors.registry.lock.json"))).toMatchObject({
+      version: "1.0.0",
+      sha256: pinned,
+    });
+
+    expect(await run("contract", "pull", "--expect-sha256", registryHash(changed))).toBe(0);
+    expect(JSON.parse(await read(sources, "errors.registry.lock.json"))).toMatchObject({
+      version: "1.1.0",
+    });
+  });
+
+  it("--frozen needs a lock", async () => {
+    const { run, stderr } = memory();
+    expect(
+      await run("contract", "pull", "--from", "upstream/errors.registry.json", "--frozen"),
+    ).toBe(2);
+    expect(stderr.join("\n")).toContain("--frozen needs errors.registry.lock.json");
+  });
+
   it("writes nothing for an invalid registry", async () => {
     const { sources, run, stderr } = memory({
       "bad.json": JSON.stringify({ ...REGISTRY, codes: { "nope.x": { status: 400 } } }),

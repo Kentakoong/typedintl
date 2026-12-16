@@ -179,7 +179,10 @@ describe("typedintl check --workspace", () => {
     expect(allowed.stderr).toEqual([]);
 
     const strict = captureIo(
-      createMemorySourceProvider({ ...files, ...catalogOnly("packages/more", { "unused-key": "off" }) }),
+      createMemorySourceProvider({
+        ...files,
+        ...catalogOnly("packages/more", { "unused-key": "off" }),
+      }),
     );
     expect(await runCli(["check", "-w"], strict.io)).toBe(1);
     expect(strict.stderr.join("\n")).toContain(

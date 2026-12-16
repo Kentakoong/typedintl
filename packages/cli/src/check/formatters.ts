@@ -1,5 +1,6 @@
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { escapeControls } from "../terminal-text.js";
 import type {
   CheckResult,
   CheckRuleId,
@@ -8,7 +9,6 @@ import type {
   DiagnosticFormatter,
   FormatOptions,
 } from "../types.js";
-import { escapeControls } from "../terminal-text.js";
 import { TYPEDINTL_CLI_VERSION } from "../version.js";
 
 /**
@@ -25,9 +25,7 @@ export function escapeGithubProp(val: string): string {
  * no terminal sequences.
  */
 export function escapeGithubMessage(val: string): string {
-  return escapeControls(
-    val.replaceAll("%", "%25").replaceAll("\r", "%0D").replaceAll("\n", "%0A"),
-  );
+  return escapeControls(val.replaceAll("%", "%25").replaceAll("\r", "%0D").replaceAll("\n", "%0A"));
 }
 
 const BACKSLASH_RE = /\\/gu;

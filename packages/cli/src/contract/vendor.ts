@@ -193,6 +193,16 @@ export interface PullOptions extends RegistrySourceOptions {
   readonly lock?: string | undefined;
   /** Files to generate from the vendored registry. */
   readonly gen?: readonly GenTarget[] | undefined;
+  /**
+   * Refuse a registry whose hash differs from the one the lock pins (`--frozen`, for CI): nothing
+   * is written. Needs the lock.
+   */
+  readonly frozen?: boolean | undefined;
+  /**
+   * Refuse a registry whose {@link registryHash} is not this hex digest (`--expect-sha256`; a
+   * `sha256:` prefix is allowed): nothing is written.
+   */
+  readonly expectSha256?: string | undefined;
 }
 
 /** Result of {@link pullContract}. */
@@ -208,15 +218,43 @@ export interface PullResult {
 }
 
 async function resolveFrom(
-  sources: SourceProvider,
   options: PullOptions,
+  lock: ContractLock | undefined,
   lockFile: string,
 ): Promise<string> {
   if (options.from !== undefined && options.from.length > 0) return options.from;
-  const text = await readOptional(sources, lockFile, "Lock");
-  if (text === undefined)
+  if (lock === undefined)
     throw new Error(`Pass --from <path|https URL|git+https URL> (no ${lockFile} to read it from).`);
-  return parseLock(text, lockFile).source;
+  return lock.source;
+}
+
+const SHA256_PREFIX_RE = /^sha256:/iu;
+
+/** Why the pulled registry is refused under `frozen` / `expectSha256`, if it is. */
+function pinIssues(
+  hash: string,
+  options: PullOptions,
+  pinned: {
+    readonly lock: ContractLock | undefined;
+    readonly lockFile: string;
+    readonly spec: string;
+  },
+): RegistryIssue[] {
+  const issues: RegistryIssue[] = [];
+  const expected = options.expectSha256?.replace(SHA256_PREFIX_RE, "").toLowerCase();
+  if (expected !== undefined && expected !== hash) {
+    issues.push({
+      path: "sha256",
+      message: `${pinned.spec} has sha256 ${hash}, not the expected ${expected} (--expect-sha256). Nothing was written.`,
+    });
+  }
+  if (options.frozen === true && pinned.lock !== undefined && pinned.lock.sha256 !== hash) {
+    issues.push({
+      path: "sha256",
+      message: `${pinned.spec} has sha256 ${hash}, but ${pinned.lockFile} pins ${pinned.lock.sha256} (--frozen). Nothing was written; pull without --frozen to update the lock.`,
+    });
+  }
+  return issues;
 }
 
 /**
@@ -234,14 +272,22 @@ export async function pullContract(
 ): Promise<PullResult> {
   const out = options.out ?? DEFAULT_REGISTRY_FILE;
   const lockFile = options.lock ?? DEFAULT_LOCK_FILE;
+  const lockText = await readOptional(sources, lockFile, "Lock");
+  const previous = lockText === undefined ? undefined : parseLock(lockText, lockFile);
+  if (options.frozen === true && previous === undefined) {
+    throw new Error(`--frozen needs ${lockFile}: it pins the registry hash to accept.`);
+  }
   const loaded = await loadRegistrySource(
     sources,
-    await resolveFrom(sources, options, lockFile),
+    await resolveFrom(options, previous, lockFile),
     options,
   );
   const json = toRegistryJson(loaded.raw);
   const issues = validateRegistry(json);
   if (issues.length > 0) return { issues, lock: undefined, codes: 0, written: [] };
+  const hash = registryHash(loaded.raw);
+  const refused = pinIssues(hash, options, { lock: previous, lockFile, spec: loaded.spec });
+  if (refused.length > 0) return { issues: refused, lock: undefined, codes: 0, written: [] };
   // Generate everything in memory first, then refuse before writing anything when any output
   // (registry, lock, generated and runtime files) is a symlink or resolves outside the workspace.
   const outputs = new Map<string, string>();
@@ -270,7 +316,7 @@ export async function pullContract(
     ...(loaded.format === "mirai-v3" ? { sourceFormat: loaded.format } : {}),
     name: typeof json["name"] === "string" ? json["name"] : "",
     version: typeof json["version"] === "string" ? json["version"] : "",
-    sha256: registryHash(loaded.raw),
+    sha256: hash,
     targets,
     generated: Object.fromEntries(
       // Code-unit order (the keys are unique), never localeCompare: the lock must not depend on

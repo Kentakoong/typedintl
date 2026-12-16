@@ -170,7 +170,9 @@ describe("inside a workspace, the boundary is the workspace root", () => {
         "apps/web",
       ]);
       expect(
-        await findWorkspacePackages(createDiskSourceProvider(workspace, { allowOutsideRoot: true })),
+        await findWorkspacePackages(
+          createDiskSourceProvider(workspace, { allowOutsideRoot: true }),
+        ),
       ).toEqual(["../outside/pkg", "apps/web"]);
     },
   );

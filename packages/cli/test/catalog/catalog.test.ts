@@ -183,7 +183,8 @@ describe("catalog module constants", () => {
 
   it("refuses constants that expand exponentially, naming where", async () => {
     let src = 'const a0 = ["x", "y"];\n';
-    for (let level = 1; level <= 22; level++) src += `const a${level} = [a${level - 1}, a${level - 1}];\n`;
+    for (let level = 1; level <= 22; level++)
+      src += `const a${level} = [a${level - 1}, a${level - 1}];\n`;
     src += "export default { k: a22 };\n";
     const started = performance.now();
     const { catalogs, errors } = await loadCatalogs(

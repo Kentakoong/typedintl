@@ -368,7 +368,9 @@ describe("runCli UX", () => {
 
     const off = makeIo({
       ...files,
-      "typedintl.config.json": JSON.stringify({ rules: { "no-files": "off", "unused-key": "off" } }),
+      "typedintl.config.json": JSON.stringify({
+        rules: { "no-files": "off", "unused-key": "off" },
+      }),
     });
     expect(await runCli(["check"], off.io)).toBe(0);
     expect(off.stderr).toEqual([]);
