@@ -1,4 +1,4 @@
-import { isArr, isObj, parseFieldPath, str } from "@typedintl/shared";
+import { isArr, isObj, isSafeKey, parseFieldPath, str } from "@typedintl/shared";
 import type { ErrorWireAdapter, NormalizedFieldError } from "../types.js";
 
 /** Issue properties handled explicitly; the rest become message params. */
@@ -11,7 +11,10 @@ function parseIssues(issues: readonly unknown[]): NormalizedFieldError[] {
     if (!isObj(item)) continue;
     const params: Record<string, unknown> = {};
     for (const key of Object.keys(item)) {
-      if (!ISSUE_META_SKIP.has(key) && item[key] !== undefined) params[key] = item[key];
+      // An own `__proto__` key of parsed JSON is skipped: assigning it would set the prototype.
+      if (isSafeKey(key) && !ISSUE_META_SKIP.has(key) && item[key] !== undefined) {
+        params[key] = item[key];
+      }
     }
     const code = str(item["code"]) ?? str(item["type"]);
     out.push({

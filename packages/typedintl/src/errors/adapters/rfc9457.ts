@@ -1,6 +1,6 @@
-import { isObj, own, parseFieldPath, str } from "@typedintl/shared";
+import { isObj, isSafeKey, own, parseFieldPath, str } from "@typedintl/shared";
 import type { ErrorWireAdapter, NormalizedFieldError } from "../types.js";
-import { normalizeFields } from "../utils.js";
+import { copyParams, normalizeFields, retrySeconds, wireId } from "../utils.js";
 
 /** Options for {@link createRfc9457Adapter}. */
 export interface Rfc9457AdapterOptions {
@@ -93,15 +93,10 @@ function looksLikeProblem(raw: Record<string, unknown>, rawType: string | undefi
 function collectExtensionParams(raw: Record<string, unknown>): Record<string, unknown> {
   const extensionParams: Record<string, unknown> = {};
   for (const key of Object.keys(raw)) {
-    if (!RESERVED.has(key)) extensionParams[key] = raw[key];
+    // An own `__proto__` key of parsed JSON is skipped: assigning it would set the prototype.
+    if (isSafeKey(key) && !RESERVED.has(key)) extensionParams[key] = raw[key];
   }
-  if (isObj(raw["params"])) Object.assign(extensionParams, raw["params"]);
-  return extensionParams;
-}
-
-/** A non-negative finite `retryAfter` in seconds, else `undefined`. */
-function readRetryAfter(raw: unknown): number | undefined {
-  return typeof raw === "number" && Number.isFinite(raw) && raw >= 0 ? raw : undefined;
+  return Object.assign(extensionParams, copyParams(raw["params"]));
 }
 
 /**
@@ -139,10 +134,10 @@ export function createRfc9457Adapter(options: Rfc9457AdapterOptions = {}): Error
         params: Object.keys(extensionParams).length > 0 ? extensionParams : undefined,
         fields,
         serverMessage: str(raw["detail"]) ?? str(raw["title"]),
-        requestId: str(raw["requestId"]) ?? str(raw["instance"]),
-        supportId: str(raw["supportId"]),
+        requestId: wireId(raw["requestId"]) ?? wireId(raw["instance"]),
+        supportId: wireId(raw["supportId"]),
         retryable: typeof raw["retryable"] === "boolean" ? raw["retryable"] : undefined,
-        retryAfterSeconds: readRetryAfter(raw["retryAfter"]),
+        retryAfterSeconds: retrySeconds(raw["retryAfter"]),
         instance: str(raw["instance"]),
         detail: str(raw["detail"]),
       };

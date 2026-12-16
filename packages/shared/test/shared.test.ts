@@ -114,4 +114,43 @@ describe("@typedintl/shared", () => {
       "users.0.mail",
     );
   });
+
+  it("parses a run of unclosed brackets in linear time", () => {
+    // The old bracket pattern scanned to the end of the string from every unclosed `[`:
+    // 100k of them took seconds.
+    const huge = "[".repeat(200_000);
+    let start = performance.now();
+    expect(parseFieldPath(huge)).toEqual([]);
+    expect(performance.now() - start).toBeLessThan(500);
+
+    // Within the length cap the pattern itself must stay linear.
+    const capped = `a${"[".repeat(1000)}`;
+    start = performance.now();
+    expect(parseFieldPath(capped)).toEqual(["a"]);
+    expect(performance.now() - start).toBeLessThan(250);
+  });
+
+  it("rejects paths over 1024 characters or 64 segments", () => {
+    expect(parseFieldPath("a".repeat(1024))).toEqual(["a".repeat(1024)]);
+    expect(parseFieldPath("a".repeat(1025))).toEqual([]);
+    const segments = Array.from({ length: 64 }, (_, i) => `k${i}`);
+    expect(parseFieldPath(segments.join("."))).toEqual(segments);
+    expect(parseFieldPath([...segments, "x"].join("."))).toEqual([]);
+    expect(parseFieldPath(segments)).toEqual(segments);
+    expect(parseFieldPath([...segments, "x"])).toEqual([]);
+  });
+
+  it("rejects a quoted or dotted unsafe segment instead of keeping it", () => {
+    expect(parseFieldPath('a["__proto__"]')).toEqual([]);
+    expect(parseFieldPath("a['constructor']")).toEqual([]);
+    expect(parseFieldPath('["__proto__.polluted"]')).toEqual([]);
+    expect(parseFieldPath('["constructor.prototype.x"]')).toEqual([]);
+    expect(parseFieldPath([{ key: "__proto__.polluted" }])).toEqual([]);
+    expect(parseFieldPath(["a", "b[c]"])).toEqual([]);
+    expect(parseFieldPath(['"quoted']).length).toBe(0);
+    expect(remapPath('items["__proto__"].x', "dot")).toBe("");
+    // Quotes around a safe bracket segment are removed.
+    expect(parseFieldPath('items["email"]')).toEqual(["items", "email"]);
+    expect(parseFieldPath("items['0'].email")).toEqual(["items", 0, "email"]);
+  });
 });
