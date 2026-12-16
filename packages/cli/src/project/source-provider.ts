@@ -1,3 +1,4 @@
+import { realpathSync } from "node:fs";
 import { readdir, readFile, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 import type { SourceProvider } from "../types.js";
@@ -488,4 +489,42 @@ export function createDiskSourceProvider(
       clear();
     },
   };
+}
+
+/** Real paths of directories, for {@link realDirOf}; cleared when it reaches the bound. */
+const realDirs = new Map<string, string>();
+const MAX_REAL_DIRS = 10_000;
+
+/**
+ * Real path of the directory `dir` (symlinks resolved, as bundlers report module ids), cached: the
+ * build transforms ask for module ids outside the root on every call. A directory that does not
+ * exist keeps its missing part under the real path of its nearest existing ancestor.
+ *
+ * @param dir - Absolute directory path.
+ * @returns Its real path, or `dir`.
+ */
+export function realDirOf(dir: string): string {
+  let real = realDirs.get(dir);
+  if (real === undefined) {
+    try {
+      real = realpathSync.native(dir);
+    } catch {
+      // Not there (yet): resolve the nearest directory that is, and keep the rest.
+      const parent = path.dirname(dir);
+      real = parent === dir ? dir : path.join(realDirOf(parent), path.basename(dir));
+    }
+    if (realDirs.size >= MAX_REAL_DIRS) realDirs.clear();
+    realDirs.set(dir, real);
+  }
+  return real;
+}
+
+/**
+ * `file` with the symlinks of its directory resolved ({@link realDirOf}); the file name is kept.
+ *
+ * @param file - Absolute file path.
+ * @returns The path under the real directory.
+ */
+export function realPathOf(file: string): string {
+  return path.join(realDirOf(path.dirname(file)), path.basename(file));
 }

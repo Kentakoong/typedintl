@@ -1,6 +1,6 @@
 import path from "node:path";
 import { MagicString } from "magic-string";
-import { compileGlobs, matchesAnyGlob } from "../project/source-provider.js";
+import { compileGlobs, matchesAnyGlob, realDirOf, realPathOf } from "../project/source-provider.js";
 import { cleanModuleId, type TransformCatalogResult } from "./transform.js";
 
 /** The aliased specifier as a string literal (an import, `export from`, `import()` or `require`). */
@@ -45,7 +45,16 @@ export function isExcludedImporter(id: string, root: string, globs: readonly str
     matchers = compileGlobs(globs);
     compiled.set(globs, matchers);
   }
-  const rel = path.relative(root, cleanModuleId(id)).replaceAll("\\", "/");
+  const file = cleanModuleId(id);
+  // A root or importer under a symlink (macOS's /var is /private/var) is compared by real path too.
+  return (
+    matchesRelative(root, file, matchers) ||
+    matchesRelative(realDirOf(root), realPathOf(file), matchers)
+  );
+}
+
+function matchesRelative(root: string, file: string, matchers: readonly RegExp[]): boolean {
+  const rel = path.relative(root, file).replaceAll("\\", "/");
   return !path.isAbsolute(rel) && matchesAnyGlob(rel, matchers);
 }
 

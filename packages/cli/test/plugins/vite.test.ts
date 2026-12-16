@@ -7,6 +7,7 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -296,7 +297,7 @@ describe.skipIf(!existsSync(typedintlDist))("typedintl() hook filters", () => {
 
 /** A project whose `catalogs` globs are written with a leading `/` and `./`. */
 function slashProject(): string {
-  const dir = realpathSync(mkdtempSync(path.join(tmpdir(), "typedintl-vite-filter-")));
+  const dir = mkdtempSync(path.join(tmpdir(), "typedintl-vite-filter-"));
   outDirs.push(dir);
   mkdirSync(path.join(dir, "locales"));
   mkdirSync(path.join(dir, "src/i18n"), { recursive: true });
@@ -320,6 +321,20 @@ describe("typedintl() hook filters: glob forms", () => {
     expect(filterMatches(main, path.join(dir, "src/i18n/en.ts"))).toBe(true);
     expect(filterMatches(json, "/locales/en.json")).toBe(false);
     expect(filterMatches(main, path.join(dir, "src/entry.ts"))).toBe(false);
+  });
+
+  it("match ids under the real and the symlinked root (`resolve.preserveSymlinks`)", async () => {
+    const real = slashProject();
+    const link = `${real}-link`;
+    symlinkSync(real, link);
+    outDirs.push(link);
+    const [main, json] = typedintl({ precompile: false });
+    await callHook(main, "config", { root: link });
+    for (const dir of [link, realpathSync.native(link)]) {
+      expect(filterMatches(json, path.join(dir, "locales/en.json"))).toBe(true);
+      expect(filterMatches(main, path.join(dir, "src/i18n/en.ts"))).toBe(true);
+      expect(filterMatches(main, path.join(dir, "src/entry.ts"))).toBe(false);
+    }
   });
 
   it("ignore case on Windows, where `C:\\` and `c:\\` name the same directory", async () => {

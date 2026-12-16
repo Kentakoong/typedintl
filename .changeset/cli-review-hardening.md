@@ -40,3 +40,8 @@ empty key, and XLIFF import refuses files in several languages (`importCatalog` 
 `skipped.inline`); `migrate` keeps a lone `_other` key, writes `zero` instead of `=0` for locales
 with a CLDR `zero` category, and appends `_` to reserved-word bindings; generated Go and Python
 code refuses undeclared enum values.
+
+The build plugins resolve the project root to its real path and compare module ids, importers
+and watched files by real path too. A project under a symlinked directory (macOS's `/var` is
+`/private/var`) precompiles `../` catalogs as its real path does, and Vite's hook filters match ids
+under both paths (`resolve.preserveSymlinks`).

@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -384,8 +384,8 @@ const setUp = (name: string, version: string): string => {
     `${name}/app/typedintl.config.json`,
     JSON.stringify({ syntax: "icu", catalogs: ["../shared/locales/*.json"] }),
   );
-  // The real path: the workspace root is compared as one (macOS's tmpdir is behind a symlink).
-  return path.join(realpathSync(tmp), name, "app");
+  // The logical path: macOS's tmpdir is behind a symlink, which the setup resolves.
+  return path.join(tmp, name, "app");
 };
 
 describe("withTypedintl: catalogs above the project, inside the workspace", () => {

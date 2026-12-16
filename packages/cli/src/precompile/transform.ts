@@ -9,7 +9,7 @@ import {
   type ModuleCatalogExtraction,
 } from "../catalog/catalog.js";
 import type { CliConfig } from "../project/config.js";
-import { compileGlobs, matchesAnyGlob } from "../project/source-provider.js";
+import { compileGlobs, matchesAnyGlob, realDirOf, realPathOf } from "../project/source-provider.js";
 import {
   bundledCompiler,
   NEEDS_PARSE_RE,
@@ -260,7 +260,11 @@ type CatalogKind = "catalog" | "barrel";
 /** A barrel (`index.ts`) matching the `catalogs` globs is excluded from them but still precompiled. */
 function catalogKind(file: string, scope: CatalogScopeOptions): CatalogKind | undefined {
   const root = scope.root ?? process.cwd();
-  const rel = relativeTo(root, file, scope.workspaceRoot ?? root);
+  const workspaceRoot = scope.workspaceRoot ?? root;
+  // A root or id under a symlink (macOS's /var is /private/var) is compared by real path too.
+  const rel =
+    relativeTo(root, file, workspaceRoot) ??
+    relativeTo(realDirOf(root), realPathOf(file), realDirOf(workspaceRoot));
   if (rel === undefined || NODE_MODULES_SEGMENT_RE.test(rel)) return undefined;
   const { include, exclude } = matcherFor(scope.config);
   if (!matchesAnyGlob(rel, include)) return undefined;

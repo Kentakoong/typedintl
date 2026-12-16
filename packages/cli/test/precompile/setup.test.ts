@@ -13,11 +13,13 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { ICU_COMPILED_VERSION } from "@typedintl/core/syntax/icu/runtime";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { isExcludedImporter } from "../../src/precompile/redirect.js";
 import {
   isUncoveredCatalog,
   loadBuildSetup,
   resolveConfigFile,
 } from "../../src/precompile/setup.js";
+import { isCatalogModule } from "../../src/precompile/transform.js";
 
 const fixture = fileURLToPath(new URL("../fixtures/vite-app/", import.meta.url));
 const cliDist = fileURLToPath(new URL("../../dist/index.js", import.meta.url));
@@ -35,8 +37,8 @@ const icuConfig = (catalogs: readonly string[]): string =>
   `${JSON.stringify({ locales: ["en"], syntax: "icu", catalogs })}\n`;
 
 beforeAll(() => {
-  // .native expands Windows 8.3 short names (RUNNER~1), as the setup's own realpath does.
-  tmp = realpathSync.native(mkdtempSync(path.join(tmpdir(), "typedintl-setup-")));
+  // The logical path (macOS's tmpdir is behind a symlink; Windows' may be an 8.3 short name).
+  tmp = mkdtempSync(path.join(tmpdir(), "typedintl-setup-"));
   mkdirSync(path.join(tmp, "ws/.git"), { recursive: true }); // the workspace root marker
 });
 afterAll(() => {
@@ -68,9 +70,74 @@ describe("loadBuildSetup", () => {
     write("ws/shared/en.ts", 'export const a = { hi: "Hi {name}" };\n');
     write("ws/web/typedintl.config.json", icuConfig(["../shared/*.ts"]));
     const setup = await loadBuildSetup({}, path.join(tmp, "ws/web"));
-    expect(setup.workspaceRoot).toBe(path.join(tmp, "ws"));
+    expect(setup.workspaceRoot).toBe(realpathSync.native(path.join(tmp, "ws")));
     expect(setup.precompile).toBe(true);
     expect(setup.warnings).toEqual([]);
+  });
+
+  it("a root under a symlinked directory behaves like its real path", async () => {
+    write("real-ws/.git/HEAD", "ref: refs/heads/main\n");
+    write("real-ws/shared/en.ts", 'export const a = { hi: "Hi {name}" };\n');
+    write("real-ws/web/typedintl.config.json", icuConfig(["../shared/*.ts", "locales/*.ts"]));
+    write("real-ws/web/locales/fr.ts", 'export const a = { hi: "Salut {name}" };\n');
+    symlinkSync(path.join(tmp, "real-ws"), path.join(tmp, "link-ws"));
+    const logical = path.join(tmp, "link-ws/web");
+    const setup = await loadBuildSetup({ exclude: ["src/admin/**"] }, logical);
+    const real = realpathSync.native(logical);
+    expect(setup.root).toBe(real);
+    expect(setup.workspaceRoot).toBe(path.dirname(real));
+    expect(setup.precompile).toBe(true);
+    expect(setup.warnings).toEqual([]);
+    expect(setup.catalogFiles).toEqual([
+      path.join(real, "../shared/en.ts"),
+      path.join(real, "locales/fr.ts"),
+    ]);
+    // Module ids under either path are catalogs; other files are not.
+    for (const dir of [logical, real]) {
+      expect(
+        isCatalogModule(
+          path.join(dir, "locales/fr.ts"),
+          setup.config,
+          setup.root,
+          setup.workspaceRoot,
+        ),
+      ).toBe(true);
+      expect(
+        isCatalogModule(
+          path.join(dir, "../shared/en.ts"),
+          setup.config,
+          setup.root,
+          setup.workspaceRoot,
+        ),
+      ).toBe(true);
+      expect(
+        isCatalogModule(
+          path.join(dir, "src/app.ts"),
+          setup.config,
+          setup.root,
+          setup.workspaceRoot,
+        ),
+      ).toBe(false);
+      expect(
+        isExcludedImporter(path.join(dir, "src/admin/page.ts"), setup.root, setup.exclude),
+      ).toBe(true);
+      expect(isExcludedImporter(path.join(dir, "src/page.ts"), setup.root, setup.exclude)).toBe(
+        false,
+      );
+      expect(isUncoveredCatalog(path.join(dir, "locales/de.ts"), setup)).toBe(false);
+    }
+    // A logical root given to the helpers compares by real path too.
+    expect(
+      isCatalogModule(
+        path.join(real, "locales/fr.ts"),
+        setup.config,
+        logical,
+        path.dirname(logical),
+      ),
+    ).toBe(true);
+    expect(isExcludedImporter(path.join(real, "src/admin/page.ts"), logical, setup.exclude)).toBe(
+      true,
+    );
   });
 
   it("fails clearly when the app's typedintl cannot read precompiled messages", async () => {
