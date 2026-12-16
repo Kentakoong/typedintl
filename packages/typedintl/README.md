@@ -114,11 +114,11 @@ Sizes are minified plus gzip, measured by `pnpm check:sizes` on the built output
 | `@typedintl/core/syntax/icu/build`         | `packCompiled` and `ICU_PACKED_VERSION` for build tools (build time only)                                                                                                                           | –                            |
 | `@typedintl/core/syntax/i18next`           | `i18nextSyntax`                                                                                                                                                                                     | 1.1 KB                       |
 | `@typedintl/core/providers/react`          | `createReactIntl`, `createReactI18n`, `IntlProvider`, `useTranslations`, `useLocale`, `T`, `useNow`; `defineI18n` (6.6 KB)                                                                          | 1.3 KB                       |
-| `@typedintl/core/providers/next`           | `createNextIntl`, localized `Link` and navigation (server and client entries)                                                                                                                       | 9.2 KB client, 9.5 KB server |
+| `@typedintl/core/providers/next`           | `createNextIntl`, localized `Link` and navigation (server and client entries)                                                                                                                       | 9.2 KB client, 9.6 KB server |
 | `@typedintl/core/providers/tanstack-start` | `localeMiddleware` and `localeFunctionMiddleware` for TanStack Start requests and server functions; `setupNamespaceHydration` for split namespaces                                                  | 4.5 KB                       |
 | `@typedintl/core/split`                    | `splitNamespaces`, `splitCatalog`, `createNamespaceSet`, `hydrateNamespaces`: load only the namespaces a page renders, with SSR hydration                                                           | 9.8 KB with `defineI18n`     |
 | `@typedintl/core/next`                     | `createProxy`: locale detection and redirects for a Next.js `proxy.ts` (or `middleware.ts`)                                                                                                         | 3.3 KB                       |
-| `@typedintl/core/errors`                   | Error contract: `defineErrors` (1.3 KB), `createProblems` (5.4 KB with the contract), `createErrorClient` (6.2 KB); `createErrorResolver` with one wire adapter (2.6 KB)                            | 1.3 to 6.2 KB                |
+| `@typedintl/core/errors`                   | Error contract: `defineErrors` (1.3 KB), `createProblems` (5.5 KB with the contract), `createErrorClient` (6.2 KB); `createErrorResolver` with one wire adapter (2.6 KB)                            | 1.3 to 6.2 KB                |
 | `@typedintl/core/forms`                    | Error maps and helpers for Zod, Valibot, TanStack Form, React Hook Form, Conform (core helpers)                                                                                                     | 2.0 KB                       |
 | `@typedintl/core/testing`                  | `createTranslationMock` / `createTypedTranslationMock` for component tests: echoes keys or fixture messages, renders tags, answers every translator member                                          | 1.8 KB                       |
 | `@typedintl/core/schema/*`                 | JSON Schema for error registry files (`errors-registry-1.json`), for editors                                                                                                                        | –                            |
@@ -126,6 +126,12 @@ Sizes are minified plus gzip, measured by `pnpm check:sizes` on the built output
 <!-- sizes:end -->
 
 `@typedintl/core/providers/next` resolves to a server build under the `react-server` export condition and to a client build everywhere else. Both return the same shape, so one shared `i18n.ts` works in both module graphs.
+
+## Security
+
+- **Params are inserted verbatim.** `t("greeting", { name })` does not escape `name`. React escapes text it renders, but when you build HTML yourself (a string for `innerHTML`, an email template, server-rendered markup outside React), escape the params, or the result, for HTML.
+- **Don't call `setLocale` per request on a server.** An intl instance is shared by every request in the process, so `setLocale` in one request changes the locale of the others. Use `i18n.forLocale(locale)` (immutable, cached views), an instance per request, or `<IntlProvider locale>`.
+- **Never pass request input as a namespace to a custom `load`.** Namespaces name modules or files your loader imports or fetches; take them from your code, not from a URL, header or body.
 
 ## Documentation
 

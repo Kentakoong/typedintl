@@ -97,6 +97,10 @@ const RAW_PATHS = [
   "/de//evil.com",
   "/%E0%A4/%ZZ",
   "/\uD800",
+  '/a?q="><img src=x onerror=alert(1)>',
+  '#"><svg onload=alert(1)>',
+  "/a?x=\u0000y '`{}#ü",
+  "/a?\uD800",
 ];
 const PREFIXES = ["/", "/", "/", "", "//", "\\", " /"];
 const SUFFIXES = ["", "", "", "/", " /", "//", " "];
@@ -155,7 +159,7 @@ function requestPath(random: Random, locales: readonly string[], templates: stri
   const base = random() < 0.3 ? pick(random, templates) : fill(random, pick(random, templates));
   const locale = pick(random, locales);
   const prefix = pick(random, [`/${locale}`, `/${locale}`, `/${locale.toUpperCase()}`, "", "", ""]);
-  const suffix = pick(random, ["", "", "?q=1", "#h", "?a#b"]);
+  const suffix = pick(random, ["", "", "?q=1", "#h", "?a#b", '?q="<x>', "#'ü\t"]);
   return `${prefix}${base.startsWith("/") ? "" : "/"}${base}${suffix}`;
 }
 

@@ -158,8 +158,10 @@ describe("strict preset", () => {
     });
   });
 
-  it("hardcodedSeverity off also silences zod messages", async () => {
-    const result = await checkProject(project({}), { hardcodedSeverity: "off" });
+  it("rules turn hardcoded-text and hardcoded-zod-message off", async () => {
+    const result = await checkProject(project({}), {
+      rules: { "hardcoded-text": "off", "hardcoded-zod-message": "off" },
+    });
     expect(Object.keys(severities(result.diagnostics)).toSorted()).toEqual([
       "dynamic-key",
       "translator-escape",

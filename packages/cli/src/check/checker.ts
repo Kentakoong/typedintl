@@ -722,8 +722,47 @@ function checkCallParams(
   }
 }
 
-function parityDiffs(expected: ParsedMessageMeta, actual: ParsedMessageMeta): string[] {
+/** The value type an ICU argument kind needs; `{x}` takes anything. */
+const ARG_VALUE_TYPE: Readonly<Record<IcuArgUsage["kind"], string | undefined>> = {
+  plain: undefined,
+  number: "number",
+  plural: "number",
+  selectordinal: "number",
+  date: "date",
+  time: "date",
+  select: "string",
+};
+
+/** Value types each argument needs, by name (`{d, date}` needs a date). */
+function argValueTypes(meta: ParsedMessageMeta): Map<string, Set<string>> {
+  const out = new Map<string, Set<string>>();
+  for (const arg of meta.args ?? []) {
+    const type = ARG_VALUE_TYPE[arg.kind];
+    if (type === undefined) continue;
+    let types = out.get(arg.name);
+    if (!types) {
+      types = new Set();
+      out.set(arg.name, types);
+    }
+    types.add(type);
+  }
+  return out;
+}
+
+/** Arguments both messages format as different value types (`{d, date}` vs `{d, number}`). */
+function argTypeDiffs(expected: ParsedMessageMeta, actual: ParsedMessageMeta): string[] {
+  const want = argValueTypes(expected);
   const diffs: string[] = [];
+  for (const [name, types] of argValueTypes(actual)) {
+    const wanted = want.get(name);
+    if (wanted === undefined || setsEqual(wanted, types)) continue;
+    diffs.push(`argument {${name}} as ${[...types].join("/")} (expected ${[...wanted].join("/")})`);
+  }
+  return diffs;
+}
+
+function parityDiffs(expected: ParsedMessageMeta, actual: ParsedMessageMeta): string[] {
+  const diffs: string[] = argTypeDiffs(expected, actual);
   if (!setsEqual(expected.params, actual.params)) {
     for (const diff of formatDiff(expected.params, actual.params)) {
       diffs.push(`placeholder ${diff}`);
@@ -813,7 +852,11 @@ function reportDuplicateKeys(emit: Emit, duplicates: readonly CatalogDuplicateKe
 }
 
 interface ProjectInputs {
+  /** `.vue` / `.svelte` files `include` matched: not parsed, reported once per extension. */
+  readonly unsupported: readonly string[];
   readonly loaded: LoadedCatalogs;
+  /** Files the `catalogs` patterns match, before locale filtering. */
+  readonly catalogFiles: ReadonlySet<string>;
   readonly codeFiles: readonly string[];
   readonly scans: readonly FileScanResult[];
 }
@@ -831,14 +874,100 @@ async function loadProjectInputs(
 ): Promise<ProjectInputs> {
   const catalogFiles = await listCatalogFiles(sources, config);
   const discovered = await sources.listFiles(config.include, config.exclude);
-  const codeFiles = discovered.filter((file) => !catalogFiles.has(file));
+  const candidates = discovered.filter((file) => !catalogFiles.has(file));
+  const unsupported = candidates.filter((file) => UNSUPPORTED_SOURCE_RE.test(file));
+  const codeFiles =
+    unsupported.length === 0
+      ? candidates
+      : candidates.filter((file) => !UNSUPPORTED_SOURCE_RE.test(file));
   const [loaded, scans] = await Promise.allSettled([
     loadCatalogs(sources, config, cache.catalogs),
     scanCode(sources, config, codeFiles, options),
   ]);
   if (loaded.status === "rejected") throw loaded.reason;
   if (scans.status === "rejected") throw scans.reason;
-  return { loaded: loaded.value, codeFiles, scans: scans.value };
+  return { unsupported, loaded: loaded.value, catalogFiles, codeFiles, scans: scans.value };
+}
+
+/** Every `catalogs` glob, each with the locale it is declared for (per-locale maps). */
+function catalogGlobsOf(config: CliConfig): readonly string[] {
+  const { catalogs } = config;
+  if (Array.isArray(catalogs)) return catalogs;
+  return Object.values(catalogs).flatMap((patterns) =>
+    Array.isArray(patterns) ? patterns : [patterns],
+  );
+}
+
+/**
+ * A `catalogs` pattern that matches no file, and a default locale without a catalog, fail the
+ * check: either one (a path typo, a missing config) would otherwise check nothing and pass.
+ */
+function reportMissingCatalogs(
+  ctx: CheckContext,
+  catalogFiles: ReadonlySet<string>,
+  baseCatalog: LocaleCatalog | undefined,
+): void {
+  const files = [...catalogFiles];
+  for (const glob of catalogGlobsOf(ctx.config)) {
+    const matchers = compileGlobs([glob]);
+    if (files.some((file) => matchesAnyGlob(file, matchers))) continue;
+    ctx.emit("invalid-catalog", "error", {
+      message: `The catalogs pattern "${glob}" matched no file. Fix the path in the config's "catalogs".`,
+    });
+  }
+  if (baseCatalog !== undefined && baseCatalog.files.length > 0) return;
+  const found = ctx.locales.filter((locale) => (ctx.catalogs.get(locale)?.files.length ?? 0) > 0);
+  ctx.emit("invalid-catalog", "error", {
+    locale: ctx.config.defaultLocale,
+    message: `No catalog for the default locale "${ctx.config.defaultLocale}"${found.length > 0 ? ` (found: ${found.join(", ")})` : ""}. Add it, or set "defaultLocale" (or --default-locale) to a locale that has one.`,
+  });
+}
+
+/**
+ * Without a default-locale catalog, keys are compared across the locales that have one: a key one
+ * of them defines and another lacks is `missing-key` there.
+ */
+function checkCrossLocaleKeysWithoutBase(ctx: CheckContext): void {
+  const present = ctx.locales.flatMap((locale) => {
+    const catalog = ctx.catalogs.get(locale);
+    return catalog !== undefined && catalog.files.length > 0 ? [catalog] : [];
+  });
+  const firstOwner = new Map<string, LocaleCatalog>();
+  for (const catalog of present) {
+    for (const key of catalog.leaves.keys()) if (!firstOwner.has(key)) firstOwner.set(key, catalog);
+  }
+  for (const catalog of present) {
+    for (const [key, owner] of firstOwner) {
+      if (catalog.leaves.has(key)) continue;
+      ctx.emit("missing-key", "error", {
+        locale: catalog.locale,
+        key,
+        file: catalog.files[0] ?? owner.files[0] ?? "",
+        message: `Missing key "${key}" in locale "${catalog.locale}" (present in "${owner.locale}").`,
+      });
+    }
+  }
+}
+
+/** Single-file components the scanner cannot parse (it reads JavaScript and TypeScript). */
+const UNSUPPORTED_SOURCE_RE = /\.(?:vue|svelte)$/u;
+
+/** One finding per unsupported extension, instead of a parse error per file. */
+function reportUnsupportedSources(emit: Emit, files: readonly string[]): void {
+  const byExtension = new Map<string, string[]>();
+  for (const file of files) {
+    const extension = file.slice(file.lastIndexOf("."));
+    const list = byExtension.get(extension) ?? [];
+    list.push(file);
+    byExtension.set(extension, list);
+  }
+  for (const [extension, list] of byExtension) {
+    const more = list.length > 1 ? ` and ${list.length - 1} more` : "";
+    emit("source-parse-error", "error", {
+      file: list[0],
+      message: `${extension} files are not supported (${list[0]}${more}): typedintl check reads only JavaScript and TypeScript, so they were not checked. Remove "**/*${extension}" from "include", or move their translation calls into .ts/.tsx modules.`,
+    });
+  }
 }
 
 function reportNoFiles(emit: Emit, config: CliConfig, codeFiles: readonly string[]): void {
@@ -908,7 +1037,16 @@ export function checkProject(
   rawConfig?: CliConfigInput,
   options: CheckOptions = {},
 ): Promise<CheckResult> {
-  return checkProjectCached(sources, rawConfig, options, { icu: new Map() });
+  return checkProjectCached(sources, rawConfig, options, { icu: new Map() }).then(
+    ({ result }) => result,
+  );
+}
+
+/** A {@link checkProjectCached} run: the result and the catalog files the patterns matched. */
+export interface CachedCheck {
+  readonly result: CheckResult;
+  /** Catalog files the `catalogs` patterns matched, relative to the project. */
+  readonly catalogFiles: ReadonlySet<string>;
 }
 
 /** {@link checkProject}, reusing what `cache` holds from earlier checks of the same run. */
@@ -917,9 +1055,14 @@ export async function checkProjectCached(
   rawConfig: CliConfigInput | undefined,
   options: CheckOptions,
   cache: CheckCache,
-): Promise<CheckResult> {
+): Promise<CachedCheck> {
   const config = parseCliConfig(rawConfig ?? {});
-  const { loaded, codeFiles, scans } = await loadProjectInputs(sources, config, options, cache);
+  const { unsupported, loaded, catalogFiles, codeFiles, scans } = await loadProjectInputs(
+    sources,
+    config,
+    options,
+    cache,
+  );
   const { catalogs } = loaded;
 
   const diagnostics: Diagnostic[] = [];
@@ -929,6 +1072,7 @@ export async function checkProjectCached(
   const locales = Array.from(catalogs.keys()).toSorted();
   const ctx: CheckContext = { config, catalogs, locales, emit, icuCache: cache.icu };
 
+  reportUnsupportedSources(emit, unsupported);
   reportNoFiles(emit, config, codeFiles);
   const usage = collectUsage(ctx, scans);
   const contract = await loadContract(sources, config, emit);
@@ -936,6 +1080,7 @@ export async function checkProjectCached(
   if (contract) usage.usedContainers.add(contract.namespace);
 
   const baseCatalog = catalogs.get(config.defaultLocale);
+  reportMissingCatalogs(ctx, catalogFiles, baseCatalog);
   if (baseCatalog) {
     checkCrossLocaleKeys(ctx, baseCatalog);
     checkUndefinedKeys(ctx, baseCatalog, usage.allRefs);
@@ -943,6 +1088,7 @@ export async function checkProjectCached(
     checkDuplicateValues(ctx, baseCatalog);
   } else {
     reportMissingBaseCatalog(ctx, usage.allRefs);
+    checkCrossLocaleKeysWithoutBase(ctx);
   }
 
   const parsedByLocale = analyzeMessages(ctx);
@@ -970,7 +1116,7 @@ export async function checkProjectCached(
     else infos++;
   }
 
-  return {
+  const result: CheckResult = {
     diagnostics,
     errors,
     warnings,
@@ -983,4 +1129,5 @@ export async function checkProjectCached(
       usedKeys: countUsedKeys(baseCatalog, usage),
     },
   };
+  return { result, catalogFiles };
 }

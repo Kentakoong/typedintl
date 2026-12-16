@@ -1,5 +1,5 @@
 {
-  "$schema": "https://typedintl.dev/schema/errors-registry-1.json",
+  "$schema": "https://unpkg.com/@typedintl/core/schema/errors-registry-1.json",
   "codes": {
     "auth.email_taken": {
       "origin": "server",

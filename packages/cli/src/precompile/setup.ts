@@ -11,6 +11,7 @@ import {
   realDirOf,
   realPathOf,
 } from "../project/source-provider.js";
+import { escapeControls } from "../terminal-text.js";
 import {
   bundledCompiler,
   catalogGlobs,
@@ -73,8 +74,8 @@ export interface BuildSetup {
   readonly catalogFiles: readonly string[];
 }
 
-/** Catalog file types the transforms precompile. */
-const COVERED_EXT_RE = /\.(?:[cm]?[jt]sx?|json)$/u;
+/** Catalog file types the transforms precompile (not CommonJS `.cjs`: they append ES imports). */
+const COVERED_EXT_RE = /\.(?:m?[jt]sx?|cts|json)$/u;
 
 /**
  * Absolute path of the config file `loadCliConfig` reads: `configPath`, else the first default
@@ -212,7 +213,9 @@ function uncoveredWarning(
   );
   if (uncovered.length === 0) return undefined;
   const shown = uncovered.slice(0, 3).join(", ") + (uncovered.length > 3 ? ", ..." : "");
-  return `[typedintl] These catalogs cannot be precompiled: ${shown} (outside the workspace root ${setup.workspaceRoot}, or not a .ts/.js/.json module). Precompilation is OFF: \`@typedintl/core/syntax/icu\` keeps the ICU parser so their messages still format. Move them inside the workspace to precompile.`;
+  return escapeControls(
+    `[typedintl] These catalogs cannot be precompiled: ${shown} (outside the workspace root ${setup.workspaceRoot}, a CommonJS .cjs module, or not a .ts/.js/.json module). Precompilation is OFF: \`@typedintl/core/syntax/icu\` keeps the ICU parser so their messages still format. Move them inside the workspace to precompile.`,
+  );
 }
 
 /**
@@ -236,7 +239,7 @@ export async function loadBuildSetup(
   const warnings: string[] = [];
   const sources = createDiskSourceProvider(root, {
     onWarning: (message) => {
-      warnings.push(`[typedintl] ${message}`);
+      warnings.push(escapeControls(`[typedintl] ${message}`));
     },
   });
   const config = await loadCliConfig(sources, options.configPath);

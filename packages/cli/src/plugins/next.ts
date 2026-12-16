@@ -16,6 +16,7 @@ import {
   isPrecompileTarget,
 } from "../precompile/transform.js";
 import { compileGlobs, expandBraces, normalizePosixPath } from "../project/source-provider.js";
+import { escapeControls } from "../terminal-text.js";
 import type { TypedintlLoaderOptions } from "./next-loader.js";
 
 export type { TypedintlBuildOptions as WithTypedintlOptions } from "../precompile/setup.js";
@@ -310,7 +311,7 @@ export function withTypedintl<Config extends object>(
     const base = typeof nextConfig === "function" ? await nextConfig(phase, context) : nextConfig;
     const like: NextConfigLike = base;
     const setup = await loadBuildSetup(options, process.cwd());
-    for (const warning of setup.warnings) console.warn(warning);
+    for (const warning of setup.warnings) console.warn(escapeControls(warning));
     const loaders = loadersFor(setup, options);
     return {
       ...base,

@@ -1,4 +1,4 @@
-import { isObj, isSafeKey } from "@typedintl/shared";
+import { isObj, isSafeKey, MAX_TREE_DEPTH } from "@typedintl/shared";
 import type {
   BindingPattern,
   BindingRestElement,
@@ -111,12 +111,15 @@ function staticKeyName(prop: ObjectProperty | ObjectMethodProperty): string | un
 }
 
 /**
- * A catalog key named `__proto__`, `constructor` or `prototype`: the runtime drops it from loaded
- * catalogs, and the bundler plugins refuse it at build time.
+ * A catalog key named `__proto__`, `constructor` or `prototype`, or (`tooDeep`) the key of an
+ * object nested deeper than {@link MAX_CATALOG_DEPTH}: the runtime drops both from loaded catalogs,
+ * and the bundler plugins refuse them at build time.
  */
 export interface UnsafeCatalogKey {
   /** The key. */
   readonly key: string;
+  /** `true` when the key holds an object nested deeper than {@link MAX_CATALOG_DEPTH}. */
+  readonly tooDeep?: true | undefined;
   /** 1-based line of the key (of its value in JSON). */
   readonly line: number;
   /** 1-based column. */
@@ -520,7 +523,7 @@ export interface ModuleCatalogExtraction {
   readonly reexports: readonly CatalogReexport[];
   /** Top-level bindings exported by name (`export const a`, `export { a }`). */
   readonly exportedLocals: readonly string[];
-  /** Keys named `__proto__`, `constructor` or `prototype` in the exported values. */
+  /** Keys named `__proto__`, `constructor` or `prototype` in the exported values, and objects nested deeper than {@link MAX_CATALOG_DEPTH}. */
   readonly unsafeKeys: readonly UnsafeCatalogKey[];
   /** Offsets of an `export default <expression>`: the statement start and end, and the expression start. */
   readonly defaultExport?:
@@ -613,7 +616,9 @@ export function extractModuleCatalog(
   const refs = options?.refs === true ? refsByLocation(program, starts) : undefined;
   for (const root of acc.roots) {
     const value = evalAstExpression(root, env);
-    if (value !== undefined) collectStrings(value, strings, refs);
+    if (value === undefined) continue;
+    collectStrings(value, strings, refs);
+    collectTooDeep(value, unsafeKeys);
   }
   const { imports, reexports, exportedLocals, defaultExport } = acc;
   return { strings, unresolved, imports, reexports, exportedLocals, defaultExport, unsafeKeys };
@@ -627,7 +632,7 @@ export function extractModuleCatalog(
  * @param refRoot - When set, each string gets a `ref` rooted at this binding name (for a module
  * that declares `const <refRoot> = <json>`).
  * @param unsafeKeys - When set, receives the keys named `__proto__`, `constructor` or
- * `prototype`, at any depth (inside arrays too).
+ * `prototype`, at any depth (inside arrays too), and the first object nested too deep.
  * @returns The strings, in document order.
  * @throws SyntaxError (with `line`/`column`) when the JSON does not parse.
  */
@@ -641,9 +646,19 @@ export function extractJsonCatalog(
   const refs = new Map<string, string>();
   if (refRoot !== undefined) jsonRefs(root, refRoot, refs);
   collectStrings(root, strings, refs);
-  if (unsafeKeys !== undefined) collectUnsafeKeys(root, unsafeKeys);
+  if (unsafeKeys !== undefined) {
+    collectUnsafeKeys(root, unsafeKeys);
+    collectTooDeep(root, unsafeKeys);
+  }
   return strings;
 }
+
+/**
+ * Deepest object nesting a catalog may have (the root object is level 0): the runtime's limit
+ * (`MAX_TREE_DEPTH` of `@typedintl/core`), which drops deeper objects from loaded catalogs and
+ * refuses a trusted catalog that nests deeper.
+ */
+export const MAX_CATALOG_DEPTH = MAX_TREE_DEPTH;
 
 function collectUnsafeKeys(node: ParsedValueNode, out: UnsafeCatalogKey[]): void {
   if (node.kind === "array") {
@@ -654,6 +669,23 @@ function collectUnsafeKeys(node: ParsedValueNode, out: UnsafeCatalogKey[]): void
       collectUnsafeKeys(child, out);
     }
   }
+}
+
+/**
+ * Reports the first object of `node` nested deeper than {@link MAX_CATALOG_DEPTH}, as the runtime
+ * counts it: plain objects only (arrays are not walked), the root at level 0.
+ */
+function collectTooDeep(node: ParsedValueNode, out: UnsafeCatalogKey[], depth = 0): boolean {
+  if (node.kind !== "object") return false;
+  for (const [key, child] of node.value) {
+    if (child.kind !== "object") continue;
+    if (depth + 1 > MAX_CATALOG_DEPTH) {
+      out.push({ key, line: child.line, column: child.column, tooDeep: true });
+      return true;
+    }
+    if (collectTooDeep(child, out, depth + 1)) return true;
+  }
+  return false;
 }
 
 /** Refs of a JSON value's strings: object keys and array indexes from `path`. */

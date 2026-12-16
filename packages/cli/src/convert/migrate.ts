@@ -15,7 +15,8 @@ export type MigrateTarget = "icu" | "ts";
  * Catalog layout below the input root. `locale-first`: `{locale}/{ns}.json` or `{locale}.json`.
  * `namespace-first`: `{ns path}/{locale}.json`, the namespace being the folder path
  * (`pages/auth/en.json` → `pages.auth`). `auto` picks namespace-first per file when the file
- * name is a locale tag and the first folder is not.
+ * name is a locale and the first folder is not: a configured locale (`locales`), else a language
+ * CLDR knows, so a short namespace folder (`ui/en.json`, `faq/en.json`) is not taken for one.
  */
 export type MigrateLayout = "auto" | "locale-first" | "namespace-first";
 
@@ -39,6 +40,11 @@ export interface MigrateOptions {
   readonly dryRun?: boolean | undefined;
   /** Catalog layout below the input root. @default "auto" */
   readonly layout?: MigrateLayout | undefined;
+  /**
+   * The project's locales, which `layout: "auto"` uses to tell a locale folder or file name from a
+   * namespace. Without them, a name counts as a locale when CLDR knows its language.
+   */
+  readonly locales?: readonly string[] | undefined;
 }
 
 /** One migrated catalog. */
@@ -265,22 +271,26 @@ function collectSlots(
       convertI18nextMessage(value, { notes, key: joinKey(prefix, key), inPlural }),
     );
   }
-  return slots.flatMap((slot) => keepLoneOther(slot, prefix, notes));
+  return slots.flatMap((slot) => keepNonPlural(slot, prefix, notes));
 }
 
 /**
- * A lone `_other` key (`label_other`) is no evidence of a plural: it stays a key of its own instead
- * of vanishing into `{count, plural, other {…}}` under `label`.
+ * Plural suffixes are evidence of a plural only as a set: i18next always writes `_other` next to
+ * the other forms. A lone form (`label_other`), or forms without `_other` (`step_one`,
+ * `step_two`: ordinary keys that happen to end in a category), stay keys of their own instead of
+ * vanishing into `{count, plural, …}` under the base.
  */
-function keepLoneOther(slot: Slot, prefix: string, notes: MigrateNotes | undefined): Slot[] {
+function keepNonPlural(slot: Slot, prefix: string, notes: MigrateNotes | undefined): Slot[] {
   if (!("group" in slot) || slot.group.kind === "context") return [slot];
   const { sources } = slot.group;
-  const other = sources.get("other");
-  if (sources.size !== 1 || other === undefined) return [slot];
+  if (sources.size > 1 && sources.has("other")) return [slot];
+  const keys = [...sources.values()].map((source) => `"${joinKey(prefix, source.key)}"`);
   notes?.add(
-    `"${joinKey(prefix, other.key)}" is the only plural form of "${joinKey(prefix, slot.group.base)}"; it was kept as a separate key. Add the other forms to convert it to {count, plural, …}.`,
+    sources.has("other")
+      ? `${keys.join(", ")} is the only plural form of "${joinKey(prefix, slot.group.base)}"; it was kept as a separate key. Add the other forms to convert it to {count, plural, …}.`
+      : `${keys.join(", ")} end in plural categories but "${joinKey(prefix, slot.group.base)}" has no "_other" form, so they were kept as separate keys. Add the "_other" form to convert them to {count, plural, …}.`,
   );
-  return [{ key: other.key, value: other.value }];
+  return [...sources.values()].map((source) => ({ key: source.key, value: source.value }));
 }
 
 /** Whether CLDR gives `locale` a real `zero` category (`lv`, `ar`, `cy`), for `kind`. */
@@ -296,12 +306,8 @@ function hasZeroCategory(locale: string | undefined, kind: "plural" | "selectord
   }
 }
 
-function buildGroupMessage(
-  group: Group,
-  key: string,
-  notes: MigrateNotes | undefined,
-  locale: string | undefined,
-): string {
+/** A group as one ICU message; a plural group always has its `other` form (see `keepNonPlural`). */
+function buildGroupMessage(group: Group, locale: string | undefined): string {
   const { branches } = group;
   if (group.kind === "context") {
     const parts = [...branches.keys()]
@@ -309,13 +315,6 @@ function buildGroupMessage(
       .toSorted()
       .map((value) => `${value} {${branches.get(value) ?? ""}}`);
     return `{context, select, ${parts.join(" ")} other {${branches.get("other") ?? ""}}}`;
-  }
-  if (!branches.has("other")) {
-    const merged = [...group.sources.values()].map((source) => `"${source.key}"`).join(", ");
-    notes?.add(
-      `"${key}": no "_other" form; the "${branches.has("one") ? "one" : "first"}" form was copied to "other" (merged from ${merged}).`,
-    );
-    branches.set("other", branches.get("one") ?? [...branches.values()][0] ?? "");
   }
   // i18next's `_zero` is the count 0, except where CLDR has a `zero` category of its own (`lv`:
   // 0, 10-20, 30, …): there it is that category.
@@ -345,10 +344,17 @@ function migrateValue(value: unknown, from: MigrateSource, ctx: ConvertContext):
   return value;
 }
 
-/** The output key of a group: its base, unless that is taken (then `<base>_ordinal` / `_context`). */
+/**
+ * The output key of a group: its base, unless that is taken (then `<base>_plural`,
+ * `<base>_ordinal` or `<base>_context`, numbered `_2`, `_3`, … while those are taken too), so a
+ * group never replaces an existing key.
+ */
 function groupKey(group: Group, taken: ReadonlySet<string>): string {
   if (!taken.has(group.base)) return group.base;
-  return `${group.base}_${group.kind === "selectordinal" ? "ordinal" : group.kind}`;
+  const named = `${group.base}_${group.kind === "selectordinal" ? "ordinal" : group.kind}`;
+  let key = named;
+  for (let index = 2; taken.has(key); index++) key = `${named}_${index}`;
+  return key;
 }
 
 function migrateObject(
@@ -380,7 +386,7 @@ function migrateObject(
       );
     }
     taken.add(key);
-    result[key] = buildGroupMessage(slot.group, joinKey(prefix, key), notes, locale);
+    result[key] = buildGroupMessage(slot.group, locale);
   }
   return result;
 }
@@ -486,23 +492,54 @@ interface CatalogPath {
 
 const fileStem = (rel: string): string => path.posix.basename(rel, path.posix.extname(rel));
 
-function isNamespaceFirst(rel: string, layout: MigrateLayout): boolean {
+const normalizeTag = (tag: string): string => tag.replaceAll("_", "-").toLowerCase();
+
+/**
+ * Whether `name` is a locale: one of `locales` when given, else a tag whose language CLDR knows by
+ * that very code (`ui`, `faq` or `nav`, Navajo's alias, are not).
+ */
+function isLocaleName(name: string, locales: readonly string[] | undefined): boolean {
+  if (locales !== undefined && locales.length > 0) {
+    return locales.some((locale) => normalizeTag(locale) === normalizeTag(name));
+  }
+  if (!LOCALE_TAG_RE.test(name)) return false;
+  try {
+    const [canonical] = Intl.getCanonicalLocales(name.replaceAll("_", "-"));
+    const language = name.split(/[-_]/u)[0]?.toLowerCase();
+    if (canonical === undefined || canonical.split("-")[0] !== language) return false;
+    return (
+      new Intl.DisplayNames(["en"], { type: "language", fallback: "none" }).of(canonical) !==
+      undefined
+    );
+  } catch {
+    return false;
+  }
+}
+
+function isNamespaceFirst(
+  rel: string,
+  layout: MigrateLayout,
+  locales: readonly string[] | undefined,
+): boolean {
   if (layout !== "auto") return layout === "namespace-first" && rel.includes("/");
   const [first] = rel.split("/");
-  return rel.includes("/") && LOCALE_TAG_RE.test(fileStem(rel)) && !LOCALE_TAG_RE.test(first ?? "");
+  return (
+    rel.includes("/") && isLocaleName(fileStem(rel), locales) && !isLocaleName(first ?? "", locales)
+  );
 }
 
 function splitAtRoot(
   filePath: string,
   roots: readonly string[],
   layout: MigrateLayout,
+  locales: readonly string[] | undefined,
 ): CatalogPath {
   const norm = normalizePosixPath(filePath);
   const root = roots
     .filter((candidate) => norm.startsWith(candidate))
     .reduce((longest, candidate) => (candidate.length > longest.length ? candidate : longest), "");
   const rel = norm.slice(root.length);
-  return { root, rel, namespaceFirst: isNamespaceFirst(rel, layout) };
+  return { root, rel, namespaceFirst: isNamespaceFirst(rel, layout, locales) };
 }
 
 /**
@@ -764,7 +801,7 @@ export async function migrateCatalogs(
     const parsed = parseJsonFile(rawContents[i] ?? "{}", sourcePath);
     if (!isObj(parsed)) continue;
     const notes: MigrateNotes = new Set();
-    const file = splitAtRoot(sourcePath, roots, layout);
+    const file = splitAtRoot(sourcePath, roots, layout, options.locales);
     const migrated = migrateCatalogObject(parsed, options.from, notes, inferLocale(file));
     for (const note of notes) warnings.push(`${sourcePath}: ${note}`);
     planned.push({ file, sourcePath, migrated });

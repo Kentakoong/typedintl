@@ -70,9 +70,7 @@ const configShape = {
   ignoreComponents: zod.prefault(zod.array(zod.string()), ["Code", "Pre", "Icon", "Svg"]),
   translationFunctions: zod.prefault(zod.array(zod.string()), []),
   translationHooks: zod.prefault(zod.array(zod.string()), []),
-  duplicateSeverity: zod.prefault(RuleSeveritySchema, "warning"),
   duplicateMinLength: zod.prefault(zod.number(), 4),
-  hardcodedSeverity: zod.prefault(RuleSeveritySchema, "warning"),
   strict: zod.prefault(zod.boolean(), false),
   failOnWarnings: zod.prefault(zod.boolean(), false),
   workers: zod.prefault(zod.union([zod.boolean(), zod.number()]), true),
@@ -207,7 +205,7 @@ export const STRICT_RULES: ReadonlySet<CheckRuleId> = new Set([
 
 /**
  * Resolve the effective severity for a rule: a `rules` entry, else `error` under `strict` for
- * {@link STRICT_RULES}, else the `duplicateSeverity` / `hardcodedSeverity` knob, else the default.
+ * {@link STRICT_RULES}, else the rule's default.
  */
 export function getRuleSeverity(
   config: CliConfig,
@@ -217,9 +215,6 @@ export function getRuleSeverity(
   const override = config.rules?.[rule];
   if (override !== undefined) return override;
   if (config.strict && STRICT_RULES.has(rule)) return "error";
-  if (rule === "duplicate-value") return config.duplicateSeverity;
-  if (rule === "hardcoded-text" || rule === "hardcoded-zod-message")
-    return config.hardcodedSeverity;
   return defaultSeverity;
 }
 
@@ -411,7 +406,18 @@ export async function loadCliConfig(
   if (configPath !== undefined && configPath.length > 0) {
     return loadConfigFile(sources, configPath);
   }
-  const found = await sources.listFiles(DEFAULT_CONFIG_PATHS);
-  const first = DEFAULT_CONFIG_PATHS.find((candidate) => found.includes(candidate));
+  const first = await findConfigFile(sources);
   return first === undefined ? parseCliConfig({}) : loadConfigFile(sources, first);
+}
+
+/**
+ * The config file {@link loadCliConfig} reads when no path is given: the first of
+ * {@link DEFAULT_CONFIG_PATHS} that exists, in that order.
+ *
+ * @param sources - Source provider of the project.
+ * @returns The config file, or `undefined` when there is none.
+ */
+export async function findConfigFile(sources: SourceProvider): Promise<string | undefined> {
+  const found = await sources.listFiles(DEFAULT_CONFIG_PATHS);
+  return DEFAULT_CONFIG_PATHS.find((candidate) => found.includes(candidate));
 }

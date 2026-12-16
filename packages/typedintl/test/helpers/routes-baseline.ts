@@ -55,6 +55,20 @@ function encodePath(path: string): string {
   return out;
 }
 
+function encodeSuffix(suffix: string): string {
+  let out = "";
+  for (const char of suffix) {
+    const code = char.codePointAt(0) ?? 0;
+    if (code < 0x20 || code === 0x7f) continue;
+    if (code >= 0xd800 && code <= 0xdfff) out += "%EF%BF%BD";
+    else if (char === "'") out += "%27";
+    else if (code === 0x20 || code > 0x7f || '"<>`{}'.includes(char)) {
+      out += encodeURIComponent(char);
+    } else out += char;
+  }
+  return out;
+}
+
 interface Token {
   name: string;
   catchAll: boolean;
@@ -238,7 +252,7 @@ export function defineLocalizedRoutes<TLocale extends string>(
 
   const unsafe = (pathname: string, locale: TLocale, params?: RouteParamValues): string => {
     const head = pathname.replaceAll(CONTROL_CHARS_RE, "").trimStart();
-    if (head.startsWith("#") || head.startsWith("?")) return pathname;
+    if (head.startsWith("#") || head.startsWith("?")) return encodeSuffix(head);
     const { suffix, stripped, found } = resolve(pathname);
     let concrete: string;
     if (found) {
@@ -247,7 +261,7 @@ export function defineLocalizedRoutes<TLocale extends string>(
     } else {
       concrete = params === undefined ? stripped : interpolate(stripped, {}, params);
     }
-    return `${encodePath(applyPrefix(concrete, locale))}${suffix}`;
+    return `${encodePath(applyPrefix(concrete, locale))}${encodeSuffix(suffix)}`;
   };
 
   const isOwnPathname = (routeKey: string, locale: string): boolean => {

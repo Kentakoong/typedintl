@@ -1149,6 +1149,10 @@ export interface IntlInstance<
    * Switch the active locale, first loading the catalogs its fallback chain needs (the locale, its
    * BCP 47 parents and `fallbackLocale`, when lazy). A newer call wins over a slower older one.
    *
+   * Not for per-request locales on a server: the instance is shared by every request in the
+   * process, so one request's `setLocale` changes the locale the others see. There, use
+   * `i18n.forLocale(locale)`, an instance per request, or `<IntlProvider locale>`.
+   *
    * @param locale - Target locale.
    * @returns Resolves once the locale is active (or superseded).
    * @throws Rejects with `[typedintl] Unknown locale "<locale>"` when `locale` is not in `locales`

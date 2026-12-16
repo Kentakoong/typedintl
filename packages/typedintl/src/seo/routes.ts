@@ -139,8 +139,9 @@ export interface LocalizeFn<
    * @param params - Values for dynamic segments (URI-encoded when inserted).
    * @returns The localized, prefixed pathname, percent-encoded: a non-ASCII pathname comes out as
    * the URL browsers send (`/th/%E0%B9%80...` for `/th/เกี่ยวกับ`), safe in a `Location` header, a
-   * sitemap or `hreflang`. `match` and `withoutLocale` accept it encoded or raw. `?`/`#`-only inputs
-   * are returned unchanged.
+   * sitemap or `hreflang`. `match` and `withoutLocale` accept it encoded or raw. The `?query#hash`
+   * suffix is kept with control characters stripped and quotes, `<`, `>`, `` ` ``, `{`, `}`, spaces
+   * and non-ASCII percent-encoded (`&`, `=` and `%XX` stay); a `?`/`#`-only input gets only that.
    * @throws {Error} When `params` is given and a dynamic segment has no value.
    */
   <const TPath extends TRoute>(
@@ -289,6 +290,14 @@ const UNENCODED_RE = /[^!-~]|["<>`{}]/gu;
 function encodePath(path: string): string {
   return path.toWellFormed().replaceAll(UNENCODED_RE, (char) => encodeURIComponent(char));
 }
+
+/**
+ * The `?query#hash` suffix as a URL can carry it: control characters stripped, then encoded as a
+ * path is ({@link encodePath}), plus `'` (which `encodeURIComponent` leaves as written). `?`, `#`,
+ * `&`, `=` and existing `%XX` escapes are kept, so a well-formed suffix comes out unchanged.
+ */
+const encodeSuffix = (suffix: string): string =>
+  encodePath(suffix.replaceAll(CONTROL_CHARS_RE, "")).replaceAll("'", "%27");
 
 interface ParamToken {
   name: string;
@@ -653,7 +662,7 @@ function withLocale<TLocale extends string>(
 ): string {
   const head = pathname.replaceAll(CONTROL_CHARS_RE, "").trimStart();
   if (head.startsWith("#") || head.startsWith("?")) {
-    return pathname;
+    return encodeSuffix(head);
   }
   const { suffix, strippedPath, resolved } = resolvePath(context, pathname);
   let concrete: string;
@@ -672,7 +681,7 @@ function withLocale<TLocale extends string>(
         ? strippedPath
         : interpolatePattern(compilePath(strippedPath), {}, params);
   }
-  return `${encodePath(applyPrefix(context, concrete, locale))}${suffix}`;
+  return `${encodePath(applyPrefix(context, concrete, locale))}${encodeSuffix(suffix)}`;
 }
 
 function withoutLocale<TLocale extends string>(

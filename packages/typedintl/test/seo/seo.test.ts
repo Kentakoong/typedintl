@@ -45,6 +45,19 @@ describe("@typedintl/core/seo", () => {
       expect(routes.withLocale.unsafe("/about?ref=nav#team", "fr")).toBe(
         "/fr/a-propos?ref=nav#team",
       );
+      // The suffix is encoded too: it must not close an attribute or open a tag.
+      expect(routes.withLocale.unsafe('/about?q="><img src=x onerror=alert(1)>', "fr")).toBe(
+        "/fr/a-propos?q=%22%3E%3Cimg%20src=x%20onerror=alert(1)%3E",
+      );
+      expect(routes.withLocale.unsafe('#"><svg onload=alert(1)>', "fr")).toBe(
+        "#%22%3E%3Csvg%20onload=alert(1)%3E",
+      );
+      expect(routes.withLocale.unsafe(" \t?a='b'&c={d}`e`#ü\u0000\uD800", "fr")).toBe(
+        "?a=%27b%27&c=%7Bd%7D%60e%60#%C3%BC%EF%BF%BD",
+      );
+      expect(routes.withLocale.unsafe("/about?a=%20b&c=d#x", "fr")).toBe(
+        "/fr/a-propos?a=%20b&c=d#x",
+      );
 
       // Idempotent switching from an already localized path
       expect(routes.withLocale.unsafe("/fr/a-propos", "en")).toBe("/about");

@@ -4,21 +4,22 @@ import { isObj } from "@typedintl/shared";
 import {
   DEFAULT_CONFIG_PATHS,
   loadCliConfig,
+  parseCliConfig,
   type CliConfig,
   type CliConfigInput,
 } from "../project/config.js";
 import { createDiskSourceProvider, normalizePosixPath } from "../project/source-provider.js";
+import { stripHashComment, trimEndOf } from "../terminal-text.js";
 import type { CheckResult, Diagnostic, SourceProvider } from "../types.js";
 import { checkProjectCached, type CheckCache, type CheckOptions } from "./checker.js";
 import { createScanPool } from "./scan-worker.js";
 
 const WORKSPACE_FILES = ["pnpm-workspace.yaml", "pnpm-workspace.yml"] as const;
 const PACKAGES_KEY_RE = /^packages\s*:\s*(.*)$/u;
-const LIST_ITEM_RE = /^\s+-\s*(.*)$/u;
+// An item may be indented or not (`packages:\n- apps/*` is a valid YAML block list).
+const LIST_ITEM_RE = /^\s*-\s*(.*)$/u;
 const TOP_LEVEL_RE = /^\S/u;
-const COMMENT_RE = /\s+#.*$/u;
 const QUOTES_RE = /^(["'])(.*)\1$/u;
-const TRAILING_SLASHES_RE = /\/+$/u;
 
 /** One package's share of a {@link WorkspaceCheckResult}. */
 export interface WorkspacePackageResult {
@@ -61,8 +62,7 @@ export interface WorkspaceCheckOptions extends Omit<CheckOptions, "pool"> {
 }
 
 /** `value` without surrounding quotes and a trailing comment. */
-const unquote = (value: string): string =>
-  value.replace(COMMENT_RE, "").trim().replace(QUOTES_RE, "$2");
+const unquote = (value: string): string => stripHashComment(value).trim().replace(QUOTES_RE, "$2");
 
 /**
  * The `packages` globs of a `pnpm-workspace.yaml`: a block list (`- "apps/*"`) or a flow list
@@ -72,13 +72,12 @@ export function parseWorkspaceYaml(text: string): string[] {
   const lines = text.split(/\r?\n/u);
   const start = lines.findIndex((line) => PACKAGES_KEY_RE.test(line));
   if (start === -1) return [];
-  const inline = PACKAGES_KEY_RE.exec(lines[start] ?? "")?.[1]
-    ?.replace(COMMENT_RE, "")
-    .trim();
+  const match = PACKAGES_KEY_RE.exec(lines[start] ?? "")?.[1];
+  const inline = match === undefined ? undefined : stripHashComment(match).trim();
   if (inline?.startsWith("[") === true) return flowList(inline, lines.slice(start + 1));
   const globs: string[] = [];
   for (const line of lines.slice(start + 1)) {
-    if (TOP_LEVEL_RE.test(line) && !line.startsWith("#")) break;
+    if (TOP_LEVEL_RE.test(line) && !line.startsWith("#") && !line.startsWith("-")) break;
     const item = unquote(LIST_ITEM_RE.exec(line)?.[1] ?? "");
     if (item.length > 0) globs.push(item);
   }
@@ -90,7 +89,7 @@ function flowList(first: string, rest: readonly string[]): string[] {
   let flow = first;
   for (const line of rest) {
     if (flow.includes("]")) break;
-    flow += line.replace(COMMENT_RE, "");
+    flow += stripHashComment(line);
   }
   return flow
     .slice(1, flow.indexOf("]"))
@@ -108,8 +107,7 @@ function packageJsonWorkspaces(text: string): string[] {
 }
 
 /** `glob` as the matcher reads it, without trailing slashes. */
-const cleanGlob = (glob: string): string =>
-  normalizePosixPath(glob).replace(TRAILING_SLASHES_RE, "");
+const cleanGlob = (glob: string): string => trimEndOf(normalizePosixPath(glob), "/");
 
 /** Workspace globs from `pnpm-workspace.yaml`, else the root `package.json` `workspaces`. */
 async function workspaceGlobs(sources: SourceProvider): Promise<string[]> {
@@ -214,6 +212,64 @@ async function configFileOf(sources: SourceProvider, dir: string): Promise<strin
   return configPaths(dir).find((file) => found.includes(file)) ?? `${dir}/package.json`;
 }
 
+/** One package's rebased findings and the catalog files it loaded (workspace-relative). */
+interface PackageFindings {
+  readonly diagnostics: readonly Diagnostic[];
+  readonly catalogFiles: ReadonlySet<string>;
+}
+
+const positionKey = (diagnostic: Diagnostic): string =>
+  `${diagnostic.file ?? ""}:${diagnostic.line ?? ""}:${diagnostic.column ?? ""}`;
+
+/**
+ * Identity of a finding across packages. A finding at a line in a file (a catalog shared by several
+ * packages) is the same finding whichever package reports it, even under another mount prefix;
+ * one without a line also needs the same message.
+ */
+const findingKey = (diagnostic: Diagnostic): string =>
+  [
+    diagnostic.rule,
+    positionKey(diagnostic),
+    diagnostic.locale ?? "",
+    diagnostic.line === undefined ? diagnostic.message : "",
+  ].join("\u0000");
+
+/**
+ * The packages' findings as one list: a shared catalog's findings once, and its keys unused only
+ * when no other package that loads the catalog uses them.
+ */
+function mergeFindings(findings: readonly PackageFindings[]): Diagnostic[] {
+  const unusedAt = findings.map(
+    (pkg) =>
+      new Set(
+        pkg.diagnostics
+          .filter((item) => item.rule === "unused-key")
+          .map((item) => positionKey(item)),
+      ),
+  );
+  const usedElsewhere = (index: number, diagnostic: Diagnostic): boolean =>
+    findings.some(
+      (other, otherIndex) =>
+        otherIndex !== index &&
+        diagnostic.file !== undefined &&
+        other.catalogFiles.has(diagnostic.file) &&
+        unusedAt[otherIndex]?.has(positionKey(diagnostic)) !== true,
+    );
+  const seen = new Set<string>();
+  const out: Diagnostic[] = [];
+  for (const [index, pkg] of findings.entries()) {
+    for (const diagnostic of pkg.diagnostics) {
+      if (diagnostic.rule === "unused-key" && usedElsewhere(index, diagnostic)) continue;
+      const key = findingKey(diagnostic);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      // One push per diagnostic: spreading them as arguments overflows past ~125k.
+      out.push(diagnostic);
+    }
+  }
+  return out;
+}
+
 /** Every package's results folded into one {@link CheckResult}. */
 function combine(
   diagnostics: Diagnostic[],
@@ -221,11 +277,13 @@ function combine(
 ): WorkspaceCheckResult {
   const sum = (pick: (result: WorkspacePackageResult) => number): number =>
     packages.reduce((total, result) => total + pick(result), 0);
+  const count = (severity: Diagnostic["severity"]): number =>
+    diagnostics.reduce((total, item) => total + (item.severity === severity ? 1 : 0), 0);
   return {
     diagnostics,
-    errors: sum((result) => result.errors),
-    warnings: sum((result) => result.warnings),
-    infos: sum((result) => result.infos),
+    errors: count("error"),
+    warnings: count("warning"),
+    infos: count("info"),
     passed: packages.every((result) => result.passed),
     stats: {
       filesScanned: sum((result) => result.stats.filesScanned),
@@ -279,7 +337,7 @@ export async function checkWorkspace(
     icu: new Map(),
   };
   const packages: WorkspacePackageResult[] = [];
-  const diagnostics: Diagnostic[] = [];
+  const findings: PackageFindings[] = [];
   try {
     for (const dir of dirs) {
       const provider = providerFor(dir);
@@ -292,18 +350,40 @@ export async function checkWorkspace(
         }),
         configFileOf(sources, dir),
       ]);
-      const config = options.configure?.(loaded, dir) ?? loaded;
-      const result = await checkProjectCached(provider, config, { ...options, pool }, cache);
+      const config = withoutNested(options.configure?.(loaded, dir) ?? loaded, dir, dirs);
+      const { result, catalogFiles } = await checkProjectCached(
+        provider,
+        config,
+        { ...options, pool },
+        cache,
+      );
       /* oxlint-enable eslint/no-await-in-loop */
-      // One push per diagnostic: spreading them as arguments overflows past ~125k.
-      for (const diagnostic of rebase(dir, configFile, result.diagnostics)) {
-        diagnostics.push(diagnostic);
-      }
+      findings.push({
+        diagnostics: rebase(dir, configFile, result.diagnostics),
+        catalogFiles: new Set([...catalogFiles].map((file) => fromRoot(dir, file))),
+      });
       const { passed, errors, warnings, infos, stats } = result;
       packages.push({ dir, configFile, passed, errors, warnings, infos, stats });
     }
   } finally {
     await pool.close();
   }
-  return combine(diagnostics, packages);
+  return combine(mergeFindings(findings), packages);
+}
+
+/**
+ * `config` with the packages nested in `dir` excluded: each is checked on its own, so the outer
+ * package does not scan (and report) its files again.
+ */
+function withoutNested(
+  config: CliConfigInput,
+  dir: string,
+  dirs: readonly string[],
+): CliConfigInput {
+  const prefix = dir === "." ? "" : `${dir}/`;
+  const nested = dirs
+    .filter((other) => other !== dir && other.startsWith(prefix))
+    .map((other) => `${other.slice(prefix.length)}/**`);
+  if (nested.length === 0) return config;
+  return { ...config, exclude: [...(config.exclude ?? parseCliConfig({}).exclude), ...nested] };
 }

@@ -7,6 +7,7 @@ import {
   transformJsonCatalog,
   type TransformCatalogResult,
 } from "../precompile/transform.js";
+import { escapeControls } from "../terminal-text.js";
 
 /** Options `withTypedintl` passes to the loader (JSON only, as Turbopack requires). */
 export interface TypedintlLoaderOptions {
@@ -96,7 +97,7 @@ function transformFor(
     id,
     register: options.register,
     onWarning: (message) => {
-      context.emitWarning(new Error(message));
+      context.emitWarning(new Error(escapeControls(message)));
     },
   });
 }
@@ -114,7 +115,13 @@ async function runLoader(
     const options = context.getOptions();
     result = transformFor(context, options, await setupFor(options), source);
   } catch (error) {
-    callback(error instanceof Error ? error : new Error(String(error)));
+    // The message may carry file names and catalog text: no terminal control sequences.
+    if (!(error instanceof Error)) {
+      callback(new Error(escapeControls(String(error))));
+      return;
+    }
+    error.message = escapeControls(error.message);
+    callback(error);
     return;
   }
   if (result === null) callback(null, source, map);

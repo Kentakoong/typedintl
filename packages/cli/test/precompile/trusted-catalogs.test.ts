@@ -220,6 +220,30 @@ describe("trusted catalogs", () => {
     expect(transformModule(source)?.code ?? "").not.toContain(TRUST_CALL);
   });
 
+  // The runtime refuses a trusted catalog nested deeper than 64 levels: the build refuses it first.
+  it("refuses catalogs nested deeper than the runtime's 64 levels, and accepts 64", () => {
+    const tooDeep = nestedJson(65, '{"m":"hi"}');
+    const deepest = nestedJson(64, '{"m":"hi"}');
+    for (const register of [true, false]) {
+      const json = { id: jsonId(), config: jsonConfig, root, register };
+      const jsonError = thrown(() => transformJsonCatalog({ ...json, json: tooDeep }));
+      expect(jsonError).toBeInstanceOf(UnsafeCatalogKeyError);
+      expect(jsonError instanceof Error ? jsonError.message : "").toContain(
+        "Catalog nests deeper than 64 levels",
+      );
+      expect(transformJsonCatalog({ ...json, json: deepest })?.code ?? "").toContain(TRUST_CALL);
+      const moduleError = thrown(() => transformModule(`export default ${tooDeep};\n`, register));
+      expect(moduleError).toBeInstanceOf(UnsafeCatalogKeyError);
+      expect(moduleError instanceof Error ? moduleError.message : "").toContain(
+        "src/i18n/locales/de/home.ts:1:",
+      );
+      // Accepted (the static evaluator's own limit may leave it unmarked: the runtime scan then runs).
+      expect(
+        thrown(() => transformModule(`export default ${deepest};\n`, register)),
+      ).toBeUndefined();
+    }
+  });
+
   // Review finding L1: named-export catalogs are marked too.
   it("marks the exported const objects of a static module", async () => {
     const out = transformModule(

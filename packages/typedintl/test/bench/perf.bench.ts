@@ -44,7 +44,7 @@ for (let i = 0; i < 40; i++) {
 const anyT = (intl: { t: unknown }, ...args: unknown[]): unknown =>
   typeof intl.t === "function" ? Reflect.apply(intl.t, undefined, args) : undefined;
 
-/** mirai-web's shared UI catalog shape: 164 groups of 50 keys. */
+/** A large app's shared UI catalog shape: 164 groups of 50 keys. */
 const uiCatalog = (tag: string): Record<string, Record<string, string>> =>
   Object.fromEntries(
     Array.from({ length: 164 }, (_group, g) => [
@@ -121,7 +121,7 @@ describe("typedintl performance benchmarks", () => {
   });
 
   it("benchmarks the scanner on a form component (translators + zod schema)", async ({ bench }) => {
-    const { scanSourceFile } = await import("../../../cli/src/index.js");
+    const { scanSourceFile } = await import("../../../cli/src/check/scanner.js");
     await bench("scanSourceFile form component", () => {
       scanSourceFile("src/forms/SignUp.tsx", FORM_COMPONENT);
     }).run({ time: 150 });
@@ -409,7 +409,7 @@ describe("SEO routes and server negotiation", () => {
 });
 
 /**
- * mirai-web-shaped catalogs: namespaces are folder paths (`locales/<ns path>/<locale>.ts`), the
+ * Large-app-shaped catalogs: namespaces are folder paths (`locales/<ns path>/<locale>.ts`), the
  * shared UI catalog (8.2k keys in about 600 modules) mounts under `components.ui`.
  */
 const DEEP_NS = ["pages", "management", "courses", "[courseId]", "edit", "live-classes"] as const;

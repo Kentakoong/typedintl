@@ -6,17 +6,21 @@ import {
 } from "@typedintl/core/errors";
 import { isObj } from "@typedintl/shared";
 
-/** Input formats of `typedintl import-registry`. */
-export type ImportRegistryFormat = "mirai-v3" | "typedintl";
+/**
+ * Input formats of `typedintl import-registry`: `code-list-v3` is a registry with a numeric schema
+ * `"version": 3` whose codes are a list of `{ code, ... }` objects (often named
+ * `registry.public.json`); `typedintl` is the canonical registry.
+ */
+export type ImportRegistryFormat = "code-list-v3" | "typedintl";
 
 /** Options for {@link importRegistry}. */
 export interface ImportRegistryOptions {
   /** Input format. */
   readonly from: ImportRegistryFormat;
-  /** Contract `name` (mirai-v3 files have none). @default input `name`, else `"mirai"` */
+  /** Contract `name` (code-list-v3 files have none). @default input `name`, else `"errors"` */
   readonly name?: string | undefined;
   /**
-   * Contract `version` (mirai-v3 `version` is the schema version). @default the input
+   * Contract `version` (code-list-v3 `version` is the schema version). @default the input
    * `contractVersion` (or `registryVersion`), else `"1.0.0"` with a warning
    */
   readonly version?: string | undefined;
@@ -53,13 +57,13 @@ const PARAM_TYPES = new Set([
   "currency",
 ]);
 /**
- * mirai param types with no typedintl equivalent that are strings on the wire: imported as
- * `string` without a warning, the original kept in `extensions["x-mirai"].paramTypes`.
+ * code-list param types with no typedintl equivalent that are strings on the wire: imported as
+ * `string` without a warning, the original kept in `extensions["x-code-list"].paramTypes`.
  */
 const STRING_PARAM_TYPES = new Set(["uuid", "ulid", "email", "url", "uri"]);
-/** Input fields read as the contract version, in order (mirai `version` is the schema version). */
+/** Input fields read as the contract version, in order (the code-list `version` is the schema). */
 const CONTRACT_VERSION_FIELDS = ["contractVersion", "registryVersion"] as const;
-/** mirai-v3 code fields with a direct typedintl equivalent. */
+/** code-list-v3 code fields with a direct typedintl equivalent. */
 const KNOWN_CODE_FIELDS = new Set([
   "code",
   "origin",
@@ -78,8 +82,8 @@ const KNOWN_CODE_FIELDS = new Set([
 ]);
 
 /**
- * Per-code mirai fields with no typedintl equivalent, kept in `extensions["x-mirai"]`. Maps (then
- * `Object.fromEntries`), so a code named `__proto__` stays a key instead of setting a prototype.
+ * Per-code code-list fields with no typedintl equivalent, kept in `extensions["x-code-list"]`.
+ * Maps (then `Object.fromEntries`), so a code named `__proto__` stays a key instead of setting a prototype.
  */
 type Extensions = Readonly<
   Record<
@@ -88,7 +92,7 @@ type Extensions = Readonly<
   >
 >;
 
-/** mirai param fields read by {@link mapParam}; others are reported. */
+/** code-list param fields read by {@link mapParam}; others are reported. */
 const KNOWN_PARAM_FIELDS = new Set(["type", "optional", "enum", "description", "of", "fields"]);
 
 interface MapContext {
@@ -100,7 +104,7 @@ interface MapContext {
   readonly extraSurfaces: Set<string>;
 }
 
-/** A param inside a code: `path` is relative to the code's `params` (`chapters.of.fields.id`). */
+/** A param inside a code: `path` is relative to the code's `params` (`sections.of.fields.id`). */
 interface ParamRef {
   readonly code: string;
   readonly path: string;
@@ -113,7 +117,7 @@ function pick(source: Json, keys: readonly string[]): Json {
   return out;
 }
 
-/** Keep a param's original mirai type in `x-mirai.paramTypes[code][path]`. */
+/** Keep a param's original code-list type in `x-code-list.paramTypes[code][path]`. */
 function keepParamType(ref: ParamRef, type: unknown, ctx: MapContext): void {
   const existing = ctx.ext.paramTypes.get(ref.code);
   ctx.ext.paramTypes.set(
@@ -136,7 +140,7 @@ function mapParam(ref: ParamRef, def: unknown, ctx: MapContext): Json {
     keepParamType(ref, type, ctx);
     if (typeof type !== "string" || !STRING_PARAM_TYPES.has(type)) {
       ctx.warnings.push(
-        `codes.${ref.code}.params.${ref.path}: unknown param type ${JSON.stringify(type)}, imported as "string" (the original is kept in extensions["x-mirai"].paramTypes)`,
+        `codes.${ref.code}.params.${ref.path}: unknown param type ${JSON.stringify(type)}, imported as "string" (the original is kept in extensions["x-code-list"].paramTypes)`,
       );
     }
     const description =
@@ -160,7 +164,10 @@ function mapParam(ref: ParamRef, def: unknown, ctx: MapContext): Json {
   return out;
 }
 
-/** `origin`: `auth` (and anything unknown) becomes `server`, the original kept in `x-mirai.origin`. */
+/**
+ * `origin`: `auth` (and anything unknown) becomes `server`, the original kept in
+ * `x-code-list.origin`.
+ */
 function mapOrigin(code: string, raw: unknown, ctx: MapContext): string | undefined {
   if (raw === undefined || raw === "server" || raw === "client" || raw === "both") {
     return typeof raw === "string" ? raw : undefined;
@@ -173,7 +180,7 @@ function mapOrigin(code: string, raw: unknown, ctx: MapContext): string | undefi
   return "server";
 }
 
-/** `status`: mirai writes `0` for client codes (no HTTP status). */
+/** `status`: code-list v3 writes `0` for client codes (no HTTP status). */
 function mapStatus(
   code: string,
   raw: unknown,
@@ -200,7 +207,7 @@ function mapExtras(code: string, def: Json, ctx: MapContext): void {
   const badDeprecated = deprecated !== undefined && deprecated !== null && !isObj(deprecated);
   if (badDeprecated) {
     ctx.warnings.push(
-      `codes.${code}.deprecated: ${JSON.stringify(deprecated)} is not an object, so the code was not marked deprecated; kept in extensions["x-mirai"].fields`,
+      `codes.${code}.deprecated: ${JSON.stringify(deprecated)} is not an object, so the code was not marked deprecated; kept in extensions["x-code-list"].fields`,
     );
   }
   const unknown = Object.keys(def).filter(
@@ -210,7 +217,7 @@ function mapExtras(code: string, def: Json, ctx: MapContext): void {
   const reported = unknown.filter((key) => key !== "deprecated");
   if (reported.length > 0) {
     ctx.warnings.push(
-      `codes.${code}: kept unknown fields ${reported.join(", ")} in extensions["x-mirai"].fields`,
+      `codes.${code}: kept unknown fields ${reported.join(", ")} in extensions["x-code-list"].fields`,
     );
   }
 }
@@ -243,7 +250,7 @@ function mapCode(code: string, def: Json, ctx: MapContext): Json {
   return out;
 }
 
-/** mirai codes as `[code, definition]`: v3 writes a list of `{ code, ... }`; a map is accepted too. */
+/** Codes as `[code, definition]`: v3 writes a list of `{ code, ... }`; a map is accepted too. */
 function codeEntries(raw: unknown): [string, Json][] {
   if (Array.isArray(raw)) {
     return raw
@@ -280,51 +287,51 @@ function contractVersion(input: Json): string | undefined {
   return undefined;
 }
 
-function miraiExtensions(input: Json, ext: Extensions): Json {
+function codeListExtensions(input: Json, ext: Extensions): Json {
   const out: Json = { schemaVersion: input["version"] };
   for (const [key, value] of Object.entries(ext)) {
     if (value.size > 0) out[key] = Object.fromEntries(value);
   }
   const extensions: Json = isObj(input["extensions"]) ? input["extensions"] : {};
-  return { ...extensions, "x-mirai": out };
+  return { ...extensions, "x-code-list": out };
 }
 
 /**
- * Whether `input` is a mirai schema v3 registry: a numeric `"version": 3` (a typedintl registry's
+ * Whether `input` is a code-list v3 registry: a numeric `"version": 3` (a typedintl registry's
  * `version` is a semver string).
  *
  * @param input - A parsed registry.
- * @returns `true` for mirai v3.
+ * @returns `true` for code-list v3.
  */
-export function isMiraiV3(input: unknown): boolean {
+export function isCodeListV3(input: unknown): boolean {
   return isObj(input) && input["version"] === 3;
 }
 
 /**
- * Map a mirai schema v3 `registry.public.json` to a `typedintl/errors-registry@1` registry.
+ * Map a code-list v3 `registry.public.json` to a `typedintl/errors-registry@1` registry.
  *
  * - codes (a list of `{ code, ... }`), status, surface, retryable, safeDetails, title, since
  *   (kept as written, e.g. `"2026-10"`), deprecated, params and their types map 1:1;
- * - surfaces mirai adds (`checkout`, `media`) are declared in `surfaces` (sorted, after the
+ * - surfaces the input adds (`checkout`, `media`) are declared in `surfaces` (sorted, after the
  *   declared or default ones, so the result does not depend on code order);
  * - param types with no typedintl equivalent (`uuid`, ...) become `string`, the original kept in
- *   `extensions["x-mirai"].paramTypes[code][paramPath]`;
+ *   `extensions["x-code-list"].paramTypes[code][paramPath]`;
  * - the contract version is `options.version`, else the input `contractVersion` /
  *   `registryVersion`, else `"1.0.0"` (with a warning: imports then never look bumped);
  * - `origin: "auth"` becomes `server`; client codes lose their `status: 0`;
  * - `legacyNumericCodes`, `detail`, original origins and unknown fields go to
- *   `extensions["x-mirai"]`, keyed by code; retired codes (strings) become `{ code }`.
+ *   `extensions["x-code-list"]`, keyed by code; retired codes (strings) become `{ code }`.
  *
- * @param input - The parsed mirai registry.
+ * @param input - The parsed code-list registry.
  * @param options - Contract name and version.
  * @returns The canonical registry, its validation issues and the lossy mappings.
  */
-export function importMiraiV3(
+export function importCodeListV3(
   input: unknown,
   options: Omit<ImportRegistryOptions, "from"> = {},
 ): ImportRegistryResult {
   if (!isObj(input) || input["version"] !== 3) {
-    throw new Error('Expected a mirai registry with schema "version": 3.');
+    throw new Error('Expected a code-list registry with schema "version": 3.');
   }
   const ctx: MapContext = {
     warnings: [],
@@ -357,11 +364,11 @@ export function importMiraiV3(
   const version = options.version ?? contractVersion(input);
   if (version === undefined) {
     ctx.warnings.push(
-      'mirai-v3 has no contract version (contractVersion): using "1.0.0". Pass --contract-version, or "contract diff --require-bump" cannot tell imports apart',
+      'code-list-v3 has no contract version (contractVersion): using "1.0.0". Pass --contract-version, or "contract diff --require-bump" cannot tell imports apart',
     );
   }
   const registry = toRegistryJson({
-    name: options.name ?? (typeof input["name"] === "string" ? input["name"] : "mirai"),
+    name: options.name ?? (typeof input["name"] === "string" ? input["name"] : "errors"),
     version: version ?? "1.0.0",
     typeBase: typeof input["typeBase"] === "string" ? input["typeBase"] : undefined,
     surfaces: [...ctx.surfaces, ...[...ctx.extraSurfaces].toSorted()],
@@ -369,7 +376,7 @@ export function importMiraiV3(
     enums: isObj(input["enums"]) ? input["enums"] : {},
     codes,
     retired: mapRetired(input["retired"]),
-    extensions: miraiExtensions(input, ctx.ext),
+    extensions: codeListExtensions(input, ctx.ext),
   });
   return {
     registry,
@@ -380,7 +387,7 @@ export function importMiraiV3(
 }
 
 /**
- * Convert a registry from another format (`mirai-v3`), or normalize a typedintl registry
+ * Convert a registry from another format (`code-list-v3`), or normalize a typedintl registry
  * (`typedintl`), to the canonical `typedintl/errors-registry@1` projection.
  *
  * @param input - The parsed registry.
@@ -391,14 +398,14 @@ export function importRegistry(
   input: unknown,
   options: ImportRegistryOptions,
 ): ImportRegistryResult {
-  if (options.from === "mirai-v3") return importMiraiV3(input, options);
+  if (options.from === "code-list-v3") return importCodeListV3(input, options);
   const source = isObj(input) ? input : {};
   const registry = toRegistryJson({
     ...source,
     ...(options.name === undefined ? {} : { name: options.name }),
     ...(options.version === undefined ? {} : { version: options.version }),
   });
-  // Codes the input defines (as for mirai-v3), not the transport codes the projection adds.
+  // Codes the input defines (as for code-list-v3), not the transport codes the projection adds.
   const output = isObj(registry["codes"]) ? registry["codes"] : {};
   const codes = Object.keys(isObj(source["codes"]) ? source["codes"] : {}).filter((code) =>
     Object.hasOwn(output, code),

@@ -1,5 +1,5 @@
 {
-  "$schema": "https://typedintl.dev/schema/errors-registry-1.json",
+  "$schema": "https://unpkg.com/@typedintl/core/schema/errors-registry-1.json",
   "name": "codegen-api",
   "version": "2.1.0",
   "typeBase": "https://errors.example.com/",

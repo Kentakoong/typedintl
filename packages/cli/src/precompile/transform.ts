@@ -7,6 +7,7 @@ import {
   extractModuleCatalog,
   type CatalogString,
   type ModuleCatalogExtraction,
+  MAX_CATALOG_DEPTH,
   type UnsafeCatalogKey,
 } from "../catalog/catalog.js";
 import type { CliConfig } from "../project/config.js";
@@ -41,6 +42,11 @@ const CACHE_BUSTER_RE = /^\?(?:[vt]=[\w.-]*|import)(?:&(?:[vt]=[\w.-]*|import))*
 const NODE_MODULES_SEGMENT_RE = /(?:^|\/)node_modules\//u;
 const LIBRARY_PREFIX_RE = /^\[typedintl\] /u;
 const JS_EXT_RE = /\.([cm]?)js$/u;
+/**
+ * CommonJS catalogs: the transforms append ES `import`s, which a `module.exports` file cannot mix
+ * with, so they are left alone (the setup reports them and keeps the ICU parser).
+ */
+const COMMONJS_EXT_RE = /\.cjs$/u;
 const BARREL_RE = /(?:^|\/)index\.[cm]?[jt]sx?$/u;
 const MODULE_EXTENSIONS = [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"] as const;
 /**
@@ -86,10 +92,11 @@ export class CatalogTransformError extends Error {
 }
 
 /**
- * A catalog key named `__proto__`, `constructor` or `prototype`, refused at build time in every
- * catalog the plugins see, whatever the syntax and whether they precompile: the runtime drops such
- * a key from a loaded catalog, and the plugins mark the catalogs they verified as trusted (stored
- * without the runtime key scan).
+ * A catalog key named `__proto__`, `constructor` or `prototype`, or an object nested deeper than the
+ * runtime's limit (`MAX_CATALOG_DEPTH`), refused at build time in every catalog the plugins see,
+ * whatever the syntax and whether they precompile: the runtime drops such a key from a loaded
+ * catalog (and refuses a trusted catalog holding one in development), and the plugins mark the
+ * catalogs they verified as trusted (stored without the runtime key scan).
  */
 export class UnsafeCatalogKeyError extends CatalogTransformError {
   /** The refused key. */
@@ -99,16 +106,20 @@ export class UnsafeCatalogKeyError extends CatalogTransformError {
    * @param file - Catalog file.
    * @param loc - Position of the key (of its value in JSON).
    * @param key - The key.
+   * @param tooDeep - Whether the key holds an object nested too deep (else its name is unsafe).
    */
   constructor(
     file: string,
     loc: { readonly line: number; readonly column: number; readonly label: string },
     key: string,
+    tooDeep = false,
   ) {
     super(file, loc, key, "");
     this.name = "UnsafeCatalogKeyError";
     this.key = key;
-    this.message = `[typedintl] Unsafe catalog key ${JSON.stringify(key)} at ${loc.label}:${loc.line}:${loc.column}: keys named __proto__, constructor or prototype can reach the object prototype, so catalogs may not use them. Rename the key.`;
+    this.message = tooDeep
+      ? `[typedintl] Catalog nests deeper than ${MAX_CATALOG_DEPTH} levels at key ${JSON.stringify(key)} (${loc.label}:${loc.line}:${loc.column}): the runtime drops objects nested that deep, so catalogs may not use them. Flatten the catalog.`
+      : `[typedintl] Unsafe catalog key ${JSON.stringify(key)} at ${loc.label}:${loc.line}:${loc.column}: keys named __proto__, constructor or prototype can reach the object prototype, so catalogs may not use them. Rename the key.`;
   }
 }
 
@@ -119,7 +130,12 @@ function refuseUnsafeKeys(
 ): void {
   const [first] = keys;
   if (first === undefined) return;
-  throw new UnsafeCatalogKeyError(where.file, { ...first, label: where.label }, first.key);
+  throw new UnsafeCatalogKeyError(
+    where.file,
+    { ...first, label: where.label },
+    first.key,
+    first.tooDeep === true,
+  );
 }
 
 /** Where catalogs are looked for: shared by {@link isCatalogModule} and the transforms. */
@@ -306,7 +322,9 @@ function catalogKind(file: string, scope: CatalogScopeOptions): CatalogKind | un
   const rel =
     relativeTo(root, file, workspaceRoot) ??
     relativeTo(realDirOf(root), realPathOf(file), realDirOf(workspaceRoot));
-  if (rel === undefined || NODE_MODULES_SEGMENT_RE.test(rel)) return undefined;
+  if (rel === undefined || NODE_MODULES_SEGMENT_RE.test(rel) || COMMONJS_EXT_RE.test(rel)) {
+    return undefined;
+  }
   const { include, exclude } = matcherFor(scope.config);
   if (!matchesAnyGlob(rel, include)) return undefined;
   if (!matchesAnyGlob(rel, exclude)) return "catalog";

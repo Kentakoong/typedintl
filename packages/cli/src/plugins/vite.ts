@@ -23,6 +23,7 @@ import {
   transformJsonCatalog,
 } from "../precompile/transform.js";
 import { normalizePosixPath } from "../project/source-provider.js";
+import { escapeControls, trimEndOf } from "../terminal-text.js";
 
 export type { TypedintlBuildOptions as TypedintlPluginOptions } from "../precompile/setup.js";
 
@@ -52,7 +53,7 @@ function globBase(glob: string): string {
  */
 function catalogBase(root: string, glob: string): string {
   const dir = path.resolve(root, globBase(normalizePosixPath(glob))).replaceAll("\\", "/");
-  return `${dir}/`.replaceAll(/\/+$/gu, "/").replaceAll(REGEXP_META_RE, "\\$&");
+  return `${trimEndOf(dir, "/")}/`.replaceAll(REGEXP_META_RE, "\\$&");
 }
 
 /**
@@ -169,9 +170,17 @@ async function watchSetup(state: PluginState, server: ViteDevServer): Promise<vo
   });
   server.watcher.on("add", (file) => {
     if (!loaded.precompile || !isUncoveredCatalog(path.resolve(file), loaded)) return;
-    server.config.logger.warn(`[typedintl] ${file} cannot be precompiled; restarting.`);
+    server.config.logger.warn(
+      escapeControls(`[typedintl] ${file} cannot be precompiled; restarting.`),
+    );
     void server.restart();
   });
+}
+
+/** `error` with its message (which may hold file names and catalog text) terminal-safe. */
+function safeError(error: unknown): unknown {
+  if (error instanceof Error) error.message = escapeControls(error.message);
+  return error;
 }
 
 function mainPlugin(state: PluginState): Plugin {
@@ -209,7 +218,7 @@ function mainPlugin(state: PluginState): Plugin {
       const loaded = await ready(state);
       if (state.warned) return;
       state.warned = true;
-      for (const warning of loaded.warnings) this.warn(warning);
+      for (const warning of loaded.warnings) this.warn(escapeControls(warning));
       for (const note of state.notes) this.debug(note);
     },
 
@@ -239,13 +248,16 @@ function mainPlugin(state: PluginState): Plugin {
             id,
             register: loaded.precompile,
             onWarning: (message) => {
-              this.warn(message);
+              this.warn(escapeControls(message));
             },
           });
         } catch (error) {
-          if (!(error instanceof CatalogTransformError)) throw error;
+          if (!(error instanceof CatalogTransformError)) throw safeError(error);
           // Rollup positions use 0-based columns.
-          return this.error(error.message, { line: error.line, column: error.column - 1 });
+          return this.error(escapeControls(error.message), {
+            line: error.line,
+            column: error.column - 1,
+          });
         }
       },
     },
@@ -272,9 +284,9 @@ function jsonPlugin(state: PluginState): Plugin {
             register: loaded.precompile,
           });
         } catch (error) {
-          if (!(error instanceof CatalogTransformError)) throw error;
+          if (!(error instanceof CatalogTransformError)) throw safeError(error);
           // The position is in the JSON file, not in the JavaScript this hook sees.
-          return this.error(error.message);
+          return this.error(escapeControls(error.message));
         }
       },
     },

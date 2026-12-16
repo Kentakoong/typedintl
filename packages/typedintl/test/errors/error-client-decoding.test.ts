@@ -52,7 +52,8 @@ describe("ERR-05: errors.from(ProblemError) in-process decodes the wire form", (
     const secret = problems.problem("files.secret");
     const user = { email: "a@example.com", password: "hunter2" };
     const undeclared = problems.problem("auth.email_taken", user);
-    expect(errors.from(secret)).toMatchObject({ kind: "known", code: "files.secret" });
+    // An internal-visibility code decodes as what the wire carries: internal.unexpected.
+    expect(errors.from(secret)).toMatchObject({ kind: "known", code: "internal.unexpected" });
     expect(errors.from(undeclared).params).toEqual({ email: "a@example.com" });
     expect(onInternal).not.toHaveBeenCalled();
     problems.toBody(secret);

@@ -1,5 +1,5 @@
 {
-  "$schema": "https://typedintl.dev/schema/errors-registry-1.json",
+  "$schema": "https://unpkg.com/@typedintl/core/schema/errors-registry-1.json",
   "name": "example-api",
   "version": "1.3.0",
   "typeBase": "https://errors.example.com/",
@@ -54,5 +54,5 @@
     }
   },
   "retired": [{ "code": "auth.locked", "since": "1.1.0" }],
-  "extensions": { "x-mirai": { "team": "web" } }
+  "extensions": { "x-code-list": { "team": "web" } }
 }

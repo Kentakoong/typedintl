@@ -70,6 +70,12 @@ function pickCatalog(locale: "en" | "fr"): typeof en | typeof fr {
   return locale === "fr" ? fr : en;
 }
 
+/** The standalone server `Link` to `/about`, rendered in a `runWithLocale(locale)` scope. */
+const renderLinkIn = (locale: string): string =>
+  runWithLocale(locale, () =>
+    renderToString(createElement(ServerNext.Link, { href: "/about" }, "About")),
+  );
+
 describe("@typedintl/core/providers/next", () => {
   describe("RSC / Client bundle isolation & conditional export parity", () => {
     it("keeps node:async_hooks out of the client bundle and client-only React APIs out of the server bundle", async () => {
@@ -181,6 +187,34 @@ describe("@typedintl/core/providers/next", () => {
         );
         expect(linkHtml).toBe('<a href="/fr/a-propos">About</a>');
       });
+    });
+
+    it("rejects unsupported setRequestLocale locales before they reach the request scope", async () => {
+      const { setRequestLocale, getLocale } = ServerNext.createNextIntl({
+        defaultLocale: "en",
+        locales: { en, fr },
+      });
+      for (const locale of ["/evil.example", "\\evil.example", "de"]) {
+        expect(() => {
+          // @ts-expect-error not a configured locale
+          setRequestLocale(locale);
+        }).toThrow(`[typedintl] setRequestLocale(): unsupported locale ${JSON.stringify(locale)}`);
+      }
+      await runWithLocale("fr", async () => {
+        expect(() => {
+          // @ts-expect-error not a configured locale
+          setRequestLocale("/evil.example");
+        }).toThrow(RangeError);
+        expect(await getLocale()).toBe("fr");
+      });
+    });
+
+    it("standalone Link adds no prefix for a request locale that is not a path segment", () => {
+      expect(renderLinkIn("/evil.example")).toBe('<a href="/about">About</a>');
+      expect(renderLinkIn("\\evil.example")).toBe('<a href="/about">About</a>');
+      expect(renderLinkIn("..")).toBe('<a href="/about">About</a>');
+      expect(renderLinkIn("fr")).toBe('<a href="/fr/about">About</a>');
+      expect(renderLinkIn("pt-BR")).toBe('<a href="/pt-BR/about">About</a>');
     });
 
     it("rejects unconfigured getTranslations locales like the client", async () => {
