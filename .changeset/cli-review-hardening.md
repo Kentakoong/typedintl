@@ -32,7 +32,7 @@ Generated code: `gen errors --lang ts` emits no `__proto__` key; the Go and Pyth
 refuse enum values the registry does not declare; Python's `problem_response` never raises; Go
 stops at cyclic params. `import-registry` warns about what it drops.
 
-Behaviour changes (pre-1.0): `contract pull` without `--gen` keeps the lock's targets; commands
+Breaking (behaviour changes, pre-1.0): `contract pull` without `--gen` keeps the lock's targets; commands
 refuse unexpected positionals (`typedintl check apps/web` exits 2) and `-v` after a command is an
 unknown option; `contract diff` exits 2 on an invalid registry; registry URLs with a secret-like
 query parameter are refused; PO import refuses a msgid that appears twice, PO export refuses the
@@ -45,3 +45,5 @@ The build plugins resolve the project root to its real path and compare module i
 and watched files by real path too. A project under a symlinked directory (macOS's `/var` is
 `/private/var`) precompiles `../` catalogs as its real path does, and Vite's hook filters match ids
 under both paths (`resolve.preserveSymlinks`).
+
+Migration: pass paths through `--cwd` or the config instead of positionals, put global flags such as `-v` before the command, fix registry URLs that carry credentials in the query (use a header or environment variable), remove duplicate PO msgids, and re-run `migrate` and `contract pull` to pick up the new output.
