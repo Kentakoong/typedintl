@@ -320,8 +320,17 @@ function pickNamespaces(
   return picked;
 }
 
+/** Stands for a lazy locale whose loader returned no catalog. */
+const NO_CATALOG: Record<string, unknown> = {};
+
+/** The memo key of a namespace selection: order and duplicates do not change what is picked. */
+const namespacesKey = (namespaces: readonly string[] | undefined): string =>
+  namespaces === undefined ? "*" : JSON.stringify([...new Set(namespaces)].toSorted());
+
 /**
- * `getMessages` for both entries.
+ * `getMessages` for both entries. Each result is computed once per loaded catalog (by identity),
+ * locale and namespace set, and shared: the catalog walk and the precompiled-message lookup do not
+ * run again on every request.
  *
  * @param config - The `createNextIntl` config.
  * @param localeFor - Validates the requested locale, or resolves the active / request one.
@@ -342,14 +351,28 @@ export function createGetMessages(
   readonly namespaces?: readonly string[] | undefined;
 }) => Promise<ClientMessages> {
   const { catalogsFor = createCatalogCache(config), compiledOf } = options;
+  // Weak by catalog; within one, bounded by the locales and namespace sets the app asks for.
+  const memo = new WeakMap<object, Map<string, ClientMessages>>();
   return async (request) => {
     const locale = await localeFor(request?.locale);
     // The client bundles every other catalog already (same `locales`): nothing to send.
     if (!isLazyLocale(config, locale)) return { locale, catalog: {} };
     const loaded = (await catalogsFor(locale))[locale];
-    const catalog = pickNamespaces(isObj(loaded) ? loaded : {}, request?.namespaces);
-    const icu = compiledOf?.(catalog) ?? {};
-    return Object.keys(icu).length > 0 ? { locale, catalog, icu } : { locale, catalog };
+    const source = isObj(loaded) ? loaded : NO_CATALOG;
+    let results = memo.get(source);
+    if (results === undefined) {
+      results = new Map();
+      memo.set(source, results);
+    }
+    const key = `${locale}\u0000${namespacesKey(request?.namespaces)}`;
+    let messages = results.get(key);
+    if (messages === undefined) {
+      const catalog = pickNamespaces(source, request?.namespaces);
+      const icu = compiledOf?.(catalog) ?? {};
+      messages = Object.keys(icu).length > 0 ? { locale, catalog, icu } : { locale, catalog };
+      results.set(key, messages);
+    }
+    return messages;
   };
 }
 

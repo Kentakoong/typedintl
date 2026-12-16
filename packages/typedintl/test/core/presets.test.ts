@@ -75,8 +75,15 @@ describe("typedintl/server/hono i18nMiddleware", () => {
       Promise.resolve(),
     );
     expect(off.vars.get("locale")).toBe("de");
-    expect(off.context.res.headers.get("Vary")).toBe("Accept-Language");
+    // The path named the locale: the response does not depend on Accept-Language.
+    expect(off.context.res.headers.get("Vary")).toBeNull();
     expect(off.context.res.headers.get("Set-Cookie")).toBeNull();
+
+    const negotiated = honoContext("http://x/page", { "accept-language": "de" });
+    await i18nMiddleware(i18n, { cookie: false, path: true })(negotiated.context, () =>
+      Promise.resolve(),
+    );
+    expect(negotiated.context.res.headers.get("Vary")).toBe("Accept-Language");
   });
 
   it("still sets Vary and Content-Language when the handler throws", async () => {

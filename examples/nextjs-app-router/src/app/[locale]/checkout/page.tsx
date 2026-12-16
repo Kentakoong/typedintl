@@ -12,7 +12,8 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
   const locale = toLocale((await params).locale);
   setRequestLocale(locale);
   const t = await getTranslations("checkout");
-  // `pathname` is a key of the typed route table; a typo is a compile error.
+  // `pathname` takes any path (a route key here); it is not checked against the route table, so
+  // keep it in step with `pathnames` in `i18n/index.ts`.
   const seo = getSeoMetadata({ origin: SITE_ORIGIN, locale, pathname: "/checkout", routes });
   return {
     title: t("title"),
