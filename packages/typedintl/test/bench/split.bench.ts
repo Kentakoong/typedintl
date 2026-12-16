@@ -5,6 +5,7 @@ import {
   renderedKeys,
   routeNamespaces,
   splitRequest,
+  splitRequestStreamed,
   warmSplitApp,
 } from "../fixtures/split-request.js";
 
@@ -19,6 +20,8 @@ describe("warm server request, split namespaces vs eager (500 namespaces)", () =
       await bench.compare(
         bench("eager", () => eagerRequest(eager, keys)),
         bench(`split, ${total} namespaces`, () => splitRequest(split, groups, keys)),
+        bench(`split, ${total} namespaces, streamed (dehydrateUntil)`, () =>
+          splitRequestStreamed(split, groups, keys)),
         { time: 300 },
       );
     });

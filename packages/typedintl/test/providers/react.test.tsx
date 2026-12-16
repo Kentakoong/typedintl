@@ -976,7 +976,9 @@ describe("split namespaces in React", () => {
     const html = await new Response(stream).text();
     expect(html).toContain("<p>หน้าแรก</p>");
     expect(html).not.toContain("title");
-    expect(calls.toSorted()).toEqual(["./locales/home/en.ts", "./locales/home/th.ts"]);
+    // The mock DOM defines `window`, so this instance loads fallbacks on demand: `th` holds every
+    // key, and `en` never loads.
+    expect(calls).toEqual(["./locales/home/th.ts"]);
     expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('Namespace "home" (th)'));
   });
 
@@ -985,7 +987,7 @@ describe("split namespaces in React", () => {
     const tree = (request: ReturnType<typeof createNamespaceSet>, ns: "home" | "about") =>
       createElement(
         i18n.IntlProvider,
-        { locale: "th", namespaces: request },
+        { locale: "th", namespaceSet: request },
         createElement(Title, { ns }),
       );
     const home = createNamespaceSet(i18n);
@@ -1027,7 +1029,8 @@ describe("split namespaces in React", () => {
     const client = splitApp();
     await hydrateNamespaces(client.i18n, state);
     const loaded = [...client.calls];
-    expect(loaded.toSorted()).toEqual(["./locales/home/en.ts", "./locales/home/th.ts"]);
+    // A browser instance (the mock DOM defines `window`): `th` holds every key, so no `en` loads.
+    expect(loaded).toEqual(["./locales/home/th.ts"]);
     const p = new MockElement("p");
     p.append(new MockText("หน้าแรก"));
     dom.container.append(p);

@@ -2,8 +2,9 @@ import { createElement, type ReactNode } from "react";
 import type * as ReactModule from "react";
 import { renderToString } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
-import { createIntl } from "../../src/core/index.js";
-import { IntlProvider, useTranslations } from "../../src/providers/react/index.js";
+import { createIntl, lazyMessages } from "../../src/core/index.js";
+import { defineI18n, IntlProvider, useTranslations } from "../../src/providers/react/index.js";
+import { splitNamespaces } from "../../src/split/index.js";
 
 // React 18: no `use` export.
 vi.mock("react", async () => {
@@ -30,6 +31,25 @@ describe("useTranslations(promise) on React 18", () => {
     expect(() => render(() => useTranslations("home", Promise.resolve())("title"))).toThrow(
       "needs React 19",
     );
+    vi.restoreAllMocks();
+  });
+
+  it("names the split namespace, not a promise, when it has not loaded", () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const i18n = defineI18n({
+      locales: ["en"],
+      messages: lazyMessages<{ readonly home: { readonly title: string } }>(),
+      load: splitNamespaces(
+        { "./locales/home/en.ts": () => Promise.resolve({ default: { title: "Home" } }) },
+        { pattern: "locales/{namespace}/{locale}.ts" },
+      ),
+    });
+    function Title(): ReactNode {
+      return createElement("p", null, i18n.useTranslations("home")("title"));
+    }
+    const html = () => renderToString(createElement(i18n.IntlProvider, null, createElement(Title)));
+    expect(html).toThrow("an unloaded split namespace (on React 18, preload it)");
     vi.restoreAllMocks();
   });
 

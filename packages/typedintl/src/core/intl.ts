@@ -457,9 +457,32 @@ interface LoaderDeps {
   readonly catalogs: Map<string, Catalog>;
   readonly chainFor: (locale: string) => readonly string[];
   readonly notify: () => void;
+  readonly loadsFallback: ((locale: string, fallback: string) => boolean) | undefined;
 }
 
-const createLoader = ({ load, locales, catalogs, chainFor, notify }: LoaderDeps): Loader => {
+/**
+ * What split namespaces (`@typedintl/core/split`) add to {@link createIntlWith}.
+ *
+ * @internal
+ */
+export interface IntlInternals {
+  /**
+   * `false` when loads of `locale` leave `fallback` of its chain out (it loads on demand). Without
+   * it, every locale of the chain loads with the locale.
+   */
+  readonly loadsFallback?: ((locale: string, fallback: string) => boolean) | undefined;
+  /** Receives a reader of the stored catalogs: `locale`'s value at dotted `path`. */
+  readonly reader?: ((read: (locale: string, path: string) => unknown) => void) | undefined;
+}
+
+const createLoader = ({
+  load,
+  locales,
+  catalogs,
+  chainFor,
+  notify,
+  loadsFallback,
+}: LoaderDeps): Loader => {
   /** Requests in flight, by `locale\0namespace`; each leaves once it settles. */
   const inflight = new Map<string, Promise<void>>();
   /** Requests that loaded (the base catalog's namespace is `""`), so none loads twice. */
@@ -499,7 +522,11 @@ const createLoader = ({ load, locales, catalogs, chainFor, notify }: LoaderDeps)
           namespace.length === 0
             ? !baseReady(candidate)
             : candidate === locale || !isObj(getVal(catalogs.get(candidate), namespace));
-        if (wanted && !done.has(`${candidate}\0${namespace}`)) {
+        if (
+          wanted &&
+          !done.has(`${candidate}\0${namespace}`) &&
+          (candidate === locale || loadsFallback?.(locale, candidate) !== false)
+        ) {
           requests.push(loadOne(load, candidate, namespace));
         }
       }
@@ -518,6 +545,8 @@ const createLoader = ({ load, locales, catalogs, chainFor, notify }: LoaderDeps)
         })
         .then(() => undefined);
     },
+    // A fallback that loads on demand keeps this `false` until it loaded: `setLocale` then goes
+    // through `loadChain`, which skips it.
     chainReady: (locale) => !load || chainFor(locale).every((candidate) => baseReady(candidate)),
   };
 };
@@ -640,6 +669,7 @@ export function createIntlWith<
 >(
   options: CreateIntlOptions<TLocales, TDefaultLocale, TSyntax>,
   defaultSyntax: SyntaxAdapter,
+  internals?: IntlInternals,
 ): IntlInstance<NonNullable<TLocales[TDefaultLocale]>, keyof TLocales & string, TSyntax["id"]> {
   type TLocale = keyof TLocales & string;
   type Instance = IntlInstance<NonNullable<TLocales[TDefaultLocale]>, TLocale, TSyntax["id"]>;
@@ -678,7 +708,9 @@ export function createIntlWith<
     catalogs,
     chainFor,
     notify,
+    loadsFallback: internals?.loadsFallback,
   });
+  internals?.reader?.((locale, path) => getVal(catalogs.get(locale), path));
 
   // A locale outside `locales` never reaches the loader: it could be a path (`../../x`), and each
   // one would keep a catalog and request entry.

@@ -155,6 +155,7 @@
     "dset": "^3.1.4"
   },
   "devDependencies": {
+    "@tanstack/react-router": "^1.171.0",
     "@typedintl/shared": "workspace:*",
     "react-hook-form": "^7.93.0",
     "zod": "^4.6.7"

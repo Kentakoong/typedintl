@@ -236,7 +236,7 @@ describe("split namespaces: what one request sends", () => {
     expect(t("en", "pages.home.title")).toBe("Home");
     expect(first.dehydrate()).toEqual({ en: ["common"] });
     expect(second.dehydrate()).toEqual({ en: ["common"] });
-    // What a render records (`<IntlProvider namespaces={set}>`) stays on its own set.
+    // What a render records (`<IntlProvider namespaceSet={set}>`) stays on its own set.
     second.record("en", "pages.home");
     second.record("xx", "pages.home");
     second.record("en", "");
@@ -267,5 +267,40 @@ describe("split namespaces: locale switch", () => {
     expect(ensure("th", "common")).toBeUndefined();
     expect(Reflect.apply(i18n.intl.t, undefined, ["common.ok"])).toBe("TH-OK");
     expect(t("th", "pages.home.title")).toBe("TH-Home");
+  });
+});
+
+describe("split namespaces: overlapping locale switches", () => {
+  it("the newest setLocale wins even when an older one's namespaces load slower", async () => {
+    vi.useFakeTimers();
+    const delays: Readonly<Record<string, number>> = { th: 50, de: 1, en: 1 };
+    const modules: Record<string, () => Promise<unknown>> = {};
+    for (const locale of ["en", "th", "de"]) {
+      modules[`./locales/common/${locale}.ts`] = () =>
+        new Promise((resolve) => {
+          setTimeout(() => {
+            resolve({ default: { ok: `${locale}-ok` } });
+          }, delays[locale]);
+        });
+    }
+    const i18n = defineI18n({
+      locales: ["en", "th", "de"],
+      messages: lazyMessages<Pick<Contract, "common">>(),
+      load: splitNamespaces(modules, { pattern: PATTERN }),
+    });
+    const preloading = i18n.preload("en", { namespaces: ["common"] });
+    await vi.runAllTimersAsync();
+    await preloading;
+    const slow = i18n.intl.setLocale("th");
+    const fast = i18n.intl.setLocale("de");
+    await vi.runAllTimersAsync();
+    await Promise.all([slow, fast]);
+    expect(i18n.intl.getLocale()).toBe("de");
+    // Back to a locale whose namespaces loaded already, while a slow switch is pending.
+    const pending = i18n.intl.setLocale("th");
+    const back = i18n.intl.setLocale("en");
+    await vi.runAllTimersAsync();
+    await Promise.all([pending, back]);
+    expect(i18n.intl.getLocale()).toBe("en");
   });
 });

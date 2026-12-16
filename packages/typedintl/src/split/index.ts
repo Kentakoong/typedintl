@@ -17,11 +17,25 @@ import type {
   MissingBehavior,
   MissingTranslationEvent,
 } from "../core/types.js";
+import {
+  type DehydratedNamespaces,
+  isName,
+  type NamespacePreloader,
+  type StreamedNamespaces,
+} from "./hydrate.js";
+
+export {
+  type DehydratedNamespaces,
+  hydrateNamespaces,
+  type NamespacePreloader,
+  type StreamedNamespaces,
+} from "./hydrate.js";
+
+/** Most namespaces a set records per locale, and other per-instance bounds (as in `hydrate.ts`). */
+const MAX_PATHS = 4096;
 
 /** The namespace modules of a split catalog (`Symbol.for`: the same in every bundle copy). */
 const SPLIT: unique symbol = Symbol.for("typedintl.split");
-const MAX_PATH = 512;
-const MAX_PATHS = 4096;
 
 type ErasedIntl = IntlInstance<object, string, string>;
 
@@ -79,6 +93,21 @@ export interface SplitNamespacesOptions {
    * @default config.catalogs when it is a pattern, else "{locale}/{namespace}.*"
    */
   readonly pattern?: string | readonly CatalogPattern[] | undefined;
+  /**
+   * Load each namespace in the browser with the fallbacks of its locale (`fallbackLocale`, and
+   * `defaultLocale`; BCP 47 parents such as `fr` for `fr-CA` always load with it).
+   *
+   * By default the browser loads a fallback's namespace only when the page needs it: the server
+   * sends the ones it rendered with (`createNamespaceSet()` records the fallback of every namespace
+   * whose module lacks keys of the fallback's), and a `t()` that falls through to an unloaded one
+   * loads it and renders again. Catalogs checked complete (`satisfies LocaleShape<typeof en>`,
+   * `typedintl check`) then never download the fallback. Set `true` for catalogs that are not
+   * complete, so a client-side navigation never shows a key while its fallback loads. The server
+   * always loads the fallbacks: it renders their text.
+   *
+   * @default false
+   */
+  readonly preloadFallbacks?: boolean | undefined;
 }
 
 /** One locale's namespace modules, and which of them hold the keys under a dotted path. */
@@ -209,6 +238,46 @@ interface Instance {
   /** `createIntl`'s fallback chain of a locale (the locale first). */
   readonly chainFor: (locale: string) => readonly string[];
   readonly locales: object;
+  /** `locale`'s stored value at dotted `path`. */
+  readonly read: (locale: string, path: string) => unknown;
+  readonly policy: FallbackPolicy;
+}
+
+/** When fallbacks load: with their locale's namespaces, or on demand (see `preloadFallbacks`). */
+interface FallbackPolicy {
+  /** `false` when `fallback` of `locale`'s chain loads on demand instead of with the locale. */
+  readonly loadsWith: (locale: string, fallback: string) => boolean;
+  /** `true` when a namespace set records the fallbacks a page needs (the browser defers them). */
+  readonly records: boolean;
+}
+
+/** `fr` for `fr-CA`: a regional locale is sparse on purpose, so its parents load with it. */
+const isParent = (locale: string, candidate: string): boolean => locale.startsWith(`${candidate}-`);
+
+/** Plural forms a locale may lack because its language has no such category (`th` has none). */
+const PLURAL_RE = /^(.+_)(?:zero|one|two|few|many)$/u;
+
+/**
+ * `true` when `trees` (a locale and the parents before a fallback, at one path) hold every message
+ * of the fallback's `value` there: the locale never falls through to it. A plural form the locale's
+ * language lacks counts as held when its `other` form is there.
+ */
+function holds(trees: readonly unknown[], value: unknown, depth = 0): boolean {
+  if (!isObj(value) || depth > 64) return true;
+  for (const key of Object.keys(value)) {
+    const child = value[key];
+    const mine = trees.map((tree) => (isObj(tree) ? own(tree, key) : undefined));
+    if (isObj(child)) {
+      if (!holds(mine, child, depth + 1)) return false;
+    } else if (mine.every((entry) => entry === undefined)) {
+      const plural = PLURAL_RE.exec(key)?.[1];
+      if (plural === undefined) return false;
+      if (!trees.some((tree) => isObj(tree) && own(tree, `${plural}other`) !== undefined)) {
+        return false;
+      }
+    }
+  }
+  return true;
 }
 
 /** Which namespace modules have loaded, the `load` that loads them, and the render checks. */
@@ -216,8 +285,29 @@ interface Modules {
   readonly load: CatalogLoader;
   /** `true` when every module holding keys under `path` has merged them for `locale`. */
   readonly isComplete: (locale: string, path: string) => boolean;
-  /** The namespace module that would hold `key` for `locale` but has not loaded, if any. */
-  readonly unloadedNamespace: (locale: string, key: string) => string | undefined;
+  /**
+   * The namespace module that would hold `key` but has not loaded, and its locale: `locale`, or a
+   * fallback that loads on demand. `undefined` when every module that could hold it loaded.
+   */
+  readonly unloadedNamespace: (
+    locale: string,
+    key: string,
+  ) => readonly [locale: string, namespace: string] | undefined;
+  /**
+   * The fallbacks of `locale` whose `namespace` the browser needs with it (the locale's modules
+   * lack some of their messages), `[]` for none; `undefined` until all of them loaded.
+   */
+  readonly fallbacksFor: (locale: string, namespace: string) => readonly string[] | undefined;
+  /**
+   * One mark per module of `locale` by ordinal, set once {@link Modules.fallbacksFor} knows it: `1`
+   * when the module needs no fallback (a warm request skips it without a lookup), `2` otherwise.
+   */
+  readonly fallbackMarks: (locale: string) => Uint8Array | undefined;
+  /**
+   * `false` for a name no module of split `locale` holds (nothing would load for it); `true`
+   * otherwise, and while the locale's index has not loaded.
+   */
+  readonly known: (locale: string, name: string) => boolean;
   /** `true` once `locale`'s base catalog is in the instance (its index known for a split locale). */
   readonly baseReady: (locale: string) => boolean;
   /** The namespaces loaded for `locale` (carried over by a locale switch). */
@@ -246,6 +336,7 @@ function fallbackLoads(
   for (const fallback of linked.chainFor(locale)) {
     if (
       fallback !== locale &&
+      linked.policy.loadsWith(locale, fallback) &&
       Object.hasOwn(linked.locales, fallback) &&
       !isComplete(fallback, namespace)
     ) {
@@ -253,6 +344,97 @@ function fallbackLoads(
     }
   }
   return loads;
+}
+
+/**
+ * The fallbacks of `locale` whose `namespace` holds messages that the locale (and its parents
+ * before the fallback) lack there; `undefined` until all of them loaded.
+ */
+function neededFallbacks(
+  linked: Instance | undefined,
+  isComplete: (locale: string, path: string) => boolean,
+  locale: string,
+  namespace: string,
+): string[] | undefined {
+  if (linked === undefined) return undefined;
+  const trees: unknown[] = [];
+  const out: string[] = [];
+  for (const candidate of linked.chainFor(locale)) {
+    if (!isComplete(candidate, namespace)) return undefined;
+    const tree = linked.read(candidate, namespace);
+    if (candidate !== locale && !isParent(locale, candidate) && !holds(trees, tree)) {
+      out.push(candidate);
+    }
+    trees.push(tree);
+  }
+  return out;
+}
+
+/** What a miss or a namespace set asks of the loaded modules (see {@link Modules}). */
+function createLookups(
+  indexes: Indexes,
+  instance: () => Instance | undefined,
+  merged: (locale: string, id: string, path: string) => boolean,
+  isComplete: (locale: string, path: string) => boolean,
+): Pick<Modules, "unloadedNamespace" | "fallbacksFor" | "fallbackMarks" | "known"> {
+  /** The module of `locale` that would hold `key` and has not loaded; `""` when there is none. */
+  const unloadedIn = (locale: string, key: string): string => {
+    if (!indexes.splits(locale)) return "";
+    const index = indexes.get(locale);
+    // Before the locale's index loaded, the key's parent stands in (its load finds the module).
+    if (index === undefined) return parentOf(key) || "";
+    for (let path = key; path.length > 0; path = parentOf(path)) {
+      if (index.modules.has(path)) return merged(locale, path, parentOf(key) || path) ? "" : path;
+    }
+    return "";
+  };
+  /** Missing keys whose modules have merged, by locale: a page's misses repeat every render. */
+  const settled = new Map<string, Set<string>>();
+  const unloadedNamespace: Modules["unloadedNamespace"] = (locale, key) => {
+    if (settled.get(locale)?.has(key) === true) return undefined;
+    const mine = unloadedIn(locale, key);
+    if (mine !== "") return [locale, mine];
+    // A fallback that loads on demand: the key falls through to it, so it loads now.
+    const linked = instance();
+    for (const fallback of linked?.chainFor(locale) ?? []) {
+      if (fallback === locale || linked?.policy.loadsWith(locale, fallback) !== false) continue;
+      const namespace = unloadedIn(fallback, key);
+      if (namespace !== "") return [fallback, namespace];
+    }
+    addTo(settled, locale, key, DEFAULT_CACHE_SIZE);
+    return undefined;
+  };
+  /** {@link Modules.fallbacksFor} once known, by locale and namespace (a cache: bounded). */
+  const needs = new Map<string, Map<string, readonly string[]>>();
+  const marks = new Map<string, Uint8Array>();
+  const fallbackMarks = (locale: string): Uint8Array | undefined => {
+    let found = marks.get(locale);
+    const ordinals = found === undefined ? indexes.get(locale)?.ordinals : undefined;
+    if (ordinals !== undefined) marks.set(locale, (found = new Uint8Array(ordinals.size)));
+    return found;
+  };
+  const fallbacksFor: Modules["fallbacksFor"] = (locale, namespace) => {
+    let byName = needs.get(locale);
+    const known = byName?.get(namespace);
+    if (known !== undefined) return known;
+    const out = neededFallbacks(instance(), isComplete, locale, namespace);
+    if (out === undefined) return undefined;
+    if (byName === undefined) needs.set(locale, (byName = new Map<string, readonly string[]>()));
+    if (byName.size < MAX_PATHS) byName.set(namespace, out);
+    const ordinal = indexes.get(locale)?.ordinals.get(namespace);
+    const mark = ordinal === undefined ? undefined : fallbackMarks(locale);
+    if (mark !== undefined && ordinal !== undefined) mark[ordinal] = out.length === 0 ? 1 : 2;
+    return out;
+  };
+  return {
+    unloadedNamespace,
+    fallbacksFor,
+    fallbackMarks,
+    known: (locale, name) => {
+      const index = indexes.splits(locale) ? indexes.get(locale) : undefined;
+      return index === undefined || cover(index, name).length > 0;
+    },
+  };
 }
 
 function createModules(indexes: Indexes, instance: () => Instance | undefined): Modules {
@@ -318,26 +500,11 @@ function createModules(indexes: Indexes, instance: () => Instance | undefined): 
     if (trustedCatalogs.has(root)) trustedCatalogs.add(tree);
     return tree;
   };
-  /** Missing keys whose namespace has merged, by locale: a page's misses repeat every render. */
-  const settled = new Map<string, Set<string>>();
-  const unloadedNamespace = (locale: string, key: string): string | undefined => {
-    if (settled.get(locale)?.has(key) === true || !indexes.splits(locale)) return undefined;
-    const index = indexes.get(locale);
-    // Before the locale's index loaded, the key's parent stands in (its load finds the module).
-    if (index === undefined) return parentOf(key) || undefined;
-    for (let path = key; path.length > 0; path = parentOf(path)) {
-      if (index.modules.has(path)) {
-        if (!merged(locale, path, parentOf(key) || path)) return path;
-        break;
-      }
-    }
-    addTo(settled, locale, key, DEFAULT_CACHE_SIZE);
-    return undefined;
-  };
+  const lookups = createLookups(indexes, instance, merged, isComplete);
   return {
     load,
     isComplete,
-    unloadedNamespace,
+    ...lookups,
     baseReady: (locale) => based.has(locale) || indexes.synced(locale),
     loadedPaths: (locale) => [...(paths.get(locale) ?? [])],
   };
@@ -366,14 +533,20 @@ function createNotLoaded(
   request: (locale: string, namespace: string) => Promise<void>,
 ): (event: MissingTranslationEvent) => string | undefined {
   return (event) => {
-    const namespace =
+    const unloaded =
       event.reason === undefined ? modules.unloadedNamespace(event.locale, event.key) : undefined;
-    if (namespace === undefined) return undefined;
-    request(event.locale, namespace).catch(() => undefined);
+    if (unloaded === undefined) return undefined;
+    const [locale, namespace] = unloaded;
+    request(locale, namespace).catch(() => undefined);
     if (typeof process !== "undefined" && process.env.NODE_ENV !== "production") {
       warnOnce(
-        `[typedintl] t("${event.key}") (${event.locale}) before namespace "${namespace}" ` +
-          `loaded: preload it with the route (i18n.preload(locale, { namespaces: ["${namespace}"] }))`,
+        locale === event.locale
+          ? `[typedintl] t("${event.key}") (${locale}) before namespace "${namespace}" loaded: ` +
+              `preload it with the route (i18n.preload(locale, { namespaces: ["${namespace}"] }))`
+          : `[typedintl] t("${event.key}") fell back from ${event.locale} to ${locale}, whose ` +
+              `namespace "${namespace}" loads on demand: the ${event.locale} catalog lacks the ` +
+              "key. Translate it, or load fallbacks with their namespaces " +
+              "(splitNamespaces(modules, { preloadFallbacks: true }))",
       );
     }
     return namespace;
@@ -456,7 +629,10 @@ function createHooks(modules: Modules, instance: () => Instance | undefined): Ho
 }
 
 /** Tracking by instance, for {@link createNamespaceSet}. */
-const instances = new WeakMap<object, { readonly modules: Modules; readonly indexes: Indexes }>();
+const instances = new WeakMap<
+  object,
+  { readonly modules: Modules; readonly indexes: Indexes; readonly policy: FallbackPolicy }
+>();
 
 /**
  * Hooks shared with `createIntl` views and `useTranslations` (`Symbol.for`: the same in every
@@ -512,13 +688,17 @@ function wrapViews(
   return wrap;
 }
 
+const readNothing = (): undefined => undefined;
+
 /** The resolved `load` source of a split source, per `defineI18n`. */
 function createSplitSource(
   sync: ReadonlyMap<string, LocaleIndex>,
   lazy: ReadonlyMap<string, () => unknown>,
   bundled: string | undefined,
+  policy: FallbackPolicy,
 ): ResolvedSource {
   let linked: Instance | undefined;
+  let read: Instance["read"] = readNothing;
   const instance = (): Instance | undefined => linked;
   const indexes = createIndexes(sync, lazy, bundled);
   const modules = createModules(indexes, instance);
@@ -539,13 +719,24 @@ function createSplitSource(
           ? { ...options, onMissing: hooks.onMissing(onMissing) }
           : { ...options, missing: hooks.missing(options.missing) },
         syntax,
+        {
+          loadsFallback: policy.loadsWith,
+          reader: (reader) => {
+            read = reader;
+          },
+        },
       );
+      // The newest call wins, as in `createIntl`: an older switch whose namespaces load slower
+      // must not land after it.
+      let switches = 0;
       const setLocale = async (locale: string): Promise<void> => {
+        const id = ++switches;
         const current = base.getLocale();
         if (locale !== current && Object.hasOwn(locales, locale)) {
           await Promise.allSettled(
             modules.loadedPaths(current).map((namespace) => base.loadNamespace(namespace, locale)),
           );
+          if (id !== switches) return undefined;
         }
         return base.setLocale(locale);
       };
@@ -567,16 +758,14 @@ function createSplitSource(
         intl: base,
         chainFor: createChainResolver(locales, fallbackLocale, defaultLocale),
         locales,
+        read,
+        policy,
       };
-      instances.set(intl, { modules, indexes });
+      instances.set(intl, { modules, indexes, policy });
       return intl;
     },
   };
 }
-
-/** A namespace name, which may come from a request or a page: 1 to 512 characters. */
-const isName = (value: unknown): value is string =>
-  typeof value === "string" && value.length > 0 && value.length <= MAX_PATH;
 
 /**
  * A `load` source for `defineI18n` that splits every locale by namespace: each namespace module
@@ -635,7 +824,15 @@ export function splitNamespaces(
         } else if (isFn(value)) lazy.set(locale, value);
       }
     }
-    return createSplitSource(sync, lazy, setup.bundled?.locale);
+    // The server always loads fallbacks (it renders their text), and records what the page needs
+    // for a browser that loads them on demand.
+    const preload = options.preloadFallbacks === true;
+    const server = typeof window === "undefined";
+    const policy: FallbackPolicy = {
+      loadsWith: preload || server ? () => true : (locale, fallback) => isParent(locale, fallback),
+      records: !preload,
+    };
+    return createSplitSource(sync, lazy, setup.bundled?.locale, policy);
   };
   return { kind: "typedintl/glob", modules, pattern: options.pattern, resolve };
 }
@@ -643,16 +840,6 @@ export function splitNamespaces(
 /** Config `catalogs` when it is a pattern. */
 const configured = (setup: SourceSetup): string | undefined =>
   typeof setup.catalogs === "string" ? setup.catalogs : undefined;
-
-/** What the namespace helpers need from a `defineI18n()` result. */
-export interface NamespacePreloader {
-  readonly intl: object;
-  preload(
-    locale: string,
-    options?: { readonly namespaces?: readonly string[] | undefined },
-  ): Promise<unknown>;
-  isLocale(value: unknown): boolean;
-}
 
 type PreloadArgs<TI18n extends NamespacePreloader> = Parameters<TI18n["preload"]>;
 
@@ -663,9 +850,6 @@ type LocaleOfI18n<TI18n extends NamespacePreloader> = PreloadArgs<TI18n>[0];
 export type NamespaceOf<TI18n extends NamespacePreloader> = NonNullable<
   NonNullable<PreloadArgs<TI18n>[1]>["namespaces"]
 >[number];
-
-/** The namespaces a request loaded, by locale: {@link NamespaceSet.dehydrate} output. */
-export type DehydratedNamespaces = Readonly<Record<string, readonly string[]>>;
 
 /** The split namespaces one request (one server render) loads, for the page to hydrate with. */
 export interface NamespaceSet<TI18n extends NamespacePreloader> {
@@ -685,7 +869,7 @@ export interface NamespaceSet<TI18n extends NamespacePreloader> {
     namespaces: readonly NamespaceOf<TI18n>[],
   ): Promise<void> | undefined;
   /**
-   * Records a namespace this request rendered. `<IntlProvider namespaces={set}>` calls it for each
+   * Records a namespace this request rendered. `<IntlProvider namespaceSet={set}>` calls it for each
    * `useTranslations(namespace)`, loaded or not, so the page sends what it rendered with.
    *
    * @param locale - The rendered locale (others are skipped).
@@ -693,12 +877,25 @@ export interface NamespaceSet<TI18n extends NamespacePreloader> {
    */
   record(this: void, locale: string, namespace: string): void;
   /**
-   * The namespaces preloaded or rendered so far, by locale: send them with the page and pass them
-   * to {@link hydrateNamespaces} in the browser before it hydrates.
+   * The namespaces preloaded or rendered so far, by locale, with the fallback namespaces the page
+   * needs (see `preloadFallbacks`): send them with the page and pass them to
+   * {@link hydrateNamespaces} in the browser before it hydrates.
    *
    * @returns JSON-safe `{ [locale]: namespaces }`.
    */
   dehydrate(this: void): DehydratedNamespaces;
+  /**
+   * {@link NamespaceSet.dehydrate} now, as `preloaded`, and as `rendered` a promise of what the set
+   * records from now until `finished` settles: for a framework that serializes the page state
+   * before it renders (TanStack Start), so the namespaces `useTranslations` records while rendering
+   * reach the browser too. A streaming serializer sends `rendered` once it resolves;
+   * {@link hydrateNamespaces} takes both. `@typedintl/core/providers/tanstack-start` wires it up
+   * (`setupNamespaceHydration`).
+   *
+   * @param finished - Settles once the page rendered.
+   * @returns The namespaces so far, and a promise of the ones recorded after them (`{}` for none).
+   */
+  dehydrateUntil(this: void, finished: PromiseLike<unknown>): StreamedNamespaces;
 }
 
 /**
@@ -707,22 +904,137 @@ export interface NamespaceSet<TI18n extends NamespacePreloader> {
  * module by ordinal (no hashing of a growing set for the usual name), and every other name (no
  * module of its own, or a locale not split).
  */
-type Recorded = readonly [
+type Recorded = [
   list: string[],
   ordinals: ReadonlyMap<string, number> | undefined,
   marks: Uint8Array,
   names: Set<string>,
+  /** Names `dehydrate` has to check for fallbacks (a module not marked as needing none). */
+  unchecked: string[] | undefined,
+  locale: string,
 ];
 
-/** Adds `namespace` to `recorded`: `true` when it was not there yet. */
-function add([list, ordinals, marks, names]: Recorded, namespace: string): boolean {
-  const ordinal = ordinals?.get(namespace);
+/** Adds `namespace` (its module's `ordinal`, if any) to `recorded`: `true` when it was not there. */
+function add([list, , marks, names]: Recorded, namespace: string, ordinal?: number): boolean {
   const had = ordinal === undefined ? names.has(namespace) : marks[ordinal] === 1;
   if (ordinal === undefined) names.add(namespace);
   else marks[ordinal] = 1;
   if (!had) list.push(namespace);
   return !had;
 }
+
+/** Split tracking of an instance (see {@link instances}). */
+type SplitTracking = NonNullable<ReturnType<(typeof instances)["get"]>>;
+
+/** Whether the module at `ordinal` may need a fallback: not known (by its mark) to need none. */
+const unchecked = (marks: Uint8Array | undefined, ordinal: number | undefined): boolean =>
+  ordinal === undefined || marks?.[ordinal] !== 1;
+
+/** Appends `fallback, namespace` to `out` for each fallback the names of `entry` to check need. */
+function uncheckedFallbacks(modules: Modules, entry: Recorded, out: string[]): void {
+  const [, , , , names = [], locale] = entry;
+  entry[4] = undefined;
+  for (let index = 0; index < names.length; index++) {
+    const namespace = names[index] ?? "";
+    for (const fallback of modules.fallbacksFor(locale, namespace) ?? []) {
+      out.push(fallback, namespace);
+    }
+  }
+}
+
+/**
+ * One request's recorded namespaces (a class: a request allocates one object, not a closure per
+ * step). Recording adds names, and queues those whose module is not marked as needing no
+ * fallback; `dehydrate` (once a request) adds the fallback namespaces the queued names need.
+ */
+class Recorder {
+  readonly recorded = new Map<string, Recorded>();
+  /** The entries of {@link Recorder.recorded} in order: indexed loops, no iterator or closure. */
+  readonly entries: Recorded[] = [];
+  private readonly fallbacks: Modules | undefined;
+
+  constructor(
+    private readonly i18n: NamespacePreloader,
+    private readonly split: SplitTracking | undefined,
+  ) {
+    this.fallbacks = split?.policy.records === true ? split.modules : undefined;
+  }
+
+  /** Records namespaces once they loaded (a failed preload records nothing), `MAX_PATHS` a locale. */
+  record(locale: string, namespaces: readonly string[]): void {
+    if (!this.i18n.isLocale(locale)) return;
+    const entry = this.entryOf(locale);
+    const marks = this.fallbacks?.fallbackMarks(locale);
+    // Indexed: no iterator on the warm path, whatever the optimizer decides.
+    for (let index = 0; index < namespaces.length; index++) {
+      if (entry[0].length >= MAX_PATHS) {
+        warnAtCap();
+        return;
+      }
+      const namespace = namespaces[index] ?? "";
+      const ordinal = entry[1]?.get(namespace);
+      // A name no module holds loads nothing: the page has nothing to send for it.
+      if (ordinal === undefined && this.split?.modules.known(locale, namespace) === false) continue;
+      // A module marked as needing no fallback (the usual warm request) is not checked again.
+      if (
+        add(entry, namespace, ordinal) &&
+        this.fallbacks !== undefined &&
+        unchecked(marks, ordinal)
+      ) {
+        (entry[4] ??= []).push(namespace);
+      }
+    }
+  }
+
+  dehydrate(): DehydratedNamespaces {
+    if (this.fallbacks !== undefined) this.addFallbacks(this.fallbacks);
+    const state: Record<string, readonly string[]> = {};
+    const { entries } = this;
+    for (let index = 0; index < entries.length; index++) {
+      const entry = entries[index];
+      if (entry !== undefined) state[entry[5]] = entry[0].slice();
+    }
+    return state;
+  }
+
+  /**
+   * Records, for each name queued since the last call, the same namespace of each fallback whose
+   * messages the locale's modules lack (a warm request queues none: every module is marked).
+   */
+  private addFallbacks(modules: Modules): void {
+    const { entries } = this;
+    const pending: string[] = [];
+    for (let index = 0; index < entries.length; index++) {
+      const entry = entries[index];
+      if (entry?.[4] !== undefined) uncheckedFallbacks(modules, entry, pending);
+    }
+    for (let index = 0; index < pending.length; index += 2) {
+      this.record(pending[index] ?? "", [pending[index + 1] ?? ""]);
+    }
+    // What that recorded is covered: its locale's check took in the whole chain.
+    if (pending.length > 0) for (const entry of entries) entry[4] = undefined;
+  }
+
+  private entryOf(locale: string): Recorded {
+    let entry = this.recorded.get(locale);
+    if (entry === undefined) {
+      const ordinals = this.split?.indexes.get(locale)?.ordinals;
+      entry = [[], ordinals, new Uint8Array(ordinals?.size ?? 0), new Set(), undefined, locale];
+      this.recorded.set(locale, entry);
+      this.entries.push(entry);
+    }
+    return entry;
+  }
+}
+
+const warnAtCap = (): void => {
+  if (typeof process !== "undefined" && process.env.NODE_ENV !== "production") {
+    warnOnce(
+      `[typedintl] createNamespaceSet() recorded ${MAX_PATHS} namespaces: the rest are not ` +
+        "sent with the page (create one set per request)",
+    );
+  }
+};
 
 /**
  * Track the split namespaces one request preloads, so the server can send the list with the page
@@ -732,22 +1044,23 @@ function add([list, ordinals, marks, names]: Recorded, namespace: string): boole
  * warm server its `preload` checks and records each namespace without a load or a promise.
  *
  * Route preloads are what keep pages free of load waterfalls. Pass the set to the request's
- * `<IntlProvider namespaces={set}>` too: each `useTranslations(namespace)` then records its
+ * `<IntlProvider namespaceSet={set}>` too: each `useTranslations(namespace)` then records its
  * namespace on this set only (loaded during this render or by an earlier request), so the browser
  * loads what the server rendered with. Other requests never see it. `t()` outside
  * `useTranslations` records nothing: preload its namespace with the route.
+ *
+ * With each namespace of a locale, the set records the same namespace of each fallback whose
+ * messages the locale's modules lack (known once both loaded, as on the server): a browser that
+ * loads fallbacks on demand (the default, see `preloadFallbacks`) gets them with the page.
  *
  * @param i18n - The `defineI18n()` result.
  * @returns A recorder whose `preload` route loaders call.
  * @example
  * ```ts
+ * // TanStack Start: src/router.tsx
  * const namespaces = createNamespaceSet(i18n);
- * createRouter({
- *   routeTree,
- *   context: { namespaces }, // and <IntlProvider locale={locale} namespaces={namespaces}>
- *   dehydrate: () => ({ namespaces: namespaces.dehydrate() }),
- *   hydrate: (state) => hydrateNamespaces(i18n, state.namespaces),
- * });
+ * const router = createRouter({ routeTree, context: { namespaces } });
+ * setupNamespaceHydration(router, { i18n, namespaces }); // and <IntlProvider namespaceSet={namespaces}>
  * // in a route: loader: ({ params, context }) => context.namespaces.preload(params.locale, ["checkout"])
  * ```
  */
@@ -755,74 +1068,51 @@ export function createNamespaceSet<TI18n extends NamespacePreloader>(
   i18n: TI18n,
 ): NamespaceSet<TI18n> {
   const split = instances.get(i18n.intl);
-  const recorded = new Map<string, Recorded>();
-  /** Records namespaces once they loaded (a failed preload records nothing), `MAX_PATHS` a locale. */
-  const record = (locale: string, namespaces: Iterable<string>): void => {
-    if (!i18n.isLocale(locale)) return;
-    let entry = recorded.get(locale);
-    if (entry === undefined) {
-      const ordinals = split?.indexes.get(locale)?.ordinals;
-      entry = [[], ordinals, new Uint8Array(ordinals?.size ?? 0), new Set()];
-      recorded.set(locale, entry);
-    }
-    for (const namespace of namespaces) {
-      if (entry[0].length >= MAX_PATHS) {
-        if (typeof process !== "undefined" && process.env.NODE_ENV !== "production") {
-          warnOnce(
-            `[typedintl] createNamespaceSet() recorded ${MAX_PATHS} namespaces: the rest are not ` +
-              "sent with the page (create one set per request)",
-          );
-        }
-        return;
-      }
-      add(entry, namespace);
-    }
-  };
+  const recorder = new Recorder(i18n, split);
+  const { recorded } = recorder;
+  const dehydrate = (): DehydratedNamespaces => recorder.dehydrate();
   return {
     preload: (locale, namespaces) => {
       // Already loaded (the usual warm request): nothing to load, and no promise.
       if (split !== undefined && i18n.isLocale(locale) && split.modules.baseReady(locale)) {
         let ready = true;
-        for (const namespace of namespaces) ready &&= split.modules.isComplete(locale, namespace);
+        for (let index = 0; ready && index < namespaces.length; index++) {
+          ready = split.modules.isComplete(locale, namespaces[index] ?? "");
+        }
         if (ready) {
-          record(locale, namespaces);
+          recorder.record(locale, namespaces);
           return undefined;
         }
       }
       return i18n.preload(locale, { namespaces }).then(() => {
-        record(locale, namespaces);
+        recorder.record(locale, namespaces);
         return undefined;
       });
     },
     record: (locale, namespace) => {
-      if (isName(namespace)) record(locale, [namespace]);
+      if (isName(namespace)) recorder.record(locale, [namespace]);
     },
-    dehydrate: () => {
-      const state: Record<string, readonly string[]> = {};
-      for (const [locale, entry] of recorded) state[locale] = [...entry[0]];
-      return state;
+    dehydrate,
+    dehydrateUntil: (finished) => {
+      const preloaded = dehydrate();
+      // Lists only grow: what was sent is each list's first `sent` names.
+      const sent = new Map<string, number>();
+      for (const [locale, [list]] of recorded) sent.set(locale, list.length);
+      const rendered = Promise.resolve(finished)
+        .then(
+          () => undefined,
+          () => undefined,
+        )
+        .then(() => {
+          dehydrate();
+          const late: Record<string, readonly string[]> = {};
+          for (const [locale, [list]] of recorded) {
+            const from = sent.get(locale) ?? 0;
+            if (list.length > from) late[locale] = list.slice(from);
+          }
+          return late;
+        });
+      return { preloaded, rendered };
     },
   };
-}
-
-/**
- * Load the namespaces a server render used ({@link NamespaceSet.dehydrate}), before hydrating.
- * `state` comes from the page, so it is validated: unknown locales, names that are not 1 to 512
- * characters long and anything past 4096 names are skipped; names no module holds load nothing.
- *
- * @param i18n - The `defineI18n()` result.
- * @param state - The dehydrated namespaces.
- * @returns Resolves once they loaded (rejects when a load fails).
- */
-export async function hydrateNamespaces(i18n: NamespacePreloader, state: unknown): Promise<void> {
-  if (!isObj(state)) return;
-  const loads: Promise<unknown>[] = [];
-  let budget = MAX_PATHS;
-  for (const [locale, paths] of Object.entries(state)) {
-    if (!i18n.isLocale(locale) || !Array.isArray(paths)) continue;
-    const namespaces = [...new Set(paths.slice(0, budget))].filter((path) => isName(path));
-    budget -= namespaces.length;
-    loads.push(i18n.preload(locale, { namespaces }));
-  }
-  await Promise.all(loads);
 }
