@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
@@ -507,6 +507,90 @@ describe("disk source provider listing", () => {
         ]);
         expect(warnings).toEqual([
           "Skipping symlink src/external: it points outside the project root.",
+        ]);
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+        await rm(outside, { recursive: true, force: true });
+      }
+    },
+  );
+});
+
+describe("disk provider walks", () => {
+  const unix = process.platform !== "win32" && process.getuid?.() !== 0;
+
+  it.skipIf(!unix)(
+    "finds a named file with a stat, and prunes directories the ignore list excludes whole",
+    async () => {
+      const dir = await mkdtemp(path.join(tmpdir(), "typedintl-stat-"));
+      try {
+        const warnings: string[] = [];
+        const disk = createDiskSourceProvider(dir, {
+          onWarning: (message) => {
+            warnings.push(message);
+          },
+        });
+        await disk.writeFile("package.json", "{}");
+        await disk.writeFile("src/a.ts", "x");
+        await disk.writeFile("vendor/locked/b.ts", "x");
+        // An unreadable directory: a walk that enters it warns.
+        await chmod(path.join(dir, "vendor/locked"), 0o000);
+        try {
+          expect(await disk.listFiles(["package.json", "missing.json"])).toEqual(["package.json"]);
+          expect(await disk.listFiles(["**/*.ts"], ["vendor/**"])).toEqual(["src/a.ts"]);
+          expect(warnings).toEqual([]);
+        } finally {
+          await chmod(path.join(dir, "vendor/locked"), 0o755);
+        }
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it("skips package-manager and tool caches at any depth", async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "typedintl-skip-"));
+    try {
+      const disk = createDiskSourceProvider(dir);
+      for (const file of [
+        "src/a.ts",
+        ".yarn/cache/x.ts",
+        ".pnpm-store/v3/y.ts",
+        "apps/web/.cache/z.ts",
+        "apps/web/.nuxt/w.ts",
+        "node_modules/pkg/package.json",
+      ]) {
+        await disk.writeFile(file, "x");
+      }
+      expect(await disk.listFiles(["**/*.ts"])).toEqual(["src/a.ts"]);
+      expect(await disk.listFiles(["node_modules/pkg/package.json"])).toEqual([]);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "does not follow a symlinked base directory or named file that leaves the root",
+    async () => {
+      const dir = await mkdtemp(path.join(tmpdir(), "typedintl-base-"));
+      const outside = await mkdtemp(path.join(tmpdir(), "typedintl-outside-"));
+      try {
+        const warnings: string[] = [];
+        const disk = createDiskSourceProvider(dir, {
+          onWarning: (message) => {
+            warnings.push(message);
+          },
+        });
+        await mkdir(path.join(outside, "locales"), { recursive: true });
+        await writeFile(path.join(outside, "locales", "en.json"), "{}");
+        await writeFile(path.join(outside, "secret.json"), "{}");
+        await symlink(path.join(outside, "locales"), path.join(dir, "locales"), "dir");
+        await symlink(path.join(outside, "secret.json"), path.join(dir, "config.json"), "file");
+        expect(await disk.listFiles(["locales/*.json"])).toEqual([]);
+        expect(await disk.listFiles(["config.json"])).toEqual([]);
+        expect(warnings).toEqual([
+          "Skipping symlink locales: it points outside the project root.",
+          "Skipping symlink config.json: it points outside the project root.",
         ]);
       } finally {
         await rm(dir, { recursive: true, force: true });

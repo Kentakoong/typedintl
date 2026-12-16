@@ -155,12 +155,24 @@ const SKIP_DIRS = new Set([
   ".vercel",
   ".svelte-kit",
   ".output",
+  ".nuxt",
+  ".angular",
+  ".expo",
+  ".docusaurus",
+  ".parcel-cache",
+  ".cache",
+  ".yarn",
+  ".pnpm-store",
 ]);
 
 /** Build output names that are only skipped directly under the project root (`src/build` is code). */
 const ROOT_SKIP_DIRS = new Set(["dist", "coverage", "build", "out"]);
 
 const GLOB_META_CHAR_RE = /[*?[]/u;
+/** Characters the matcher reads as wildcards (`[` is literal there): a pattern without them names one file. */
+const WILDCARD_RE = /[*?]/u;
+const PRUNE_SUFFIX = "/**";
+const TRAILING_SLASH_RE = /\/$/u;
 
 /**
  * Directory (POSIX, trailing slash or empty) that every file matching `pattern`
@@ -212,6 +224,25 @@ interface WalkContext {
   readonly realRoot: string;
   readonly out: string[];
   readonly onWarning: ((message: string) => void) | undefined;
+  /** Directories (relative, POSIX) whose every file is excluded: not walked. */
+  readonly prune: readonly RegExp[];
+}
+
+/** Whether `name`, a directory inside `dir`, is never walked (tool, dependency or cache directory). */
+const isSkippedDir = (name: string, atRoot: boolean): boolean =>
+  SKIP_DIRS.has(name) || (atRoot && ROOT_SKIP_DIRS.has(name));
+
+/**
+ * Matchers for the directories an ignore list excludes whole: each `dir/**` pattern excludes every
+ * file under a directory that `dir` matches, so the walk need not enter it.
+ */
+function pruneMatchers(ignore: readonly string[]): readonly RegExp[] {
+  return compileGlobs(
+    ignore
+      .map((glob) => normalizePosixPath(glob))
+      .filter((glob) => glob.endsWith(PRUNE_SUFFIX) && glob.length > PRUNE_SUFFIX.length)
+      .map((glob) => glob.slice(0, -PRUNE_SUFFIX.length)),
+  );
 }
 
 const isInside = (parent: string, child: string): boolean =>
@@ -252,7 +283,7 @@ async function walkDisk(
   for (const entry of entries) {
     const full = path.join(dir, entry.name);
     if (entry.isDirectory()) {
-      if (SKIP_DIRS.has(entry.name) || (atRoot && ROOT_SKIP_DIRS.has(entry.name))) continue;
+      if (isSkippedDir(entry.name, atRoot) || isPruned(ctx, full)) continue;
       subdirs.push(walkDisk(ctx, full, path.join(realDir, entry.name), chain));
     } else if (entry.isFile()) {
       ctx.out.push(normalizePosixPath(path.relative(ctx.root, full)));
@@ -262,6 +293,10 @@ async function walkDisk(
   }
   await Promise.all(subdirs);
 }
+
+const isPruned = (ctx: WalkContext, dir: string): boolean =>
+  ctx.prune.length > 0 &&
+  matchesAnyGlob(normalizePosixPath(path.relative(ctx.root, dir)), ctx.prune);
 
 /** Follow a symlink that stays inside the project root; warn about and skip the others. */
 async function followSymlink(
@@ -288,7 +323,7 @@ async function followSymlink(
     ctx.out.push(rel);
     return;
   }
-  if (SKIP_DIRS.has(name) || (where.atRoot && ROOT_SKIP_DIRS.has(name))) return;
+  if (isSkippedDir(name, where.atRoot) || isPruned(ctx, full)) return;
   if (where.chain.includes(target)) return; // cycle back into an ancestor
   await walkDisk(ctx, full, target, where.chain);
 }
@@ -301,8 +336,10 @@ async function followSymlink(
  * `writeFile`; create a new provider to observe files changed outside it.
  *
  * Symlinks are followed when their target stays inside the root (with a cycle guard); others are
- * skipped with a warning. `node_modules`, `.git` and framework caches are skipped at any depth,
- * `dist`, `build`, `out` and `coverage` only directly under the root.
+ * skipped with a warning, a pattern's base directory included. `node_modules`, `.git`,
+ * package-manager stores and framework caches are skipped at any depth, `dist`, `build`, `out` and
+ * `coverage` only directly under the root, and directories an ignore pattern excludes whole
+ * (`dir/**`) are not entered. A pattern without wildcards is looked up with one `stat`.
  *
  * @param cwd - Root directory; paths passed to the provider are relative to it.
  * @param options - Warning sink for skipped symlinks and unreadable directories.
@@ -319,34 +356,74 @@ export function createDiskSourceProvider(
 ): SourceProvider {
   const root = path.resolve(cwd);
   let realRoot: Promise<string> | undefined;
-  const walkCache = new Map<string, Promise<readonly string[]>>();
+  const resolveRoot = (): Promise<string> => {
+    realRoot ??= realpath(root).catch(() => root);
+    return realRoot;
+  };
+  /** Walks by ignore list (which prunes them), then by static directory. */
+  const walkCache = new Map<string, Map<string, Promise<readonly string[]>>>();
 
-  const walkDir = (dir: string): Promise<readonly string[]> => {
-    for (const [cachedDir, cached] of walkCache) {
+  const walk = async (dir: string, prune: readonly RegExp[]): Promise<readonly string[]> => {
+    const resolvedRoot = await resolveRoot();
+    const out: string[] = [];
+    const warnings: string[] = [];
+    const onWarning = (message: string): void => {
+      warnings.push(message);
+    };
+    const ctx: WalkContext = { root, realRoot: resolvedRoot, out, onWarning, prune };
+    const start = path.join(root, dir);
+    const realStart = await realpath(start).catch(() => start);
+    // A base directory inside the root that resolves outside it (a symlink) is skipped, as the
+    // walk skips such a symlink below it. A base the config itself places outside (`../shared/`)
+    // is walked.
+    const lexicallyInside = !dir.startsWith("../") && dir !== "..";
+    if (lexicallyInside && !isInside(resolvedRoot, realStart)) {
+      const rel = dir.replace(TRAILING_SLASH_RE, "");
+      options.onWarning?.(`Skipping symlink ${rel}: it points outside the project root.`);
+      return out;
+    }
+    await walkDisk(ctx, start, realStart, []);
+    // Subdirectories are walked concurrently: report warnings in a stable order.
+    for (const warning of warnings.toSorted()) options.onWarning?.(warning);
+    return out;
+  };
+
+  const walkDir = (dir: string, ignore: readonly string[]): Promise<readonly string[]> => {
+    const prune = pruneMatchers(ignore);
+    const key = prune.map((re) => re.source).join("\0");
+    let cache = walkCache.get(key);
+    if (cache === undefined) {
+      cache = new Map();
+      walkCache.set(key, cache);
+    }
+    for (const [cachedDir, cached] of cache) {
       if (isNestedDir(dir, cachedDir)) {
         return cached.then((files) =>
           cachedDir === dir ? files : files.filter((file) => file.startsWith(dir)),
         );
       }
     }
-    const walked = (async (): Promise<readonly string[]> => {
-      realRoot ??= realpath(root).catch(() => root);
-      const resolvedRoot = await realRoot;
-      const out: string[] = [];
-      const warnings: string[] = [];
-      const onWarning = (message: string): void => {
-        warnings.push(message);
-      };
-      const ctx: WalkContext = { root, realRoot: resolvedRoot, out, onWarning };
-      const start = path.join(root, dir);
-      const realStart = await realpath(start).catch(() => start);
-      await walkDisk(ctx, start, realStart, []);
-      // Subdirectories are walked concurrently: report warnings in a stable order.
-      for (const warning of warnings.toSorted()) options.onWarning?.(warning);
-      return out;
-    })();
-    walkCache.set(dir, walked);
+    const walked = walk(dir, prune);
+    cache.set(dir, walked);
     return walked;
+  };
+
+  /** One named file, found with a `stat` instead of a walk, under the walk's skip rules. */
+  const statFile = async (rel: string): Promise<boolean> => {
+    const segments = rel.split("/");
+    const dirs = segments.slice(0, -1);
+    if (dirs.some((name, index) => isSkippedDir(name, index === 0))) return false;
+    const full = path.join(root, rel);
+    try {
+      const real = await realpath(full);
+      if (!rel.startsWith("../") && !isInside(await resolveRoot(), real)) {
+        options.onWarning?.(`Skipping symlink ${rel}: it points outside the project root.`);
+        return false;
+      }
+      return (await stat(real)).isFile();
+    } catch {
+      return false;
+    }
   };
 
   return {
@@ -356,14 +433,19 @@ export function createDiskSourceProvider(
     async listFiles(patterns, ignore = []) {
       const includeMatchers = compileGlobs(patterns);
       const excludeMatchers = compileGlobs(ignore);
-      const dirs = collapseNestedDirs(
-        patterns.flatMap((pattern) =>
-          expandBraces(pattern).map((expanded) => globStaticDir(expanded)),
-        ),
+      const expanded = patterns.flatMap((pattern) =>
+        expandBraces(pattern).map((glob) => normalizePosixPath(glob)),
       );
-      const walks = await Promise.all(dirs.map((dir) => walkDir(dir)));
+      // A pattern without wildcards names one file: `stat` it rather than walk its directory.
+      const named = expanded.filter((glob) => glob.length > 0 && !WILDCARD_RE.test(glob));
+      const globs = expanded.filter((glob) => glob.length === 0 || WILDCARD_RE.test(glob));
+      const dirs = collapseNestedDirs(globs.map((glob) => globStaticDir(glob)));
+      const [walks, found] = await Promise.all([
+        Promise.all(dirs.map((dir) => walkDir(dir, ignore))),
+        Promise.all(named.map(async (file) => ((await statFile(file)) ? [file] : []))),
+      ]);
       const matched = new Set<string>();
-      for (const files of walks) {
+      for (const files of [...walks, ...found]) {
         for (const filePath of files) {
           if (
             matchesAnyGlob(filePath, includeMatchers) &&
