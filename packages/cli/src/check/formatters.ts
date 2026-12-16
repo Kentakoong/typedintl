@@ -145,11 +145,17 @@ export const prettyFormatter: DiagnosticFormatter = {
   },
 };
 
-/** The full {@link CheckResult} as indented JSON. */
+/**
+ * Version of the JSON report's shape (`schemaVersion`, its first field): raised when a field is
+ * removed or changes meaning, so a consumer can refuse a report it does not understand.
+ */
+export const JSON_REPORT_SCHEMA_VERSION = 1;
+
+/** The full {@link CheckResult} as indented JSON, led by `schemaVersion`. */
 export const jsonFormatter: DiagnosticFormatter = {
   format: "json",
   render(result) {
-    return JSON.stringify(result, null, 2);
+    return JSON.stringify({ schemaVersion: JSON_REPORT_SCHEMA_VERSION, ...result }, null, 2);
   },
 };
 

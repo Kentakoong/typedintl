@@ -64,12 +64,8 @@ export interface TypedintlConfig extends I18nConfig {
    * `t` (`const { t } = getServerTranslations("auth", ctx)`), translates in that namespace.
    */
   readonly translationHooks?: readonly string[] | undefined;
-  /** Severity of `duplicate-value`. */
-  readonly duplicateSeverity?: RuleSeverity | undefined;
   /** Minimum length for `duplicate-value`. */
   readonly duplicateMinLength?: number | undefined;
-  /** Severity of `hardcoded-text` and `hardcoded-zod-message`. */
-  readonly hardcodedSeverity?: RuleSeverity | undefined;
   /**
    * Strict preset: `dynamic-key`, `hardcoded-text`, `hardcoded-zod-message` and
    * `translator-escape` become errors (`rules` entries still win). Also `typedintl check --strict`.

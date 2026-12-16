@@ -1900,28 +1900,37 @@ function moduleExportName(name: Extract<Node, { type: "ExportSpecifier" }>["loca
 
 /**
  * Value imports bind their names to the module they come from (except translator names, which
- * keep meaning the root translator); exports and re-exports are listed; type aliases are kept to
+ * keep meaning the root translator, and aliases of them, which become it); exports and re-exports are listed; type aliases are kept to
  * read an encoder's catalog type.
  */
 function inspectModuleNode(state: ScanState, node: Node): void {
   if (node.type === "TSTypeAliasDeclaration") {
     state.typeAliases.set(node.id.name, node.typeAnnotation);
   } else if (node.type === "ImportDeclaration") {
-    if (node.importKind === "type") return;
-    for (const spec of node.specifiers) {
-      if (spec.type !== "ImportSpecifier" || spec.importKind === "type") continue;
-      const local = spec.local.name;
-      if (isTranslatorName(state, local)) continue;
-      const imported = moduleExportName(spec.imported);
-      state.scopes[0]?.set(local, { kind: "import", source: node.source.value, imported });
-      state.encoderNames.add(local);
-    }
+    if (node.importKind !== "type") bindImports(state, node);
   } else if (node.type === "ExportAllDeclaration") {
     // `export * as ns from` exports a namespace object, not the module's names.
     if (node.exportKind === "type" || node.exported !== null) return;
     state.reExports.push({ source: node.source.value, imported: "*", name: "*" });
   } else if (node.type === "ExportNamedDeclaration" && node.exportKind !== "type") {
     recordNamedExport(state, node);
+  }
+}
+
+/** A value import's names: aliases of a translator name are translators, others imports. */
+function bindImports(state: ScanState, node: Extract<Node, { type: "ImportDeclaration" }>): void {
+  for (const spec of node.specifiers) {
+    if (spec.type !== "ImportSpecifier" || spec.importKind === "type") continue;
+    const local = spec.local.name;
+    const imported = moduleExportName(spec.imported);
+    // `import { t as translate }`: the alias is the translator `t` is.
+    if (imported !== local && isTranslatorName(state, imported)) {
+      bindName(state, local, ROOT_TRANSLATOR, state.scopes[0]);
+      continue;
+    }
+    if (isTranslatorName(state, local)) continue;
+    state.scopes[0]?.set(local, { kind: "import", source: node.source.value, imported });
+    state.encoderNames.add(local);
   }
 }
 

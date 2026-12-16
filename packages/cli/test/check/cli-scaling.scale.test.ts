@@ -23,6 +23,7 @@ import {
   transformCatalogModule,
   type CliConfig,
 } from "../../src/index.js";
+import type { SourceProvider } from "../../src/types.js";
 import {
   generateProject,
   generateWorkspace,
@@ -219,44 +220,63 @@ describe("CLI scaling", () => {
   });
 });
 
-/** Fastest of `rounds` timed runs, in milliseconds. */
-async function fastest(rounds: number, run: () => Promise<unknown>): Promise<number> {
-  const times = await inSequence(rounds, async () => {
-    const start = performance.now();
-    await run();
-    return performance.now() - start;
-  });
-  return Math.min(...times);
+/** File reads and listings through a provider. */
+interface IoCount {
+  reads: number;
+  lists: number;
+}
+
+/** `inner` with its reads and listings counted in `count`. */
+function counted(inner: SourceProvider, count: IoCount): SourceProvider {
+  return {
+    ...inner,
+    readFile: (file) => {
+      count.reads++;
+      return inner.readFile(file);
+    },
+    listFiles: (patterns, ignore) => {
+      count.lists++;
+      return inner.listFiles(patterns, ignore);
+    },
+  };
 }
 
 /** Each package checked on its own, one after another (what CI did before `--workspace`). */
-async function checkEach(root: string, packageDirs: readonly string[]): Promise<void> {
+async function checkEach(root: string, packageDirs: readonly string[]): Promise<IoCount> {
+  const count: IoCount = { reads: 0, lists: 0 };
   await inSequence(packageDirs.length, async (index) => {
-    const sources = createDiskSourceProvider(path.join(root, packageDirs[index] ?? ""));
+    const sources = counted(
+      createDiskSourceProvider(path.join(root, packageDirs[index] ?? "")),
+      count,
+    );
     await checkProject(sources, await loadCliConfig(sources));
   });
+  return count;
 }
 
-/** `typedintl check --workspace` over `dirs`, against checking each package on its own. */
-async function workspaceRatio(root: string, packageDirs: readonly string[], label: string) {
-  const sources = createDiskSourceProvider(root);
-  // Warm both paths once (module loading, the TypeScript program).
-  await checkWorkspace(sources, { packages: packageDirs });
-  await checkEach(root, packageDirs);
-  const each = await fastest(3, () => checkEach(root, packageDirs));
-  const workspace = await fastest(3, () => checkWorkspace(sources, { packages: packageDirs }));
-  const ratio = workspace / each;
+/**
+ * `typedintl check --workspace` over `dirs` against checking each package on its own, by the work
+ * both do (reads and listings of the packages' files), which wall-clock ratios measured unreliably
+ * on a loaded machine. The report must be the same too.
+ */
+async function workspaceWork(root: string, packageDirs: readonly string[], label: string) {
+  const each = await checkEach(root, packageDirs);
+  const count: IoCount = { reads: 0, lists: 0 };
+  const result = await checkWorkspace(createDiskSourceProvider(root), {
+    packages: packageDirs,
+    providerFor: (dir) => counted(createDiskSourceProvider(path.join(root, dir)), count),
+  });
   if (process.env["TYPEDINTL_SCALE_LOG"] !== undefined) {
     process.stdout.write(
-      `[scale] ${label}: workspace ${workspace.toFixed(0)} ms vs one by one ${each.toFixed(0)} ms (ratio ${ratio.toFixed(2)}, limit 1.15)\n`,
+      `[scale] ${label}: workspace ${count.reads} reads / ${count.lists} listings vs one by one ${each.reads} / ${each.lists}\n`,
     );
   }
-  return ratio;
+  return { each, workspace: count, result };
 }
 
 describe("typedintl check --workspace scaling", () => {
   it(
-    "10 packages x 2k keys x 12 locales cost no more than checking them one by one",
+    "10 packages x 2k keys x 12 locales read and list no more than checking them one by one",
     { timeout: TIMEOUT * 2 },
     async () => {
       const root = mkdtempSync(path.join(tmpdir(), "typedintl-ws-many-"));
@@ -270,13 +290,15 @@ describe("typedintl check --workspace scaling", () => {
         padding: 0,
         duplicateNamespaces: false,
       });
-      const ratio = await workspaceRatio(root, packages, "workspace 10 x 2k keys x 12 locales");
-      expect(ratio).toBeLessThan(1.15);
+      const work = await workspaceWork(root, packages, "workspace 10 x 2k keys x 12 locales");
+      expect(work.workspace.reads).toBeLessThanOrEqual(work.each.reads);
+      expect(work.workspace.lists).toBeLessThanOrEqual(work.each.lists);
+      expect(work.result.packages).toHaveLength(10);
     },
   );
 
   it(
-    "1 package x 20k keys x 12 locales costs no more than checking it directly",
+    "1 package x 20k keys x 12 locales reads and lists no more than checking it directly",
     { timeout: TIMEOUT * 2 },
     async () => {
       const root = mkdtempSync(path.join(tmpdir(), "typedintl-ws-one-"));
@@ -290,8 +312,10 @@ describe("typedintl check --workspace scaling", () => {
         padding: 0,
         duplicateNamespaces: false,
       });
-      const ratio = await workspaceRatio(root, packages, "workspace 1 x 20k keys x 12 locales");
-      expect(ratio).toBeLessThan(1.15);
+      const work = await workspaceWork(root, packages, "workspace 1 x 20k keys x 12 locales");
+      expect(work.workspace.reads).toBeLessThanOrEqual(work.each.reads);
+      expect(work.workspace.lists).toBeLessThanOrEqual(work.each.lists);
+      expect(work.result.packages).toHaveLength(1);
     },
   );
 });

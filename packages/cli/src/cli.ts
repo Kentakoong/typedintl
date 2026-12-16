@@ -491,16 +491,12 @@ async function checkProjectRun(
   if (options.renderErrors === true) warnWithoutRegistry(ctx, merged);
   const { checkProject } = await import("./check/checker.js");
   const result = await checkProject(sources, merged, options);
+  // The file the config was read from: `--config`, else the one `loadCliConfig` picks.
+  const { findConfigFile } = await import("./project/config.js");
   const configFile =
-    values.config ??
-    (
-      await sources.listFiles([
-        "typedintl.config.ts",
-        "typedintl.config.mts",
-        "typedintl.config.json",
-        ".typedintlrc.json",
-      ])
-    )[0];
+    values.config !== undefined && values.config.length > 0
+      ? values.config
+      : await findConfigFile(sources);
   const empty = result.stats.filesScanned === 0 && !allowsEmpty(merged) ? ["."] : [];
   return { result, configFile, empty };
 }

@@ -7,9 +7,7 @@ describe("CLI config schema (zod/mini)", () => {
     const cfg = parseCliConfig();
     expect(cfg.defaultLocale).toBe("en");
     expect(cfg.syntax).toBe("icu");
-    expect(cfg.duplicateSeverity).toBe("warning");
     expect(cfg.duplicateMinLength).toBe(4);
-    expect(cfg.hardcodedSeverity).toBe("warning");
     expect(cfg.ignoreComponents).toEqual(["Code", "Pre", "Icon", "Svg"]);
     expect(cfg.failOnWarnings).toBe(false);
     expect(cfg.workers).toBe(true);
@@ -25,12 +23,10 @@ describe("CLI config schema (zod/mini)", () => {
       ignoreUnused: ["legacy.*"],
       allowedStrings: ["Acme"],
       ignoreComponents: ["Code", "BrandLogo"],
-      duplicateSeverity: "error",
       duplicateMinLength: 6,
-      hardcodedSeverity: "off",
+      rules: { "extra-key": "error", "duplicate-value": "error", "hardcoded-text": "off" },
       failOnWarnings: true,
       workers: 4,
-      rules: { "extra-key": "error" },
     });
 
     expect(cfg.defaultLocale).toBe("fr");
@@ -39,8 +35,13 @@ describe("CLI config schema (zod/mini)", () => {
     expect(cfg.rules?.["extra-key"]).toBe("error");
   });
 
+  it("rejects the removed severity knobs in favour of rules", () => {
+    expect(safeParseCliConfig({ hardcodedSeverity: "off" }).success).toBe(false);
+    expect(safeParseCliConfig({ duplicateSeverity: "error" }).success).toBe(false);
+  });
+
   it("rejects invalid syntax or severity values", () => {
-    const res = safeParseCliConfig({ syntax: "unknown", duplicateSeverity: "fatal" });
+    const res = safeParseCliConfig({ syntax: "unknown", rules: { "duplicate-value": "fatal" } });
     expect(res.success).toBe(false);
   });
 

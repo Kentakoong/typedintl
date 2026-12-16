@@ -353,7 +353,7 @@ describe("checkProject (9-point stateless validator)", () => {
 
     const result = await checkProject(sources, {
       duplicateMinLength: 4,
-      duplicateSeverity: "warning",
+      rules: { "duplicate-value": "warning" },
     });
     const dupe = onlyDiagnostic(result.diagnostics, "duplicate-value");
     expect(dupe.message).toContain("Save changes");

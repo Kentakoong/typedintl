@@ -55,6 +55,35 @@ const SAMPLE_RESULT: CheckResult = {
 };
 
 describe("DiagnosticFormatter (pretty, json, github, sarif)", () => {
+  it(
+    "names the config file loadCliConfig reads as the SARIF fallback location",
+    {
+      timeout: 30_000,
+    },
+    async () => {
+      const sources = createMemorySourceProvider({
+        ".typedintlrc.json": JSON.stringify({ defaultLocale: "en" }),
+        "typedintl.config.json": JSON.stringify({ defaultLocale: "en" }),
+        "locales/en.json": JSON.stringify({ a: "A" }),
+      });
+      const stdout: string[] = [];
+      const io = {
+        stdout: (line: string) => stdout.push(line),
+        stderr: () => undefined,
+        createProvider: () => sources,
+      };
+      expect(await runCli(["check", "--format", "sarif"], io)).toBe(1);
+      const run = expectObj(expectArr(parseJson(stdout.join("\n"))["runs"])[0]);
+      const uris = expectArr(run["results"]).map((entry) => {
+        const location = expectObj(expectArr(expectObj(entry)["locations"])[0]);
+        const physical = expectObj(location["physicalLocation"]);
+        return expectObj(physical["artifactLocation"])["uri"];
+      });
+      expect(uris).toContain("typedintl.config.json");
+      expect(uris).not.toContain(".typedintlrc.json");
+    },
+  );
+
   it("renders pretty format with summary", () => {
     const out = formatDiagnostics(SAMPLE_RESULT, "pretty");
     expect(out).toContain("ERROR   locales/fr.json:3:5 (missing-key)");
@@ -64,6 +93,8 @@ describe("DiagnosticFormatter (pretty, json, github, sarif)", () => {
 
   it("renders valid JSON format", () => {
     const parsed = parseJson(formatDiagnostics(SAMPLE_RESULT, "json"));
+    expect(Object.keys(parsed)[0]).toBe("schemaVersion");
+    expect(parsed["schemaVersion"]).toBe(1);
     expect(parsed["errors"]).toBe(1);
     expect(expectArr(parsed["diagnostics"])).toHaveLength(2);
   });
@@ -178,7 +209,8 @@ describe("report paths relative to the repository root (CLI-11)", () => {
     expect(formatDiagnostics(SAMPLE_RESULT, "pretty", options)).toContain("locales/fr.json:3:5");
   });
 
-  it("check --path-prefix prefixes annotations", async () => {
+  // The first CLI run in this file loads the checker and scanner (seconds on a cold, busy runner).
+  it("check --path-prefix prefixes annotations", { timeout: 30_000 }, async () => {
     vi.stubEnv("GITHUB_WORKSPACE", "");
     const sources = createMemorySourceProvider({
       "locales/en.json": JSON.stringify({ a: "A" }),

@@ -1,3 +1,6 @@
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   checkWorkspace,
@@ -5,7 +8,10 @@ import {
   parseWorkspaceYaml,
 } from "../../src/check/workspace.js";
 import { runCli, type CliIo } from "../../src/cli.js";
-import { createMemorySourceProvider } from "../../src/project/source-provider.js";
+import {
+  createDiskSourceProvider,
+  createMemorySourceProvider,
+} from "../../src/project/source-provider.js";
 import type { SourceProvider } from "../../src/types.js";
 
 const CONFIG = JSON.stringify({ defaultLocale: "en", include: ["src/**/*.ts"] });
@@ -199,5 +205,88 @@ describe("typedintl check --workspace", () => {
     const empty = captureIo(createMemorySourceProvider({ "package.json": "{}" }));
     expect(await runCli(["check", "--workspace"], empty.io)).toBe(2);
     expect(empty.stderr.join("\n")).toContain("No workspace package has a typedintl config");
+  });
+});
+
+/** A shared catalog with a used key, an unused one and an invalid message. */
+const sharedCatalog = (th: boolean): string =>
+  JSON.stringify({ used: th ? "ใช้" : "Used", idle: "Idle", bad: "{x" }, null, 2);
+
+describe("workspace edge cases", () => {
+  it("reads an unindented block list", () => {
+    expect(parseWorkspaceYaml("packages:\n- apps/*\n- 'packages/*' # libs\nother: 1\n")).toEqual([
+      "apps/*",
+      "packages/*",
+    ]);
+  });
+
+  it("reports a shared catalog's findings once, and its keys unused only if no package uses them", async () => {
+    const root = mkdtempSync(path.join(tmpdir(), "typedintl-shared-"));
+    try {
+      const write = (file: string, content: string): void => {
+        mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
+        writeFileSync(path.join(root, file), content);
+      };
+      write("package.json", "{}");
+      write("pnpm-workspace.yaml", "packages:\n  - apps/*\n  - packages/*\n");
+      write("packages/i18n/package.json", "{}");
+      write(
+        "packages/i18n/.typedintlrc.json",
+        JSON.stringify({ defaultLocale: "en", rules: { "no-files": "off" } }),
+      );
+      write("packages/i18n/locales/en.json", sharedCatalog(false));
+      write("packages/i18n/locales/th.json", sharedCatalog(true));
+      for (const dir of ["apps/a", "apps/b"]) {
+        write(`${dir}/package.json`, "{}");
+        write(
+          `${dir}/.typedintlrc.json`,
+          JSON.stringify({
+            defaultLocale: "en",
+            include: ["src/**/*.ts"],
+            catalogs: "../../packages/i18n/locales/{locale}.json",
+          }),
+        );
+        write(`${dir}/src/a.ts`, 't("used"); t("bad");');
+      }
+      const result = await checkWorkspace(createDiskSourceProvider(root));
+      const of = (rule: string): readonly string[] =>
+        result.diagnostics
+          .filter((d) => d.rule === rule)
+          .map((d) => `${d.file}:${d.locale ?? ""}:${d.key ?? ""}`);
+      expect(of("icu-syntax")).toEqual([
+        "packages/i18n/locales/en.json:en:bad",
+        "packages/i18n/locales/th.json:th:bad",
+      ]);
+      expect(of("unused-key")).toEqual(["packages/i18n/locales/en.json:en:idle"]);
+      expect(result.errors).toBe(2);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("does not scan a nested package from the outer one", async () => {
+    const sources = createMemorySourceProvider({
+      "package.json": "{}",
+      "pnpm-workspace.yaml": "packages:\n  - apps/*\n  - apps/*/*\n",
+      "apps/web/package.json": "{}",
+      "apps/web/.typedintlrc.json": JSON.stringify({ defaultLocale: "en", include: ["**/*.ts"] }),
+      "apps/web/locales/en.json": JSON.stringify({ a: "A" }),
+      "apps/web/a.ts": 't("a");',
+      "apps/web/admin/package.json": "{}",
+      "apps/web/admin/.typedintlrc.json": JSON.stringify({
+        defaultLocale: "en",
+        include: ["**/*.ts"],
+      }),
+      "apps/web/admin/locales/en.json": JSON.stringify({ b: "B" }),
+      "apps/web/admin/b.ts": 't("b"); t("missing");',
+    });
+    const result = await checkWorkspace(sources);
+    expect(result.packages.map((entry) => [entry.dir, entry.stats.filesScanned])).toEqual([
+      ["apps/web", 1],
+      ["apps/web/admin", 1],
+    ]);
+    expect(result.diagnostics.filter((d) => d.rule === "undefined-key").map((d) => d.file)).toEqual(
+      ["apps/web/admin/b.ts"],
+    );
   });
 });
