@@ -208,6 +208,18 @@ const BUDGETS: readonly SizeBudget[] = [
     allowImports: ["node:*"],
   },
   {
+    name: "@typedintl/core/split",
+    entry: "packages/typedintl/dist/split/index.js",
+    exports: ["createNamespaceSet", "hydrateNamespaces", "splitCatalog", "splitNamespaces"],
+    // Every export, with the `defineI18n` it plugs into: the namespace loader (its index, module
+    // and ancestor-subtree tracking, ~1.2 KB over `glob()`), render-time loads (retry hold-off,
+    // one report per change, locale switches that carry loaded namespaces: ~0.5 KB),
+    // `splitCatalog` (glob path matching, shared with the locale index chunks) and the request
+    // namespace set and hydration (~0.5 KB).
+    also: [{ entry: "packages/typedintl/dist/core/index.js", exports: ["defineI18n"] }],
+    maxGzipBytes: 8680,
+  },
+  {
     name: "@typedintl/core/next",
     entry: "packages/typedintl/dist/next/index.js",
     maxGzipBytes: 3410,
@@ -435,6 +447,12 @@ const README_ROWS: readonly ReadmeRow[] = [
     what: () =>
       "`localeMiddleware` and `localeFunctionMiddleware` for TanStack Start requests and server functions",
     gzip: (size) => size("@typedintl/core/providers/tanstack-start"),
+  },
+  {
+    path: "@typedintl/core/split",
+    what: () =>
+      "`splitNamespaces`, `splitCatalog`, `createNamespaceSet`, `hydrateNamespaces`: load only the namespaces a page renders, with SSR hydration",
+    gzip: (size) => `${size("@typedintl/core/split")} with \`defineI18n\``,
   },
   {
     path: "@typedintl/core/next",

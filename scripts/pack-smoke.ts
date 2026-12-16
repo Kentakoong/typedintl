@@ -160,6 +160,7 @@ function checkNodeImports(appDir: string, typedintlVersion: string): void {
         `import { defineConfig } from "@typedintl/core/config";`,
         `import { i18nMiddleware, problemHandler } from "@typedintl/core/server/hono";`,
         `import { localeMiddleware } from "@typedintl/core/providers/tanstack-start";`,
+        `import { createNamespaceSet, hydrateNamespaces, splitCatalog, splitNamespaces } from "@typedintl/core/split";`,
         `import { bindErrors, createErrorClient, createProblems, defineErrors, p } from "@typedintl/core/errors";`,
         `if (TYPEDINTL_VERSION !== ${JSON.stringify(typedintlVersion)}) throw new Error("version mismatch");`,
         `if (createTranslationMock({ namespace: "auth" })("title") !== "title" || createTranslationMock({ messages: { hi: "Hi { name }" } })("hi", { name: "Ada" }) !== "Hi Ada" || resolveTranslationMockPath("a.b", "a") !== "b") throw new Error("testing mock");`,
@@ -193,6 +194,11 @@ function checkNodeImports(appDir: string, typedintlVersion: string): void {
         `if (i18n.errors.message(i18n.errors.from(body)) !== "Max 3" || body.detail !== "Max 3") throw new Error("errors binding failed");`,
         `if (typeof glob !== "function" || typeof createErrorClient !== "function") throw new Error("exports missing");`,
         `if (typeof i18nMiddleware(i18n) !== "function" || typeof problemHandler(problems) !== "function" || typeof localeMiddleware(i18n) !== "object") throw new Error("presets failed");`,
+        `const split = defineI18n({ locales: ["en", "de"], messages: { home: { hi: "Hi" } }, load: splitNamespaces({ "./locales/home/de.ts": async () => ({ default: { hi: "Hallo" } }) }, { pattern: "locales/{namespace}/{locale}.ts" }) });`,
+        `const requested = createNamespaceSet(split);`,
+        `await requested.preload("de", ["home"]);`,
+        `await hydrateNamespaces(split, requested.dehydrate());`,
+        `if (split.forLocale("de").t("home.hi") !== "Hallo" || JSON.stringify(requested.dehydrate()) !== '{"de":["home"]}' || splitCatalog({}).kind !== "typedintl/split") throw new Error("split failed");`,
       ].join("\n"),
     ],
     appDir,
@@ -282,6 +288,12 @@ const BUNDLE_CHECKS: readonly BundleCheck[] = [
 export { createReactI18n } from "@typedintl/core/providers/react";`,
     forbid: CLIENT_FORBIDDEN.filter((forbidden) => forbidden !== "cookie"),
     forbidInputs: ICU_PARSER_INPUTS,
+  },
+  {
+    // Split namespaces load in browsers: the whole subpath stays free of server-only modules.
+    label: "client:split",
+    code: `export * from "@typedintl/core/split";`,
+    forbid: CLIENT_FORBIDDEN,
   },
   {
     label: "client:forms",

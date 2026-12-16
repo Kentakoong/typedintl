@@ -554,7 +554,7 @@ export interface MessageDescriptor<
 export type CatalogLoader<TLocale extends string = string> = (
   locale: TLocale,
   namespace?: string,
-) => Record<string, unknown> | Promise<Record<string, unknown>>;
+) => Record<string, unknown> | undefined | Promise<Record<string, unknown> | undefined>;
 
 /**
  * Reported through `onMissing` when a message is not found in the active locale. Four cases:
@@ -571,9 +571,13 @@ export interface MissingTranslationEvent {
   readonly fallbackLocale?: string | undefined;
   /**
    * `"format-error"` when the syntax adapter threw; `"missing-params"` when an error message exists
-   * but its params were not supplied; absent for plain misses and fallbacks.
+   * but its params were not supplied; `"not-loaded"` when the key's split namespace
+   * (`@typedintl/core/split`) had not loaded yet: its load starts, and the message appears on the
+   * next render; absent for plain misses and fallbacks.
    */
-  readonly reason?: "format-error" | "missing-params" | undefined;
+  readonly reason?: "format-error" | "missing-params" | "not-loaded" | undefined;
+  /** The split namespace that had not loaded (only with `reason: "not-loaded"`). */
+  readonly namespace?: string | undefined;
   /** The error the syntax adapter threw (only with `reason: "format-error"`). */
   readonly error?: unknown;
 }

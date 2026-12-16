@@ -9,6 +9,10 @@ export const Route = createFileRoute("/$locale")({
     if (!i18n.isLocale(params.locale)) throw notFound();
     return { locale: params.locale };
   },
+  // The header's namespace, for every page under `/$locale`.
+  loader: async ({ context }) => {
+    await context.namespaces.preload(context.locale, ["common"]);
+  },
   component: LocaleLayout,
 });
 

@@ -1,9 +1,16 @@
-import { HeadContent, Outlet, Scripts, createRootRoute, useParams } from "@tanstack/react-router";
+import {
+  HeadContent,
+  Outlet,
+  Scripts,
+  createRootRouteWithContext,
+  useParams,
+} from "@tanstack/react-router";
 import { getLocaleInfo } from "@typedintl/core/seo";
 import type { ReactNode } from "react";
 import { i18n } from "../i18n";
+import type { RouterContext } from "../router";
 
-export const Route = createRootRoute({
+export const Route = createRootRouteWithContext<RouterContext>()({
   head: () => ({
     meta: [
       { charSet: "utf-8" },

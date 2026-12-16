@@ -381,7 +381,7 @@ const createT = <TSyntaxId extends string>(
  * The memo is bounded because `has(key, locale)` accepts arbitrary locale strings: it is
  * cleared when full (chains are cheap to rebuild, and this keeps LRU code out of `createIntl`).
  */
-const createChainResolver = (
+export const createChainResolver = (
   locales: object,
   fallbackLocale: string | undefined,
   defaultLocale: string,
@@ -435,7 +435,8 @@ const createLoader = ({ load, locales, catalogs, chainFor, notify }: LoaderDeps)
     if (pending !== undefined) return pending;
     const request = (async () => {
       const data = unwrapModuleDefault(await loader(locale, namespace || undefined));
-      done.add(requestKey);
+      // A namespace load that gave no object (unknown names, e.g. from requests) is not kept.
+      if (isObj(data) || !namespace) done.add(requestKey);
       if (isObj(data)) {
         const path = namespace.length > 0 ? namespace.split(".") : [];
         catalogs.set(locale, mergeAtPath(catalogs.get(locale), path, 0, data));
