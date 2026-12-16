@@ -45,7 +45,10 @@ const BUDGETS: readonly SizeBudget[] = [
     // Includes the `t.match` lookup that skips splitting the joined key (~85 B, 2x faster `t.match`),
     // and the allocation-free lookups (indexed fallback walk, fallback event only with `onMissing`,
     // closure-free `has`, cached `t.match` keys: ~70 B for a ~20% faster `t()`).
-    maxGzipBytes: 3600,
+    // Review fixes (~140 B): the `t.match` key cache bounded in total, per key and by value
+    // length; catalog merges bounded in depth and cut at cycles; allocation-free missing keys,
+    // `t.scope()` and `resolveKey` probes.
+    maxGzipBytes: 3740,
   },
   {
     name: "typedintl (defineI18n)",
@@ -55,7 +58,8 @@ const BUDGETS: readonly SizeBudget[] = [
     // nested merge: ~430 B); `defineI18n` without `glob()` bundles none of it. `ready()` negotiates
     // `navigator.languages` without `@typedintl/core/server`'s `matchLocale` (~0.8 KB).
     // Includes the allocation-free lookups of `createIntl` (~90 B).
-    maxGzipBytes: 6630,
+    // +~150 B: the review fixes counted at `typedintl (createIntl)`.
+    maxGzipBytes: 6770,
   },
   {
     // defineI18n only bundles the simple syntax; the ICU parser is opt-in (`syntax: icuSyntax`).
@@ -63,12 +67,20 @@ const BUDGETS: readonly SizeBudget[] = [
     entry: "packages/typedintl/dist/core/index.js",
     // Includes `messagesOf` (~30 B with the core already bundled) and `glob()`'s path matching.
     // Includes the allocation-free lookups of `createIntl` (~90 B).
-    maxGzipBytes: 7160,
+    // +~150 B: the review fixes counted at `typedintl (createIntl)`.
+    maxGzipBytes: 7310,
   },
   {
     name: "@typedintl/core/config",
     entry: "packages/typedintl/dist/config/index.js",
     maxGzipBytes: 200,
+  },
+  {
+    // What every catalog module the plugins verified imports: `trustedCatalog` alone, so catalog
+    // chunks never pull the `@typedintl/core` barrel.
+    name: "@typedintl/core/trust",
+    entry: "packages/typedintl/dist/trust/index.js",
+    maxGzipBytes: 120,
   },
   {
     name: "@typedintl/core/intl",
@@ -174,7 +186,8 @@ const BUDGETS: readonly SizeBudget[] = [
     entry: "packages/typedintl/dist/providers/react/index.js",
     exports: ["defineI18n"],
     // Without `glob()`: its path matching is carried by the glob source, not by `defineI18n`.
-    maxGzipBytes: 6490,
+    // +~150 B: the review fixes counted at `typedintl (createIntl)`.
+    maxGzipBytes: 6640,
     forbidInputs: ["dist/testing/"],
   },
   {
@@ -189,7 +202,8 @@ const BUDGETS: readonly SizeBudget[] = [
     entry: "packages/typedintl/dist/providers/next/client.js",
     // Includes the route index (see `@typedintl/core/seo`).
     // Includes the allocation-free lookups of `createIntl` (~90 B).
-    maxGzipBytes: 9180,
+    // +~150 B: the review fixes counted at `typedintl (createIntl)`.
+    maxGzipBytes: 9330,
   },
   {
     name: "@typedintl/core/providers/next/server",
@@ -197,7 +211,8 @@ const BUDGETS: readonly SizeBudget[] = [
     // Includes the per-namespace scoped translator cache (`getTranslations` scopes per request) and
     // the route index (see `@typedintl/core/seo`).
     // Includes the allocation-free lookups of `createIntl` (~90 B).
-    maxGzipBytes: 9580,
+    // +~150 B: the review fixes counted at `typedintl (createIntl)`.
+    maxGzipBytes: 9760,
     allowImports: ["node:*"],
   },
   {
@@ -217,7 +232,8 @@ const BUDGETS: readonly SizeBudget[] = [
     // `splitCatalog` (glob path matching, shared with the locale index chunks) and the request
     // namespace set and hydration (~0.5 KB).
     also: [{ entry: "packages/typedintl/dist/core/index.js", exports: ["defineI18n"] }],
-    maxGzipBytes: 8680,
+    // +~150 B: the review fixes counted at `typedintl (createIntl)`.
+    maxGzipBytes: 8830,
   },
   {
     name: "@typedintl/core/next",
@@ -289,7 +305,8 @@ const BUDGETS: readonly SizeBudget[] = [
         exports: ["IntlProvider", "useLocale", "useTranslations"],
       },
     ],
-    maxGzipBytes: 4400,
+    // +~150 B: the review fixes counted at `typedintl (createIntl)`.
+    maxGzipBytes: 4550,
   },
   {
     // An ICU app that passes the precompiled `icuSyntax` to `createIntl` from the core entry: the
@@ -303,14 +320,16 @@ const BUDGETS: readonly SizeBudget[] = [
         exports: ["icuSyntax"],
       },
     ],
-    maxGzipBytes: 6900,
+    // +~150 B: the review fixes counted at `typedintl (createIntl)`.
+    maxGzipBytes: 7060,
   },
   {
     // `createIntl` from the ICU entry defaults to its `icuSyntax`: no simple syntax (~0.6 KB less).
     name: "app: createIntl (ICU precompiled)",
     entry: "packages/typedintl/dist/syntax/icu/precompiled/index.js",
     exports: ["createIntl"],
-    maxGzipBytes: 6280,
+    // +~150 B: the review fixes counted at `typedintl (createIntl)`.
+    maxGzipBytes: 6430,
     forbidInputs: [
       "node_modules/@formatjs/icu-messageformat-parser/",
       "node_modules/@formatjs/icu-skeleton-parser/",
@@ -328,7 +347,8 @@ const BUDGETS: readonly SizeBudget[] = [
         exports: ["createReactI18n"],
       },
     ],
-    maxGzipBytes: 9180,
+    // +~150 B: the review fixes counted at `typedintl (createIntl)`.
+    maxGzipBytes: 9350,
     forbidInputs: ["dist/testing/"],
   },
   {
@@ -342,7 +362,8 @@ const BUDGETS: readonly SizeBudget[] = [
         exports: ["icuSyntax"],
       },
     ],
-    maxGzipBytes: 9800,
+    // +~150 B: the review fixes counted at `typedintl (createIntl)`.
+    maxGzipBytes: 9960,
   },
   {
     name: "app: errors client + bindErrors",

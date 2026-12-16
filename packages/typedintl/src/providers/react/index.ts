@@ -29,6 +29,7 @@ import type {
   SyntaxRequirement,
 } from "../../core/define-types.js";
 import { defineI18n as defineCoreI18n } from "../../core/define.js";
+import { errorBindingOf } from "../../core/error-binding.js";
 import type {
   CatalogObject,
   InferSyntaxParams,
@@ -578,12 +579,6 @@ function useBoundErrorClient(binding: ErrorBindingLike): unknown {
   return useMemo(() => binding.create(intl), [binding, intl, locale]);
 }
 
-/** Same well-known symbol as `core/define.ts`: the `errors` binding of a `defineI18n` result. */
-const ERROR_BINDING = Symbol.for("typedintl.errorBinding");
-
-const isErrorBinding = (value: unknown): value is ErrorBindingLike =>
-  isObj(value) && isFn(value["create"]);
-
 /**
  * Bind the React hooks and components to a `defineI18n` result: the same object plus
  * `IntlProvider`, `useTranslations`, `useLocale`, `useOnLocaleChange`, `T` and `useNow` (and
@@ -609,10 +604,9 @@ export function createReactI18n<
 >(
   i18n: I18n<TCatalog, TLocale, TDefault, TSyntaxId, TRegistry>,
 ): ReactI18n<TCatalog, TLocale, TDefault, TSyntaxId, TRegistry> {
-  const binding: unknown = Reflect.get(i18n, ERROR_BINDING);
-  const errorHooks = isErrorBinding(binding)
-    ? { useErrorClient: () => useBoundErrorClient(binding) }
-    : {};
+  const binding = errorBindingOf(i18n);
+  const errorHooks =
+    binding === undefined ? {} : { useErrorClient: () => useBoundErrorClient(binding) };
   return retypeAtBoundary({ ...i18n, ...createReactIntl(i18n.intl), ...errorHooks });
 }
 

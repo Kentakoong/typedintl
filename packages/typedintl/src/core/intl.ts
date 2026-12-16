@@ -60,8 +60,9 @@ const step = (node: unknown, segment: string): unknown => {
 };
 
 /**
- * Dotted keys walked per catalog (`null` for a miss). Stored catalogs are never mutated (a load
- * replaces the root, see {@link mergeAtPath}), so a root's walks stay valid for its lifetime.
+ * Dotted keys walked per catalog (`null` for a miss). typedintl never mutates a stored catalog (a
+ * load replaces the root, see {@link mergeAtPath}), so a root's walks stay valid for its lifetime;
+ * an app that mutates a catalog after handing it over gets stale walks.
  */
 const walks = new WeakMap<object, Map<string, unknown>>();
 /** The catalog {@link walk} reads: set right before each call, so no closure per lookup. */
@@ -87,6 +88,10 @@ const getVal = (root: Catalog | undefined, key: string): unknown => {
   return cached(memo, key, walk);
 };
 
+/** The catalog {@link hasCandidate} reads, set before each `resolveKey` call (no closure per call). */
+let probeRoot: Catalog | undefined;
+const hasCandidate = (candidate: string): boolean => getVal(probeRoot, candidate) != null;
+
 function unwrapModuleDefault(raw: unknown): unknown {
   if (!isObj(raw)) return raw;
   return Symbol.toStringTag in raw ? raw["default"] : raw;
@@ -104,7 +109,8 @@ function getDescriptorParams(arg: unknown): Params {
  * O(N) instead of re-cloning the whole accumulated catalog on every load. Into an empty slot, data
  * with only safe keys is stored as it is, like the catalogs given to `createIntl` (copying an
  * 8k-key locale took ~1 ms); a catalog the build verified (`trustedCatalog`) is stored
- * without the key scan too. Nothing here mutates a stored catalog.
+ * without the key scan in production (development still scans it, and throws when a trusted
+ * catalog was changed to hold an unsafe key). Nothing here mutates a stored catalog.
  */
 function mergeAtPath(
   base: Catalog | undefined,
@@ -114,9 +120,19 @@ function mergeAtPath(
 ): Catalog {
   const segment = path[index];
   if (segment === undefined) {
-    return base === undefined && (trustedCatalogs.has(data) || isSafeTree(data))
-      ? data
-      : mergeObj(base ?? {}, data);
+    if (base !== undefined) return mergeObj(base, data);
+    if (!trustedCatalogs.has(data)) return isSafeTree(data) ? data : mergeObj({}, data);
+    // Inline so production bundles fold the check and drop the message.
+    if (
+      typeof process !== "undefined" &&
+      process.env.NODE_ENV !== "production" &&
+      !isSafeTree(data)
+    ) {
+      throw new Error(
+        "[typedintl] A catalog marked with trustedCatalog() holds a key named __proto__, constructor or prototype, or nests deeper than 64 levels: it was changed after the build verified it. Do not mutate trusted catalogs.",
+      );
+    }
+    return data;
   }
   if (!isSafeKey(segment)) return base ?? {};
   const child = own(base, segment);
@@ -171,22 +187,18 @@ const createEngine = (deps: EngineDeps): Engine => {
     return event;
   };
 
-  const reportFallback = (key: string, fallbackLocale: string): void => {
-    if (onMissing !== undefined) reportMissing(key, { fallbackLocale });
-  };
+  /** Neither `onMissing` nor a `missing` function can see the event: skip building it. */
+  const silent = onMissing === undefined && typeof missing !== "function";
 
   const findIn: Engine["findIn"] = (locale, key, params, expect) => {
     const catalog = catalogs.get(locale);
     if (!catalog) return undefined;
     let resolvedKey = key;
     try {
-      resolvedKey =
-        syntax.resolveKey?.(
-          key,
-          locale,
-          params,
-          (candidate) => getVal(catalog, candidate) != null,
-        ) ?? key;
+      if (syntax.resolveKey !== undefined) {
+        probeRoot = catalog;
+        resolvedKey = syntax.resolveKey(key, locale, params, hasCandidate) ?? key;
+      }
     } catch (error) {
       // e.g. `Intl.PluralRules` rejecting a non-BCP 47 locale key: skip this locale, never throw.
       reportMissing(key, { reason: "format-error", error });
@@ -196,7 +208,10 @@ const createEngine = (deps: EngineDeps): Engine => {
     return expect(value) ? value : undefined;
   };
 
-  const missingValue = (key: string): string => resolveMissing(missing, reportMissing(key));
+  const missingValue = (key: string): string => {
+    if (silent) return missing === "empty" ? "" : key;
+    return resolveMissing(missing, reportMissing(key));
+  };
 
   /** Formats one template; a throwing adapter is reported and yields `FORMAT_FAILED`. */
   const tryFormat = (key: string, template: string, params: Params, locale: string): unknown => {
@@ -214,7 +229,9 @@ const createEngine = (deps: EngineDeps): Engine => {
     for (const locale of chainFor(active)) {
       const value = findIn(locale, key, params, expect);
       if (value !== undefined) {
-        if (locale !== active) reportFallback(key, locale);
+        if (locale !== active && onMissing !== undefined) {
+          reportMissing(key, { fallbackLocale: locale });
+        }
         return { value, locale };
       }
     }
@@ -231,8 +248,8 @@ const createEngine = (deps: EngineDeps): Engine => {
       if (typeof template !== "string") continue;
       const result = tryFormat(key, template, params, locale);
       if (result !== FORMAT_FAILED) {
-        // The chain starts with the active locale.
-        if (index > 0) reportFallback(key, locale);
+        // The chain starts with the active locale; the event is built only for `onMissing`.
+        if (index > 0 && onMissing !== undefined) reportMissing(key, { fallbackLocale: locale });
         return result;
       }
     }
@@ -298,8 +315,17 @@ const translateMapObject = (
 };
 
 /**
- * `cache.get(key)`, else `make()`, stored. A full cache starts over: keys can come from callers
- * (locales, time zones, dynamic keys), and rebuilding an entry is cheap.
+ * Longest key the memos below store: keys can come from callers (a `t.match` value, a dynamic
+ * key, a locale), and a long one is rarely repeated, so storing it would only retain memory.
+ */
+const MAX_MEMO_KEY = 256;
+/** Values kept per `t.match` base: an enum has a few; more are ids or free text. */
+const MAX_MATCH_VALUES = 64;
+
+/**
+ * `cache.get(key)`, else `make()`, stored unless `key` is longer than {@link MAX_MEMO_KEY}. A full
+ * cache starts over: keys can come from callers (locales, time zones, dynamic keys), and
+ * rebuilding an entry is cheap.
  */
 const cached = <TValue>(
   cache: Map<string, TValue>,
@@ -308,17 +334,13 @@ const cached = <TValue>(
 ): TValue => {
   let value = cache.get(key);
   if (value === undefined) {
-    if (cache.size >= DEFAULT_CACHE_SIZE) cache.clear();
-    cache.set(key, (value = make(key)));
+    value = make(key);
+    if (key.length <= MAX_MEMO_KEY) {
+      if (cache.size >= DEFAULT_CACHE_SIZE) cache.clear();
+      cache.set(key, value);
+    }
   }
   return value;
-};
-
-/** `t.match` keys under `base`, one string per value (a fresh key is re-hashed by every lookup). */
-const matchKeys = (base: string): ((value: string) => string) => {
-  const keys = new Map<string, string>();
-  const join = (value: string): string => `${base}.${value}`;
-  return (value) => cached(keys, value, join);
 };
 
 const createT = <TSyntaxId extends string>(
@@ -329,14 +351,40 @@ const createT = <TSyntaxId extends string>(
   // A scoped key is joined once and reused: a fresh `prefix + key` on every call would defeat V8's
   // `split` cache and re-walk every segment of a deep namespace. Scoped translators hold only
   // `engine` and a prefix, so one per namespace is reused too (servers scope on every request).
-  // Both maps are created on first use: most translators never scope, the root never joins.
+  // The memos are created on first use: most translators never scope or match, the root never
+  // joins.
   let joined: Map<string, string> | undefined;
-  let matched: Map<string, (value: string) => string> | undefined;
   let scopes: Map<string, TranslationFn<unknown, TSyntaxId>> | undefined;
   const join = (key: string): string => prefix + key;
   const keyFor = prefix
     ? (arg: unknown): string => cached((joined ??= new Map<string, string>()), keyOf(arg), join)
     : keyOf;
+  const makeScope = (name: string): TranslationFn<unknown, TSyntaxId> =>
+    createT<TSyntaxId>(engine, `${prefix}${name}.`, hasKey);
+  // `t.match` keys by base, then value: a key joined once is reused, so its walk is memoized per
+  // catalog like any other key (a fresh string would be re-hashed by every lookup). Bounded in
+  // total: past DEFAULT_CACHE_SIZE values it starts over, a base keeps MAX_MATCH_VALUES values,
+  // and a long value (or base) is joined per call, never stored.
+  let matched: Map<string, Map<string, string>> | undefined;
+  let matchCount = 0;
+  const matchKey = (base: string, value: string): string => {
+    let values = (matched ??= new Map<string, Map<string, string>>()).get(base);
+    let key = values?.get(value);
+    if (key !== undefined) return key;
+    key = `${base}.${value}`;
+    if (key.length > MAX_MEMO_KEY || (values !== undefined && values.size >= MAX_MATCH_VALUES)) {
+      return key;
+    }
+    if (matchCount >= DEFAULT_CACHE_SIZE) {
+      matched.clear();
+      matchCount = 0;
+      values = undefined;
+    }
+    if (values === undefined) matched.set(base, (values = new Map<string, string>()));
+    values.set(value, key);
+    matchCount++;
+    return key;
+  };
   const fn = Object.assign(
     // Params passed with a `msg()` descriptor replace its own params as a whole (no merge).
     (
@@ -353,21 +401,13 @@ const createT = <TSyntaxId extends string>(
         typeof paramsOrCb === "function"
           ? translateMapItems(engine, keyFor(arg), paramsOrCb)
           : translateMapObject(engine, keyFor(arg), paramsOrCb),
-      // The joined key is fresh per call; its walk is memoized per catalog like any other key.
       match: (arg: unknown, value: string | number, params?: Record<string, unknown>) =>
-        engine.formatMessage(
-          cached(
-            (matched ??= new Map<string, (value: string) => string>()),
-            keyFor(arg),
-            matchKeys,
-          )(String(value)),
-          params,
-        ),
+        engine.formatMessage(matchKey(keyFor(arg), String(value)), params),
       scope: (namespace: string) =>
         cached(
           (scopes ??= new Map<string, TranslationFn<unknown, TSyntaxId>>()),
           namespace,
-          (name) => createT<TSyntaxId>(engine, `${prefix}${name}.`, hasKey),
+          makeScope,
         ),
       has: (key: string) => hasKey(keyFor(key)),
     },

@@ -191,47 +191,49 @@ function literalText(source: string, el: LiteralElement): string {
   return flat(el.value);
 }
 
+/**
+ * A plural branch's literal text, split at `#`, with ICU quoting resolved. Each text is built from
+ * slices of `raw` (joined when quoting splits it), so it is flat: appending a character at a time
+ * would make a tree of cons strings that the IR keeps.
+ */
 function pushPluralLiteral(raw: string, out: IRPart[]): void {
-  let buf = "";
+  let parts: string[] = [];
+  /** Start of the run of `raw` not yet taken into `parts`. */
+  let start = 0;
   let quoted = false;
-  const flush = (): void => {
-    if (buf.length > 0) {
-      out.push({ type: "text", value: flat(buf) });
-      buf = "";
+  const take = (end: number, next: number): void => {
+    if (end > start) parts.push(raw.slice(start, end));
+    start = next;
+  };
+  const flush = (end: number): void => {
+    take(end, end + 1);
+    if (parts.length > 0) {
+      out.push({ type: "text", value: parts.length === 1 ? (parts[0] ?? "") : parts.join("") });
+      parts = [];
     }
   };
   for (let i = 0; i < raw.length; i++) {
-    const ch = raw[i] ?? "";
-    if (quoted) {
+    const ch = raw[i];
+    if (ch === "'" && raw[i + 1] === "'") {
+      // `''` is one apostrophe, quoted or not: keep the first, skip the second.
+      take(i + 1, i + 2);
+      i++;
+    } else if (quoted) {
       if (ch === "'") {
-        if (raw[i + 1] === "'") {
-          buf += "'";
-          i++;
-        } else {
-          quoted = false;
-        }
-      } else {
-        buf += ch;
+        take(i, i + 1);
+        quoted = false;
       }
-      continue;
-    }
-    if (ch === "'") {
-      if (raw[i + 1] === "'") {
-        buf += "'";
-        i++;
-      } else if (isQuotedStart(raw[i + 1], true)) {
+    } else if (ch === "'") {
+      if (isQuotedStart(raw[i + 1], true)) {
+        take(i, i + 1);
         quoted = true;
-      } else {
-        buf += "'";
       }
     } else if (ch === "#") {
-      flush();
+      flush(i);
       out.push({ type: "pound" });
-    } else {
-      buf += ch;
     }
   }
-  flush();
+  flush(raw.length);
 }
 
 function getErrorOffset(err: unknown): number {

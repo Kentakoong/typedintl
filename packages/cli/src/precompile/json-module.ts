@@ -181,11 +181,14 @@ function isTypeOnly(stmt: Statement): boolean {
 const isLocalExportList = (stmt: Statement): boolean =>
   stmt.type === "ExportNamedDeclaration" && stmt.source === null && stmt.declaration === null;
 
-/** Top-level `const` initializers, or `undefined` when the module runs anything else. */
+/**
+ * Top-level `const` initializers and the default export, or `undefined` when the module runs
+ * anything else (a top-level statement, `let`, a function or class declaration, a re-export).
+ */
 function moduleConsts(
   program: Program,
   typed = false,
-): { consts: Map<string, Expression>; root?: Expression } | undefined {
+): { consts: Map<string, Expression>; root?: Expression | undefined } | undefined {
   const consts = new Map<string, Expression>();
   let root: Expression | undefined;
   const addDeclaration = (stmt: Statement): boolean => {
@@ -210,7 +213,20 @@ function moduleConsts(
       return undefined;
     }
   }
-  return root === undefined ? undefined : { consts, root };
+  return { consts, root };
+}
+
+/**
+ * The scope of `found`, once every top-level `const` evaluated statically; `undefined` when one did
+ * not. An unused `const` still runs when the module loads: its initializer (an IIFE, an
+ * `Object.assign`, an `await import()`) could change an exported object after it was verified.
+ */
+function staticScope(found: { readonly consts: Map<string, Expression> }): Scope | undefined {
+  const scope: Scope = { consts: found.consts, evaluated: new Map() };
+  for (const name of found.consts.keys()) {
+    if (evalIdentifier(name, scope, 0) === FAIL) return undefined;
+  }
+  return scope;
 }
 
 const isExpression = (
@@ -258,7 +274,9 @@ export function defaultExportIsJson(file: string, module: string, json: string):
   }
   const found = moduleConsts(program);
   if (found?.root === undefined) return false;
-  const value = evaluate(found.root, { consts: found.consts, evaluated: new Map() }, 0);
+  const scope = staticScope(found);
+  if (scope === undefined) return false;
+  const value = evaluate(found.root, scope, 0);
   if (value === FAIL) return false;
   try {
     const expected: unknown = JSON.parse(json.startsWith("\uFEFF") ? json.slice(1) : json);
@@ -268,18 +286,28 @@ export function defaultExportIsJson(file: string, module: string, json: string):
   }
 }
 
+/** The statically known exports of a catalog module ({@link staticExports}). */
+export interface StaticExports {
+  /** The default export's value, when the module has one. */
+  readonly default?: { readonly value: unknown } | undefined;
+  /** The value of each top-level `const`, by binding name. */
+  readonly consts: ReadonlyMap<string, unknown>;
+}
+
 /**
- * The default export of a catalog module when it is built only from literals (strings, numbers,
- * booleans, `null`, no-substitution template literals, arrays and plain object literals without
- * computed keys, methods or `__proto__:`), top-level `const`s and `JSON.parse("…")`, and the module
- * runs nothing else (type declarations and type-only imports aside). Such a value is exactly what
- * the module evaluates to, so keys verified here are the keys the runtime receives.
+ * The values of a catalog module whose top-level `const`s and default export are all built only
+ * from literals (strings, numbers, booleans, `null`, no-substitution template literals, arrays and
+ * plain object literals without computed keys, methods or `__proto__:`), other such `const`s and
+ * `JSON.parse("…")`, and that has no other statement besides type declarations, type-only imports
+ * and `export { … }` lists of its own bindings. Every initializer is evaluated, used or not, so
+ * the module runs no code that could change a value after it was read: keys verified here are the
+ * keys the runtime receives.
  *
  * @param file - Module path (picks the parser dialect: `.ts`, `.tsx`, `.js`, ...).
  * @param module - Module source.
- * @returns `{ value }`, or `undefined` when the default export is not static that way.
+ * @returns The values, or `undefined` when the module is not static that way.
  */
-export function staticDefaultExport(file: string, module: string): { value: unknown } | undefined {
+export function staticExports(file: string, module: string): StaticExports | undefined {
   let program: Program;
   try {
     const parsed = parseModule(file, module);
@@ -289,25 +317,72 @@ export function staticDefaultExport(file: string, module: string): { value: unkn
     return undefined;
   }
   const found = moduleConsts(program, true);
-  if (found?.root === undefined) return undefined;
-  const value = evaluate(found.root, { consts: found.consts, evaluated: new Map() }, 0);
-  return value === FAIL ? undefined : { value };
+  if (found === undefined) return undefined;
+  const scope = staticScope(found);
+  if (scope === undefined) return undefined;
+  const consts = new Map<string, unknown>(scope.evaluated);
+  if (found.root === undefined) return { consts };
+  const value = evaluate(found.root, scope, 0);
+  return value === FAIL ? undefined : { default: { value }, consts };
 }
+
+/** What {@link firstUnsafeKey} returns for a value nested too deep to verify. */
+export const NOT_VERIFIED: unique symbol = Symbol("not verified");
 
 /**
  * The first key named `__proto__`, `constructor` or `prototype` in a static value, at any depth
  * (inside arrays too).
  *
- * @param value - A value from {@link staticDefaultExport}.
- * @param depth - Current depth (values nest at most 64 levels).
- * @returns The key, or `undefined` when every key is safe.
+ * @param value - A value from {@link staticExports}.
+ * @param depth - Current depth.
+ * @returns The key; {@link NOT_VERIFIED} when the value nests deeper than 64 levels (`JSON.parse`
+ * can build one), so it was not verified; `undefined` when every key is safe.
  */
-export function firstUnsafeKey(value: unknown, depth = 0): string | undefined {
-  if (depth > MAX_DEPTH || typeof value !== "object" || value === null) return undefined;
+export function firstUnsafeKey(
+  value: unknown,
+  depth = 0,
+): string | typeof NOT_VERIFIED | undefined {
+  if (typeof value !== "object" || value === null) return undefined;
+  if (depth > MAX_DEPTH) return NOT_VERIFIED;
   for (const [key, child] of Object.entries(value)) {
     if (!isSafeKey(key)) return key;
     const found = firstUnsafeKey(child, depth + 1);
     if (found !== undefined) return found;
   }
   return undefined;
+}
+
+/** Which exports {@link trustedExports} may mark. */
+export interface TrustCandidates {
+  /** The binding the default export is marked under, or `undefined` without a default export. */
+  readonly defaultBinding: string | undefined;
+  /** The exported local `const` names. */
+  readonly names: readonly string[];
+}
+
+/**
+ * The bindings to mark trusted: the default export (as `defaultBinding`) and the exported `const`s
+ * whose values are objects, when the module is fully static ({@link staticExports}) and those
+ * values hold only safe keys, so marking them skips nothing the runtime scan would catch.
+ *
+ * @param file - Module path (picks the parser dialect).
+ * @param module - Module source.
+ * @param candidates - The default binding and exported names to consider.
+ * @returns The binding names to mark, possibly empty.
+ */
+export function trustedExports(
+  file: string,
+  module: string,
+  candidates: TrustCandidates,
+): string[] {
+  const found = staticExports(file, module);
+  if (found === undefined) return [];
+  const marked: [string, unknown][] = [];
+  if (candidates.defaultBinding !== undefined && found.default !== undefined) {
+    marked.push([candidates.defaultBinding, found.default.value]);
+  }
+  for (const name of new Set(candidates.names)) marked.push([name, found.consts.get(name)]);
+  return marked
+    .filter(([, value]) => isObj(value) && firstUnsafeKey(value) === undefined)
+    .map(([binding]) => binding);
 }

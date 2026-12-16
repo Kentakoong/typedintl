@@ -252,9 +252,10 @@ export async function loadBuildSetup(
     warnings,
     catalogFiles: [],
   };
-  if (config.syntax !== "icu") return base;
   // The boundary is searched from the logical root (a symlinked project dir keeps its checkout).
   const workspaceRoot = await findWorkspaceRoot(logicalRoot);
+  // Other syntaxes are not precompiled; their catalogs are still checked and marked trusted.
+  if (config.syntax !== "icu") return { ...base, workspaceRoot };
   const files = await sources.listFiles(catalogGlobs(config), config.exclude);
   const catalogFiles = files.map((file) => path.resolve(root, file));
   const uncovered = uncoveredWarning(files, { config, root, workspaceRoot });

@@ -50,6 +50,20 @@ describe("defineI18n from the ICU entries", () => {
       'config.syntax is "i18next" but defineI18n uses the "icu" syntax',
     );
   });
+
+  // Review finding M4: the fix for a "simple" config is not "pass icuSyntax" (the entry already does).
+  it("names the right fix when config.syntax is simple", () => {
+    const config: I18nConfig = { locales: ["en"], syntax: "simple" };
+    let message = "";
+    try {
+      full.defineI18n({ config, messages: { hi: "Hi" } });
+    } catch (error) {
+      message = error instanceof Error ? error.message : String(error);
+    }
+    expect(message).toContain('config.syntax is "simple" but defineI18n uses the "icu" syntax');
+    expect(message).toContain('set config.syntax to "icu"');
+    expect(message).not.toContain("pass syntax: icuSyntax");
+  });
 });
 
 describe("createReactI18n", () => {

@@ -81,10 +81,13 @@ export const isFn = (value: unknown): value is (...args: readonly unknown[]) => 
 /**
  * Own-property read that never reaches the prototype chain.
  *
- * `Object.hasOwn` already rules out inherited members, so own `constructor` and `prototype`
- * keys (legitimate catalog or param names) are readable. `__proto__` is still refused as
- * defense in depth: an own `__proto__` data property only exists on objects built from
- * untrusted JSON, and merges drop it anyway. Writes must keep using {@link isSafeKey}.
+ * `Object.hasOwn` already rules out inherited members, so an own `constructor` or `prototype`
+ * (a param name, or a key of a catalog passed to `createIntl` directly, which is not scanned) is
+ * readable. Catalogs may not use those keys: the build plugins refuse `__proto__`, `constructor`
+ * and `prototype` in every catalog they see, and loaded catalogs drop them (see
+ * {@link isSafeTree}). `__proto__` is refused here too, as defense in depth: an own `__proto__`
+ * data property only exists on objects built from untrusted JSON. Writes must keep using
+ * {@link isSafeKey}.
  *
  * @param record - Object to read from; `null`/`undefined` yield `undefined`.
  * @param key - Property name.
@@ -123,26 +126,61 @@ export function safeSet(
 }
 
 /**
+ * Deepest nesting {@link isSafeTree} accepts and {@link mergeObj} copies. Catalogs nest a few
+ * levels; past this, a loader's result is not a catalog (or is cyclic), and recursing further could
+ * overflow the stack.
+ */
+export const MAX_TREE_DEPTH = 64;
+
+/**
  * Whether every key of `value`'s nested plain objects passes {@link isSafeKey}, checked in place
  * (no allocation). Arrays are not walked: {@link mergeObj} copies them without sanitizing either.
+ * A tree nested deeper than {@link MAX_TREE_DEPTH} (a cyclic one included) is not safe.
  *
  * @param value - Object to check.
+ * @param depth - Nesting level of `value` (internal).
  * @returns `true` when `mergeObj({}, value)` would drop nothing.
  */
-export function isSafeTree(value: Record<string, unknown>): boolean {
+export function isSafeTree(value: Record<string, unknown>, depth = 0): boolean {
+  if (depth > MAX_TREE_DEPTH) return false;
   // `Object.keys` and inline comparisons: ~2x faster than `for...in` + `hasOwn` + a Set lookup on
   // an 8k-key catalog. Same keys as `mergeObj` reads (own, enumerable, string).
   for (const key of Object.keys(value)) {
     if (key === "__proto__" || key === "constructor" || key === "prototype") return false;
     const child = value[key];
-    if (isObj(child) && !isSafeTree(child)) return false;
+    if (isObj(child) && !isSafeTree(child, depth + 1)) return false;
   }
   return true;
 }
 
+/** {@link mergeObj} below the objects in `path` (its ancestors, to cut cycles). */
+function mergeBelow(
+  target: Record<string, unknown>,
+  source: Record<string, unknown>,
+  path: object[],
+): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const input of [target, source]) {
+    for (const key of Object.keys(input)) {
+      if (!isSafeKey(key)) continue;
+      const value = input[key];
+      if (isObj(value)) {
+        // A cycle, or nesting past the bound, is dropped (and never recursed into).
+        if (path.length > MAX_TREE_DEPTH || path.includes(value)) continue;
+        const previous = Object.hasOwn(out, key) ? out[key] : undefined;
+        path.push(value);
+        out[key] = mergeBelow(isObj(previous) ? previous : {}, value, path);
+        path.pop();
+      } else out[key] = isArr(value) ? [...value] : value;
+    }
+  }
+  return out;
+}
+
 /**
  * Immutable deep merge of plain objects: nested objects merge recursively, arrays and
- * other values from `source` replace those in `target`, and unsafe keys are skipped.
+ * other values from `source` replace those in `target`, and unsafe keys are skipped. Objects
+ * nested deeper than {@link MAX_TREE_DEPTH}, and an object inside itself (a cycle), are dropped.
  *
  * @param target - Base object.
  * @param source - Object whose values win on conflict.
@@ -152,15 +190,5 @@ export function mergeObj(
   target: Record<string, unknown>,
   source: Record<string, unknown>,
 ): Record<string, unknown> {
-  const out: Record<string, unknown> = {};
-  for (const input of [target, source]) {
-    for (const key of Object.keys(input)) {
-      if (!isSafeKey(key)) continue;
-      const value = input[key];
-      const previous = Object.hasOwn(out, key) ? out[key] : undefined;
-      if (isObj(value)) out[key] = mergeObj(isObj(previous) ? previous : {}, value);
-      else out[key] = isArr(value) ? [...value] : value;
-    }
-  }
-  return out;
+  return mergeBelow(target, source, [source]);
 }

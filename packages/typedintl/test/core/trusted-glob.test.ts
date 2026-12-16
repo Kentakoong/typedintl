@@ -1,5 +1,5 @@
 import { isObj } from "@typedintl/shared";
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   catalogFromGlob,
   createIntl,
@@ -67,6 +67,14 @@ const POISONED =
   '"deep":{"__proto__":{"polluted":"yes"},"prototype":"p","ok":"OK"}}';
 
 describe("trusted module catalogs through glob sources", () => {
+  // Development builds scan trusted catalogs too (to catch one mutated after the build).
+  beforeEach(() => {
+    vi.stubEnv("NODE_ENV", "production");
+  });
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
   it("an eager catalogFromGlob of trusted modules mounts them by reference and loads with no scan", async () => {
     const de = trustedModules("de");
     const catalog = catalogFromGlob(de.modules, { pattern: PATTERN, locale: "de" });

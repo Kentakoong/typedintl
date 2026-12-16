@@ -10,7 +10,6 @@ import type {
   ResolvedDefault,
   ResolvedLocale,
   ResolvedSyntax,
-  SyntaxRequirement,
 } from "../../core/define-types.js";
 import type {
   CatalogObject,
@@ -45,6 +44,26 @@ export interface ICUCreateIntl {
   ): IntlInstance<NonNullable<TLocales[TDefaultLocale]>, keyof TLocales & string, TSyntax["id"]>;
 }
 
+/** Syntax id of an adapter type. */
+type AdapterId<TSyntax> = TSyntax extends SyntaxAdapter<infer TId> ? TId : never;
+
+/**
+ * `unknown` when `config.syntax` is absent or names the adapter this `defineI18n` uses (`icuSyntax`
+ * by default); otherwise a required `[typedintl] …` property naming the fix. Unlike the core
+ * `defineI18n`, whose default is the simple syntax, `"simple"` is an error here too.
+ */
+type ICUSyntaxRequirement<TConfig, TSyntax> = TConfig extends {
+  readonly syntax: infer TName extends string;
+}
+  ? AdapterId<TSyntax> extends TName
+    ? unknown
+    : {
+        readonly [
+          TKey in `[typedintl] config.syntax is "${TName}" but this defineI18n uses the "${AdapterId<TSyntax>}" syntax: ${TName extends "simple" ? 'use defineI18n from "@typedintl/core", or set config.syntax to "icu"' : "pass that syntax's adapter as the syntax option"}`
+        ]: true;
+      }
+  : unknown;
+
 /**
  * `defineI18n` from an ICU entry: `syntax` defaults to that entry's `icuSyntax`, so the built-in
  * simple syntax is not bundled (~0.6 KB gzip less than `defineI18n` from `"@typedintl/core"`).
@@ -52,7 +71,7 @@ export interface ICUCreateIntl {
 export interface ICUDefineI18n {
   /**
    * Same as `defineI18n` from `"@typedintl/core"`, except that `syntax` defaults to `icuSyntax`
-   * (and only accepts an adapter). With React, bind the hooks with `createReactIntl(i18n)` from
+   * (and only accepts an adapter). With React, bind the hooks with `createReactI18n(i18n)` from
    * `"@typedintl/core/providers/react"`.
    *
    * @param options - Config (or inline locales), `messages`, `load`, `syntax` (default
@@ -74,7 +93,7 @@ export interface ICUDefineI18n {
     const TErrors extends ErrorBindingLike = never,
   >(
     options: DefineI18nOptions<TCatalog, TConfig, TLocales, TDefault, TLoad, TSyntax, TErrors> &
-      SyntaxRequirement<TConfig, TSyntax> &
+      ICUSyntaxRequirement<TConfig, TSyntax> &
       ErrorsNamespaceRequirement<TConfig, TErrors> &
       ErrorsRequirement<TCatalog, TErrors, ResolvedSyntax<TConfig, TSyntax>>,
   ): I18n<

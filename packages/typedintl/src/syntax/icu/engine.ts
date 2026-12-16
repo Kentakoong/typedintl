@@ -210,7 +210,11 @@ function toolsOf(env: Env): LocaleTools {
   return tools;
 }
 
-/** An `Intl` object for the call's locale, shared by parts with equal options (bounded). */
+/**
+ * An `Intl` object for the call's locale, shared by parts with equal options (bounded). A full
+ * cache is cleared, not sampled like {@link cachedParse}: each part keeps its formatter in the
+ * per-locale `fmts` WeakMap, so clearing only costs parts that have not formatted yet.
+ */
 function newFormat<TFormat extends object, TOptions>(
   env: Env,
   Format: new (locale: string, options: TOptions) => TFormat,

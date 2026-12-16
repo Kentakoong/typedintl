@@ -10,6 +10,7 @@ const packageEntries: Record<string, string> = {
   "/server": "server/index.ts",
   "/server/hono": "server/hono/index.ts",
   "/seo": "seo/index.ts",
+  "/trust": "trust/index.ts",
   "/syntax/icu": "syntax/icu/index.ts",
   "/syntax/icu/runtime": "syntax/icu/runtime/index.ts",
   "/syntax/icu/precompiled": "syntax/icu/precompiled/index.ts",
