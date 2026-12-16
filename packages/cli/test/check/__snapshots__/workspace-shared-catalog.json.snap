@@ -1,0 +1,1364 @@
+{
+  "diagnostics": [
+    {
+      "rule": "missing-key",
+      "severity": "error",
+      "locale": "fr",
+      "key": "shared.common.onlyEn",
+      "file": "packages/i18n/locales/common/fr.json",
+      "message": "Missing key \"shared.common.onlyEn\" in locale \"fr\" (present in \"en\")."
+    },
+    {
+      "rule": "missing-key",
+      "severity": "error",
+      "locale": "th",
+      "key": "shared.common.k5",
+      "file": "packages/i18n/locales/common/th.json",
+      "message": "Missing key \"shared.common.k5\" in locale \"th\" (present in \"en\")."
+    },
+    {
+      "rule": "missing-key",
+      "severity": "error",
+      "locale": "th",
+      "key": "shared.common.k18",
+      "file": "packages/i18n/locales/common/th.json",
+      "message": "Missing key \"shared.common.k18\" in locale \"th\" (present in \"en\")."
+    },
+    {
+      "rule": "missing-key",
+      "severity": "error",
+      "locale": "th",
+      "key": "shared.common.k31",
+      "file": "packages/i18n/locales/common/th.json",
+      "message": "Missing key \"shared.common.k31\" in locale \"th\" (present in \"en\")."
+    },
+    {
+      "rule": "missing-key",
+      "severity": "error",
+      "locale": "th",
+      "key": "shared.common.onlyEn",
+      "file": "packages/i18n/locales/common/th.json",
+      "message": "Missing key \"shared.common.onlyEn\" in locale \"th\" (present in \"en\")."
+    },
+    {
+      "rule": "undefined-key",
+      "severity": "error",
+      "file": "apps/a/src/f0/file0.ts",
+      "line": 5,
+      "column": 3,
+      "key": "shared.common.nope0",
+      "message": "Undefined translation key \"shared.common.nope0\" not found in \"en\" catalog."
+    },
+    {
+      "rule": "undefined-key",
+      "severity": "error",
+      "file": "apps/a/src/f0/file63.ts",
+      "line": 5,
+      "column": 3,
+      "key": "shared.common.nope0",
+      "message": "Undefined translation key \"shared.common.nope0\" not found in \"en\" catalog."
+    },
+    {
+      "rule": "undefined-key",
+      "severity": "error",
+      "file": "apps/a/src/f1/file36.ts",
+      "line": 5,
+      "column": 3,
+      "key": "shared.common.nope0",
+      "message": "Undefined translation key \"shared.common.nope0\" not found in \"en\" catalog."
+    },
+    {
+      "rule": "undefined-key",
+      "severity": "error",
+      "file": "apps/a/src/f2/file72.ts",
+      "line": 5,
+      "column": 3,
+      "key": "shared.common.nope0",
+      "message": "Undefined translation key \"shared.common.nope0\" not found in \"en\" catalog."
+    },
+    {
+      "rule": "undefined-key",
+      "severity": "error",
+      "file": "apps/a/src/f2/file9.ts",
+      "line": 5,
+      "column": 3,
+      "key": "shared.common.nope0",
+      "message": "Undefined translation key \"shared.common.nope0\" not found in \"en\" catalog."
+    },
+    {
+      "rule": "undefined-key",
+      "severity": "error",
+      "file": "apps/a/src/f3/file45.ts",
+      "line": 5,
+      "column": 3,
+      "key": "shared.common.nope0",
+      "message": "Undefined translation key \"shared.common.nope0\" not found in \"en\" catalog."
+    },
+    {
+      "rule": "undefined-key",
+      "severity": "error",
+      "file": "apps/a/src/f4/file18.ts",
+      "line": 5,
+      "column": 3,
+      "key": "shared.common.nope0",
+      "message": "Undefined translation key \"shared.common.nope0\" not found in \"en\" catalog."
+    },
+    {
+      "rule": "undefined-key",
+      "severity": "error",
+      "file": "apps/a/src/f5/file54.ts",
+      "line": 5,
+      "column": 3,
+      "key": "shared.common.nope0",
+      "message": "Undefined translation key \"shared.common.nope0\" not found in \"en\" catalog."
+    },
+    {
+      "rule": "undefined-key",
+      "severity": "error",
+      "file": "apps/a/src/f6/file27.ts",
+      "line": 5,
+      "column": 3,
+      "key": "shared.common.nope0",
+      "message": "Undefined translation key \"shared.common.nope0\" not found in \"en\" catalog."
+    },
+    {
+      "rule": "unused-key",
+      "severity": "warning",
+      "locale": "en",
+      "key": "page.spare",
+      "file": "apps/a/locales/page/en.json",
+      "line": 1,
+      "column": 52,
+      "message": "Unused translation key \"page.spare\" in \"en\" catalog."
+    },
+    {
+      "rule": "plural-completeness",
+      "severity": "warning",
+      "locale": "fr",
+      "key": "shared.common.k2",
+      "file": "packages/i18n/locales/common/fr.json",
+      "line": 1,
+      "column": 50,
+      "message": "Incomplete CLDR cardinal plural categories for \"shared.common.k2\" (count) in \"fr\": missing 'many'."
+    },
+    {
+      "rule": "icu-syntax",
+      "severity": "error",
+      "locale": "fr",
+      "key": "shared.common.k3",
+      "file": "packages/i18n/locales/common/fr.json",
+      "line": 1,
+      "column": 105,
+      "message": "Invalid ICU syntax in \"shared.common.k3\" (fr): EXPECT_ARGUMENT_CLOSING_BRACE (at 1:1)"
+    },
+    {
+      "rule": "plural-completeness",
+      "severity": "warning",
+      "locale": "fr",
+      "key": "shared.common.k6",
+      "file": "packages/i18n/locales/common/fr.json",
+      "line": 1,
+      "column": 207,
+      "message": "Incomplete CLDR cardinal plural categories for \"shared.common.k6\" (count) in \"fr\": missing 'many'."
+    },
+    {
+      "rule": "plural-completeness",
+      "severity": "warning",
+      "locale": "fr",
+      "key": "shared.common.k10",
+      "file": "packages/i18n/locales/common/fr.json",
+      "line": 1,
+      "column": 381,
+      "message": "Incomplete CLDR cardinal plural categories for \"shared.common.k10\" (count) in \"fr\": missing 'one', 'many'."
+    },
+    {
+      "rule": "plural-completeness",
+      "severity": "warning",
+      "locale": "fr",
+      "key": "shared.common.k14",
+      "file": "packages/i18n/locales/common/fr.json",
+      "line": 1,
+      "column": 546,
+      "message": "Incomplete CLDR cardinal plural categories for \"shared.common.k14\" (count) in \"fr\": missing 'many'."
+    },
+    {
+      "rule": "plural-completeness",
+      "severity": "warning",
+      "locale": "fr",
+      "key": "shared.common.k18",
+      "file": "packages/i18n/locales/common/fr.json",
+      "line": 1,
+      "column": 727,
+      "message": "Incomplete CLDR cardinal plural categories for \"shared.common.k18\" (count) in \"fr\": missing 'many'."
+    },
+    {
+      "rule": "plural-completeness",
+      "severity": "warning",
+      "locale": "fr",
+      "key": "shared.common.k22",
+      "file": "packages/i18n/locales/common/fr.json",
+      "line": 1,
+      "column": 908,
+      "message": "Incomplete CLDR cardinal plural categories for \"shared.common.k22\" (count) in \"fr\": missing 'many'."
+    },
+    {
+      "rule": "plural-completeness",
+      "severity": "warning",
+      "locale": "fr",
+      "key": "shared.common.k26",
+      "file": "packages/i18n/locales/common/fr.json",
+      "line": 1,
+      "column": 1089,
+      "message": "Incomplete CLDR cardinal plural categories for \"shared.common.k26\" (count) in \"fr\": missing 'many'."
+    },
+    {
+      "rule": "plural-completeness",
+      "severity": "warning",
+      "locale": "fr",
+      "key": "shared.common.k30",
+      "file": "packages/i18n/locales/common/fr.json",
+      "line": 1,
+      "column": 1270,
+      "message": "Incomplete CLDR cardinal plural categories for \"shared.common.k30\" (count) in \"fr\": missing 'many'."
+    },
+    {
+      "rule": "plural-completeness",
+      "severity": "warning",
+      "locale": "fr",
+      "key": "shared.common.k34",
+      "file": "packages/i18n/locales/common/fr.json",
+      "line": 1,
+      "column": 1451,
+      "message": "Incomplete CLDR cardinal plural categories for \"shared.common.k34\" (count) in \"fr\": missing 'many'."
+    },
+    {
+      "rule": "plural-completeness",
+      "severity": "warning",
+      "locale": "fr",
+      "key": "shared.common.k38",
+      "file": "packages/i18n/locales/common/fr.json",
+      "line": 1,
+      "column": 1632,
+      "message": "Incomplete CLDR cardinal plural categories for \"shared.common.k38\" (count) in \"fr\": missing 'many'."
+    },
+    {
+      "rule": "icu-parity",
+      "severity": "error",
+      "locale": "fr",
+      "key": "shared.common.k1",
+      "file": "packages/i18n/locales/common/fr.json",
+      "line": 1,
+      "column": 29,
+      "message": "Placeholder/tag mismatch in \"shared.common.k1\" (fr vs en): placeholder missing 'name', placeholder unexpected 'nom'."
+    },
+    {
+      "rule": "missing-key",
+      "severity": "error",
+      "locale": "fr",
+      "key": "shared.common.onlyEn",
+      "file": "packages/i18n/locales/common/fr.json",
+      "message": "Missing key \"shared.common.onlyEn\" in locale \"fr\" (present in \"en\")."
+    },
+    {
+      "rule": "missing-key",
+      "severity": "error",
+      "locale": "th",
+      "key": "shared.common.k5",
+      "file": "packages/i18n/locales/common/th.json",
+      "message": "Missing key \"shared.common.k5\" in locale \"th\" (present in \"en\")."
+    },
+    {
+      "rule": "missing-key",
+      "severity": "error",
+      "locale": "th",
+      "key": "shared.common.k18",
+      "file": "packages/i18n/locales/common/th.json",
+      "message": "Missing key \"shared.common.k18\" in locale \"th\" (present in \"en\")."
+    },
+    {
+      "rule": "missing-key",
+      "severity": "error",
+      "locale": "th",
+      "key": "shared.common.k31",
+      "file": "packages/i18n/locales/common/th.json",
+      "message": "Missing key \"shared.common.k31\" in locale \"th\" (present in \"en\")."
+    },
+    {
+      "rule": "missing-key",
+      "severity": "error",
+      "locale": "th",
+      "key": "shared.common.onlyEn",
+      "file": "packages/i18n/locales/common/th.json",
+      "message": "Missing key \"shared.common.onlyEn\" in locale \"th\" (present in \"en\")."
+    },
+    {
+      "rule": "undefined-key",
+      "severity": "error",
+      "file": "apps/b/src/f0/file0.ts",
+      "line": 5,
+      "column": 3,
+      "key": "shared.common.nope0",
+      "message": "Undefined translation key \"shared.common.nope0\" not found in \"en\" catalog."
+    },
+    {
+      "rule": "undefined-key",
+      "severity": "error",
+      "file": "apps/b/src/f2/file9.ts",
+      "line": 5,
+      "column": 3,
+      "key": "shared.common.nope0",
+      "message": "Undefined translation key \"shared.common.nope0\" not found in \"en\" catalog."
+    },
+    {
+      "rule": "unused-key",
+      "severity": "warning",
+      "locale": "en",
+      "key": "shared.nav.n10",
+      "file": "packages/i18n/locales/nav/en.ts",
+      "line": 12,
+      "column": 8,
+      "message": "Unused translation key \"shared.nav.n10\" in \"en\" catalog."
+    },
+    {
+      "rule": "unused-key",
+      "severity": "warning",
+      "locale": "en",
+      "key": "shared.nav.n11",
+      "file": "packages/i18n/locales/nav/en.ts",
+      "line": 13,
+      "column": 8,
+      "message": "Unused translation key \"shared.nav.n11\" in \"en\" catalog."
+    },
+    {
+      "rule": "unused-key",
+      "severity": "warning",
+      "locale": "en",
+      "key": "page.spare",
+      "file": "apps/b/locales/page/en.json",
+      "line": 1,
+      "column": 52,
+      "message": "Unused translation key \"page.spare\" in \"en\" catalog."
+    },
+    {
+      "rule": "plural-completeness",
+      "severity": "warning",
+      "locale": "fr",
+      "key": "shared.common.k2",
+      "file": "packages/i18n/locales/common/fr.json",
+      "line": 1,
+      "column": 50,
+      "message": "Incomplete CLDR cardinal plural categories for \"shared.common.k2\" (count) in \"fr\": missing 'many'."
+    },
+    {
+      "rule": "icu-syntax",
+      "severity": "error",
+      "locale": "fr",
+      "key": "shared.common.k3",
+      "file": "packages/i18n/locales/common/fr.json",
+      "line": 1,
+      "column": 105,
+      "message": "Invalid ICU syntax in \"shared.common.k3\" (fr): EXPECT_ARGUMENT_CLOSING_BRACE (at 1:1)"
+    },
+    {
+      "rule": "plural-completeness",
+      "severity": "warning",
+      "locale": "fr",
+      "key": "shared.common.k6",
+      "file": "packages/i18n/locales/common/fr.json",
+      "line": 1,
+      "column": 207,
+      "message": "Incomplete CLDR cardinal plural categories for \"shared.common.k6\" (count) in \"fr\": missing 'many'."
+    },
+    {
+      "rule": "plural-completeness",
+      "severity": "warning",
+      "locale": "fr",
+      "key": "shared.common.k10",
+      "file": "packages/i18n/locales/common/fr.json",
+      "line": 1,
+      "column": 381,
+      "message": "Incomplete CLDR cardinal plural categories for \"shared.common.k10\" (count) in \"fr\": missing 'one', 'many'."
+    },
+    {
+      "rule": "plural-completeness",
+      "severity": "warning",
+      "locale": "fr",
+      "key": "shared.common.k14",
+      "file": "packages/i18n/locales/common/fr.json",
+      "line": 1,
+      "column": 546,
+      "message": "Incomplete CLDR cardinal plural categories for \"shared.common.k14\" (count) in \"fr\": missing 'many'."
+    },
+    {
+      "rule": "plural-completeness",
+      "severity": "warning",
+      "locale": "fr",
+      "key": "shared.common.k18",
+      "file": "packages/i18n/locales/common/fr.json",
+      "line": 1,
+      "column": 727,
+      "message": "Incomplete CLDR cardinal plural categories for \"shared.common.k18\" (count) in \"fr\": missing 'many'."
+    },
+    {
+      "rule": "plural-completeness",
+      "severity": "warning",
+      "locale": "fr",
+      "key": "shared.common.k22",
+      "file": "packages/i18n/locales/common/fr.json",
+      "line": 1,
+      "column": 908,
+      "message": "Incomplete CLDR cardinal plural categories for \"shared.common.k22\" (count) in \"fr\": missing 'many'."
+    },
+    {
+      "rule": "plural-completeness",
+      "severity": "warning",
+      "locale": "fr",
+      "key": "shared.common.k26",
+      "file": "packages/i18n/locales/common/fr.json",
+      "line": 1,
+      "column": 1089,
+      "message": "Incomplete CLDR cardinal plural categories for \"shared.common.k26\" (count) in \"fr\": missing 'many'."
+    },
+    {
+      "rule": "plural-completeness",
+      "severity": "warning",
+      "locale": "fr",
+      "key": "shared.common.k30",
+      "file": "packages/i18n/locales/common/fr.json",
+      "line": 1,
+      "column": 1270,
+      "message": "Incomplete CLDR cardinal plural categories for \"shared.common.k30\" (count) in \"fr\": missing 'many'."
+    },
+    {
+      "rule": "plural-completeness",
+      "severity": "warning",
+      "locale": "fr",
+      "key": "shared.common.k34",
+      "file": "packages/i18n/locales/common/fr.json",
+      "line": 1,
+      "column": 1451,
+      "message": "Incomplete CLDR cardinal plural categories for \"shared.common.k34\" (count) in \"fr\": missing 'many'."
+    },
+    {
+      "rule": "plural-completeness",
+      "severity": "warning",
+      "locale": "fr",
+      "key": "shared.common.k38",
+      "file": "packages/i18n/locales/common/fr.json",
+      "line": 1,
+      "column": 1632,
+      "message": "Incomplete CLDR cardinal plural categories for \"shared.common.k38\" (count) in \"fr\": missing 'many'."
+    },
+    {
+      "rule": "icu-parity",
+      "severity": "error",
+      "locale": "fr",
+      "key": "shared.common.k1",
+      "file": "packages/i18n/locales/common/fr.json",
+      "line": 1,
+      "column": 29,
+      "message": "Placeholder/tag mismatch in \"shared.common.k1\" (fr vs en): placeholder missing 'name', placeholder unexpected 'nom'."
+    },
+    {
+      "rule": "missing-key",
+      "severity": "error",
+      "locale": "th",
+      "key": "shared.common.k5",
+      "file": "packages/i18n/locales/common/th.json",
+      "message": "Missing key \"shared.common.k5\" in locale \"th\" (present in \"en\")."
+    },
+    {
+      "rule": "missing-key",
+      "severity": "error",
+      "locale": "th",
+      "key": "shared.common.k18",
+      "file": "packages/i18n/locales/common/th.json",
+      "message": "Missing key \"shared.common.k18\" in locale \"th\" (present in \"en\")."
+    },
+    {
+      "rule": "missing-key",
+      "severity": "error",
+      "locale": "th",
+      "key": "shared.common.k31",
+      "file": "packages/i18n/locales/common/th.json",
+      "message": "Missing key \"shared.common.k31\" in locale \"th\" (present in \"en\")."
+    },
+    {
+      "rule": "missing-key",
+      "severity": "error",
+      "locale": "th",
+      "key": "shared.common.onlyEn",
+      "file": "packages/i18n/locales/common/th.json",
+      "message": "Missing key \"shared.common.onlyEn\" in locale \"th\" (present in \"en\")."
+    },
+    {
+      "rule": "undefined-key",
+      "severity": "error",
+      "file": "apps/c/src/f0/file0.ts",
+      "line": 5,
+      "column": 3,
+      "key": "shared.common.nope0",
+      "message": "Undefined translation key \"shared.common.nope0\" not found in \"en\" catalog."
+    },
+    {
+      "rule": "undefined-key",
+      "severity": "error",
+      "file": "apps/c/src/f0/file63.ts",
+      "line": 5,
+      "column": 3,
+      "key": "shared.common.nope0",
+      "message": "Undefined translation key \"shared.common.nope0\" not found in \"en\" catalog."
+    },
+    {
+      "rule": "undefined-key",
+      "severity": "error",
+      "file": "apps/c/src/f1/file36.ts",
+      "line": 5,
+      "column": 3,
+      "key": "shared.common.nope0",
+      "message": "Undefined translation key \"shared.common.nope0\" not found in \"en\" catalog."
+    },
+    {
+      "rule": "undefined-key",
+      "severity": "error",
+      "file": "apps/c/src/f2/file9.ts",
+      "line": 5,
+      "column": 3,
+      "key": "shared.common.nope0",
+      "message": "Undefined translation key \"shared.common.nope0\" not found in \"en\" catalog."
+    },
+    {
+      "rule": "undefined-key",
+      "severity": "error",
+      "file": "apps/c/src/f3/file45.ts",
+      "line": 5,
+      "column": 3,
+      "key": "shared.common.nope0",
+      "message": "Undefined translation key \"shared.common.nope0\" not found in \"en\" catalog."
+    },
+    {
+      "rule": "undefined-key",
+      "severity": "error",
+      "file": "apps/c/src/f4/file18.ts",
+      "line": 5,
+      "column": 3,
+      "key": "shared.common.nope0",
+      "message": "Undefined translation key \"shared.common.nope0\" not found in \"en\" catalog."
+    },
+    {
+      "rule": "undefined-key",
+      "severity": "error",
+      "file": "apps/c/src/f5/file54.ts",
+      "line": 5,
+      "column": 3,
+      "key": "shared.common.nope0",
+      "message": "Undefined translation key \"shared.common.nope0\" not found in \"en\" catalog."
+    },
+    {
+      "rule": "undefined-key",
+      "severity": "error",
+      "file": "apps/c/src/f6/file27.ts",
+      "line": 5,
+      "column": 3,
+      "key": "shared.common.nope0",
+      "message": "Undefined translation key \"shared.common.nope0\" not found in \"en\" catalog."
+    },
+    {
+      "rule": "unused-key",
+      "severity": "warning",
+      "locale": "en",
+      "key": "page.spare",
+      "file": "apps/c/locales/page/en.json",
+      "line": 1,
+      "column": 52,
+      "message": "Unused translation key \"page.spare\" in \"en\" catalog."
+    },
+    {
+      "rule": "missing-key",
+      "severity": "error",
+      "locale": "fr",
+      "key": "common.onlyEn",
+      "file": "packages/i18n/locales/common/fr.json",
+      "message": "Missing key \"common.onlyEn\" in locale \"fr\" (present in \"en\")."
+    },
+    {
+      "rule": "missing-key",
+      "severity": "error",
+      "locale": "th",
+      "key": "common.k5",
+      "file": "packages/i18n/locales/common/th.json",
+      "message": "Missing key \"common.k5\" in locale \"th\" (present in \"en\")."
+    },
+    {
+      "rule": "missing-key",
+      "severity": "error",
+      "locale": "th",
+      "key": "common.k18",
+      "file": "packages/i18n/locales/common/th.json",
+      "message": "Missing key \"common.k18\" in locale \"th\" (present in \"en\")."
+    },
+    {
+      "rule": "missing-key",
+      "severity": "error",
+      "locale": "th",
+      "key": "common.k31",
+      "file": "packages/i18n/locales/common/th.json",
+      "message": "Missing key \"common.k31\" in locale \"th\" (present in \"en\")."
+    },
+    {
+      "rule": "missing-key",
+      "severity": "error",
+      "locale": "th",
+      "key": "common.onlyEn",
+      "file": "packages/i18n/locales/common/th.json",
+      "message": "Missing key \"common.onlyEn\" in locale \"th\" (present in \"en\")."
+    },
+    {
+      "rule": "unused-key",
+      "severity": "warning",
+      "locale": "en",
+      "key": "common.k0",
+      "file": "packages/i18n/locales/common/en.json",
+      "line": 1,
+      "column": 7,
+      "message": "Unused translation key \"common.k0\" in \"en\" catalog."
+    },
+    {
+      "rule": "unused-key",
+      "severity": "warning",
+      "locale": "en",
+      "key": "common.k1",
+      "file": "packages/i18n/locales/common/en.json",
+      "line": 1,
+      "column": 29,
+      "message": "Unused translation key \"common.k1\" in \"en\" catalog."
+    },
+    {
+      "rule": "unused-key",
+      "severity": "warning",
+      "locale": "en",
+      "key": "common.k2",
+      "file": "packages/i18n/locales/common/en.json",
+      "line": 1,
+      "column": 54,
+      "message": "Unused translation key \"common.k2\" in \"en\" catalog."
+    },
+    {
+      "rule": "unused-key",
+      "severity": "warning",
+      "locale": "en",
+      "key": "common.k3",
+      "file": "packages/i18n/locales/common/en.json",
+      "line": 1,
+      "column": 109,
+      "message": "Unused translation key \"common.k3\" in \"en\" catalog."
+    },
+    {
+      "rule": "unused-key",
+      "severity": "warning",
+      "locale": "en",
+      "key": "common.k4",
+      "file": "packages/i18n/locales/common/en.json",
+      "line": 1,
+      "column": 172,
+      "message": "Unused translation key \"common.k4\" in \"en\" catalog."
+    },
+    {
+      "rule": "unused-key",
+      "severity": "warning",
+      "locale": "en",
+      "key": "common.k5",
+      "file": "packages/i18n/locales/common/en.json",
+      "line": 1,
+      "column": 194,
+      "message": "Unused translation key \"common.k5\" in \"en\" catalog."
+    },
+    {
+      "rule": "unused-key",
+      "severity": "warning",
+      "locale": "en",
+      "key": "common.k6",
+      "file": "packages/i18n/locales/common/en.json",
+      "line": 1,
+      "column": 227,
+      "message": "Unused translation key \"common.k6\" in \"en\" catalog."
+    },
+    {
+      "rule": "unused-key",
+      "severity": "warning",
+      "locale": "en",
+      "key": "common.k7",
+      "file": "packages/i18n/locales/common/en.json",
+      "line": 1,
+      "column": 282,
+      "message": "Unused translation key \"common.k7\" in \"en\" catalog."
+    },
+    {
+      "rule": "unused-key",
+      "severity": "warning",
+      "locale": "en",
+      "key": "common.k8",
+      "file": "packages/i18n/locales/common/en.json",
+      "line": 1,
+      "column": 345,
+      "message": "Unused translation key \"common.k8\" in \"en\" catalog."
+    },
+    {
+      "rule": "unused-key",
+      "severity": "warning",
+      "locale": "en",
+      "key": "common.k9",
+      "file": "packages/i18n/locales/common/en.json",
+      "line": 1,
+      "column": 367,
+      "message": "Unused translation key \"common.k9\" in \"en\" catalog."
+    },
+    {
+      "rule": "unused-key",
+      "severity": "warning",
+      "locale": "en",
+      "key": "common.k10",
+      "file": "packages/i18n/locales/common/en.json",
+      "line": 1,
+      "column": 401,
+      "message": "Unused translation key \"common.k10\" in \"en\" catalog."
+    },
+    {
+      "rule": "unused-key",
+      "severity": "warning",
+      "locale": "en",
+      "key": "common.k11",
+      "file": "packages/i18n/locales/common/en.json",
+      "line": 1,
+      "column": 458,
+      "message": "Unused translation key \"common.k11\" in \"en\" catalog."
+    },
+    {
+      "rule": "unused-key",
+      "severity": "warning",
+      "locale": "en",
+      "key": "common.k12",
+      "file": "packages/i18n/locales/common/en.json",
+      "line": 1,
+      "column": 523,
+      "message": "Unused translation key \"common.k12\" in \"en\" catalog."
+    },
+    {
+      "rule": "unused-key",
+      "severity": "warning",
+      "locale": "en",
+      "key": "common.k13",
+      "file": "packages/i18n/locales/common/en.json",
+      "line": 1,
+      "column": 547,
+      "message": "Unused translation key \"common.k13\" in \"en\" catalog."
+    },
+    {
+      "rule": "unused-key",
+      "severity": "warning",
+      "locale": "en",
+      "key": "common.k14",
+      "file": "packages/i18n/locales/common/en.json",
+      "line": 1,
+      "column": 582,
+      "message": "Unused translation key \"common.k14\" in \"en\" catalog."
+    },
+    {
+      "rule": "unused-key",
+      "severity": "warning",
+      "locale": "en",
+      "key": "common.k15",
+      "file": "packages/i18n/locales/common/en.json",
+      "line": 1,
+      "column": 639,
+      "message": "Unused translation key \"common.k15\" in \"en\" catalog."
+    },
+    {
+      "rule": "unused-key",
+      "severity": "warning",
+      "locale": "en",
+      "key": "common.k16",
+      "file": "packages/i18n/locales/common/en.json",
+      "line": 1,
+      "column": 704,
+      "message": "Unused translation key \"common.k16\" in \"en\" catalog."
+    },
+    {
+      "rule": "unused-key",
+      "severity": "warning",
+      "locale": "en",
+      "key": "common.k17",
+      "file": "packages/i18n/locales/common/en.json",
+      "line": 1,
+      "column": 728,
+      "message": "Unused translation key \"common.k17\" in \"en\" catalog."
+    },
+    {
+      "rule": "unused-key",
+      "severity": "warning",
+      "locale": "en",
+      "key": "common.k18",
+      "file": "packages/i18n/locales/common/en.json",
+      "line": 1,
+      "column": 763,
+      "message": "Unused translation key \"common.k18\" in \"en\" catalog."
+    },
+    {
+      "rule": "unused-key",
+      "severity": "warning",
+      "locale": "en",
+      "key": "common.k19",
+      "file": "packages/i18n/locales/common/en.json",
+      "line": 1,
+      "column": 820,
+      "message": "Unused translation key \"common.k19\" in \"en\" catalog."
+    },
+    {
+      "rule": "unused-key",
+      "severity": "warning",
+      "locale": "en",
+      "key": "common.k20",
+      "file": "packages/i18n/locales/common/en.json",
+      "line": 1,
+      "column": 885,
+      "message": "Unused translation key \"common.k20\" in \"en\" catalog."
+    },
+    {
+      "rule": "unused-key",
+      "severity": "warning",
+      "locale": "en",
+      "key": "common.k21",
+      "file": "packages/i18n/locales/common/en.json",
+      "line": 1,
+      "column": 909,
+      "message": "Unused translation key \"common.k21\" in \"en\" catalog."
+    },
+    {
+      "rule": "unused-key",
+      "severity": "warning",
+      "locale": "en",
+      "key": "common.k22",
+      "file": "packages/i18n/locales/common/en.json",
+      "line": 1,
+      "column": 944,
+      "message": "Unused translation key \"common.k22\" in \"en\" catalog."
+    },
+    {
+      "rule": "unused-key",
+      "severity": "warning",
+      "locale": "en",
+      "key": "common.k23",
+      "file": "packages/i18n/locales/common/en.json",
+      "line": 1,
+      "column": 1001,
+      "message": "Unused translation key \"common.k23\" in \"en\" catalog."
+    },
+    {
+      "rule": "unused-key",
+      "severity": "warning",
+      "locale": "en",
+      "key": "common.k24",
+      "file": "packages/i18n/locales/common/en.json",
+      "line": 1,
+      "column": 1066,
+      "message": "Unused translation key \"common.k24\" in \"en\" catalog."
+    },
+    {
+      "rule": "unused-key",
+      "severity": "warning",
+      "locale": "en",
+      "key": "common.k25",
+      "file": "packages/i18n/locales/common/en.json",
+      "line": 1,
+      "column": 1090,
+      "message": "Unused translation key \"common.k25\" in \"en\" catalog."
+    },
+    {
+      "rule": "unused-key",
+      "severity": "warning",
+      "locale": "en",
+      "key": "common.k26",
+      "file": "packages/i18n/locales/common/en.json",
+      "line": 1,
+      "column": 1125,
+      "message": "Unused translation key \"common.k26\" in \"en\" catalog."
+    },
+    {
+      "rule": "unused-key",
+      "severity": "warning",
+      "locale": "en",
+      "key": "common.k27",
+      "file": "packages/i18n/locales/common/en.json",
+      "line": 1,
+      "column": 1182,
+      "message": "Unused translation key \"common.k27\" in \"en\" catalog."
+    },
+    {
+      "rule": "unused-key",
+      "severity": "warning",
+      "locale": "en",
+      "key": "common.k28",
+      "file": "packages/i18n/locales/common/en.json",
+      "line": 1,
+      "column": 1247,
+      "message": "Unused translation key \"common.k28\" in \"en\" catalog."
+    },
+    {
+      "rule": "unused-key",
+      "severity": "warning",
+      "locale": "en",
+      "key": "common.k29",
+      "file": "packages/i18n/locales/common/en.json",
+      "line": 1,
+      "column": 1271,
+      "message": "Unused translation key \"common.k29\" in \"en\" catalog."
+    },
+    {
+      "rule": "unused-key",
+      "severity": "warning",
+      "locale": "en",
+      "key": "common.k30",
+      "file": "packages/i18n/locales/common/en.json",
+      "line": 1,
+      "column": 1306,
+      "message": "Unused translation key \"common.k30\" in \"en\" catalog."
+    },
+    {
+      "rule": "unused-key",
+      "severity": "warning",
+      "locale": "en",
+      "key": "common.k31",
+      "file": "packages/i18n/locales/common/en.json",
+      "line": 1,
+      "column": 1363,
+      "message": "Unused translation key \"common.k31\" in \"en\" catalog."
+    },
+    {
+      "rule": "unused-key",
+      "severity": "warning",
+      "locale": "en",
+      "key": "common.k32",
+      "file": "packages/i18n/locales/common/en.json",
+      "line": 1,
+      "column": 1428,
+      "message": "Unused translation key \"common.k32\" in \"en\" catalog."
+    },
+    {
+      "rule": "unused-key",
+      "severity": "warning",
+      "locale": "en",
+      "key": "common.k33",
+      "file": "packages/i18n/locales/common/en.json",
+      "line": 1,
+      "column": 1452,
+      "message": "Unused translation key \"common.k33\" in \"en\" catalog."
+    },
+    {
+      "rule": "unused-key",
+      "severity": "warning",
+      "locale": "en",
+      "key": "common.k34",
+      "file": "packages/i18n/locales/common/en.json",
+      "line": 1,
+      "column": 1487,
+      "message": "Unused translation key \"common.k34\" in \"en\" catalog."
+    },
+    {
+      "rule": "unused-key",
+      "severity": "warning",
+      "locale": "en",
+      "key": "common.k35",
+      "file": "packages/i18n/locales/common/en.json",
+      "line": 1,
+      "column": 1544,
+      "message": "Unused translation key \"common.k35\" in \"en\" catalog."
+    },
+    {
+      "rule": "unused-key",
+      "severity": "warning",
+      "locale": "en",
+      "key": "common.k36",
+      "file": "packages/i18n/locales/common/en.json",
+      "line": 1,
+      "column": 1609,
+      "message": "Unused translation key \"common.k36\" in \"en\" catalog."
+    },
+    {
+      "rule": "unused-key",
+      "severity": "warning",
+      "locale": "en",
+      "key": "common.k37",
+      "file": "packages/i18n/locales/common/en.json",
+      "line": 1,
+      "column": 1633,
+      "message": "Unused translation key \"common.k37\" in \"en\" catalog."
+    },
+    {
+      "rule": "unused-key",
+      "severity": "warning",
+      "locale": "en",
+      "key": "common.k38",
+      "file": "packages/i18n/locales/common/en.json",
+      "line": 1,
+      "column": 1668,
+      "message": "Unused translation key \"common.k38\" in \"en\" catalog."
+    },
+    {
+      "rule": "unused-key",
+      "severity": "warning",
+      "locale": "en",
+      "key": "common.k39",
+      "file": "packages/i18n/locales/common/en.json",
+      "line": 1,
+      "column": 1725,
+      "message": "Unused translation key \"common.k39\" in \"en\" catalog."
+    },
+    {
+      "rule": "unused-key",
+      "severity": "warning",
+      "locale": "en",
+      "key": "common.onlyEn",
+      "file": "packages/i18n/locales/common/en.json",
+      "line": 1,
+      "column": 1793,
+      "message": "Unused translation key \"common.onlyEn\" in \"en\" catalog."
+    },
+    {
+      "rule": "unused-key",
+      "severity": "warning",
+      "locale": "en",
+      "key": "nav.n0",
+      "file": "packages/i18n/locales/nav/en.ts",
+      "line": 2,
+      "column": 7,
+      "message": "Unused translation key \"nav.n0\" in \"en\" catalog."
+    },
+    {
+      "rule": "unused-key",
+      "severity": "warning",
+      "locale": "en",
+      "key": "nav.n1",
+      "file": "packages/i18n/locales/nav/en.ts",
+      "line": 3,
+      "column": 7,
+      "message": "Unused translation key \"nav.n1\" in \"en\" catalog."
+    },
+    {
+      "rule": "unused-key",
+      "severity": "warning",
+      "locale": "en",
+      "key": "nav.n2",
+      "file": "packages/i18n/locales/nav/en.ts",
+      "line": 4,
+      "column": 7,
+      "message": "Unused translation key \"nav.n2\" in \"en\" catalog."
+    },
+    {
+      "rule": "unused-key",
+      "severity": "warning",
+      "locale": "en",
+      "key": "nav.n3",
+      "file": "packages/i18n/locales/nav/en.ts",
+      "line": 5,
+      "column": 7,
+      "message": "Unused translation key \"nav.n3\" in \"en\" catalog."
+    },
+    {
+      "rule": "unused-key",
+      "severity": "warning",
+      "locale": "en",
+      "key": "nav.n4",
+      "file": "packages/i18n/locales/nav/en.ts",
+      "line": 6,
+      "column": 7,
+      "message": "Unused translation key \"nav.n4\" in \"en\" catalog."
+    },
+    {
+      "rule": "unused-key",
+      "severity": "warning",
+      "locale": "en",
+      "key": "nav.n5",
+      "file": "packages/i18n/locales/nav/en.ts",
+      "line": 7,
+      "column": 7,
+      "message": "Unused translation key \"nav.n5\" in \"en\" catalog."
+    },
+    {
+      "rule": "unused-key",
+      "severity": "warning",
+      "locale": "en",
+      "key": "nav.n6",
+      "file": "packages/i18n/locales/nav/en.ts",
+      "line": 8,
+      "column": 7,
+      "message": "Unused translation key \"nav.n6\" in \"en\" catalog."
+    },
+    {
+      "rule": "unused-key",
+      "severity": "warning",
+      "locale": "en",
+      "key": "nav.n7",
+      "file": "packages/i18n/locales/nav/en.ts",
+      "line": 9,
+      "column": 7,
+      "message": "Unused translation key \"nav.n7\" in \"en\" catalog."
+    },
+    {
+      "rule": "unused-key",
+      "severity": "warning",
+      "locale": "en",
+      "key": "nav.n8",
+      "file": "packages/i18n/locales/nav/en.ts",
+      "line": 10,
+      "column": 7,
+      "message": "Unused translation key \"nav.n8\" in \"en\" catalog."
+    },
+    {
+      "rule": "unused-key",
+      "severity": "warning",
+      "locale": "en",
+      "key": "nav.n9",
+      "file": "packages/i18n/locales/nav/en.ts",
+      "line": 11,
+      "column": 7,
+      "message": "Unused translation key \"nav.n9\" in \"en\" catalog."
+    },
+    {
+      "rule": "unused-key",
+      "severity": "warning",
+      "locale": "en",
+      "key": "nav.n10",
+      "file": "packages/i18n/locales/nav/en.ts",
+      "line": 12,
+      "column": 8,
+      "message": "Unused translation key \"nav.n10\" in \"en\" catalog."
+    },
+    {
+      "rule": "unused-key",
+      "severity": "warning",
+      "locale": "en",
+      "key": "nav.n11",
+      "file": "packages/i18n/locales/nav/en.ts",
+      "line": 13,
+      "column": 8,
+      "message": "Unused translation key \"nav.n11\" in \"en\" catalog."
+    },
+    {
+      "rule": "unused-key",
+      "severity": "warning",
+      "locale": "en",
+      "key": "nav.nested.deep.leaf",
+      "file": "packages/i18n/locales/nav/en.ts",
+      "line": 14,
+      "column": 27,
+      "message": "Unused translation key \"nav.nested.deep.leaf\" in \"en\" catalog."
+    },
+    {
+      "rule": "plural-completeness",
+      "severity": "warning",
+      "locale": "fr",
+      "key": "common.k2",
+      "file": "packages/i18n/locales/common/fr.json",
+      "line": 1,
+      "column": 50,
+      "message": "Incomplete CLDR cardinal plural categories for \"common.k2\" (count) in \"fr\": missing 'many'."
+    },
+    {
+      "rule": "icu-syntax",
+      "severity": "error",
+      "locale": "fr",
+      "key": "common.k3",
+      "file": "packages/i18n/locales/common/fr.json",
+      "line": 1,
+      "column": 105,
+      "message": "Invalid ICU syntax in \"common.k3\" (fr): EXPECT_ARGUMENT_CLOSING_BRACE (at 1:1)"
+    },
+    {
+      "rule": "plural-completeness",
+      "severity": "warning",
+      "locale": "fr",
+      "key": "common.k6",
+      "file": "packages/i18n/locales/common/fr.json",
+      "line": 1,
+      "column": 207,
+      "message": "Incomplete CLDR cardinal plural categories for \"common.k6\" (count) in \"fr\": missing 'many'."
+    },
+    {
+      "rule": "plural-completeness",
+      "severity": "warning",
+      "locale": "fr",
+      "key": "common.k10",
+      "file": "packages/i18n/locales/common/fr.json",
+      "line": 1,
+      "column": 381,
+      "message": "Incomplete CLDR cardinal plural categories for \"common.k10\" (count) in \"fr\": missing 'one', 'many'."
+    },
+    {
+      "rule": "plural-completeness",
+      "severity": "warning",
+      "locale": "fr",
+      "key": "common.k14",
+      "file": "packages/i18n/locales/common/fr.json",
+      "line": 1,
+      "column": 546,
+      "message": "Incomplete CLDR cardinal plural categories for \"common.k14\" (count) in \"fr\": missing 'many'."
+    },
+    {
+      "rule": "plural-completeness",
+      "severity": "warning",
+      "locale": "fr",
+      "key": "common.k18",
+      "file": "packages/i18n/locales/common/fr.json",
+      "line": 1,
+      "column": 727,
+      "message": "Incomplete CLDR cardinal plural categories for \"common.k18\" (count) in \"fr\": missing 'many'."
+    },
+    {
+      "rule": "plural-completeness",
+      "severity": "warning",
+      "locale": "fr",
+      "key": "common.k22",
+      "file": "packages/i18n/locales/common/fr.json",
+      "line": 1,
+      "column": 908,
+      "message": "Incomplete CLDR cardinal plural categories for \"common.k22\" (count) in \"fr\": missing 'many'."
+    },
+    {
+      "rule": "plural-completeness",
+      "severity": "warning",
+      "locale": "fr",
+      "key": "common.k26",
+      "file": "packages/i18n/locales/common/fr.json",
+      "line": 1,
+      "column": 1089,
+      "message": "Incomplete CLDR cardinal plural categories for \"common.k26\" (count) in \"fr\": missing 'many'."
+    },
+    {
+      "rule": "plural-completeness",
+      "severity": "warning",
+      "locale": "fr",
+      "key": "common.k30",
+      "file": "packages/i18n/locales/common/fr.json",
+      "line": 1,
+      "column": 1270,
+      "message": "Incomplete CLDR cardinal plural categories for \"common.k30\" (count) in \"fr\": missing 'many'."
+    },
+    {
+      "rule": "plural-completeness",
+      "severity": "warning",
+      "locale": "fr",
+      "key": "common.k34",
+      "file": "packages/i18n/locales/common/fr.json",
+      "line": 1,
+      "column": 1451,
+      "message": "Incomplete CLDR cardinal plural categories for \"common.k34\" (count) in \"fr\": missing 'many'."
+    },
+    {
+      "rule": "plural-completeness",
+      "severity": "warning",
+      "locale": "fr",
+      "key": "common.k38",
+      "file": "packages/i18n/locales/common/fr.json",
+      "line": 1,
+      "column": 1632,
+      "message": "Incomplete CLDR cardinal plural categories for \"common.k38\" (count) in \"fr\": missing 'many'."
+    },
+    {
+      "rule": "icu-parity",
+      "severity": "error",
+      "locale": "fr",
+      "key": "common.k1",
+      "file": "packages/i18n/locales/common/fr.json",
+      "line": 1,
+      "column": 29,
+      "message": "Placeholder/tag mismatch in \"common.k1\" (fr vs en): placeholder missing 'name', placeholder unexpected 'nom'."
+    }
+  ],
+  "errors": 44,
+  "warnings": 89,
+  "infos": 0,
+  "passed": false,
+  "stats": {
+    "filesScanned": 160,
+    "locales": [
+      "en",
+      "fr",
+      "th"
+    ],
+    "totalKeys": 225,
+    "usedKeys": 133
+  },
+  "packages": [
+    {
+      "dir": "apps/a",
+      "configFile": "apps/a/typedintl.config.json",
+      "passed": false,
+      "errors": 16,
+      "warnings": 11,
+      "infos": 0,
+      "stats": {
+        "filesScanned": 80,
+        "locales": [
+          "en",
+          "fr",
+          "th"
+        ],
+        "totalKeys": 57,
+        "usedKeys": 55
+      }
+    },
+    {
+      "dir": "apps/b",
+      "configFile": "apps/b/typedintl.config.json",
+      "passed": false,
+      "errors": 9,
+      "warnings": 13,
+      "infos": 0,
+      "stats": {
+        "filesScanned": 10,
+        "locales": [
+          "en",
+          "fr",
+          "th"
+        ],
+        "totalKeys": 57,
+        "usedKeys": 23
+      }
+    },
+    {
+      "dir": "apps/c",
+      "configFile": "apps/c/typedintl.config.json",
+      "passed": false,
+      "errors": 12,
+      "warnings": 1,
+      "infos": 0,
+      "stats": {
+        "filesScanned": 70,
+        "locales": [
+          "en",
+          "th"
+        ],
+        "totalKeys": 57,
+        "usedKeys": 55
+      }
+    },
+    {
+      "dir": "packages/i18n",
+      "configFile": "packages/i18n/typedintl.config.json",
+      "passed": false,
+      "errors": 7,
+      "warnings": 64,
+      "infos": 0,
+      "stats": {
+        "filesScanned": 0,
+        "locales": [
+          "en",
+          "fr",
+          "th"
+        ],
+        "totalKeys": 54,
+        "usedKeys": 0
+      }
+    }
+  ]
+}
