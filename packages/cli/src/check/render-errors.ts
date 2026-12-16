@@ -96,9 +96,21 @@ function syntaxFor(kind: SyntaxKind): SyntaxAdapter {
   return kind === "i18next" ? i18nextSyntax() : simpleSyntax;
 }
 
-function messagesOf(catalog: LocaleCatalog): Json {
+/**
+ * The messages the error client can read: those under `<namespace>.` (every key when the namespace
+ * is `""`), nested for `createIntl`. The rest of the catalog is never rendered, so it is not
+ * rebuilt for each locale.
+ *
+ * @param catalog - One locale's catalog.
+ * @param namespace - The contract's catalog namespace.
+ * @returns The nested messages.
+ */
+export function errorMessagesOf(catalog: LocaleCatalog, namespace: string): Json {
+  const prefix = namespace.length > 0 ? `${namespace}.` : "";
   const flat: Record<string, string> = {};
-  for (const [key, leaf] of catalog.leaves) flat[key] = leaf.value;
+  for (const [key, leaf] of catalog.leaves) {
+    if (key.startsWith(prefix)) flat[key] = leaf.value;
+  }
   return unflattenMessages(flat);
 }
 
@@ -133,7 +145,7 @@ function renderLocale(run: LocaleRun): void {
   const { ctx, contract, registry, locale, catalog } = run;
   const intl = createIntl({
     defaultLocale: locale,
-    locales: { [locale]: messagesOf(catalog) },
+    locales: { [locale]: errorMessagesOf(catalog, contract.namespace) },
     syntax: syntaxFor(run.syntax),
   });
   const issues: ErrorClientIssue[] = [];

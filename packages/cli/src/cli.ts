@@ -325,6 +325,18 @@ function friendlyArgsError(command: string, err: Error): string {
 
 class ArgsError extends Error {}
 
+/**
+ * Refuse positional arguments past the first `allowed` (`typedintl check apps/web` used to check
+ * the whole project and ignore the path).
+ */
+function checkPositionals(command: string, positionals: readonly string[], allowed: number): void {
+  const extra = positionals[allowed];
+  if (extra === undefined) return;
+  throw new ArgsError(
+    `Unexpected argument "${extra}" for "${command}". Run "typedintl ${command} --help".`,
+  );
+}
+
 function withArgsErrors<Parsed>(command: string, parse: () => Parsed): Parsed {
   try {
     return parse();
@@ -364,7 +376,7 @@ function warnWithoutRegistry(ctx: CommandContext, config: CliConfigInput): void 
 }
 
 async function runCheck(ctx: CommandContext): Promise<number> {
-  const { values } = withArgsErrors("check", () =>
+  const { values, positionals } = withArgsErrors("check", () =>
     parseArgs({
       args: [...ctx.args],
       options: {
@@ -384,6 +396,7 @@ async function runCheck(ctx: CommandContext): Promise<number> {
       allowPositionals: true,
     }),
   );
+  checkPositionals("check", positionals, 0);
 
   const format = values.format;
   if (!isDiagnosticFormat(format)) {
@@ -527,7 +540,7 @@ async function checkWorkspaceRun(
 }
 
 async function runCompile(ctx: CommandContext): Promise<number> {
-  const { values } = withArgsErrors("compile", () =>
+  const { values, positionals } = withArgsErrors("compile", () =>
     parseArgs({
       args: [...ctx.args],
       options: {
@@ -539,6 +552,7 @@ async function runCompile(ctx: CommandContext): Promise<number> {
       allowPositionals: true,
     }),
   );
+  checkPositionals("compile", positionals, 0);
 
   const sources = ctx.getProvider(values.cwd);
   const config = await loadConfig(sources, values.config);
@@ -598,7 +612,7 @@ const projectRelative = (sources: SourceProvider, file: string | undefined): str
     : file;
 
 async function runMigrate(ctx: CommandContext): Promise<number> {
-  const { values } = withArgsErrors("migrate", () =>
+  const { values, positionals } = withArgsErrors("migrate", () =>
     parseArgs({
       args: [...ctx.args],
       options: {
@@ -615,6 +629,7 @@ async function runMigrate(ctx: CommandContext): Promise<number> {
       allowPositionals: true,
     }),
   );
+  checkPositionals("migrate", positionals, 0);
 
   if (!isMigrateSource(values.from)) {
     return ctx.fail('Missing or invalid --from. Expected: "i18next" | "next-intl" | "json".');
@@ -679,7 +694,7 @@ async function emitOutput(
 }
 
 async function runExport(ctx: CommandContext): Promise<number> {
-  const { values } = withArgsErrors("export", () =>
+  const { values, positionals } = withArgsErrors("export", () =>
     parseArgs({
       args: [...ctx.args],
       options: {
@@ -694,6 +709,7 @@ async function runExport(ctx: CommandContext): Promise<number> {
       allowPositionals: true,
     }),
   );
+  checkPositionals("export", positionals, 0);
 
   if (!isTmsFormat(values.format)) {
     return ctx.fail('Invalid --format. Expected: "json" | "po" | "xliff".');
@@ -723,7 +739,7 @@ async function runExport(ctx: CommandContext): Promise<number> {
 }
 
 async function runImport(ctx: CommandContext): Promise<number> {
-  const { values } = withArgsErrors("import", () =>
+  const { values, positionals } = withArgsErrors("import", () =>
     parseArgs({
       args: [...ctx.args],
       options: {
@@ -738,6 +754,7 @@ async function runImport(ctx: CommandContext): Promise<number> {
       allowPositionals: true,
     }),
   );
+  checkPositionals("import", positionals, 0);
 
   if (!isTmsFormat(values.format)) {
     return ctx.fail('Invalid --format. Expected: "json" | "po" | "xliff".');
@@ -841,6 +858,7 @@ async function runGen(ctx: CommandContext): Promise<number> {
       allowPositionals: true,
     }),
   );
+  checkPositionals("gen", positionals, 1);
   if (positionals[0] !== "errors") {
     return ctx.fail('Unknown generator. Expected: "typedintl gen errors".');
   }
@@ -981,6 +999,7 @@ async function runContract(ctx: CommandContext): Promise<number> {
     }),
   );
   const [action, ...files] = positionals;
+  checkPositionals(`contract ${action ?? ""}`.trim(), positionals, action === "diff" ? 3 : 1);
   const { format } = values;
   if (!isContractFormat(format)) {
     return ctx.fail(`Invalid format "${format ?? ""}". Expected: pretty | json | github.`);
@@ -1028,6 +1047,7 @@ async function runImportRegistry(ctx: CommandContext): Promise<number> {
       allowPositionals: true,
     }),
   );
+  checkPositionals("import-registry", positionals, 1);
   if (values.from !== "mirai-v3" && values.from !== "typedintl") {
     return ctx.fail('Missing or invalid --from. Expected: "mirai-v3" | "typedintl".');
   }
@@ -1091,7 +1111,7 @@ const COMMAND_RUNNERS: Readonly<Record<string, (ctx: CommandContext) => Promise<
  * ```
  */
 export async function runCli(argv: readonly string[], io: CliIo = DEFAULT_IO): Promise<number> {
-  if (argv.includes("--version") || argv.includes("-v")) {
+  if (argv[0] === "--version" || argv[0] === "-v") {
     io.stdout(TYPEDINTL_CLI_VERSION);
     return 0;
   }

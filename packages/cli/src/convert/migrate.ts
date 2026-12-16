@@ -1,6 +1,7 @@
 import path from "node:path";
 import { parseICU } from "@typedintl/core/syntax/icu";
 import { isArr, isObj } from "@typedintl/shared";
+import { compareCodeUnits } from "../compare.js";
 import { normalizePosixPath } from "../project/source-provider.js";
 import type { SourceProvider } from "../types.js";
 
@@ -599,6 +600,16 @@ function renderBarrelNode(
  * default locale's modules by namespace path: the typed catalog to pass as `messages`. The
  * runtime glob and the CLI skip `index` barrels.
  */
+/** `JSON.parse`, with the file named in the error. */
+function parseJsonFile(text: string, file: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    throw new SyntaxError(`${file} is not valid JSON: ${reason}`, { cause: error });
+  }
+}
+
 function renderBarrels(
   planned: readonly PlannedFile[],
   defaultLocale: string,
@@ -615,7 +626,7 @@ function renderBarrels(
     const tree: BarrelNode = { children: new Map() };
     const imports: string[] = [];
     for (const entry of entries.toSorted((left, right) =>
-      left.file.rel.localeCompare(right.file.rel),
+      compareCodeUnits(left.file.rel, right.file.rel),
     )) {
       const namespace = path.posix.dirname(entry.file.rel).split("/");
       const ident = namespaceIdent(namespace, taken);
@@ -655,7 +666,8 @@ function renderBarrels(
  * @param options - Source/target formats, input globs, output directory and `dryRun`.
  * @param sources - Provider catalogs are read from and written to.
  * @returns The migrated files (also written unless `dryRun`).
- * @throws When two catalogs would be written to the same output file.
+ * @throws When two catalogs would be written to the same output file, or an input is not valid JSON
+ *   (the message names the file).
  * @example
  * ```ts
  * const { files } = await migrateCatalogs(
@@ -680,7 +692,7 @@ export async function migrateCatalogs(
   const warnings: string[] = [];
   const planned: PlannedFile[] = [];
   for (const [i, sourcePath] of jsonFiles.entries()) {
-    const parsed: unknown = JSON.parse(rawContents[i] ?? "{}");
+    const parsed = parseJsonFile(rawContents[i] ?? "{}", sourcePath);
     if (!isObj(parsed)) continue;
     const notes: MigrateNotes = new Set();
     const migrated = migrateCatalogObject(parsed, options.from, notes);

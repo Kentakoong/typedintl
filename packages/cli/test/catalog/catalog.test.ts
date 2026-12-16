@@ -178,6 +178,28 @@ describe("loadCatalogs merge order", () => {
   });
 });
 
+describe("catalog load errors", () => {
+  it("are sorted by code unit, not by the host's locale", async () => {
+    const config = parseCliConfig({
+      locales: ["en"],
+      catalogs: "locales/{locale}/{namespace}.json",
+    });
+    const { errors } = await loadCatalogs(
+      createMemorySourceProvider({
+        "locales/en/a.json": "{",
+        "locales/en/B.json": "{",
+        "locales/en/_c.json": "{",
+      }),
+      config,
+    );
+    expect(errors.map((error) => error.file)).toEqual([
+      "locales/en/B.json",
+      "locales/en/_c.json",
+      "locales/en/a.json",
+    ]);
+  });
+});
+
 describe("catalog module constants", () => {
   const config = parseCliConfig({ locales: ["en"], catalogs: ["locales/*.ts"] });
 

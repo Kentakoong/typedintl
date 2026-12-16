@@ -8,6 +8,7 @@ import type {
   Program,
   VariableDeclarator,
 } from "oxc-parser";
+import { compareCodeUnits } from "../compare.js";
 import { moduleRefs, refAccessor } from "../precompile/refs.js";
 import type { CliConfig } from "../project/config.js";
 import type { SourceProvider } from "../types.js";
@@ -962,7 +963,7 @@ export async function loadCatalogs(
   return {
     catalogs: map,
     catalogFiles,
-    errors: errors.toSorted((left, right) => left.file.localeCompare(right.file)),
+    errors: errors.toSorted((left, right) => compareCodeUnits(left.file, right.file)),
     duplicates,
   };
 }

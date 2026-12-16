@@ -213,6 +213,35 @@ describe("stateless TMS exportCatalog & importCatalog", () => {
 });
 
 describe("runCli commands", () => {
+  it("refuses unexpected positionals and reads -v only as the first argument", async () => {
+    const stdout: string[] = [];
+    const stderr: string[] = [];
+    const io = {
+      stdout: (m: string) => stdout.push(m),
+      stderr: (m: string) => stderr.push(m),
+      createProvider: () =>
+        createMemorySourceProvider({
+          "locales/en.json": JSON.stringify({ hello: "Hello" }),
+          "src/app.ts": `t("hello");`,
+        }),
+    };
+    expect(await runCli(["check", "apps/web"], io)).toBe(2);
+    expect(stderr.at(-1)).toContain('Unexpected argument "apps/web" for "check".');
+    expect(await runCli(["gen", "errors", "extra"], io)).toBe(2);
+    expect(stderr.at(-1)).toContain('Unexpected argument "extra" for "gen".');
+    expect(await runCli(["contract", "diff", "a.json", "b.json", "c.json"], io)).toBe(2);
+    expect(stderr.at(-1)).toContain('Unexpected argument "c.json" for "contract diff".');
+    expect(await runCli(["import-registry", "a", "b", "--from", "typedintl"], io)).toBe(2);
+    expect(stderr.at(-1)).toContain('Unexpected argument "b" for "import-registry".');
+
+    // `-v` after a command is not --version: it is an unknown option there.
+    stdout.length = 0;
+    expect(await runCli(["check", "-v"], io)).toBe(2);
+    expect(stdout).not.toContain(TYPEDINTL_CLI_VERSION);
+    expect(await runCli(["-v"], io)).toBe(0);
+    expect(stdout.at(-1)).toBe(TYPEDINTL_CLI_VERSION);
+  });
+
   it("handles --version and check/migrate/export/import subcommands", async () => {
     const stdout: string[] = [];
     const stderr: string[] = [];

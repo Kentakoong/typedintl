@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { checkProject } from "../../src/check/checker.js";
-import { sampleParam } from "../../src/check/render-errors.js";
+import { errorMessagesOf, sampleParam } from "../../src/check/render-errors.js";
 import { runCli } from "../../src/cli.js";
 import { createMemorySourceProvider } from "../../src/project/source-provider.js";
 import type { Diagnostic } from "../../src/types.js";
@@ -76,6 +76,27 @@ const rulesOf = (diagnostics: readonly Diagnostic[]): string[] =>
   );
 
 describe("check --render-errors", () => {
+  it("rebuilds only the contract's namespace of each catalog", () => {
+    const leaf = (value: string) => ({ value, file: "f.ts", line: 1, column: 1 });
+    const catalog = {
+      locale: "en",
+      files: ["f.ts"],
+      leaves: new Map([
+        ["errors.auth.taken.message", leaf("Taken")],
+        ["errorsx.other", leaf("Other")],
+        ["home.title", leaf("Home")],
+      ]),
+      containers: new Set<string>(),
+      listPaths: new Set<string>(),
+      arrayMapPaths: new Set<string>(),
+      mapPaths: new Set<string>(),
+    };
+    expect(errorMessagesOf(catalog, "errors")).toEqual({
+      errors: { auth: { taken: { message: "Taken" } } },
+    });
+    expect(Object.keys(errorMessagesOf(catalog, ""))).toEqual(["errors", "errorsx", "home"]);
+  });
+
   it("renders every code in every locale through the runtime", async () => {
     const result = await checkProject(project(catalog(GOOD)), CONFIG, { renderErrors: true });
     expect(result.diagnostics).toEqual([]);

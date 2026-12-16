@@ -255,6 +255,27 @@ describe("migrate output paths", () => {
     expect(barrel).toContain("} as const;");
   });
 
+  it("orders the barrel by code unit, not by the host's locale", async () => {
+    const sources = createMemorySourceProvider({
+      "locales/a/en.json": JSON.stringify({ x: "A" }),
+      "locales/B/en.json": JSON.stringify({ x: "B" }),
+    });
+    await migrateCatalogs({ from: "json", to: "ts" }, sources);
+    const barrel = await sources.readFile("locales/index.ts");
+    expect(barrel.indexOf('from "./B/en.js"')).toBeGreaterThan(-1);
+    expect(barrel.indexOf('from "./B/en.js"')).toBeLessThan(barrel.indexOf('from "./a/en.js"'));
+  });
+
+  it("names the file a JSON parse error comes from", async () => {
+    const sources = createMemorySourceProvider({
+      "locales/en.json": JSON.stringify({ a: "A" }),
+      "locales/fr.json": '{ "a": ',
+    });
+    await expect(migrateCatalogs({ from: "json", to: "ts" }, sources)).rejects.toThrow(
+      /^locales\/fr\.json is not valid JSON: /u,
+    );
+  });
+
   it("keeps a namespace's own keys under a folder that a child namespace also nests in", async () => {
     const sources = createMemorySourceProvider({
       "locales/pages/[id]/en.json": JSON.stringify({
