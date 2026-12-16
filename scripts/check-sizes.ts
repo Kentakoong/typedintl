@@ -172,8 +172,10 @@ const BUDGETS: readonly SizeBudget[] = [
     entry: "packages/typedintl/dist/errors/index.js",
     exports: ["createErrorClient", "errorMessages"],
     // Includes Retry-After parsing, status-based `retryable`, gRPC `domain` codes, the in-process
-    // `ProblemError` wire form and `toFormErrors` prefixes + `unmatched` (~290 B).
-    maxGzipBytes: 6500,
+    // `ProblemError` wire form and `toFormErrors` prefixes + `unmatched` (~290 B), and the wire
+    // hardening: linear field-path parsing with caps, id checks, `money` field filtering and
+    // unknown-enum fallback (~190 B).
+    maxGzipBytes: 6600,
   },
   {
     name: "typedintl/errors (contract)",
@@ -188,8 +190,9 @@ const BUDGETS: readonly SizeBudget[] = [
     entry: "packages/typedintl/dist/errors/index.js",
     exports: ["createProblems", "defineErrors", "p", "validationCodes"],
     // Production wire safety: declared-only encoding, param checks, never-throw rendering.
-    // Includes the date / exclusive / bigint issue mapping and the new preset codes (~210 B).
-    maxGzipBytes: 5500,
+    // Includes the date / exclusive / bigint issue mapping and the new preset codes (~210 B), and
+    // type-checked encoding with `validateParams: false` plus field-path hardening (~100 B).
+    maxGzipBytes: 5600,
   },
   {
     name: "typedintl/forms (core helpers)",
@@ -215,7 +218,7 @@ const BUDGETS: readonly SizeBudget[] = [
     name: "app: errors client + bindErrors",
     entry: "packages/typedintl/dist/errors/index.js",
     exports: ["bindErrors", "createErrorClient", "errorMessages"],
-    maxGzipBytes: 6500,
+    maxGzipBytes: 6600,
   },
 ];
 

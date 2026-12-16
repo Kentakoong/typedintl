@@ -12,7 +12,7 @@ import {
 } from "./registry/index.js";
 import { isMarkedDecoded, markDecoded, wireFormOf } from "./trust.js";
 import type { ErrorWireAdapter, NormalizedError, NormalizedFieldError } from "./types.js";
-import { copyParams, domainCode } from "./utils.js";
+import { copyParams, domainCode, retrySeconds, wireId } from "./utils.js";
 
 /** First 4xx status. */
 export const CLIENT_ERROR = 400;
@@ -194,8 +194,11 @@ function buildProblem(
   };
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Erased registry: the draft has the runtime shape of Problem.
   const problem = draft as AnyProblem;
-  const generated = needsSupport(code, decoded.kind, status) ? generateRef("c") : undefined;
-  const supportId = env.supportId(problem) ?? wireSupportId ?? meta.requestId ?? generated;
+  const supportId =
+    env.supportId(problem) ??
+    wireSupportId ??
+    meta.requestId ??
+    (needsSupport(code, decoded.kind, status) ? generateRef("c") : undefined);
   return markDecoded(supportId === undefined ? problem : { ...problem, supportId }, env.registry);
 }
 
@@ -224,10 +227,10 @@ function decodeNormalized(
   const decoded = decodeCode(env, code, normalized.params);
   const meta = {
     ...(status === undefined ? {} : { status }),
-    requestId: normalized.requestId,
-    supportId: normalized.supportId,
+    requestId: wireId(normalized.requestId),
+    supportId: wireId(normalized.supportId),
     retryable: normalized.retryable,
-    retryAfterSeconds: normalized.retryAfterSeconds ?? hint.retryAfterSeconds,
+    retryAfterSeconds: retrySeconds(normalized.retryAfterSeconds) ?? hint.retryAfterSeconds,
     detail: normalized.detail,
   };
   // Any 5xx that does not decode to a registry code is internal.unexpected, retryable by status.

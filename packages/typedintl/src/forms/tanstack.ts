@@ -9,16 +9,22 @@ import type {
 } from "./types.js";
 
 /**
+ * Whether a record's `message` is final copy: it says `translated: true`, or it is a resolved field
+ * error (`bracketPath`) whose message came from the catalog. A resolved field error with an empty
+ * `key` carries the server's own text (`allowServerMessage`), which stays untranslated, so
+ * `untranslated: "hide"` hides it.
+ */
+const isTranslatedRecord = (record: Record<string, unknown>): boolean =>
+  record["translated"] === true || (record["bracketPath"] !== undefined && record["key"] !== "");
+
+/**
  * Converts one API error record into the value stored in the error map: a final
  * `{ message, translated }`, a `{ code, params }` descriptor, or the raw record.
  * `isRoot` selects the form-level shape, which never keeps the raw record.
  */
 const toErrorValue = (record: Record<string, unknown>, isRoot?: boolean): unknown => {
   const message = str(record["message"]);
-  if (
-    (record["translated"] === true || record["bracketPath"] !== undefined) &&
-    message !== undefined
-  ) {
+  if (isTranslatedRecord(record) && message !== undefined) {
     return { message, translated: true };
   }
   const code = str(record["code"]);
