@@ -5,9 +5,7 @@ import { seoHead } from "../../i18n/seo";
 
 export const Route = createFileRoute("/$locale/")({
   // The namespaces this page renders; `head` runs after the loader, so `forLocale` has them.
-  loader: async ({ context }) => {
-    await context.namespaces.preload(context.locale, ["home"]);
-  },
+  loader: ({ context }) => context.namespaces.preload(context.locale, ["home"]),
   // `head` runs on the server and the client: `forLocale` is the instance fixed to that locale.
   head: ({ match }) => {
     const locale = match.context.locale;

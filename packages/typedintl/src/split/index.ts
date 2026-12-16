@@ -84,6 +84,8 @@ export interface SplitNamespacesOptions {
 /** One locale's namespace modules, and which of them hold the keys under a dotted path. */
 interface LocaleIndex {
   readonly modules: ReadonlyMap<string, readonly GlobEntry[]>;
+  /** Namespace → ordinal of its module (its position in `modules`). */
+  readonly ordinals: ReadonlyMap<string, number>;
   /** Path → namespaces of the modules it needs (ancestors, itself, descendants); bounded. */
   readonly covers: Map<string, readonly string[]>;
 }
@@ -128,7 +130,8 @@ function indexOf(entries: readonly GlobEntry[]): LocaleIndex {
     if (list === undefined) modules.set(entry.namespace, [entry]);
     else list.push(entry);
   }
-  return { modules, covers: new Map() };
+  const ordinals = new Map([...modules.keys()].map((id, at) => [id, at]));
+  return { modules, ordinals, covers: new Map() };
 }
 
 function cover(index: LocaleIndex, path: string): readonly string[] {
@@ -164,7 +167,7 @@ interface Indexes {
   readonly load: (locale: string) => Promise<LocaleIndex | undefined>;
   /** `false` for a locale the source does not split (bundled, or not in the source). */
   readonly splits: (locale: string) => boolean;
-  /** `true` for a locale whose index came with the source (no base load needed). */
+  /** `true` for a locale that needs no base load: bundled, or its index came with the source. */
   readonly synced: (locale: string) => boolean;
 }
 
@@ -177,7 +180,7 @@ function createIndexes(
   const pending = new Map<string, Promise<LocaleIndex | undefined>>();
   return {
     get: (locale) => indexes.get(locale),
-    synced: (locale) => sync.get(locale)?.modules.has("") === false,
+    synced: (locale) => locale === bundled || sync.get(locale)?.modules.has("") === false,
     splits: (locale) => locale !== bundled && (indexes.has(locale) || lazy.has(locale)),
     load: (locale) => {
       const known = locale === bundled ? undefined : indexes.get(locale);
@@ -356,7 +359,7 @@ interface Hooks {
     behavior: MissingBehavior | undefined,
   ) => (event: MissingTranslationEvent) => string;
   /** Namespaces that loaded during render, by locale (not preloaded by a route). */
-  readonly rendered: (locale: string) => readonly string[];
+  readonly rendered: ReadonlyMap<string, ReadonlySet<string>>;
 }
 
 /** Starts loading the unloaded namespace a miss belongs to; `undefined` for any other miss. */
@@ -453,12 +456,15 @@ function createHooks(modules: Modules, instance: () => Instance | undefined): Ho
       if (typeof behavior === "function") return behavior(event);
       return behavior === "empty" ? "" : event.key;
     },
-    rendered: (locale) => [...(rendered.get(locale) ?? [])],
+    rendered,
   };
 }
 
 /** Tracking by instance, for {@link createNamespaceSet}. */
-const instances = new WeakMap<object, { readonly modules: Modules; readonly hooks: Hooks }>();
+const instances = new WeakMap<
+  object,
+  { readonly modules: Modules; readonly hooks: Hooks; readonly indexes: Indexes }
+>();
 
 /**
  * Hooks shared with `createIntl` views and `useTranslations` (`Symbol.for`: the same in every
@@ -522,7 +528,8 @@ function createSplitSource(
 ): ResolvedSource {
   let linked: Instance | undefined;
   const instance = (): Instance | undefined => linked;
-  const modules = createModules(createIndexes(sync, lazy, bundled), instance);
+  const indexes = createIndexes(sync, lazy, bundled);
+  const modules = createModules(indexes, instance);
   const hooks = createHooks(modules, instance);
   const catalogs: Record<string, Record<string, unknown>> = {};
   // Known indexes need no base load, unless a whole-locale module has to come with it.
@@ -556,13 +563,12 @@ function createSplitSource(
         locale: string,
         namespaces: readonly string[],
       ): Promise<void> => {
-        const loads: Promise<void>[] = [];
-        for (const namespace of namespaces.slice(0, MAX_PATHS)) {
-          if (namespace.length > 0 && namespace.length <= MAX_PATH) {
-            loads.push(base.loadNamespace(namespace, locale));
-          }
-        }
-        await Promise.all(loads);
+        await Promise.all(
+          namespaces
+            .slice(0, MAX_PATHS)
+            .filter((namespace) => isName(namespace))
+            .map((namespace) => base.loadNamespace(namespace, locale)),
+        );
       };
       const intl = wrapViews(hooks.ensure, setLocale, preloadNamespaces)(base);
       linked = {
@@ -570,13 +576,15 @@ function createSplitSource(
         chainFor: createChainResolver(locales, fallbackLocale, defaultLocale),
         locales,
       };
-      instances.set(intl, { modules, hooks });
+      instances.set(intl, { modules, hooks, indexes });
       return intl;
     },
   };
 }
 
-const isGlobPath = (key: string): boolean => key.includes("/");
+/** A namespace name, which may come from a request or a page: 1 to 512 characters. */
+const isName = (value: unknown): value is string =>
+  typeof value === "string" && value.length > 0 && value.length <= MAX_PATH;
 
 /**
  * A `load` source for `defineI18n` that splits every locale by namespace: each namespace module
@@ -618,7 +626,8 @@ export function splitNamespaces(
     const sync = new Map<string, LocaleIndex>();
     const lazy = new Map<string, () => unknown>();
     const keys = Object.keys(modules);
-    if (keys.length > 0 && keys.every((key) => isGlobPath(key))) {
+    // A glob's keys are module paths; a locale map's are locales.
+    if (keys.length > 0 && keys.every((key) => key.includes("/"))) {
       const byLocale = new Map<string, GlobEntry[]>();
       for (const entry of parseGlob(modules, options.pattern ?? configured(setup), setup.locales)) {
         const list = byLocale.get(entry.locale);
@@ -670,16 +679,19 @@ export type DehydratedNamespaces = Readonly<Record<string, readonly string[]>>;
 export interface NamespaceSet<TI18n extends NamespacePreloader> {
   /**
    * `i18n.preload(locale, { namespaces })`, recording them for {@link NamespaceSet.dehydrate}.
+   * When the locale and every namespace have loaded already (a warm server, the usual request), it
+   * records them and returns `undefined`: no load, no promise, nothing to wait for. `await` works
+   * on both results, and a route loader can return it as it is.
    *
    * @param locale - A supported locale.
    * @param namespaces - The namespaces the route renders.
-   * @returns Resolves once they loaded.
+   * @returns `undefined` when they had all loaded, else a promise that resolves once they have.
    */
   preload(
     this: void,
     locale: LocaleOfI18n<TI18n>,
     namespaces: readonly NamespaceOf<TI18n>[],
-  ): Promise<void>;
+  ): Promise<void> | undefined;
   /**
    * The namespaces preloaded so far, by locale: send them with the page and pass them to
    * {@link hydrateNamespaces} in the browser before it hydrates.
@@ -689,13 +701,35 @@ export interface NamespaceSet<TI18n extends NamespacePreloader> {
   dehydrate(this: void): DehydratedNamespaces;
 }
 
-const RESOLVED: Promise<void> = Promise.resolve();
+/**
+ * What one request recorded for one locale: its namespaces in order, and to find them, the
+ * locale's {@link LocaleIndex.ordinals} (a split locale whose index has loaded) with one mark per
+ * module by ordinal (no hashing of a growing set for the usual name), and every other name (no
+ * module of its own, or a locale not split).
+ */
+type Recorded = readonly [
+  list: string[],
+  ordinals: ReadonlyMap<string, number> | undefined,
+  marks: Uint8Array,
+  names: Set<string>,
+];
+
+/** Adds `namespace` to `recorded`: `true` when it was not there yet. */
+function add([list, ordinals, marks, names]: Recorded, namespace: string): boolean {
+  const ordinal = ordinals?.get(namespace);
+  const had = ordinal === undefined ? names.has(namespace) : marks[ordinal] === 1;
+  if (ordinal === undefined) names.add(namespace);
+  else marks[ordinal] = 1;
+  if (!had) list.push(namespace);
+  return !had;
+}
 
 /**
  * Track the split namespaces one request preloads, so the server can send the list with the page
  * and the browser loads exactly those before hydrating (the markup then matches). Create one per
  * request (e.g. in the router context): a set created at module level is shared by every request
- * and sends all of their namespaces.
+ * and sends all of their namespaces. A set is cheap: it copies nothing from the catalog, and on a
+ * warm server its `preload` checks and records each namespace without a load or a promise.
  *
  * Route preloads are what keep pages free of load waterfalls. A namespace that loads during render
  * instead (`useTranslations` or `t()` before it loaded) is a safety net: the server instance keeps
@@ -719,20 +753,19 @@ const RESOLVED: Promise<void> = Promise.resolve();
 export function createNamespaceSet<TI18n extends NamespacePreloader>(
   i18n: TI18n,
 ): NamespaceSet<TI18n> {
-  const recorded = new Map<string, Set<string>>();
-  let size = 0;
-  let lastLocale: string | undefined;
-  let lastSet: Set<string> | undefined;
-  /** Records namespaces once they loaded (a failed preload records nothing). */
+  const split = instances.get(i18n.intl);
+  const recorded = new Map<string, Recorded>();
+  /** Records namespaces once they loaded (a failed preload records nothing), `MAX_PATHS` a locale. */
   const record = (locale: string, namespaces: readonly string[]): void => {
     if (!i18n.isLocale(locale)) return;
-    let set = locale === lastLocale ? lastSet : recorded.get(locale);
-    if (set === undefined) recorded.set(locale, (set = new Set()));
-    lastLocale = locale;
-    lastSet = set;
+    let entry = recorded.get(locale);
+    if (entry === undefined) {
+      const ordinals = split?.indexes.get(locale)?.ordinals;
+      entry = [[], ordinals, new Uint8Array(ordinals?.size ?? 0), new Set()];
+      recorded.set(locale, entry);
+    }
     for (const namespace of namespaces) {
-      if (set.has(namespace)) continue;
-      if (size >= MAX_PATHS) {
+      if (entry[0].length >= MAX_PATHS) {
         if (typeof process !== "undefined" && process.env.NODE_ENV !== "production") {
           warnOnce(
             `[typedintl] createNamespaceSet() recorded ${MAX_PATHS} namespaces: the rest are not ` +
@@ -741,25 +774,18 @@ export function createNamespaceSet<TI18n extends NamespacePreloader>(
         }
         return;
       }
-      set.add(namespace);
-      size++;
+      add(entry, namespace);
     }
   };
   return {
     preload: (locale, namespaces) => {
-      // Already loaded (the usual warm request): no `preload`, no promise of its own.
-      const split = instances.get(i18n.intl);
+      // Already loaded (the usual warm request): nothing to load, and no promise.
       if (split !== undefined && i18n.isLocale(locale) && split.modules.baseReady(locale)) {
         let ready = true;
-        for (const namespace of namespaces) {
-          if (!split.modules.isComplete(locale, namespace)) {
-            ready = false;
-            break;
-          }
-        }
+        for (const namespace of namespaces) ready &&= split.modules.isComplete(locale, namespace);
         if (ready) {
           record(locale, namespaces);
-          return RESOLVED;
+          return undefined;
         }
       }
       return i18n.preload(locale, { namespaces }).then(() => {
@@ -768,21 +794,22 @@ export function createNamespaceSet<TI18n extends NamespacePreloader>(
       });
     },
     dehydrate: () => {
-      const rendered = instances.get(i18n.intl)?.hooks.rendered;
       const state: Record<string, readonly string[]> = {};
-      for (const [locale, set] of recorded) {
-        const extra = (rendered?.(locale) ?? []).filter((namespace) => !set.has(namespace));
-        if (
-          extra.length > 0 &&
-          typeof process !== "undefined" &&
-          process.env.NODE_ENV !== "production"
-        ) {
-          console.warn(
-            `[typedintl] Namespaces loaded during render, not by a route preload (${locale}): ` +
-              `${extra.join(", ")}. They are sent with the page; preload them with their routes`,
-          );
+      for (const [locale, entry] of recorded) {
+        // Namespaces loaded during render join the request's (see above).
+        for (const namespace of split?.hooks.rendered.get(locale) ?? []) {
+          if (
+            add(entry, namespace) &&
+            typeof process !== "undefined" &&
+            process.env.NODE_ENV !== "production"
+          ) {
+            warnOnce(
+              `[typedintl] Namespace "${namespace}" (${locale}) loaded during render: it is sent ` +
+                "with the page; preload it with its route",
+            );
+          }
         }
-        state[locale] = [...set, ...extra];
+        state[locale] = [...entry[0]];
       }
       return state;
     },
@@ -804,14 +831,9 @@ export async function hydrateNamespaces(i18n: NamespacePreloader, state: unknown
   let budget = MAX_PATHS;
   for (const [locale, paths] of Object.entries(state)) {
     if (!i18n.isLocale(locale) || !Array.isArray(paths)) continue;
-    const namespaces = new Set<string>();
-    for (const path of paths.slice(0, budget)) {
-      if (typeof path === "string" && path.length > 0 && path.length <= MAX_PATH) {
-        namespaces.add(path);
-      }
-    }
-    budget -= namespaces.size;
-    loads.push(i18n.preload(locale, { namespaces: [...namespaces] }));
+    const namespaces = [...new Set(paths.slice(0, budget))].filter((path) => isName(path));
+    budget -= namespaces.length;
+    loads.push(i18n.preload(locale, { namespaces }));
   }
   await Promise.all(loads);
 }

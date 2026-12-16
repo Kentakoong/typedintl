@@ -3,9 +3,7 @@ import { i18n, useTranslations } from "../../i18n";
 import { seoHead } from "../../i18n/seo";
 
 export const Route = createFileRoute("/$locale/checkout")({
-  loader: async ({ context }) => {
-    await context.namespaces.preload(context.locale, ["checkout"]);
-  },
+  loader: ({ context }) => context.namespaces.preload(context.locale, ["checkout"]),
   head: ({ match }) => {
     const locale = match.context.locale;
     const { t } = i18n.forLocale(locale);
