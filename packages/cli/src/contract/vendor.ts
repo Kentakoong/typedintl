@@ -191,7 +191,10 @@ export interface PullOptions extends RegistrySourceOptions {
   readonly out?: string | undefined;
   /** Lock path. @default "errors.registry.lock.json" */
   readonly lock?: string | undefined;
-  /** Files to generate from the vendored registry. */
+  /**
+   * Files to generate from the vendored registry. `undefined` regenerates the targets the lock
+   * records; `[]` generates none (and records none).
+   */
   readonly gen?: readonly GenTarget[] | undefined;
   /**
    * Refuse a registry whose hash differs from the one the lock pins (`--frozen`, for CI): nothing
@@ -258,6 +261,26 @@ function pinIssues(
 }
 
 /**
+ * Issues of a registry as written (what is vendored and what the generators read), then of its
+ * canonical projection: the projection drops what it cannot read (a code that is not an object, a
+ * `domains` that is not a list), so validating it alone accepts a broken file.
+ */
+function registryIssues(raw: unknown, json: unknown): readonly RegistryIssue[] {
+  const issues = validateRegistry(raw);
+  return issues.length > 0 ? issues : validateRegistry(json);
+}
+
+/**
+ * Validate a loaded registry as written and as projected (`contract diff` inputs).
+ *
+ * @param raw - The parsed registry.
+ * @returns Its issues; empty when valid.
+ */
+export function loadedRegistryIssues(raw: unknown): readonly RegistryIssue[] {
+  return registryIssues(raw, toRegistryJson(raw));
+}
+
+/**
  * `typedintl contract pull`: copy or fetch a registry, validate it, vendor it at `out`, generate
  * the `gen` targets from it and write the lock (`source`, `name`, `version`, `sha256`,
  * `generated`). Nothing is written when the registry is invalid.
@@ -283,7 +306,7 @@ export async function pullContract(
     options,
   );
   const json = toRegistryJson(loaded.raw);
-  const issues = validateRegistry(json);
+  const issues = registryIssues(loaded.raw, json);
   if (issues.length > 0) return { issues, lock: undefined, codes: 0, written: [] };
   const hash = registryHash(loaded.raw);
   const refused = pinIssues(hash, options, { lock: previous, lockFile, spec: loaded.spec });
@@ -291,7 +314,15 @@ export async function pullContract(
   // Generate everything in memory first, then refuse before writing anything when any output
   // (registry, lock, generated and runtime files) is a symlink or resolves outside the workspace.
   const outputs = new Map<string, string>();
-  const targets = (options.gen ?? []).map((target): LockTarget =>
+  // No `gen` (no --gen flag): regenerate what the lock records, so a re-pull never drops targets.
+  const genTargets: readonly GenTarget[] =
+    options.gen ??
+    (previous?.targets ?? []).map((target) => ({
+      lang: target.lang,
+      file: target.out,
+      package: target.package,
+    }));
+  const targets = genTargets.map((target): LockTarget =>
     target.lang === "go"
       ? { lang: target.lang, out: target.file, package: target.package ?? "apierrors" }
       : { lang: target.lang, out: target.file },
@@ -465,6 +496,18 @@ async function checkAgainst(
   const against = await againstSource(sources, options, compared.lock);
   if (against === undefined) return { diff: undefined };
   const source: LoadedRegistrySource = await loadRegistrySource(sources, against, options);
+  const invalid = registryIssues(source.raw, toRegistryJson(source.raw));
+  if (invalid.length > 0) {
+    // A diff of what the projection could read would hide the broken parts.
+    for (const issue of invalid) {
+      report({
+        rule: "contract-registry-invalid",
+        file: against,
+        message: `${against}: ${issue.path}: ${issue.message}`,
+      });
+    }
+    return { diff: undefined, against };
+  }
   const { vendored } = compared;
   const diff = diffRegistries(vendored, source.raw);
   // Drift is a different registryHash with a classified change or a new version between the
@@ -540,7 +583,7 @@ export async function checkContract(
   }
   // Canonicalized and hashed once: a large registry costs milliseconds per pass.
   const json = toRegistryJson(vendored);
-  for (const issue of validateRegistry(json)) {
+  for (const issue of registryIssues(vendored, json)) {
     report({
       rule: "contract-registry-invalid",
       file: out,

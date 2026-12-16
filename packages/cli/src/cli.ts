@@ -931,7 +931,8 @@ async function runContractPull(
   values: ContractValues,
 ): Promise<number> {
   const contract = await import("./contract/vendor.js");
-  const gen = (values.gen ?? []).map((spec) => contract.parseGenTarget(spec));
+  // `undefined` without --gen: the lock's targets are regenerated, not dropped.
+  const gen = values.gen?.map((spec) => contract.parseGenTarget(spec));
   const result = await contract.pullContract(sources, {
     ...values,
     gen,
@@ -965,11 +966,16 @@ async function runContractDiff(
   }
   const { loadRegistrySource } = await import("./contract/source.js");
   const { diffRegistries } = await import("./contract/diff.js");
-  const { formatContractDiff } = await import("./contract/vendor.js");
+  const { formatContractDiff, loadedRegistryIssues } = await import("./contract/vendor.js");
   const [old, next] = await Promise.all([
     loadRegistrySource(sources, before, values),
     loadRegistrySource(sources, after, values),
   ]);
+  const invalid = [
+    ...loadedRegistryIssues(old.raw).map((issue) => `${before}: ${issue.path}: ${issue.message}`),
+    ...loadedRegistryIssues(next.raw).map((issue) => `${after}: ${issue.path}: ${issue.message}`),
+  ];
+  if (invalid.length > 0) return ctx.fail(invalid.join("\n"));
   const diff = diffRegistries(old.raw, next.raw);
   const requireBump = values["require-bump"];
   const rendered = formatContractDiff(diff, values.format, requireBump);

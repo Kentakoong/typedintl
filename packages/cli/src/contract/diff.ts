@@ -309,6 +309,19 @@ function codeShape(def: unknown): string {
   return JSON.stringify(shape);
 }
 
+const lastSegment = (code: string): string => code.slice(code.lastIndexOf(".") + 1);
+
+/**
+ * Whether two codes of the same shape are one code renamed: the same last segment
+ * (`auth.taken` -> `account.taken`), or the same non-empty params. A shared status alone (two
+ * unrelated 400s, no params) is no evidence.
+ */
+function looksRenamed(code: string, other: string, def: unknown): boolean {
+  return (
+    lastSegment(code) === lastSegment(other) || Object.keys(obj(obj(def)["params"])).length > 0
+  );
+}
+
 interface CodeSets {
   readonly old: Json;
   readonly next: Json;
@@ -323,7 +336,9 @@ function diffRemovedCode(code: string, sets: CodeSets, added: readonly string[],
     return;
   }
   const shape = codeShape(sets.old[code]);
-  const renamed = added.find((other) => codeShape(sets.next[other]) === shape);
+  const renamed = added.find(
+    (other) => codeShape(sets.next[other]) === shape && looksRenamed(code, other, sets.old[code]),
+  );
   add(
     renamed === undefined
       ? { class: "major", path, message: "removed without being retired (retire it instead)" }

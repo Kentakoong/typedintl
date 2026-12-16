@@ -222,6 +222,55 @@ describe("typedintl contract pull", () => {
     });
   });
 
+  it("a re-pull without --gen regenerates the lock's targets instead of dropping them", async () => {
+    const { sources, run } = memory();
+    const gen = ["--gen", "ts:src/errors.registry.ts"];
+    expect(await run("contract", "pull", "--from", "upstream/errors.registry.json", ...gen)).toBe(
+      0,
+    );
+    await sources.writeFile(
+      "upstream/errors.registry.json",
+      JSON.stringify({ ...REGISTRY, version: "1.1.0" }),
+    );
+    expect(await run("contract", "pull")).toBe(0);
+    const lock: unknown = JSON.parse(await read(sources, "errors.registry.lock.json"));
+    expect(lock).toMatchObject({
+      version: "1.1.0",
+      targets: [{ lang: "ts", out: "src/errors.registry.ts" }],
+    });
+    expect(await read(sources, "src/errors.registry.ts")).toContain('"1.1.0"');
+    expect(await run("contract", "check")).toBe(0);
+  });
+
+  it("validates the registry as written, not only its canonical projection", async () => {
+    const broken = [
+      { ...REGISTRY, codes: { ...REGISTRY.codes, "auth.bad": 5 } },
+      { ...REGISTRY, codes: "nope" },
+      { ...REGISTRY, domains: "nope" },
+    ];
+    for (const registry of broken) {
+      const { sources, run } = memory({ "bad.json": JSON.stringify(registry) });
+      // oxlint-disable-next-line no-await-in-loop -- One registry at a time.
+      expect(await run("contract", "pull", "--from", "bad.json")).toBe(1);
+      // oxlint-disable-next-line no-await-in-loop -- One registry at a time.
+      await expect(read(sources, "errors.registry.json")).rejects.toThrow(/not found/u);
+    }
+
+    const { sources, run } = memory();
+    expect(await run("contract", "pull", "--from", "upstream/errors.registry.json")).toBe(0);
+    const bad = JSON.stringify(broken[0]);
+    await sources.writeFile("against.json", bad);
+    const against = await checkContract(sources, { against: "against.json" });
+    expect(against.findings.map((finding) => finding.rule)).toEqual(["contract-registry-invalid"]);
+    expect(against.diff).toBeUndefined();
+
+    expect(await run("contract", "diff", "upstream/errors.registry.json", "against.json")).toBe(2);
+
+    await sources.writeFile("errors.registry.json", bad);
+    const vendored = await checkContract(sources);
+    expect(vendored.findings.map((finding) => finding.rule)).toContain("contract-registry-invalid");
+  });
+
   it("--frozen needs a lock", async () => {
     const { run, stderr } = memory();
     expect(
