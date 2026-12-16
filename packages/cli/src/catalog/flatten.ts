@@ -42,6 +42,11 @@ export interface FlattenContext {
   readonly target: MutableLocaleCatalog;
   /** Receives keys defined twice; unset, the later definition replaces the earlier silently. */
   readonly onDuplicate?: ((duplicate: CatalogDuplicateKey) => void) | undefined;
+  /**
+   * Keys already used by another catalog (another locale's): a leaf reuses that string, so
+   * comparing keys across locales compares references instead of characters.
+   */
+  readonly keys?: Map<string, string> | undefined;
 }
 
 const joinKey = (prefix: string, key: string): string =>
@@ -74,6 +79,15 @@ function recordObjectContainer(
   target.mapPaths.add(prefix);
 }
 
+/** `key`, or the equal string `keys` already holds (recorded when it holds none). */
+function internKey(keys: Map<string, string> | undefined, key: string): string {
+  if (keys === undefined) return key;
+  const known = keys.get(key);
+  if (known !== undefined) return known;
+  keys.set(key, key);
+  return key;
+}
+
 /** Flatten a parsed catalog tree into dotted-key leaves and container metadata. */
 export function flattenCatalogNode(
   node: ParsedValueNode,
@@ -84,18 +98,19 @@ export function flattenCatalogNode(
   const { file, target } = context;
   if (node.kind === "string") {
     if (prefix.length > 0) {
-      const previous = context.onDuplicate ? target.leaves.get(prefix) : undefined;
+      const key = internKey(context.keys, prefix);
+      const previous = context.onDuplicate ? target.leaves.get(key) : undefined;
       if (previous !== undefined) {
         context.onDuplicate?.({
           locale: target.locale,
-          key: prefix,
+          key,
           file,
           line: node.line,
           column: node.column,
           previous: { file: previous.file, line: previous.line, column: previous.column },
         });
       }
-      target.leaves.set(prefix, {
+      target.leaves.set(key, {
         value: node.value,
         file,
         line: node.line,

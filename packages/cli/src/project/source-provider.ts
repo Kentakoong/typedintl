@@ -247,6 +247,12 @@ interface WalkContext {
   readonly prune: readonly RegExp[];
 }
 
+/** A relative path made only of `..` segments: a directory above the root. */
+const UP_ONLY_RE = /^\.\.(?:\/\.\.)*$/u;
+
+/** `name` inside the directory at `rel` (relative to the root, POSIX; `""` for the root). */
+const joinRel = (rel: string, name: string): string => (rel === "" ? name : `${rel}/${name}`);
+
 /** Whether `name`, a directory inside `dir`, is never walked (tool, dependency or cache directory). */
 const isSkippedDir = (name: string, atRoot: boolean): boolean =>
   SKIP_DIRS.has(name) || (atRoot && ROOT_SKIP_DIRS.has(name));
@@ -298,24 +304,39 @@ async function walkDisk(
   }
   const atRoot = dir === ctx.root;
   const chain = [...ancestors, realDir];
+  // Entry paths relative to the root: the directory's, computed once, plus the entry name. Only a
+  // directory above the root (`..`, `../..`) can hold the root itself, where `path.relative`
+  // folds the path back in, so its entries take the slow path.
+  const rel = normalizePosixPath(path.relative(ctx.root, dir));
+  const aboveRoot = UP_ONLY_RE.test(rel);
   const subdirs: Promise<void>[] = [];
   for (const entry of entries) {
-    const full = path.join(dir, entry.name);
+    const entryRel = aboveRoot
+      ? normalizePosixPath(path.relative(ctx.root, path.join(dir, entry.name)))
+      : joinRel(rel, entry.name);
     if (entry.isDirectory()) {
-      if (isSkippedDir(entry.name, atRoot) || isPruned(ctx, full)) continue;
-      subdirs.push(walkDisk(ctx, full, path.join(realDir, entry.name), chain));
+      if (isSkippedDir(entry.name, atRoot) || isPruned(ctx, entryRel)) continue;
+      subdirs.push(
+        walkDisk(ctx, path.join(dir, entry.name), path.join(realDir, entry.name), chain),
+      );
     } else if (entry.isFile()) {
-      ctx.out.push(normalizePosixPath(path.relative(ctx.root, full)));
+      ctx.out.push(entryRel);
     } else if (entry.isSymbolicLink()) {
-      subdirs.push(followSymlink(ctx, full, entry.name, { atRoot, chain }));
+      subdirs.push(
+        followSymlink(ctx, path.join(dir, entry.name), entry.name, {
+          atRoot,
+          chain,
+          rel: entryRel,
+        }),
+      );
     }
   }
   await Promise.all(subdirs);
 }
 
-const isPruned = (ctx: WalkContext, dir: string): boolean =>
-  ctx.prune.length > 0 &&
-  matchesAnyGlob(normalizePosixPath(path.relative(ctx.root, dir)), ctx.prune);
+/** Whether the directory at `rel` (relative to the root, POSIX) is excluded whole. */
+const isPruned = (ctx: WalkContext, rel: string): boolean =>
+  ctx.prune.length > 0 && matchesAnyGlob(rel, ctx.prune);
 
 /**
  * Follow a symlink that stays inside the project root. One that leaves it is never followed, and
@@ -325,9 +346,9 @@ async function followSymlink(
   ctx: WalkContext,
   full: string,
   name: string,
-  where: { readonly atRoot: boolean; readonly chain: readonly string[] },
+  where: { readonly atRoot: boolean; readonly chain: readonly string[]; readonly rel: string },
 ): Promise<void> {
-  const rel = normalizePosixPath(path.relative(ctx.root, full));
+  const { rel } = where;
   let target: string;
   let isDir: boolean;
   try {
@@ -338,7 +359,7 @@ async function followSymlink(
     return;
   }
   // A directory that is never walked is not reported either, wherever it points.
-  if (isDir && (isSkippedDir(name, where.atRoot) || isPruned(ctx, full))) return;
+  if (isDir && (isSkippedDir(name, where.atRoot) || isPruned(ctx, rel))) return;
   if (!isInside(ctx.realRoot, target)) {
     ctx.skipped.push({ rel, isDir });
     return;

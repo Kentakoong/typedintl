@@ -940,10 +940,48 @@ function localeEntry(map: Map<string, MutableLocaleCatalog>, locale: string): Mu
   return entry;
 }
 
+/**
+ * Parsed catalog files kept across the projects of one run (`checkWorkspace`): a shared catalog
+ * mounted by several packages is parsed once. An entry is reused only while the file's content is
+ * unchanged, so an edit between two checks is parsed again.
+ */
+export interface CatalogParseCache {
+  /**
+   * The entry key of `file` (relative to the root of `sources`), the same for every provider that
+   * reaches the file (its absolute path); `undefined` leaves the file uncached.
+   */
+  readonly keyOf: (sources: SourceProvider, file: string) => string | undefined;
+  readonly entries: Map<string, { readonly content: string; readonly root: ParsedValueNode }>;
+}
+
+/** Parse a catalog file's content: JSON with source locations, or a module's catalog object. */
+function parseCatalogSource(file: string, content: string): ParsedValueNode {
+  return file.endsWith(".json")
+    ? parseJsonWithLocations(content)
+    : parseModuleCatalog(file, content);
+}
+
+/** {@link parseCatalogSource}, reusing the parse `cache` holds for the same file and content. */
+function parseCatalogFile(
+  sources: SourceProvider,
+  file: string,
+  content: string,
+  cache: CatalogParseCache | undefined,
+): ParsedValueNode {
+  const key = cache?.keyOf(sources, file);
+  if (cache === undefined || key === undefined) return parseCatalogSource(file, content);
+  const cached = cache.entries.get(key);
+  if (cached?.content === content) return cached.root;
+  const root = parseCatalogSource(file, content);
+  cache.entries.set(key, { content, root });
+  return root;
+}
+
 /** Load and flatten all translation catalogs discovered by `SourceProvider`. */
 export async function loadCatalogs(
   sources: SourceProvider,
   config: CliConfig,
+  parseCache?: CatalogParseCache,
 ): Promise<LoadedCatalogs> {
   const map = new Map<string, MutableLocaleCatalog>();
   const catalogFiles = new Set<string>();
@@ -954,6 +992,8 @@ export async function loadCatalogs(
   };
 
   const ensureLocale = (locale: string): MutableLocaleCatalog => localeEntry(map, locale);
+  // One string per key across locales: comparing keys then compares references.
+  const keys = new Map<string, string>();
 
   // Read and parse in parallel; return the merge step, so merges run in listing order (the
   // output must not depend on which read finishes first).
@@ -961,9 +1001,7 @@ export async function loadCatalogs(
     const content = await sources.readFile(file);
     let root: ParsedValueNode;
     try {
-      root = file.endsWith(".json")
-        ? parseJsonWithLocations(content)
-        : parseModuleCatalog(file, content);
+      root = parseCatalogFile(sources, file, content, parseCache);
     } catch (error) {
       return () => {
         catalogFiles.add(file);
@@ -974,7 +1012,7 @@ export async function loadCatalogs(
       catalogFiles.add(file);
       const target = ensureLocale(locale);
       target.files.push(file);
-      flattenCatalogNode(root, namespace, { file, target, onDuplicate });
+      flattenCatalogNode(root, namespace, { file, target, onDuplicate, keys });
     };
   };
 

@@ -9,7 +9,7 @@ import {
 } from "../project/config.js";
 import { createDiskSourceProvider, normalizePosixPath } from "../project/source-provider.js";
 import type { CheckResult, Diagnostic, SourceProvider } from "../types.js";
-import { checkProject, type CheckOptions } from "./checker.js";
+import { checkProjectCached, type CheckCache, type CheckOptions } from "./checker.js";
 import { createScanPool } from "./scan-worker.js";
 
 const WORKSPACE_FILES = ["pnpm-workspace.yaml", "pnpm-workspace.yml"] as const;
@@ -269,6 +269,15 @@ export async function checkWorkspace(
             allowOutsideRoot: sources.allowOutsideRoot,
           }));
   const pool = createScanPool();
+  // Packages that mount one shared catalog parse it, and its messages, once per run.
+  const cache: CheckCache = {
+    catalogs: {
+      keyOf: (provider, file) =>
+        provider.root === undefined ? undefined : path.resolve(provider.root, file),
+      entries: new Map(),
+    },
+    icu: new Map(),
+  };
   const packages: WorkspacePackageResult[] = [];
   const diagnostics: Diagnostic[] = [];
   try {
@@ -284,7 +293,7 @@ export async function checkWorkspace(
         configFileOf(sources, dir),
       ]);
       const config = options.configure?.(loaded, dir) ?? loaded;
-      const result = await checkProject(provider, config, { ...options, pool });
+      const result = await checkProjectCached(provider, config, { ...options, pool }, cache);
       /* oxlint-enable eslint/no-await-in-loop */
       // One push per diagnostic: spreading them as arguments overflows past ~125k.
       for (const diagnostic of rebase(dir, configFile, result.diagnostics)) {
