@@ -78,6 +78,17 @@ function decodeList(def: ParamDef, value: unknown, name: string, env: DecodeEnv)
   return items.includes(INVALID) ? INVALID : items;
 }
 
+/** `{ amountMinor, currency }` only: other properties of the object never pass through. */
+function decodeMoney(_def: ParamDef, value: unknown): Checked {
+  if (!isObj(value)) return INVALID;
+  const { amountMinor, currency } = value;
+  return Number.isSafeInteger(amountMinor) &&
+    typeof currency === "string" &&
+    CURRENCY_RE.test(currency)
+    ? { amountMinor, currency }
+    : INVALID;
+}
+
 type Decoder = (def: ParamDef, value: unknown, name: string, env: DecodeEnv) => Checked;
 
 const scalar =
@@ -98,13 +109,7 @@ const DECODERS: Readonly<Record<ParamType, Decoder>> = {
   duration_seconds: /* @__PURE__ */ scalar(isNonNegativeInt),
   bytes: /* @__PURE__ */ scalar(isNonNegativeInt),
   currency: /* @__PURE__ */ scalar((value) => typeof value === "string" && CURRENCY_RE.test(value)),
-  money: /* @__PURE__ */ scalar(
-    (value) =>
-      isObj(value) &&
-      Number.isSafeInteger(value["amountMinor"]) &&
-      typeof value["currency"] === "string" &&
-      CURRENCY_RE.test(value["currency"]),
-  ),
+  money: decodeMoney,
   enum: decodeEnum,
   list: decodeList,
   object: decodeObject,
@@ -159,22 +164,52 @@ export function decodeParams(registry: RegistryLike, def: CodeDef, raw: unknown)
   return { params, invalid, unknownEnums: env.unknownEnums };
 }
 
-/** Encodes one declared value: `Date` to RFC 3339 for `datetime`, declared fields only for objects. */
-function encodeValue(def: ParamDef, value: unknown): unknown {
+/**
+ * Converts one declared value to its JSON-native form: `Date` to RFC 3339 for `datetime`, declared
+ * fields only for objects. The result is checked against the declared type afterwards.
+ */
+function toWire(def: ParamDef, value: unknown): unknown {
   if (def.type === "datetime" && value instanceof Date) return toUtcString(value);
   const itemDef = def.of;
   if (def.type === "list" && itemDef && Array.isArray(value)) {
-    return value.map((item: unknown) => encodeValue(itemDef, item));
+    return value.map((item: unknown) => toWire(itemDef, item));
   }
-  if (def.type === "object" && isObj(value)) return encodeParams({ params: def.fields }, value);
+  if (def.type === "object" && isObj(value)) {
+    const out: Record<string, unknown> = {};
+    for (const [field, fieldDef] of Object.entries(def.fields ?? {})) {
+      const item = isSafeKey(field) ? value[field] : undefined;
+      if (item !== undefined && item !== null) out[field] = toWire(fieldDef, item);
+    }
+    return out;
+  }
   return value;
+}
+
+/** Encoding accepts any enum value: the registry's enums only matter to the client. */
+const ENCODE_REGISTRY: RegistryLike = { codes: {}, enums: {} };
+
+/**
+ * Declared params in JSON-native form (`Date` to RFC 3339, declared object fields only), not yet
+ * checked against their declared types: what `validateParams` checks.
+ *
+ * @param def - Code definition.
+ * @param params - Params given to `problem()`.
+ * @returns The declared params, converted.
+ */
+export function wireParams(
+  def: CodeDef,
+  params: Readonly<Record<string, unknown>> | undefined,
+): Record<string, unknown> {
+  const wire = toWire({ type: "object", fields: def.params }, params);
+  return isObj(wire) ? wire : {};
 }
 
 /**
  * Encode server-side params for the wire. Only declared params are kept (and only the declared
- * fields of list-of-object items), so an object passed as is (`problem(code, user)`) never ships
- * its other properties; `Date` values of `datetime` params become RFC 3339 UTC strings (without
- * milliseconds when they are zero).
+ * fields of objects, list items and `money` values), so an object passed as is
+ * (`problem(code, user)`) never ships its other properties; `Date` values of `datetime` params
+ * become RFC 3339 UTC strings (without milliseconds when they are zero). A value that still does
+ * not match its declared type is dropped, even when `validateParams` is off.
  *
  * @param def - Code definition.
  * @param params - Params given to `problem()`.
@@ -184,13 +219,7 @@ export function encodeParams(
   def: CodeDef,
   params: Readonly<Record<string, unknown>> | undefined,
 ): Record<string, unknown> {
-  const out: Record<string, unknown> = {};
-  if (!params) return out;
-  for (const [name, paramDef] of Object.entries(def.params ?? {})) {
-    const value = isSafeKey(name) ? params[name] : undefined;
-    if (value !== undefined && value !== null) out[name] = encodeValue(paramDef, value);
-  }
-  return out;
+  return decodeParams(ENCODE_REGISTRY, def, wireParams(def, params)).params;
 }
 
 function collectUndeclared(

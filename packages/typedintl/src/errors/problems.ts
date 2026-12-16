@@ -7,7 +7,7 @@ import {
   type ServerProblem,
   type WireFieldError,
 } from "./problem-error.js";
-import { decodeParams, encodeParams, undeclaredParams } from "./registry/decode.js";
+import { decodeParams, encodeParams, undeclaredParams, wireParams } from "./registry/decode.js";
 import { INTERNAL_UNEXPECTED, TRANSPORT_CODES } from "./registry/transport.js";
 import type {
   CodeDef,
@@ -328,7 +328,7 @@ function findInvalidParams(env: Env, problem: ServerProblem): string | undefined
   for (const entry of entriesOf(problem)) {
     const def = codeDef(env, entry.code);
     if (!def) return `unknown code ${entry.code}`;
-    const { invalid } = decodeParams(env.registry, def, encodeParams(def, entry.params));
+    const { invalid } = decodeParams(env.registry, def, wireParams(def, entry.params));
     if (invalid.length > 0) return `${entry.code}: ${invalid.join(", ")}`;
   }
   return undefined;

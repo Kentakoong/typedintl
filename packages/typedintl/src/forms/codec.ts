@@ -52,7 +52,29 @@ export function tiError<TRegistry extends ErrorRegistry, TCode extends CodeOf<TR
     : [params?: ParamsInputOf<TRegistry, TCode>]
 ): TypedIntlError<TCode, ParamsInputOf<TRegistry, TCode>>;
 /**
- * Create a typed form error descriptor directly against a catalog or custom code.
+ * Create a typed form error descriptor for a key of the registered catalog. The key is a type
+ * parameter inferred from `code`, so only its own message's params are computed (not those of
+ * every key).
+ *
+ * @param code - Key of the registered catalog.
+ * @param params - Interpolation params; required when the message has placeholders.
+ * @returns `{ code, params? }`.
+ * @example
+ * ```ts
+ * tiError("validation.too_small", { minimum: 3 });
+ * ```
+ */
+export function tiError<
+  TKey extends LeafPaths<TCatalog>,
+  TCatalog = RegisteredCatalog<unknown>,
+  TSyntaxId extends string = RegisteredSyntax,
+>(
+  code: TKey,
+  ...params: ParamsArgs<InferSyntaxParams<TSyntaxId, LookupPath<TCatalog, TKey> & string>>
+): TypedIntlError<LeafPaths<TCatalog>>;
+/**
+ * Create a typed form error descriptor directly against a catalog given as a type argument
+ * (`tiError<typeof en>(code)`), or a custom code.
  *
  * @param code - Catalog key (type-checked against the catalog when one is given) or custom code.
  * @param params - Interpolation params; required when the message has placeholders.
@@ -104,20 +126,26 @@ export function tiError(...args: readonly unknown[]): TypedIntlError {
  */
 export const typedIntlError: typeof tiError = tiError;
 
+/** Deepest nesting `toJsonSafe` copies; deeper values (and cycles) become `null`. */
+const MAX_JSON_DEPTH = 64;
+
 /**
  * Make params JSON-safe: BigInt becomes a decimal string and Date becomes an ISO string
  * (invalid Date becomes null). NaN/Infinity become null and `undefined` object values are
- * dropped, per JSON semantics. Own `__proto__` keys are dropped.
+ * dropped, per JSON semantics. Own `__proto__` keys are dropped, and values nested more than 64
+ * levels deep become null (so deep or cyclic params cannot overflow the stack).
  */
-function toJsonSafe(value: unknown): unknown {
+function toJsonSafe(value: unknown, depth = 0): unknown {
   if (typeof value === "bigint") return value.toString();
   if (value instanceof Date) return Number.isNaN(value.getTime()) ? null : value.toISOString();
-  if (Array.isArray(value)) return value.map((item) => toJsonSafe(item));
+  const isContainer = Array.isArray(value) || isObj(value);
+  if (isContainer && depth >= MAX_JSON_DEPTH) return null;
+  if (Array.isArray(value)) return value.map((item) => toJsonSafe(item, depth + 1));
   if (isObj(value)) {
     const out: Record<string, unknown> = {};
     for (const key of Object.keys(value)) {
       // Assigning an own `__proto__` key would swap `out`'s prototype instead of copying it.
-      if (key !== "__proto__") out[key] = toJsonSafe(value[key]);
+      if (key !== "__proto__") out[key] = toJsonSafe(value[key], depth + 1);
     }
     return out;
   }

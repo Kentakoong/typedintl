@@ -39,7 +39,8 @@ jobs:
         with:
           node-version-file: package.json
           package-manager-cache: false
-      - run: pnpm install --frozen-lockfile
+      # `changeset version` needs no lifecycle scripts (esbuild and sharp builds included).
+      - run: pnpm install --frozen-lockfile --ignore-scripts
       - uses: changesets/action@ae32849d5ba541f9ae29e40e22a623bc13562f51 # v2.1.2
         id: changesets
         with:

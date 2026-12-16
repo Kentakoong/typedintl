@@ -2,9 +2,10 @@ name: Release
 
 # Publishes typedintl and @typedintl/cli to npm. The steps:
 #
-# 1. A maintainer runs `pnpm version-packages` on a branch and opens a pull request. CI runs on
-#    it like on any other pull request, so the version bump is reviewed and tested. (GITHUB_TOKEN
-#    cannot open pull requests in this repository, and pull requests it opened would get no CI.)
+# 1. version.yml runs `pnpm version-packages` on the `changeset-release/main` branch and opens or
+#    updates the "chore(release): version packages" pull request with GITHUB_TOKEN. A pull request
+#    opened with GITHUB_TOKEN starts no workflows, so version.yml dispatches CI on that branch
+#    itself; the version bump is reviewed and tested like any other pull request.
 # 2. The pull request is merged into main. This workflow starts only after CI has passed on that
 #    exact commit (workflow_run), so publishing waits on every CI job: examples, minimum Node,
 #    Windows/macOS, codegen.
@@ -18,7 +19,8 @@ name: Release
 #    `<name>@<version>` tag and GitHub release (marked prerelease, and "latest" only for a stable
 #    @typedintl/core release).
 #
-# Nothing happens until the repository variable RELEASE_ENABLED is "true".
+# Nothing happens until the repository variable RELEASE_ENABLED is "true". A manual run
+# (workflow_dispatch) runs only from main.
 
 on:
   workflow_run:
@@ -38,7 +40,7 @@ jobs:
   build:
     if: >-
       vars.RELEASE_ENABLED == 'true' &&
-      (github.event_name == 'workflow_dispatch' ||
+      ((github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
        (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push'))
     runs-on: ubuntu-latest
     timeout-minutes: 20
