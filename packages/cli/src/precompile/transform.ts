@@ -41,6 +41,11 @@ const CACHE_BUSTER_RE = /^\?(?:[vt]=[\w.-]*|import)(?:&(?:[vt]=[\w.-]*|import))*
 const NODE_MODULES_SEGMENT_RE = /(?:^|\/)node_modules\//u;
 const LIBRARY_PREFIX_RE = /^\[typedintl\] /u;
 const JS_EXT_RE = /\.([cm]?)js$/u;
+/**
+ * CommonJS catalogs: the transforms append ES `import`s, which a `module.exports` file cannot mix
+ * with, so they are left alone (the setup reports them and keeps the ICU parser).
+ */
+const COMMONJS_EXT_RE = /\.cjs$/u;
 const BARREL_RE = /(?:^|\/)index\.[cm]?[jt]sx?$/u;
 const MODULE_EXTENSIONS = [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"] as const;
 /**
@@ -306,7 +311,9 @@ function catalogKind(file: string, scope: CatalogScopeOptions): CatalogKind | un
   const rel =
     relativeTo(root, file, workspaceRoot) ??
     relativeTo(realDirOf(root), realPathOf(file), realDirOf(workspaceRoot));
-  if (rel === undefined || NODE_MODULES_SEGMENT_RE.test(rel)) return undefined;
+  if (rel === undefined || NODE_MODULES_SEGMENT_RE.test(rel) || COMMONJS_EXT_RE.test(rel)) {
+    return undefined;
+  }
   const { include, exclude } = matcherFor(scope.config);
   if (!matchesAnyGlob(rel, include)) return undefined;
   if (!matchesAnyGlob(rel, exclude)) return "catalog";

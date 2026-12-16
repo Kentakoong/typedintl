@@ -66,6 +66,20 @@ describe("loadBuildSetup", () => {
     expect(setup.warnings.join("\n")).toContain("Precompilation is OFF");
   });
 
+  it("leaves CommonJS catalogs alone and turns precompilation off, loudly", async () => {
+    const cjs = write("ws/cjs/locales/en.cjs", 'module.exports = { hi: "Hi {name}" };\n');
+    write("ws/cjs/locales/fr.ts", 'export default { hi: "Salut {name}" };\n');
+    write("ws/cjs/typedintl.config.json", icuConfig(["locales/*.cjs", "locales/*.ts"]));
+    const setup = await loadBuildSetup({}, path.join(tmp, "ws/cjs"));
+    expect(setup.precompile).toBe(false);
+    expect(setup.warnings.join("\n")).toContain("locales/en.cjs");
+    expect(setup.warnings.join("\n")).toContain("CommonJS .cjs module");
+    // The transforms skip it: appending ES imports to `module.exports` would break the build.
+    expect(isCatalogModule(realpathSync(cjs), setup.config, setup.root, setup.workspaceRoot)).toBe(
+      false,
+    );
+  });
+
   it("precompiles ../ catalogs that stay inside the workspace root", async () => {
     write("ws/shared/en.ts", 'export const a = { hi: "Hi {name}" };\n');
     write("ws/web/typedintl.config.json", icuConfig(["../shared/*.ts"]));

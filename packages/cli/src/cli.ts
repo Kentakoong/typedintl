@@ -25,7 +25,7 @@ const HELP_TEXT = `typedintl v${TYPEDINTL_CLI_VERSION}
 
 Usage:
   typedintl check [--workspace] [--strict] [options]
-  typedintl compile [--out <file>] [--check] [options]
+  typedintl compile [--out <file>] [--check] [--allow-dynamic] [options]
   typedintl migrate --from <i18next|next-intl|json> (--out <dir> | --in-place | --dry-run) [options]
   typedintl export --format <json|po|xliff> --in <file> [--source <file>] [--locale <loc>] [--out <file>]
   typedintl import --format <json|po|xliff> --in <file> [--out <file>] [--flat] [--include-fuzzy] [--source-fallback]
@@ -83,7 +83,11 @@ Options:
   -o, --out <file>          Output module: .ts | .mts | .cts | .js | .mjs (default: config
                             "compileOut", else src/i18n/icu.compiled.ts)
       --check               Do not write; exit 1 when the output is missing or stale (for CI)
-      --cwd <dir>           Project root (default: current directory)
+      --allow-dynamic       Compile even when a catalog module has values that cannot be read
+                            without running it (computed values, imports from modules that are
+                            not catalogs); their messages are left out. Without it, compile
+                            lists them and exits 1, writing nothing
+      --cwd <dir>           Project root, an existing directory (default: current directory)
   -h, --help                Print this help
 
 Example:
@@ -218,6 +222,10 @@ classify changes between versions.
   typedintl contract diff <old> <new> [--require-bump] [--format <f>]
     Classify every change (patch | minor | major | forbidden). Exit 1 on forbidden changes and,
     with --require-bump, when the version bump of <new> is smaller than the changes.
+
+Each subcommand refuses options it does not read. pull: --from --out --lock --gen --frozen
+--expect-sha256 --from-format. check: --out --lock --against --format --from-format
+--path-prefix. diff: --require-bump --format --from-format. All take --cwd.
 
 Options:
       --from <src>          Source: a path (.json or a registry module), https:// or git+https://
@@ -539,25 +547,40 @@ async function checkWorkspaceRun(
   };
 }
 
-async function runCompile(ctx: CommandContext): Promise<number> {
-  const { values, positionals } = withArgsErrors("compile", () =>
-    parseArgs({
-      args: [...ctx.args],
-      options: {
-        config: { type: "string", short: "c" },
-        out: { type: "string", short: "o" },
-        cwd: { type: "string" },
-        check: { type: "boolean", default: false },
-      },
-      allowPositionals: true,
-    }),
-  );
-  checkPositionals("compile", positionals, 0);
+/** The parts of a `CompileResult` the compile command reports. */
+interface CompileOutcome {
+  readonly files: readonly { readonly path: string }[];
+  readonly messages: number;
+  readonly invalidCatalogs: readonly {
+    readonly file: string;
+    readonly message: string;
+    readonly line?: number | undefined;
+    readonly column?: number | undefined;
+  }[];
+  readonly errors: readonly {
+    readonly file: string;
+    readonly line: number;
+    readonly column: number;
+    readonly key: string;
+    readonly locale: string;
+    readonly message: string;
+  }[];
+  readonly unresolved: readonly {
+    readonly file: string;
+    readonly line: number;
+    readonly column: number;
+    readonly reason: string;
+  }[];
+  readonly missing: readonly string[];
+  readonly stale: readonly string[];
+}
 
-  const sources = ctx.getProvider(values.cwd);
-  const config = await loadConfig(sources, values.config);
-  const { compileProject } = await import("./precompile/compile.js");
-  const result = await compileProject(sources, config, { out: values.out, check: values.check });
+/** Print what stops `compile`: invalid catalogs and messages, values it cannot read statically. */
+function reportCompileProblems(
+  ctx: CommandContext,
+  result: CompileOutcome,
+  allowDynamic: boolean,
+): boolean {
   for (const err of result.invalidCatalogs) {
     const at = err.line === undefined ? err.file : `${err.file}:${err.line}:${err.column ?? 1}`;
     ctx.io.stderr(`${ERROR_PREFIX} ${shown(at)} Cannot parse catalog: ${shown(err.message)}`);
@@ -567,13 +590,26 @@ async function runCompile(ctx: CommandContext): Promise<number> {
       `${ERROR_PREFIX} ${shown(err.file)}:${err.line}:${err.column} Invalid ICU syntax in "${shown(err.key)}" (${shown(err.locale)}): ${shown(err.message)}`,
     );
   }
-  if (result.errors.length > 0 || result.invalidCatalogs.length > 0) return 1;
-  const paths = result.files.map((file) => file.path).join(", ");
-  const usedVersion = `typedintl ${result.typedintlVersion}, IR v${result.irVersion}`;
-  if (!values.check) {
-    ctx.io.stdout(`Compiled ${result.messages} ICU messages -> ${paths} (${usedVersion})`);
-    return 0;
+  const note = allowDynamic ? "warning: not compiled" : "Cannot compile statically";
+  for (const value of result.unresolved) {
+    const at = `${shown(value.file)}:${value.line}:${value.column}`;
+    ctx.io.stderr(`${ERROR_PREFIX} ${at} ${note}: ${shown(value.reason)}`);
   }
+  const blocked = result.unresolved.length > 0 && !allowDynamic;
+  if (blocked) {
+    ctx.io.stderr(
+      `${ERROR_PREFIX} Nothing was compiled: ${result.unresolved.length} catalog value(s) cannot be read without running the module, so their messages would be missing. Use string literals, top-level constants, composeCatalogs/errorMessages or imports from other catalogs, or pass --allow-dynamic.`,
+    );
+  }
+  return blocked || result.errors.length > 0 || result.invalidCatalogs.length > 0;
+}
+
+/** `compile --check`: exit 1 when the output is missing or stale. */
+function reportCompileCheck(
+  ctx: CommandContext,
+  result: CompileOutcome,
+  usedVersion: string,
+): number {
   if (result.missing.length > 0) {
     ctx.io.stderr(
       `${ERROR_PREFIX} Compiled ICU messages are missing: ${result.missing.join(", ")}. Run "typedintl compile".`,
@@ -585,7 +621,52 @@ async function runCompile(ctx: CommandContext): Promise<number> {
     );
   }
   if (result.missing.length > 0 || result.stale.length > 0) return 1;
+  const paths = result.files.map((file) => file.path).join(", ");
   ctx.io.stdout(`Compiled ICU messages are up to date (${paths}; ${usedVersion}).`);
+  return 0;
+}
+
+/** Whether `cwd` (on disk) is an existing directory. */
+async function isDirectory(cwd: string): Promise<boolean> {
+  const { statSync } = await import("node:fs");
+  return statSync(path.resolve(cwd), { throwIfNoEntry: false })?.isDirectory() === true;
+}
+
+async function runCompile(ctx: CommandContext): Promise<number> {
+  const { values, positionals } = withArgsErrors("compile", () =>
+    parseArgs({
+      args: [...ctx.args],
+      options: {
+        config: { type: "string", short: "c" },
+        out: { type: "string", short: "o" },
+        cwd: { type: "string" },
+        check: { type: "boolean", default: false },
+        "allow-dynamic": { type: "boolean", default: false },
+      },
+      allowPositionals: true,
+    }),
+  );
+  checkPositionals("compile", positionals, 0);
+  // compile writes: a mistyped --cwd must not create a directory holding an empty module.
+  const onDisk = ctx.io.createProvider === undefined;
+  if (onDisk && values.cwd !== undefined && !(await isDirectory(values.cwd))) {
+    return ctx.fail(`--cwd "${values.cwd}" is not an existing directory.`);
+  }
+
+  const sources = ctx.getProvider(values.cwd);
+  const config = await loadConfig(sources, values.config);
+  const { compileProject } = await import("./precompile/compile.js");
+  const allowDynamic = values["allow-dynamic"];
+  const result = await compileProject(sources, config, {
+    out: values.out,
+    check: values.check,
+    allowDynamic,
+  });
+  if (reportCompileProblems(ctx, result, allowDynamic)) return 1;
+  const usedVersion = `typedintl ${result.typedintlVersion}, IR v${result.irVersion}`;
+  if (values.check) return reportCompileCheck(ctx, result, usedVersion);
+  const paths = result.files.map((file) => file.path).join(", ");
+  ctx.io.stdout(`Compiled ${result.messages} ICU messages -> ${paths} (${usedVersion})`);
   return 0;
 }
 
@@ -993,8 +1074,15 @@ async function runContractDiff(
   return diff.level === "forbidden" || (requireBump && !diff.bumpOk) ? 1 : 0;
 }
 
+/** The flags each `contract` subcommand reads; any other flag is refused. */
+const CONTRACT_FLAGS: Readonly<Record<string, ReadonlySet<string>>> = {
+  pull: new Set(["from", "out", "lock", "gen", "frozen", "expect-sha256", "from-format", "cwd"]),
+  check: new Set(["out", "lock", "against", "format", "from-format", "path-prefix", "cwd"]),
+  diff: new Set(["require-bump", "format", "from-format", "cwd"]),
+};
+
 async function runContract(ctx: CommandContext): Promise<number> {
-  const { values, positionals } = withArgsErrors("contract", () =>
+  const { values, positionals, tokens } = withArgsErrors("contract", () =>
     parseArgs({
       args: [...ctx.args],
       options: {
@@ -1012,10 +1100,23 @@ async function runContract(ctx: CommandContext): Promise<number> {
         cwd: { type: "string" },
       },
       allowPositionals: true,
+      tokens: true,
     }),
   );
   const [action, ...files] = positionals;
   checkPositionals(`contract ${action ?? ""}`.trim(), positionals, action === "diff" ? 3 : 1);
+  const allowed =
+    action !== undefined && Object.hasOwn(CONTRACT_FLAGS, action)
+      ? CONTRACT_FLAGS[action]
+      : undefined;
+  const foreign = tokens.find(
+    (token) => token.kind === "option" && allowed?.has(token.name) === false,
+  );
+  if (foreign?.kind === "option") {
+    return ctx.fail(
+      `Option "${foreign.rawName}" does not apply to "contract ${String(action)}". Run "typedintl contract --help".`,
+    );
+  }
   const { format } = values;
   if (!isContractFormat(format)) {
     return ctx.fail(`Invalid format "${format ?? ""}". Expected: pretty | json | github.`);
