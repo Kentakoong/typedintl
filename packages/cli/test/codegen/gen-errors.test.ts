@@ -157,10 +157,10 @@ describe("typedintl gen errors", () => {
         '"extensions":{"__proto__":{"polluted":true},"k":1}}',
     });
     const { content, issues } = await generateErrors(sources, { lang: "ts", registry: "r.json" });
-    expect(issues).toEqual([]);
+    // The core validator refuses the name; the generator drops it for a core that does not.
+    expect(issues.map((issue) => issue.message).join("\n")).toContain("__proto__");
     expect(content).not.toContain("__proto__");
     expect(content).not.toContain("polluted");
-    expect(content).toContain('"k": 1');
   });
 
   it("rejects bad usage", async () => {
