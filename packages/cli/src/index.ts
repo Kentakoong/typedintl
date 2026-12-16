@@ -11,6 +11,7 @@ export {
   isCatalogModule,
   transformCatalogModule,
   transformJsonCatalog,
+  UnsafeCatalogKeyError,
   type IcuCompiler,
   type TransformCatalogOptions,
   type TransformCatalogResult,
