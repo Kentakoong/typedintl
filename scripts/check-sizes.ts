@@ -48,7 +48,9 @@ const BUDGETS: readonly SizeBudget[] = [
     // Review fixes (~140 B): the `t.match` key cache bounded in total, per key and by value
     // length; catalog merges bounded in depth and cut at cycles; allocation-free missing keys,
     // `t.scope()` and `resolveKey` probes.
-    maxGzipBytes: 3740,
+    // +~50 B: split namespaces' on-demand fallbacks (a load skips the fallbacks the split source
+    // defers; the source reads stored catalogs to find the ones a page needs).
+    maxGzipBytes: 3770,
   },
   {
     name: "typedintl (defineI18n)",
@@ -59,7 +61,9 @@ const BUDGETS: readonly SizeBudget[] = [
     // `navigator.languages` without `@typedintl/core/server`'s `matchLocale` (~0.8 KB).
     // Includes the allocation-free lookups of `createIntl` (~90 B).
     // +~150 B: the review fixes counted at `typedintl (createIntl)`.
-    maxGzipBytes: 6770,
+    // +~50 B: split namespaces' on-demand fallbacks (a load skips the fallbacks the split source
+    // defers; the source reads stored catalogs to find the ones a page needs).
+    maxGzipBytes: 6830,
   },
   {
     // defineI18n only bundles the simple syntax; the ICU parser is opt-in (`syntax: icuSyntax`).
@@ -68,7 +72,9 @@ const BUDGETS: readonly SizeBudget[] = [
     // Includes `messagesOf` (~30 B with the core already bundled) and `glob()`'s path matching.
     // Includes the allocation-free lookups of `createIntl` (~90 B).
     // +~150 B: the review fixes counted at `typedintl (createIntl)`.
-    maxGzipBytes: 7310,
+    // +~50 B: split namespaces' on-demand fallbacks (a load skips the fallbacks the split source
+    // defers; the source reads stored catalogs to find the ones a page needs).
+    maxGzipBytes: 7360,
   },
   {
     name: "@typedintl/core/config",
@@ -179,8 +185,10 @@ const BUDGETS: readonly SizeBudget[] = [
       "useTranslations",
     ],
     // Includes the per-translator wrapper cache: consumers of one namespace share one `t` (~45 B).
-    // +~30 B: `<IntlProvider namespaces>` records what `useTranslations` renders, per request.
-    maxGzipBytes: 1345,
+    // +~30 B: `<IntlProvider namespaceSet>` records what `useTranslations` renders, per request.
+    // +~40 B: the React 18 error names unloaded split namespaces too (a namespace string threw a
+    // promise-only message).
+    maxGzipBytes: 1400,
   },
   {
     name: "typedintl/providers/react (defineI18n)",
@@ -188,8 +196,12 @@ const BUDGETS: readonly SizeBudget[] = [
     exports: ["defineI18n"],
     // Without `glob()`: its path matching is carried by the glob source, not by `defineI18n`.
     // +~150 B: the review fixes counted at `typedintl (createIntl)`.
-    // +~30 B: `<IntlProvider namespaces>` records what `useTranslations` renders, per request.
-    maxGzipBytes: 6670,
+    // +~30 B: `<IntlProvider namespaceSet>` records what `useTranslations` renders, per request.
+    // +~50 B: split namespaces' on-demand fallbacks (a load skips the fallbacks the split source
+    // defers; the source reads stored catalogs to find the ones a page needs).
+    // +~40 B: the React 18 error names unloaded split namespaces too (a namespace string threw a
+    // promise-only message).
+    maxGzipBytes: 6780,
     forbidInputs: ["dist/testing/"],
   },
   {
@@ -205,7 +217,11 @@ const BUDGETS: readonly SizeBudget[] = [
     // Includes the route index (see `@typedintl/core/seo`).
     // Includes the allocation-free lookups of `createIntl` (~90 B).
     // +~150 B: the review fixes counted at `typedintl (createIntl)`.
-    maxGzipBytes: 9330,
+    // +~50 B: split namespaces' on-demand fallbacks (a load skips the fallbacks the split source
+    // defers; the source reads stored catalogs to find the ones a page needs).
+    // +~40 B: the React 18 error names unloaded split namespaces too (a namespace string threw a
+    // promise-only message).
+    maxGzipBytes: 9440,
   },
   {
     name: "@typedintl/core/providers/next/server",
@@ -221,7 +237,10 @@ const BUDGETS: readonly SizeBudget[] = [
     name: "@typedintl/core/providers/tanstack-start",
     entry: "packages/typedintl/dist/providers/tanstack-start/index.js",
     // The lazily imported `server/context` chunk counts too (cookie and header validation).
-    maxGzipBytes: 4130,
+    // +~500 B: `setupNamespaceHydration` (wraps the router's dehydrate/hydrate, streams what the
+    // render records) and `hydrateNamespaces` with streamed state (shared with
+    // `@typedintl/core/split` in an app bundle).
+    maxGzipBytes: 4590,
     allowImports: ["node:*"],
   },
   {
@@ -235,7 +254,13 @@ const BUDGETS: readonly SizeBudget[] = [
     // namespace set and hydration (~0.5 KB).
     also: [{ entry: "packages/typedintl/dist/core/index.js", exports: ["defineI18n"] }],
     // +~150 B: the review fixes counted at `typedintl (createIntl)`.
-    maxGzipBytes: 8830,
+    // +~1.2 KB: on-demand fallbacks (deferred fallback loads, misses that load a fallback, the
+    // per-namespace completeness check that records the fallbacks a page needs), `dehydrateUntil`
+    // and streamed hydration, names no module holds dropped from the set, and the
+    // newest-`setLocale`-wins counter. The set records with indexed loops in a class and checks
+    // fallbacks once a request, with one mark per module: a warm request allocates less than
+    // before. About 1% headroom.
+    maxGzipBytes: 10100,
   },
   {
     name: "@typedintl/core/next",
@@ -308,8 +333,12 @@ const BUDGETS: readonly SizeBudget[] = [
       },
     ],
     // +~150 B: the review fixes counted at `typedintl (createIntl)`.
-    // +~30 B: `<IntlProvider namespaces>` records what `useTranslations` renders, per request.
-    maxGzipBytes: 4565,
+    // +~30 B: `<IntlProvider namespaceSet>` records what `useTranslations` renders, per request.
+    // +~50 B: split namespaces' on-demand fallbacks (a load skips the fallbacks the split source
+    // defers; the source reads stored catalogs to find the ones a page needs).
+    // +~40 B: the React 18 error names unloaded split namespaces too (a namespace string threw a
+    // promise-only message).
+    maxGzipBytes: 4660,
   },
   {
     // An ICU app that passes the precompiled `icuSyntax` to `createIntl` from the core entry: the
@@ -351,7 +380,11 @@ const BUDGETS: readonly SizeBudget[] = [
       },
     ],
     // +~150 B: the review fixes counted at `typedintl (createIntl)`.
-    maxGzipBytes: 9350,
+    // +~50 B: split namespaces' on-demand fallbacks (a load skips the fallbacks the split source
+    // defers; the source reads stored catalogs to find the ones a page needs).
+    // +~40 B: the React 18 error names unloaded split namespaces too (a namespace string threw a
+    // promise-only message).
+    maxGzipBytes: 9410,
     forbidInputs: ["dist/testing/"],
   },
   {
@@ -366,7 +399,11 @@ const BUDGETS: readonly SizeBudget[] = [
       },
     ],
     // +~150 B: the review fixes counted at `typedintl (createIntl)`.
-    maxGzipBytes: 9960,
+    // +~50 B: split namespaces' on-demand fallbacks (a load skips the fallbacks the split source
+    // defers; the source reads stored catalogs to find the ones a page needs).
+    // +~40 B: the React 18 error names unloaded split namespaces too (a namespace string threw a
+    // promise-only message).
+    maxGzipBytes: 10040,
   },
   {
     name: "app: errors client + bindErrors",
@@ -469,7 +506,7 @@ const README_ROWS: readonly ReadmeRow[] = [
   {
     path: "@typedintl/core/providers/tanstack-start",
     what: () =>
-      "`localeMiddleware` and `localeFunctionMiddleware` for TanStack Start requests and server functions",
+      "`localeMiddleware` and `localeFunctionMiddleware` for TanStack Start requests and server functions; `setupNamespaceHydration` for split namespaces",
     gzip: (size) => size("@typedintl/core/providers/tanstack-start"),
   },
   {

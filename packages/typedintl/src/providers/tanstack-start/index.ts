@@ -1,4 +1,11 @@
+import { isObj } from "@typedintl/shared";
 import { detectLocaleDetails } from "../../server/detect.js";
+import {
+  type DehydratedNamespaces,
+  hydrateNamespaces,
+  type NamespacePreloader,
+  type StreamedNamespaces,
+} from "../../split/hydrate.js";
 
 /**
  * Request header {@link localeFunctionMiddleware} sends with every server function call from the
@@ -212,4 +219,122 @@ export function localeFunctionMiddleware(
     },
     options: { type: "function", client },
   };
+}
+
+/** The key of the router's dehydrated state that carries the namespaces. */
+const STATE_KEY = "typedintlNamespaces";
+
+/**
+ * What {@link setupNamespaceHydration} needs from a TanStack router, typed structurally so
+ * `@tanstack/react-router` is not a dependency: a `createRouter()` result.
+ */
+export interface NamespaceHydrationRouter {
+  readonly isServer: boolean;
+  readonly options: {
+    dehydrate?(this: void): unknown;
+    hydrate?(this: void, dehydrated: unknown): unknown;
+  };
+  /** Attached by Start for the request being rendered (server only). */
+  readonly serverSsr?:
+    | {
+        onRenderFinished(listener: () => void): void;
+        onCleanup?(listener: (settled: boolean) => void): void;
+      }
+    | undefined;
+}
+
+/** Options for {@link setupNamespaceHydration}. */
+export interface NamespaceHydrationOptions {
+  /** The `defineI18n()` result. */
+  readonly i18n: NamespacePreloader;
+  /** The request's `createNamespaceSet(i18n)` (the one in the router context). */
+  readonly namespaces: { dehydrateUntil(finished: PromiseLike<unknown>): StreamedNamespaces };
+  /**
+   * Called on the server once a page rendered, with the namespaces it recorded while rendering
+   * that no route preloaded (they reach the browser at the end of the page, so it hydrates later).
+   * Throw or collect in tests to keep route preloads complete.
+   *
+   * @default a console warning in development, nothing in production
+   */
+  readonly onUnpreloaded?: ((namespaces: DehydratedNamespaces) => void) | undefined;
+}
+
+const warnUnpreloaded = (namespaces: DehydratedNamespaces): void => {
+  if (typeof process !== "undefined" && process.env.NODE_ENV !== "production") {
+    const list = Object.entries(namespaces)
+      .map(([locale, names]) => `${locale}: ${names.join(", ")}`)
+      .join("; ");
+    console.warn(
+      `[typedintl] The page rendered namespaces no route preloaded (${list}). They reach the ` +
+        "browser at the end of the page, so it hydrates only then: preload them in the route's " +
+        "loader (context.namespaces.preload(locale, [...]))",
+    );
+  }
+};
+
+/**
+ * Send the split namespaces of a request with its page, and load them in the browser before it
+ * hydrates (`@typedintl/core/split`). Call it in `getRouter()` with the router and the request's
+ * namespace set; it wraps the router's `dehydrate` and `hydrate` (keeping any you set).
+ *
+ * Start serializes the router state after the route loaders ran but before the page renders, so
+ * a plain `set.dehydrate()` there misses what `useTranslations` records while rendering. This sends
+ * the preloaded namespaces with the first chunk (the browser starts loading them at once) and the
+ * ones recorded while rendering as a promise that resolves when the render ends (Start streams
+ * it). The browser hydrates once both loaded: for a page without slow streamed Suspense boundaries
+ * that costs nothing; one that streams hydrates at the end of the stream. When the route preloads
+ * cover the page, the promise brings nothing; `onUnpreloaded` reports when they do not.
+ *
+ * @param router - The `createRouter()` result.
+ * @param options - The i18n instance and the request's namespace set.
+ * @example
+ * ```ts
+ * // src/router.tsx
+ * export function getRouter() {
+ *   const namespaces = createNamespaceSet(i18n);
+ *   const router = createRouter({ routeTree, context: { namespaces } });
+ *   setupNamespaceHydration(router, { i18n, namespaces });
+ *   return router;
+ * }
+ * ```
+ */
+export function setupNamespaceHydration(
+  router: NamespaceHydrationRouter,
+  options: NamespaceHydrationOptions,
+): void {
+  const { i18n, namespaces, onUnpreloaded = warnUnpreloaded } = options;
+  const routerOptions = router.options;
+  if (router.isServer) {
+    const own = routerOptions.dehydrate;
+    routerOptions.dehydrate = async () => {
+      const base: unknown = await own?.();
+      // Read when Start dehydrates: `serverSsr` belongs to the request being rendered.
+      const ssr = router.serverSsr;
+      const finished = new Promise<void>((resolve) => {
+        if (ssr === undefined) {
+          resolve();
+          return;
+        }
+        ssr.onRenderFinished(resolve);
+        // An aborted request never finishes rendering: settle anyway.
+        ssr.onCleanup?.(() => {
+          resolve();
+        });
+      });
+      const state = namespaces.dehydrateUntil(finished);
+      void state.rendered.then((late) => {
+        if (Object.keys(late).length > 0) onUnpreloaded(late);
+        return undefined;
+      });
+      return { ...(isObj(base) ? base : undefined), [STATE_KEY]: state };
+    };
+  } else {
+    const own = routerOptions.hydrate;
+    routerOptions.hydrate = async (dehydrated: unknown) => {
+      await Promise.all([
+        own?.(dehydrated),
+        hydrateNamespaces(i18n, isObj(dehydrated) ? dehydrated[STATE_KEY] : undefined),
+      ]);
+    };
+  }
 }

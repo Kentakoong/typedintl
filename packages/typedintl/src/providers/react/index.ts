@@ -75,7 +75,7 @@ export interface IntlContextValue {
   /** Fixed "current time" for `useNow()`, so server and client render the same date. */
   readonly now?: Date | number | undefined;
   /** The request's namespace set, when the provider was given one. */
-  readonly namespaces?: NamespaceRecorder | undefined;
+  readonly namespaceSet?: NamespaceRecorder | undefined;
 }
 
 /** React context holding the active intl instance. Prefer the hooks over reading it directly. */
@@ -109,10 +109,10 @@ export interface IntlProviderProps<
   readonly timeZone?: string | undefined;
   /**
    * The request's `createNamespaceSet()` (split namespaces, server rendering): each
-   * `useTranslations(namespace)` below records its namespace on it, so `dehydrate()` sends what
-   * this request rendered with, and nothing another request did.
+   * `useTranslations(namespace)` below records its namespace on it (`set.record(locale, name)`),
+   * so the page sends what this request rendered with, and nothing another request did.
    */
-  readonly namespaces?: NamespaceRecorder | undefined;
+  readonly namespaceSet?: NamespaceRecorder | undefined;
   /** The subtree that can use the translation hooks. */
   readonly children?: ReactNode;
 }
@@ -187,7 +187,13 @@ const isThenable = (value: unknown): value is PromiseLike<unknown> =>
 /** React 19 `use(promise)`; React 18 has none, and a promise could not suspend there. */
 function use(promise: PromiseLike<unknown>): unknown {
   const candidate: unknown = "use" in React ? React.use : undefined;
-  if (!isFn(candidate)) throw new Error("[typedintl] useTranslations(promise) needs React 19");
+  if (!isFn(candidate)) {
+    // Also thrown for a split namespace that has not loaded (`useTranslations("ns")`).
+    throw new Error(
+      "[typedintl] useTranslations needs React 19 to wait for a promise or an unloaded split " +
+        "namespace (on React 18, preload it)",
+    );
+  }
   return candidate(promise);
 }
 
@@ -240,7 +246,7 @@ export function IntlProvider<
   TLocale extends string = string,
   TSyntaxId extends string = "simple",
 >(props: IntlProviderProps<TCatalog, TLocale, TSyntaxId>): ReactNode {
-  const { intl, locale, now, timeZone, namespaces, children } = props;
+  const { intl, locale, now, timeZone, namespaceSet, children } = props;
   const erased = retypeAtBoundary<ErasedIntl>(intl);
   const active = useSyncExternalStore(intl.subscribe, intl.getLocale, intl.getLocale);
   const wanted = locale !== undefined && locale.length > 0 ? locale : undefined;
@@ -261,8 +267,8 @@ export function IntlProvider<
   // Views are cached by the instance, so this is stable across renders.
   const provided = withTimeZone(pinned ?? erased, timeZone);
   const value = useMemo(
-    (): IntlContextValue => ({ intl: provided, now, namespaces }),
-    [provided, now, namespaces],
+    (): IntlContextValue => ({ intl: provided, now, namespaceSet }),
+    [provided, now, namespaceSet],
   );
   return createElement(IntlContext.Provider, { value }, children);
 }
@@ -350,7 +356,7 @@ export function useTranslations(
   namespaceOrPromise?: string | Promise<unknown>,
   pending?: Promise<unknown>,
 ): ErasedReactTranslationFn {
-  const { intl, namespaces } = useIntlContext();
+  const { intl, namespaceSet } = useIntlContext();
   // Bumps on every change visible to t(): locale switch or namespace loaded.
   const snapshot = useSyncExternalStore(intl.subscribe, intl.getSnapshot, intl.getSnapshot);
   const scope: unknown = isThenable(namespaceOrPromise)
@@ -364,7 +370,7 @@ export function useTranslations(
   const loading: unknown = pending ?? (isFn(ensure) ? ensure(namespace) : 0);
   if (isThenable(loading)) use(loading);
   // Rendered with it: the request's set sends it with the page (loaded now or earlier).
-  if (namespace) namespaces?.record(intl.getLocale(), namespace);
+  if (namespace) namespaceSet?.record(intl.getLocale(), namespace);
   // `snapshot` is a deliberate extra dependency: `intl.t` itself is stable, but its output
   // changes on locale switch / namespace load, so a new identity is what lets memoized
   // children (and effects depending on `t`) update. Otherwise the identity stays stable.
