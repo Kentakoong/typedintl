@@ -163,6 +163,30 @@ describe("typedintl check --workspace", () => {
     expect(stdout.join("\n")).toContain("file=apps/b/locales/en.json");
   });
 
+  it("decides an empty run per package from its no-files rule, and names the package", async () => {
+    const catalogOnly = (dir: string, rules: Record<string, string>): Record<string, string> => ({
+      [`${dir}/package.json`]: "{}",
+      [`${dir}/.typedintlrc.json`]: JSON.stringify({ defaultLocale: "en", rules }),
+      [`${dir}/locales/en.json`]: JSON.stringify({ x: "X" }),
+    });
+    const files = {
+      "pnpm-workspace.yaml": "packages: [apps/*, packages/*]",
+      ...pkg("apps/a", { x: "X" }, { x: "X" }, ["x"]),
+      ...catalogOnly("packages/strings", { "no-files": "off", "unused-key": "off" }),
+    };
+    const allowed = captureIo(createMemorySourceProvider(files));
+    expect(await runCli(["check", "-w"], allowed.io)).toBe(0);
+    expect(allowed.stderr).toEqual([]);
+
+    const strict = captureIo(
+      createMemorySourceProvider({ ...files, ...catalogOnly("packages/more", { "unused-key": "off" }) }),
+    );
+    expect(await runCli(["check", "-w"], strict.io)).toBe(1);
+    expect(strict.stderr.join("\n")).toContain(
+      "No source files matched the include patterns in packages/more,",
+    );
+  });
+
   it("refuses --config and an empty workspace", async () => {
     const { io, stderr } = captureIo(monorepo());
     expect(await runCli(["check", "--workspace", "--config", "x.json"], io)).toBe(2);

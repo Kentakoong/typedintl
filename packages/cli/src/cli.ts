@@ -401,7 +401,7 @@ async function runCheck(ctx: CommandContext): Promise<number> {
     ? await checkWorkspaceRun(ctx, sources, values, { onDebug, renderErrors })
     : await checkProjectRun(ctx, sources, values, { onDebug, renderErrors });
   if (typeof run === "number") return run;
-  const { result, configFile, emptyRun } = run;
+  const { result, configFile, empty } = run;
   const { formatDiagnostics, resolveReportPaths } = await import("./check/formatters.js");
   const reportPaths = resolveReportPaths({
     root: sources.root,
@@ -413,7 +413,13 @@ async function runCheck(ctx: CommandContext): Promise<number> {
     ...reportPaths,
   });
   if (rendered.length > 0) ctx.io.stdout(rendered);
-  return result.passed && !(emptyRun && !values["allow-empty"]) ? 0 : 1;
+  if (empty.length > 0) {
+    const where = values.workspace ? ` in ${shown(empty.join(", "))}` : "";
+    ctx.io.stderr(
+      `${ERROR_PREFIX} No source files matched the include patterns${where}, so no code was checked. Pass --allow-empty or set rules["no-files"] to "off" to allow it.`,
+    );
+  }
+  return result.passed && empty.length === 0 ? 0 : 1;
 }
 
 /** `typedintl check` flags that override values of the loaded config. */
@@ -430,9 +436,15 @@ interface CheckRun {
   readonly result: CheckResult;
   /** File project-level findings point at (SARIF needs a location for every result). */
   readonly configFile: string | undefined;
-  /** No source file matched (in some package, for a workspace): fails without `--allow-empty`. */
-  readonly emptyRun: boolean;
+  /**
+   * Where no source file matched while the `no-files` rule is on (`"."` for a single project, the
+   * package directories for a workspace): the run fails. `--allow-empty` or `rules: { "no-files":
+   * "off" }` (per package) allows an empty run.
+   */
+  readonly empty: readonly string[];
 }
+
+const allowsEmpty = (config: CliConfigInput): boolean => config.rules?.["no-files"] === "off";
 
 function applyOverrides(loaded: CliConfig, values: CheckOverrides): CliConfigInput {
   return {
@@ -465,7 +477,8 @@ async function checkProjectRun(
         ".typedintlrc.json",
       ])
     )[0];
-  return { result, configFile, emptyRun: result.stats.filesScanned === 0 };
+  const empty = result.stats.filesScanned === 0 && !allowsEmpty(merged) ? ["."] : [];
+  return { result, configFile, empty };
 }
 
 async function checkWorkspaceRun(
@@ -482,12 +495,14 @@ async function checkWorkspaceRun(
     );
   }
   const root = sources.root;
+  const emptyAllowed = new Set<string>();
   const result = await checkWorkspace(sources, {
     ...options,
     packages,
-    configure: (loaded) => {
+    configure: (loaded, dir) => {
       const merged = applyOverrides(loaded, values);
       if (options.renderErrors === true) warnWithoutRegistry(ctx, merged);
+      if (allowsEmpty(merged)) emptyAllowed.add(dir);
       return merged;
     },
     // The CLI's own provider factory, so warnings reach stderr as they do without --workspace.
@@ -501,7 +516,10 @@ async function checkWorkspaceRun(
   return {
     result,
     configFile: manifest,
-    emptyRun: result.packages.some((pkg) => pkg.stats.filesScanned === 0),
+    // Decided per package: a catalog-only package that turns `no-files` off fails nothing.
+    empty: result.packages
+      .filter((pkg) => pkg.stats.filesScanned === 0 && !emptyAllowed.has(pkg.dir))
+      .map((pkg) => pkg.dir),
   };
 }
 

@@ -359,4 +359,18 @@ describe("runCli UX", () => {
     expect(await runCli(["check", "--format", "json", "--allow-empty"], lenient.io)).toBe(0);
     expect(lenient.stdout.join("")).not.toContain("no-files");
   });
+
+  it("says why an empty run fails, and passes when the config turns no-files off", async () => {
+    const files = { "locales/en.json": JSON.stringify({ hello: "Hello" }) };
+    const strict = makeIo(files);
+    expect(await runCli(["check"], strict.io)).toBe(1);
+    expect(strict.stderr.join("\n")).toContain("No source files matched the include patterns");
+
+    const off = makeIo({
+      ...files,
+      "typedintl.config.json": JSON.stringify({ rules: { "no-files": "off", "unused-key": "off" } }),
+    });
+    expect(await runCli(["check"], off.io)).toBe(0);
+    expect(off.stderr).toEqual([]);
+  });
 });
