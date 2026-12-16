@@ -752,7 +752,8 @@ function staticResult(
 function jsonModule(json: string, file: string): MagicString {
   let parsed: unknown;
   try {
-    parsed = JSON.parse(json);
+    // A leading BOM is whitespace to a JavaScript parser, not to `JSON.parse`.
+    parsed = JSON.parse(json.startsWith("\uFEFF") ? json.slice(1) : json);
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
     throw new SyntaxError(`[typedintl] ${toPosix(file)} is not valid JSON: ${reason}`, {

@@ -85,32 +85,43 @@ function skipWs(cur: JsonCursor): void {
   }
 }
 
-/** Decode one escape sequence; `cur.pos` points at the escape character after the backslash. */
+const SIMPLE_ESCAPES: Readonly<Record<string, string>> = {
+  '"': '"',
+  "\\": "\\",
+  "/": "/",
+  b: "\b",
+  f: "\f",
+  n: "\n",
+  r: "\r",
+  t: "\t",
+};
+const HEX4_RE = /^[\dA-Fa-f]{4}$/u;
+
+/**
+ * Decode one escape sequence; `cur.pos` points at the escape character after the backslash and is
+ * left on its last character. Escapes JSON does not define throw, as `JSON.parse` does.
+ */
 function readEscape(cur: JsonCursor): string {
   const esc = cur.source[cur.pos] ?? "";
-  switch (esc) {
-    case "n":
-      return "\n";
-    case "r":
-      return "\r";
-    case "t":
-      return "\t";
-    case "b":
-      return "\b";
-    case "f":
-      return "\f";
-    case "u": {
-      const hex = cur.source.slice(cur.pos + 1, cur.pos + 5);
-      cur.pos += 4;
-      return String.fromCodePoint(Number.parseInt(hex, 16));
-    }
-    default:
-      return esc;
+  if (esc === "u") {
+    const hex = cur.source.slice(cur.pos + 1, cur.pos + 5);
+    if (!HEX4_RE.test(hex)) throw new SyntaxError("Bad Unicode escape in JSON string");
+    cur.pos += 4;
+    return String.fromCharCode(Number.parseInt(hex, 16));
   }
+  const decoded = Object.hasOwn(SIMPLE_ESCAPES, esc) ? SIMPLE_ESCAPES[esc] : undefined;
+  if (decoded === undefined) {
+    throw new SyntaxError(
+      esc === "" ? "Unterminated JSON string" : "Bad escaped character in JSON string",
+    );
+  }
+  return decoded;
 }
 
 const QUOTE = 0x22;
 const BACKSLASH = 0x5c;
+/** Code points below this must be escaped inside a JSON string (RFC 8259, section 7). */
+const FIRST_UNESCAPED = 0x20;
 
 /** Read a string; runs without escapes are copied with one `slice`, not char by char. */
 function parseStr(cur: JsonCursor): string {
@@ -130,6 +141,8 @@ function parseStr(cur: JsonCursor): string {
       cur.pos++;
       out += readEscape(cur);
       runStart = cur.pos + 1;
+    } else if (code !== undefined && code < FIRST_UNESCAPED) {
+      throw new SyntaxError("Bad control character in JSON string");
     }
     cur.pos++;
   }
