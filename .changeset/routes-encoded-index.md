@@ -14,6 +14,9 @@ Localized routes and the server presets: encoded pathnames, indexed resolution a
 - The client `useRouter()` returns the same object between renders while the router, locale and provider stay the same.
 - Server `getMessages()` computes each result once per catalog, locale and namespace set (in any order) and shares it between requests.
 - The server instance's `IntlProvider` throws like the module-level one instead of silently dropping `messages` and `locale`.
+
+Breaking: the server instance's `IntlProvider` throws when rendered in a Server Component. Migration: render `IntlProvider` from a `"use client"` module.
+
 - One cookie and `Vary` policy for the presets: the cookie is written only when its value changes, and a locale named by the path adds neither `Vary` nor (in `createLocaleMiddleware` and the Hono middleware) a cookie. `createLocaleMiddleware` validates `headerName` and its cookie options when it is created, and returns `101` and error responses untouched instead of throwing while rebuilding them. The Hono `queryParam` docs explain when to set it to `false`.
 
   Breaking: a locale taken from the path no longer writes the cookie or adds `Vary`, and an unchanged cookie is not written again. Migration: if you relied on the path setting the cookie, set it yourself with the `Set-Cookie` helpers.

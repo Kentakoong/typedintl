@@ -16,3 +16,7 @@ Stricter ICU parsing, registry limits, `getLocaleInfo` and schema issue mapping.
   Breaking: code that read `lang` back as the input string gets `""` for a non-tag. Migration: validate the tag before calling, or fall back when `lang` is `""`.
 
 - `mapIssueToCode`: Valibot `min_length` / `max_length` / `length` issues on arrays send `unit: "items"`, and a date bound outside the years 0000 to 9999 maps to `validation.format` with `format: "range"` rather than a `min_date` / `max_date` the registry rejects.
+
+Breaking: a self-closing ICU tag written with whitespace (`<br />`) calls its tag handler instead of rendering as literal text. Migration: add a `br` handler, or escape the text with ICU quotes (`'<br />'`).
+
+Breaking: `validateRegistry` fails on a name longer than 64 characters or an `extensions` key named `__proto__`, `constructor` or `prototype`, so such a registry no longer loads. Migration: shorten the name or rename the key, then regenerate.
