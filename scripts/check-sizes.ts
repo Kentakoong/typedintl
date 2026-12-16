@@ -55,7 +55,8 @@ const BUDGETS: readonly SizeBudget[] = [
     // +~50 B: split namespaces' on-demand fallbacks (a load skips the fallbacks the split source
     // defers; the source reads stored catalogs to find the ones a page needs).
     // +~10 B: `has()` never calls `onMissing`.
-    maxGzipBytes: 3770,
+    // 0.2.0 combined (#77 + #78 + #79): measured 3779 B, ~1% headroom.
+    maxGzipBytes: 3820,
   },
   {
     name: "typedintl (defineI18n)",
@@ -186,7 +187,8 @@ const BUDGETS: readonly SizeBudget[] = [
     name: "typedintl/testing (createTestIntl)",
     entry: "packages/typedintl/dist/testing/index.js",
     exports: ["createTestIntl"],
-    maxGzipBytes: 3835,
+    // 0.2.0 combined (#77 + #78 + #79): measured 3858 B, ~1% headroom.
+    maxGzipBytes: 3900,
   },
   {
     name: "@typedintl/core/syntax/i18next",
@@ -226,7 +228,8 @@ const BUDGETS: readonly SizeBudget[] = [
     // +~40 B: the React 18 error names unloaded split namespaces too (a namespace string threw a
     // promise-only message).
     // +~15 B: `has()` never calls `onMissing`.
-    maxGzipBytes: 6780,
+    // 0.2.0 combined (#77 + #78 + #79): measured 6786 B, ~1% headroom.
+    maxGzipBytes: 6860,
     forbidInputs: ["dist/testing/"],
   },
   {
@@ -250,7 +253,8 @@ const BUDGETS: readonly SizeBudget[] = [
     // encodes the `?query#hash` suffix (both needed: they keep request input out of hrefs).
     // Measured 9456 B with both on top of each other, hence 9460 rather than the larger of the two.
     // +~15 B: `has()` never calls `onMissing`.
-    maxGzipBytes: 9460,
+    // 0.2.0 combined (#77 + #78 + #79): measured 9486 B, ~1% headroom.
+    maxGzipBytes: 9590,
   },
   {
     name: "@typedintl/core/providers/next/server",
@@ -262,7 +266,8 @@ const BUDGETS: readonly SizeBudget[] = [
     // +~50 B: security review: `setRequestLocale` refuses unsupported locales, the standalone `Link`
     // validates the locale segment it prefixes, and `withLocale` encodes the `?query#hash` suffix;
     // measured 9805 B together with the split-namespace changes.
-    maxGzipBytes: 9810,
+    // 0.2.0 combined (#77 + #78 + #79): measured 9838 B, ~1% headroom.
+    maxGzipBytes: 9940,
     allowImports: ["node:*"],
   },
   {
@@ -371,7 +376,8 @@ const BUDGETS: readonly SizeBudget[] = [
     // +~40 B: the React 18 error names unloaded split namespaces too (a namespace string threw a
     // promise-only message).
     // +~10 B: `has()` never calls `onMissing`.
-    maxGzipBytes: 4660,
+    // 0.2.0 combined (#77 + #78 + #79): measured 4665 B, ~1% headroom.
+    maxGzipBytes: 4720,
   },
   {
     // An ICU app that passes the precompiled `icuSyntax` to `createIntl` from the core entry: the
@@ -386,7 +392,8 @@ const BUDGETS: readonly SizeBudget[] = [
       },
     ],
     // +~150 B: the review fixes counted at `typedintl (createIntl)`.
-    maxGzipBytes: 7060,
+    // 0.2.0 combined (#77 + #78 + #79): measured 7080 B, ~1% headroom.
+    maxGzipBytes: 7160,
   },
   {
     // `createIntl` from the ICU entry defaults to its `icuSyntax`: no simple syntax (~0.6 KB less).
@@ -394,7 +401,8 @@ const BUDGETS: readonly SizeBudget[] = [
     entry: "packages/typedintl/dist/syntax/icu/precompiled/index.js",
     exports: ["createIntl"],
     // +~150 B: the review fixes counted at `typedintl (createIntl)`.
-    maxGzipBytes: 6430,
+    // 0.2.0 combined (#77 + #78 + #79): measured 6451 B, ~1% headroom.
+    maxGzipBytes: 6520,
     forbidInputs: [
       "node_modules/@formatjs/icu-messageformat-parser/",
       "node_modules/@formatjs/icu-skeleton-parser/",
@@ -417,7 +425,8 @@ const BUDGETS: readonly SizeBudget[] = [
     // defers; the source reads stored catalogs to find the ones a page needs).
     // +~40 B: the React 18 error names unloaded split namespaces too (a namespace string threw a
     // promise-only message).
-    maxGzipBytes: 9410,
+    // 0.2.0 combined (#77 + #78 + #79): measured 9423 B, ~1% headroom.
+    maxGzipBytes: 9520,
     forbidInputs: ["dist/testing/"],
   },
   {
@@ -436,7 +445,8 @@ const BUDGETS: readonly SizeBudget[] = [
     // defers; the source reads stored catalogs to find the ones a page needs).
     // +~40 B: the React 18 error names unloaded split namespaces too (a namespace string threw a
     // promise-only message).
-    maxGzipBytes: 10040,
+    // 0.2.0 combined (#77 + #78 + #79): measured 10046 B, ~1% headroom.
+    maxGzipBytes: 10150,
   },
   {
     name: "app: errors client + bindErrors",
