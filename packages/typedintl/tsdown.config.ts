@@ -21,6 +21,7 @@ export default defineConfig({
     "providers/next/server": "src/providers/next/server.ts",
     "providers/next/client": "src/providers/next/client.ts",
     "providers/tanstack-start/index": "src/providers/tanstack-start/index.ts",
+    "split/index": "src/split/index.ts",
     "next/index": "src/next/index.ts",
     "errors/index": "src/errors/index.ts",
     "forms/index": "src/forms/index.ts",

@@ -14,11 +14,14 @@ import type {
   SyntaxName,
   SyntaxRequirement,
 } from "./define-types.js";
-import { resolveSource } from "./glob.js";
+import { type ResolvedSource, resolveSource } from "./glob.js";
 import { createIntlWith } from "./intl.js";
 import { createReady } from "./persist.js";
 import { simpleSyntax } from "./syntax.js";
 import type { CatalogLoader, CatalogObject, IntlInstance, SyntaxAdapter } from "./types.js";
+
+/** `intl.preloadLocale`; a split source's also takes the namespaces to load with the locale. */
+type PreloadLocale = (locale: string, namespaces?: readonly string[]) => Promise<void>;
 
 type ErasedIntl = IntlInstance<object, string, string>;
 
@@ -119,6 +122,7 @@ interface Setup {
   readonly defaultLocale: string;
   readonly catalogs: Record<string, object | undefined>;
   readonly load: CatalogLoader | undefined;
+  readonly create: ResolvedSource["create"];
 }
 
 /** `load`, recording each locale whose base catalog it has loaded into `loaded`. */
@@ -194,7 +198,7 @@ function resolveSetup(options: {
   const catalogs: Record<string, object | undefined> = {};
   for (const locale of locales) catalogs[locale] = source.catalogs[locale];
   if (!lazyDefault) catalogs[defaultLocale] = options.messages;
-  return { locales, defaultLocale, catalogs, load: source.load };
+  return { locales, defaultLocale, catalogs, load: source.load, create: source.create };
 }
 
 /** What {@link createPinning} needs from `defineI18n`. */
@@ -210,7 +214,10 @@ interface PinningDeps {
 /** `forLocale` (cached, frozen views) and `preload` (load, then `forLocale`). */
 function createPinning({ intl, isLocale, loaded, defaultLocale, binding }: PinningDeps): {
   readonly forLocale: (locale: string) => ErasedIntl;
-  readonly preload: (locale: string) => Promise<ErasedIntl>;
+  readonly preload: (
+    locale: string,
+    options?: { readonly namespaces?: readonly string[] | undefined },
+  ) => Promise<ErasedIntl>;
 } {
   const pinned = new Map<string, ErasedIntl>();
   const forLocale = (locale: string): ErasedIntl => {
@@ -236,8 +243,11 @@ function createPinning({ intl, isLocale, loaded, defaultLocale, binding }: Pinni
     }
     return view;
   };
-  const preload = async (locale: string): Promise<ErasedIntl> => {
-    await intl.preloadLocale(locale);
+  const preload: ReturnType<typeof createPinning>["preload"] = async (locale, options) => {
+    // A split source (`@typedintl/core/split`) loads `namespaces` with the locale.
+    // oxlint-disable-next-line typescript/unbound-method -- Instance methods are closures (no `this`)
+    const preloadLocale: PreloadLocale = intl.preloadLocale;
+    await preloadLocale(locale, options?.namespaces);
     return forLocale(locale);
   };
   return { forLocale, preload };
@@ -331,7 +341,7 @@ export function defineI18nWith<
     missing: options.missing,
     timeZone: options.timeZone,
   };
-  const intl: ErasedIntl = createIntlWith(intlOptions, intlOptions.syntax);
+  const intl: ErasedIntl = (setup.create ?? createIntlWith)(intlOptions, intlOptions.syntax);
   const isLocale = (value: unknown): value is string =>
     typeof value === "string" && locales.includes(value);
   const { forLocale, preload } = createPinning({ intl, isLocale, loaded, defaultLocale, binding });

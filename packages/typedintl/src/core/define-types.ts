@@ -13,6 +13,7 @@ import type {
   MaxDepth,
   MissingBehavior,
   MissingTranslationEvent,
+  ScopePaths,
   SyntaxAdapter,
 } from "./types.js";
 
@@ -367,6 +368,15 @@ export type I18n<
   TRegistry = never,
 > = I18nBase<TCatalog, TLocale, TDefault, TSyntaxId, TRegistry> & ErrorsPart<TRegistry>;
 
+/** Options for `i18n.preload`. */
+export interface PreloadOptions<TCatalog> {
+  /**
+   * Split namespaces (`@typedintl/core/split`) to load with the locale, e.g. the ones a route
+   * renders. Other sources load lazy namespaces with `intl.loadNamespace(namespace, locale)`.
+   */
+  readonly namespaces?: readonly ScopePaths<TCatalog>[] | undefined;
+}
+
 /** The members of {@link I18n} that do not depend on an `errors` binding. */
 export interface I18nBase<
   TCatalog,
@@ -405,16 +415,21 @@ export interface I18nBase<
     locale: TLocale,
   ): IntlInstance<TCatalog, TLocale, TSyntaxId> & ErrorsPart<TRegistry>;
   /**
-   * Load `locale`'s catalog (a no-op when it is bundled or already loaded) and resolve to
-   * `forLocale(locale)`. Use it on servers and in jobs whenever locales are lazy.
+   * Load `locale`'s catalog (a no-op when it is bundled or already loaded), and, with split
+   * namespaces, `namespaces` (each with its fallbacks), and resolve to `forLocale(locale)`.
+   * Use it on servers and in jobs whenever locales are lazy, and in route loaders with split
+   * namespaces (`@typedintl/core/split`) so a page loads only the namespaces it renders.
    *
    * @param locale - A supported locale.
+   * @param options - `namespaces`: split namespaces to load as well (1 to 512 characters each, at
+   *   most 4096).
    * @returns The cached instance for `locale`, with its catalog loaded.
    * @throws (rejects) When `locale` is not supported or its catalog fails to load.
    */
   preload(
     this: void,
     locale: TLocale,
+    options?: PreloadOptions<TCatalog>,
   ): Promise<IntlInstance<TCatalog, TLocale, TSyntaxId> & ErrorsPart<TRegistry>>;
   /**
    * SPA bootstrap: picks the stored locale, else the best match for `navigator.languages`, else

@@ -19,6 +19,7 @@ export type {
   LocaleParity,
   PersistOption,
   PersistOptions,
+  PreloadOptions,
   SyntaxName,
 } from "./define-types.js";
 export { catalogFromGlob, glob, type CatalogPattern, type GlobOptions } from "./glob.js";

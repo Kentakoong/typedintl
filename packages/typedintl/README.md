@@ -79,6 +79,21 @@ export const i18n = createReactI18n(
 export const { IntlProvider, useTranslations } = i18n;
 ```
 
+For large catalogs, `@typedintl/core/split` loads only the namespaces a page renders instead of whole locales: every namespace module is its own chunk, and routes preload theirs.
+
+```ts nocheck
+import { splitNamespaces } from "@typedintl/core/split";
+export const i18n = defineI18n({
+  config,
+  messages: lazyMessages<typeof en>(),
+  load: splitNamespaces(import.meta.glob("./locales/*/*.ts")), // one chunk per locale and namespace
+});
+// in a route
+loader: ({ params }) => i18n.preload(params.locale, { namespaces: ["checkout"] }),
+```
+
+`useTranslations("checkout")` keeps its key types and suspends until the namespace has loaded (React 19); `t()` of a namespace that has not loaded is reported through `onMissing` (`reason: "not-loaded"`) and loads it, so keys never render silently. For server rendering, `createNamespaceSet(i18n)` records what a request preloaded and `hydrateNamespaces(i18n, state)` loads the same namespaces before the browser hydrates ([`examples/tanstack-start`](https://github.com/Kentakoong/typedintl/tree/main/examples/tanstack-start)). For one index chunk per locale instead of a glob map in the entry, pass a locale map of modules that export `splitCatalog(import.meta.glob("./**/th.ts"), { locale: "th" })`. `createNextIntl` does not read split namespaces yet: keep whole-locale `load` sources with Next.js. Route preloads are what keep a page free of load waterfalls; a namespace that loads during render is a safety net, not the plan.
+
 ## Subpath exports
 
 Sizes are minified plus gzip, measured by `pnpm check:sizes` on the built output and enforced as budgets in CI; the table is generated from those measurements. A dash means the entry adds no runtime code to an app bundle (a build-time helper or a JSON Schema).
@@ -87,7 +102,7 @@ Sizes are minified plus gzip, measured by `pnpm check:sizes` on the built output
 
 | Import                                     | What it gives you                                                                                                                                                                                   | Gzip                         |
 | ------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------- |
-| `@typedintl/core`                          | `defineI18n` (6.4 KB with `glob`), `createIntl` (3.5 KB alone), `messagesOf`, `createTestIntl`, `msg`, `composeCatalogs`, `simpleSyntax`, types                                                     | 6.9 KB                       |
+| `@typedintl/core`                          | `defineI18n` (6.4 KB with `glob`), `createIntl` (3.5 KB alone), `messagesOf`, `createTestIntl`, `msg`, `composeCatalogs`, `simpleSyntax`, types                                                     | 7.0 KB                       |
 | `@typedintl/core/config`                   | `defineConfig` for a `typedintl.config.ts` that the app and the CLI share                                                                                                                           | 0.2 KB                       |
 | `@typedintl/core/intl`                     | Locale-bound formatters (numbers, dates, relative time, lists, collation, graphemes) and `selectPlural`                                                                                             | 2.4 KB                       |
 | `@typedintl/core/server`                   | `detectLocale`, `createLocaleMiddleware`, `runWithLocale`, `Vary` and cookie helpers                                                                                                                | 3.2 KB                       |
@@ -101,6 +116,7 @@ Sizes are minified plus gzip, measured by `pnpm check:sizes` on the built output
 | `@typedintl/core/providers/react`          | `createReactIntl`, `createReactI18n`, `IntlProvider`, `useTranslations`, `useLocale`, `T`, `useNow`; `defineI18n` (6.3 KB)                                                                          | 1.3 KB                       |
 | `@typedintl/core/providers/next`           | `createNextIntl`, localized `Link` and navigation (server and client entries)                                                                                                                       | 8.9 KB client, 9.3 KB server |
 | `@typedintl/core/providers/tanstack-start` | `localeMiddleware` and `localeFunctionMiddleware` for TanStack Start requests and server functions                                                                                                  | 4.0 KB                       |
+| `@typedintl/core/split`                    | `splitNamespaces`, `splitCatalog`, `createNamespaceSet`, `hydrateNamespaces`: load only the namespaces a page renders, with SSR hydration                                                           | 8.4 KB with `defineI18n`     |
 | `@typedintl/core/next`                     | `createProxy`: locale detection and redirects for a Next.js `proxy.ts` (or `middleware.ts`)                                                                                                         | 3.3 KB                       |
 | `@typedintl/core/errors`                   | Error contract: `defineErrors` (1.3 KB), `createProblems` (5.4 KB with the contract), `createErrorClient` (6.2 KB); `createErrorResolver` with one wire adapter (2.6 KB)                            | 1.3 to 6.2 KB                |
 | `@typedintl/core/forms`                    | Error maps and helpers for Zod, Valibot, TanStack Form, React Hook Form, Conform (core helpers)                                                                                                     | 2.0 KB                       |

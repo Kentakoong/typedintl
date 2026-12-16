@@ -6,7 +6,7 @@ A small shop on TanStack Start (React) with the locale in the URL and SSR-safe i
 
 - Locale in the URL (`/$locale/...`), typed `Link`, a locale switcher that keeps the route (`to="."`).
 - `src/start.ts` registers `localeMiddleware(i18n)`: path, cookie and `Accept-Language` detection, `runWithLocale`, and a `Vary` header when the locale was negotiated rather than named by the path; `/` redirects to the detected locale through a server function. It also registers `localeFunctionMiddleware(i18n)`, so server functions called from the browser run in the locale the page shows.
-- One `defineI18n` instance with `glob(import.meta.glob(..., { eager: true }))` loaders. `<IntlProvider locale>` renders each request in its own locale without touching the shared instance, so the server and the browser render the same text (no hydration mismatch) and concurrent requests never mix languages. The loaders and the per-render instance are gone: the catalogs are small, so every locale is bundled.
+- One `defineI18n` instance with split namespaces (`splitNamespaces(import.meta.glob(...))` from `@typedintl/core/split`): every `locales/<locale>/<namespace>.ts` is its own chunk, and a page loads only the namespaces its routes preload (`context.namespaces.preload(locale, ["checkout"])` in a loader). The router sends the list with the page (`dehydrate`) and the browser loads the same namespaces before it hydrates (`hydrate`), so the markup matches. `<IntlProvider locale>` renders each request in its own locale without touching the shared instance, so concurrent requests never mix languages.
 - `head` with a localized title (`i18n.forLocale(locale).t`), canonical, `hreflang`/`x-default` and `og:locale` from `getSeoMetadata`; `<html lang dir>` from `getLocaleInfo`.
 - Catalogs: `src/i18n/locales/<locale>/<namespace>.ts` (TypeScript `as const` for typed keys and ICU parameters, one file per namespace, `de` checked with `LocaleShape<typeof en>`).
 
@@ -39,4 +39,4 @@ Open <http://localhost:3000>, or `curl -si -H "Accept-Language: de" localhost:30
 
 ## What to copy
 
-`src/start.ts`, `src/i18n/index.ts` and `typedintl.config.ts`, and `src/routes/$locale/route.tsx` (validation and provider). For large catalogs, drop `eager` and preload the locale in a route loader.
+`src/start.ts`, `src/i18n/index.ts` and `typedintl.config.ts`, `src/router.tsx` (the namespace set) and `src/routes/$locale/route.tsx` (validation, provider, the layout's namespaces). For small catalogs, `glob(import.meta.glob(..., { eager: true }))` bundles every locale instead and needs no route preloads.

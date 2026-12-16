@@ -1,17 +1,20 @@
-import { defineI18n, glob, type LocaleOf } from "@typedintl/core/providers/react";
+import { lazyMessages } from "@typedintl/core";
+import { defineI18n, type LocaleOf } from "@typedintl/core/providers/react";
+import { splitNamespaces } from "@typedintl/core/split";
 import { icuSyntax } from "@typedintl/core/syntax/icu";
 import config from "../../typedintl.config";
-import * as en from "./locales/en";
+import type * as en from "./locales/en";
 
 // One instance for the server and the browser. `<IntlProvider locale>` renders a request in its
 // own locale without touching the shared instance, so concurrent requests never mix languages.
 export const i18n = defineI18n({
   config,
-  messages: en,
+  // Types `t()` from the English catalog without bundling it: English loads like every locale.
+  messages: lazyMessages<typeof en>(),
   syntax: icuSyntax,
-  // Small catalogs: bundle every locale (`eager`), so the server render and hydration need no
-  // async loading. For large ones, drop `eager` and preload the locale in a route loader.
-  load: glob(import.meta.glob(["./locales/*/*.ts", "!./locales/en/**"], { eager: true })),
+  // Split by namespace: each `locales/<locale>/<namespace>.ts` is its own chunk, and a page loads
+  // only the namespaces its routes preload (`context.namespaces.preload(locale, [...])`).
+  load: splitNamespaces(import.meta.glob(["./locales/*/*.ts", "!./locales/*/index.ts"])),
 });
 export const { IntlProvider, useTranslations, useLocale } = i18n;
 export type Locale = LocaleOf<typeof i18n>;
