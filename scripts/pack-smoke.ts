@@ -264,8 +264,23 @@ const BUNDLE_CHECKS: readonly BundleCheck[] = [
   {
     label: "client:icu-precompiled",
     code: `export * from "@typedintl/core/syntax/icu/precompiled";`,
-    forbid: CLIENT_FORBIDDEN,
+    // Its `defineI18n({ persist: "cookie" })` writes `document.cookie` by design.
+    forbid: CLIENT_FORBIDDEN.filter((forbidden) => forbidden !== "cookie"),
     // What the build plugins alias `@typedintl/core/syntax/icu` to: same API, no parser.
+    forbidInputs: ICU_PARSER_INPUTS,
+  },
+  {
+    label: "client:icu-precompiled-createIntl",
+    code: `export { createIntl } from "@typedintl/core/syntax/icu/precompiled";`,
+    forbid: CLIENT_FORBIDDEN,
+    forbidInputs: ICU_PARSER_INPUTS,
+  },
+  {
+    // An ICU React app without the simple syntax: `createReactI18n(defineI18n(...))`.
+    label: "client:icu-precompiled-react",
+    code: `export { defineI18n } from "@typedintl/core/syntax/icu/precompiled";
+export { createReactI18n } from "@typedintl/core/providers/react";`,
+    forbid: CLIENT_FORBIDDEN.filter((forbidden) => forbidden !== "cookie"),
     forbidInputs: ICU_PARSER_INPUTS,
   },
   {

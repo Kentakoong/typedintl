@@ -612,7 +612,8 @@ export interface CreateIntlOptions<
    */
   readonly locales: TLocales;
   /**
-   * Message syntax.
+   * Message syntax. `createIntl` from `"@typedintl/core/syntax/icu"` defaults to `icuSyntax`
+   * instead and does not bundle the simple syntax.
    *
    * @default simpleSyntax
    */

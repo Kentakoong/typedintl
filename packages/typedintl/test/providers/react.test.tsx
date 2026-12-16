@@ -826,6 +826,55 @@ describe("stable identities across renders", () => {
     });
   });
 
+  it("consumers of one translator share one t, until the snapshot changes", async () => {
+    const { createRoot } = await import("react-dom/client");
+    const intl = createIntl({ defaultLocale: "en", locales: { en, fr } });
+    const other = createIntl({ defaultLocale: "en", locales: { en, fr } });
+    const seen: { root: unknown[]; auth: unknown[]; other: unknown[] } = {
+      root: [],
+      auth: [],
+      other: [],
+    };
+    function Probe({ into }: { readonly into: "root" | "other" }): React.ReactNode {
+      const t = useTranslations<typeof en>();
+      const auth = useTranslations<typeof en, "simple", "auth">("auth");
+      seen[into].push(t);
+      seen.auth.push(auth);
+      return createElement("p", null, auth("title"));
+    }
+    const root = createRoot(asRootContainer(dom.container));
+    React.act(() => {
+      root.render(
+        createElement(
+          React.Fragment,
+          null,
+          createElement(IntlProvider, { intl }, createElement(Probe, { into: "root" })),
+          createElement(IntlProvider, { intl }, createElement(Probe, { into: "root" })),
+          createElement(IntlProvider, { intl: other }, createElement(Probe, { into: "other" })),
+        ),
+      );
+    });
+    // Two consumers (even under two providers) of one instance get the same wrappers.
+    expect(seen.root).toHaveLength(2);
+    expect(seen.root[1]).toBe(seen.root[0]);
+    expect(seen.auth[1]).toBe(seen.auth[0]);
+    expect(seen.auth[0]).not.toBe(seen.root[0]);
+    // Another instance has its own.
+    expect(seen.other[0]).not.toBe(seen.root[0]);
+    expect(seen.auth[2]).not.toBe(seen.auth[0]);
+
+    await React.act(async () => {
+      await intl.setLocale("fr");
+    });
+    const [first, second] = seen.root.slice(-2);
+    expect(first).not.toBe(seen.root[0]);
+    expect(second).toBe(first);
+    expect(dom.container.textContent).toBe("ConnexionConnexionSign in");
+    React.act(() => {
+      root.unmount();
+    });
+  });
+
   it("useNow() returns one Date for a numeric provider now", async () => {
     const { createRoot } = await import("react-dom/client");
     const intl = createIntl({ defaultLocale: "en", locales: { en } });
