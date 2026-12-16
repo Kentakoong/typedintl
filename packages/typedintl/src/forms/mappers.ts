@@ -10,9 +10,12 @@ import type {
   ZodV4IssueLike,
 } from "./types.js";
 
-/** Matches issue properties that are never interpolation params (identity, structure, raw input). */
+/**
+ * Matches issue properties that are never interpolation params (identity, structure, raw input).
+ * Valibot's `received` describes the user's input, so it is never copied into an error either.
+ */
 const NON_PARAM_KEYS_RE =
-  /^(code|kind|type|path|message|input|inst|schema|continue|errors|issues|pattern)$/u;
+  /^(code|kind|type|path|message|input|received|inst|schema|continue|errors|issues|pattern)$/u;
 /** Matches Zod v4 issue codes (`invalid_*`, `too_*`, `not_multiple_of`, `unrecognized_keys`, `custom`). */
 const ZOD_CODE_RE = /^(invalid_|too_|not_m|unrec|custom$)/u;
 

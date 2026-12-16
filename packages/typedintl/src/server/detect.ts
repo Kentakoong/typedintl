@@ -62,6 +62,12 @@ export interface DetectLocaleResult<TLocale extends string = string> {
 
 /** Matches a BCP 47 tag: a 2-3 letter language followed by dash-separated alphanumeric subtags of up to 8 chars. */
 const BCP47_SUBTAG_RE = /^[a-zA-Z]{2,3}(?:-[a-zA-Z0-9]{1,8})*$/u;
+/**
+ * Longest tag accepted. Real tags stay well under it (`zh-Hant-TW-u-ca-chinese-nu-hanidec` is 34);
+ * the cap keeps hostile tags (`en-x-` plus kilobytes of private-use subtags) out of ICU and the
+ * caches, which would otherwise hold every distinct one.
+ */
+const MAX_LOCALE_TAG_LENGTH = 64;
 const canonicalCache = /*#__PURE__*/ createBoundedCache<string>(DEFAULT_CACHE_SIZE);
 
 /**
@@ -69,18 +75,13 @@ const canonicalCache = /*#__PURE__*/ createBoundedCache<string>(DEFAULT_CACHE_SI
  * if the tag is syntactically invalid.
  *
  * @param locale - Raw tag, e.g. `"EN-us"`.
- * @returns The canonical tag (`"en-US"`), or `undefined` for invalid tags, `"*"` and `_` separators.
+ * @returns The canonical tag (`"en-US"`), or `undefined` for invalid tags, `"*"`, `_` separators
+ * and tags longer than 64 characters.
  */
 export function canonicalizeLocale(locale: string): string | undefined {
   const trimmed = locale.trim();
-  if (
-    trimmed.length === 0 ||
-    trimmed === "*" ||
-    trimmed.includes("_") ||
-    !BCP47_SUBTAG_RE.test(trimmed)
-  ) {
-    return undefined;
-  }
+  // The pattern also rejects "", "*" and `_` separators.
+  if (trimmed.length > MAX_LOCALE_TAG_LENGTH || !BCP47_SUBTAG_RE.test(trimmed)) return undefined;
   // "" marks a memoized invalid tag; ICU canonicalization costs 1-6 µs per call.
   const canonical = canonicalCache.get(trimmed, () => {
     try {

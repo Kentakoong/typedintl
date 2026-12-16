@@ -36,6 +36,18 @@ describe("@typedintl/core/server", () => {
       expect(canonicalizeLocale("FR")).toBe("fr");
     });
 
+    it("rejects tags longer than 64 characters before canonicalizing them", () => {
+      // 64 characters: `en-x-` then private-use subtags.
+      const atCap = `en-x-${"abcdefg-".repeat(7)}abc`;
+      expect(atCap).toHaveLength(64);
+      expect(canonicalizeLocale(atCap)).toBe(atCap);
+      // Distinct 10 KB private-use tags each used to be canonicalized and cached.
+      const hostile = `en-x-${"abcdefgh-".repeat(1100)}z`;
+      expect(canonicalizeLocale(hostile)).toBeUndefined();
+      expect(canonicalizeLocale(`${atCap}d`)).toBeUndefined();
+      expect(isValidLocale(hostile)).toBe(false);
+    });
+
     it("validates BCP-47 tags and optional supportedLocales membership", () => {
       expect(isValidLocale("en-US")).toBe(true);
       expect(isValidLocale("en-us")).toBe(true);

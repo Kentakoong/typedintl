@@ -10,6 +10,7 @@ import {
   toDotPath,
 } from "@typedintl/shared";
 import type { RegisteredCatalog, RegisteredLocale, RegisteredSyntax } from "../core/types.js";
+import { invokeTranslate } from "./internal.js";
 import type {
   CreateErrorResolverOptions,
   ErrorResolver,
@@ -18,7 +19,7 @@ import type {
   ResolvedError,
   ResolvedFieldError,
 } from "./types.js";
-import { copyParams, guarded } from "./utils.js";
+import { copyParams, guarded, wireId } from "./utils.js";
 
 /** Splits error codes into segments on `.`, `:`, `/` and `_`. */
 const CODE_SEPARATOR_RE = /[.:/_]/u;
@@ -30,17 +31,6 @@ const KEY_SEPARATOR_RE = /[.:/]/gu;
 const REPORT_MISSING = Symbol.for("typedintl.reportMissing");
 /** `formatKey` result for a message that exists but references a param that was not supplied. */
 const INCOMPLETE = Symbol("incomplete");
-
-/** Calls an untyped translate function and coerces any non-string result to `""`. */
-function invokeTranslate(
-  translate: unknown,
-  key: string,
-  params?: Record<string, unknown>,
-): string {
-  if (!isFn(translate)) return "";
-  const result = translate(key, params);
-  return typeof result === "string" ? result : "";
-}
 
 function isNormalizedError(value: unknown): value is NormalizedError {
   return isObj(value);
@@ -96,9 +86,13 @@ function codeKeys(code: string | undefined, segments: readonly string[]): string
  * Builds catalog keys (without namespace prefix) to try, most specific first.
  *
  * Precedence: `domain.code`, `domainRoot.code`, normalized `code`, `a.b_c` form, `a.b.c` form,
- * `domain.default`, `domainRoot.default`, then `http.<status>`. Empty entries are skipped by the caller.
+ * `domain.default`, `domainRoot.default`, then `http.<status>`. Empty and repeated keys are dropped.
  */
-function candidateKeys({ code, domain, status }: CandidateKeyInput): string[] {
+function candidateKeys(input: CandidateKeyInput): string[] {
+  return [...new Set(allCandidateKeys(input))].filter((key) => key.length > 0);
+}
+
+function allCandidateKeys({ code, domain, status }: CandidateKeyInput): string[] {
   const hasCode = code !== undefined && code.length > 0;
   const hasDomain = domain !== undefined && domain.length > 0;
   const segments = hasCode ? code.split(CODE_SEPARATOR_RE).filter(Boolean) : [];
@@ -167,7 +161,32 @@ function translateIfPresent(
   return text === key ? "" : text;
 }
 
-/** Translates `key`; `undefined` when missing, `INCOMPLETE` when a `{placeholder}` has no param. */
+/** The first `{placeholder}` of `text` that names no supplied param, if any. */
+function missingParam(text: string, params: Record<string, unknown>): string | undefined {
+  for (const match of text.matchAll(PLACEHOLDER_RE)) {
+    const paramName = match[1];
+    if (paramName !== undefined && own(params, paramName) == null) return paramName;
+  }
+  return undefined;
+}
+
+/** Matches the braces a param value could add to a formatted message. */
+const BRACE_RE = /[{}]/gu;
+
+/** `params` with braces removed from string values, so they cannot look like placeholders. */
+function withoutBraces(params: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [name, value] of Object.entries(params)) {
+    out[name] = typeof value === "string" ? value.replaceAll(BRACE_RE, "") : value;
+  }
+  return out;
+}
+
+/**
+ * Translates `key`; `undefined` when missing, `INCOMPLETE` when a `{placeholder}` of the message
+ * itself has no param. A placeholder-looking `{name}` that comes from a param value does not count:
+ * it is checked against a render whose param values have no braces.
+ */
 function formatKey(
   env: ResolverEnv,
   key: string,
@@ -176,14 +195,12 @@ function formatKey(
 ): string | typeof INCOMPLETE | undefined {
   const text = translateIfPresent(env, key, params);
   if (text.length === 0) return undefined;
-  for (const match of text.matchAll(PLACEHOLDER_RE)) {
-    const paramName = match[1];
-    if (paramName !== undefined && own(params, paramName) == null) {
-      env.onIssue?.({ kind: "missing-param", key, param: paramName, code });
-      return INCOMPLETE;
-    }
-  }
-  return text;
+  if (missingParam(text, params) === undefined) return text;
+  const template = translateIfPresent(env, key, withoutBraces(params));
+  const paramName = missingParam(template, params);
+  if (paramName === undefined) return text;
+  env.onIssue?.({ kind: "missing-param", key, param: paramName, code });
+  return INCOMPLETE;
 }
 
 /** Outcome of one candidate: `text` is `undefined` when the key exists but params are missing. */
@@ -215,14 +232,21 @@ function formatCandidate(
  * probed with `has()`, which never reports misses, so without this a missing error translation
  * would be invisible to `onMissing` / `createTestIntl`.
  */
-function reportMissingCandidate(env: ResolverEnv, natural: string, incomplete?: string): void {
+function reportMissingCandidate(
+  env: ResolverEnv,
+  natural: string,
+  probed: readonly string[],
+  incomplete?: string,
+): void {
   const { hasMethod, intl, translate, reportMissing } = env;
   if (incomplete !== undefined) {
     if (isFn(reportMissing)) reportMissing(incomplete, { reason: "missing-params" });
     return;
   }
   // Without `has`, every candidate already went through `t()` (and its `onMissing`).
-  if (!isFn(hasMethod) || hasMethod.call(intl, natural) === true) return;
+  if (!isFn(hasMethod)) return;
+  // A natural key that was a candidate is known to be missing: no need to probe it again.
+  if (!probed.includes(natural) && hasMethod.call(intl, natural) === true) return;
   invokeTranslate(translate, natural);
 }
 
@@ -232,14 +256,14 @@ function resolveCandidates(
   { params, code, domain, status }: ResolveMessageInput,
 ): readonly [string, string] | undefined {
   let incomplete: string | undefined;
-  for (const candidate of candidateKeys({ code, domain, status })) {
-    if (candidate.length === 0) continue;
-    const hit = formatCandidate(env, env.keyPrefix + candidate, params, code);
+  const probed = candidateKeys({ code, domain, status }).map((key) => env.keyPrefix + key);
+  for (const candidate of probed) {
+    const hit = formatCandidate(env, candidate, params, code);
     if (hit?.text !== undefined) return [hit.text, hit.key];
     incomplete ??= hit?.key;
   }
   if (code !== undefined && code.length > 0) {
-    reportMissingCandidate(env, env.keyPrefix + naturalKey(code, domain), incomplete);
+    reportMissingCandidate(env, env.keyPrefix + naturalKey(code, domain), probed, incomplete);
   }
   return undefined;
 }
@@ -355,8 +379,8 @@ function resolveError(env: ResolverEnv, raw: unknown): ResolvedError {
     code: error.code ?? "unknown",
     key,
     status: error.status,
-    requestId: error.requestId,
-    supportId: error.supportId,
+    requestId: wireId(error.requestId),
+    supportId: wireId(error.supportId),
     fields: mapFieldErrors(env, error),
   };
 }
@@ -367,6 +391,11 @@ function resolveError(env: ResolverEnv, raw: unknown): ResolvedError {
  * Adapters are tried in order; the first one that returns a non-empty normalized error wins.
  * The resolver never throws: unknown shapes resolve to `{ code: "unknown", message: "" }` or
  * `<namespace>.unknown` when that key is translated.
+ *
+ * The wire picks the catalog key: any code the response names is looked up under `namespace`
+ * (`errors.` by default), with the response's params. Use it only with APIs you trust. For
+ * untrusted APIs prefer `createErrorClient`, which renders only the codes of an error registry and
+ * decodes their params by type.
  *
  * @param options - Instance, adapters and optional resolution tweaks.
  * @returns An {@link ErrorResolver} with `resolve`, `resolveFields` and `toToastError`.

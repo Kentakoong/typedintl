@@ -8,6 +8,10 @@ export interface MappedIssueCode {
   readonly params: Record<string, unknown>;
 }
 
+/** `table[key]` for an own key only: a wire `origin` of `constructor` must not reach `Object`. */
+const lookup = <TValue>(table: Readonly<Record<string, TValue>>, key: string): TValue | undefined =>
+  Object.hasOwn(table, key) ? table[key] : undefined;
+
 const LENGTH_UNITS: Readonly<Record<string, string>> = {
   string: "characters",
   array: "items",
@@ -63,7 +67,7 @@ function mapBound(
 function mapSize(issue: Record<string, unknown>, bound: "min" | "max"): MappedIssueCode {
   const raw = issue[bound === "min" ? "minimum" : "maximum"];
   const origin = str(issue["origin"]) ?? "";
-  const unit = LENGTH_UNITS[origin];
+  const unit = lookup(LENGTH_UNITS, origin);
   if (unit === undefined) {
     return mapBound(bound, raw, issue["inclusive"] === false, origin === "date");
   }
@@ -146,13 +150,13 @@ const VALIBOT_BOUND_PARAM: Readonly<Record<string, string>> = {
 
 /** Valibot v1 issue types. */
 function mapValibot(issue: Record<string, unknown>, type: string): MappedIssueCode {
-  const lengthCode = VALIBOT_LENGTH[type];
+  const lengthCode = lookup(VALIBOT_LENGTH, type);
   if (lengthCode !== undefined) {
-    const param = VALIBOT_BOUND_PARAM[type] ?? "min";
+    const param = lookup(VALIBOT_BOUND_PARAM, type) ?? "min";
     const requirement = toNumber(issue["requirement"]) ?? 0;
     return mapped(`validation.${lengthCode}`, { [param]: requirement, unit: "characters" });
   }
-  const valueBound = VALIBOT_VALUE[type];
+  const valueBound = lookup(VALIBOT_VALUE, type);
   if (valueBound !== undefined) {
     return mapBound(valueBound[0], issue["requirement"], valueBound[1], false);
   }

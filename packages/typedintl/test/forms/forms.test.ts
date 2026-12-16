@@ -91,7 +91,7 @@ const en = {
     invalid_type: "Expected {expected}",
     not_multiple_of: "Must be a multiple of {divisor}",
     min_length: "Minimum length is {requirement}",
-    string: "Must be a string (got {received})",
+    string: "Must be a string",
     custom: "Custom error",
     invalid: "Invalid value",
   },
@@ -120,7 +120,7 @@ const th = {
     invalid_type: "ต้องเป็น {expected}",
     not_multiple_of: "ต้องหารด้วย {divisor} ลงตัว",
     min_length: "ความยาวขั้นต่ำคือ {requirement}",
-    string: "ต้องเป็นข้อความ (ได้รับ {received})",
+    string: "ต้องเป็นข้อความ",
     custom: "ข้อผิดพลาดแบบกำหนดเอง",
     invalid: "ข้อมูลไม่ถูกต้อง",
   },
@@ -265,7 +265,7 @@ describe("typedintl/forms Standard Schema, Zod v4, zod/mini, and Valibot mappers
     };
     expect(mapValibotIssue(valibotMin)).toEqual({
       code: "validation.min_length",
-      params: { expected: ">=4", received: "2", requirement: 4 },
+      params: { expected: ">=4", requirement: 4 },
       message: "Invalid length",
     });
 
@@ -279,7 +279,7 @@ describe("typedintl/forms Standard Schema, Zod v4, zod/mini, and Valibot mappers
     };
     expect(mapStandardIssue(valibotSchema)).toEqual({
       code: "validation.string",
-      params: { expected: "string", received: "number" },
+      params: { expected: "string" },
       message: "Invalid type",
     });
 
