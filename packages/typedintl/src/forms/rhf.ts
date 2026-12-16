@@ -199,10 +199,10 @@ export function applyRHFError(
  * @example
  * ```ts
  * const response = await fetch("/api/signup", { method: "POST", body });
- * if (!response.ok) applyApiErrorsRHF(form.setError, await response.json(), { t: intl.t });
+ * if (!response.ok) applyRHFApiErrors(form.setError, await response.json(), { t: intl.t });
  * ```
  */
-export function applyApiErrorsRHF(
+export function applyRHFApiErrors(
   setError: RHFSetErrorFn,
   payload: ApiErrorPayload,
   options?: ApplyRHFErrorsOptions,
@@ -213,13 +213,6 @@ export function applyApiErrorsRHF(
     applyRHFError(setError, options?.rootName ?? ROOT_SERVER_ERROR, form, options);
   }
 }
-
-/**
- * Alias of {@link applyApiErrorsRHF}, matching the `apply<Library>ApiErrors` naming.
- *
- * @see applyApiErrorsRHF
- */
-export const applyRHFApiErrors: typeof applyApiErrorsRHF = applyApiErrorsRHF;
 
 /**
  * Format a React Hook Form `FieldError` (or encoded message) using the active translator.

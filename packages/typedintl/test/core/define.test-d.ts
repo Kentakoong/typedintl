@@ -96,11 +96,11 @@ describe("defineI18n (core)", () => {
     const runtime = createICURuntimeSyntax({ compiled: { version: 1, messages: {} } });
     defineI18n({ config, messages: en, syntax: runtime });
     // @ts-expect-error -- the adapter id must match config.syntax
-    defineI18n({ config, messages: en, syntax: i18nextSyntax() });
+    defineI18n({ config, messages: en, syntax: i18nextSyntax });
     const i18next = defineConfig({ locales: ["en"], syntax: "i18next" });
-    // @ts-expect-error -- config.syntax is "i18next": pass syntax: i18nextSyntax()
+    // @ts-expect-error -- config.syntax is "i18next": pass syntax: i18nextSyntax
     defineI18n({ config: i18next, messages: { hi: "Hi {{name}}" } });
-    defineI18n({ config: i18next, messages: { hi: "Hi {{name}}" }, syntax: i18nextSyntax() });
+    defineI18n({ config: i18next, messages: { hi: "Hi {{name}}" }, syntax: i18nextSyntax });
     // @ts-expect-error -- syntax names other than "simple" need their adapter
     defineI18n({ messages: en, syntax: "icu" });
   });

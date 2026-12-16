@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createIntl, createTestIntl } from "../../src/core/index.js";
+import { createIntl } from "../../src/core/index.js";
 import {
   bytes,
   createErrorResolver,
@@ -20,6 +20,7 @@ import {
   trpcZodAdapter,
   type ErrorResolverIssue,
 } from "../../src/errors/index.js";
+import { createTestIntl } from "../../src/testing/index.js";
 
 function createCaptureDateFormatter(): {
   readonly getValue: () => unknown;

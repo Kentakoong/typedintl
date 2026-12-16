@@ -1,8 +1,8 @@
 import { createElement, useState } from "react";
 import { renderToString } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
-import { createProxy } from "../../src/next/index.js";
 import * as ClientNext from "../../src/providers/next/client.js";
+import { createProxy } from "../../src/providers/next/proxy.js";
 import * as ServerNext from "../../src/providers/next/server.js";
 import { defineLocalizedRoutes, getSeoMetadata } from "../../src/seo/index.js";
 import { createLocaleMiddleware, runWithLocale } from "../../src/server/context.js";

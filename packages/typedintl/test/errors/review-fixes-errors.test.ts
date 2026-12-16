@@ -6,7 +6,7 @@ import { createI18nextSyntax, i18nextSyntax } from "../../src/syntax/i18next/ind
 import { icuSyntax } from "../../src/syntax/icu/index.js";
 
 const { createErrorResolver, structuredCodeAdapter } = Errors;
-const { applyApiErrorsRHF, encodeError, formatError } = Forms;
+const { applyRHFApiErrors, encodeError, formatError } = Forms;
 
 describe("wire params keep their types", () => {
   it("does not render string ids as grouped numbers; ICU plurals accept numeric strings", () => {
@@ -59,7 +59,7 @@ describe("i18next with non-BCP 47 locale keys", () => {
         en: { item_one: "{{count}} item", item_other: "{{count}} items" },
         en_US: { item_one: "{{count}} thing", item_other: "{{count}} things" },
       },
-      syntax: i18nextSyntax(),
+      syntax: i18nextSyntax,
       onMissing: (event) => {
         missing.push(event.reason);
       },
@@ -68,19 +68,23 @@ describe("i18next with non-BCP 47 locale keys", () => {
     expect(() => intl.t("item", { count: 2 })).not.toThrow();
     expect(intl.t("item", { count: 2 })).toBe("2 items");
     expect(missing).toContain("format-error");
-    expect(createI18nextSyntax).toBe(i18nextSyntax);
+    // `i18nextSyntax` is the shared adapter; `createI18nextSyntax` makes one with its own cache.
+    const own = createI18nextSyntax({ cacheSize: 0 });
+    expect(own).not.toBe(i18nextSyntax);
+    expect(own.id).toBe("i18next");
+    expect(own.format("{{n, number}}", { n: 1234.5 }, "en")).toBe("1,234.5");
   });
 });
 
-describe("forms namespace and aliases", () => {
+describe("forms namespace", () => {
   const intl = createIntl({
     defaultLocale: "en",
     locales: { en: { errors: { auth: { taken: "Already taken" } }, plain: { code: "Plain" } } },
   });
 
-  it("applyApiErrorsRHF / formatError try errors.<code> then <code>", () => {
+  it("applyRHFApiErrors / formatError try errors.<code> then <code>", () => {
     const calls: unknown[][] = [];
-    applyApiErrorsRHF(
+    applyRHFApiErrors(
       (...args: unknown[]) => {
         calls.push(args);
       },
@@ -94,10 +98,10 @@ describe("forms namespace and aliases", () => {
     expect(formatError({ code: "auth.taken" }, intl.t, { namespace: "" })).toBe("auth.taken");
   });
 
-  it("exports consistent aliases and path helpers from forms and errors", () => {
-    expect(Forms.typedIntlError).toBe(Forms.tiError);
-    expect(Forms.applyRHFApiErrors).toBe(Forms.applyApiErrorsRHF);
-    expect(Forms.applyTanStackApiErrors).toBe(Forms.applyApiErrors);
+  it("exports one name per function, and path helpers from forms and errors", () => {
+    expect(Object.keys(Forms)).not.toContain("typedIntlError");
+    expect(Object.keys(Forms)).not.toContain("applyApiErrorsRHF");
+    expect(Object.keys(Forms)).not.toContain("applyApiErrors");
     for (const mod of [Forms, Errors]) {
       expect(mod.formatPath(["a", 0, "b"], "bracket")).toBe("a[0].b");
       expect(mod.toDotPath(["a", 0])).toBe("a.0");

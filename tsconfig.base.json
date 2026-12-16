@@ -17,6 +17,7 @@
       "@typedintl/shared": ["./packages/shared/src/index.ts"],
       "@typedintl/core": ["./packages/typedintl/src/core/index.ts"],
       "@typedintl/core/providers/next": ["./packages/typedintl/src/providers/next/client.ts"],
+      "@typedintl/core/providers/next/proxy": ["./packages/typedintl/src/providers/next/proxy.ts"],
       "@typedintl/core/*": ["./packages/typedintl/src/*/index.ts"]
     }
   }

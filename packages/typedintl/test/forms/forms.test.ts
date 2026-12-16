@@ -5,8 +5,8 @@ import * as z from "zod/v4";
 import { createIntl, msg } from "../../src/core/index.js";
 import { createErrorResolver, structuredCodeAdapter } from "../../src/errors/index.js";
 import {
-  applyApiErrors,
-  applyApiErrorsRHF,
+  applyTanStackApiErrors,
+  applyRHFApiErrors,
   applyRHFError,
   createFormErrorFormatter,
   createZodMiniErrorMap,
@@ -358,7 +358,7 @@ describe("typedintl/forms TanStack Form & live EN -> TH retranslation", () => {
       ],
     };
 
-    const map = applyApiErrors(form, payload, {
+    const map = applyTanStackApiErrors(form, payload, {
       channel: "onSubmit",
       fieldMap: {
         "user.email_address": "email",
@@ -475,7 +475,7 @@ describe("typedintl/forms React Hook Form & Conform helpers", () => {
     expect(formatFieldError(calls[0]?.[1], intl.t)).toBe("This field is required");
 
     calls.length = 0;
-    applyApiErrorsRHF(setError, {
+    applyRHFApiErrors(setError, {
       code: "validation.invalid",
       fields: [
         { path: "items[0].email", code: "auth.email_taken", params: { email: "z@y.com" } },
@@ -560,7 +560,7 @@ describe("typedintl/forms review fixes", () => {
       expect(parentAndChildMessages(r.errors)).toEqual([true, true]);
     }
     const calls: unknown[][] = [];
-    applyApiErrorsRHF(
+    applyRHFApiErrors(
       (...args: unknown[]) => {
         calls.push(args);
       },

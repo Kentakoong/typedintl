@@ -61,7 +61,7 @@ describe("i18next plural groups in LocaleShape", () => {
       config: { locales: ["en", "th", "ru"], syntax: "i18next" },
       messages: en,
       load: { th, ru },
-      syntax: i18nextSyntax(),
+      syntax: i18nextSyntax,
     });
     expectTypeOf(i18n.locales).toEqualTypeOf<readonly ("en" | "th" | "ru")[]>();
   });

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createErrorClient, createProblems } from "../../src/errors/index.js";
-import { applyApiErrorsRHF } from "../../src/forms/index.js";
+import { applyRHFApiErrors } from "../../src/forms/index.js";
 import { apiErrors, createErrorsIntl } from "../fixtures/error-contract.js";
 
 function setup() {
@@ -64,7 +64,7 @@ describe("ERR-10: toFormErrors({ fields })", () => {
   it("the payload still applies to React Hook Form", () => {
     const { errors, problem } = setup();
     const names: string[] = [];
-    applyApiErrorsRHF(
+    applyRHFApiErrors(
       (name: string) => {
         names.push(name);
       },

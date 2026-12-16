@@ -2,7 +2,7 @@ import { useForm, type Resolver } from "react-hook-form";
 import { describe, expectTypeOf, it } from "vitest";
 import * as z from "zod/v4";
 import { createIntl } from "../../src/core/index.js";
-import { applyApiErrorsRHF, formatFieldError, typedResolver } from "../../src/forms/index.js";
+import { applyRHFApiErrors, formatFieldError, typedResolver } from "../../src/forms/index.js";
 
 const intl = createIntl({ defaultLocale: "en", locales: { en: { errors: { taken: "Taken" } } } });
 const schema = z.object({ email: z.string(), age: z.number() });
@@ -20,9 +20,9 @@ describe("typedintl/forms against the real react-hook-form types", () => {
     });
   });
 
-  it("applyApiErrorsRHF accepts form.setError and formatFieldError accepts root errors", () => {
+  it("applyRHFApiErrors accepts form.setError and formatFieldError accepts root errors", () => {
     const form = runHook(() => useForm<Values>({ resolver: typedResolver(schema) }));
-    applyApiErrorsRHF(form.setError, { fields: [{ path: "email", code: "taken" }] }, { t: intl.t });
+    applyRHFApiErrors(form.setError, { fields: [{ path: "email", code: "taken" }] }, { t: intl.t });
     expectTypeOf(
       formatFieldError(form.formState.errors.root?.["serverError"], intl.t),
     ).toEqualTypeOf<string>();
