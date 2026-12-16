@@ -119,7 +119,7 @@ describe("seeded parser fuzzing", () => {
 
   it("i18nextSyntax: t() always returns and never touches prototypes", () => {
     const before = prototypeNames();
-    expect(fuzzThroughT(i18nextSyntax(), 202, 1500)).toBe(1500);
+    expect(fuzzThroughT(i18nextSyntax, 202, 1500)).toBe(1500);
     expectPrototypesUntouched(before);
   });
 

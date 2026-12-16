@@ -20,6 +20,7 @@ export const errors = [
   icu("icu.count", { n: "2" }),
   t.scope("home")("titel"),
   t(msg("home.titel")),
+  icu("icu.two"),
 ];
 `;
 
@@ -28,16 +29,17 @@ const lastOverload =
 
 describe("type error messages", () => {
   it("name the key union, the missing param or the wrong one", { timeout: 60_000 }, () => {
-    // The string-key overload is declared first (cost) and again last, and the descriptor overload
-    // again just before it: TypeScript reports the last overload that takes the call's arguments,
-    // so each message reads as it did with one string-key overload declared last.
+    // The string-key overload is declared first (cost) and again last, and a one-argument overload
+    // that never matches just before it: TypeScript reports the last overload that takes the call's
+    // number of arguments, so a key called without its params names them, and every other error
+    // reads as it does with one string-key overload declared last.
     const errors = tscErrors({ "usage.ts": usage }, "usage.ts");
-    expect(errors).toHaveLength(8);
+    expect(errors).toHaveLength(9);
     expect(errors[0]).toBe(
       `${lastOverload}Argument of type '"home.titel"' is not assignable to parameter of type '"home.greeting" | "home.title" | "icu.count" | "icu.two"'.`,
     );
     expect(errors[1]).toBe(
-      `${lastOverload}Argument of type 'string' is not assignable to parameter of type 'MessageDescriptor<never, undefined> & { readonly params?: undefined; }'.\nType 'string' is not assignable to type 'MessageDescriptor<never, undefined>'.`,
+      `${lastOverload}Argument of type '"home.greeting"' is not assignable to parameter of type '"home.greeting" & { readonly "typedintl: this message needs params": { readonly name: string | number; }; }'.\nType 'string' is not assignable to type '{ readonly "typedintl: this message needs params": { readonly name: string | number; }; }'.`,
     );
     expect(errors[2]).toBe(
       `${lastOverload}Object literal may only specify known properties, but 'nam' does not exist in type 'Exact<{ readonly name: string | number; }, { readonly name: string | number; }>'. Did you mean to write 'name'?`,
@@ -55,5 +57,9 @@ describe("type error messages", () => {
     expect(errors[7]).toBe(
       `${lastOverload}Argument of type 'MessageDescriptor<"home.titel", undefined>' is not assignable to parameter of type '"home.greeting" | "home.title" | "icu.count" | "icu.two"'.`,
     );
+    expect(errors[8]).toContain(
+      `'"icu.two" & { readonly "typedintl: this message needs params": { readonly first: `,
+    );
+    expect(errors[8]).toContain("readonly last: ");
   });
 });

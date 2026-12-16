@@ -104,10 +104,10 @@ export const toServerValidateResult = (
  * @example
  * ```ts
  * const response = await fetch("/api/signup", { method: "POST", body });
- * if (!response.ok) applyApiErrors(form, await response.json(), { fieldMap: { user_email: "email" } });
+ * if (!response.ok) applyTanStackApiErrors(form, await response.json(), { fieldMap: { user_email: "email" } });
  * ```
  */
-export function applyApiErrors(
+export function applyTanStackApiErrors(
   form: TanStackFormLike,
   payload: ApiErrorPayload,
   options?: ApplyApiErrorsOptions,
@@ -116,10 +116,3 @@ export function applyApiErrors(
   form.setErrorMap({ [options?.channel ?? "onServer"]: errorMap });
   return errorMap;
 }
-
-/**
- * Alias of {@link applyApiErrors}, matching the `apply<Library>ApiErrors` naming.
- *
- * @see applyApiErrors
- */
-export const applyTanStackApiErrors: typeof applyApiErrors = applyApiErrors;

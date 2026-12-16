@@ -4,13 +4,13 @@ import {
   TYPEDINTL_VERSION,
   composeCatalogs,
   createIntl,
-  createTestIntl,
   msg,
   simpleSyntax,
   variableList,
   type LocaleShape,
   type SyntaxAdapter,
 } from "../../src/core/index.js";
+import { createTestIntl } from "../../src/testing/index.js";
 
 function deferred() {
   let resolve!: (v: Record<string, unknown>) => void;
@@ -393,6 +393,31 @@ describe("typedintl core", () => {
     });
     expect(invokeFn(intl.t, "items", { count: 1 })).toBe("1 item");
     expect(invokeFn(intl.t, "items", { count: 5 })).toBe("5 items");
+  });
+
+  it("has() never calls onMissing, even when resolveKey throws", () => {
+    const events: string[] = [];
+    const throwing: SyntaxAdapter<"throwing"> = {
+      id: "throwing",
+      resolveKey: () => {
+        throw new RangeError("bad locale");
+      },
+      format: (t, p) => simpleSyntax.format(t, p, "en"),
+    };
+    const intl = createIntl({
+      defaultLocale: "en",
+      locales: { en: { items: "Items" } },
+      syntax: throwing,
+      onMissing: (event) => {
+        events.push(event.reason ?? "missing");
+      },
+    });
+    expect(intl.has("items")).toBe(false);
+    expect(intl.t.has("items")).toBe(false);
+    expect(events).toEqual([]);
+    // A translation still reports the throw.
+    expect(invokeFn(intl.t, "items")).toBe("items");
+    expect(events).toContain("format-error");
   });
 
   it("provides isolated instances and createTestIntl helper", () => {

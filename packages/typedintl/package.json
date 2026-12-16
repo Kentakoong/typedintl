@@ -104,6 +104,11 @@
         "default": "./dist/providers/next/client.js"
       }
     },
+    "./providers/next/proxy": {
+      "types": "./dist/providers/next/proxy.d.ts",
+      "import": "./dist/providers/next/proxy.js",
+      "default": "./dist/providers/next/proxy.js"
+    },
     "./split": {
       "types": "./dist/split/index.d.ts",
       "import": "./dist/split/index.js",
@@ -118,11 +123,6 @@
       "types": "./dist/providers/tanstack-start/index.d.ts",
       "import": "./dist/providers/tanstack-start/index.js",
       "default": "./dist/providers/tanstack-start/index.js"
-    },
-    "./next": {
-      "types": "./dist/next/index.d.ts",
-      "import": "./dist/next/index.js",
-      "default": "./dist/next/index.js"
     },
     "./errors": {
       "types": "./dist/errors/index.d.ts",

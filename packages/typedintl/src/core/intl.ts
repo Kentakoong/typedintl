@@ -149,7 +149,13 @@ function resolveMissing(behavior: MissingBehavior, event: MissingTranslationEven
 
 /** Lookup and formatting primitives bound to one intl instance's state. */
 interface Engine {
+  /**
+   * The value at `key` in `locale` that passes `expect`. A `resolveKey` that throws skips the
+   * locale and reports a `format-error` miss.
+   */
   readonly findIn: (locale: string, key: string, params: Params, expect: Expect) => unknown;
+  /** Whether `locale` has a string at `key`, as `findIn` finds it, reporting nothing (`has()`). */
+  readonly hasIn: (locale: string, key: string, params: Params) => boolean;
   readonly find: (
     key: string,
     params: Params,
@@ -190,7 +196,8 @@ const createEngine = (deps: EngineDeps): Engine => {
   /** Neither `onMissing` nor a `missing` function can see the event: skip building it. */
   const silent = onMissing === undefined && typeof missing !== "function";
 
-  const findIn: Engine["findIn"] = (locale, key, params, expect) => {
+  /** The value at `key` in `locale`; a throwing `resolveKey` skips the locale (reported if `report`). */
+  const valueIn = (locale: string, key: string, params: Params, report: boolean): unknown => {
     const catalog = catalogs.get(locale);
     if (!catalog) return undefined;
     let resolvedKey = key;
@@ -201,12 +208,20 @@ const createEngine = (deps: EngineDeps): Engine => {
       }
     } catch (error) {
       // e.g. `Intl.PluralRules` rejecting a non-BCP 47 locale key: skip this locale, never throw.
-      reportMissing(key, { reason: "format-error", error });
+      if (report) reportMissing(key, { reason: "format-error", error });
       return undefined;
     }
-    const value = getVal(catalog, resolvedKey);
+    return getVal(catalog, resolvedKey);
+  };
+
+  const findIn: Engine["findIn"] = (locale, key, params, expect) => {
+    const value = valueIn(locale, key, params, true);
     return expect(value) ? value : undefined;
   };
+
+  // `has()` never calls `onMissing`, not even when the syntax's `resolveKey` throws.
+  const hasIn: Engine["hasIn"] = (locale, key, params) =>
+    isStr(valueIn(locale, key, params, false));
 
   const missingValue = (key: string): string => {
     if (silent) return missing === "empty" ? "" : key;
@@ -256,7 +271,7 @@ const createEngine = (deps: EngineDeps): Engine => {
     return missingValue(key);
   };
 
-  return { findIn, find, formatMessage, tryFormat, missingValue, reportMissing };
+  return { findIn, hasIn, find, formatMessage, tryFormat, missingValue, reportMissing };
 };
 
 /** `t.list()`: every string entry of an array message, formatted. */
@@ -586,10 +601,10 @@ function createView<TLocale extends string>(
     typeof zone === "string" && zone.length > 0 ? deps.viewOf(pinned, zone) : instance;
   const has = (key: string, target: string = getLocale()): boolean => {
     for (const candidate of chainFor(target)) {
-      if (engine.findIn(candidate, key, undefined, isStr) !== undefined) return true;
+      if (engine.hasIn(candidate, key, undefined)) return true;
       if (probeKeys) {
         for (const probe of COUNT_PROBES) {
-          if (engine.findIn(candidate, key, probe, isStr) !== undefined) return true;
+          if (engine.hasIn(candidate, key, probe)) return true;
         }
       }
     }
@@ -749,76 +764,4 @@ export function createIntlWith<
   });
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Narrow the erased view to the default locale catalog and syntax types
   return viewOf(undefined, timeZone) as Instance;
-}
-
-/** Options for `createTestIntl`; every field is optional. */
-export interface TestIntlOptions<
-  TLocales extends Record<string, object | undefined> = Record<string, object | undefined>,
-  TDefaultLocale extends keyof TLocales & string = keyof TLocales & string,
-  TSyntax extends SyntaxAdapter = SyntaxAdapter<"simple">,
-> {
-  /**
-   * Initial locale.
-   *
-   * @default The first key of `locales`, else `"en"`
-   */
-  readonly defaultLocale?: TDefaultLocale | undefined;
-  /** See `CreateIntlOptions.fallbackLocale`. */
-  readonly fallbackLocale?: (keyof TLocales & string) | undefined;
-  /**
-   * Catalogs.
-   *
-   * @default { en: {} }
-   */
-  readonly locales?: TLocales | undefined;
-  /** See `CreateIntlOptions.syntax`. */
-  readonly syntax?: TSyntax | undefined;
-  /** See `CreateIntlOptions.load`. */
-  readonly load?: CreateIntlOptions<TLocales, TDefaultLocale, TSyntax>["load"];
-  /** Called in addition to recording the event in `missing`. */
-  readonly onMissing?: ((event: MissingTranslationEvent) => void) | undefined;
-  /** See `CreateIntlOptions.missing`. */
-  readonly missing?: MissingBehavior | undefined;
-}
-
-/**
- * Create an instance for tests that records every missing-translation event.
- *
- * @param options - Same as `createIntl`, all optional.
- * @returns An `IntlInstance` plus a `missing` array of recorded events.
- * @example
- * ```ts
- * const intl = createTestIntl({ locales: { en: { hi: "Hi {name}" } } });
- * intl.t("hi", { name: "Ada" });
- * expect(intl.missing).toEqual([]);
- * ```
- */
-export function createTestIntl<
-  TLocales extends Record<string, object | undefined> = { readonly en: Record<string, never> },
-  TDefaultLocale extends keyof TLocales & string = keyof TLocales & string,
-  TSyntax extends SyntaxAdapter = SyntaxAdapter<"simple">,
->(
-  options: TestIntlOptions<TLocales, TDefaultLocale, TSyntax> = {},
-): IntlInstance<NonNullable<TLocales[TDefaultLocale]>, keyof TLocales & string, TSyntax["id"]> & {
-  readonly missing: MissingTranslationEvent[];
-} {
-  const missing: MissingTranslationEvent[] = [];
-  const defaultLocales: Record<string, object | undefined> = options.locales ?? { en: {} };
-  const firstLocale = options.defaultLocale ?? Object.keys(defaultLocales)[0] ?? "en";
-  const instance = createIntl({
-    ...options,
-    defaultLocale: firstLocale,
-    locales: defaultLocales,
-    onMissing: (e) => {
-      missing.push(e);
-      options.onMissing?.(e);
-    },
-  });
-  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Bind generic TLocales/TDefaultLocale test contract onto created instance
-  const typedInstance = instance as unknown as IntlInstance<
-    NonNullable<TLocales[TDefaultLocale]>,
-    keyof TLocales & string,
-    TSyntax["id"]
-  >;
-  return Object.assign(typedInstance, { missing });
 }

@@ -24,7 +24,7 @@ export type {
 } from "./define-types.js";
 export { catalogFromGlob, glob, type CatalogPattern, type GlobOptions } from "./glob.js";
 export { composeCatalogs, msg, variableList } from "./helpers.js";
-export { createIntl, createTestIntl, type TestIntlOptions } from "./intl.js";
+export { createIntl } from "./intl.js";
 export { messagesOf } from "./messages.js";
 export { simpleSyntax } from "./syntax.js";
 export { trustedCatalog } from "./trust.js";
@@ -38,6 +38,7 @@ export type {
   FormatContext,
   InferSyntaxParams,
   IntlInstance,
+  IntlOf,
   KeyParams,
   KeyPaths,
   LeafPaths,

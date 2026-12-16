@@ -131,7 +131,7 @@ describe("lookups that allocate nothing per call", () => {
         defaultLocale: "en",
         // No placeholders: this measures the lookup, not the formatting.
         locales: { en: { plain: "Plain", item_one: "One item", item_other: "Many items" } },
-        syntax: i18nextSyntax(),
+        syntax: i18nextSyntax,
       });
       const plain = bytesPerCall(() => intl.t("plain"));
       const has = bytesPerCall(() => intl.has("item"));

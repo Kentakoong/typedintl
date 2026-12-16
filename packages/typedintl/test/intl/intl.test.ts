@@ -299,4 +299,36 @@ describe("createIntlFormatters", () => {
     const noop = createBoundedCache<object>(0);
     expect(getNumberFormat("en-US", opts, noop)).not.toBe(getNumberFormat("en-US", opts, noop));
   });
+
+  it("cache.clear() drops the identity tier too", () => {
+    const cache = createBoundedCache<object>(8);
+    const opts: Intl.NumberFormatOptions = { style: "percent" };
+    const first = getNumberFormat("en-US", opts, cache);
+    expect(getNumberFormat("en-US", opts, cache)).toBe(first);
+    expect(identityTierSize(cache, Intl.NumberFormat, opts)).toBe(1);
+    cache.clear();
+    expect(identityTierSize(cache, Intl.NumberFormat, opts)).toBe(0);
+    expect(getNumberFormat("en-US", opts, cache)).not.toBe(first);
+  });
+
+  it("serves a mutated options object a fresh formatter in development, warning once", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const cache = createBoundedCache<object>(8);
+      const opts: { maximumFractionDigits: number } = { maximumFractionDigits: 0 };
+      expect(getNumberFormat("en-US", opts, cache).format(1.25)).toBe("1");
+      expect(getNumberFormat("en-US", opts, cache).format(1.25)).toBe("1");
+      opts.maximumFractionDigits = 2;
+      expect(getNumberFormat("en-US", opts, cache).format(1.25)).toBe("1.25");
+      opts.maximumFractionDigits = 1;
+      expect(getNumberFormat("en-US", opts, cache).format(1.25)).toBe("1.3");
+      expect(getNumberFormat("en-US", opts, cache).format(1.25)).toBe("1.3");
+      const mutations = warn.mock.calls.filter(([message]) =>
+        String(message).includes("options object was changed"),
+      );
+      expect(mutations.length).toBeLessThanOrEqual(1);
+    } finally {
+      warn.mockRestore();
+    }
+  });
 });

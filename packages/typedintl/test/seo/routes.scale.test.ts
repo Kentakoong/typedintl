@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createProxy } from "../../src/next/index.js";
+import { createProxy } from "../../src/providers/next/proxy.js";
 import { defineLocalizedRoutes, getSeoMetadata, type PathnameEntry } from "../../src/seo/index.js";
 import { growthBelow, midpoint } from "../helpers/complexity.js";
 

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { defineI18n } from "../../src/core/index.js";
-import { createProxy } from "../../src/next/index.js";
+import { createProxy } from "../../src/providers/next/proxy.js";
 import {
   LOCALE_HEADER,
   localeFunctionMiddleware,

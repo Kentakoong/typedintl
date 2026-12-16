@@ -187,7 +187,7 @@ export interface DefineI18nOptions<
   /**
    * Message syntax adapter. Only `"simple"` is built in, so the ICU parser is never bundled
    * unless you opt in: `icuSyntax` from `"@typedintl/core/syntax/icu"`, `createICURuntimeSyntax(...)`
-   * from `"@typedintl/core/syntax/icu/runtime"` or `i18nextSyntax()` from `"@typedintl/core/syntax/i18next"`.
+   * from `"@typedintl/core/syntax/icu/runtime"` or `i18nextSyntax` from `"@typedintl/core/syntax/i18next"`.
    * Required when `config.syntax` is `"icu"` or `"i18next"`, and its id must match. `defineI18n`
    * from `"@typedintl/core/syntax/icu"` defaults to `icuSyntax` instead and does not bundle the
    * simple syntax.
@@ -264,7 +264,7 @@ export type ResolvedSyntax<TConfig, TSyntax> = [TSyntax] extends [never]
 
 type SyntaxHint<TName> = TName extends "icu"
   ? 'pass syntax: icuSyntax from "@typedintl/core/syntax/icu" (or createICURuntimeSyntax from "@typedintl/core/syntax/icu/runtime")'
-  : 'pass syntax: i18nextSyntax() from "@typedintl/core/syntax/i18next"';
+  : 'pass syntax: i18nextSyntax from "@typedintl/core/syntax/i18next"';
 
 /**
  * `unknown` when the `syntax` option fits `config.syntax`; otherwise a required

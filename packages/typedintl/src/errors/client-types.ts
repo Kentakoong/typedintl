@@ -333,7 +333,7 @@ export interface ErrorClient<TRegistry extends ErrorRegistry> {
    */
   present(problem: Problem<TRegistry>): Presentation<TRegistry>;
   /**
-   * Form payload for `applyApiErrorsRHF` / `applyTanStackApiErrors` / `formatConformErrors`.
+   * Form payload for `applyRHFApiErrors` / `applyTanStackApiErrors` / `formatConformErrors`.
    * Codes and JSON params stay untranslated, so messages re-translate on locale change when the
    * form helpers use {@link ErrorClient.t}.
    *

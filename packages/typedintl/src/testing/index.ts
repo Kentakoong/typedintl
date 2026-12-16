@@ -1,7 +1,8 @@
 /**
  * `@typedintl/core/testing`: a translator stand-in for component tests. It echoes keys (or returns
  * fixture messages) instead of loading catalogs, so a test asserts which message a component asks
- * for without depending on its wording.
+ * for without depending on its wording. `createTestIntl` is a real instance that records every
+ * missing-translation event.
  *
  * @module
  */
@@ -9,6 +10,8 @@ import { isFn, isObj, own, str } from "@typedintl/shared";
 import { keyOf } from "../core/helpers.js";
 import { simpleSyntax } from "../core/syntax.js";
 import type { LookupPath, ScopePaths, SyntaxAdapter, TranslationFn } from "../core/types.js";
+
+export { createTestIntl, type TestIntlOptions } from "./intl.js";
 
 /** Options for {@link createTranslationMock}. */
 export interface TranslationMockOptions {
@@ -301,7 +304,7 @@ export interface TranslationsHookMockOptions<
    * whose `t` answers each namespace through `t.scope(namespace)`. For a test that asserts the copy
    * a reader sees; `messages` and `values` are then unused.
    */
-  readonly intl?: { readonly t: TranslationFn<TCatalog, TSyntaxId, unknown> } | undefined;
+  readonly intl?: { readonly t: TranslationFn<TCatalog, TSyntaxId> } | undefined;
 }
 
 /** The real translator of `namespace` (`t.scope(namespace)`), or `t` itself for none. */

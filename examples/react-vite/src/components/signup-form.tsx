@@ -1,6 +1,6 @@
 import { apiErrors } from "@typedintl-examples/api-contract";
 import {
-  applyApiErrorsRHF,
+  applyRHFApiErrors,
   createZodV4ErrorMap,
   formatFieldError,
   typedResolver,
@@ -33,7 +33,7 @@ export function SignUpForm() {
     }
     // Decode the problem, then hand codes and params to the form: they stay untranslated.
     const problem = await errors.parse(response);
-    applyApiErrorsRHF(
+    applyRHFApiErrors(
       form.setError,
       errors.toFormErrors(problem, { fields: ["email", "password"] }),
     );

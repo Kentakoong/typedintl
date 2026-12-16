@@ -84,7 +84,19 @@ declare module "@typedintl/core" {
 const I18NEXT_RE = /\{\{([^{}]+)\}\}/gu;
 /** `name(options)` of a placeholder format: `currency(EUR)`, `number(minimumFractionDigits: 2)`. */
 const FORMAT_RE = /^(\w+)\s*(?:\((.*)\))?$/su;
+/** Default of {@link I18nextSyntaxOptions.cacheSize}. */
 const MAX_FORMATTERS = 256;
+
+/** Options of {@link createI18nextSyntax}. */
+export interface I18nextSyntaxOptions {
+  /**
+   * Maximum number of `Intl` formatters (one per locale, time zone and placeholder format) kept by
+   * this adapter; past it the cache is emptied and refilled on use. `0` keeps none.
+   *
+   * @default 256
+   */
+  readonly cacheSize?: number | undefined;
+}
 
 type Formatter = Intl.NumberFormat | Intl.DateTimeFormat;
 
@@ -148,7 +160,11 @@ function toTime(value: unknown): number | undefined {
  * Not supported: context keys (`friend_male` with `context`), nesting (`$t(key)`),
  * `formatParams` options, the unescaped `{{- var}}` prefix and custom interpolation prefixes.
  *
- * @returns A `SyntaxAdapter<"i18next">`.
+ * Most apps use the shared {@link i18nextSyntax}; create one for its own formatter cache or a
+ * different `cacheSize`.
+ *
+ * @param options - Formatter cache size.
+ * @returns A `SyntaxAdapter<"i18next">`; each instance owns its formatter cache.
  * @throws Never; `format` leaves unknown placeholders verbatim. Invalid format options (an
  * unknown currency code) throw from `format`, which `createIntl` reports as a format error.
  * @example
@@ -156,12 +172,13 @@ function toTime(value: unknown): number | undefined {
  * const intl = createIntl({
  *   defaultLocale: "en",
  *   locales: { en: { item_one: "{{count}} item", item_other: "{{count}} items" } },
- *   syntax: i18nextSyntax(),
+ *   syntax: createI18nextSyntax({ cacheSize: 64 }),
  * });
  * intl.t("item", { count: 2 }); // "2 items"
  * ```
  */
-export function i18nextSyntax(): SyntaxAdapter<"i18next"> {
+export function createI18nextSyntax(options?: I18nextSyntaxOptions): SyntaxAdapter<"i18next"> {
+  const cacheSize = options?.cacheSize ?? MAX_FORMATTERS;
   const formatters = new Map<string, Formatter | undefined>();
   const formatValue = (
     value: unknown,
@@ -173,8 +190,8 @@ export function i18nextSyntax(): SyntaxAdapter<"i18next"> {
     let formatter = formatters.get(id);
     if (formatter === undefined && !formatters.has(id)) {
       formatter = createFormatter(format, locale, context?.timeZone);
-      if (formatters.size >= MAX_FORMATTERS) formatters.clear();
-      formatters.set(id, formatter);
+      if (formatters.size >= cacheSize) formatters.clear();
+      if (cacheSize > 0) formatters.set(id, formatter);
     }
     if (formatter instanceof Intl.DateTimeFormat) {
       const time = toTime(value);
@@ -215,8 +232,11 @@ export function i18nextSyntax(): SyntaxAdapter<"i18next"> {
 }
 
 /**
- * Alias of {@link i18nextSyntax}, matching the `create<Name>Syntax` naming of `createICUSyntax`.
+ * Default i18next syntax adapter (a shared `createI18nextSyntax()` instance).
  *
- * @see i18nextSyntax
+ * @example
+ * ```ts
+ * createIntl({ defaultLocale: "en", locales: { en }, syntax: i18nextSyntax });
+ * ```
  */
-export const createI18nextSyntax: typeof i18nextSyntax = i18nextSyntax;
+export const i18nextSyntax: SyntaxAdapter<"i18next"> = /*#__PURE__*/ createI18nextSyntax();
