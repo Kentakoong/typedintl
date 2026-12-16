@@ -1,3 +1,4 @@
+import { realpath } from "node:fs/promises";
 import path from "node:path";
 import { isObj } from "@typedintl/shared";
 import {
@@ -128,6 +129,9 @@ const configPaths = (dir: string): string[] =>
  * hold a `package.json` and one of the config files `loadCliConfig` looks for. The root itself is
  * not a package here, even with a config.
  *
+ * Packages outside the workspace root (`packages: ["../outside/*"]`, or a symlink to elsewhere)
+ * are left out, unless the provider allows paths outside the root (`--allow-outside-root`).
+ *
  * @param sources - Provider rooted at the workspace root.
  * @returns Package directories relative to the root, sorted.
  */
@@ -142,11 +146,33 @@ export async function findWorkspacePackages(sources: SourceProvider): Promise<st
     include.map((glob) => `${glob}/package.json`),
     ["**/node_modules/**", ...exclude.flatMap((glob) => [`${glob}/package.json`, `${glob}/**`])],
   );
-  const dirs = [...new Set(manifests.map((file) => path.posix.dirname(file)))].filter(
-    (dir) => dir !== ".",
+  const dirs = await insideRoot(
+    sources,
+    [...new Set(manifests.map((file) => path.posix.dirname(file)))].filter((dir) => dir !== "."),
   );
   const configs = new Set(await sources.listFiles(dirs.flatMap((dir) => configPaths(dir))));
   return dirs.filter((dir) => configPaths(dir).some((file) => configs.has(file))).toSorted();
+}
+
+const isInsideDir = (parent: string, child: string): boolean => {
+  const relative = path.relative(parent, child);
+  return !(relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative));
+};
+
+/** The package directories whose real path is inside the workspace root's real path. */
+async function insideRoot(sources: SourceProvider, dirs: readonly string[]): Promise<string[]> {
+  const { root } = sources;
+  if (sources.allowOutsideRoot === true) return [...dirs];
+  const lexical = dirs.filter((dir) => dir !== ".." && !dir.startsWith("../"));
+  if (root === undefined) return lexical;
+  const realRoot = await realpath(root).catch(() => path.resolve(root));
+  const inside = await Promise.all(
+    lexical.map(async (dir) => {
+      const real = await realpath(path.join(root, dir)).catch(() => undefined);
+      return real !== undefined && isInsideDir(realRoot, real);
+    }),
+  );
+  return lexical.filter((_, index) => inside[index]);
 }
 
 /** In-memory sources seen from `dir`: paths relative to it, nothing outside it. */
