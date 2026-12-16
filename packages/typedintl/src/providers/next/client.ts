@@ -96,15 +96,16 @@ const useDefaultRouter = (): NextRouterLike | undefined => {
 /** Locale of the nearest `<IntlProvider>`, or `fallback()` when there is none. */
 const useActiveLocale = <TLocale extends string>(
   fallback: () => TLocale,
-): { readonly locale: TLocale; readonly setLocale?: (locale: TLocale) => Promise<void> } => {
+): {
+  readonly locale: TLocale;
+  /** The provider's instance: what `setLocale` switches (stable while the provider keeps it). */
+  readonly intl?: { setLocale(locale: string): Promise<void> } | undefined;
+} => {
   const context = useContext(IntlContext);
   const intl = context?.intl;
   const getLocale = intl?.getLocale ?? fallback;
   const locale = useSyncExternalStore(intl?.subscribe ?? noopSubscribe, getLocale, getLocale);
-  const typedLocale = retypeAtBoundary<TLocale>(locale);
-  return context
-    ? { locale: typedLocale, setLocale: (next: TLocale) => context.intl.setLocale(next) }
-    : { locale: typedLocale };
+  return { locale: retypeAtBoundary<TLocale>(locale), intl };
 };
 
 /**
@@ -217,9 +218,13 @@ export function createLocalizedNavigation<
 
   const useNavPathname = (): string => routes.withoutLocale(useAdapterPathname());
 
-  const useNavRouter = (): LocalizedRouter<TLocale> => {
-    const { locale: activeLocale, setLocale } = useActiveLocale(getFallbackLocale);
-    const baseRouter = useAdapterRouter();
+  /** The router for the active locale; the same object while its inputs stay the same. */
+  const createNavRouter = (
+    baseRouter: NextRouterLike | undefined,
+    activeLocale: TLocale,
+    intl: { setLocale(locale: string): Promise<void> } | undefined,
+  ): LocalizedRouter<TLocale> => {
+    const setLocale = intl ? (next: TLocale) => intl.setLocale(next) : undefined;
 
     /** Localize `href`; `undefined` target means an unsafe scheme that must not navigate. */
     const buildTarget = (
@@ -249,6 +254,15 @@ export function createLocalizedNavigation<
     };
 
     return createRouterMethods<TLocale>(baseRouter, buildTarget);
+  };
+
+  const useNavRouter = (): LocalizedRouter<TLocale> => {
+    const { locale: activeLocale, intl } = useActiveLocale(getFallbackLocale);
+    const baseRouter = useAdapterRouter();
+    return useMemo(
+      () => createNavRouter(baseRouter, activeLocale, intl),
+      [baseRouter, activeLocale, intl],
+    );
   };
 
   return {

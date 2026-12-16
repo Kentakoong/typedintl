@@ -1,4 +1,4 @@
-import { applyVaryHeader, runWithLocale, serializeCookie } from "../context.js";
+import { applyVaryHeader, cookieHoldsLocale, runWithLocale, serializeCookie } from "../context.js";
 import type { SetLocaleCookieOptions } from "../context.js";
 import { detectLocaleDetails } from "../detect.js";
 
@@ -44,12 +44,17 @@ export interface I18nMiddlewareOptions {
   /**
    * Query parameter carrying an explicit choice (`?lang=de`); `false` to ignore the query.
    *
+   * The choice is stored in the cookie, and any site can link to `?lang=`: a cross-site GET
+   * (`SameSite=Lax` lets it through) changes the visitor's stored locale. Set `false` where that
+   * matters, and switch the locale through a same-site request that writes the cookie instead.
+   *
    * @default "lang"
    */
   readonly queryParam?: string | false | undefined;
   /**
    * Locale cookie: its name, or options. It is read during detection and written when the
-   * locale came from `queryParam`. `false` neither reads nor writes it.
+   * locale came from `queryParam` and differs from the cookie's. `false` neither reads nor writes
+   * it.
    *
    * @default { name: "locale", maxAge: 31536000 }
    */
@@ -61,7 +66,7 @@ export interface I18nMiddlewareOptions {
    */
   readonly path?: boolean | undefined;
   /**
-   * Add `Vary: Accept-Language, Cookie`.
+   * Add `Vary: Accept-Language, Cookie`, except when the path named the locale.
    *
    * @default true
    */
@@ -80,8 +85,8 @@ const cookieOptions = (
  * Hono middleware: detects the request locale (`?lang=`, then the `locale` cookie, then
  * `Accept-Language`, then the default), sets `c.var.locale`, `c.var.intl` (from
  * `i18n.forLocale`, loading the catalog first when needed) and `c.var.t`, runs the rest of the
- * request inside `runWithLocale`, and adds `Vary`, `Content-Language` and, for an explicit
- * `?lang=` choice, a `Set-Cookie`.
+ * request inside `runWithLocale`, and adds `Content-Language`, `Vary` (not when the path named the
+ * locale) and, for an explicit `?lang=` choice the cookie does not hold yet, a `Set-Cookie`.
  *
  * @param i18n - The `defineI18n()` result.
  * @param options - Query parameter, cookie, path detection and `Vary`.
@@ -104,7 +109,7 @@ export function i18nMiddleware(
       locales: i18n.locales,
       defaultLocale: i18n.defaultLocale,
       preferred: queryParam === false ? undefined : context.req.query(queryParam),
-      cookieName: cookie?.name,
+      cookieName: cookie?.name ?? "locale",
       ignoreCookie: cookie === undefined,
       ignorePath: options.path !== true,
     });
@@ -119,10 +124,15 @@ export function i18nMiddleware(
       // Also when `next()` rejects (a throwing `notFound`): Hono copies these headers onto the
       // response `onError` builds.
       const { headers } = context.res;
-      if (vary) applyVaryHeader(headers, { cookie: cookie !== undefined });
+      if (vary && source !== "path") applyVaryHeader(headers, { cookie: cookie !== undefined });
       headers.set("Content-Language", locale);
-      if (cookie !== undefined && source === "preferred") {
-        headers.append("Set-Cookie", serializeCookie(cookie.name ?? "locale", locale, cookie));
+      const name = cookie?.name ?? "locale";
+      if (
+        cookie !== undefined &&
+        source === "preferred" &&
+        !cookieHoldsLocale(context.req.raw, name, locale)
+      ) {
+        headers.append("Set-Cookie", serializeCookie(name, locale, cookie));
       }
     }
   };

@@ -53,9 +53,11 @@ export interface LocalizedLinkProps<TLocale extends string = string> extends Omi
   "href"
 > {
   /**
-   * Internal pathname (e.g. `"/users/[id]"`) to localize, or an external / hash / query
-   * href passed through unchanged. Schemes other than http(s), mailto, and tel (e.g.
-   * `javascript:`) render without an `href`.
+   * Internal pathname to localize: a route key (`"/users/[id]"` with `params`), a concrete path
+   * (`"/users/7"`) or the current `usePathname()`. External / hash / query hrefs pass through
+   * unchanged. Schemes other than http(s), mailto, and tel (e.g. `javascript:`) render without an
+   * `href`. Not checked against the route table, so a typo compiles: use `routes.withLocale()` for a
+   * href whose key and params are type-checked.
    */
   readonly href: string;
   /** Target locale. Defaults to the active (client) or request (server) locale. */
@@ -126,7 +128,8 @@ export interface LocalizedNavigation<
   readonly useRouter: () => LocalizedRouter<TLocale>;
   /**
    * Localize `href` for `locale` without rendering (e.g. for `redirect()`). External http(s),
-   * mailto and tel URLs pass through.
+   * mailto and tel URLs pass through. Like `Link`, `href` is any pathname and is not checked
+   * against the route table; `routes.withLocale()` is the type-checked form.
    *
    * @throws Error for unsafe schemes (`javascript:`, `data:`, ...).
    */
@@ -300,6 +303,10 @@ export interface NextIntlInstance<
    * server without bundling every locale into the client. An empty catalog for a locale bundled in
    * `locales`. Client: rejects (a server API).
    *
+   * Pass the `namespaces` your client components use: whatever is returned is serialized into the
+   * page for every request. Each result is computed once per catalog, locale and namespace set
+   * (in any order) and shared between requests, so treat it as read-only.
+   *
    * @example
    * ```tsx
    * // app/[locale]/layout.tsx (Server Component)
@@ -317,7 +324,10 @@ export interface NextIntlInstance<
    * `<IntlProvider locale>`).
    */
   readonly setRequestLocale: (locale: TLocale) => void;
-  /** Client: `<IntlProvider>` bound to the client instance. Server: a passthrough `Fragment`. */
+  /**
+   * Client: `<IntlProvider>` bound to the client instance. Server: throws, like the module-level
+   * `IntlProvider`: render it from a `"use client"` module, which gets the client build.
+   */
   readonly IntlProvider: ComponentType<{
     /** Override the bound intl instance. */
     readonly intl?: IntlInstance<TCatalog, TLocale, TSyntaxId> | undefined;
