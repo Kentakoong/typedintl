@@ -325,9 +325,19 @@ export function resolveGlob(source: GlobSource, setup: SourceSetup): ResolvedSou
     setup.locales,
   ).filter((entry) => !isBundled(entry, setup.bundled));
   const lazy = source.lazy ?? setup.lazy;
-  const baseOf = (locale: string): GlobEntry[] =>
-    entries.filter((entry) => entry.locale === locale && !lazy.includes(entry.namespace));
-  const locales = [...new Set(entries.map((entry) => entry.locale))];
+  // Indexed once: each load used to filter and search every entry of every locale.
+  const bases = new Map<string, GlobEntry[]>();
+  const byNamespace = new Map<string, GlobEntry>();
+  for (const entry of entries) {
+    const { locale, namespace } = entry;
+    let base = bases.get(locale);
+    if (base === undefined) bases.set(locale, (base = []));
+    if (!lazy.includes(namespace)) base.push(entry);
+    const id = `${locale}\0${namespace}`;
+    if (!byNamespace.has(id)) byNamespace.set(id, entry);
+  }
+  const baseOf = (locale: string): GlobEntry[] => bases.get(locale) ?? [];
+  const locales = [...bases.keys()];
   const catalogs: Record<string, Record<string, unknown>> = {};
   for (const locale of locales) {
     const base = baseOf(locale);
@@ -343,7 +353,7 @@ export function resolveGlob(source: GlobSource, setup: SourceSetup): ResolvedSou
       const base = baseOf(locale);
       return mergeEntries(base, await Promise.all(base.map((entry) => resolveEntry(entry))));
     }
-    const entry = entries.find((item) => item.locale === locale && item.namespace === namespace);
+    const entry = byNamespace.get(`${locale}\0${namespace}`);
     return entry === undefined
       ? {}
       : toCatalog(await resolveEntry(entry), namespace.slice(namespace.lastIndexOf(".") + 1));

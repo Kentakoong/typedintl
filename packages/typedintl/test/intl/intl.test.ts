@@ -1,5 +1,5 @@
 import { DEFAULT_CACHE_SIZE } from "@typedintl/shared";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { identityTierSize } from "../../src/intl/cache.js";
 import {
   createBoundedCache,
@@ -179,6 +179,44 @@ describe("createIntlFormatters", () => {
     expect(fmt.money(1500, "KWD")).toContain("1.500");
     expect(fmt.money(-0, "USD")).toBe("$0.00");
     expect(fmt.money(1900, "USD", { maximumFractionDigits: 0 })).toBe("$19");
+  });
+
+  it("reuses merged options per options object, so calls with options hit the cache's identity tier", () => {
+    const fmt = createIntlFormatters({ locale: "en-US", timeZone: "UTC" });
+    const percent: Intl.NumberFormatOptions = { style: "percent" };
+    const whole: Intl.NumberFormatOptions = { maximumFractionDigits: 0 };
+    const month: Intl.DateTimeFormatOptions = { month: "long" };
+    const date = new Date(Date.UTC(2025, 0, 15));
+    const run = (): string[] => [
+      fmt.number(0.5, percent),
+      fmt.money(1999, "USD"),
+      fmt.money(1999, "USD", whole),
+      fmt.datetime(date, month),
+      fmt.plainDate("2025-01-15", month),
+    ];
+    const first = run();
+    expect(first).toEqual(["50%", "$19.99", "$20", "January", "January"]);
+    run();
+    const stringify = vi.spyOn(JSON, "stringify");
+    const resolved = vi.spyOn(Intl.NumberFormat.prototype, "resolvedOptions");
+    try {
+      expect(run()).toEqual(first);
+      // No options serialized for the string tier, and each currency's digits are known.
+      expect(stringify).not.toHaveBeenCalled();
+      expect(resolved).not.toHaveBeenCalled();
+    } finally {
+      stringify.mockRestore();
+      resolved.mockRestore();
+    }
+  });
+
+  it("lets money options override the number defaults, per currency", () => {
+    const fmt = createIntlFormatters({ locale: "en-US" });
+    const always: Intl.NumberFormatOptions = { signDisplay: "always" };
+    expect(fmt.money(100, "USD", always)).toBe("+$1.00");
+    expect(fmt.money(100, "JPY", always)).toBe("+¥100");
+    expect(fmt.money(100, "USD")).toBe("$1.00");
+    expect(() => fmt.money(1, "not a currency")).toThrow(RangeError);
   });
 
   it("formats relativeTime, lists, displayNames, and collator with numeric/base defaults", () => {

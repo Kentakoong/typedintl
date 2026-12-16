@@ -113,7 +113,10 @@ export type TProps<
       readonly msg: MessageDescriptor<string, unknown>;
       /** Not allowed together with `msg`. */
       readonly id?: never;
-      /** Overrides for the descriptor's params. */
+      /**
+       * Params used instead of the descriptor's: they replace its params as a whole (no merge), as
+       * `t(descriptor, params)` does. Omit to use the descriptor's own.
+       */
       readonly params?: Record<string, unknown> | undefined;
     }
   | ({
@@ -438,9 +441,14 @@ export function useOnLocaleChange<TLocale extends string = RegisteredLocale>(
 export function useNow(options?: UseNowOptions): Date {
   const context = useContext(IntlContext);
   const updateInterval = options?.updateInterval;
-  const [now, setNow] = useState(() => toDate(context?.now));
+  const provided = context?.now;
+  // One `Date` per provided value (a numeric `now` made a new one on every render), else the mount
+  // time.
+  const fixed = useMemo(() => toDate(provided), [provided]);
+  const [now, setNow] = useState(fixed);
   useEffect(() => {
-    if (updateInterval === undefined || updateInterval === 0) return undefined;
+    // `undefined`, 0 (and NaN, which `setInterval` would run as 0) disable it.
+    if (!(updateInterval !== undefined && updateInterval > 0)) return undefined;
     const intervalId = setInterval(() => {
       setNow(new Date());
     }, updateInterval);
@@ -448,9 +456,7 @@ export function useNow(options?: UseNowOptions): Date {
       clearInterval(intervalId);
     };
   }, [updateInterval]);
-  return (updateInterval === undefined || updateInterval === 0) && context?.now != null
-    ? toDate(context.now)
-    : now;
+  return updateInterval !== undefined && updateInterval > 0 ? now : fixed;
 }
 
 /** Hooks and components bound to one intl instance's catalog, locale, and syntax types. */
