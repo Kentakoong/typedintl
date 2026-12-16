@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -371,6 +371,38 @@ describe("withTypedintl: JSON catalogs, exclude and Next 15", () => {
     expect(get(rules, "./src/locales/*/*.ts", "condition")).toBeUndefined();
     expect(get(rules, "./src/json/*.json", "as")).toBe("*.js");
     expect(get(rules, "./src/admin/**", "loaders", 0, "options", "mode")).toBe("redirect");
+  });
+});
+
+describe("withTypedintl: catalogs above the project, inside the workspace", () => {
+  const ctx = { defaultConfig: {} };
+  const setUp = (name: string, version: string): string => {
+    write(`${name}/pnpm-workspace.yaml`, "packages: [app, shared]\n");
+    write(`${name}/shared/locales/en.json`, JSON.stringify({ hi: "Hi {name}" }));
+    write(`${name}/app/node_modules/next/package.json`, JSON.stringify({ name: "next", version }));
+    write(
+      `${name}/app/typedintl.config.json`,
+      JSON.stringify({ syntax: "icu", catalogs: ["../shared/locales/*.json"] }),
+    );
+    // The real path: the workspace root is compared as one (macOS's tmpdir is behind a symlink).
+    return path.join(realpathSync(tmp), name, "app");
+  };
+
+  it("Turbopack 15: the rule key keeps its `../`, as Turbopack writes the path", async () => {
+    const make = withTypedintl({}, { root: setUp("up15", "15.5.29") });
+    const rules = get(await make("phase-production-build", ctx), "turbopack", "rules");
+    if (typeof rules !== "object" || rules === null) throw new TypeError("no rules");
+    expect(Object.keys(rules)).toEqual(["../shared/locales/*.json"]);
+  });
+
+  it("Turbopack 16: the path condition matches the file above the project", async () => {
+    const make = withTypedintl({}, { root: setUp("up16", "16.5.1") });
+    const config = await make("phase-production-build", ctx);
+    const pattern = get(config, "turbopack", "rules", "*.json", "condition", "all", 1, "path");
+    if (!(pattern instanceof RegExp)) throw new TypeError("no path condition");
+    expect(pattern.test("../shared/locales/en.json")).toBe(true);
+    expect(pattern.test("shared/locales/en.json")).toBe(true);
+    expect(pattern.test("../shared/other/en.json")).toBe(false);
   });
 });
 

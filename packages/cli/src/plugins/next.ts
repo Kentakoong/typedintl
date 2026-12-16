@@ -147,6 +147,12 @@ function conditionRules(globs: readonly string[], setup: BuildSetup, loaders: Lo
  * Next 15 matches a rule key with a `/` against the path relative to the project, written with a
  * leading `./` (`./src/...`); keys without it never match. The glob is normalized as the CLI reads
  * it first (`/locales/*.json` and `./locales/*.json` both become `./locales/*.json`).
+ *
+ * A glob above the project (`../shared/locales/*.json`, a monorepo package) keeps its `../`: the
+ * relative path Turbopack matches is written the same way for a file above the project, and
+ * Turbopack only reads such a file when `turbopack.root` contains it (Next's docs: files outside
+ * the root are not resolved). Next 16 uses {@link pathPattern} instead, which drops the leading
+ * `./` and `../` segments and matches the rest anywhere in the path.
  */
 function ruleKey(glob: string): string {
   const norm = normalizePosixPath(glob);
