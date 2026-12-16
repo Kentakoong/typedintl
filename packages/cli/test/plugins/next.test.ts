@@ -62,6 +62,21 @@ describe("next loader", () => {
     expect([run.error, run.content, run.map]).toEqual([null, source, undefined]);
   });
 
+  it("marks a static default export trusted and fails the module on an unsafe key", async () => {
+    const trusted = await runLoader(
+      deHome,
+      'export default { home: { title: "Hallo {name}" } };\n',
+    );
+    expect(trusted.content).toContain("__typedintl_trustedCatalog(__typedintl_default);");
+    const poisoned = await runLoader(
+      deHome,
+      'export default {\n  home: { ["__proto__"]: "x" },\n};\n',
+    );
+    expect(poisoned.error?.message).toContain(
+      'Unsafe catalog key "__proto__" at src/i18n/locales/de/home.ts:2:12',
+    );
+  });
+
   it("fails the module on an invalid ICU message, with its location", async () => {
     const run = await runLoader(deHome, 'export const home = {\n  title: "Hallo {name",\n};\n');
     expect(run.error?.message).toContain("src/i18n/locales/de/home.ts:2:10");
@@ -211,6 +226,8 @@ describe("next loader modes", () => {
     expect(run.content).toContain("const __typedintl_json = ");
     expect(run.content).toContain("export default __typedintl_json;");
     expect(run.content).toContain('__typedintl_registerCompiled(["Hallo {name}",[');
+    // Verified at build time: loading it skips the runtime key scan.
+    expect(run.content).toContain("__typedintl_trustedCatalog(__typedintl_json);");
     const other = await runLoader(path.join(fixture, "src/data.json"), json, true, {
       mode: "json",
     });

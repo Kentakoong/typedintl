@@ -1,4 +1,4 @@
-import { isObj } from "@typedintl/shared";
+import { isObj, isSafeKey } from "@typedintl/shared";
 import type {
   BindingPattern,
   BindingRestElement,
@@ -90,6 +90,39 @@ function getPropertyKeyName(prop: ObjectProperty | ObjectMethodProperty): string
   return undefined;
 }
 
+/**
+ * The name of an object literal key whose name is known statically, including computed string
+ * keys (`["__proto__"]`, `` [`constructor`] ``) and accessors, so unsafe names are found whatever
+ * the form.
+ */
+function staticKeyName(prop: ObjectProperty | ObjectMethodProperty): string | undefined {
+  if (!prop.computed) {
+    if (prop.key.type === "Identifier") return prop.key.name;
+    return prop.key.type === "Literal" && typeof prop.key.value === "string"
+      ? prop.key.value
+      : undefined;
+  }
+  const key = prop.key.type === "PrivateIdentifier" ? undefined : unwrapExpression(prop.key);
+  if (key?.type === "Literal") return typeof key.value === "string" ? key.value : undefined;
+  if (key?.type === "TemplateLiteral" && key.expressions.length === 0) {
+    return key.quasis.map((quasi) => quasi.value.cooked ?? quasi.value.raw).join("");
+  }
+  return undefined;
+}
+
+/**
+ * A catalog key named `__proto__`, `constructor` or `prototype`: the runtime drops it from loaded
+ * catalogs, and the bundler plugins refuse it at build time.
+ */
+export interface UnsafeCatalogKey {
+  /** The key. */
+  readonly key: string;
+  /** 1-based line of the key (of its value in JSON). */
+  readonly line: number;
+  /** 1-based column. */
+  readonly column: number;
+}
+
 /** A catalog value the static extractor could not evaluate (see {@link extractModuleCatalog}). */
 export interface UnresolvedCatalogValue {
   /** Why the value was skipped. */
@@ -107,6 +140,8 @@ interface EvalEnv {
   readonly starts: readonly number[];
   /** Receives skipped values; `loadCatalogs` leaves it unset and ignores them. */
   readonly unresolved?: UnresolvedCatalogValue[] | undefined;
+  /** Receives unsafe keys of the evaluated object literals; `loadCatalogs` leaves it unset. */
+  readonly unsafeKeys?: UnsafeCatalogKey[] | undefined;
   /** Top-level function declarations: references to them hold no message, so they are skipped. */
   readonly functions?: ReadonlySet<string> | undefined;
   /** Each constant's value, evaluated once (`IN_PROGRESS` while it is: a cycle). */
@@ -229,6 +264,10 @@ function evalObject(
         recordUnresolved(env, prop.start, "spread of a non-object value");
       }
       continue;
+    }
+    const name = env.unsafeKeys === undefined ? undefined : staticKeyName(prop);
+    if (name !== undefined && !isSafeKey(name)) {
+      env.unsafeKeys?.push({ key: name, ...offsetToLineCol(env.starts, prop.key.start) });
     }
     const key = prop.kind === "init" ? getPropertyKeyName(prop) : undefined;
     if (key === undefined) {
@@ -481,6 +520,8 @@ export interface ModuleCatalogExtraction {
   readonly reexports: readonly CatalogReexport[];
   /** Top-level bindings exported by name (`export const a`, `export { a }`). */
   readonly exportedLocals: readonly string[];
+  /** Keys named `__proto__`, `constructor` or `prototype` in the exported values. */
+  readonly unsafeKeys: readonly UnsafeCatalogKey[];
   /** Offsets of an `export default <expression>`: the statement start and end, and the expression start. */
   readonly defaultExport?:
     | { readonly start: number; readonly expressionStart: number; readonly end: number }
@@ -558,10 +599,12 @@ export function extractModuleCatalog(
   for (const stmt of program.body) visitStatement(stmt, acc);
 
   const unresolved = acc.unresolved;
+  const unsafeKeys: UnsafeCatalogKey[] = [];
   const env: EvalEnv = {
     vars: acc.vars,
     starts,
     unresolved,
+    unsafeKeys,
     functions: acc.functions,
     memo: new Map(),
     budget: nodeBudget(source),
@@ -573,7 +616,7 @@ export function extractModuleCatalog(
     if (value !== undefined) collectStrings(value, strings, refs);
   }
   const { imports, reexports, exportedLocals, defaultExport } = acc;
-  return { strings, unresolved, imports, reexports, exportedLocals, defaultExport };
+  return { strings, unresolved, imports, reexports, exportedLocals, defaultExport, unsafeKeys };
 }
 
 /**
@@ -583,16 +626,34 @@ export function extractModuleCatalog(
  * @param source - JSON text.
  * @param refRoot - When set, each string gets a `ref` rooted at this binding name (for a module
  * that declares `const <refRoot> = <json>`).
+ * @param unsafeKeys - When set, receives the keys named `__proto__`, `constructor` or
+ * `prototype`, at any depth (inside arrays too).
  * @returns The strings, in document order.
  * @throws SyntaxError (with `line`/`column`) when the JSON does not parse.
  */
-export function extractJsonCatalog(source: string, refRoot?: string): CatalogString[] {
+export function extractJsonCatalog(
+  source: string,
+  refRoot?: string,
+  unsafeKeys?: UnsafeCatalogKey[],
+): CatalogString[] {
   const strings: CatalogString[] = [];
   const root = parseJsonWithLocations(source);
   const refs = new Map<string, string>();
   if (refRoot !== undefined) jsonRefs(root, refRoot, refs);
   collectStrings(root, strings, refs);
+  if (unsafeKeys !== undefined) collectUnsafeKeys(root, unsafeKeys);
   return strings;
+}
+
+function collectUnsafeKeys(node: ParsedValueNode, out: UnsafeCatalogKey[]): void {
+  if (node.kind === "array") {
+    for (const item of node.value) collectUnsafeKeys(item, out);
+  } else if (node.kind === "object") {
+    for (const [key, child] of node.value) {
+      if (!isSafeKey(key)) out.push({ key, line: child.line, column: child.column });
+      collectUnsafeKeys(child, out);
+    }
+  }
 }
 
 /** Refs of a JSON value's strings: object keys and array indexes from `path`. */

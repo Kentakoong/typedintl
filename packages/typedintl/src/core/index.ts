@@ -26,6 +26,7 @@ export { composeCatalogs, msg, variableList } from "./helpers.js";
 export { createIntl, createTestIntl, type TestIntlOptions } from "./intl.js";
 export { messagesOf } from "./messages.js";
 export { simpleSyntax } from "./syntax.js";
+export { trustedCatalog } from "./trust.js";
 export type {
   ArrayMapPaths,
   CatalogLoader,
