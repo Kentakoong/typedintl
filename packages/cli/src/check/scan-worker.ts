@@ -2,6 +2,7 @@ import { readFile } from "node:fs/promises";
 import { availableParallelism } from "node:os";
 import path from "node:path";
 import { Worker } from "node:worker_threads";
+import { linkImportedEncoders } from "./form-encoders.js";
 import { scanSourceFile, type FileScanResult, type ScanOptions } from "./scanner.js";
 
 /** A file to scan. Omit `content` to have the scanner read it from `root` on disk. */
@@ -294,7 +295,8 @@ async function scanDirect(item: ScanItem, options: ScanBatchOptions): Promise<Fi
 
 /**
  * Scan source files for translation key references and hardcoded UI text, in-process or on a
- * `worker_threads` pool.
+ * `worker_threads` pool. Codes passed to a `formErrors<…>()` encoder that one file of the batch
+ * exports and another imports are added to the importing file's references.
  *
  * @param items - Files to scan; omit `content` to read each from `options.root`.
  * @param options - Scan options plus worker settings.
@@ -311,6 +313,13 @@ async function scanDirect(item: ScanItem, options: ScanBatchOptions): Promise<Fi
 export async function scanSourceFiles(
   items: readonly ScanItem[],
   options: ScanBatchOptions = {},
+): Promise<FileScanResult[]> {
+  return linkImportedEncoders(await scanEachFile(items, options));
+}
+
+async function scanEachFile(
+  items: readonly ScanItem[],
+  options: ScanBatchOptions,
 ): Promise<FileScanResult[]> {
   if (items.length === 0) return [];
   const debug = (message: string): void => {

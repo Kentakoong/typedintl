@@ -179,7 +179,7 @@ const RULE_DESCRIPTIONS: Readonly<Record<CheckRuleId, string>> = {
   "undefined-key": "Source code uses a key the default-locale catalog does not define.",
   "unused-key": "A default-locale key is not referenced from source code.",
   "dynamic-key":
-    "A translation call's key (or its translator's namespace) cannot be resolved statically, so it is not checked; list its prefix in dynamicPrefixes or its keys in ignoreUnused. Info by default.",
+    "A translation call's key (or its translator's namespace, or a form error encoder's catalog) cannot be resolved statically, so it is not checked; list its prefix in dynamicPrefixes or its keys in ignoreUnused. Info by default.",
   "duplicate-key":
     "A catalog defines the same key twice (a duplicate JSON key, a dotted key next to the nested one, or two files for one namespace); one message is lost.",
   "icu-syntax": "A message is not valid ICU MessageFormat.",

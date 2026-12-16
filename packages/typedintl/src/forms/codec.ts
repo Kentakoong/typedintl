@@ -172,6 +172,9 @@ export const encodeError = (error: TypedIntlError): EncodedError =>
  * result is a string a schema can take as its message (`z.string().min(1, error("required"))`);
  * `formatError` with the translator of the same catalog (or namespace) renders it.
  *
+ * `typedintl check` counts each code passed to the encoder as a use of its full key, prefixed with
+ * the namespace the type argument names (`LookupPath<Catalog, "error.form">`, `typeof en.signup`).
+ *
  * @returns `(code, params?) => EncodedError`.
  * @example
  * ```ts
