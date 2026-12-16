@@ -332,7 +332,7 @@ describe("typedintl contract pull", () => {
     const parsed: unknown = JSON.parse(vendored);
     expect(parsed).toMatchObject({
       name: "shop-api",
-      $schema: "https://typedintl.dev/schema/errors-registry-1.json",
+      $schema: "https://unpkg.com/@typedintl/core/schema/errors-registry-1.json",
     });
     expect(result.lock?.sha256).toBe(registryHash(REGISTRY));
   });

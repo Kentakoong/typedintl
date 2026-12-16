@@ -127,6 +127,12 @@ Sizes are minified plus gzip, measured by `pnpm check:sizes` on the built output
 
 `@typedintl/core/providers/next` resolves to a server build under the `react-server` export condition and to a client build everywhere else. Both return the same shape, so one shared `i18n.ts` works in both module graphs.
 
+## Security
+
+- **Params are inserted verbatim.** `t("greeting", { name })` does not escape `name`. React escapes text it renders, but when you build HTML yourself (a string for `innerHTML`, an email template, server-rendered markup outside React), escape the params, or the result, for HTML.
+- **Don't call `setLocale` per request on a server.** An intl instance is shared by every request in the process, so `setLocale` in one request changes the locale of the others. Use `i18n.forLocale(locale)` (immutable, cached views), an instance per request, or `<IntlProvider locale>`.
+- **Never pass request input as a namespace to a custom `load`.** Namespaces name modules or files your loader imports or fetches; take them from your code, not from a URL, header or body.
+
 ## Documentation
 
 Start with [Getting started](https://github.com/Kentakoong/typedintl/wiki/Getting-Started). The full index is [wiki home](https://github.com/Kentakoong/typedintl/wiki).

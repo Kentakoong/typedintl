@@ -2,8 +2,9 @@ import { isObj } from "@typedintl/shared";
 import { TRANSPORT_CODES, TRANSPORT_DOMAINS } from "./transport.js";
 import { DEFAULT_SURFACES } from "./validate.js";
 
-/** JSON Schema id of the registry format. */
-export const REGISTRY_SCHEMA_URL = "https://typedintl.dev/schema/errors-registry-1.json";
+/** JSON Schema id of the registry format: the schema file of the published `@typedintl/core` package. */
+export const REGISTRY_SCHEMA_URL =
+  "https://unpkg.com/@typedintl/core/schema/errors-registry-1.json";
 
 /** Options for {@link toRegistryJson}. */
 export interface RegistryJsonOptions {

@@ -674,7 +674,7 @@ describe("toRegistryJson", () => {
   it("projects canonically and strips internal data for --public", () => {
     const json = toRegistryJson(apiErrors);
     expect(json).toMatchObject({
-      $schema: "https://typedintl.dev/schema/errors-registry-1.json",
+      $schema: "https://unpkg.com/@typedintl/core/schema/errors-registry-1.json",
       name: "example-api",
       codes: {
         "auth.email_taken": {
