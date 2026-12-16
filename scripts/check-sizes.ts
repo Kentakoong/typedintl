@@ -52,19 +52,19 @@ const BUDGETS: readonly SizeBudget[] = [
     // `glob()` carries its path matching (folder-path namespaces, `{ pattern, mount }` lists, the
     // nested merge: ~430 B); `defineI18n` without `glob()` bundles none of it. `ready()` negotiates
     // `navigator.languages` without `@typedintl/core/server`'s `matchLocale` (~0.8 KB).
-    maxGzipBytes: 6700,
+    maxGzipBytes: 6560,
   },
   {
     // defineI18n only bundles the simple syntax; the ICU parser is opt-in (`syntax: icuSyntax`).
     name: "typedintl (full barrel)",
     entry: "packages/typedintl/dist/core/index.js",
     // Includes `messagesOf` (~30 B with the core already bundled) and `glob()`'s path matching.
-    maxGzipBytes: 7200,
+    maxGzipBytes: 7060,
   },
   {
     name: "@typedintl/core/config",
     entry: "packages/typedintl/dist/config/index.js",
-    maxGzipBytes: 250,
+    maxGzipBytes: 200,
   },
   {
     name: "@typedintl/core/intl",
@@ -75,14 +75,14 @@ const BUDGETS: readonly SizeBudget[] = [
   {
     name: "@typedintl/core/server",
     entry: "packages/typedintl/dist/server/index.js",
-    maxGzipBytes: 3500,
+    maxGzipBytes: 3360,
     allowImports: ["node:*"],
   },
   {
     name: "@typedintl/core/server/hono",
     entry: "packages/typedintl/dist/server/hono/index.js",
     exports: ["i18nMiddleware"],
-    maxGzipBytes: 3500,
+    maxGzipBytes: 3110,
     allowImports: ["node:*"],
   },
   {
@@ -90,7 +90,7 @@ const BUDGETS: readonly SizeBudget[] = [
     entry: "packages/typedintl/dist/server/hono/index.js",
     exports: ["problemHandler"],
     // Carries Vary / Set-Cookie / Content-Language from c.res onto onError responses.
-    maxGzipBytes: 1000,
+    maxGzipBytes: 800,
   },
   {
     name: "@typedintl/core/syntax/icu",
@@ -102,7 +102,7 @@ const BUDGETS: readonly SizeBudget[] = [
     name: "typedintl/syntax/icu (parseICU)",
     entry: "packages/typedintl/dist/syntax/icu/index.js",
     exports: ["parseICU"],
-    maxGzipBytes: 9600,
+    maxGzipBytes: 9590,
   },
   {
     name: "@typedintl/core/syntax/icu/runtime",
@@ -118,7 +118,7 @@ const BUDGETS: readonly SizeBudget[] = [
     entry: "packages/typedintl/dist/syntax/icu/precompiled/index.js",
     // Includes the lazy packed-format decoder (~0.9 KB with its registry code): it saves ~10-25 B
     // gzip per message.
-    maxGzipBytes: 4500,
+    maxGzipBytes: 4060,
     forbidInputs: [
       "node_modules/@formatjs/icu-messageformat-parser/",
       "node_modules/@formatjs/icu-skeleton-parser/",
@@ -129,7 +129,7 @@ const BUDGETS: readonly SizeBudget[] = [
     name: "typedintl/syntax/icu/precompiled (constant)",
     entry: "packages/typedintl/dist/syntax/icu/precompiled/index.js",
     exports: ["ICU_COMPILED_VERSION"],
-    maxGzipBytes: 200,
+    maxGzipBytes: 90,
   },
   {
     // createTranslationMock (call, list, map, match, scope, has; values: "echo"),
@@ -137,13 +137,13 @@ const BUDGETS: readonly SizeBudget[] = [
     // are formatted by the real simple syntax (~0.5 KB), so the mock renders as `t` does.
     name: "@typedintl/core/testing",
     entry: "packages/typedintl/dist/testing/index.js",
-    maxGzipBytes: 1900,
+    maxGzipBytes: 1850,
   },
   {
     name: "@typedintl/core/syntax/i18next",
     entry: "packages/typedintl/dist/syntax/i18next/index.js",
     // Includes `selectPlural` with its memo.
-    maxGzipBytes: 1500,
+    maxGzipBytes: 1180,
   },
   {
     name: "@typedintl/core/providers/react",
@@ -158,14 +158,14 @@ const BUDGETS: readonly SizeBudget[] = [
       "useOnLocaleChange",
       "useTranslations",
     ],
-    maxGzipBytes: 1500,
+    maxGzipBytes: 1270,
   },
   {
     name: "typedintl/providers/react (defineI18n)",
     entry: "packages/typedintl/dist/providers/react/index.js",
     exports: ["defineI18n"],
     // Without `glob()`: its path matching is carried by the glob source, not by `defineI18n`.
-    maxGzipBytes: 6500,
+    maxGzipBytes: 6360,
     forbidInputs: ["dist/testing/"],
   },
   {
@@ -173,33 +173,33 @@ const BUDGETS: readonly SizeBudget[] = [
     entry: "packages/typedintl/dist/seo/index.js",
     // Includes the route index built at define time (~0.5 KB): constant-time resolution at any
     // table size, and decoded comparison of non-ASCII pathnames.
-    maxGzipBytes: 3900,
+    maxGzipBytes: 3810,
   },
   {
     name: "@typedintl/core/providers/next/client",
     entry: "packages/typedintl/dist/providers/next/client.js",
     // Includes the route index (see `@typedintl/core/seo`).
-    maxGzipBytes: 9200,
+    maxGzipBytes: 9090,
   },
   {
     name: "@typedintl/core/providers/next/server",
     entry: "packages/typedintl/dist/providers/next/server.js",
     // Includes the per-namespace scoped translator cache (`getTranslations` scopes per request) and
     // the route index (see `@typedintl/core/seo`).
-    maxGzipBytes: 9600,
+    maxGzipBytes: 9490,
     allowImports: ["node:*"],
   },
   {
     name: "@typedintl/core/providers/tanstack-start",
     entry: "packages/typedintl/dist/providers/tanstack-start/index.js",
     // The lazily imported `server/context` chunk counts too (cookie and header validation).
-    maxGzipBytes: 4200,
+    maxGzipBytes: 4130,
     allowImports: ["node:*"],
   },
   {
     name: "@typedintl/core/next",
     entry: "packages/typedintl/dist/next/index.js",
-    maxGzipBytes: 3500,
+    maxGzipBytes: 3410,
     allowImports: ["node:*"],
   },
   {
@@ -207,13 +207,13 @@ const BUDGETS: readonly SizeBudget[] = [
     // bundles it.
     name: "@typedintl/core/errors",
     entry: "packages/typedintl/dist/errors/index.js",
-    maxGzipBytes: 18000,
+    maxGzipBytes: 17510,
   },
   {
     name: "typedintl/errors (1 adapter)",
     entry: "packages/typedintl/dist/errors/index.js",
     exports: ["createErrorResolver", "structuredCodeAdapter"],
-    maxGzipBytes: 3000,
+    maxGzipBytes: 2720,
   },
   {
     name: "typedintl/errors (client)",
@@ -223,7 +223,7 @@ const BUDGETS: readonly SizeBudget[] = [
     // `ProblemError` wire form and `toFormErrors` prefixes + `unmatched` (~290 B), and the wire
     // hardening: linear field-path parsing with caps, id checks, `money` field filtering and
     // unknown-enum fallback (~190 B).
-    maxGzipBytes: 6600,
+    maxGzipBytes: 6490,
   },
   {
     name: "typedintl/errors (contract)",
@@ -231,7 +231,7 @@ const BUDGETS: readonly SizeBudget[] = [
     exports: ["defineErrors", "p", "validationCodes"],
     // The registry validator is dev-only: esbuild defines NODE_ENV=production (browser + minify).
     // Includes the `validation.{greater_than,less_than,min_date,max_date}` preset codes (~20 B).
-    maxGzipBytes: 1500,
+    maxGzipBytes: 1400,
   },
   {
     name: "typedintl/errors (server)",
@@ -247,13 +247,13 @@ const BUDGETS: readonly SizeBudget[] = [
     entry: "packages/typedintl/dist/forms/index.js",
     exports: ["formatError", "applyApiErrors"],
     // Includes the non-issue object guard in formatError (~20 B).
-    maxGzipBytes: 2500,
+    maxGzipBytes: 2120,
   },
   {
     // Every export: the Zod, Valibot, TanStack Form, React Hook Form and Conform helpers.
     name: "@typedintl/core/forms",
     entry: "packages/typedintl/dist/forms/index.js",
-    maxGzipBytes: 5000,
+    maxGzipBytes: 4680,
   },
   {
     // A typical React SPA: createIntl with the built-in simple syntax plus the provider and hooks.
@@ -266,13 +266,13 @@ const BUDGETS: readonly SizeBudget[] = [
         exports: ["IntlProvider", "useLocale", "useTranslations"],
       },
     ],
-    maxGzipBytes: 4500,
+    maxGzipBytes: 4280,
   },
   {
     name: "app: errors client + bindErrors",
     entry: "packages/typedintl/dist/errors/index.js",
     exports: ["bindErrors", "createErrorClient", "errorMessages"],
-    maxGzipBytes: 6600,
+    maxGzipBytes: 6520,
   },
 ];
 
