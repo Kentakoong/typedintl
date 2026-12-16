@@ -148,6 +148,9 @@ afterAll(() => {
   rmSync(root, { recursive: true, force: true });
 });
 
+// Providers see "/"-separated paths on every platform; path.relative uses "\\" on Windows.
+const toPosix = (file: string): string => file.split(path.sep).join("/");
+
 describe("typedintl check --workspace with a shared catalog", () => {
   it("prints the same JSON report as before the cross-package caches", async () => {
     const stdout: string[] = [];
@@ -181,7 +184,9 @@ describe("typedintl check --workspace with a shared catalog", () => {
   it("parses a shared file again when a later package reads other content", async () => {
     // apps/b reads an edited copy of the shared en catalog (as if it changed mid-run): k0 is gone.
     const edited = JSON.stringify({ ...sharedCommon("en"), k0: undefined });
-    const sharedFromB = path.relative(path.join(root, "apps/b"), path.join(root, SHARED_COMMON_EN));
+    const sharedFromB = toPosix(
+      path.relative(path.join(root, "apps/b"), path.join(root, SHARED_COMMON_EN)),
+    );
     const providerFor =
       (keepRoot: boolean) =>
       (dir: string): SourceProvider => {
@@ -190,7 +195,7 @@ describe("typedintl check --workspace with a shared catalog", () => {
         return wrap(provider, {
           keepRoot,
           readFile: (file) =>
-            file === sharedFromB ? Promise.resolve(edited) : provider.readFile(file),
+            toPosix(file) === sharedFromB ? Promise.resolve(edited) : provider.readFile(file),
         });
       };
     const disk = createDiskSourceProvider(root);
@@ -202,7 +207,7 @@ describe("typedintl check --workspace with a shared catalog", () => {
         (d) =>
           d.rule === "undefined-key" &&
           d.key === "shared.common.k0" &&
-          d.file?.startsWith(`${dir}/`) === true,
+          (d.file === undefined ? false : toPosix(d.file).startsWith(`${dir}/`)),
       );
     expect(k0Missing("apps/b")).toBe(true);
     expect(k0Missing("apps/a")).toBe(false);
