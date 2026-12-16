@@ -15,7 +15,7 @@ import {
   wireParams,
   type EnumSets,
 } from "./registry/decode.js";
-import { INTERNAL_UNEXPECTED, TRANSPORT_CODES } from "./registry/transport.js";
+import { INTERNAL_UNEXPECTED, UNEXPECTED_TITLE } from "./registry/transport.js";
 import type {
   CodeDef,
   CodeOf,
@@ -529,7 +529,7 @@ function renderFallback(env: Env, cause: unknown): Rendered {
   notify(env, cause, requestId);
   const body: ProblemDocument = {
     type: `${env.typeBase}${INTERNAL_UNEXPECTED}`,
-    title: TRANSPORT_CODES[INTERNAL_UNEXPECTED].title,
+    title: UNEXPECTED_TITLE,
     status: SERVER_ERROR,
     instance: instanceUri(env, requestId),
     code: INTERNAL_UNEXPECTED,
