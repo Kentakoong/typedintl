@@ -251,6 +251,55 @@ describe("checkProject (9-point stateless validator)", () => {
     expect(sites("plural-completeness")).toEqual(["ru:c"]);
   });
 
+  it("7. plural-completeness: an exact `=N` branch covers a category that only matches N", async () => {
+    const sources = createMemorySourceProvider({
+      // English and German `one` is exactly 1: `=1` makes it unreachable. English ordinal `one`
+      // is 1, 21, 31, …, so `=1` does not cover it.
+      "locales/en.json": JSON.stringify({
+        items: "{count, plural, =1 {one item} other {# items}}",
+        place: "{n, selectordinal, =1 {first} two {#nd} few {#rd} other {#th}}",
+        // With `offset:1`, `one` is count 2, and count 0 (`-1`, also `one`).
+        shifted: "{count, plural, offset:1 =0 {nobody} =2 {you and one other} other {# more}}",
+      }),
+      "locales/de.json": JSON.stringify({
+        items: "{count, plural, =1 {ein Artikel} other {# Artikel}}",
+        place: "{n, selectordinal, other {#.}}",
+        shifted: "{count, plural, offset:1 =2 {du und einer} other {du und #}}",
+      }),
+      // French `one` takes 0 and 1.5 as well as 1, so `=1` leaves it reachable. French ordinal
+      // `one` is exactly 1.
+      "locales/fr.json": JSON.stringify({
+        items: "{count, plural, =1 {un article} many {# d'articles} other {# articles}}",
+        place: "{n, selectordinal, =1 {premier} other {#e}}",
+        shifted: "{count, plural, offset:1 one {x} many {x} other {x}}",
+      }),
+      // Russian `one` takes 1, 21, 31, …: `=1` leaves it reachable.
+      "locales/ru.json": JSON.stringify({
+        items: "{count, plural, =1 {один} few {#} many {#} other {#}}",
+        place: "{n, selectordinal, other {#-й}}",
+        shifted: "{count, plural, offset:1 one {x} few {x} many {x} other {x}}",
+      }),
+      // Arabic `zero`, `one` and `two` are exactly 0, 1 and 2; `few` is 3-10, 103-110, ….
+      "locales/ar.json": JSON.stringify({
+        items: "{count, plural, =0 {لا شيء} =1 {واحد} =2 {اثنان} few {#} many {#} other {#}}",
+        place: "{n, selectordinal, other {#}}",
+        shifted: "{count, plural, =0 {x} one {x} two {x} =3 {x} many {x} other {x}}",
+      }),
+      "src/app.ts": `t("items"); t("place"); t("shifted");`,
+    });
+    const result = await checkProject(sources, { workers: false });
+    const plural = result.diagnostics
+      .filter((d) => d.rule === "plural-completeness")
+      .map((d) => `${d.locale}:${d.key}:${d.message.split("missing ")[1] ?? ""}`);
+    expect(plural.toSorted()).toEqual([
+      "ar:shifted:'few'.",
+      "de:shifted:'one'.",
+      "en:place:'one'.",
+      "fr:items:'one'.",
+      "ru:items:'one'.",
+    ]);
+  });
+
   it("7. plural-completeness: missing CLDR `many` is a warning, missing `other` an error", async () => {
     const sources = createMemorySourceProvider({
       "locales/en.json": JSON.stringify({ items_one: "{{count}} item", items_other: "items" }),
@@ -388,6 +437,52 @@ describe("checkProject (9-point stateless validator)", () => {
     expect(hardcoded).toHaveLength(11);
   });
 
+  it("9. hardcoded-text skips code elements, PascalCase names and host or path pieces", async () => {
+    const sources = createMemorySourceProvider({
+      "locales/en.json": JSON.stringify({ ok: "Okay" }),
+      "src/Demo.tsx": `
+        export function Demo({ x, id, brand }: any) {
+          return (
+            <main>
+              <style>{\`@layer components{\${x} .card { content: "Hello there" }}\`}</style>
+              <script>{"window.Hello = 'Hello world'"}</script>
+              <code>{\`document.getElementById('\${id}')\`}</code>
+              <pre>Raw output line</pre>
+              <kbd>Ctrl Shift P</kbd>
+              <samp>Segmentation fault</samp>
+              <DemoGroup title="DateField">MultiSelectField</DemoGroup>
+              <DemoGroup title={"SensitiveInput"} />
+              <a>preview.{brand}.example</a>
+              <a>/docs/{id}/edit</a>
+              <section title="Save">Courses</section>
+              <p>Saved.</p>
+              <p>preview</p>
+              <p>Open DateField settings</p>
+              <code>Copy</code>
+              <pre><span>Nested copy</span></pre>
+              <p>{\`Hello \${x}\`}</p>
+            </main>
+          );
+        }
+      `,
+    });
+    const result = await checkProject(sources, { workers: false });
+    const hardcoded = result.diagnostics
+      .filter((d) => d.rule === "hardcoded-text")
+      .map((d) => d.message.split('"')[1]);
+    // A single capitalised word, a sentence, a bare lowercase word and text in an element nested
+    // in a pre are still copy; the text of a code element is code, whatever it says.
+    expect(hardcoded).toEqual([
+      "Save",
+      "Courses",
+      "Saved.",
+      "preview",
+      "Open DateField settings",
+      "Nested copy",
+      "Hello",
+    ]);
+  });
+
   it("scans multiple files via disk SourceProvider and worker_threads pool", async () => {
     const dir = await mkdtemp(path.join(tmpdir(), "typedintl-cli-"));
     try {
@@ -508,6 +603,56 @@ describe("disk source provider listing", () => {
         expect(warnings).toEqual([
           "Skipping symlink src/external: it points outside the project root.",
         ]);
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+        await rm(outside, { recursive: true, force: true });
+      }
+    },
+  );
+});
+
+describe("disk provider symlink warnings", () => {
+  it.skipIf(process.platform === "win32")(
+    "warns only about skipped symlinks the patterns could have read",
+    async () => {
+      const dir = await mkdtemp(path.join(tmpdir(), "typedintl-noise-"));
+      const outside = await mkdtemp(path.join(tmpdir(), "typedintl-outside-"));
+      try {
+        const warnings: string[] = [];
+        const disk = createDiskSourceProvider(dir, {
+          onWarning: (message) => {
+            warnings.push(message);
+          },
+        });
+        await disk.writeFile("src/real.ts", "x");
+        await mkdir(path.join(outside, "lib"), { recursive: true });
+        await writeFile(path.join(outside, ".oxfmtrc.json"), "{}");
+        await writeFile(path.join(outside, "lib.ts"), "x");
+        const link = (target: string, at: string, type: "dir" | "file"): Promise<void> =>
+          symlink(path.join(outside, target), path.join(dir, at), type);
+        // A config file no pattern reads, a source file the include glob matches, one the ignore
+        // list excludes, a directory the ignore list excludes whole and one the glob reaches.
+        await link(".oxfmtrc.json", "src/.oxfmtrc.json", "file");
+        await link("lib.ts", "src/shared.ts", "file");
+        await link("lib.ts", "src/types.gen.ts", "file");
+        await link("lib", "generated", "dir");
+        await link("lib", "linked", "dir");
+        await link("lib", "node_modules", "dir");
+
+        const ignore = ["**/*.gen.ts", "generated/**"];
+        expect(await disk.listFiles(["**/*.ts"], ignore)).toEqual(["src/real.ts"]);
+        expect(await disk.listFiles(["**/*.ts"], ignore)).toEqual(["src/real.ts"]);
+        expect(await disk.listFiles(["src/*.{ts,tsx}"], ["**/*.gen.ts"])).toEqual(["src/real.ts"]);
+        expect(warnings).toEqual([
+          "Skipping symlink linked: it points outside the project root.",
+          "Skipping symlink src/shared.ts: it points outside the project root.",
+        ]);
+        // A listing whose patterns match the config file does warn about it.
+        expect(await disk.listFiles(["src/*.json"])).toEqual([]);
+        expect(warnings.at(-1)).toBe(
+          "Skipping symlink src/.oxfmtrc.json: it points outside the project root.",
+        );
+        expect(warnings).toHaveLength(3);
       } finally {
         await rm(dir, { recursive: true, force: true });
         await rm(outside, { recursive: true, force: true });

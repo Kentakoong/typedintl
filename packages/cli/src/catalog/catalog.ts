@@ -17,6 +17,9 @@ import {
   type CatalogDuplicateKey,
   type MutableLocaleCatalog,
 } from "./flatten.js";
+
+/** Re-exported for the checker, which reads duplicates and positions with the loaded catalogs. */
+export type { CatalogDuplicateKey, CatalogPosition } from "./flatten.js";
 import {
   parseJsonWithLocations,
   offsetToLineCol,

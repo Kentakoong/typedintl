@@ -227,6 +227,23 @@ const KEBAB_CASE_RE = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)+$/u;
 // The first run stops before the first capital, so the scan never backtracks.
 const CAMEL_CASE_RE = /^[a-z][a-z0-9]*[A-Z][a-zA-Z0-9]*$/u;
 const DOTTED_IDENT_RE = /^[a-zA-Z_$][\w$-]*(?:\.[a-zA-Z_$][\w$-]*)+$/u;
+/** Two or more capitalised humps (`DateField`): a component or type name, not copy ("Save"). */
+const PASCAL_CASE_RE = /^[A-Z][a-z0-9]+(?:[A-Z][a-z0-9]+)+$/u;
+/** Lowercase host or path pieces (`preview.`, `/docs/`, `api.example`) around an expression. */
+const HOST_OR_PATH_CHARS_RE = /^[a-z0-9./:-]+$/u;
+const HOST_OR_PATH_MARK_RE = /[./]/u;
+/**
+ * Intrinsic elements whose text is code, markup or input, not copy: text whose nearest element is
+ * one of them is never reported.
+ */
+const RAW_TEXT_ELEMENTS: ReadonlySet<string> = new Set([
+  "style",
+  "script",
+  "code",
+  "pre",
+  "kbd",
+  "samp",
+]);
 const IGNORE_COMMENT_RE = /\btypedintl-ignore-next-line\b/u;
 const LEADING_WS_RE = /^\s*/u;
 
@@ -249,13 +266,20 @@ export function isReportableStaticWording(
   if (CSS_UNIT_RE.test(text)) return undefined;
   if (CSS_FN_RE.test(text)) return undefined;
   if (MIME_TYPE_RE.test(text)) return undefined;
-  if (!HAS_WS_RE.test(text)) {
-    if (SNAKE_CASE_RE.test(text)) return undefined;
-    if (KEBAB_CASE_RE.test(text)) return undefined;
-    if (CAMEL_CASE_RE.test(text)) return undefined;
-    if (DOTTED_IDENT_RE.test(text)) return undefined;
-  }
+  if (!HAS_WS_RE.test(text) && isCodeToken(text)) return undefined;
   return text;
+}
+
+/** Whether a string without spaces reads as an identifier, a name or a host or path piece. */
+function isCodeToken(text: string): boolean {
+  return (
+    SNAKE_CASE_RE.test(text) ||
+    KEBAB_CASE_RE.test(text) ||
+    CAMEL_CASE_RE.test(text) ||
+    DOTTED_IDENT_RE.test(text) ||
+    PASCAL_CASE_RE.test(text) ||
+    (HOST_OR_PATH_CHARS_RE.test(text) && HOST_OR_PATH_MARK_RE.test(text))
+  );
 }
 
 function unwrapExpr(expr: Expression): Expression {
@@ -1283,7 +1307,19 @@ function scanJsxAttribute(state: ScanState, node: JSXAttribute): void {
   }
 }
 
-function scanUiSink(state: ScanState, node: Node, parentType: string | undefined): void {
+/** Whether `parent`, the element a JSX child sits in, holds code rather than copy (`<code>`). */
+const isRawTextElement = (parent: Node | undefined): boolean =>
+  parent?.type === "JSXElement" &&
+  parent.openingElement.name.type === "JSXIdentifier" &&
+  RAW_TEXT_ELEMENTS.has(parent.openingElement.name.name);
+
+function scanUiSink(state: ScanState, node: Node, parent: Node | undefined): void {
+  const parentType = parent?.type;
+  if (
+    (node.type === "JSXText" || node.type === "JSXExpressionContainer") &&
+    isRawTextElement(parent)
+  )
+    return;
   if (node.type === "JSXText") {
     const leadingWs = LEADING_WS_RE.exec(node.value)?.[0].length ?? 0;
     pushHardcoded(state, node.value, node.start + leadingWs);
@@ -1640,7 +1676,7 @@ function inspectNode(
 function inspectOtherNode(state: ScanState, node: Node, parent: Node | undefined): void {
   if (MODULE_NODES.has(node.type)) inspectModuleNode(state, node);
   else if (!state.skipUiSinks && state.ignoredComponentDepth === 0) {
-    scanUiSink(state, node, parent?.type);
+    scanUiSink(state, node, parent);
   }
 }
 

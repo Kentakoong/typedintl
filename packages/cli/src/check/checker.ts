@@ -2,12 +2,13 @@ import { ICUSyntaxError, parseICU, type IRPart } from "@typedintl/core/syntax/ic
 import {
   listCatalogFiles,
   loadCatalogs,
+  type CatalogDuplicateKey,
   type CatalogLeaf,
   type CatalogLoadError,
+  type CatalogPosition,
   type LoadedCatalogs,
   type LocaleCatalog,
 } from "../catalog/catalog.js";
-import type { CatalogDuplicateKey, CatalogPosition } from "../catalog/flatten.js";
 import { needsParse } from "../catalog/icu-fast-path.js";
 import {
   getRuleSeverity,
@@ -23,6 +24,7 @@ import {
   type ErrorContract,
   type IcuArgUsage,
 } from "./error-rules.js";
+import { coveredByExactCases, localePluralCategories } from "./plural-categories.js";
 import {
   FILE_READ_CONCURRENCY,
   mapWithConcurrency,
@@ -50,17 +52,15 @@ interface ParsedMessageMeta {
   /** How each ICU argument is formatted (ICU messages only). */
   readonly args?: readonly IcuArgUsage[] | undefined;
   readonly tags: ReadonlySet<string>;
-  readonly pluralCases: ReadonlyArray<{
-    readonly name: string;
-    readonly kind: "plural" | "selectordinal";
-    readonly cases: ReadonlySet<string>;
-  }>;
+  readonly pluralCases: readonly PluralNode[];
 }
 
 interface PluralNode {
   readonly name: string;
   readonly kind: "plural" | "selectordinal";
   readonly cases: ReadonlySet<string>;
+  /** The `offset:` the categories are chosen after (exact `=N` cases match the raw count). */
+  readonly offset: number;
 }
 
 function collectPluralNodes(parts: readonly IRPart[], out: PluralNode[]): void {
@@ -71,6 +71,7 @@ function collectPluralNodes(parts: readonly IRPart[], out: PluralNode[]): void {
           name: part.name,
           kind: part.kind,
           cases: new Set(Object.keys(part.cases)),
+          offset: part.offset ?? 0,
         });
       }
       for (const branch of Object.values(part.cases)) {
@@ -517,23 +518,6 @@ function reportMissingBaseCatalog(ctx: CheckContext, allRefs: readonly Extracted
   }
 }
 
-/** CLDR categories by `type:locale`: building an `Intl.PluralRules` per plural node is costly. */
-const pluralCategoryCache = new Map<string, readonly string[]>();
-
-function requiredPluralCategories(locale: string, type: "ordinal" | "cardinal"): readonly string[] {
-  const cacheKey = `${type}:${locale}`;
-  const cached = pluralCategoryCache.get(cacheKey);
-  if (cached !== undefined) return cached;
-  let categories: readonly string[];
-  try {
-    categories = new Intl.PluralRules(locale, { type }).resolvedOptions().pluralCategories;
-  } catch {
-    categories = ["other"];
-  }
-  pluralCategoryCache.set(cacheKey, categories);
-  return categories;
-}
-
 /**
  * A missing `other` breaks formatting (error); other missing CLDR categories (French `many`)
  * fall back to `other` at runtime, so they are a warning. `rules` overrides both.
@@ -544,8 +528,9 @@ const pluralSeverity = (missing: readonly string[]): "error" | "warning" =>
 /** Check 7: CLDR plural category completeness for one ICU plural node. */
 function checkIcuPlural(ctx: CheckContext, site: MessageSite, plural: PluralNode): void {
   const type = plural.kind === "selectordinal" ? "ordinal" : "cardinal";
-  const missing = requiredPluralCategories(site.locale, type).filter(
-    (cat) => !plural.cases.has(cat),
+  const info = localePluralCategories(site.locale, type);
+  const missing = info.categories.filter(
+    (cat) => !plural.cases.has(cat) && !coveredByExactCases(info, cat, plural.cases, plural.offset),
   );
   if (missing.length === 0) return;
   ctx.emit("plural-completeness", pluralSeverity(missing), {
@@ -628,7 +613,7 @@ function checkI18nextPlurals(
   locale: string,
   groups: ReadonlyMap<string, I18nextPluralGroup>,
 ): void {
-  const required = requiredPluralCategories(locale, "cardinal");
+  const required = localePluralCategories(locale, "cardinal").categories;
   for (const [baseKey, group] of groups) {
     const missing = required.filter((cat) => !group.categories.has(cat));
     if (missing.length === 0) continue;
