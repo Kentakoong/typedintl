@@ -54,5 +54,5 @@
     }
   },
   "retired": [{ "code": "auth.locked", "since": "1.1.0" }],
-  "extensions": { "x-mirai": { "team": "web" } }
+  "extensions": { "x-code-list": { "team": "web" } }
 }

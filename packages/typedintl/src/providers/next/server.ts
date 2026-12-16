@@ -450,7 +450,12 @@ function createFromConfig<
     ),
     getLocale,
     getMessages: retypeAtBoundary<NextIntlInstance<TCatalog, TLocale>["getMessages"]>(getMessages),
-    setRequestLocale: setScopedRequestLocale,
+    // Validated first: the locale often comes straight from `params`, and an unsupported one must
+    // never reach the request scope (the standalone `Link` builds hrefs from it).
+    setRequestLocale: (locale) => {
+      if (!isSupported(locale)) throwUnsupportedLocale(locale, config.locales, "setRequestLocale");
+      setScopedRequestLocale(locale);
+    },
     // Like the module-level export: a Server Component cannot provide client context, and a
     // passthrough would drop `messages` and `locale` without a word.
     IntlProvider: clientOnly("IntlProvider"),

@@ -1,6 +1,6 @@
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { escapeControls } from "../terminal-text.js";
+import { escapeControls, trimEndOf } from "../terminal-text.js";
 
 export { escapeControls };
 import type {
@@ -31,11 +31,15 @@ export function escapeGithubMessage(val: string): string {
 }
 
 const BACKSLASH_RE = /\\/gu;
-const EDGE_SLASHES_RE = /^(?:\.\/)+|^\/+|\/+$/gu;
 
 /** `dir` as a forward-slash relative path without leading `./` or surrounding slashes. */
 function normalizePrefix(dir: string): string {
-  const posix = dir.replaceAll(BACKSLASH_RE, "/").replaceAll(EDGE_SLASHES_RE, "");
+  let posix = dir.replaceAll(BACKSLASH_RE, "/");
+  // Loops, not `^(?:\.\/)+|^\/+|\/+$`: the end-anchored run backtracks quadratically.
+  let start = 0;
+  if (posix.startsWith("./")) while (posix.startsWith("./", start)) start += 2;
+  else while (posix[start] === "/") start++;
+  posix = trimEndOf(posix.slice(start), "/");
   return posix === "." ? "" : posix;
 }
 

@@ -71,7 +71,11 @@ export interface CodeDef {
   readonly title?: string | undefined;
   /** Documentation only; stripped from the public projection. */
   readonly description?: string | undefined;
-  /** `"internal"` codes are stripped from the public projection. */
+  /**
+   * `"internal"` codes are stripped from the public projection, and never go on the wire: a server
+   * problem with one (or a field with one) is sent as `internal.unexpected` and reported to
+   * `onInternal`.
+   */
   readonly visibility?: "public" | "internal" | undefined;
   /** Deprecation notice. */
   readonly deprecated?: CodeDeprecation | undefined;

@@ -8,6 +8,7 @@ import {
   type CliConfigInput,
 } from "../project/config.js";
 import { createDiskSourceProvider, normalizePosixPath } from "../project/source-provider.js";
+import { stripHashComment, trimEndOf } from "../terminal-text.js";
 import type { CheckResult, Diagnostic, SourceProvider } from "../types.js";
 import { checkProjectCached, type CheckCache, type CheckOptions } from "./checker.js";
 import { createScanPool } from "./scan-worker.js";
@@ -16,9 +17,7 @@ const WORKSPACE_FILES = ["pnpm-workspace.yaml", "pnpm-workspace.yml"] as const;
 const PACKAGES_KEY_RE = /^packages\s*:\s*(.*)$/u;
 const LIST_ITEM_RE = /^\s+-\s*(.*)$/u;
 const TOP_LEVEL_RE = /^\S/u;
-const COMMENT_RE = /\s+#.*$/u;
 const QUOTES_RE = /^(["'])(.*)\1$/u;
-const TRAILING_SLASHES_RE = /\/+$/u;
 
 /** One package's share of a {@link WorkspaceCheckResult}. */
 export interface WorkspacePackageResult {
@@ -61,8 +60,7 @@ export interface WorkspaceCheckOptions extends Omit<CheckOptions, "pool"> {
 }
 
 /** `value` without surrounding quotes and a trailing comment. */
-const unquote = (value: string): string =>
-  value.replace(COMMENT_RE, "").trim().replace(QUOTES_RE, "$2");
+const unquote = (value: string): string => stripHashComment(value).trim().replace(QUOTES_RE, "$2");
 
 /**
  * The `packages` globs of a `pnpm-workspace.yaml`: a block list (`- "apps/*"`) or a flow list
@@ -72,9 +70,8 @@ export function parseWorkspaceYaml(text: string): string[] {
   const lines = text.split(/\r?\n/u);
   const start = lines.findIndex((line) => PACKAGES_KEY_RE.test(line));
   if (start === -1) return [];
-  const inline = PACKAGES_KEY_RE.exec(lines[start] ?? "")?.[1]
-    ?.replace(COMMENT_RE, "")
-    .trim();
+  const match = PACKAGES_KEY_RE.exec(lines[start] ?? "")?.[1];
+  const inline = match === undefined ? undefined : stripHashComment(match).trim();
   if (inline?.startsWith("[") === true) return flowList(inline, lines.slice(start + 1));
   const globs: string[] = [];
   for (const line of lines.slice(start + 1)) {
@@ -90,7 +87,7 @@ function flowList(first: string, rest: readonly string[]): string[] {
   let flow = first;
   for (const line of rest) {
     if (flow.includes("]")) break;
-    flow += line.replace(COMMENT_RE, "");
+    flow += stripHashComment(line);
   }
   return flow
     .slice(1, flow.indexOf("]"))
@@ -108,8 +105,7 @@ function packageJsonWorkspaces(text: string): string[] {
 }
 
 /** `glob` as the matcher reads it, without trailing slashes. */
-const cleanGlob = (glob: string): string =>
-  normalizePosixPath(glob).replace(TRAILING_SLASHES_RE, "");
+const cleanGlob = (glob: string): string => trimEndOf(normalizePosixPath(glob), "/");
 
 /** Workspace globs from `pnpm-workspace.yaml`, else the root `package.json` `workspaces`. */
 async function workspaceGlobs(sources: SourceProvider): Promise<string[]> {

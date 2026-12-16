@@ -166,7 +166,7 @@
     ]
   },
   "extensions": {
-    "x-mirai": {
+    "x-code-list": {
       "team": "web"
     }
   },

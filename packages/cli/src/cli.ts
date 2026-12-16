@@ -7,7 +7,7 @@ import type { TmsFormat } from "./convert/tms.js";
 // they use (the scanner, ICU parser, zod and XML tooling are slow to load).
 import type { CliConfig, CliConfigInput } from "./project/config.js";
 import { createDiskSourceProvider } from "./project/source-provider.js";
-import { escapeControls as shown } from "./terminal-text.js";
+import { escapeControls as shown, trimEndOf } from "./terminal-text.js";
 import type { CheckResult, DiagnosticFormat, SourceProvider } from "./types.js";
 import { TYPEDINTL_CLI_VERSION } from "./version.js";
 
@@ -30,10 +30,10 @@ Usage:
   typedintl export --format <json|po|xliff> --in <file> [--source <file>] [--locale <loc>] [--out <file>]
   typedintl import --format <json|po|xliff> --in <file> [--out <file>] [--flat] [--include-fuzzy] [--source-fallback]
   typedintl gen errors --lang <ts|json|go|py> --registry <file> [--out <file>] [--public] [--check]
-  typedintl contract pull [--from <path|https URL|git+https URL>] [--from-format <auto|typedintl|mirai-v3>] [--gen <ts|json|go|py>:<file>] [--frozen] [--expect-sha256 <hex>]
-  typedintl contract check [--against <path|URL>] [--from-format <auto|typedintl|mirai-v3>] [--format <pretty|json|github>] [--path-prefix <dir>]
+  typedintl contract pull [--from <path|https URL|git+https URL>] [--from-format <auto|typedintl|code-list-v3>] [--gen <ts|json|go|py>:<file>] [--frozen] [--expect-sha256 <hex>]
+  typedintl contract check [--against <path|URL>] [--from-format <auto|typedintl|code-list-v3>] [--format <pretty|json|github>] [--path-prefix <dir>]
   typedintl contract diff <old> <new> [--require-bump] [--format <pretty|json|github>]
-  typedintl import-registry --from <mirai-v3|typedintl> <file> [--out <file>]
+  typedintl import-registry --from <code-list-v3|typedintl> <file> [--out <file>]
 
 Global options:
   -v, --version          Print CLI version
@@ -205,9 +205,10 @@ classify changes between versions.
     Copy (path) or fetch (https:// URL, or git+https://host/repo.git#[ref:]path with git) the
     registry, validate it, write it to --out, generate --gen files from it and write the lock
     (with the hash of every generated file, Go runtime files included). --from defaults to the
-    lock's source. A mirai registry.public.json is converted first (see --from-format); the lock
-    records "sourceFormat": "mirai-v3". In CI, --frozen (the lock's hash) or --expect-sha256 pins
-    the registry: one with another hash is refused and nothing is written.
+    lock's source. A code-list v3 registry (schema "version": 3, codes as a list) is converted
+    first (see --from-format); the lock records "sourceFormat": "code-list-v3". In CI, --frozen
+    (the lock's hash) or --expect-sha256 pins the registry: one with another hash is refused and
+    nothing is written.
 
   typedintl contract check [--out <file>] [--lock <file>] [--against <src>] [--format <f>]
     CI: exit 1 when --out does not match the lock hash, generated files are missing or stale, or
@@ -229,7 +230,7 @@ Options:
       --frozen              Refuse a registry whose hash differs from the lock's sha256 (pull)
       --expect-sha256 <hex> Refuse a registry whose hash is not <hex> (pull; the lock's sha256)
       --from-format <f>     Format of --from, --against and the diff inputs: auto | typedintl |
-                            mirai-v3 (default: auto, which converts a mirai schema v3 registry,
+                            code-list-v3 (default: auto, which converts a code-list v3 registry,
                             detected by its numeric "version": 3, like import-registry does)
       --require-bump        Fail when the version bump is smaller than the changes (diff)
   -f, --format <format>     pretty | json | github (default: pretty)
@@ -241,32 +242,33 @@ Options:
 Example:
   typedintl contract pull --from git+https://github.com/acme/api.git#contract/errors.registry.json --gen ts:src/errors.registry.ts
   typedintl contract check --format github
-  typedintl contract pull --from git+https://github.com/acme/mirai.git#contracts/registry.public.json --from-format mirai-v3
+  typedintl contract pull --from git+https://github.com/acme/api.git#contracts/registry.public.json --from-format code-list-v3
   typedintl contract diff base/errors.registry.json errors.registry.json --require-bump
 `;
 
-const IMPORT_REGISTRY_HELP = `Usage: typedintl import-registry --from <mirai-v3|typedintl> <file> [options]
+const IMPORT_REGISTRY_HELP = `Usage: typedintl import-registry --from <code-list-v3|typedintl> <file> [options]
 
-Convert an error registry to the canonical typedintl/errors-registry@1 JSON. mirai-v3 maps
-mirai's registry.public.json (origin "auth" becomes "server"; legacy numeric codes, details and
-original origins, unknown param types such as "uuid" (imported as "string") are kept in
-extensions["x-mirai"]). The result is validated before it is written. contract pull / check /
-diff read mirai registries directly too (--from-format).
+Convert an error registry to the canonical typedintl/errors-registry@1 JSON. code-list-v3 maps
+a registry with a numeric schema "version": 3 whose codes are a list of { code, ... } (origin
+"auth" becomes "server"; legacy numeric codes, details and original origins, unknown param types
+such as "uuid" (imported as "string") are kept in extensions["x-code-list"]). The result is
+validated before it is written. contract pull / check / diff read code-list v3 registries
+directly too (--from-format).
 
 Options:
-      --from <format>       mirai-v3 | typedintl (required)
+      --from <format>       code-list-v3 | typedintl (required)
       --out <file>          Output (default: errors.registry.json)
-      --name <name>         Contract name (default: the registry's "name" field, else "mirai")
+      --name <name>         Contract name (default: the registry's "name" field, else "errors")
       --contract-version <v>
                             Contract semver (default: the registry's "contractVersion" or
-                            "registryVersion" field, else 1.0.0 with a warning). mirai's
-                            "version" is its schema version, so without either every import is
+                            "registryVersion" field, else 1.0.0 with a warning). A code-list
+                            registry's "version" is its schema version, so without either every import is
                             1.0.0 and "contract diff --require-bump" cannot see a bump: pass it
       --cwd <dir>           Project root (default: current directory)
   -h, --help                Print this help
 
 Example:
-  typedintl import-registry --from mirai-v3 contracts/registry.public.json --name mirai --contract-version 3.0.0
+  typedintl import-registry --from code-list-v3 contracts/registry.public.json --name errors --contract-version 3.0.0
 `;
 
 const COMMAND_HELP: Readonly<Record<string, string>> = {
@@ -283,8 +285,6 @@ const COMMAND_HELP: Readonly<Record<string, string>> = {
 const ERROR_PREFIX = "[typedintl]";
 const UNKNOWN_OPTION_RE = /Unknown option '([^']+)'/u;
 const MISSING_VALUE_RE = /Option '([^']+)' argument missing/u;
-
-const TRAILING_SLASHES_RE = /\/+$/u;
 
 function isDiagnosticFormat(value: string | undefined): value is DiagnosticFormat {
   return value === "pretty" || value === "json" || value === "github" || value === "sarif";
@@ -648,11 +648,7 @@ async function runMigrate(ctx: CommandContext): Promise<number> {
   const inputPath = projectRelative(sources, values.in);
   const inputPatterns =
     inputPath !== undefined && inputPath.length > 0
-      ? [
-          inputPath.endsWith(".json")
-            ? inputPath
-            : `${inputPath.replace(TRAILING_SLASHES_RE, "")}/**/*.json`,
-        ]
+      ? [inputPath.endsWith(".json") ? inputPath : `${trimEndOf(inputPath, "/")}/**/*.json`]
       : undefined;
 
   const { migrateCatalogs } = await import("./convert/migrate.js");
@@ -921,14 +917,14 @@ interface ContractValues {
   readonly "expect-sha256"?: string | undefined;
   readonly format: "pretty" | "json" | "github";
   /** `--from-format`: format of `--from`, `--against` and the `diff` inputs. */
-  readonly sourceFormat: "auto" | "typedintl" | "mirai-v3";
+  readonly sourceFormat: "auto" | "typedintl" | "code-list-v3";
   readonly onWarning: (message: string) => void;
 }
 
 function isRegistrySourceFormat(
   value: string | undefined,
 ): value is ContractValues["sourceFormat"] {
-  return value === "auto" || value === "typedintl" || value === "mirai-v3";
+  return value === "auto" || value === "typedintl" || value === "code-list-v3";
 }
 
 async function runContractPull(
@@ -1019,7 +1015,7 @@ async function runContract(ctx: CommandContext): Promise<number> {
   const sourceFormat = values["from-format"];
   if (!isRegistrySourceFormat(sourceFormat)) {
     return ctx.fail(
-      `Invalid --from-format "${sourceFormat ?? ""}". Expected: auto | typedintl | mirai-v3.`,
+      `Invalid --from-format "${sourceFormat ?? ""}". Expected: auto | typedintl | code-list-v3.`,
     );
   }
   const sources = ctx.getProvider(values.cwd);
@@ -1060,8 +1056,8 @@ async function runImportRegistry(ctx: CommandContext): Promise<number> {
     }),
   );
   checkPositionals("import-registry", positionals, 1);
-  if (values.from !== "mirai-v3" && values.from !== "typedintl") {
-    return ctx.fail('Missing or invalid --from. Expected: "mirai-v3" | "typedintl".');
+  if (values.from !== "code-list-v3" && values.from !== "typedintl") {
+    return ctx.fail('Missing or invalid --from. Expected: "code-list-v3" | "typedintl".');
   }
   const [file] = positionals;
   if (file === undefined) return ctx.fail("Missing the registry <file> to import.");

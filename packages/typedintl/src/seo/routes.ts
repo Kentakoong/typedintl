@@ -139,8 +139,9 @@ export interface LocalizeFn<
    * @param params - Values for dynamic segments (URI-encoded when inserted).
    * @returns The localized, prefixed pathname, percent-encoded: a non-ASCII pathname comes out as
    * the URL browsers send (`/th/%E0%B9%80...` for `/th/เกี่ยวกับ`), safe in a `Location` header, a
-   * sitemap or `hreflang`. `match` and `withoutLocale` accept it encoded or raw. `?`/`#`-only inputs
-   * are returned unchanged.
+   * sitemap or `hreflang`. `match` and `withoutLocale` accept it encoded or raw. The `?query#hash`
+   * suffix is kept with control characters stripped and quotes, `<`, `>`, `` ` ``, `{`, `}`, spaces
+   * and non-ASCII percent-encoded (`&`, `=` and `%XX` stay); a `?`/`#`-only input gets only that.
    * @throws {Error} When `params` is given and a dynamic segment has no value.
    */
   <const TPath extends TRoute>(
@@ -288,6 +289,24 @@ const UNENCODED_RE = /[^!-~]|["<>`{}]/gu;
  */
 function encodePath(path: string): string {
   return path.toWellFormed().replaceAll(UNENCODED_RE, (char) => encodeURIComponent(char));
+}
+
+/** {@link UNENCODED_RE} plus `'`, which a query or fragment may carry but an attribute must not. */
+const UNENCODED_SUFFIX_RE = /[^!-~]|["'<>`{}]/gu;
+
+/**
+ * The `?query#hash` suffix as a URL can carry it: control characters stripped, lone surrogates made
+ * U+FFFD, and space, quotes, `<`, `>`, `` ` ``, `{`, `}` and non-ASCII percent-encoded. `?`, `#`,
+ * `&`, `=` and existing `%XX` escapes are kept, so a well-formed suffix comes out unchanged.
+ */
+function encodeSuffix(suffix: string): string {
+  return (
+    suffix
+      .replaceAll(CONTROL_CHARS_RE, "")
+      .toWellFormed()
+      // `encodeURIComponent` leaves `'` as written.
+      .replaceAll(UNENCODED_SUFFIX_RE, (char) => (char === "'" ? "%27" : encodeURIComponent(char)))
+  );
 }
 
 interface ParamToken {
@@ -653,7 +672,7 @@ function withLocale<TLocale extends string>(
 ): string {
   const head = pathname.replaceAll(CONTROL_CHARS_RE, "").trimStart();
   if (head.startsWith("#") || head.startsWith("?")) {
-    return pathname;
+    return encodeSuffix(head);
   }
   const { suffix, strippedPath, resolved } = resolvePath(context, pathname);
   let concrete: string;
@@ -672,7 +691,7 @@ function withLocale<TLocale extends string>(
         ? strippedPath
         : interpolatePattern(compilePath(strippedPath), {}, params);
   }
-  return `${encodePath(applyPrefix(context, concrete, locale))}${suffix}`;
+  return `${encodePath(applyPrefix(context, concrete, locale))}${encodeSuffix(suffix)}`;
 }
 
 function withoutLocale<TLocale extends string>(

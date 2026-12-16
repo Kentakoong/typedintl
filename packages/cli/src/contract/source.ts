@@ -6,7 +6,7 @@ import { toRegistryJson } from "@typedintl/core/errors";
 import { loadRegistryFile } from "../codegen/generate.js";
 import { resolveProjectFile } from "../project/project-path.js";
 import type { SourceProvider } from "../types.js";
-import { importMiraiV3, isMiraiV3 } from "./import-registry.js";
+import { importCodeListV3, isCodeListV3 } from "./import-registry.js";
 
 /** Run a command without a shell; rejects with its error (stderr included) on failure. */
 function run(
@@ -22,18 +22,18 @@ function run(
   });
 }
 
-/** Format of a registry source: canonical typedintl, mirai schema v3, or `auto` (detected). */
-export type RegistrySourceFormat = "auto" | "typedintl" | "mirai-v3";
+/** Format of a registry source: canonical typedintl, code-list v3, or `auto` (detected). */
+export type RegistrySourceFormat = "auto" | "typedintl" | "code-list-v3";
 
 /** Source format, network limits and test seams for {@link loadRegistrySource}. */
 export interface RegistrySourceOptions {
   /**
-   * Format of the source. `mirai-v3` sources (a mirai `registry.public.json`) are converted to the
-   * canonical registry as `import-registry --from mirai-v3` does; `auto` detects them by their
-   * numeric `"version": 3`. @default "auto"
+   * Format of the source. `code-list-v3` sources (a schema v3 registry with a list of codes) are
+   * converted to the canonical registry as `import-registry --from code-list-v3` does; `auto`
+   * detects them by their numeric `"version": 3`. @default "auto"
    */
   readonly sourceFormat?: RegistrySourceFormat | undefined;
-  /** Receives the lossy mappings of a converted (mirai-v3) source. */
+  /** Receives the lossy mappings of a converted (code-list-v3) source. */
   readonly onWarning?: ((message: string) => void) | undefined;
   /** `fetch` implementation. @default globalThis.fetch */
   readonly fetch?: typeof fetch | undefined;
@@ -51,11 +51,11 @@ export interface LoadedRegistrySource {
   readonly raw: unknown;
   /**
    * The file content to vendor: JSON sources byte for byte, module registries as their canonical
-   * projection; converted (mirai-v3) sources as their canonical projection.
+   * projection; converted (code-list-v3) sources as their canonical projection.
    */
   readonly text: string;
-  /** Format the source was read as; a `mirai-v3` source's `raw` and `text` are the conversion. */
-  readonly format: "typedintl" | "mirai-v3";
+  /** Format the source was read as; for `code-list-v3`, `raw` and `text` are the conversion. */
+  readonly format: "typedintl" | "code-list-v3";
 }
 
 const DEFAULT_MAX_BYTES = 10 * 1024 * 1024;
@@ -264,21 +264,21 @@ async function fetchGit(spec: string, options: RegistrySourceOptions): Promise<s
   }
 }
 
-/** Convert a mirai v3 source (explicit, or detected with `auto`) to the canonical registry. */
+/** Convert a code-list v3 source (explicit, or detected with `auto`) to the canonical registry. */
 function convertSource(
   loaded: Omit<LoadedRegistrySource, "format">,
   options: RegistrySourceOptions,
 ): LoadedRegistrySource {
   const format = options.sourceFormat ?? "auto";
-  if (format === "typedintl" || (format === "auto" && !isMiraiV3(loaded.raw))) {
+  if (format === "typedintl" || (format === "auto" && !isCodeListV3(loaded.raw))) {
     return { ...loaded, format: "typedintl" };
   }
-  let result: ReturnType<typeof importMiraiV3>;
+  let result: ReturnType<typeof importCodeListV3>;
   try {
-    result = importMiraiV3(loaded.raw);
+    result = importCodeListV3(loaded.raw);
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
-    throw new Error(`Registry "${loaded.spec}" is not a mirai-v3 registry: ${reason}`, {
+    throw new Error(`Registry "${loaded.spec}" is not a code-list-v3 registry: ${reason}`, {
       cause: error,
     });
   }
@@ -287,7 +287,7 @@ function convertSource(
     spec: loaded.spec,
     raw: result.registry,
     text: `${JSON.stringify(result.registry, null, 2)}\n`,
-    format: "mirai-v3",
+    format: "code-list-v3",
   };
 }
 
@@ -320,7 +320,7 @@ async function readSource(
  * Read a registry from a project path (`.json` copied as is, or a module registry), an `https://`
  * URL (redirects only to https, size limit, timeout) or `git+https://host/repo.git#[ref:]path`
  * (a shallow sparse clone; needs git). Paths must resolve inside the workspace root unless
- * `--allow-outside-root` is set. A mirai schema v3 registry (`sourceFormat: "mirai-v3"`, or
+ * `--allow-outside-root` is set. A code-list v3 registry (`sourceFormat: "code-list-v3"`, or
  * detected with the default `"auto"`) is converted to the canonical registry first.
  *
  * @param sources - Project file access.
@@ -328,7 +328,7 @@ async function readSource(
  * @param options - Source format, network limits and a `fetch` seam.
  * @returns The parsed registry, the text to vendor and the format it was read as.
  * @throws On unsupported URLs, network or git failures, oversized or invalid JSON, or a
- * `mirai-v3` source that is not one.
+ * `code-list-v3` source that is not one.
  */
 export async function loadRegistrySource(
   sources: SourceProvider,

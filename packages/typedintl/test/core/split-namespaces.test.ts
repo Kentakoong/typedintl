@@ -62,7 +62,7 @@ function splitGlobApp(onMissing?: (event: MissingTranslationEvent) => void) {
   return { calls, i18n };
 }
 
-/** A split app shaped like mirai-web: a `load` map of per-locale `splitCatalog` modules. */
+/** A split app shaped like a large production app: a `load` map of per-locale `splitCatalog` modules. */
 function splitMapApp() {
   const en = lazyGlob("en");
   const th = lazyGlob("th");

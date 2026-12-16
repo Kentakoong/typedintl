@@ -9,31 +9,31 @@ import { generateErrors } from "../../src/codegen/generate.js";
 import { importRegistry } from "../../src/contract/import-registry.js";
 import { createMemorySourceProvider } from "../../src/project/source-provider.js";
 
-const FIXTURE = join(import.meta.dirname, "../fixtures/import-registry/mirai-v3.json");
+const FIXTURE = join(import.meta.dirname, "../fixtures/import-registry/code-list-v3.json");
 const REPO = join(import.meta.dirname, "../../../..");
 /**
- * A real mirai schema v3 `registry.public.json`, read in place (it belongs to another repository and
- * is never copied here): `TYPEDINTL_MIRAI_REGISTRY=/path/to/registry.public.json pnpm test`.
+ * A real code-list v3 `registry.public.json`, read in place (it belongs to another repository and
+ * is never copied here): `TYPEDINTL_CODE_LIST_REGISTRY=/path/to/registry.public.json pnpm test`.
  */
-const MIRAI_REGISTRY = process.env["TYPEDINTL_MIRAI_REGISTRY"] ?? "";
+const CODE_LIST_REGISTRY = process.env["TYPEDINTL_CODE_LIST_REGISTRY"] ?? "";
 
 type Json = Record<string, unknown>;
-interface MiraiFile extends Json {
+interface CodeListFile extends Json {
   codes: Json[];
 }
 
 const isJson = (value: unknown): value is Json =>
   typeof value === "object" && value !== null && !Array.isArray(value);
-const isMiraiFile = (value: unknown): value is MiraiFile =>
+const isCodeListFile = (value: unknown): value is CodeListFile =>
   isJson(value) && Array.isArray(value["codes"]) && value["codes"].every((entry) => isJson(entry));
 
-function readMirai(file: string): MiraiFile {
+function readCodeList(file: string): CodeListFile {
   const parsed: unknown = JSON.parse(readFileSync(file, "utf8"));
-  if (!isMiraiFile(parsed)) throw new Error(`${file} is not a mirai registry`);
+  if (!isCodeListFile(parsed)) throw new Error(`${file} is not a code-list registry`);
   return parsed;
 }
 
-const fixture = readMirai(FIXTURE);
+const fixture = readCodeList(FIXTURE);
 const codesOf = (registry: Json): Record<string, Json> =>
   Object.fromEntries(
     Object.entries(isJson(registry["codes"]) ? registry["codes"] : {}).filter(
@@ -87,14 +87,18 @@ function typecheck(moduleSource: string, use: string): string {
   }
 }
 
-describe("import-registry --from mirai-v3 (synthetic fixture)", () => {
-  const result = importRegistry(fixture, { from: "mirai-v3", name: "mirai", version: "3.0.0" });
+describe("import-registry --from code-list-v3 (synthetic fixture)", () => {
+  const result = importRegistry(fixture, {
+    from: "code-list-v3",
+    name: "errors",
+    version: "3.0.0",
+  });
   const codes = codesOf(result.registry);
 
   it("imports every code and validates", () => {
     expect(result.issues).toEqual([]);
     expect(result.codes).toBe(7);
-    expect(result.registry).toMatchObject({ name: "mirai", version: "3.0.0" });
+    expect(result.registry).toMatchObject({ name: "errors", version: "3.0.0" });
     // A set: sorted in code-unit order by the canonical projection.
     expect(result.registry["surfaces"]).toEqual([
       "checkout",
@@ -132,14 +136,14 @@ describe("import-registry --from mirai-v3 (synthetic fixture)", () => {
       on: { type: "date", optional: true },
       label: { type: "string", optional: true },
     });
-    expect(codes["course.publish.missing_steps"]?.["params"]).toEqual({
+    expect(codes["document.publish.missing_steps"]?.["params"]).toEqual({
       missing: { type: "list", of: { type: "enum", enum: "publish_step" } },
-      chapters: {
+      sections: {
         type: "list",
         optional: true,
         of: {
           type: "object",
-          fields: { id: { type: "string" }, missing: { type: "enum", enum: "chapter_missing" } },
+          fields: { id: { type: "string" }, missing: { type: "enum", enum: "section_missing" } },
         },
       },
     });
@@ -150,17 +154,17 @@ describe("import-registry --from mirai-v3 (synthetic fixture)", () => {
     });
     expect(codes["internal.unexpected"]).not.toHaveProperty("deprecated");
     expect(result.registry["extensions"]).toEqual({
-      "x-mirai": {
+      "x-code-list": {
         schemaVersion: 3,
         origin: { "auth.otp.expired": "auth" },
         legacyNumericCodes: {
           "checkout.cart.price_changed": [7001],
-          "course.publish.missing_steps": [6132],
+          "document.publish.missing_steps": [6132],
           "internal.unexpected": [1000, 11000],
         },
         detail: {
           "checkout.cart.price_changed": "Total is now {total}.",
-          "course.publish.missing_steps": "Missing steps: {missing}.",
+          "document.publish.missing_steps": "Missing steps: {missing}.",
         },
       },
     });
@@ -178,15 +182,15 @@ describe("import-registry --from mirai-v3 (synthetic fixture)", () => {
       owner: "core",
       params: { x: { type: "geo" } },
     };
-    const imported = importRegistry(odd, { from: "mirai-v3" });
+    const imported = importRegistry(odd, { from: "code-list-v3" });
     expect(imported.warnings).toEqual([
       'codes.internal.unexpected.origin: unknown origin "edge", imported as "server"',
-      'codes.internal.unexpected.params.x: unknown param type "geo", imported as "string" (the original is kept in extensions["x-mirai"].paramTypes)',
-      'codes.internal.unexpected: kept unknown fields owner in extensions["x-mirai"].fields',
-      'mirai-v3 has no contract version (contractVersion): using "1.0.0". Pass --contract-version, or "contract diff --require-bump" cannot tell imports apart',
+      'codes.internal.unexpected.params.x: unknown param type "geo", imported as "string" (the original is kept in extensions["x-code-list"].paramTypes)',
+      'codes.internal.unexpected: kept unknown fields owner in extensions["x-code-list"].fields',
+      'code-list-v3 has no contract version (contractVersion): using "1.0.0". Pass --contract-version, or "contract diff --require-bump" cannot tell imports apart',
     ]);
-    expect(imported.registry["name"]).toBe("mirai");
-    expect(() => importRegistry({ version: 2, codes: [] }, { from: "mirai-v3" })).toThrow(
+    expect(imported.registry["name"]).toBe("errors");
+    expect(() => importRegistry({ version: 2, codes: [] }, { from: "code-list-v3" })).toThrow(
       /version": 3/u,
     );
   });
@@ -199,17 +203,17 @@ describe("import-registry --from mirai-v3 (synthetic fixture)", () => {
       params: { x: { type: "string", format: "email", min: 1 } },
     };
     odd.codes.push({ code: "__proto__", origin: "edge", status: 0 });
-    const imported = importRegistry(odd, { from: "mirai-v3", version: "1.0.0" });
+    const imported = importRegistry(odd, { from: "code-list-v3", version: "1.0.0" });
     expect(imported.warnings).toContain(
-      'codes.internal.unexpected.deprecated: true is not an object, so the code was not marked deprecated; kept in extensions["x-mirai"].fields',
+      'codes.internal.unexpected.deprecated: true is not an object, so the code was not marked deprecated; kept in extensions["x-code-list"].fields',
     );
     expect(imported.warnings).toContain(
       "codes.internal.unexpected.params.x: dropped unknown fields format, min",
     );
     const extensions = imported.registry["extensions"];
-    const mirai = isJson(extensions) ? extensions["x-mirai"] : undefined;
-    const origin = isJson(mirai) ? mirai["origin"] : undefined;
-    const fields = isJson(mirai) ? mirai["fields"] : undefined;
+    const codeList = isJson(extensions) ? extensions["x-code-list"] : undefined;
+    const origin = isJson(codeList) ? codeList["origin"] : undefined;
+    const fields = isJson(codeList) ? codeList["fields"] : undefined;
     expect(isJson(origin) && Object.hasOwn(origin, "__proto__")).toBe(true);
     expect(isJson(fields) ? fields["internal.unexpected"] : undefined).toEqual({
       deprecated: true,
@@ -220,7 +224,7 @@ describe("import-registry --from mirai-v3 (synthetic fixture)", () => {
     const stdout: string[] = [];
     const stderr: string[] = [];
     const sources = createMemorySourceProvider({
-      "mirai.json": JSON.stringify(fixture),
+      "code-list.json": JSON.stringify(fixture),
       "broken.json": JSON.stringify({
         version: 3,
         domains: [],
@@ -243,20 +247,25 @@ describe("import-registry --from mirai-v3 (synthetic fixture)", () => {
         [
           "import-registry",
           "--from",
-          "mirai-v3",
-          "mirai.json",
+          "code-list-v3",
+          "code-list.json",
           "--name",
-          "mirai",
+          "errors",
           "--contract-version",
           "3.0.0",
         ],
         io,
       ),
     ).toBe(0);
-    expect(stdout.join("\n")).toBe("Imported 7 codes (--from mirai-v3) -> errors.registry.json");
+    expect(stdout.join("\n")).toBe(
+      "Imported 7 codes (--from code-list-v3) -> errors.registry.json",
+    );
     expect(JSON.parse(await sources.readFile("errors.registry.json"))).toEqual(result.registry);
     expect(
-      await runCli(["import-registry", "--from", "mirai-v3", "broken.json", "--out", "b.json"], io),
+      await runCli(
+        ["import-registry", "--from", "code-list-v3", "broken.json", "--out", "b.json"],
+        io,
+      ),
     ).toBe(1);
     expect(stderr.join("\n")).toContain('codes.x.y: first segment "x" is not a declared domain');
     await expect(sources.readFile("b.json")).rejects.toThrow(/not found/u);
@@ -269,17 +278,21 @@ describe("import-registry --from mirai-v3 (synthetic fixture)", () => {
     expect(JSON.parse(await sources.readFile("t.json"))).toMatchObject({
       codes: { "x.y": { origin: "server" } },
     });
-    expect(await runCli(["import-registry", "--from", "nope", "mirai.json"], io)).toBe(2);
-    expect(await runCli(["import-registry", "--from", "mirai-v3"], io)).toBe(2);
+    expect(await runCli(["import-registry", "--from", "nope", "code-list.json"], io)).toBe(2);
+    expect(await runCli(["import-registry", "--from", "code-list-v3"], io)).toBe(2);
   });
 });
 
-describe.skipIf(MIRAI_REGISTRY === "" || !existsSync(MIRAI_REGISTRY))(
-  "import-registry --from mirai-v3 (real mirai registry)",
+describe.skipIf(CODE_LIST_REGISTRY === "" || !existsSync(CODE_LIST_REGISTRY))(
+  "import-registry --from code-list-v3 (real code-list registry)",
   () => {
-    const input: MiraiFile =
-      MIRAI_REGISTRY === "" ? { version: 3, codes: [] } : readMirai(MIRAI_REGISTRY);
-    const result = importRegistry(input, { from: "mirai-v3", name: "mirai", version: "3.0.0" });
+    const input: CodeListFile =
+      CODE_LIST_REGISTRY === "" ? { version: 3, codes: [] } : readCodeList(CODE_LIST_REGISTRY);
+    const result = importRegistry(input, {
+      from: "code-list-v3",
+      name: "errors",
+      version: "3.0.0",
+    });
 
     it("imports every code and the result validates", () => {
       expect(result.issues).toEqual([]);
@@ -299,8 +312,10 @@ describe.skipIf(MIRAI_REGISTRY === "" || !existsSync(MIRAI_REGISTRY))(
     });
 
     it("gen errors --lang ts output type-checks", async () => {
-      const sources = createMemorySourceProvider({ "mirai.json": JSON.stringify(result.registry) });
-      const generated = await generateErrors(sources, { lang: "ts", registry: "mirai.json" });
+      const sources = createMemorySourceProvider({
+        "code-list.json": JSON.stringify(result.registry),
+      });
+      const generated = await generateErrors(sources, { lang: "ts", registry: "code-list.json" });
       expect(generated.issues).toEqual([]);
       const first = input.codes.find(
         (entry) => isJson(entry["params"]) && Object.keys(entry["params"]).length > 0,
@@ -334,7 +349,7 @@ describe("import registry: unsafe and duplicate codes", () => {
         { "code": "auth.y", "status": 400, "params": { "constructor": { "type": "string" } } }
       ]
     }`);
-    const result = importRegistry(input, { from: "mirai-v3" });
+    const result = importRegistry(input, { from: "code-list-v3" });
     const paths = result.issues.map((issue) => issue.path);
     expect(paths).toContain("codes.__proto__");
     expect(paths).toContain("codes.auth.y.params.constructor");

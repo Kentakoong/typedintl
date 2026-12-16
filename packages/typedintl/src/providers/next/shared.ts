@@ -56,11 +56,22 @@ const warnUnsafeHref = (href: string): void => {
   }
 };
 
-/** Prefix a root-relative `href` with `/{locale}` when no route table is available. */
+/**
+ * A locale that is safe as one URL path segment: letters and digits in `-` or `_` separated
+ * subtags (`en`, `pt-BR`, `zh_Hant`). Anything else (`/evil.example`, `\\host`, `..`) could turn
+ * the prefixed href into a protocol-relative or traversing URL.
+ */
+const LOCALE_SEGMENT_RE = /^[A-Za-z\d]+(?:[-_][A-Za-z\d]+)*$/u;
+
+/**
+ * Prefix a root-relative `href` with `/{locale}` when no route table is available. A locale that is
+ * not a plain path segment (see {@link LOCALE_SEGMENT_RE}) adds no prefix: it may come from the
+ * request, and `/{locale}` must never become `//host`.
+ */
 export const prefixFallback = (href: string, locale?: string): string => {
   if (
     locale === undefined ||
-    locale.length === 0 ||
+    !LOCALE_SEGMENT_RE.test(locale) ||
     isExternalHref(href) ||
     !href.startsWith("/")
   ) {
@@ -216,9 +227,17 @@ export { errorBindingOf } from "../../core/error-binding.js";
 
 export type { ErrorBindingLike, ErrorRegistry };
 
-/** Throws the `RangeError` for a locale missing from `locales` (with the list in development). */
-export function throwUnsupportedLocale(requested: string, locales: object): never {
-  const message = `[typedintl] getTranslations(): unsupported locale "${requested}"`;
+/**
+ * Throws the `RangeError` for a locale missing from `locales` (with the list in development).
+ * `api` names the caller in the message.
+ */
+export function throwUnsupportedLocale(
+  requested: string,
+  locales: object,
+  api = "getTranslations",
+): never {
+  // JSON-quoted: the locale may be request input, so control characters stay escaped in logs.
+  const message = `[typedintl] ${api}(): unsupported locale ${JSON.stringify(requested)}`;
   // Inline dev check so production bundles keep only the short message.
   throw new RangeError(
     typeof process !== "undefined" && process.env.NODE_ENV !== "production"

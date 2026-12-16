@@ -874,3 +874,39 @@ describe("client-origin codes on the server", () => {
     expect(onInternal.mock.calls[0]?.[0]).toBe(thrown);
   });
 });
+
+describe("internal-visibility codes on the server", () => {
+  it("render internal.unexpected without their code or title, and reach onInternal", () => {
+    const onInternal = vi.fn<(error: unknown, requestId: string) => void>();
+    const registry = defineErrors({
+      name: "internal-api",
+      version: "1.0.0",
+      extends: [validationCodes],
+      domains: ["auth", "files"],
+      codes: {
+        "files.secret": { status: 503, visibility: "internal", title: "Bucket s3://x is down" },
+        "auth.hidden": {
+          status: 400,
+          surface: "field",
+          visibility: "internal",
+          title: "Hidden rule",
+        },
+      },
+    });
+    const problems = createProblems(registry, { requestId: () => "req_1", onInternal });
+    const secret = problems.problem("files.secret");
+    const { status, body } = problems.toBody(secret);
+    expect(status).toBe(500);
+    expect(body).toMatchObject({ code: "internal.unexpected", requestId: "req_1" });
+    expect(JSON.stringify(body)).not.toMatch(/files\.secret|s3:|Bucket/u);
+    expect(onInternal.mock.calls[0]?.[0]).toBe(secret);
+
+    // A 4xx internal code, and one used as a field code, are masked too.
+    expect(problems.toBody(problems.problem("auth.hidden")).body.code).toBe("internal.unexpected");
+    const viaField = problems.validation([problems.field("x", "auth.hidden")]);
+    const masked = problems.toBody(viaField).body;
+    expect(masked.code).toBe("internal.unexpected");
+    expect(JSON.stringify(masked)).not.toMatch(/auth\.hidden|Hidden rule/u);
+    expect(onInternal).toHaveBeenCalledTimes(3);
+  });
+});

@@ -73,7 +73,7 @@ describe("typedintl gen errors", () => {
     ];
     expect(await runCli(args, io)).toBe(0);
     const output = stdout.join("\n");
-    expect(output).not.toMatch(/description|owner|x-mirai|checkout\.debug/u);
+    expect(output).not.toMatch(/description|owner|x-code-list|checkout\.debug/u);
     await expect(output).toMatchFileSnapshot("../fixtures/gen-errors/expected.public.json.snap");
   });
 

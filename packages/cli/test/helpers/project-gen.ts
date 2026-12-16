@@ -302,7 +302,7 @@ export function generateProject(root: string, options: ProjectOptions): void {
   write("typedintl.config.json", `${JSON.stringify(config, null, 2)}\n`);
 }
 
-/** Locales of the generated workspaces: mirai-web's twelve. */
+/** Locales of the generated workspaces: twelve, as in a large production app. */
 export const TWELVE_LOCALES = [
   "en",
   "th",
