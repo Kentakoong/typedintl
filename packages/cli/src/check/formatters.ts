@@ -1,5 +1,8 @@
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { escapeControls } from "../terminal-text.js";
+
+export { escapeControls };
 import type {
   CheckResult,
   CheckRuleId,
@@ -10,19 +13,21 @@ import type {
 } from "../types.js";
 import { TYPEDINTL_CLI_VERSION } from "../version.js";
 
-/** Escape a GitHub workflow-command property value (`file=`). */
+/**
+ * Escape a GitHub workflow-command property value (`file=`); other control and format characters
+ * (ESC, bidi controls) become `\uXXXX`, as in {@link escapeGithubMessage}.
+ */
 export function escapeGithubProp(val: string): string {
-  return val
-    .replaceAll("%", "%25")
-    .replaceAll("\r", "%0D")
-    .replaceAll("\n", "%0A")
-    .replaceAll(":", "%3A")
-    .replaceAll(",", "%2C");
+  return escapeGithubMessage(val).replaceAll(":", "%3A").replaceAll(",", "%2C");
 }
 
-/** Escape a GitHub workflow-command message. */
+/**
+ * Escape a GitHub workflow-command message: `%`, CR and LF percent-encoded as the runner expects,
+ * and every other control or format character (ESC, bidi controls) as `\uXXXX`, so the log shows
+ * no terminal sequences.
+ */
 export function escapeGithubMessage(val: string): string {
-  return val.replaceAll("%", "%25").replaceAll("\r", "%0D").replaceAll("\n", "%0A");
+  return escapeControls(val.replaceAll("%", "%25").replaceAll("\r", "%0D").replaceAll("\n", "%0A"));
 }
 
 const BACKSLASH_RE = /\\/gu;
@@ -103,19 +108,22 @@ export function toReportPath(file: string, pathPrefix: string | undefined): stri
 
 function formatLocation(diag: Diagnostic): string {
   if (diag.file === undefined || diag.file.length === 0) {
-    return diag.locale !== undefined && diag.locale.length > 0 ? `[${diag.locale}]` : "<project>";
+    return diag.locale !== undefined && diag.locale.length > 0
+      ? `[${escapeControls(diag.locale)}]`
+      : "<project>";
   }
+  const file = escapeControls(diag.file);
   if (diag.line !== undefined && diag.column !== undefined) {
-    return `${diag.file}:${diag.line}:${diag.column}`;
+    return `${file}:${diag.line}:${diag.column}`;
   }
-  if (diag.line !== undefined) return `${diag.file}:${diag.line}`;
-  return diag.file;
+  if (diag.line !== undefined) return `${file}:${diag.line}`;
+  return file;
 }
 
 const severityTo = (severity: Diagnostic["severity"], infoName: string): string =>
   severity === "info" ? infoName : severity;
 
-/** Human-readable terminal report. */
+/** Human-readable terminal report (catalog text and paths with controls escaped). */
 export const prettyFormatter: DiagnosticFormatter = {
   format: "pretty",
   render(result) {
@@ -123,7 +131,7 @@ export const prettyFormatter: DiagnosticFormatter = {
     for (const diag of result.diagnostics) {
       const tag = diag.severity.toUpperCase().padEnd(7);
       const loc = formatLocation(diag);
-      lines.push(`${tag} ${loc} (${diag.rule}) ${diag.message}`);
+      lines.push(`${tag} ${loc} (${diag.rule}) ${escapeControls(diag.message)}`);
     }
     if (lines.length > 0) lines.push("");
     lines.push(
@@ -281,7 +289,7 @@ export const sarifFormatter: DiagnosticFormatter = {
           results: result.diagnostics.map((diag) => ({
             ruleId: diag.rule,
             level: severityTo(diag.severity, "note"),
-            message: { text: diag.message },
+            message: { text: escapeControls(diag.message) },
             locations: [sarifLocation(diag, fallbackFile, options?.pathPrefix)],
           })),
         },

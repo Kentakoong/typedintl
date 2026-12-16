@@ -803,6 +803,75 @@ print(json.dumps(out))
     });
   }, 180_000);
 
+  it("Go refuses undeclared enum values and cyclic params; Python's problem_response never raises", async () => {
+    const goDir = await goModule(
+      FIXTURE,
+      `package main
+
+import (
+	"encoding/json"
+	"os"
+
+	e "wiretest/apierrors"
+)
+
+func main() {
+	bad, _, _ := e.RenderProblem(e.NewBillingPriceChanged(e.BillingPriceChangedParams{
+		Total: e.Money{AmountMinor: 1, Currency: "THB"}, Currency: "USD", Tier: e.PlanTier("platinum"),
+	}), "", e.WriteOptions{})
+	good, _, _ := e.RenderProblem(e.NewBillingPriceChanged(e.BillingPriceChangedParams{
+		Total: e.Money{AmountMinor: 1, Currency: "THB"}, Currency: "USD", Tier: e.PlanTierPro,
+	}), "", e.WriteOptions{})
+	cyclic := map[string]any{}
+	cyclic["self"] = cyclic
+	cycle, _, _ := e.RenderProblem(&e.Problem{Code: e.CodeAuthEmailTaken, Params: cyclic}, "", e.WriteOptions{})
+	_ = json.NewEncoder(os.Stdout).Encode([]int{bad, good, cycle})
+}
+`,
+    );
+    expect(JSON.parse(run("go", ["run", "."], goDir))).toEqual([500, 409, 500]);
+    const pyDir = await pyModule(
+      FIXTURE,
+      `import json
+import apierrors as e
+
+ok = e.auth_email_taken(email="a@b.c")
+cyclic = {}
+cyclic["self"] = cyclic
+deep = []
+for _ in range(100_000):
+    deep = [deep]
+out = []
+for build in [
+    lambda: e.problem_response(ok, request_id=123),
+    lambda: e.problem_response(ValueError("x"), request_id=123),
+    lambda: e.problem_response(ok, type_base=None),
+    lambda: e.problem_response(e.Problem(code="auth.email_taken", params=cyclic)),
+    lambda: e.problem_response(e.Problem(code="auth.email_taken", params={"email": deep})),
+    lambda: e.problem_response(e.Problem(code="auth.email_taken", fields=("x",))),
+    lambda: e.problem_response(
+        e.billing_price_changed(total=e.Money(1, "THB"), currency="USD", tier="platinum")
+    ),
+]:
+    try:
+        status, _, body = build()
+        out.append([status, body["type"].startswith(e.TYPE_BASE), body.get("instance", "")[:4]])
+    except BaseException as error:  # noqa: BLE001
+        out.append(["raised", type(error).__name__])
+print(json.dumps(out))
+`,
+    );
+    expect(JSON.parse(run("python3", ["main.py"], pyDir))).toEqual([
+      [409, true, ""],
+      [500, true, "urn:"],
+      [409, true, ""],
+      [500, true, "urn:"],
+      [500, true, "urn:"],
+      [500, true, "urn:"],
+      ["raised", "ValueError"],
+    ]);
+  }, 180_000);
+
   it("rejects 1xx and 3xx statuses before generating", async () => {
     const results = await Promise.all(
       [102, 304].map((status) => {

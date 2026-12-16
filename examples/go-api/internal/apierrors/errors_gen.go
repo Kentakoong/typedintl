@@ -81,6 +81,16 @@ const (
 	LengthUnitItems      LengthUnit = "items"
 )
 
+// MarshalJSON refuses a value that is not one of LengthUnit's.
+func (v LengthUnit) MarshalJSON() ([]byte, error) {
+	switch v {
+	case LengthUnitCharacters, LengthUnitItems:
+		return encodeEnum("length_unit", string(v), true)
+	default:
+		return encodeEnum("length_unit", string(v), false)
+	}
+}
+
 // AuthEmailTakenParams are the params of auth.email_taken.
 type AuthEmailTakenParams struct {
 	Email string `json:"email"`

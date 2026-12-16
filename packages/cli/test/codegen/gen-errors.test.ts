@@ -150,6 +150,19 @@ describe("typedintl gen errors", () => {
     expect(evil.issues.map((issue) => issue.path)).toContain("name");
   });
 
+  it("--lang ts emits no `__proto__` key, which would set a prototype in an object literal", async () => {
+    const sources = createMemorySourceProvider({
+      "r.json":
+        '{"name":"api","version":"1.0.0","domains":["auth"],"codes":{"auth.x":{"status":400}},' +
+        '"extensions":{"__proto__":{"polluted":true},"k":1}}',
+    });
+    const { content, issues } = await generateErrors(sources, { lang: "ts", registry: "r.json" });
+    // The core validator refuses the name; the generator drops it for a core that does not.
+    expect(issues.map((issue) => issue.message).join("\n")).toContain("__proto__");
+    expect(content).not.toContain("__proto__");
+    expect(content).not.toContain("polluted");
+  });
+
   it("rejects bad usage", async () => {
     const { io, stderr } = memoryIo();
     expect(await runCli(["gen", "types"], io)).toBe(2);

@@ -77,13 +77,19 @@ const KNOWN_CODE_FIELDS = new Set([
   "visibility",
 ]);
 
-/** Per-code mirai fields with no typedintl equivalent, kept in `extensions["x-mirai"]`. */
+/**
+ * Per-code mirai fields with no typedintl equivalent, kept in `extensions["x-mirai"]`. Maps (then
+ * `Object.fromEntries`), so a code named `__proto__` stays a key instead of setting a prototype.
+ */
 type Extensions = Readonly<
   Record<
     "origin" | "status" | "legacyNumericCodes" | "detail" | "fields" | "paramTypes",
-    Record<string, unknown>
+    Map<string, unknown>
   >
 >;
+
+/** mirai param fields read by {@link mapParam}; others are reported. */
+const KNOWN_PARAM_FIELDS = new Set(["type", "optional", "enum", "description", "of", "fields"]);
 
 interface MapContext {
   readonly warnings: string[];
@@ -109,12 +115,21 @@ function pick(source: Json, keys: readonly string[]): Json {
 
 /** Keep a param's original mirai type in `x-mirai.paramTypes[code][path]`. */
 function keepParamType(ref: ParamRef, type: unknown, ctx: MapContext): void {
-  const existing = ctx.ext.paramTypes[ref.code];
-  ctx.ext.paramTypes[ref.code] = { ...(isObj(existing) ? existing : {}), [ref.path]: type };
+  const existing = ctx.ext.paramTypes.get(ref.code);
+  ctx.ext.paramTypes.set(
+    ref.code,
+    Object.fromEntries([...Object.entries(isObj(existing) ? existing : {}), [ref.path, type]]),
+  );
 }
 
 function mapParam(ref: ParamRef, def: unknown, ctx: MapContext): Json {
   const param = isObj(def) ? def : {};
+  const dropped = Object.keys(param).filter((key) => !KNOWN_PARAM_FIELDS.has(key));
+  if (dropped.length > 0) {
+    ctx.warnings.push(
+      `codes.${ref.code}.params.${ref.path}: dropped unknown fields ${dropped.join(", ")}`,
+    );
+  }
   const type = param["type"];
   const optional = param["optional"] === true ? { optional: true } : {};
   if (typeof type !== "string" || !PARAM_TYPES.has(type)) {
@@ -150,7 +165,7 @@ function mapOrigin(code: string, raw: unknown, ctx: MapContext): string | undefi
   if (raw === undefined || raw === "server" || raw === "client" || raw === "both") {
     return typeof raw === "string" ? raw : undefined;
   }
-  ctx.ext.origin[code] = typeof raw === "string" ? raw : JSON.stringify(raw);
+  ctx.ext.origin.set(code, typeof raw === "string" ? raw : JSON.stringify(raw));
   if (raw !== "auth")
     ctx.warnings.push(
       `codes.${code}.origin: unknown origin ${JSON.stringify(raw)}, imported as "server"`,
@@ -166,7 +181,7 @@ function mapStatus(
   ctx: MapContext,
 ): number | undefined {
   if (typeof raw !== "number" || raw === 0) {
-    if (raw !== undefined && raw !== 0) ctx.ext.status[code] = Number(raw);
+    if (raw !== undefined && raw !== 0) ctx.ext.status.set(code, Number(raw));
     if (origin !== "client")
       ctx.warnings.push(`codes.${code}.status: ${JSON.stringify(raw)} is not an HTTP status`);
     return undefined;
@@ -176,14 +191,26 @@ function mapStatus(
 
 function mapExtras(code: string, def: Json, ctx: MapContext): void {
   if (Array.isArray(def["legacyNumericCodes"]) && def["legacyNumericCodes"].length > 0) {
-    ctx.ext.legacyNumericCodes[code] = def["legacyNumericCodes"];
+    ctx.ext.legacyNumericCodes.set(code, def["legacyNumericCodes"]);
   }
-  if (def["detail"] !== undefined && def["detail"] !== null) ctx.ext.detail[code] = def["detail"];
-  const unknown = Object.keys(def).filter((key) => !KNOWN_CODE_FIELDS.has(key));
-  if (unknown.length > 0) {
-    ctx.ext.fields[code] = pick(def, unknown);
+  if (def["detail"] !== undefined && def["detail"] !== null) {
+    ctx.ext.detail.set(code, def["detail"]);
+  }
+  const { deprecated } = def;
+  const badDeprecated = deprecated !== undefined && deprecated !== null && !isObj(deprecated);
+  if (badDeprecated) {
     ctx.warnings.push(
-      `codes.${code}: kept unknown fields ${unknown.join(", ")} in extensions["x-mirai"].fields`,
+      `codes.${code}.deprecated: ${JSON.stringify(deprecated)} is not an object, so the code was not marked deprecated; kept in extensions["x-mirai"].fields`,
+    );
+  }
+  const unknown = Object.keys(def).filter(
+    (key) => !KNOWN_CODE_FIELDS.has(key) || (key === "deprecated" && badDeprecated),
+  );
+  if (unknown.length > 0) ctx.ext.fields.set(code, pick(def, unknown));
+  const reported = unknown.filter((key) => key !== "deprecated");
+  if (reported.length > 0) {
+    ctx.warnings.push(
+      `codes.${code}: kept unknown fields ${reported.join(", ")} in extensions["x-mirai"].fields`,
     );
   }
 }
@@ -256,7 +283,7 @@ function contractVersion(input: Json): string | undefined {
 function miraiExtensions(input: Json, ext: Extensions): Json {
   const out: Json = { schemaVersion: input["version"] };
   for (const [key, value] of Object.entries(ext)) {
-    if (Object.keys(value).length > 0) out[key] = value;
+    if (value.size > 0) out[key] = Object.fromEntries(value);
   }
   const extensions: Json = isObj(input["extensions"]) ? input["extensions"] : {};
   return { ...extensions, "x-mirai": out };
@@ -301,7 +328,14 @@ export function importMiraiV3(
   }
   const ctx: MapContext = {
     warnings: [],
-    ext: { origin: {}, status: {}, legacyNumericCodes: {}, detail: {}, fields: {}, paramTypes: {} },
+    ext: {
+      origin: new Map(),
+      status: new Map(),
+      legacyNumericCodes: new Map(),
+      detail: new Map(),
+      fields: new Map(),
+      paramTypes: new Map(),
+    },
     surfaces: Array.isArray(input["surfaces"])
       ? input["surfaces"].map(String)
       : [...DEFAULT_SURFACES],

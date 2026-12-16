@@ -11,8 +11,8 @@
     }
   ],
   "generated": {
-    "internal/apierrors/errors_gen.go": "sha256:db0043937eca13a09d0568ade2460688aed5e23a595a50a39e377b80b74a8510",
-    "internal/apierrors/problem.go": "sha256:4cba222019fce9eb1b58427f962282eb091ca4ce5e48c88e29dd65dda3d60e1c",
+    "internal/apierrors/errors_gen.go": "sha256:86c6006ad6c5fd28e0e09f9ad58c30ef50f26ea1f9c726307f665e7a5ac8df4d",
+    "internal/apierrors/problem.go": "sha256:2b8c509159217120ebed60f33bf6c904fe80cdfa6ab6c6e961e58b6a1119d229",
     "internal/apierrors/problem_release.go": "sha256:e32368b2caa39c7018bf29d3447db6573b99e244b2ea8275aadcdd68beb5170f",
     "internal/apierrors/problem_strict.go": "sha256:2c4359dc0d06f559d065022699e9ccc143c1a93c3c3a104124b497199d167629"
   }

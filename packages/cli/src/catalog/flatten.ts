@@ -1,4 +1,4 @@
-import { isArr, isObj, isSafeKey, safeSet } from "@typedintl/shared";
+import { isArr, isObj, isSafeKey } from "@typedintl/shared";
 import type { CatalogLeaf } from "./catalog.js";
 import type { ParsedValueNode } from "./json-source-map.js";
 
@@ -177,7 +177,32 @@ function finalizeUnflatten(node: Record<string, unknown>): Record<string, unknow
 }
 
 /**
- * Reconstruct a nested catalog object (and numeric arrays) from dotted keys safely.
+ * Write `value` at `parts` (all safe keys), creating plain objects: a numeric segment is an object
+ * key like any other (`status.404`), never an array index, so no sparse array appears. A string
+ * on the way is replaced by an object, and an object at the end by the string.
+ */
+function setPath(root: Record<string, unknown>, parts: readonly string[], value: string): void {
+  let node = root;
+  const last = parts.length - 1;
+  for (const [index, part] of parts.entries()) {
+    if (index === last) {
+      node[part] = value;
+      return;
+    }
+    const existing = Object.hasOwn(node, part) ? node[part] : undefined;
+    if (isObj(existing)) {
+      node = existing;
+    } else {
+      const child: Record<string, unknown> = {};
+      node[part] = child;
+      node = child;
+    }
+  }
+}
+
+/**
+ * Reconstruct a nested catalog object from dotted keys safely. An object whose keys are exactly
+ * `0` to `n - 1` becomes an array; other numeric keys (`status.404`) stay object keys.
  *
  * @param flat - Messages by dotted key.
  * @param splitKey - Splits a key into path segments. @default key.split(".")
@@ -189,9 +214,9 @@ export function unflattenMessages(
 ): Record<string, unknown> {
   const root: Record<string, unknown> = {};
   for (const [fullKey, value] of Object.entries(flat)) {
-    const parts = [...splitKey(fullKey)];
-    if (parts.some((part) => !isSafeKey(part))) continue;
-    safeSet(root, parts, value);
+    const parts = splitKey(fullKey);
+    if (parts.length === 0 || parts.some((part) => !isSafeKey(part))) continue;
+    setPath(root, parts, value);
   }
   const finalized = finalizeUnflatten(root);
   return isObj(finalized) ? finalized : {};

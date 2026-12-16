@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { isExcludedImporter } from "../precompile/redirect.js";
+import { keepsParserImporter, SPECIFIER_CONTENT_RE } from "../precompile/redirect.js";
 import {
   loadBuildSetup,
   type BuildSetup,
@@ -125,9 +125,19 @@ function conditionRules(globs: readonly string[], setup: BuildSetup, loaders: Lo
     rules.push(["*.json", { condition, loaders: [loaders.json], as: "*.js" }]);
   }
   if (loaders.redirect !== undefined) {
+    if (setup.exclude.length > 0) {
+      rules.push([
+        "*",
+        { condition: { path: pathPattern(setup.exclude) }, loaders: [loaders.redirect] },
+      ]);
+    }
+    // Dependencies keep the parser, as with Vite: only those that name the specifier are loaded.
     rules.push([
       "*",
-      { condition: { path: pathPattern(setup.exclude) }, loaders: [loaders.redirect] },
+      {
+        condition: { all: ["foreign", { content: SPECIFIER_CONTENT_RE }] },
+        loaders: [loaders.redirect],
+      },
     ]);
   }
   return rules;
@@ -137,6 +147,12 @@ function conditionRules(globs: readonly string[], setup: BuildSetup, loaders: Lo
  * Next 15 matches a rule key with a `/` against the path relative to the project, written with a
  * leading `./` (`./src/...`); keys without it never match. The glob is normalized as the CLI reads
  * it first (`/locales/*.json` and `./locales/*.json` both become `./locales/*.json`).
+ *
+ * A glob above the project (`../shared/locales/*.json`, a monorepo package) keeps its `../`: the
+ * relative path Turbopack matches is written the same way for a file above the project, and
+ * Turbopack only reads such a file when `turbopack.root` contains it (Next's docs: files outside
+ * the root are not resolved). Next 16 uses {@link pathPattern} instead, which drops the leading
+ * `./` and `../` segments and matches the rest anywhere in the path.
  */
 function ruleKey(glob: string): string {
   const norm = normalizePosixPath(glob);
@@ -164,6 +180,7 @@ function globRules(globs: readonly string[], setup: BuildSetup, loaders: Loaders
       add(`${key}.json`, true);
     }
   }
+  // Next 15 has no `foreign` or `content` condition: `node_modules` importers get the alias there.
   const { redirect } = loaders;
   if (redirect !== undefined) {
     for (const glob of setup.exclude) rules.push([ruleKey(glob), { loaders: [redirect] }]);
@@ -212,7 +229,7 @@ function addWebpackRules(out: WebpackConfigLike, setup: BuildSetup, loaders: Loa
   }
   if (loaders.redirect !== undefined) {
     out.module.rules.push({
-      test: (file: string) => isExcludedImporter(file, root, setup.exclude),
+      test: (file: string) => keepsParserImporter(file, root, setup.exclude),
       enforce: "pre",
       use: [loaders.redirect],
     });
@@ -249,10 +266,9 @@ function loadersFor(setup: BuildSetup, options: TypedintlBuildOptions): Loaders 
   return {
     catalog: { loader, options: base },
     json: setup.precompile ? { loader, options: { ...base, mode: "json" } } : undefined,
-    redirect:
-      setup.precompile && setup.exclude.length > 0
-        ? { loader, options: { ...base, mode: "redirect", exclude: setup.exclude } }
-        : undefined,
+    redirect: setup.precompile
+      ? { loader, options: { ...base, mode: "redirect", exclude: setup.exclude } }
+      : undefined,
   };
 }
 
@@ -264,8 +280,9 @@ function loadersFor(setup: BuildSetup, options: TypedintlBuildOptions): Loaders 
  *   `typedintl.config.ts`, `.ts`/`.js` or `.json`) and fails the build on an invalid ICU message.
  * - `@typedintl/core/syntax/icu` resolves to `@typedintl/core/syntax/icu/precompiled` (webpack
  *   `resolve.alias` with an exact `$` key, Turbopack `resolveAlias`), so no parser ships. The
- *   alias applies to every importer, `node_modules` included; importers matching `exclude` are
- *   pointed at the real parser instead.
+ *   importers in `node_modules` (as with the Vite plugin; not on Turbopack with Next 15, which has
+ *   no rule condition to select them) and those matching `exclude` are pointed at the real parser
+ *   instead.
  *
  * `root` defaults to `process.cwd()`: pass `{ root: import.meta.dirname }` when running
  * `next build <dir>` from another directory.

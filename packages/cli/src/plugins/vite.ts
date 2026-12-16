@@ -59,8 +59,9 @@ function catalogBase(root: string, glob: string): string {
  * Rolldown skip every other module without calling into the plugin. The handlers still check each
  * id exactly. Case-insensitive on Windows, where `C:\` and `c:\` name the same file.
  */
-function catalogIdFilter(setup: BuildSetup, extension: string): RegExp {
-  const bases = catalogGlobs(setup.config).map((glob) => catalogBase(setup.root, glob));
+function catalogIdFilter(setup: BuildSetup, roots: readonly string[], extension: string): RegExp {
+  const globs = catalogGlobs(setup.config);
+  const bases = roots.flatMap((root) => globs.map((glob) => catalogBase(root, glob)));
   const flags = process.platform === "win32" ? "iu" : "u";
   return new RegExp(`^\\0?(?:${bases.join("|")})[^?#]*\\.${extension}(?:$|[?#])`, flags);
 }
@@ -141,8 +142,11 @@ async function narrowFilters(state: PluginState): Promise<void> {
   } catch {
     return;
   }
-  const modules = catalogIdFilter(loaded, "[cm]?[jt]sx?");
-  const json = catalogIdFilter(loaded, "json");
+  // The setup's root is the real path; with `resolve.preserveSymlinks` ids keep the logical one.
+  const logical = path.resolve(state.options.root ?? state.viteRoot);
+  const roots = logical === loaded.root ? [loaded.root] : [loaded.root, logical];
+  const modules = catalogIdFilter(loaded, roots, "[cm]?[jt]sx?");
+  const json = catalogIdFilter(loaded, roots, "json");
   const skipped = skippedCatalog(loaded.catalogFiles, modules, json);
   if (skipped !== undefined) {
     state.notes.push(
