@@ -290,7 +290,8 @@ describe("split namespaces: server render state for hydration", () => {
     // Another request on the same instance: never in this request's state.
     await server.i18n.preload("th", { namespaces: ["pages.auth"] });
     const state: unknown = JSON.parse(JSON.stringify(request.dehydrate()));
-    expect(state).toEqual({ th: ["pages.home", "common"] });
+    // `th`'s `pages.home` lacks `hello`: the page needs `en`'s too, which a browser loads on demand.
+    expect(state).toEqual({ th: ["pages.home", "common"], en: ["pages.home"] });
 
     const client = splitMapApp();
     await hydrateNamespaces(client.i18n, state);
@@ -317,7 +318,10 @@ describe("split namespaces: server render state for hydration", () => {
     expect(preload).toHaveBeenCalledTimes(1);
     await request.preload("th", ["common", "pages.auth"]);
     expect(preload).toHaveBeenLastCalledWith("th", { namespaces: ["common", "pages.auth"] });
-    expect(request.dehydrate()).toEqual({ th: ["common", "pages.home", "pages.auth"] });
+    expect(request.dehydrate()).toEqual({
+      th: ["common", "pages.home", "pages.auth"],
+      en: ["pages.home"],
+    });
   });
 
   it("a warm preload returns undefined, and each request records only its own", async () => {
@@ -335,11 +339,11 @@ describe("split namespaces: server render state for hydration", () => {
     expect(next.preload("th", ["pages.home", "common"])).toBeUndefined();
     expect(calls().length).toBeGreaterThan(loaded.length);
     expect(request.dehydrate()).toEqual({ th: ["common"] });
-    expect(next.dehydrate()).toEqual({ th: ["common", "pages.home"] });
+    expect(next.dehydrate()).toEqual({ th: ["common", "pages.home"], en: ["pages.home"] });
     expect(createNamespaceSet(i18n).dehydrate()).toEqual({});
   });
 
-  it("records names that are no module of their own by name", async () => {
+  it("records paths inside a module by name, and drops names no module holds", async () => {
     const { i18n } = splitMapApp();
     const request = createNamespaceSet(i18n);
     await request.preload("th", ["pages.home"]);
@@ -347,7 +351,11 @@ describe("split namespaces: server render state for hydration", () => {
     // requests can be): nothing to load.
     const names = ["pages.home.title", "nope"];
     expect(Reflect.apply(request.preload, undefined, ["th", names])).toBeUndefined();
-    expect(request.dehydrate()).toEqual({ th: ["pages.home", "pages.home.title", "nope"] });
+    request.record("th", "nope.unknown");
+    expect(request.dehydrate()).toEqual({
+      th: ["pages.home", "pages.home.title"],
+      en: ["pages.home"],
+    });
   });
 
   it("a bundled default locale needs no load, so its preload returns undefined", async () => {
@@ -390,5 +398,120 @@ describe("split namespaces: server render state for hydration", () => {
     const pending: unknown = Reflect.apply(request.preload, undefined, ["xx", ["common"]]);
     await expect(pending).rejects.toThrow('Unknown locale "xx"');
     expect(request.dehydrate()).toEqual({});
+  });
+});
+
+/** Runs `make` as in a browser (`window` defined when the source resolves). */
+function inBrowser<T>(make: () => T): T {
+  vi.stubGlobal("window", {});
+  try {
+    return make();
+  } finally {
+    vi.unstubAllGlobals();
+  }
+}
+
+describe("split namespaces in the browser: fallbacks load on demand", () => {
+  it("a complete namespace downloads no fallback module, and no fallback index", async () => {
+    const glob = inBrowser(() => splitGlobApp());
+    await glob.i18n.preload("th", { namespaces: ["common", "pages.auth"] });
+    expect(glob.calls.toSorted()).toEqual(["common/th", "pages/auth/login/th", "pages/auth/th"]);
+    expect(glob.i18n.forLocale("th").t("common.ok")).toBe("ตกลง");
+
+    const map = inBrowser(() => splitMapApp());
+    await map.i18n.preload("th", { namespaces: ["common"] });
+    expect(map.indexes).toEqual(["th"]);
+    expect(map.calls()).toEqual(["common/th"]);
+  });
+
+  it("a key the locale lacks loads its fallback's module, reports not-loaded, then falls back", async () => {
+    const events: MissingTranslationEvent[] = [];
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { calls, i18n } = inBrowser(() =>
+      splitGlobApp((event) => {
+        events.push(event);
+      }),
+    );
+    const th = await i18n.preload("th", { namespaces: ["pages.home"] });
+    expect(calls).toEqual(["pages/home/th"]);
+    expect(th.t("pages.home.hello", { name: "Ada" })).toBe("pages.home.hello");
+    expect(events).toEqual([
+      { locale: "th", key: "pages.home.hello", reason: "not-loaded", namespace: "pages.home" },
+    ]);
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining("fell back from th to en"));
+    await flush();
+    // `en`'s `pages.home`, with the part of its ancestor module `pages` under it.
+    expect(calls.toSorted()).toEqual(["pages/en", "pages/home/en", "pages/home/th"]);
+    expect(th.t("pages.home.hello", { name: "Ada" })).toBe("Hi Ada");
+    warn.mockRestore();
+  });
+
+  it("preloadFallbacks loads them with every namespace, as the server does", async () => {
+    const { calls, i18n } = inBrowser(() => {
+      const { calls: imports, modules } = lazyGlob();
+      return {
+        calls: imports,
+        i18n: defineI18n({
+          locales: ["en", "th"],
+          messages: lazyMessages<Contract>(),
+          load: splitNamespaces(modules, { pattern: PATTERN, preloadFallbacks: true }),
+        }),
+      };
+    });
+    await i18n.preload("th", { namespaces: ["common"] });
+    expect(calls.toSorted()).toEqual(["common/en", "common/th"]);
+  });
+
+  it("a regional locale loads its parent with it, and only the default on demand", async () => {
+    const files: Readonly<Record<string, Record<string, string>>> = {
+      "./locales/common/en.ts": { ok: "OK", cancel: "Cancel" },
+      "./locales/common/fr.ts": { ok: "D'accord", cancel: "Annuler" },
+      "./locales/common/fr-CA.ts": { ok: "Correct" },
+    };
+    const calls: string[] = [];
+    const modules: Record<string, () => Promise<unknown>> = {};
+    for (const [path, catalog] of Object.entries(files)) {
+      modules[path] = () => {
+        calls.push(path);
+        return Promise.resolve({ default: catalog });
+      };
+    }
+    const i18n = inBrowser(() =>
+      defineI18n({
+        locales: ["en", "fr", "fr-CA"],
+        messages: lazyMessages<{
+          readonly common: { readonly ok: string; readonly cancel: string };
+        }>(),
+        load: splitNamespaces(modules, { pattern: PATTERN }),
+      }),
+    );
+    const view = await i18n.preload("fr-CA", { namespaces: ["common"] });
+    expect(calls.toSorted()).toEqual(["./locales/common/fr-CA.ts", "./locales/common/fr.ts"]);
+    expect(view.t("common.cancel")).toBe("Annuler");
+  });
+
+  it("the server records a fallback only for a module that lacks some of its messages", async () => {
+    const files: Readonly<Record<string, Record<string, string>>> = {
+      // Thai has no `one` plural form: `items_other` serves every count, so nothing falls back.
+      "./locales/cart/en.ts": { items_one: "{count} item", items_other: "{count} items" },
+      "./locales/cart/th.ts": { items_other: "{count} ชิ้น" },
+      "./locales/menu/en.ts": { open: "Open", close: "Close" },
+      "./locales/menu/th.ts": { open: "เปิด" },
+    };
+    const modules: Record<string, () => Promise<unknown>> = {};
+    for (const [path, catalog] of Object.entries(files)) {
+      modules[path] = () => Promise.resolve({ default: catalog });
+    }
+    const i18n = defineI18n({
+      locales: ["en", "th"],
+      messages: lazyMessages<{
+        readonly cart: { readonly items_one: string; readonly items_other: string };
+        readonly menu: { readonly open: string; readonly close: string };
+      }>(),
+      load: splitNamespaces(modules, { pattern: PATTERN }),
+    });
+    const request = createNamespaceSet(i18n);
+    await request.preload("th", ["cart", "menu"]);
+    expect(request.dehydrate()).toEqual({ th: ["cart", "menu"], en: ["menu"] });
   });
 });

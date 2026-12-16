@@ -105,8 +105,30 @@ export async function splitRequest(
   const route = set.preload("th", groups[1]);
   if (route !== undefined) await route;
   const view = i18n.forLocale("th");
-  for (const key of keys) anyT(view, key);
+  for (let index = 0; index < keys.length; index++) anyT(view, keys[index] ?? "");
   return set.dehydrate();
+}
+
+/**
+ * The same request as TanStack Start runs it with `setupNamespaceHydration`: the state is taken
+ * before the render (`dehydrateUntil`), and what the render recorded resolves after it.
+ */
+export async function splitRequestStreamed(
+  i18n: SplitI18n,
+  groups: readonly [string[], string[]],
+  keys: readonly string[],
+): Promise<unknown> {
+  const set = createNamespaceSet(i18n);
+  const global = set.preload("th", groups[0]);
+  if (global !== undefined) await global;
+  const route = set.preload("th", groups[1]);
+  if (route !== undefined) await route;
+  const { promise, resolve } = Promise.withResolvers<void>();
+  const state = set.dehydrateUntil(promise);
+  const view = i18n.forLocale("th");
+  for (let index = 0; index < keys.length; index++) anyT(view, keys[index] ?? "");
+  resolve();
+  return [state.preloaded, await state.rendered];
 }
 
 /** The same request without waiting (a warm request records synchronously): allocations. */
@@ -119,14 +141,14 @@ export function splitRequestSync(
   void set.preload("th", groups[0]);
   void set.preload("th", groups[1]);
   const view = i18n.forLocale("th");
-  for (const key of keys) anyT(view, key);
+  for (let index = 0; index < keys.length; index++) anyT(view, keys[index] ?? "");
   return set.dehydrate();
 }
 
 /** The eager request: the whole locale is in memory, so there is nothing to preload or send. */
 export function eagerRequest(i18n: EagerI18n, keys: readonly string[]): unknown {
   const view = i18n.forLocale("th");
-  for (const key of keys) anyT(view, key);
+  for (let index = 0; index < keys.length; index++) anyT(view, keys[index] ?? "");
   return view;
 }
 

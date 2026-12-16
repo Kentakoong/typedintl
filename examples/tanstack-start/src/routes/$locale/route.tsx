@@ -17,9 +17,9 @@ export const Route = createFileRoute("/$locale")({
 
 function LocaleLayout() {
   const { locale, namespaces } = Route.useRouteContext();
-  // `namespaces`: each `useTranslations(ns)` below records its namespace on this request's set.
+  // Each `useTranslations(ns)` below records its namespace on this request's set.
   return (
-    <IntlProvider locale={locale} namespaces={namespaces}>
+    <IntlProvider locale={locale} namespaceSet={namespaces}>
       <header>
         <Nav />
         <LocaleSwitcher />
