@@ -59,38 +59,31 @@ const step = (node: unknown, segment: string): unknown => {
 };
 
 /**
- * Reads a flat key first (`"a.b"` as one property), then walks the dotted path. `split` is kept on
- * purpose: V8 caches its result for repeated keys, which beats `indexOf` + `slice` walks (fresh
- * substrings must be internalized before every property lookup).
+ * Dotted keys walked per catalog (`null` for a miss). Stored catalogs are never mutated (a load
+ * replaces the root, see {@link mergeAtPath}), so a root's walks stay valid for its lifetime.
+ */
+const walks = new WeakMap<object, Map<string, unknown>>();
+/** The catalog {@link walk} reads: set right before each call, so no closure per lookup. */
+let walkRoot: unknown;
+const walk = (key: string): unknown => {
+  let node = walkRoot;
+  for (const segment of key.split(".")) node = step(node, segment);
+  return node ?? null;
+};
+
+/**
+ * Reads a flat key first (`"a.b"` as one property), then walks the dotted path once per catalog
+ * (a 4-segment key took ~4x a flat one). `split` is kept on purpose: V8 caches its result for
+ * repeated keys, which beats `indexOf` + `slice` walks (fresh substrings must be internalized
+ * before every property lookup).
  */
 const getVal = (root: Catalog | undefined, key: string): unknown => {
   const flat = own(root, key);
-  if (flat != null || !key.includes(".")) return flat;
-  let node: unknown = root;
-  for (const segment of key.split(".")) node = step(node, segment);
-  return node;
-};
-
-/** A `t.match` key: `key` is `base + "." + sub`, and `sub` has no dot. */
-interface SubKey {
-  readonly key: string;
-  readonly base: string;
-  readonly sub: string;
-}
-
-/**
- * `getVal(root, key)` for a {@link SubKey}: same lookups in the same order, without splitting the
- * joined key. V8 caches `split` only for repeated (literal) strings, so splitting a freshly joined
- * key allocated on every `t.match` call.
- */
-const getSub = (root: Catalog, { key, base, sub }: SubKey): unknown => {
-  const flat = own(root, key);
-  if (flat != null) return flat;
-  let node: unknown = root;
-  // A single-segment base skips `split`: even a cached split allocates a fresh array.
-  if (base.includes(".")) for (const segment of base.split(".")) node = step(node, segment);
-  else node = own(root, base);
-  return step(node, sub);
+  if (flat != null || !key.includes(".") || root === undefined) return flat;
+  let memo = walks.get(root);
+  if (memo === undefined) walks.set(root, (memo = new Map<string, unknown>()));
+  walkRoot = root;
+  return cached(memo, key, walk);
 };
 
 function unwrapModuleDefault(raw: unknown): unknown {
@@ -136,21 +129,13 @@ function resolveMissing(behavior: MissingBehavior, event: MissingTranslationEven
 
 /** Lookup and formatting primitives bound to one intl instance's state. */
 interface Engine {
-  /** `sub`, when given, is `key` in its two parts (`t.match`, see {@link getSub}). */
-  // oxlint-disable-next-line eslint/max-params -- Hot path: an options object would allocate per call.
-  readonly findIn: (
-    locale: string,
-    key: string,
-    params: Params,
-    expect: Expect,
-    sub?: SubKey,
-  ) => unknown;
+  readonly findIn: (locale: string, key: string, params: Params, expect: Expect) => unknown;
   readonly find: (
     key: string,
     params: Params,
     expect: Expect,
   ) => { readonly value: unknown; readonly locale: string } | undefined;
-  readonly formatMessage: (key: string, params: Params, sub?: SubKey) => unknown;
+  readonly formatMessage: (key: string, params: Params) => unknown;
   readonly tryFormat: (key: string, template: string, params: Params, locale: string) => unknown;
   readonly missingValue: (key: string) => string;
   readonly reportMissing: (
@@ -182,8 +167,7 @@ const createEngine = (deps: EngineDeps): Engine => {
     return event;
   };
 
-  // oxlint-disable-next-line eslint/max-params -- Hot path: an options object would allocate per call.
-  const findIn: Engine["findIn"] = (locale, key, params, expect, sub) => {
+  const findIn: Engine["findIn"] = (locale, key, params, expect) => {
     const catalog = catalogs.get(locale);
     if (!catalog) return undefined;
     let resolvedKey = key;
@@ -200,10 +184,7 @@ const createEngine = (deps: EngineDeps): Engine => {
       reportMissing(key, { reason: "format-error", error });
       return undefined;
     }
-    const value =
-      sub !== undefined && resolvedKey === key
-        ? getSub(catalog, sub)
-        : getVal(catalog, resolvedKey);
+    const value = getVal(catalog, resolvedKey);
     return expect(value) ? value : undefined;
   };
 
@@ -233,10 +214,10 @@ const createEngine = (deps: EngineDeps): Engine => {
     return undefined;
   };
 
-  const formatMessage: Engine["formatMessage"] = (key, params, sub) => {
+  const formatMessage: Engine["formatMessage"] = (key, params) => {
     const active = getLocale();
     for (const locale of chainFor(active)) {
-      const template = findIn(locale, key, params, isStr, sub);
+      const template = findIn(locale, key, params, isStr);
       if (typeof template !== "string") continue;
       const result = tryFormat(key, template, params, locale);
       if (result !== FORMAT_FAILED) {
@@ -338,6 +319,7 @@ const createT = <TSyntaxId extends string>(
     ? (arg: unknown): string => cached((joined ??= new Map<string, string>()), keyOf(arg), join)
     : keyOf;
   const fn = Object.assign(
+    // Params passed with a `msg()` descriptor replace its own params as a whole (no merge).
     (
       arg: string | ((root: never) => unknown) | MessageDescriptor,
       params?: Record<string, unknown>,
@@ -352,23 +334,16 @@ const createT = <TSyntaxId extends string>(
         typeof paramsOrCb === "function"
           ? translateMapItems(engine, keyFor(arg), paramsOrCb)
           : translateMapObject(engine, keyFor(arg), paramsOrCb),
-      match: (arg: unknown, value: string | number, params?: Record<string, unknown>) => {
-        const base = keyFor(arg);
-        const sub = String(value);
-        const key = `${base}.${sub}`;
-        return engine.formatMessage(
-          key,
-          params,
-          sub.includes(".") ? undefined : { key, base, sub },
-        );
-      },
+      // The joined key is fresh per call; its walk is memoized per catalog like any other key.
+      match: (arg: unknown, value: string | number, params?: Record<string, unknown>) =>
+        engine.formatMessage(`${keyFor(arg)}.${String(value)}`, params),
       scope: (namespace: string) =>
         cached(
           (scopes ??= new Map<string, TranslationFn<unknown, TSyntaxId>>()),
           namespace,
           (name) => createT<TSyntaxId>(engine, `${prefix}${name}.`, hasKey),
         ),
-      has: (key: string) => hasKey(prefix + key),
+      has: (key: string) => hasKey(keyFor(key)),
     },
   );
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Conditional mapped overloads of TranslationFn cannot be proven at runtime object construction
@@ -418,19 +393,15 @@ interface LoaderDeps {
   readonly notify: () => void;
 }
 
-const settleAll = (requests: readonly Promise<void>[]): Promise<void> => {
-  const [only] = requests;
-  return requests.length === 1 && only !== undefined
-    ? only
-    : Promise.all(requests).then(() => undefined);
-};
-
 const createLoader = ({ load, locales, catalogs, chainFor, notify }: LoaderDeps): Loader => {
+  /** Requests in flight, by `locale\0namespace`; each leaves once it settles. */
   const inflight = new Map<string, Promise<void>>();
-  /** Locales given as `undefined` in `locales` whose base catalog has loaded. */
-  const loadedBase = new Set<string>();
+  /** Requests that loaded (the base catalog's namespace is `""`), so none loads twice. */
+  const done = new Set<string>();
+  /** A load merged data that no subscriber has been told about yet. */
+  let changed = false;
   const baseReady = (locale: string): boolean =>
-    own(locales, locale) !== undefined || loadedBase.has(locale);
+    own(locales, locale) !== undefined || done.has(`${locale}\0`);
 
   const loadOne = (loader: CatalogLoader, locale: string, namespace: string): Promise<void> => {
     const requestKey = `${locale}\0${namespace}`;
@@ -438,15 +409,14 @@ const createLoader = ({ load, locales, catalogs, chainFor, notify }: LoaderDeps)
     if (pending !== undefined) return pending;
     const request = (async () => {
       const data = unwrapModuleDefault(await loader(locale, namespace || undefined));
-      if (namespace.length === 0) loadedBase.add(locale);
+      done.add(requestKey);
       if (isObj(data)) {
         const path = namespace.length > 0 ? namespace.split(".") : [];
         catalogs.set(locale, mergeAtPath(catalogs.get(locale), path, 0, data));
-        notify();
+        changed = true;
       }
-    })().catch((error: unknown) => {
+    })().finally(() => {
       inflight.delete(requestKey);
-      throw error;
     });
     inflight.set(requestKey, request);
     return request;
@@ -462,15 +432,33 @@ const createLoader = ({ load, locales, catalogs, chainFor, notify }: LoaderDeps)
           namespace.length === 0
             ? !baseReady(candidate)
             : candidate === locale || !isObj(getVal(catalogs.get(candidate), namespace));
-        if (wanted) requests.push(loadOne(load, candidate, namespace));
+        if (wanted && !done.has(`${candidate}\0${namespace}`)) {
+          requests.push(loadOne(load, candidate, namespace));
+        }
       }
-      return requests.length === 0 ? RESOLVED : settleAll(requests);
+      // Loaded already: the same settled promise each time (`use(intl.loadNamespace(ns))` renders
+      // with it instead of suspending again).
+      if (requests.length === 0) return RESOLVED;
+      // Subscribers hear once per chain, after every request settled (a failure included), not
+      // once per locale: `fr-CA -> fr -> en` re-rendered a React tree three times.
+      return Promise.allSettled(requests)
+        .then(() => {
+          if (changed) {
+            changed = false;
+            notify();
+          }
+          return Promise.all(requests);
+        })
+        .then(() => undefined);
     },
     chainReady: (locale) => !load || chainFor(locale).every((candidate) => baseReady(candidate)),
   };
 };
 
 type View<TLocale extends string> = IntlInstance<unknown, TLocale, string>;
+
+const unknownLocale = (locale: string): Promise<never> =>
+  Promise.reject(new Error(`[typedintl] Unknown locale "${locale}"`));
 
 /** State shared by an instance and its locale-pinned and time-zoned views. */
 interface ViewDeps<TLocale extends string> {
@@ -604,10 +592,13 @@ export function createIntl<
     notify,
   });
 
+  // A locale outside `locales` never reaches the loader: it could be a path (`../../x`), and each
+  // one would keep a catalog and request entry.
+  const loadKnown = (locale: string, namespace?: string): Promise<void> =>
+    isKnown(locale) ? loadChain(locale, namespace) : unknownLocale(locale);
+
   const setLocale = (locale: TLocale): Promise<void> => {
-    if (!isKnown(locale) || (!load && !catalogs.has(locale))) {
-      return Promise.reject(new Error(`[typedintl] Unknown locale "${locale}"`));
-    }
+    if (!isKnown(locale) || (!load && !catalogs.has(locale))) return unknownLocale(locale);
     const id = ++switchSeq;
     const activate = (): void => {
       if (id === switchSeq && activeLocale !== locale) {
@@ -626,7 +617,7 @@ export function createIntl<
     engine: { catalogs, syntax, chainFor, onMissing, missing },
     getActive: () => activeLocale,
     setLocale,
-    loadChain,
+    loadChain: loadKnown,
     getSnapshot: () => snapshot,
     subscribe: (listener) => {
       listeners.add(listener);

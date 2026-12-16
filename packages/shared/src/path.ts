@@ -25,8 +25,19 @@ export type FieldMap =
   | Readonly<Record<string, string | FieldPath>>
   | ((dotPath: string, bracketPath: string) => string | FieldPath | undefined);
 
-/** Matches either a `[bracket]` segment (group 1) or a bare `dot.separated` segment (group 2). */
-const SEGMENT_RE = /\[([^\]]*)\]|([^.[\]]+)/gu;
+/**
+ * Matches either a `[bracket]` segment (group 2, without matching quotes around it) or a bare
+ * `dot.separated` segment (group 3). The bracket body excludes `[` too, so an unclosed `[` fails at
+ * the next `[` instead of scanning to the end of the string (which made a run of unclosed brackets
+ * quadratic).
+ */
+const SEGMENT_RE = /\[(["']?)([^[\]]*?)\1\]|([^.[\]]+)/gu;
+/** Longest path string parsed; longer input is rejected (`[]`). */
+const MAX_PATH_LENGTH = 1024;
+/** Most segments in a path; a path with more is rejected (`[]`). */
+const MAX_SEGMENTS = 64;
+/** Characters a segment may not contain once its quotes are removed: they would re-split it. */
+const PATH_SYNTAX_RE = /[.[\]'"]/u;
 /** Matches digits only; used for bracket segments such as `[12]`. */
 const DIGITS_RE = /^\d+$/u;
 /** Matches canonical array indices: `0`, `7`, `42` but not `01`. */
@@ -34,9 +45,10 @@ const INDEX_RE = /^(?:0|[1-9]\d*)$/u;
 
 function tokenize(path: string): (string | number)[] {
   const out: (string | number)[] = [];
+  if (path.length > MAX_PATH_LENGTH) return out;
   for (const match of path.matchAll(SEGMENT_RE)) {
-    const bracket = match[1];
-    const bare = match[2];
+    const bracket = match[2];
+    const bare = match[3];
     if (bracket !== undefined) {
       if (bracket.length > 0) out.push(DIGITS_RE.test(bracket) ? Number(bracket) : bracket);
     } else if (bare !== undefined) {
@@ -69,12 +81,18 @@ function mapTarget(fieldMap: FieldMap | undefined, dotPath: string, bracketPath:
  *
  * Canonical non-negative integer segments (`items[0]`, `items.0`, numeric elements) become array
  * indices; non-canonical ones (`01`) stay strings. Huge numeric keys may still yield sparse arrays.
- * If ANY segment is unsafe (e.g. `__proto__`), the whole path is rejected and `[]` is returned,
- * so callers treat it as form-level/ignored instead of landing on a different field.
+ * Quotes around a bracket segment are removed (`a["b"]` is `["a", "b"]`).
+ *
+ * If ANY segment is unsafe, the whole path is rejected and `[]` is returned, so callers treat it as
+ * form-level/ignored instead of landing on a different field. A segment is unsafe when it is
+ * `__proto__`, `constructor` or `prototype`, or when it still contains `.`, `[`, `]`, `'` or `"`
+ * (it would split into other segments once rendered as a dot path). A path string longer than
+ * 1024 characters, or a path of more than 64 segments, is rejected too.
  */
 export function parseFieldPath(path: unknown): (string | number)[] {
   if (path == null) return [];
   const rawItems = toRawItems(path);
+  if (rawItems.length > MAX_SEGMENTS) return [];
   const out: (string | number)[] = [];
   for (const item of rawItems) {
     const segment = isObj(item) ? own(item, "key") : item;
@@ -82,7 +100,7 @@ export function parseFieldPath(path: unknown): (string | number)[] {
       if (!isSafeKey(segment)) return [];
       out.push(segment);
     } else if (typeof segment === "string" && segment.length > 0) {
-      if (!isSafeKey(segment)) return [];
+      if (!isSafeKey(segment) || PATH_SYNTAX_RE.test(segment)) return [];
       out.push(INDEX_RE.test(segment) ? Number(segment) : segment);
     }
   }

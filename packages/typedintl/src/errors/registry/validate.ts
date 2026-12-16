@@ -9,11 +9,15 @@ export interface RegistryIssue {
   readonly message: string;
 }
 
-/** Code naming rule: 2 to 4 lowercase segments. */
-export const CODE_RE = /^[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*){1,3}$/u;
-const SEGMENT_RE = /^[a-z][a-z0-9_]*$/u;
-const PARAM_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/u;
-const ENUM_VALUE_RE = /^[A-Za-z0-9][A-Za-z0-9_]*$/u;
+/**
+ * Identifiers (code segments, domain ids, enum names and values, param and field names) are at
+ * most 64 characters: they become identifiers in generated code and keys of catalogs.
+ */
+/** Code naming rule: 2 to 4 lowercase segments of at most 64 characters. */
+export const CODE_RE = /^[a-z][a-z0-9_]{0,63}(?:\.[a-z][a-z0-9_]{0,63}){1,3}$/u;
+const SEGMENT_RE = /^[a-z][a-z0-9_]{0,63}$/u;
+const PARAM_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/u;
+const ENUM_VALUE_RE = /^[A-Za-z0-9][A-Za-z0-9_]{0,63}$/u;
 const VERSION_RE = /^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.+-]+)?$/u;
 /** Contract names end up in the `Typedintl-Contract` header and generated code comments. */
 const NAME_RE = /^[A-Za-z0-9@][A-Za-z0-9@._/-]*$/u;
@@ -134,7 +138,7 @@ function collectDomains(raw: unknown, report: Report): Set<string> {
       checkString(`domains.${index}`, entry, "description", report);
     }
     if (typeof id !== "string" || !SEGMENT_RE.test(id)) {
-      report(`domains.${index}`, "domain id must match ^[a-z][a-z0-9_]*$");
+      report(`domains.${index}`, "domain id must match ^[a-z][a-z0-9_]{0,63}$");
     } else if (RESERVED_SEGMENTS.includes(id)) {
       report(`domains.${index}`, `"${id}" is reserved for catalog sections`);
     } else if (UNSAFE_NAMES.has(id)) {
@@ -170,8 +174,10 @@ function collectEnums(raw: unknown, report: Report): Set<string> {
   }
   for (const [name, values] of Object.entries(raw)) {
     names.add(name);
-    if (!SEGMENT_RE.test(name)) report(`enums.${name}`, "enum name must match ^[a-z][a-z0-9_]*$");
-    else if (UNSAFE_NAMES.has(name)) report(`enums.${name}`, UNSAFE_MESSAGE);
+    if (!SEGMENT_RE.test(name)) {
+      report(`enums.${name}`, "enum name must match ^[a-z][a-z0-9_]{0,63}$");
+    }
+    if (UNSAFE_NAMES.has(name)) report(`enums.${name}`, UNSAFE_MESSAGE);
     if (!Array.isArray(values) || values.length === 0) {
       report(`enums.${name}`, "must be a non-empty array of values");
       continue;
@@ -181,7 +187,7 @@ function collectEnums(raw: unknown, report: Report): Set<string> {
       if (typeof value !== "string" || !ENUM_VALUE_RE.test(value)) {
         report(
           `enums.${name}`,
-          `value ${JSON.stringify(value)} must match ^[A-Za-z0-9][A-Za-z0-9_]*$`,
+          `value ${JSON.stringify(value)} must match ^[A-Za-z0-9][A-Za-z0-9_]{0,63}$`,
         );
       } else if (seen.has(value)) {
         report(`enums.${name}`, `duplicate value "${value}"`);
@@ -255,7 +261,8 @@ function checkObjectParam(path: string, fields: unknown, ctx: CodeContext, inLis
     return;
   }
   for (const [name, field] of Object.entries(fields)) {
-    if (!PARAM_NAME_RE.test(name)) ctx.report(`${path}.fields.${name}`, "invalid field name");
+    if (!PARAM_NAME_RE.test(name))
+      ctx.report(`${path}.fields.${name}`, "field names must match ^[A-Za-z_][A-Za-z0-9_]{0,63}$");
     else if (UNSAFE_NAMES.has(name)) ctx.report(`${path}.fields.${name}`, UNSAFE_MESSAGE);
     if (isObj(field) && (field["type"] === "list" || field["type"] === "object")) {
       ctx.report(`${path}.fields.${name}`, "object fields must be scalar");
@@ -273,7 +280,7 @@ function checkParams(path: string, params: unknown, ctx: CodeContext): void {
   }
   for (const [name, def] of Object.entries(params)) {
     if (!PARAM_NAME_RE.test(name)) {
-      ctx.report(`${path}.${name}`, "param names must match ^[A-Za-z_][A-Za-z0-9_]*$");
+      ctx.report(`${path}.${name}`, "param names must match ^[A-Za-z_][A-Za-z0-9_]{0,63}$");
     } else if (UNSAFE_NAMES.has(name)) {
       ctx.report(`${path}.${name}`, UNSAFE_MESSAGE);
     }
@@ -287,7 +294,7 @@ function checkCodeName(code: string, ctx: CodeContext): void {
   if (!CODE_RE.test(code)) {
     ctx.report(
       path,
-      "code must match ^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*){1,3}$ (2 to 4 segments)",
+      "code must match ^[a-z][a-z0-9_]{0,63}(\\.[a-z][a-z0-9_]{0,63}){1,3}$ (2 to 4 segments)",
     );
   }
   if (code.split(".").some((segment) => UNSAFE_NAMES.has(segment))) {
@@ -397,12 +404,35 @@ function checkCodeDef(code: string, def: unknown, ctx: CodeContext): void {
   }
 }
 
+/**
+ * `extensions` is passed through uninterpreted, but its keys reach every consumer of the canonical
+ * JSON: `__proto__`, `constructor` and `prototype` are rejected at any depth. Iterative, so deep
+ * JSON cannot overflow the stack.
+ */
+function checkExtensions(extensions: unknown, report: Report): void {
+  if (extensions === undefined) return;
+  if (!isObj(extensions)) {
+    report("extensions", "must be an object");
+    return;
+  }
+  const pending: (readonly [path: string, value: unknown])[] = [["extensions", extensions]];
+  for (let entry = pending.pop(); entry !== undefined; entry = pending.pop()) {
+    const [path, value] = entry;
+    if (Array.isArray(value)) {
+      for (const [index, item] of value.entries()) pending.push([`${path}.${index}`, item]);
+    } else if (isObj(value)) {
+      for (const [key, child] of Object.entries(value)) {
+        if (UNSAFE_NAMES.has(key)) report(join(path, key), UNSAFE_MESSAGE);
+        else pending.push([join(path, key), child]);
+      }
+    }
+  }
+}
+
 function checkHeader(input: Record<string, unknown>, report: Report): void {
   checkKeys("", input, REGISTRY_KEYS, report);
   checkString("", input, "$schema", report);
-  if (input["extensions"] !== undefined && !isObj(input["extensions"])) {
-    report("extensions", "must be an object");
-  }
+  checkExtensions(input["extensions"], report);
   const { name, version, typeBase } = input;
   if (typeof name !== "string" || !NAME_RE.test(name)) {
     report("name", "must match ^[A-Za-z0-9@][A-Za-z0-9@._/-]*$, e.g. example-api or @acme/api");

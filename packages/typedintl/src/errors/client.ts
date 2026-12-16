@@ -53,19 +53,34 @@ function translate(env: Env, key: string, params?: Record<string, unknown>): str
   return invokeTranslate(env.intl.t, key, params);
 }
 
-function enumLabel(env: Env, enumName: string, value: string): string {
+/**
+ * Label of an enum value: its own label, else `_other`. A value the registry does not know and no
+ * `_other` covers has none (`undefined`): its raw wire text is never shown.
+ */
+function enumLabel(env: Env, enumName: string, value: string): string | undefined {
   const base = `${env.prefix}enums.${enumName}.`;
   if (has(env, base + value)) return translate(env, base + value);
   if (has(env, `${base}_other`)) return translate(env, `${base}_other`, { value });
-  return value;
+  return env.registry.enums[enumName]?.includes(value) === true ? value : undefined;
 }
 
-function args(env: Env, def: CodeDef, params: Readonly<Record<string, unknown>>) {
-  return formatArgs(env.registry, def, params, {
+/** Message arguments, or `undefined` when an enum value in them has no label. */
+function args(
+  env: Env,
+  def: CodeDef,
+  params: Readonly<Record<string, unknown>>,
+): Record<string, unknown> | undefined {
+  let unlabeled = false;
+  const out = formatArgs(env.registry, def, params, {
     locale: env.intl.getLocale(),
     timeZone: env.timeZone,
-    enumLabel: (enumName, value) => enumLabel(env, enumName, value),
+    enumLabel: (enumName, value) => {
+      const label = enumLabel(env, enumName, value);
+      unlabeled ||= label === undefined;
+      return label ?? "";
+    },
   });
+  return unlabeled ? undefined : out;
 }
 
 /** `client` / `server` / `network` copy class of a problem. */
@@ -93,8 +108,13 @@ function messageRef(env: Env, problem: Renderable): KeyRef | undefined {
   const def = codeDef(env, code);
   if (kind === "known" && def && code !== undefined) {
     const key = `${env.prefix}${code}.message`;
-    if (has(env, key)) return { key, params: args(env, def, problem.params) };
-    if (!Object.hasOwn(TRANSPORT_CODES, code)) env.report({ kind: "missing-message", code, key });
+    if (has(env, key)) {
+      // An unknown enum value without an `_other` label falls through to the title or generic copy.
+      const params = args(env, def, problem.params);
+      if (params !== undefined) return { key, params };
+    } else if (!Object.hasOwn(TRANSPORT_CODES, code)) {
+      env.report({ kind: "missing-message", code, key });
+    }
   }
   if (kind !== "unknown" && code !== undefined) {
     const titleKey = `${env.prefix}${code}.title`;

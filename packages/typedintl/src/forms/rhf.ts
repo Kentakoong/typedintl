@@ -19,10 +19,14 @@ import type {
   FormTranslator,
   RHFFieldError,
   RHFSetErrorFn,
+  StandardSchemaIssue,
   StandardSchemaV1,
   TypedResolverOptions,
   TypedResolverResult,
 } from "./types.js";
+
+/** Stands in for the issues of a failed validation that reported none. */
+const EMPTY_FAILURE: StandardSchemaIssue = { message: "" };
 
 /** RHF convention for server/form-level errors. */
 const ROOT_SERVER_ERROR = "root.serverError";
@@ -137,12 +141,11 @@ export function typedResolver<TInput = unknown, TOutput = TInput>(
     if (!("issues" in result) || !result.issues) {
       return { values: result.value, errors: {} };
     }
-    if (result.issues.length === 0) {
-      return { values: {}, errors: {} };
-    }
+    // A failure without issues still fails: it becomes a form-level `<prefix>.invalid` error.
+    const issues = result.issues.length > 0 ? result.issues : [EMPTY_FAILURE];
     const errors: Record<string, object | undefined> = {};
     const collectAllTypes = resolverOptions?.criteriaMode === "all";
-    for (const issue of result.issues) {
+    for (const issue of issues) {
       const mapped = mapStandardIssue(issue, options);
       const message = options?.t ? formatError(mapped, options.t, options) : encodeError(mapped);
       setNested(

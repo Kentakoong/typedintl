@@ -8,6 +8,10 @@ export interface MappedIssueCode {
   readonly params: Record<string, unknown>;
 }
 
+/** `table[key]` for an own key only: a wire `origin` of `constructor` must not reach `Object`. */
+const lookup = <TValue>(table: Readonly<Record<string, TValue>>, key: string): TValue | undefined =>
+  Object.hasOwn(table, key) ? table[key] : undefined;
+
 const LENGTH_UNITS: Readonly<Record<string, string>> = {
   string: "characters",
   array: "items",
@@ -28,6 +32,10 @@ const mapped = (code: string, params: Record<string, unknown> = {}): MappedIssue
   params,
 });
 
+/** Last year RFC 3339 (a four-digit year) can write. */
+const MAX_RFC3339_YEAR = 9999;
+const toRfc3339 = (date: Date): string => date.toISOString().replace(".000Z", "Z");
+
 /** Codes of exclusive number bounds. */
 const EXCLUSIVE_CODES = { min: "greater_than", max: "less_than" } as const;
 
@@ -36,7 +44,8 @@ const EXCLUSIVE_CODES = { min: "greater_than", max: "less_than" } as const;
  * exclusive (`gt`, `lt`, `positive`); dates (Zod reports them as epoch milliseconds) map to
  * `validation.min_date` / `max_date` with an RFC 3339 bound, an exclusive one moved by 1 ms
  * (dates are whole milliseconds, so `> d` is `>= d + 1ms`). A bound no number holds exactly (a
- * `bigint` such as 2^53 + 1) maps to `validation.format` with `format: "range"`.
+ * `bigint` such as 2^53 + 1), or a date RFC 3339 cannot write (outside the years 0000 to 9999),
+ * maps to `validation.format` with `format: "range"`.
  */
 function mapBound(
   bound: "min" | "max",
@@ -49,7 +58,10 @@ function mapBound(
   if (isDate || raw instanceof Date) {
     // `Number(date)` is its time; an invalid bound gives an invalid date.
     const date = new Date(Number(raw) + Number(exclusive) * (bound === "min" ? 1 : -1));
-    value = Number.isNaN(date.getTime()) ? undefined : date.toISOString().replace(".000Z", "Z");
+    // Outside the years 0000 to 9999 `toISOString` writes an expanded year (`+275760-…`), which
+    // the `datetime` param rejects; an invalid date has a `NaN` year.
+    const year = date.getUTCFullYear();
+    value = year >= 0 && year <= MAX_RFC3339_YEAR ? toRfc3339(date) : undefined;
   } else {
     code = exclusive ? EXCLUSIVE_CODES[bound] : bound;
     value = toNumber(raw);
@@ -63,7 +75,7 @@ function mapBound(
 function mapSize(issue: Record<string, unknown>, bound: "min" | "max"): MappedIssueCode {
   const raw = issue[bound === "min" ? "minimum" : "maximum"];
   const origin = str(issue["origin"]) ?? "";
-  const unit = LENGTH_UNITS[origin];
+  const unit = lookup(LENGTH_UNITS, origin);
   if (unit === undefined) {
     return mapBound(bound, raw, issue["inclusive"] === false, origin === "date");
   }
@@ -146,13 +158,15 @@ const VALIBOT_BOUND_PARAM: Readonly<Record<string, string>> = {
 
 /** Valibot v1 issue types. */
 function mapValibot(issue: Record<string, unknown>, type: string): MappedIssueCode {
-  const lengthCode = VALIBOT_LENGTH[type];
+  const lengthCode = lookup(VALIBOT_LENGTH, type);
   if (lengthCode !== undefined) {
-    const param = VALIBOT_BOUND_PARAM[type] ?? "min";
+    const param = lookup(VALIBOT_BOUND_PARAM, type) ?? "min";
     const requirement = toNumber(issue["requirement"]) ?? 0;
-    return mapped(`validation.${lengthCode}`, { [param]: requirement, unit: "characters" });
+    // The same actions validate strings and arrays; the input tells them apart.
+    const unit = Array.isArray(issue["input"]) ? "items" : "characters";
+    return mapped(`validation.${lengthCode}`, { [param]: requirement, unit });
   }
-  const valueBound = VALIBOT_VALUE[type];
+  const valueBound = lookup(VALIBOT_VALUE, type);
   if (valueBound !== undefined) {
     return mapBound(valueBound[0], issue["requirement"], valueBound[1], false);
   }
@@ -181,6 +195,7 @@ const ALWAYS_FALSE = (): boolean => false;
  * | `too_small` / `too_big`, numbers, exclusive (`gt`, `lt`) | `validation.greater_than` / `less_than` | `min` / `max` |
  * | `too_small` / `too_big`, dates | `validation.min_date` / `max_date` | `min` / `max` (RFC 3339) |
  * | `too_small` / `too_big`, `bigint` no number holds exactly | `validation.format` | `format: "range"` |
+ * | `too_small` / `too_big`, dates outside the years 0000 to 9999 | `validation.format` | `format: "range"` |
  * | `invalid_format` | `validation.format` | `format` |
  * | `invalid_value` | `validation.one_of` | `values` |
  * | `custom` with `params.code` in the registry | that code | `params.params` |

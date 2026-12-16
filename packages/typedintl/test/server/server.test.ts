@@ -36,6 +36,18 @@ describe("@typedintl/core/server", () => {
       expect(canonicalizeLocale("FR")).toBe("fr");
     });
 
+    it("rejects tags longer than 64 characters before canonicalizing them", () => {
+      // 64 characters: `en-x-` then private-use subtags.
+      const atCap = `en-x-${"abcdefg-".repeat(7)}abc`;
+      expect(atCap).toHaveLength(64);
+      expect(canonicalizeLocale(atCap)).toBe(atCap);
+      // Distinct 10 KB private-use tags each used to be canonicalized and cached.
+      const hostile = `en-x-${"abcdefgh-".repeat(1100)}z`;
+      expect(canonicalizeLocale(hostile)).toBeUndefined();
+      expect(canonicalizeLocale(`${atCap}d`)).toBeUndefined();
+      expect(isValidLocale(hostile)).toBe(false);
+    });
+
     it("validates BCP-47 tags and optional supportedLocales membership", () => {
       expect(isValidLocale("en-US")).toBe(true);
       expect(isValidLocale("en-us")).toBe(true);
@@ -361,9 +373,16 @@ describe("@typedintl/core/server", () => {
       // The path named the locale, so the response does not depend on Cookie / Accept-Language.
       expect(res.headers.get("Vary")).toBe("Accept-Encoding");
       expect(res.headers.get("Content-Language")).toBe("fr");
-      expect(res.headers.get("Set-Cookie")).toContain("locale=fr");
-      expect(res.headers.get("Set-Cookie")).toContain("Path=/");
-      expect(res.headers.get("Set-Cookie")).toContain("Max-Age=3600");
+      // Nor is it a preference to store: no cookie, and the response stays cacheable.
+      expect(res.headers.get("Set-Cookie")).toBeNull();
+
+      const negotiated = await withLocale(
+        new Request("https://example.com/pricing", { headers: { "accept-language": "fr" } }),
+        respond,
+      );
+      expect(negotiated.headers.get("Set-Cookie")).toBe(
+        "locale=fr; Max-Age=3600; Path=/; SameSite=Lax",
+      );
     });
 
     it("handles 100 concurrent middleware requests without cross-request leakage", async () => {
@@ -427,8 +446,9 @@ describe("@typedintl/core/server", () => {
         defaultLocale: "en",
         setCookie: { domain: ".example.com", secure: true, sameSite: "None", maxAge: 60 },
       });
-      const res = await withLocale(new Request("https://example.com/fr"), () =>
-        Promise.resolve(new Response("ok")),
+      const res = await withLocale(
+        new Request("https://example.com/", { headers: { "accept-language": "fr" } }),
+        () => Promise.resolve(new Response("ok")),
       );
       expect(res.headers.get("Set-Cookie")).toBe(
         "locale=fr; Max-Age=60; Domain=.example.com; Path=/; Secure; SameSite=None",
@@ -437,16 +457,15 @@ describe("@typedintl/core/server", () => {
 
     it("rejects cookie options that would corrupt the Set-Cookie header", async () => {
       const config = { locales: ["en", "fr"] as const, defaultLocale: "en" as const };
-      const request = new Request("https://example.com/fr");
-      const invalid = [
+      const request = new Request("https://example.com/", { headers: { "accept-language": "fr" } });
+      for (const setCookie of [
         { name: "lo cale" },
         { path: "/;evil" },
         { domain: "example.com; Secure" },
         { maxAge: Number.POSITIVE_INFINITY },
-      ].map((setCookie) => createLocaleMiddleware({ ...config, setCookie })(request, respond));
-      for (const result of await Promise.allSettled(invalid)) {
-        expect(result.status).toBe("rejected");
-        expect(String(result.status === "rejected" ? result.reason : "")).toContain(
+      ]) {
+        // At setup, before any request.
+        expect(() => createLocaleMiddleware({ ...config, setCookie })).toThrow(
           "Invalid locale cookie",
         );
       }

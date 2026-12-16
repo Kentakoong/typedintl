@@ -41,7 +41,11 @@ export interface GetSeoMetadataOptions<TLocale extends string = string> {
   origin: string;
   /** Locale of the current page. */
   locale: TLocale;
-  /** Canonical or localized pathname of the current page. */
+  /**
+   * Canonical or localized pathname of the current page: a route key (with `params`) or a concrete
+   * path. Any string is accepted (it is not checked against the route table); a path that is no
+   * route is used as written.
+   */
   pathname: string;
   /** Route helpers from `defineLocalizedRoutes` (any route table). */
   routes: LocalizedRouteHelpers<TLocale>;

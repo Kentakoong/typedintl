@@ -30,7 +30,8 @@ describe("createTranslationMock", () => {
   it("echoes keys relative to the namespace, or returns fixtures with placeholders filled", () => {
     const echo = createTranslationMock({ namespace: "pages.home" });
     expect(echo("title")).toBe("title");
-    expect(echo("pages.home.hero.cta", { name: "Ada" })).toBe("hero.cta");
+    // Not stripped: the real `pages.home` translator reads `pages.home.pages.home.hero.cta`.
+    expect(echo("pages.home.hero.cta", { name: "Ada" })).toBe("pages.home.hero.cta");
     const fixtures = createTranslationMock({
       messages: { hello: "Hello {name}, {count} new", plain: "Plain" },
     });
@@ -42,11 +43,16 @@ describe("createTranslationMock", () => {
 
   it("renders tags with the renderers given to the call, as t does", () => {
     const t = createTranslationMock({ messages: { terms: "Read <link>the terms</link><br/>now" } });
-    expect(t("terms")).toBe("Read <link>the terms</link><br/>now");
-    expect(t("terms", { name: "Ada" })).toBe("Read <link>the terms</link><br/>now");
-    expect(t("terms", { link: (chunks: string) => `[${chunks}]`, br: () => "|" })).toEqual([
+    // Tags without a renderer keep their text, as `t` renders them.
+    expect(t("terms")).toBe("Read the termsnow");
+    expect(t("terms", { name: "Ada" })).toBe("Read the termsnow");
+    // All-string parts join into one string; a renderer returning another value keeps the parts.
+    expect(t("terms", { link: (chunks: string) => `[${chunks}]`, br: () => "|" })).toBe(
+      "Read [the terms]|now",
+    );
+    expect(t("terms", { link: (chunks: string) => [chunks], br: () => "|" })).toEqual([
       "Read ",
-      "[the terms]",
+      ["the terms"],
       "|",
       "now",
     ]);
@@ -66,6 +72,100 @@ describe("createTranslationMock", () => {
     expect(fixtures.scope("form").has("ok")).toBe(true);
     expect(fixtures.has("missing")).toBe(false);
     expect(createTranslationMock({ namespace: "auth" }).has("auth.anything")).toBe(true);
+  });
+});
+
+/** Calls a translator with arguments outside its typed overloads. */
+const call = (t: unknown, ...args: unknown[]): unknown =>
+  typeof t === "function" ? Reflect.apply(t, undefined, args) : undefined;
+
+describe("createTranslationMock matches the real translator", () => {
+  const en = {
+    hi: "Hi {first} {last}",
+    spaced: "Hi { name }",
+    items: "{count, plural, one {# item} other {# items}}",
+    auth: { auth: { x: "deep" }, title: "T" },
+    rich: "a <b>x <i>y</i></b>",
+  };
+  const real = createIntl({ defaultLocale: "en", locales: { en } }).t;
+  const flat = { hi: en.hi, spaced: en.spaced, items: en.items, rich: en.rich };
+  const mock = createTranslationMock({ messages: { ...flat, "auth.auth.x": "deep" } });
+  const renderers = {
+    b: (chunks: unknown) => ({ b: chunks }),
+    i: (chunks: unknown) => ({ i: chunks }),
+  };
+
+  it.each<[string, unknown[], unknown]>([
+    [
+      "values replace a descriptor's params",
+      [msg("hi", { first: "A", last: "B" }), { first: "Z" }],
+      "Hi Z {last}",
+    ],
+    ["a descriptor's own params", [msg("hi", { first: "A", last: "B" })], "Hi A B"],
+    ["spaced placeholders", ["spaced", { name: "N" }], "Hi N"],
+    ["an empty key", [""], ""],
+    [
+      "nested tags render their children first",
+      ["rich", renderers],
+      ["a ", { b: ["x ", { i: "y" }] }],
+    ],
+  ])("%s", (_case, args, expected) => {
+    expect(call(real, ...args)).toEqual(expected);
+    expect(call(mock, ...args)).toEqual(expected);
+  });
+
+  it('answers has("") as t.has does, with or without fixtures', () => {
+    expect(real.has("")).toBe(false);
+    expect(mock.has("")).toBe(false);
+    expect(createTranslationMock().has("")).toBe(false);
+  });
+
+  it("reads a key that repeats the namespace under it, as a scoped t does", () => {
+    const scopedReal = real.scope("auth");
+    const scopedMock = createTranslationMock({ namespace: "auth", messages: { "auth.x": "deep" } });
+    expect(call(scopedReal, "auth.x")).toBe("deep");
+    expect(scopedMock("auth.x")).toBe("deep");
+    expect(scopedMock.has("auth.x")).toBe(true);
+    expect(scopedMock.has("x")).toBe(false);
+  });
+
+  it("returns one scope per namespace, as t.scope does", () => {
+    expect(real.scope("auth")).toBe(real.scope("auth"));
+    expect(mock.scope("auth")).toBe(mock.scope("auth"));
+    expect(mock.scope("auth").scope("auth")).toBe(mock.scope("auth").scope("auth"));
+    expect(mock.scope("auth")("auth.x")).toBe("deep");
+  });
+
+  it("formats fixtures with the given syntax and locale", () => {
+    const icuReal = createIntl({ defaultLocale: "en", locales: { en }, syntax: icuSyntax }).t;
+    const icuMock = createTranslationMock({ messages: flat, syntax: icuSyntax });
+    expect(call(icuReal, "items", { count: 2 })).toBe("2 items");
+    expect(icuMock("items", { count: 2 })).toBe("2 items");
+    expect(
+      createTranslationMock({ messages: flat, syntax: icuSyntax, locale: "ar" })("items", {
+        count: 0,
+      }),
+    ).toBe(
+      call(createIntl({ defaultLocale: "ar", locales: { ar: en }, syntax: icuSyntax }).t, "items", {
+        count: 0,
+      }),
+    );
+    // A template the syntax rejects falls back to the key, as `t` does.
+    const broken = createTranslationMock({
+      messages: { bad: "{count, plural," },
+      syntax: icuSyntax,
+    });
+    expect(broken("bad", { count: 1 })).toBe("bad");
+  });
+
+  it("stays linear on many unclosed tags", () => {
+    // The old tag regex took ~2 s here (quadratic: each unclosed tag scanned to the end).
+    const template = "<a>".repeat(60_000);
+    const start = performance.now();
+    expect(createTranslationMock({ messages: { many: template } })("many", { a: () => "x" })).toBe(
+      template,
+    );
+    expect(performance.now() - start).toBeLessThan(1000);
   });
 });
 
@@ -90,7 +190,7 @@ describe("createTranslationMock with values: echo", () => {
     const t = createTranslationMock({ namespace: "pages.home", values: "echo" });
 
     expect(t("title")).toBe("title");
-    expect(t("pages.home.greeting", { name: "Ada", count: 2 })).toBe("greeting(name=Ada, count=2)");
+    expect(t("greeting", { name: "Ada", count: 2 })).toBe("greeting(name=Ada, count=2)");
     expect(t("terms", { link: (chunks: string) => chunks, year: 2026 })).toBe("terms(year=2026)");
     expect(t.scope("hero")("title", { name: "Ada" })).toBe("hero.title(name=Ada)");
   });

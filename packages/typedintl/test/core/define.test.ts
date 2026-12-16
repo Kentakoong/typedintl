@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { defineConfig } from "../../src/config/index.js";
 import { catalogFromGlob, parseGlob } from "../../src/core/glob.js";
 import { defineI18n, glob, lazyMessages } from "../../src/core/index.js";
+import { matchLocale } from "../../src/server/detect.js";
 
 const en = { hello: "Hello, {name}!", nav: { home: "Home" } } as const;
 const de = { hello: "Hallo, {name}!", nav: { home: "Start" } };
@@ -464,6 +465,39 @@ describe("ready() and persistence", () => {
     await i18n.ready();
     expect(i18n.intl.getLocale()).toBe("de");
     expect(cookie).toContain("lang=de");
+  });
+
+  it("negotiates navigator.languages with the rules of matchLocale", async () => {
+    const locales = ["en", "de", "zh-Hans", "zh-Hant", "fr-BE", "fr-FR", "pt-PT", "pt-BR"];
+    const pick = async (languages: readonly string[]): Promise<string> => {
+      stubBrowser(languages);
+      storage.clear();
+      const i18n = defineI18n({
+        locales,
+        messages: en,
+        load: () => Promise.resolve({}),
+        persist: false,
+      });
+      await i18n.ready();
+      const picked = i18n.intl.getLocale();
+      // The server-side negotiation agrees.
+      expect(matchLocale(languages, locales, "en") ?? "en").toBe(picked);
+      return picked;
+    };
+    // Exact (ignoring case), then truncated.
+    expect(await pick(["DE"])).toBe("de");
+    expect(await pick(["de-CH", "en"])).toBe("de");
+    // Never across the likely script: zh-TW is Traditional, zh-CN Simplified.
+    expect(await pick(["zh-TW"])).toBe("zh-Hant");
+    expect(await pick(["zh-CN"])).toBe("zh-Hans");
+    expect(await pick(["zh"])).toBe("zh-Hans");
+    // The closest variant: same likely region first, then declaration order.
+    expect(await pick(["pt"])).toBe("pt-BR");
+    expect(await pick(["fr-CA"])).toBe("fr-BE");
+    // A later, explicitly listed variant of the same language wins over the closest one.
+    expect(await pick(["fr-CA", "fr-FR"])).toBe("fr-FR");
+    expect(await pick(["ja", "fr", "en"])).toBe("fr-FR");
+    expect(await pick(["ja", "not a tag"])).toBe("en");
   });
 
   it("keeps the choice in memory with persist: false", async () => {

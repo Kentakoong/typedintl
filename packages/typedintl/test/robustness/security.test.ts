@@ -159,24 +159,22 @@ describe("security hardening regressions", () => {
     }
   });
 
-  it("rejects CRLF and RFC 6265 invalid cookie names/paths via `cookie` in createLocaleMiddleware", async () => {
-    const badName = createLocaleMiddleware({
-      locales: ["en", "fr"] as const,
-      defaultLocale: "en",
-      setCookie: { name: "bad\r\nX-Injected: 1" },
-    });
-    await expect(
-      badName(new Request("https://example.com/fr"), () => new Response("ok")),
-    ).rejects.toThrow(TypeError);
-
-    const badPath = createLocaleMiddleware({
-      locales: ["en", "fr"] as const,
-      defaultLocale: "en",
-      setCookie: { name: "locale", path: "/\r\nX-Injected: 1" },
-    });
-    await expect(
-      badPath(new Request("https://example.com/fr"), () => new Response("ok")),
-    ).rejects.toThrow(TypeError);
+  it("rejects CRLF and RFC 6265 invalid cookie names/paths via `cookie` in createLocaleMiddleware", () => {
+    // Rejected when the middleware is created, before any request.
+    expect(() =>
+      createLocaleMiddleware({
+        locales: ["en", "fr"] as const,
+        defaultLocale: "en",
+        setCookie: { name: "bad\r\nX-Injected: 1" },
+      }),
+    ).toThrow(TypeError);
+    expect(() =>
+      createLocaleMiddleware({
+        locales: ["en", "fr"] as const,
+        defaultLocale: "en",
+        setCookie: { name: "locale", path: "/\r\nX-Injected: 1" },
+      }),
+    ).toThrow(TypeError);
   });
 });
 
@@ -210,9 +208,11 @@ describe("seo route hardening", () => {
       defaultLocale: "en",
       prefixMode: "never",
     });
-    expect(() => routes.withLocale("/blog/[id]", "en")).toThrow(
+    expect(() => routes.withLocale("/blog/[id]", "en", {})).toThrow(
       '[typedintl] Missing route param "id" for pattern "/blog/[id]"',
     );
+    // Without params a path that is no route is a path (a request path), not a template.
+    expect(routes.withLocale("/blog/[id]", "en")).toBe("/blog/[id]");
   });
 
   it("passes hash-only and query-only hrefs through", () => {

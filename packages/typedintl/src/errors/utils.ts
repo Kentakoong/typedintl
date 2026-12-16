@@ -22,6 +22,36 @@ export function copyParams(raw: unknown): Record<string, unknown> {
   return out;
 }
 
+/**
+ * Request and support ids from the wire: letters, digits, `_`, `.`, `:`, `/` and `-`, 1 to 128 of
+ * them (`/` for a problem `instance` path such as `/requests/req_1`).
+ */
+const WIRE_ID_RE = /^[\w.:/-]{1,128}$/u;
+
+/**
+ * A request or support id from the wire, or `undefined` when it is not one: an id longer than 128
+ * characters or with other characters (spaces, markup, control characters) is dropped, so a
+ * response cannot put arbitrary text where the page shows a support reference.
+ *
+ * @param value - Untrusted id.
+ * @returns The id, or `undefined`.
+ */
+export const wireId = (value: unknown): string | undefined =>
+  typeof value === "string" && WIRE_ID_RE.test(value) ? value : undefined;
+
+/**
+ * A wire `retryAfter` in whole seconds: a non-negative finite number, rounded up and capped at
+ * `Number.MAX_SAFE_INTEGER` (so `1e300` cannot reach a timer or a date computation); `undefined`
+ * for anything else.
+ *
+ * @param value - Untrusted seconds.
+ * @returns The seconds, or `undefined`.
+ */
+export const retrySeconds = (value: unknown): number | undefined =>
+  typeof value === "number" && Number.isFinite(value) && value >= 0
+    ? Math.min(Math.ceil(value), Number.MAX_SAFE_INTEGER)
+    : undefined;
+
 /** One `{ path | field | name, code, message | reason, params }` item. */
 function normalizeFieldItem(item: Record<string, unknown>): NormalizedFieldError {
   return {

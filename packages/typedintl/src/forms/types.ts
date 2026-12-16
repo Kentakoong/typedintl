@@ -236,11 +236,20 @@ export interface ApiFieldErrorInput {
   readonly params?: Record<string, unknown> | undefined;
   /** Message text, final when `translated` is true. */
   readonly message?: string | undefined;
-  /** Whether `message` is already translated. */
+  /**
+   * Whether `message` is already translated. It is trusted as final copy, shown even with
+   * `untranslated: "hide"`, so only pass payloads from your own API (or the error client's
+   * `toFormErrors`).
+   */
   readonly translated?: boolean | undefined;
 }
 
-/** An API error response in the shapes the form helpers understand. */
+/**
+ * An API error response in the shapes the form helpers understand. The payload chooses what is
+ * shown: `translated` messages as they are, and codes and `$typedintl` descriptors as catalog keys
+ * (codes are tried under `namespace` first, then as they are). Pass only payloads from an API you
+ * trust; for any other API, decode responses with `createErrorClient` and pass its `toFormErrors`.
+ */
 export interface ApiErrorPayload {
   /** Form-level error code. */
   readonly code?: string | undefined;

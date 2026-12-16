@@ -774,3 +774,81 @@ describe("@typedintl/core/providers/react", () => {
     );
   });
 });
+
+/** Registers in `triggers` a function that re-renders the calling component. */
+function useRerenderTrigger(triggers: (() => void)[]): void {
+  const [, setTick] = React.useState(0);
+  React.useEffect(() => {
+    triggers.push(() => {
+      setTick((tick) => tick + 1);
+    });
+  }, [triggers]);
+}
+
+describe("stable identities across renders", () => {
+  let dom: ReturnType<typeof installMockDom>;
+  beforeEach(() => {
+    dom = installMockDom();
+  });
+  afterEach(() => {
+    dom.cleanup();
+  });
+
+  it("t.scope() keeps its identity until t changes", async () => {
+    const { createRoot } = await import("react-dom/client");
+    const intl = createIntl({ defaultLocale: "en", locales: { en, fr } });
+    const scopes: unknown[] = [];
+    const rerenders: (() => void)[] = [];
+    function Probe(): React.ReactNode {
+      useRerenderTrigger(rerenders);
+      const t = useTranslations<typeof en>();
+      const auth = t.scope("auth");
+      expect(t.scope("auth")).toBe(auth);
+      scopes.push(auth);
+      return createElement("p", null, auth("title"));
+    }
+    const root = createRoot(asRootContainer(dom.container));
+    React.act(() => {
+      root.render(createElement(IntlProvider, { intl }, createElement(Probe)));
+    });
+    React.act(() => {
+      rerenders[0]?.();
+    });
+    expect(scopes).toHaveLength(2);
+    expect(scopes[1]).toBe(scopes[0]);
+    await React.act(async () => {
+      await intl.setLocale("fr");
+    });
+    expect(scopes.at(-1)).not.toBe(scopes[0]);
+    expect(dom.container.textContent).toBe("Connexion");
+    React.act(() => {
+      root.unmount();
+    });
+  });
+
+  it("useNow() returns one Date for a numeric provider now", async () => {
+    const { createRoot } = await import("react-dom/client");
+    const intl = createIntl({ defaultLocale: "en", locales: { en } });
+    const seen: Date[] = [];
+    const rerenders: (() => void)[] = [];
+    function Clock(): React.ReactNode {
+      useRerenderTrigger(rerenders);
+      const now = useNow();
+      seen.push(now);
+      return createElement("p", null, now.toISOString());
+    }
+    const root = createRoot(asRootContainer(dom.container));
+    React.act(() => {
+      root.render(createElement(IntlProvider, { intl, now: 0 }, createElement(Clock)));
+    });
+    React.act(() => {
+      rerenders[0]?.();
+    });
+    expect(seen).toHaveLength(2);
+    expect(seen[1]).toBe(seen[0]);
+    expect(dom.container.textContent).toBe("1970-01-01T00:00:00.000Z");
+    React.act(() => {
+      root.unmount();
+    });
+  });
+});
