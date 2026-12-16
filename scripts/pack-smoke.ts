@@ -162,7 +162,7 @@ function checkNodeImports(appDir: string, typedintlVersion: string): void {
         `import { localeMiddleware } from "@typedintl/core/providers/tanstack-start";`,
         `import { bindErrors, createErrorClient, createProblems, defineErrors, p } from "@typedintl/core/errors";`,
         `if (TYPEDINTL_VERSION !== ${JSON.stringify(typedintlVersion)}) throw new Error("version mismatch");`,
-        `if (createTranslationMock({ namespace: "auth" })("auth.title") !== "title" || resolveTranslationMockPath("a.b", "a") !== "b") throw new Error("testing mock");`,
+        `if (createTranslationMock({ namespace: "auth" })("title") !== "title" || createTranslationMock({ messages: { hi: "Hi { name }" } })("hi", { name: "Ada" }) !== "Hi Ada" || resolveTranslationMockPath("a.b", "a") !== "b") throw new Error("testing mock");`,
         `const intl = createIntl({ defaultLocale: "en", locales: { en: { hi: "Hi {name}" } } });`,
         `if (intl.t("hi", { name: "Smoke" }) !== "Hi Smoke") throw new Error("core failed");`,
         `if (typeof createIntlFormatters !== "function" || typeof detectLocale !== "function" || typeof runWithLocale !== "function") throw new Error("exports missing");`,
@@ -272,6 +272,24 @@ const BUNDLE_CHECKS: readonly BundleCheck[] = [
     label: "client:forms",
     code: `export { formatError, applyApiErrors } from "@typedintl/core/forms";`,
     forbid: CLIENT_FORBIDDEN,
+  },
+  {
+    label: "client:forms-barrel",
+    code: `export * from "@typedintl/core/forms";`,
+    forbid: CLIENT_FORBIDDEN,
+  },
+  {
+    // The error client runs in browsers: the whole barrel stays free of server-only modules.
+    label: "client:errors-barrel",
+    code: `export * from "@typedintl/core/errors";`,
+    forbid: CLIENT_FORBIDDEN,
+  },
+  {
+    // Server middleware: it may use `cookie` and `AsyncLocalStorage`, never the ICU parser.
+    label: "server:tanstack-start",
+    code: `export * from "@typedintl/core/providers/tanstack-start";`,
+    forbid: ["icu-messageformat-parser"],
+    forbidInputs: ICU_PARSER_INPUTS,
   },
 ];
 

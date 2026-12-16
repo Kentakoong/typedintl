@@ -68,3 +68,52 @@ describe("t.has", () => {
     expect(edit.has("title")).toBe(true);
   });
 });
+
+/** `target`, counting every own-property probe of it. */
+const counted = <TTarget extends object>(target: TTarget) => {
+  const probes = { count: 0 };
+  const node = new Proxy(target, {
+    getOwnPropertyDescriptor: (inner, prop) => {
+      probes.count++;
+      return Reflect.getOwnPropertyDescriptor(inner, prop);
+    },
+  });
+  return { node, probes };
+};
+
+describe("deep keys", () => {
+  it("are walked once per catalog, root and scoped, and again after a load replaces it", async () => {
+    const { node, probes } = counted({ c: { d: { title: "Deep" } } });
+    const intl = createIntl({
+      defaultLocale: "en",
+      locales: { en: { a: { b: node } } },
+      load: () => Promise.resolve({ b: { c: { d: { title: "Loaded" } } } }),
+    });
+    const scoped = intl.t.scope("a.b.c");
+    expect(intl.t("a.b.c.d.title")).toBe("Deep");
+    const firstWalk = probes.count;
+    expect(firstWalk).toBeGreaterThan(0);
+    for (let round = 0; round < 3; round++) {
+      expect(intl.t("a.b.c.d.title")).toBe("Deep");
+      expect(scoped("d.title")).toBe("Deep");
+      expect(scoped.has("d.title")).toBe(true);
+    }
+    expect(probes.count).toBe(firstWalk);
+    await intl.loadNamespace("a");
+    expect(intl.t("a.b.c.d.title")).toBe("Loaded");
+  });
+
+  it("stay correct past the walk memo bound, misses included", () => {
+    const keys: Record<string, string> = {};
+    for (let index = 0; index < PAST_BOUND; index++) keys[`k${index}`] = `v${index}`;
+    const catalog: Record<string, unknown> = { ns: { inner: keys } };
+    const intl = createIntl({ defaultLocale: "en", locales: { en: catalog } });
+    const call = (key: string): unknown => Reflect.apply(intl.t, undefined, [key]);
+    for (let round = 0; round < 2; round++) {
+      for (let index = 0; index < PAST_BOUND; index++) {
+        expect(call(`ns.inner.k${index}`)).toBe(`v${index}`);
+        expect(call(`ns.missing.k${index}`)).toBe(`ns.missing.k${index}`);
+      }
+    }
+  });
+});
