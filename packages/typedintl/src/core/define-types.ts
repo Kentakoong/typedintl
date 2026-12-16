@@ -187,7 +187,9 @@ export interface DefineI18nOptions<
    * Message syntax adapter. Only `"simple"` is built in, so the ICU parser is never bundled
    * unless you opt in: `icuSyntax` from `"@typedintl/core/syntax/icu"`, `createICURuntimeSyntax(...)`
    * from `"@typedintl/core/syntax/icu/runtime"` or `i18nextSyntax()` from `"@typedintl/core/syntax/i18next"`.
-   * Required when `config.syntax` is `"icu"` or `"i18next"`, and its id must match.
+   * Required when `config.syntax` is `"icu"` or `"i18next"`, and its id must match. `defineI18n`
+   * from `"@typedintl/core/syntax/icu"` defaults to `icuSyntax` instead and does not bundle the
+   * simple syntax.
    *
    * @default "simple"
    */

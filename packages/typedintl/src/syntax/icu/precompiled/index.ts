@@ -1,6 +1,9 @@
+import { defineI18nWith } from "../../../core/define.js";
+import { createIntlWith } from "../../../core/intl.js";
 import type { SyntaxAdapter } from "../../../core/types.js";
 import { createICUAdapter, type ICUSyntaxOptions } from "../engine.js";
 import { ICUNotCompiledError } from "../errors.js";
+import type { ICUCreateIntl, ICUDefineI18n } from "../intl.js";
 import type { ParseICUResult } from "../parser.js";
 import { getCompiled } from "../registry.js";
 
@@ -8,6 +11,7 @@ import { getCompiled } from "../registry.js";
 // build plugin can alias that specifier here and user code type-checks identically.
 export { ICU_COMPILED_VERSION, type ICUCompiledMessages } from "../compiled.js";
 export { ICUSyntaxError } from "../errors.js";
+export type { ICUCreateIntl, ICUDefineI18n } from "../intl.js";
 export type { ICUNamedStyles, IRMatch, IRMessage, IRMeta, IRPart } from "../ir.js";
 export type { ParseICUResult } from "../parser.js";
 export type { ParseICUParams } from "../types.js";
@@ -51,3 +55,9 @@ export function parseICU(_source: string): ParseICUResult {
     "[typedintl] parseICU is unavailable: ICU messages are precompiled by the typedintl build plugin, so the parser is not bundled. Parse at build time (`typedintl compile`), or exclude this module from the plugin with the `exclude` option.",
   );
 }
+
+/** `createIntl` whose `syntax` defaults to `icuSyntax`: the simple syntax is not bundled. */
+export const createIntl: ICUCreateIntl = (options) => createIntlWith(options, icuSyntax);
+
+/** `defineI18n` whose `syntax` defaults to `icuSyntax`: the simple syntax is not bundled. */
+export const defineI18n: ICUDefineI18n = (options) => defineI18nWith(options, icuSyntax);

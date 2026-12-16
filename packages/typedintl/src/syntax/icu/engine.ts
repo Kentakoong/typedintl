@@ -1,12 +1,10 @@
 import {
-  createBoundedCache,
   DEFAULT_CACHE_SIZE,
   isFn,
   isObj,
   own,
   primitiveStr,
   toFiniteNumber,
-  type BoundedCache,
 } from "@typedintl/shared";
 import type { FormatContext, MessagePart, SyntaxAdapter } from "../../core/types.js";
 import {
@@ -117,7 +115,9 @@ interface LocaleTools {
 /** Per-adapter state shared by every `format()` call. */
 interface ICUState {
   /** Formatters by locale and options, shared by parts with equal options; bounded. */
-  readonly cache: BoundedCache<object>;
+  readonly cache: Map<string, object>;
+  /** Most formatters kept in `cache`; a full cache starts over (`0`: none kept). */
+  readonly cacheSize: number;
   readonly styles: ICUNamedStyles | undefined;
   /** The adapter's default time zone, and the tools of each locale in it. */
   readonly timeZone: string | undefined;
@@ -216,12 +216,13 @@ function newFormat<TFormat extends object, TOptions>(
   Format: new (locale: string, options: TOptions) => TFormat,
   options: TOptions,
 ): TFormat {
-  const { cache } = env.st;
+  const { cache, cacheSize } = env.st;
   const key = `${Format.name}${env.locale}\0${JSON.stringify(options)}`;
   const found = cache.get(key);
   if (found instanceof Format) return found;
   const created = new Format(env.locale, options);
-  cache.set(key, created);
+  if (cache.size >= cacheSize) cache.clear();
+  if (cacheSize > 0) cache.set(key, created);
   return created;
 }
 
@@ -451,7 +452,8 @@ export function createICUAdapter(
   resolve: (template: string) => IRMessage,
 ): SyntaxAdapter<"icu"> {
   const st: ICUState = {
-    cache: createBoundedCache<object>(options?.cacheSize ?? DEFAULT_CACHE_SIZE),
+    cache: new Map(),
+    cacheSize: options?.cacheSize ?? DEFAULT_CACHE_SIZE,
     styles: options?.styles,
     timeZone: options?.timeZone === "" ? undefined : options?.timeZone,
     locales: new Map(),

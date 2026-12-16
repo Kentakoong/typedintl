@@ -42,8 +42,10 @@ const BUDGETS: readonly SizeBudget[] = [
     exports: ["createIntl"],
     // The test mock is its own subpath: it must never reach an app bundle.
     forbidInputs: ["dist/testing/"],
-    // Includes the `t.match` lookup that skips splitting the joined key (~85 B, 2x faster `t.match`).
-    maxGzipBytes: 3500,
+    // Includes the `t.match` lookup that skips splitting the joined key (~85 B, 2x faster `t.match`),
+    // and the allocation-free lookups (indexed fallback walk, fallback event only with `onMissing`,
+    // closure-free `has`, cached `t.match` keys: ~70 B for a ~20% faster `t()`).
+    maxGzipBytes: 3600,
   },
   {
     name: "typedintl (defineI18n)",
@@ -52,14 +54,16 @@ const BUDGETS: readonly SizeBudget[] = [
     // `glob()` carries its path matching (folder-path namespaces, `{ pattern, mount }` lists, the
     // nested merge: ~430 B); `defineI18n` without `glob()` bundles none of it. `ready()` negotiates
     // `navigator.languages` without `@typedintl/core/server`'s `matchLocale` (~0.8 KB).
-    maxGzipBytes: 6560,
+    // Includes the allocation-free lookups of `createIntl` (~90 B).
+    maxGzipBytes: 6630,
   },
   {
     // defineI18n only bundles the simple syntax; the ICU parser is opt-in (`syntax: icuSyntax`).
     name: "typedintl (full barrel)",
     entry: "packages/typedintl/dist/core/index.js",
     // Includes `messagesOf` (~30 B with the core already bundled) and `glob()`'s path matching.
-    maxGzipBytes: 7060,
+    // Includes the allocation-free lookups of `createIntl` (~90 B).
+    maxGzipBytes: 7160,
   },
   {
     name: "@typedintl/core/config",
@@ -95,7 +99,9 @@ const BUDGETS: readonly SizeBudget[] = [
   {
     name: "@typedintl/core/syntax/icu",
     entry: "packages/typedintl/dist/syntax/icu/index.js",
-    maxGzipBytes: 12000,
+    // The adapter and parser; the entry's `createIntl` / `defineI18n` are measured as apps below.
+    exports: ["createICUSyntax", "icuSyntax", "parseICU", "ICUSyntaxError", "ICU_COMPILED_VERSION"],
+    maxGzipBytes: 11900,
   },
   {
     // `icuSyntax` is a `/*#__PURE__*/` instance: importing only the parser drops the evaluator.
@@ -110,15 +116,17 @@ const BUDGETS: readonly SizeBudget[] = [
     // Includes `registerCompiled` / `hasCompiled` (the build plugins' realm-global registry, which
     // accepts verbose IR and the packed format; the packed decoder itself tree-shakes away here),
     // and the plural memos (memoized categories and `#` text for every count: ~4x faster plurals).
-    maxGzipBytes: 3500,
+    maxGzipBytes: 3330,
   },
   {
     // The build plugins alias `@typedintl/core/syntax/icu` here: same API, IR from the global registry.
     name: "@typedintl/core/syntax/icu/precompiled",
     entry: "packages/typedintl/dist/syntax/icu/precompiled/index.js",
+    // The adapter; the entry's `createIntl` / `defineI18n` are measured as apps below.
+    exports: ["createICUSyntax", "icuSyntax", "parseICU", "ICUSyntaxError", "ICU_COMPILED_VERSION"],
     // Includes the lazy packed-format decoder (~0.9 KB with its registry code): it saves ~10-25 B
     // gzip per message.
-    maxGzipBytes: 4060,
+    maxGzipBytes: 3920,
     forbidInputs: [
       "node_modules/@formatjs/icu-messageformat-parser/",
       "node_modules/@formatjs/icu-skeleton-parser/",
@@ -158,14 +166,15 @@ const BUDGETS: readonly SizeBudget[] = [
       "useOnLocaleChange",
       "useTranslations",
     ],
-    maxGzipBytes: 1270,
+    // Includes the per-translator wrapper cache: consumers of one namespace share one `t` (~45 B).
+    maxGzipBytes: 1310,
   },
   {
     name: "typedintl/providers/react (defineI18n)",
     entry: "packages/typedintl/dist/providers/react/index.js",
     exports: ["defineI18n"],
     // Without `glob()`: its path matching is carried by the glob source, not by `defineI18n`.
-    maxGzipBytes: 6360,
+    maxGzipBytes: 6490,
     forbidInputs: ["dist/testing/"],
   },
   {
@@ -179,14 +188,16 @@ const BUDGETS: readonly SizeBudget[] = [
     name: "@typedintl/core/providers/next/client",
     entry: "packages/typedintl/dist/providers/next/client.js",
     // Includes the route index (see `@typedintl/core/seo`).
-    maxGzipBytes: 9090,
+    // Includes the allocation-free lookups of `createIntl` (~90 B).
+    maxGzipBytes: 9180,
   },
   {
     name: "@typedintl/core/providers/next/server",
     entry: "packages/typedintl/dist/providers/next/server.js",
     // Includes the per-namespace scoped translator cache (`getTranslations` scopes per request) and
     // the route index (see `@typedintl/core/seo`).
-    maxGzipBytes: 9490,
+    // Includes the allocation-free lookups of `createIntl` (~90 B).
+    maxGzipBytes: 9580,
     allowImports: ["node:*"],
   },
   {
@@ -266,7 +277,60 @@ const BUDGETS: readonly SizeBudget[] = [
         exports: ["IntlProvider", "useLocale", "useTranslations"],
       },
     ],
-    maxGzipBytes: 4280,
+    maxGzipBytes: 4400,
+  },
+  {
+    // An ICU app that passes the precompiled `icuSyntax` to `createIntl` from the core entry: the
+    // simple syntax (the default) is bundled too. Compare with the next budget.
+    name: "app: createIntl + icuSyntax (ICU precompiled)",
+    entry: "packages/typedintl/dist/core/index.js",
+    exports: ["createIntl"],
+    also: [
+      {
+        entry: "packages/typedintl/dist/syntax/icu/precompiled/index.js",
+        exports: ["icuSyntax"],
+      },
+    ],
+    maxGzipBytes: 6900,
+  },
+  {
+    // `createIntl` from the ICU entry defaults to its `icuSyntax`: no simple syntax (~0.6 KB less).
+    name: "app: createIntl (ICU precompiled)",
+    entry: "packages/typedintl/dist/syntax/icu/precompiled/index.js",
+    exports: ["createIntl"],
+    maxGzipBytes: 6280,
+    forbidInputs: [
+      "node_modules/@formatjs/icu-messageformat-parser/",
+      "node_modules/@formatjs/icu-skeleton-parser/",
+    ],
+  },
+  {
+    // `defineI18n` + React from the ICU entry (`createReactI18n(defineI18n(...))`), as an ICU React
+    // app writes it; compare with `typedintl/providers/react (defineI18n)` plus `icuSyntax`.
+    name: "app: defineI18n + React (ICU precompiled)",
+    entry: "packages/typedintl/dist/syntax/icu/precompiled/index.js",
+    exports: ["defineI18n"],
+    also: [
+      {
+        entry: "packages/typedintl/dist/providers/react/index.js",
+        exports: ["createReactI18n"],
+      },
+    ],
+    maxGzipBytes: 9180,
+    forbidInputs: ["dist/testing/"],
+  },
+  {
+    // The same app with `defineI18n` from the React entry and `syntax: icuSyntax`.
+    name: "app: React defineI18n + icuSyntax (ICU precompiled)",
+    entry: "packages/typedintl/dist/providers/react/index.js",
+    exports: ["defineI18n"],
+    also: [
+      {
+        entry: "packages/typedintl/dist/syntax/icu/precompiled/index.js",
+        exports: ["icuSyntax"],
+      },
+    ],
+    maxGzipBytes: 9800,
   },
   {
     name: "app: errors client + bindErrors",
@@ -328,7 +392,8 @@ const README_ROWS: readonly ReadmeRow[] = [
   },
   {
     path: "@typedintl/core/syntax/icu",
-    what: () => "`icuSyntax`, `createICUSyntax`, `parseICU`",
+    what: (size) =>
+      `\`icuSyntax\`, \`createICUSyntax\`, \`parseICU\`; \`createIntl\` and \`defineI18n\` defaulting to \`icuSyntax\`, without the simple syntax (\`createIntl\` precompiled: ${size("app: createIntl (ICU precompiled)")}, vs ${size("app: createIntl + icuSyntax (ICU precompiled)")} from \`@typedintl/core\`)`,
     gzip: (size) => size("@typedintl/core/syntax/icu"),
   },
   {
@@ -356,7 +421,7 @@ const README_ROWS: readonly ReadmeRow[] = [
   {
     path: "@typedintl/core/providers/react",
     what: (size) =>
-      `\`createReactIntl\`, \`IntlProvider\`, \`useTranslations\`, \`useLocale\`, \`T\`, \`useNow\`; \`defineI18n\` (${size("typedintl/providers/react (defineI18n)")})`,
+      `\`createReactIntl\`, \`createReactI18n\`, \`IntlProvider\`, \`useTranslations\`, \`useLocale\`, \`T\`, \`useNow\`; \`defineI18n\` (${size("typedintl/providers/react (defineI18n)")})`,
     gzip: (size) => size("@typedintl/core/providers/react"),
   },
   {

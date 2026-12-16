@@ -174,12 +174,29 @@ function convertFormat(
   return { type: "format", name: el.value, kind };
 }
 
+/**
+ * A flat copy of `text`. Strings built a character at a time (here, and in the formatjs parser) are
+ * trees of cons strings, one 32-byte node per append, and the IR keeps them for the life of the
+ * template cache: ~1.6 KB per message. Concatenating and slicing flattens once.
+ */
+const flat = (text: string): string => (text.length < 13 ? text : `${text} `.slice(0, -1));
+
+/** A literal's text: its slice of the (flat) template when equal, else a flat copy. */
+function literalText(source: string, el: LiteralElement): string {
+  const { location } = el;
+  if (location !== undefined) {
+    const slice = source.slice(location.start.offset, location.end.offset);
+    if (slice === el.value) return slice;
+  }
+  return flat(el.value);
+}
+
 function pushPluralLiteral(raw: string, out: IRPart[]): void {
   let buf = "";
   let quoted = false;
   const flush = (): void => {
     if (buf.length > 0) {
-      out.push({ type: "text", value: buf });
+      out.push({ type: "text", value: flat(buf) });
       buf = "";
     }
   };
@@ -252,7 +269,7 @@ function convertLiteral(
   } else if (inPlural && (el.rawValue ?? el.value).includes("#")) {
     pushPluralLiteral(el.rawValue ?? el.value, out);
   } else if (el.value.length > 0) {
-    out.push({ type: "text", value: el.value });
+    out.push({ type: "text", value: literalText(ctx.source, el) });
   }
 }
 
@@ -332,7 +349,8 @@ function convertElements(
         break;
     }
   }
-  return out;
+  // An array grown by `push` keeps 17+ slots; the cached IR keeps an exact-size copy.
+  return out.slice();
 }
 
 /**

@@ -252,3 +252,55 @@ describe("@typedintl/core/syntax/icu/precompiled", () => {
     expect(inputs.filter((file) => file.endsWith("syntax/icu/parser.ts"))).toEqual([]);
   });
 });
+
+/** Bytes of each source module in a bundle of `code` (an entry importing from src). */
+async function bundledModules(code: string): Promise<Map<string, number>> {
+  const result = await build({
+    stdin: { contents: code, resolveDir: fileURLToPath(new URL(".", import.meta.url)) },
+    bundle: true,
+    format: "esm",
+    write: false,
+    metafile: true,
+    minify: true,
+    define: { "process.env.NODE_ENV": '"production"' },
+    external: ["react", "react-dom"],
+    alias: {
+      "@typedintl/shared": fileURLToPath(new URL("../../../shared/src/index.ts", import.meta.url)),
+    },
+  });
+  const out = new Map<string, number>();
+  for (const output of Object.values(result.metafile.outputs)) {
+    for (const [file, { bytesInOutput }] of Object.entries(output.inputs)) {
+      if (bytesInOutput > 0) out.set(file, bytesInOutput);
+    }
+  }
+  return out;
+}
+
+const bundles = (modules: Map<string, number>, suffix: string): boolean =>
+  [...modules.keys()].some((file) => file.endsWith(suffix));
+
+describe("createIntl / defineI18n from the ICU entries: bundles", () => {
+  const precompiledEntry = "../../src/syntax/icu/precompiled/index.ts";
+
+  it("leave the simple syntax out of createIntl / defineI18n from the ICU entry", async () => {
+    const lean = await bundledModules(
+      `export { createIntl, defineI18n } from "${precompiledEntry}";`,
+    );
+    expect(bundles(lean, "core/intl.ts")).toBe(true);
+    expect(bundles(lean, "core/define.ts")).toBe(true);
+    expect(bundles(lean, "core/syntax.ts")).toBe(false);
+    expect(bundles(lean, "syntax/icu/parser.ts")).toBe(false);
+
+    const react = await bundledModules(
+      `export { defineI18n } from "${precompiledEntry}";
+       export { createReactI18n } from "../../src/providers/react/index.ts";`,
+    );
+    expect(bundles(react, "core/syntax.ts")).toBe(false);
+  });
+
+  it("keep the simple syntax in createIntl from the core entry (the default)", async () => {
+    const core = await bundledModules(`export { createIntl } from "../../src/core/index.ts";`);
+    expect(bundles(core, "core/syntax.ts")).toBe(true);
+  });
+});

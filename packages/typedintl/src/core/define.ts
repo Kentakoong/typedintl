@@ -15,7 +15,7 @@ import type {
   SyntaxRequirement,
 } from "./define-types.js";
 import { resolveSource } from "./glob.js";
-import { createIntl } from "./intl.js";
+import { createIntlWith } from "./intl.js";
 import { createReady } from "./persist.js";
 import { simpleSyntax } from "./syntax.js";
 import type { CatalogLoader, CatalogObject, IntlInstance, SyntaxAdapter } from "./types.js";
@@ -41,14 +41,15 @@ const I18N_SETUP = Symbol.for("typedintl.i18nSetup");
 const ERROR_BINDING = Symbol.for("typedintl.errorBinding");
 
 /**
- * The syntax adapter: the `syntax` option, else the built-in simple syntax. Only `"simple"` is
- * bundled; in development, a `config.syntax` the adapter does not implement throws.
+ * The syntax adapter: the `syntax` option, else `defaultSyntax` (the built-in simple syntax, or the
+ * ICU entries' adapter); in development, a `config.syntax` the adapter does not implement throws.
  */
 function resolveSyntax(
   syntax: "simple" | SyntaxAdapter | undefined,
   configured: SyntaxName | undefined,
+  defaultSyntax: SyntaxAdapter,
 ): SyntaxAdapter {
-  const adapter = typeof syntax === "object" ? syntax : simpleSyntax;
+  const adapter = typeof syntax === "object" ? syntax : defaultSyntax;
   // The dev check comes first and inline so production bundles fold it and drop the message.
   if (
     typeof process !== "undefined" &&
@@ -247,8 +248,9 @@ function createPinning({ intl, isLocale, loaded, defaultLocale, binding }: Pinni
  * `locales`, `isLocale`, `forLocale` (servers) and `ready()` (SPA bootstrap). Keys and params are
  * typed from `messages` and locales from the config, so no `Register` augmentation is needed.
  * Uses the built-in simple syntax (`{name}`) unless `syntax` passes an adapter, so the ICU parser
- * is only bundled on opt-in (`syntax: icuSyntax`). `errors: bindErrors(registry)` adds a bound
- * error client. `@typedintl/core/providers/react` exports the same function with bound hooks.
+ * is only bundled on opt-in (`syntax: icuSyntax`); `defineI18n` from `@typedintl/core/syntax/icu`
+ * defaults to `icuSyntax` and leaves the simple syntax out. `errors: bindErrors(registry)` adds a
+ * bound error client. `@typedintl/core/providers/react` exports the same function with bound hooks.
  *
  * @param options - Config (or inline locales), `messages`, `load`, `syntax`, `errors`, `persist`,
  * `onMissing`.
@@ -283,6 +285,38 @@ export function defineI18n<
   ResolvedSyntax<TConfig, TSyntax>,
   RegistryOfBinding<TErrors>
 > {
+  return defineI18nWith<TCatalog, TConfig, TLocales, TDefault, TLoad, TSyntax, TErrors>(
+    options,
+    simpleSyntax,
+  );
+}
+
+/**
+ * `defineI18n` with `defaultSyntax` for an omitted `syntax` option (see `createIntlWith`).
+ *
+ * @internal
+ */
+export function defineI18nWith<
+  const TCatalog extends CatalogObject,
+  const TConfig extends I18nConfig | undefined = undefined,
+  const TLocales extends readonly string[] = never,
+  const TDefault extends string = never,
+  const TLoad extends CatalogSource<TCatalog> = CatalogSource<TCatalog>,
+  const TSyntax extends "simple" | SyntaxAdapter = never,
+  const TErrors extends ErrorBindingLike = never,
+>(
+  options: DefineI18nOptions<TCatalog, TConfig, TLocales, TDefault, TLoad, TSyntax, TErrors> &
+    SyntaxRequirement<TConfig, TSyntax> &
+    ErrorsNamespaceRequirement<TConfig, TErrors> &
+    ErrorsRequirement<TCatalog, TErrors, ResolvedSyntax<TConfig, TSyntax>>,
+  defaultSyntax: SyntaxAdapter,
+): I18n<
+  TCatalog,
+  ResolvedLocale<TConfig, TLocales, TDefault, TLoad>,
+  ResolvedDefault<TConfig, TLocales, TDefault>,
+  ResolvedSyntax<TConfig, TSyntax>,
+  RegistryOfBinding<TErrors>
+> {
   const setup = resolveSetup(options);
   const binding = checkErrorsNamespace(options.errors, options.config);
   const { locales, defaultLocale } = setup;
@@ -290,14 +324,14 @@ export function defineI18n<
   const intlOptions = {
     defaultLocale,
     locales: setup.catalogs,
-    syntax: resolveSyntax(options.syntax, options.config?.syntax),
+    syntax: resolveSyntax(options.syntax, options.config?.syntax, defaultSyntax),
     load: setup.load && recordLoads(setup.load, loaded),
     fallbackLocale: options.fallbackLocale,
     onMissing: options.onMissing,
     missing: options.missing,
     timeZone: options.timeZone,
   };
-  const intl: ErasedIntl = createIntl(intlOptions);
+  const intl: ErasedIntl = createIntlWith(intlOptions, intlOptions.syntax);
   const isLocale = (value: unknown): value is string =>
     typeof value === "string" && locales.includes(value);
   const { forLocale, preload } = createPinning({ intl, isLocale, loaded, defaultLocale, binding });

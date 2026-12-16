@@ -5,7 +5,8 @@ import base from "./vitest.config.ts";
  * Heavy scaling, memory, soak and multi-worker CLI tests (`*.scale.test.ts`), run by
  * `pnpm test:scale`. Same aliases and defines as the default config (not `mergeConfig`, which
  * would concatenate the include/exclude lists). Files run one at a time in forked processes:
- * CPU-time ratios read `process.cpuUsage()` (the whole process), heap checks need `--expose-gc`,
+ * CPU-time ratios read `process.cpuUsage()` (the whole process), heap and allocation checks need
+ * `--expose-gc`,
  * and the CLI worker pool tests spawn their own threads.
  */
 export default defineConfig({
@@ -15,7 +16,8 @@ export default defineConfig({
     include: ["packages/*/test/**/*.scale.test.ts"],
     exclude: ["**/node_modules/**", "**/dist/**", ".claude/**"],
     pool: "forks",
-    execArgv: ["--expose-gc"],
+    // `--allow-natives-syntax`: string flatness checks (`%StringIsFlat`) in the memory tests.
+    execArgv: ["--expose-gc", "--allow-natives-syntax"],
     fileParallelism: false,
     testTimeout: 120_000,
     hookTimeout: 120_000,
