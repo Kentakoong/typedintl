@@ -167,6 +167,22 @@ describe("stateless TMS exportCatalog & importCatalog", () => {
     },
   );
 
+  it.each(["po", "xliff", "json"] as const)(
+    "keeps numeric object keys as keys through %s (no sparse array)",
+    (format) => {
+      const messages = {
+        status: { "404": "Not found", "500": "Server error" },
+        list: ["a", "b"],
+        mixed: { "0": "zero", "2": "two" },
+      };
+      const exported = exportCatalog({ locale: "fr", messages, format });
+      const imported = importCatalog(exported, format).messages;
+      expect(imported).toEqual(messages);
+      expect(Array.isArray(readNestedStr(imported, "status"))).toBe(false);
+      expect(Array.isArray(readNestedStr(imported, "list"))).toBe(true);
+    },
+  );
+
   it("round-trips XLIFF 1.2 cleanly including ICU markup tags", () => {
     const exported = exportCatalog({
       locale: "de",
