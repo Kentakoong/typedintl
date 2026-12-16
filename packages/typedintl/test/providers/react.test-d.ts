@@ -114,6 +114,9 @@ describe("typedintl/providers/react types", () => {
     const t = useTranslations();
     expectTypeOf(t).toEqualTypeOf<ReactTranslationFn<CatalogObject>>();
     t("any.dynamic.key");
+    t.match("status", "active");
+    t.match("errors.http", 404, { url: "/" });
+    if (t.has("any.key")) t("any.key");
     const [locale] = useLocale();
     expectTypeOf(locale).toEqualTypeOf<string>();
     void T({ id: "any.dynamic.key" });

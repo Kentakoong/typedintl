@@ -10,6 +10,7 @@ import type {
   IntlInstance,
   LocaleShape,
   LookupPath,
+  MaxDepth,
   MissingBehavior,
   MissingTranslationEvent,
   SyntaxAdapter,
@@ -432,12 +433,18 @@ type AssertionFailure<TLocale extends string, TMissing extends string, TExtra ex
   readonly unknownKeys: TExtra;
 };
 
+/**
+ * Dotted leaf keys of a locale catalog, as deep as `LeafPaths` types them: `Register["maxDepth"]`
+ * segments (8 by default).
+ */
 type DottedLeaves<
   TValue,
   TPrefix extends string = "",
   TDepth extends 1[] = [],
-> = TDepth["length"] extends 8
-  ? never
+> = TDepth["length"] extends MaxDepth
+  ? TValue extends string | readonly unknown[]
+    ? TPrefix
+    : never
   : TValue extends string | readonly unknown[]
     ? TPrefix
     : {
