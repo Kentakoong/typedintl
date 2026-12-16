@@ -969,6 +969,11 @@ interface ScanState {
   readonly hardcodedTexts: HardcodedTextFinding[];
   readonly zodMessages: HardcodedTextFinding[];
   readonly translatorEscapes: TranslatorEscapeFinding[];
+  /**
+   * Arguments of calls to typedintl's own form helpers (and the property values of the object
+   * literals among them): a translator there is no escape.
+   */
+  readonly helperArguments: WeakSet<Node>;
   /** Names ever bound to a translator in this file: the cheap test before a scope lookup. */
   readonly translatorNames: Set<string>;
   readonly scopes: Map<string, Binding>[];
@@ -1657,6 +1662,42 @@ function escapesAsValue(node: Node, parent: Node, grandparent: Node | undefined)
   return false;
 }
 
+/**
+ * Modules whose helpers take a translator and use it only for keys the check reads elsewhere: the
+ * form helpers translate the codes of `formErrors<…>()` encoders (checked where they are raised)
+ * and messages the schema already carries.
+ */
+const TRANSLATOR_HELPER_MODULES: ReadonlySet<string> = new Set(["@typedintl/core/forms"]);
+
+/**
+ * `createFormErrorFormatter(t, …)`, `createZodV4ErrorMap({ t })`: marks the arguments (and the
+ * property values of object literal arguments) of a call to a helper imported from
+ * {@link TRANSLATOR_HELPER_MODULES}, before the walk reaches them.
+ */
+function markHelperArguments(
+  state: ScanState,
+  call: Extract<Node, { type: "CallExpression" }>,
+): void {
+  const callee = unwrapExpr(call.callee);
+  if (callee.type !== "Identifier" || !state.encoderNames.has(callee.name)) return;
+  const bound = lookupBinding(state, callee.name);
+  if (bound?.kind !== "import" || !TRANSLATOR_HELPER_MODULES.has(bound.source)) return;
+  for (const arg of call.arguments) {
+    if (arg.type === "SpreadElement") continue;
+    state.helperArguments.add(arg);
+    const value = unwrapExpr(arg);
+    state.helperArguments.add(value);
+    // `{ t }` options, and `[t, tShared]` translator lists.
+    if (value.type === "ObjectExpression") {
+      for (const prop of value.properties) {
+        if (prop.type === "Property") state.helperArguments.add(prop.value);
+      }
+    } else if (value.type === "ArrayExpression") {
+      for (const element of value.elements) if (element) state.helperArguments.add(element);
+    }
+  }
+}
+
 /** A translator binding used as a value: calls made through it elsewhere are not checked. */
 function recordTranslatorEscape(
   state: ScanState,
@@ -1665,6 +1706,7 @@ function recordTranslatorEscape(
   grandparent: Node | undefined,
 ): void {
   if (!parent || !escapesAsValue(node, parent, grandparent)) return;
+  if (state.helperArguments.has(node)) return;
   const kind = lookupBinding(state, node.name)?.kind;
   if (kind !== "translator" && kind !== "opaque") return;
   const loc = offsetToLineCol(state.starts, node.start);
@@ -1862,6 +1904,7 @@ function inspectNode(
   } else if (isBlockScopeNode(node)) {
     bindParameters(state, node);
   } else if (node.type === "CallExpression") {
+    markHelperArguments(state, node);
     recordKeyCall(state, node);
     if (state.usesZod) recordZodMessage(state, node);
   } else if (node.type === "Identifier") {
@@ -2201,6 +2244,7 @@ export function scanSourceFile(
     hardcodedTexts: [],
     zodMessages: [],
     translatorEscapes: [],
+    helperArguments: new WeakSet(),
     translatorNames: new Set(),
     scopes: [new Map<string, Binding>()],
     translationFunctions: new Set(options.translationFunctions ?? []),

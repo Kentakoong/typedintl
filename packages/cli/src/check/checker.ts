@@ -13,6 +13,7 @@ import {
 import { needsParse } from "../catalog/icu-fast-path.js";
 import {
   getRuleSeverity,
+  isRuleOff,
   parseCliConfig,
   type CliConfig,
   type CliConfigInput,
@@ -240,7 +241,7 @@ const quoteList = (items: readonly string[]): string => items.map((item) => `'${
 
 function createEmitter(config: CliConfig, diagnostics: Diagnostic[]): Emit {
   return (rule, defaultSeverity, diagnostic) => {
-    const severity = getRuleSeverity(config, rule, defaultSeverity);
+    const severity = getRuleSeverity(config, rule, defaultSeverity, diagnostic.file);
     if (severity === "off") return;
     diagnostics.push({ rule, severity, ...diagnostic });
   };
@@ -481,7 +482,7 @@ function checkUnusedKeys(ctx: CheckContext, baseCatalog: LocaleCatalog, usage: U
 /** Check 8: Duplicate source values in defaultLocale. */
 function checkDuplicateValues(ctx: CheckContext, baseCatalog: LocaleCatalog): void {
   const { config } = ctx;
-  if (getRuleSeverity(config, "duplicate-value", "warning") === "off") return;
+  if (isRuleOff(config, "duplicate-value", "warning")) return;
   const valueGroups = new Map<string, Array<{ key: string; leaf: CatalogLeaf }>>();
   for (const [key, leaf] of baseCatalog.leaves) {
     if (leaf.value.length < config.duplicateMinLength) continue;

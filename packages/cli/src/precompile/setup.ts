@@ -39,9 +39,16 @@ export interface TypedintlBuildOptions {
    * `test`) the Vite plugin leaves `@typedintl/core/syntax/icu` alone unless this is `true`, so tests that
    * format inline messages keep working; catalogs are still precompiled.
    *
+   * `"client"` precompiles for the browser only: server bundles (Vite environments whose
+   * `consumer` is `"server"`, such as SSR or a Cloudflare Worker; the server compilations of
+   * Next.js) keep the parser and register no IR, so they do not carry the packed IR of every
+   * locale. Their catalogs are still checked for ICU syntax errors and unsafe keys, and marked
+   * trusted. For server bundles with a size cap (edge runtimes, Workers), which then parse each
+   * message the first time they format it.
+   *
    * @default true
    */
-  readonly precompile?: boolean | undefined;
+  readonly precompile?: boolean | "client" | undefined;
   /**
    * Importers (globs relative to `root`, such as `"src/admin/**"`) whose `@typedintl/core/syntax/icu`
    * imports keep the full parser, for code that formats messages that are not in a catalog. The

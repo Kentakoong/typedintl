@@ -286,6 +286,24 @@ export interface TranslationsHookMock<
 }
 
 /**
+ * The stand-in {@link createUseTranslationsMock} returns for a real `intl` instance: typed by its
+ * catalog and syntax, and generic in the rich-text result, which the core instance does not carry.
+ * It fits the hook it stands in for (a React app's, whose `t` renders to `ReactNode`) without type
+ * arguments, wherever it goes; called directly, its translator is a plain one (`never`).
+ */
+export interface IntlTranslationsHookMock<TCatalog, TSyntaxId extends string = "simple"> {
+  <TRich = never>(): TranslationFn<TCatalog, TSyntaxId, TRich>;
+  <TScope extends ScopePaths<TCatalog>, TRich = never>(
+    namespace: TScope,
+  ): TranslationFn<LookupPath<TCatalog, TScope>, TSyntaxId, TRich>;
+  <TRich = never>(promise: Promise<unknown>): TranslationFn<TCatalog, TSyntaxId, TRich>;
+  <TScope extends ScopePaths<TCatalog>, TRich = never>(
+    namespace: TScope,
+    promise: Promise<unknown>,
+  ): TranslationFn<LookupPath<TCatalog, TScope>, TSyntaxId, TRich>;
+}
+
+/**
  * What every `useTranslations` hook looks like, checked cheaply: called, it returns a translator
  * (something with `scope` and `has`). The hook's own type carries its catalog.
  */
@@ -343,8 +361,27 @@ export function createUseTranslationsMock<
   THook extends TranslationsHookShape = TranslationsHookMock<unknown>,
 >(options?: TranslationMockOptions & { readonly intl?: undefined }): THook;
 /**
+ * The same stand-in answering with a real `intl` instance's messages, typed by its catalog and
+ * syntax. It fits the hook it stands in for with no type arguments, rich-text type included (a
+ * React hook's `ReactNode`), even when it is stored before it goes there.
+ *
+ * @param options - The real `intl` instance (`i18n.forLocale("en")`), whose `t` answers each
+ *   namespace through `t.scope(namespace)`.
+ * @returns The mocked hook.
+ * @example
+ * ```ts
+ * const hooks = { en: createUseTranslationsMock({ intl: i18n.forLocale("en") }) };
+ * vi.mock(import("@/i18n"), () => ({ useTranslations: hooks.en }));
+ * ```
+ */
+export function createUseTranslationsMock<TCatalog, TSyntaxId extends string = "simple">(
+  options: TranslationMockOptions & {
+    readonly intl: { readonly t: TranslationFn<TCatalog, TSyntaxId> };
+  },
+): IntlTranslationsHookMock<TCatalog, TSyntaxId>;
+/**
  * The same stand-in, typed by the catalog, syntax and rich-result type you name. An `intl` option
- * takes this form: its instance must be of the same catalog.
+ * takes this form too when you name all three: its instance must be of the same catalog.
  *
  * @param options - Fixture `messages` and how values are written, or a real `intl` instance.
  * @returns The mocked hook.

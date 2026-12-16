@@ -124,6 +124,25 @@ describe("lazy loading follows the fallback chain", () => {
     expect(anyT(intl.t, "checkout.total")).toBe("Total");
   });
 
+  it("setLocale, preloadLocale and loadNamespace work detached from the instance", async () => {
+    const { calls, load } = recordingLoader({
+      fr: { home: "Accueil" },
+      "fr/checkout": { title: "Panier" },
+    });
+    const intl = createIntl({
+      defaultLocale: "en",
+      locales: { en: { home: "Home" }, fr: undefined },
+      load,
+    });
+    // `this: void`: destructuring them passes typescript/unbound-method.
+    const { setLocale, preloadLocale, loadNamespace } = intl;
+    await preloadLocale("fr");
+    await setLocale("fr");
+    await loadNamespace("checkout");
+    expect(calls).toEqual(["fr", "fr/checkout", "en/checkout"]);
+    expect(anyT(intl.t, "checkout.title")).toBe("Panier");
+  });
+
   it("loadNamespace skips fallback locales that already hold the namespace", async () => {
     const { calls, load } = recordingLoader({ "fr/checkout": { title: "Panier" } });
     const intl = createIntl({

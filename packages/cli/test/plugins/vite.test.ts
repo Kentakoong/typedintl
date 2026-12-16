@@ -81,6 +81,17 @@ afterAll(() => {
   for (const dir of outDirs) rmSync(dir, { recursive: true, force: true });
 });
 
+/** Run `fn` as a build outside Vitest would (`VITEST` unset), where the plugin aliases the parser. */
+async function outsideVitest<T>(fn: () => Promise<T>): Promise<T> {
+  const vitest = process.env["VITEST"];
+  Reflect.deleteProperty(process.env, "VITEST");
+  try {
+    return await fn();
+  } finally {
+    if (vitest !== undefined) process.env["VITEST"] = vitest;
+  }
+}
+
 /**
  * The JSON fixture with a `de` namespace over 10 kB, which Vite emits as `JSON.parse("…")`, and
  * over gzip's 32 kB window, so a ref beats a second copy of a template.
@@ -203,6 +214,46 @@ describe.skipIf(!existsSync(typedintlDist))("typedintl() Vite plugin (vite.build
     expect(all).not.toContain("__typedintl_registerCompiled");
   }, 30_000);
 
+  it('precompile: "client": the server build keeps the parser and registers nothing', async () => {
+    const run = await outsideVitest(() => buildFixture("ssr", { precompile: "client" }));
+    const all = [...run.files.values()].join("\n");
+    expect(all).toContain(PARSER_MARKER);
+    expect(all).not.toContain("registerCompiled");
+    expect(all).not.toContain("syntax/icu/precompiled");
+    const render = await renderFrom(run);
+    await expect(render("de")).resolves.toBe(GERMAN);
+  }, 30_000);
+
+  it('precompile: "client": the client build is the one precompile: true makes', async () => {
+    const [client, full] = await outsideVitest(async () => [
+      await buildFixture("client", { precompile: "client" }),
+      await buildFixture("client", { precompile: true }),
+    ]);
+    expect([...client.files.entries()]).toEqual([...full.files.entries()]);
+    expect([...client.files.values()].join("\n")).not.toContain(PARSER_MARKER);
+    await expect((await renderFrom(client))("de")).resolves.toBe(GERMAN);
+  }, 60_000);
+
+  it('precompile: "client": server catalogs are still checked and marked trusted', async () => {
+    const run = await outsideVitest(() =>
+      buildFixture("ssr", { precompile: "client" }, jsonFixture),
+    );
+    const all = [...run.files.values()].join("\n");
+    expect(all).not.toContain("registerCompiled");
+    expect(all).toMatch(/trustedCatalog\(/u);
+    await expect((await renderFrom(run))("de")).resolves.toBe(GERMAN);
+    const dir = mkdtempSync(path.join(path.dirname(fixture), ".invalid-ssr-"));
+    outDirs.push(dir);
+    cpSync(fixture, dir, { recursive: true });
+    writeFileSync(
+      path.join(dir, "src/i18n/locales/de/home.ts"),
+      'export const home = {\n  title: "Willkommen {name",\n};\n',
+    );
+    await expect(
+      outsideVitest(() => buildFixture("ssr", { precompile: "client" }, dir)),
+    ).rejects.toThrow(/src\/i18n\/locales\/de\/home\.ts/u);
+  }, 60_000);
+
   it("under Vitest, by default: keeps the parser (inline messages format), registers IR", async () => {
     const run = await buildFixture("client", {});
     const all = [...run.files.values()].join("\n");
@@ -211,8 +262,12 @@ describe.skipIf(!existsSync(typedintlDist))("typedintl() Vite plugin (vite.build
   }, 30_000);
 });
 
+let consumer: "client" | "server" = "client";
 const ctx = {
   resolve: (source: string) => Promise.resolve({ id: `resolved:${source}` }),
+  get environment() {
+    return { config: { consumer } };
+  },
 };
 
 /** Call a (possibly object-form) plugin hook. */
@@ -251,6 +306,17 @@ describe.skipIf(!existsSync(typedintlDist))("typedintl() resolveId", () => {
     await expect(resolveFrom({ exclude: ["src/*.ts"] }, app)).resolves.toBeNull();
     await expect(resolveFrom({}, app, "test")).resolves.toBeNull();
     await expect(resolveFrom({ precompile: true }, app, "test")).resolves.toEqual(precompiled);
+  });
+
+  it('precompile: "client" aliases in the client environment only', async () => {
+    await expect(resolveFrom({ precompile: "client" }, app)).resolves.toEqual(precompiled);
+    consumer = "server";
+    try {
+      await expect(resolveFrom({ precompile: "client" }, app)).resolves.toBeNull();
+      await expect(resolveFrom({}, app)).resolves.toEqual(precompiled);
+    } finally {
+      consumer = "client";
+    }
   });
 });
 

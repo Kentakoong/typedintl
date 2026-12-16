@@ -13,6 +13,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { lazyMessages } from "../../src/core/index.js";
 import { defineI18n } from "../../src/providers/react/index.js";
 import {
+  type NamespaceHydrationOptions,
   type NamespaceHydrationRouter,
   setupNamespaceHydration,
 } from "../../src/providers/tanstack-start/index.js";
@@ -191,5 +192,65 @@ describe("setupNamespaceHydration with TanStack Router's SSR handler", () => {
     setupNamespaceHydration(client, { i18n: app.i18n, namespaces: set });
     await client.options.hydrate?.(state);
     expect(own).toHaveBeenCalledWith(state);
+  });
+
+  it("reports a namespace that fails to load and hydrates with what loaded", async () => {
+    const failing = new Error("chunk failed");
+    const i18n: NamespaceHydrationOptions["i18n"] = {
+      intl: {},
+      isLocale: (value) => value === "th" || value === "en",
+      preload: (locale) => (locale === "th" ? Promise.reject(failing) : Promise.resolve()),
+    };
+    const set = { dehydrateUntil: () => ({ preloaded: {}, rendered: Promise.resolve({}) }) };
+    const own = vi.fn<(state: unknown) => unknown>();
+    const onLoadError = vi.fn<NonNullable<NamespaceHydrationOptions["onLoadError"]>>();
+    const client: NamespaceHydrationRouter = { isServer: false, options: { hydrate: own } };
+    setupNamespaceHydration(client, { i18n, namespaces: set, onLoadError });
+    const state = {
+      typedintlNamespaces: {
+        preloaded: { en: ["common"] },
+        rendered: Promise.resolve({ th: ["pages.home", "common"] }),
+      },
+    };
+    await expect(client.options.hydrate?.(state)).resolves.toBeUndefined();
+    expect(own).toHaveBeenCalledWith(state);
+    expect(onLoadError).toHaveBeenCalledExactlyOnceWith(failing, {
+      locale: "th",
+      namespaces: ["pages.home", "common"],
+    });
+  });
+
+  it("by default reports a failed load with reportError, naming the namespaces", async () => {
+    const reported: unknown[] = [];
+    vi.stubGlobal("reportError", (error: unknown) => {
+      reported.push(error);
+    });
+    const failing = new Error("offline");
+    const client: NamespaceHydrationRouter = { isServer: false, options: {} };
+    setupNamespaceHydration(client, {
+      i18n: { intl: {}, isLocale: () => true, preload: () => Promise.reject(failing) },
+      namespaces: { dehydrateUntil: () => ({ preloaded: {}, rendered: Promise.resolve({}) }) },
+    });
+    await client.options.hydrate?.({ typedintlNamespaces: { th: ["common"] } });
+    expect(reported).toHaveLength(1);
+    const [report] = reported;
+    if (!(report instanceof Error)) throw new TypeError("reportError was not given an Error");
+    expect(report.message).toContain('Namespaces of "th" failed to load before hydrating (common)');
+    expect(report.cause).toBe(failing);
+  });
+
+  it("stops hydrating when onLoadError rethrows", async () => {
+    const failing = new Error("offline");
+    const client: NamespaceHydrationRouter = { isServer: false, options: {} };
+    setupNamespaceHydration(client, {
+      i18n: { intl: {}, isLocale: () => true, preload: () => Promise.reject(failing) },
+      namespaces: { dehydrateUntil: () => ({ preloaded: {}, rendered: Promise.resolve({}) }) },
+      onLoadError: (error) => {
+        throw error;
+      },
+    });
+    await expect(
+      client.options.hydrate?.({ typedintlNamespaces: { th: ["common"] } }),
+    ).rejects.toBe(failing);
   });
 });

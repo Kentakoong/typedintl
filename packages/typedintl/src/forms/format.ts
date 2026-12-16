@@ -3,9 +3,9 @@ import { TI_PREFIX } from "./codec.js";
 import { mapStandardIssue } from "./mappers.js";
 import type {
   FormErrorFormatter,
-  FormTranslator,
+  FormTranslators,
   IssueMapOptions,
-  TypedIntlError,
+  UntranslatedFormError,
 } from "./types.js";
 
 /** Translates `key`; `""` means missing (probed via `translate.has` / `has` when present, else by the echoed key, plain or scoped). */
@@ -27,6 +27,34 @@ function callTranslator(
 /** Whether `result` is the key a missing message echoes: `key`, or a scoped `t`'s full `ns.key`. */
 const echoesKey = (result: string, key: string): boolean =>
   result === key || result.endsWith(`.${key}`);
+
+/** The first translator's text for `key` (see {@link callTranslator}); `""` when none has it. */
+function callTranslators(
+  translators: readonly unknown[],
+  key: string,
+  params: Record<string, unknown> | undefined,
+  has: unknown,
+): string {
+  for (const translate of translators) {
+    const text = callTranslator(translate, key, params, has);
+    if (text.length > 0) return text;
+  }
+  return "";
+}
+
+/** The first translator's text for a code (see {@link translateCode}); `""` when none has it. */
+function translateCodeIn(
+  translators: readonly unknown[],
+  code: string,
+  params: Record<string, unknown> | undefined,
+  options: IssueMapOptions | undefined,
+): string {
+  for (const translate of translators) {
+    const text = translateCode(translate, code, params, options);
+    if (text.length > 0) return text;
+  }
+  return "";
+}
 
 /**
  * Translates a code as `<namespace>.<code>`, then as `<code>`, then as `<namespace>.<code>.message`
@@ -59,23 +87,50 @@ function translateCode(
  * Never throws; unusable input yields an empty string.
  *
  * @param error - Error of any supported shape; arrays use their first element.
- * @param t - Translator used for codes (typically `intl.t`).
- * @param options - Issue mapping options (`prefix`, `namespace`, `has`).
- * @returns The display message; falls back to the library message, then the code.
+ * @param t - Translator used for codes (typically `intl.t`), or several, tried in order: the first
+ *   that has the code translates it (a page's `t`, then a shared namespace's).
+ * @param options - Issue mapping options (`prefix`, `namespace`, `has`, `untranslated`,
+ *   `onUntranslated`).
+ * @returns The display message; for an error with no translation, what `onUntranslated` returns,
+ *   else (`untranslated: "show"`) the library message, then the code.
  * @example
  * ```ts
  * formatError({ code: "too_small", path: ["name"], minimum: 3, message: "Too short" }, intl.t);
+ * formatError(issue, [t, tShared]); // the page's namespace first, then the shared one
  * ```
  */
-export function formatError(error: unknown, t: FormTranslator, options?: IssueMapOptions): string {
+export function formatError(error: unknown, t: FormTranslators, options?: IssueMapOptions): string {
   if (error == null || error === false || error === "") return "";
   if (Array.isArray(error)) return formatError(error[0], t, options);
-  const translate: unknown = t;
-  const show = options?.untranslated !== "hide";
-  const direct = formatDirect(error, translate, options?.has);
-  if (direct !== undefined) return direct.translated || show ? direct.text : "";
+  const translators: readonly unknown[] = Array.isArray(t) ? t : [t];
+  const direct = formatDirect(error, translators, options?.has);
+  if (direct !== undefined) return directText(error, direct, options);
   if (isObj(error) && !isIssueLike(error)) return "";
-  return formatMapped(mapStandardIssue(error, options), translate, options, show);
+  return formatMapped(error, translators, options);
+}
+
+/** The text of an error {@link formatDirect} read: untranslated when it is plain or a missing key. */
+function directText(error: unknown, direct: DirectText, options?: IssueMapOptions): string {
+  if (direct.kind === "final") return direct.text;
+  if (direct.kind === "plain") {
+    if (direct.text.length === 0) return "";
+    return untranslated(options, { error, code: undefined, text: direct.text });
+  }
+  if (direct.text.length > 0) return direct.text;
+  // An encoded key with no translation shows nothing, whatever `untranslated` says.
+  return untranslated(options, { error, code: direct.code, text: direct.code }, true);
+}
+
+/**
+ * The text of an error with no translation: what `onUntranslated` returns, else its text unless
+ * `hidden` (`untranslated: "hide"`).
+ */
+function untranslated(
+  options: IssueMapOptions | undefined,
+  found: UntranslatedFormError,
+  hidden = options?.untranslated === "hide",
+): string {
+  return options?.onUntranslated?.(found) ?? (hidden ? "" : found.text);
 }
 
 /**
@@ -91,20 +146,20 @@ function isIssueLike(error: Record<string, unknown>): boolean {
   );
 }
 
-/** A mapped error's text: its render entry or translation, else (when shown) its library message or code. */
+/** A mapped error's text: its render entry or translation, else what {@link untranslated} gives. */
 function formatMapped(
-  mapped: TypedIntlError,
-  translate: unknown,
+  error: unknown,
+  translators: readonly unknown[],
   options: IssueMapOptions | undefined,
-  show: boolean,
 ): string {
+  const mapped = mapStandardIssue(error, options);
   const translated =
     renderCode(options?.render, mapped.code, mapped.params) ??
-    translateCode(translate, mapped.code, mapped.params, options);
+    translateCodeIn(translators, mapped.code, mapped.params, options);
   if (translated.length > 0) return translated;
-  if (!show) return "";
-  if (mapped.message !== undefined && mapped.message.length > 0) return mapped.message;
-  return mapped.code;
+  const text =
+    mapped.message !== undefined && mapped.message.length > 0 ? mapped.message : mapped.code;
+  return untranslated(options, { error, code: mapped.code, text });
 }
 
 /** A `render` entry's text for `code` (own entries only); `undefined` when there is none. */
@@ -118,45 +173,48 @@ function renderCode(
 }
 
 /**
- * What `error` reads as without mapping it: a plain string or primitive (untranslated), an
- * already-translated or descriptor object (translated); `undefined` for an encoded string or an
- * issue, which `formatError` maps to a code.
+ * What `error` reads as without mapping it: a plain string or primitive (`plain`, untranslated),
+ * an already-translated message (`final`), an encoded-key object (`encoded`, translated or `""`);
+ * `undefined` for an encoded string or an issue, which `formatError` maps to a code.
  */
+type DirectText =
+  | { readonly kind: "plain"; readonly text: string }
+  | { readonly kind: "final"; readonly text: string }
+  | { readonly kind: "encoded"; readonly code: string; readonly text: string };
+
 function formatDirect(
   error: unknown,
-  translate: unknown,
+  translators: readonly unknown[],
   has: unknown,
-): { readonly text: string; readonly translated: boolean } | undefined {
+): DirectText | undefined {
   if (typeof error === "string") {
-    return error.startsWith(TI_PREFIX) ? undefined : { text: error, translated: false };
+    return error.startsWith(TI_PREFIX) ? undefined : { kind: "plain", text: error };
   }
-  if (!isObj(error)) return { text: primitiveStr(error) ?? "", translated: false };
-  const text = formatEncodedObject(error, translate, has);
-  return text === undefined ? undefined : { text, translated: true };
-}
-
-/** Already-translated or encoded-key objects resolve directly; anything else is `undefined`. */
-function formatEncodedObject(
-  error: Record<string, unknown>,
-  translate: unknown,
-  has: unknown,
-): string | undefined {
+  if (!isObj(error)) return { kind: "plain", text: primitiveStr(error) ?? "" };
   const message = str(error["message"]);
-  if (error["translated"] === true && message !== undefined) return message;
+  if (error["translated"] === true && message !== undefined)
+    return { kind: "final", text: message };
   const key = str(error["key"]);
   if (error["$typedintl"] === undefined || key === undefined) return undefined;
   const params = isObj(error["params"]) ? error["params"] : undefined;
-  return callTranslator(translate, key, params, has);
+  return { kind: "encoded", code: key, text: callTranslators(translators, key, params, has) };
 }
 
 /**
  * Create a bound formatter `(error) => formatError(error, t, options)`.
  *
- * @param t - Translator used for codes.
- * @param options - Issue mapping options (`prefix`).
+ * @param t - Translator used for codes, or several, tried in order: the first that has an
+ *   error's code translates it, and an error none has goes to `onUntranslated` / `untranslated`.
+ *   Each error is mapped once.
+ * @param options - Issue mapping options (`prefix`, `namespace`, `untranslated`, ...).
  * @returns A function formatting one error.
+ * @example
+ * ```ts
+ * // A form whose schema raises codes of its page's namespace and of a shared one.
+ * const translateError = createFormErrorFormatter([t, tShared], { namespace: "" });
+ * ```
  */
 export const createFormErrorFormatter =
-  (t: FormTranslator, options?: IssueMapOptions): FormErrorFormatter =>
+  (t: FormTranslators, options?: IssueMapOptions): FormErrorFormatter =>
   (error: unknown): string =>
     formatError(error, t, options);

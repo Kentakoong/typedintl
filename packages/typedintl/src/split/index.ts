@@ -27,6 +27,8 @@ import {
 export {
   type DehydratedNamespaces,
   hydrateNamespaces,
+  type HydrateNamespacesOptions,
+  type NamespaceLoadFailure,
   type NamespacePreloader,
   type StreamedNamespaces,
 } from "./hydrate.js";
@@ -108,6 +110,37 @@ export interface SplitNamespacesOptions {
    * @default false
    */
   readonly preloadFallbacks?: boolean | undefined;
+  /**
+   * Called when `useTranslations(namespace)` renders before its namespace loaded, on the server
+   * or in the browser: no route preloaded it, so the render suspends while it loads (and the page
+   * gets it late). Throw to fail that render instead, for example in development and tests, so a
+   * missing route preload shows up where its author looks; the error reaches the error boundary.
+   *
+   * @default a console warning (once per namespace) in development, nothing in production
+   * @example
+   * ```ts
+   * splitNamespaces(modules, {
+   *   onRenderLoad: (locale, namespace) => {
+   *     if (import.meta.env.DEV) throw new Error(`Preload "${namespace}" (${locale}) with the route`);
+   *   },
+   * });
+   * ```
+   */
+  readonly onRenderLoad?: ((locale: string, namespace: string) => void) | undefined;
+  /**
+   * What `setLocale` loads in the new locale before it switches, so mounted components do not
+   * suspend: `"mounted"`, the namespaces that mounted `useTranslations(namespace)` calls read;
+   * `"loaded"`, every namespace loaded in the current locale, which grows with every page a
+   * session visits. A page the switch navigates to preloads its own namespaces with its route.
+   *
+   * `"mounted"` loads every loaded namespace too while an unscoped `useTranslations()` is
+   * mounted (its keys can be in any of them), or when no React binding reports what is mounted.
+   * Choose `"loaded"` when components read namespaces through `intl.t` without a mounted
+   * `useTranslations` of them.
+   *
+   * @default "mounted"
+   */
+  readonly localeSwitch?: "loaded" | "mounted" | undefined;
 }
 
 /** One locale's namespace modules, and which of them hold the keys under a dotted path. */
@@ -553,7 +586,22 @@ function createNotLoaded(
   };
 }
 
-function createHooks(modules: Modules, instance: () => Instance | undefined): Hooks {
+/** The default `onRenderLoad`: a development warning, once per namespace. */
+function warnRenderLoad(locale: string, namespace: string): void {
+  if (typeof process !== "undefined" && process.env.NODE_ENV !== "production") {
+    warnOnce(
+      `[typedintl] Namespace "${namespace}" (${locale}) loaded during render: preload it ` +
+        `with the route (i18n.preload(locale, { namespaces: ["${namespace}"] })), so the ` +
+        "server sends it with the page",
+    );
+  }
+}
+
+function createHooks(
+  modules: Modules,
+  instance: () => Instance | undefined,
+  onRenderLoad: (locale: string, namespace: string) => void,
+): Hooks {
   const ensuring = new Map<string, Promise<void>>();
   const failedAt = new Map<string, number>();
   /** Render-time loads that settled: never suspend on them again (a message path stays absent). */
@@ -595,16 +643,10 @@ function createHooks(modules: Modules, instance: () => Instance | undefined): Ho
   const notLoaded = createNotLoaded(modules, request);
   return {
     ensure: (locale, namespace) => {
-      if (modules.isComplete(locale, namespace) || ensured.has(`${locale}\0${namespace}`)) {
-        return undefined;
-      }
-      if (typeof process !== "undefined" && process.env.NODE_ENV !== "production") {
-        warnOnce(
-          `[typedintl] Namespace "${namespace}" (${locale}) loaded during render: preload it ` +
-            `with the route (i18n.preload(locale, { namespaces: ["${namespace}"] })), so the ` +
-            "server sends it with the page",
-        );
-      }
+      const key = `${locale}\0${namespace}`;
+      if (modules.isComplete(locale, namespace) || ensured.has(key)) return undefined;
+      // Once per load (a suspended render calls again while it loads).
+      if (!ensuring.has(key)) onRenderLoad(locale, namespace);
       return request(locale, namespace);
     },
     onMissing: (report) => (event) => {
@@ -640,6 +682,11 @@ const instances = new WeakMap<
  * the view's locale, else `undefined`; `useTranslations(namespace)` suspends on it.
  */
 const ENSURE = Symbol.for("typedintl.ensure");
+/**
+ * `view[RETAIN](namespace)` marks a namespace a mounted `useTranslations` reads (`""`: an unscoped
+ * one) until the function it returns is called, for {@link SplitNamespacesOptions.localeSwitch}.
+ */
+const RETAIN = Symbol.for("typedintl.retain");
 const DERIVED = [Symbol.for("typedintl.pinLocale"), Symbol.for("typedintl.withTimeZone")];
 
 /** A view that `createIntl` derived (a pinned locale or time zone; never anything else). */
@@ -651,11 +698,17 @@ const isView = (value: unknown): value is ErasedIntl => isObj(value) && isFn(val
  * (`forLocale`, time zones) likewise, each wrapped once: a copy of the view's own properties
  * (closures, so they work on a copy), as `forLocale` copies a view.
  */
-function wrapViews(
-  ensure: Hooks["ensure"],
-  setLocale: (locale: string) => Promise<void>,
-  preloadNamespaces: (locale: string, namespaces: readonly string[]) => Promise<void>,
-): (view: ErasedIntl) => ErasedIntl {
+function wrapViews({
+  ensure,
+  retain,
+  setLocale,
+  preloadNamespaces,
+}: {
+  readonly ensure: Hooks["ensure"];
+  readonly retain: (namespace: string) => () => void;
+  readonly setLocale: (locale: string) => Promise<void>;
+  readonly preloadNamespaces: (locale: string, namespaces: readonly string[]) => Promise<void>;
+}): (view: ErasedIntl) => ErasedIntl {
   const wrapped = new WeakMap<object, ErasedIntl>();
   const wrap = (view: ErasedIntl): ErasedIntl => {
     let out = wrapped.get(view);
@@ -671,6 +724,7 @@ function wrapViews(
       };
     }
     descriptors[ENSURE] = { value: (namespace: string) => ensure(view.getLocale(), namespace) };
+    descriptors[RETAIN] = { value: retain };
     descriptors["setLocale"] = { ...descriptors["setLocale"], value: setLocale };
     descriptors["preloadLocale"] = {
       ...descriptors["preloadLocale"],
@@ -690,19 +744,48 @@ function wrapViews(
 
 const readNothing = (): undefined => undefined;
 
+/** The namespaces mounted `useTranslations` calls read, counted per call. */
+function createMounted(): {
+  readonly retain: (namespace: string) => () => void;
+  /** The mounted namespaces; `undefined` for "every loaded one" (see `localeSwitch`). */
+  readonly namespaces: () => readonly string[] | undefined;
+} {
+  const counts = new Map<string, number>();
+  let reported = false;
+  return {
+    retain: (namespace) => {
+      reported = true;
+      counts.set(namespace, (counts.get(namespace) ?? 0) + 1);
+      let released = false;
+      return () => {
+        if (released) return;
+        released = true;
+        const count = (counts.get(namespace) ?? 1) - 1;
+        if (count > 0) counts.set(namespace, count);
+        else counts.delete(namespace);
+      };
+    },
+    namespaces: () => (!reported || counts.has("") ? undefined : [...counts.keys()]),
+  };
+}
+
 /** The resolved `load` source of a split source, per `defineI18n`. */
 function createSplitSource(
   sync: ReadonlyMap<string, LocaleIndex>,
   lazy: ReadonlyMap<string, () => unknown>,
   bundled: string | undefined,
-  policy: FallbackPolicy,
+  {
+    policy,
+    options: split,
+  }: { readonly policy: FallbackPolicy; readonly options: SplitNamespacesOptions },
 ): ResolvedSource {
   let linked: Instance | undefined;
   let read: Instance["read"] = readNothing;
   const instance = (): Instance | undefined => linked;
   const indexes = createIndexes(sync, lazy, bundled);
   const modules = createModules(indexes, instance);
-  const hooks = createHooks(modules, instance);
+  const hooks = createHooks(modules, instance, split.onRenderLoad ?? warnRenderLoad);
+  const mounted = createMounted();
   const catalogs: Record<string, Record<string, unknown>> = {};
   // Known indexes need no base load, unless a whole-locale module has to come with it.
   for (const [locale, index] of sync) if (!index.modules.has("")) catalogs[locale] = {};
@@ -733,8 +816,11 @@ function createSplitSource(
         const id = ++switches;
         const current = base.getLocale();
         if (locale !== current && Object.hasOwn(locales, locale)) {
+          const namespaces = split.localeSwitch === "loaded" ? undefined : mounted.namespaces();
           await Promise.allSettled(
-            modules.loadedPaths(current).map((namespace) => base.loadNamespace(namespace, locale)),
+            (namespaces ?? modules.loadedPaths(current)).map((namespace) =>
+              base.loadNamespace(namespace, locale),
+            ),
           );
           if (id !== switches) return undefined;
         }
@@ -753,7 +839,12 @@ function createSplitSource(
             .map((namespace) => base.loadNamespace(namespace, locale)),
         );
       };
-      const intl = wrapViews(hooks.ensure, setLocale, preloadNamespaces)(base);
+      const intl = wrapViews({
+        ensure: hooks.ensure,
+        retain: mounted.retain,
+        setLocale,
+        preloadNamespaces,
+      })(base);
       linked = {
         intl: base,
         chainFor: createChainResolver(locales, fallbackLocale, defaultLocale),
@@ -832,7 +923,7 @@ export function splitNamespaces(
       loadsWith: preload || server ? () => true : (locale, fallback) => isParent(locale, fallback),
       records: !preload,
     };
-    return createSplitSource(sync, lazy, setup.bundled?.locale, policy);
+    return createSplitSource(sync, lazy, setup.bundled?.locale, { policy, options });
   };
   return { kind: "typedintl/glob", modules, pattern: options.pattern, resolve };
 }

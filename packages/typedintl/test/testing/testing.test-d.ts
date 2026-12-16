@@ -181,3 +181,42 @@ describe("hook mock with intl types", () => {
     createUseTranslationsMock<typeof catalog>({ intl: otherIntl });
   });
 });
+
+describe("hook mock with intl, no type arguments", () => {
+  const catalog = routedCatalog;
+  type App = ReactIntl<typeof catalog, "en" | "th">;
+  const intl = createIntl({ defaultLocale: "en", locales: { en: catalog } });
+
+  it("fits the React hook (rich ReactNode) even when stored before it goes there", () => {
+    const hooks = { en: createUseTranslationsMock({ intl }) };
+    const useTranslations: App["useTranslations"] = hooks.en;
+    expectTypeOf(useTranslations("pages.home")("title")).toBeString();
+    mockModule(appModule, async () => ({
+      ...(await appModule),
+      get useTranslations() {
+        return hooks.en;
+      },
+    }));
+  });
+
+  it("is a plain translator called directly", () => {
+    const useTranslations = createUseTranslationsMock({ intl });
+    expectTypeOf(useTranslations("pages.home")).toEqualTypeOf<
+      TranslationFn<(typeof catalog)["pages"]["home"]>
+    >();
+    expectTypeOf(useTranslations()).toEqualTypeOf<TranslationFn<typeof catalog>>();
+    // @ts-expect-error A namespace the catalog lacks.
+    useTranslations("pages.about");
+  });
+
+  it("still refuses an instance of another catalog", () => {
+    const otherIntl = createIntl({
+      defaultLocale: "en",
+      locales: { en: { other: { title: "Other" } } as const },
+    });
+    const hooks = { en: createUseTranslationsMock({ intl: otherIntl }) };
+    // @ts-expect-error An instance of another catalog.
+    const wrong: App["useTranslations"] = hooks.en;
+    expectTypeOf(wrong).toBeFunction();
+  });
+});

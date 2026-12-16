@@ -94,7 +94,7 @@ Every command exits `2` on a usage error (unknown command or flag, bad value, `m
 
 ## Build plugins
 
-Both plugins precompile the ICU messages of every catalog module (the `catalogs` globs of your config) at build time, report an invalid message at its `file:line:column`, and point `@typedintl/core/syntax/icu` at `@typedintl/core/syntax/icu/precompiled`: the same API without the ICU parser. Importers in `node_modules` keep the parser (they may format templates no catalog glob lists; on Turbopack this needs Next 16). A catalog key named `__proto__`, `constructor` or `prototype` fails the build, naming the key and the file; the plugins then mark JSON catalogs and catalog modules whose default export is a plain object literal with `trustedCatalog` from `@typedintl/core`, so loading them skips the runtime key scan (about 0.5 ms for an 8k-key locale). Catalogs from `fetch` or other runtime sources keep the scan. Removing a plugin keeps the app working, with the parser bundled. Options: `root`, `configPath`, `exclude` (more importers that keep the parser) and `precompile: false` (check only).
+Both plugins precompile the ICU messages of every catalog module (the `catalogs` globs of your config) at build time, report an invalid message at its `file:line:column`, and point `@typedintl/core/syntax/icu` at `@typedintl/core/syntax/icu/precompiled`: the same API without the ICU parser. Importers in `node_modules` keep the parser (they may format templates no catalog glob lists; on Turbopack this needs Next 16). A catalog key named `__proto__`, `constructor` or `prototype` fails the build, naming the key and the file; the plugins then mark JSON catalogs and catalog modules whose default export is a plain object literal with `trustedCatalog` from `@typedintl/core`, so loading them skips the runtime key scan (about 0.5 ms for an 8k-key locale). Catalogs from `fetch` or other runtime sources keep the scan. Removing a plugin keeps the app working, with the parser bundled. Options: `root`, `configPath`, `exclude` (more importers that keep the parser) and `precompile`: `false` checks catalogs only, and `"client"` precompiles the browser build only. With `"client"`, server builds (Vite's SSR and other server environments such as a Cloudflare Worker, Next.js's server compilations) keep the parser and register no IR, so they do not carry the precompiled messages of every locale; their catalogs are still checked and marked trusted, and each message is parsed the first time the server formats it. Use it when a server bundle has a size cap, as edge runtimes and Workers do. Turbopack needs Next 16 for it (Next 15 precompiles every compilation).
 
 ```ts
 // vite.config.ts
@@ -194,9 +194,22 @@ z.string().min(1, error("required")); // uses error.form.required
 **Strict preset.** `"strict": true` in the config (or `typedintl check --strict`) reports `dynamic-key`, `hardcoded-text`, `hardcoded-zod-message` and `translator-escape` as errors, so every key is checked and every string a user reads comes from a catalog. Entries in `rules` still win.
 
 - `hardcoded-zod-message` finds literal messages in zod's message slots: `.min(1, "Required")`, `{ message: "…" }` / `{ error: "…" }` on checks and `refine`, `ctx.addIssue({ message: "…" })`, `z.string({ error: "…" })`. Catalog keys and lowercase codes (`"errors.required"`, `"too_short"`) and `msg()` descriptors are left alone. A warning by default, like `hardcoded-text`; set either with `rules`.
-- `translator-escape` finds a translator from `useTranslations` / `getTranslations` used as a value: passed as an argument or prop, returned, or put in an object or array. The calls made through it elsewhere are not checked, so call it where it is created and pass the strings or `msg()` descriptors instead. Calls, `t.has` / `t.scope`, aliases and React dependency arrays are fine. Info by default.
+- `translator-escape` finds a translator from `useTranslations` / `getTranslations` used as a value: passed as an argument or prop, returned, or put in an object or array. The calls made through it elsewhere are not checked, so call it where it is created and pass the strings or `msg()` descriptors instead. Calls, `t.has` / `t.scope`, aliases and React dependency arrays are fine, and so is a translator passed to a form helper imported from `@typedintl/core/forms` (`createFormErrorFormatter(t, options)`, `createFormErrorFormatter([t, tShared])`, `createZodV4ErrorMap({ t })`): it translates the codes of `formErrors<…>()` encoders, which are checked where they are raised. Info by default.
 
-`rules` sets a rule to `off`, `info`, `warning` or `error`. The full reference is in [CLI reference](https://github.com/Kentakoong/typedintl/wiki/CLI-Reference#rules).
+`rules` sets a rule to `off`, `info`, `warning` or `error`. `overrides` sets them for the findings in some files only: each entry's `files` are globs relative to the root, matched against the source or catalog file a finding is in, and the last entry that matches and names a rule wins over `rules` and `strict`:
+
+```ts
+// typedintl.config.ts
+import { defineConfig } from "@typedintl/core/config";
+
+export default defineConfig({
+  locales: ["en", "th"],
+  strict: true,
+  overrides: [{ files: ["src/admin/**"], rules: { "hardcoded-text": "warning" } }],
+});
+```
+
+The full reference is in [CLI reference](https://github.com/Kentakoong/typedintl/wiki/CLI-Reference#rules).
 
 <!-- cli-rules:start -->
 

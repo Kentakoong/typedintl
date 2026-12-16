@@ -8,6 +8,7 @@ import {
   type SourceProvider,
 } from "../types.js";
 import { importProjectModule, resolveProjectFile } from "./project-path.js";
+import { compileGlobs, matchesAnyGlob } from "./source-provider.js";
 
 const RuleSeveritySchema = zod.enum(["off", "info", "warning", "error"]);
 const SyntaxKindSchema = zod.enum(["icu", "simple", "i18next"]);
@@ -45,6 +46,12 @@ const CatalogsSchema = zod.union([
 /** Config `rules`: keyed by rule ID, so a typo (`"missing-keys"`) is an error. */
 const RulesSchema = zod.partialRecord(zod.enum(CHECK_RULE_IDS), RuleSeveritySchema);
 
+/** One `overrides` entry: rule severities for the findings in `files` (globs relative to the root). */
+const OverrideSchema = zod.strictObject({
+  files: zod.array(zod.string()),
+  rules: RulesSchema,
+});
+
 /**
  * Fields of the CLI config. JSON configs default to syntax `"icu"` and defaultLocale `"en"`; a
  * TypeScript/JavaScript config (`defineI18n`) defaults to `"simple"` and its first locale, like the
@@ -76,6 +83,7 @@ const configShape = {
   workers: zod.prefault(zod.union([zod.boolean(), zod.number()]), true),
   compileOut: zod.prefault(zod.string(), "src/i18n/icu.compiled.ts"),
   rules: zod.optional(RulesSchema),
+  overrides: zod.prefault(zod.array(OverrideSchema), []),
 };
 
 const errorsShape = {
@@ -203,19 +211,60 @@ export const STRICT_RULES: ReadonlySet<CheckRuleId> = new Set([
   "translator-escape",
 ]);
 
+const overrideMatchers = new WeakMap<object, readonly RegExp[]>();
+
+/** Whether `file` (relative to the root) matches an `overrides` entry's `files`. */
+function overrideMatches(override: CliConfig["overrides"][number], file: string): boolean {
+  let matchers = overrideMatchers.get(override);
+  if (matchers === undefined) {
+    matchers = compileGlobs(override.files);
+    overrideMatchers.set(override, matchers);
+  }
+  return matchesAnyGlob(file, matchers);
+}
+
 /**
- * Resolve the effective severity for a rule: a `rules` entry, else `error` under `strict` for
+ * Resolve the effective severity for a rule: the last `overrides` entry whose `files` match
+ * `file` and that sets the rule, else a `rules` entry, else `error` under `strict` for
  * {@link STRICT_RULES}, else the rule's default.
+ *
+ * @param config - Resolved config.
+ * @param rule - Rule ID.
+ * @param defaultSeverity - The rule's own severity.
+ * @param file - The finding's file, relative to the root; without it `overrides` are not read.
+ * @returns The severity to report the finding with.
  */
 export function getRuleSeverity(
   config: CliConfig,
   rule: CheckRuleId,
   defaultSeverity: RuleSeverity,
+  file?: string,
 ): RuleSeverity {
-  const override = config.rules?.[rule];
-  if (override !== undefined) return override;
+  if (file !== undefined) {
+    for (const override of config.overrides.toReversed()) {
+      const severity = override.rules[rule];
+      if (severity !== undefined && overrideMatches(override, file)) return severity;
+    }
+  }
+  const configured = config.rules?.[rule];
+  if (configured !== undefined) return configured;
   if (config.strict && STRICT_RULES.has(rule)) return "error";
   return defaultSeverity;
+}
+
+/**
+ * Whether `rule` is off for every file: in `rules` (or by default) and in each `overrides` entry
+ * that names it. A check may then skip its work.
+ */
+export function isRuleOff(
+  config: CliConfig,
+  rule: CheckRuleId,
+  defaultSeverity: RuleSeverity,
+): boolean {
+  return (
+    getRuleSeverity(config, rule, defaultSeverity) === "off" &&
+    config.overrides.every((override) => (override.rules[rule] ?? "off") === "off")
+  );
 }
 
 /** Config files `loadCliConfig` looks for, in priority order (relative to the project root). */
@@ -264,13 +313,19 @@ function suggestion(name: string, candidates: readonly string[]): string {
   return best === undefined ? "" : ` (did you mean "${best}"?)`;
 }
 
+/** The keys an object at `path` of the config may have. */
+function keysAt(path: readonly PropertyKey[]): readonly string[] {
+  if (path.length === 0) return CONFIG_KEYS;
+  return Object.keys(path[0] === "overrides" ? OverrideSchema.shape : errorsShape);
+}
+
 function describeUnknownKeys(keys: readonly string[], path: readonly PropertyKey[]): string {
   const plural = keys.length > 1 ? "s" : "";
-  if (path[0] === "rules") {
+  if (path.at(-1) === "rules") {
     const described = keys.map((key) => `"${key}"${suggestion(key, CHECK_RULE_IDS)}`).join(", ");
     return `unknown rule${plural} ${described}; valid rules: ${CHECK_RULE_IDS.join(", ")}`;
   }
-  const candidates = path.length === 0 ? CONFIG_KEYS : Object.keys(errorsShape);
+  const candidates = keysAt(path);
   const described = keys.map((key) => `"${key}"${suggestion(key, candidates)}`).join(", ");
   return `unknown key${plural} ${described}; valid keys: ${candidates.join(", ")}`;
 }

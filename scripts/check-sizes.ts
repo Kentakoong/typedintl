@@ -56,7 +56,8 @@ const BUDGETS: readonly SizeBudget[] = [
     // defers; the source reads stored catalogs to find the ones a page needs).
     // +~10 B: `has()` never calls `onMissing`.
     // 0.2.0 combined (#77 + #78 + #79): measured 3779 B, ~1% headroom.
-    maxGzipBytes: 3820,
+    // 0.2.1, +~30 B: `t()` hands the syntax a context that reports an argument the call did not pass as `missing-params` (`onMissing`). Measured 3847 B + 1%.
+    maxGzipBytes: 3890,
   },
   {
     name: "typedintl (defineI18n)",
@@ -70,7 +71,8 @@ const BUDGETS: readonly SizeBudget[] = [
     // +~50 B: split namespaces' on-demand fallbacks (a load skips the fallbacks the split source
     // defers; the source reads stored catalogs to find the ones a page needs).
     // +~15 B: `has()` never calls `onMissing`.
-    maxGzipBytes: 6850,
+    // 0.2.1, +~60 B: `t()` hands the syntax a context that reports an argument the call did not pass as `missing-params` (`onMissing`). Measured 6907 B + 1%.
+    maxGzipBytes: 6980,
   },
   {
     // defineI18n only bundles the simple syntax; the ICU parser is opt-in (`syntax: icuSyntax`).
@@ -81,7 +83,8 @@ const BUDGETS: readonly SizeBudget[] = [
     // +~150 B: the review fixes counted at `typedintl (createIntl)`.
     // +~50 B: split namespaces' on-demand fallbacks (a load skips the fallbacks the split source
     // defers; the source reads stored catalogs to find the ones a page needs).
-    maxGzipBytes: 7360,
+    // 0.2.1, +~10 B: `t()` hands the syntax a context that reports an argument the call did not pass as `missing-params` (`onMissing`). Measured 7361 B + 1%.
+    maxGzipBytes: 7440,
   },
   {
     name: "@typedintl/core/config",
@@ -188,7 +191,8 @@ const BUDGETS: readonly SizeBudget[] = [
     entry: "packages/typedintl/dist/testing/index.js",
     exports: ["createTestIntl"],
     // 0.2.0 combined (#77 + #78 + #79): measured 3858 B, ~1% headroom.
-    maxGzipBytes: 3900,
+    // 0.2.1, +~20 B: `t()` hands the syntax a context that reports an argument the call did not pass as `missing-params` (`onMissing`). Measured 3923 B + 1%.
+    maxGzipBytes: 3970,
   },
   {
     name: "@typedintl/core/syntax/i18next",
@@ -214,7 +218,8 @@ const BUDGETS: readonly SizeBudget[] = [
     // +~30 B: `<IntlProvider namespaceSet>` records what `useTranslations` renders, per request.
     // +~40 B: the React 18 error names unloaded split namespaces too (a namespace string threw a
     // promise-only message).
-    maxGzipBytes: 1400,
+    // 0.2.1, +~30 B: `useTranslations` reports the namespaces mounted components read, which a split locale switch loads. Measured 1427 B + 1%.
+    maxGzipBytes: 1450,
   },
   {
     name: "typedintl/providers/react (defineI18n)",
@@ -229,7 +234,8 @@ const BUDGETS: readonly SizeBudget[] = [
     // promise-only message).
     // +~15 B: `has()` never calls `onMissing`.
     // 0.2.0 combined (#77 + #78 + #79): measured 6786 B, ~1% headroom.
-    maxGzipBytes: 6860,
+    // 0.2.1, +~30 B: `t()` hands the syntax a context that reports an argument the call did not pass as `missing-params` (`onMissing`); `useTranslations` reports the namespaces mounted components read, which a split locale switch loads. Measured 6892 B + 1%.
+    maxGzipBytes: 6970,
     forbidInputs: ["dist/testing/"],
   },
   {
@@ -254,7 +260,8 @@ const BUDGETS: readonly SizeBudget[] = [
     // Measured 9456 B with both on top of each other, hence 9460 rather than the larger of the two.
     // +~15 B: `has()` never calls `onMissing`.
     // 0.2.0 combined (#77 + #78 + #79): measured 9486 B, ~1% headroom.
-    maxGzipBytes: 9590,
+    // 0.2.1, +~10 B: `t()` hands the syntax a context that reports an argument the call did not pass as `missing-params` (`onMissing`); `useTranslations` reports the namespaces mounted components read, which a split locale switch loads. Measured 9593 B + 1%.
+    maxGzipBytes: 9690,
   },
   {
     name: "@typedintl/core/providers/next/server",
@@ -277,7 +284,9 @@ const BUDGETS: readonly SizeBudget[] = [
     // +~500 B: `setupNamespaceHydration` (wraps the router's dehydrate/hydrate, streams what the
     // render records) and `hydrateNamespaces` with streamed state (shared with
     // `@typedintl/core/split` in an app bundle).
-    maxGzipBytes: 4590,
+    // +~170 B: `onLoadError` (a failed namespace load is reported, by default through
+    // `reportError` with the locale and namespaces, and hydration goes on). Measured 4763 B + 1%.
+    maxGzipBytes: 4810,
     allowImports: ["node:*"],
   },
   {
@@ -297,7 +306,8 @@ const BUDGETS: readonly SizeBudget[] = [
     // newest-`setLocale`-wins counter. The set records with indexed loops in a class and checks
     // fallbacks once a request, with one mark per module: a warm request allocates less than
     // before. About 1% headroom.
-    maxGzipBytes: 10100,
+    // 0.2.1, +~250 B: `t()` hands the syntax a context that reports an argument the call did not pass as `missing-params` (`onMissing`); `onRenderLoad`, and the mounted-namespace count that `localeSwitch` reads. Measured 10351 B + 1%.
+    maxGzipBytes: 10460,
   },
   {
     name: "@typedintl/core/providers/next/proxy",
@@ -349,14 +359,17 @@ const BUDGETS: readonly SizeBudget[] = [
     name: "typedintl/forms (core helpers)",
     entry: "packages/typedintl/dist/forms/index.js",
     exports: ["formatError", "applyTanStackApiErrors"],
-    // Includes the non-issue object guard in formatError (~20 B).
-    maxGzipBytes: 2120,
+    // Includes the non-issue object guard in formatError (~20 B), and `onUntranslated` with the
+    // error, code and text it receives (~60 B). Measured 2181 B + 1%.
+    // 0.2.1, +~20 B: several translators tried in order (`createFormErrorFormatter([t, tShared])`). Measured 2220 B + 1%.
+    maxGzipBytes: 2250,
   },
   {
     // Every export: the Zod, Valibot, TanStack Form, React Hook Form and Conform helpers.
     name: "@typedintl/core/forms",
     entry: "packages/typedintl/dist/forms/index.js",
-    maxGzipBytes: 4680,
+    // 0.2.1, +~10 B: several translators tried in order (`createFormErrorFormatter([t, tShared])`). Measured 4692 B + 1%.
+    maxGzipBytes: 4740,
   },
   {
     // A typical React SPA: createIntl with the built-in simple syntax plus the provider and hooks.
@@ -377,7 +390,8 @@ const BUDGETS: readonly SizeBudget[] = [
     // promise-only message).
     // +~10 B: `has()` never calls `onMissing`.
     // 0.2.0 combined (#77 + #78 + #79): measured 4665 B, ~1% headroom.
-    maxGzipBytes: 4720,
+    // 0.2.1, +~50 B: `t()` hands the syntax a context that reports an argument the call did not pass as `missing-params` (`onMissing`); `useTranslations` reports the namespaces mounted components read, which a split locale switch loads. Measured 4770 B + 1%.
+    maxGzipBytes: 4820,
   },
   {
     // An ICU app that passes the precompiled `icuSyntax` to `createIntl` from the core entry: the
@@ -402,7 +416,8 @@ const BUDGETS: readonly SizeBudget[] = [
     exports: ["createIntl"],
     // +~150 B: the review fixes counted at `typedintl (createIntl)`.
     // 0.2.0 combined (#77 + #78 + #79): measured 6451 B, ~1% headroom.
-    maxGzipBytes: 6520,
+    // 0.2.1, +~20 B: `t()` hands the syntax a context that reports an argument the call did not pass as `missing-params` (`onMissing`). Measured 6535 B + 1%.
+    maxGzipBytes: 6610,
     forbidInputs: [
       "node_modules/@formatjs/icu-messageformat-parser/",
       "node_modules/@formatjs/icu-skeleton-parser/",
@@ -426,7 +441,8 @@ const BUDGETS: readonly SizeBudget[] = [
     // +~40 B: the React 18 error names unloaded split namespaces too (a namespace string threw a
     // promise-only message).
     // 0.2.0 combined (#77 + #78 + #79): measured 9423 B, ~1% headroom.
-    maxGzipBytes: 9520,
+    // 0.2.1, +~20 B: `t()` hands the syntax a context that reports an argument the call did not pass as `missing-params` (`onMissing`); `useTranslations` reports the namespaces mounted components read, which a split locale switch loads. Measured 9539 B + 1%.
+    maxGzipBytes: 9640,
     forbidInputs: ["dist/testing/"],
   },
   {
@@ -446,7 +462,8 @@ const BUDGETS: readonly SizeBudget[] = [
     // +~40 B: the React 18 error names unloaded split namespaces too (a namespace string threw a
     // promise-only message).
     // 0.2.0 combined (#77 + #78 + #79): measured 10046 B, ~1% headroom.
-    maxGzipBytes: 10150,
+    // 0.2.1, +~10 B: `t()` hands the syntax a context that reports an argument the call did not pass as `missing-params` (`onMissing`); `useTranslations` reports the namespaces mounted components read, which a split locale switch loads. Measured 10161 B + 1%.
+    maxGzipBytes: 10270,
   },
   {
     name: "app: errors client + bindErrors",

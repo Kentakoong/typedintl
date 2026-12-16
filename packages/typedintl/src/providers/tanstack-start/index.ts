@@ -1,8 +1,9 @@
-import { isObj } from "@typedintl/shared";
+import { isFn, isObj } from "@typedintl/shared";
 import { detectLocaleDetails } from "../../server/detect.js";
 import {
   type DehydratedNamespaces,
   hydrateNamespaces,
+  type NamespaceLoadFailure,
   type NamespacePreloader,
   type StreamedNamespaces,
 } from "../../split/hydrate.js";
@@ -18,7 +19,7 @@ export const LOCALE_HEADER = "x-typedintl-locale";
 export interface LocaleMiddlewareI18n {
   readonly locales: readonly string[];
   readonly defaultLocale: string;
-  readonly intl: { preloadLocale(locale: string): Promise<void> };
+  readonly intl: { preloadLocale(this: void, locale: string): Promise<void> };
 }
 
 /** Options for {@link localeMiddleware}. */
@@ -135,7 +136,7 @@ export function localeMiddleware(
 
 /** What {@link localeFunctionMiddleware} needs from a `defineI18n()` result. */
 export interface LocaleFunctionMiddlewareI18n {
-  readonly intl: { getLocale(): string };
+  readonly intl: { getLocale(this: void): string };
 }
 
 /** The options a TanStack Start function middleware client function receives (subset). */
@@ -257,7 +258,27 @@ export interface NamespaceHydrationOptions {
    * @default a console warning in development, nothing in production
    */
   readonly onUnpreloaded?: ((namespaces: DehydratedNamespaces) => void) | undefined;
+  /**
+   * Called in the browser with each namespace load that fails before hydrating. The page then
+   * hydrates with what loaded, and a namespace that failed loads again when a component asks for
+   * it (its `useTranslations` suspends until it does). Rethrow to stop hydrating instead.
+   *
+   * @default `reportError` (the browser's, which monitoring tools catch as an uncaught error),
+   * else `console.error`
+   */
+  readonly onLoadError?: ((error: unknown, failure: NamespaceLoadFailure) => void) | undefined;
 }
+
+/** The default `onLoadError`: an error naming the namespaces, with the load's error as its cause. */
+const reportLoadError = (error: unknown, { locale, namespaces }: NamespaceLoadFailure): void => {
+  const report = new Error(
+    `[typedintl] Namespaces of "${locale}" failed to load before hydrating (${namespaces.join(", ")})`,
+    { cause: error },
+  );
+  const reportError: unknown = Reflect.get(globalThis, "reportError");
+  if (isFn(reportError)) Reflect.apply(reportError, globalThis, [report]);
+  else console.error(report);
+};
 
 const warnUnpreloaded = (namespaces: DehydratedNamespaces): void => {
   if (typeof process !== "undefined" && process.env.NODE_ENV !== "production") {
@@ -285,8 +306,11 @@ const warnUnpreloaded = (namespaces: DehydratedNamespaces): void => {
  * that costs nothing; one that streams hydrates at the end of the stream. When the route preloads
  * cover the page, the promise brings nothing; `onUnpreloaded` reports when they do not.
  *
+ * A namespace that fails to load in the browser does not stop hydration: `onLoadError` reports it
+ * and the page hydrates with what loaded.
+ *
  * @param router - The `createRouter()` result.
- * @param options - The i18n instance and the request's namespace set.
+ * @param options - The i18n instance, the request's namespace set, and the reporters.
  * @example
  * ```ts
  * // src/router.tsx
@@ -302,7 +326,12 @@ export function setupNamespaceHydration(
   router: NamespaceHydrationRouter,
   options: NamespaceHydrationOptions,
 ): void {
-  const { i18n, namespaces, onUnpreloaded = warnUnpreloaded } = options;
+  const {
+    i18n,
+    namespaces,
+    onUnpreloaded = warnUnpreloaded,
+    onLoadError = reportLoadError,
+  } = options;
   const routerOptions = router.options;
   if (router.isServer) {
     const own = routerOptions.dehydrate;
@@ -333,7 +362,9 @@ export function setupNamespaceHydration(
     routerOptions.hydrate = async (dehydrated: unknown) => {
       await Promise.all([
         own?.(dehydrated),
-        hydrateNamespaces(i18n, isObj(dehydrated) ? dehydrated[STATE_KEY] : undefined),
+        hydrateNamespaces(i18n, isObj(dehydrated) ? dehydrated[STATE_KEY] : undefined, {
+          onLoadError,
+        }),
       ]);
     };
   }

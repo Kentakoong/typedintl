@@ -206,6 +206,65 @@ describe("withTypedintl", () => {
     expect(roundTrip).toEqual(loaders);
   });
 
+  it('precompile: "client": webpack precompiles the client compilation only', async () => {
+    const config = await withTypedintl({}, { root: fixture, precompile: "client" })(
+      "phase-production-build",
+      ctx,
+    );
+    const webpack = get(config, "webpack");
+    if (typeof webpack !== "function") throw new TypeError("webpack() is missing");
+    const compile = (isServer: boolean): WebpackTestConfig => {
+      const out: WebpackTestConfig = { module: { rules: [] }, resolve: { alias: {} } };
+      Reflect.apply(webpack, undefined, [out, { isServer }]);
+      return out;
+    };
+    const client = compile(false);
+    expect(client.resolve.alias).toEqual({
+      "@typedintl/core/syntax/icu$": "@typedintl/core/syntax/icu/precompiled",
+    });
+    expect(get(client.module.rules[0], "use", 0, "options", "register")).toBe(true);
+    const server = compile(true);
+    expect(server.resolve.alias).toEqual({});
+    // The catalog and JSON loaders only: no redirect, since nothing is aliased.
+    expect(server.module.rules).toHaveLength(2);
+    expect(server.module.rules.map((rule) => get(rule, "use", 0, "options", "register"))).toEqual([
+      false,
+      false,
+    ]);
+    expect(server.module.rules[0]?.test(deHome)).toBe(true);
+  });
+
+  it('precompile: "client": Turbopack scopes its rules and alias to the browser', async () => {
+    const config = await withTypedintl({}, { root: fixture, precompile: "client" })(
+      "phase-development-server",
+      ctx,
+    );
+    expect(get(config, "turbopack", "resolveAlias")).toEqual({
+      "@typedintl/core/syntax/icu": { browser: "@typedintl/core/syntax/icu/precompiled" },
+    });
+    const rules = get(config, "turbopack", "rules", "*");
+    if (!Array.isArray(rules)) throw new TypeError("no * rules");
+    // The browser's catalog and redirect rules, then the server's catalog rule.
+    expect(rules.map((rule) => get(rule, "loaders", 0, "options", "mode"))).toEqual([
+      undefined,
+      "redirect",
+      undefined,
+    ]);
+    const catalogRules = [rules[0], rules[2]];
+    expect(catalogRules.map((rule) => get(rule, "condition", "all", 0))).toEqual([
+      "browser",
+      { not: "browser" },
+    ]);
+    expect(catalogRules.map((rule) => get(rule, "loaders", 0, "options", "register"))).toEqual([
+      true,
+      false,
+    ]);
+    const jsonRules = get(config, "turbopack", "rules", "*.json");
+    expect(get(jsonRules, 0, "condition", "all", 0)).toBe("browser");
+    expect(get(jsonRules, 1, "condition", "all", 0)).toEqual({ not: "browser" });
+    expect(get(jsonRules, 1, "loaders", 0, "options", "register")).toBe(false);
+  });
+
   it("accepts a config function and precompile: false", async () => {
     const make = withTypedintl(() => ({ poweredByHeader: false }), {
       precompile: false,

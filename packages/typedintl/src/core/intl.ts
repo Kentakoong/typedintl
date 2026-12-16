@@ -181,6 +181,42 @@ interface EngineDeps {
   readonly context: FormatContext | undefined;
 }
 
+/**
+ * An engine's `tryFormat`: formats one template; a throwing adapter is reported and yields
+ * `FORMAT_FAILED`. With `report` (the instance has `onMissing`), the adapter's context also
+ * reports an absent argument, as `missing-params` of the key being formatted.
+ */
+function createTryFormat(
+  syntax: SyntaxAdapter,
+  context: FormatContext | undefined,
+  report: Engine["reportMissing"] | undefined,
+): Engine["tryFormat"] {
+  /** The key being formatted (formatting is synchronous). */
+  let formatting = "";
+  const formatContext: FormatContext | undefined =
+    report === undefined
+      ? context
+      : {
+          ...context,
+          reportMissingParam: (param) => {
+            report(formatting, { reason: "missing-params", param });
+          },
+        };
+  return (key, template, params, locale) => {
+    // A tag renderer may call `t()` of this instance while it formats: restore the outer key.
+    const outer = formatting;
+    formatting = key;
+    try {
+      return syntax.format(template, params, locale, formatContext);
+    } catch (error) {
+      report?.(key, { reason: "format-error", error });
+      return FORMAT_FAILED;
+    } finally {
+      formatting = outer;
+    }
+  };
+}
+
 const createEngine = (deps: EngineDeps): Engine => {
   const { catalogs, syntax, getLocale, chainFor, onMissing, missing, context } = deps;
 
@@ -228,15 +264,11 @@ const createEngine = (deps: EngineDeps): Engine => {
     return resolveMissing(missing, reportMissing(key));
   };
 
-  /** Formats one template; a throwing adapter is reported and yields `FORMAT_FAILED`. */
-  const tryFormat = (key: string, template: string, params: Params, locale: string): unknown => {
-    try {
-      return syntax.format(template, params, locale, context);
-    } catch (error) {
-      reportMissing(key, { reason: "format-error", error });
-      return FORMAT_FAILED;
-    }
-  };
+  const tryFormat = createTryFormat(
+    syntax,
+    context,
+    onMissing === undefined ? undefined : reportMissing,
+  );
 
   /** First non-string-mode match along the chain (for `list` / `map`), reporting fallbacks. */
   const find: Engine["find"] = (key, params, expect) => {

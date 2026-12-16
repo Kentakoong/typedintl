@@ -135,6 +135,8 @@ interface Env {
   readonly timeZone: string | undefined;
   /** `formatToParts`: tags become tag parts instead of calling the tag callbacks. */
   readonly toParts: boolean;
+  /** Reports an argument the call did not pass (`FormatContext.reportMissingParam`). */
+  readonly missing: ((name: string) => void) | undefined;
   tools?: LocaleTools | undefined;
 }
 
@@ -327,13 +329,16 @@ function evalLeaf(env: Env, part: Leaf, pound: Pound): string {
   }
   const { name } = part;
   const value = own(env.params, name);
+  if (value == null) {
+    env.missing?.(name);
+    return `{${name}}`;
+  }
   if (part.type === "var") {
     if (typeof value === "number") return defaultNumber(env, value);
     if (value instanceof Date) return formatterFor(env, DEFAULT_DATE).format(value.getTime());
     if (typeof value === "bigint") return bigNumber(env, value);
     return primitiveStr(value) ?? `{${name}}`;
   }
-  if (value == null) return `{${name}}`;
   if (part.kind === "number") {
     if (typeof value === "bigint") return formatBigNumber(env, part, value);
     return formatterFor(env, part).format(scaleNumber(part, value));
@@ -476,7 +481,8 @@ export function createICUAdapter(
     const out: unknown[] = [];
     const timeZone = context?.timeZone ?? st.timeZone;
     try {
-      evalParts({ st, params, locale, timeZone, toParts }, ir.parts, undefined, out);
+      const missing = context?.reportMissingParam;
+      evalParts({ st, params, locale, timeZone, toParts, missing }, ir.parts, undefined, out);
     } catch (error) {
       throw contextError(error, template, locale);
     }

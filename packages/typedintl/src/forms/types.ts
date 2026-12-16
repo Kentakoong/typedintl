@@ -164,6 +164,12 @@ export type FormTranslator =
   | TranslationFn<never, string>;
 
 /**
+ * One translator, or several tried in order (`[t, tShared]`): the first that has an error's code
+ * translates it.
+ */
+export type FormTranslators = FormTranslator | readonly FormTranslator[];
+
+/**
  * Renders one code's message from the params its error carries, for a message whose params the
  * display derives (a duration from seconds, a size from bytes); `undefined` when it cannot.
  */
@@ -171,6 +177,22 @@ export type FormErrorRenderer = (params: Readonly<Record<string, unknown>>) => s
 
 /** A bound error formatter, as `createFormErrorFormatter` returns it. */
 export type FormErrorFormatter = (error: unknown) => string;
+
+/** An error `formatError` could not translate, as {@link IssueMapOptions.onUntranslated} receives it. */
+export interface UntranslatedFormError {
+  /** The error as `formatError` received it (the first one, for an array). */
+  readonly error: unknown;
+  /**
+   * The catalog key it was looked up as: an issue's mapped code (`validation.too_small`), an
+   * encoded error's code or key. `undefined` for a plain string, which is not looked up.
+   */
+  readonly code: string | undefined;
+  /**
+   * The library message or plain string it carries, else its code. `untranslated: "show"` shows
+   * it, except for an encoded key (`{ $typedintl, key }`), which shows nothing either way.
+   */
+  readonly text: string;
+}
 
 /** Options for mapping schema issues to {@link TypedIntlError}. */
 export interface IssueMapOptions {
@@ -201,6 +223,28 @@ export interface IssueMapOptions {
    * @default "show"
    */
   readonly untranslated?: "hide" | "show" | undefined;
+  /**
+   * Called by `formatError` (and the helpers built on it, such as `createFormErrorFormatter`) for
+   * each error it cannot translate: a code the translator lacks, an encoded key it lacks, a plain
+   * string or a library issue with no translation. A string it returns is shown instead (another
+   * namespace's formatter, a generic message); `undefined` leaves the error to `untranslated`.
+   * For reporting untranslated errors and for a last resort; to try another namespace's
+   * translator, pass the translators in order instead (`createFormErrorFormatter([t, tShared])`).
+   *
+   * @example
+   * ```ts
+   * const translate = createFormErrorFormatter([t, tShared], {
+   *   namespace: "",
+   *   onUntranslated: ({ code }) => {
+   *     reportUntranslated(code);
+   *     return tShared("form.invalid");
+   *   },
+   * });
+   * ```
+   */
+  readonly onUntranslated?:
+    | ((untranslated: UntranslatedFormError) => string | undefined)
+    | undefined;
   /**
    * Renderers by code, tried before the translator: a code here is rendered from its error's
    * params (see `formErrors().raw`); `undefined` from a renderer counts as untranslated.

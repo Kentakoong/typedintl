@@ -25,7 +25,8 @@
   },
   "files": [
     "dist",
-    "!dist/**/*.map"
+    "!dist/**/*.map",
+    "CHANGELOG.md"
   ],
   "type": "module",
   "module": "./dist/index.js",

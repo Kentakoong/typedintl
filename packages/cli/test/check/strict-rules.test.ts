@@ -94,6 +94,26 @@ describe("translator-escape (scanner)", () => {
     expect(escapes(source)).toEqual([]);
   });
 
+  it("allows a translator passed to typedintl's own form helpers", () => {
+    const source = [
+      'import { createFormErrorFormatter, createZodV4ErrorMap as errorMap } from "@typedintl/core/forms";',
+      'import { formatError } from "./not-typedintl";',
+      'const t = useTranslations("auth");',
+      "const translate = createFormErrorFormatter(t, formErrorOptions);",
+      "const map = errorMap({ t, prefix: 'v' });",
+      "const scoped = createFormErrorFormatter(t.scope('form'));",
+      "formatError(issue, t);",
+      "function local(t) { return createFormErrorFormatter(t); }",
+      "{ const createFormErrorFormatter = (x) => x; createFormErrorFormatter(t); }",
+      'const tShared = useTranslations("shared");',
+      "const both = createFormErrorFormatter([t, tShared], formErrorOptions);",
+      "send([t]);",
+    ].join("\n");
+    // A helper of another module, a local that shadows the import, and a list passed elsewhere
+    // still count.
+    expect(escapes(source)).toEqual(["t@7:20", "t@9:71", "t@12:7"]);
+  });
+
   it("reports aliases and destructured translators too", () => {
     const source = ["const { t } = useTranslation();", "const alias = t;", "send(alias);"].join(
       "\n",
@@ -177,5 +197,81 @@ describe("strict preset", () => {
     const lenient = project({ rules: { "unused-key": "off" } });
     expect(await runCli(["check"], io(lenient))).toBe(0);
     expect(await runCli(["check", "--strict"], io(lenient))).toBe(1);
+  });
+});
+
+/** A project with text in `src/` and `src/admin/`, and two keys with the same English words. */
+const overridesProject = () =>
+  createMemorySourceProvider({
+    ".typedintlrc.json": JSON.stringify({ defaultLocale: "en" }),
+    "locales/en.json": JSON.stringify({ title: "Title", a: "Same words", b: "Same words" }),
+    "src/page.tsx":
+      'const t = useTranslations();\nt("title");\nexport const el = <p>Hello there</p>;',
+    "src/admin/panel.tsx": "export const el = <p>Admin only</p>;",
+  });
+
+/** `file:severity` of each finding of `rule`. */
+const found = (diagnostics: readonly Diagnostic[], rule: CheckRuleId): string[] =>
+  diagnostics.filter((d) => d.rule === rule).map((d) => `${d.file ?? ""}:${d.severity}`);
+
+/** `typedintl check` IO over a project with only `config`, collecting stderr. */
+function invalidConfig(config: object) {
+  const errors: string[] = [];
+  return {
+    errors,
+    io: {
+      stdout: () => undefined,
+      stderr: (line: string) => {
+        errors.push(line);
+      },
+      createProvider: () =>
+        createMemorySourceProvider({
+          ".typedintlrc.json": JSON.stringify(config),
+          "locales/en.json": "{}",
+        }),
+    },
+  };
+}
+
+describe("overrides", () => {
+  it("sets a rule's severity for the findings in the files they match, the last one winning", async () => {
+    const result = await checkProject(overridesProject(), {
+      strict: true,
+      overrides: [
+        { files: ["src/admin/**"], rules: { "hardcoded-text": "warning" } },
+        { files: ["src/admin/*.tsx"], rules: { "hardcoded-text": "off" } },
+        { files: ["locales/*.json"], rules: { "unused-key": "info" } },
+      ],
+    });
+    expect(found(result.diagnostics, "hardcoded-text")).toEqual(["src/page.tsx:error"]);
+    expect(found(result.diagnostics, "unused-key")).toEqual([
+      "locales/en.json:info",
+      "locales/en.json:info",
+    ]);
+  });
+
+  it("turns on a rule that is off elsewhere, and runs a check only an override enables", async () => {
+    const result = await checkProject(overridesProject(), {
+      rules: { "hardcoded-text": "off", "duplicate-value": "off" },
+      overrides: [
+        { files: ["src/admin/**"], rules: { "hardcoded-text": "error" } },
+        { files: ["locales/**"], rules: { "duplicate-value": "error" } },
+      ],
+    });
+    expect(found(result.diagnostics, "hardcoded-text")).toEqual(["src/admin/panel.tsx:error"]);
+    expect(found(result.diagnostics, "duplicate-value").length).toBeGreaterThan(0);
+  });
+
+  it("refuses an unknown key or rule in an entry, naming it", async () => {
+    const typo = invalidConfig({ overrides: [{ file: ["src/**"], rules: {} }] });
+    expect(await runCli(["check"], typo.io)).not.toBe(0);
+    expect(typo.errors.join("\n")).toMatch(
+      /overrides\.0: unknown key "file" \(did you mean "files"\?\)/u,
+    );
+    const rule = invalidConfig({
+      overrides: [{ files: ["src/**"], rules: { "hardcoded-txt": "off" } }],
+    });
+    expect(await runCli(["check"], rule.io)).not.toBe(0);
+    expect(rule.errors.join("\n")).toMatch(/unknown rule "hardcoded-txt"/u);
   });
 });

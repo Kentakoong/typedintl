@@ -209,6 +209,61 @@ describe("splitNamespaces over a lazy glob", () => {
     warn.mockRestore();
   });
 
+  it("onRenderLoad hears each render-time load once, in place of the warning", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const seen: string[] = [];
+    const { modules } = lazyGlob();
+    const i18n = defineI18n({
+      locales: ["en", "th"],
+      messages: lazyMessages<Contract>(),
+      load: splitNamespaces(modules, {
+        pattern: PATTERN,
+        onRenderLoad: (locale, namespace) => {
+          seen.push(`${locale}:${namespace}`);
+        },
+      }),
+    });
+    const hook: unknown = Reflect.get(i18n.forLocale("th"), Symbol.for("typedintl.ensure"));
+    const ensure = (namespace: string): unknown =>
+      typeof hook === "function" ? Reflect.apply(hook, undefined, [namespace]) : "no hook";
+    const pending = ensure("common");
+    expect(ensure("common")).toBe(pending);
+    await pending;
+    expect(ensure("common")).toBeUndefined();
+    expect(seen).toEqual(["th:common"]);
+    expect(warn).not.toHaveBeenCalled();
+    warn.mockRestore();
+  });
+
+  it("without a React binding, a locale switch loads every loaded namespace", async () => {
+    const { calls, i18n } = splitGlobApp();
+    await i18n.preload("en", { namespaces: ["common", "pages.auth"] });
+    calls.length = 0;
+    await i18n.intl.setLocale("th");
+    expect(calls.toSorted()).toEqual(["common/th", "pages/auth/login/th", "pages/auth/th"]);
+  });
+
+  it("a mounted unscoped useTranslations() switches with every loaded namespace", async () => {
+    const { calls, i18n } = splitGlobApp();
+    await i18n.preload("en", { namespaces: ["common", "pages.auth"] });
+    const hook: unknown = Reflect.get(i18n.intl, Symbol.for("typedintl.retain"));
+    const retain = (namespace: string): unknown =>
+      typeof hook === "function" ? Reflect.apply(hook, undefined, [namespace]) : undefined;
+    const releaseCommon = retain("common");
+    const releaseAll = retain("");
+    calls.length = 0;
+    await i18n.intl.setLocale("th");
+    expect(calls.toSorted()).toEqual(["common/th", "pages/auth/login/th", "pages/auth/th"]);
+    // Released (twice: a no-op), only `common` stays mounted, and it loaded in `en` already.
+    if (typeof releaseAll === "function") Reflect.apply(releaseAll, undefined, []);
+    if (typeof releaseAll === "function") Reflect.apply(releaseAll, undefined, []);
+    await i18n.preload("th", { namespaces: ["pages.home"] });
+    calls.length = 0;
+    await i18n.intl.setLocale("en");
+    expect(calls).toEqual([]);
+    expect(typeof releaseCommon).toBe("function");
+  });
+
   it("a failed namespace load rejects preload, and a later preload retries it", async () => {
     let fail = true;
     const i18n = defineI18n({
