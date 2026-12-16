@@ -1,5 +1,277 @@
 # @typedintl/core
 
+## 0.2.0
+
+### Minor Changes
+
+- fa5bda5: `typedintl check` keeps a hook's namespace through destructuring and `.t`: `const { t } = useTranslations("auth")` and `useTranslations("auth").t("title")` read `auth.title`, as `const t = useTranslations("auth")` already did. They used to read the key from the root, so every key looked unused and every call undefined.
+
+  The new config option `translationHooks` names an app's own hooks that take the namespace first, such as `getServerTranslations("pages.home", controller)`. They are read like `useTranslations`.
+
+- bacdfbe: `typedintl check` correctness fixes.
+
+  - **Breaking: missing catalogs fail the check.** A default locale without a catalog, and a `catalogs` pattern that matches no file, are `invalid-catalog` errors, so a path typo or a missing config no longer passes with `0 locale(s)`. Migration: fix the `catalogs` pattern or add the default locale's catalog. Without a default-locale catalog, the other locales are still compared with each other (`missing-key`).
+  - **Breaking: `icu-parity` compares argument types**: `{d, date, short}` in one locale and `{d, number}` in another is a mismatch. A plain `{d}` matches any type. Migration: give the argument the same type in every locale.
+  - **Renamed translator imports are followed**: `import { t as translate }` makes `translate("key")` a checked call.
+  - **`--workspace`**: an unindented `packages:` list (`- apps/*`) is read; a package nested in another is scanned only by itself; a catalog several packages load has its findings reported once, and its keys reported unused only when no package that loads it uses them.
+  - `.vue` and `.svelte` files matched by `include` get one clear error per extension instead of a parse error per file.
+  - The JSON report starts with `"schemaVersion": 1`.
+  - The SARIF location of a finding without a file names the config file the check actually read.
+  - Breaking: `duplicateSeverity` and `hardcodedSeverity` are removed (from the CLI config and the `@typedintl/core/config` types). Migration: use `rules: { "duplicate-value": "…", "hardcoded-text": "…", "hardcoded-zod-message": "…" }`.
+
+- 1fe6ead: Stricter ICU parsing, registry limits, `getLocaleInfo` and schema issue mapping.
+
+  - `@typedintl/core/syntax/icu`: a self-closing tag written with whitespace (`<br />`) is parsed as a tag: its handler is called and `parseICU(...).tags` lists it. It used to render as the literal text `<br/>`.
+  - `@typedintl/core/syntax/icu`: a select or plural case named `__proto__`, `constructor` or `prototype` is an `ICUSyntaxError`. It used to be dropped, so the message fell through to `other`.
+
+    Breaking: such a message now throws when parsed. Migration: rename the case.
+
+  - `@typedintl/core/syntax/icu`: tag nesting counts toward the nesting cap of 32 together with `{…}`, and is rejected before the template reaches the recursive parser.
+  - `validateRegistry`: code segments, domain ids, enum names, enum values, param names and field names are at most 64 characters, and `extensions` cannot hold a `__proto__`, `constructor` or `prototype` key at any depth. The JSON Schema has the same length cap.
+  - `getLocaleInfo`: `_` separators are read as `-` (`ar_EG` gives `lang: "ar-EG"`), a variant such as `1994` is no longer taken for a script (`ar_1994` is `rtl`), and a string that is not a language tag gives `lang: ""` instead of being returned as written.
+
+    Breaking: code that read `lang` back as the input string gets `""` for a non-tag. Migration: validate the tag before calling, or fall back when `lang` is `""`.
+
+  - `mapIssueToCode`: Valibot `min_length` / `max_length` / `length` issues on arrays send `unit: "items"`, and a date bound outside the years 0000 to 9999 maps to `validation.format` with `format: "range"` rather than a `min_date` / `max_date` the registry rejects.
+
+  Breaking: a self-closing ICU tag written with whitespace (`<br />`) calls its tag handler instead of rendering as literal text. Migration: add a `br` handler, or escape the text with ICU quotes (`'<br />'`).
+
+  Breaking: `validateRegistry` fails on a name longer than 64 characters or an `extensions` key named `__proto__`, `constructor` or `prototype`, so such a registry no longer loads. Migration: shorten the name or rename the key, then regenerate.
+
+- bacdfbe: Hardening from the pre-release security review:
+
+  - Next.js (server): the instance's `setRequestLocale()` throws a `RangeError` for a locale the config does not list, so request input never reaches the request scope. The standalone `Link` adds no locale prefix when the request locale is not a plain path segment (only ASCII letters, digits, `-` and `_`), so a locale such as `/evil.example` can no longer produce a protocol-relative `//evil.example/about`.
+  - `withLocale` (and `build`) percent-encode the `?query#hash` suffix as they do the path: control characters are stripped, and quotes, `<`, `>`, `` ` ``, `{`, `}`, spaces and non-ASCII are encoded (`&`, `=` and existing `%XX` stay). A `?`/`#`-only input gets the same treatment.
+  - Error contract: a server problem whose code (or a field's code) has `visibility: "internal"` is sent as `internal.unexpected` and reported to `onInternal`, so neither the code nor its developer title reaches the wire. In-process decoding of such a `ProblemError` gives `internal.unexpected` too.
+  - The registry JSON Schema's `$id` (and `REGISTRY_SCHEMA_URL`) is `https://unpkg.com/@typedintl/core/schema/errors-registry-1.json`, served from the published package.
+  - New README "Security" section, and `setLocale` docs: params are inserted verbatim, a shared instance must not switch locales per request, and namespaces passed to a custom `load` must not come from request input.
+
+  Breaking: `setRequestLocale()` on the server now throws for an unsupported locale, and internal-visibility codes are no longer sent as themselves. Migration: check `params.locale` before calling `setRequestLocale()` (call `notFound()` for others), and give codes a client should see `visibility: "public"`.
+
+- 90a7cd2: Folder-path namespaces and mounted catalogs.
+
+  - A catalogs pattern with `{namespace}` before `{locale}` (`locales/{namespace}/{locale}.ts`) reads the folder path as a dotted namespace: `locales/pages/auth/en.ts` holds `pages.auth`. `glob()`, `typedintl check` and the build plugins all read it; locale-first patterns behave as before.
+  - `catalogs` also takes a list of `{ pattern, mount }`, which puts a pattern's namespaces under a dotted prefix, such as a shared package's catalogs under `components.ui`.
+  - New `catalogFromGlob(modules, { pattern, locale })` merges one locale of an eager glob, so each locale can be one chunk.
+  - `Register["maxDepth"]` raises the 8-level limit of key and selector types (opt-in: a deeper limit costs type-checking time in projects with `skipLibCheck: false`). Erased catalogs (`Record<string, unknown>`) no longer hit "excessively deep" errors at any limit.
+  - `typedintl migrate` converts the namespace-first layout (`--layout`, detected per file by default) and, with `--to ts`, writes the default locale's barrel.
+  - Scoped translators are reused per namespace and memoize their joined keys: a scoped `t()` on a deep namespace is about 35% faster.
+  - `defineI18n` without `glob()` no longer bundles the glob path matching (about 700 B gzip less); `glob()` itself grows by about 430 B gzip.
+
+- 0825e2e: One name per export, and each helper where its family lives:
+
+  - `i18nextSyntax` is a ready adapter, passed as it is (`syntax: i18nextSyntax`), like `icuSyntax`. `createI18nextSyntax(options)` creates one with its own formatter cache; `cacheSize` (default 256) bounds it.
+  - `createTestIntl` and `TestIntlOptions` are exported from `@typedintl/core/testing`, with the other test helpers.
+  - `createProxy` (and `CreateProxyOptions`, `ProxyRequest`) is exported from `@typedintl/core/providers/next/proxy`, next to the Next.js provider.
+  - The forms helpers keep one name each: `tiError`, `applyRHFApiErrors` and `applyTanStackApiErrors`.
+  - New `IntlOf<C, L, S>` type: an instance over catalog `C`, with the registered locale union and syntax by default. Shared code that takes any app's instance over the catalog it mounts types its parameter with it.
+
+  Breaking: `i18nextSyntax` is no longer a function. Migration: replace `i18nextSyntax()` with `i18nextSyntax`, or with `createI18nextSyntax()` for an adapter of its own.
+
+  Breaking: `createTestIntl` is no longer exported from `@typedintl/core`. Migration: import it from `@typedintl/core/testing`.
+
+  Breaking: the `@typedintl/core/next` subpath is removed. Migration: import `createProxy` from `@typedintl/core/providers/next/proxy`.
+
+  Breaking: the aliases `typedIntlError`, `applyApiErrorsRHF` and `applyApiErrors` are removed. Migration: use `tiError`, `applyRHFApiErrors` and `applyTanStackApiErrors`, which take the same arguments.
+
+- 0ea2118: Forms: `formErrors<Catalog>()` returns an encoder of form errors typed by one catalog, or one namespace of it (`formErrors<typeof en.signup>()`). Its codes and their params are checked, and it returns a branded `EncodedError` string that a schema takes as its message. `formatError` renders it with that catalog's `t`. `encodeError` now returns `EncodedError`. The new `untranslated: "hide"` option of `formatError`/`createFormErrorFormatter` returns `""` for plain strings and library issues with no translation, so a UI never shows untranslated library text. `createFormErrorFormatter` now returns the exported `FormErrorFormatter` type. Fix: a scoped `t` echoes a missing message's full key (`ns.key`), and `formatError` now treats that echo as missing rather than as a translation.
+- ac189ae: Forms: a `formErrors()` encoder gets `raw(code, params)`. The code is still checked against the catalog, but the params are values the display turns into the message's params, for example seconds that a page writes as a duration in the reader's words. `formatError` and `createFormErrorFormatter` take a `render` option: renderers by code, tried before the translator, that build such a message from the error's params. `FormErrorEncoder` and `FormErrorRenderer` types are exported.
+- e924223: `formErrors().rendered(code, shape)` declares a code that the display renders from values rather than translating with them, such as minutes a page writes as a duration in the reader's words. The shape (for example `{ maximum: "number" }`) types the values where the schema encodes the error (`tooLong({ maximum })`) and where the formatter renders it (`render: { ...tooLong.render(({ maximum }) => …) }`). It is also checked at runtime, so the renderer runs only on values of that shape. Prefer it to `raw`, whose values are untyped.
+- 58d0fa9: `lazyMessages<typeof en>()` as the `messages` of `defineI18n` types `t()` with the default locale's catalog without bundling it: the default locale then loads through `load` (a glob or a locale map) like every other locale, so it stays out of the entry chunk. `await i18n.preload(defaultLocale)` before a server render, as for any lazy locale.
+- a27a2d3: Faster type-checking on large catalogs, smaller error bundles, and enum checks in `createProblems`.
+
+  - Key unions (`t()` keys, scopes, lists, maps, `t.has`, `t.match`, `messagesOf`, `tiError`, the errors catalog check) are built from the leaves up, levels that hold only strings add no list, map or scope paths, and alias bodies over the catalog are no longer re-instantiated on every call. One call on a 2,000-key catalog costs ~28k instantiations instead of ~43k (a descriptor call ~15k instead of ~31k); one scope with 30 calls, `t.has` and `t.match` on 25,000 keys ~222k instead of ~1.1M; the 900-code error registry program 1.31M instead of 1.93M.
+  - `createErrorClient` + `bindErrors` is ~150 B gzip smaller: the client no longer bundles the transport code table, shorter request ids and date helpers.
+
+  Breaking:
+
+  - `LeafPaths`, `ListPaths`, `ArrayMapPaths`, `MapPaths` and `ScopePaths` take only the catalog type: the `Prefix` and `Depth` type parameters are gone. `LeafPaths<typeof en>` is unchanged; drop any extra type arguments.
+  - A catalog key whose value type is `never` is now part of the key union (it used to be left out). Migration: remove such keys from the catalog type if `t()` should not accept them.
+  - `createProblems` refuses enum param values the registry does not declare, as the generated Go and Python runtimes do: with `validateParams` (the default) the problem renders as `internal.unexpected`, and with it off the value is dropped from `params`. It used to be sent, and the client fell back to the `_other` label or generic copy. Migration: declare every enum value the server sends in the registry.
+
+- 6a16895: `Register` takes `syntax` on its own (`interface Register { syntax: "icu" }`), for a monorepo of several apps that share one message syntax but register no single intl instance. Helpers that read params from messages and default to the registered syntax (`formErrors<Catalog>()`, `useTranslations<Catalog>`) then type ICU params without a syntax argument. A registered `intl` instance still supplies the syntax when `syntax` is absent.
+- a412ac9: Build-verified catalogs and lookups.
+
+  Build-verified catalogs:
+
+  - A module is marked only when every top-level `const` evaluates at build time, used or not: an unused `const` whose initializer runs code (an IIFE, `Object.assign`, a call) keeps the runtime scan.
+  - In development (`NODE_ENV` is not `"production"`), loading a trusted catalog still scans it and throws if it was changed to hold an unsafe key or nest deeper than 64 levels. Production bundles skip the scan. The mark is permanent: never mutate a trusted catalog.
+  - A catalog value nested deeper than 64 levels is not marked. A loaded catalog nested deeper, or containing itself, is copied without what lies past that depth or the cycle, instead of overflowing the stack.
+
+  Lookups:
+
+  - `t.match` caches its joined keys per translator, bounded: at most 4096 entries in total (then cleared), 64 values per key and values up to 256 characters; values past those bounds build their key per call, so a translator's memory stays bounded however many values it sees.
+  - A missing key with neither `onMissing` nor a `missing` function and `t.scope(namespace)` called per render do not allocate per call, and `has()` with a syntax that resolves keys (i18next) allocates no closure per lookup. Memoized keys longer than 256 characters are not stored.
+  - The ICU entry's `defineI18n` (and the precompiled one) accepts only `config.syntax: "icu"`; any other value is a type error, and the development error for a `"simple"` config names the fix.
+  - The ICU IR's shared parts are frozen, and the parser builds plural literal text from slices.
+
+- 98a6e1c: Localized routes and the server presets: encoded pathnames, indexed resolution and one cookie policy.
+
+  - Non-ASCII localized pathnames work end to end. `match`, `withoutLocale` and the Next.js proxy compare pathnames decoded (a malformed escape is kept as written), so `/th/%E0%B9%80…` and `/de/%C3%BCber-uns` resolve like their raw forms instead of rewriting to a route that does not exist. `withLocale` now returns percent-encoded paths (`/th/%E0%B9%80…`), the form browsers send and the one a `Location` header, a sitemap or `hreflang` needs.
+
+    Breaking: `withLocale` output for non-ASCII paths changes from raw to percent-encoded. Migration: compare or store localized paths in their encoded form, or `decodeURI` them for display.
+
+  - Route resolution is indexed when the routes are defined: a path costs a few map lookups at any table size. At 300 routes in 12 locales a proxied dynamic path takes about 4 µs instead of 138 µs, an unknown one 4 µs instead of up to 580 µs, and `getSeoMetadata` 14 µs instead of 2.1 ms.
+  - A request path that looks like a template (`/:x`, `/en/[x]`, `/foo/:id/bar`) no longer throws "Missing route param" from the proxy, `getSeoMetadata` or `getPathname` (a 500 instead of a 404). A path that matches no route is used as written; it is a template only when `params` are passed, and only then does a missing param throw.
+  - `match().pathname` and `withoutLocale()` are never protocol-relative (`/en//evil.com` gives `/evil.com`), and a `[param]` no longer matches an empty segment.
+  - The client `useRouter()` returns the same object between renders while the router, locale and provider stay the same.
+  - Server `getMessages()` computes each result once per catalog, locale and namespace set (in any order) and shares it between requests.
+  - The server instance's `IntlProvider` throws like the module-level one instead of silently dropping `messages` and `locale`.
+
+  Breaking: the server instance's `IntlProvider` throws when rendered in a Server Component. Migration: render `IntlProvider` from a `"use client"` module.
+
+  - One cookie and `Vary` policy for the presets: the cookie is written only when its value changes, and a locale named by the path adds neither `Vary` nor (in `createLocaleMiddleware` and the Hono middleware) a cookie. `createLocaleMiddleware` validates `headerName` and its cookie options when it is created, and returns `101` and error responses untouched instead of throwing while rebuilding them. The Hono `queryParam` docs explain when to set it to `false`.
+
+    Breaking: a locale taken from the path no longer writes the cookie or adds `Vary`, and an unchanged cookie is not written again. Migration: if you relied on the path setting the cookie, set it yourself with the `Set-Cookie` helpers.
+
+- 6424798: Faster lookups, leaner ICU memory, and an opt-in way for ICU apps to drop the simple syntax from the bundle.
+
+  - `t()` walks the fallback chain with an indexed loop and builds the fallback event only when `onMissing` is set; `has` runs without closures; `t.match` reuses its joined keys. `t()` is about 20% faster, `t.match` about 35%, and a fallback, `t.match` or `has` call allocates nothing.
+  - Precompiled ICU messages decode into exact-size part arrays and share their `#`, `{name}` and meta objects: 10k messages retain about 60% less after formatting.
+  - The runtime ICU parser stores flat text and exact-size arrays instead of character-by-character string trees: parsed templates retain about 70% less.
+  - The ICU formatter cache is a plain map that starts over when full (`cacheSize` still bounds it). The ICU entries no longer bundle the LRU cache: about 200 B gzip less.
+  - `useTranslations` consumers of one namespace share one `t` until the snapshot changes, so each consumer allocates less.
+  - New: `createIntl` and `defineI18n` from `@typedintl/core/syntax/icu` (and the precompiled build the plugins alias it to) default `syntax` to that entry's `icuSyntax`, so the built-in simple syntax is not bundled (about 0.6 KB gzip less). `syntax` there accepts an adapter, not `"simple"`.
+  - New: `createReactI18n(i18n)` in `@typedintl/core/providers/react` adds the bound hooks (and `useErrorClient` with an `errors` binding) to any `defineI18n` result, the same as `defineI18n` from that entry: `createReactI18n(defineI18n({ ... }))` with `defineI18n` from the ICU entry.
+
+- 38f395f: Runtime and React fixes: validated lazy-load locales, fewer re-renders and faster lookups.
+
+  - `preloadLocale`, `loadNamespace` and `defineI18n`'s `preload` reject a locale outside `locales` before calling the loader, so a request value such as `../../etc/x` never reaches it. Unknown locales no longer leave catalog or request entries behind, and a settled request no longer stays in the in-flight map.
+  - A lazy load notifies subscribers once per fallback chain instead of once per locale: `fr-CA -> fr -> en` re-rendered a React tree three times.
+  - React: `t.scope(namespace)` keeps its identity across renders until `t` changes, and `useNow()` returns one `Date` for a numeric provider `now`.
+  - `createTranslationMock` formats fixtures as `t` does: values replace a `msg()` descriptor's params, `{ name }` placeholders fill, nested tags render their children first, `t("")` is `""` and `has("")` is `false`, a key that repeats the namespace is read under it, and `scope(ns)` returns the same mock each time. The new `syntax` and `locale` options format ICU fixtures (`syntax: icuSyntax`). Tag scanning is linear.
+  - `<T msg params>` and `t(descriptor, params)` replace the descriptor's params as a whole; the docs now say so.
+  - Faster lookups: a nested key is walked once per catalog (a 4-segment key went from ~90 ns to ~30 ns), scoped `t.has` reuses the joined key, and `t.match` gets 1.3-2x faster with less code. `createIntlFormatters` memoizes merged options per options object and each currency's fraction digits (`number(v, options)` ~790 ns to ~270 ns, `money(v, "USD")` ~3.1 µs to ~280 ns). Glob loads index their entries.
+  - `messagesOf`: `toString` and `valueOf` read `undefined`, so `${m.title}` throws instead of printing `"title.toString"`.
+  - `defineI18n`'s `ready()` negotiates `navigator.languages` without bundling `@typedintl/core/server`, by the same rules, saving ~0.5 KB gzip; `icuSyntax` is marked pure, so importing only `parseICU` drops the evaluator.
+
+  Breaking: `preloadLocale`, `loadNamespace` and `defineI18n`'s `preload` reject a locale outside `locales`. Migration: pass only configured locales (validate request input first, for example with `resolveLocale`).
+
+  Breaking: `${m.title}` on a `messagesOf` entry throws. Migration: call the entry (`m.title()`) to get its text.
+
+- 129b163: Hardening of field paths, locale detection, errors and forms against hostile input:
+
+  - Field paths: a run of unclosed brackets (`"[".repeat(100_000)`) no longer takes seconds to parse. Paths longer than 1,024 characters or with more than 64 segments are rejected (`[]`), like unsafe ones. Quotes around a bracket segment are removed (`a["b"]` is `["a", "b"]`), and a segment that is `__proto__`, `constructor` or `prototype` once unquoted, or that still contains `.`, `[`, `]` or a quote, rejects the whole path (`a["__proto__"]` and `["__proto__.polluted"]` used to get through).
+
+    Breaking: such paths now map to no field (`[]`). Migration: keep field names under 1,024 characters and 64 segments, and rename any field named `__proto__`, `constructor` or `prototype`.
+
+  - `canonicalizeLocale` (and the server's locale detection) rejects tags longer than 64 characters before canonicalizing or caching them.
+  - Error contract: `money` params carry only `amountMinor` and `currency`, both when the server encodes them and when the client decodes them. With `validateParams: false`, a declared param whose value does not match its type after conversion is dropped instead of sent. Request and support ids from the wire must be 1 to 128 letters, digits, `_`, `.`, `:`, `/` or `-`, and `retryAfter` is rounded up and capped at `Number.MAX_SAFE_INTEGER`. An enum value the registry does not know renders through `_other`; without an `_other` label the message falls back to the code's title or the generic copy instead of showing the raw value. The client generates a support id only when the wire carries none.
+
+    Breaking: extra `money` fields, ids outside that alphabet and mismatched params are dropped, and an unknown enum value no longer shows as written. Migration: send `money` as `{ amountMinor, currency }`, keep ids to that alphabet, and add an `_other` label to enums that may receive new values.
+
+  - RFC 9457 and tRPC adapters skip an own `__proto__` key of parsed JSON; Zod and Valibot issue codes are looked up by own keys only.
+  - `createErrorResolver` no longer drops a translation when a param value contains braces (`{ name: "{x}" }`), and probes each candidate key once. Its docs now say the wire picks the catalog key, and point untrusted APIs to `createErrorClient`.
+  - Forms: a Standard Schema failure with an empty `issues` list is a form-level `<prefix>.invalid` error in `typedResolver` (it used to pass with empty values). Valibot's `received` (the user's input) is no longer copied into error params. A resolved field error whose `key` is empty (the server's own text) counts as untranslated, so `untranslated: "hide"` hides it. Params nested more than 64 levels deep encode as `null` instead of overflowing the stack.
+
+    Breaking: an empty `issues` list now fails validation. Migration: add a `<prefix>.invalid` message to the catalog, and return `{ value }` rather than an empty `issues` list for a valid result.
+
+  - `tiError(code, params)` against the registered catalog infers the key, so a call no longer types the params of every key (about 538k instantiations on an 8.2k-key catalog, now a fraction of that).
+
+- 26182c7: Split namespaces: `@typedintl/core/split` loads only the namespaces a page renders instead of whole locales.
+
+  - `splitNamespaces(import.meta.glob(...))`, or a locale map of modules that export `splitCatalog(import.meta.glob(...), { locale })` (one small index chunk per locale), is a `load` source for `defineI18n` where every namespace module is its own chunk. Routes preload theirs with `i18n.preload(locale, { namespaces })`, typed with the namespaces `useTranslations` takes (names are 1 to 512 characters, at most 4096 per call).
+  - `useTranslations(namespace)` suspends until its namespace has loaded (React 19), so a server render never sends keys for a namespace no route preloaded. On React 18 it throws an error that says to preload the namespace. `t()` of a namespace that has not loaded reports `reason: "not-loaded"` (with `namespace`) through `onMissing`, once per change, and loads it. A failed render-time load is retried after a second.
+  - `intl.setLocale()` loads the namespaces in use in the new locale before switching, so mounted components do not suspend; when calls overlap, the newest one wins.
+  - Fallbacks load on demand in the browser. The server loads a namespace with its locale's fallbacks (`fallbackLocale`, `defaultLocale`) and renders their text; the browser loads only the page's locale, plus the fallback namespaces the server says the page used, plus any a `t()` falls through to (it reports `not-loaded`, loads it and renders again). A `th` page whose catalog is complete (`satisfies LocaleShape<typeof en>`) never downloads English: half the namespace bytes of a non-default-locale page. BCP 47 parents (`fr` for `fr-CA`) always load with their locale. `splitNamespaces(modules, { preloadFallbacks: true })` loads fallbacks with every namespace in the browser too, for catalogs that are not complete.
+  - Server rendering: `createNamespaceSet(i18n)` is one request's set. Its `preload(locale, namespaces)` loads and records the route's namespaces, and returns `undefined` when they had all loaded already (the usual warm request; a route loader can return it as it is, and TanStack Router skips its abort race for a non-promise), else a promise. Pass the set to `<IntlProvider namespaceSet={set}>`: each `useTranslations(namespace)` records its namespace on it (`set.record(locale, namespace)`), so the page sends what it rendered with and nothing another request did. `t()` outside `useTranslations` records nothing: preload its namespace with the route. With each namespace, the set records the fallback's namespace when the locale's modules lack some of its messages (a plural form the language does not have, such as `_one` in Thai, counts as present). Names no module holds are dropped. `set.dehydrate()` returns `{ [locale]: namespaces }`; `set.dehydrateUntil(finished)` returns that as `preloaded` and a promise of what the set records until `finished` settles as `rendered`, for frameworks that serialize the page state before rendering. `hydrateNamespaces(i18n, state)` validates either form from the page and loads the namespaces before the browser hydrates (the preloaded ones at once, the rendered ones as they arrive).
+  - TanStack Start: `setupNamespaceHydration(router, { i18n, namespaces })` from `@typedintl/core/providers/tanstack-start` wraps the router's `dehydrate` and `hydrate` (keeping yours). Start serializes the router state before it renders, so it sends the preloaded namespaces with the first chunk and streams the ones recorded during the render once it ends; the browser hydrates when both loaded. `onUnpreloaded` (a development warning by default) reports namespaces the render used that no route preloaded.
+  - A namespace set copies nothing from the catalog: each module's namespace is checked with one mark per module of the locale. On a 500-namespace catalog, a warm request (two route preloads, eight `t()` calls, `dehydrate()`) allocates 3.3 KB more than an eager app with 50 namespaces and 5.1 KB with 140.
+
+  Glob sources keep build-verified catalogs (`trustedCatalog`) trusted. `glob()`, `catalogFromGlob` and locale-map modules now take a module's named or default export by reference instead of copying it (only a module object without either is copied), so the mark survives: do not mutate a module's catalog after loading it. `catalogFromGlob` and `glob()` mount every module under its namespace without copying it and mark the assembled catalog trusted when every module was (and there was at least one), so loading it skips the key scan. One unverified module keeps the scan for the whole result, and a copy or a `JSON.parse` result is never trusted. Split namespaces keep the mark per loaded namespace too.
+
+  Loading a namespace that no module holds keeps nothing: a `CatalogLoader` may return `undefined`, the `glob()` loader does so for unknown namespaces, and the instance no longer records a namespace load that gave no catalog.
+
+- df6c119: Strict preset and two new `typedintl check` rules.
+
+  - `strict: true` in the config, or `typedintl check --strict`, reports `dynamic-key`, `hardcoded-text`, `hardcoded-zod-message` and `translator-escape` as errors. `rules` entries still win.
+  - `hardcoded-zod-message` reports literal messages in zod's message slots (`.min(1, "Required")`, `{ message }` / `{ error }`, `ctx.addIssue({ message })`, `z.string({ error })`); catalog keys, lowercase codes and `msg()` are left alone. Its severity is set with `rules["hardcoded-zod-message"]`.
+  - `translator-escape` (info by default) reports a translator from `useTranslations` / `getTranslations` passed on as a value, whose calls elsewhere are then not checked. Calls, members, aliases and React dependency arrays are fine.
+  - Both rules run in the scanner's existing single pass over each file.
+
+- 6a16895: `t.has(key)` narrows: a `true` answer types `key` as one of the translator's keys, so a key that arrives at runtime (an error code, a server value) reaches `t(key)` without a cast: `t.has(key) ? t(key) : fallback`. Lookups read own properties only, so a runtime key cannot reach the prototype. An untyped catalog narrows to `string`.
+- af7761b: `t.has(key)`: whether a string message exists at `key`, relative to the translator's namespace (`intl.t.scope("auth").has("title")` is `intl.has("auth.title")`), in the active locale or its fallback chain. It works on every translator, root, scoped or React (`useTranslations(ns).has`), and on the testing mock (fixture keys, or every key without fixtures). `formatError` already probes `t.has`, so formatters for several namespaces can be combined (`a(issue) || b(issue)`) even when missing messages render as fallback copy.
+- 6cef830: `createUseTranslationsMock({ intl })` answers each namespace with a real instance's messages through `t.scope(namespace)`, for example `intl.forLocale("en")`. A test can assert the copy a reader sees while still mocking the hook. The instance must be of the same catalog, which is checked at compile time.
+- b2fc28e: `@typedintl/core/testing` adds two typed hook stand-ins.
+
+  - `createUseTranslationsMock<typeof useTranslations>(options)` (or `createUseTranslationsMock<TCatalog, TSyntaxId, TRich>(options)`) implements every overload of an app's bound `useTranslations`: no argument, a namespace, a promise, or both. A `vi.mock(import(...))` factory that returns it is therefore checked against the real hook. Each namespace keeps one mock, so `t` keeps its identity between renders.
+  - `createUseLocaleMock<TLocale>(locale, onChange?)` returns a `useLocale` stand-in: a hook that returns the `[locale, setLocale]` tuple, typed by the app's locales.
+
+- 7da2681: `@typedintl/core/testing`: `createTranslationMock` for component tests.
+
+  - Stand in for the translator `useTranslations` / `getTranslations` returns: each call returns the key relative to `namespace` (or a fixture from `messages`), with `{name}` placeholders filled in, so tests assert on keys rather than copy.
+  - Accepts keys, `msg()` descriptors (their params included) and selectors, renders tags with the given renderers as `t` does, and `.scope` works as on `t`.
+  - `resolveTranslationMockPath(input, namespace)` exposes the key resolution for hand-written mocks.
+  - A separate subpath, kept out of app bundles by the size check.
+
+- 1765b19: `@typedintl/core/testing` adds `translateByKey(t, key, values)`: formats a runtime key with its values through a typed translator, for a test that sweeps every message of a catalog, where no literal key type exists.
+- 97b02ba: `@typedintl/core/testing` adds `createTypedTranslationMock<TCatalog, TSyntaxId, TRich>(options)`: the echo mock, typed as the catalog's `TranslationFn`. It stands where a component's real translator goes (a `vi.mock(import(...))` factory, a prop), and a test that calls it with a key, a param or a tag the catalog lacks does not compile. Every mock answers `list`, `map` and `match` too. A new `values: "echo"` option writes a call's values after its key, `key(name=value, …)`, so a test can read which values a component passed.
+- 7588610: An instance or translator over a wider catalog is assignable to one over a narrower catalog, also when the wider catalog is a type parameter. Shared code can now take any app's instance and use only the shared part, without a cast:
+
+  ```ts
+  const sharedIntl = <C extends SharedCatalog>(
+    intl: Pick<IntlInstance<C, Locale, "icu">, "getLocale" | "has" | "t">,
+  ): Pick<IntlInstance<SharedCatalog, Locale, "icu">, "getLocale" | "has" | "t"> => intl;
+  ```
+
+  `TranslationFn` is declared covariant (`out`) in its catalog. Assigning one translator to another now compares the two catalogs instead of every overload. On a 10,000-key, 12-locale catalog, assigning an app's instance to the shared catalog's costs 82,000 fewer instantiations (174k down to 92k). The reverse assignment (narrower to wider) and a catalog with other params at a shared key are still refused.
+
+  Breaking: translators over catalogs that are not subtypes of each other are no longer assignable to each other, even when their overloads happened to line up. Migration: type the target with the catalog it reads (or a catalog the source's catalog extends).
+
+- 0825e2e: A translator's syntax and rich-result type are part of its type. An ICU translator is no longer assignable to a simple one (`TranslationFn<C, "simple">`) or to one of a syntax no adapter has, and a React translator (rich results are `ReactNode`) is no longer assignable to a plain one, nor the reverse. Any translator is still assignable to one of the syntax `string`, and the catalog stays covariant.
+
+  A string key called without the params its message needs now names them:
+
+  ```text
+  Argument of type '"greeting"' is not assignable to parameter of type '"greeting" & { readonly "typedintl: this message needs params": { readonly name: string | number; }; }'.
+  ```
+
+  Type-checking cost is unchanged (the same instantiations per call on a 2,000-key and a 25,000-key catalog).
+
+  Breaking: code that assigned a translator to one typed with another syntax or rich-result type no longer compiles. Migration: type the target with the translator's own syntax (`TranslationFn<C, "icu">`) and, for a React translator, `ReactTranslationFn<C, S>`.
+
+- 63703e7: Faster cold catalog loads: an 8.2k-key locale the build verified loads into a new instance without the runtime scan of every key for `__proto__`, `constructor` and `prototype`.
+
+  - `@typedintl/core`: new `trustedCatalog(catalog)` marks a catalog whose keys a build tool verified; loading it stores it as it is. The mark is kept by identity, so JSON data, a copy of a trusted catalog or a look-alike property never carries it. Every other loaded catalog keeps the scan, which is about twice as fast now.
+  - `@typedintl/cli`: the Vite plugin and the Next.js loader fail the build on a catalog key named `__proto__`, `constructor` or `prototype`, at any depth and in any form (identifier, string, computed literal, method or accessor; JSON included), naming the key and its `file:line:column`. They then mark JSON catalogs, and catalog modules whose top-level `const`s all evaluate at build time (the default export and every exported `const` object), with `trustedCatalog(...)` imported from the new `@typedintl/core/trust` subpath (about 120 B gzip), so those modules now import `@typedintl/core/trust`. This holds for every `config.syntax` and with `precompile: false` or `register: false`; the Next.js JSON loader is always installed, and Vite's `optimizeDeps.include` lists `@typedintl/core/trust`.
+
+  Breaking: a catalog with one of those keys, which the runtime used to drop silently on load, now fails the build. Migration: rename the key.
+
+- 9bd4b3a: Faster type-checking for apps and their tests.
+
+  - `createUseTranslationsMock` takes the hook's type from where the mock goes: a `vi.mock` factory's `useTranslations`, or an annotated variable, so TypeScript does not infer a catalog through the real hook's overloads at every factory. With no type arguments and no hook to read from, the type is `TranslationsHookMock<unknown>`. Explicit type arguments and the `intl` option keep the catalog-typed form. A place that is not a translations hook, such as `useLocale`, is an error. `TranslationsHookShape` is the constraint.
+  - `t("key")` calls try the string-key overload first, so they do not fail the selector overload before they match.
+  - ICU messages whose only arguments are plain `{name}` arguments get their params without the full message scan. That is about half of the messages with params in a large app. The types are the same.
+  - Key-union params no longer compare two tuple types on every call.
+
+  On a production app with 20,000 files, instantiations drop by 9 to 31% per app: −17% on the largest test-heavy app and −31% on a dashboard. On typedintl's 25,000-key type-cost test, a root call costs about 243 instantiations instead of 291. A selector call costs a little more after a string call (about 430 more instantiations, then about 60 more for each later one), and a translator used only through selectors builds its key union once.
+
+- abfca59: Union keys and `t.has`.
+
+  - A key typed as a union, or narrowed by `t.has`, takes the params of every message it may name: `t(key)` is an error when one of them takes params, and `t(key, { name })` compiles. It used to be the other way round, so the message rendered a literal `{name}`. A plain `string` narrowed over a whole translator is not checked (that would parse every message): narrow by a prefix (`` `reasons.${code}` as const ``) or scope the translator to check it.
+
+    Breaking: `t(key)` with a union key whose messages take params no longer compiles. Migration: pass the params of every message the key may name.
+
+  - A mistyped key no longer types every message of the catalog: on 25,000 keys the error took 5.9M instantiations and ended in "excessively deep"; it now costs what a correct call costs, and names the key.
+  - `t.has` knows a syntax's plural base keys (i18next `item`), and a `false` answer narrows nothing: a key of the catalog can still be missing from the active locale.
+  - `t.match` on an untyped translator (`useTranslations()` without `Register`) takes any map and value.
+  - `AssertLocales` and `LocaleParity` report keys as deep as `t()` types them (`Register["maxDepth"]`, and 8-segment keys at the default depth).
+
+### Patch Changes
+
+- 63a7ea5: `typedintl check` checks only the locales a config declares: a mounted catalog that ships more
+  locales (a shared package with twelve, in an app that serves two) adds no locales and no
+  missing-key errors. In a namespace-first layout (`locales/{namespace}/{locale}.ts`) an `index`
+  folder, such as a route's index page, is a namespace like any other, in `check` and in `glob()`;
+  in a locale-first layout an `index` module is a barrel.
+- d5e2437: `formatError` formats nothing for an object that is no issue (no `message`, `code` or Valibot `type`), such as a form library's own marker in a field's errors, instead of mapping it to `<prefix>.invalid`. A code-less issue still maps to the generic code.
+- 0825e2e: - `has()` and `t.has()` never call `onMissing`, also when the syntax's `resolveKey` throws for a locale (an `Intl.PluralRules` that rejects the locale key). `t()` still reports that as a `format-error`.
+  - `cache.clear()` on a cache passed to the `get*Format` getters also drops the formatters they recognize by options identity, so the next call builds a fresh one.
+  - In development (`NODE_ENV` is not `"production"`), a formatter options object changed after it was passed to a `get*Format` getter is detected: it gets a formatter built from its new contents, with a one-time `console.warn`. Production builds skip the check; pass a new object instead of mutating one.
+- af36465: `t.has` is generic in the key it is given (`has<TKey extends string>(key: TKey): key is TKey & Keys`), so a translator over a wider catalog stays assignable to one over a narrower catalog: an app's instance can be passed where a shared package's catalog type is expected.
+- bf9ca64: Loading a locale or namespace into an empty slot no longer deep-copies the catalog when all its keys are safe; it is stored as it is, like the catalogs passed to `createIntl`. First load of an 8.2k-key locale drops from about 1 ms to well under that. Catalogs with `__proto__`, `constructor` or `prototype` keys are still copied without them.
+- 0314931: `createTranslationMock`: a call with a string key and no tag renderer (values of strings, numbers, booleans, bigints, dates or null) is typed `string`, which is what it returns. A test can pass it where a string is required without converting it. Calls with a renderer or a descriptor keep `string | readonly unknown[]`. Adds `TranslationMockPlainValues`.
+
 ## 0.1.0
 
 ### Minor Changes
