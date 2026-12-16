@@ -84,6 +84,17 @@ describe("modules referenced by the config stay inside the project root", () => 
   });
 });
 
+/** A catalog-only package (no source files needed) at `pkgDir`. */
+const pkgFiles = async (pkgDir: string): Promise<void> => {
+  await mkdir(path.join(pkgDir, "locales"), { recursive: true });
+  await writeFile(path.join(pkgDir, "package.json"), "{}");
+  await writeFile(
+    path.join(pkgDir, ".typedintlrc.json"),
+    JSON.stringify({ rules: { "no-files": "off", "unused-key": "off" } }),
+  );
+  await writeFile(path.join(pkgDir, "locales", "en.json"), "{}");
+};
+
 describe("inside a workspace, the boundary is the workspace root", () => {
   let dir = "";
   let workspace = "";
@@ -154,15 +165,6 @@ describe("inside a workspace, the boundary is the workspace root", () => {
         path.join(workspace, "pnpm-workspace.yaml"),
         "packages:\n  - apps/*\n  - ../outside/*\n",
       );
-      const pkgFiles = async (pkgDir: string): Promise<void> => {
-        await mkdir(path.join(pkgDir, "locales"), { recursive: true });
-        await writeFile(path.join(pkgDir, "package.json"), "{}");
-        await writeFile(
-          path.join(pkgDir, ".typedintlrc.json"),
-          JSON.stringify({ rules: { "no-files": "off", "unused-key": "off" } }),
-        );
-        await writeFile(path.join(pkgDir, "locales", "en.json"), "{}");
-      };
       await pkgFiles(app);
       await pkgFiles(path.join(dir, "outside", "pkg"));
       const { findWorkspacePackages } = await import("../../src/check/workspace.js");

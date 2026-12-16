@@ -63,6 +63,12 @@ afterAll(() => {
   rmSync(root, { recursive: true, force: true });
 });
 
+/** A catalog module of `count` ICU templates, numbered from `from`. */
+const many = (from: number, count: number): string => {
+  const entries = Array.from({ length: count }, (_, i) => `k${from + i}: "{v} ${from + i}"`);
+  return `export const a = { ${entries.join(", ")} };\n`;
+};
+
 describe("isCatalogModule", () => {
   it("matches the catalogs pattern, minus index barrels, queries and node_modules", () => {
     expect(isCatalogModule(catalog("de", "home"), config, root)).toBe(true);
@@ -488,10 +494,6 @@ describe("compiler and parser import", () => {
         return {};
       },
       version: 99,
-    };
-    const many = (from: number, count: number): string => {
-      const entries = Array.from({ length: count }, (_, i) => `k${from + i}: "{v} ${from + i}"`);
-      return `export const a = { ${entries.join(", ")} };\n`;
     };
     const hot = 'export const a = { hot: "Hot {name}" };\n';
     const run = (ns: string, code: string): void => {

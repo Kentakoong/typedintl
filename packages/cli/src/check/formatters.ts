@@ -1,6 +1,8 @@
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { escapeControls } from "../terminal-text.js";
+
+export { escapeControls };
 import type {
   CheckResult,
   CheckRuleId,

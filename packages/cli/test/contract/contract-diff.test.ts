@@ -374,26 +374,28 @@ describe("contract diff classification", () => {
   });
 
   it("a shared status alone is no rename: different last segment and no params", () => {
-    const registry = (codes: Record<string, unknown>) => ({
-      name: "a",
-      version: "1.0.0",
-      domains: ["auth", "billing"],
-      codes,
-    });
     const removed = diffRegistries(
-      registry({ "auth.a": { status: 400 } }),
-      registry({ "billing.b": { status: 400 } }),
+      twoDomains({ "auth.a": { status: 400 } }),
+      twoDomains({ "billing.b": { status: 400 } }),
     ).changes.find((item) => item.path === "codes.auth.a");
     expect(removed).toMatchObject({
       class: "major",
       message: "removed without being retired (retire it instead)",
     });
     const moved = diffRegistries(
-      registry({ "auth.a": { status: 400 } }),
-      registry({ "billing.a": { status: 400 } }),
+      twoDomains({ "auth.a": { status: 400 } }),
+      twoDomains({ "billing.a": { status: 400 } }),
     ).changes.find((item) => item.path === "codes.auth.a");
     expect(moved?.class).toBe("forbidden");
   });
+});
+
+/** A registry with the auth and billing domains and `codes`. */
+const twoDomains = (codes: Record<string, unknown>) => ({
+  name: "a",
+  version: "1.0.0",
+  domains: ["auth", "billing"],
+  codes,
 });
 
 describe("version bumps", () => {

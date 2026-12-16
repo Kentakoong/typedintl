@@ -1,10 +1,14 @@
 import { toRegistryJson, validateRegistry, type RegistryIssue } from "@typedintl/core/errors";
 import { isObj } from "@typedintl/shared";
-import { escapeGithubMessage, escapeGithubProp, toReportPath } from "../check/formatters.js";
+import {
+  escapeControls,
+  escapeGithubMessage,
+  escapeGithubProp,
+  toReportPath,
+} from "../check/formatters.js";
 import { generateErrors, type GenErrorsLang } from "../codegen/generate.js";
 import { isGoPackageName } from "../codegen/go/generate.js";
 import { checkProjectOutput, resolveProjectFile } from "../project/project-path.js";
-import { escapeControls } from "../terminal-text.js";
 import type { SourceProvider } from "../types.js";
 import { diffRegistries, type RegistryDiff } from "./diff.js";
 import { fileHash, normalizeEol, registryHash } from "./registry-hash.js";
@@ -220,11 +224,11 @@ export interface PullResult {
   readonly written: readonly string[];
 }
 
-async function resolveFrom(
+function resolveFrom(
   options: PullOptions,
   lock: ContractLock | undefined,
   lockFile: string,
-): Promise<string> {
+): string {
   if (options.from !== undefined && options.from.length > 0) return options.from;
   if (lock === undefined)
     throw new Error(`Pass --from <path|https URL|git+https URL> (no ${lockFile} to read it from).`);
@@ -280,6 +284,55 @@ export function loadedRegistryIssues(raw: unknown): readonly RegistryIssue[] {
   return registryIssues(raw, toRegistryJson(raw));
 }
 
+/** The lock as it is before the pull; `--frozen` requires one. */
+async function readPreviousLock(
+  sources: SourceProvider,
+  lockFile: string,
+  frozen: boolean,
+): Promise<ContractLock | undefined> {
+  const lockText = await readOptional(sources, lockFile, "Lock");
+  const previous = lockText === undefined ? undefined : parseLock(lockText, lockFile);
+  if (frozen && previous === undefined) {
+    throw new Error(`--frozen needs ${lockFile}: it pins the registry hash to accept.`);
+  }
+  return previous;
+}
+
+/**
+ * The targets to generate and record. No `gen` (no --gen flag) regenerates what the lock records,
+ * so a re-pull never drops targets.
+ */
+function lockTargets(
+  gen: readonly GenTarget[] | undefined,
+  previous: ContractLock | undefined,
+): LockTarget[] {
+  const targets: readonly GenTarget[] =
+    gen ??
+    (previous?.targets ?? []).map((target) => ({
+      lang: target.lang,
+      file: target.out,
+      package: target.package,
+    }));
+  return targets.map((target): LockTarget =>
+    target.lang === "go"
+      ? { lang: target.lang, out: target.file, package: target.package ?? "apierrors" }
+      : { lang: target.lang, out: target.file },
+  );
+}
+
+/** Every file the targets generate from the vendored registry, in memory. */
+async function generateTargets(
+  registry: { readonly file: string; readonly text: string },
+  targets: readonly LockTarget[],
+): Promise<Map<string, string>> {
+  const outputs = new Map<string, string>();
+  for (const target of targets) {
+    // oxlint-disable-next-line no-await-in-loop -- Targets are generated in order.
+    for (const [file, content] of await generate(registry, target)) outputs.set(file, content);
+  }
+  return outputs;
+}
+
 /**
  * `typedintl contract pull`: copy or fetch a registry, validate it, vendor it at `out`, generate
  * the `gen` targets from it and write the lock (`source`, `name`, `version`, `sha256`,
@@ -295,14 +348,10 @@ export async function pullContract(
 ): Promise<PullResult> {
   const out = options.out ?? DEFAULT_REGISTRY_FILE;
   const lockFile = options.lock ?? DEFAULT_LOCK_FILE;
-  const lockText = await readOptional(sources, lockFile, "Lock");
-  const previous = lockText === undefined ? undefined : parseLock(lockText, lockFile);
-  if (options.frozen === true && previous === undefined) {
-    throw new Error(`--frozen needs ${lockFile}: it pins the registry hash to accept.`);
-  }
+  const previous = await readPreviousLock(sources, lockFile, options.frozen === true);
   const loaded = await loadRegistrySource(
     sources,
-    await resolveFrom(options, previous, lockFile),
+    resolveFrom(options, previous, lockFile),
     options,
   );
   const json = toRegistryJson(loaded.raw);
@@ -313,26 +362,8 @@ export async function pullContract(
   if (refused.length > 0) return { issues: refused, lock: undefined, codes: 0, written: [] };
   // Generate everything in memory first, then refuse before writing anything when any output
   // (registry, lock, generated and runtime files) is a symlink or resolves outside the workspace.
-  const outputs = new Map<string, string>();
-  // No `gen` (no --gen flag): regenerate what the lock records, so a re-pull never drops targets.
-  const genTargets: readonly GenTarget[] =
-    options.gen ??
-    (previous?.targets ?? []).map((target) => ({
-      lang: target.lang,
-      file: target.out,
-      package: target.package,
-    }));
-  const targets = genTargets.map((target): LockTarget =>
-    target.lang === "go"
-      ? { lang: target.lang, out: target.file, package: target.package ?? "apierrors" }
-      : { lang: target.lang, out: target.file },
-  );
-  for (const target of targets) {
-    // oxlint-disable-next-line no-await-in-loop -- Targets are generated in order.
-    for (const [file, content] of await generate({ file: out, text: loaded.text }, target)) {
-      outputs.set(file, content);
-    }
-  }
+  const targets = lockTargets(options.gen, previous);
+  const outputs = await generateTargets({ file: out, text: loaded.text }, targets);
   const written = [out, lockFile, ...outputs.keys()];
   await Promise.all(written.map((file) => checkProjectOutput(sources, file)));
   await sources.writeFile(out, loaded.text);

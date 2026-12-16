@@ -224,7 +224,8 @@ const MAX_CODE_POINT = 0x10_ff_ff;
 function unescapeXmlEntities(val: string): string {
   return val.replaceAll(XML_ENTITY_RE, (match, dec?: string, hex?: string, name?: string) => {
     if (name !== undefined) return NAMED_ENTITIES[name] ?? match;
-    const code = dec === undefined ? Number.parseInt(hex ?? "", 16) : Number.parseInt(dec, 10);
+    // The pattern allows digits only: `Number` reads them exactly.
+    const code = dec === undefined ? Number.parseInt(hex ?? "", 16) : Number(dec);
     return code > 0 && code <= MAX_CODE_POINT ? String.fromCodePoint(code) : match;
   });
 }
@@ -394,6 +395,9 @@ function readPoField(entry: PoEntry, line: string): void {
   }
 }
 
+const describeContext = (context: string | undefined): string =>
+  context === undefined ? "no msgctxt" : `msgctxt "${context}"`;
+
 function parsePo(content: string, options: ImportCatalogOptions): ParsedExchange {
   const out = emptyExchange();
   let locale: string | undefined;
@@ -408,11 +412,9 @@ function parsePo(content: string, options: ImportCatalogOptions): ParsedExchange
       if (language !== undefined && language.length > 0) locale = language;
     } else if (entry.field !== undefined) {
       if (contexts.has(entry.id)) {
-        const first = contexts.get(entry.id);
-        const ctx = (context: string | undefined): string =>
-          context === undefined ? "no msgctxt" : `msgctxt "${context}"`;
+        const first = describeContext(contexts.get(entry.id));
         throw new Error(
-          `PO entry "${entry.id}" appears twice (${ctx(first)}, then ${ctx(entry.context)}); typedintl keys have no context: give each a key of its own.`,
+          `PO entry "${entry.id}" appears twice (${first}, then ${describeContext(entry.context)}); typedintl keys have no context: give each a key of its own.`,
         );
       }
       contexts.set(entry.id, entry.context);

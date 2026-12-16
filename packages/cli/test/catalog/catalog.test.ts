@@ -180,7 +180,7 @@ describe("loadCatalogs merge order", () => {
 
 describe("catalog load errors", () => {
   it("are sorted by code unit, not by the host's locale", async () => {
-    const config = parseCliConfig({
+    const jsonConfig = parseCliConfig({
       locales: ["en"],
       catalogs: "locales/{locale}/{namespace}.json",
     });
@@ -190,7 +190,7 @@ describe("catalog load errors", () => {
         "locales/en/B.json": "{",
         "locales/en/_c.json": "{",
       }),
-      config,
+      jsonConfig,
     );
     expect(errors.map((error) => error.file)).toEqual([
       "locales/en/B.json",
@@ -201,7 +201,7 @@ describe("catalog load errors", () => {
 });
 
 describe("catalog module constants", () => {
-  const config = parseCliConfig({ locales: ["en"], catalogs: ["locales/*.ts"] });
+  const tsConfig = parseCliConfig({ locales: ["en"], catalogs: ["locales/*.ts"] });
 
   it("refuses constants that expand exponentially, naming where", async () => {
     let src = 'const a0 = ["x", "y"];\n';
@@ -211,7 +211,7 @@ describe("catalog module constants", () => {
     const started = performance.now();
     const { catalogs, errors } = await loadCatalogs(
       createMemorySourceProvider({ "locales/en.ts": src }),
-      config,
+      tsConfig,
     );
     expect(performance.now() - started).toBeLessThan(5000);
     expect(catalogs.get("en")?.leaves.size ?? 0).toBe(0);
@@ -229,7 +229,7 @@ describe("catalog module constants", () => {
     ].join("\n");
     const { catalogs, errors } = await loadCatalogs(
       createMemorySourceProvider({ "locales/en.ts": src }),
-      config,
+      tsConfig,
     );
     expect(errors).toEqual([]);
     expect([...(catalogs.get("en")?.leaves.keys() ?? [])].toSorted()).toEqual([

@@ -339,22 +339,15 @@ async function followSymlink(
  * skipped with a warning, a pattern's base directory included. `node_modules`, `.git`,
  * package-manager stores and framework caches are skipped at any depth, `dist`, `build`, `out` and
  * `coverage` only directly under the root, and directories an ignore pattern excludes whole
- * (`dir/**`) are not entered. A pattern without wildcards is looked up with one `stat`.
- *
- * @param cwd - Root directory; paths passed to the provider are relative to it.
- * @param options - Warning sink for skipped symlinks and unreadable directories.
- * @returns A provider reading and writing real files under `cwd`.
- * @example
- * ```ts
- * const sources = createDiskSourceProvider("./apps/web");
- * const result = await checkProject(sources, await loadCliConfig(sources));
- * ```
- */
-export function createDiskSourceProvider(
-  cwd: string = process.cwd(),
-  options: DiskSourceProviderOptions = {},
-): SourceProvider {
-  const root = path.resolve(cwd);
+ * (`dir/** Directory walks (cached by ignore list, then directory) and named-file lookups under `root`. */
+interface DiskWalker {
+  readonly walkDir: (dir: string, ignore: readonly string[]) => Promise<readonly string[]>;
+  readonly statFile: (rel: string) => Promise<boolean>;
+  /** Forget cached walks (after a write). */
+  readonly clear: () => void;
+}
+
+function diskWalker(root: string, options: DiskSourceProviderOptions): DiskWalker {
   let realRoot: Promise<string> | undefined;
   const resolveRoot = (): Promise<string> => {
     realRoot ??= realpath(root).catch(() => root);
@@ -427,6 +420,33 @@ export function createDiskSourceProvider(
   };
 
   return {
+    walkDir,
+    statFile,
+    clear: () => {
+      walkCache.clear();
+    },
+  };
+}
+
+/**`) are not entered. A pattern without wildcards is looked up with one `stat`.
+ *
+ * @param cwd - Root directory; paths passed to the provider are relative to it.
+ * @param options - Warning sink for skipped symlinks and unreadable directories.
+ * @returns A provider reading and writing real files under `cwd`.
+ * @example
+ * ```ts
+ * const sources = createDiskSourceProvider("./apps/web");
+ * const result = await checkProject(sources, await loadCliConfig(sources));
+ * ```
+ */
+export function createDiskSourceProvider(
+  cwd: string = process.cwd(),
+  options: DiskSourceProviderOptions = {},
+): SourceProvider {
+  const root = path.resolve(cwd);
+  const { walkDir, statFile, clear } = diskWalker(root, options);
+
+  return {
     kind: "disk",
     root,
     allowOutsideRoot: options.allowOutsideRoot === true,
@@ -465,7 +485,7 @@ export function createDiskSourceProvider(
       await writeProjectFile(root, filePath, content, {
         allowOutsideRoot: options.allowOutsideRoot,
       });
-      walkCache.clear();
+      clear();
     },
   };
 }

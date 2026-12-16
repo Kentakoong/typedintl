@@ -560,6 +560,7 @@ describe("disk provider walks", () => {
         "apps/web/.nuxt/w.ts",
         "node_modules/pkg/package.json",
       ]) {
+        // oxlint-disable-next-line no-await-in-loop -- Written one by one.
         await disk.writeFile(file, "x");
       }
       expect(await disk.listFiles(["**/*.ts"])).toEqual(["src/a.ts"]);

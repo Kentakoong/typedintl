@@ -172,7 +172,7 @@ async function insideRoot(sources: SourceProvider, dirs: readonly string[]): Pro
       return real !== undefined && isInsideDir(realRoot, real);
     }),
   );
-  return lexical.filter((_, index) => inside[index]);
+  return lexical.filter((_, index) => inside[index] === true);
 }
 
 /** In-memory sources seen from `dir`: paths relative to it, nothing outside it. */

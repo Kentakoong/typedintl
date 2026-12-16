@@ -75,10 +75,12 @@ const rulesOf = (diagnostics: readonly Diagnostic[]): string[] =>
     `${diagnostic.rule} ${diagnostic.locale ?? ""} ${diagnostic.key ?? ""}`.trim(),
   );
 
+/** A catalog leaf at the top of `f.ts`. */
+const leaf = (value: string) => ({ value, file: "f.ts", line: 1, column: 1 });
+
 describe("check --render-errors", () => {
   it("rebuilds only the contract's namespace of each catalog", () => {
-    const leaf = (value: string) => ({ value, file: "f.ts", line: 1, column: 1 });
-    const catalog = {
+    const localeCatalog = {
       locale: "en",
       files: ["f.ts"],
       leaves: new Map([
@@ -91,10 +93,10 @@ describe("check --render-errors", () => {
       arrayMapPaths: new Set<string>(),
       mapPaths: new Set<string>(),
     };
-    expect(errorMessagesOf(catalog, "errors")).toEqual({
+    expect(errorMessagesOf(localeCatalog, "errors")).toEqual({
       errors: { auth: { taken: { message: "Taken" } } },
     });
-    expect(Object.keys(errorMessagesOf(catalog, ""))).toEqual(["errors", "errorsx", "home"]);
+    expect(Object.keys(errorMessagesOf(localeCatalog, ""))).toEqual(["errors", "errorsx", "home"]);
   });
 
   it("renders every code in every locale through the runtime", async () => {

@@ -1,6 +1,20 @@
 import { isObj } from "@typedintl/shared";
 import type { Expression, Program } from "oxc-parser";
 import { parseModule } from "../catalog/parse-module.js";
+import { RESERVED_WORDS } from "../reserved-words.js";
+
+const IDENTIFIER_RE = /^[A-Za-z_$][\w$]*$/u;
+
+/**
+ * Whether a top-level JSON key can be a named export of the JSON module (`export const home`):
+ * an identifier that is not a reserved word.
+ *
+ * @param key - Top-level key of the JSON value.
+ * @returns `true` when `export const <key>` is valid.
+ */
+export function isExportName(key: string): boolean {
+  return IDENTIFIER_RE.test(key) && !RESERVED_WORDS.has(key);
+}
 
 /**
  * Whether a bundler's JavaScript for a JSON file default-exports exactly the file's value, built
@@ -13,12 +27,14 @@ import { parseModule } from "../catalog/parse-module.js";
 type Statement = Program["body"][number];
 
 const MAX_DEPTH = 64;
+/** What an evaluation returns when the value is not static (a symbol: never a JSON value). */
 const FAIL: unique symbol = Symbol("not static");
+/** A JSON value, or {@link FAIL}. */
 type Value = unknown;
 
 interface Scope {
   readonly consts: ReadonlyMap<string, Expression>;
-  readonly evaluated: Map<string, Value | typeof FAIL>;
+  readonly evaluated: Map<string, Value>;
 }
 
 /** `JSON.parse("…")` with the global `JSON` (no binding of that name in the module). */
@@ -65,7 +81,7 @@ function evalObject(
   return out;
 }
 
-function evalIdentifier(name: string, scope: Scope, depth: number): Value | typeof FAIL {
+function evalIdentifier(name: string, scope: Scope, depth: number): Value {
   if (scope.evaluated.has(name)) return scope.evaluated.get(name);
   const init = scope.consts.get(name);
   if (init === undefined) return FAIL;
@@ -75,29 +91,23 @@ function evalIdentifier(name: string, scope: Scope, depth: number): Value | type
   return value;
 }
 
-function evaluate(expr: Expression, scope: Scope, depth: number): Value | typeof FAIL {
-  if (depth > MAX_DEPTH) return FAIL;
-  const node = expr.type === "ParenthesizedExpression" ? expr.expression : expr;
-  if (node.type === "Literal") {
-    const { value } = node;
-    return value === null || ["string", "number", "boolean"].includes(typeof value) ? value : FAIL;
+function evalArray(
+  node: Extract<Expression, { type: "ArrayExpression" }>,
+  scope: Scope,
+  depth: number,
+): Value {
+  const out: Value[] = [];
+  for (const element of node.elements) {
+    if (element === null || element.type === "SpreadElement") return FAIL;
+    const value = evaluate(element, scope, depth + 1);
+    if (value === FAIL) return FAIL;
+    out.push(value);
   }
-  if (node.type === "UnaryExpression" && node.operator === "-") {
-    const value = evaluate(node.argument, scope, depth + 1);
-    return typeof value === "number" ? -value : FAIL;
-  }
-  if (node.type === "Identifier") return evalIdentifier(node.name, scope, depth);
-  if (node.type === "ArrayExpression") {
-    const out: Value[] = [];
-    for (const element of node.elements) {
-      if (element === null || element.type === "SpreadElement") return FAIL;
-      const value = evaluate(element, scope, depth + 1);
-      if (value === FAIL) return FAIL;
-      out.push(value);
-    }
-    return out;
-  }
-  if (node.type === "ObjectExpression") return evalObject(node, scope, depth);
+  return out;
+}
+
+/** `JSON.parse("…")` of the global `JSON`, evaluated. */
+function evalJsonParse(node: Expression, scope: Scope): Value {
   const text = jsonParseArgument(node, scope);
   if (text === undefined) return FAIL;
   try {
@@ -107,6 +117,24 @@ function evaluate(expr: Expression, scope: Scope, depth: number): Value | typeof
     return FAIL;
   }
 }
+
+function evaluate(expr: Expression, scope: Scope, depth: number): Value {
+  if (depth > MAX_DEPTH) return FAIL;
+  const node = expr.type === "ParenthesizedExpression" ? expr.expression : expr;
+  if (node.type === "Literal") return evalLiteral(node.value);
+  if (node.type === "UnaryExpression") {
+    const value = node.operator === "-" ? evaluate(node.argument, scope, depth + 1) : FAIL;
+    return typeof value === "number" ? -value : FAIL;
+  }
+  if (node.type === "Identifier") return evalIdentifier(node.name, scope, depth);
+  if (node.type === "ArrayExpression") return evalArray(node, scope, depth);
+  if (node.type === "ObjectExpression") return evalObject(node, scope, depth);
+  return evalJsonParse(node, scope);
+}
+
+/** A literal's value when JSON has it (no RegExp, BigInt). */
+const evalLiteral = (value: unknown): Value =>
+  value === null || ["string", "number", "boolean"].includes(typeof value) ? value : FAIL;
 
 /** Top-level `const` initializers, or `undefined` when the module runs anything else. */
 function moduleConsts(

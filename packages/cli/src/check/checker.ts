@@ -429,7 +429,8 @@ function checkUndefinedKeys(
  * never more than the catalog holds, unlike the set of referenced names, which also holds
  * undefined keys and i18next plural suffixes.
  */
-function countUsedKeys(baseCatalog: LocaleCatalog, usage: UsageInfo): number {
+function countUsedKeys(baseCatalog: LocaleCatalog | undefined, usage: UsageInfo): number {
+  if (baseCatalog === undefined) return 0;
   const none: ReadonlySet<string> = new Set();
   let used = 0;
   for (const key of baseCatalog.leaves.keys()) {
@@ -962,7 +963,7 @@ export async function checkProject(
       filesScanned: codeFiles.length,
       locales,
       totalKeys: baseCatalog ? baseCatalog.leaves.size : 0,
-      usedKeys: baseCatalog ? countUsedKeys(baseCatalog, usage) : 0,
+      usedKeys: countUsedKeys(baseCatalog, usage),
     },
   };
 }

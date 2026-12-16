@@ -84,6 +84,7 @@ function parseJson(text: string, spec: string): unknown {
     const reason = error instanceof Error ? error.message : "";
     const position = JSON_POSITION_RE.exec(reason)?.[1];
     const at = position === undefined ? "" : ` (at position ${position})`;
+    // oxlint-disable-next-line eslint/preserve-caught-error -- The cause quotes the body.
     throw new Error(`Registry "${spec}" is not valid JSON${at}.`);
   }
 }

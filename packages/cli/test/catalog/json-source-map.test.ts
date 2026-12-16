@@ -45,7 +45,7 @@ describe("parseJsonWithLocations", () => {
       '"\\',
       String.raw`"\"\\\/\b\f\n\r\t\u00e9\uD83D\uDE00"`,
       '{"k\ney": "v"}',
-      '{"key": "v\u007f"}',
+      '{"key": "v\u007F"}',
     ];
     for (const input of inputs) {
       expect([input, accepts(input)]).toEqual([input, parsesWithJson(input)]);

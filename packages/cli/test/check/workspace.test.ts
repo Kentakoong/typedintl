@@ -57,6 +57,13 @@ function captureIo(sources: SourceProvider): { io: CliIo; stdout: string[]; stde
   };
 }
 
+/** A package with a catalog and no source files, with `rules`. */
+const catalogOnly = (dir: string, rules: Record<string, string>): Record<string, string> => ({
+  [`${dir}/package.json`]: "{}",
+  [`${dir}/.typedintlrc.json`]: JSON.stringify({ defaultLocale: "en", rules }),
+  [`${dir}/locales/en.json`]: JSON.stringify({ x: "X" }),
+});
+
 describe("parseWorkspaceYaml", () => {
   it("reads block and flow lists, quotes, comments and negations", () => {
     expect(
@@ -164,11 +171,6 @@ describe("typedintl check --workspace", () => {
   });
 
   it("decides an empty run per package from its no-files rule, and names the package", async () => {
-    const catalogOnly = (dir: string, rules: Record<string, string>): Record<string, string> => ({
-      [`${dir}/package.json`]: "{}",
-      [`${dir}/.typedintlrc.json`]: JSON.stringify({ defaultLocale: "en", rules }),
-      [`${dir}/locales/en.json`]: JSON.stringify({ x: "X" }),
-    });
     const files = {
       "pnpm-workspace.yaml": "packages: [apps/*, packages/*]",
       ...pkg("apps/a", { x: "X" }, { x: "X" }, ["x"]),

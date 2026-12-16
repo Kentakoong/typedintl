@@ -107,7 +107,7 @@ function readEscape(cur: JsonCursor): string {
     const hex = cur.source.slice(cur.pos + 1, cur.pos + 5);
     if (!HEX4_RE.test(hex)) throw new SyntaxError("Bad Unicode escape in JSON string");
     cur.pos += 4;
-    return String.fromCharCode(Number.parseInt(hex, 16));
+    return String.fromCodePoint(Number.parseInt(hex, 16));
   }
   const decoded = Object.hasOwn(SIMPLE_ESCAPES, esc) ? SIMPLE_ESCAPES[esc] : undefined;
   if (decoded === undefined) {

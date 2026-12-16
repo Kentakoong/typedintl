@@ -12,7 +12,7 @@ import { escapeControls } from "../../src/terminal-text.js";
 import type { CheckResult, SourceProvider } from "../../src/types.js";
 
 /** A catalog key that would forge an annotation, set a terminal title and reverse the text. */
-const HOSTILE = "a\n::error file=src/x.ts::forged\u001b]0;pwned\u0007\u202e\u009b";
+const HOSTILE = "a\n::error file=src/x.ts::forged\u001B]0;pwned\u0007\u202E\u009B";
 const UNSAFE_RE = /[\p{Cc}\p{Cf}]/u;
 
 /** Lines of `out` other than the ones `allowed` says are real annotations. */
@@ -33,8 +33,12 @@ function result(message: string, file: string): CheckResult {
 function capture(sources: SourceProvider): { io: CliIo; out: string[] } {
   const out: string[] = [];
   const io: CliIo = {
-    stdout: (message) => out.push(message),
-    stderr: (message) => out.push(message),
+    stdout: (message) => {
+      out.push(message);
+    },
+    stderr: (message) => {
+      out.push(message);
+    },
     createProvider: () => sources,
   };
   return { io, out };
@@ -45,7 +49,7 @@ const hasUnsafe = (out: string): boolean => out.split("\n").some((line) => UNSAF
 
 describe("project text in human-readable reports", () => {
   it("escapes controls, format characters and line separators as \\uXXXX", () => {
-    expect(escapeControls("a\u001b[31mb\u202ec\u2028d\u0085e\tf")).toBe(
+    expect(escapeControls("a\u001B[31mb\u202Ec\u2028d\u0085e\tf")).toBe(
       String.raw`a\u001B[31mb\u202Ec\u2028d\u0085e\u0009f`,
     );
     expect(escapeControls("Grüße 👋 {name}")).toBe("Grüße 👋 {name}");
@@ -73,6 +77,7 @@ describe("project text in human-readable reports", () => {
     });
     for (const format of ["pretty", "github"]) {
       const { io, out } = capture(sources);
+      // oxlint-disable-next-line no-await-in-loop -- One format at a time.
       expect(await runCli(["check", "--format", format], io)).toBe(1);
       const text = out.join("\n");
       expect(text).toContain("::error");

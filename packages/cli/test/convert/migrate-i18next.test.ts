@@ -130,7 +130,6 @@ describe("migrate --from i18next: ICU correctness", () => {
   });
 
   it("escapes apostrophes and ICU syntax in one pass", () => {
-    const icu = createICUSyntax();
     const { out } = migrate({ a: "a {'} b", b: "}'{", c: "it's", d: "'{{n}}'" });
     expect(icu.format(String(out["a"]), {}, "en")).toBe("a {'} b");
     expect(icu.format(String(out["b"]), {}, "en")).toBe("}'{");

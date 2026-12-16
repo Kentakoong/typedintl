@@ -207,19 +207,21 @@ describe("TMS import skips untranslated and fuzzy entries", () => {
   });
 });
 
-describe("XLIFF import: entities, CDATA, inline elements, groups and files", () => {
-  const xliff = (files: string) => `<?xml version="1.0"?><xliff version="1.2">${files}</xliff>`;
-  const file = (lang: string, body: string) =>
-    `<file target-language="${lang}"><body>${body}</body></file>`;
-  const unit = (id: string, target: string) =>
-    `<trans-unit id="${id}"><source>s</source><target>${target}</target></trans-unit>`;
+/** XLIFF 1.2 document, file and unit builders. */
+const xliffDoc = (files: string) => `<?xml version="1.0"?><xliff version="1.2">${files}</xliff>`;
+const xliffFile = (lang: string, body: string) =>
+  `<file target-language="${lang}"><body>${body}</body></file>`;
+const xliffUnit = (id: string, target: string) =>
+  `<trans-unit id="${id}"><source>s</source><target>${target}</target></trans-unit>`;
 
+describe("XLIFF import: entities, CDATA, inline elements, groups and files", () => {
   it("decodes character references once, and never decodes CDATA", () => {
     const imported = importCatalog(
-      xliff(
-        file(
+      xliffDoc(
+        xliffFile(
           "fr",
-          unit("a", "C&#39;est &#x41; &amp;lt; &lt;b&gt;") + unit("b", "<![CDATA[a &lt; b]]>"),
+          xliffUnit("a", "C&#39;est &#x41; &amp;lt; &lt;b&gt;") +
+            xliffUnit("b", "<![CDATA[a &lt; b]]>"),
         ),
       ),
       "xliff",
@@ -229,7 +231,12 @@ describe("XLIFF import: entities, CDATA, inline elements, groups and files", () 
 
   it("skips units with inline elements instead of importing part of their text", () => {
     const imported = importCatalog(
-      xliff(file("fr", unit("c", 'Hello <g id="1">bold</g> world<x id="2"/>!') + unit("d", "ok"))),
+      xliffDoc(
+        xliffFile(
+          "fr",
+          xliffUnit("c", 'Hello <g id="1">bold</g> world<x id="2"/>!') + xliffUnit("d", "ok"),
+        ),
+      ),
       "xliff",
     );
     expect(imported.messages).toEqual({ d: "ok" });
@@ -238,9 +245,11 @@ describe("XLIFF import: entities, CDATA, inline elements, groups and files", () 
 
   it("reads units in nested groups and in every file", () => {
     const imported = importCatalog(
-      xliff(
-        file("fr", `<group><group>${unit("g", "in group")}</group></group>${unit("t", "top")}`) +
-          file("fr", unit("second", "deux")),
+      xliffDoc(
+        xliffFile(
+          "fr",
+          `<group><group>${xliffUnit("g", "in group")}</group></group>${xliffUnit("t", "top")}`,
+        ) + xliffFile("fr", xliffUnit("second", "deux")),
       ),
       "xliff",
     );
@@ -250,7 +259,10 @@ describe("XLIFF import: entities, CDATA, inline elements, groups and files", () 
 
   it("refuses files that translate into different languages", () => {
     expect(() =>
-      importCatalog(xliff(file("fr", unit("a", "un")) + file("de", unit("b", "zwei"))), "xliff"),
+      importCatalog(
+        xliffDoc(xliffFile("fr", xliffUnit("a", "un")) + xliffFile("de", xliffUnit("b", "zwei"))),
+        "xliff",
+      ),
     ).toThrow("several languages (fr, de)");
   });
 });

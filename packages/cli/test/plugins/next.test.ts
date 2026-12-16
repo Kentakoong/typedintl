@@ -227,6 +227,7 @@ describe("next loader modes", () => {
     const payload = '{"title": "Hello {name}"}\n;globalThis.__typedintlPwned = true;\n';
     for (const file of [path.join(root, "locales/fr/common.json"), path.join(root, "data.json")]) {
       for (const register of [true, false]) {
+        // oxlint-disable-next-line no-await-in-loop -- One loader run at a time.
         const run = await runLoader(file, payload, register, { mode: "json", root });
         expect(run.content).toBeUndefined();
         expect(run.error?.message).toContain(`${file.replaceAll("\\", "/")} is not valid JSON`);
@@ -374,19 +375,21 @@ describe("withTypedintl: JSON catalogs, exclude and Next 15", () => {
   });
 });
 
+/** A workspace with a catalog above the app, and the app's Next.js `version`. */
+const setUp = (name: string, version: string): string => {
+  write(`${name}/pnpm-workspace.yaml`, "packages: [app, shared]\n");
+  write(`${name}/shared/locales/en.json`, JSON.stringify({ hi: "Hi {name}" }));
+  write(`${name}/app/node_modules/next/package.json`, JSON.stringify({ name: "next", version }));
+  write(
+    `${name}/app/typedintl.config.json`,
+    JSON.stringify({ syntax: "icu", catalogs: ["../shared/locales/*.json"] }),
+  );
+  // The real path: the workspace root is compared as one (macOS's tmpdir is behind a symlink).
+  return path.join(realpathSync(tmp), name, "app");
+};
+
 describe("withTypedintl: catalogs above the project, inside the workspace", () => {
   const ctx = { defaultConfig: {} };
-  const setUp = (name: string, version: string): string => {
-    write(`${name}/pnpm-workspace.yaml`, "packages: [app, shared]\n");
-    write(`${name}/shared/locales/en.json`, JSON.stringify({ hi: "Hi {name}" }));
-    write(`${name}/app/node_modules/next/package.json`, JSON.stringify({ name: "next", version }));
-    write(
-      `${name}/app/typedintl.config.json`,
-      JSON.stringify({ syntax: "icu", catalogs: ["../shared/locales/*.json"] }),
-    );
-    // The real path: the workspace root is compared as one (macOS's tmpdir is behind a symlink).
-    return path.join(realpathSync(tmp), name, "app");
-  };
 
   it("Turbopack 15: the rule key keeps its `../`, as Turbopack writes the path", async () => {
     const make = withTypedintl({}, { root: setUp("up15", "15.5.29") });

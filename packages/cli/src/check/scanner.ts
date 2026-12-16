@@ -1261,9 +1261,12 @@ const isTranslatorName = (state: ScanState, name: string): boolean =>
  * outer binding. `const t = (k) => k` is then not the outer translator.
  */
 function shadowPattern(state: ScanState, pattern: PatternNode, scope = state.scopes.at(-1)): void {
+  if (scope === undefined) return;
   for (const name of patternNames(pattern)) {
-    if (scope?.has(name)) continue;
-    if (isTranslatorName(state, name) || lookupBinding(state, name)) scope?.set(name, SHADOW);
+    if (scope.has(name)) continue;
+    if (isTranslatorName(state, name) || lookupBinding(state, name) !== undefined) {
+      scope.set(name, SHADOW);
+    }
   }
 }
 
@@ -1274,11 +1277,12 @@ function shadowPattern(state: ScanState, pattern: PatternNode, scope = state.sco
  */
 function bindFunctionParams(state: ScanState, params: readonly ParamPattern[]): void {
   const scope = state.scopes.at(-1);
+  if (scope === undefined) return;
   for (const param of params) {
     for (const name of patternNames(param)) {
-      if (scope?.has(name)) continue;
-      if (isTranslatorName(state, name)) scope?.set(name, ROOT_TRANSLATOR);
-      else if (lookupBinding(state, name)) scope?.set(name, SHADOW);
+      if (scope.has(name)) continue;
+      if (isTranslatorName(state, name)) scope.set(name, ROOT_TRANSLATOR);
+      else if (lookupBinding(state, name) !== undefined) scope.set(name, SHADOW);
     }
   }
 }
@@ -1294,8 +1298,8 @@ function bindDeclarator(
   if (node.id.type === "Identifier") {
     const isConst = parent?.type === "VariableDeclaration" && parent.kind === "const";
     const binding = bindingOfInit(node.init, state, isConst);
-    if (binding !== undefined) state.scopes.at(-1)?.set(node.id.name, binding);
-    else shadowPattern(state, node.id);
+    if (binding === undefined) shadowPattern(state, node.id);
+    else state.scopes.at(-1)?.set(node.id.name, binding);
     if (binding?.kind === "translator" || binding?.kind === "opaque") {
       state.translatorNames.add(node.id.name);
     }
