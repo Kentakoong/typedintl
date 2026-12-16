@@ -3,11 +3,13 @@ import {
   type LocalizedString,
   type SyntaxAdapter,
 } from "@typedintl/core";
+import { bindErrors, type ErrorClient } from "@typedintl/core/errors";
 import { createReactI18n } from "@typedintl/core/providers/react";
 import { i18nextSyntax } from "@typedintl/core/syntax/i18next";
 import { createIntl, defineI18n, icuSyntax } from "@typedintl/core/syntax/icu";
 import * as precompiled from "@typedintl/core/syntax/icu/precompiled";
 import { describe, expectTypeOf, it } from "vitest";
+import { apiErrors, enErrors, type ApiErrors } from "../fixtures/error-contract.js";
 
 const en = { items: "{count, plural, one {# item} other {# items}}", hi: "Hi {name}" } as const;
 
@@ -37,6 +39,15 @@ describe("createIntl / defineI18n from the ICU entries", () => {
     });
     // @ts-expect-error -- only an adapter: "simple" would bundle the simple syntax
     defineI18n({ messages: en, syntax: "simple" });
+    // Review finding M4: the ICU entry formats with ICU, so a "simple" config is an error too.
+    // @ts-expect-error -- config.syntax "simple" with the ICU entry
+    defineI18n({ config: { locales: ["en"], syntax: "simple" }, messages: en });
+    // @ts-expect-error -- config.syntax "simple" with the precompiled ICU entry
+    precompiled.defineI18n({ config: { locales: ["en"], syntax: "simple" }, messages: en });
+    defineCoreI18n({
+      config: { locales: ["en"], syntax: "simple" },
+      messages: { hi: "Hi {name}" },
+    });
   });
 
   it("matches defineI18n from the core entry given icuSyntax", () => {
@@ -53,5 +64,31 @@ describe("createIntl / defineI18n from the ICU entries", () => {
       readonly ["en" | "de", (locale: "en" | "de") => Promise<void>]
     >();
     expectTypeOf(i18n).not.toHaveProperty("useErrorClient");
+  });
+
+  // Review finding L9: keys and params through the bound hooks.
+  it("createReactI18n types keys and params of the bound translator", () => {
+    const { useTranslations } = createReactI18n(defineI18n({ messages: en, locales: ["en"] }));
+    const t = useTranslations();
+    expectTypeOf(t("items", { count: 2 })).toEqualTypeOf<LocalizedString>();
+    expectTypeOf(t("hi", { name: "Ada" })).toEqualTypeOf<LocalizedString>();
+    // @ts-expect-error -- unknown key
+    t("missing");
+    // @ts-expect-error -- count is a number in ICU
+    t("items", { count: "2" });
+    // @ts-expect-error -- name is required
+    t("hi");
+  });
+
+  it("createReactI18n adds a typed useErrorClient with an errors binding", () => {
+    const i18n = createReactI18n(
+      defineI18n({
+        messages: { errors: enErrors },
+        locales: ["en"],
+        errors: bindErrors(apiErrors),
+      }),
+    );
+    expectTypeOf(i18n.useErrorClient).returns.toEqualTypeOf<ErrorClient<ApiErrors>>();
+    expectTypeOf(i18n.errors).toEqualTypeOf<ErrorClient<ApiErrors>>();
   });
 });

@@ -393,3 +393,43 @@ describe("typedintl() hook filters: glob forms", () => {
     expect(filterMatches(main, path.join(fixture, "src/i18n/locales/de/home.ts"))).toBe(false);
   });
 });
+
+// Review finding L1: the key check and the trust mark do not depend on the syntax.
+describe("typedintl() transform: other syntaxes", () => {
+  it("checks keys and marks static catalogs of a simple-syntax config", async () => {
+    const root = mkdtempSync(path.join(tmpdir(), "typedintl-vite-simple-"));
+    outDirs.push(root);
+    writeFileSync(
+      path.join(root, "typedintl.config.json"),
+      JSON.stringify({ syntax: "simple", catalogs: ["src/locales/*.ts"] }),
+    );
+    const [main] = typedintl({ root });
+    const errors: string[] = [];
+    const hookThis = {
+      ...ctx,
+      warn: () => undefined,
+      error: (message: string) => {
+        errors.push(message);
+        throw new Error(message);
+      },
+    };
+    const transform = (code: string): Promise<unknown> => {
+      const hook: unknown = main?.transform;
+      const handler: unknown =
+        typeof hook === "object" && hook !== null ? Reflect.get(hook, "handler") : hook;
+      if (typeof handler !== "function") throw new TypeError("no transform hook");
+      return Promise.resolve(
+        Reflect.apply(handler, hookThis, [code, path.join(root, "src/locales/de.ts")]),
+      );
+    };
+    const out: unknown = await transform('export default { hi: "Hallo {name}" };\n');
+    const code: unknown =
+      typeof out === "object" && out !== null ? Reflect.get(out, "code") : undefined;
+    expect(code).toContain("__typedintl_trustedCatalog(__typedintl_default);");
+    expect(code).not.toContain("registerCompiled");
+    await expect(transform('export default { a: { prototype: "x" } };\n')).rejects.toThrow(
+      'Unsafe catalog key "prototype"',
+    );
+    expect(errors).toHaveLength(1);
+  });
+});

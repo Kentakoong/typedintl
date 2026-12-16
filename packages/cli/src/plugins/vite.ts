@@ -14,11 +14,11 @@ import {
   CatalogTransformError,
   catalogGlobs,
   cleanModuleId,
-  CORE_SPECIFIER,
   ICU_SPECIFIER,
   isCatalogModule,
   PRECOMPILED_SPECIFIER,
   RUNTIME_SPECIFIER,
+  TRUST_SPECIFIER,
   transformCatalogModule,
   transformJsonCatalog,
 } from "../precompile/transform.js";
@@ -181,17 +181,18 @@ function mainPlugin(state: PluginState): Plugin {
     enforce: "pre",
 
     async config(userConfig) {
-      // An installed (not linked) typedintl is pre-bundled in dev; include the module the
+      // An installed (not linked) typedintl is pre-bundled in dev; include the modules the
       // transformed catalogs import so the first catalog does not trigger a re-optimization.
       const root = path.resolve(userConfig.root ?? process.cwd());
       state.viteRoot = root;
       await narrowFilters(state);
-      const dir =
-        options.precompile === false ? undefined : typedintlPackageDir(options.root ?? root);
+      const dir = typedintlPackageDir(options.root ?? root);
       if (dir === undefined || !NODE_MODULES_RE.test(dir)) return undefined;
-      return {
-        optimizeDeps: { include: [CORE_SPECIFIER, RUNTIME_SPECIFIER, PRECOMPILED_SPECIFIER] },
-      };
+      const include =
+        options.precompile === false
+          ? [TRUST_SPECIFIER]
+          : [TRUST_SPECIFIER, RUNTIME_SPECIFIER, PRECOMPILED_SPECIFIER];
+      return { optimizeDeps: { include } };
     },
 
     async configResolved(resolved) {
@@ -231,7 +232,6 @@ function mainPlugin(state: PluginState): Plugin {
       filter: { id: state.filters.modules },
       async handler(code, id) {
         const loaded = await ready(state);
-        if (loaded.config.syntax !== "icu") return null;
         try {
           return transformCatalogModule({
             ...loaded,
@@ -287,8 +287,9 @@ function jsonPlugin(state: PluginState): Plugin {
  *
  * - Each catalog module (the `catalogs` globs of `typedintl.config.ts`, `.ts`/`.js` or `.json`)
  *   gets `registerCompiled({...IR})` appended, so a lazily loaded locale chunk carries its own IR.
- * - Catalog keys named `__proto__`, `constructor` or `prototype` fail the build. A JSON catalog, or
- *   a module whose default export is a plain literal, is then marked with `trustedCatalog`, so
+ * - Catalog keys named `__proto__`, `constructor` or `prototype` fail the build, whatever the
+ *   syntax and with `precompile: false` too. A JSON catalog, or a module built only from literal
+ *   `const`s and exports, is then marked with `trustedCatalog` (`@typedintl/core/trust`), so
  *   loading it skips the runtime key scan.
  * - `@typedintl/core/syntax/icu` imported from application code resolves to
  *   `@typedintl/core/syntax/icu/precompiled`, the same API without the parser (client and SSR). Imports

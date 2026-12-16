@@ -117,3 +117,59 @@ describe("deep keys", () => {
     }
   });
 });
+
+/** `t.match` without the catalog's key and value types. */
+const call = (
+  intl: { readonly t: { readonly match: (...args: never[]) => unknown } },
+  base: string,
+  value: string | number,
+): unknown => Reflect.apply(intl.t.match, undefined, [base, value]);
+
+// Review finding 69-1: the t.match key cache is bounded in total, per base, and by value length.
+describe("t.match keys", () => {
+  const status: Record<string, string> = { active: "Active", 1: "One", 2: "Two" };
+  it("stay correct for numeric values and past every cache bound", () => {
+    const bases: Record<string, unknown> = {};
+    for (let index = 0; index < 100; index++) bases[`b${index}`] = status;
+    const intl = createIntl({ defaultLocale: "en", locales: { en: bases }, missing: "empty" });
+    for (let round = 0; round < 2; round++) {
+      // 100 bases x 70 values: past the per-base cap and the total bound.
+      for (let base = 0; base < 100; base++) {
+        for (let value = 0; value < 70; value++) call(intl, `b${base}`, `v${value}`);
+        expect(call(intl, `b${base}`, 1)).toBe("One");
+        expect(call(intl, `b${base}`, "2")).toBe("Two");
+        expect(call(intl, `b${base}`, "active")).toBe("Active");
+      }
+    }
+    const long = "x".repeat(300);
+    const withLong = createIntl({
+      defaultLocale: "en",
+      locales: { en: { s: { [long]: "Long" } } },
+    });
+    expect(call(withLong, "s", long)).toBe("Long");
+    expect(call(withLong, "s", long)).toBe("Long");
+  });
+
+  it("passes the joined key to the syntax for enum and numeric values", () => {
+    const seen: string[] = [];
+    const recording = {
+      id: "simple" as const,
+      format: (template: string) => template,
+      resolveKey: (key: string) => {
+        seen.push(key);
+        return undefined;
+      },
+    };
+    const intl = createIntl({
+      defaultLocale: "en",
+      locales: { en: { s: status } },
+      syntax: recording,
+    });
+    call(intl, "s", "active");
+    call(intl, "s", "active");
+    call(intl, "s", 1);
+    call(intl, "s", 1);
+    expect(seen).toEqual(["s.active", "s.active", "s.1", "s.1"]);
+    expect(seen[0]).toBe(seen[1]);
+  });
+});

@@ -89,10 +89,13 @@ describe("next loader", () => {
     expect(run.content).toContain("__typedintl_parseICU");
   });
 
-  it("only validates when register is false", async () => {
+  it("only validates and marks when register is false", async () => {
     const source = 'export const home = { title: "Hallo {name}" };\n';
     const run = await runLoader(deHome, source, false);
-    expect(run.content).toBe(source);
+    expect(run.content).toContain("__typedintl_trustedCatalog(home)");
+    expect(run.content).not.toContain("registerCompiled");
+    const dynamic = "export const home = makeHome();\n";
+    expect((await runLoader(deHome, dynamic, false)).content).toBe(dynamic);
   });
 });
 
@@ -233,6 +236,46 @@ describe("next loader modes", () => {
     });
     expect(other.content).toContain("export default __typedintl_json;");
     expect(other.content).not.toContain("registerCompiled");
+  });
+
+  // Review finding L1: the key check and the mark do not depend on the syntax or precompile.
+  it("checks keys and marks catalogs for a non-ICU config, with JSON and module loaders", async () => {
+    write(
+      "simpleapp/typedintl.config.json",
+      JSON.stringify({ syntax: "simple", catalogs: ["locales/*.json", "src/locales/*.ts"] }),
+    );
+    const root = path.join(tmp, "simpleapp");
+    const config = await withTypedintl({}, { root })("phase-production-build", {
+      defaultConfig: {},
+    });
+    expect(get(config, "turbopack", "resolveAlias")).toBeUndefined();
+    const rules = get(config, "turbopack", "rules");
+    expect(get(rules, "*.json", "loaders", 0, "options", "mode")).toBe("json");
+    const json = await runLoader(path.join(root, "locales/de.json"), '{"hi":"Hallo"}', false, {
+      mode: "json",
+      root,
+    });
+    expect(json.content).toContain("__typedintl_trustedCatalog(__typedintl_json);");
+    expect(json.content).not.toContain("registerCompiled");
+    const unsafe = await runLoader(
+      path.join(root, "locales/de.json"),
+      '{"a":{"constructor":"x"}}',
+      false,
+      {
+        mode: "json",
+        root,
+      },
+    );
+    expect(unsafe.error?.name).toBe("UnsafeCatalogKeyError");
+    const mod = await runLoader(
+      path.join(root, "src/locales/de.ts"),
+      'export default { hi: "Hallo" };\n',
+      false,
+      {
+        root,
+      },
+    );
+    expect(mod.content).toContain("__typedintl_trustedCatalog(__typedintl_default);");
   });
 
   it("json: a file that is not JSON fails the module instead of becoming JavaScript", async () => {

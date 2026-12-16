@@ -1,8 +1,8 @@
-import { getHeapSpaceStatistics } from "node:v8";
 import { runInThisContext } from "node:vm";
 import { describe, expect, it } from "vitest";
-import { createIntl, simpleSyntax } from "../../src/core/index.js";
+import { createIntl, simpleSyntax, type SyntaxAdapter } from "../../src/core/index.js";
 import { selectPlural } from "../../src/intl/index.js";
+import { i18nextSyntax } from "../../src/syntax/i18next/index.js";
 import { packCompiled } from "../../src/syntax/icu/build/index.js";
 import {
   createICUSyntax as createFullICUSyntax,
@@ -11,7 +11,7 @@ import {
 } from "../../src/syntax/icu/index.js";
 import { createICUSyntax } from "../../src/syntax/icu/precompiled/index.js";
 import { registerCompiled } from "../../src/syntax/icu/runtime/index.js";
-import { heapAfterGc } from "../helpers/complexity.js";
+import { bytesPerCall, heapAfterGc } from "../helpers/allocation.js";
 
 const TIMEOUT = 120_000;
 const KB = 1024;
@@ -21,47 +21,43 @@ const log = (line: string): void => {
   if (process.env["TYPEDINTL_SCALE_LOG"] !== undefined) process.stdout.write(`[scale] ${line}\n`);
 };
 
-/** Bytes in the young generation, which every short-lived allocation lands in first. */
-const youngBytes = (): number =>
-  getHeapSpaceStatistics().find((space) => space.space_name === "new_space")?.space_used_size ?? 0;
+/** `t.match` without the catalog's key and value types (ids, free text). */
+const matchAny = (
+  intl: { readonly t: { readonly match: (...args: never[]) => unknown } },
+  key: string,
+  value: string | number,
+): unknown => Reflect.apply(intl.t.match, undefined, [key, value]);
 
-/**
- * Bytes allocated per call of `fn`: the young-generation growth over `calls` calls right after a
- * full GC, the least of five runs (a run that a scavenge interrupted reads negative and is skipped;
- * the least run is the one without unrelated allocations of the test runner).
- */
-function bytesPerCall(fn: () => unknown, calls = 20_000): number {
-  const { gc } = globalThis;
-  if (gc === undefined) throw new Error("bytesPerCall() needs node --expose-gc");
-  let sink = 0;
-  for (let index = 0; index < 50_000; index++) sink += fn() === undefined ? 0 : 1;
-  let best = Number.POSITIVE_INFINITY;
-  for (let run = 0; run < 5; run++) {
-    gc();
-    const before = youngBytes();
-    for (let index = 0; index < calls; index++) sink += fn() === undefined ? 0 : 1;
-    const grown = youngBytes() - before;
-    if (grown >= 0) best = Math.min(best, grown / calls);
-  }
-  expect(sink).toBeGreaterThan(0);
-  return best;
-}
+let kept: unknown;
+
+describe("bytesPerCall", () => {
+  // A broken measure reads 0 and passes every "allocates nothing" test below.
+  it("sees a small object stored outside the loop", { timeout: TIMEOUT }, () => {
+    const bytes = bytesPerCall(() => (kept = { a: 1 }));
+    log(`allocation control {a: 1}: ${bytes.toFixed(1)} B/call`);
+    expect(bytes).toBeGreaterThanOrEqual(16);
+    expect(kept).toEqual({ a: 1 });
+  });
+});
 
 describe("lookups that allocate nothing per call", () => {
   const en = {
     simple: "Welcome",
     nested: { deep: { title: "Account settings" } },
     onlyEn: "This text is only in English",
-    status: { active: "Active", inactive: "Inactive" },
+    status: { active: "Active", inactive: "Inactive", 1: "One", 2: "Two" },
+    ns: { title: "Title", status: { active: "Active", inactive: "Inactive" } },
   };
   const de = {
     simple: "Willkommen",
     nested: { deep: { title: "Kontoeinstellungen" } },
-    status: { active: "Aktiv", inactive: "Inaktiv" },
+    status: { active: "Aktiv", inactive: "Inaktiv", 1: "Eins", 2: "Zwei" },
+    ns: { title: "Titel", status: { active: "Aktiv", inactive: "Inaktiv" } },
   };
   const values = ["active", "inactive"] as const;
 
-  // Before: fallback 80 B, `t.match` 64 B, `has` 96 B, simple-syntax `t.match` 32 B per call.
+  // Before (#69): fallback 80 B, `t.match` 64 B, `has` 96 B, simple-syntax `t.match` 32 B per
+  // call. Before this change: a missing key 48 B with `onMissing` unset, `t.scope()` 56 B per call.
   const syntaxes = [
     ["ICU precompiled", createICUSyntax()],
     ["simple", simpleSyntax],
@@ -71,13 +67,20 @@ describe("lookups that allocate nothing per call", () => {
       const options = { defaultLocale: "en", locales: { en, de }, syntax } as const;
       const { t } = createIntl(options);
       const deIntl = createIntl({ ...options, locale: "de" });
+      const scoped = t.scope("ns");
+      const untyped = (key: string): unknown => Reflect.apply(t, undefined, [key]);
       let index = 0;
       const cases = {
         "t()": () => t("simple"),
         "t() fallback": () => deIntl.t("onlyEn"),
+        "t() missing key, no onMissing": () => untyped("nope.missing"),
         "t.match": () => t.match("status", values[index++ & 1] ?? "active"),
+        "t.match numeric": () => matchAny({ t }, "status", 1 + (index++ & 1)),
         "t.has": () => t.has("nested.deep.title"),
         "has() fallback": () => deIntl.has("onlyEn"),
+        "t.scope() per call": () => t.scope("ns")("title"),
+        "scoped t()": () => scoped("title"),
+        "scoped t.match": () => scoped.match("status", values[index++ & 1] ?? "active"),
       };
       for (const [name, fn] of Object.entries(cases)) {
         it(`${name} allocates nothing`, { timeout: TIMEOUT }, () => {
@@ -105,17 +108,97 @@ describe("lookups that allocate nothing per call", () => {
     log(`allocation simple t.match: ${bytes.toFixed(1)} B/call`);
     expect(bytes).toBeLessThan(4);
   });
+
+  // Before: a closure per catalog lookup for adapters with `resolveKey` (48 B per has()).
+  it("a syntax with resolveKey allocates nothing for t() and has()", { timeout: TIMEOUT }, () => {
+    const probing: SyntaxAdapter = {
+      id: "probing",
+      format: (template) => template,
+      resolveKey: (key, _locale, _params, has) => (has(key) ? key : undefined),
+    };
+    const intl = createIntl({ defaultLocale: "en", locales: { en }, syntax: probing });
+    expect(bytesPerCall(() => intl.t("simple"))).toBeLessThan(4);
+    expect(bytesPerCall(() => intl.has("nested.deep.title"))).toBeLessThan(4);
+  });
+
+  // The i18next adapter builds its plural keys (`item_one`) per call; plain lookups allocate
+  // nothing. Before: has() 240 B, t(count) 296 B, t() 168 B per call.
+  it(
+    "i18next: plain t() allocates nothing; plural lookups stay bounded",
+    { timeout: TIMEOUT },
+    () => {
+      const intl = createIntl({
+        defaultLocale: "en",
+        // No placeholders: this measures the lookup, not the formatting.
+        locales: { en: { plain: "Plain", item_one: "One item", item_other: "Many items" } },
+        syntax: i18nextSyntax(),
+      });
+      const plain = bytesPerCall(() => intl.t("plain"));
+      const has = bytesPerCall(() => intl.has("item"));
+      const counted = bytesPerCall(() => intl.t("item", { count: 2 }));
+      log(`allocation i18next t(): ${plain} B, has(): ${has} B, t(count): ${counted} B per call`);
+      expect(plain).toBeLessThan(4);
+      expect(has).toBeLessThan(64);
+      expect(counted).toBeLessThan(256);
+    },
+  );
+
+  // Values past the cache (ids, free text) are joined per call. Before: 310 B per call (#69),
+  // 254 B (#68).
+  it("wide t.match values allocate only their key", { timeout: TIMEOUT }, () => {
+    const intl = createIntl({ defaultLocale: "en", locales: { en }, missing: "empty" });
+    let index = 0;
+    const bytes = bytesPerCall(() => matchAny(intl, "status", index++ % 5000));
+    log(`allocation wide t.match: ${bytes.toFixed(1)} B/call`);
+    expect(bytes).toBeLessThan(240);
+  });
 });
 
-/** `%StringIsFlat` (V8), when the process runs with `--allow-natives-syntax`. */
-function stringIsFlat(): ((text: string) => boolean) | undefined {
+// Review finding 69-1: before, one translator retained 205 MB for 2000 bases x 1000 values, and
+// 4096 values of 20k characters were kept twice (157 MB).
+describe("t.match key cache stays bounded", () => {
+  it("retains little for many bases x many values", { timeout: TIMEOUT }, () => {
+    const status: Record<string, string> = {};
+    for (let index = 0; index < 50; index++) status[`v${index}`] = `S${index}`;
+    const en: Record<string, unknown> = {};
+    for (let base = 0; base < 2000; base++) en[`k${base}`] = status;
+    const intl = createIntl({ defaultLocale: "en", locales: { en }, missing: "empty" });
+    const before = heapAfterGc();
+    for (let base = 0; base < 2000; base++) {
+      for (let value = 0; value < 1000; value++) matchAny(intl, `k${base}`, `u${value}`);
+    }
+    const retained = heapAfterGc() - before;
+    log(`retained by 2000 x 1000 t.match misses: ${(retained / MB).toFixed(2)} MB`);
+    expect(retained).toBeLessThan(4 * MB);
+    expect(matchAny(intl, "k1", "v1")).toBe("S1");
+  });
+
+  it("never stores long values", { timeout: TIMEOUT }, () => {
+    const intl = createIntl({ defaultLocale: "en", locales: { en: { s: {} } }, missing: "empty" });
+    const filler = "x".repeat(20_000);
+    const before = heapAfterGc();
+    for (let index = 0; index < 4096; index++) matchAny(intl, "s", `${index}${filler}`);
+    const retained = heapAfterGc() - before;
+    log(`retained by 4096 t.match values of 20k chars: ${(retained / KB).toFixed(0)} KB`);
+    expect(retained).toBeLessThan(1 * MB);
+    expect(matchAny(intl, "s", "y")).toBe("");
+  });
+});
+
+/** `%StringIsFlat` (V8); throws, naming the cause, when the process cannot call it. */
+function stringIsFlat(): (text: string) => boolean {
   let probe: unknown;
   try {
     probe = runInThisContext("(text) => %StringIsFlat(text)");
-  } catch {
-    return undefined;
+  } catch (error) {
+    // A missing flag and an intrinsic this V8 no longer has both throw a SyntaxError here.
+    throw new Error(
+      "%StringIsFlat is unavailable: run with --allow-natives-syntax (vitest.scale.config.ts sets it), on a V8 that still has the intrinsic",
+      { cause: error },
+    );
   }
-  if (typeof probe !== "function") return undefined;
+  if (typeof probe !== "function")
+    throw new TypeError("%StringIsFlat did not compile to a function");
   return (text) => {
     const flat: unknown = Reflect.apply(probe, undefined, [text]);
     return flat === true;
@@ -216,7 +299,6 @@ function registerPacked(templates: readonly string[]): void {
 describe("compiled ICU messages stay compact in memory", () => {
   it("runtime parser IR keeps flat text (no cons-string trees)", { timeout: TIMEOUT }, () => {
     const isFlat = stringIsFlat();
-    if (isFlat === undefined) throw new Error("needs node --allow-natives-syntax");
     const { icu } = catalogOf(500);
     const templates = [
       ...icu,

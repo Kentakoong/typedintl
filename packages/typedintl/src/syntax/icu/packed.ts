@@ -118,19 +118,20 @@ function decodeMatch(st: DecodeState, node: readonly unknown[], depth: number): 
 }
 
 /**
- * Parts with nothing but a name are shared by every decoded message (IR is never mutated): a
- * catalog repeats a few param names and `#` thousands of times.
+ * Parts with nothing but a name are shared by every decoded message: a catalog repeats a few param
+ * names and `#` thousands of times. Frozen, so code that reaches the IR (through the registry)
+ * cannot change one message by editing another's shared part.
  */
-const POUND_PART: IRPart = { type: "pound" };
+const POUND_PART: IRPart = /* @__PURE__ */ Object.freeze({ type: "pound" });
 const VAR_PARTS = new Map<string, IRPart>();
-const META_MARKUP = { hasMarkup: true } as const;
-const META_PLAIN = { hasMarkup: false } as const;
+const META_MARKUP = /* @__PURE__ */ Object.freeze({ hasMarkup: true } as const);
+const META_PLAIN = /* @__PURE__ */ Object.freeze({ hasMarkup: false } as const);
 
 const varPart = (name: string): IRPart => {
   let part = VAR_PARTS.get(name);
   if (part === undefined) {
     if (VAR_PARTS.size >= 4096) VAR_PARTS.clear();
-    VAR_PARTS.set(name, (part = { type: "var", name }));
+    VAR_PARTS.set(name, (part = Object.freeze({ type: "var", name })));
   }
   return part;
 };

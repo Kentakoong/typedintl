@@ -5,6 +5,7 @@ export {
   isObj,
   isSafeKey,
   isSafeTree,
+  MAX_TREE_DEPTH,
   mergeObj,
   own,
   PLACEHOLDER_RE,

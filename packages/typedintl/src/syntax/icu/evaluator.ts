@@ -6,7 +6,7 @@ export type { ICUSyntaxOptions };
 
 /**
  * Upper bound on memoized templates per adapter. Catalog templates are finite, but `format()` can
- * be called directly with dynamic strings; past this many the least recently used are dropped.
+ * be called directly with dynamic strings; past this many each new one replaces a random entry.
  */
 const MAX_TEMPLATES = 10_000;
 

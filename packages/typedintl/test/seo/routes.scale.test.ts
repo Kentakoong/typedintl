@@ -1,111 +1,99 @@
 import { describe, expect, it } from "vitest";
 import { createProxy } from "../../src/next/index.js";
 import { defineLocalizedRoutes, getSeoMetadata, type PathnameEntry } from "../../src/seo/index.js";
+import { growthBelow, midpoint } from "../helpers/complexity.js";
 
 /**
- * Absolute time budgets for route resolution on a large table: 300 routes (every other one
- * dynamic) in 12 locales, each with its own pathname. Before the route index a dynamic or unknown
- * path scanned locales x routes: ~93 µs per `withLocale` of a dynamic key, 138 µs per proxied
- * dynamic path, 333-582 µs per unknown one and 2.1 ms per `getSeoMetadata`. With it they take
- * about 0.7, 4, 4 and 14 µs. The budgets leave roughly 10x of that for a loaded machine, and stay
- * far below the scanning times.
+ * Route resolution must not scan the route table: 30 and 300 routes (every other one dynamic) in
+ * 12 locales, each with its own pathname. Before the route index a dynamic or unknown path scanned
+ * locales x routes, so 10x the routes took ~10x as long per call (~93 µs per `withLocale` of a
+ * dynamic key, 138 µs per proxied dynamic path, 333-582 µs per unknown one and 2.1 ms per
+ * `getSeoMetadata` at 300 routes); with it the time per call stays about the same. Ratios of CPU
+ * time, not absolute budgets: a loaded or slower machine slows both sizes alike.
  */
 
 const LOCALES = ["en", "th", "de", "fr", "es", "it", "ja", "ko", "zh-Hans", "zh-Hant", "pt", "id"];
-const ROUTES = 300;
+const SIZES = [30, 300] as const;
+/** Constant time per call vs a linear scan, at 10x the routes. */
+const LIMIT = midpoint(1, 10);
 
-const pathnames: Record<string, PathnameEntry> = {};
-for (let route = 0; route < ROUTES; route++) {
-  const dynamic = route % 2 === 0;
-  const entry: Record<string, string> = {};
-  for (const locale of LOCALES) {
-    entry[locale] = dynamic ? `/${locale}x${route}/[id]` : `/${locale}x${route}`;
+function fixture(count: number) {
+  const pathnames: Record<string, PathnameEntry> = {};
+  for (let route = 0; route < count; route++) {
+    const dynamic = route % 2 === 0;
+    const entry: Record<string, string> = {};
+    for (const locale of LOCALES) {
+      entry[locale] = dynamic ? `/${locale}x${route}/[id]` : `/${locale}x${route}`;
+    }
+    pathnames[dynamic ? `/r${route}/[id]` : `/r${route}`] = entry;
   }
-  pathnames[dynamic ? `/r${route}/[id]` : `/r${route}`] = entry;
-}
-const routes = defineLocalizedRoutes({
-  locales: LOCALES,
-  defaultLocale: "en",
-  prefixMode: "as-needed",
-  pathnames,
-});
-const proxy = createProxy({ locales: LOCALES, defaultLocale: "en" }, { routes });
-
-/** Median microseconds per call of `run`, over 5 rounds of `calls` calls after a warm-up. */
-function microsPerCall(run: () => unknown, calls: number): number {
-  for (let index = 0; index < calls; index++) run();
-  const rounds: number[] = [];
-  for (let round = 0; round < 5; round++) {
-    const start = performance.now();
-    for (let index = 0; index < calls; index++) run();
-    rounds.push(((performance.now() - start) / calls) * 1000);
-  }
-  return rounds.toSorted((a, b) => a - b)[2] ?? Number.POSITIVE_INFINITY;
-}
-
-const proxied = (path: string) => {
-  const request = new Request(`https://site.test${path}`, {
-    headers: { "accept-language": "th,en;q=0.5", cookie: "a=b" },
+  const routes = defineLocalizedRoutes({
+    locales: LOCALES,
+    defaultLocale: "en",
+    prefixMode: "as-needed",
+    pathnames,
   });
-  return () => proxy(request);
+  const proxy = createProxy({ locales: LOCALES, defaultLocale: "en" }, { routes });
+  const proxied = (path: string) => {
+    const request = new Request(`https://site.test${path}`, {
+      headers: { "accept-language": "th,en;q=0.5", cookie: "a=b" },
+    });
+    return () => proxy(request);
+  };
+  // The last routes of the table: the worst case for a scan.
+  const lastDynamic = count - 2;
+  return {
+    routes,
+    proxied,
+    lastDynamic,
+    operations: {
+      "withLocale, dynamic key": () =>
+        routes.withLocale.unsafe(`/r${lastDynamic}/[id]`, "ja", { id: "1" }),
+      "proxy, static path": proxied(`/th/thx${count - 1}`),
+      "proxy, dynamic path": proxied(`/th/thx${lastDynamic}/42`),
+      "proxy, unknown path": proxied("/th/nothing/here"),
+      "proxy, unprefixed unknown path": proxied("/nothing"),
+      "getSeoMetadata, dynamic route": () =>
+        getSeoMetadata({
+          origin: "https://site.test",
+          locale: "de",
+          pathname: `/r${lastDynamic}/[id]`,
+          params: { id: "42" },
+          routes,
+        }),
+    },
+  };
+}
+
+const tables = new Map(SIZES.map((size) => [size, fixture(size)]));
+const tableOf = (size: number): ReturnType<typeof fixture> => {
+  const table = tables.get(size === SIZES[0] ? SIZES[0] : SIZES[1]);
+  if (table === undefined) throw new Error(`no table of ${size} routes`);
+  return table;
 };
 
-describe("route resolution at 300 routes x 12 locales", () => {
-  it("resolves typed and request paths within absolute budgets", () => {
-    const budgets = [
-      {
-        label: "withLocale, dynamic key",
-        micros: microsPerCall(
-          () => routes.withLocale.unsafe("/r298/[id]", "ja", { id: "1" }),
-          2000,
-        ),
-        budget: 10,
-      },
-      {
-        label: "proxy, static path",
-        micros: microsPerCall(proxied("/th/thx299"), 2000),
-        budget: 30,
-      },
-      {
-        label: "proxy, dynamic path",
-        micros: microsPerCall(proxied("/th/thx298/42"), 2000),
-        budget: 30,
-      },
-      {
-        label: "proxy, unknown path",
-        micros: microsPerCall(proxied("/th/nothing/here"), 2000),
-        budget: 30,
-      },
-      {
-        label: "proxy, unprefixed unknown path",
-        micros: microsPerCall(proxied("/nothing"), 2000),
-        budget: 30,
-      },
-      {
-        label: "getSeoMetadata, dynamic route",
-        micros: microsPerCall(
-          () =>
-            getSeoMetadata({
-              origin: "https://site.test",
-              locale: "de",
-              pathname: "/r298/[id]",
-              params: { id: "42" },
-              routes,
-            }),
-          500,
-        ),
-        budget: 150,
-      },
-    ];
-    // The proxy really resolved the dynamic path (a rewrite to the internal route).
-    expect(proxied("/th/thx298/42")().headers.get("x-middleware-rewrite")).toBe(
-      "https://site.test/th/r298/42",
+describe("route resolution does not scan the route table", () => {
+  it("rewrites a dynamic path to the internal route", () => {
+    const { proxied, lastDynamic } = tableOf(SIZES[1]);
+    expect(proxied(`/th/thx${lastDynamic}/42`)().headers.get("x-middleware-rewrite")).toBe(
+      `https://site.test/th/r${lastDynamic}/42`,
     );
-    for (const { label, micros, budget } of budgets) {
-      expect({ label, withinBudget: micros < budget, micros }).toMatchObject({
-        label,
-        withinBudget: true,
-      });
-    }
   });
+
+  for (const name of Object.keys(tableOf(SIZES[0]).operations)) {
+    it(`${name}: about the same time per call at 10x the routes`, { timeout: 120_000 }, () => {
+      const calls = name.startsWith("getSeoMetadata") ? 500 : 2000;
+      const growth = growthBelow(
+        (size) => {
+          const operation: unknown = Reflect.get(tableOf(size).operations, name);
+          if (typeof operation !== "function") throw new TypeError(name);
+          for (let index = 0; index < calls; index++) Reflect.apply(operation, undefined, []);
+        },
+        SIZES,
+        LIMIT,
+        { label: `routes ${name}` },
+      );
+      expect(growth.ratio).toBeLessThan(LIMIT);
+    });
+  }
 });
