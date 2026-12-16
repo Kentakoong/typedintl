@@ -239,6 +239,37 @@ type BuildICUParams<Entries, Tags extends string> = [Entries] extends [never]
       } & ([Tags] extends [never] ? unknown : TagRenderers<Tags>)
     >;
 
+/** Characters that end a plain `{name}` argument: anything else goes through the full scan. */
+type SimpleArgStop = "{" | "}" | "<" | "'" | "," | WS;
+
+/**
+ * Names of the arguments of a message whose only syntax is `{name}` (no format, select, plural,
+ * tag, quote or padding), else `false`. Such messages are about half of those with params; their
+ * params (`string | number` each) are read without the full scan, at about a quarter of its cost.
+ */
+type SimpleArgNames<
+  S extends string,
+  Acc extends string = never,
+  Depth extends 1[] = [],
+> = Depth["length"] extends 40
+  ? false
+  : S extends `${infer Before}{${infer Name}}${infer Rest}`
+    ? Before extends `${string}}${string}`
+      ? false
+      : Name extends "" | `${string}${SimpleArgStop}${string}`
+        ? false
+        : SimpleArgNames<Rest, Acc | Name, [...Depth, 1]>
+    : S extends `${string}${"{" | "}"}${string}`
+      ? false
+      : Acc;
+
+/** {@link SimpleArgNames}, skipped at once for messages with a tag, a quote or a formatted argument. */
+type SimpleArgs<S extends string> = S extends
+  | `${string}{${string},${string}`
+  | `${string}${"<" | "'"}${string}`
+  ? false
+  : SimpleArgNames<S>;
+
 /**
  * Params of an ICU message: `number` for number/plural/selectordinal, `Date | number` for
  * date/time, select keys (plus any string when `other` exists), `string | number` for plain
@@ -248,9 +279,11 @@ type BuildICUParams<Entries, Tags extends string> = [Entries] extends [never]
 export type ParseICUParams<S extends string> = string extends S
   ? { readonly [key: string]: unknown }
   : S extends `${string}${"{" | "<"}${string}`
-    ? ScanQueue<[StripQuoted<S>]> extends readonly [infer Entries, infer Tags extends string]
-      ? BuildICUParams<Entries, Tags>
-      : { readonly [key: string]: unknown }
+    ? SimpleArgs<S> extends infer Names extends string
+      ? { readonly [K in Names]: string | number }
+      : ScanQueue<[StripQuoted<S>]> extends readonly [infer Entries, infer Tags extends string]
+        ? BuildICUParams<Entries, Tags>
+        : { readonly [key: string]: unknown }
     : // Plain text (no argument or tag can start without `{` or `<`): skip the scan.
       // oxlint-disable-next-line typescript/no-generated-empty-object-type -- Empty parameter map requires keyof = never for HasRequiredParams.
       Record<never, never>;

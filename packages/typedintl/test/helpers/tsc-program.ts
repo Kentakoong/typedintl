@@ -36,11 +36,8 @@ export function syntheticCatalog(
   };
 }
 
-/**
- * Type-checks `files` (name → source) as one program against typedintl's sources, using the repo's
- * compiler options. Throws on type errors.
- */
-export function tscStats(files: Readonly<Record<string, string>>): TscStats {
+/** Runs `tsc` over `files` (name → source) as one program against typedintl's sources. */
+function runTsc(files: Readonly<Record<string, string>>, extra: readonly string[]): string {
   const dir = mkdtempSync(join(tmpdir(), "typedintl-tsc-"));
   try {
     for (const [name, source] of Object.entries(files)) writeFileSync(join(dir, name), source);
@@ -63,21 +60,55 @@ export function tscStats(files: Readonly<Record<string, string>>): TscStats {
         ],
       }),
     );
-    const output = execFileSync(
+    return execFileSync(
       process.execPath,
-      [TSC, "-p", join(dir, "tsconfig.json"), "--extendedDiagnostics", "--pretty", "false"],
+      [TSC, "-p", join(dir, "tsconfig.json"), "--pretty", "false", ...extra],
       { encoding: "utf8" },
     );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+/**
+ * Type-checks `files` (name → source) as one program against typedintl's sources, using the repo's
+ * compiler options. Throws on type errors.
+ */
+export function tscStats(files: Readonly<Record<string, string>>): TscStats {
+  try {
+    const output = runTsc(files, ["--extendedDiagnostics"]);
     return {
       instantiations: Number(/Instantiations:\s+(\d+)/u.exec(output)?.[1]),
       checkTime: Number(/Check time:\s+([\d.]+)s/u.exec(output)?.[1]),
     };
   } catch (error) {
-    const stdout: unknown =
-      typeof error === "object" && error !== null ? Reflect.get(error, "stdout") : undefined;
-    const out = typeof stdout === "string" ? stdout : String(error);
-    throw new Error(`tsc failed:\n${out.slice(0, 2000)}`, { cause: error });
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
+    throw new Error(`tsc failed:\n${tscOutput(error).slice(0, 2000)}`, { cause: error });
   }
+}
+
+/**
+ * Type-checks `files` like {@link tscStats} and returns the diagnostics of `file`, one string per
+ * error (its message chain joined by newlines), in source order.
+ */
+export function tscErrors(files: Readonly<Record<string, string>>, file: string): string[] {
+  let output: string;
+  try {
+    output = runTsc(files, []);
+  } catch (error) {
+    output = tscOutput(error);
+  }
+  const errors: string[] = [];
+  for (const line of output.split("\n")) {
+    if (line.includes(`${file}(`)) errors.push(line.slice(line.indexOf(": error ") + 2));
+    else if (line.startsWith(" ") && errors.length > 0)
+      errors[errors.length - 1] += `\n${line.trim()}`;
+  }
+  return errors;
+}
+
+/** The compiler output a failed `tsc` run left on stdout. */
+function tscOutput(error: unknown): string {
+  const stdout: unknown =
+    typeof error === "object" && error !== null ? Reflect.get(error, "stdout") : undefined;
+  return typeof stdout === "string" ? stdout : String(error);
 }

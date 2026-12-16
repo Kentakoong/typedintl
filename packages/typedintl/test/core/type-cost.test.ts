@@ -10,7 +10,7 @@ const message = (section: number, key: number): string =>
 const paramsOf = (key: number): string =>
   key % 5 === 0 ? `{ count: 2 }` : `{ firstName: "Ada", lastName: "Lovelace" }`;
 
-type Style = "simple" | "icu" | "messagesOf" | "descriptor";
+type Style = "simple" | "icu" | "messagesOf" | "descriptor" | "selector";
 
 /**
  * Instantiations one call adds on a 2,000-key flat catalog: the program with the call minus the same
@@ -34,6 +34,7 @@ function oneCall(style: Style): number {
     icu: `t("${key}", ${params})`,
     messagesOf: `m.${key}(${params})`,
     descriptor: `t(msg("${key}", ${params}))`,
+    selector: `t(($) => $.${key}, ${params})`,
   }[style];
   const without = tscStats({
     "catalog.ts": catalog.source,
@@ -55,9 +56,19 @@ describe("type-checking cost", () => {
     // The string-key overload's `P` constraint and params were evaluated with `TPath` still at its
     // constraint (every key), and the descriptor overload fell back to every key for a string
     // argument: one ICU call with params added ~660k instantiations on 2,000 keys. Then ~45k; ~28k
-    // since key unions are built from the leaves up (messagesOf ~12k, descriptor ~15k).
-    for (const style of ["simple", "icu", "messagesOf", "descriptor"] as const) {
-      expect(oneCall(style)).toBeLessThan(40_000);
+    // since key unions are built from the leaves up; ~27k with the string-key overload tried first.
+    // A selector-only program now also builds the key union (~26k, once per translator) as the
+    // string-key overload refuses the selector; after a string call, a selector call costs ~430
+    // more than before, and each later one ~60 more.
+    const budgets = {
+      simple: 29_500,
+      icu: 30_500,
+      messagesOf: 13_700,
+      descriptor: 16_000,
+      selector: 76_000,
+    } as const satisfies Record<Style, number>;
+    for (const style of ["simple", "icu", "messagesOf", "descriptor", "selector"] as const) {
+      expect(oneCall(style)).toBeLessThan(budgets[style]);
     }
   });
 
@@ -100,15 +111,14 @@ describe("type-checking cost", () => {
     });
     const instantiations = (many.instantiations - one.instantiations) / calls;
     const milliseconds = ((many.checkTime - one.checkTime) * 1000) / calls;
-    if (process.env["TYPEDINTL_SCALE_LOG"] !== undefined) {
-      process.stdout.write(
-        `[types] ${calls} root calls on 25,000 keys: ${instantiations.toFixed(0)} instantiations, ${milliseconds.toFixed(3)} ms per call\n`,
-      );
-    }
-    // ~290 instantiations (parsing each call's message included) and 0.4-1 ms per call on a
-    // loaded laptop (TypeScript 7.0). Before, the mistyped key alone added ~2,900 per call.
-    expect(instantiations).toBeLessThan(400);
-    expect(milliseconds).toBeLessThan(2);
+    // Check time is logged, not asserted: it moves with machine load. The instantiation count is
+    // deterministic and is the guard.
+    process.stdout.write(
+      `[types] ${calls} root calls on 25,000 keys: ${instantiations.toFixed(0)} instantiations, ${milliseconds.toFixed(3)} ms per call\n`,
+    );
+    // ~243 instantiations (parsing each call's message included; ~291 before the string-key
+    // overload was tried first). Before, the mistyped key alone added ~2,900 per call.
+    expect(instantiations).toBeLessThan(270);
   });
 
   it("scopes, t.has and t.match on 25,000 keys stay within budget", { timeout: 300_000 }, () => {
@@ -148,8 +158,8 @@ describe("type-checking cost", () => {
         `[types] one scope with 30 calls, t.has and t.match on 25,000 keys: ${used - declared} instantiations\n`,
       );
     }
-    // ~222k: key unions are built from the leaves up, levels of only strings add no list, map or
+    // ~218k: key unions are built from the leaves up, levels of only strings add no list, map or
     // scope paths, and alias bodies over the catalog are not re-instantiated per call. Was ~1.1M.
-    expect(used - declared).toBeLessThan(300_000);
+    expect(used - declared).toBeLessThan(240_000);
   });
 });

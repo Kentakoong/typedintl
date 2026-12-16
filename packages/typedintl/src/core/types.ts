@@ -846,13 +846,15 @@ type KeyUnionParams<TCatalog, TSyntaxId extends string, TPath extends string> = 
  * type instantiations on a large catalog, then "excessively deep"), so such a call takes any
  * params, or none.
  */
-type KeyParamsBound<TCatalog, TSyntaxId extends string, TPath extends string> = [
-  KeyPaths<TCatalog, TSyntaxId>,
-] extends [TPath]
-  ? OneMessage<TCatalog> extends true
-    ? KeyUnionParams<TCatalog, TSyntaxId, TPath>
-    : EveryKeyParams
-  : KeyUnionParams<TCatalog, TSyntaxId, TPath>;
+type KeyParamsBound<TCatalog, TSyntaxId extends string, TPath extends string> =
+  // Not `[KeyPaths<…>] extends [TPath]`: the check type is an alias, not a naked type parameter, so
+  // it does not distribute anyway, and the tuple wrap made every call relate two tuple types
+  // (about a third of a string-key call's check time on a 2,000-key namespace).
+  KeyPaths<TCatalog, TSyntaxId> extends TPath
+    ? OneMessage<TCatalog> extends true
+      ? KeyUnionParams<TCatalog, TSyntaxId, TPath>
+      : EveryKeyParams
+    : KeyUnionParams<TCatalog, TSyntaxId, TPath>;
 
 /**
  * Whether a catalog (or namespace) holds a single message, whose key is then every key. Walks the
@@ -877,10 +879,44 @@ export type KeyParams<
 
 /**
  * Typed translation function. `TRich` replaces the rich-text part list in the return type when a
- * provider wraps it (React providers use `ReactNode`). String-key overloads are declared last so a
- * mistyped key reports against the key union.
+ * provider wraps it (React providers use `ReactNode`). The string-key overload is declared first
+ * (most calls stop there) and last (a mistyped key reports against the key union).
  */
 export interface TranslationFn<TCatalog, TSyntaxId extends string = "simple", TRich = never> {
+  /**
+   * Translate a serializable `msg()` descriptor. `TKey` defaults to `never` so a call this overload
+   * cannot infer (a string key) does not compute the params of every message of the catalog.
+   */
+  <TKey extends LeafPaths<TCatalog> = never, P = undefined>(
+    descriptor: MessageDescriptor<TKey, P> & {
+      // `NoInfer`: `P` comes from the descriptor; inferring into this deferred type resolved its
+      // constraint, the params of every message (~120k instantiations for 2,000 keys).
+      readonly params?: NoInfer<DescriptorParams<KeyParams<TCatalog, TSyntaxId, TKey>, P>>;
+    },
+  ): RichResult<KeyParams<TCatalog, TSyntaxId, TKey>, P, TRich>;
+
+  /**
+   * Translate a dotted string key. Never throws; misses follow the `missing` option.
+   *
+   * Declared first as well as last: overload resolution stops at the first match, so a string key
+   * (nearly every call) no longer tries the selector overload, whose params default is
+   * instantiated per translator (~1,200 instantiations per namespace). TypeScript reports a call
+   * that matches no overload against the last one, so the copy at the end keeps a mistyped key
+   * reported against the key union. The descriptor overload comes first: it is cheap to refuse a
+   * string, and a descriptor resolves without trying the string overload.
+   */
+  <
+    TPath extends LeafPaths<TCatalog> | (keyof ExtraKeys<TCatalog, TSyntaxId> & string),
+    P extends KeyParamsBound<TCatalog, TSyntaxId, TPath> = KeyParamsBound<
+      TCatalog,
+      TSyntaxId,
+      TPath
+    >,
+  >(
+    key: TPath,
+    ...args: ExactParamsArgs<KeyParamsBound<TCatalog, TSyntaxId, TPath>, P>
+  ): RichResult<KeyParamsBound<TCatalog, TSyntaxId, TPath>, P, TRich>;
+
   /**
    * Translate the message chosen by a selector, e.g. `t(($) => $.home.title)`. Selectors must be
    * pure: the key is computed once per selector function and cached.
@@ -895,8 +931,9 @@ export interface TranslationFn<TCatalog, TSyntaxId extends string = "simple", TR
   ): RichResult<InferSyntaxParams<TSyntaxId, TVal>, P, TRich>;
 
   /**
-   * Translate a serializable `msg()` descriptor. `TKey` defaults to `never` so a call this overload
-   * cannot infer (a string key) does not compute the params of every message of the catalog.
+   * The descriptor overload again, so that it, not the selector one, is the last overload a
+   * string-key call without its params reaches before the string-key overload below: that call's
+   * error reads as it did before the copies at the top.
    */
   <TKey extends LeafPaths<TCatalog> = never, P = undefined>(
     descriptor: MessageDescriptor<TKey, P> & {
