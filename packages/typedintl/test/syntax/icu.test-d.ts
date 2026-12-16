@@ -74,6 +74,32 @@ describe("typedintl/syntax/icu types", () => {
     }>();
   });
 
+  it("types messages with only plain arguments as the full scan does", () => {
+    type Plain = { readonly first: string | number; readonly last: string | number };
+    // Plain `{name}` arguments only: read without the full scan.
+    expectTypeOf<ParseICUParams<"Hi {first} {last}">>().toEqualTypeOf<Plain>();
+    expectTypeOf<ParseICUParams<"{first}{last}, then {first} again">>().toEqualTypeOf<Plain>();
+    expectTypeOf<ParseICUParams<"{first}\n{last}">>().toEqualTypeOf<Plain>();
+    // Padding, a format, a tag, a quote or a nested argument: the full scan, same result.
+    expectTypeOf<ParseICUParams<"Hi { first } {last}">>().toEqualTypeOf<Plain>();
+    expectTypeOf<ParseICUParams<"It's {first} '{x}' {last}">>().toEqualTypeOf<Plain>();
+    expectTypeOf<ParseICUParams<"Hi <b>{first}</b> {last}">>().toEqualTypeOf<{
+      readonly first: string | number;
+      readonly last: string | number;
+      readonly b: (children: string) => unknown;
+    }>();
+    expectTypeOf<ParseICUParams<"{first} {last} {n, number}">>().toEqualTypeOf<{
+      readonly first: string | number;
+      readonly last: string | number;
+      readonly n: number;
+    }>();
+    expectTypeOf<ParseICUParams<"{n, plural, one {{first}} other {{last}}}">>().toEqualTypeOf<{
+      readonly n: number;
+      readonly first: string | number;
+      readonly last: string | number;
+    }>();
+  });
+
   it("enforces strict ICU parameter contracts in createIntl", () => {
     const intl = createIntl({
       defaultLocale: "en",

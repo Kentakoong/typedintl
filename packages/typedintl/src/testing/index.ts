@@ -282,6 +282,15 @@ export interface TranslationsHookMock<
   ): TranslationFn<LookupPath<TCatalog, TScope>, TSyntaxId, TRich>;
 }
 
+/**
+ * What every `useTranslations` hook looks like, checked cheaply: called, it returns a translator
+ * (something with `scope` and `has`). The hook's own type carries its catalog.
+ */
+export type TranslationsHookShape = (...args: never[]) => {
+  readonly scope: (namespace: never) => unknown;
+  readonly has: (key: never) => unknown;
+};
+
 /** Options for {@link createUseTranslationsMock}. */
 export interface TranslationsHookMockOptions<
   TCatalog,
@@ -309,16 +318,36 @@ function scoped(t: { readonly scope: (namespace: never) => unknown }, namespace:
  * {@link createTranslationMock} with that `namespace` does. Each namespace gets one mock for the
  * life of the hook, so `t` keeps its identity between renders as the real hook's does.
  *
+ * Where the place it goes names the hook (a `vi.mock` factory's `useTranslations`, an annotated
+ * variable), the mock takes that hook's own type: TS then neither infers a catalog from the hook's
+ * overloads nor compares two hook types, which costs thousands of instantiations a factory. A hook
+ * that is not a translations hook still fails, at the constraint.
+ *
  * @param options - Fixture `messages` (keyed by path relative to each call's namespace) and how
- *   values are written, or a real `intl` instance whose messages answer instead; a `namespace` here
- *   is ignored, since each call names its own.
+ *   values are written; a `namespace` here is ignored, since each call names its own. A real
+ *   `intl` instance takes the form below, typed by its catalog.
  * @returns The mocked hook.
  * @example
  * ```ts
  * vi.mock(import("@/i18n/adapter"), async (importOriginal) => ({
  *   ...(await importOriginal()),
- *   useTranslations: createUseTranslationsMock<Catalog, "icu", ReactNode>({ values: "echo" }),
+ *   useTranslations: createUseTranslationsMock({ values: "echo" }),
  * }));
+ * ```
+ */
+export function createUseTranslationsMock<
+  // oxlint-disable-next-line typescript/no-unnecessary-type-parameters -- Read from where the mock goes: the hook's own type, with nothing to infer through
+  THook extends TranslationsHookShape = TranslationsHookMock<unknown>,
+>(options?: TranslationMockOptions & { readonly intl?: undefined }): THook;
+/**
+ * The same stand-in, typed by the catalog, syntax and rich-result type you name. An `intl` option
+ * takes this form: its instance must be of the same catalog.
+ *
+ * @param options - Fixture `messages` and how values are written, or a real `intl` instance.
+ * @returns The mocked hook.
+ * @example
+ * ```ts
+ * const useTranslations = createUseTranslationsMock<Catalog, "icu", ReactNode>({ intl });
  * ```
  */
 export function createUseTranslationsMock<
@@ -326,8 +355,11 @@ export function createUseTranslationsMock<
   TSyntaxId extends string = "simple",
   TRich = never,
 >(
-  options: TranslationsHookMockOptions<TCatalog, TSyntaxId> = {},
-): TranslationsHookMock<TCatalog, TSyntaxId, TRich> {
+  options?: TranslationsHookMockOptions<TCatalog, TSyntaxId>,
+): TranslationsHookMock<TCatalog, TSyntaxId, TRich>;
+export function createUseTranslationsMock(
+  options: TranslationsHookMockOptions<unknown, string> = {},
+): unknown {
   const byNamespace = new Map<string, unknown>();
   const real = options.intl?.t;
   const hook = (scope?: unknown): unknown => {
@@ -341,8 +373,7 @@ export function createUseTranslationsMock<
     byNamespace.set(namespace, mock);
     return mock;
   };
-  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- One runtime hook answers every overload: each returns the translator of its namespace (a mock implementing every member of TranslationFn, or the real instance's scoped t)
-  return hook as unknown as TranslationsHookMock<TCatalog, TSyntaxId, TRich>;
+  return hook;
 }
 
 /**
