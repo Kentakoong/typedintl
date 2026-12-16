@@ -8,6 +8,10 @@ import { replaceBlock, replaceInline, syncReadmes } from "./readme-blocks.js";
 // table in the READMEs (between `<!-- sizes:start -->` and `<!-- sizes:end -->`, plus the inline
 // `<!-- size:core -->` figure) no longer matches the measurements. `pnpm check:sizes --write`
 // rewrites them. Sizes in the READMEs are gzip KB (1024 B) with one decimal.
+//
+// Budgets keep about 1% of headroom over the measured size (at least ~10 B): a budget a few bytes
+// over the measurement fails on any fix, and one far over it lets regressions through. Raise one
+// by what a change adds, noted in its comment.
 
 interface SizeBudget {
   name: string;
@@ -92,7 +96,8 @@ const BUDGETS: readonly SizeBudget[] = [
     name: "@typedintl/core/intl",
     entry: "packages/typedintl/dist/intl/index.js",
     // Includes `selectPlural` (~230 B): cached `Intl.PluralRules` with memoized counts.
-    maxGzipBytes: 2500,
+    // +~45 B: `cache.clear()` drops the identity tier too (the cache counts its clears).
+    maxGzipBytes: 2570,
   },
   {
     name: "@typedintl/core/server",
@@ -159,11 +164,27 @@ const BUDGETS: readonly SizeBudget[] = [
   },
   {
     // createTranslationMock (call, list, map, match, scope, has; values: "echo"),
-    // createTypedTranslationMock, resolveTranslationMockPath, translateByKey (tests only). Fixtures
-    // are formatted by the real simple syntax (~0.5 KB), so the mock renders as `t` does.
+    // createTypedTranslationMock, resolveTranslationMockPath, translateByKey and the hook mocks
+    // (tests only). Fixtures are formatted by the real simple syntax (~0.5 KB), so the mock renders
+    // as `t` does. Without `createTestIntl`, a real instance, measured below.
     name: "@typedintl/core/testing",
     entry: "packages/typedintl/dist/testing/index.js",
+    exports: [
+      "createTranslationMock",
+      "createTypedTranslationMock",
+      "resolveTranslationMockPath",
+      "translateByKey",
+      "createUseTranslationsMock",
+      "createUseLocaleMock",
+    ],
     maxGzipBytes: 1850,
+  },
+  {
+    // `createIntl` and the miss recorder (tests only).
+    name: "typedintl/testing (createTestIntl)",
+    entry: "packages/typedintl/dist/testing/index.js",
+    exports: ["createTestIntl"],
+    maxGzipBytes: 3835,
   },
   {
     name: "@typedintl/core/syntax/i18next",
@@ -201,6 +222,7 @@ const BUDGETS: readonly SizeBudget[] = [
     // defers; the source reads stored catalogs to find the ones a page needs).
     // +~40 B: the React 18 error names unloaded split namespaces too (a namespace string threw a
     // promise-only message).
+    // +~15 B: `has()` never calls `onMissing`.
     maxGzipBytes: 6780,
     forbidInputs: ["dist/testing/"],
   },
@@ -269,8 +291,8 @@ const BUDGETS: readonly SizeBudget[] = [
     maxGzipBytes: 10100,
   },
   {
-    name: "@typedintl/core/next",
-    entry: "packages/typedintl/dist/next/index.js",
+    name: "@typedintl/core/providers/next/proxy",
+    entry: "packages/typedintl/dist/providers/next/proxy.js",
     maxGzipBytes: 3410,
     allowImports: ["node:*"],
   },
@@ -317,7 +339,7 @@ const BUDGETS: readonly SizeBudget[] = [
   {
     name: "typedintl/forms (core helpers)",
     entry: "packages/typedintl/dist/forms/index.js",
-    exports: ["formatError", "applyApiErrors"],
+    exports: ["formatError", "applyTanStackApiErrors"],
     // Includes the non-issue object guard in formatError (~20 B).
     maxGzipBytes: 2120,
   },
@@ -344,6 +366,7 @@ const BUDGETS: readonly SizeBudget[] = [
     // defers; the source reads stored catalogs to find the ones a page needs).
     // +~40 B: the React 18 error names unloaded split namespaces too (a namespace string threw a
     // promise-only message).
+    // +~10 B: `has()` never calls `onMissing`.
     maxGzipBytes: 4660,
   },
   {
@@ -438,7 +461,7 @@ const README_ROWS: readonly ReadmeRow[] = [
   {
     path: "@typedintl/core",
     what: (size) =>
-      `\`defineI18n\` (${size("typedintl (defineI18n)")} with \`glob\`), \`createIntl\` (${size("typedintl (createIntl)")} alone), \`messagesOf\`, \`createTestIntl\`, \`msg\`, \`composeCatalogs\`, \`simpleSyntax\`, types`,
+      `\`defineI18n\` (${size("typedintl (defineI18n)")} with \`glob\`), \`createIntl\` (${size("typedintl (createIntl)")} alone), \`messagesOf\`, \`msg\`, \`composeCatalogs\`, \`simpleSyntax\`, types`,
     gzip: (size) => size("typedintl (full barrel)"),
   },
   {
@@ -494,7 +517,7 @@ const README_ROWS: readonly ReadmeRow[] = [
   },
   {
     path: "@typedintl/core/syntax/i18next",
-    what: () => "`i18nextSyntax`",
+    what: () => "`i18nextSyntax`, `createI18nextSyntax`",
     gzip: (size) => size("@typedintl/core/syntax/i18next"),
   },
   {
@@ -522,10 +545,10 @@ const README_ROWS: readonly ReadmeRow[] = [
     gzip: (size) => `${size("@typedintl/core/split")} with \`defineI18n\``,
   },
   {
-    path: "@typedintl/core/next",
+    path: "@typedintl/core/providers/next/proxy",
     what: () =>
       "`createProxy`: locale detection and redirects for a Next.js `proxy.ts` (or `middleware.ts`)",
-    gzip: (size) => size("@typedintl/core/next"),
+    gzip: (size) => size("@typedintl/core/providers/next/proxy"),
   },
   {
     path: "@typedintl/core/errors",
@@ -542,8 +565,8 @@ const README_ROWS: readonly ReadmeRow[] = [
   },
   {
     path: "@typedintl/core/testing",
-    what: () =>
-      "`createTranslationMock` / `createTypedTranslationMock` for component tests: echoes keys or fixture messages, renders tags, answers every translator member",
+    what: (size) =>
+      `\`createTranslationMock\` / \`createTypedTranslationMock\` for component tests: echoes keys or fixture messages, renders tags, answers every translator member; \`createTestIntl\` (${size("typedintl/testing (createTestIntl)")}), an instance that records misses`,
     gzip: (size) => size("@typedintl/core/testing"),
   },
   {

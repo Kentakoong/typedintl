@@ -1,10 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
-import { createIntl, createTestIntl } from "../../src/core/index.js";
+import { createIntl } from "../../src/core/index.js";
 import { i18nextSyntax } from "../../src/syntax/i18next/index.js";
+import { createTestIntl } from "../../src/testing/index.js";
 
 describe("@typedintl/core/syntax/i18next", () => {
   it("interpolates {{var}} placeholders including whitespace, zero, empty string, and repeats", () => {
-    const syntax = i18nextSyntax();
+    const syntax = i18nextSyntax;
     expect(syntax.id).toBe("i18next");
     expect(syntax.format("Hello {{name}}!", { name: "Ada" }, "en")).toBe("Hello Ada!");
     expect(syntax.format("Hello {{ name }} #{{ count }}", { name: "Grace", count: 0 }, "en")).toBe(
@@ -32,7 +33,7 @@ describe("@typedintl/core/syntax/i18next", () => {
     const intl = createTestIntl({
       defaultLocale: "en",
       locales: { en },
-      syntax: i18nextSyntax(),
+      syntax: i18nextSyntax,
     });
 
     const tDyn = intl.t as (key: string, params?: Record<string, unknown>) => string;
@@ -86,7 +87,7 @@ describe("@typedintl/core/syntax/i18next", () => {
     const intl = createIntl({
       defaultLocale: "en",
       locales,
-      syntax: i18nextSyntax(),
+      syntax: i18nextSyntax,
     });
     const tDyn = intl.t as (key: string, params?: Record<string, unknown>) => string;
 
@@ -120,7 +121,7 @@ describe("@typedintl/core/syntax/i18next", () => {
 
   it("caches Intl.PluralRules instances per locale and falls back to _other", () => {
     const spy = vi.spyOn(Intl, "PluralRules");
-    const syntax = i18nextSyntax();
+    const syntax = i18nextSyntax;
     const target = "k_other";
     const has = (k: string) => k === target;
 
@@ -128,7 +129,7 @@ describe("@typedintl/core/syntax/i18next", () => {
     // test in this file has touched.
     expect(syntax.resolveKey?.("k", "uk", { count: 2 }, has)).toBe("k_other");
     expect(syntax.resolveKey?.("k", "uk", { count: 5 }, has)).toBe("k_other");
-    expect(i18nextSyntax().resolveKey?.("k", "uk", { count: 3 }, has)).toBe("k_other");
+    expect(i18nextSyntax.resolveKey?.("k", "uk", { count: 3 }, has)).toBe("k_other");
     expect(syntax.resolveKey?.("k", "sv", { count: 1 }, has)).toBe("k_other");
     expect(spy).toHaveBeenCalledTimes(2);
     spy.mockRestore();
@@ -142,7 +143,7 @@ describe("@typedintl/core/syntax/i18next", () => {
         th: {},
         en: { items_one: "1 item", items_other: "{{count}} items" },
       },
-      syntax: i18nextSyntax(),
+      syntax: i18nextSyntax,
     });
     const tDyn = intl.t as (key: string, params?: Record<string, unknown>) => string;
     expect(tDyn("items", { count: 2 })).toBe("2 items");
@@ -156,7 +157,7 @@ describe("@typedintl/core/syntax/i18next", () => {
         en: { item_one: "{{count}} item", item_other: "{{count}} items", plain: "Plain" },
         th: { item_other: "{{count}} ชิ้น" },
       },
-      syntax: i18nextSyntax(),
+      syntax: i18nextSyntax,
     });
     expect(intl.has("item")).toBe(true);
     expect(intl.has("item", "th")).toBe(true);
@@ -166,7 +167,7 @@ describe("@typedintl/core/syntax/i18next", () => {
   });
 
   it("names a formatted placeholder by the text before its comma and formats it", () => {
-    const syntax = i18nextSyntax();
+    const syntax = i18nextSyntax;
     const date = new Date(Date.UTC(2026, 0, 2, 3, 4));
     expect(syntax.format("{{count, number}} pts", { count: 1234.5 }, "en")).toBe("1,234.5 pts");
     expect(syntax.format("{{ n , number(minimumFractionDigits: 2) }}", { n: 3 }, "de")).toBe(
@@ -192,7 +193,7 @@ describe("@typedintl/core/syntax/i18next", () => {
     const intl = createTestIntl({
       defaultLocale: "en",
       locales: { en: { price: "{{p, currency(NOPE!)}}" } },
-      syntax: i18nextSyntax(),
+      syntax: i18nextSyntax,
     });
     expect(intl.t("price", { p: 1 })).toBe("price");
     expect(intl.missing[0]?.reason).toBe("format-error");
@@ -210,7 +211,7 @@ describe("@typedintl/core/syntax/i18next", () => {
         },
         th: { place_ordinal_other: "ที่ {{count}}" },
       },
-      syntax: i18nextSyntax(),
+      syntax: i18nextSyntax,
     });
     expect([1, 2, 3, 4, 11, 22].map((count) => intl.t("place", { count, ordinal: true }))).toEqual([
       "1st",
@@ -231,13 +232,13 @@ describe("@typedintl/core/syntax/i18next", () => {
     const utc = createIntl({
       defaultLocale: "en",
       locales: { en },
-      syntax: i18nextSyntax(),
+      syntax: i18nextSyntax,
       timeZone: "UTC",
     });
     const tokyo = createIntl({
       defaultLocale: "en",
       locales: { en },
-      syntax: i18nextSyntax(),
+      syntax: i18nextSyntax,
       timeZone: "Asia/Tokyo",
     });
     expect(utc.t("at", { d })).toBe("3:04 AM");

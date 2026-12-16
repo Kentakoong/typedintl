@@ -35,7 +35,7 @@ describe("createIntl / defineI18n from the ICU entries", () => {
     defineI18n({
       config: { locales: ["en"], syntax: "i18next" },
       messages: { hi: "Hi {{name}}" },
-      syntax: i18nextSyntax(),
+      syntax: i18nextSyntax,
     });
     // @ts-expect-error -- only an adapter: "simple" would bundle the simple syntax
     defineI18n({ messages: en, syntax: "simple" });

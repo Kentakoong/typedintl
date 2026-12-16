@@ -41,7 +41,7 @@ const i18n = {
   item_one: "{{count}} item",
   item_other: "{{count}} items",
 } as const;
-const next = createIntl({ defaultLocale: "en", locales: { en: i18n }, syntax: i18nextSyntax() });
+const next = createIntl({ defaultLocale: "en", locales: { en: i18n }, syntax: i18nextSyntax });
 next.t("greeting", { name: "Ada" });
 next.t("item", { count: 2 });
 // @ts-expect-error missing i18next placeholder

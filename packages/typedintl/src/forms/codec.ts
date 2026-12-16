@@ -119,13 +119,6 @@ export function tiError(...args: readonly unknown[]): TypedIntlError {
   return isObj(params) ? { code: String(code), params } : { code: String(code) };
 }
 
-/**
- * Alias of {@link tiError}, named after the {@link TypedIntlError} it returns.
- *
- * @see tiError
- */
-export const typedIntlError: typeof tiError = tiError;
-
 /** Deepest nesting `toJsonSafe` copies; deeper values (and cycles) become `null`. */
 const MAX_JSON_DEPTH = 64;
 

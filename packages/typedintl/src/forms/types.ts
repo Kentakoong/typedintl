@@ -296,7 +296,7 @@ export interface ServerValidateOptions {
   readonly fieldMap?: FieldMap | undefined;
 }
 
-/** Options for {@link applyApiErrors}. */
+/** Options for {@link applyTanStackApiErrors}. */
 export interface ApplyApiErrorsOptions extends ServerValidateOptions {
   /**
    * TanStack Form validation channel to write errors to.
@@ -339,7 +339,7 @@ export interface TypedResolverOptions extends IssueMapOptions {
   readonly t?: FormTranslator | undefined;
 }
 
-/** Options for {@link applyRHFError} and {@link applyApiErrorsRHF}. */
+/** Options for {@link applyRHFError} and {@link applyRHFApiErrors}. */
 export interface ApplyRHFErrorsOptions extends TypedResolverOptions {
   /** Renames server field paths to form field names. */
   readonly fieldMap?: FieldMap | undefined;

@@ -1,4 +1,4 @@
-import { createProxy } from "@typedintl/core/next";
+import { createProxy } from "@typedintl/core/providers/next/proxy";
 import { i18n, routes } from "./i18n";
 
 // Next.js 16 calls this file `proxy.ts` (`middleware.ts` before). It rewrites `/de/kasse` to the

@@ -46,6 +46,11 @@ export interface BoundedCache<TValue> {
   clear(): void;
   /** Current number of entries. */
   readonly size: number;
+  /**
+   * How many times `clear()` has run. Layers built over the cache (the formatter getters' identity
+   * tier) compare it to drop what they derived from its entries. A cache without it keeps them.
+   */
+  readonly clears?: number;
 }
 
 /** Cache that stores nothing; used when `maxSize` is 0 or negative to disable caching. */
@@ -61,6 +66,7 @@ function createNoopCache<TValue>(): BoundedCache<TValue> {
     has: () => false,
     clear: () => {},
     size: 0,
+    clears: 0,
   };
 }
 
@@ -88,6 +94,7 @@ export function createBoundedCache<TValue = unknown>(
   const map = new Map<string, TValue>();
   // Re-inserting the most recent key again is wasted work (and slow in V8), so skip it.
   let newest: string | undefined;
+  let clears = 0;
   const set = (key: string, value: TValue): TValue => {
     map.delete(key);
     map.set(key, value);
@@ -120,9 +127,13 @@ export function createBoundedCache<TValue = unknown>(
     clear: () => {
       map.clear();
       newest = undefined;
+      clears++;
     },
     get size() {
       return map.size;
+    },
+    get clears() {
+      return clears;
     },
   };
 }

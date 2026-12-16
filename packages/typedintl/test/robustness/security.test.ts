@@ -95,7 +95,7 @@ describe("security hardening regressions", () => {
     expect(icuSyntax.format("{toString} <constructor>hi</constructor>", {}, "en")).toBe(
       "{toString} hi",
     );
-    expect(i18nextSyntax().format("{{toString}}", {}, "en")).toBe("{{toString}}");
+    expect(i18nextSyntax.format("{{toString}}", {}, "en")).toBe("{{toString}}");
     expect(valueOfSpy).not.toHaveBeenCalled();
     valueOfSpy.mockRestore();
 

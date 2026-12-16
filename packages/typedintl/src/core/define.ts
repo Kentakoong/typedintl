@@ -63,7 +63,7 @@ function resolveSyntax(
       `[typedintl] config.syntax is "${configured}" but defineI18n uses the "${adapter.id}" syntax: ${
         configured === "simple"
           ? `set config.syntax to "${adapter.id}", or use defineI18n from "@typedintl/core" without a syntax option`
-          : 'pass syntax: icuSyntax ("@typedintl/core/syntax/icu"), createICURuntimeSyntax(...) ("@typedintl/core/syntax/icu/runtime") or i18nextSyntax() ("@typedintl/core/syntax/i18next")'
+          : 'pass syntax: icuSyntax ("@typedintl/core/syntax/icu"), createICURuntimeSyntax(...) ("@typedintl/core/syntax/icu/runtime") or i18nextSyntax ("@typedintl/core/syntax/i18next")'
       }`,
     );
   }

@@ -2,6 +2,8 @@ declare const LOCALIZED_BRAND: unique symbol;
 declare const VARIABLE_LIST_BRAND: unique symbol;
 declare const SELECTOR_PATH: unique symbol;
 declare const SELECTOR_VAL: unique symbol;
+declare const TRANSLATOR_SYNTAX: unique symbol;
+declare const TRANSLATOR_RICH: unique symbol;
 
 /** A translated string; branded so untranslated strings are distinguishable at the type level. */
 export type LocalizedString = string & { readonly [LOCALIZED_BRAND]: true };
@@ -905,6 +907,18 @@ export interface TranslationFn<
   TRich = never,
 > {
   /**
+   * Type-only, never set: makes the syntax part of assignability. Covariant, so a translator of one
+   * syntax is not one of another (an ICU translator is not a simple one: its messages take other
+   * params), and any translator is one of the syntax `string` (erased instances).
+   */
+  readonly [TRANSLATOR_SYNTAX]?: TSyntaxId;
+  /**
+   * Type-only, never set: makes the rich-text result type part of assignability, both ways, since
+   * it is both what tag renderers return and what `t()` returns: a React translator (`ReactNode`)
+   * is not a plain one (`never`), nor the reverse.
+   */
+  readonly [TRANSLATOR_RICH]?: (rich: TRich) => TRich;
+  /**
    * Translate a serializable `msg()` descriptor. `TKey` defaults to `never` so a call this overload
    * cannot infer (a string key) does not compute the params of every message of the catalog.
    */
@@ -952,17 +966,17 @@ export interface TranslationFn<
   ): RichResult<InferSyntaxParams<TSyntaxId, TVal>, P, TRich>;
 
   /**
-   * The descriptor overload again, so that it, not the selector one, is the last overload a
-   * string-key call without its params reaches before the string-key overload below: that call's
-   * error reads as it did before the copies at the top.
+   * Never matches: a string key called without the params its message needs ends here, as the
+   * last overload that takes one argument (the string-key overload below then takes two), so its
+   * error names the params, e.g. `'"home.greeting" & { readonly "typedintl: this message needs
+   * params": { readonly name: string | number; }; }'`. Only failing calls reach it.
    */
-  <TKey extends LeafPaths<TCatalog> = never, P = undefined>(
-    descriptor: MessageDescriptor<TKey, P> & {
-      // `NoInfer`: `P` comes from the descriptor; inferring into this deferred type resolved its
-      // constraint, the params of every message (~120k instantiations for 2,000 keys).
-      readonly params?: NoInfer<DescriptorParams<KeyParams<TCatalog, TSyntaxId, TKey>, P>>;
+  <TPath extends LeafPaths<TCatalog> | (keyof ExtraKeys<TCatalog, TSyntaxId> & string)>(
+    // Inline, not an alias: the error then shows the property name, which reads as the message.
+    key: TPath & {
+      readonly "typedintl: this message needs params": KeyParamsBound<TCatalog, TSyntaxId, TPath>;
     },
-  ): RichResult<KeyParams<TCatalog, TSyntaxId, TKey>, P, TRich>;
+  ): never;
 
   /** Translate a dotted string key. Never throws; misses follow the `missing` option. */
   <
@@ -1207,6 +1221,27 @@ export interface IntlInstance<
    */
   readonly subscribe: (listener: (locale: TLocale) => void) => () => void;
 }
+
+/**
+ * An intl instance over catalog `TCatalog`, with the registered locale union and syntax by default:
+ * the parameter type of code that takes any instance holding a catalog, such as a shared package's
+ * helpers over the catalog it mounts. An instance over a wider catalog (the app's, holding the
+ * package's at the same paths) is assignable to it; one with a different syntax is not.
+ *
+ * @example
+ * ```ts
+ * import type { IntlOf } from "@typedintl/core";
+ * import type { billing } from "./catalog.js";
+ *
+ * export const invoiceTitle = (intl: IntlOf<{ billing: typeof billing }>, id: string) =>
+ *   intl.t("billing.invoice", { id });
+ * ```
+ */
+export type IntlOf<
+  TCatalog,
+  TLocale extends string = RegisteredLocale,
+  TSyntaxId extends string = RegisteredSyntax,
+> = IntlInstance<TCatalog, TLocale, TSyntaxId>;
 
 /**
  * Opt-in registry that types the unbound React hooks (`useTranslations`, `T`, `useLocale`,

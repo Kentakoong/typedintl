@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import { createErrorClient, createProblems } from "../../src/errors/index.js";
 import {
-  applyApiErrorsRHF,
+  applyRHFApiErrors,
   applyTanStackApiErrors,
   createZodV4ErrorMap,
   formatConformErrors,
@@ -73,7 +73,7 @@ describe("errorClient.toFormErrors", () => {
   it("React Hook Form: re-translates on locale switch with errors.t", async () => {
     const { intl, errors, problem } = setup();
     const calls: SetErrorCall[] = [];
-    applyApiErrorsRHF((name: string, error) => {
+    applyRHFApiErrors((name: string, error) => {
       calls.push([name, error]);
     }, errors.toFormErrors(problem));
     const byName = Object.fromEntries(calls);
@@ -122,7 +122,7 @@ describe("errorClient.toFormErrors", () => {
   it("plain intl.t still finds <namespace>.<code>.message for number and string params", () => {
     const { intl, errors, problem } = setup();
     const calls: SetErrorCall[] = [];
-    applyApiErrorsRHF((name: string, error) => {
+    applyRHFApiErrors((name: string, error) => {
       calls.push([name, error]);
     }, errors.toFormErrors(problem));
     const byName = Object.fromEntries(calls);

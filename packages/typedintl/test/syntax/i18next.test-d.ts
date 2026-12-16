@@ -49,7 +49,7 @@ describe("typedintl/syntax/i18next types", () => {
     const intl = createIntl({
       defaultLocale: "en",
       locales: { en },
-      syntax: i18nextSyntax(),
+      syntax: i18nextSyntax,
     });
 
     expectTypeOf(intl.t("plain")).toEqualTypeOf<LocalizedString>();
@@ -103,7 +103,7 @@ describe("typedintl/syntax/i18next types", () => {
     const intl = createIntl({
       defaultLocale: "en",
       locales: { en: plurals },
-      syntax: i18nextSyntax(),
+      syntax: i18nextSyntax,
     });
 
     expectTypeOf(intl.t("item", { count: 5 })).toEqualTypeOf<LocalizedString>();
@@ -154,7 +154,7 @@ describe("typedintl/syntax/i18next types", () => {
           rank_ordinal_other: "{{count}}th rank",
         },
       },
-      syntax: i18nextSyntax(),
+      syntax: i18nextSyntax,
     });
     expectTypeOf(intl.t("place", { count: 1, ordinal: true })).toEqualTypeOf<LocalizedString>();
     expectTypeOf(intl.t("rank", { count: 1 })).toEqualTypeOf<LocalizedString>();
@@ -164,7 +164,7 @@ describe("typedintl/syntax/i18next types", () => {
   });
 
   it("t.has knows plural base keys", () => {
-    const intl = createIntl({ defaultLocale: "en", locales: { en }, syntax: i18nextSyntax() });
+    const intl = createIntl({ defaultLocale: "en", locales: { en }, syntax: i18nextSyntax });
     const base = "nested.item" as const;
     if (intl.t.has(base)) expectTypeOf(base).toEqualTypeOf<"nested.item">();
     const key: string = String(Date.now());

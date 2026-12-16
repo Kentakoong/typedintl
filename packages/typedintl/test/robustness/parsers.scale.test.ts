@@ -47,7 +47,7 @@ describe("parsers stay linear on adversarial input", () => {
   });
 
   it("i18nextSyntax", { timeout: TIMEOUT }, () => {
-    const syntax = i18nextSyntax();
+    const syntax = i18nextSyntax;
     const threshold = midpoint(4, 16);
     const growth = growthBelow(
       (size) => {

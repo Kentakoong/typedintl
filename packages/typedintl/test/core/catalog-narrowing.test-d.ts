@@ -2,6 +2,7 @@ import { describe, expectTypeOf, it } from "vitest";
 import {
   createIntl,
   type IntlInstance,
+  type IntlOf,
   type LocalizedString,
   type TranslationFn,
 } from "../../src/core/index.js";
@@ -114,5 +115,78 @@ describe("a narrower or different catalog's instance", () => {
     expectTypeOf(clashing.t).not.toExtend<TranslationFn<Shared, "icu">>();
     // @ts-expect-error -- `late` takes `who` here, `days` in the shared catalog
     narrow(clashing);
+  });
+});
+
+describe("the syntax and rich-result type of a translator", () => {
+  const simple = createIntl({ defaultLocale: "en", locales: { en: shared } });
+  const icu = createIntl({ defaultLocale: "en", locales: { en: shared }, syntax: icuSyntax });
+  type ReactT = ReactTranslationFn<Shared, "icu">;
+  type Secret = { readonly secret: 1 };
+
+  it("refuses a translator of another syntax", () => {
+    // `TranslationFn<Shared>` is the simple syntax's (the default).
+    expectTypeOf(icu.t).not.toExtend<TranslationFn<Shared>>();
+    expectTypeOf(simple.t).not.toExtend<TranslationFn<Shared, "icu">>();
+    expectTypeOf(icu.t).not.toExtend<TranslationFn<Shared, "bogus">>();
+    // @ts-expect-error -- an ICU translator is not a simple one
+    const s1: TranslationFn<Shared> = icu.t;
+    // @ts-expect-error -- nor one of a syntax no adapter has
+    const s2: TranslationFn<Shared, "bogus"> = icu.t;
+    expectTypeOf([s1, s2]).toBeArray();
+  });
+
+  it("refuses a translator of another rich-result type, both ways", () => {
+    expectTypeOf<ReactT>().not.toExtend<TranslationFn<Shared, "icu">>();
+    expectTypeOf(icu.t).not.toExtend<ReactT>();
+    expectTypeOf(icu.t).not.toExtend<TranslationFn<Shared, "icu", Secret>>();
+    const plain = (reactT: ReactT): TranslationFn<Shared, "icu"> =>
+      // @ts-expect-error -- a React translator returns ReactNode, not a plain result
+      reactT;
+    // @ts-expect-error -- a plain translator does not render { secret: 1 }
+    const r2: TranslationFn<Shared, "icu", Secret> = icu.t;
+    expectTypeOf([plain, r2]).toBeArray();
+  });
+
+  it("still assigns a translator of the same syntax and rich type, and any syntax to `string`", () => {
+    expectTypeOf(icu.t).toExtend<TranslationFn<Shared, "icu">>();
+    expectTypeOf(simple.t).toExtend<TranslationFn<Shared>>();
+    expectTypeOf(app.t).toExtend<TranslationFn<Shared, "icu">>();
+    expectTypeOf<ReactTranslationFn<typeof appCatalog, "icu">>().toExtend<ReactT>();
+    expectTypeOf(icu.t).toExtend<TranslationFn<Shared, string>>();
+  });
+});
+
+describe("IntlOf", () => {
+  it("is an instance over the catalog, with the registered locale and syntax by default", () => {
+    expectTypeOf<IntlOf<Shared>>().toEqualTypeOf<IntlInstance<Shared, string>>();
+    expectTypeOf<IntlOf<Shared, Locale, "icu">>().toEqualTypeOf<CatalogIntl<Shared>>();
+    expectTypeOf(app).toExtend<IntlOf<Shared, Locale, "icu">>();
+    expectTypeOf(app).toExtend<IntlOf<Shared, string, "icu">>();
+    expectTypeOf(app).not.toExtend<IntlOf<Shared>>();
+    expectTypeOf(clashing).not.toExtend<IntlOf<Shared, Locale, "icu">>();
+  });
+});
+
+/*
+ * Known gaps of the `out` annotation on `TranslationFn`'s catalog, which TypeScript cannot check
+ * (TS2636): pinned so a change to them is seen. A catalog typed with a wider message type than the
+ * real one (`string` for "x {p}") takes a translator whose message needs params, and its `t("a")`
+ * then needs none; so does a catalog with an optional key.
+ */
+describe("known gaps of catalog covariance", () => {
+  const real = createIntl({
+    defaultLocale: "en",
+    locales: { en: { a: "x {p}", b: "y {q}" } as const },
+  });
+
+  it("accepts a catalog with a wider message type, whose key then needs no params", () => {
+    const loose: TranslationFn<{ readonly a: string }> = real.t;
+    expectTypeOf(loose("a")).toBeString();
+  });
+
+  it("accepts a catalog with an optional key", () => {
+    const optional: TranslationFn<{ readonly a: "x {p}"; readonly b?: "y {q}" }> = real.t;
+    expectTypeOf(optional).toBeFunction();
   });
 });
