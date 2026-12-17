@@ -62,7 +62,8 @@ jobs:
     # Heavy scaling, memory, soak and multi-worker tests (`*.scale.test.ts`, vitest.scale.config.ts):
     # CPU-time growth ratios and heap bounds rather than wall-clock thresholds, so a loaded runner
     # does not make them flaky. The worker pool tests run the built CLI, hence `pnpm build` first.
-    runs-on: *linux
+    # The peak-RSS tests spawn Node next to the vitest process: the large CodeBuild machine (15 GB).
+    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || fromJSON(format('["codebuild-typedintl-runner-{0}-{1}","instance-size:large"]', github.run_id, github.run_attempt)) }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
