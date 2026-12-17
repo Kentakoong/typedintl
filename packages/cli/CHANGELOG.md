@@ -1,5 +1,24 @@
 # @typedintl/cli
 
+## 0.2.1
+
+### Patch Changes
+
+- 33ae34c: Both packages ship their `CHANGELOG.md`, so the release notes of an installed version are in `node_modules`.
+- 33ae34c: The config takes `overrides`, rule severities for the findings in some files: `overrides: [{ files: ["src/admin/**"], rules: { "hardcoded-text": "off" } }]`. `files` are globs relative to the root, matched against the source or catalog file a finding is in; the last entry that matches and names a rule wins over `rules` and `strict`. An unknown key or rule ID in an entry is an error, as in `rules`. `defineConfig` (`@typedintl/core/config`) types it.
+- 33ae34c: The Vite and Next.js plugins take `precompile: "client"`: only the browser build is precompiled. Server builds (Vite environments whose `consumer` is `"server"`, such as SSR or a Cloudflare Worker; Next.js's server compilations, read from webpack's `isServer` and Turbopack's `browser` rule condition) keep `@typedintl/core/syntax/icu` with its parser and register no IR, so they do not carry the precompiled messages of every locale. Their catalogs are still checked (an invalid ICU message or an unsafe key fails the build) and marked trusted. Use it when a server bundle has a size cap, as edge runtimes and Workers do: `typedintl({ precompile: "client" })`. Turbopack with Next 15 has no rule conditions and precompiles every compilation.
+- 33ae34c: `translator-escape` no longer reports a translator passed to a helper imported from `@typedintl/core/forms` (`createFormErrorFormatter(t, options)`, a translator list `createFormErrorFormatter([t, tShared])`, `formatError(issue, t)`, `createZodV4ErrorMap({ t })`): those helpers translate the codes of `formErrors<…>()` encoders, which `check` reads where they are raised. A helper of another module, or a local name that shadows the import, is still reported.
+- Updated dependencies [33ae34c]
+- Updated dependencies [33ae34c]
+- Updated dependencies [33ae34c]
+- Updated dependencies [33ae34c]
+- Updated dependencies [33ae34c]
+- Updated dependencies [33ae34c]
+- Updated dependencies [33ae34c]
+- Updated dependencies [33ae34c]
+- Updated dependencies [33ae34c]
+  - @typedintl/core@0.2.1
+
 ## 0.2.0
 
 ### Minor Changes
