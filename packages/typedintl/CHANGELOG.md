@@ -1,5 +1,30 @@
 # @typedintl/core
 
+## 0.2.1
+
+### Patch Changes
+
+- 33ae34c: Both packages ship their `CHANGELOG.md`, so the release notes of an installed version are in `node_modules`.
+- 33ae34c: The config takes `overrides`, rule severities for the findings in some files: `overrides: [{ files: ["src/admin/**"], rules: { "hardcoded-text": "off" } }]`. `files` are globs relative to the root, matched against the source or catalog file a finding is in; the last entry that matches and names a rule wins over `rules` and `strict`. An unknown key or rule ID in an entry is an error, as in `rules`. `defineConfig` (`@typedintl/core/config`) types it.
+- 33ae34c: `formatError`, `createFormErrorFormatter` and `formatConformErrors` take a list of translators, tried in order: the first that has an error's code translates it, and an error none has goes to `onUntranslated` / `untranslated`. Each error is mapped once. A form whose schema raises codes of its page's namespace and of a shared one writes `createFormErrorFormatter([t, tShared], options)` instead of asking each translator whether it holds the code (`t.has(code) ? page(issue) : shared(issue)`). New type: `FormTranslators`.
+- 33ae34c: `IssueMapOptions` takes `onUntranslated({ error, code, text })`, which `formatError`, `createFormErrorFormatter` and the form helpers built on them call for an error they cannot translate: a code or encoded key the translator lacks, a plain string, or a library issue with no translation. A string it returns is shown; `undefined` leaves the error to `untranslated`. It is where to report untranslated errors, or to show a generic message. New type: `UntranslatedFormError`.
+- 33ae34c: An ICU message rendered without an argument it uses (`undefined` or `null`, which only a call that bypasses the param types can pass) is reported through `onMissing` as `reason: "missing-params"` with the argument's name in the event's new `param` field. It still renders `{name}` in its place. Syntax adapters get the reporter as `FormatContext.reportMissingParam`, which `createIntl` sets when it has `onMissing`.
+- 33ae34c: `setLocale`, `preloadLocale` and `loadNamespace` of an intl instance, and `preload` and `isLocale` of the namespace helpers' `NamespacePreloader` (and the instance methods the TanStack Start middleware read), are declared with `this: void`, as `forLocale` and `preload` of `defineI18n` already were: destructuring them (`const { loadNamespace } = intl`) passes `@typescript-eslint/unbound-method`. Their implementations never read `this`.
+- 33ae34c: `setupNamespaceHydration` takes `onLoadError(error, { locale, namespaces })`: a namespace that fails to load in the browser is reported and the page hydrates with what loaded, instead of one failed load stopping TanStack Start's hydration. A namespace that failed loads again when a component renders it. By default the error goes to the browser's `reportError` (which monitoring tools catch), else `console.error`, wrapped in an error that names the locale and namespaces. `hydrateNamespaces(i18n, state, { onLoadError })` takes the same option.
+
+  Breaking: a failed namespace load no longer rejects the router's `hydrate`. Migration: to stop hydrating as before, pass `onLoadError: (error) => { throw error; }`.
+
+- 33ae34c: `splitNamespaces` options:
+
+  - `onRenderLoad(locale, namespace)` is called once per namespace that `useTranslations(namespace)` has to load during render, because no route preloaded it, on the server and in the browser. It replaces the development warning. Throw from it to fail that render, so development and tests catch a route that does not preload what it renders.
+  - `localeSwitch` decides what `setLocale` loads in the new locale before it switches. The default `"mounted"` loads the namespaces that mounted `useTranslations` calls read. While an unscoped `useTranslations()` is mounted, or when no React binding reports what is mounted, it loads every loaded namespace. `"loaded"` loads every namespace loaded in the current locale. 0.2.0 always did that, which in a large app is hundreds of chunks after a long session.
+
+  **Breaking:** by default a locale switch no longer loads namespaces that are loaded but not read by a mounted `useTranslations`. A page the switch navigates to preloads its own with its route, and a component that reads one through `intl.t` reports `not-loaded` and loads it.
+
+  **Migration:** apps that read namespaces through `intl.t` without mounting a `useTranslations` of them pass `splitNamespaces(modules, { localeSwitch: "loaded" })`.
+
+- 33ae34c: `createUseTranslationsMock({ intl })` needs no type arguments to stand in for a React app's hook: it returns an `IntlTranslationsHookMock<Catalog, Syntax>`, typed by the instance's catalog and syntax and generic in the rich-text result, so it fits a hook whose `t` renders to `ReactNode` even when it is stored before it goes there (`const hooks = { en: createUseTranslationsMock({ intl }) }`). Called directly, its translators are plain ones. Naming all three type arguments still gives a `TranslationsHookMock<Catalog, Syntax, Rich>`.
+
 ## 0.2.0
 
 ### Minor Changes
