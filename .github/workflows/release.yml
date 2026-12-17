@@ -42,7 +42,8 @@ jobs:
       vars.RELEASE_ENABLED == 'true' &&
       ((github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
        (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push'))
-    runs-on: ubuntu-latest
+    # AWS CodeBuild project typedintl-runner (one fresh runner per job).
+    runs-on: codebuild-typedintl-runner-${{ github.run_id }}-${{ github.run_attempt }}
     timeout-minutes: 20
     permissions:
       contents: read

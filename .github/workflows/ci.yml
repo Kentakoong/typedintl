@@ -21,7 +21,9 @@ jobs:
     # Node versions come from package.json only: the oldest version the published
     # packages support (packages/typedintl engines.node) and the repo's dev version
     # (root engines.node, resolved by setup-node).
-    runs-on: ubuntu-latest
+    # Linux jobs run on the AWS CodeBuild project typedintl-runner (one fresh runner per job).
+    # Pull requests from forks stay on GitHub-hosted runners: they never get the AWS runner.
+    runs-on: &linux ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || format('codebuild-typedintl-runner-{0}-{1}', github.run_id, github.run_attempt) }}
     timeout-minutes: 15
     outputs:
       minimum: ${{ steps.read.outputs.minimum }}
@@ -33,7 +35,7 @@ jobs:
         run: echo "minimum=$(node -p "require('./packages/typedintl/package.json').engines.node.replace(/^>=\\s*/, '')")" >> "$GITHUB_OUTPUT"
 
   verify:
-    runs-on: ubuntu-latest
+    runs-on: *linux
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -60,7 +62,7 @@ jobs:
     # Heavy scaling, memory, soak and multi-worker tests (`*.scale.test.ts`, vitest.scale.config.ts):
     # CPU-time growth ratios and heap bounds rather than wall-clock thresholds, so a loaded runner
     # does not make them flaky. The worker pool tests run the built CLI, hence `pnpm build` first.
-    runs-on: ubuntu-latest
+    runs-on: *linux
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -82,7 +84,7 @@ jobs:
     # The dev toolchain needs the root engines.node; the published packages support an older
     # Node. Build with the dev Node, then run the built packages on the minimum supported one.
     needs: node-versions
-    runs-on: ubuntu-latest
+    runs-on: *linux
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -105,7 +107,7 @@ jobs:
     # The oldest TypeScript and React types the README promises: the packed packages' .d.ts
     # (skipLibCheck false, moduleResolution bundler and node16) with TypeScript 5.4 (the published
     # types use NoInfer), @types/react 18 and the @types/node of the minimum Node.
-    runs-on: ubuntu-latest
+    runs-on: *linux
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -151,7 +153,7 @@ jobs:
     # The example apps (Next.js, TanStack Start, Vite, Hono) use the built workspace packages the
     # way a consumer would: typecheck, `typedintl check` (and `compile --check`), their own tests
     # (node-hono), then build.
-    runs-on: ubuntu-latest
+    runs-on: *linux
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -174,7 +176,7 @@ jobs:
     # createProblems (TYPEDINTL_REQUIRE_CODEGEN turns a missing toolchain into a failure), drift,
     # gofmt/vet/test of examples/go-api, and mypy --strict / ruff on generated Python. Toolchain
     # versions come from examples/go-api/go.mod and packages/cli/test/codegen/.python-version.
-    runs-on: ubuntu-latest
+    runs-on: *linux
     timeout-minutes: 20
     env:
       TYPEDINTL_REQUIRE_CODEGEN: "1"
