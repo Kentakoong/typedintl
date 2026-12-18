@@ -10,6 +10,7 @@ import {
   type AppBuild,
   buildApp,
   coreDist,
+  wordsChunkProblems,
   filesMatching,
   filesWith,
   fixtureCopy,
@@ -116,6 +117,10 @@ describe.skipIf(!existsSync(coreDist))("typedintl() namespaces (vite.build)", ()
     expect(filesWith(client, "hot.accept")).toEqual([]);
   });
 
+  it("keeps the runtime out of the words chunks, and the entry loads no words up front", () => {
+    expect(wordsChunkProblems(client)).toEqual([]);
+  });
+
   it("groups words per locale by the entry points that use them", () => {
     const de = filesMatching(client, wordsChunkRe("de"));
     const en = filesMatching(client, wordsChunkRe("en"));
@@ -161,6 +166,69 @@ describe.skipIf(!existsSync(coreDist))("typedintl() namespaces (vite.build)", ()
     TIMEOUT,
   );
 });
+
+/** Each `import()` of a page in a built file, with the namespaces hoisted beside it. */
+function hoistedIn(run: AppBuild, file: string): string[] {
+  const code = run.files.get(file) ?? "";
+  const calls = code.matchAll(
+    /(?:preloadNamespaces\(\[([^\]]*)\]\),\s*(?:__vitePreload\(\(\)\s*=>\s*)?)?import\("[^"]*\/(account|checkout)-[\w-]+\.js"\)/gu,
+  );
+  return [...calls].map(([, handles, page]) => `${page ?? "?"} <- ${handles ?? ""}`);
+}
+
+/** Every hoisted `import()` of a build, by the page whose chunk holds it. */
+function hoistedPages(run: AppBuild): Record<string, string[]> {
+  const pages: Record<string, string[]> = {};
+  for (const file of [...run.files.keys()].toSorted()) {
+    const page = file === "main.js" ? "main" : /^assets\/(\w+)-[\w-]+\.js$/u.exec(file)?.[1];
+    if (page === "account" || page === "checkout" || page === "main") {
+      pages[page] = hoistedIn(run, file);
+    }
+  }
+  return pages;
+}
+
+describe.skipIf(!existsSync(coreDist))(
+  "typedintl() hoisting across lazy routes (vite.build)",
+  () => {
+    it(
+      "hoists every route's namespaces, also between routes that import each other lazily",
+      async () => {
+        // Two pages that link to each other lazily: each one's hoist walks into the other while
+        // the other's own walk is running.
+        const root = fixtureCopy("vite-ns-app");
+        for (const [page, other] of [
+          ["account", "checkout"],
+          ["checkout", "account"],
+        ] as const) {
+          const file = path.join(root, `src/routes/${page}.ts`);
+          writeFileSync(
+            file,
+            `${readFileSync(file, "utf8")}\nexport const next = (): Promise<unknown> => import("./${other}");\n`,
+          );
+        }
+        const first = await buildApp(root, { name: "lazy-1" });
+        const second = await buildApp(root, { name: "lazy-2" });
+        expect(first.warnings).toEqual([]);
+        const pages = hoistedPages(first);
+        // Each `import()` of a page preloads that page's namespace (and only the entry's own
+        // namespace is not hoisted: it is not behind an `import()`).
+        expect(Object.keys(pages).toSorted()).toEqual(["account", "checkout", "main"]);
+        for (const calls of Object.values(pages)) {
+          for (const call of calls) expect(call).toMatch(/^(\w+) <- \w*\1\w*$/u);
+        }
+        expect(pages["main"]).toHaveLength(2);
+        expect(pages["account"]).toHaveLength(1);
+        expect(pages["checkout"]).toHaveLength(1);
+        // The same graph hoists the same way, whichever walk runs first.
+        expect(hoistedPages(second)).toEqual(pages);
+        const render = await renderer(first, "main.js", "renderPage");
+        await expect(render("de", "account")).resolves.toBe("Hallo Ada | Dein Konto | Abmelden");
+      },
+      TIMEOUT,
+    );
+  },
+);
 
 describe.skipIf(!existsSync(coreDist))("typedintl() namespace chunk map (vite.build)", () => {
   let client: AppBuild;

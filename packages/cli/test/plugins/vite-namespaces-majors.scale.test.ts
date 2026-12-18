@@ -5,6 +5,7 @@ import {
   type AppBuild,
   buildApp,
   coreDist,
+  wordsChunkProblems,
   filesMatching,
   filesWith,
   fixtureCopy,
@@ -43,6 +44,9 @@ describe.skipIf(!existsSync(coreDist))("typedintl() namespaces on Rollup (Vite 6
       const run = await buildApp(appCopy(), { name: "client", vite });
       expect(run.warnings).toEqual([]);
       expectGrouped(run);
+      // manualChunks pulls a named module's unclaimed imports into its chunk: the runtime the
+      // catalog modules import must not end up in (and load with) the first words chunk.
+      expect(wordsChunkProblems(run)).toEqual([]);
       const render = await runBuilt(run, "main.js", "renderPage");
       if (!isRender(render)) throw new TypeError("no renderer");
       await expect(render("de", "checkout")).resolves.toBe(
@@ -66,6 +70,7 @@ describe.skipIf(!existsSync(coreDist))("typedintl() namespaces on Rollup (Vite 6
       expect(run.warnings).toEqual([]);
       expect(filesMatching(run, /^assets\/shared-util-[\w-]+\.js$/u)).toHaveLength(1);
       expectGrouped(run);
+      expect(wordsChunkProblems(run)).toEqual([]);
     },
     TIMEOUT,
   );

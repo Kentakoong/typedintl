@@ -58,7 +58,8 @@ const BUDGETS: readonly SizeBudget[] = [
     // 0.2.0 combined (#77 + #78 + #79): measured 3779 B, ~1% headroom.
     // 0.2.1, +~30 B: `t()` hands the syntax a context that reports an argument the call did not pass as `missing-params` (`onMissing`). Measured 3847 B + 1%.
     // 0.4.0, +~310 B: namespace values in every instance: `t.scope(checkout)`, `loadNamespace(checkout)` and the words a `defineMessages` handle carries (merged into the default locale on first use). Measured 4164 B + 1%.
-    maxGzipBytes: 4210,
+    // 0.4.0 review, +~55 B: a namespace scoped from a scoped translator scopes from the root (its words are at its id). Measured 4222 B + 1%.
+    maxGzipBytes: 4265,
   },
   {
     name: "typedintl (defineI18n)",
@@ -196,7 +197,8 @@ const BUDGETS: readonly SizeBudget[] = [
     // 0.2.0 combined (#77 + #78 + #79): measured 3858 B, ~1% headroom.
     // 0.2.1, +~20 B: `t()` hands the syntax a context that reports an argument the call did not pass as `missing-params` (`onMissing`). Measured 3923 B + 1%.
     // 0.4.0, +~320 B: namespace values in every instance: `t.scope(checkout)`, `loadNamespace(checkout)` and the words a `defineMessages` handle carries (merged into the default locale on first use). Measured 4246 B + 1%.
-    maxGzipBytes: 4290,
+    // 0.4.0 review, +~55 B: a namespace scoped from a scoped translator scopes from the root (its words are at its id). Measured 4302 B + 1%.
+    maxGzipBytes: 4345,
   },
   {
     name: "@typedintl/core/syntax/i18next",
@@ -308,7 +310,10 @@ const BUDGETS: readonly SizeBudget[] = [
     also: [{ entry: "packages/typedintl/dist/core/index.js", exports: ["defineI18n"] }],
     // 0.4.0: replaces `@typedintl/core/split` (10540 B): no path index, ancestor covers or glob
     // matching, as a namespace is a module the bundler resolved. Measured 9354 B + 1%.
-    maxGzipBytes: 9450,
+    // 0.4.0 review, +~370 B: instances nothing holds are collected (weak registry watchers), a
+    // locale switch loads the fallbacks a sparse locale needs, and the scope fix in the core.
+    // Measured 9728 B + 1%.
+    maxGzipBytes: 9825,
   },
   {
     // A server renders the hints from the build's chunk map: browser bundles import the stub
@@ -407,7 +412,8 @@ const BUDGETS: readonly SizeBudget[] = [
     // 0.2.0 combined (#77 + #78 + #79): measured 4665 B, ~1% headroom.
     // 0.2.1, +~50 B: `t()` hands the syntax a context that reports an argument the call did not pass as `missing-params` (`onMissing`); `useTranslations` reports the namespaces mounted components read, which a split locale switch loads. Measured 4770 B + 1%.
     // 0.4.0, +~380 B: namespace values in every instance: `t.scope(checkout)`, `loadNamespace(checkout)` and the words a `defineMessages` handle carries (merged into the default locale on first use). Measured 5148 B + 1%.
-    maxGzipBytes: 5200,
+    // 0.4.0 review, +~55 B: a namespace scoped from a scoped translator scopes from the root (its words are at its id). Measured 5203 B + 1%.
+    maxGzipBytes: 5255,
   },
   {
     // An ICU app that passes the precompiled `icuSyntax` to `createIntl` from the core entry: the

@@ -522,6 +522,31 @@ describe("namespaces in the browser: fallbacks load on demand", () => {
     expect(t("hello", { name: "Ada" })).toBe("Hi Ada");
   });
 
+  it("a switch to a locale that lacks some words loads its fallback first: no key renders", async () => {
+    const modules = namespaceModules();
+    const page = modules.namespace("page", {
+      en: { title: "Page", only: "Only English" },
+      fr: { title: "Page", only: "Seulement" },
+      de: { title: "Seite" },
+      th: { title: "หน้า", only: "เท่านั้น" },
+    });
+    const i18n = inBrowser(() =>
+      defineI18n({ load: namespaces(), locales: ["en", "fr", "de", "th"] }),
+    );
+    await i18n.intl.setLocale("fr");
+    await i18n.intl.loadNamespace(page);
+    // Rendered: a switch loads it in the new locale.
+    retain(i18n.intl, modules.id("page"));
+    expect(modules.calls).toEqual(["page/fr"]);
+    // Thai holds every word French does: no fallback downloads.
+    await i18n.intl.setLocale("th");
+    expect(modules.calls.toSorted()).toEqual(["page/fr", "page/th"]);
+    await i18n.intl.setLocale("de");
+    expect(i18n.intl.t.scope(page)("title")).toBe("Seite");
+    expect(i18n.intl.t.scope(page)("only")).toBe("Only English");
+    expect(modules.calls.toSorted()).toEqual(["page/de", "page/en", "page/fr", "page/th"]);
+  });
+
   it("preloadFallbacks loads them with every namespace, as the server does", async () => {
     const { calls, common, i18n } = inBrowser(() =>
       app({ namespaces: { preloadFallbacks: true } }),

@@ -26,6 +26,14 @@ describe("useTranslations over a namespace", () => {
     expectTypeOf(useTranslations(checkout)).toBeCallableWith("items_other", { count: 2 });
   });
 
+  it("useTranslations(namespace).scope(other) types by the other namespace's words", () => {
+    const common = defineMessages({ hello: "Hello {name}" });
+    const t = i18n.useTranslations(checkout).scope(common);
+    expectTypeOf(t).toBeCallableWith("hello", { name: "Ada" });
+    // @ts-expect-error -- a key of `checkout`, not of `common`
+    t("title");
+  });
+
   it("useTranslations(namespace, subtree) types the part below it", () => {
     const card = i18n.useTranslations(checkout, "payment.card");
     expectTypeOf(card).toBeCallableWith("label");

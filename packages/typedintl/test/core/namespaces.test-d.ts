@@ -43,6 +43,15 @@ describe("namespace handles", () => {
     defineMessages("Home");
   });
 
+  it("is a namespace only when made by defineMessages (or the plugin), not by its shape", () => {
+    const lookalike = { kind: "typedintl/namespace" } as const;
+    // @ts-expect-error -- an object with the same `kind` carries no words
+    i18n.intl.t.scope(lookalike);
+    // @ts-expect-error -- nor is it a namespace to load
+    void i18n.intl.loadNamespace(lookalike);
+    expectTypeOf<WordsOf<typeof checkout>>().toEqualTypeOf<CheckoutWords>();
+  });
+
   it("does not let the words be read off the handle", () => {
     // @ts-expect-error -- the import is the namespace, not its words
     void checkout.title;
@@ -86,6 +95,14 @@ describe("translators over a namespace", () => {
     payment("title");
     // @ts-expect-error -- not a subtree of the namespace
     i18n.intl.t.scope(checkout, "nope");
+  });
+
+  it("a namespace scoped from a scoped translator types by its own words", () => {
+    const common = defineMessages({ hello: "Hello {name}" });
+    const t = i18n.intl.t.scope(checkout, "payment").scope(common);
+    expectTypeOf(t).toBeCallableWith("hello", { name: "Ada" });
+    // @ts-expect-error -- a key of the outer scope, not of `common`
+    t("card.label");
   });
 
   it("loadNamespace(namespace) resolves to the namespace's translator", async () => {

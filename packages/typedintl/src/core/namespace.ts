@@ -24,8 +24,6 @@ export const HANDLE: unique symbol = Symbol.for("typedintl.namespace");
 export interface NamespaceWatcher {
   /** A module defined the namespace (its handle module evaluated). */
   readonly define: (state: HandleState) => void;
-  /** A module that renders with the namespace evaluated. */
-  readonly use: (state: HandleState) => void;
   /** Code about to load (`import()`) asked for the namespace; load it in the active locale. */
   readonly preload: (state: HandleState) => void;
   /** A namespace was defined again (hot update): drop what was loaded of it. */
@@ -35,8 +33,6 @@ export interface NamespaceWatcher {
 /** @internal */
 export interface Registry {
   readonly byId: Map<string, HandleState>;
-  /** Ids of namespaces a module that renders with them evaluated. */
-  readonly used: Set<string>;
   readonly watchers: Set<NamespaceWatcher>;
 }
 
@@ -54,7 +50,7 @@ export function registry(): Registry {
     // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Only this module writes the slot
     return found as unknown as Registry;
   }
-  const created: Registry = { byId: new Map(), used: new Set(), watchers: new Set() };
+  const created: Registry = { byId: new Map(), watchers: new Set() };
   Object.defineProperty(globalThis, REGISTRY, { value: created });
   return created;
 }
@@ -151,21 +147,15 @@ export function defineNamespace(
 }
 
 /**
- * Marks a namespace as used by a module that just evaluated (the plugin calls it in the module an
- * import of the catalog resolves to). Returns the namespace.
+ * The namespace an import of its catalog module resolves to (the plugin calls it in the module
+ * that import resolves to). Evaluating a module starts no load: a module can evaluate long before
+ * it renders (a route's loader sits in the entry of a file-routed app), so the page's list, the
+ * `import()` that loads a module (hoisting) and the render itself start loads.
  *
  * @param namespace - A namespace.
  * @returns `namespace`.
  */
 export function startNamespace<TNamespace>(namespace: TNamespace): TNamespace {
-  const state = handleState(namespace);
-  if (state !== undefined) {
-    const shared = registry();
-    if (!shared.used.has(state.id)) {
-      shared.used.add(state.id);
-      for (const watcher of shared.watchers) watcher.use(state);
-    }
-  }
   return namespace;
 }
 
