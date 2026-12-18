@@ -189,9 +189,9 @@ const isThenable = (value: unknown): value is PromiseLike<unknown> =>
 function use(promise: PromiseLike<unknown>): unknown {
   const candidate: unknown = "use" in React ? React.use : undefined;
   if (!isFn(candidate)) {
-    // Also thrown for a split namespace that has not loaded (`useTranslations("ns")`).
+    // Also thrown for a namespace that has not loaded (`useTranslations(namespace)`).
     throw new Error(
-      "[typedintl] useTranslations needs React 19 to wait for a promise or an unloaded split " +
+      "[typedintl] useTranslations needs React 19 to wait for a promise or an unloaded " +
         "namespace (on React 18, preload it)",
     );
   }
@@ -717,6 +717,7 @@ export function createReactI18n<
  * ```
  */
 export function defineI18n<
+  // oxlint-disable-next-line typescript/no-generated-empty-object-type -- No keys on purpose: an app without messages types t by its namespaces
   const TCatalog extends CatalogObject = Record<never, never>,
   const TConfig extends I18nConfig | undefined = undefined,
   const TLocales extends readonly string[] = never,
