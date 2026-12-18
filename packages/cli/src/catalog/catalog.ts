@@ -8,7 +8,6 @@ import type {
   Program,
   VariableDeclarator,
 } from "oxc-parser";
-import { compareCodeUnits } from "../compare.js";
 import { moduleRefs, refAccessor } from "../precompile/refs.js";
 import type { CliConfig } from "../project/config.js";
 import type { SourceProvider } from "../types.js";
@@ -1180,8 +1179,11 @@ async function mergeCatalogFiles(
 /** The catalogs {@link loadCatalogs} built, by the map it returned: {@link loadMoreCatalogs} extends them. */
 const mutableCatalogs = new WeakMap<object, Map<string, MutableLocaleCatalog>>();
 
-const byFile = (left: CatalogLoadError, right: CatalogLoadError): number =>
-  compareCodeUnits(left.file, right.file);
+/** By file, in UTF-16 code unit order (never the host locale's, as `localeCompare` would). */
+const byFile = (left: CatalogLoadError, right: CatalogLoadError): number => {
+  if (left.file === right.file) return 0;
+  return left.file < right.file ? -1 : 1;
+};
 
 /** Load and flatten all translation catalogs discovered by `SourceProvider`. */
 export async function loadCatalogs(
