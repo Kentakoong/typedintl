@@ -1,0 +1,155 @@
+import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { afterAll } from "vitest";
+import { typedintl, type TypedintlPluginOptions } from "../../src/plugins/vite.js";
+
+// Real `vite build`s of the namespace fixtures (a namespace is its catalog module), for the
+// plugin's build tests: app builds (not library builds, which keep entry signatures and so skip
+// the words grouping), run in Node afterwards.
+
+export const fixtures = fileURLToPath(new URL("../fixtures/", import.meta.url));
+/** The built core: the server builds import it from the output directory. */
+export const coreDist = fileURLToPath(
+  new URL("../../../typedintl/dist/namespace/index.js", import.meta.url),
+);
+const created: string[] = [];
+
+afterAll(() => {
+  for (const dir of created) rmSync(dir, { recursive: true, force: true });
+});
+
+/** A copy of a fixture next to it (it resolves the same packages), for a test that edits it. */
+export function fixtureCopy(name: string): string {
+  const dir = mkdtempSync(path.join(fixtures, `.${name}-`));
+  created.push(dir);
+  cpSync(path.join(fixtures, name), dir, { recursive: true });
+  return dir;
+}
+
+/** The Vite majors the plugin supports: the workspace's own, and the two older ones as aliases. */
+export type ViteName = "vite" | "vite6" | "vite7";
+
+/** What the tests use of a Vite module, whatever its major. */
+interface ViteLike {
+  build(this: void, config: object): Promise<unknown>;
+  createLogger(this: void, level: "warn"): object;
+  readonly version: string;
+}
+
+const isVite = (value: unknown): value is ViteLike =>
+  typeof value === "object" && value !== null && "build" in value && "createLogger" in value;
+
+export async function loadVite(name: ViteName): Promise<ViteLike> {
+  const vite: unknown = await import(name);
+  if (!isVite(vite)) throw new TypeError(`${name} is not Vite`);
+  return vite;
+}
+
+export interface AppBuildOptions {
+  /** The output directory's name, under the fixture's top directory. */
+  readonly name: string;
+  readonly vite?: ViteName | undefined;
+  /** The entry, relative to `root`. @default "src/main.ts" */
+  readonly entry?: string | undefined;
+  /** Build the entry as a library (`build.lib`: entry signatures kept strictly). */
+  readonly lib?: boolean | undefined;
+  /** Build the entry for the server (`build.ssr`). */
+  readonly ssr?: boolean | undefined;
+  /** More `build.rollupOptions.output` (an app's own `manualChunks`). */
+  readonly output?: Readonly<Record<string, unknown>> | undefined;
+  readonly plugin?: TypedintlPluginOptions | undefined;
+}
+
+export interface AppBuild {
+  readonly outDir: string;
+  /** Every JavaScript file of the output, by its path under `outDir` (`/` separated). */
+  readonly files: ReadonlyMap<string, string>;
+  readonly warnings: readonly string[];
+}
+
+/** The `build` options of a library or server build (an app build has none). */
+function modeOf(options: AppBuildOptions, entry: string): Record<string, unknown> {
+  if (options.lib === true) {
+    return { lib: { entry, formats: ["es"], fileName: path.parse(entry).name } };
+  }
+  return options.ssr === true ? { ssr: entry } : {};
+}
+
+/**
+ * Build `root` with the plugin. The output goes to `.out-<name>` in the fixture's top directory
+ * (`top`, for a workspace whose app is deeper), with the entry at `<entry name>.js` and the
+ * chunks under `assets/`. No module preload: the client bundle then runs in Node, without a
+ * `document`.
+ */
+export async function buildApp(
+  root: string,
+  options: AppBuildOptions,
+  top = root,
+): Promise<AppBuild> {
+  const vite = await loadVite(options.vite ?? "vite");
+  const outDir = path.join(top, `.out-${options.name}`);
+  created.push(outDir);
+  const entry = path.join(root, options.entry ?? "src/main.ts");
+  const warnings: string[] = [];
+  const collect = (message: string): void => {
+    warnings.push(message);
+  };
+  const output = { entryFileNames: "[name].js", ...options.output };
+  await vite.build({
+    root,
+    base: "/",
+    configFile: false,
+    logLevel: "warn",
+    customLogger: { ...vite.createLogger("warn"), warn: collect, warnOnce: collect },
+    plugins: [typedintl({ precompile: true, ...options.plugin })],
+    build: {
+      outDir,
+      emptyOutDir: true,
+      minify: false,
+      modulePreload: false,
+      ...modeOf(options, entry),
+      // Rollup resolves a relative input from the working directory, not from `root`.
+      rollupOptions: { ...(options.lib === true ? {} : { input: entry }), output },
+    },
+  });
+  const files = new Map<string, string>();
+  for (const name of readdirSync(outDir, { recursive: true, encoding: "utf8" })) {
+    if (!name.endsWith(".js")) continue;
+    files.set(name.replaceAll("\\", "/"), readFileSync(path.join(outDir, name), "utf8"));
+  }
+  return { outDir, files, warnings };
+}
+
+/** The files of a build whose path matches `re`. */
+export const filesMatching = (run: AppBuild, re: RegExp): string[] =>
+  [...run.files.keys()].filter((name) => re.test(name)).toSorted();
+
+/** The files of a build that contain `text`. */
+export const filesWith = (run: AppBuild, text: string): string[] =>
+  [...run.files].filter(([, code]) => code.includes(text)).map(([name]) => name);
+
+/** Words chunks of one locale (`assets/typedintl-de-<group>-<hash>.js`). */
+export const wordsChunkRe = (locale: string): RegExp =>
+  new RegExp(String.raw`^assets/typedintl-${locale}-[\da-f]{8}-[\w-]+\.js$`, "u");
+
+/**
+ * Run a built app's entry in Node and return what it put on `globalThis[name]` (an app build
+ * keeps no exports of its entry, so the fixtures hand their renderer over that way).
+ */
+export async function runBuilt(run: AppBuild, entry: string, name: string): Promise<unknown> {
+  const file = path.join(run.outDir, entry);
+  if (!existsSync(file)) throw new Error(`no ${entry} in ${run.outDir}`);
+  Reflect.deleteProperty(globalThis, name);
+  // No query on the URL: the chunks import the entry by its plain URL, and a second copy of it
+  // would be a second app.
+  await import(pathToFileURL(file).href);
+  const value: unknown = Reflect.get(globalThis, name);
+  Reflect.deleteProperty(globalThis, name);
+  return value;
+}
+
+/** What the fixtures' renderers are: a locale (and a page) in, the rendered words out. */
+export type Render = (locale: "en" | "de", page?: string) => Promise<string>;
+
+export const isRender = (value: unknown): value is Render => typeof value === "function";
