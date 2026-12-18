@@ -267,11 +267,19 @@ const HELPERS = [
   "  };",
 ];
 
-/** Lints `paths` with the repository's own strict, type-aware config; throws on a finding. */
+/**
+ * Lints `paths` with the repository's own strict, type-aware config; throws on a finding. The
+ * tools run as Node scripts: `node_modules/.bin` holds `.cmd` shims on Windows.
+ */
 const lint = (paths: readonly string[]): string =>
   execFileSync(
-    path.join(REPO, "node_modules/.bin/oxlint"),
-    ["-c", path.join(REPO, ".oxlintrc.json"), ...paths],
+    process.execPath,
+    [
+      path.join(REPO, "node_modules/oxlint/bin/oxlint"),
+      "-c",
+      path.join(REPO, ".oxlintrc.json"),
+      ...paths,
+    ],
     { cwd: REPO, encoding: "utf8" },
   );
 
@@ -407,8 +415,13 @@ describe("catalogDeclaration", () => {
     for (const width of [80, 100]) {
       writeFileSync(path.join(dir, ".oxfmtrc.json"), JSON.stringify({ printWidth: width }));
       execFileSync(
-        path.join(REPO, "node_modules/.bin/oxfmt"),
-        ["-c", path.join(dir, ".oxfmtrc.json"), ...files.map(({ file }) => file)],
+        process.execPath,
+        [
+          path.join(REPO, "node_modules/oxfmt/bin/oxfmt"),
+          "-c",
+          path.join(dir, ".oxfmtrc.json"),
+          ...files.map(({ file }) => file),
+        ],
         { encoding: "utf8" },
       );
       for (const { file, text } of files) expect(readFileSync(file, "utf8")).toBe(text);
