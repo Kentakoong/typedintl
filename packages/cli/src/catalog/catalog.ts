@@ -8,7 +8,6 @@ import type {
   Program,
   VariableDeclarator,
 } from "oxc-parser";
-import { isNamespaceSource } from "./namespace-module.js";
 import { compareCodeUnits } from "../compare.js";
 import { moduleRefs, refAccessor } from "../precompile/refs.js";
 import type { CliConfig } from "../project/config.js";
@@ -18,6 +17,7 @@ import {
   type CatalogDuplicateKey,
   type MutableLocaleCatalog,
 } from "./flatten.js";
+import { isNamespaceSource } from "./namespace-module.js";
 
 /** Re-exported for the checker, which reads duplicates and positions with the loaded catalogs. */
 export type { CatalogDuplicateKey, CatalogPosition } from "./flatten.js";
