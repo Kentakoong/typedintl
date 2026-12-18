@@ -66,13 +66,12 @@ describe("typedintl gen catalog-types", () => {
     expect(await runCli(args, io)).toBe(0);
     expect(stdout).toEqual([`Generated ${out}`]);
     const text = readFileSync(path.join(app, out), "utf8");
+    expect(text).toContain('  type File0 = typeof import("./locales/auth/en.js");');
+    expect(text).toContain('  type File1 = typeof import("../../shared/locales/forms/en.js");');
     expect(text).toContain(
-      'readonly "auth": CatalogOf<typeof import("./locales/auth/en.js"), "auth">;',
+      "    readonly auth: Module0;\n    readonly shared: {\n      readonly forms: Module1;",
     );
-    expect(text).toContain(
-      'readonly "forms": CatalogOf<typeof import("../../shared/locales/forms/en.js"), "forms">;',
-    );
-    expect(text).toContain('readonly "th": () => Promise');
+    expect(text).toContain("    readonly th: IndexLoader;");
 
     expect(await runCli([...args, "--check"], io)).toBe(0);
     expect(stdout.at(-1)).toBe(`${out} is up to date`);
@@ -97,7 +96,7 @@ describe("typedintl gen catalog-types", () => {
     const { io, stderr } = diskIo();
     expect(await runCli(["gen", "catalog-types", "--cwd", app], io)).toBe(0);
     const text = readFileSync(path.join(app, "src/typedintl-catalogs.d.ts"), "utf8");
-    expect(text).toContain('readonly "forms":');
+    expect(text).toContain("readonly forms:");
     expect(text).not.toContain("errors");
 
     const wrong = project(select(["forms"]));
@@ -108,6 +107,48 @@ describe("typedintl gen catalog-types", () => {
     stderr.length = 0;
     expect(await runCli(["check", "--cwd", wrong], io)).toBe(2);
     expect(stderr.join("\n")).toContain(message);
+  });
+
+  it("a TypeScript config importing a generated list, into a nested folder that does not exist", async () => {
+    const app = project();
+    rmSync(path.join(app, "typedintl.config.json"));
+    mkdirSync(path.join(app, "../shared/locales/errors"));
+    writeFileSync(
+      path.join(app, "../shared/locales/errors/en.ts"),
+      'export default { title: "Error" } as const;\n',
+    );
+    mkdirSync(path.join(app, "src/i18n/generated"), { recursive: true });
+    writeFileSync(
+      path.join(app, "src/i18n/generated/kit-namespaces.ts"),
+      'export const KIT_NAMESPACES = ["shared.forms"] as const;\n',
+    );
+    writeFileSync(
+      path.join(app, "typedintl.config.ts"),
+      [
+        'import { KIT_NAMESPACES } from "./src/i18n/generated/kit-namespaces.ts";',
+        "",
+        "export default {",
+        '  locales: ["en", "th"],',
+        "  catalogs: [",
+        '    { pattern: "src/locales/{namespace}/{locale}.ts" },',
+        '    { pattern: "../shared/locales/{namespace}/{locale}.ts", mount: "shared", namespaces: KIT_NAMESPACES },',
+        "  ],",
+        '  catalogTypes: "src/i18n/generated/types/catalogs.d.ts",',
+        "};",
+        "",
+      ].join("\n"),
+    );
+    const { io, stdout } = diskIo();
+    const args = ["gen", "catalog-types", "--cwd", app];
+    expect(await runCli(args, io)).toBe(0);
+    const out = "src/i18n/generated/types/catalogs.d.ts";
+    expect(stdout).toEqual([`Generated ${out}`]);
+    const text = readFileSync(path.join(app, out), "utf8");
+    // Relative to the nested folder; only the listed namespace of the shared package.
+    expect(text).toContain('  type File0 = typeof import("../../../locales/auth/en.js");');
+    expect(text).toContain("readonly forms: Module1;");
+    expect(text).not.toContain("errors");
+    expect(await runCli([...args, "--check"], io)).toBe(0);
   });
 
   it("--out overrides the config; without either it asks for one", async () => {

@@ -11,5 +11,7 @@ Its settings are in the typedintl config, read alike by the plugin, `typedintl g
 - `namespaces` on a `catalogs` entry selects the namespaces of its files (with their parents and children); the others leave the indexes, `Catalog` and `check`. A listed name no file holds is an error.
 - Modules merge in config order (a later entry wins, a namespace's module wins over its parent's), at runtime and in `Catalog` alike.
 - `typedintl({ freezeCatalogs: false })` turns off deep-freezing each catalog module's exports when it loads (on by default).
+- The declaration is marked `@generated`, turns lint off, and is printed as Prettier prints it by default, so formatters and `--check` agree.
+- `catalogIndexLocale(id)` and `isCatalogIndexId(id)` from `@typedintl/cli/vite` tell a generated locale index's module id from others, for apps that group chunks.
 
 `@typedintl/core/split` adds `splitCatalogByNamespace(locale, [[namespace, load], ...])`, a split catalog from modules already named that merges in the order given, and a `freeze` option for it and `splitCatalog`. Freezing walks a re-exported module namespace (`export * as name from`) without freezing it.

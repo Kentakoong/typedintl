@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -14,6 +14,7 @@ import {
   localeIndexCode,
   typeSpecifier,
 } from "../../src/plugins/catalog-indexes.js";
+import { catalogIndexLocale, isCatalogIndexId } from "../../src/plugins/vite.js";
 import { parseCliConfig } from "../../src/project/config.js";
 
 const REPO = fileURLToPath(new URL("../../../../", import.meta.url));
@@ -78,9 +79,6 @@ const catalogModule = (
   entry: 0,
   ...overrides,
 });
-
-const typeOf = (specifier: string, leaf: string, attributes = ""): string =>
-  `CatalogOf<typeof import("${specifier}"${attributes}), "${leaf}">`;
 
 describe("listCatalogModules", () => {
   it("names every file, mounts and outside the root included, in merge order", async () => {
@@ -209,6 +207,24 @@ describe("generated modules", () => {
   });
 });
 
+describe("catalogIndexLocale", () => {
+  it("names the locale of a generated index's id, with or without the null byte", () => {
+    expect(catalogIndexLocale("\0virtual:typedintl/catalogs/typedintl-catalogs-zh-Hant")).toBe(
+      "zh-Hant",
+    );
+    expect(catalogIndexLocale("virtual:typedintl/catalogs/typedintl-catalogs-en")).toBe("en");
+    for (const id of [
+      "\0virtual:typedintl/catalogs",
+      "\0virtual:typedintl/catalogs/en",
+      "/app/src/locales/en/typedintl-catalogs-en.ts",
+    ]) {
+      expect(catalogIndexLocale(id)).toBeUndefined();
+      expect(isCatalogIndexId(id)).toBe(false);
+    }
+    expect(isCatalogIndexId("\0virtual:typedintl/catalogs/typedintl-catalogs-th")).toBe(true);
+  });
+});
+
 describe("typeSpecifier", () => {
   it("is relative with the extension TypeScript resolves, and refuses another drive", () => {
     expect(typeSpecifier("/w/app/src", "/w/shared/x/en.mts")).toBe("../../shared/x/en.mjs");
@@ -221,10 +237,73 @@ describe("typeSpecifier", () => {
   });
 });
 
+/** The helper types every declaration holds, as written. */
+const HELPERS = [
+  "  /** The catalog a module holds, as the runtime reads it: the export named like its namespace, else the default export. */",
+  "  type CatalogOf<TModule, TLeaf extends string> = TLeaf extends keyof TModule",
+  "    ? TModule[TLeaf]",
+  "    : TModule extends { readonly default: infer TCatalog }",
+  "      ? TCatalog",
+  "      : TModule;",
+  "  /** `TBase` deep-merged with `TNext`, whose keys win (a later module, as the runtime merges it). */",
+  "  type Merge<TBase, TNext> = [TBase, TNext] extends [object, object]",
+  "    ? {",
+  "        readonly [TKey in keyof TBase | keyof TNext]: TKey extends keyof TNext",
+  "          ? TKey extends keyof TBase",
+  "            ? Merge<TBase[TKey], TNext[TKey]>",
+  "            : TNext[TKey]",
+  "          : TKey extends keyof TBase",
+  "            ? TBase[TKey]",
+  "            : never;",
+  "      }",
+  "    : TNext;",
+  "  /** `TBase` with `TNext`'s keys assigned over it (a whole-locale module, merged shallowly). */",
+  "  type Assign<TBase, TNext> = {",
+  "    readonly [TKey in keyof TBase | keyof TNext]: TKey extends keyof TNext",
+  "      ? TNext[TKey]",
+  "      : TKey extends keyof TBase",
+  "        ? TBase[TKey]",
+  "        : never;",
+  "  };",
+];
+
+/** Lints `paths` with the repository's own strict, type-aware config; throws on a finding. */
+const lint = (paths: readonly string[]): string =>
+  execFileSync(
+    path.join(REPO, "node_modules/.bin/oxlint"),
+    ["-c", path.join(REPO, ".oxlintrc.json"), ...paths],
+    { cwd: REPO, encoding: "utf8" },
+  );
+
+/** Declarations of every shape: overlaps, JSON (short and long paths), long leaves, quoted keys. */
+function sampleDeclarations(): string[] {
+  const out = "/w/app/src/i18n/generated/catalogs.d.ts";
+  return [
+    catalogDeclaration(
+      [
+        catalogModule("", { file: "/w/app/src/locales/en.js" }),
+        catalogModule("pages", { file: "/w/app/src/locales/pages/en.ts" }),
+        catalogModule("pages.home", { file: "/w/app/src/locales/pages/home/en.ts" }),
+        catalogModule("misc-items", { file: "/w/app/src/locales/misc-items/en.json" }),
+        catalogModule("deep", {
+          file: "/w/app/src/locales/a/very/long/path/that/keeps/going/and/going/on/deep/en.json",
+        }),
+        catalogModule("shared.forms.a-really-long-namespace-leaf-for-the-width-edge", {
+          file: "/w/packages/shared/forms/a-really-long-namespace-leaf-for-the-width-edge/en.ts",
+          entry: 1,
+        }),
+        catalogModule("", { file: "/w/o/en.ts", entry: 2 }),
+      ],
+      { out, sourceLocale: "en", locales: ["en", "zh-Hant"] },
+    ),
+    catalogDeclaration([], { out, sourceLocale: "en", locales: [] }),
+  ];
+}
+
 describe("catalogDeclaration", () => {
   const options = { out: "/w/app/src/catalogs.d.ts", sourceLocale: "en", locales: ["en", "de"] };
 
-  it("one plain nested type when no namespace is inside another", () => {
+  it("one plain nested type when no namespace is inside another, byte for byte", () => {
     const text = catalogDeclaration(
       [
         catalogModule("pages.home", { file: "/w/app/src/locales/pages/home/en.tsx" }),
@@ -237,26 +316,50 @@ describe("catalogDeclaration", () => {
       ],
       options,
     );
-    expect(text).toContain(
+    expect(text).toBe(
       [
+        "// @generated by typedintl from the `catalogs` of its config: do not edit.",
+        "// `typedintl gen catalog-types` writes it (`--check` in CI); the Vite plugin keeps it current.",
+        "// JSON catalogs: the app's tsconfig needs `resolveJsonModule`.",
+        "/* eslint-disable */",
+        "/* oxlint-disable */",
+        "",
+        'declare module "virtual:typedintl/catalogs" {',
+        '  import type { SplitCatalog } from "@typedintl/core/split";',
+        "",
+        ...HELPERS,
+        "",
+        '  type File0 = typeof import("./locales/pages/home/en.js");',
+        '  type Module0 = CatalogOf<File0, "home">;',
+        '  type File1 = typeof import("./locales/meta/en.json", {',
+        '    with: { type: "json" },',
+        "  });",
+        '  type Module1 = CatalogOf<File1, "meta">;',
+        '  type File2 = typeof import("../../shared/locales/forms/en.js");',
+        '  type Module2 = CatalogOf<File2, "forms">;',
+        "",
+        '  /** The catalog of the source locale ("en"), every namespace at its path: `lazyMessages<Catalog>()`. */',
         "  export type Catalog = {",
-        `    readonly "meta": ${typeOf("./locales/meta/en.json", "meta", ', { with: { type: "json" } }')};`,
-        '    readonly "pages": {',
-        `      readonly "home": ${typeOf("./locales/pages/home/en.js", "home")};`,
+        "    readonly meta: Module1;",
+        "    readonly pages: {",
+        "      readonly home: Module0;",
         "    };",
-        '    readonly "shared": {',
-        `      readonly "forms": ${typeOf("../../shared/locales/forms/en.js", "forms")};`,
+        "    readonly shared: {",
+        "      readonly forms: Module2;",
         "    };",
         "  };",
+        "",
+        "  /** A locale's namespace index, for `splitNamespaces(catalogs)`. */",
+        "  type IndexLoader = () => Promise<{ readonly default: SplitCatalog }>;",
+        "  /** Each locale's namespace index. */",
+        "  const catalogs: {",
+        "    readonly en: IndexLoader;",
+        "    readonly de: IndexLoader;",
+        "  };",
+        "  export default catalogs;",
+        "}",
+        "",
       ].join("\n"),
-    );
-    expect(text).not.toContain("Part0");
-    expect(text).toContain(
-      "// JSON catalogs: the app's tsconfig needs `resolveJsonModule`, and a `module` that takes",
-    );
-    expect(text).not.toContain("allowJs");
-    expect(text).toContain(
-      '    readonly "de": () => Promise<{ readonly default: SplitCatalog }>;\n  };',
     );
   });
 
@@ -271,29 +374,60 @@ describe("catalogDeclaration", () => {
       ],
       options,
     );
-    expect(text).toContain(`  type Part0 = ${typeOf("./locales/en.js", "")};`);
-    expect(text).toContain(
-      `  type Part1 = {\n    readonly "pages": ${typeOf("./locales/pages/en.js", "pages")};\n  };`,
-    );
-    // `misc` cannot meet `pages.home`: same run.
     expect(text).toContain(
       [
+        "  type Part0 = Module0;",
+        "  type Part1 = {",
+        "    readonly pages: Module1;",
+        "  };",
+        // `misc` cannot meet `pages.home`: same run.
         "  type Part2 = {",
-        `    readonly "misc": ${typeOf("./locales/misc/en.js", "misc")};`,
-        '    readonly "pages": {',
-        `      readonly "home": ${typeOf("./locales/pages/home/en.js", "home")};`,
+        "    readonly misc: Module3;",
+        "    readonly pages: {",
+        "      readonly home: Module2;",
+        "    };",
+        "  };",
+        "  type Part3 = Module4;",
+        "  type Fold1 = Merge<Part0, Part1>;",
+        "  type Fold2 = Merge<Fold1, Part2>;",
       ].join("\n"),
     );
-    expect(text).toContain(
-      "  export type Catalog = Assign<Merge<Merge<Part0, Part1>, Part2>, Part3>;",
-    );
+    expect(text).toContain("  export type Catalog = Assign<Fold2, Part3>;");
     expect(text).toContain("allowJs");
   });
 
-  it("an empty catalog", () => {
-    expect(catalogDeclaration([], { ...options, locales: [] })).toContain(
-      "export type Catalog = {};",
+  it("is what Prettier-style formatters print (80 and 100 columns), and lint stays quiet", () => {
+    const dir = realpathSync(mkdtempSync(path.join(tmpdir(), "typedintl-format-")));
+    dirs.push(dir);
+    const files = sampleDeclarations().map((text, at) => {
+      const file = path.join(dir, `sample${at}.d.ts`);
+      writeFileSync(file, text);
+      return { file, text };
+    });
+    for (const width of [80, 100]) {
+      writeFileSync(path.join(dir, ".oxfmtrc.json"), JSON.stringify({ printWidth: width }));
+      execFileSync(
+        path.join(REPO, "node_modules/.bin/oxfmt"),
+        ["-c", path.join(dir, ".oxfmtrc.json"), ...files.map(({ file }) => file)],
+        { encoding: "utf8" },
+      );
+      for (const { file, text } of files) expect(readFileSync(file, "utf8")).toBe(text);
+    }
+    // The repository's own strict, type-aware lint config: nothing to report (exit 0), where the
+    // same file without its header has errors.
+    expect(lint(files.map(({ file }) => file))).not.toContain("error");
+    const bare = path.join(dir, "bare.d.ts");
+    writeFileSync(
+      bare,
+      (files[0]?.text ?? "").replaceAll(/\/\* (?:es|ox)lint-disable \*\/\n/gu, ""),
     );
+    expect(() => lint([bare])).toThrow(/Command failed/u);
+  }, 60_000);
+
+  it("an empty catalog", () => {
+    const text = catalogDeclaration([], { ...options, locales: [] });
+    expect(text).toContain("  export type Catalog = {};");
+    expect(text).toContain("  const catalogs: {};");
   });
 
   it("type-checks: selected namespaces only, later modules win, mounts, JSON, locales", async () => {

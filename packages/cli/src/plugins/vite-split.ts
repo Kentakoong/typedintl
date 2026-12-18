@@ -7,7 +7,9 @@ import { catalogGlobs, isCatalogModule } from "../precompile/transform.js";
 import { normalizePosixPath } from "../project/source-provider.js";
 import { escapeControls } from "../terminal-text.js";
 import {
+  CATALOGS_ID,
   CATALOGS_SPECIFIER,
+  LOCALE_ID_PREFIX,
   type CatalogModule,
   catalogDeclaration,
   catalogsModuleCode,
@@ -25,6 +27,8 @@ import {
   isNamespaceChunks,
   type NamespaceChunks,
 } from "./namespace-chunks.js";
+
+export { catalogIndexLocale, isCatalogIndexId } from "./catalog-indexes.js";
 
 /** What the split-loading plugins read of the main plugin: its options and loaded setup. */
 export interface SplitHost {
@@ -204,13 +208,6 @@ export function chunksPlugin(state: SplitHost): Plugin {
 
 const CATALOGS_RE = /^virtual:typedintl\/catalogs(?:\/[^/]+)?$/u;
 const CATALOGS_ID_RE = /^\0virtual:typedintl\/catalogs(?:\/typedintl-catalogs-[^/]+)?$/u;
-const CATALOGS_ID = `\0${CATALOGS_SPECIFIER}`;
-/**
- * A locale index's id. Its last segment names the chunk (`typedintl-catalogs-en-<hash>.js`), so
- * a build's locale indexes are told from its namespace chunks at a glance.
- */
-const LOCALE_ID_PREFIX = `${CATALOGS_ID}/typedintl-catalogs-`;
-
 /** Whether the config asks for anything the indexes check: their declaration or a selection. */
 const usesIndexes = (setup: BuildSetup): boolean =>
   setup.config.catalogTypes !== undefined ||

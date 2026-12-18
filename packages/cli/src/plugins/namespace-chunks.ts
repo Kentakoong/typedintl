@@ -5,6 +5,7 @@ import { matchCatalogFile } from "../catalog/patterns.js";
 import type { BuildSetup } from "../precompile/setup.js";
 import { cleanModuleId, isCatalogModule } from "../precompile/transform.js";
 import { compileGlobs, matchesAnyGlob, realPathOf } from "../project/source-provider.js";
+import { catalogIndexLocale } from "./catalog-ids.js";
 
 export type { NamespaceChunks } from "@typedintl/core/split";
 
@@ -166,9 +167,31 @@ function catalogOwners(
   return { owners, localesOf };
 }
 
+/** The one locale of an index chunk (see {@link addIndexChunks}), or `undefined`. */
+function indexChunkLocale(
+  chunk: BuiltChunk,
+  indexes: readonly string[],
+  localesOf: ReadonlyMap<string, ReadonlySet<string>>,
+): string | undefined {
+  const named = new Set(indexes.flatMap((id) => catalogIndexLocale(id) ?? []));
+  const locales =
+    named.size > 0
+      ? named
+      : new Set(
+          chunk.dynamicImports.flatMap((name) => {
+            const held = localesOf.get(name);
+            return held?.size === 1 ? [...held] : [];
+          }),
+        );
+  const [locale] = locales;
+  return locales.size === 1 ? locale : undefined;
+}
+
 /**
  * Adds each locale's index chunk under its `""`: a chunk that holds an index module (one that
- * calls `splitCatalog`) and whose `import()`s of namespace chunks are all one locale's.
+ * calls `splitCatalog`). The locale is the one a generated index's id names; for an index of the
+ * app's own, the one locale of the namespace chunks it imports (chunks that hold several
+ * locales, such as a group shared across locales, tell none).
  */
 function addIndexChunks(
   sorted: readonly BuiltChunk[],
@@ -177,14 +200,16 @@ function addIndexChunks(
   localesOf: ReadonlyMap<string, ReadonlySet<string>>,
 ): void {
   for (const chunk of sorted) {
-    if (!chunk.moduleIds.some((id) => indexModules.has(id))) continue;
-    const locales = new Set<string>();
-    for (const name of chunk.dynamicImports) {
-      for (const locale of localesOf.get(name) ?? []) locales.add(locale);
+    const indexes = chunk.moduleIds.filter((id) => indexModules.has(id));
+    if (indexes.length === 0) continue;
+    const locale = indexChunkLocale(chunk, indexes, localesOf);
+    if (locale === undefined) continue;
+    let byNamespace = owners.get(locale);
+    if (byNamespace === undefined) {
+      byNamespace = new Map<string, Set<string>>();
+      owners.set(locale, byNamespace);
     }
-    const [locale] = locales;
-    const byNamespace = locale === undefined ? undefined : owners.get(locale);
-    if (locales.size === 1 && byNamespace !== undefined) setAt(byNamespace, "").add(chunk.fileName);
+    setAt(byNamespace, "").add(chunk.fileName);
   }
 }
 

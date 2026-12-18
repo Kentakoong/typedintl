@@ -9,10 +9,16 @@ import { catalogGlobs } from "../precompile/transform.js";
 import type { CliConfig } from "../project/config.js";
 import { createDiskSourceProvider } from "../project/source-provider.js";
 import type { SourceProvider } from "../types.js";
+import { CATALOGS_SPECIFIER } from "./catalog-ids.js";
 import { createPathNamer } from "./namespace-chunks.js";
 
-/** The module that exports the per-locale index loaders. */
-export const CATALOGS_SPECIFIER = "virtual:typedintl/catalogs";
+export {
+  CATALOGS_ID,
+  CATALOGS_SPECIFIER,
+  LOCALE_ID_PREFIX,
+  catalogIndexLocale,
+  isCatalogIndexId,
+} from "./catalog-ids.js";
 
 /** One catalog file of the app's catalog, named as the config's `catalogs` name it. */
 export interface CatalogModule {
@@ -186,13 +192,52 @@ export function typeSpecifier(dir: string, file: string, api: PathApi = path): s
   return relative.replace(TS_EXT_RE, ".$1js");
 }
 
-/** The type of one module, as the runtime reads it. */
-function moduleType(dir: string, module: CatalogModule): string {
+/**
+ * The declaration is formatted as Prettier formats it with its defaults (2 spaces, double quotes,
+ * semicolons, 80 columns), and avoids what a formatter would reflow at another width: one alias
+ * per file and per module, object types always expanded, keys quoted only where they must be.
+ */
+const PRINT_WIDTH = 80;
+const IDENTIFIER_RE = /^[$A-Z_a-z][\w$]*$/u;
+
+/** A property key as Prettier's `quoteProps: "as-needed"` leaves it. */
+const keyOf = (key: string): string => (IDENTIFIER_RE.test(key) ? key : JSON.stringify(key));
+
+/** The aliases of one module: `File<n>` (the module) and `Module<n>` (the catalog it holds). */
+function moduleAliases(dir: string, module: CatalogModule, at: number): string[] {
   const specifier = JSON.stringify(typeSpecifier(dir, module.file));
-  // JSON needs the attribute under `module: nodenext`; `esnext` and `preserve` accept it too.
-  const attributes = JSON_EXT_RE.test(module.file) ? ', { with: { type: "json" } }' : "";
-  const leaf = module.namespace.split(".").at(-1) ?? "";
-  return `CatalogOf<typeof import(${specifier}${attributes}), ${JSON.stringify(leaf)}>`;
+  const lines: string[] = [];
+  const file = `File${at}`;
+  if (JSON_EXT_RE.test(module.file)) {
+    // `nodenext` requires the attribute on a JSON import; every other `module` setting takes it.
+    // Its object stays expanded, which formatters keep at any width that fits the first line.
+    const head = `  type ${file} = typeof import(${specifier}, {`;
+    const body = '    with: { type: "json" },';
+    if (head.length <= PRINT_WIDTH) lines.push(head, body, "  });");
+    else {
+      lines.push(
+        `  type ${file} = typeof import(`,
+        `    ${specifier},`,
+        "    {",
+        `  ${body}`,
+        "    }",
+        "  );",
+      );
+    }
+  } else {
+    const line = `  type ${file} = typeof import(${specifier});`;
+    if (line.length <= PRINT_WIDTH) lines.push(line);
+    else lines.push(`  type ${file} =`, `    typeof import(${specifier});`);
+  }
+  const leaf = JSON.stringify(module.namespace.split(".").at(-1) ?? "");
+  const line = `  type Module${at} = CatalogOf<${file}, ${leaf}>;`;
+  if (line.length <= PRINT_WIDTH) lines.push(line);
+  else
+    lines.push(
+      `  type Leaf${at} = ${leaf};`,
+      `  type Module${at} = CatalogOf<${file}, Leaf${at}>;`,
+    );
+  return lines;
 }
 
 /** A namespace tree whose paths are disjoint: each node holds one module, or children. */
@@ -208,7 +253,7 @@ function renderNode(node: TypeNode, indent: string): string {
   const inner = `${indent}  `;
   const props = [...node.children]
     .toSorted(([left], [right]) => byCodeUnit(left, right))
-    .map(([key, child]) => `${inner}readonly ${JSON.stringify(key)}: ${renderNode(child, inner)};`);
+    .map(([key, child]) => `${inner}readonly ${keyOf(key)}: ${renderNode(child, inner)};`);
   return props.length === 0 ? "{}" : `{\n${props.join("\n")}\n${indent}}`;
 }
 
@@ -222,7 +267,7 @@ const overlaps = (left: string, right: string): boolean =>
 
 /** One step of the `Catalog` fold: modules whose keys cannot meet, or one whole-locale module. */
 interface Run {
-  readonly modules: CatalogModule[];
+  readonly modules: { readonly module: CatalogModule; readonly name: string }[];
   /** A whole-locale module, assigned over the root (the runtime's `Object.assign`). */
   readonly root: boolean;
 }
@@ -235,35 +280,52 @@ interface Run {
  */
 function runsOf(modules: readonly CatalogModule[]): Run[] {
   const runs: Run[] = [];
-  for (const module of modules) {
+  for (const [at, module] of modules.entries()) {
+    const entry = { module, name: `Module${at}` };
     const root = module.namespace === "";
     const current = runs.at(-1);
     if (
       !root &&
       current !== undefined &&
       !current.root &&
-      !current.modules.some((other) => overlaps(other.namespace, module.namespace))
+      !current.modules.some((other) => overlaps(other.module.namespace, module.namespace))
     ) {
-      current.modules.push(module);
-    } else runs.push({ modules: [module], root });
+      current.modules.push(entry);
+    } else runs.push({ modules: [entry], root });
   }
   return runs;
 }
 
-function renderRun(run: Run, dir: string, indent: string): string {
+function renderRun(run: Run): string {
   const [first] = run.modules;
-  if (run.root && first !== undefined) return moduleType(dir, first);
+  if (run.root && first !== undefined) return first.name;
   const tree = newNode();
-  for (const module of run.modules) {
+  for (const { module, name } of run.modules) {
     let node = tree;
     for (const segment of module.namespace.split(".")) {
       let child = node.children.get(segment);
       if (child === undefined) node.children.set(segment, (child = newNode()));
       node = child;
     }
-    node.module = moduleType(dir, module);
+    node.module = name;
   }
-  return renderNode(tree, indent);
+  return renderNode(tree, "  ");
+}
+
+/** `Catalog`: the runs folded in order (`Fold<n>` aliases keep each line short). */
+function catalogLines(runs: readonly Run[]): { readonly lines: string[]; readonly type: string } {
+  if (runs.length === 0) return { lines: [], type: "{}" };
+  const [first] = runs;
+  if (runs.length === 1 && first !== undefined) return { lines: [], type: renderRun(first) };
+  const lines = runs.map((run, at) => `  type Part${at} = ${renderRun(run)};`);
+  let folded = "Part0";
+  for (let at = 1; at < runs.length; at++) {
+    const step = `${runs[at]?.root === true ? "Assign" : "Merge"}<${folded}, Part${at}>`;
+    if (at === runs.length - 1) return { lines, type: step };
+    lines.push(`  type Fold${at} = ${step};`);
+    folded = `Fold${at}`;
+  }
+  return { lines, type: folded };
 }
 
 /** Options for {@link catalogDeclaration}. */
@@ -280,7 +342,9 @@ const HELPERS = [
   "  /** The catalog a module holds, as the runtime reads it: the export named like its namespace, else the default export. */",
   "  type CatalogOf<TModule, TLeaf extends string> = TLeaf extends keyof TModule",
   "    ? TModule[TLeaf]",
-  "    : TModule extends { readonly default: infer TCatalog } ? TCatalog : TModule;",
+  "    : TModule extends { readonly default: infer TCatalog }",
+  "      ? TCatalog",
+  "      : TModule;",
   "  /** `TBase` deep-merged with `TNext`, whose keys win (a later module, as the runtime merges it). */",
   "  type Merge<TBase, TNext> = [TBase, TNext] extends [object, object]",
   "    ? {",
@@ -307,7 +371,8 @@ const HELPERS = [
  * The declaration of `virtual:typedintl/catalogs`: its index loaders keyed by locale, and the
  * `Catalog` type, the source locale's modules at their namespaces (mounts included), each typed
  * as the module the runtime reads (the export named like the namespace, else the default export),
- * merged as the runtime merges them (in merge order, later keys winning). Deterministic.
+ * merged as the runtime merges them (in merge order, later keys winning). Deterministic, marked
+ * `@generated` with lint turned off, and formatted as Prettier's defaults format it.
  *
  * @param modules - The app's catalog modules, in merge order ({@link listCatalogModules}).
  * @param options - Output path, source locale and locales.
@@ -320,48 +385,40 @@ export function catalogDeclaration(
 ): string {
   const dir = path.dirname(options.out);
   const source = modules.filter((module) => module.locale === options.sourceLocale);
-  const runs = runsOf(source);
-  const parts: string[] = [];
-  const names = runs.map((run, at) => {
-    if (runs.length === 1) return renderRun(run, dir, "  ");
-    parts.push(`  type Part${at} = ${renderRun(run, dir, "  ")};`);
-    return `Part${at}`;
-  });
-  let catalog = names[0] ?? "{}";
-  for (const [at, name] of names.entries()) {
-    if (at > 0) catalog = `${runs[at]?.root === true ? "Assign" : "Merge"}<${catalog}, ${name}>`;
-  }
+  const aliases = source.flatMap((module, at) => moduleAliases(dir, module, at));
+  const catalog = catalogLines(runsOf(source));
   const notes: string[] = [];
   if (source.some((module) => JSON_EXT_RE.test(module.file))) {
-    notes.push(
-      "// JSON catalogs: the app's tsconfig needs `resolveJsonModule`, and a `module` that takes",
-      '// import attributes (`with { type: "json" }`): esnext, node18, node20, nodenext or preserve.',
-      "// TypeScript 5 reports TS2823 on these imports under es2015-es2022 (TypeScript 7 accepts them).",
-    );
+    notes.push("// JSON catalogs: the app's tsconfig needs `resolveJsonModule`.");
   }
   if (source.some((module) => JS_EXT_RE.test(module.file))) {
     notes.push(
       "// JavaScript catalogs: the app's tsconfig needs `allowJs` (else they type as `any`).",
     );
   }
-  const loaders = options.locales.map(
-    (locale) =>
-      `    readonly ${JSON.stringify(locale)}: () => Promise<{ readonly default: SplitCatalog }>;`,
-  );
+  const loaders = options.locales.map((locale) => `    readonly ${keyOf(locale)}: IndexLoader;`);
   return [
-    "// Generated by typedintl from the `catalogs` of its config: do not edit. `typedintl gen",
-    "// catalog-types` writes it (`--check` in CI); the Vite plugin keeps it current.",
+    "// @generated by typedintl from the `catalogs` of its config: do not edit.",
+    "// `typedintl gen catalog-types` writes it (`--check` in CI); the Vite plugin keeps it current.",
     ...notes,
+    "/* eslint-disable */",
+    "/* oxlint-disable */",
+    "",
     'declare module "virtual:typedintl/catalogs" {',
     '  import type { SplitCatalog } from "@typedintl/core/split";',
+    "",
     ...HELPERS,
-    ...parts,
+    "",
+    ...(aliases.length > 0 ? [...aliases, ""] : []),
+    ...catalog.lines,
     `  /** The catalog of the source locale (${JSON.stringify(options.sourceLocale)}), every namespace at its path: \`lazyMessages<Catalog>()\`. */`,
-    `  export type Catalog = ${catalog};`,
-    "  /** Each locale's namespace index, for `splitNamespaces(catalogs)`. */",
-    "  const catalogs: {",
-    ...loaders,
-    "  };",
+    `  export type Catalog = ${catalog.type};`,
+    "",
+    "  /** A locale's namespace index, for `splitNamespaces(catalogs)`. */",
+    "  type IndexLoader = () => Promise<{ readonly default: SplitCatalog }>;",
+    "  /** Each locale's namespace index. */",
+    loaders.length === 0 ? "  const catalogs: {};" : "  const catalogs: {",
+    ...(loaders.length === 0 ? [] : [...loaders, "  };"]),
     "  export default catalogs;",
     "}",
     "",

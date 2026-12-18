@@ -12,7 +12,7 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { createServer } from "vite";
 import { describe, expect, it, vi } from "vitest";
-import { typedintl } from "../../src/plugins/vite.js";
+import { catalogIndexLocale, typedintl } from "../../src/plugins/vite.js";
 import {
   buildFixture,
   buildServer,
@@ -229,11 +229,35 @@ describe.skipIf(!existsSync(typedintlDist))("typedintl() catalog indexes (vite.b
     // The declaration (the config's `catalogTypes`) types the selected namespaces only.
     const types = readFileSync(path.join(app, "src/typedintl-catalogs.d.ts"), "utf8");
     expect(types).toContain('declare module "virtual:typedintl/catalogs"');
-    expect(types).toContain('readonly "shared": {');
+    expect(types).toContain("readonly shared: {");
     expect(types).toContain('typeof import("../../shared/locales/forms/fields/en.js")');
     expect(types).not.toContain("unused");
-    expect(types).toContain("export type Catalog = Merge<Merge<Part0, Part1>, Part2>;");
-    expect(types).toContain('readonly "en": () => Promise');
+    expect(types).toContain("  type Fold1 = Merge<Part0, Part1>;");
+    expect(types).toContain("  export type Catalog = Merge<Fold1, Part2>;");
+    expect(types).toContain("    readonly en: IndexLoader;");
+  }, 60_000);
+
+  it("chunk groups shared across locales keep each locale's index and its hints", async () => {
+    const root = fixtureCopy();
+    // An app's grouping: one namespace of every locale in one chunk, the indexes left alone.
+    const output = {
+      manualChunks: (id: string) =>
+        catalogIndexLocale(id) === undefined && id.includes("/locales/common/")
+          ? "locale-static"
+          : undefined,
+    };
+    const client = await buildFixture(root, { mode: "client", entry: "virtual-entry", output });
+    const server = await buildServer(root, { entry: "virtual-entry" });
+    const { namespaceChunks: chunks } = await exportsOf(server);
+    expect(readdirSync(client.outDir).some((file) => file.startsWith("locale-static-"))).toBe(true);
+    // Each index imports the shared group, which holds both locales: still its locale's index.
+    for (const locale of ["de", "en"]) {
+      const [index] = filesOf(chunks, locale, "");
+      expect(path.posix.basename(index ?? "")).toBe(
+        readdirSync(client.outDir).find((file) => file.startsWith(`typedintl-catalogs-${locale}-`)),
+      );
+    }
+    for (const file of chunks.files) expect(existsSync(path.join(client.outDir, file))).toBe(true);
   }, 60_000);
 
   it("freezeCatalogs: false leaves loaded catalogs as they are", async () => {
@@ -327,7 +351,7 @@ describe("typedintl() catalog indexes (dev server)", () => {
       };
       expect(await load()).toEqual(["common", "pages.checkout"]);
       const types = path.join(root, "src/typedintl-catalogs.d.ts");
-      expect(readFileSync(types, "utf8")).not.toContain('"help"');
+      expect(readFileSync(types, "utf8")).not.toContain("help");
 
       const added = path.join(root, "src/locales/help/en.ts");
       mkdirSync(path.dirname(added));
@@ -338,7 +362,7 @@ describe("typedintl() catalog indexes (dev server)", () => {
       await seen;
       expect(await load()).toEqual(["common", "help", "pages.checkout"]);
       await vi.waitFor(() => {
-        expect(readFileSync(types, "utf8")).toContain('readonly "help":');
+        expect(readFileSync(types, "utf8")).toContain("readonly help:");
       });
 
       const gone = new Promise((resolve) => {

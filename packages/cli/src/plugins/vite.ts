@@ -26,6 +26,8 @@ import { normalizePosixPath } from "../project/source-provider.js";
 import { escapeControls, trimEndOf } from "../terminal-text.js";
 import { catalogsPlugin, chunksPlugin, globBase, type SplitHost } from "./vite-split.js";
 
+export { catalogIndexLocale, isCatalogIndexId } from "./vite-split.js";
+
 /** Options for {@link typedintl}. */
 export interface TypedintlPluginOptions extends TypedintlBuildOptions {
   /**
