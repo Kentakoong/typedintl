@@ -929,7 +929,10 @@ function namespaceApp(fail?: string, options?: NamespaceRuntimeOptions) {
     );
   }
   const i18n = defineI18n({ locales: ["en", "th"], namespaces: options });
-  const pages = { home, about } as const;
+  const pages: Readonly<Record<"home" | "about", Namespace<{ readonly title: string }>>> = {
+    home,
+    about,
+  };
   function Title({ ns }: { readonly ns: keyof typeof pages }): React.ReactNode {
     const t = i18n.useTranslations(pages[ns]);
     return createElement("p", null, t("title"));

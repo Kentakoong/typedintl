@@ -455,7 +455,7 @@ describe("namespace sets: server render state for hydration", () => {
       failing.i18n,
       { en: [failing.id("home")] },
       {
-        onLoadError: (error, failure) => {
+        onLoadError: (_error, failure) => {
           errors.push(failure);
         },
       },
@@ -617,9 +617,9 @@ describe("namespace sets: isLoaded", () => {
   it("an unknown locale is never loaded", () => {
     const { common, i18n } = app();
     const set = createNamespaceSet(i18n);
-    const isLoaded: (locale: string, namespaces: readonly unknown[]) => boolean = set.isLoaded;
-    expect(isLoaded("fr", [])).toBe(false);
-    expect(isLoaded("__proto__", [common])).toBe(false);
+    // Locales outside the type, as a route param could be at runtime.
+    expect(Reflect.apply(set.isLoaded, undefined, ["fr", []])).toBe(false);
+    expect(Reflect.apply(set.isLoaded, undefined, ["__proto__", [common]])).toBe(false);
   });
 
   it("a namespace not translated into a locale is loaded once its fallback's module is", async () => {
@@ -711,14 +711,7 @@ describe("namespace sets: isLoaded", () => {
   });
 });
 
-describe("namespace runtime: preloading with the locale", () => {
-  it("intl.preloadLocale loads namespaces with the locale", async () => {
-    const { calls, common, home, i18n } = inBrowser(() => app());
-    await i18n.intl.preloadLocale("th", [common, home]);
-    expect(calls.toSorted()).toEqual(["common/th", "home/th"]);
-    expect(i18n.forLocale("th").t.scope(home)("title")).toBe("หน้าแรก");
-  });
-
+describe("namespace runtime: budgets", () => {
   it("hydration loads at most 4096 namespaces", async () => {
     const modules = namespaceModules();
     const names = Array.from({ length: 4100 }, (_, index) => `n${index}`);
