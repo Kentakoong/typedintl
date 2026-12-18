@@ -1,13 +1,15 @@
 import type { i18n } from "./i18n.ts";
+import emails from "./locales/en/emails.ts";
 
-/** Render a plain-text email with the recipient's locale (`i18n.forLocale(locale)`). */
-export function renderWelcomeEmail(
-  { t }: ReturnType<typeof i18n.forLocale>,
+/** Render a plain-text email in the recipient's locale (`i18n.forLocale(locale)`). */
+export async function renderWelcomeEmail(
+  intl: ReturnType<typeof i18n.forLocale>,
   name: string,
   credits: number,
 ) {
+  const t = await intl.loadNamespace(emails);
   return {
-    subject: t("emails.welcome.subject", { name }),
-    text: `${t("emails.welcome.body", { name, credits })}\n\n${t("emails.welcome.signature")}`,
+    subject: t("welcome.subject", { name }),
+    text: `${t("welcome.body", { name, credits })}\n\n${t("welcome.signature")}`,
   };
 }
