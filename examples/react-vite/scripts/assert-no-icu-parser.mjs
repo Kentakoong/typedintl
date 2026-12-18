@@ -32,7 +32,9 @@ for (const name of files) {
 // the shell's namespaces in one chunk, the lazy checkout's in another.
 const chunks = files.filter((name) => name.startsWith("typedintl-de-"));
 if (chunks.length < 2) {
-  console.error(`Expected the "de" words in a shell chunk and a checkout chunk, got ${chunks.length}`);
+  console.error(
+    `Expected the "de" words in a shell chunk and a checkout chunk, got ${chunks.length}`,
+  );
   process.exit(1);
 }
 for (const chunk of chunks) {

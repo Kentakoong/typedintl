@@ -1,6 +1,6 @@
 import { createRouter } from "@tanstack/react-router";
-import { setupNamespaceHydration } from "@typedintl/core/providers/tanstack-start";
 import { createNamespaceSet, type NamespaceSet } from "@typedintl/core/namespace";
+import { setupNamespaceHydration } from "@typedintl/core/providers/tanstack-start";
 import { i18n, type Locale } from "./i18n";
 import { routeTree } from "./routeTree.gen";
 

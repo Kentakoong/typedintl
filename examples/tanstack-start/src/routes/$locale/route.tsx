@@ -1,8 +1,8 @@
 import { Outlet, createFileRoute, notFound, useRouter } from "@tanstack/react-router";
-import { LocaleSwitcher } from "../../components/locale-switcher";
-import { Nav } from "../../components/nav";
 import { namespacePreloadLinks } from "@typedintl/core/namespace/chunks";
 import { routeChunks } from "@typedintl/core/providers/tanstack-start";
+import { LocaleSwitcher } from "../../components/locale-switcher";
+import { Nav } from "../../components/nav";
 import { IntlProvider, i18n } from "../../i18n";
 
 export const Route = createFileRoute("/$locale")({
