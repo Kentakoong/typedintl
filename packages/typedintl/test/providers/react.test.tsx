@@ -1,9 +1,21 @@
 import React, { Suspense, createElement } from "react";
 import { renderToReadableStream, renderToString } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
-import { createIntl, msg, type MessageDescriptor } from "../../src/core/index.js";
+import {
+  createIntl,
+  defineMessages,
+  msg,
+  type MessageDescriptor,
+  type Namespace,
+} from "../../src/core/index.js";
+import {
+  createNamespaceSet,
+  hydrateNamespaces,
+  type NamespaceRuntimeOptions,
+} from "../../src/namespace/index.js";
 import {
   createReactIntl,
+  defineI18n,
   IntlProvider,
   T,
   useLocale,
@@ -11,6 +23,7 @@ import {
   useOnLocaleChange,
   useTranslations,
 } from "../../src/providers/react/index.js";
+import { namespaceModules } from "../helpers/namespaces.js";
 
 function detachFromParent(node: MockNode): void {
   const parent = node.parentNode;
@@ -902,3 +915,366 @@ describe("stable identities across renders", () => {
   });
 });
 
+/** An app with `home` and `about`; `fail` rejects the imports whose path holds it. */
+function namespaceApp(fail?: string, options?: NamespaceRuntimeOptions) {
+  const modules = namespaceModules();
+  const home = modules.namespace("home", {
+    en: { title: "Home", card: { label: "Card {n}" } },
+    th: { title: "หน้าแรก", card: { label: "การ์ด {n}" } },
+  });
+  const about = modules.namespace("about", { en: { title: "About" }, th: { title: "เกี่ยวกับ" } });
+  if (fail !== undefined) {
+    modules.intercept((path) =>
+      path.includes(fail) ? Promise.reject(new Error(`offline: ${path}`)) : undefined,
+    );
+  }
+  const i18n = defineI18n({ locales: ["en", "th"], namespaces: options });
+  const pages = { home, about } as const;
+  function Title({ ns }: { readonly ns: keyof typeof pages }): React.ReactNode {
+    const t = i18n.useTranslations(pages[ns]);
+    return createElement("p", null, t("title"));
+  }
+  return { ...modules, about, home, i18n, Title };
+}
+
+describe("namespaces in React", () => {
+  class Boundary extends React.Component<
+    { readonly children?: React.ReactNode },
+    { readonly error: string | undefined }
+  > {
+    override state: { readonly error: string | undefined } = { error: undefined };
+    static getDerivedStateFromError(error: unknown): { readonly error: string } {
+      return { error: error instanceof Error ? error.message : "error" };
+    }
+    override render(): React.ReactNode {
+      return this.state.error ?? this.props.children;
+    }
+  }
+
+  let dom: ReturnType<typeof installMockDom>;
+  let errorSpy: MockInstance;
+  let warnSpy: MockInstance;
+  beforeEach(() => {
+    dom = installMockDom();
+    errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+  });
+  afterEach(() => {
+    errorSpy.mockRestore();
+    warnSpy.mockRestore();
+    dom.cleanup();
+  });
+
+  it("a server render loads a namespace nothing preloaded instead of rendering its keys", async () => {
+    const { calls, i18n, id, Title } = namespaceApp();
+    const stream = await renderToReadableStream(
+      createElement(i18n.IntlProvider, { locale: "th" }, createElement(Title, { ns: "home" })),
+    );
+    await stream.allReady;
+    const html = await new Response(stream).text();
+    expect(html).toContain("<p>หน้าแรก</p>");
+    expect(html).not.toContain("title");
+    // The mock DOM defines `window`, so this instance loads fallbacks on demand: `th` holds every
+    // key, and `en` never loads.
+    expect(calls).toEqual(["home/th"]);
+    expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining(`Namespace "${id("home")}" (th)`));
+  });
+
+  it("records what each request renders on its own set, never another request's", async () => {
+    const { i18n, id, Title } = namespaceApp();
+    const tree = (request: ReturnType<typeof createNamespaceSet>, ns: "home" | "about") =>
+      createElement(
+        i18n.IntlProvider,
+        { locale: "th", namespaceSet: request },
+        createElement(Title, { ns }),
+      );
+    const home = createNamespaceSet(i18n);
+    const about = createNamespaceSet(i18n);
+    // Two requests in flight at once, each loading its namespace during render.
+    const streams = await Promise.all([
+      renderToReadableStream(tree(home, "home")),
+      renderToReadableStream(tree(about, "about")),
+    ]);
+    await Promise.all(streams.map((stream) => stream.allReady));
+    expect(home.dehydrate()).toEqual({ th: [id("home")] });
+    expect(about.dehydrate()).toEqual({ th: [id("about")] });
+    // Later requests render with what loaded before: each sends what it rendered, at a flat size.
+    const sizes = new Set<number>();
+    for (let index = 0; index < 200; index += 1) {
+      const request = createNamespaceSet(i18n);
+      expect(renderToString(tree(request, "home"))).toBe("<p>หน้าแรก</p>");
+      expect(request.dehydrate()).toEqual({ th: [id("home")] });
+      sizes.add(JSON.stringify(request.dehydrate()).length);
+    }
+    expect(sizes.size).toBe(1);
+    expect(createNamespaceSet(i18n).dehydrate()).toEqual({});
+  });
+
+  it("hydrates the namespaces the server preloaded without a mismatch or another load", async () => {
+    const { hydrateRoot } = await import("react-dom/client");
+    const server = namespaceApp();
+    const request = createNamespaceSet(server.i18n);
+    await request.preload("th", [server.home]);
+    const tree = (i18n: typeof server.i18n) =>
+      createElement(
+        i18n.IntlProvider,
+        { locale: "th" },
+        createElement(server.Title, { ns: "home" }),
+      );
+    expect(renderToString(tree(server.i18n))).toBe("<p>หน้าแรก</p>");
+    const state: unknown = JSON.parse(JSON.stringify(request.dehydrate()));
+
+    // The browser build: the same namespaces (ids), another instance.
+    server.calls.length = 0;
+    const client = defineI18n({ locales: ["en", "th"] });
+    function ClientTitle(): React.ReactNode {
+      return createElement("p", null, client.useTranslations(server.home)("title"));
+    }
+    await hydrateNamespaces(client, state);
+    // A browser instance (the mock DOM defines `window`): `th` holds every key, so no `en` loads.
+    expect(server.calls).toEqual(["home/th"]);
+    const p = new MockElement("p");
+    p.append(new MockText("หน้าแรก"));
+    dom.container.append(p);
+    const recoverable: unknown[] = [];
+    let root: ReturnType<typeof hydrateRoot> | undefined;
+    await React.act(async () => {
+      root = hydrateRoot(
+        asRootContainer(dom.container),
+        createElement(client.IntlProvider, { locale: "th" }, createElement(ClientTitle)),
+        {
+          onRecoverableError: (error) => {
+            recoverable.push(error);
+          },
+        },
+      );
+      await Promise.resolve();
+    });
+    expect(dom.container.toHTML()).toContain("<p>หน้าแรก</p>");
+    expect(recoverable).toEqual([]);
+    expect(server.calls).toEqual(["home/th"]);
+    expect(errorSpy.mock.calls.flat().join("\n")).not.toMatch(/hydrat|match/iu);
+    React.act(() => {
+      root?.unmount();
+    });
+  });
+
+  it("a locale switch loads the namespaces mounted components read, not every loaded one", async () => {
+    const { createRoot } = await import("react-dom/client");
+    const { about, calls, home, i18n, Title } = namespaceApp();
+    await i18n.preload("en", { namespaces: [home, about] });
+    const root = createRoot(asRootContainer(dom.container));
+    await React.act(async () => {
+      root.render(createElement(i18n.IntlProvider, null, createElement(Title, { ns: "home" })));
+      await Promise.resolve();
+    });
+    calls.length = 0;
+    await React.act(async () => {
+      await i18n.intl.setLocale("th");
+    });
+    expect(dom.container.toHTML()).toContain("<p>หน้าแรก</p>");
+    expect(calls).toEqual(["home/th"]);
+    // Unmounted, a namespace no longer loads with a switch.
+    React.act(() => {
+      root.unmount();
+    });
+    calls.length = 0;
+    await i18n.intl.setLocale("en");
+    expect(calls).toEqual([]);
+  });
+
+  it("localeSwitch: loaded switches with every loaded namespace", async () => {
+    const { createRoot } = await import("react-dom/client");
+    const { about, calls, home, i18n, Title } = namespaceApp(undefined, { localeSwitch: "loaded" });
+    await i18n.preload("en", { namespaces: [home, about] });
+    const root = createRoot(asRootContainer(dom.container));
+    await React.act(async () => {
+      root.render(createElement(i18n.IntlProvider, null, createElement(Title, { ns: "home" })));
+      await Promise.resolve();
+    });
+    calls.length = 0;
+    await React.act(async () => {
+      await i18n.intl.setLocale("th");
+    });
+    expect(calls.toSorted()).toEqual(["about/th", "home/th"]);
+    React.act(() => {
+      root.unmount();
+    });
+  });
+
+  it("onRenderLoad can fail a render that loads a namespace nothing preloaded", async () => {
+    const { createRoot } = await import("react-dom/client");
+    const seen: string[] = [];
+    const { calls, home, i18n, id, Title } = namespaceApp(undefined, {
+      onRenderLoad: (locale, namespace) => {
+        seen.push(`${locale}:${namespace}`);
+        throw new Error(`Preload "${namespace}" ahead`);
+      },
+    });
+    await i18n.preload("en", { namespaces: [home] });
+    const root = createRoot(asRootContainer(dom.container));
+    await React.act(async () => {
+      root.render(
+        createElement(
+          i18n.IntlProvider,
+          null,
+          createElement(Title, { ns: "home" }),
+          createElement(Boundary, null, createElement(Title, { ns: "about" })),
+        ),
+      );
+      await Promise.resolve();
+    });
+    expect(dom.container.toHTML()).toContain("<p>Home</p>");
+    expect(dom.container.textContent).toContain(`Preload "${id("about")}" ahead`);
+    expect(seen).toContain(`en:${id("about")}`);
+    expect(seen).not.toContain(`en:${id("home")}`);
+    expect(calls).not.toContain("about/en");
+    expect(warnSpy).not.toHaveBeenCalledWith(expect.stringContaining("during render"));
+    React.act(() => {
+      root.unmount();
+    });
+  });
+
+  it("suspends a browser render until the namespace loads", async () => {
+    const { createRoot } = await import("react-dom/client");
+    const { about, home, i18n, Title } = namespaceApp();
+    await i18n.preload("en", { namespaces: [home] });
+    const root = createRoot(asRootContainer(dom.container));
+    await React.act(async () => {
+      root.render(
+        createElement(
+          i18n.IntlProvider,
+          null,
+          createElement(Title, { ns: "home" }),
+          createElement(
+            Suspense,
+            { fallback: createElement("span", null, "…") },
+            createElement(Title, { ns: "about" }),
+          ),
+        ),
+      );
+      await Promise.resolve();
+    });
+    expect(dom.container.toHTML()).toContain("<p>Home</p>");
+    await React.act(async () => {
+      await i18n.intl.loadNamespace(about);
+    });
+    expect(dom.container.toHTML()).toContain("<p>About</p>");
+    expect(dom.container.textContent).not.toContain("title");
+    React.act(() => {
+      root.unmount();
+    });
+  });
+
+  it("renders a preloaded namespace on the first server render, without suspending", async () => {
+    const { home, i18n, Title } = namespaceApp();
+    await createNamespaceSet(i18n).preload("en", [home]);
+    const html = renderToString(
+      createElement(
+        i18n.IntlProvider,
+        { locale: "en" },
+        createElement(
+          Suspense,
+          { fallback: createElement("i", null, "fallback") },
+          createElement(Title, { ns: "home" }),
+        ),
+      ),
+    );
+    expect(html).toBe("<!--$--><p>Home</p><!--/$-->");
+  });
+
+  it("a locale switch keeps mounted consumers rendered instead of suspending them", async () => {
+    const { createRoot } = await import("react-dom/client");
+    const { about, calls, i18n, Title } = namespaceApp();
+    await i18n.preload("en", { namespaces: [about] });
+    const root = createRoot(asRootContainer(dom.container));
+    await React.act(async () => {
+      root.render(
+        createElement(
+          i18n.IntlProvider,
+          null,
+          createElement(
+            Suspense,
+            { fallback: createElement("i", null, "fallback") },
+            createElement(Title, { ns: "about" }),
+          ),
+        ),
+      );
+      await Promise.resolve();
+    });
+    expect(dom.container.toHTML()).toContain("<p>About</p>");
+    await React.act(async () => {
+      await i18n.intl.setLocale("th");
+    });
+    expect(dom.container.toHTML()).toContain("<p>เกี่ยวกับ</p>");
+    expect(dom.container.toHTML()).not.toContain("fallback");
+    expect(calls).toContain("about/th");
+    React.act(() => {
+      root.unmount();
+    });
+  });
+
+  it("a namespace that fails to load reaches the error boundary", async () => {
+    const { createRoot } = await import("react-dom/client");
+    const { i18n, Title } = namespaceApp("about/en");
+    const root = createRoot(asRootContainer(dom.container));
+    await React.act(async () => {
+      root.render(
+        createElement(
+          i18n.IntlProvider,
+          null,
+          createElement(
+            Boundary,
+            null,
+            createElement(
+              Suspense,
+              { fallback: createElement("span", null, "…") },
+              createElement(Title, { ns: "about" }),
+            ),
+          ),
+        ),
+      );
+      await new Promise((resolve) => {
+        setTimeout(resolve, 0);
+      });
+    });
+    expect(dom.container.textContent).toBe("offline: about/en");
+    React.act(() => {
+      root.unmount();
+    });
+  });
+
+  it("useTranslations(namespace, subtree) reads a part of the namespace", async () => {
+    const { home, i18n } = namespaceApp();
+    await i18n.preload("th", { namespaces: [home] });
+    function Card(): React.ReactNode {
+      const t = i18n.useTranslations(home, "card");
+      return createElement("p", null, t("label", { n: 2 }));
+    }
+    expect(
+      renderToString(createElement(i18n.IntlProvider, { locale: "th" }, createElement(Card))),
+    ).toBe("<p>การ์ด 2</p>");
+  });
+
+  it("a namespace from defineMessages (no plugin) renders its words without suspending", () => {
+    const words: Namespace<{ readonly title: "Words" }> = defineMessages({ title: "Words" });
+    const i18n = defineI18n({ locales: ["en", "th"] });
+    function Words(): React.ReactNode {
+      return createElement("p", null, i18n.useTranslations(words)("title"));
+    }
+    for (const locale of ["en", "th"] as const) {
+      expect(
+        renderToString(createElement(i18n.IntlProvider, { locale }, createElement(Words))),
+      ).toBe("<p>Words</p>");
+    }
+    // Whole-catalog apps read one the same way.
+    const plain = createIntl({ defaultLocale: "en", locales: { en: { hi: "Hi" } } });
+    function Plain(): React.ReactNode {
+      return createElement("p", null, useTranslations(words)("title"));
+    }
+    expect(renderToString(createElement(IntlProvider, { intl: plain }, createElement(Plain)))).toBe(
+      "<p>Words</p>",
+    );
+    expect(warnSpy).not.toHaveBeenCalled();
+  });
+});
