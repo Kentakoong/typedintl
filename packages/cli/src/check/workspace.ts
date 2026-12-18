@@ -6,14 +6,15 @@ import {
   type CliConfigInput,
 } from "../project/config.js";
 import { createDiskSourceProvider, normalizePosixPath } from "../project/source-provider.js";
-import type { CheckResult, Diagnostic, SourceProvider } from "../types.js";
-import { checkProjectCached, type CheckCache, type CheckOptions } from "./checker.js";
 import {
   cleanGlob,
   configPaths,
   findWorkspacePackages,
   parseWorkspaceYaml,
+  type WorkspaceProject,
 } from "../project/workspace-packages.js";
+import type { CheckResult, Diagnostic, SourceProvider } from "../types.js";
+import { checkProjectCached, type CheckCache, type CheckOptions } from "./checker.js";
 
 export { findWorkspacePackages, parseWorkspaceYaml };
 import { createScanPool } from "./scan-worker.js";
@@ -46,7 +47,7 @@ export interface WorkspaceCheckResult extends CheckResult {
 }
 
 /** Options for {@link checkWorkspace}. */
-export interface WorkspaceCheckOptions extends Omit<CheckOptions, "pool"> {
+export interface WorkspaceCheckOptions extends Omit<CheckOptions, "pool" | "workspace"> {
   /** Package directories to check, relative to the root. @default every workspace package with a config */
   readonly packages?: readonly string[] | undefined;
   /** Adjusts each package's loaded config before its check (the CLI's flag overrides). */
@@ -107,9 +108,9 @@ const positionKey = (diagnostic: Diagnostic): string =>
   `${diagnostic.file ?? ""}:${diagnostic.line ?? ""}:${diagnostic.column ?? ""}`;
 
 /**
- * Identity of a finding across packages. A finding at a line in a file (a catalog shared by several
- * packages) is the same finding whichever package reports it, even under another mount prefix;
- * one without a line also needs the same message.
+ * Identity of a finding across packages. A finding at a line in a file (a catalog several packages
+ * import) is the same finding whichever package reports it, even under another key prefix; one
+ * without a line also needs the same message.
  */
 const findingKey = (diagnostic: Diagnostic): string =>
   [
@@ -120,16 +121,22 @@ const findingKey = (diagnostic: Diagnostic): string =>
   ].join("\u0000");
 
 /**
- * The packages' findings as one list: a shared catalog's findings once, and its keys unused only
- * when no other package that loads the catalog uses them.
+ * Findings about what nothing uses: a package reports them for a shared catalog's keys (or its
+ * namespace modules) that another package may use (or import).
+ */
+const UNUSED_RULES: ReadonlySet<string> = new Set(["unused-key", "unused-namespace"]);
+
+/**
+ * The packages' findings as one list: a shared catalog's findings once, and its keys (and
+ * namespace modules) unused only when no other package that loads the catalog uses them.
  */
 function mergeFindings(findings: readonly PackageFindings[]): Diagnostic[] {
   const unusedAt = findings.map(
     (pkg) =>
       new Set(
         pkg.diagnostics
-          .filter((item) => item.rule === "unused-key")
-          .map((item) => positionKey(item)),
+          .filter((item) => UNUSED_RULES.has(item.rule))
+          .map((item) => `${item.rule}\0${positionKey(item)}`),
       ),
   );
   const usedElsewhere = (index: number, diagnostic: Diagnostic): boolean =>
@@ -138,13 +145,13 @@ function mergeFindings(findings: readonly PackageFindings[]): Diagnostic[] {
         otherIndex !== index &&
         diagnostic.file !== undefined &&
         other.catalogFiles.has(diagnostic.file) &&
-        unusedAt[otherIndex]?.has(positionKey(diagnostic)) !== true,
+        unusedAt[otherIndex]?.has(`${diagnostic.rule}\0${positionKey(diagnostic)}`) !== true,
     );
   const seen = new Set<string>();
   const out: Diagnostic[] = [];
   for (const [index, pkg] of findings.entries()) {
     for (const diagnostic of pkg.diagnostics) {
-      if (diagnostic.rule === "unused-key" && usedElsewhere(index, diagnostic)) continue;
+      if (UNUSED_RULES.has(diagnostic.rule) && usedElsewhere(index, diagnostic)) continue;
       const key = findingKey(diagnostic);
       if (seen.has(key)) continue;
       seen.add(key);
@@ -211,8 +218,9 @@ export async function checkWorkspace(
         : createDiskSourceProvider(path.join(root, dir), {
             allowOutsideRoot: sources.allowOutsideRoot,
           }));
+  const projects = workspaceProjects(sources, dirs, providerFor);
   const pool = createScanPool();
-  // Packages that mount one shared catalog parse it, and its messages, once per run.
+  // Packages that import one shared catalog parse it, and its messages, once per run.
   const cache: CheckCache = {
     catalogs: {
       keyOf: (provider, file) =>
@@ -236,10 +244,14 @@ export async function checkWorkspace(
         configFileOf(sources, dir),
       ]);
       const config = withoutNested(options.configure?.(loaded, dir) ?? loaded, dir, dirs);
+      const workspace = async () => ({
+        dir,
+        projects: (await projects()).filter((project) => project.dir !== dir),
+      });
       const { result, catalogFiles } = await checkProjectCached(
         provider,
         config,
-        { ...options, pool },
+        { ...options, pool, workspace },
         cache,
       );
       /* oxlint-enable eslint/no-await-in-loop */
@@ -254,6 +266,34 @@ export async function checkWorkspace(
     await pool.close();
   }
   return combine(mergeFindings(findings), packages);
+}
+
+/**
+ * Every workspace package with a typedintl config (the checked ones and any other), loaded once on
+ * first need: a package may import the namespaces of another. A config that does not load leaves
+ * its package out here (its own check reports it).
+ */
+function workspaceProjects(
+  sources: SourceProvider,
+  checked: readonly string[],
+  providerFor: (dir: string) => SourceProvider,
+): () => Promise<readonly WorkspaceProject[]> {
+  let found: Promise<WorkspaceProject[]> | undefined;
+  return () => {
+    found ??= (async () => {
+      const discovered = await findWorkspacePackages(sources).catch(() => []);
+      const dirs = [...new Set([...checked, ...discovered.map((dir) => cleanGlob(dir))])];
+      const loaded = await Promise.all(
+        dirs.map(async (dir): Promise<WorkspaceProject | undefined> => {
+          const provider = providerFor(dir);
+          const config = await loadCliConfig(provider).catch(() => undefined);
+          return config === undefined ? undefined : { dir, sources: provider, config };
+        }),
+      );
+      return loaded.filter((project) => project !== undefined);
+    })();
+    return found;
+  };
 }
 
 /**

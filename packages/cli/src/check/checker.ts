@@ -1,13 +1,10 @@
 import { ICUSyntaxError, parseICU, type IRPart } from "@typedintl/core/syntax/icu";
 import {
-  listCatalogFiles,
-  loadCatalogs,
   type CatalogDuplicateKey,
   type CatalogLeaf,
   type CatalogParseCache,
   type CatalogLoadError,
   type CatalogPosition,
-  type LoadedCatalogs,
   type LocaleCatalog,
 } from "../catalog/catalog.js";
 import { needsParse } from "../catalog/icu-fast-path.js";
@@ -27,13 +24,7 @@ import {
   type IcuArgUsage,
 } from "./error-rules.js";
 import { coveredByExactCases, localePluralCategories } from "./plural-categories.js";
-import {
-  FILE_READ_CONCURRENCY,
-  mapWithConcurrency,
-  scanSourceFiles,
-  type ScanItem,
-  type ScanPool,
-} from "./scan-worker.js";
+import { loadProjectInputs, type InputOptions, type NamespaceFinding } from "./project-inputs.js";
 import type { DynamicKeyFinding, ExtractedKeyRef, FileScanResult } from "./scanner.js";
 
 const SIMPLE_PLACEHOLDER_RE = /\{\s*([a-zA-Z0-9_]+)\s*\}/gu;
@@ -247,44 +238,23 @@ function createEmitter(config: CliConfig, diagnostics: Diagnostic[]): Emit {
   };
 }
 
-/** Disk providers let scanners read files themselves (no content cloned to workers). */
-async function scanCode(
-  sources: SourceProvider,
-  config: CliConfig,
-  codeFiles: readonly string[],
-  { onDebug, pool }: CheckOptions,
-): Promise<readonly FileScanResult[]> {
-  const workerOption = config.workers;
-  const useWorkers = sources.kind === "disk" && workerOption !== false && workerOption !== 0;
-  const maxWorkers = typeof workerOption === "number" ? workerOption : undefined;
-  // Other providers are read here with bounded concurrency.
-  const scanItems: ScanItem[] =
-    sources.root === undefined
-      ? await mapWithConcurrency(codeFiles, FILE_READ_CONCURRENCY, async (file) => ({
-          file,
-          content: await sources.readFile(file),
-        }))
-      : codeFiles.map((file) => ({ file }));
-
-  return scanSourceFiles(scanItems, {
-    root: sources.root,
-    allowedStrings: config.allowedStrings,
-    ignoreComponents: config.ignoreComponents,
-    translationFunctions: config.translationFunctions,
-    translationHooks: config.translationHooks,
-    useWorkers,
-    maxWorkers,
-    onDebug,
-    pool,
-  });
-}
-
 interface UsageInfo {
   readonly usedExactKeys: Set<string>;
   readonly usedContainers: Set<string>;
   readonly dynamicPrefixes: Set<string>;
+  /** Templates read through an imported namespace (`checkout.steps.*.title`), compiled. */
+  readonly dynamicPatterns: Map<string, RegExp>;
   readonly allRefs: ExtractedKeyRef[];
 }
+
+const PATTERN_SPECIAL_RE = /[.+?^${}()|[\]\\]/gu;
+
+/** `a.*.b` as a regular expression: `*` stands for anything a template computes. */
+const patternRegExp = (pattern: string): RegExp =>
+  new RegExp(
+    `^${pattern.replaceAll(PATTERN_SPECIAL_RE, String.raw`\$&`).replaceAll("*", ".*")}$`,
+    "u",
+  );
 
 function recordReference(
   usage: UsageInfo,
@@ -367,11 +337,17 @@ function collectUsage(ctx: CheckContext, scanResults: readonly FileScanResult[])
     dynamicPrefixes: new Set(
       config.dynamicPrefixes.map((prefix) => (prefix.endsWith(".") ? prefix : `${prefix}.`)),
     ),
+    dynamicPatterns: new Map(),
     allRefs: [],
   };
   for (const scan of scanResults) {
     reportScanProblems(emit, scan);
     for (const prefix of scan.dynamicPrefixes) usage.dynamicPrefixes.add(prefix);
+    for (const pattern of scan.dynamicPatterns) {
+      if (!usage.dynamicPatterns.has(pattern)) {
+        usage.dynamicPatterns.set(pattern, patternRegExp(pattern));
+      }
+    }
     for (const ref of scan.references) recordReference(usage, ref, config.syntax);
     for (const finding of scan.hardcodedTexts) {
       emit("hardcoded-text", "warning", {
@@ -463,11 +439,13 @@ function checkUnusedKeys(ctx: CheckContext, baseCatalog: LocaleCatalog, usage: U
     if (prefix.endsWith(".")) dynamicPrefixSet.add(prefix.slice(0, -1));
     else dynamicPrefixesOther.push(prefix);
   }
+  const patterns = [...usage.dynamicPatterns.values()];
   for (const [key, leaf] of baseCatalog.leaves) {
     if (usage.usedExactKeys.has(key)) continue;
     if (isCoveredByUsage(key, usage.usedContainers, dynamicPrefixSet, dynamicPrefixesOther)) {
       continue;
     }
+    if (patterns.some((pattern) => pattern.test(key))) continue;
     if (isKeyIgnoredAsUnused(key, config.ignoreUnused, ignoreGlobs)) continue;
 
     ctx.emit("unused-key", "warning", {
@@ -852,44 +830,6 @@ function reportDuplicateKeys(emit: Emit, duplicates: readonly CatalogDuplicateKe
   }
 }
 
-interface ProjectInputs {
-  /** `.vue` / `.svelte` files `include` matched: not parsed, reported once per extension. */
-  readonly unsupported: readonly string[];
-  readonly loaded: LoadedCatalogs;
-  /** Files the `catalogs` patterns match, before locale filtering. */
-  readonly catalogFiles: ReadonlySet<string>;
-  readonly codeFiles: readonly string[];
-  readonly scans: readonly FileScanResult[];
-}
-
-/**
- * Load catalogs and scan source files at the same time: scan workers run while the main thread
- * parses catalogs. Files are listed in the same order as a sequential run (catalogs first), and a
- * catalog failure wins over a scan failure, as it would sequentially.
- */
-async function loadProjectInputs(
-  sources: SourceProvider,
-  config: CliConfig,
-  options: CheckOptions,
-  cache: CheckCache,
-): Promise<ProjectInputs> {
-  const catalogFiles = await listCatalogFiles(sources, config);
-  const discovered = await sources.listFiles(config.include, config.exclude);
-  const candidates = discovered.filter((file) => !catalogFiles.has(file));
-  const unsupported = candidates.filter((file) => UNSUPPORTED_SOURCE_RE.test(file));
-  const codeFiles =
-    unsupported.length === 0
-      ? candidates
-      : candidates.filter((file) => !UNSUPPORTED_SOURCE_RE.test(file));
-  const [loaded, scans] = await Promise.allSettled([
-    loadCatalogs(sources, config, cache.catalogs),
-    scanCode(sources, config, codeFiles, options),
-  ]);
-  if (loaded.status === "rejected") throw loaded.reason;
-  if (scans.status === "rejected") throw scans.reason;
-  return { unsupported, loaded: loaded.value, catalogFiles, codeFiles, scans: scans.value };
-}
-
 /** Every `catalogs` glob, each with the locale it is declared for (per-locale maps). */
 function catalogGlobsOf(config: CliConfig): readonly string[] {
   const { catalogs } = config;
@@ -950,9 +890,6 @@ function checkCrossLocaleKeysWithoutBase(ctx: CheckContext): void {
   }
 }
 
-/** Single-file components the scanner cannot parse (it reads JavaScript and TypeScript). */
-const UNSUPPORTED_SOURCE_RE = /\.(?:vue|svelte)$/u;
-
 /** One finding per unsupported extension, instead of a parse error per file. */
 function reportUnsupportedSources(emit: Emit, files: readonly string[]): void {
   const byExtension = new Map<string, string[]>();
@@ -994,21 +931,17 @@ function loadContract(
 }
 
 /** Runtime options for {@link checkProject} that are not part of the config file. */
-export interface CheckOptions {
-  /** Receives debug lines (worker pool size, fallbacks), e.g. for `typedintl check --verbose`. */
-  readonly onDebug?: ((message: string) => void) | undefined;
+export interface CheckOptions extends InputOptions {
   /**
    * Render every error code in every locale with sample params (`typedintl check --render-errors`);
    * needs `errors.registry`.
    */
   readonly renderErrors?: boolean | undefined;
-  /** Scan threads to reuse (see `createScanPool`); `checkWorkspace` shares one across packages. */
-  readonly pool?: ScanPool | undefined;
 }
 
 /**
  * What one check can reuse from an earlier one in the same run: parsed catalog files, by path and
- * content, and ICU parse outcomes, by message. Packages of a workspace that mount one shared
+ * content, and ICU parse outcomes, by message. Packages of a workspace that import one shared
  * catalog then parse it, and its messages, once. Internal: `checkWorkspace` holds one per run.
  */
 export interface CheckCache {
@@ -1043,10 +976,13 @@ export function checkProject(
   );
 }
 
-/** A {@link checkProjectCached} run: the result and the catalog files the patterns matched. */
+/** A {@link checkProjectCached} run: the result and the catalog files it read. */
 export interface CachedCheck {
   readonly result: CheckResult;
-  /** Catalog files the `catalogs` patterns matched, relative to the project. */
+  /**
+   * Catalog files the `catalogs` patterns matched, and those of the namespaces the project imports
+   * from other projects, relative to the project.
+   */
   readonly catalogFiles: ReadonlySet<string>;
 }
 
@@ -1058,12 +994,8 @@ export async function checkProjectCached(
   cache: CheckCache,
 ): Promise<CachedCheck> {
   const config = parseCliConfig(rawConfig ?? {});
-  const { unsupported, loaded, catalogFiles, codeFiles, scans } = await loadProjectInputs(
-    sources,
-    config,
-    options,
-    cache,
-  );
+  const inputs = await loadProjectInputs(sources, config, options, cache.catalogs);
+  const { unsupported, catalogFiles, codeFiles, loaded, scans } = inputs;
   const { catalogs } = loaded;
 
   const diagnostics: Diagnostic[] = [];
@@ -1076,6 +1008,7 @@ export async function checkProjectCached(
   reportUnsupportedSources(emit, unsupported);
   reportNoFiles(emit, config, codeFiles);
   const usage = collectUsage(ctx, scans);
+  reportNamespaceFindings(emit, inputs.namespaceFindings);
   const contract = await loadContract(sources, config, emit);
   // `message(problem)` looks error messages up by code: the error rules own that section.
   if (contract) usage.usedContainers.add(contract.namespace);
@@ -1130,5 +1063,9 @@ export async function checkProjectCached(
       usedKeys: countUsedKeys(baseCatalog, usage),
     },
   };
-  return { result, catalogFiles };
+  return { result, catalogFiles: inputs.readCatalogFiles };
+}
+
+function reportNamespaceFindings(emit: Emit, findings: readonly NamespaceFinding[]): void {
+  for (const finding of findings) emit(finding.rule, finding.severity, finding.diagnostic);
 }

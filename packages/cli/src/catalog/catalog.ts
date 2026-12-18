@@ -929,7 +929,7 @@ async function listPatternFiles(
 }
 
 /** A catalog file of the config, with the locale and namespace it holds. */
-interface ListedCatalogFile {
+export interface ListedCatalogFile {
   readonly file: string;
   readonly locale: string;
   readonly namespace: string;
@@ -943,12 +943,14 @@ const inMergeOrder = (left: ListedCatalogFile, right: ListedCatalogFile): number
   );
 
 /**
- * The catalog files of the config, named, in the order they merge (as the Vite plugin's indexes
- * merge them: a later entry, a child namespace wins). Declared locales are the project's: a
- * mounted catalog that ships more (a shared package with twelve locales in an app that serves
- * two) adds none.
+ * The catalog files of the config, named, in the order they merge (a later entry, a child
+ * namespace wins), in the config's declared locales.
+ *
+ * @param sources - Lists the files (paths relative to its root).
+ * @param config - The config whose `catalogs` name them.
+ * @returns The files with their locale and dotted namespace.
  */
-async function catalogFilesInMergeOrder(
+export async function catalogFilesInMergeOrder(
   sources: SourceProvider,
   config: CliConfig,
 ): Promise<ListedCatalogFile[]> {
@@ -1040,6 +1042,10 @@ export interface LoadedCatalogs {
   readonly errors: readonly CatalogLoadError[];
   /** Keys defined twice for a locale, in merge order (reported as `duplicate-key`). */
   readonly duplicates: readonly CatalogDuplicateKey[];
+  /** The config's catalog files with their locale and namespace, in merge order. */
+  readonly modules: readonly ListedCatalogFile[];
+  /** Catalog files whose default export is `defineMessages(…)`: namespace modules. */
+  readonly handles: ReadonlySet<string>;
 }
 
 function toLoadError(file: string, error: unknown): CatalogLoadError {
@@ -1074,7 +1080,7 @@ function localeEntry(map: Map<string, MutableLocaleCatalog>, locale: string): Mu
 
 /**
  * Parsed catalog files kept across the projects of one run (`checkWorkspace`): a shared catalog
- * mounted by several packages is parsed once. An entry is reused only while the file's content is
+ * imported by several packages is parsed once. An entry is reused only while the file's content is
  * unchanged, so an edit between two checks is parsed again.
  */
 export interface CatalogParseCache {
@@ -1109,62 +1115,145 @@ function parseCatalogFile(
   return root;
 }
 
+const DEFINE_MESSAGES_RE = /\bexport\s+default\s+defineMessages\s*\(/u;
+const DEFINE_MESSAGES_IMPORT_RE =
+  /\bimport\s*\{[^}]*\bdefineMessages\b[^}]*\}\s*from\s*["']@typedintl\/core/u;
+
+/**
+ * Whether a default-locale catalog module is a namespace (a handle): its default export is
+ * `defineMessages({ ... })` imported from `@typedintl/core`. A catalog without it (an app with a
+ * whole catalog, a JSON file) is plain data.
+ *
+ * @param code - The module's source.
+ * @returns `true` for a namespace module.
+ */
+export const isNamespaceModuleSource = (code: string): boolean =>
+  DEFINE_MESSAGES_RE.test(code) && DEFINE_MESSAGES_IMPORT_RE.test(code);
+
+/** What loading catalog files builds up. */
+interface CatalogAccumulator {
+  readonly map: Map<string, MutableLocaleCatalog>;
+  readonly catalogFiles: Set<string>;
+  readonly errors: CatalogLoadError[];
+  readonly duplicates: CatalogDuplicateKey[];
+  readonly handles: Set<string>;
+  /** One string per key across locales: comparing keys then compares references. */
+  readonly keys: Map<string, string>;
+}
+
+/** Read, parse and flatten `listed` into `acc`, merging in listing order. */
+async function mergeCatalogFiles(
+  sources: SourceProvider,
+  listed: readonly ListedCatalogFile[],
+  parseCache: CatalogParseCache | undefined,
+  acc: CatalogAccumulator,
+): Promise<void> {
+  const { keys } = acc;
+  const onDuplicate = (duplicate: CatalogDuplicateKey): void => {
+    acc.duplicates.push(duplicate);
+  };
+  // Read and parse in parallel; return the merge step, so merges run in listing order (the
+  // output must not depend on which read finishes first).
+  const loadFile = async (file: string, locale: string, namespace: string): Promise<() => void> => {
+    const content = await sources.readFile(file);
+    if (!file.endsWith(".json") && isNamespaceModuleSource(content)) acc.handles.add(file);
+    let root: ParsedValueNode;
+    try {
+      root = parseCatalogFile(sources, file, content, parseCache);
+    } catch (error) {
+      return () => {
+        acc.catalogFiles.add(file);
+        acc.errors.push(toLoadError(file, error));
+      };
+    }
+    return () => {
+      acc.catalogFiles.add(file);
+      const target = localeEntry(acc.map, locale);
+      target.files.push(file);
+      flattenCatalogNode(root, namespace, { file, target, onDuplicate, keys });
+    };
+  };
+  const merges = await Promise.all(listed.map((it) => loadFile(it.file, it.locale, it.namespace)));
+  for (const merge of merges) merge();
+  // Merge order decides which value wins; a locale's files stay in path order for reports.
+  for (const catalog of acc.map.values()) catalog.files.sort();
+}
+
+/** The catalogs {@link loadCatalogs} built, by the map it returned: {@link loadMoreCatalogs} extends them. */
+const mutableCatalogs = new WeakMap<object, Map<string, MutableLocaleCatalog>>();
+
+const byFile = (left: CatalogLoadError, right: CatalogLoadError): number =>
+  compareCodeUnits(left.file, right.file);
+
 /** Load and flatten all translation catalogs discovered by `SourceProvider`. */
 export async function loadCatalogs(
   sources: SourceProvider,
   config: CliConfig,
   parseCache?: CatalogParseCache,
 ): Promise<LoadedCatalogs> {
-  const map = new Map<string, MutableLocaleCatalog>();
-  const catalogFiles = new Set<string>();
-  const errors: CatalogLoadError[] = [];
-  const duplicates: CatalogDuplicateKey[] = [];
-  const onDuplicate = (duplicate: CatalogDuplicateKey): void => {
-    duplicates.push(duplicate);
+  const acc: CatalogAccumulator = {
+    map: new Map(),
+    catalogFiles: new Set(),
+    errors: [],
+    duplicates: [],
+    handles: new Set(),
+    keys: new Map(),
   };
-
-  const ensureLocale = (locale: string): MutableLocaleCatalog => localeEntry(map, locale);
-  // One string per key across locales: comparing keys then compares references.
-  const keys = new Map<string, string>();
-
-  // Read and parse in parallel; return the merge step, so merges run in listing order (the
-  // output must not depend on which read finishes first).
-  const loadFile = async (file: string, locale: string, namespace: string): Promise<() => void> => {
-    const content = await sources.readFile(file);
-    let root: ParsedValueNode;
-    try {
-      root = parseCatalogFile(sources, file, content, parseCache);
-    } catch (error) {
-      return () => {
-        catalogFiles.add(file);
-        errors.push(toLoadError(file, error));
-      };
-    }
-    return () => {
-      catalogFiles.add(file);
-      const target = ensureLocale(locale);
-      target.files.push(file);
-      flattenCatalogNode(root, namespace, { file, target, onDuplicate, keys });
-    };
-  };
-
   const listed = await catalogFilesInMergeOrder(sources, config);
-  const merges = await Promise.all(listed.map((it) => loadFile(it.file, it.locale, it.namespace)));
-  for (const merge of merges) merge();
-  // Merge order decides which value wins; a locale's files stay in path order for reports.
-  for (const catalog of map.values()) catalog.files.sort();
+  await mergeCatalogFiles(sources, listed, parseCache, acc);
 
   if (config.locales) {
     for (const loc of config.locales) {
-      ensureLocale(loc);
+      localeEntry(acc.map, loc);
     }
   }
+  mutableCatalogs.set(acc.map, acc.map);
 
   return {
-    catalogs: map,
-    catalogFiles,
-    errors: errors.toSorted((left, right) => compareCodeUnits(left.file, right.file)),
-    duplicates,
+    catalogs: acc.map,
+    catalogFiles: acc.catalogFiles,
+    errors: acc.errors.toSorted(byFile),
+    duplicates: acc.duplicates,
+    modules: listed,
+    handles: acc.handles,
+  };
+}
+
+/**
+ * `loaded` with more catalog files merged in after its own (the namespaces a project imports from
+ * another project of the workspace, each under its own prefix). The locale catalogs of `loaded`
+ * are extended in place.
+ *
+ * @param sources - Reads the files (paths relative to its root).
+ * @param loaded - What {@link loadCatalogs} returned.
+ * @param listed - The files, with their locale and the prefix their keys get, in merge order.
+ * @param parseCache - Parsed files to reuse.
+ * @returns `loaded` with the files' messages, errors and duplicates added.
+ */
+export async function loadMoreCatalogs(
+  sources: SourceProvider,
+  loaded: LoadedCatalogs,
+  listed: readonly ListedCatalogFile[],
+  parseCache?: CatalogParseCache,
+): Promise<LoadedCatalogs> {
+  if (listed.length === 0) return loaded;
+  const map = mutableCatalogs.get(loaded.catalogs);
+  if (map === undefined) throw new Error("loadMoreCatalogs takes what loadCatalogs returned.");
+  const acc: CatalogAccumulator = {
+    map,
+    catalogFiles: new Set(loaded.catalogFiles),
+    errors: [...loaded.errors],
+    duplicates: [...loaded.duplicates],
+    handles: new Set(loaded.handles),
+    keys: new Map(),
+  };
+  await mergeCatalogFiles(sources, listed, parseCache, acc);
+  return {
+    ...loaded,
+    catalogFiles: acc.catalogFiles,
+    errors: acc.errors.toSorted(byFile),
+    duplicates: acc.duplicates,
+    handles: acc.handles,
   };
 }
 

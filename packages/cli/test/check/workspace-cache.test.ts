@@ -13,7 +13,11 @@ import { createDiskSourceProvider } from "../../src/project/source-provider.js";
 import type { SourceProvider } from "../../src/types.js";
 
 const LOCALES = ["en", "th", "fr"] as const;
-const SHARED_COMMON_EN = "packages/i18n/locales/common/en.json";
+const SHARED_COMMON_EN = "packages/i18n/locales/common/en.ts";
+
+/** A default-locale namespace module of `words`. */
+const namespaceModule = (words: Record<string, string>): string =>
+  `import { defineMessages } from "@typedintl/core";\nexport default defineMessages(${JSON.stringify(words)});\n`;
 
 /** Shared messages: plain, params, plurals and selects, with gaps and mistakes in some locales. */
 function sharedCommon(locale: string): Record<string, string> {
@@ -41,15 +45,21 @@ function sharedNav(locale: string): string {
     { length: 12 },
     (_, index) => `  n${index}: "Nav ${index} ${index % 3 === 0 ? "{count, number}" : locale}",`,
   );
-  return `export default {\n${entries.join("\n")}\n  nested: { deep: { leaf: "Leaf ${locale}" } },\n};\n`;
+  const words = `{\n${entries.join("\n")}\n  nested: { deep: { leaf: "Leaf ${locale}" } },\n}`;
+  return locale === "en"
+    ? `import { defineMessages } from "@typedintl/core";\nexport default defineMessages(${words});\n`
+    : `export default ${words};\n`;
 }
 
 /** Call arguments matching each kind of shared message (`k<i>` is kind `i % 4`). */
 const COMMON_PARAMS = ["", ', { name: "n" }', ", { count: 2 }", ', { gender: "x" }'] as const;
 
-/** One app: its own `page` namespace plus the shared catalog mounted at `shared`. */
+/**
+ * One app: its own `page` namespace, plus the shared package's `common` and `nav` namespaces,
+ * imported by package name.
+ */
 function writeApp(write: (file: string, content: string) => void, dir: string, files: number) {
-  const locales = dir.endsWith("c") ? ["en", "th"] : LOCALES; // the mount ships more locales
+  const locales = dir.endsWith("c") ? ["en", "th"] : LOCALES; // the shared package ships more
   write(`${dir}/package.json`, JSON.stringify({ name: dir }));
   write(
     `${dir}/typedintl.config.json`,
@@ -57,39 +67,40 @@ function writeApp(write: (file: string, content: string) => void, dir: string, f
       defaultLocale: "en",
       locales,
       syntax: "icu",
-      catalogs: [
-        { pattern: "locales/{namespace}/{locale}.json" },
-        { pattern: "../../packages/i18n/locales/{namespace}/{locale}.json" },
-        { pattern: "../../packages/i18n/locales/{namespace}/{locale}.ts" },
-      ],
+      catalogs: "locales/{namespace}/{locale}.ts",
       include: ["src/**/*.ts"],
     }),
   );
   for (const locale of locales) {
+    const words = { title: `Title ${locale}`, greet: `Hi {name} ${locale}`, spare: "x" };
     write(
-      `${dir}/locales/page/${locale}.json`,
-      JSON.stringify({ title: `Title ${locale}`, greet: `Hi {name} ${locale}`, spare: "x" }),
+      `${dir}/locales/page/${locale}.ts`,
+      locale === "en" ? namespaceModule(words) : `export default ${JSON.stringify(words)};\n`,
     );
   }
   for (let index = 0; index < files; index++) {
     write(
       `${dir}/src/f${index % 7}/file${index}.ts`,
       [
-        `t("page.title");`,
-        `t("page.greet", { name: "a" });`,
-        `t("shared.common.k${(index * 7) % 40}"${COMMON_PARAMS[((index * 7) % 40) % 4] ?? ""});`,
-        `t("shared.nav.n${index % 12}"${index % 3 === 0 ? ", { count: 1 }" : ""});`,
-        index % 9 === 0
-          ? `t("shared.common.nope${index % 3}");`
-          : `t("shared.nav.nested.deep.leaf");`,
-        index % 11 === 0 ? `t(\`shared.common.\${key}\`);` : `t("page.title");`,
+        `import page from "../../locales/page/en";`,
+        `import common from "i18n/locales/common/en";`,
+        `import nav from "i18n/locales/nav/en";`,
+        `const t = useTranslations(page);`,
+        `const tCommon = useTranslations(common);`,
+        `const tNav = useTranslations(nav);`,
+        `t("title");`,
+        `t("greet", { name: "a" });`,
+        `tCommon("k${(index * 7) % 40}"${COMMON_PARAMS[((index * 7) % 40) % 4] ?? ""});`,
+        `tNav("n${index % 12}"${index % 3 === 0 ? ", { count: 1 }" : ""});`,
+        index % 9 === 0 ? `tCommon("nope${index % 3}");` : `tNav("nested.deep.leaf");`,
+        index % 11 === 0 ? `tCommon(\`k\${key}\`);` : `t("title");`,
         `const label = "Plain hardcoded words ${index}";`,
       ].join("\n"),
     );
   }
 }
 
-/** A workspace of three apps (80, 10 and 70 source files) that mount `packages/i18n`. */
+/** A workspace of three apps (80, 10 and 70 source files) that import `packages/i18n`. */
 function writeWorkspace(root: string): void {
   const write = (file: string, content: string): void => {
     const full = path.join(root, file);
@@ -113,7 +124,11 @@ function writeWorkspace(root: string): void {
     }),
   );
   for (const locale of LOCALES) {
-    write(`packages/i18n/locales/common/${locale}.json`, JSON.stringify(sharedCommon(locale)));
+    // The default locale is a namespace module; the other locales stay JSON.
+    if (locale === "en") write(SHARED_COMMON_EN, namespaceModule(sharedCommon(locale)));
+    else {
+      write(`packages/i18n/locales/common/${locale}.json`, JSON.stringify(sharedCommon(locale)));
+    }
     write(`packages/i18n/locales/nav/${locale}.ts`, sharedNav(locale));
   }
   writeApp(write, "apps/a", 80);
@@ -183,7 +198,8 @@ describe("typedintl check --workspace with a shared catalog", () => {
 
   it("parses a shared file again when a later package reads other content", async () => {
     // apps/b reads an edited copy of the shared en catalog (as if it changed mid-run): k0 is gone.
-    const edited = JSON.stringify({ ...sharedCommon("en"), k0: undefined });
+    const { k0: _gone, ...rest } = sharedCommon("en");
+    const edited = namespaceModule(rest);
     const sharedFromB = toPosix(
       path.relative(path.join(root, "apps/b"), path.join(root, SHARED_COMMON_EN)),
     );
@@ -206,7 +222,7 @@ describe("typedintl check --workspace with a shared catalog", () => {
       cached.diagnostics.some(
         (d) =>
           d.rule === "undefined-key" &&
-          d.key === "shared.common.k0" &&
+          d.key === "packages/i18n:common.k0" &&
           (d.file === undefined ? false : toPosix(d.file).startsWith(`${dir}/`)),
       );
     expect(k0Missing("apps/b")).toBe(true);

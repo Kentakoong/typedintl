@@ -19,6 +19,7 @@ import {
 } from "oxc-parser";
 import { buildLineStarts, offsetToLineCol } from "../catalog/json-source-map.js";
 import { parseModule } from "../catalog/parse-module.js";
+import { hasNamespaceToken, namespaceToken } from "./namespace-token.js";
 
 /**
  * How a key was referenced: `t()`, `t.list()`, `t.map()`, `t.match()`, a scope, or a
@@ -200,6 +201,43 @@ export interface EncoderArgument {
   readonly encoder: EncoderRef;
 }
 
+/**
+ * An argument that names a namespace: of `useTranslations`, `getTranslations` and the configured
+ * hooks, `loadNamespace`, `formErrors`, `bindErrors(registry, { namespace })`, the namespace lists
+ * of `preload(locale, [...])`, and an imported namespace passed to `t.scope`.
+ */
+export interface NamespaceArgument {
+  /**
+   * `"import"`: a name a default import binds (`source` is its module specifier); `"string"`: a
+   * static string; `"other"`: anything else (a named import, a member of one, a variable).
+   */
+  readonly kind: "import" | "string" | "other";
+  /** Module specifier of the default import (kind `"import"`). */
+  readonly source?: string | undefined;
+  /** The argument's source, whitespace collapsed and shortened. */
+  readonly expression: string;
+  /** File containing the argument. */
+  readonly file: string;
+  /** 1-based line of the argument. */
+  readonly line: number;
+  /** 1-based column of the argument. */
+  readonly column: number;
+}
+
+/** A property read off a name a default import binds (`checkout.title`, `checkout["x"]`). */
+export interface ImportRead {
+  /** Module specifier of the default import. */
+  readonly source: string;
+  /** The read's source, whitespace collapsed and shortened. */
+  readonly expression: string;
+  /** File containing the read. */
+  readonly file: string;
+  /** 1-based line of the read. */
+  readonly line: number;
+  /** 1-based column of the read. */
+  readonly column: number;
+}
+
 /** Everything found in one source file. */
 export interface FileScanResult {
   /** The scanned file. */
@@ -208,6 +246,11 @@ export interface FileScanResult {
   readonly references: readonly ExtractedKeyRef[];
   /** Prefixes of dynamic keys (template literals), treated as using every key below them. */
   readonly dynamicPrefixes: readonly string[];
+  /**
+   * Key patterns of templates read through an imported namespace (`steps.*.title` for
+   * ``t(`steps.${id}.title`)``): `*` stands for what the template computes.
+   */
+  readonly dynamicPatterns: readonly string[];
   /** Calls whose key could not be resolved at all (no static prefix either). */
   readonly dynamicKeys: readonly DynamicKeyFinding[];
   /** Inline UI text that should probably be translated. */
@@ -226,6 +269,12 @@ export interface FileScanResult {
   readonly encoderCodes: readonly EncoderCodeUse[];
   /** Encoders passed to named functions, which may pass codes to them. */
   readonly encoderArguments: readonly EncoderArgument[];
+  /** Module specifiers of the file's value imports and re-exports. */
+  readonly imports: readonly string[];
+  /** Arguments that name a namespace. */
+  readonly namespaceArguments: readonly NamespaceArgument[];
+  /** Properties read off default imports (words read off a namespace handle, maybe). */
+  readonly importReads: readonly ImportRead[];
 }
 
 /** Options for the source scanner. */
@@ -441,6 +490,8 @@ function quasiText(quasi: TemplateElement): string {
 interface EncoderSite {
   /** The `formErrors<…>()` call. */
   readonly call: CallExpression;
+  /** The key prefix of `formErrors(ns)` with an imported namespace, which needs no type argument. */
+  readonly namespace?: string | undefined;
 }
 
 /**
@@ -448,7 +499,8 @@ interface EncoderSite {
  * `messagesOf()` view with its prefix, a `const` string, or a translator whose namespace is not
  * static (`opaque`: calls through it are not checked, and the name no longer means the global `t`),
  * or a `msg("key")` descriptor (its key is recorded where `msg()` is called), a `formErrors<…>()`
- * encoder, a named import (calls through it may use an encoder of another file), a named function
+ * encoder, a named import (calls through it may use an encoder of another file), a default import
+ * (a namespace, when it is a catalog module: `token` is its key prefix), a named function
  * (`function f`, `const f = () => …`, by its start offset), a parameter of one (it may be handed
  * encoders), or anything else (`shadow`: a parameter or local that hides an outer binding, or the
  * global `t`).
@@ -460,6 +512,7 @@ type Binding =
   | { readonly kind: "descriptor" }
   | { readonly kind: "encoder"; readonly site: EncoderSite }
   | ({ readonly kind: "import" } & ImportRef)
+  | { readonly kind: "default-import"; readonly source: string; readonly token: string }
   | { readonly kind: "function"; readonly fn: number }
   | ({ readonly kind: "param" } & EncoderParamRef)
   | { readonly kind: "opaque" }
@@ -548,8 +601,30 @@ interface KeyCandidates {
   readonly dynamicPrefixes: string[];
   /** Named imports a branch is (`error(REASON)`): `const` strings of another file, maybe. */
   readonly imports: ImportRef[];
+  /**
+   * Patterns of templates (`steps.*.title`), collected instead of their leads when set: the keys
+   * are read through an imported namespace, whose keys a pattern marks used more precisely.
+   */
+  readonly patterns?: string[] | undefined;
   /** Some branch resolves to neither a key nor a key prefix. */
   unresolved: boolean;
+}
+
+/** `steps.*.title` for `` `steps.${id}.title` ``: static parts kept, the rest `*`. */
+function templatePattern(
+  node: Extract<Expression, { type: "TemplateLiteral" }>,
+  bindings: Bindings,
+): string {
+  let pattern = "";
+  for (const [index, quasi] of node.quasis.entries()) {
+    pattern += quasiText(quasi);
+    const inner = node.expressions[index];
+    if (inner === undefined) continue;
+    const value = staticString(inner, bindings, true);
+    if (value !== undefined) pattern += value;
+    else if (!pattern.endsWith("*")) pattern += "*";
+  }
+  return pattern;
 }
 
 function collectSelectorCandidates(
@@ -593,17 +668,29 @@ function collectKeyCandidates(expr: Expression, bindings: Bindings, out: KeyCand
   } else if (node.type === "CallExpression") {
     if (!isMsgCall(node)) out.unresolved = true;
   } else {
-    const lead = leadingText(node, bindings);
-    if (lead.length > 0) out.dynamicPrefixes.push(lead);
-    else out.unresolved = true;
+    collectDynamicCandidate(node, bindings, out);
   }
 }
 
-function keyCandidates(arg: Argument, bindings: Bindings): KeyCandidates {
+/** A template or concatenation: its pattern (see {@link KeyCandidates.patterns}), else its lead. */
+function collectDynamicCandidate(node: Expression, bindings: Bindings, out: KeyCandidates): void {
+  const pattern =
+    out.patterns !== undefined && node.type === "TemplateLiteral"
+      ? templatePattern(node, bindings)
+      : undefined;
+  const lead = leadingText(node, bindings);
+  if (pattern !== undefined && pattern !== "*") out.patterns?.push(pattern);
+  else if (lead.length > 0) out.dynamicPrefixes.push(lead);
+  else out.unresolved = true;
+}
+
+/** Every key `arg` can be; `withPatterns` collects templates as patterns (see {@link KeyCandidates}). */
+function keyCandidates(arg: Argument, bindings: Bindings, withPatterns = false): KeyCandidates {
   const out: KeyCandidates = {
     staticKeys: [],
     dynamicPrefixes: [],
     imports: [],
+    ...(withPatterns ? { patterns: [] } : {}),
     unresolved: false,
   };
   if (arg.type === "SpreadElement") out.unresolved = true;
@@ -669,6 +756,29 @@ function joinPrefix(prefix: string, key: string): string {
   return prefix.length > 0 ? `${prefix}.${key}` : key;
 }
 
+/** The key prefix of an imported namespace, when `arg` is a name a default import binds. */
+function namespaceOf(arg: Argument | undefined, bindings: Bindings): string | undefined {
+  if (!arg || arg.type === "SpreadElement") return undefined;
+  const node = unwrapExpr(arg);
+  if (node.type !== "Identifier") return undefined;
+  const bound = lookupBinding(bindings, node.name);
+  return bound?.kind === "default-import" ? bound.token : undefined;
+}
+
+/**
+ * The translator of an imported namespace, or of a subtree of it given as a static string
+ * (`useTranslations(payouts, "promptPay.qr")`); another subtree argument is not static.
+ */
+function namespacedTranslator(
+  token: string,
+  subtree: Argument | undefined,
+  bindings: Bindings,
+): Binding {
+  if (!subtree) return translatorAt(token);
+  const path = extractStaticKey(subtree, bindings);
+  return path === undefined ? OPAQUE : translatorAt(joinPrefix(token, path));
+}
+
 /** `x` of `x.scope(...)`, when `callee` is exactly that member access. */
 function scopeMemberObject(callee: Expression): Expression | undefined {
   if (
@@ -682,7 +792,10 @@ function scopeMemberObject(callee: Expression): Expression | undefined {
   return undefined;
 }
 
-/** `x.loadNamespace(...)`: the promise `useTranslations(promise)` suspends on (root-scoped). */
+/**
+ * `x.loadNamespace(...)`: the promise `useTranslations(promise)` suspends on (root-scoped for a
+ * string namespace, the namespace's translator for an imported one).
+ */
 function isLoadNamespaceCall(expr: Expression): boolean {
   if (expr.type !== "CallExpression") return false;
   const callee = unwrapExpr(expr.callee);
@@ -714,6 +827,11 @@ function namespaceOption(options: ObjectExpression, bindings: Bindings): Binding
       binding = ROOT_TRANSLATOR;
       continue;
     }
+    const token = namespaceOf(value, bindings);
+    if (token !== undefined) {
+      binding = translatorAt(token);
+      continue;
+    }
     const namespace = staticString(value, bindings);
     binding = namespace === undefined ? OPAQUE : translatorAt(namespace);
   }
@@ -730,9 +848,13 @@ function hookBinding(call: CallExpression, bindings: Bindings): Binding {
   if (arg0.type === "SpreadElement") return OPAQUE;
   const expr = unwrapExpr(arg0);
   if (expr.type === "ObjectExpression") return namespaceOption(expr, bindings);
+  const token = namespaceOf(expr, bindings);
+  if (token !== undefined) return namespacedTranslator(token, call.arguments[1], bindings);
   const namespace = staticString(expr, bindings);
   if (namespace !== undefined) return translatorAt(namespace);
-  return isLoadNamespaceCall(expr) ? ROOT_TRANSLATOR : OPAQUE;
+  if (expr.type !== "CallExpression" || !isLoadNamespaceCall(expr)) return OPAQUE;
+  const loaded = namespaceOf(expr.arguments[0], bindings);
+  return loaded === undefined ? ROOT_TRANSLATOR : translatorAt(loaded);
 }
 
 /** `messagesOf(<translator>)`: a view keyed below that translator's prefix. */
@@ -743,7 +865,10 @@ function messagesBinding(arg: Argument | undefined, bindings: Bindings): Binding
   return base?.kind === "opaque" ? OPAQUE : undefined;
 }
 
-/** Binding of a call result: a hook, `messagesOf(...)` or `<translator>.scope("a")`. */
+/**
+ * Binding of a call result: a hook, `messagesOf(...)`, `<translator>.scope("a")`,
+ * `<translator>.scope(ns)` or `intl.loadNamespace(ns)` with an imported namespace.
+ */
 function callBinding(call: CallExpression, bindings: Bindings): Binding | undefined {
   const callee = unwrapExpr(call.callee);
   if (callee.type === "Identifier") {
@@ -752,10 +877,17 @@ function callBinding(call: CallExpression, bindings: Bindings): Binding | undefi
     }
     return callee.name === MESSAGES_OF ? messagesBinding(call.arguments[0], bindings) : undefined;
   }
+  if (isLoadNamespaceCall(call)) {
+    const token = namespaceOf(call.arguments[0], bindings);
+    return token === undefined ? undefined : translatorAt(token);
+  }
   const scopeObject = scopeMemberObject(callee);
   if (scopeObject === undefined) return undefined;
   const base = translatorBinding(scopeObject, bindings);
   if (base?.kind !== "translator") return base?.kind === "opaque" ? OPAQUE : undefined;
+  // `t.scope(ns)` is the namespace's translator, whatever `t` is scoped to.
+  const token = namespaceOf(call.arguments[0], bindings);
+  if (token !== undefined) return namespacedTranslator(token, call.arguments[1], bindings);
   const namespace = extractStaticKey(call.arguments[0], bindings);
   return namespace === undefined ? OPAQUE : translatorAt(joinPrefix(base.prefix, namespace));
 }
@@ -844,7 +976,10 @@ function encoderOfInit(init: Expression, bindings: Bindings): Binding | undefine
   if (node.type !== "CallExpression" || calledName(unwrapExpr(node.callee)) !== FORM_ERRORS) {
     return undefined;
   }
-  return { kind: "encoder", site: { call: node } };
+  return {
+    kind: "encoder",
+    site: { call: node, namespace: namespaceOf(node.arguments[0], bindings) },
+  };
 }
 
 /** Deepest chain of type aliases followed when reading an encoder's catalog type. */
@@ -965,6 +1100,7 @@ interface ScanState {
   readonly ignoreComponents: ReadonlySet<string>;
   readonly references: ExtractedKeyRef[];
   readonly dynamicPrefixes: Set<string>;
+  readonly dynamicPatterns: Set<string>;
   readonly dynamicKeys: DynamicKeyFinding[];
   readonly hardcodedTexts: HardcodedTextFinding[];
   readonly zodMessages: HardcodedTextFinding[];
@@ -1001,6 +1137,12 @@ interface ScanState {
   readonly encoderFunctions: Set<number>;
   /** Encoders passed to functions, resolved once the file is walked. */
   readonly pendingArguments: PendingArgument[];
+  /** Module specifiers of value imports and re-exports. */
+  readonly imports: Set<string>;
+  /** Names ever bound by a default import: the cheap test before a scope lookup. */
+  readonly defaultImports: Set<string>;
+  readonly namespaceArguments: NamespaceArgument[];
+  readonly importReads: ImportRead[];
   ignoredComponentDepth: number;
 }
 
@@ -1088,9 +1230,12 @@ function pushDynamicKey(state: ScanState, node: Node, reason: DynamicKeyFinding[
 function resolveKeyArg(state: ScanState, call: CallExpression, prefix: string): string[] {
   const arg0 = call.arguments[0];
   if (!arg0) return [];
-  const candidates = keyCandidates(arg0, state);
+  const candidates = keyCandidates(arg0, state, hasNamespaceToken(prefix));
   for (const dynamicPrefix of candidates.dynamicPrefixes) {
     state.dynamicPrefixes.add(joinPrefix(prefix, dynamicPrefix));
+  }
+  for (const pattern of candidates.patterns ?? []) {
+    state.dynamicPatterns.add(joinPrefix(prefix, pattern));
   }
   // Imported constants are followed for encoder codes only.
   if (candidates.unresolved || candidates.imports.length > 0) pushDynamicKey(state, call, "key");
@@ -1167,6 +1312,8 @@ function recordMemberCall(
   if (kind === undefined) return;
   const basePrefix = resolveCalleePrefix(callee.object, state);
   if (basePrefix === undefined) return;
+  // `t.scope(ns)` is a translator for an imported namespace (as `useTranslations(ns)`), no key.
+  if (kind === "scope" && namespaceOf(node.arguments[0], state) !== undefined) return;
   const offset = (node.arguments[0] ?? node).start;
   const matchValue = kind === "match" ? matchLiteralOf(node.arguments[1]) : undefined;
   for (const key of resolveKeyArg(state, node, basePrefix)) {
@@ -1247,9 +1394,148 @@ function recordViewRead(state: ScanState, node: Extract<Node, { type: "MemberExp
   else pushReference(state, { kind: "message", key: path.key, offset: node.start });
 }
 
-/** `useTranslations(ns)` / `getTranslations({ namespace })` with a namespace that is not static. */
+/**
+ * `useTranslations(ns)` / `getTranslations({ namespace })` with a namespace that is not static, or
+ * an imported namespace with a subtree that is not (a dynamic key, not a dynamic namespace).
+ */
 function reportOpaqueHook(state: ScanState, node: CallExpression): void {
-  if (hookBinding(node, state).kind === "opaque") pushDynamicKey(state, node, "namespace");
+  if (hookBinding(node, state).kind !== "opaque") return;
+  const imported = namespaceOf(node.arguments[0], state) !== undefined;
+  pushDynamicKey(state, node, imported ? "key" : "namespace");
+}
+
+/** What a namespace argument is (see {@link NamespaceArgument}); `undefined` for `undefined`. */
+function classifyNamespace(
+  state: ScanState,
+  arg: Argument,
+): Pick<NamespaceArgument, "kind" | "source"> | undefined {
+  if (arg.type === "SpreadElement") return { kind: "other" };
+  const node = unwrapExpr(arg);
+  if (node.type === "Identifier") {
+    if (node.name === "undefined") return undefined;
+    const bound = lookupBinding(state, node.name);
+    if (bound?.kind === "default-import") return { kind: "import", source: bound.source };
+  }
+  return staticString(node, state) === undefined ? { kind: "other" } : { kind: "string" };
+}
+
+function pushNamespaceArgument(state: ScanState, arg: Argument | null | undefined): void {
+  if (!arg) return;
+  const found = classifyNamespace(state, arg);
+  if (found === undefined) return;
+  const at = dynamicKeyFinding(state, arg, "namespace");
+  if (at === undefined) return;
+  state.namespaceArguments.push({
+    kind: found.kind,
+    ...(found.source === undefined ? {} : { source: found.source }),
+    expression: at.expression,
+    file: at.file,
+    line: at.line,
+    column: at.column,
+  });
+}
+
+/** The value of a static `namespace` property of an options object. */
+function namespaceProperty(arg: Argument | undefined): Expression | undefined {
+  if (!arg || arg.type === "SpreadElement") return undefined;
+  const options = unwrapExpr(arg);
+  if (options.type !== "ObjectExpression") return undefined;
+  for (const prop of options.properties) {
+    if (prop.type === "Property" && propertyName(prop) === "namespace") return prop.value;
+  }
+  return undefined;
+}
+
+/** The root of a member chain is a name an import binds (`locales.checkout`, a barrel). */
+function isImportMember(state: ScanState, arg: Argument | undefined): boolean {
+  if (!arg || arg.type === "SpreadElement") return false;
+  let node = unwrapExpr(arg);
+  if (node.type === "Identifier") return lookupBinding(state, node.name)?.kind === "import";
+  while (node.type === "MemberExpression") node = unwrapExpr(node.object);
+  if (node.type !== "Identifier") return false;
+  const kind = lookupBinding(state, node.name)?.kind;
+  return kind === "import" || kind === "default-import";
+}
+
+/** Functions that take a namespace first, besides the translation hooks. */
+const NAMESPACE_FUNCTIONS: ReadonlySet<string> = new Set(["formErrors"]);
+
+/**
+ * The namespace of a hook call: its first argument, or the `namespace` of an options object; none
+ * for `useTranslations(intl.loadNamespace(ns))`, whose call is recorded itself.
+ */
+function recordHookNamespace(state: ScanState, arg0: Argument | undefined): void {
+  if (arg0 === undefined) return;
+  if (arg0.type === "SpreadElement") {
+    pushNamespaceArgument(state, arg0);
+    return;
+  }
+  const value = unwrapExpr(arg0);
+  if (isLoadNamespaceCall(value)) return;
+  if (value.type === "ObjectExpression") pushNamespaceArgument(state, namespaceProperty(value));
+  else pushNamespaceArgument(state, arg0);
+}
+
+/** The namespace arguments of a call (see {@link NamespaceArgument}). */
+function recordNamespaceArguments(
+  state: ScanState,
+  node: CallExpression,
+  callee: Expression,
+): void {
+  const [arg0, arg1] = node.arguments;
+  if (callee.type === "Identifier") {
+    const { name } = callee;
+    if (TRANSLATION_HOOKS.has(name) || state.translationHooks.has(name)) {
+      recordHookNamespace(state, arg0);
+    } else if (NAMESPACE_FUNCTIONS.has(name)) {
+      pushNamespaceArgument(state, arg0);
+    } else if (name === "bindErrors") {
+      pushNamespaceArgument(state, namespaceProperty(arg1));
+    }
+    return;
+  }
+  if (callee.type === "MemberExpression" && !callee.computed) {
+    recordMethodNamespace(state, callee, arg0, arg1);
+  }
+}
+
+/** `intl.loadNamespace(ns)`, `namespaces.preload(locale, [ns])` and `t.scope(ns)`. */
+function recordMethodNamespace(
+  state: ScanState,
+  callee: Extract<Expression, { type: "MemberExpression" }>,
+  arg0: Argument | undefined,
+  arg1: Argument | undefined,
+): void {
+  if (callee.computed) return;
+  const method = callee.property.name;
+  if (method === "loadNamespace") pushNamespaceArgument(state, arg0);
+  else if (method === "preload" && arg1?.type === "ArrayExpression") {
+    for (const element of arg1.elements) pushNamespaceArgument(state, element);
+  } else if (
+    method === "scope" &&
+    (namespaceOf(arg0, state) !== undefined || isImportMember(state, arg0)) &&
+    resolveCalleePrefix(callee.object, state) !== undefined
+  ) {
+    pushNamespaceArgument(state, arg0);
+  }
+}
+
+/** `checkout.title`: a property read off a default import (words read off a namespace, maybe). */
+function recordImportRead(
+  state: ScanState,
+  node: Extract<Node, { type: "MemberExpression" }>,
+  parent: Node | undefined,
+): void {
+  const object = unwrapExpr(node.object);
+  if (object.type !== "Identifier" || !state.defaultImports.has(object.name)) return;
+  // A method call (`i18n.t(…)` on a default-imported instance) reads no words.
+  if (parent?.type === "CallExpression" && parent.callee === node) return;
+  const bound = lookupBinding(state, object.name);
+  if (bound?.kind !== "default-import") return;
+  const at = dynamicKeyFinding(state, node, "key");
+  if (at === undefined) return;
+  const { expression, file, line, column } = at;
+  state.importReads.push({ source: bound.source, expression, file, line, column });
 }
 
 /** Form error descriptors whose first argument, when a static string, is a full catalog key. */
@@ -1267,6 +1553,7 @@ function recordErrorDescriptor(state: ScanState, node: CallExpression): void {
 function recordKeyCall(state: ScanState, node: CallExpression): void {
   const callee = unwrapExpr(node.callee);
   if (state.encoderNames.size > 0) recordEncoderArguments(state, node, callee);
+  recordNamespaceArguments(state, node, callee);
 
   if (callee.type === "Identifier") {
     // msg(...)
@@ -1914,6 +2201,7 @@ function inspectNode(
   } else if (node.type === "JSXOpeningElement") {
     recordTElement(state, node);
   } else if (node.type === "MemberExpression") {
+    if (state.defaultImports.size > 0) recordImportRead(state, node, parent);
     if (state.usesMessagesOf && isUncalledChainEnd(node, parent)) recordViewRead(state, node);
   } else {
     inspectOtherNode(state, node, parent);
@@ -1950,19 +2238,31 @@ function inspectModuleNode(state: ScanState, node: Node): void {
   if (node.type === "TSTypeAliasDeclaration") {
     state.typeAliases.set(node.id.name, node.typeAnnotation);
   } else if (node.type === "ImportDeclaration") {
-    if (node.importKind !== "type") bindImports(state, node);
+    if (node.importKind === "type") return;
+    state.imports.add(node.source.value);
+    bindImports(state, node);
   } else if (node.type === "ExportAllDeclaration") {
+    if (node.exportKind === "type") return;
+    state.imports.add(node.source.value);
     // `export * as ns from` exports a namespace object, not the module's names.
-    if (node.exportKind === "type" || node.exported !== null) return;
+    if (node.exported !== null) return;
     state.reExports.push({ source: node.source.value, imported: "*", name: "*" });
   } else if (node.type === "ExportNamedDeclaration" && node.exportKind !== "type") {
+    if (node.source !== null) state.imports.add(node.source.value);
     recordNamedExport(state, node);
   }
 }
 
-/** A value import's names: aliases of a translator name are translators, others imports. */
+/**
+ * A value import's names: aliases of a translator name are translators, a default import may be a
+ * namespace, others are imports.
+ */
 function bindImports(state: ScanState, node: Extract<Node, { type: "ImportDeclaration" }>): void {
   for (const spec of node.specifiers) {
+    if (spec.type === "ImportDefaultSpecifier") {
+      bindDefaultImport(state, spec.local.name, node.source.value);
+      continue;
+    }
     if (spec.type !== "ImportSpecifier" || spec.importKind === "type") continue;
     const local = spec.local.name;
     const imported = moduleExportName(spec.imported);
@@ -1975,6 +2275,18 @@ function bindImports(state: ScanState, node: Extract<Node, { type: "ImportDeclar
     state.scopes[0]?.set(local, { kind: "import", source: node.source.value, imported });
     state.encoderNames.add(local);
   }
+}
+
+/** `import checkout from "./en"`: a namespace when the module is a catalog (`check` resolves it). */
+function bindDefaultImport(state: ScanState, local: string, source: string): void {
+  // A default import named `t` keeps meaning the root translator, as a named one does.
+  if (isTranslatorName(state, local)) return;
+  state.scopes[0]?.set(local, {
+    kind: "default-import",
+    source,
+    token: namespaceToken(state.file, source),
+  });
+  state.defaultImports.add(local);
 }
 
 /**
@@ -2011,7 +2323,9 @@ function readEncoderPrefixes(state: ScanState): Map<EncoderSite, string | undefi
   const prefixes = new Map<EncoderSite, string | undefined>();
   for (const site of state.encoderSites) {
     const typeArg = site.call.typeArguments?.params[0];
-    const prefix = typeArg === undefined ? undefined : typePrefix(typeArg, state.typeAliases, 0);
+    const prefix =
+      site.namespace ??
+      (typeArg === undefined ? undefined : typePrefix(typeArg, state.typeAliases, 0));
     prefixes.set(site, prefix);
     if (prefix === undefined) pushDynamicKey(state, site.call, "encoder");
   }
@@ -2240,6 +2554,7 @@ export function scanSourceFile(
     ignoreComponents: new Set(options.ignoreComponents ?? Array.from(DEFAULT_IGNORE_COMPONENTS)),
     references: [],
     dynamicPrefixes: new Set(),
+    dynamicPatterns: new Set(),
     dynamicKeys: [],
     hardcodedTexts: [],
     zodMessages: [],
@@ -2261,6 +2576,10 @@ export function scanSourceFile(
     namedFunctions: new Set(),
     encoderFunctions: new Set(),
     pendingArguments: [],
+    imports: new Set(),
+    defaultImports: new Set(),
+    namespaceArguments: [],
+    importReads: [],
     ignoredComponentDepth: 0,
   };
 
@@ -2271,6 +2590,7 @@ export function scanSourceFile(
     file,
     references: state.references,
     dynamicPrefixes: Array.from(state.dynamicPrefixes),
+    dynamicPatterns: Array.from(state.dynamicPatterns),
     dynamicKeys: state.dynamicKeys,
     hardcodedTexts: state.hardcodedTexts,
     zodMessages: state.zodMessages,
@@ -2280,5 +2600,8 @@ export function scanSourceFile(
     reExports: state.reExports,
     encoderCodes: state.encoderCodes,
     encoderArguments,
+    imports: Array.from(state.imports),
+    namespaceArguments: state.namespaceArguments,
+    importReads: state.importReads,
   };
 }

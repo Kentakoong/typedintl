@@ -75,7 +75,7 @@ typedintl contract diff base/errors.registry.json errors.registry.json --require
 - the run fails when any package fails, or when a package matches no source files (unless `--allow-empty`);
 - flags such as `--fail-on-warnings` and `--default-locale` apply to every package; `--config` is refused;
 - the workspace root is not a package: a config there is not checked by `--workspace` (run `typedintl check` at the root for it);
-- a package nested in another (`apps/web/admin` in `apps/web`) is checked only on its own, and a catalog several packages load (a shared `packages/i18n`) has its findings reported once, its keys reported unused only when no package that loads it uses them.
+- a package nested in another (`apps/web/admin` in `apps/web`) is checked only on its own, and a namespace several packages import (from a shared `packages/i18n`) has its findings reported once, its keys reported unused only when no package that imports it uses them, and its module reported as `unused-namespace` only when no package imports it.
 
 Packages are checked one at a time and share one scanner thread pool, so the run costs about the same time as checking each package in turn and peaks at about one package's memory. Use `checkWorkspace()` for the same check from code.
 
@@ -242,28 +242,17 @@ The defaults differ by file type. A TypeScript or JavaScript config follows `def
 
 ### Catalog layouts
 
-`catalogs` is a list of globs, a map from locale to globs, or a pattern with `{locale}` and `{namespace}`. With `{locale}` first (`locales/{locale}/{namespace}.ts`), the namespace is the file name. With `{namespace}` first (`locales/{namespace}/{locale}.ts`), it is the folder path: `locales/pages/auth/en.ts` holds the `pages.auth` namespace. A list of `{ pattern, mount }` puts the namespaces of a pattern under a dotted prefix, for catalogs shared from another package:
+`catalogs` is a list of globs, a map from locale to globs, or a pattern with `{locale}` and `{namespace}`. With `{locale}` first (`locales/{locale}/{namespace}.ts`), the namespace is the file name. With `{namespace}` first (`locales/{namespace}/{locale}.ts`), it is the folder path: `locales/pages/auth/en.ts` holds the `pages.auth` namespace. A list of `{ pattern }` entries combines several layouts; where entries overlap, a later one wins.
 
-```ts
-// typedintl.config.ts
-import { defineConfig } from "@typedintl/core/config";
-
-export default defineConfig({
-  locales: ["en", "th"],
-  catalogs: [
-    { pattern: "locales/{namespace}/{locale}.ts" },
-    { pattern: "../../packages/ui/locales/{namespace}/{locale}.ts", mount: "components.ui" },
-  ],
-});
-```
-
-An entry's `namespaces` (dotted, with its mount: `["components.ui.forms"]`) selects the namespaces of its files the app reads; `check`, the Vite plugin and `gen catalog-types` leave the others out (the runtime `glob()` does not), and a listed name no file holds is an error, as is an empty list. Where entries overlap, a later one wins. `catalogTypes` names the declaration of the Vite plugin's `virtual:typedintl/catalogs` (see [Build plugins](#build-plugins)).
+A shared package (a UI kit's words) keeps its own config naming its own catalogs, and an app imports its namespaces like its own: `import button from "@acme/ui/locales/button/en"`. `typedintl check` in the app resolves the import to the package's catalog module, by the package's `exports` (or a path in it), a relative path, or a path alias, and checks the namespace in the app's locales only.
 
 `index` files in the namespace position are barrels and are skipped. `typedintl migrate --from json --to ts` converts the namespace-first layout too (detected per file, or `--layout namespace-first`) and writes `locales/index.ts`, the default locale's catalog nested by namespace, to pass as `messages`.
 
 ### Rules
 
 `check` reads `t()` calls, the namespaces of `useTranslations` and `getTranslations` (including `getTranslations({ namespace })`), `messagesOf` views, and keys built from conditionals, `||` / `??` and `const` strings; `.js`, `.mjs` and `.cjs` files are parsed as JSX. A key it cannot resolve is reported as `dynamic-key` (info) instead of being checked.
+
+**Namespaces passed by value.** In `useTranslations(checkout)`, `useTranslations(checkout, "steps")`, `t.scope(checkout)`, `loadNamespace(checkout)`, `getTranslations(checkout)`, the hooks in `translationHooks`, `formErrors(checkout)` and `bindErrors(registry, { namespace: errors })`, `check` follows `checkout` to the catalog module its default import names: a module of the project's own `catalogs`, or of a workspace package's own config (found by the package's name and `exports`, or a relative path). An import path that is neither relative nor a workspace package (`@/locales/checkout/en`, `~/…`) is read as a path alias and matched against the end of the catalog modules' paths, when one alone matches; a tsconfig `paths` entry that maps to another folder name is not read. The keys read through the translator are checked against that module, and a template marks only its own shape used: ``t(`steps.${id}.title`)`` uses `steps.*.title` of that namespace, not the rest of `steps`. In a project whose default-locale catalog modules default-export `defineMessages(…)`, three rules apply: `indirect-namespace` (error) reports a namespace argument that is not such a default import (a string, a re-export from a barrel, a variable, the module of another locale), `unused-namespace` (warning) a namespace module no checked file imports, and `namespace-member-read` (error) words read off the import (`checkout.title`). A project with a whole catalog (`defineI18n({ messages })` and string scopes) checks as before.
 
 **What counts as a translator.** Any function named `t` (a global, an import, a parameter such as a component's `{ t }` prop), an import renamed from one (`import { t as translate }`), any object's `.t` (`intl.t`, `useTranslations("auth").t`), the names in `translationFunctions` and the results of the hooks in `translationHooks`. The rule is by name, so another library's translator called `t` (`i18next.t`, `req.t` from an i18next middleware) is checked against your catalogs too: rename it, or exclude its files. A translator re-exported under another name from a module (`export { t as translate }`) is followed only when that name is in `translationFunctions`. `.vue` and `.svelte` files are not parsed: `include` patterns that match them get one error per extension.
 
@@ -305,6 +294,9 @@ The full reference is in [CLI reference](https://github.com/Kentakoong/typedintl
 - `undefined-key`: Source code uses a key the default-locale catalog does not define.
 - `unused-key`: A default-locale key is not referenced from source code.
 - `dynamic-key`: A translation call's key (or its translator's namespace, or a form error encoder's catalog) cannot be resolved statically, so it is not checked; list its prefix in dynamicPrefixes or its keys in ignoreUnused. Info by default.
+- `indirect-namespace`: A namespace argument (of useTranslations, getTranslations, t.scope, loadNamespace, formErrors, bindErrors or preload) is not the default import of a default-locale namespace module: a string, a re-export from a barrel, a variable or an expression. Projects with namespace modules only.
+- `unused-namespace`: A default-locale namespace module (one that default-exports defineMessages) is not imported by any checked source file.
+- `namespace-member-read`: Words are read off a namespace import (checkout.title): a namespace is a handle; read its words through a translator.
 - `duplicate-key`: A catalog defines the same key twice (a duplicate JSON key, a dotted key next to the nested one, or two files for one namespace); one message is lost.
 - `icu-syntax`: A message is not valid ICU MessageFormat.
 - `icu-parity`: A translation's placeholders or tags differ from the default locale.
