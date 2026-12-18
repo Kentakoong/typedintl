@@ -121,7 +121,8 @@ export function namespacePreloadLinks(
 ): NamespacePreloadLink[] {
   const links: NamespacePreloadLink[] = [];
   if (chunks.files.length === 0) return links;
-  const dehydrate: unknown = Reflect.get(namespaces, "dehydrate");
+  // Typed as a set or its state, but a server may pass what it read back from elsewhere.
+  const dehydrate: unknown = isObj(namespaces) ? namespaces["dehydrate"] : undefined;
   const state: unknown = isFn(dehydrate) ? dehydrate() : namespaces;
   if (!isObj(state)) return links;
   const seen = new Set<number>();
