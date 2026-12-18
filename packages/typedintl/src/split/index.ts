@@ -153,6 +153,8 @@ interface LocaleIndex {
   readonly modules: ReadonlyMap<string, readonly GlobEntry[]>;
   /** Namespace → ordinal of its module (its position in `modules`). */
   readonly ordinals: ReadonlyMap<string, number>;
+  /** Proper ancestors only, in catalog order. */
+  readonly descendants: ReadonlyMap<string, readonly string[]>;
   /** Path → namespaces of the modules it needs (ancestors, itself, descendants); bounded. */
   readonly covers: Map<string, readonly string[]>;
 }
@@ -198,15 +200,32 @@ function indexOf(entries: readonly GlobEntry[]): LocaleIndex {
     else list.push(entry);
   }
   const ordinals = new Map([...modules.keys()].map((id, at) => [id, at]));
-  return { modules, ordinals, covers: new Map() };
+  const descendants = new Map<string, string[]>();
+  for (const id of modules.keys()) {
+    for (let path = parentOf(id); path; path = parentOf(path)) {
+      const list = descendants.get(path);
+      if (list === undefined) descendants.set(path, [id]);
+      else list.push(id);
+    }
+  }
+  return { modules, ordinals, descendants, covers: new Map() };
 }
 
 function cover(index: LocaleIndex, path: string): readonly string[] {
   let ids = index.covers.get(path);
   if (ids === undefined) {
-    ids = [...index.modules.keys()].filter(
-      (id) => id === "" || id === path || path.startsWith(`${id}.`) || id.startsWith(`${path}.`),
-    );
+    // Walk the ancestors and the relevant subtree only. Overlapping modules merge
+    // in their original glob order, regardless of which namespace was requested first.
+    const found = [...(index.descendants.get(path) ?? [])];
+    for (let at = path; ; at = parentOf(at)) {
+      if (index.modules.has(at)) found.push(at);
+      if (at === "") break;
+    }
+    if (found.length > 1)
+      found.sort(
+        (left, right) => (index.ordinals.get(left) ?? 0) - (index.ordinals.get(right) ?? 0),
+      );
+    ids = found;
     if (index.covers.size < DEFAULT_CACHE_SIZE) index.covers.set(path, ids);
   }
   return ids;
@@ -234,8 +253,6 @@ interface Indexes {
   readonly load: (locale: string) => Promise<LocaleIndex | undefined>;
   /** `false` for a locale the source does not split (bundled, or not in the source). */
   readonly splits: (locale: string) => boolean;
-  /** `true` for a locale that needs no base load: bundled, or its index came with the source. */
-  readonly synced: (locale: string) => boolean;
 }
 
 function createIndexes(
@@ -247,7 +264,6 @@ function createIndexes(
   const pending = new Map<string, Promise<LocaleIndex | undefined>>();
   return {
     get: (locale) => indexes.get(locale),
-    synced: (locale) => locale === bundled || sync.get(locale)?.modules.has("") === false,
     splits: (locale) => locale !== bundled && (indexes.has(locale) || lazy.has(locale)),
     load: (locale) => {
       const known = locale === bundled ? undefined : indexes.get(locale);
@@ -273,6 +289,7 @@ function createIndexes(
 interface Instance {
   /** The instance `createIntl` built (not the wrapper: its loads skip the wrapper's hooks). */
   readonly intl: ErasedIntl;
+  readonly baseReady: (locale: string) => boolean;
   /** `createIntl`'s fallback chain of a locale (the locale first). */
   readonly chainFor: (locale: string) => readonly string[];
   readonly locales: object;
@@ -292,14 +309,7 @@ interface FallbackPolicy {
 /** `fr` for `fr-CA`: a regional locale is sparse on purpose, so its parents load with it. */
 const isParent = (locale: string, candidate: string): boolean => locale.startsWith(`${candidate}-`);
 
-/** Plural forms a locale may lack because its language has no such category (`th` has none). */
-const PLURAL_RE = /^(.+_)(?:zero|one|two|few|many)$/u;
-
-/**
- * `true` when `trees` (a locale and the parents before a fallback, at one path) hold every message
- * of the fallback's `value` there: the locale never falls through to it. A plural form the locale's
- * language lacks counts as held when its `other` form is there.
- */
+/** Every fallback key must be available for literal lookups, even plural-looking suffixes. */
 function holds(trees: readonly unknown[], value: unknown, depth = 0): boolean {
   if (!isObj(value) || depth > 64) return true;
   for (const key of Object.keys(value)) {
@@ -308,11 +318,7 @@ function holds(trees: readonly unknown[], value: unknown, depth = 0): boolean {
     if (isObj(child)) {
       if (!holds(mine, child, depth + 1)) return false;
     } else if (mine.every((entry) => entry === undefined)) {
-      const plural = PLURAL_RE.exec(key)?.[1];
-      if (plural === undefined) return false;
-      if (!trees.some((tree) => isObj(tree) && own(tree, `${plural}other`) !== undefined)) {
-        return false;
-      }
+      return false;
     }
   }
   return true;
@@ -513,10 +519,8 @@ function createModules(indexes: Indexes, instance: () => Instance | undefined): 
     }
     if (path !== "") addTo(paths, locale, path, MAX_PATHS);
   };
-  const based = new Set<string>();
   const load: CatalogLoader = async (locale, namespace) => {
     const index = await indexes.load(locale);
-    if (namespace === undefined) based.add(locale);
     if (index === undefined) return namespace === undefined ? {} : undefined;
     // The base catalog holds only whole-locale modules; namespaces load on demand.
     const base = index.modules.has("") ? [""] : [];
@@ -543,7 +547,7 @@ function createModules(indexes: Indexes, instance: () => Instance | undefined): 
     load,
     isComplete,
     ...lookups,
-    baseReady: (locale) => based.has(locale) || indexes.synced(locale),
+    baseReady: (locale) => instance()?.baseReady(locale) === true,
     loadedPaths: (locale) => [...(paths.get(locale) ?? [])],
   };
 }
@@ -748,6 +752,21 @@ function wrapViews({
 }
 
 const readNothing = (): undefined => undefined;
+const notReady = (): boolean => false;
+
+/** Preload after the base catalog brings the index. Match the limits on hydration input. */
+async function preloadPaths(
+  base: ErasedIntl,
+  locale: string,
+  names: readonly string[],
+): Promise<void> {
+  await Promise.all(
+    names
+      .slice(0, MAX_PATHS)
+      .filter((name) => isName(name))
+      .map((name) => base.loadNamespace(name, locale)),
+  );
+}
 
 /** The namespaces mounted `useTranslations` calls read, counted per call. */
 function createMounted(): {
@@ -786,6 +805,7 @@ function createSplitSource(
 ): ResolvedSource {
   let linked: Instance | undefined;
   let read: Instance["read"] = readNothing;
+  let baseReady: Instance["baseReady"] = notReady;
   const instance = (): Instance | undefined => linked;
   const indexes = createIndexes(sync, lazy, bundled);
   const modules = createModules(indexes, instance);
@@ -809,8 +829,9 @@ function createSplitSource(
         syntax,
         {
           loadsFallback: policy.loadsWith,
-          reader: (reader) => {
+          reader: (reader, ready) => {
             read = reader;
+            baseReady = ready;
           },
         },
       );
@@ -831,30 +852,18 @@ function createSplitSource(
         }
         return base.setLocale(locale);
       };
-      // `i18n.preload(locale, { namespaces })`, after the base catalog (it brings the index). Names
-      // may come from requests: 1 to 512 characters, at most 4096 per call.
-      const preloadNamespaces = async (
-        locale: string,
-        namespaces: readonly string[],
-      ): Promise<void> => {
-        await Promise.all(
-          namespaces
-            .slice(0, MAX_PATHS)
-            .filter((namespace) => isName(namespace))
-            .map((namespace) => base.loadNamespace(namespace, locale)),
-        );
-      };
       const intl = wrapViews({
         ensure: hooks.ensure,
         retain: mounted.retain,
         setLocale,
-        preloadNamespaces,
+        preloadNamespaces: (locale, names) => preloadPaths(base, locale, names),
       })(base);
       linked = {
         intl: base,
         chainFor: createChainResolver(locales, fallbackLocale, defaultLocale),
         locales,
         read,
+        baseReady,
         policy,
       };
       instances.set(intl, { modules, indexes, policy });

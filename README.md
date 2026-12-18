@@ -30,15 +30,15 @@ pnpm add -D @typedintl/cli
 
 ### Requirements
 
-| Requirement        | Version                                                                                                                                           |
-| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Node.js            | 22.12 or newer (22.18+ for the CLI to load `typedintl.config.ts`). CommonJS code can `require()` the packages on these versions                   |
-| TypeScript         | 5.4 or newer (the published types use `NoInfer`); CI type-checks them with 5.4 and 7.0. `lib` of `es2022` or newer                                |
-| `moduleResolution` | `bundler`, `node16` or `nodenext`. The legacy `node` (`node10`) resolver cannot resolve subpath imports such as `@typedintl/core/providers/react` |
-| Modules            | ESM only (`"type": "module"` or a bundler); no CommonJS build                                                                                     |
-| React              | 18 or 19 (optional). The types are checked with 18 and 19; the tests and examples run on 19. `useTranslations(promise)` needs React 19 (`use`)    |
-| Next.js            | 14, 15 or 16 (optional); the tests and examples run on 16.4. The CLI's `withTypedintl()` build plugin needs 15.5+ or 16.4+                        |
-| Zod                | 4 (optional, only for the Zod error maps)                                                                                                         |
+| Requirement        | Version                                                                                                                                            |
+| ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Node.js            | 22.12 or newer (22.18+ for the CLI to load `typedintl.config.ts`). CommonJS code can `require()` the packages on these versions                    |
+| TypeScript         | 5.4 or newer (the published types use `NoInfer`); CI type-checks them with 5.4 and 7.0. `lib` of `es2022` or newer                                 |
+| `moduleResolution` | `bundler`, `node16` or `nodenext`. The legacy `node` (`node10`) resolver cannot resolve subpath imports such as `@typedintl/core/providers/react`  |
+| Modules            | ESM only (`"type": "module"` or a bundler); no CommonJS build                                                                                      |
+| React              | 18 or 19 (optional). The types are checked with 18 and 19; the tests and examples run on 19. `useTranslations(promise)` needs React 19 (`use`)     |
+| Next.js            | 14, 15 or 16 (optional); the example builds with 16.5 on both webpack and Turbopack. The CLI's `withTypedintl()` build plugin needs 15.5+ or 16.4+ |
+| Zod                | 4 (optional, only for the Zod error maps)                                                                                                          |
 
 ## Quick example
 
@@ -113,19 +113,27 @@ Sizes are minified plus gzip, measured by `pnpm check:sizes` on the built output
 
 ## How it compares
 
-| Measured by the [benchmarks](benchmarks/README.md) | typedintl                              | i18next  | use-intl (next-intl) | Paraglide JS  | typesafe-i18n       |
-| -------------------------------------------------- | -------------------------------------- | -------- | -------------------- | ------------- | ------------------- |
-| Typed keys and params, no build step               | yes                                    | yes      | yes                  | no (compiler) | top-level keys only |
-| Plural (calls per second)                          | **5.2M** ICU · 4.6M simple             | 0.28M    | 0.14M                | 1.0M          | 1.7M                |
-| Interpolation                                      | 6.4M ICU · 4.4M simple                 | 0.41M    | 0.20M                | **18M**       | 4.7M                |
-| Runtime size (gzip)                                | 3.4 kB simple · 6.5 kB ICU precompiled | 16.6 kB  | 14.8 kB              | 4.6 kB        | **1.3 kB**          |
-| Extra `tsc` time, 2,000 keys                       | 342–559 ms                             | 1,452 ms | 974 ms               | 399 ms        | **170 ms**          |
+<!-- comparison:start -->
 
-typedintl formats messages with arguments 3–67× faster than the libraries that interpret messages at runtime, types them with no build step, and has the fastest plural and locale switch. Paraglide's compiled functions are faster on simple lookups and cold start, and typesafe-i18n is smaller and cheaper to type-check. [How typedintl compares](https://github.com/Kentakoong/typedintl/wiki/How-typedintl-Compares) has the full table (with @formatjs/intl and Lingui), where each library wins, and which to pick.
+Measured on 2026-12-18 at `2222c4e` with Node v24.22.0 (5 rounds). Compare rows within this run. A dash means the benchmark has no result for that cell.
+
+| Library                           | Plural calls/s | Interpolation calls/s | Runtime gzip | Extra tsc time, 2,000 keys |
+| --------------------------------- | -------------: | --------------------: | -----------: | -------------------------: |
+| typedintl (simple syntax)         |          8.19M |                 6.53M |       4.3 kB |                     142 ms |
+| typedintl (ICU, runtime parser)   |          8.48M |                 10.5M |      15.4 kB |                     232 ms |
+| typedintl (ICU, precompiled)      |          8.03M |                 9.94M |       7.6 kB |                          — |
+| i18next                           |           642K |                  986K |      16.6 kB |                     643 ms |
+| use-intl (next-intl core)         |          1.05M |                 2.65M |      14.8 kB |                     584 ms |
+| Paraglide JS (compiled functions) |          2.07M |                 35.5M |       4.6 kB |                      99 ms |
+| typesafe-i18n                     |          4.02M |                 8.36M |       1.3 kB |                      79 ms |
+
+<!-- comparison:end -->
+
+The runtime size includes a minimal catalog. The [full results](benchmarks/README.md) also measure 200 messages in two locales, memory use and cold starts. See [How typedintl compares](https://github.com/Kentakoong/typedintl/wiki/How-typedintl-Compares) for guidance on choosing a library.
 
 ## Benchmarks
 
-typedintl is compared with i18next, @formatjs/intl, use-intl, Lingui, Paraglide JS, typesafe-i18n and rosetta on runtime speed, bundle size, memory and type-checking cost. Every library must produce identical output before it is timed. The [benchmarks](benchmarks/README.md) page has the bundle, memory and type-checking charts, the methodology, and an honest summary of where typedintl loses.
+typedintl is compared with i18next, @formatjs/intl, use-intl, Lingui, Paraglide JS, typesafe-i18n and rosetta on runtime speed, bundle size, memory and type-checking cost. Every library must produce identical output before it is timed. The [benchmarks](benchmarks/README.md) page has the bundle, memory and type-checking charts, the methodology, and the limits of each measurement.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="benchmarks/charts/runtime-dark.svg">

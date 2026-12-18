@@ -21,6 +21,7 @@ pnpm install
 | `pnpm check:sizes`                  | Gzip size budgets per subpath, and checks the README size tables match (`--write` updates them)                                                              |
 | `pnpm check:docs`                   | Type-checks the README code samples and checks the generated CLI rule list (`--write` updates it)                                                            |
 | `pnpm pack:smoke`                   | Packs the packages and installs them into throwaway consumers: imports, bundles, the CLI, `require()` and the published types                                |
+| `pnpm check:benchmarks`             | Checks both comparison tables and all charts against the saved results                                                                                       |
 | `pnpm bench:compare`                | Compares typedintl with other i18n libraries ([benchmarks/](benchmarks/README.md), ~10 min)                                                                  |
 | `pnpm format:fix` / `pnpm lint:fix` | Auto-fix formatting and lint issues                                                                                                                          |
 
@@ -28,7 +29,8 @@ pnpm install
 
 - Add a changeset for any user-facing change: `pnpm changeset`.
 - Keep public API changes documented in JSDoc and in the [wiki](https://github.com/Kentakoong/typedintl/wiki). The wiki is a separate git repository (`https://github.com/Kentakoong/typedintl.wiki.git`); update the matching page when you change behavior.
-- Code samples (` ```ts ` and ` ```tsx ` blocks) in the wiki and the READMEs should compile against the current source. `pnpm check:docs` type-checks the README samples against the workspace sources (wiki samples are not checked: try them in a scratch file or one of the `examples/` apps). A sample is split into files at `// name.ts` header lines, or named with `title="path"` on the fence; mark a sample that is not meant to compile with ` ```ts nocheck ` or a `<!-- skip-check -->` line above it.
+- Run `pnpm check:docs` for the READMEs. To check the wiki too, clone `https://github.com/Kentakoong/typedintl.wiki.git` next to this repo and run `pnpm check:docs --wiki ../typedintl.wiki`. The checker compiles TypeScript and TSX against the workspace sources.
+- Split files with `// path/to/file.ts` headers or name a fence with `title="path"`. Use `group="guide"` to compile related fences on a page together. The framework walkthroughs share supporting files with their example apps. Mark fragments requiring user files or optional dependencies with ` ```ts nocheck `. Build the example app too when changing framework directives or routing.
 - Internal links in repository Markdown files are relative, except in `packages/*/README.md`, which use absolute `https://github.com/Kentakoong/typedintl/blob/main/...` URLs because npm cannot resolve relative links. Links to documentation point at wiki pages, `https://github.com/Kentakoong/typedintl/wiki/<Page>`.
 - Documentation layout (wiki pages): `Getting-Started`, guides (concepts), `Integrating-with-*` (frameworks and libraries), `*-Reference` (one page per entry point), `CI`. Add new pages to `Home` and `_Sidebar`.
 

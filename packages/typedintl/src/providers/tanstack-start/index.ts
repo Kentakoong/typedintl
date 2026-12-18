@@ -253,7 +253,10 @@ export interface NamespaceHydrationOptions {
   /**
    * Called on the server once a page rendered, with the namespaces it recorded while rendering
    * that no route preloaded (they reach the browser at the end of the page, so it hydrates later).
-   * Throw or collect in tests to keep route preloads complete.
+   * Collect the names in tests and assert after rendering. The page has been rendered and
+   * streamed by then, so a throw cannot fail the request: it is reported like `onLoadError`'s
+   * default (`reportError`, else `console.error`) on the server, and the browser still gets the
+   * namespaces.
    *
    * @default a console warning in development, nothing in production
    */
@@ -269,15 +272,20 @@ export interface NamespaceHydrationOptions {
   readonly onLoadError?: ((error: unknown, failure: NamespaceLoadFailure) => void) | undefined;
 }
 
+/** Reports an error nothing can catch: the runtime's `reportError`, else `console.error`. */
+const report = (message: string, cause: unknown): void => {
+  const error = new Error(`[typedintl] ${message}`, { cause });
+  const reportError: unknown = Reflect.get(globalThis, "reportError");
+  if (isFn(reportError)) Reflect.apply(reportError, globalThis, [error]);
+  else console.error(error);
+};
+
 /** The default `onLoadError`: an error naming the namespaces, with the load's error as its cause. */
 const reportLoadError = (error: unknown, { locale, namespaces }: NamespaceLoadFailure): void => {
-  const report = new Error(
-    `[typedintl] Namespaces of "${locale}" failed to load before hydrating (${namespaces.join(", ")})`,
-    { cause: error },
+  report(
+    `Namespaces of "${locale}" failed to load before hydrating (${namespaces.join(", ")})`,
+    error,
   );
-  const reportError: unknown = Reflect.get(globalThis, "reportError");
-  if (isFn(reportError)) Reflect.apply(reportError, globalThis, [report]);
-  else console.error(report);
 };
 
 const warnUnpreloaded = (namespaces: DehydratedNamespaces): void => {
@@ -350,11 +358,20 @@ export function setupNamespaceHydration(
           resolve();
         });
       });
-      const state = namespaces.dehydrateUntil(finished);
-      void state.rendered.then((late) => {
-        if (Object.keys(late).length > 0) onUnpreloaded(late);
-        return undefined;
-      });
+      const { preloaded, rendered } = namespaces.dehydrateUntil(finished);
+      const state: StreamedNamespaces = {
+        preloaded,
+        // The browser needs these names whatever the callback does, and a rejection would be
+        // serialized into the page (its message included) instead of reaching the server's logs.
+        rendered: rendered.then((late) => {
+          try {
+            if (Object.keys(late).length > 0) onUnpreloaded(late);
+          } catch (error) {
+            report("onUnpreloaded threw", error);
+          }
+          return late;
+        }),
+      };
       return { ...(isObj(base) ? base : undefined), [STATE_KEY]: state };
     };
   } else {

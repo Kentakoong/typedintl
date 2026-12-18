@@ -195,7 +195,11 @@ const memoized = <TKey, TValue>(
   let byKey = memo.get(options);
   if (byKey === undefined) memo.set(options, (byKey = new Map<TKey, TValue>()));
   let value = byKey.get(key);
-  if (value === undefined) byKey.set(key, (value = make()));
+  if (value === undefined) {
+    // Only currency varies freely. Keep default and hoisted options bounded on servers.
+    if (byKey.size >= 256) byKey.clear();
+    byKey.set(key, (value = make()));
+  }
   return value;
 };
 

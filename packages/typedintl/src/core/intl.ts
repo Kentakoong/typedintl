@@ -93,8 +93,7 @@ let probeRoot: Catalog | undefined;
 const hasCandidate = (candidate: string): boolean => getVal(probeRoot, candidate) != null;
 
 function unwrapModuleDefault(raw: unknown): unknown {
-  if (!isObj(raw)) return raw;
-  return Symbol.toStringTag in raw ? raw["default"] : raw;
+  return isObj(raw) && Symbol.toStringTag in raw ? raw["default"] : raw;
 }
 
 function getDescriptorParams(arg: unknown): Params {
@@ -475,14 +474,13 @@ export const createChainResolver = (
 ): ((locale: string) => readonly string[]) => {
   const chains = new Map<string, readonly string[]>();
   const build = (locale: string): readonly string[] => {
-    const list = [locale];
+    const list = new Set([locale]);
     for (let at = locale.lastIndexOf("-"); at > 0; at = locale.lastIndexOf("-", at - 1)) {
       const parent = locale.slice(0, at);
-      if (Object.hasOwn(locales, parent)) list.push(parent);
+      if (Object.hasOwn(locales, parent)) list.add(parent);
     }
-    if (fallbackLocale !== undefined) list.push(fallbackLocale);
-    list.push(defaultLocale);
-    return [...new Set(list)];
+    if (fallbackLocale !== undefined) list.add(fallbackLocale);
+    return [...list.add(defaultLocale)];
   };
   return (locale) => cached(chains, locale, build);
 };
@@ -500,11 +498,10 @@ interface Loader {
 
 interface LoaderDeps {
   readonly load: CatalogLoader | undefined;
-  readonly locales: Readonly<Record<string, unknown>>;
   readonly catalogs: Map<string, Catalog>;
   readonly chainFor: (locale: string) => readonly string[];
   readonly notify: () => void;
-  readonly loadsFallback: ((locale: string, fallback: string) => boolean) | undefined;
+  readonly internals: IntlInternals | undefined;
 }
 
 /**
@@ -519,39 +516,43 @@ export interface IntlInternals {
    */
   readonly loadsFallback?: ((locale: string, fallback: string) => boolean) | undefined;
   /** Receives a reader of the stored catalogs: `locale`'s value at dotted `path`. */
-  readonly reader?: ((read: (locale: string, path: string) => unknown) => void) | undefined;
+  readonly reader?:
+    | ((
+        read: (locale: string, path: string) => unknown,
+        baseReady: (locale: string) => boolean,
+      ) => void)
+    | undefined;
 }
 
-const createLoader = ({
-  load,
-  locales,
-  catalogs,
-  chainFor,
-  notify,
-  loadsFallback,
-}: LoaderDeps): Loader => {
-  /** Requests in flight, by `locale\0namespace`; each leaves once it settles. */
+const createLoader = ({ load, catalogs, chainFor, notify, internals }: LoaderDeps): Loader => {
+  /** Requests in flight, by locale for the base or `locale\0namespace`; each leaves once it settles. */
   const inflight = new Map<string, Promise<void>>();
-  /** Requests that loaded (the base catalog's namespace is `""`), so none loads twice. */
-  const done = new Set<string>();
+  // Capture eager bases before any namespace can add a partial catalog.
+  const done = new Set(load ? catalogs.keys() : undefined);
   /** A load merged data that no subscriber has been told about yet. */
   let changed = false;
-  const baseReady = (locale: string): boolean =>
-    own(locales, locale) !== undefined || done.has(`${locale}\0`);
 
-  const loadOne = (loader: CatalogLoader, locale: string, namespace: string): Promise<void> => {
-    const requestKey = `${locale}\0${namespace}`;
+  internals?.reader?.(
+    (locale, path) => getVal(catalogs.get(locale), path),
+    (locale) => done.has(locale),
+  );
+  const loadOne = (
+    loader: CatalogLoader,
+    locale: string,
+    namespace: string,
+    requestKey: string,
+  ): Promise<void> => {
     const pending = inflight.get(requestKey);
     if (pending !== undefined) return pending;
     const request = (async () => {
       const data = unwrapModuleDefault(await loader(locale, namespace || undefined));
       // A namespace load that gave no object (unknown names, e.g. from requests) is not kept.
-      if (isObj(data) || !namespace) done.add(requestKey);
       if (isObj(data)) {
         const path = namespace.length > 0 ? namespace.split(".") : [];
         catalogs.set(locale, mergeAtPath(catalogs.get(locale), path, 0, data));
         changed = true;
-      }
+      } else if (namespace) return;
+      done.add(requestKey);
     })().finally(() => {
       inflight.delete(requestKey);
     });
@@ -565,36 +566,33 @@ const createLoader = ({
       const requests: Promise<void>[] = [];
       for (const candidate of chainFor(locale)) {
         // The requested locale's namespace always loads (once); a fallback's only when it lacks it.
-        const wanted =
-          namespace.length === 0
-            ? !baseReady(candidate)
-            : candidate === locale || !isObj(getVal(catalogs.get(candidate), namespace));
+        const key = namespace ? `${candidate}\0${namespace}` : candidate;
+        if (done.has(key)) continue;
         if (
-          wanted &&
-          !done.has(`${candidate}\0${namespace}`) &&
-          (candidate === locale || loadsFallback?.(locale, candidate) !== false)
-        ) {
-          requests.push(loadOne(load, candidate, namespace));
-        }
+          candidate !== locale &&
+          (internals?.loadsFallback?.(locale, candidate) === false ||
+            (namespace && isObj(getVal(catalogs.get(candidate), namespace))))
+        )
+          continue;
+        requests.push(loadOne(load, candidate, namespace, key));
       }
       // Loaded already: the same settled promise each time (`use(intl.loadNamespace(ns))` renders
       // with it instead of suspending again).
       if (requests.length === 0) return RESOLVED;
       // Subscribers hear once per chain, after every request settled (a failure included), not
       // once per locale: `fr-CA -> fr -> en` re-rendered a React tree three times.
-      return Promise.allSettled(requests)
-        .then(() => {
-          if (changed) {
-            changed = false;
-            notify();
-          }
-          return Promise.all(requests);
-        })
-        .then(() => undefined);
+      return Promise.allSettled(requests).then((results) => {
+        if (changed) {
+          changed = false;
+          notify();
+        }
+        for (const result of results) if (result.status === "rejected") throw result.reason;
+        return undefined;
+      });
     },
     // A fallback that loads on demand keeps this `false` until it loaded: `setLocale` then goes
     // through `loadChain`, which skips it.
-    chainReady: (locale) => !load || chainFor(locale).every((candidate) => baseReady(candidate)),
+    chainReady: (locale) => !load || chainFor(locale).every((candidate) => done.has(candidate)),
   };
 };
 
@@ -643,7 +641,7 @@ function createView<TLocale extends string>(
     return false;
   };
   const instance: IntlInstance<unknown, TLocale, string> = {
-    t: createT<string>(engine, "", (key) => has(key)),
+    t: createT<string>(engine, "", has),
     getLocale,
     setLocale: deps.setLocale,
     preloadLocale: (locale) => deps.loadChain(locale),
@@ -751,13 +749,11 @@ export function createIntlWith<
   const chainFor = createChainResolver(locales, fallbackLocale, defaultLocale);
   const { loadChain, chainReady } = createLoader({
     load,
-    locales,
     catalogs,
     chainFor,
     notify,
-    loadsFallback: internals?.loadsFallback,
+    internals,
   });
-  internals?.reader?.((locale, path) => getVal(catalogs.get(locale), path));
 
   // A locale outside `locales` never reaches the loader: it could be a path (`../../x`), and each
   // one would keep a catalog and request entry.

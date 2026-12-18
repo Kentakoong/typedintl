@@ -91,7 +91,7 @@ export function createBoundedCache<TValue = unknown>(
   if (!(maxSize > 0)) return createNoopCache<TValue>();
   const max = Math.max(1, Math.trunc(maxSize));
   // Map iteration order is insertion order: the first key is the least recently used.
-  const map = new Map<string, TValue>();
+  const map = new Map<string, TValue | undefined>();
   // Re-inserting the most recent key again is wasted work (and slow in V8), so skip it.
   let newest: string | undefined;
   let clears = 0;
@@ -109,7 +109,7 @@ export function createBoundedCache<TValue = unknown>(
   function get(key: string, create: () => TValue): TValue;
   function get(key: string, create?: () => TValue): TValue | undefined {
     const hit = map.get(key);
-    if (hit !== undefined) {
+    if (hit !== undefined || map.has(key)) {
       if (key !== newest) {
         map.delete(key);
         map.set(key, hit);
@@ -117,7 +117,6 @@ export function createBoundedCache<TValue = unknown>(
       }
       return hit;
     }
-    if (map.has(key)) return hit;
     return create ? set(key, create()) : undefined;
   }
   return {

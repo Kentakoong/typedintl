@@ -9,6 +9,7 @@
  * (typedintl in the accent blue, every other library in one grey). Both pairs were run through
  * the palette validator against GitHub's page colours (#ffffff and #0d1117).
  */
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { ADAPTERS } from "./adapters/index.ts";
 import { ROOT, writeFile } from "./paths.ts";
@@ -424,11 +425,17 @@ function charts(r: Results): [string, (theme: Theme) => string][] {
 }
 
 /** Writes `charts/<name>-<theme>.svg` and returns the README markdown that embeds them. */
-export function writeCharts(r: Results): string[] {
+export function writeCharts(r: Results, write = true): string[] {
   const lines: string[] = [];
   for (const [stem, render] of charts(r)) {
-    for (const theme of ["light", "dark"] as const)
-      writeFile(join(ROOT, "charts", `${stem}-${theme}.svg`), render(theme));
+    for (const theme of ["light", "dark"] as const) {
+      const file = join(ROOT, "charts", `${stem}-${theme}.svg`);
+      const svg = render(theme);
+      if (write) writeFile(file, svg);
+      else if (!existsSync(file) || readFileSync(file, "utf8").replaceAll("\r\n", "\n") !== svg) {
+        throw new Error(`Stale ${file}. Run pnpm --filter @typedintl/benchmarks report`);
+      }
+    }
     lines.push(
       "<picture>",
       `  <source media="(prefers-color-scheme: dark)" srcset="charts/${stem}-dark.svg">`,

@@ -71,6 +71,39 @@ const catalogOnly = (dir: string, rules: Record<string, string>): Record<string,
 });
 
 describe("parseWorkspaceYaml", () => {
+  it("keeps commas and closing brackets in quoted globs", () => {
+    expect(
+      parseWorkspaceYaml('packages: ["apps/[ab]", # ]\n  \'libs/{x,y}\', "pkg #1/*"]'),
+    ).toEqual(["apps/[ab]", "libs/{x,y}", "pkg #1/*"]);
+    expect(() => parseWorkspaceYaml('packages: ["apps/*"')).toThrow("Unterminated");
+  });
+
+  it("reports an unterminated list once, with the CLI's prefix", async () => {
+    const { io, stderr } = captureIo(
+      createMemorySourceProvider({
+        "package.json": "{}",
+        "pnpm-workspace.yaml": 'packages: ["apps/*"\n',
+      }),
+    );
+    expect(await runCli(["check", "--workspace"], io)).toBe(2);
+    expect(stderr).toEqual(["[typedintl] Unterminated packages list in pnpm-workspace.yaml"]);
+  });
+
+  it("reports the same failing package for flow and block globs", async () => {
+    const files = {
+      ...pkg("apps/one", { x: "X" }, { x: "X" }, ["x"]),
+      ...pkg("apps/two", { x: "X" }, {}, ["x"]),
+      ...pkg("packages/ok", { x: "X" }, { x: "X" }, ["x"]),
+    };
+    const check = (yaml: string) =>
+      checkWorkspace(createMemorySourceProvider({ ...files, "pnpm-workspace.yaml": yaml }));
+    const flow = await check('packages: ["apps/{one,two}", "packages/*"]');
+    const block = await check('packages:\n  - "apps/{one,two}"\n  - "packages/*"');
+    expect(flow.packages.map(({ dir }) => dir)).toEqual(["apps/one", "apps/two", "packages/ok"]);
+    expect(flow.passed).toBe(false);
+    expect(flow.diagnostics).toEqual(block.diagnostics);
+  });
+
   it("reads block and flow lists, quotes, comments and negations", () => {
     expect(
       parseWorkspaceYaml(`packages:\n  - 'apps/*'\n  # note\n  - "!apps/old" # gone\n`),

@@ -1,6 +1,5 @@
 import { DEFAULT_CACHE_SIZE } from "@typedintl/shared";
 import { describe, expect, it, vi } from "vitest";
-import { identityTierSize } from "../../src/intl/cache.js";
 import {
   createBoundedCache,
   createIntlFormatters,
@@ -14,6 +13,16 @@ import {
 } from "../../src/intl/index.js";
 
 describe("createBoundedCache", () => {
+  it("refreshes stored undefined values without invoking the factory", () => {
+    const cache = createBoundedCache<number | undefined>(2);
+    cache.set("a", undefined);
+    cache.set("b", 1);
+    expect(cache.get("a", () => 42)).toBeUndefined();
+    cache.set("c", 2);
+    expect(cache.has("a")).toBe(true);
+    expect(cache.has("b")).toBe(false);
+  });
+
   it("evicts least-recently-used entries at configured capacity", () => {
     const cache = createBoundedCache<number>(2);
     cache.set("a", 1);
@@ -57,7 +66,56 @@ describe("createBoundedCache", () => {
   });
 });
 
+/** Hour options whose `timeZone` is an object Intl reads through `toString`. */
+function hourIn(zone: string): Intl.DateTimeFormatOptions {
+  const options: Intl.DateTimeFormatOptions = { hour: "numeric" };
+  Reflect.set(options, "timeZone", { toString: () => zone });
+  return options;
+}
+
 describe("cached Intl.* getters", () => {
+  it("isolates inherited and non-enumerable options from plain objects in both orders", () => {
+    class Percent {
+      get style(): "percent" {
+        return "percent";
+      }
+    }
+    for (const options of [
+      new Percent(),
+      Object.defineProperty({}, "style", { value: "percent" }),
+    ]) {
+      for (const pair of [
+        [{}, options],
+        [options, {}],
+      ]) {
+        const cache = createBoundedCache<object>(2);
+        for (const opts of pair) {
+          expect(getNumberFormat("en", opts, cache).format(0.25)).toBe(
+            new Intl.NumberFormat("en", opts).format(0.25),
+          );
+        }
+      }
+    }
+  });
+
+  it("does not share a formatter between options whose object values JSON writes alike", () => {
+    const cache = createBoundedCache<object>(8);
+    const at = new Date(Date.UTC(2020, 0, 1));
+    expect(getDateTimeFormat("en", hourIn("UTC"), cache).format(at)).toBe("12 AM");
+    expect(getDateTimeFormat("en", hourIn("Asia/Bangkok"), cache).format(at)).toBe("7 AM");
+  });
+
+  it("honours eviction and refreshes recency on identity hits", () => {
+    const cache = createBoundedCache<object>(2);
+    const percent = { style: "percent" } as const;
+    const first = getNumberFormat("en", percent, cache);
+    const second = getNumberFormat("de", percent, cache);
+    expect(getNumberFormat("en", percent, cache)).toBe(first);
+    getNumberFormat("fr", percent, cache);
+    expect(getNumberFormat("en", percent, cache)).toBe(first);
+    expect(getNumberFormat("de", percent, cache)).not.toBe(second);
+  });
+
   it("reuses instances across equivalent option key orderings", () => {
     const cache = createBoundedCache<object>(16);
     const nf1 = getNumberFormat("en-US", { style: "currency", currency: "USD" }, cache);
@@ -92,7 +150,8 @@ describe("cached Intl.* getters", () => {
   it("bounds the identity tier for long-lived options objects under distinct locales", () => {
     const cache = createBoundedCache<object>(64);
     const hoisted: Intl.NumberFormatOptions = { maximumFractionDigits: 2 };
-    // A few hundred locales past the identity-tier cap (DEFAULT_CACHE_SIZE) prove eviction
+    const first = getNumberFormat("en-x-p0", hoisted, cache);
+    // A few hundred locales past the default cache size exercise eviction
     // without spending seconds constructing Intl.NumberFormat instances.
     for (let i = 0; i < DEFAULT_CACHE_SIZE + 300; i++) {
       const locale = `en-x-p${i.toString(36)}`;
@@ -100,11 +159,8 @@ describe("cached Intl.* getters", () => {
       getNumberFormat(locale, hoisted, cache);
       getNumberFormat(locale, hoisted, cache);
     }
-    expect(identityTierSize(cache, Intl.NumberFormat)).toBeLessThanOrEqual(DEFAULT_CACHE_SIZE);
-    expect(identityTierSize(cache, Intl.NumberFormat, hoisted)).toBeLessThanOrEqual(
-      DEFAULT_CACHE_SIZE,
-    );
-    expect(identityTierSize(cache, Intl.NumberFormat)).toBeGreaterThan(0);
+    // The options memo retains only the last key. Even the first locale must be recreated.
+    expect(getNumberFormat("en-x-p0", hoisted, cache)).not.toBe(first);
     expect(cache.size).toBeLessThanOrEqual(64);
     // Identity hits still return the cached instance after eviction churn.
     const last = getNumberFormat("en-x-ptail", hoisted, cache);
@@ -210,6 +266,26 @@ describe("createIntlFormatters", () => {
     }
   });
 
+  it("bounds the currency memo for a long-lived options object", () => {
+    const fmt = createIntlFormatters({ locale: "en-US", cacheSize: 1 });
+    const options: Intl.NumberFormatOptions = { signDisplay: "always" };
+    expect(fmt.money(100, "USD", options)).toBe("+$1.00");
+    // Intl accepts any three ASCII letters. Exceed the 256-entry memo with distinct codes.
+    for (let index = 0; index < 256; index++) {
+      const code = String.fromCodePoint(65 + Math.floor(index / 26), 65 + (index % 26), 65);
+      fmt.money(100, code, options);
+    }
+    const resolved = vi.spyOn(Intl.NumberFormat.prototype, "resolvedOptions");
+    try {
+      expect(fmt.money(100, "USD", options)).toBe("+$1.00");
+      expect(resolved).toHaveBeenCalledOnce();
+      fmt.money(200, "USD", options);
+      expect(resolved).toHaveBeenCalledOnce();
+    } finally {
+      resolved.mockRestore();
+    }
+  });
+
   it("lets money options override the number defaults, per currency", () => {
     const fmt = createIntlFormatters({ locale: "en-US" });
     const always: Intl.NumberFormatOptions = { signDisplay: "always" };
@@ -305,9 +381,7 @@ describe("createIntlFormatters", () => {
     const opts: Intl.NumberFormatOptions = { style: "percent" };
     const first = getNumberFormat("en-US", opts, cache);
     expect(getNumberFormat("en-US", opts, cache)).toBe(first);
-    expect(identityTierSize(cache, Intl.NumberFormat, opts)).toBe(1);
     cache.clear();
-    expect(identityTierSize(cache, Intl.NumberFormat, opts)).toBe(0);
     expect(getNumberFormat("en-US", opts, cache)).not.toBe(first);
   });
 

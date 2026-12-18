@@ -1,15 +1,11 @@
-/** Markdown tables for README.md (between marker comments) and run-to-run rank comparison. */
-import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+/** Markdown tables for README.md (between marker comments) and run-to-run rank comparison. */
+import { replaceBlock, syncReadmes } from "../../scripts/readme-blocks.ts";
 import { ADAPTERS } from "./adapters/index.ts";
 import { writeCharts } from "./charts.ts";
-import { ROOT, writeFile } from "./paths.ts";
+import { ROOT } from "./paths.ts";
 import { SCENARIO_LABELS, SCENARIOS, type ScenarioId } from "./scenarios.ts";
 import { TYPED_LABELS, TYPED_NOTES, UNTYPED_NOTES } from "./typecheck.ts";
-
-const START = "<!-- bench:results:start -->";
-const END = "<!-- bench:results:end -->";
 
 interface Cell {
   status: string;
@@ -260,20 +256,50 @@ export function renderResults(r: Results, charts: readonly string[] = []): strin
   ].join("\n");
 }
 
-export function writeReadme(r: Results): void {
-  const file = join(ROOT, "README.md");
-  const readme = readFileSync(file, "utf8");
-  const start = readme.indexOf(START);
-  const end = readme.indexOf(END);
-  if (start === -1 || end < start) throw new Error(`README.md needs ${START} … ${END}`);
-  writeFile(
-    file,
-    `${readme.slice(0, start + START.length)}\n\n${renderResults(r, writeCharts(r))}\n${readme.slice(end)}`,
+function renderComparison(r: Results): string {
+  const { date, typedintlCommit, rounds, node } = r.meta;
+  const lines = [
+    `Measured on ${String(date).slice(0, 10)} at \`${typedintlCommit}\` with Node ${node} (${rounds} rounds). Compare rows within this run. A dash means the benchmark has no result for that cell.`,
+    "",
+    "| Library | Plural calls/s | Interpolation calls/s | Runtime gzip | Extra tsc time, 2,000 keys |",
+    "| --- | ---: | ---: | ---: | ---: |",
+  ];
+  for (const id of [
+    "typedintl-simple",
+    "typedintl-icu",
+    "typedintl-icu-precompiled",
+    "i18next",
+    "use-intl",
+    "paraglide",
+    "typesafe-i18n",
+  ]) {
+    if (!(id in r.adapters)) continue;
+    const speed = (scenario: ScenarioId): string => {
+      const cell = r.runtime[id]?.[scenario];
+      return cell?.status === "ok" && cell.opsPerSec !== undefined ? ops(cell.opsPerSec) : "—";
+    };
+    const size = r.sizes[id]?.runtime;
+    const cost = r.typecheck[id];
+    lines.push(
+      `| ${label(r, id)} | ${speed("plural")} | ${speed("interpolation")} | ${size ? kb(size.gzip) : "—"} | ${cost ? cost.delta.toFixed(0) + " ms" : "—"} |`,
+    );
+  }
+  return lines.join("\n");
+}
+
+export function writeReadme(r: Results, write = true): void {
+  const charts = writeCharts(r, write);
+  const stale = syncReadmes(
+    ["README.md", "benchmarks/README.md"],
+    (content, file) =>
+      file === join(ROOT, "README.md")
+        ? replaceBlock(content, file, "bench:results", renderResults(r, charts))
+        : replaceBlock(content, file, "comparison", renderComparison(r)),
+    write,
   );
-  // Same formatting as the repo's `pnpm format` check (oxfmt aligns the table columns).
-  const oxfmt = join(ROOT, "..", "node_modules", ".bin", "oxfmt");
-  if (existsSync(oxfmt))
-    execFileSync(oxfmt, ["--write", file], { cwd: join(ROOT, ".."), stdio: "ignore" });
+  if (!write && stale.length > 0) {
+    throw new Error(`Stale ${stale.join(", ")}. Run pnpm --filter @typedintl/benchmarks report`);
+  }
 }
 
 /** Flips needing more than this gap (in both runs' medians) count as real rank changes. */

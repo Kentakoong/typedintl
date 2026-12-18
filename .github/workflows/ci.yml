@@ -23,7 +23,10 @@ jobs:
     # (root engines.node, resolved by setup-node).
     # Linux jobs run on the AWS CodeBuild project typedintl-runner (one fresh runner per job).
     # Pull requests from forks stay on GitHub-hosted runners: they never get the AWS runner.
-    runs-on: &linux ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || format('codebuild-typedintl-runner-{0}-{1}', github.run_id, github.run_attempt) }}
+    # Keep standard jobs off the large runner. With only the shared label, GitHub can
+    # assign another job to the runner launched for scale and leave scale queued forever.
+    # https://docs.aws.amazon.com/codebuild/latest/userguide/action-runner-troubleshoot-webhook.html
+    runs-on: &linux ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || fromJSON(format('["codebuild-typedintl-runner-{0}-{1}","typedintl-standard"]', github.run_id, github.run_attempt)) }}
     timeout-minutes: 15
     outputs:
       minimum: ${{ steps.read.outputs.minimum }}
@@ -50,7 +53,7 @@ jobs:
       - run: pnpm install --frozen-lockfile
       # verify:ci = pnpm verify with the test run under coverage (one test run, not two):
       # format -> build -> lint -> typecheck -> test:coverage -> test:types -> check:sizes ->
-      # check:docs. Lint/typecheck also resolve workspace packages from source
+      # check:docs -> check:benchmarks. Lint/typecheck also resolve workspace packages from source
       # (tsconfig.base.json paths), so they do not depend on build output; building first is
       # belt-and-braces.
       - run: pnpm verify:ci

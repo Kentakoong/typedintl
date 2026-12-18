@@ -103,6 +103,23 @@ const flush = (): Promise<void> =>
   });
 
 describe("splitNamespaces over a lazy glob", () => {
+  const parent = { "./locales/pages/en.ts": { default: { home: { title: "Parent" } } } };
+  const child = { "./locales/pages/home/en.ts": { default: { title: "Child" } } };
+  for (const path of ["pages", "pages.home"] as const) {
+    it.each([
+      ["Child", { ...parent, ...child }],
+      ["Parent", { ...child, ...parent }],
+    ] as const)(`loading ${path} uses the last module's title (%s)`, async (expected, modules) => {
+      const app = defineI18n({
+        locales: ["en"],
+        messages: lazyMessages<Contract>(),
+        load: splitNamespaces(modules, { pattern: PATTERN }),
+      });
+      const view = await app.preload("en", { namespaces: [path] });
+      expect(view.t("pages.home.title")).toBe(expected);
+    });
+  }
+
   it("preload loads only the named namespaces, their ancestors, and the fallback chain", async () => {
     const { calls, i18n } = splitGlobApp();
     const th = await i18n.preload("th", { namespaces: ["pages.home"] });
@@ -554,7 +571,7 @@ describe("split namespaces in the browser: fallbacks load on demand", () => {
 
   it("the server records a fallback only for a module that lacks some of its messages", async () => {
     const files: Readonly<Record<string, Record<string, string>>> = {
-      // Thai has no `one` plural form: `items_other` serves every count, so nothing falls back.
+      // Simple syntax allows literal access to both keys, even in Thai.
       "./locales/cart/en.ts": { items_one: "{count} item", items_other: "{count} items" },
       "./locales/cart/th.ts": { items_other: "{count} ชิ้น" },
       "./locales/menu/en.ts": { open: "Open", close: "Close" },
@@ -574,11 +591,51 @@ describe("split namespaces in the browser: fallbacks load on demand", () => {
     });
     const request = createNamespaceSet(i18n);
     await request.preload("th", ["cart", "menu"]);
-    expect(request.dehydrate()).toEqual({ th: ["cart", "menu"], en: ["menu"] });
+    expect(request.dehydrate()).toEqual({ th: ["cart", "menu"], en: ["cart", "menu"] });
+    const browser = inBrowser(() =>
+      defineI18n({
+        locales: ["en", "th"],
+        messages: lazyMessages<{ cart: { items_one: "{count} item" } }>(),
+        load: splitNamespaces(modules, { pattern: PATTERN }),
+      }),
+    );
+    await hydrateNamespaces(browser, request.dehydrate());
+    expect(browser.forLocale("th").t("cart.items_one", { count: 1 })).toBe("1 item");
   });
 });
 
 describe("split namespaces: isLoaded", () => {
+  it("shares a pending base load and retries a failed whole-locale import", async () => {
+    const first = Promise.withResolvers<unknown>();
+    let attempts = 0;
+    const i18n = defineI18n({
+      locales: ["en"],
+      messages: lazyMessages<{ title: "Home" }>(),
+      load: splitNamespaces(
+        {
+          "./locales/en.ts": () =>
+            ++attempts === 1 ? first.promise : Promise.resolve({ default: { title: "Home" } }),
+        },
+        { pattern: "locales/{locale}.ts" },
+      ),
+    });
+    const set = createNamespaceSet(i18n);
+    const pending = set.preload("en", []);
+    await flush();
+    expect(set.isLoaded("en", [])).toBe(false);
+    const concurrent = set.preload("en", []);
+    first.reject(new Error("offline"));
+    await expect(pending).rejects.toThrow("offline");
+    await expect(concurrent).rejects.toThrow("offline");
+    expect(attempts).toBe(1);
+    expect(set.isLoaded("en", [])).toBe(false);
+    expect(set.dehydrate()).toEqual({});
+    await set.preload("en", []);
+    expect(attempts).toBe(2);
+    expect(set.isLoaded("en", [])).toBe(true);
+    expect(i18n.intl.t("title")).toBe("Home");
+  });
+
   it("answers for what a preload loaded, on every set of the instance, and loads nothing", async () => {
     const { calls, i18n } = splitGlobApp();
     const request = createNamespaceSet(i18n);
