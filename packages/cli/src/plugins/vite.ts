@@ -25,7 +25,6 @@ import {
 } from "../precompile/transform.js";
 import { normalizePosixPath } from "../project/source-provider.js";
 import { escapeControls, trimEndOf } from "../terminal-text.js";
-import { WORDS_QUERY } from "./namespace-index.js";
 import {
   chunksPlugin,
   groupingPlugin,
@@ -33,6 +32,7 @@ import {
   NamespaceIndex,
   namespacesPlugin,
   relatedPlugin,
+  WORDS_QUERY,
   wordsPlugin,
 } from "./vite-namespaces.js";
 
@@ -423,12 +423,10 @@ export function typedintl(options: TypedintlPluginOptions = {}): Plugin[] {
   };
   const namespaceHost = { ready: () => ready(state) };
   /** Whether an environment's catalogs register compiled messages (see vite-words.ts). */
-  const registers = async (environment: unknown, file: string): Promise<boolean> =>
-    precompilesIn(
-      state,
-      projectOf(await ready(state), file),
-      environment as Pick<Environment, "config">,
-    );
+  const registers = async (
+    environment: Pick<Environment, "config">,
+    file: string,
+  ): Promise<boolean> => precompilesIn(state, projectOf(await ready(state), file), environment);
   const index = new NamespaceIndex(namespaceHost);
   return [
     mainPlugin(state),

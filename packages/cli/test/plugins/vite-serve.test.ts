@@ -25,10 +25,13 @@ const NAMESPACE_URL_RE = /["'](\/@id\/__x00__typedintl-ns:[^"']+)["']/u;
 const DEFINE_URL_RE = /["'](\/@id\/__x00__typedintl-def:[^"']+)["']/u;
 const HANDLE = Symbol.for("typedintl.namespace");
 
+/** A property of an object, or `undefined` for anything else. */
+const propertyOf = (value: unknown, key: PropertyKey): unknown =>
+  typeof value === "object" && value !== null ? Reflect.get(value, key) : undefined;
+
 /** The loader of `locale` on a namespace handle. */
 function loaderOf(handle: unknown, locale: string): () => Promise<unknown> {
-  const state: unknown = Reflect.get(Object(handle), HANDLE);
-  const loader: unknown = Reflect.get(Object(Reflect.get(Object(state), "loaders")), locale);
+  const loader = propertyOf(propertyOf(propertyOf(handle, HANDLE), "loaders"), locale);
   if (typeof loader !== "function") throw new TypeError(`no ${locale} loader`);
   return async () => {
     const loaded: unknown = await Reflect.apply(loader, undefined, []);
@@ -55,9 +58,9 @@ describe.skipIf(!existsSync(coreDist)).each(["vite", "vite7", "vite6"] as const)
         const { common } = globalThis.pageNamespaces ?? {};
         const loaded = await loaderOf(common, "en")();
         // The words (plain data: the words module imports nothing), not the plugin's namespace.
-        const words: unknown = Reflect.get(Object(loaded), "default");
+        const words = propertyOf(loaded, "default");
         expect(words).not.toBe(common);
-        expect(Reflect.get(Object(words), HANDLE)).toBeUndefined();
+        expect(propertyOf(words, HANDLE)).toBeUndefined();
         expect(words).toMatchObject({ hello: "Hello {name}" });
         await expect(render("de", "checkout")).resolves.toBe(
           "Hallo Ada | Zur Kasse gehen | Jetzt 12 bezahlen",
@@ -89,7 +92,7 @@ describe.skipIf(!existsSync(coreDist)).each(["vite", "vite7", "vite6"] as const)
         const fresher = await serveApp(name, root);
         const loaded = await fresher.ssrLoadModule(url);
         // The words, not the plugin's namespace.
-        expect(Reflect.get(Object(loaded["default"]), HANDLE)).toBeUndefined();
+        expect(propertyOf(loaded["default"], HANDLE)).toBeUndefined();
         expect(loaded["default"]).toMatchObject({ title: "Checkout" });
       },
       TIMEOUT,

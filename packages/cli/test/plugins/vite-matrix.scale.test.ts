@@ -457,7 +457,9 @@ describe.skipIf(!existsSync(coreDist)).each(MAJORS)("%s: hot updates (vite-ns-ap
       // The browser has the route, its namespace and the German words.
       const [served] = await servedNamespaces(server, "/src/routes/checkout.ts");
       expect(served?.locales).toEqual(["de", "en"]);
-      await server.transformRequest("/src/locales/de/checkout.ts");
+      // The URL the definition's German loader imports (each locale's words under their own).
+      const words = "/src/locales/de/checkout.ts?typedintl-words";
+      await server.transformRequest(words);
 
       const file = path.join(root, "src/locales/de/checkout.ts");
       const sent = nextMessage(server);
@@ -471,9 +473,7 @@ describe.skipIf(!existsSync(coreDist)).each(MAJORS)("%s: hot updates (vite-ns-ap
       expect(message).toMatchObject({ type: "update" });
       expect(JSON.stringify(message)).toContain("typedintl-def");
       // The browser gets the new words; the server renders them on the next request.
-      expect((await server.transformRequest("/src/locales/de/checkout.ts"))?.code).toContain(
-        "Zur Kasse wechseln",
-      );
+      expect((await server.transformRequest(words))?.code).toContain("Zur Kasse wechseln");
       await server.ssrLoadModule("/src/main.ts");
       await expect(renderer("renderPage")("de", "checkout")).resolves.toBe(
         "Hallo Ada | Zur Kasse wechseln | Jetzt 12 bezahlen",

@@ -1,6 +1,6 @@
 import { MagicString } from "magic-string";
 import { parseSync } from "oxc-parser";
-import type { Plugin } from "vite";
+import type { Environment, Plugin } from "vite";
 import { RUNTIME_SPECIFIER, TRUST_SPECIFIER, cleanModuleId } from "../precompile/transform.js";
 import { WORDS_QUERY } from "./namespace-index.js";
 
@@ -84,22 +84,16 @@ function roleOf(source: string, imported: string | undefined, compiled: boolean)
   return undefined;
 }
 
+type Program = ReturnType<typeof parseSync>["program"];
+
 /**
- * The words module without imports, or `null` when its code has another shape.
- *
- * @param code - The module's JavaScript, after the catalog transform.
- * @param id - Its id.
- * @param compiled - Whether its definition's loader registers compiled messages.
- * @returns The new code and its source map.
+ * Removes the module's imports: each binding's role, or `null` when one is not a words module's.
  */
-export function plainWords(
-  code: string,
-  id: string,
+function removeImports(
+  program: Program,
+  output: MagicString,
   compiled: boolean,
-): { code: string; map: ReturnType<MagicString["generateMap"]> } | null {
-  const { program, errors } = parseSync(`${cleanModuleId(id)}.js`, code, { lang: "js" });
-  if (errors.length > 0) return null;
-  const output = new MagicString(code);
+): Map<string, Role> | null {
   const locals = new Map<string, Role>();
   for (const statement of program.body) {
     if (statement.type !== "ImportDeclaration") continue;
@@ -113,10 +107,24 @@ export function plainWords(
     }
     output.remove(statement.start, statement.end);
   }
-  const local = (role: Role): string | undefined =>
-    [...locals].find(([, value]) => value === role)?.[0];
+  return locals;
+}
+
+/** The registrations of a words module, by the export that hands them over. */
+type Collected = Record<"trust" | "register", string[]>;
+
+/**
+ * Unwraps `defineMessages(x)` to `x`, and removes the registration statements, collecting their
+ * arguments.
+ */
+function rewriteStatements(
+  program: Program,
+  output: MagicString,
+  code: string,
+  local: (role: Role) => string | undefined,
+): Collected {
+  const collected: Collected = { trust: [], register: [] };
   const define = local("define");
-  const collected: Record<"trust" | "register", string[]> = { trust: [], register: [] };
   const unwrap = (node: unknown): void => {
     if (!isCallOf(node, define) || node.arguments.length !== 1) return;
     const [words] = node.arguments;
@@ -139,13 +147,38 @@ export function plainWords(
       }
     }
   }
+  return collected;
+}
+
+/** Whether the code still reads one of `names`. */
+const readsAny = (code: string, names: Iterable<string>): boolean =>
+  [...names].some((name) =>
+    new RegExp(String.raw`(?<![\w$])${name.replaceAll("$", "\\$")}(?![\w$])`, "u").test(code),
+  );
+
+/**
+ * The words module without imports, or `null` when its code has another shape.
+ *
+ * @param code - The module's JavaScript, after the catalog transform.
+ * @param id - Its id.
+ * @param compiled - Whether its definition's loader registers compiled messages.
+ * @returns The new code and its source map.
+ */
+export function plainWords(
+  code: string,
+  id: string,
+  compiled: boolean,
+): { code: string; map: ReturnType<MagicString["generateMap"]> } | null {
+  const { program, errors } = parseSync(`${cleanModuleId(id)}.js`, code, { lang: "js" });
+  if (errors.length > 0) return null;
+  const output = new MagicString(code);
+  const locals = removeImports(program, output, compiled);
+  if (locals === null) return null;
+  const local = (role: Role): string | undefined =>
+    [...locals].find(([, value]) => value === role)?.[0];
+  const collected = rewriteStatements(program, output, code, local);
   // A binding of a removed import still read elsewhere: the module keeps its shape.
-  const rest = output.toString();
-  for (const name of locals.keys()) {
-    if (new RegExp(String.raw`(?<![\w$])${name.replaceAll("$", "\\$")}(?![\w$])`, "u").test(rest)) {
-      return null;
-    }
-  }
+  if (readsAny(output.toString(), locals.keys())) return null;
   if (collected.trust.length > 0) {
     output.append(`\nexport const ${TRUSTED_EXPORT} = [${collected.trust.join(", ")}];\n`);
   }
@@ -164,7 +197,7 @@ export function plainWords(
  * @returns The plugin.
  */
 export function wordsPlugin(
-  compiles: (environment: unknown, file: string) => Promise<boolean>,
+  compiles: (environment: Pick<Environment, "config">, file: string) => Promise<boolean>,
 ): Plugin {
   return {
     name: "typedintl:words",

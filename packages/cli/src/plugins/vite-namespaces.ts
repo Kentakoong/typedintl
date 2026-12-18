@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import path from "node:path";
 import { MagicString } from "magic-string";
 import { parseSync } from "oxc-parser";
-import type { Plugin, ViteDevServer } from "vite";
+import type { Environment, Plugin, ViteDevServer } from "vite";
 import { cleanModuleId } from "../precompile/transform.js";
 import { escapeControls } from "../terminal-text.js";
 import {
@@ -12,7 +12,7 @@ import {
   WORDS_QUERY,
   defineCode,
   fileOfUseModule,
-  useModuleId,
+  moduleIdOfUse,
   startCode,
   type NamespaceHost,
   type NamespaceIndex,
@@ -28,12 +28,16 @@ export {
 } from "./namespace-index.js";
 export { chunksPlugin } from "./vite-chunks.js";
 export { wordsPlugin } from "./vite-words.js";
+export { WORDS_QUERY } from "./namespace-index.js";
 
 const NODE_MODULES_RE = /[\\/]node_modules[\\/]/u;
 const VIRTUAL_RE = /^\0typedintl-(?:ns|def):/u;
 const DYNAMIC_IMPORT_RE = /\bimport\s*\(/u;
 
-/** Rollup's `isExternal` (Rolldown's module info has none: its ids are absolute anyway). */
+/** A property of an object, or `undefined` for anything else. */
+const propertyOf = (value: unknown, key: string): unknown =>
+  typeof value === "object" && value !== null ? Reflect.get(value, key) : undefined;
+
 /** What the dev hoisting invalidates of a module graph after a change. */
 interface InvalidatingGraph {
   getModuleById: (id: string) => object | undefined;
@@ -41,13 +45,28 @@ interface InvalidatingGraph {
 }
 
 const isInvalidatingGraph = (graph: unknown): graph is InvalidatingGraph =>
-  typeof Reflect.get(Object(graph), "getModuleById") === "function" &&
-  typeof Reflect.get(Object(graph), "invalidateModule") === "function";
+  typeof propertyOf(graph, "getModuleById") === "function" &&
+  typeof propertyOf(graph, "invalidateModule") === "function";
+
+/**
+ * After a file change while serving: the hoisting importers are served again (their graph may
+ * now reach other namespaces).
+ */
+function invalidateHoisting(context: unknown, hoisting: ReadonlySet<string>): void {
+  const graph = propertyOf(propertyOf(context, "environment"), "moduleGraph");
+  if (!isInvalidatingGraph(graph)) return;
+  for (const id of hoisting) {
+    const module = graph.getModuleById(id);
+    if (module !== undefined) graph.invalidateModule(module);
+  }
+}
 
 const HTML_RE = /\.html?$/u;
 
 /** Marks an id that names a catalog file itself, never its namespace (see relatedPlugin). */
 const WATCH_QUERY = "?typedintl-watch";
+
+/** Rollup's `isExternal` (Rolldown's module info has none: its ids are absolute anyway). */
 
 const isExternalModule = (info: object | null): boolean =>
   info !== null && Reflect.get(info, "isExternal") === true;
@@ -74,7 +93,7 @@ async function relist(index: NamespaceIndex, server: ViteDevServer, file: string
  */
 export function namespacesPlugin(
   index: NamespaceIndex,
-  registers: (environment: unknown, file: string) => Promise<boolean> = () =>
+  registers: (environment: Pick<Environment, "config">, file: string) => Promise<boolean> = () =>
     Promise.resolve(false),
 ): Plugin {
   let serving = false;
@@ -122,7 +141,7 @@ export function namespacesPlugin(
         const file = resolved.id;
         if (cleanModuleId(file) !== file) return null;
         if ((await index.namespaceOf(file, cleanModuleId(importer))) === undefined) return null;
-        return useModuleId(file, cleanModuleId(importer));
+        return moduleIdOfUse(file, cleanModuleId(importer));
       },
     },
 
@@ -208,6 +227,22 @@ interface DevEnvironmentLike {
     getModuleById: (id: string) => { readonly url: string } | undefined;
     getModuleByUrl: (url: string) => Promise<{ readonly id: string | null } | undefined>;
   };
+}
+
+const isDevEnvironment = (environment: unknown): environment is DevEnvironmentLike =>
+  typeof propertyOf(environment, "transformRequest") === "function" &&
+  typeof propertyOf(environment, "moduleGraph") === "object";
+
+/**
+ * The walk of a dev server's browser environment, or `undefined` while serving anything else: the
+ * server's code awaits each import, and Vitest (`testing`) runs the code it is given.
+ */
+function devWalkContextOf(
+  environment: Pick<Environment, "config">,
+  testing: boolean,
+): WalkContext | undefined {
+  if (testing || environment.config.consumer !== "client") return undefined;
+  return isDevEnvironment(environment) ? devWalkContext(environment) : undefined;
 }
 
 /**
@@ -358,25 +393,16 @@ export function hoistPlugin(host: NamespaceHost): Plugin {
     watchChange() {
       if (!serving) return;
       walker = createWalker();
-      const environment: unknown = Reflect.get(this, "environment");
-      const graph: unknown = Reflect.get(Object(environment), "moduleGraph");
-      if (!isInvalidatingGraph(graph)) return;
-      for (const id of hoisting) {
-        const module = graph.getModuleById(id);
-        if (module !== undefined) graph.invalidateModule(module);
-      }
+      invalidateHoisting(this, hoisting);
     },
 
     transform: {
       filter: { code: DYNAMIC_IMPORT_RE, id: { exclude: [NODE_MODULES_RE, /^\0/u] } },
       async handler(code, id) {
-        let context: WalkContext;
-        if (serving) {
-          if (testing || this.environment.config.consumer !== "client") return null;
-          context = devWalkContext(this.environment as unknown as DevEnvironmentLike);
-        } else {
-          context = buildWalkContext(this);
-        }
+        const context = serving
+          ? devWalkContextOf(this.environment, testing)
+          : buildWalkContext(this);
+        if (context === undefined) return null;
         await host.ready();
         const result = parseSync(`${cleanModuleId(id)}.js`, code, { lang: "js" });
         const requests = result.module.dynamicImports.filter((entry) => {

@@ -363,7 +363,7 @@ describe("the hoisted importer's shape", () => {
         build: {
           write: false,
           minify: false,
-          rollupOptions: { input: path.join(root, "src/main.ts") },
+          rolldownOptions: { input: path.join(root, "src/main.ts") },
         },
       });
       const main = seen.get(normalizePath(path.join(root, "src/main.ts"))) ?? "";
@@ -438,7 +438,7 @@ describe("typedintl() namespaces (dev server)", () => {
     );
     expect(main).toMatch(/import \{ preloadNamespaces as __typedintl_preload \} from "[^"]+"/u);
     // The server awaits each route: nothing to hoist there.
-    const ssr = await server.transformRequest("/src/main.ts", { ssr: true });
+    const ssr = await server.environments.ssr.transformRequest("/src/main.ts");
     expect(ssr?.code).not.toContain("__typedintl_preload");
   });
 

@@ -31,11 +31,11 @@ const FROM_SEPARATOR = "?typedintl-from=";
  * @param importer - The importing module's id.
  * @returns The USE module's id.
  */
-export const useModuleId = (file: string, importer: string): string =>
+export const moduleIdOfUse = (file: string, importer: string): string =>
   `${USE_PREFIX}${file}${FROM_SEPARATOR}${createHash("sha256").update(importer).digest("hex").slice(0, 8)}`;
 
 /**
- * The catalog file of a USE module's id (see {@link useModuleId}), or `undefined` for another id.
+ * The catalog file of a USE module's id (see {@link moduleIdOfUse}), or `undefined` for another id.
  *
  * @param id - A module id.
  * @returns The file.

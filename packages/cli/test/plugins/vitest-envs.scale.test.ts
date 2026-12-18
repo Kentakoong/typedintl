@@ -61,7 +61,6 @@ async function runVitest(root: string, environment: "node" | "jsdom"): Promise<O
 /** The test files `vitest related <files>` runs in `root` (in the node environment). */
 async function relatedTests(root: string, files: readonly string[]): Promise<string[]> {
   const vitest = await startVitest(
-    "test",
     [],
     {
       root,
