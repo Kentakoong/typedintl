@@ -63,8 +63,6 @@ const warnOnce = (message: string): void => {
     console.warn(message);
   }
 };
-const isDev = (): boolean =>
-  typeof process !== "undefined" && process.env.NODE_ENV !== "production";
 
 /** What the runtime needs from the instance, once `create` built it. */
 interface Instance {
@@ -277,7 +275,7 @@ function createStateReader(
   };
   return (id, locale) => {
     const state = stateOf(id);
-    // Inline (not `isDev()`) so production bundles drop the message.
+    // Inline (a helper call is not folded) so production bundles drop the message.
     if (
       typeof process !== "undefined" &&
       process.env.NODE_ENV !== "production" &&
@@ -442,7 +440,8 @@ interface Hooks {
 }
 
 function warnRenderLoad(locale: string, namespace: string): void {
-  if (isDev()) {
+  // Inline (a helper call is not folded) so production bundles drop the message.
+  if (typeof process !== "undefined" && process.env.NODE_ENV !== "production") {
     warnOnce(
       `[typedintl] Namespace "${namespace}" (${locale}) started loading during render: nothing ` +
         "imported it ahead (the module that renders with it, or an import() the plugin saw)",
@@ -457,7 +456,7 @@ function warnRenderLoad(locale: string, namespace: string): void {
  * the fallback's whole namespace.
  */
 function warnMissLoad(event: MissingTranslationEvent, locale: string, namespace: string): void {
-  // Inline (not `isDev()`) so production bundles drop the messages.
+  // Inline (a helper call is not folded) so production bundles drop the messages.
   if (typeof process !== "undefined" && process.env.NODE_ENV !== "production") {
     warnOnce(
       locale === event.locale

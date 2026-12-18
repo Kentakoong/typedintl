@@ -89,7 +89,8 @@ const BUDGETS: readonly SizeBudget[] = [
     // 0.2.1, +~10 B: `t()` hands the syntax a context that reports an argument the call did not pass as `missing-params` (`onMissing`). Measured 7361 B + 1%.
     // 0.4.0, +~520 B: namespace values in every instance: `t.scope(checkout)`, `loadNamespace(checkout)` and the words a `defineMessages` handle carries (merged into the default locale on first use). Measured 7885 B + 1%.
     // 0.4.0 review, +~110 B: `defaultWords(namespace)` (~85 B, the default-locale words, synchronously) and the loads `loadWithWords` collects (~25 B). Measured 8054 B + 1%.
-    maxGzipBytes: 8135,
+    // 0.4.0, -~27 B: development warnings no longer leave code behind in production (the render-load warning, the `errors` and undeclared-locale checks). Measured 8027 B + 1%.
+    maxGzipBytes: 8110,
   },
   {
     name: "@typedintl/core/config",
@@ -247,7 +248,8 @@ const BUDGETS: readonly SizeBudget[] = [
     // 0.2.1, +~30 B: `t()` hands the syntax a context that reports an argument the call did not pass as `missing-params` (`onMissing`); `useTranslations` reports the namespaces mounted components read, which a split locale switch loads. Measured 6892 B + 1%.
     // 0.4.0, +~460 B: namespace values in every instance: `t.scope(checkout)`, `loadNamespace(checkout)` and the words a `defineMessages` handle carries (merged into the default locale on first use). Measured 7357 B + 1%.
     // 0.4.0 review, +~90 B: `use()` on every render (~55 B) and a new controlled locale starting its words before the render (~35 B). Measured 7515 B + 1%.
-    maxGzipBytes: 7595,
+    // 0.4.0, -~30 B: development warnings no longer leave code behind in production (the render-load warning, the `errors` and undeclared-locale checks). Measured 7485 B + 1%.
+    maxGzipBytes: 7560,
     forbidInputs: ["dist/testing/"],
   },
   {
@@ -321,8 +323,9 @@ const BUDGETS: readonly SizeBudget[] = [
     // locale switch loads the fallbacks a sparse locale needs, and the scope fix in the core.
     // Measured 9728 B + 1%.
     // 0.4.0 review, +~190 B: a new locale starts its words before the render that switches to it (~70 B), the default-locale words kept for `defaultWords` (~45 B), and an import()-preload that loads the locale a render waits on, its promise for `loadWithWords` (~75 B). Measured 9931 B + 1%.
-    // 0.4.0, +~150 B: words a Next.js route carried load with no request (and warn of no render-time load), and a load's fulfilled promise for a render React replays. Measured 10078 B + 1%.
-    maxGzipBytes: 10180,
+    // 0.4.0, -~175 B: development warnings no longer leave code behind in production (the render-load warning, the `errors` and undeclared-locale checks). Measured 9756 B + 1%.
+    // 0.4.0, +~155 B: words a Next.js route carried load with no request (and warn of no render-time load), and a load's fulfilled promise for a render React replays. Measured 9911 B + 1%.
+    maxGzipBytes: 10010,
   },
   {
     // A server renders the hints from the build's chunk map: browser bundles import the stub
@@ -479,7 +482,8 @@ const BUDGETS: readonly SizeBudget[] = [
     // 0.2.1, +~20 B: `t()` hands the syntax a context that reports an argument the call did not pass as `missing-params` (`onMissing`); `useTranslations` reports the namespaces mounted components read, which a split locale switch loads. Measured 9539 B + 1%.
     // 0.4.0, +~430 B: namespace values in every instance: `t.scope(checkout)`, `loadNamespace(checkout)` and the words a `defineMessages` handle carries (merged into the default locale on first use). Measured 9973 B + 1%.
     // 0.4.0 review, +~85 B: `use()` on every render (~55 B) and a new controlled locale starting its words before the render (~30 B). Measured 10135 B + 1%.
-    maxGzipBytes: 10240,
+    // 0.4.0, -~77 B: development warnings no longer leave code behind in production (the render-load warning, the `errors` and undeclared-locale checks). Measured 10112 B + 1%.
+    maxGzipBytes: 10215,
     forbidInputs: ["dist/testing/"],
   },
   {
@@ -502,7 +506,8 @@ const BUDGETS: readonly SizeBudget[] = [
     // 0.2.1, +~10 B: `t()` hands the syntax a context that reports an argument the call did not pass as `missing-params` (`onMissing`); `useTranslations` reports the namespaces mounted components read, which a split locale switch loads. Measured 10161 B + 1%.
     // 0.4.0, +~430 B: namespace values in every instance: `t.scope(checkout)`, `loadNamespace(checkout)` and the words a `defineMessages` handle carries (merged into the default locale on first use). Measured 10596 B + 1%.
     // 0.4.0 review, +~95 B: `use()` on every render (~60 B) and a new controlled locale starting its words before the render (~35 B). Measured 10759 B + 1%.
-    maxGzipBytes: 10870,
+    // 0.4.0, -~82 B: development warnings no longer leave code behind in production (the render-load warning, the `errors` and undeclared-locale checks). Measured 10730 B + 1%.
+    maxGzipBytes: 10840,
   },
   {
     name: "app: errors client + bindErrors",
