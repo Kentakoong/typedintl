@@ -96,7 +96,7 @@ const BUDGETS: readonly SizeBudget[] = [
     // chunks never pull the `@typedintl/core` barrel.
     name: "@typedintl/core/trust",
     entry: "packages/typedintl/dist/trust/index.js",
-    maxGzipBytes: 124,
+    maxGzipBytes: 120,
   },
   {
     name: "@typedintl/core/intl",

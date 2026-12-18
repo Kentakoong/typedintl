@@ -25,6 +25,7 @@ import {
 import { normalizePosixPath } from "../project/source-provider.js";
 import { escapeControls, trimEndOf } from "../terminal-text.js";
 import {
+  ABSOLUTE_BASE_RE,
   type BuiltChunk,
   CHUNKS_FILE,
   CHUNKS_SPECIFIER,
@@ -331,8 +332,6 @@ const CHUNKS_ID = "\0typedintl:namespace-chunks";
 const CHUNKS_ID_RE = /^\0typedintl:namespace-chunks$/u;
 const SPLIT_CATALOG_RE = /\bsplitCatalog\b/u;
 const SPLIT_IMPORT_RE = /["']@typedintl\/core\/split["']/u;
-/** A base every page resolves alike: a root-relative path or a full URL (never `./` or `""`). */
-const ABSOLUTE_BASE_RE = /^(?:\/|[a-z][\d+.a-z-]*:\/\/)/iu;
 const EMPTY_CHUNKS: NamespaceChunks = { base: "/", files: [], locales: {} };
 
 /**
@@ -421,6 +420,8 @@ function chunksPlugin(state: PluginState): Plugin {
       async handler(id) {
         if (id !== CHUNKS_ID) return null;
         const dir = clientOutDir(state, this.environment);
+        // `vite build --watch`: a client build that changes its map rebuilds the server.
+        this.addWatchFile(path.join(dir, CHUNKS_FILE));
         const chunks = await readChunks(dir);
         if (chunks === undefined) {
           this.warn(

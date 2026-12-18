@@ -35,10 +35,19 @@ assert.equal(new Set(hrefs).size, hrefs.length, "each chunk is hinted once");
 const home = await (await server.fetch(new Request("http://localhost/en"))).text();
 assert.ok(!home.includes(hrefs.find((href) => read(href).includes("Kartennummer"))));
 
-// The browser bundle gets the stub: no chunk map and no helper.
+// The browser bundle gets the stub, not the helper. The helper builds `{ rel: "modulepreload",
+// href }` objects; the server bundle, which holds it, shows that the pattern finds it.
+const HELPER_RE = /rel:\s*"modulepreload",\s*href:/u;
+const serverDir = fileURLToPath(new URL("server/", dist));
+const serverCode = readdirSync(serverDir, { recursive: true, encoding: "utf8" })
+  .filter((file) => file.endsWith(".js"))
+  .map((file) => readFileSync(`${serverDir}${file}`, "utf8"));
+assert.ok(
+  serverCode.some((code) => HELPER_RE.test(code)),
+  "the server bundle holds the helper",
+);
 for (const file of readdirSync(`${client}assets`)) {
   const code = readFileSync(`${client}assets/${file}`, "utf8");
-  assert.ok(!code.includes("typedintl-namespace-chunks"), `${file} holds no chunk map`);
-  assert.ok(!code.includes("No preload hint for the namespaces"), `${file} holds no hint helper`);
+  assert.ok(!HELPER_RE.test(code), `${file} holds no hint helper`);
 }
 console.log(`preload hints: ${hrefs.length} modulepreload links on /de/checkout, all real files`);

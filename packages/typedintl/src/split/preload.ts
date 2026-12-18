@@ -79,8 +79,10 @@ function warnUnknown(
 ): void {
   if (typeof process === "undefined" || process.env.NODE_ENV === "production") return;
   if (warned.has(chunks)) return;
-  warned.add(chunks);
   const known = Object.keys(modules).filter((id) => id !== "");
+  // Only a whole-locale module: every name is in it, and there is no pattern to have drifted.
+  if (known.length === 0) return;
+  warned.add(chunks);
   console.warn(
     `[typedintl] No preload hint for the namespaces of "${locale}" (${names.join(", ")}): the ` +
       `built chunks are named ${known.slice(0, 5).join(", ")}. The \`catalogs\` pattern of ` +
@@ -90,18 +92,22 @@ function warnUnknown(
 
 /**
  * Adds the files a load of `name` needs, as it reads them: the modules at or below it, and each
- * ancestor's (`""` too). `true` when the manifest names a module of that namespace (`""` aside).
+ * ancestor's (`""` too). `true` when the manifest names a module of that namespace (`""` aside),
+ * with or without files: a module the entry holds is listed with none.
  */
 function addNamespace(
-  add: (files: unknown) => boolean,
+  add: (files: unknown) => void,
   below: FilesByPath,
   modules: Readonly<Record<string, unknown>>,
   name: string,
 ): boolean {
-  let known = add(below.get(name));
+  add(below.get(name));
+  let known = below.has(name);
   for (let path = parentOf(name); ; path = parentOf(path)) {
-    if (add(own(modules, path)) && path !== "") known = true;
+    const files = own(modules, path);
+    add(files);
     if (path === "") break;
+    if (files !== undefined) known = true;
   }
   return known;
 }
@@ -135,16 +141,13 @@ export function namespacePreloadLinks(
   const state: unknown = isFn(dehydrate) ? dehydrate() : namespaces;
   if (!isObj(state)) return links;
   const seen = new Set<number>();
-  /** Adds the links of `files`: `true` when the manifest lists any there. */
-  const add = (files: unknown): boolean => {
-    const indexes = indexesOf(files);
-    for (const index of indexes) {
+  const add = (files: unknown): void => {
+    for (const index of indexesOf(files)) {
       const file = chunks.files[index];
       if (file === undefined || seen.has(index)) continue;
       seen.add(index);
       links.push({ rel: "modulepreload", href: chunks.base + file });
     }
-    return indexes.length > 0;
   };
   for (const [locale, names] of Object.entries(state)) {
     const modules = own(chunks.locales, locale);

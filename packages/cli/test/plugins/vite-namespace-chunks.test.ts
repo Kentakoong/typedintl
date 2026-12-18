@@ -238,6 +238,13 @@ describe("collectNamespaceChunks", () => {
   it("namespace modules in the entry need no hint", () => {
     const eager = [chunk("assets/main.js", ["src/locales/en/home.ts"], { isEntry: true })];
     expect(collectNamespaceChunks(eager, setup, { base: "/" })).toEqual(EMPTY);
+    // Next to lazy ones it is listed with no files: known to the map, with nothing to hint.
+    const mixed = [...eager, chunk("assets/cart.js", ["src/locales/en/cart.ts"])];
+    expect(collectNamespaceChunks(mixed, setup, { base: "/" })).toEqual({
+      base: "/",
+      files: ["assets/cart.js"],
+      locales: { en: { cart: [0], home: [] } },
+    });
   });
 
   it("names catalog modules as the config's pattern or globs do", () => {
@@ -282,6 +289,21 @@ describe("collectNamespaceChunks", () => {
       glob: "flat/*.de.json",
     });
     expect(nameOf(path.join(root, "messages/fr/home.json"))).toBeUndefined();
+    // A glob without a wildcard is one whole-locale file, even inside the locale's folder.
+    const single = createCatalogNamer(setupOf({ catalogs: { en: "locales/en/messages.json" } }));
+    expect(single(path.join(root, "locales/en/messages.json"))).toEqual({
+      locale: "en",
+      namespace: "",
+    });
+  });
+
+  it("a chunk map needs an absolute base", () => {
+    const map = { files: ["a.js"], locales: { en: { home: [0] } } };
+    expect(isNamespaceChunks({ ...map, base: "/app/" })).toBe(true);
+    expect(isNamespaceChunks({ ...map, base: "https://cdn.example/" })).toBe(true);
+    for (const base of ["./", "", "assets/"])
+      expect(isNamespaceChunks({ ...map, base })).toBe(false);
+    expect(isNamespaceChunks({ ...map, base: "/", locales: { en: { home: ["0"] } } })).toBe(false);
   });
 
   it("a per-locale map hints each namespace's own chunk, and nothing it cannot name", () => {

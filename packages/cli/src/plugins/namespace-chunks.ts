@@ -49,15 +49,15 @@ const EXTENSION_RE = /\.[^./]+$/u;
  * wildcard names one whole-locale file (`""`). `undefined` when the path does not tell.
  */
 function namespaceUnder(file: string, locale: string, glob: string): string | undefined {
+  // One named file is the whole locale, whatever folder it is in (`locales/en/messages.json`).
+  if (!GLOB_META_RE.test(glob)) return "";
   const segments = file.split("/");
   const at = segments.lastIndexOf(locale, segments.length - 2);
-  if (at !== -1) {
-    return segments
-      .slice(at + 1)
-      .join(".")
-      .replace(EXTENSION_RE, "");
-  }
-  return GLOB_META_RE.test(glob) ? undefined : "";
+  if (at === -1) return undefined;
+  return segments
+    .slice(at + 1)
+    .join(".")
+    .replace(EXTENSION_RE, "");
 }
 
 /**
@@ -230,7 +230,7 @@ export function collectNamespaceChunks(
       const needed = [...closure(byNamespace.get(namespace) ?? [])].filter(
         (name) => !initial.has(name),
       );
-      if (needed.length === 0) continue;
+      // A namespace the entry holds is listed with no files: known, and nothing to hint.
       out[namespace] = needed.map((name) => {
         let index = indexes.get(name);
         if (index === undefined) {
@@ -240,10 +240,16 @@ export function collectNamespaceChunks(
         return index;
       });
     }
-    if (Object.keys(out).length > 0) locales[locale] = out;
+    locales[locale] = out;
   }
-  return { base: options.base, files, locales };
+  // Nothing to hint at all: the empty map (a server then renders no hints, and warns of none).
+  return files.length === 0
+    ? { base: options.base, files, locales: {} }
+    : { base: options.base, files, locales };
 }
+
+/** A base every page resolves alike: a root-relative path or a full URL (never `./` or `""`). */
+export const ABSOLUTE_BASE_RE = /^(?:\/|[a-z][\d+.a-z-]*:\/\/)/iu;
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
@@ -252,7 +258,8 @@ const isIndexList = (value: unknown): boolean =>
   Array.isArray(value) && value.every((index) => typeof index === "number");
 
 /**
- * Whether `value` (the parsed {@link CHUNKS_FILE} of a client build) is a chunk map.
+ * Whether `value` (the parsed {@link CHUNKS_FILE} of a client build) is a chunk map with an
+ * absolute `base` (a relative one, from a file written by hand, would give wrong URLs).
  *
  * @param value - Parsed JSON.
  * @returns `true` for a well-formed map.
@@ -262,6 +269,7 @@ export function isNamespaceChunks(value: unknown): value is NamespaceChunks {
   const { base, files, locales } = value;
   return (
     typeof base === "string" &&
+    ABSOLUTE_BASE_RE.test(base) &&
     Array.isArray(files) &&
     files.every((file) => typeof file === "string") &&
     isRecord(locales) &&

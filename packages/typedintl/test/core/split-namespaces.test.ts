@@ -832,6 +832,28 @@ describe("split namespaces: preload links", () => {
     }
   });
 
+  it("does not warn for a namespace the entry holds, or a locale with only a whole-locale module", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    try {
+      const chunks: NamespaceChunks = {
+        base: "/",
+        files: ["a/th.js", "a/cart-en.js"],
+        // `en`'s `home` is in the entry (listed with no files); `th` is one whole-locale module.
+        locales: { en: { home: [], cart: [1] }, th: { "": [0] } },
+      };
+      expect(namespacePreloadLinks(chunks, { en: ["home"] })).toEqual([]);
+      expect(
+        hrefs(namespacePreloadLinks(chunks, { en: ["home.title"], th: ["home", "cart"] })),
+      ).toEqual(["/a/th.js"]);
+      expect(warn).not.toHaveBeenCalled();
+      // A drifted name still warns.
+      namespacePreloadLinks(chunks, { en: ["pages.home"] });
+      expect(warn).toHaveBeenCalledTimes(1);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
   it("is silent about unknown names in production", () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
     vi.stubEnv("NODE_ENV", "production");
