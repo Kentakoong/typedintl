@@ -78,6 +78,17 @@ describe("parseWorkspaceYaml", () => {
     expect(() => parseWorkspaceYaml('packages: ["apps/*"')).toThrow("Unterminated");
   });
 
+  it("reports an unterminated list once, with the CLI's prefix", async () => {
+    const { io, stderr } = captureIo(
+      createMemorySourceProvider({
+        "package.json": "{}",
+        "pnpm-workspace.yaml": 'packages: ["apps/*"\n',
+      }),
+    );
+    expect(await runCli(["check", "--workspace"], io)).toBe(2);
+    expect(stderr).toEqual(["[typedintl] Unterminated packages list in pnpm-workspace.yaml"]);
+  });
+
   it("reports the same failing package for flow and block globs", async () => {
     const files = {
       ...pkg("apps/one", { x: "X" }, { x: "X" }, ["x"]),

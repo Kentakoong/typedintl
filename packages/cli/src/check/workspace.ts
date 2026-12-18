@@ -96,7 +96,7 @@ function quotedGlob(flow: string, start: number, quote: string): { value: string
     } else if (char === quote) return { value, end };
     else value += char;
   }
-  throw new Error("[typedintl] Unterminated quoted workspace glob");
+  throw new Error("Unterminated quoted workspace glob in pnpm-workspace.yaml");
 }
 
 /** A YAML flow list (`["apps/*", "packages/*"]`) that starts at `first` and may span `rest`. */
@@ -120,7 +120,7 @@ function flowList(first: string, rest: readonly string[]): string[] {
       item = "";
     } else item += char;
   }
-  throw new Error("[typedintl] Unterminated packages list in pnpm-workspace.yaml");
+  throw new Error("Unterminated packages list in pnpm-workspace.yaml");
 }
 
 /** `workspaces` of a root `package.json`: an array, or `{ packages: [...] }` (Yarn). */
