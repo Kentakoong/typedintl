@@ -22,6 +22,8 @@ export default defineConfig({
     "providers/next/server": "src/providers/next/server.ts",
     "providers/next/client": "src/providers/next/client.ts",
     "providers/next/proxy": "src/providers/next/proxy.ts",
+    // Its own module with "use client": the server entry imports it as a Client Component.
+    "providers/next/words": "src/providers/next/words.ts",
     "providers/tanstack-start/index": "src/providers/tanstack-start/index.ts",
     "namespace/index": "src/namespace/index.ts",
     "namespace/chunks/index": "src/namespace/chunks/index.ts",
@@ -46,6 +48,9 @@ export default defineConfig({
       "zod",
       /^zod\//u,
       /^node:/u,
+      // Kept as an import of the "use client" entry (React Server Components send it as a
+      // Client Component), never inlined into the server entry.
+      "./words.js",
     ],
   },
 });

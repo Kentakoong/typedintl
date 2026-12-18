@@ -120,7 +120,7 @@ test("a route handler answers in the request's locale", async ({ request }) => {
 
 test.describe("hot module replacement", () => {
   test.beforeEach(({}, info) => {
-    test.skip(modeOf(info) !== "dev", "HMR exists in dev only");
+    test.skip(!modeOf(info).startsWith("dev"), "HMR exists in dev only");
   });
 
   test("an edited language file of a Server Component shows without a reload", async ({ page }) => {

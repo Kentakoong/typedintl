@@ -12,7 +12,7 @@
     "typecheck": "tsc --noEmit",
     "i18n:check": "typedintl check",
     "check": "pnpm typecheck && pnpm i18n:check",
-    "test": "playwright test && E2E_MODES=build-webpack playwright test"
+    "test": "playwright test && E2E_MODES=dev-webpack playwright test && E2E_MODES=build-webpack playwright test"
   },
   "dependencies": {
     "@typedintl-examples/shared-ui": "workspace:*",

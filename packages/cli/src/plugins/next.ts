@@ -77,9 +77,18 @@ type TurbopackCondition =
   | { readonly content: RegExp }
   | { readonly query: RegExp }
   | { readonly not: TurbopackCondition }
-  | { readonly all: readonly TurbopackCondition[] };
+  | { readonly all: readonly TurbopackCondition[] }
+  | { readonly any: readonly TurbopackCondition[] };
 
 const LEADING_RELATIVE_RE = /^(?:\.\.?\/)+/u;
+/**
+ * An App Router route segment (page, layout, template, default): the importer loader sends the
+ * words of its Client Components' namespaces with it, whatever it imports itself. Flag-free, like
+ * `pathPattern`; the loader checks that the segment is in the project's `app` or `src/app`.
+ */
+const ROUTE_SEGMENT_PATH =
+  // oxlint-disable-next-line eslint/require-unicode-regexp -- passed to Turbopack
+  /[\\/]app[\\/](?:[^\\/]+[\\/])*(?:page|layout|template|default)\.[cm]?[jt]sx?$/;
 const NODE_MODULES_RE = /[\\/]node_modules[\\/]/u;
 const REGEX_META_RE = /[$()*+.?[\\\]^{|}]/gu;
 // Flag-free on purpose, like `pathPattern`: Turbopack hands patterns to its Rust regex engine.
@@ -214,7 +223,7 @@ function conditionRules(
             { path: TURBOPACK_CODE_PATH },
             { not: catalogs },
             { not: marked },
-            { content: importers },
+            { any: [{ content: importers }, { path: ROUTE_SEGMENT_PATH }] },
           ),
           loaders: [loaders.importer],
         },

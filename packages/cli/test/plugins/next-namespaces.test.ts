@@ -1,4 +1,4 @@
-import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import { USE_QUERY, NamespaceIndex } from "../../src/plugins/namespace-index.js";
@@ -69,5 +69,78 @@ describe("rewriteNamespaceImports (importer loader)", () => {
       `export default { hello: "Hello {name}", bye: "Bye", later: "Later" };\n`,
     );
     expect(await rewrite(importer(root, "e"))).toBeNull();
+  });
+});
+
+/** Writes `files` (relative to `root`), creating their directories. */
+function write(root: string, files: Readonly<Record<string, string>>): void {
+  for (const [name, code] of Object.entries(files)) {
+    const file = path.join(root, name);
+    mkdirSync(path.dirname(file), { recursive: true });
+    writeFileSync(file, code);
+  }
+}
+
+describe("rewriteNamespaceImports (App Router route segments)", () => {
+  // A page whose Client Component (through a Server Component and a plain module) imports
+  // `greet`; the page itself reads `title` on the server only.
+  const app = {
+    "src/locales/en/title.mjs": `import { defineMessages } from "@typedintl/core";\nexport default defineMessages({ text: "Title" });\n`,
+    "src/locales/de/title.mjs": `export default { text: "Titel" };\n`,
+    "src/form.mjs": `"use client";\nimport { field } from "./field.mjs";\nexport function Form() { return field(); }\n`,
+    "src/field.mjs": `import greet from "./locales/en/greet.mjs";\nexport const field = () => greet;\n`,
+    "src/section.mjs": `import { Form } from "./form.mjs";\nexport const Section = () => Form();\n`,
+  };
+
+  it("sends the words of the namespaces its Client Components import, not its own", async () => {
+    const { root, rewrite } = await project();
+    write(root, {
+      ...app,
+      "src/app/[locale]/page.mjs": `import title from "../../locales/en/title.mjs";\nimport { Section } from "../../section.mjs";\n\nexport default async function Page({ params }) {\n  return [title, Section()];\n}\n`,
+    });
+    const code = (await rewrite(path.join(root, "src/app/[locale]/page.mjs"))) ?? "";
+    // The declaration stays (hoisted); the default export wraps it.
+    expect(code).toContain("async function Page({ params })");
+    expect(code).not.toMatch(/export default async function/u);
+    expect(code).toContain(
+      `import { withRouteWords as __typedintl_withRouteWords } from "@typedintl/core/providers/next";`,
+    );
+    expect(code).toContain(
+      `import __typedintl_words0 from "../../locales/en/greet.mjs${USE_QUERY}";`,
+    );
+    expect(code).toContain(
+      "export default __typedintl_withRouteWords(Page, [__typedintl_words0], true);",
+    );
+    // The page's own namespace renders on the server: marked, not sent.
+    expect(code).toContain(`"../../locales/en/title.mjs${USE_QUERY}"`);
+    expect(code.match(/title\.mjs/gu)).toHaveLength(1);
+  });
+
+  it("binds an anonymous default export, and wraps a layout", async () => {
+    const { root, rewrite } = await project();
+    write(root, {
+      ...app,
+      "src/app/layout.mjs": `import { Form } from "../form.mjs";\nexport default ({ children }) => [Form(), children]\n`,
+    });
+    const code = (await rewrite(path.join(root, "src/app/layout.mjs"))) ?? "";
+    expect(code).toContain("const __typedintl_segment = ({ children }) => [Form(), children]");
+    expect(code).toContain(
+      "export default __typedintl_withRouteWords(__typedintl_segment, [__typedintl_words0], true);",
+    );
+  });
+
+  it("leaves a segment alone when no Client Component imports a namespace, or it is one", async () => {
+    const { root, rewrite } = await project();
+    write(root, {
+      ...app,
+      "src/app/page.mjs": `import title from "../locales/en/title.mjs";\nexport default function Page() { return title; }\n`,
+      "src/app/client/page.mjs": `"use client";\nimport { Form } from "../../form.mjs";\nexport default function Page() { return Form(); }\n`,
+      "src/other/page.mjs": `import { Form } from "../form.mjs";\nexport default function Page() { return Form(); }\n`,
+    });
+    expect(await rewrite(path.join(root, "src/app/page.mjs"))).not.toContain("withRouteWords");
+    // A Client Component page: its own imports load with its code.
+    expect(await rewrite(path.join(root, "src/app/client/page.mjs"))).toBeNull();
+    // Not in `app/` or `src/app/`: not a route segment.
+    expect(await rewrite(path.join(root, "src/other/page.mjs"))).toBeNull();
   });
 });

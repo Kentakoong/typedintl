@@ -12,7 +12,8 @@ import { coreDist, linkPackage, fixtureCopy } from "../helpers/namespace-build.j
 // through that package's `exports` (`@fixture/kit/locales/forms`), whose own code imports it
 // through the package's `imports`. A Server Component renders all three in the URL's locale; a
 // Client Component (`useTranslations`) renders its own namespace on the server and in the browser.
-// Each run asserts the handles (id and a loader per locale) and the words of two locales.
+// Each run asserts the handles (id and a loader per locale) and the words of two locales, and that
+// the route's payload carries the Client Component's words.
 
 const require = createRequire(import.meta.url);
 const cliDist = path.join(import.meta.dirname, "../../dist/next.js");
@@ -78,6 +79,17 @@ function expectPage(html: string, locale: keyof typeof PAGES): void {
   }).toEqual({ ...words, handles: HANDLES, cartHandle: CART_HANDLE });
 }
 
+/**
+ * A route's React Server Components payload carries the words of its Client Components'
+ * namespaces in the route's locale, so the browser renders them with no request of its own (and
+ * none that starts during render, after the route's code).
+ */
+function expectRouteWords(payload: string, locale: keyof typeof PAGES): void {
+  expect(payload).toContain('"NamespaceWords"');
+  expect(payload).toContain(`"locale":"${locale}","words":{"apps/web:cart"`);
+  expect(payload).toContain(PAGES[locale].cart);
+}
+
 /** Every file under `dir`, relative, with `/` separators. */
 const filesUnder = (dir: string): string[] =>
   readdirSync(dir, { recursive: true, encoding: "utf8" }).map((file) => file.replaceAll("\\", "/"));
@@ -95,8 +107,10 @@ describe.skipIf(!built).each(BUNDLERS)("next build (%s)", (bundler) => {
       if (result.status !== 0)
         throw new Error(`next build failed:\n${result.stdout}\n${result.stderr}`);
       const app = path.join(web, ".next/server/app");
-      expectPage(readFileSync(path.join(app, "de.html"), "utf8"), "de");
-      expectPage(readFileSync(path.join(app, "en.html"), "utf8"), "en");
+      for (const locale of ["de", "en"] as const) {
+        expectPage(readFileSync(path.join(app, `${locale}.html`), "utf8"), locale);
+        expectRouteWords(readFileSync(path.join(app, `${locale}.rsc`), "utf8"), locale);
+      }
       // The browser's copy of the cart namespace: its definition in one chunk, and each locale's
       // words in another chunk that the definition loads.
       const staticDir = path.join(web, ".next/static");
@@ -186,6 +200,11 @@ describe.skipIf(!built).each(BUNDLERS)("next dev (%s)", (bundler) => {
         const html = await response.text();
         expect({ locale, status: response.status }).toEqual({ locale, status: 200 });
         expectPage(html, locale);
+        // What a client navigation to the page fetches.
+        // oxlint-disable-next-line no-await-in-loop -- After the page, as a navigation follows it.
+        const payload = await fetch(`${url}/${locale}`, { headers: { RSC: "1" } });
+        // oxlint-disable-next-line no-await-in-loop -- The payload's body, before the next page.
+        expectRouteWords(await payload.text(), locale);
       }
     },
     TIMEOUT,

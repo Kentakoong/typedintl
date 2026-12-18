@@ -289,7 +289,8 @@ const BUDGETS: readonly SizeBudget[] = [
     // measured 9805 B together with the split-namespace changes.
     // 0.2.0 combined (#77 + #78 + #79): measured 9838 B, ~1% headroom.
     // 0.4.0, +~550 B: namespace values in every instance, and `createNextIntl`'s namespace mode (`getTranslations(checkout)`, request-pinned views of the one namespace store). Measured 10390 B + 1%.
-    maxGzipBytes: 10500,
+    // 0.4.0, +~700 B: `withRouteWords`, which `withTypedintl` wraps App Router segments with to send their Client Components' words (and precompiled ICU) with the RSC payload. Measured 11088 B + 1%.
+    maxGzipBytes: 11200,
     allowImports: ["node:*"],
   },
   {
@@ -320,7 +321,8 @@ const BUDGETS: readonly SizeBudget[] = [
     // locale switch loads the fallbacks a sparse locale needs, and the scope fix in the core.
     // Measured 9728 B + 1%.
     // 0.4.0 review, +~190 B: a new locale starts its words before the render that switches to it (~70 B), the default-locale words kept for `defaultWords` (~45 B), and an import()-preload that loads the locale a render waits on, its promise for `loadWithWords` (~75 B). Measured 9931 B + 1%.
-    maxGzipBytes: 10030,
+    // 0.4.0, +~150 B: words a Next.js route carried load with no request (and warn of no render-time load), and a load's fulfilled promise for a render React replays. Measured 10078 B + 1%.
+    maxGzipBytes: 10180,
   },
   {
     // A server renders the hints from the build's chunk map: browser bundles import the stub
