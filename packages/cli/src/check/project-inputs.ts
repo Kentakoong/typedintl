@@ -1,14 +1,16 @@
+import { parentLocales } from "@typedintl/shared";
 import {
   listCatalogFiles,
   loadCatalogs,
   loadMoreCatalogs,
   type CatalogParseCache,
+  type ListedCatalogFile,
   type LoadedCatalogs,
 } from "../catalog/catalog.js";
 import type { CliConfig } from "../project/config.js";
 import { diskWorkspace, type CheckWorkspace } from "../project/workspace-packages.js";
 import type { SourceProvider } from "../types.js";
-import { linkNamespaces, type NamespaceFinding } from "./namespaces.js";
+import { linkNamespaces, ownerUsage, type KeyUsage, type NamespaceFinding } from "./namespaces.js";
 import {
   FILE_READ_CONCURRENCY,
   mapWithConcurrency,
@@ -18,7 +20,7 @@ import {
 } from "./scan-worker.js";
 import type { FileScanResult } from "./scanner.js";
 
-export type { NamespaceFinding };
+export type { KeyUsage, NamespaceFinding };
 
 /** Runtime options of a check that reading its inputs uses. */
 export interface InputOptions {
@@ -31,6 +33,11 @@ export interface InputOptions {
    * found from the root of a disk provider (none for an in-memory one).
    */
   readonly workspace?: CheckWorkspace | undefined;
+  /**
+   * Whether the run checks the workspace project in `dir` itself (`checkWorkspace`): its own reads
+   * of its namespaces then count when the findings merge, so they are not scanned again here.
+   */
+  readonly checkedInRun?: ((dir: string) => boolean) | undefined;
 }
 
 /** Single-file components the scanner cannot parse (it reads JavaScript and TypeScript). */
@@ -83,6 +90,57 @@ export interface ProjectInputs {
   readonly scans: readonly FileScanResult[];
   /** What the namespace rules found. */
   readonly namespaceFindings: readonly NamespaceFinding[];
+  /** The project's catalog modules and the other projects' ones it imports (under their prefix). */
+  readonly catalogIndex: CatalogIndex;
+  /**
+   * What the other projects whose namespaces the project imports read of them in their own source
+   * files: keys only (under their prefix here), to count as used, never reported.
+   */
+  readonly usageScans: readonly KeyUsage[];
+}
+
+/** The catalog modules a check reads, by file and by namespace and locale, and the locales' parents. */
+export interface CatalogIndex {
+  /** The namespace a catalog file holds. */
+  readonly namespaceOf: (file: string) => string | undefined;
+  /** The file of `namespace` in `locale`. */
+  readonly fileOf: (namespace: string, locale: string) => string | undefined;
+  /**
+   * The BCP 47 parents of `locale` among the catalogs' locales, nearest first, the default locale
+   * left out: a regional locale is sparse, its parents fill in (as at run time).
+   */
+  readonly parentsOf: (locale: string) => readonly string[];
+}
+
+const moduleKey = (namespace: string, locale: string): string => `${namespace}\0${locale}`;
+
+function indexCatalogs(
+  modules: readonly ListedCatalogFile[],
+  locales: ReadonlySet<string>,
+  defaultLocale: string,
+): CatalogIndex {
+  const namespaces = new Map<string, string>();
+  const files = new Map<string, string>();
+  for (const module of modules) {
+    namespaces.set(module.file, module.namespace);
+    const at = moduleKey(module.namespace, module.locale);
+    if (!files.has(at)) files.set(at, module.file);
+  }
+  return {
+    namespaceOf: (file) => namespaces.get(file),
+    fileOf: (namespace, locale) => files.get(moduleKey(namespace, locale)),
+    parentsOf: (locale) =>
+      parentLocales(locale, (parent) => parent !== defaultLocale && locales.has(parent)),
+  };
+}
+
+/** A project's own source files (its `include`, catalogs and unsupported files left out). */
+async function codeFilesOf(sources: SourceProvider, config: CliConfig): Promise<string[]> {
+  const [catalogFiles, discovered] = await Promise.all([
+    listCatalogFiles(sources, config),
+    sources.listFiles(config.include, config.exclude),
+  ]);
+  return discovered.filter((file) => !catalogFiles.has(file) && !UNSUPPORTED_SOURCE_RE.test(file));
 }
 
 /**
@@ -125,13 +183,28 @@ export async function loadProjectInputs(
     workspace: options.workspace ?? diskWorkspace(sources),
   });
   const foreign = link.foreign.map((file) => file.file);
+  const owners = link.owners.filter((owner) => options.checkedInRun?.(owner.project.dir) !== true);
+  const usage = await Promise.all(
+    owners.map((owner) =>
+      ownerUsage(owner, async (ownerSources, ownerConfig) =>
+        scanCode(ownerSources, ownerConfig, await codeFilesOf(ownerSources, ownerConfig), options),
+      ),
+    ),
+  );
+  const merged = await loadMoreCatalogs(sources, loaded.value, link.foreign, parseCache);
   return {
     unsupported,
-    loaded: await loadMoreCatalogs(sources, loaded.value, link.foreign, parseCache),
+    loaded: merged,
     catalogFiles,
     readCatalogFiles: foreign.length === 0 ? catalogFiles : new Set([...catalogFiles, ...foreign]),
     codeFiles,
     scans: link.scans,
     namespaceFindings: link.findings,
+    catalogIndex: indexCatalogs(
+      [...loaded.value.modules, ...link.foreign],
+      new Set(merged.catalogs.keys()),
+      config.defaultLocale,
+    ),
+    usageScans: usage.flat(),
   };
 }

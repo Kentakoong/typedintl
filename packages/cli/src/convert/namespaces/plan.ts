@@ -1,7 +1,9 @@
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { Project } from "./project.js";
+import type { SpecifierResolver } from "./resolve.js";
 import type { Finding } from "./source-file.js";
+import { createLocator, localeHome, type LocaleHome, type Locator } from "./specifiers.js";
 
 /** One file the migration changes. */
 export interface FileChange {
@@ -10,6 +12,34 @@ export interface FileChange {
   readonly kind: "modify" | "create" | "delete";
   readonly before: string;
   readonly after: string;
+}
+
+const LINE_RE = /([^\n]*)\n/gu;
+
+/**
+ * `after` with the line endings of `before`: when most of `before`'s lines end with `\r\n`, a
+ * line ending with `\n` alone gets `\r\n`, unless `before` has that line with `\n` alone (a
+ * template literal of a file with mixed endings keeps its own). Lines the edits copied keep theirs.
+ *
+ * @param before - The file as it was.
+ * @param after - Its new content, the lines the edits wrote ending with `\n`.
+ * @returns The new content.
+ */
+export function keepLineEndings(before: string, after: string): string {
+  const crlf = before.split("\r\n").length - 1;
+  const lf = before.split("\n").length - 1 - crlf;
+  if (crlf <= lf) return after;
+  const lone = new Map<string, number>();
+  for (const [, line = ""] of before.matchAll(LINE_RE)) {
+    if (!line.endsWith("\r")) lone.set(line, (lone.get(line) ?? 0) + 1);
+  }
+  return after.replaceAll(LINE_RE, (whole: string, line: string) => {
+    if (line.endsWith("\r")) return whole;
+    const left = lone.get(line) ?? 0;
+    if (left === 0) return `${line}\r\n`;
+    lone.set(line, left - 1);
+    return whole;
+  });
 }
 
 /** The plan of a run: every file's new content (`null`: deleted), nothing written yet. */
@@ -29,13 +59,23 @@ export class Plan {
     return code;
   }
 
-  set(file: string, content: string | null): void {
-    // Edits insert `\n` lines: a file checked out with `\r\n` (Windows) keeps one line ending.
-    const crlf = this.before.get(file)?.includes("\r\n") === true;
+  /**
+   * Plan a file's content (`null`: delete it). Edits write `\n`: the lines they write take the
+   * file's own line ending (that of `like`, for a file made from another one).
+   */
+  set(file: string, content: string | null, like: string = file): void {
+    const before = this.before.get(like);
     this.after.set(
       file,
-      crlf && content !== null ? content.replaceAll(/\r?\n/gu, "\r\n") : content,
+      content === null || before === undefined ? content : keepLineEndings(before, content),
     );
+  }
+
+  /** Whether the plan creates (`true`) or deletes (`false`) a file; `undefined`: neither. */
+  has(file: string): boolean | undefined {
+    const after = this.after.get(file);
+    if (after === undefined) return undefined;
+    return after !== null;
   }
 
   /** The content a file ends with (`undefined`: deleted, or never read). */
@@ -97,19 +137,34 @@ export async function apply(changes: readonly FileChange[]): Promise<void> {
 export interface RunState {
   readonly plan: Plan;
   readonly findings: Finding[];
-  /** Default-locale catalog file → the named export that became its default export. */
+  /** Language file → the named export that became its default export. */
   readonly exportNames: Map<string, string>;
-  /** Default-locale JSON catalog → the `.ts` module it became. */
+  /** JSON catalog → the `.ts` module it became. */
   readonly movedJson: Map<string, string>;
-  /** `{ pattern }` entries each project's config needs. */
-  readonly patterns: Map<Project, string[]>;
+  /** Packages whose namespaces another package imports (they export `./locales/*`). */
+  readonly exported: Set<Project>;
+  /** Where each project's namespaces are imported from. */
+  readonly homes: ReadonlyMap<Project, LocaleHome>;
+  readonly resolver: SpecifierResolver;
+  /** How a file imports a namespace. */
+  readonly locate: Locator;
 }
 
-/** A fresh state. */
-export const createState = (): RunState => ({
-  plan: new Plan(),
-  findings: [],
-  exportNames: new Map(),
-  movedJson: new Map(),
-  patterns: new Map(),
-});
+/** A fresh state for a run over `projects`. */
+export function createState(projects: readonly Project[], resolver: SpecifierResolver): RunState {
+  const findings: Finding[] = [];
+  const exported = new Set<Project>();
+  const homes = new Map(projects.map((project) => [project, localeHome(project, resolver)]));
+  const plan = new Plan();
+  resolver.planned = (file) => plan.has(file);
+  return {
+    plan,
+    findings,
+    exportNames: new Map(),
+    movedJson: new Map(),
+    exported,
+    homes,
+    resolver,
+    locate: createLocator({ homes, resolver, findings, exported }),
+  };
+}

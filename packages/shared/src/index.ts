@@ -1,4 +1,5 @@
 export { createBoundedCache, DEFAULT_CACHE_SIZE, type BoundedCache } from "./cache.js";
+export { isParentLocale, parentLocales } from "./locale.js";
 export {
   isArr,
   isFn,

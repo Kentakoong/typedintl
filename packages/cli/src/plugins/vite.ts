@@ -1,4 +1,4 @@
-import { realpathSync } from "node:fs";
+import { readFileSync, realpathSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import type { Environment, Plugin, ViteDevServer } from "vite";
@@ -198,13 +198,32 @@ async function narrowFilters(state: PluginState): Promise<void> {
   state.filters.json.include = [json];
 }
 
-/** Restart when the config file changes, or a catalog the transforms cannot cover is added. */
+/** The text of a file, or `undefined` when it cannot be read (gone, or being replaced). */
+function textOf(file: string): string | undefined {
+  try {
+    return readFileSync(file, "utf8");
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Restart when the config file's content changes, or a catalog the transforms cannot cover is
+ * added. A change event alone is not enough: watchers report files written just before they
+ * started (macOS replays recent events) and saves without an edit, and a restart cuts off every
+ * request in flight.
+ */
 async function watchSetup(state: PluginState, server: ViteDevServer): Promise<void> {
   const loaded = await ready(state);
   const { configFile } = loaded;
+  let configText = configFile === undefined ? undefined : textOf(configFile);
   if (configFile !== undefined) server.watcher.add(configFile);
   server.watcher.on("change", (file) => {
-    if (configFile !== undefined && path.resolve(file) === configFile) void server.restart();
+    if (configFile === undefined || path.resolve(file) !== configFile) return;
+    const text = textOf(configFile);
+    if (text === configText) return;
+    configText = text;
+    void server.restart();
   });
   server.watcher.on("add", (file) => {
     if (!loaded.precompile || !isUncoveredCatalog(path.resolve(file), loaded)) return;

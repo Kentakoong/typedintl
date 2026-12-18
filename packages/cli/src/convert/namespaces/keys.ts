@@ -123,8 +123,10 @@ function moduleOfKey(source: SourceFile, name: string, read: KeyRead): Namespace
   if (known === "") return undefined;
   const found = source.resolve(known);
   if (found.kind !== "module" || !found.module.namespace.startsWith(under(name))) return undefined;
+  // A key that is the namespace itself (`t("home")` over `pages`) reads no message of it.
   if (
     found.module.namespace === "" ||
+    (read.whole && found.remainder === "") ||
     (!read.whole && found.module.namespace.length > known.length)
   ) {
     return undefined;

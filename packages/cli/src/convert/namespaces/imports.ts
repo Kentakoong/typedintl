@@ -223,15 +223,19 @@ export interface NamedRequest {
  *
  * @param edit - The file's edits.
  * @param program - The module.
- * @param defaults - Default imports to add.
- * @param named - Named imports to add.
+ * @param requests - The imports to add: `defaults` and `named` ones, and `at`, where they go when
+ *   the module keeps no import (where its removed imports were).
  */
 export function addImports(
   edit: MagicString,
   program: Program,
-  defaults: readonly ImportRequest[],
-  named: readonly NamedRequest[],
+  requests: {
+    readonly defaults: readonly ImportRequest[];
+    readonly named: readonly NamedRequest[];
+    readonly at?: number | undefined;
+  },
 ): void {
+  const { defaults, named, at } = requests;
   const lines: string[] = [];
   for (const wanted of named) {
     const have = namedImportsFrom(program, wanted.specifier);
@@ -257,6 +261,9 @@ export function addImports(
     program.body.findLast(
       (statement) => statement.type === "ExpressionStatement" && statement.directive != null,
     );
-  if (anchor === undefined) edit.prepend(`${lines.join("\n")}\n\n`);
+  // A byte-order mark stays the file's first character.
+  const top = edit.original.startsWith("\uFEFF") ? 1 : 0;
+  if (anchor === undefined && at !== undefined) edit.appendLeft(at, `${lines.join("\n")}\n`);
+  else if (anchor === undefined) edit.prependLeft(top, `${lines.join("\n")}\n\n`);
   else edit.appendLeft(anchor.end, `\n${lines.join("\n")}`);
 }

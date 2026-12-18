@@ -10,6 +10,8 @@ A client-side React app with typed i18n, namespaces imported from their catalog 
 - `src/api.ts` stands in for the backend with `createProblems(apiErrors)`: no bare code strings (`auth.email_taken` and its `email` param are typed).
 - Forms with React Hook Form and Zod: `createZodV4ErrorMap({ registry })` maps Zod issues to the same `errors.validation.*` codes the server uses (the separate `validation` namespace is gone), `errors.parse` + `toFormErrors` + `applyRHFApiErrors` apply API errors, and `formatFieldError(error, errors.t)` re-translates what is on screen when the locale changes. Try `taken@example.com`, a short password, or the password `server-error`.
 - ICU precompiled by `typedintl()` from `@typedintl/cli/vite` in `vite.config.ts`: each catalog module registers its own parsed messages (the German words chunks carry the German IR) and `@typedintl/core/syntax/icu` resolves to its parser-free build, so the parser stays out of the bundle (`pnpm build` runs `scripts/assert-no-icu-parser.mjs`, which also checks that the `de` words are in two chunks, each registering its own IR). Nothing is generated or committed, and an invalid ICU message fails the build or shows in the dev overlay.
+- `de-CH` is a sparse locale: it has only `home`, and every other namespace comes from `de`, its parent (the browser loads `de-CH` and `de` words, never `en`).
+- Components of [`../shared-ui`](../shared-ui), a workspace package with namespaces of its own: `OrderSummary` on the home page, `AddressFields` (a nested namespace) in the lazy checkout, and the package's `order` namespace imported by the app through the package's `exports`.
 - Where ICU is named, and why: `syntax: "icu"` in `typedintl.config.ts` is for the CLI and the plugin, which never run app code; `defineI18n` from `@typedintl/core/syntax/icu` uses the runtime adapter `icuSyntax` by default, without bundling the simple syntax (a mismatch with the config is a compile error). `"icu"` in `errorMessages(apiErrors, "icu")` is optional: `defineI18n({ errors })` checks the errors section with the instance's syntax anyway, and the wrapper only moves the error to the catalog line.
 
 ## Files
@@ -37,6 +39,8 @@ pnpm --filter @typedintl-examples/react-vite dev
 ```
 
 `pnpm check` runs the typecheck and `typedintl check --render-errors` (which also renders every error code in every locale with sample params). There is no compile step: the Vite plugin parses ICU messages during `vite dev` and `vite build`.
+
+`pnpm test` runs the browser tests in `e2e/` (Playwright, Chromium) against `vite` and the built app: words in English, German and Swiss German, the console free of warnings, only the active locale's words chunks, the lazy checkout's words requested beside its code, form errors, and hot updates of edited language files.
 
 ## What to copy
 

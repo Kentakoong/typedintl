@@ -17,6 +17,8 @@ import type { Finding } from "./source-file.js";
 /** The projects a run converts, and the namespaces each one's code may name. */
 export interface Workspace {
   readonly root: string;
+  /** Every workspace package's directory. */
+  readonly packages: readonly string[];
   readonly projects: readonly Project[];
   /** Project → every namespace its code may name (its own, and those its mounts placed). */
   readonly names: ReadonlyMap<Project, Map<string, NamespaceModule>>;
@@ -163,7 +165,7 @@ export async function loadWorkspace(
   request: WorkspaceRequest,
   findings: Finding[],
 ): Promise<Workspace> {
-  const { root, projects: loaded, mounted } = await loadProjects(request, findings);
+  const { root, packages, projects: loaded, mounted } = await loadProjects(request, findings);
   const projects = [...loaded.values()];
   const owned = await Promise.all(projects.map((project) => ownNamespaces(project)));
   const names = new Map(
@@ -187,5 +189,5 @@ export async function loadWorkspace(
       });
     }
   }
-  return { root, projects, names, dropEntries };
+  return { root, packages, projects, names, dropEntries };
 }

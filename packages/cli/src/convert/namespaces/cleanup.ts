@@ -1,9 +1,11 @@
 import { MagicString } from "magic-string";
 import type { ImportDeclaration, Program } from "oxc-parser";
 import { lineOf, parse } from "./ast.js";
-import { importsOf, referencedNames, removeImports, resolveRelative } from "./imports.js";
-import { extensionStyle, relativeSpecifier } from "./names.js";
-import type { Finding } from "./source-file.js";
+import { importsOf, referencedNames, removeImports } from "./imports.js";
+import { extensionStyle, type ExtensionStyle } from "./names.js";
+import type { NamespaceModule } from "./project.js";
+import type { SpecifierResolver } from "./resolve.js";
+import { isModuleFile, type Finding } from "./source-file.js";
 
 const SPLIT = "@typedintl/core/split";
 const SPLIT_CHUNKS = "@typedintl/core/split/chunks";
@@ -27,9 +29,14 @@ const NAMESPACE_EXPORTS = new Set([
 export interface CleanupContext {
   /** Default-locale catalog file → the named export that became its default export. */
   readonly exportNames: ReadonlyMap<string, string>;
-  /** Default-locale JSON catalog → the `.ts` module it became. */
+  /** JSON catalog → the `.ts` module it became. */
   readonly movedJson: ReadonlyMap<string, string>;
   readonly findings: Finding[];
+  /** Every namespace of the run (an import may name another package's). */
+  readonly modules: readonly NamespaceModule[];
+  readonly resolver: SpecifierResolver;
+  /** The specifier a file of the project imports a namespace by. */
+  readonly specifier: (from: string, module: NamespaceModule, style: ExtensionStyle) => string;
 }
 
 /** A file in the second pass. */
@@ -40,6 +47,12 @@ interface Pass {
   readonly context: CleanupContext;
 }
 
+/** The file a declaration imports, as the project's tools resolve it. */
+function targetOf({ file, context }: Pass, declaration: ImportDeclaration): string | undefined {
+  const found = context.resolver.resolve(file, declaration.source.value);
+  return found.kind === "file" ? found.file : undefined;
+}
+
 /** The name a specifier imports (`X` of `{ X as Y }`). */
 function importedName(specifier: ImportDeclaration["specifiers"][number]): string | undefined {
   if (specifier.type !== "ImportSpecifier") return undefined;
@@ -48,8 +61,9 @@ function importedName(specifier: ImportDeclaration["specifiers"][number]): strin
 }
 
 /** `import { checkout } from "./en/checkout"` → `import checkout from …` once it is the default. */
-function namedToDefault({ edit, file, context }: Pass, declaration: ImportDeclaration): void {
-  const resolved = resolveRelative(file, declaration.source.value);
+function namedToDefault(pass: Pass, declaration: ImportDeclaration): void {
+  const { edit, file, context } = pass;
+  const resolved = targetOf(pass, declaration);
   const exportName = resolved === undefined ? undefined : context.exportNames.get(resolved);
   if (exportName === undefined) return;
   const { specifiers } = declaration;
@@ -69,22 +83,85 @@ function namedToDefault({ edit, file, context }: Pass, declaration: ImportDeclar
   edit.overwrite(open, close + 1, match.local.name);
 }
 
-/** An import of a JSON catalog that became a `.ts` module, pointed at the module. */
-function movedImport({ edit, file, program, context }: Pass, declaration: ImportDeclaration): void {
-  const resolved = resolveRelative(file, declaration.source.value);
-  const target = resolved === undefined ? undefined : context.movedJson.get(resolved);
-  if (target === undefined) return;
-  const style = extensionStyle(importsOf(program).map((entry) => entry.source.value));
-  const specifier = relativeSpecifier(file, target, style);
-  edit.overwrite(declaration.source.start, declaration.source.end, JSON.stringify(specifier));
-  const attributes = declaration.attributes;
-  const firstAttribute = attributes[0];
-  const lastAttribute = attributes.at(-1);
-  if (firstAttribute !== undefined && lastAttribute !== undefined) {
-    const withAt = edit.original.lastIndexOf("with", firstAttribute.start);
-    const close = edit.original.indexOf("}", lastAttribute.end);
-    edit.remove(declaration.source.end, Math.max(withAt, close + 1));
+/**
+ * A barrel's re-export of a language file's named export that became its default export:
+ * `export { common } from "./common"` → `export { default as common } from "./common"`.
+ */
+function reexports(
+  {
+    edit,
+    file,
+    context,
+  }: Pick<Pass, "edit" | "file"> & {
+    readonly context: Pick<CleanupContext, "resolver" | "exportNames" | "findings">;
+  },
+  program: Program,
+): void {
+  for (const statement of program.body) {
+    if (statement.type !== "ExportNamedDeclaration" && statement.type !== "ExportAllDeclaration") {
+      continue;
+    }
+    if (statement.source == null) continue;
+    const found = context.resolver.resolve(file, statement.source.value);
+    const exportName = found.kind === "file" ? context.exportNames.get(found.file) : undefined;
+    if (exportName === undefined) continue;
+    if (statement.type === "ExportAllDeclaration") {
+      context.findings.push({
+        file,
+        line: lineOf(edit.original, statement.start),
+        message: `re-exports everything of ${statement.source.value}, whose ${exportName} is its default export now: re-export it by name`,
+      });
+      continue;
+    }
+    for (const specifier of statement.specifiers) {
+      const local =
+        specifier.local.type === "Identifier" ? specifier.local.name : specifier.local.value;
+      if (local !== exportName) continue;
+      const exported =
+        specifier.exported.type === "Identifier"
+          ? specifier.exported.name
+          : specifier.exported.value;
+      edit.overwrite(specifier.start, specifier.end, `default as ${exported}`);
+    }
   }
+}
+
+/** Remove the import attributes of a declaration (`with { type: "json" }`). */
+function dropAttributes(edit: MagicString, declaration: ImportDeclaration): void {
+  const first = declaration.attributes[0];
+  const last = declaration.attributes.at(-1);
+  if (first === undefined || last === undefined) return;
+  const withAt = edit.original.lastIndexOf("with", first.start);
+  const close = edit.original.indexOf("}", last.end);
+  edit.remove(declaration.source.end, Math.max(withAt, close + 1));
+}
+
+/**
+ * An import of a namespace's default-locale module (relative, through an alias or a package
+ * path, `./locales/checkout/en`, `@/locales/en/checkout`, `@acme/ui/locales/button/en`) pointed
+ * at the namespace's name: `#locales/checkout`, `@acme/ui/locales/button`. An import of another
+ * locale's JSON file that became a module is reported (that module is a namespace, not words).
+ */
+function namespaceImport(pass: Pass, declaration: ImportDeclaration): void {
+  const { edit, file, program, context } = pass;
+  const resolved = targetOf(pass, declaration);
+  if (resolved === undefined) return;
+  const module = context.modules.find((entry) => isModuleFile(entry, resolved));
+  if (module === undefined) {
+    if (context.movedJson.has(resolved)) {
+      context.findings.push({
+        file,
+        line: lineOf(edit.original, declaration.start),
+        message: `imports ${declaration.source.value}, a JSON catalog that became a language file: it is left in place for this import`,
+      });
+    }
+    return;
+  }
+  const style = extensionStyle(importsOf(program).map((entry) => entry.source.value));
+  const specifier = context.specifier(file, module, style);
+  if (specifier === declaration.source.value) return;
+  edit.overwrite(declaration.source.start, declaration.source.end, JSON.stringify(specifier));
+  dropAttributes(edit, declaration);
 }
 
 /** `@typedintl/core/split` → `@typedintl/core/namespace` when what it imports moved there. */
@@ -124,9 +201,10 @@ function renameSplit({ edit, file, context }: Pass, declaration: ImportDeclarati
 }
 
 /**
- * The second pass over a rewritten source file: imports its rewrites left unread go, a catalog's
- * named export is imported as the default it became, a moved JSON catalog is imported as its `.ts`
- * module, and `@typedintl/core/split` imports move to `@typedintl/core/namespace`.
+ * The second pass over a source file: imports its rewrites left unread go, a catalog's named
+ * export is imported as the default it became, an import of a namespace's default-locale module
+ * names the namespace (`#locales/checkout`), and `@typedintl/core/split` imports move to
+ * `@typedintl/core/namespace`.
  *
  * @param file - The file (absolute).
  * @param before - Its source before the first pass.
@@ -162,8 +240,30 @@ export function cleanup(
       continue;
     }
     namedToDefault(pass, declaration);
-    movedImport(pass, declaration);
+    namespaceImport(pass, declaration);
     renameSplit(pass, declaration);
   }
+  reexports(pass, parsed.program);
+  return edit.toString();
+}
+
+/**
+ * A barrel that stays (something still imports it): its re-exports of named exports that became
+ * default exports follow them.
+ *
+ * @param file - The barrel (absolute).
+ * @param code - Its source.
+ * @param context - The run's export names, resolver and findings.
+ * @returns The new source.
+ */
+export function rewriteBarrel(
+  file: string,
+  code: string,
+  context: Pick<CleanupContext, "resolver" | "exportNames" | "findings">,
+): string {
+  const { program, ok } = parse(file, code);
+  if (!ok) return code;
+  const edit = new MagicString(code);
+  reexports({ edit, file, context }, program);
   return edit.toString();
 }

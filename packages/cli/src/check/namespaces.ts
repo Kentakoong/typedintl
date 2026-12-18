@@ -8,16 +8,30 @@ import {
 } from "../catalog/catalog.js";
 import type { CliConfig } from "../project/config.js";
 import {
+  entryTarget,
+  LOCALE_IMPORTS_KEY,
+  LOCALE_IMPORTS_PREFIX,
+  localeImportsTarget,
+} from "../project/locale-imports.js";
+import {
   NO_WORKSPACE,
   type CheckWorkspace,
   type WorkspaceProject,
 } from "../project/workspace-packages.js";
 import type { CheckRuleId, Diagnostic, SourceProvider } from "../types.js";
+import {
+  foreignLocaleExports,
+  languageFileForms,
+  languageFileImports,
+  ownLocaleImports,
+  undetectedNamespaces,
+  type ForeignImport,
+} from "./locale-rules.js";
 import { hasNamespaceToken, joinNamespaceKey, parseNamespaceToken } from "./namespace-token.js";
 import type { FileScanResult, NamespaceArgument } from "./scanner.js";
 
 /** Who a catalog module belongs to: the checked project, or another project of the workspace. */
-interface CatalogOwner {
+export interface CatalogOwner {
   readonly project: WorkspaceProject | undefined;
   readonly defaultLocale: string;
   /** Key prefix of the owner's namespace `namespace` in the checked project's merged catalog. */
@@ -35,6 +49,8 @@ export interface ResolvedCatalog {
 const MODULE_EXT_RE = /\.(?:[cm]?[jt]sx?|json)$/u;
 const INDEX = "/index";
 const ALIAS_HEAD_RE = /^\W/u;
+/** `@scope/name…`: a scoped package, not an `@/…` alias. */
+const SCOPED_PACKAGE_RE = /^@[^/]+\//u;
 const DOT_RE = /\./gu;
 
 const stemOf = (file: string): string => file.replace(MODULE_EXT_RE, "");
@@ -59,6 +75,30 @@ function exportLeaves(value: unknown, star: string | undefined): string[] {
 }
 
 /**
+ * The entry of an `exports` or `imports` map that `request` matches, as Node picks it: the exact
+ * key, else the `*` pattern with the longest lead, with what `*` stands for.
+ */
+function matchEntry(
+  map: Record<string, unknown>,
+  request: string,
+): { value: unknown; star: string | undefined } | undefined {
+  const exact = map[request];
+  if (exact !== undefined) return { value: exact, star: undefined };
+  let best: { key: string; star: string } | undefined;
+  for (const key of Object.keys(map)) {
+    const at = key.indexOf("*");
+    if (at === -1) continue;
+    const lead = key.slice(0, at);
+    const tail = key.slice(at + 1);
+    if (!request.startsWith(lead) || !request.endsWith(tail)) continue;
+    if (request.length < lead.length + tail.length) continue;
+    if (best !== undefined && best.key.indexOf("*") >= lead.length) continue;
+    best = { key, star: request.slice(lead.length, request.length - tail.length) };
+  }
+  return best === undefined ? undefined : { value: map[best.key], star: best.star };
+}
+
+/**
  * The files a package's `exports` maps `subpath` to (package-relative), exact keys first, then
  * the `*` pattern with the longest lead. Without `exports`, the subpath is a path in the package.
  */
@@ -67,21 +107,25 @@ function exportTargets(exportsField: unknown, subpath: string): string[] {
   const isSubpathMap =
     isObj(exportsField) && Object.keys(exportsField).some((key) => key.startsWith("."));
   const map: Record<string, unknown> = isSubpathMap ? exportsField : { ".": exportsField };
-  const exact = map[subpath];
-  if (exact !== undefined) return exportLeaves(exact, undefined);
-  let best: { key: string; star: string } | undefined;
-  for (const key of Object.keys(map)) {
-    const at = key.indexOf("*");
-    if (at === -1) continue;
-    const lead = key.slice(0, at);
-    const tail = key.slice(at + 1);
-    if (!subpath.startsWith(lead) || !subpath.endsWith(tail)) continue;
-    if (subpath.length < lead.length + tail.length) continue;
-    if (best !== undefined && best.key.indexOf("*") >= lead.length) continue;
-    best = { key, star: subpath.slice(lead.length, subpath.length - tail.length) };
-  }
-  return best === undefined ? [] : exportLeaves(map[best.key], best.star);
+  const found = matchEntry(map, subpath);
+  return found === undefined ? [] : exportLeaves(found.value, found.star);
 }
+
+/**
+ * The file a package's `imports` maps `#specifier` to (package-relative): its `import` or
+ * `default` target, `*` replaced.
+ */
+function importTarget(importsField: unknown, specifier: string): string | undefined {
+  if (!isObj(importsField)) return undefined;
+  const found = matchEntry(importsField, specifier);
+  const target = found === undefined ? undefined : entryTarget(found.value);
+  if (target === undefined || found === undefined) return undefined;
+  return found.star === undefined ? target : target.replaceAll("*", found.star);
+}
+
+/** An alias (`@/…`, `~/…`, `#…`) rather than a package name (`react`, `@scope/name`). */
+const isAlias = (spec: string): boolean =>
+  ALIAS_HEAD_RE.test(spec) && !SCOPED_PACKAGE_RE.test(spec);
 
 /** What an alias specifier names below its folder; a plain name is all path. */
 function aliasTail(spec: string): string {
@@ -90,20 +134,46 @@ function aliasTail(spec: string): string {
   return slash === -1 ? "" : spec.slice(slash + 1);
 }
 
-/** A package's `name` and `exports`, from its `package.json`. */
-interface Manifest {
+/** A package's `name`, `exports` and `imports`, from its `package.json`, and the file's text. */
+export interface Manifest {
   readonly name: string | undefined;
   readonly exports: unknown;
+  readonly imports: unknown;
+  /** The parsed file; `undefined` when there is none (or it does not parse). */
+  readonly raw: unknown;
+  readonly text: string | undefined;
 }
 
-async function readManifest(sources: SourceProvider): Promise<Manifest> {
+const NO_MANIFEST: Manifest = {
+  name: undefined,
+  exports: undefined,
+  imports: undefined,
+  raw: undefined,
+  text: undefined,
+};
+
+/** The `package.json` in `dir` (relative to the provider's root). */
+export async function readManifest(sources: SourceProvider, dir = "."): Promise<Manifest> {
+  const file = dir === "." ? "package.json" : `${dir}/package.json`;
+  let text: string;
   try {
-    const parsed: unknown = JSON.parse(await sources.readFile("package.json"));
-    if (!isObj(parsed)) return { name: undefined, exports: undefined };
-    const { name } = parsed;
-    return { name: typeof name === "string" ? name : undefined, exports: parsed["exports"] };
+    text = await sources.readFile(file);
   } catch {
-    return { name: undefined, exports: undefined };
+    return NO_MANIFEST;
+  }
+  try {
+    const parsed: unknown = JSON.parse(text);
+    if (!isObj(parsed)) return { ...NO_MANIFEST, text };
+    const { name } = parsed;
+    return {
+      name: typeof name === "string" ? name : undefined,
+      exports: parsed["exports"],
+      imports: parsed["imports"],
+      raw: parsed,
+      text,
+    };
+  } catch {
+    return { ...NO_MANIFEST, text };
   }
 }
 
@@ -171,16 +241,20 @@ class StemIndex {
 interface ResolverInput {
   readonly sources: SourceProvider;
   readonly config: CliConfig;
-  readonly loaded: LoadedCatalogs;
+  readonly loaded: Pick<LoadedCatalogs, "modules" | "handles">;
   readonly workspace: CheckWorkspace | undefined;
 }
 
-/** A workspace project with its catalog modules listed. */
-interface IndexedProject {
+/** A workspace project and its `package.json`. */
+interface WorkspaceManifest {
   readonly project: WorkspaceProject;
   /** Its directory relative to the checked project. */
   readonly relativeDir: string;
   readonly manifest: Manifest;
+}
+
+/** A workspace project with its catalog modules listed. */
+export interface IndexedProject extends WorkspaceManifest {
   readonly owner: CatalogOwner;
   readonly entries: readonly ResolvedCatalog[];
 }
@@ -188,13 +262,17 @@ interface IndexedProject {
 /**
  * Resolves an import's module specifier to a catalog module: of the checked project's own config
  * first, else of the workspace project whose own config lists it. Relative specifiers are paths;
- * a bare one names a workspace package (its `exports`, or a path in it); anything else is read as
- * a path alias and matched against the end of the catalog modules' paths, when one alone matches.
+ * `#…` goes through the `imports` of the importer's nearest `package.json`; a bare one names a
+ * workspace package (its `exports`, or a path in it); anything else is read as a path alias and
+ * matched against the end of the catalog modules' paths, when one alone matches. Only a specifier
+ * that can name another project's module (relative, `#…`, a workspace package's name, an alias)
+ * lists the workspace's catalogs.
  */
 export class NamespaceResolver {
   private readonly own = new StemIndex();
   private readonly ownOwner: CatalogOwner;
-  private ownManifest: Promise<Manifest> | undefined;
+  private readonly manifests = new Map<string, Promise<Manifest>>();
+  private view: Promise<{ dir: string; packages: WorkspaceManifest[] }> | undefined;
   private projects: Promise<IndexedProject[]> | undefined;
   private readonly all = new StemIndex();
   private readonly cache = new Map<string, Promise<ResolvedCatalog | undefined>>();
@@ -213,9 +291,15 @@ export class NamespaceResolver {
     }
   }
 
+  /** The checked project's own modules' owner. */
+  get projectOwner(): CatalogOwner {
+    return this.ownOwner;
+  }
+
   /** The catalog module `spec`, imported by `from` (relative to the project), may be. */
   resolve(from: string, spec: string): Promise<ResolvedCatalog | undefined> {
-    const key = isRelative(spec) ? `${path.posix.dirname(from)}\0${spec}` : spec;
+    const key =
+      isRelative(spec) || spec.startsWith("#") ? `${path.posix.dirname(from)}\0${spec}` : spec;
     let found = this.cache.get(key);
     if (found === undefined) {
       found = this.lookup(from, spec);
@@ -233,10 +317,53 @@ export class NamespaceResolver {
     if (found === undefined) {
       found = entry.file.endsWith(".json")
         ? Promise.resolve(false)
-        : this.input.sources.readFile(entry.file).then((code) => isNamespaceModuleSource(code, entry.file), () => false);
+        : this.input.sources.readFile(entry.file).then(
+            (code) => isNamespaceModuleSource(code, entry.file),
+            () => false,
+          );
       this.handleFiles.set(entry.file, found);
     }
     return found;
+  }
+
+  /** The default locale's module of an entry's namespace, in the same project. */
+  async mainOf(entry: ResolvedCatalog): Promise<ResolvedCatalog | undefined> {
+    const { namespace, owner } = entry;
+    const same = (other: { namespace: string; locale: string }): boolean =>
+      other.namespace === namespace && other.locale === owner.defaultLocale;
+    if (owner.project === undefined) {
+      const found = this.input.loaded.modules.find(same);
+      return found === undefined ? undefined : { ...found, owner };
+    }
+    return (await this.projectOf(owner))?.entries.find(same);
+  }
+
+  /** The `package.json` in `dir` of the checked project (read once). */
+  manifestAt(dir: string): Promise<Manifest> {
+    let found = this.manifests.get(dir);
+    if (found === undefined) {
+      found = readManifest(this.input.sources, dir);
+      this.manifests.set(dir, found);
+    }
+    return found;
+  }
+
+  /** The nearest `package.json` at or above the directory of `file`, inside the project. */
+  async nearestManifest(file: string): Promise<{ dir: string; manifest: Manifest } | undefined> {
+    let dir = path.posix.dirname(file);
+    for (;;) {
+      // oxlint-disable-next-line eslint/no-await-in-loop -- one directory after another, cached
+      const manifest = await this.manifestAt(dir);
+      if (manifest.text !== undefined) return { dir, manifest };
+      if (dir === "." || dir === "/" || dir.startsWith("..")) return undefined;
+      dir = path.posix.dirname(dir);
+    }
+  }
+
+  /** The indexed workspace project an entry of another project belongs to. */
+  async projectOf(owner: CatalogOwner): Promise<IndexedProject | undefined> {
+    if (owner.project === undefined) return undefined;
+    return (await this.indexedProjects()).find((candidate) => candidate.owner === owner);
   }
 
   /**
@@ -247,9 +374,7 @@ export class NamespaceResolver {
     entry: ResolvedCatalog,
     locales: ReadonlySet<string>,
   ): Promise<ListedCatalogFile[]> {
-    const indexed = (await this.indexedProjects()).find(
-      (candidate) => candidate.owner === entry.owner,
-    );
+    const indexed = await this.projectOf(entry.owner);
     if (indexed === undefined) return [];
     const prefix = entry.owner.prefixOf(entry.namespace);
     return indexed.entries
@@ -265,53 +390,116 @@ export class NamespaceResolver {
       await this.indexedProjects();
       return this.all.at(target);
     }
-    const packaged = await this.inPackage(spec);
-    if (packaged !== undefined) return packaged;
+    const direct = spec.startsWith("#")
+      ? await this.throughImports(from, spec)
+      : await this.inPackage(spec);
+    if (direct !== undefined) return direct;
     // `@/locales/en/checkout`, `~/…`, `#app/…`: an alias stands for a folder, so its first segment
     // goes. A plain name is a package (`date-fns/locale/en`), or a path from a base URL.
     const tail = aliasTail(spec);
     if (tail.length === 0) return undefined;
     const own = this.own.endingWith(tail);
     if (own !== undefined) return own;
+    if (!isAlias(spec)) return undefined;
     await this.indexedProjects();
     return this.all.endingWith(tail);
   }
 
-  /** `@acme/ui/locales/button/en`: a module of the workspace package (or this one) so named. */
+  /**
+   * `#locales/checkout`: through the `imports` of the importer's nearest `package.json`. Without a
+   * `#locales/*` entry there, as the entry would map it (`locale-imports-entry` reports the entry).
+   */
+  private async throughImports(from: string, spec: string): Promise<ResolvedCatalog | undefined> {
+    const nearest = await this.nearestManifest(from);
+    const dir = nearest?.dir ?? ".";
+    const target =
+      importTarget(nearest?.manifest.imports, spec) ?? this.conventionalImport(nearest, spec);
+    if (target === undefined) return undefined;
+    const file = path.posix.normalize(path.posix.join(dir, target));
+    const own = this.own.at(file);
+    if (own !== undefined || !file.startsWith("../")) return own;
+    await this.indexedProjects();
+    return this.all.at(file);
+  }
+
+  /**
+   * Where `#locales/<namespace>` leads by the config, when the project's own package.json has no
+   * such entry (a nested package.json is another package: nothing is assumed of it).
+   */
+  private conventionalImport(
+    nearest: { dir: string; manifest: Manifest } | undefined,
+    spec: string,
+  ): string | undefined {
+    if (!spec.startsWith(LOCALE_IMPORTS_PREFIX) || (nearest !== undefined && nearest.dir !== ".")) {
+      return undefined;
+    }
+    const imports = nearest?.manifest.imports;
+    if (isObj(imports) && imports[LOCALE_IMPORTS_KEY] !== undefined) return undefined;
+    const { target } = localeImportsTarget(this.input.config, ".", ".");
+    return target?.replaceAll("*", spec.slice(LOCALE_IMPORTS_PREFIX.length));
+  }
+
+  /** `@acme/ui/locales/button`: a module of the workspace package (or this one) so named. */
   private async inPackage(spec: string): Promise<ResolvedCatalog | undefined> {
     const { name, subpath } = splitPackageSpecifier(spec);
-    this.ownManifest ??= readManifest(this.input.sources);
-    const packages: { manifest: Manifest; relativeDir: string }[] = [
-      { manifest: await this.ownManifest, relativeDir: "." },
-    ];
-    if ((await this.ownManifest).name !== name) {
-      for (const indexed of await this.indexedProjects()) {
-        if (indexed.manifest.name === name) packages.push(indexed);
+    const ownManifest = await this.manifestAt(".");
+    if (ownManifest.name === name) {
+      for (const target of exportTargets(ownManifest.exports, subpath)) {
+        const found = this.all.at(path.posix.normalize(target));
+        if (found !== undefined) return found;
       }
+      return undefined;
     }
-    for (const { manifest, relativeDir } of packages) {
-      if (manifest.name !== name) continue;
-      for (const target of exportTargets(manifest.exports, subpath)) {
-        const found = this.all.at(path.posix.normalize(path.posix.join(relativeDir, target)));
+    const { packages } = await this.workspaceView();
+    if (!packages.some((pkg) => pkg.manifest.name === name)) return undefined;
+    for (const indexed of await this.indexedProjects()) {
+      if (indexed.manifest.name !== name) continue;
+      for (const target of exportTargets(indexed.manifest.exports, subpath)) {
+        const found = this.all.at(
+          path.posix.normalize(path.posix.join(indexed.relativeDir, target)),
+        );
+        if (found !== undefined) return found;
+      }
+      // A package that lacks its `./locales/*` export: resolved as the entry would, so the
+      // namespace is still checked (`locale-imports-entry` reports the entry).
+      const conventional = conventionalExport(indexed, subpath);
+      if (conventional !== undefined) {
+        const found = this.all.at(conventional);
         if (found !== undefined) return found;
       }
     }
     return undefined;
   }
 
+  /** The workspace's other projects and their `package.json`s (no catalogs listed). */
+  private workspaceView(): Promise<{ dir: string; packages: WorkspaceManifest[] }> {
+    this.view ??= (async () => {
+      const view = (await this.input.workspace?.().catch(() => undefined)) ?? NO_WORKSPACE;
+      const packages = await Promise.all(
+        view.projects.map(async (project) => ({
+          project,
+          relativeDir: path.posix.relative(view.dir, project.dir) || ".",
+          manifest: await manifestOf(project),
+        })),
+      );
+      return { dir: view.dir, packages };
+    })();
+    return this.view;
+  }
+
   /** The workspace's other projects with their catalog modules, listed once. */
-  private indexedProjects(): Promise<IndexedProject[]> {
+  indexedProjects(): Promise<IndexedProject[]> {
     this.projects ??= this.indexProjects();
     return this.projects;
   }
 
   private async indexProjects(): Promise<IndexedProject[]> {
-    const view = (await this.input.workspace?.().catch(() => undefined)) ?? NO_WORKSPACE;
+    const { packages } = await this.workspaceView();
     const indexed = await Promise.all(
-      view.projects.map(async (project): Promise<IndexedProject | undefined> => {
-        const [listed, manifest] = await Promise.all([listingOf(project), manifestOf(project)]);
+      packages.map(async (pkg): Promise<IndexedProject | undefined> => {
+        const { project, relativeDir } = pkg;
+        const listed = await listingOf(project);
         if (listed === undefined) return undefined;
-        const relativeDir = path.posix.relative(view.dir, project.dir) || ".";
         const label = project.dir.replaceAll(DOT_RE, "~");
         const owner: CatalogOwner = {
           project,
@@ -324,7 +512,7 @@ export class NamespaceResolver {
           namespace: module.namespace,
           owner,
         }));
-        return { project, relativeDir, manifest, owner, entries };
+        return { project, relativeDir, manifest: pkg.manifest, owner, entries };
       }),
     );
     const projects = indexed.filter((project) => project !== undefined);
@@ -332,6 +520,17 @@ export class NamespaceResolver {
     for (const project of projects) for (const entry of project.entries) this.all.add(entry);
     return projects;
   }
+}
+
+const LOCALES_SUBPATH = "./locales/";
+
+/** Where `<package>/locales/<namespace>` leads by the package's config (relative to the project). */
+function conventionalExport(indexed: IndexedProject, subpath: string): string | undefined {
+  if (!subpath.startsWith(LOCALES_SUBPATH)) return undefined;
+  const { target } = localeImportsTarget(indexed.project.config, ".", ".");
+  if (target === undefined) return undefined;
+  const file = target.replaceAll("*", subpath.slice(LOCALES_SUBPATH.length));
+  return path.posix.normalize(path.posix.join(indexed.relativeDir, file));
 }
 
 /** What a rule finding needs: the rule, its default severity and the diagnostic. */
@@ -347,11 +546,14 @@ export interface NamespaceLink {
   readonly scans: readonly FileScanResult[];
   /** Files of other projects' namespaces the project imports, to merge into its catalogs. */
   readonly foreign: readonly ListedCatalogFile[];
+  /** The projects those namespaces belong to. */
+  readonly owners: readonly IndexedProject[];
   readonly findings: readonly NamespaceFinding[];
 }
 
 /** Input of {@link linkNamespaces}. */
 export interface LinkInput extends ResolverInput {
+  readonly loaded: LoadedCatalogs;
   readonly scans: readonly FileScanResult[];
 }
 
@@ -507,6 +709,9 @@ export async function linkNamespaces(input: LinkInput): Promise<NamespaceLink> {
   const rewritten = scans.map((scan) => rewriteScan(scan, rewrite, namespaceMode));
   const findings: NamespaceFinding[] = [];
 
+  if (ownHandles.length === 0) {
+    findings.push(...(await undetectedNamespaces(input.sources, config, loaded)));
+  }
   if (!namespaceMode) {
     // As before namespaces: an imported value that is no catalog is a namespace not checked.
     for (const scan of scans) {
@@ -516,7 +721,12 @@ export async function linkNamespaces(input: LinkInput): Promise<NamespaceLink> {
         findings.push(dynamicNamespace(arg));
       }
     }
-    return { scans: rewritten, foreign: await foreignFiles(input, resolver, resolved), findings };
+    return { scans: rewritten, ...(await foreignFiles(input, resolver, resolved)), findings };
+  }
+  if (ownHandles.length > 0) {
+    const entry = await ownLocaleImports(resolver, config);
+    if (entry !== undefined) findings.push(entry);
+    findings.push(...(await languageFileForms(input.sources, config, loaded)));
   }
 
   for (const scan of scans) {
@@ -535,14 +745,45 @@ export async function linkNamespaces(input: LinkInput): Promise<NamespaceLink> {
   const imported = await resolveAll(
     resolver,
     scans.flatMap((scan) => [
-      ...scan.imports.map((source) => [scan.file, source] as const),
+      ...scan.imports.map((site) => [scan.file, site.source] as const),
       ...scan.importReads.map((read) => [read.file, read.source] as const),
     ]),
   );
   for (const [key, found] of imported) resolved.set(key, found);
   await reportImportReads(resolver, resolved, scans, findings);
   reportUnusedNamespaces(ownHandles, resolved, findings);
-  return { scans: rewritten, foreign: await foreignFiles(input, resolver, resolved), findings };
+  const resolvedOf = (file: string, source: string): ResolvedCatalog | undefined =>
+    resolved.get(fileKey(file, source));
+  const [fileImports, foreign] = await Promise.all([
+    languageFileImports(resolver, scans, resolvedOf),
+    foreignImports(resolver, scans, resolvedOf),
+  ]);
+  findings.push(...fileImports, ...(await foreignLocaleExports(resolver, foreign)));
+  return { scans: rewritten, ...(await foreignFiles(input, resolver, resolved)), findings };
+}
+
+/** The imports of other projects' namespace modules, in scan order. */
+async function foreignImports(
+  resolver: NamespaceResolver,
+  scans: readonly FileScanResult[],
+  resolvedOf: (file: string, source: string) => ResolvedCatalog | undefined,
+): Promise<ForeignImport[]> {
+  const candidates = scans.flatMap((scan) =>
+    scan.imports.flatMap((site): ForeignImport[] => {
+      const found = resolvedOf(scan.file, site.source);
+      return found?.owner.project === undefined
+        ? []
+        : [{ file: scan.file, source: site.source, found }];
+    }),
+  );
+  const namespaces = await Promise.all(
+    candidates.map(async ({ found }) => {
+      const main =
+        found.locale === found.owner.defaultLocale ? found : await resolver.mainOf(found);
+      return main !== undefined && (await resolver.isHandle(main));
+    }),
+  );
+  return candidates.filter((_, index) => namespaces[index] === true);
 }
 
 /** `dynamic-key` for an imported value that is no catalog module (as before namespaces). */
@@ -611,17 +852,83 @@ async function foreignFiles(
   input: LinkInput,
   resolver: NamespaceResolver,
   resolved: ReadonlyMap<string, ResolvedCatalog | undefined>,
-): Promise<ListedCatalogFile[]> {
+): Promise<{ foreign: ListedCatalogFile[]; owners: IndexedProject[] }> {
   const locales = new Set(input.config.locales ?? input.loaded.catalogs.keys());
   const seen = new Set<string>();
-  const out: ListedCatalogFile[] = [];
+  const foreign: ListedCatalogFile[] = [];
+  const owners = new Set<IndexedProject>();
   for (const found of resolved.values()) {
     if (found?.owner.project === undefined) continue;
     const prefix = found.owner.prefixOf(found.namespace);
     if (seen.has(prefix)) continue;
     seen.add(prefix);
     // oxlint-disable-next-line eslint/no-await-in-loop -- the projects are listed once
-    out.push(...(await resolver.filesOf(found, locales)));
+    const indexed = await resolver.projectOf(found.owner);
+    if (indexed !== undefined) owners.add(indexed);
+    // oxlint-disable-next-line eslint/no-await-in-loop -- the projects are listed once
+    foreign.push(...(await resolver.filesOf(found, locales)));
   }
-  return out;
+  return { foreign, owners: [...owners] };
+}
+
+/** The keys a file reads: what counts toward a key's use. */
+export type KeyUsage = Pick<FileScanResult, "references" | "dynamicPrefixes" | "dynamicPatterns">;
+
+/** Scans a project's own source files (its config's `include`, catalogs left out). */
+export type ProjectScanner = (
+  sources: SourceProvider,
+  config: CliConfig,
+) => Promise<readonly FileScanResult[]>;
+
+/**
+ * What another project's own source files read of its namespaces, under the prefixes they get in
+ * the checked project: keys a package's own components use are used, though the app that imports
+ * the namespace does not scan them. Only keys read through the project's namespace modules count.
+ *
+ * @param indexed - The project whose namespaces the checked project imports.
+ * @param scanProject - Scans its source files.
+ * @returns The keys, per file (they count as used; nothing in them is reported).
+ */
+export async function ownerUsage(
+  indexed: IndexedProject,
+  scanProject: ProjectScanner,
+): Promise<KeyUsage[]> {
+  const { project, owner } = indexed;
+  const [scans, listed] = await Promise.all([
+    scanProject(project.sources, project.config),
+    listingOf(project),
+  ]);
+  if (scans.length === 0 || listed === undefined) return [];
+  const resolver = new NamespaceResolver({
+    sources: project.sources,
+    config: project.config,
+    loaded: { modules: listed, handles: new Set() },
+    workspace: undefined,
+  });
+  const resolved = await resolveAll(
+    resolver,
+    scans.flatMap((scan) => [...namespaceImports(scan)]),
+  );
+  const rewrite = (key: string): string | undefined => {
+    const token = parseNamespaceToken(key);
+    const found = token && resolved.get(fileKey(token.file, token.source));
+    // Keys of its own namespaces only (not string scopes, nor a third project's namespaces).
+    if (token === undefined || found === undefined || found.owner.project !== undefined) {
+      return undefined;
+    }
+    return joinNamespaceKey(owner.prefixOf(found.namespace), token.rest);
+  };
+  const keep = (keys: readonly string[]): string[] =>
+    keys.flatMap((key) => {
+      const out = rewrite(key);
+      return out === undefined ? [] : [out];
+    });
+  return scans.map((scan) => ({
+    references: scan.references.flatMap((ref) => {
+      const key = rewrite(ref.key);
+      return key === undefined ? [] : [{ ...ref, key }];
+    }),
+    dynamicPrefixes: keep(scan.dynamicPrefixes),
+    dynamicPatterns: keep(scan.dynamicPatterns),
+  }));
 }

@@ -15,7 +15,11 @@
     { "path": "." }
   ],
   "include": ["test/**/*"],
-  // A monorepo written in 0.3 APIs for the namespaces codemod: its tests type-check the migrated
+  // Projects written in 0.3 APIs for the namespaces codemod: its tests type-check the migrated
   // copy with its own tsconfig.
-  "exclude": ["test/fixtures/ns-monorepo/**", "test/fixtures/vite-ns-workspace/**"]
+  "exclude": [
+    "test/fixtures/ns-monorepo/**",
+    "test/fixtures/convert-*/**",
+    "test/fixtures/vite-ns-workspace/**"
+  ]
 }

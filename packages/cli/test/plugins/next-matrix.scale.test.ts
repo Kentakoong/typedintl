@@ -1,0 +1,192 @@
+import { type ChildProcess, spawn, spawnSync } from "node:child_process";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { createServer } from "node:net";
+import path from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { coreDist, linkPackage, fixtureCopy } from "../helpers/namespace-build.js";
+
+// `next build` and `next dev` of an App Router app, with webpack and with Turbopack, through the
+// built `withTypedintl` (`pnpm build` first). The app (next-ns-workspace/apps/web) imports its own
+// namespaces through its package.json `imports` (`#locales/home`) and a workspace package's
+// through that package's `exports` (`@fixture/kit/locales/forms`), whose own code imports it
+// through the package's `imports`. A Server Component renders all three in the URL's locale; a
+// Client Component (`useTranslations`) renders its own namespace on the server and in the browser.
+// Each run asserts the handles (id and a loader per locale) and the words of two locales.
+
+const require = createRequire(import.meta.url);
+const cliDist = path.join(import.meta.dirname, "../../dist/next.js");
+/** Next.js 16, the version the workspace installs (no Next.js 15 is installed). */
+const nextBin = ((): string | undefined => {
+  try {
+    return require.resolve("next/dist/bin/next");
+  } catch {
+    return undefined;
+  }
+})();
+const built = existsSync(coreDist) && existsSync(cliDist) && nextBin !== undefined;
+const BUNDLERS = ["webpack", "turbopack"] as const;
+const TIMEOUT = 600_000;
+/** The test run's environment, without its `NODE_ENV=test` (Next.js sets its own). */
+const env = Object.fromEntries(
+  Object.entries({ ...process.env, NEXT_TELEMETRY_DISABLED: "1" }).filter(
+    ([name]) => name !== "NODE_ENV",
+  ),
+);
+
+/** The words each locale's page renders. */
+const PAGES = {
+  de: {
+    home: "Registrieren",
+    forms: "E-Mail-Adresse",
+    field: "Gib deine E-Mail-Adresse ein",
+    cart: "Dein Warenkorb ist leer",
+  },
+  en: {
+    home: "Sign up",
+    forms: "Email address",
+    field: "Enter your email",
+    cart: "Your cart is empty",
+  },
+};
+const HANDLES = "apps/web:home de,en | packages/kit:forms de,en";
+const CART_HANDLE = "apps/web:cart de,en";
+
+/** A copy of the fixture whose app links the copy's kit package. */
+function appCopy(): string {
+  const top = fixtureCopy("next-ns-workspace");
+  const web = path.join(top, "apps/web");
+  linkPackage(web, "@fixture/kit", path.join(top, "packages/kit"));
+  return web;
+}
+
+/** The text of the element with `id` in a page's HTML (streamed Suspense content included). */
+function textOf(html: string, id: string): string | undefined {
+  return new RegExp(String.raw`id="${id}">([^<]*)<`, "u").exec(html)?.[1];
+}
+
+/** A rendered page's words and handles, one locale. */
+function expectPage(html: string, locale: keyof typeof PAGES): void {
+  const words = PAGES[locale];
+  expect({
+    home: textOf(html, "home"),
+    forms: textOf(html, "forms"),
+    field: textOf(html, "field"),
+    cart: textOf(html, "cart"),
+    handles: textOf(html, "handles"),
+    cartHandle: textOf(html, "cart-handle"),
+  }).toEqual({ ...words, handles: HANDLES, cartHandle: CART_HANDLE });
+}
+
+/** Every file under `dir`, relative, with `/` separators. */
+const filesUnder = (dir: string): string[] =>
+  readdirSync(dir, { recursive: true, encoding: "utf8" }).map((file) => file.replaceAll("\\", "/"));
+
+describe.skipIf(!built).each(BUNDLERS)("next build (%s)", (bundler) => {
+  it(
+    "prerenders each locale's page with its words, and the browser loads them per locale",
+    () => {
+      const web = appCopy();
+      const result = spawnSync(
+        process.execPath,
+        [nextBin ?? "", "build", ...(bundler === "webpack" ? ["--webpack"] : ["--turbopack"])],
+        { cwd: web, env, encoding: "utf8", timeout: TIMEOUT },
+      );
+      if (result.status !== 0)
+        throw new Error(`next build failed:\n${result.stdout}\n${result.stderr}`);
+      const app = path.join(web, ".next/server/app");
+      expectPage(readFileSync(path.join(app, "de.html"), "utf8"), "de");
+      expectPage(readFileSync(path.join(app, "en.html"), "utf8"), "en");
+      // The browser's copy of the cart namespace: its definition in one chunk, and each locale's
+      // words in another chunk that the definition loads.
+      const staticDir = path.join(web, ".next/static");
+      const chunks = filesUnder(staticDir)
+        .filter((file) => file.endsWith(".js"))
+        .map((file) => ({ file, code: readFileSync(path.join(staticDir, file), "utf8") }));
+      const defining = chunks.filter(({ code }) => code.includes('"apps/web:cart"'));
+      expect(defining.length).toBeGreaterThan(0);
+      const words = chunks.filter(({ code }) => code.includes(PAGES.de.cart));
+      expect(words).toHaveLength(1);
+      expect(defining.map(({ file }) => file)).not.toContain(words[0]?.file);
+    },
+    TIMEOUT,
+  );
+});
+
+/** A free TCP port on this machine. */
+async function freePort(): Promise<number> {
+  const server = createServer();
+  await new Promise<void>((resolve) => {
+    server.listen(0, "127.0.0.1", resolve);
+  });
+  const address = server.address();
+  await new Promise<void>((resolve) => {
+    server.close(() => {
+      resolve();
+    });
+  });
+  if (address === null || typeof address === "string") throw new Error("no port");
+  return address.port;
+}
+
+const running: ChildProcess[] = [];
+
+afterEach(async () => {
+  await Promise.all(
+    running.splice(0).map(
+      (child) =>
+        new Promise<void>((resolve) => {
+          if (child.exitCode !== null || child.signalCode !== null) {
+            resolve();
+            return;
+          }
+          child.once("exit", () => {
+            resolve();
+          });
+          child.kill("SIGTERM");
+        }),
+    ),
+  );
+}, 60_000);
+
+/** Starts `next dev` and resolves with its URL once it is ready. */
+async function startDev(web: string, bundler: (typeof BUNDLERS)[number]): Promise<string> {
+  const port = await freePort();
+  const child = spawn(
+    process.execPath,
+    [nextBin ?? "", "dev", bundler === "webpack" ? "--webpack" : "--turbopack", "-p", String(port)],
+    { cwd: web, env, stdio: ["ignore", "pipe", "pipe"] },
+  );
+  running.push(child);
+  let output = "";
+  await new Promise<void>((resolve, reject) => {
+    const onData = (chunk: Buffer): void => {
+      output += chunk.toString("utf8");
+      if (/\bReady in\b/u.test(output)) resolve();
+    };
+    child.stdout?.on("data", onData);
+    child.stderr?.on("data", onData);
+    child.once("exit", (code) => {
+      reject(new Error(`next dev exited (${String(code)}):\n${output}`));
+    });
+  });
+  return `http://127.0.0.1:${port}`;
+}
+
+describe.skipIf(!built).each(BUNDLERS)("next dev (%s)", (bundler) => {
+  it(
+    "serves each locale's page with its words",
+    async () => {
+      const url = await startDev(appCopy(), bundler);
+      for (const locale of ["de", "en"] as const) {
+        // oxlint-disable-next-line no-await-in-loop -- One page after the other, as a browser asks.
+        const response = await fetch(`${url}/${locale}`);
+        // oxlint-disable-next-line no-await-in-loop -- The page's body, before the next one.
+        const html = await response.text();
+        expect({ locale, status: response.status }).toEqual({ locale, status: 200 });
+        expectPage(html, locale);
+      }
+    },
+    TIMEOUT,
+  );
+});

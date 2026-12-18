@@ -1,4 +1,4 @@
-import { DEFAULT_CACHE_SIZE, isFn, isObj, own } from "@typedintl/shared";
+import { DEFAULT_CACHE_SIZE, isFn, isObj, isParentLocale, own } from "@typedintl/shared";
 import type { NamespacesSource } from "../core/define-types.js";
 import type { ResolvedSource } from "../core/glob.js";
 import { createChainResolver, createIntlWith } from "../core/intl.js";
@@ -81,7 +81,7 @@ interface FallbackPolicy {
 }
 
 /** `fr` for `fr-CA`: a regional locale is sparse on purpose, so its parents load with it. */
-const isParent = (locale: string, candidate: string): boolean => locale.startsWith(`${candidate}-`);
+const isParent = isParentLocale;
 
 /** Whether `trees` (a locale and the fallbacks before one) hold every message of `value`. */
 function holds(trees: readonly unknown[], value: unknown, depth = 0): boolean {

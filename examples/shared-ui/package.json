@@ -1,0 +1,31 @@
+{
+  "name": "@typedintl-examples/shared-ui",
+  "private": true,
+  "type": "module",
+  "imports": {
+    "#locales/*": "./src/locales/*/en.ts"
+  },
+  "exports": {
+    "./order-summary": "./src/order-summary.tsx",
+    "./address-fields": "./src/address-fields.tsx",
+    "./locales/*": "./src/locales/*/en.ts"
+  },
+  "scripts": {
+    "build": "tsc --noEmit",
+    "typecheck": "tsc --noEmit",
+    "i18n:check": "typedintl check",
+    "check": "pnpm typecheck && pnpm i18n:check"
+  },
+  "dependencies": {
+    "@typedintl/core": "workspace:*"
+  },
+  "devDependencies": {
+    "@typedintl/cli": "workspace:*",
+    "@types/react": "^19.3.3",
+    "react": "^19.3.1",
+    "typescript": "^7.0.2"
+  },
+  "peerDependencies": {
+    "react": "^19.3.1"
+  }
+}

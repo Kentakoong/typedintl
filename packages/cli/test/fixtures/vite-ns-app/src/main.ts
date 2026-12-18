@@ -1,5 +1,5 @@
-import { i18n } from "./i18n";
 import common from "#locales/common";
+import { i18n } from "./i18n";
 
 const routes = {
   checkout: () => import("./routes/checkout"),
@@ -17,6 +17,9 @@ export async function render(locale: "en" | "de", page: keyof typeof routes): Pr
 declare global {
   /** The page renderer, for the test that runs the built app. */
   var renderPage: typeof render | undefined;
+  /** What the entry's import of `#locales/common` became, for the tests to look at. */
+  var pageNamespaces: Record<string, unknown> | undefined;
 }
 // The app's side effect: an app build keeps no exports of its entry.
 globalThis.renderPage = render;
+globalThis.pageNamespaces = { common };

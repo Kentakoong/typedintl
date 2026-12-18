@@ -1,0 +1,5 @@
+{
+  "name": "@fixture/en-namespace-first",
+  "private": true,
+  "type": "module"
+}

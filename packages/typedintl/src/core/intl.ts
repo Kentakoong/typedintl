@@ -6,6 +6,7 @@ import {
   isSafeTree,
   mergeObj,
   own,
+  parentLocales,
 } from "@typedintl/shared";
 import { keyOf } from "./helpers.js";
 import { handleState } from "./namespace.js";
@@ -509,11 +510,10 @@ export const createChainResolver = (
 ): ((locale: string) => readonly string[]) => {
   const chains = new Map<string, readonly string[]>();
   const build = (locale: string): readonly string[] => {
-    const list = new Set([locale]);
-    for (let at = locale.lastIndexOf("-"); at > 0; at = locale.lastIndexOf("-", at - 1)) {
-      const parent = locale.slice(0, at);
-      if (Object.hasOwn(locales, parent)) list.add(parent);
-    }
+    const list = new Set([
+      locale,
+      ...parentLocales(locale, (parent) => Object.hasOwn(locales, parent)),
+    ]);
     if (fallbackLocale !== undefined) list.add(fallbackLocale);
     return [...list.add(defaultLocale)];
   };

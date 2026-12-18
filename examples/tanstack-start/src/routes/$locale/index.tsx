@@ -1,4 +1,5 @@
 import { createFileRoute } from "@tanstack/react-router";
+import { OrderSummary } from "@typedintl-examples/shared-ui/order-summary";
 import { useState } from "react";
 import { i18n, useTranslations } from "../../i18n";
 import home from "../../i18n/locales/en/home";
@@ -42,6 +43,8 @@ function Home() {
       <button type="button" onClick={() => setCount(0)}>
         {t("actions.clear")}
       </button>
+      {/* A workspace package's namespace: recorded, hinted and hydrated like the app's. */}
+      <OrderSummary items={count} />
     </section>
   );
 }

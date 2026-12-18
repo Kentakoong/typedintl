@@ -174,7 +174,7 @@ export async function rewriteNamespaceImports(
       options.addDependency(target);
       return (await index.namespaceOf(target, file)) === undefined
         ? undefined
-        : { ...request, target };
+        : { start: request.start, end: request.end, target };
     }),
   );
   let output: MagicString | undefined;

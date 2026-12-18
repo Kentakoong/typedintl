@@ -87,8 +87,9 @@ export function namespacesPlugin(index: NamespaceIndex): Plugin {
         // as if this hook were not here (Vite decides SSR externals in its own resolution).
         if (!(await index.candidateNames()).has(specifierTail(source))) return null;
         const resolved = await this.resolve(source, importer, { ...options, skipSelf: true });
-        // Under `vite dev` a resolution carries no `external` field: only a set one is external.
-        if (resolved === null || isExternal(resolved.external)) return null;
+        // Under `vite dev` a resolution carries no `external` field: only a set one (`true`,
+        // "absolute", "relative") is external.
+        if (resolved === null || Boolean(resolved.external)) return null;
         const file = resolved.id;
         if (cleanModuleId(file) !== file) return null;
         if ((await index.namespaceOf(file, cleanModuleId(importer))) === undefined) return null;
@@ -121,9 +122,6 @@ export function namespacesPlugin(index: NamespaceIndex): Plugin {
     },
   };
 }
-
-/** Whether a resolution's `external` makes the module external (`true`, "absolute", "relative"). */
-const isExternal = (external: unknown): boolean => Boolean(external);
 
 /**
  * The last path segment of an import specifier, without its query or extension: what

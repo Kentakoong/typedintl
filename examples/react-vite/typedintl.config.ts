@@ -2,7 +2,9 @@ import { defineConfig } from "@typedintl/core/config";
 
 // Read by the app (`defineI18n({ config })`), the CLI (`typedintl check`) and the Vite plugin.
 export default defineConfig({
-  locales: ["en", "de"], // the first is the default
+  // The first is the default. `de-CH` is sparse on purpose: it translates only what differs from
+  // `de` (the `home` namespace); every other namespace falls back to `de`, its parent.
+  locales: ["en", "de", "de-CH"],
   syntax: "icu",
   catalogs: "src/i18n/locales/{locale}/{namespace}.ts",
   include: ["src/**/*.{ts,tsx}"],

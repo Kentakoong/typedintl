@@ -1,9 +1,9 @@
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
+import { isNamespaceSource as isNamespaceModuleSource } from "../catalog/namespace-module.js";
 import type { BuildSetup } from "../precompile/setup.js";
 import { cleanModuleId } from "../precompile/transform.js";
-import { isNamespaceSource as isNamespaceModuleSource } from "../catalog/namespace-module.js";
 import { type CatalogModule, listCatalogModules } from "./catalog-modules.js";
 
 /**
@@ -240,12 +240,13 @@ export class NamespaceIndex {
       .filter(({ module, defaultLocale }) => module.locale === defaultLocale)
       .map(({ module }) => module.file);
     const namespaces = await Promise.all(modules.map((file) => this.isNamespace(file)));
+    const found = await Promise.all(modules.map((file) => this.moduleAt(file)));
     const names = new Set<string>();
     for (const [at, file] of modules.entries()) {
       if (namespaces[at] !== true) continue;
       const base = path.basename(file).replace(/\.[^.]+$/u, "");
       names.add(base === "index" ? path.basename(path.dirname(file)) : base);
-      const namespace = (await this.moduleAt(file))?.module.namespace;
+      const namespace = found[at]?.module.namespace;
       if (namespace !== undefined) names.add(namespace.split(".").at(-1) ?? namespace);
     }
     return names;

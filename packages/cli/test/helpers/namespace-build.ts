@@ -1,6 +1,16 @@
-import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+} from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import type { PluginOption, ViteDevServer } from "vite";
 import { afterAll } from "vitest";
 import { typedintl, type TypedintlPluginOptions } from "../../src/plugins/vite.js";
 
@@ -19,12 +29,36 @@ afterAll(() => {
   for (const dir of created) rmSync(dir, { recursive: true, force: true });
 });
 
+/** What a fixture copy leaves out: installed links, caches and build outputs of earlier runs. */
+const NOT_COPIED_RE = /[\\/](?:node_modules|\.out-[^\\/]*|\.next)$/u;
+
 /** A copy of a fixture next to it (it resolves the same packages), for a test that edits it. */
 export function fixtureCopy(name: string): string {
   const dir = mkdtempSync(path.join(fixtures, `.${name}-`));
   created.push(dir);
-  cpSync(path.join(fixtures, name), dir, { recursive: true });
+  cpSync(path.join(fixtures, name), dir, {
+    recursive: true,
+    filter: (source) => !NOT_COPIED_RE.test(source),
+  });
   return dir;
+}
+
+/**
+ * Links a workspace package into an app's `node_modules`, as a package manager links a workspace
+ * dependency (a junction on Windows: no privilege needed).
+ */
+export function linkPackage(app: string, name: string, target: string): void {
+  const link = path.join(app, "node_modules", name);
+  mkdirSync(path.dirname(link), { recursive: true });
+  rmSync(link, { recursive: true, force: true });
+  symlinkSync(target, link, "junction");
+}
+
+/** A copy of the Vite workspace fixture whose app links the copy's own kit package. */
+export function workspaceCopy(name = "vite-ns-workspace"): string {
+  const top = fixtureCopy(name);
+  linkPackage(path.join(top, "apps/web"), "@fixture/kit", path.join(top, "packages/kit"));
+  return top;
 }
 
 /** The Vite majors the plugin supports: the workspace's own, and the two older ones as aliases. */
@@ -44,6 +78,96 @@ export async function loadVite(name: ViteName): Promise<ViteLike> {
   const vite: unknown = await import(name);
   if (!isVite(vite)) throw new TypeError(`${name} is not Vite`);
   return vite;
+}
+
+/** What the tests use of a Vite module to serve: the types are the newest major's. */
+interface ServeVite {
+  createServer(this: void, config: object): Promise<ViteDevServer>;
+}
+
+const isServeVite = (value: unknown): value is ServeVite =>
+  typeof value === "object" && value !== null && "createServer" in value;
+
+const servers: ViteDevServer[] = [];
+
+/** Closes the dev servers `serveApp` started (after each test, or after the file). */
+export async function closeServers(): Promise<void> {
+  await Promise.all(servers.splice(0).map((server) => server.close()));
+}
+
+afterAll(closeServers, 120_000);
+
+export interface ServeOptions {
+  /** Hot updates on (a noop socket): a language file edit then sends an update. */
+  readonly hmr?: boolean | undefined;
+  /** More plugins after typedintl's. */
+  readonly plugins?: readonly PluginOption[] | undefined;
+}
+
+/**
+ * A Vite dev server (middleware mode, no socket) of `root` with the plugin, closed after the file.
+ * Its client transforms and `ssrLoadModule` are what `vite dev` serves. No file watcher: a test
+ * emits the watcher events of the files it writes (a real one also reports the fixture copy's
+ * own files, written just before it started, at a time no test controls).
+ */
+export async function serveApp(
+  name: ViteName,
+  root: string,
+  options: ServeOptions = {},
+): Promise<ViteDevServer> {
+  const vite: unknown = await import(name);
+  if (!isServeVite(vite)) throw new TypeError(`${name} is not Vite`);
+  const server = await vite.createServer({
+    root,
+    configFile: false,
+    logLevel: "silent",
+    appType: "custom",
+    // No dependency pre-bundling: the tests transform and run the app's own modules, and Vite 6
+    // can keep a browser transform waiting on a discovery run that nothing requests the end of.
+    optimizeDeps: { noDiscovery: true },
+    server: {
+      middlewareMode: true,
+      ws: false,
+      watch: null,
+      ...(options.hmr === true ? {} : { hmr: false }),
+    },
+    plugins: [typedintl(), ...(options.plugins ?? [])],
+  });
+  servers.push(server);
+  return server;
+}
+
+/** The id and loaders of a namespace handle (see the fixtures' `namespaceInfo`). */
+export interface NamespaceInfo {
+  readonly id: string;
+  readonly locales: readonly string[];
+}
+
+const HANDLE = Symbol.for("typedintl.namespace");
+const isObject = (value: unknown): value is object => typeof value === "object" && value !== null;
+
+/**
+ * What an import of a namespace module became: its id and the locales it has a loader for.
+ * Without a plugin it is the default locale's words: an id `#<n>` and no loaders.
+ */
+export function namespaceInfo(value: unknown): NamespaceInfo | undefined {
+  const state: unknown = isObject(value) ? Reflect.get(value, HANDLE) : undefined;
+  if (!isObject(state)) return undefined;
+  const id: unknown = Reflect.get(state, "id");
+  const loaders: unknown = Reflect.get(state, "loaders");
+  return {
+    id: typeof id === "string" ? id : "",
+    locales: isObject(loaders) ? Object.keys(loaders).toSorted() : [],
+  };
+}
+
+/** `namespaceInfo` of each entry of a record a fixture put on `globalThis[name]`. */
+export function namespacesOn(name: string): Record<string, NamespaceInfo | undefined> {
+  const found: unknown = Reflect.get(globalThis, name);
+  if (!isObject(found)) throw new TypeError(`nothing on globalThis.${name}`);
+  return Object.fromEntries(
+    Object.entries(found).map(([key, value]) => [key, namespaceInfo(value)]),
+  );
 }
 
 export interface AppBuildOptions {

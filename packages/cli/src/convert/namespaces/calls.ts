@@ -1,4 +1,5 @@
 import type { ArrayExpression, CallExpression, Node, ObjectPropertyKind } from "oxc-parser";
+import { translatorOrigin, type StaticName } from "./arguments.js";
 import { calleeName, keyName, staticString, walk } from "./ast.js";
 import { removeListItem } from "./edit.js";
 import { moduleByKeys, scopeWholeTranslator } from "./keys.js";
@@ -20,37 +21,75 @@ const isLoadCall = (node: Node | undefined): boolean =>
   node?.type === "CallExpression" && calleeName(node.callee) === "loadNamespace";
 
 /**
- * The module a namespace argument names, rewritten in place: the binding, then the subtree.
+ * The module a namespace string names, rewritten in place: the binding, then the subtree.
  *
  * @returns Whether it was rewritten.
  */
 function rewriteNamespace(
   source: SourceFile,
-  call: CallExpression,
-  parents: readonly Node[],
+  argument: StaticName,
+  site: { readonly call: CallExpression; readonly parents: readonly Node[] },
   options: { readonly subtree: boolean; readonly what: string },
 ): boolean {
-  const argument = call.arguments[0];
-  const name = staticString(argument);
-  if (argument === undefined || name === undefined) return false;
+  const { name, node } = argument;
   const found = source.resolve(name);
   if (found.kind === "none") {
-    source.report(call, `${options.what}: no catalog module holds namespace "${name}"`);
+    source.report(site.call, `${options.what}: no catalog module holds namespace "${name}"`);
     return false;
   }
   let module: NamespaceModule | undefined;
   let remainder = "";
   if (found.kind === "parent") {
-    module = moduleByKeys(source, call, parents, name);
+    module = moduleByKeys(source, site.call, site.parents, name);
     if (module === undefined) return false;
   } else {
     ({ module, remainder } = found);
   }
-  if (remainder !== "" && !options.subtree) remainder = "";
+  if (remainder !== "" && !options.subtree) {
+    source.report(
+      site.call,
+      `${options.what}: "${name}" is the subtree "${remainder}" of namespace "${module.namespace}", which this call cannot take: left as it is`,
+    );
+    return false;
+  }
   const binding = source.bind(module, "value");
-  const subtree = remainder === "" ? "" : `, ${quoted(source, argument, remainder)}`;
-  source.edit.overwrite(argument.start, argument.end, `${binding}${subtree}`);
+  const quote = node.type === "Literal" ? node : undefined;
+  const subtree =
+    remainder === ""
+      ? ""
+      : `, ${quote === undefined ? JSON.stringify(remainder) : quoted(source, quote, remainder)}`;
+  source.edit.overwrite(node.start, node.end, `${binding}${subtree}`);
   return true;
+}
+
+/** Report a hook call with more than one type argument (they name the catalog): left as it is. */
+function manyTypeArguments(source: SourceFile, call: CallExpression, what: string): boolean {
+  if (call.typeArguments == null || call.typeArguments.params.length <= 1) return false;
+  source.report(
+    call,
+    `${what}: its type arguments name the catalog; a namespace's import types it: left as it is`,
+  );
+  return true;
+}
+
+/** A hook call with no namespace argument (the whole catalog), or an options object. */
+function noNamespaceArgument(
+  source: SourceFile,
+  call: CallExpression,
+  parents: readonly Node[],
+): void {
+  const [first] = call.arguments;
+  if (first === undefined) {
+    scopeWholeTranslator(source, call, parents);
+    return;
+  }
+  const namespace =
+    first.type === "ObjectExpression" &&
+    first.properties.some(
+      (property) => property.type === "Property" && keyName(property.key) === "namespace",
+    );
+  if (namespace)
+    source.report(call, "a namespace in an options object: pass the namespace's import instead");
 }
 
 /**
@@ -60,83 +99,148 @@ function rewriteNamespace(
  */
 function hookCall(source: SourceFile, call: CallExpression, parents: readonly Node[]): boolean {
   const [first, second, ...rest] = call.arguments;
-  if (first?.type === "ObjectExpression") {
-    const namespace = first.properties.find(
-      (property) => property.type === "Property" && keyName(property.key) === "namespace",
-    );
-    if (namespace !== undefined)
-      source.report(call, "a namespace in an options object: pass the namespace's import instead");
+  if (first === undefined || first.type === "ObjectExpression") {
+    noNamespaceArgument(source, call, parents);
     return true;
   }
-  if (first === undefined) {
-    scopeWholeTranslator(source, call, parents);
+  const argument = source.arguments.read(first, parents);
+  const what = `${calleeName(call.callee) ?? ""}()`;
+  if (argument.kind === "value") return true;
+  if (argument.kind === "dynamic") {
+    source.report(call, `${what}: its namespace is ${argument.why}: pass the namespace's import`);
     return true;
   }
-  if (staticString(first) === undefined) return true;
-  const name = calleeName(call.callee) ?? "";
   // 0.3's `useTranslations(ns, intl.loadNamespace(ns))`: the namespace suspends by itself now.
-  const dropLoad = name === "useTranslations" && rest.length === 0 && isLoadCall(second);
-  const extra = dropLoad ? 0 : call.arguments.length - 1;
-  if (!rewriteNamespace(source, call, parents, { subtree: extra === 0, what: `${name}()` }))
+  const dropLoad = what === "useTranslations()" && rest.length === 0 && isLoadCall(second);
+  if (!dropLoad && second !== undefined) {
+    source.report(
+      call,
+      `${what}: it takes more than the namespace (${source.text(second)}), which a namespace's import does not: left as it is`,
+    );
     return true;
-  if (!dropLoad || first === undefined || second === undefined) return true;
+  }
+  const typeArguments = call.typeArguments;
+  if (manyTypeArguments(source, call, what)) return true;
+  if (!rewriteNamespace(source, argument, { call, parents }, { subtree: true, what })) return true;
+  // `useTranslations<Catalog>("checkout")`: the import carries the namespace's type.
+  if (typeArguments != null) source.edit.remove(typeArguments.start, typeArguments.end);
+  if (!dropLoad || second === undefined) return true;
   source.edit.remove(first.end, second.end);
   return false;
 }
 
-/** `t.scope("a.b")`. */
+/** `t.scope("a.b")` of the root translator (a scoped one's `scope` takes a subtree). */
 function scopeCall(source: SourceFile, call: CallExpression, parents: readonly Node[]): void {
-  if (call.arguments.length !== 1) return;
-  rewriteNamespace(source, call, parents, { subtree: true, what: "scope()" });
+  const [first] = call.arguments;
+  if (call.arguments.length !== 1 || first === undefined || call.callee.type !== "MemberExpression")
+    return;
+  const argument = source.arguments.read(first, parents);
+  if (argument.kind !== "static") return;
+  const origin = translatorOrigin(source.program, call.callee.object, call.start, source.hooks);
+  if (origin === "scoped") return;
+  if (origin === "unknown") {
+    if (source.resolve(argument.name).kind !== "none") {
+      source.report(
+        call,
+        `scope(): "${argument.name}" names a namespace, but the codemod cannot tell whether ${source.text(call.callee.object)} is the root translator (a scoped one takes a subtree): left as it is`,
+      );
+    }
+    return;
+  }
+  rewriteNamespace(source, argument, { call, parents }, { subtree: true, what: "scope()" });
 }
 
 /** `intl.loadNamespace("a.b", locale)`: the module (a subtree loads with its module). */
-function loadCall(source: SourceFile, call: CallExpression): void {
-  const argument = call.arguments[0];
-  const name = staticString(argument);
-  if (argument === undefined || name === undefined) return;
-  const found = source.resolve(name);
+function loadCall(source: SourceFile, call: CallExpression, parents: readonly Node[]): void {
+  const [first] = call.arguments;
+  if (first === undefined) return;
+  const argument = source.arguments.read(first, parents);
+  if (argument.kind === "dynamic") {
+    source.report(
+      call,
+      `loadNamespace(): its namespace is ${argument.why}: pass the namespace's import`,
+    );
+    return;
+  }
+  if (argument.kind !== "static") return;
+  const found = source.resolve(argument.name);
   if (found.kind !== "module") {
     source.report(
       call,
       found.kind === "parent"
-        ? `loadNamespace(): "${name}" names several namespaces; load each one`
-        : `loadNamespace(): no catalog module holds namespace "${name}"`,
+        ? `loadNamespace(): "${argument.name}" names several namespaces; load each one`
+        : `loadNamespace(): no catalog module holds namespace "${argument.name}"`,
     );
     return;
   }
-  source.edit.overwrite(argument.start, argument.end, source.bind(found.module, "value"));
+  source.edit.overwrite(argument.node.start, argument.node.end, source.bind(found.module, "value"));
 }
 
-/** A list of namespace names (`preload(locale, ["a", "b"])`), as the modules they name. */
-function namespaceList(source: SourceFile, list: ArrayExpression): void {
-  const names = list.elements.map((element) => staticString(element));
-  if (names.some((name) => name === undefined)) return;
-  const modules = new Set<NamespaceModule>();
-  let unresolved = false;
-  for (const name of names) {
-    const found = source.resolve(name ?? "");
-    if (found.kind === "module") modules.add(found.module);
-    else if (found.kind === "parent") for (const child of found.children) modules.add(child);
-    else unresolved = true;
+/** The modules a namespace string of a list names (a subtree loads with its module). */
+function listModules(source: SourceFile, name: string): NamespaceModule[] {
+  const found = source.resolve(name);
+  if (found.kind === "module") return [found.module];
+  return found.kind === "parent" ? [...found.children] : [];
+}
+
+/**
+ * A list of namespace names (`preload(locale, ["a", "b"])`), as the modules they name. A list
+ * with an entry the codemod cannot read has the others rewritten, and the entry reported.
+ */
+function namespaceList(source: SourceFile, list: ArrayExpression, parents: readonly Node[]): void {
+  const entries = list.elements.map((element) =>
+    element === null || element.type === "SpreadElement"
+      ? { element, argument: { kind: "value" } as const }
+      : { element, argument: source.arguments.read(element, parents) },
+  );
+  const named = entries.flatMap(({ argument }) => {
+    if (argument.kind === "static") return [argument.name];
+    return argument.kind === "dynamic" ? (argument.names ?? []) : [];
+  });
+  // A list of namespaces: one entry names one, or is one's import already (a second run).
+  const listsNamespaces =
+    named.some((name) => listModules(source, name).length > 0) ||
+    list.elements.some((element) => element !== null && source.isNamespaceImport(element));
+  if (!listsNamespaces) return;
+  const strings = entries.flatMap(({ argument }) =>
+    argument.kind === "static" ? [argument.name] : [],
+  );
+  if (entries.every(({ argument }) => argument.kind === "static")) {
+    const unresolved = strings.filter((name) => listModules(source, name).length === 0);
+    if (unresolved.length === 0) {
+      const modules = new Set(strings.flatMap((name) => listModules(source, name)));
+      const bindings = [...modules].map((module) => source.bind(module, "value"));
+      source.edit.overwrite(list.start, list.end, `[${bindings.join(", ")}]`);
+      return;
+    }
   }
-  if (modules.size === 0) return;
-  if (unresolved) {
-    source.report(
-      list,
-      "a namespace list names a namespace no catalog module holds: left as it is",
-    );
-    return;
+  for (const { element, argument } of entries) {
+    if (element === null) continue;
+    if (argument.kind === "dynamic") {
+      source.report(
+        element,
+        `a namespace list entry is ${argument.why}: pass the namespace's import`,
+      );
+    } else if (argument.kind === "static") {
+      const modules = listModules(source, argument.name);
+      if (modules.length === 0) {
+        source.report(
+          element,
+          `no catalog module holds namespace "${argument.name}": left as it is`,
+        );
+        continue;
+      }
+      const bindings = modules.map((module) => source.bind(module, "value"));
+      source.edit.overwrite(argument.node.start, argument.node.end, bindings.join(", "));
+    }
   }
-  const bindings = [...modules].map((module) => source.bind(module, "value"));
-  source.edit.overwrite(list.start, list.end, `[${bindings.join(", ")}]`);
 }
 
 /** `set.preload(locale, ["a"])`, `i18n.preload(locale, { namespaces: ["a"] })`. */
-function preloadCall(source: SourceFile, call: CallExpression): void {
+function preloadCall(source: SourceFile, call: CallExpression, parents: readonly Node[]): void {
   const list = call.arguments[1];
   if (list?.type === "ArrayExpression") {
-    namespaceList(source, list);
+    namespaceList(source, list, parents);
     return;
   }
   if (list?.type !== "ObjectExpression") return;
@@ -146,19 +250,23 @@ function preloadCall(source: SourceFile, call: CallExpression): void {
       keyName(property.key) === "namespaces" &&
       property.value.type === "ArrayExpression"
     ) {
-      namespaceList(source, property.value);
+      namespaceList(source, property.value, parents);
     }
   }
 }
 
 /** `createNamespaceSet(i18n, { preload: [...] })` and other option lists of namespaces. */
-function namespaceOptions(source: SourceFile, call: CallExpression): void {
+function namespaceOptions(
+  source: SourceFile,
+  call: CallExpression,
+  parents: readonly Node[],
+): void {
   for (const argument of call.arguments) {
-    if (argument.type === "ArrayExpression") namespaceList(source, argument);
+    if (argument.type === "ArrayExpression") namespaceList(source, argument, parents);
     if (argument.type !== "ObjectExpression") continue;
     for (const property of argument.properties) {
       if (property.type === "Property" && property.value.type === "ArrayExpression") {
-        namespaceList(source, property.value);
+        namespaceList(source, property.value, parents);
       }
     }
   }
@@ -286,8 +394,10 @@ function defineI18nCall(source: SourceFile, call: CallExpression): void {
     );
 }
 
+type CallRewrite = (source: SourceFile, call: CallExpression, parents: readonly Node[]) => void;
+
 /** Calls whose name says what they take, rewritten in a source file. */
-const CALLS: Readonly<Record<string, (source: SourceFile, call: CallExpression) => void>> = {
+const CALLS: Readonly<Record<string, CallRewrite>> = {
   loadNamespace: loadCall,
   preload: preloadCall,
   isLoaded: preloadCall,
@@ -296,10 +406,57 @@ const CALLS: Readonly<Record<string, (source: SourceFile, call: CallExpression) 
 };
 
 /** Rewrites only the setup of an app moving to the namespace runtime makes. */
-const SETUP_CALLS: Readonly<Record<string, (source: SourceFile, call: CallExpression) => void>> = {
+const SETUP_CALLS: Readonly<Record<string, CallRewrite>> = {
   bindErrors: bindErrorsCall,
   defineI18n: defineI18nCall,
 };
+
+/** A key of the whole catalog (`checkout.title`), as the namespace and the key in it. */
+function wholeCatalogKey(
+  source: SourceFile,
+  key: string,
+): { namespace: string; rest: string } | undefined {
+  const found = source.resolve(key);
+  if (found.kind === "parent") return { namespace: key, rest: "" };
+  if (found.kind !== "module" || found.module.namespace === "") return undefined;
+  return { namespace: found.module.namespace, rest: found.remainder };
+}
+
+/**
+ * `msg("checkout.title")`: a descriptor of a key of the whole catalog, which an app of namespaces
+ * has no more, and `msg` has no form that names a namespace. Reported where it is.
+ */
+function msgCall(source: SourceFile, call: CallExpression): void {
+  const key = staticString(call.arguments[0]);
+  const found = key === undefined ? undefined : wholeCatalogKey(source, key);
+  if (key === undefined || found === undefined) return;
+  source.report(
+    call,
+    `msg("${key}") names a key of the whole catalog, which namespaces replace, and msg() has no namespace form: translate "${found.rest || "…"}" with a translator of the namespace "${found.namespace}" (useTranslations(<its import>)) instead`,
+  );
+}
+
+/** `<T id="checkout.title" />`: `T` reads the whole catalog. Reported where it is. */
+function tElement(source: SourceFile, node: Node): void {
+  if (
+    node.type !== "JSXOpeningElement" ||
+    node.name.type !== "JSXIdentifier" ||
+    node.name.name !== "T"
+  ) {
+    return;
+  }
+  for (const attribute of node.attributes) {
+    if (attribute.type !== "JSXAttribute" || attribute.name.type !== "JSXIdentifier") continue;
+    if (attribute.name.name !== "id") continue;
+    const key = staticString(attribute.value);
+    const found = key === undefined ? undefined : wholeCatalogKey(source, key);
+    if (key === undefined || found === undefined) continue;
+    source.report(
+      node,
+      `<T id="${key}"> reads the whole catalog, which namespaces replace, and <T> has no namespace form: render t("${found.rest || "…"}") of a translator of the namespace "${found.namespace}" instead`,
+    );
+  }
+}
 
 /** `NamespaceSet<typeof i18n>` (0.3) → `NamespaceSet<LocaleOf<typeof i18n>>`. */
 function namespaceSetType(source: SourceFile, node: Node): void {
@@ -317,10 +474,12 @@ function namespaceSetType(source: SourceFile, node: Node): void {
  * @param source - The file.
  */
 export function rewriteCalls(source: SourceFile): void {
-  const { hooks, setup } = source.context;
+  const { setup } = source.context;
+  const { hooks } = source;
   const usesSplitSet = source.code.includes("@typedintl/core/split");
   walk(source.program, (node, parents) => {
     if (usesSplitSet) namespaceSetType(source, node);
+    tElement(source, node);
     if (node.type !== "CallExpression") return undefined;
     const name = calleeName(node.callee);
     if (name === undefined) return undefined;
@@ -328,8 +487,9 @@ export function rewriteCalls(source: SourceFile): void {
     if (name === "forLocale") scopeWholeTranslator(source, node, parents);
     else if (name === "scope" && node.callee.type === "MemberExpression")
       scopeCall(source, node, parents);
-    else if (CALLS[name] !== undefined) CALLS[name](source, node);
-    else if (setup && SETUP_CALLS[name] !== undefined) SETUP_CALLS[name](source, node);
+    else if (name === "msg" && node.callee.type === "Identifier") msgCall(source, node);
+    else if (CALLS[name] !== undefined) CALLS[name](source, node, parents);
+    else if (setup && SETUP_CALLS[name] !== undefined) SETUP_CALLS[name](source, node, parents);
     return undefined;
   });
 }

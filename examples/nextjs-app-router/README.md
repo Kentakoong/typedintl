@@ -14,6 +14,7 @@ A small shop on Next.js 16 (App Router) with type-safe i18n. Guide: [Integrating
 - `getSeoMetadata` in `generateMetadata`: canonical, `hreflang` and `x-default`, OpenGraph locales.
 - `src/app/sitemap.ts` returns `getSitemapEntries(...)` as `MetadataRoute.Sitemap`: `/sitemap.xml` with `hreflang` alternates.
 - ICU plurals and rich text in Server and Client Components, a route handler with `runWithLocale`.
+- Components of [`../shared-ui`](../shared-ui), a workspace package with namespaces of its own (`transpilePackages` in `next.config.ts`): `OrderSummary` and `AddressFields` are Client Components, and the home page (a Server Component) reads the package's `order` namespace through the package's `exports`.
 - Catalogs: `src/i18n/locales/<locale>/<namespace>.ts`. The English module is `export default defineMessages({ ... })`, which types keys and ICU parameters; one file per namespace (`common` shared, `home`, `checkout`, `product` per feature); `de` is `export default { ... } satisfies LocaleShape<typeof en>`; `checkout.payment.card.errors.expired` shows nesting.
 
 ## Files
@@ -45,7 +46,7 @@ pnpm --filter @typedintl-examples/nextjs-app-router dev
 
 Then open <http://localhost:3000>, or try `curl -si -H "Accept-Language: de" localhost:3000/checkout`.
 
-Checks (also run in CI): `pnpm check` (typecheck and `typedintl check`) and `pnpm build`.
+Checks (also run in CI): `pnpm check` (typecheck and `typedintl check`), `pnpm build`, and `pnpm test`: the browser tests in `e2e/` (Playwright) against `next dev`, the Turbopack build and the webpack build, for server-rendered words and hydration, German pages loading German words only, client navigation, form errors, the route handler and hot updates of edited language files.
 
 ## What to copy
 

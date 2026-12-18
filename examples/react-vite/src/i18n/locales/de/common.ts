@@ -5,5 +5,5 @@ export default {
   appName: "Typed Shop",
   loading: "Lädt…",
   nav: { home: "Startseite", checkout: "Zur Kasse", signUp: "Beitreten" },
-  language: { label: "Sprache", en: "English", de: "Deutsch" },
+  language: { label: "Sprache", en: "English", de: "Deutsch", "de-CH": "Deutsch (Schweiz)" },
 } satisfies LocaleShape<typeof en>;

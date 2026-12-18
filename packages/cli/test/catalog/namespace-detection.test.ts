@@ -51,11 +51,7 @@ export default words;`,
     `import type { defineMessages } from "@typedintl/core";\nexport default defineMessages({ a: "A" });`,
     false,
   ],
-  [
-    "a plain catalog",
-    `export default { a: "A" } as const;`,
-    false,
-  ],
+  ["a plain catalog", `export default { a: "A" } as const;`, false],
 ];
 
 describe.each(detectors)("namespace detection (%s)", (_, detect) => {

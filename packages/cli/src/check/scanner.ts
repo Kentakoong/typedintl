@@ -238,6 +238,15 @@ export interface ImportRead {
   readonly column: number;
 }
 
+/** A module specifier the file imports (or re-exports from), and where it is written. */
+export interface ImportSite {
+  readonly source: string;
+  /** 1-based line of the specifier. */
+  readonly line: number;
+  /** 1-based column of the specifier. */
+  readonly column: number;
+}
+
 /** Everything found in one source file. */
 export interface FileScanResult {
   /** The scanned file. */
@@ -269,8 +278,8 @@ export interface FileScanResult {
   readonly encoderCodes: readonly EncoderCodeUse[];
   /** Encoders passed to named functions, which may pass codes to them. */
   readonly encoderArguments: readonly EncoderArgument[];
-  /** Module specifiers of the file's value imports and re-exports. */
-  readonly imports: readonly string[];
+  /** The file's value imports, re-exports and `import("…")` calls with a static specifier. */
+  readonly imports: readonly ImportSite[];
   /** Arguments that name a namespace. */
   readonly namespaceArguments: readonly NamespaceArgument[];
   /** Properties read off default imports (words read off a namespace handle, maybe). */
@@ -1114,7 +1123,8 @@ interface ScanState {
   readonly translatorNames: Set<string>;
   readonly scopes: Map<string, Binding>[];
   readonly translationFunctions: ReadonlySet<string>;
-  readonly translationHooks: ReadonlySet<string>;
+  /** The configured hooks, and the names this file imports a hook as (`useTranslations as useT`). */
+  readonly translationHooks: Set<string>;
   /** The file mentions `messagesOf`: only then are member reads checked for views. */
   readonly usesMessagesOf: boolean;
   /** The file may build zod schemas (and is not a test): only then are calls checked for messages. */
@@ -1133,12 +1143,17 @@ interface ScanState {
   readonly encoderCodes: EncoderCodeUse[];
   /** Start offsets of the functions bound to a name: their parameters may be handed encoders. */
   readonly namedFunctions: Set<number>;
+  /**
+   * The functions (by start offset) that define a configured translation hook: their own
+   * `useTranslations(namespace)` forwards a parameter, and their callers' namespaces are checked.
+   */
+  readonly hookFunctions: Set<number>;
   /** Named functions that pass codes to a parameter, or pass a parameter on to a function. */
   readonly encoderFunctions: Set<number>;
   /** Encoders passed to functions, resolved once the file is walked. */
   readonly pendingArguments: PendingArgument[];
-  /** Module specifiers of value imports and re-exports. */
-  readonly imports: Set<string>;
+  /** Module specifiers of value imports, re-exports and `import("…")`, where they are written. */
+  readonly imports: ImportSite[];
   /** Names ever bound by a default import: the cheap test before a scope lookup. */
   readonly defaultImports: Set<string>;
   readonly namespaceArguments: NamespaceArgument[];
@@ -1404,7 +1419,10 @@ function reportOpaqueHook(state: ScanState, node: CallExpression): void {
   pushDynamicKey(state, node, imported ? "key" : "namespace");
 }
 
-/** What a namespace argument is (see {@link NamespaceArgument}); `undefined` for `undefined`. */
+/**
+ * What a namespace argument is (see {@link NamespaceArgument}); `undefined` for `undefined` and
+ * for the namespace parameter a translation hook forwards.
+ */
 function classifyNamespace(
   state: ScanState,
   arg: Argument,
@@ -1415,6 +1433,8 @@ function classifyNamespace(
     if (node.name === "undefined") return undefined;
     const bound = lookupBinding(state, node.name);
     if (bound?.kind === "default-import") return { kind: "import", source: bound.source };
+    // A translation hook forwarding its namespace parameter: its callers pass the namespace.
+    if (bound?.kind === "param" && state.hookFunctions.has(bound.fn)) return undefined;
   }
   return staticString(node, state) === undefined ? { kind: "other" } : { kind: "string" };
 }
@@ -2062,6 +2082,9 @@ function patternNames(pattern: PatternNode, out: string[] = []): string[] {
 const isTranslatorName = (state: ScanState, name: string): boolean =>
   name === "t" || state.translationFunctions.has(name);
 
+const isTranslationHook = (state: ScanState, name: string): boolean =>
+  TRANSLATION_HOOKS.has(name) || state.translationHooks.has(name);
+
 /**
  * Bind the names of `pattern` that hold no translator in the innermost scope as shadows, when they
  * would otherwise resolve to something: the global `t`, a configured translation function or an
@@ -2122,6 +2145,7 @@ function bindName(
     if (binding.kind === "encoder") state.encoderSites.add(binding.site);
   } else if (binding.kind === "function") {
     state.namedFunctions.add(binding.fn);
+    if (state.translationHooks.has(name)) state.hookFunctions.add(binding.fn);
   }
 }
 
@@ -2141,8 +2165,36 @@ function bindDeclarator(
   } else if (node.id.type === "ObjectPattern") {
     bindDestructuredTranslators(state, node.id, node.init);
     shadowPattern(state, node.id);
+  } else if (node.id.type === "ArrayPattern") {
+    bindPromiseAll(state, node.id, node.init);
+    shadowPattern(state, node.id);
   } else {
     shadowPattern(state, node.id);
+  }
+}
+
+/**
+ * `const [t, e] = await Promise.all([intl.loadNamespace(checkout), getTranslations(errors)])`:
+ * each name is the translator its item resolves to.
+ */
+function bindPromiseAll(
+  state: ScanState,
+  pattern: Extract<PatternNode, { type: "ArrayPattern" }>,
+  init: Expression,
+): void {
+  const awaited = unwrapExpr(init);
+  if (awaited.type !== "AwaitExpression") return;
+  const call = unwrapExpr(awaited.argument);
+  if (call.type !== "CallExpression" || memberPath(unwrapExpr(call.callee)) !== "Promise.all") {
+    return;
+  }
+  const [list] = call.arguments;
+  if (list?.type !== "ArrayExpression") return;
+  for (const [index, element] of pattern.elements.entries()) {
+    const item = list.elements[index];
+    if (element?.type !== "Identifier" || !item || item.type === "SpreadElement") continue;
+    const binding = translatorBinding(item, state);
+    if (binding !== undefined) bindName(state, element.name, binding);
   }
 }
 
@@ -2222,6 +2274,7 @@ const MODULE_NODES: ReadonlySet<string> = new Set([
   "ExportNamedDeclaration",
   "ExportAllDeclaration",
   "TSTypeAliasDeclaration",
+  "ImportExpression",
 ]);
 
 /** The name an import or export specifier names (`a`, or `"a"` as a string literal). */
@@ -2239,18 +2292,42 @@ function inspectModuleNode(state: ScanState, node: Node): void {
     state.typeAliases.set(node.id.name, node.typeAnnotation);
   } else if (node.type === "ImportDeclaration") {
     if (node.importKind === "type") return;
-    state.imports.add(node.source.value);
+    addImport(state, node.source);
     bindImports(state, node);
+  } else if (node.type === "ImportExpression") {
+    recordDynamicImport(state, node);
   } else if (node.type === "ExportAllDeclaration") {
     if (node.exportKind === "type") return;
-    state.imports.add(node.source.value);
+    addImport(state, node.source);
     // `export * as ns from` exports a namespace object, not the module's names.
     if (node.exported !== null) return;
     state.reExports.push({ source: node.source.value, imported: "*", name: "*" });
   } else if (node.type === "ExportNamedDeclaration" && node.exportKind !== "type") {
-    if (node.source !== null) state.imports.add(node.source.value);
+    if (node.source !== null) addImport(state, node.source);
     recordNamedExport(state, node);
   }
+}
+
+/** `import("#locales/checkout")`: a namespace loaded on demand is imported too. */
+function recordDynamicImport(
+  state: ScanState,
+  node: Extract<Node, { type: "ImportExpression" }>,
+): void {
+  const source = unwrapExpr(node.source);
+  if (source.type === "Literal" && typeof source.value === "string") addImport(state, source);
+  else if (source.type === "TemplateLiteral" && source.expressions.length === 0) {
+    const text = source.quasis[0]?.value.cooked;
+    if (typeof text === "string") addImport(state, { value: text, start: source.start });
+  }
+}
+
+/** Record a module specifier where it is written. */
+function addImport(
+  state: ScanState,
+  source: { readonly value: string; readonly start: number },
+): void {
+  const { line, column } = offsetToLineCol(state.starts, source.start);
+  state.imports.push({ source: source.value, line, column });
 }
 
 /**
@@ -2266,6 +2343,16 @@ function bindImports(state: ScanState, node: Extract<Node, { type: "ImportDeclar
     if (spec.type !== "ImportSpecifier" || spec.importKind === "type") continue;
     const local = spec.local.name;
     const imported = moduleExportName(spec.imported);
+    // `import { default as checkout }` is the default import.
+    if (imported === "default") {
+      bindDefaultImport(state, local, node.source.value);
+      continue;
+    }
+    // `import { useTranslations as useT }`: the alias is the hook.
+    if (imported !== local && isTranslationHook(state, imported)) {
+      state.translationHooks.add(local);
+      continue;
+    }
     // `import { t as translate }`: the alias is the translator `t` is.
     if (imported !== local && isTranslatorName(state, imported)) {
       bindName(state, local, ROOT_TRANSLATOR, state.scopes[0]);
@@ -2574,9 +2661,10 @@ export function scanSourceFile(
     reExports: [],
     encoderCodes: [],
     namedFunctions: new Set(),
+    hookFunctions: new Set(),
     encoderFunctions: new Set(),
     pendingArguments: [],
-    imports: new Set(),
+    imports: [],
     defaultImports: new Set(),
     namespaceArguments: [],
     importReads: [],
@@ -2600,7 +2688,7 @@ export function scanSourceFile(
     reExports: state.reExports,
     encoderCodes: state.encoderCodes,
     encoderArguments,
-    imports: Array.from(state.imports),
+    imports: state.imports,
     namespaceArguments: state.namespaceArguments,
     importReads: state.importReads,
   };

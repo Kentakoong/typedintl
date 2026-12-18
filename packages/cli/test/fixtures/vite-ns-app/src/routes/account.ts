@@ -1,5 +1,5 @@
-import { i18n } from "../i18n";
 import account from "#locales/account";
+import { i18n } from "../i18n";
 import { join } from "../util";
 
 /** The account page's words, in the active locale. */

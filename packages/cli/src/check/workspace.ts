@@ -251,7 +251,7 @@ export async function checkWorkspace(
       const { result, catalogFiles } = await checkProjectCached(
         provider,
         config,
-        { ...options, pool, workspace },
+        { ...options, pool, workspace, checkedInRun: (other: string) => dirs.includes(other) },
         cache,
       );
       /* oxlint-enable eslint/no-await-in-loop */

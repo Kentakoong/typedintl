@@ -373,8 +373,7 @@ function addWebpackRules(
   });
   if (loaders.json !== undefined) {
     out.module.rules.push({
-      test: (file: string) =>
-        file.endsWith(".json") && isWorkspaceCatalogModule(setup, file),
+      test: (file: string) => file.endsWith(".json") && isWorkspaceCatalogModule(setup, file),
       type: "javascript/auto",
       use: [loaders.json],
     });
