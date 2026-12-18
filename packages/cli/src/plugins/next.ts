@@ -397,6 +397,25 @@ function addWebpackRules(
   if (namespaces) out.module.rules.push(...namespaceWebpackRules(setup, loaders));
 }
 
+/**
+ * The warning for an app with namespace modules built by Turbopack on Next.js 15, which has no
+ * rule conditions: a namespace import stays the default-locale module, so every locale renders
+ * that locale's words (a build says nothing else; `next dev` warns per namespace).
+ *
+ * @param state - Next.js's major version (`undefined`: unknown), whether Turbopack runs (Next sets
+ *   `TURBOPACK`), and how many namespace modules the app has.
+ * @returns The warning, or `undefined`.
+ */
+function next15TurbopackWarning(state: {
+  readonly major: number | undefined;
+  readonly turbopack: boolean;
+  readonly namespaces: number;
+}): string | undefined {
+  if (state.major === undefined || state.major >= 16 || !state.turbopack) return undefined;
+  if (state.namespaces === 0) return undefined;
+  return `[typedintl] Turbopack on Next.js ${String(state.major)} cannot load namespaces per locale (it has no rule conditions): every locale renders the default locale's words. Use Next.js 16, or webpack (\`next dev\` and \`next build\` without \`--turbopack\`).`;
+}
+
 /** Whether a webpack compilation is one of Next's server compilations (`context.isServer`). */
 const isServerCompilation = (context: unknown): boolean =>
   typeof context === "object" && context !== null && Reflect.get(context, "isServer") === true;
@@ -516,6 +535,12 @@ export function withTypedintl<Config extends object>(
     for (const problem of (await index.load()).problems) console.warn(escapeControls(problem));
     // Only an app with namespace modules gets their rules: a whole-catalog app is left as it was.
     const names = await index.specifierNames();
+    const warning = next15TurbopackWarning({
+      major: nextMajor(setup.root),
+      turbopack: process.env["TURBOPACK"] !== undefined && process.env["TURBOPACK"] !== "",
+      namespaces: names.size,
+    });
+    if (warning !== undefined) console.warn(warning);
     return {
       ...base,
       webpack: webpackFor(like.webpack, setup, loaders, names.size > 0),
