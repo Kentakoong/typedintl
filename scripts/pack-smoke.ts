@@ -156,13 +156,13 @@ function checkNodeImports(appDir: string, typedintlVersion: string): void {
         `import { createErrorResolver, structuredCodeAdapter } from "@typedintl/core/errors";`,
         `import { formatError, applyTanStackApiErrors } from "@typedintl/core/forms";`,
         `import { createTranslationMock, resolveTranslationMockPath } from "@typedintl/core/testing";`,
-        `import { defineI18n, glob } from "@typedintl/core";`,
+        `import { defineI18n, defineMessages, glob } from "@typedintl/core";`,
         `import { defineConfig } from "@typedintl/core/config";`,
         `import { trustedCatalog } from "@typedintl/core/trust";`,
         `import { i18nMiddleware, problemHandler } from "@typedintl/core/server/hono";`,
         `import { localeMiddleware } from "@typedintl/core/providers/tanstack-start";`,
-        `import { createNamespaceSet, hydrateNamespaces, namespacePreloadLinks, splitCatalog, splitNamespaces } from "@typedintl/core/split";`,
-        `import { namespaceChunks, namespacePreloadLinks as stubLinks } from "@typedintl/core/split/chunks";`,
+        `import { createNamespaceSet, defineNamespace, hydrateNamespaces, namespacePreloadLinks, namespaces } from "@typedintl/core/namespace";`,
+        `import { namespaceChunks, namespacePreloadLinks as stubLinks } from "@typedintl/core/namespace/chunks";`,
         `import { bindErrors, createErrorClient, createProblems, defineErrors, p } from "@typedintl/core/errors";`,
         `if (TYPEDINTL_VERSION !== ${JSON.stringify(typedintlVersion)}) throw new Error("version mismatch");`,
         `if (createTranslationMock({ namespace: "auth" })("title") !== "title" || createTranslationMock({ messages: { hi: "Hi { name }" } })("hi", { name: "Ada" }) !== "Hi Ada" || resolveTranslationMockPath("a.b", "a") !== "b") throw new Error("testing mock");`,
@@ -201,12 +201,13 @@ function checkNodeImports(appDir: string, typedintlVersion: string): void {
         `await trustIntl.setLocale("de");`,
         `if (trustIntl.t("hi") !== "Hallo") throw new Error("trust subpath failed");`,
         `if (typeof i18nMiddleware(i18n) !== "function" || typeof problemHandler(problems) !== "function" || typeof localeMiddleware(i18n) !== "object") throw new Error("presets failed");`,
-        `const split = defineI18n({ locales: ["en", "de"], messages: { home: { hi: "Hi" } }, load: splitNamespaces({ "./locales/home/de.ts": async () => ({ default: { hi: "Hallo" } }) }, { pattern: "locales/{namespace}/{locale}.ts" }) });`,
+        `const home = defineNamespace("smoke:home", { en: async () => ({ default: defineMessages({ hi: "Hi" }) }), de: async () => ({ default: { hi: "Hallo" } }) });`,
+        `const split = defineI18n({ locales: ["en", "de"], load: namespaces() });`,
         `const requested = createNamespaceSet(split);`,
-        `await requested.preload("de", ["home"]);`,
+        `await requested.preload("de", [home]);`,
         `await hydrateNamespaces(split, requested.dehydrate());`,
-        `if (split.forLocale("de").t("home.hi") !== "Hallo" || JSON.stringify(requested.dehydrate()) !== '{"de":["home"]}' || splitCatalog({}).kind !== "typedintl/split") throw new Error("split failed");`,
-        `if (!requested.isLoaded("de", ["home"]) || namespaceChunks.files.length !== 0 || stubLinks(requested).length !== 0 || namespacePreloadLinks({ base: "/", files: ["home-de.js"], locales: { de: { home: [0] } } }, requested)[0]?.href !== "/home-de.js") throw new Error("split preload failed");`,
+        `if (split.forLocale("de").t.scope(home)("hi") !== "Hallo" || JSON.stringify(requested.dehydrate()) !== '{"de":["smoke:home"]}') throw new Error("namespaces failed");`,
+        `if (!requested.isLoaded("de", [home]) || namespaceChunks.files.length !== 0 || stubLinks(requested).length !== 0 || namespacePreloadLinks({ base: "/", files: ["home-de.js"], locales: { de: { "smoke:home": [0] } } }, requested)[0]?.href !== "/home-de.js") throw new Error("namespace preload failed");`,
       ].join("\n"),
     ],
     appDir,
@@ -298,9 +299,9 @@ export { createReactI18n } from "@typedintl/core/providers/react";`,
     forbidInputs: ICU_PARSER_INPUTS,
   },
   {
-    // Split namespaces load in browsers: the whole subpath stays free of server-only modules.
-    label: "client:split",
-    code: `export * from "@typedintl/core/split";`,
+    // Namespaces load in browsers: the whole subpath stays free of server-only modules.
+    label: "client:namespace",
+    code: `export * from "@typedintl/core/namespace";`,
     forbid: CLIENT_FORBIDDEN,
   },
   {
@@ -488,7 +489,7 @@ const isTypesOnlyTarget = (target: unknown): boolean =>
 
 /**
  * Every importable specifier of an installed package (its exports map, without patterns and
- * without declaration-only entries such as `@typedintl/cli/vite/client`).
+ * without declaration-only entries).
  */
 function packageSpecifiers(appDir: string, packageName: string): string[] {
   const manifest: unknown = JSON.parse(
