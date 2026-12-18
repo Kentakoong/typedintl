@@ -25,7 +25,7 @@ import {
 export type ImportResolver = (
   context: string,
   request: string,
-  callback: (error: Error | null, result?: string | false) => void,
+  callback: (error: Error | null | undefined, result?: string | false) => void,
 ) => void;
 
 const QUERY_RE = /[?#]/u;
@@ -47,6 +47,9 @@ function resolveRelative(dir: string, specifier: string): string | undefined {
   ].find((candidate) => CODE_EXT_RE.test(candidate) && existsSync(candidate));
 }
 
+const stringOr = (value: unknown): string | undefined =>
+  typeof value === "string" ? value : undefined;
+
 function resolveWith(
   resolver: ImportResolver | undefined,
   dir: string,
@@ -55,7 +58,8 @@ function resolveWith(
   if (resolver === undefined) return Promise.resolve(resolveRelative(dir, specifier));
   return new Promise((resolve) => {
     resolver(dir, specifier, (error, result) => {
-      resolve(error === null && typeof result === "string" ? result : undefined);
+      // Turbopack reports success with `undefined`, webpack with `null`.
+      resolve(error === null || error === undefined ? stringOr(result) : undefined);
     });
   });
 }
