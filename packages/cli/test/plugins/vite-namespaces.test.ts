@@ -1,0 +1,321 @@
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
+import { createServer, type ViteDevServer } from "vite";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { CHUNKS_FILE, isNamespaceChunks } from "../../src/plugins/namespace-chunks.js";
+import { namespaceId } from "../../src/plugins/namespace-index.js";
+import { typedintl } from "../../src/plugins/vite.js";
+import {
+  type AppBuild,
+  buildApp,
+  coreDist,
+  filesMatching,
+  filesWith,
+  fixtureCopy,
+  fixtures,
+  isRender,
+  type Render,
+  runBuilt,
+  wordsChunkRe,
+} from "../helpers/namespace-build.js";
+
+// Real builds of apps whose namespaces are their catalog modules: an import of a default-locale
+// module that default-exports `defineMessages(...)` becomes a handle that loads each locale's
+// words on demand, grouped into one chunk per locale for the pages that use them.
+
+const app = path.join(fixtures, "vite-ns-app");
+const wholeApp = path.join(fixtures, "vite-whole-app");
+const workspace = path.join(fixtures, "vite-ns-workspace");
+/** The repository: the workspace root of the fixtures without a workspace of their own. */
+const repository = path.join(fixtures, "../../../..");
+const idOf = (root: string, namespace: string): string =>
+  namespaceId({ root, workspaceRoot: repository }, namespace);
+const ids = {
+  checkout: idOf(app, "checkout"),
+  account: idOf(app, "account"),
+  common: idOf(app, "common"),
+};
+
+/** Each German phrase of the app, by namespace. */
+const GERMAN = {
+  common: "Eckladen",
+  checkout: "Zur Kasse gehen",
+  account: "Dein Konto",
+};
+const TIMEOUT = 120_000;
+
+/** The single file of a build that holds `text`. */
+function onlyFileWith(run: AppBuild, text: string): string {
+  const found = filesWith(run, text);
+  expect(found).toHaveLength(1);
+  return found[0] ?? "";
+}
+
+/** The group hash of a words chunk's file name. */
+const groupOf = (file: string): string => /typedintl-\w+-([\da-f]{8})-/u.exec(file)?.[1] ?? "";
+
+/** The built renderer an app put on `globalThis[name]`. */
+async function renderer(run: AppBuild, entry: string, name: string): Promise<Render> {
+  const value = await runBuilt(run, entry, name);
+  if (!isRender(value)) throw new TypeError(`${entry} put no renderer on globalThis.${name}`);
+  return value;
+}
+
+/** The chunk map a client build wrote. */
+function chunkMapOf(run: AppBuild): unknown {
+  return JSON.parse(readFileSync(path.join(run.outDir, CHUNKS_FILE), "utf8"));
+}
+
+describe.skipIf(!existsSync(coreDist))("typedintl() namespaces (vite.build)", () => {
+  let client: AppBuild;
+
+  beforeAll(async () => {
+    client = await buildApp(app, { name: "client" });
+  }, TIMEOUT);
+
+  it("resolves a catalog import to a namespace whose words load per locale", async () => {
+    expect(client.warnings).toEqual([]);
+    const entry = client.files.get("main.js") ?? "";
+    for (const words of Object.values(GERMAN)) expect(entry).not.toContain(words);
+    // The default locale's words load like any other locale's: not in the entry either.
+    expect(entry).not.toContain("Your account");
+    // Each namespace's words of a locale are in one file: a words chunk of that locale.
+    for (const words of Object.values(GERMAN)) {
+      expect(onlyFileWith(client, words)).toMatch(wordsChunkRe("de"));
+    }
+    expect(onlyFileWith(client, "Your account")).toMatch(wordsChunkRe("en"));
+    expect(entry).toContain(`defineNamespace(${JSON.stringify(ids.checkout)}`);
+
+    const render = await renderer(client, "main.js", "renderPage");
+    await expect(render("de", "checkout")).resolves.toBe(
+      "Hallo Ada | Zur Kasse gehen | Jetzt 12 bezahlen",
+    );
+    await expect(render("de", "account")).resolves.toBe("Hallo Ada | Dein Konto | Abmelden");
+    await expect(render("en", "account")).resolves.toBe("Hello Ada | Your account | Sign out");
+  });
+
+  it("hoists a route's namespaces beside its import(), so its words load with its chunk", () => {
+    const entry = client.files.get("main.js") ?? "";
+    for (const route of ["checkout", "account"]) {
+      const call = new RegExp(
+        String.raw`preloadNamespaces\(\[(\w+)\]\),[^\n]*?import\("\./assets/${route}-[\w-]+\.js"\)`,
+        "u",
+      );
+      const handle = call.exec(entry)?.[1];
+      expect(handle).toBeDefined();
+      // The preloaded handle is the route's namespace definition.
+      expect(entry).toMatch(
+        new RegExp(
+          String.raw`${handle ?? "?"} = /\*[^*]*\*/ defineNamespace\(${JSON.stringify(idOf(app, route))}`,
+          "u",
+        ),
+      );
+    }
+    // Only the build hoists, and a build defines no hot updates.
+    expect(filesWith(client, "hot.accept")).toEqual([]);
+  });
+
+  it("groups words per locale by the entry points that use them", () => {
+    const de = filesMatching(client, wordsChunkRe("de"));
+    const en = filesMatching(client, wordsChunkRe("en"));
+    // The entry's namespace, and one per route: three groups in each locale.
+    expect(de).toHaveLength(3);
+    expect(en).toHaveLength(3);
+    expect(new Set(de.map((file) => groupOf(file))).size).toBe(3);
+    // The same pages make the same group in every locale.
+    expect(groupOf(onlyFileWith(client, "Zur Kasse gehen"))).toBe(
+      groupOf(onlyFileWith(client, "Pay {amount, number} now")),
+    );
+    // A words chunk holds words: the code it imports stays in the code's chunks.
+    for (const file of de) expect(client.files.get(file)).not.toContain("defineNamespace(");
+  });
+
+  it(
+    "keeps the words grouped beside an app's own manualChunks function",
+    async () => {
+      const run = await buildApp(app, {
+        name: "manual",
+        output: {
+          manualChunks: (id: string) => (id.endsWith("/src/util.ts") ? "shared-util" : undefined),
+        },
+      });
+      expect(run.warnings).toEqual([]);
+      expect(filesMatching(run, /^assets\/shared-util-[\w-]+\.js$/u)).toHaveLength(1);
+      expect(filesMatching(run, wordsChunkRe("de"))).toHaveLength(3);
+      expect(filesMatching(run, wordsChunkRe("en"))).toHaveLength(3);
+    },
+    TIMEOUT,
+  );
+
+  it(
+    "builds a library (entry signatures kept strictly) without grouping",
+    async () => {
+      const run = await buildApp(app, { name: "lib", lib: true });
+      expect(run.warnings).toEqual([]);
+      expect(filesMatching(run, /typedintl-/u)).toEqual([]);
+      // Still a namespace: its words are a chunk of their own, not the entry's.
+      expect(run.files.get("main.js")).not.toContain(GERMAN.checkout);
+      expect(onlyFileWith(run, GERMAN.checkout)).not.toBe("main.js");
+    },
+    TIMEOUT,
+  );
+});
+
+describe.skipIf(!existsSync(coreDist))("typedintl() namespace chunk map (vite.build)", () => {
+  let client: AppBuild;
+  let server: AppBuild;
+
+  beforeAll(async () => {
+    client = await buildApp(app, { name: "map-client" });
+    server = await buildApp(app, {
+      name: "map-server",
+      ssr: true,
+      entry: "src/server.ts",
+      plugin: { clientOutDir: path.relative(app, client.outDir) },
+    });
+  }, TIMEOUT);
+
+  it("writes each namespace's chunks, and each route chunk's namespaces past the entry's", () => {
+    const map = chunkMapOf(client);
+    if (!isNamespaceChunks(map)) throw new TypeError("not a chunk map");
+    for (const file of map.files) expect(existsSync(path.join(client.outDir, file))).toBe(true);
+    for (const locale of ["de", "en"]) {
+      expect(Object.keys(map.locales[locale] ?? {}).toSorted()).toEqual(
+        [ids.account, ids.checkout, ids.common].toSorted(),
+      );
+    }
+    const checkoutChunk = filesMatching(client, /^assets\/checkout-[\w-]+\.js$/u)[0] ?? "";
+    const accountChunk = filesMatching(client, /^assets\/account-[\w-]+\.js$/u)[0] ?? "";
+    // The entry's namespace is the server's to record: no code chunk lists it.
+    expect(map.code).toEqual({ [accountChunk]: [ids.account], [checkoutChunk]: [ids.checkout] });
+    const checkoutWords = map.locales["de"]?.[ids.checkout]?.map((index) => map.files[index]);
+    expect(checkoutWords).toEqual([onlyFileWith(client, GERMAN.checkout)]);
+  });
+
+  it("gives the server the links of a route's words on a cold call", async () => {
+    expect(server.warnings).toEqual([]);
+    const built: unknown = await import(pathToFileURL(path.join(server.outDir, "server.js")).href);
+    const links: unknown =
+      typeof built === "object" && built !== null
+        ? Reflect.get(built, "namespacePreloadLinks")
+        : undefined;
+    if (typeof links !== "function") throw new TypeError("no namespacePreloadLinks");
+    const checkoutChunk = filesMatching(client, /^assets\/checkout-[\w-]+\.js$/u)[0] ?? "";
+    // Nothing recorded yet: the route chunk the page preloads names its namespaces.
+    const cold: unknown = Reflect.apply(links, undefined, [
+      {},
+      { code: [`/${checkoutChunk}`], locale: "de" },
+    ]);
+    const words = onlyFileWith(client, GERMAN.checkout);
+    expect(cold).toEqual([{ rel: "modulepreload", href: `/${words}` }]);
+    // A recorded namespace gives the same link, once.
+    const recorded: unknown = Reflect.apply(links, undefined, [
+      { de: [ids.checkout] },
+      { code: [checkoutChunk], locale: "de" },
+    ]);
+    expect(recorded).toEqual(cold);
+    // The browser's copy of the module is the empty stub: the client bundle has no map.
+    expect(filesWith(client, ids.checkout).every((file) => !file.startsWith(".vite"))).toBe(true);
+  });
+});
+
+describe.skipIf(!existsSync(coreDist))("typedintl() whole-catalog apps (vite.build)", () => {
+  it(
+    "leaves catalog imports of an app with a whole catalog as they are",
+    async () => {
+      const run = await buildApp(wholeApp, { name: "client" });
+      expect(run.warnings).toEqual([]);
+      expect(filesMatching(run, /typedintl-/u)).toEqual([]);
+      expect(filesWith(run, "defineNamespace(")).toEqual([]);
+      // The default locale is bundled with the entry; the other locale is its own chunk.
+      expect(run.files.get("main.js")).toContain("Your cart is empty");
+      expect(run.files.get("main.js")).not.toContain("Dein Warenkorb ist leer");
+      expect(chunkMapOf(run)).toEqual({ base: "/", files: [], locales: {} });
+      const render = await renderer(run, "main.js", "renderWhole");
+      await expect(render("de")).resolves.toBe("Willkommen zurück, Ada | Dein Warenkorb ist leer");
+      await expect(render("en")).resolves.toBe("Welcome back, Ada | Your cart is empty");
+    },
+    TIMEOUT,
+  );
+});
+
+describe.skipIf(!existsSync(coreDist))("typedintl() workspace namespaces (vite.build)", () => {
+  it(
+    "makes a sibling package's catalog a namespace named by its package path",
+    async () => {
+      const run = await buildApp(path.join(workspace, "apps/web"), { name: "web" }, workspace);
+      expect(run.warnings).toEqual([]);
+      const map = chunkMapOf(run);
+      if (!isNamespaceChunks(map)) throw new TypeError("not a chunk map");
+      expect(Object.keys(map.locales["de"] ?? {}).toSorted()).toEqual([
+        "apps/web:home",
+        "packages/kit:forms",
+      ]);
+      // The package's words are grouped like the app's: one chunk per locale, not the entry.
+      const kitWords = onlyFileWith(run, "E-Mail-Adresse");
+      expect(kitWords).toMatch(wordsChunkRe("de"));
+      const render = await renderer(run, "main.js", "renderSignup");
+      await expect(render("de")).resolves.toBe("Registrieren | E-Mail-Adresse");
+      await expect(render("en")).resolves.toBe("Sign up | Email address");
+    },
+    TIMEOUT,
+  );
+});
+
+describe("typedintl() namespaces (dev server)", () => {
+  let root: string;
+  let server: ViteDevServer;
+  const defineId = (namespace: string): string =>
+    `\0typedintl-def:${path.join(root, `src/locales/en/${namespace}.ts`)}`;
+
+  beforeAll(async () => {
+    root = fixtureCopy("vite-ns-app");
+    server = await createServer({
+      root,
+      configFile: false,
+      logLevel: "silent",
+      appType: "custom",
+      server: { middlewareMode: true, hmr: false, ws: false },
+      plugins: [typedintl()],
+    });
+  }, TIMEOUT);
+
+  afterAll(async () => {
+    await server.close();
+  });
+
+  it("serves the namespace definition as a module that accepts its own updates", async () => {
+    const route = await server.transformRequest("/src/routes/checkout.ts");
+    const use = path.join(root, "src/locales/en/checkout.ts");
+    expect(route?.code).toContain(`/@id/__x00__typedintl-ns:${use}`);
+    const handle = await server.transformRequest(`\0typedintl-ns:${use}`);
+    expect(handle?.code).toContain(`/@id/__x00__${defineId("checkout").slice(1)}`);
+    const definition = await server.transformRequest(defineId("checkout"));
+    expect(definition?.code).toContain(`defineNamespace(${JSON.stringify(idOf(root, "checkout"))}`);
+    expect(definition?.code).toContain("import.meta.hot.accept()");
+    // No import() is hoisted while serving.
+    const main = await server.transformRequest("/src/main.ts");
+    expect(main?.code).not.toContain("preloadNamespaces");
+  });
+
+  it("defines the namespaces again and reloads the page when a catalog file is added", async () => {
+    await server.transformRequest(defineId("checkout"));
+    const module = server.moduleGraph.getModuleById(defineId("checkout"));
+    expect(module?.transformResult).not.toBeNull();
+    const reloaded = new Promise<unknown>((resolve) => {
+      vi.spyOn(server.ws, "send").mockImplementation((payload: unknown) => {
+        resolve(payload);
+      });
+    });
+    const added = path.join(root, "src/locales/de/orders.ts");
+    writeFileSync(added, 'export default { title: "Bestellungen" };\n');
+    try {
+      server.watcher.emit("add", added);
+      await expect(reloaded).resolves.toEqual({ type: "full-reload" });
+      expect(module?.transformResult).toBeNull();
+    } finally {
+      rmSync(added, { force: true });
+    }
+  });
+});
