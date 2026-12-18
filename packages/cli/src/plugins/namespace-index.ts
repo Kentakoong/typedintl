@@ -341,8 +341,8 @@ export async function namespaceRevision(files: NamespaceFiles): Promise<string> 
  * @param files - The namespace.
  * @param specifierOf - The import specifier of a catalog file, as the module will be resolved.
  * @param revision - See {@link namespaceRevision}; Vite leaves it out.
- * @param loaded - A module whose default export each loaded module goes through (Vite: it registers
- *   the words' compiled messages).
+ * @param loaded - A module whose default export wraps the loaders (Vite: each loaded words module
+ *   then registers what it hands over).
  * @returns The module's code.
  */
 export function defineCode(
@@ -351,18 +351,20 @@ export function defineCode(
   revision?: string,
   loaded?: string,
 ): string {
-  const then = loaded === undefined ? "" : ".then(__typedintl_loaded)";
   const loaders = [...files.locales]
     .map(
       ([locale, file]) =>
-        `  ${JSON.stringify(locale)}: () => import(${JSON.stringify(specifierOf(file))})${then},`,
+        `  ${JSON.stringify(locale)}: () => import(${JSON.stringify(specifierOf(file))}),`,
     )
     .join("\n");
-  const tail = revision === undefined ? "})" : `}, ${JSON.stringify(revision)})`;
+  // The loaders, through `loaded` when given: one call for the table, not one per locale.
+  const open = loaded === undefined ? "{" : "/*#__PURE__*/ __typedintl_loaded({";
+  const close = loaded === undefined ? "}" : "})";
+  const tail = revision === undefined ? `${close})` : `${close}, ${JSON.stringify(revision)})`;
   return [
     ...(loaded === undefined ? [] : [`import __typedintl_loaded from ${JSON.stringify(loaded)};`]),
     `import { defineNamespace } from ${JSON.stringify(NAMESPACE_SPECIFIER)};`,
-    `export default /*#__PURE__*/ defineNamespace(${JSON.stringify(files.id)}, {`,
+    `export default /*#__PURE__*/ defineNamespace(${JSON.stringify(files.id)}, ${open}`,
     loaders,
     `${tail};`,
   ].join("\n");

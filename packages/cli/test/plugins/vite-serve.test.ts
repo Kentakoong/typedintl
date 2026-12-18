@@ -126,12 +126,15 @@ describe.skipIf(!existsSync(coreDist)).each(["vite", "vite7", "vite6"] as const)
         const defined = (await server.transformRequest(idOf(defineUrl)))?.code ?? "";
         expect(defined).toContain("defineNamespace(");
         // Each locale's words under a URL of their own (the default locale's file is also the
-        // namespace), each loaded module passed through the words loader.
+        // namespace), the loaders wrapped once by the words loader.
         expect(defined).toMatch(
-          /"de": \(\) => import\("\/src\/locales\/de\/checkout\.ts\?typedintl-words"\)\.then\(__typedintl_loaded\)/u,
+          /defineNamespace\("[^"]+", \/\*#__PURE__\*\/ __typedintl_loaded\(\{/u,
         );
         expect(defined).toMatch(
-          /"en": \(\) => import\("\/src\/locales\/en\/checkout\.ts\?typedintl-words"\)\.then\(__typedintl_loaded\)/u,
+          /"de": \(\) => import\("\/src\/locales\/de\/checkout\.ts\?typedintl-words"\),/u,
+        );
+        expect(defined).toMatch(
+          /"en": \(\) => import\("\/src\/locales\/en\/checkout\.ts\?typedintl-words"\),/u,
         );
         expect(defined).toMatch(/import __typedintl_loaded from "[^"]*typedintl-words-loader/u);
         // The route's import() is hoisted in the browser's code, as in a build.

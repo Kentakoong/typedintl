@@ -17,7 +17,10 @@ import { WORDS_QUERY } from "./namespace-index.js";
  * runtime, and works the same.
  */
 
-/** The module whose default export registers what a loaded words module hands over. */
+/**
+ * The module whose default export wraps a definition's loaders: each registers what its loaded
+ * words module hands over before the namespace reads the words.
+ */
 export const WORDS_LOADER_ID = "\0typedintl-words-loader";
 /** {@link WORDS_LOADER_ID} that also registers compiled messages (ICU precompilation). */
 export const COMPILED_WORDS_LOADER_ID = "\0typedintl-words-loader-compiled";
@@ -37,7 +40,7 @@ function loaderCode(id: string): string {
   return [
     `import { trustedCatalog } from ${JSON.stringify(TRUST_SPECIFIER)};`,
     ...(compiled ? [`import { registerCompiled } from ${JSON.stringify(RUNTIME_SPECIFIER)};`] : []),
-    "export default (module) => {",
+    "const loaded = (module) => {",
     `  for (const words of module.${TRUSTED_EXPORT} ?? []) trustedCatalog(words);`,
     ...(compiled
       ? [
@@ -45,6 +48,11 @@ function loaderCode(id: string): string {
         ]
       : []),
     "  return module;",
+    "};",
+    "export default (loaders) => {",
+    "  const out = {};",
+    "  for (const locale of Object.keys(loaders)) out[locale] = () => loaders[locale]().then(loaded);",
+    "  return out;",
     "};",
   ].join("\n");
 }
