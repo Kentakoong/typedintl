@@ -233,6 +233,15 @@ describe("withTypedintl", () => {
       false,
     ]);
     expect(server.module.rules[0]?.test(deHome)).toBe(true);
+    // The server's importer loader parses a route's words for the precompiled browser.
+    const importerOf = (rules: readonly unknown[]): unknown =>
+      rules.find((rule) => get(rule, "use", 0, "options", "mode") === "importer");
+    expect(get(importerOf(server.module.rules), "use", 0, "options", "clientPrecompiled")).toBe(
+      true,
+    );
+    expect(
+      get(importerOf(client.module.rules), "use", 0, "options", "clientPrecompiled"),
+    ).toBeUndefined();
   });
 
   it('precompile: "client": Turbopack scopes its rules and alias to the browser', async () => {

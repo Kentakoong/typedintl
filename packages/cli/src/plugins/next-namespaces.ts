@@ -133,6 +133,11 @@ export interface RewriteOptions {
   readonly resolver: ImportResolver | undefined;
   /** Rebuilds the importer when a catalog file it imports changes. */
   readonly addDependency: (file: string) => void;
+  /**
+   * Whether the browser compilation precompiles ICU when this one does not: a server compilation of
+   * `precompile: "client"`, which keeps the parser and so compiles a route's words for the browser.
+   */
+  readonly clientPrecompiled?: boolean | undefined;
 }
 
 /**
@@ -385,11 +390,21 @@ async function wrapRouteSegment(
       ";",
       `import { withRouteWords as __typedintl_withRouteWords } from "@typedintl/core/providers/next";`,
       ...imports,
-      `export default __typedintl_withRouteWords(${named ?? ROUTE_BINDING}, [${list}], ${String(options.setup.precompile)});`,
+      `export default __typedintl_withRouteWords(${named ?? ROUTE_BINDING}, [${list}], ${routeCompiled(options)});`,
       "",
     ].join("\n"),
   );
   return true;
+}
+
+/**
+ * How the browser formats the route's words (`withRouteWords`' third argument): `true` from the
+ * precompiled ICU the server's registry holds, `"client"` from ICU the server parses (only the
+ * browser is precompiled), `false` with its own parser.
+ */
+function routeCompiled(options: RewriteOptions): string {
+  if (options.setup.precompile) return "true";
+  return options.clientPrecompiled === true ? '"client"' : "false";
 }
 
 /** A relative import specifier of `file` from a module in `dir` (POSIX, `./` first). */

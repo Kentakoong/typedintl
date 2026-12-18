@@ -427,7 +427,12 @@ function webpackFor(
   return webpack;
 }
 
-function loadersOf(setup: BuildSetup, options: TypedintlBuildOptions, register: boolean): Loaders {
+function loadersOf(
+  setup: BuildSetup,
+  options: TypedintlBuildOptions,
+  register: boolean,
+  clientPrecompiled = false,
+): Loaders {
   const loader = loaderPath();
   const base: TypedintlLoaderOptions = {
     root: setup.root,
@@ -441,7 +446,10 @@ function loadersOf(setup: BuildSetup, options: TypedintlBuildOptions, register: 
     redirect: register
       ? { loader, options: { ...base, mode: "redirect", exclude: setup.exclude } }
       : undefined,
-    importer: { loader, options: { ...base, mode: "importer" } },
+    importer: {
+      loader,
+      options: { ...base, mode: "importer", ...(clientPrecompiled ? { clientPrecompiled } : {}) },
+    },
     namespace: { loader, options: { ...base, mode: "namespace" } },
   };
 }
@@ -449,7 +457,7 @@ function loadersOf(setup: BuildSetup, options: TypedintlBuildOptions, register: 
 function loadersFor(setup: BuildSetup, options: TypedintlBuildOptions): NextLoaders {
   const client = loadersOf(setup, options, setup.precompile);
   const clientOnly = setup.precompile && options.precompile === "client";
-  return { client, server: clientOnly ? loadersOf(setup, options, false) : undefined };
+  return { client, server: clientOnly ? loadersOf(setup, options, false, true) : undefined };
 }
 
 /**

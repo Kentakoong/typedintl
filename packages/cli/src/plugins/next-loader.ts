@@ -37,6 +37,11 @@ export interface TypedintlLoaderOptions {
   readonly mode?: "catalog" | "json" | "redirect" | "importer" | "namespace" | undefined;
   /** The plugin's `exclude` globs (for `"redirect"`, which also redirects `node_modules`). */
   readonly exclude?: readonly string[] | undefined;
+  /**
+   * For `"importer"` in a server compilation of `precompile: "client"`: the browser is precompiled
+   * though this compilation is not, so a route segment's words are parsed on the server.
+   */
+  readonly clientPrecompiled?: boolean | undefined;
 }
 
 /** The part of the webpack loader context this loader uses (webpack 5 and Turbopack). */
@@ -131,6 +136,7 @@ async function transformFor(
       source,
       resolver: context.getResolve?.({ dependencyType: "esm" }),
       addDependency,
+      clientPrecompiled: options.clientPrecompiled,
     });
   }
   if (options.mode === "redirect") {

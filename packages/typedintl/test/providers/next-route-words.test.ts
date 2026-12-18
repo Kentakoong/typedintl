@@ -4,6 +4,7 @@ import { namespaces } from "../../src/namespace/index.js";
 import { withRouteWords } from "../../src/providers/next/server.js";
 import { NamespaceWords, type NamespaceWordsProps } from "../../src/providers/next/words.js";
 import { defineI18n } from "../../src/providers/react/index.js";
+import { parseICU } from "../../src/syntax/icu/parser.js";
 import { asRootContainer, installMockDom } from "../helpers/mock-dom.js";
 import { namespaceModules } from "../helpers/namespaces.js";
 
@@ -72,6 +73,30 @@ describe("withRouteWords (server)", () => {
     // No locale in the params or the request: nothing to send.
     const none = await routeWords(Wrapped({ params: Promise.resolve({ slug: "fr" }) }));
     expect(none).toBeNull();
+  });
+
+  it('with the parser on the server only (precompile: "client"), sends the ICU it parsed', async () => {
+    const modules = namespaceModules();
+    const icu = modules.namespace("icu", {
+      en: { hi: "Hi {name}", n: "{n, plural, one {# item} other {# items}}" },
+      de: { hi: "Hallo {name}", n: "{n, plural, one {# Artikel} other {# Artikel}}" },
+    });
+    const broken = modules.namespace("broken", { en: { x: "{" }, de: { x: "{" } });
+    const Wrapped = withRouteWords(() => null, [icu, broken], "client");
+    const words = await routeWords(Wrapped({ params: Promise.resolve({ locale: "de" }) }));
+    // A message the server cannot parse is left to the browser's own load, as before.
+    expect(words?.props["words"]).toEqual({
+      [modules.id("icu")]: {
+        hi: "Hallo {name}",
+        n: "{n, plural, one {# Artikel} other {# Artikel}}",
+      },
+    });
+    expect(words?.props["icu"]).toEqual({
+      "Hallo {name}": parseICU("Hallo {name}").ir,
+      "{n, plural, one {# Artikel} other {# Artikel}}": parseICU(
+        "{n, plural, one {# Artikel} other {# Artikel}}",
+      ).ir,
+    });
   });
 });
 

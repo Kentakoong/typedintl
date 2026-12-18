@@ -24,20 +24,38 @@ export function collectCompiled(
   return out;
 }
 
+/** The server's ICU parser, when it has one and the browser does not (`precompile: "client"`). */
+type Parse = (template: string) => IRMessage;
+
+/** `parse(template)`, or `undefined` when the message does not parse. */
+function parsed(parse: Parse, template: string): IRMessage | undefined {
+  try {
+    return parse(template);
+  } catch {
+    return undefined;
+  }
+}
+
 /**
- * Whether every message under `node` has precompiled ICU in the realm-global registry, collecting
- * them into `out`: a client without the parser formats nothing else.
+ * Whether every message under `node` has precompiled ICU (in the realm-global registry, else
+ * parsed by `parse`), collecting them into `out`: a client without the parser formats nothing else.
  */
-function compiledInto(node: unknown, out: Record<string, IRMessage>): boolean {
+function compiledInto(
+  node: unknown,
+  out: Record<string, IRMessage>,
+  parse: Parse | undefined,
+): boolean {
   if (typeof node === "string") {
     // Plain text formats without a parse (the ICU engine's test).
     if (!/[<{}'\\]/u.test(node) || Object.hasOwn(out, node)) return true;
-    const ir = isSafeKey(node) ? getCompiled(node) : undefined;
+    if (!isSafeKey(node)) return false;
+    const ir = getCompiled(node) ?? (parse === undefined ? undefined : parsed(parse, node));
     if (ir !== undefined) out[node] = ir;
     return ir !== undefined;
   }
   return (
-    !(isObj(node) || isArr(node)) || Object.values(node).every((value) => compiledInto(value, out))
+    !(isObj(node) || isArr(node)) ||
+    Object.values(node).every((value) => compiledInto(value, out, parse))
   );
 }
 
@@ -51,10 +69,27 @@ function localeOfParams(params: unknown, states: readonly HandleState[]): string
   );
 }
 
+/**
+ * How the browser formats a route's words: `false` with the ICU parser, `true` from precompiled
+ * ICU only (the server's registry has it), `"client"` from precompiled ICU only while the server
+ * kept the parser (`precompile: "client"`), which compiles what the registry lacks.
+ */
+export type RouteCompiled = boolean | "client";
+
+let icuParser: Promise<Parse> | undefined;
+
+/** The ICU parser, loaded once, on a server that has it (see {@link RouteCompiled}). */
+function serverParser(): Promise<Parse> {
+  icuParser ??= import("../../syntax/icu/parser.js").then(
+    (parser) => (template: string) => parser.parseICU(template).ir,
+  );
+  return icuParser;
+}
+
 interface RouteWordsProps {
   readonly params: unknown;
   readonly namespaces: readonly unknown[];
-  readonly compiled: boolean;
+  readonly compiled: RouteCompiled;
   readonly requestLocale: () => string | undefined;
 }
 
@@ -74,16 +109,24 @@ async function RouteWords({
   if (locale === undefined) return null;
   const words: Record<string, object> = {};
   const icu: Record<string, IRMessage> = {};
+  // Only a server compilation of `precompile: "client"` keeps the parser: there it compiles what
+  // the registry lacks. Elsewhere the parser stays out of the server's code.
+  const parse = compiled === "client" ? await serverParser() : undefined;
   await Promise.all(
     states.map(async (state) => {
       const load = state.loaders?.[locale];
       const found = load === undefined ? undefined : wordsOfModule(await load());
       // A namespace the client could not format (no precompiled messages) loads there as before.
-      if (isObj(found) && (!compiled || compiledInto(found, icu))) words[state.id] = found;
+      if (isObj(found) && (compiled === false || compiledInto(found, icu, parse))) {
+        words[state.id] = found;
+      }
     }),
   );
   if (Object.keys(words).length === 0) return null;
-  return React.createElement(NamespaceWords, compiled ? { locale, words, icu } : { locale, words });
+  return React.createElement(
+    NamespaceWords,
+    compiled === false ? { locale, words } : { locale, words, icu },
+  );
 }
 
 /**
@@ -93,7 +136,7 @@ async function RouteWords({
 export type WithRouteWords = <TProps extends object>(
   Route: (props: TProps) => ReactNode | Promise<ReactNode>,
   namespaces: readonly unknown[],
-  compiled: boolean,
+  compiled: RouteCompiled,
 ) => (props: TProps) => ReactNode;
 
 /**
@@ -107,7 +150,7 @@ export function routeWordsFor(requestLocale: () => string | undefined): WithRout
   return function withRouteWords<TProps extends object>(
     Route: (props: TProps) => ReactNode | Promise<ReactNode>,
     namespaces: readonly unknown[],
-    compiled: boolean,
+    compiled: RouteCompiled,
   ): (props: TProps) => ReactNode {
     return function TypedintlRoute(props) {
       const params: unknown = Reflect.get(props, "params");

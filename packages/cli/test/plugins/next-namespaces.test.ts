@@ -14,8 +14,13 @@ afterAll(() => {
   for (const dir of created) rmSync(dir, { recursive: true, force: true });
 });
 
-/** A copy of the namespace app, and its index. */
-async function project(): Promise<{
+/**
+ * A copy of the namespace app, and its index. `precompile` is the compilation's own (`false`, a
+ * server compilation of `precompile: "client"`, with `clientPrecompiled`).
+ */
+async function project(
+  compilation: { precompile?: boolean; clientPrecompiled?: boolean } = {},
+): Promise<{
   root: string;
   index: NamespaceIndex;
   rewrite: (file: string) => Promise<string | null>;
@@ -23,7 +28,10 @@ async function project(): Promise<{
   const root = mkdtempSync(path.join(fixtures, ".next-ns-"));
   created.push(root);
   cpSync(path.join(fixtures, "namespace-app"), root, { recursive: true });
-  const setup = await loadBuildSetup({ root }, root);
+  const setup = await loadBuildSetup(
+    compilation.precompile === undefined ? { root } : { root, precompile: compilation.precompile },
+    root,
+  );
   const index = new NamespaceIndex({ ready: () => Promise.resolve(setup) });
   const rewrite = async (file: string): Promise<string | null> => {
     const result = await rewriteNamespaceImports({
@@ -33,6 +41,9 @@ async function project(): Promise<{
       source: readFileSync(file, "utf8"),
       resolver: undefined,
       addDependency: () => undefined,
+      ...(compilation.clientPrecompiled === undefined
+        ? {}
+        : { clientPrecompiled: compilation.clientPrecompiled }),
     });
     return result?.code ?? null;
   };
@@ -126,6 +137,23 @@ describe("rewriteNamespaceImports (App Router route segments)", () => {
     expect(code).toContain("const __typedintl_segment = ({ children }) => [Form(), children]");
     expect(code).toContain(
       "export default __typedintl_withRouteWords(__typedintl_segment, [__typedintl_words0], true);",
+    );
+  });
+
+  it("tells the server to parse the words' ICU when only the browser is precompiled", async () => {
+    const page = `import { Form } from "../form.mjs";\nexport default function Page() { return Form(); }\n`;
+    const wrapped = async (compilation: Parameters<typeof project>[0]): Promise<string> => {
+      const { root, rewrite } = await project(compilation);
+      write(root, { ...app, "src/app/page.mjs": page });
+      return (await rewrite(path.join(root, "src/app/page.mjs"))) ?? "";
+    };
+    // `precompile: "client"`: the server compilation keeps the parser, its browser does not.
+    expect(await wrapped({ precompile: false, clientPrecompiled: true })).toContain(
+      `export default __typedintl_withRouteWords(Page, [__typedintl_words0], "client");`,
+    );
+    // `precompile: false`: the browser parses too.
+    expect(await wrapped({ precompile: false, clientPrecompiled: false })).toContain(
+      "export default __typedintl_withRouteWords(Page, [__typedintl_words0], false);",
     );
   });
 
