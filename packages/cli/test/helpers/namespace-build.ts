@@ -133,6 +133,34 @@ export const filesWith = (run: AppBuild, text: string): string[] =>
 export const wordsChunkRe = (locale: string): RegExp =>
   new RegExp(String.raw`^assets/typedintl-${locale}-[\da-f]{8}-[\w-]+\.js$`, "u");
 
+/** The specifiers a built file imports statically (`import ... from "x"`, `import "x"`). */
+export function staticImportsOf(code: string): string[] {
+  const re = /^\s*(?:import|export)\s*(?:[^"'()]*?\bfrom\s*)?["']([^"']+)["']/gmu;
+  return [...code.matchAll(re)].map((match) => match[1] ?? "");
+}
+
+/** Any words chunk, of any locale. */
+const ANY_WORDS_RE = /(?:^|\/)typedintl-[a-zA-Z]+(?:-[a-zA-Z\d]+)*-[\da-f]{8}-[\w-]+\.js$/u;
+
+/**
+ * What breaks "the words chunks hold words only, and the entry loads none of them up front": a
+ * words chunk the entry imports statically, a words chunk with code (a function, class or arrow)
+ * of the runtime, or no words chunk at all. Empty when nothing does.
+ */
+export function wordsChunkProblems(run: AppBuild, entry = "main.js"): string[] {
+  const words = [...run.files.keys()].filter((file) => ANY_WORDS_RE.test(file));
+  const problems = words.length === 0 ? ["no words chunk"] : [];
+  for (const spec of staticImportsOf(run.files.get(entry) ?? "")) {
+    if (ANY_WORDS_RE.test(spec)) problems.push(`${entry} imports ${spec}`);
+  }
+  for (const file of words) {
+    if (/\bfunction\b|=>|\bclass\b/u.test(run.files.get(file) ?? "")) {
+      problems.push(`${file} holds code`);
+    }
+  }
+  return problems;
+}
+
 /**
  * Run a built app's entry in Node and return what it put on `globalThis[name]` (an app build
  * keeps no exports of its entry, so the fixtures hand their renderer over that way).

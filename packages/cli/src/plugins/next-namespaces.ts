@@ -1,4 +1,4 @@
-import { existsSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
 import path from "node:path";
 import { MagicString } from "magic-string";
 import { parseSync } from "oxc-parser";
@@ -9,6 +9,7 @@ import {
   USE_QUERY,
   type NamespaceIndex,
   defineCode,
+  fileKey,
   namespaceRevision,
   startCode,
 } from "./namespace-index.js";
@@ -91,6 +92,30 @@ function requestsOf(file: string, source: string): Request[] {
   return requests;
 }
 
+/** The last stat seen of each namespace module, per index (by {@link fileKey}). */
+const stats = new WeakMap<NamespaceIndex, Map<string, string>>();
+
+/** What changes when a file is written: its times and size. Empty for a file that is gone. */
+function statOf(file: string): string {
+  const stat = statSync(file, { throwIfNoEntry: false });
+  return stat === undefined ? "" : `${stat.mtimeMs}:${stat.ctimeMs}:${stat.size}`;
+}
+
+/**
+ * Forget what the index read of `file` when it changed since an importer last asked (or when no
+ * importer asked yet): a loader has no watcher, and a module that imports a catalog is built
+ * again when it changes. A stat per import, not a read of the file.
+ */
+function refresh(index: NamespaceIndex, file: string): void {
+  let seen = stats.get(index);
+  if (seen === undefined) stats.set(index, (seen = new Map<string, string>()));
+  const key = fileKey(file);
+  const stat = statOf(file);
+  if (seen.get(key) === stat) return;
+  seen.set(key, stat);
+  index.changed(file);
+}
+
 /** What {@link rewriteNamespaceImports} needs. */
 export interface RewriteOptions {
   readonly index: NamespaceIndex;
@@ -133,7 +158,7 @@ export async function rewriteNamespaceImports(
   const added = resolved.some(
     (target) =>
       target !== undefined &&
-      !known.has(target) &&
+      !known.has(fileKey(target)) &&
       isCatalogModule(target, setup.config, setup.root, setup.workspaceRoot),
   );
   if (added) index.reset();
@@ -142,8 +167,8 @@ export async function rewriteNamespaceImports(
       const target = resolved[at];
       if (target === undefined || QUERY_RE.test(target)) return undefined;
       if ((await index.moduleAt(target)) === undefined) return undefined;
-      // Read again: the file may have changed since another module asked.
-      index.changed(target);
+      // Read again if the file changed since another module asked.
+      refresh(index, target);
       options.addDependency(target);
       return (await index.namespaceOf(target, file)) === undefined ? undefined : request;
     }),

@@ -34,8 +34,11 @@ declare const NAMESPACE_WORDS: unique symbol;
  */
 export interface Namespace<TWords = unknown> {
   readonly kind: "typedintl/namespace";
-  /** Type-only, never set: the namespace's default-locale words. */
-  readonly [NAMESPACE_WORDS]?: TWords;
+  /**
+   * Type-only, never set: the namespace's default-locale words. Required, so only
+   * `defineMessages` (and the plugin's handles) make a namespace, not an object of its shape.
+   */
+  readonly [NAMESPACE_WORDS]: TWords;
 }
 
 /** The default-locale words of a {@link Namespace}. */

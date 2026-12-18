@@ -1260,6 +1260,19 @@ describe("namespaces in React", () => {
     ).toBe("<p>การ์ด 2</p>");
   });
 
+  it("useTranslations(namespace).scope(other) reads the other namespace's words", () => {
+    const page = defineMessages({ title: "Page" });
+    const common = defineMessages({ hello: "Hello" });
+    const i18n = defineI18n({ load: namespaces(), locales: ["en", "th"] });
+    function Page(): React.ReactNode {
+      const t = i18n.useTranslations(page);
+      return createElement("p", null, `${t("title")} ${t.scope(common)("hello")}`);
+    }
+    expect(
+      renderToString(createElement(i18n.IntlProvider, { locale: "en" }, createElement(Page))),
+    ).toBe("<p>Page Hello</p>");
+  });
+
   it("a namespace from defineMessages (no plugin) renders its words without suspending", () => {
     const words: Namespace<{ readonly title: "Words" }> = defineMessages({ title: "Words" });
     const i18n = defineI18n({ load: namespaces(), locales: ["en", "th"] });
@@ -1279,6 +1292,8 @@ describe("namespaces in React", () => {
     expect(renderToString(createElement(IntlProvider, { intl: plain }, createElement(Plain)))).toBe(
       "<p>Words</p>",
     );
-    expect(warnSpy).not.toHaveBeenCalled();
+    // Thai renders the English words: said once, in development.
+    expect(warnSpy).toHaveBeenCalledOnce();
+    expect(String(warnSpy.mock.calls[0]?.[0])).toContain('has only its "en" words, so "th"');
   });
 });

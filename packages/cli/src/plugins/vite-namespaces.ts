@@ -120,42 +120,97 @@ export function namespacesPlugin(index: NamespaceIndex): Plugin {
   };
 }
 
-/** Ids of the namespaces a module reaches through static imports (not through `import()`). */
-async function reachedNamespaces(
-  context: {
-    load: (options: { id: string; resolveDependencies: true }) => Promise<{
-      readonly importedIds: readonly string[];
-    }>;
-    getModuleInfo: (id: string) => object | null;
-  },
-  root: string,
-  busy: ReadonlySet<string>,
-): Promise<string[]> {
-  const found = new Set<string>();
-  const seen = new Set<string>([root]);
-  const queue = [root];
-  while (queue.length > 0) {
-    const id = queue.pop() ?? "";
-    // A module transforming now waits on its own walk: loading it here would never settle.
-    if (busy.has(id)) continue;
-    // oxlint-disable-next-line no-await-in-loop -- The walk loads one module at a time, so a cycle cannot load twice.
-    const info = await context.load({ id, resolveDependencies: true });
-    for (const imported of info.importedIds) {
-      if (imported.startsWith(USE_PREFIX)) {
-        found.add(imported.slice(USE_PREFIX.length));
-      } else if (
-        !seen.has(imported) &&
-        // Externals (SSR's bare `react`, `node:` built-ins) are ids, not files: never load them.
-        path.isAbsolute(imported) &&
-        !isExternalModule(context.getModuleInfo(imported)) &&
-        !NODE_MODULES_RE.test(imported)
-      ) {
-        seen.add(imported);
-        queue.push(imported);
+/** What the hoisting walk needs of a transform's context. */
+interface WalkContext {
+  load: (options: { id: string; resolveDependencies: true }) => Promise<{
+    readonly importedIds: readonly string[];
+  }>;
+  getModuleInfo: (id: string) => object | null;
+}
+
+/** Whether the walk follows an import: a module of the app (not an external or a dependency). */
+const walkable = (context: WalkContext, id: string): boolean =>
+  // Externals (SSR's bare `react`, `node:` built-ins) are ids, not files: never load them.
+  path.isAbsolute(id) && !isExternalModule(context.getModuleInfo(id)) && !NODE_MODULES_RE.test(id);
+
+/**
+ * The namespaces each module reaches through static imports (not through `import()`), for one
+ * build. A module's imports are read once (`imports`); a module whose own hoisting transform is
+ * running cannot be loaded meanwhile (its load waits on that transform, which may wait on this
+ * walk), so its imports are those of its code as that transform received it (`busy`): the same
+ * edges whichever transform runs first, so the same build hoists the same namespaces.
+ */
+function createWalker(): {
+  readonly busy: Map<string, Promise<readonly string[]>>;
+  readonly reached: (context: WalkContext, root: string) => Promise<string[]>;
+} {
+  const busy = new Map<string, Promise<readonly string[]>>();
+  const imports = new Map<string, readonly string[]>();
+  /** Walks that finished (one still running may be waiting on the transform asking). */
+  const byRoot = new Map<string, string[]>();
+  const importsOf = async (context: WalkContext, id: string): Promise<readonly string[]> => {
+    const known = imports.get(id);
+    if (known !== undefined) return known;
+    const running = busy.get(id);
+    if (running !== undefined) return running;
+    const { importedIds } = await context.load({ id, resolveDependencies: true });
+    imports.set(id, importedIds);
+    return importedIds;
+  };
+  const walk = async (context: WalkContext, root: string): Promise<string[]> => {
+    const found = new Set<string>();
+    const seen = new Set<string>([root]);
+    const queue = [root];
+    while (queue.length > 0) {
+      const id = queue.pop() ?? "";
+      // oxlint-disable-next-line no-await-in-loop -- One module at a time, so a cycle cannot load twice.
+      for (const imported of await importsOf(context, id)) {
+        if (imported.startsWith(USE_PREFIX)) {
+          found.add(imported.slice(USE_PREFIX.length));
+        } else if (!seen.has(imported) && walkable(context, imported)) {
+          seen.add(imported);
+          queue.push(imported);
+        }
       }
     }
+    return [...found].toSorted();
+  };
+  return {
+    busy,
+    reached: async (context, root) => {
+      const known = byRoot.get(root);
+      if (known !== undefined) return known;
+      const found = await walk(context, root);
+      byRoot.set(root, found);
+      return found;
+    },
+  };
+}
+
+/** The static imports of a module's code (`import`, and `export ... from`), resolved. */
+async function staticImportsOf(
+  context: {
+    resolve: (
+      source: string,
+      importer: string,
+    ) => Promise<{ id: string; external: unknown } | null>;
+  },
+  id: string,
+  module: {
+    staticImports: readonly { moduleRequest: { value: string } }[];
+    staticExports: readonly { entries: readonly { moduleRequest: { value: string } | null }[] }[];
+  },
+): Promise<string[]> {
+  const specifiers = new Set(module.staticImports.map((entry) => entry.moduleRequest.value));
+  for (const statement of module.staticExports) {
+    for (const entry of statement.entries) {
+      if (entry.moduleRequest !== null) specifiers.add(entry.moduleRequest.value);
+    }
   }
-  return [...found].toSorted();
+  const resolved = await Promise.all(
+    [...specifiers].map((specifier) => context.resolve(specifier, id)),
+  );
+  return resolved.flatMap((entry) => (entry === null || Boolean(entry.external) ? [] : [entry.id]));
 }
 
 /**
@@ -165,12 +220,15 @@ async function reachedNamespaces(
  * graph on every build; nothing is stored.
  */
 export function hoistPlugin(host: NamespaceHost): Plugin {
-  /** Modules whose transform is walking the graph now. */
-  const busy = new Set<string>();
+  let walker = createWalker();
   return {
     name: "typedintl:hoist-namespaces",
     enforce: "post",
     apply: "build",
+
+    buildStart() {
+      walker = createWalker();
+    },
 
     transform: {
       filter: { code: DYNAMIC_IMPORT_RE, id: { exclude: [NODE_MODULES_RE, /^\0/u] } },
@@ -182,7 +240,8 @@ export function hoistPlugin(host: NamespaceHost): Plugin {
           return quote === '"' || quote === "'";
         });
         if (requests.length === 0) return null;
-        busy.add(id);
+        const { busy, reached } = walker;
+        busy.set(id, staticImportsOf(this, id, result.module));
         try {
           const output = new MagicString(code);
           const handles = new Map<string, string>();
@@ -196,7 +255,7 @@ export function hoistPlugin(host: NamespaceHost): Plugin {
             const resolved = await this.resolve(specifier, id);
             if (resolved === null || resolved.external === true) continue;
             // oxlint-disable-next-line no-await-in-loop -- Each walk may share modules with the one before.
-            const files = await reachedNamespaces(this, resolved.id, busy);
+            const files = await reached(this, resolved.id);
             if (files.length === 0) continue;
             const names = files.map((file) => {
               let name = handles.get(file);
@@ -264,11 +323,13 @@ function entryPointsOf(
 /**
  * The chunk group of a catalog module: one chunk per locale for the namespaces used by the same
  * set of entry points (`typedintl-<locale>-<hash>`), so a page's words arrive in one request per
- * locale without configuration. `null` for any other module.
+ * locale without configuration. `null` for any other module. For one module graph (one output):
+ * the entry points of each namespace definition are read once, for all of its locales.
  */
 export function createWordsGrouping(
   index: Pick<NamespaceIndex, "catalogOf">,
 ): (id: string, getModuleInfo: (id: string) => ChunkModuleInfo | null) => string | null {
+  const pointsOf = new Map<string, readonly string[]>();
   return (id, getModuleInfo) => {
     if (id.startsWith("\0")) return null;
     const module = index.catalogOf(id);
@@ -276,7 +337,14 @@ export function createWordsGrouping(
     const defines = (getModuleInfo(id)?.dynamicImporters ?? []).filter((importer) =>
       importer.startsWith(DEFINE_PREFIX),
     );
-    const points = new Set(defines.flatMap((define) => entryPointsOf(define, getModuleInfo)));
+    const points = new Set(
+      defines.flatMap((define) => {
+        let found = pointsOf.get(define);
+        if (found === undefined)
+          pointsOf.set(define, (found = entryPointsOf(define, getModuleInfo)));
+        return found;
+      }),
+    );
     if (points.size === 0) return null;
     const hash = createHash("sha256")
       .update([...points].toSorted().join("\n"))
@@ -285,6 +353,14 @@ export function createWordsGrouping(
     return `typedintl-${module.locale}-${hash}`;
   };
 }
+
+/**
+ * The chunk of the modules the catalog modules import (`defineMessages`, `trustedCatalog`: the
+ * runtime), with `manualChunks`. Rollup moves a named module's unclaimed static imports into its
+ * chunk, so unnamed they would land in the first words chunk, and every page (the entry included)
+ * would load that chunk, and through it every locale's, to get the runtime.
+ */
+export const RUNTIME_CHUNK = "typedintl-runtime";
 
 type ManualChunks = (
   id: string,
@@ -299,7 +375,6 @@ type ManualChunks = (
  * (Rollup) is left alone, without words grouping: each words module is then its own chunk.
  */
 export function groupingPlugin(index: NamespaceIndex): Plugin {
-  const group = createWordsGrouping(index);
   /** A library build keeps its entries' exports exactly: no group may move modules around it. */
   let strict = false;
   return {
@@ -317,6 +392,8 @@ export function groupingPlugin(index: NamespaceIndex): Plugin {
 
     outputOptions(options) {
       if (strict) return null;
+      // One per output: its memo is of this build's module graph.
+      const group = createWordsGrouping(index);
       const theirs: unknown = Reflect.get(options, "manualChunks");
       const rolldown = this.meta.rolldownVersion !== undefined;
       if (theirs !== undefined || !rolldown) {
@@ -330,9 +407,16 @@ export function groupingPlugin(index: NamespaceIndex): Plugin {
         const user = theirs;
         const manualChunks: ManualChunks = (id, meta) => {
           const ours = group(id, meta.getModuleInfo);
-          if (typeof ours === "string" || typeof user !== "function") return ours;
-          const theirChunk: unknown = Reflect.apply(user, undefined, [id, meta]);
-          return typeof theirChunk === "string" ? theirChunk : undefined;
+          if (typeof ours === "string") return ours;
+          if (typeof user === "function") {
+            const theirChunk: unknown = Reflect.apply(user, undefined, [id, meta]);
+            if (typeof theirChunk === "string") return theirChunk;
+          }
+          // Named, what the words import cannot follow them into their chunks (see RUNTIME_CHUNK).
+          const importers = meta.getModuleInfo(id)?.importers ?? [];
+          return importers.some((importer) => index.catalogOf(importer) !== undefined)
+            ? RUNTIME_CHUNK
+            : undefined;
         };
         // Rollup's option (Vite 6 and 7), and an app's own on Rolldown, where it is deprecated.
         return { ...options, ["manualChunks" as string]: manualChunks };

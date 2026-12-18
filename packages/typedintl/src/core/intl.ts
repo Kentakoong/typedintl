@@ -407,12 +407,20 @@ const cached = <TValue>(
   return value;
 };
 
+/** What every translator of an instance shares. */
+interface TranslatorLookups {
+  readonly hasKey: (key: string) => boolean;
+  readonly keyOfNamespace: NamespaceKeyOf;
+}
+
 const createT = <TSyntaxId extends string>(
   engine: Engine,
   prefix: string,
-  hasKey: (key: string) => boolean,
-  keyOfNamespace: NamespaceKeyOf,
+  lookups: TranslatorLookups,
+  /** The root translator's `scope`: a namespace scopes from the root, whoever asks. */
+  rootScope?: (namespace: unknown, subtree?: string) => TranslationFn<unknown, TSyntaxId>,
 ): TranslationFn<unknown, TSyntaxId> => {
+  const { hasKey, keyOfNamespace } = lookups;
   // A scoped key is joined once and reused: a fresh `prefix + key` on every call would defeat V8's
   // `split` cache and re-walk every segment of a deep namespace. Scoped translators hold only
   // `engine` and a prefix, so one per namespace is reused too (servers scope on every request).
@@ -424,8 +432,21 @@ const createT = <TSyntaxId extends string>(
   const keyFor = prefix
     ? (arg: unknown): string => cached((joined ??= new Map<string, string>()), keyOf(arg), join)
     : keyOf;
+  const scope = (namespace: unknown, subtree?: string): TranslationFn<unknown, TSyntaxId> => {
+    // A name is relative to this translator's scope; a namespace is not: its words are at its id,
+    // so it scopes from the root (the same translator whichever translator asks).
+    if (rootScope !== undefined && typeof namespace !== "string") {
+      return rootScope(namespace, subtree);
+    }
+    const base = keyOfNamespace(namespace);
+    return cached(
+      (scopes ??= new Map<string, TranslationFn<unknown, TSyntaxId>>()),
+      subtree === undefined ? base : `${base}.${subtree}`,
+      makeScope,
+    );
+  };
   const makeScope = (name: string): TranslationFn<unknown, TSyntaxId> =>
-    createT<TSyntaxId>(engine, `${prefix}${name}.`, hasKey, keyOfNamespace);
+    createT<TSyntaxId>(engine, `${prefix}${name}.`, lookups, rootScope ?? scope);
   // `t.match` keys by base, then value: a key joined once is reused, so its walk is memoized per
   // catalog like any other key (a fresh string would be re-hashed by every lookup). Bounded in
   // total: past DEFAULT_CACHE_SIZE values it starts over, a base keeps MAX_MATCH_VALUES values,
@@ -468,14 +489,7 @@ const createT = <TSyntaxId extends string>(
           : translateMapObject(engine, keyFor(arg), paramsOrCb),
       match: (arg: unknown, value: string | number, params?: Record<string, unknown>) =>
         engine.formatMessage(matchKey(keyFor(arg), String(value)), params),
-      scope: (namespace: unknown, subtree?: string) =>
-        cached(
-          (scopes ??= new Map<string, TranslationFn<unknown, TSyntaxId>>()),
-          subtree === undefined
-            ? keyOfNamespace(namespace)
-            : `${keyOfNamespace(namespace)}.${subtree}`,
-          makeScope,
-        ),
+      scope,
       has: (key: string) => hasKey(keyFor(key)),
     },
   );
@@ -671,7 +685,7 @@ function createView<TLocale extends string>(
     return false;
   };
   const instance: IntlInstance<unknown, TLocale, string> = {
-    t: createT<string>(engine, "", has, deps.keyOfNamespace),
+    t: createT<string>(engine, "", { hasKey: has, keyOfNamespace: deps.keyOfNamespace }),
     getLocale,
     setLocale: deps.setLocale,
     preloadLocale: (locale) => deps.loadChain(locale),
