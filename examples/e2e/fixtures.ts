@@ -1,8 +1,8 @@
 // Fixtures and helpers shared by the examples' browser tests. They assert what a visitor sees, what
 // the console says and which scripts load, never file names: they hold for any catalog layout.
-import { readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { type Page, test as base, expect } from "@playwright/test";
+import { type Page, type TestInfo, test as base, expect } from "@playwright/test";
 
 export { expect };
 
@@ -40,11 +40,80 @@ const ALWAYS_ALLOWED = [
   ...(process.env["E2E_ALLOW_CONSOLE"] ? [new RegExp(process.env["E2E_ALLOW_CONSOLE"], "u")] : []),
 ];
 
-export const test = base.extend<{ consoleWatch: ConsoleWatch; scripts: ScriptLog }>({
+/**
+ * A dropped connection on the test machine, never the app's fault: the network changed under the
+ * browser, or a socket was reset. A refused connection or an empty answer is not here: those can be
+ * a server that crashed.
+ */
+const NETWORK_ERROR_RE = /net::ERR_NETWORK_CHANGED|net::ERR_CONNECTION_RESET|\bECONNRESET\b/u;
+const CONSOLE_ASSERTION = "console warnings and errors";
+
+/** What a failed attempt left for the next one: whether every error it had was a dropped connection. */
+interface AttemptRecord {
+  readonly networkOnly: boolean;
+  readonly errors: readonly string[];
+}
+
+const attemptFile = (info: TestInfo, retry: number): string =>
+  path.join(info.project.outputDir, ".attempts", `${info.testId}-${retry}.json`);
+
+function writeAttempt(info: TestInfo, record: AttemptRecord): void {
+  const file = attemptFile(info, info.retry);
+  mkdirSync(path.dirname(file), { recursive: true });
+  writeFileSync(file, JSON.stringify(record));
+}
+
+/** Unexpected console lines of the running test, kept for the retry gate. */
+interface ConsoleNote {
+  unexpected: readonly string[];
+}
+
+export const test = base.extend<{
+  retryGate: ConsoleNote;
+  consoleWatch: ConsoleWatch;
+  scripts: ScriptLog;
+}>({
+  // CI retries a test (playwright.config's `retries`) only when every error of the failed attempt
+  // was a dropped connection (NETWORK_ERROR_RE). Any other failure fails the retry at once with the
+  // first attempt's errors, so the test is reported failed, never flaky: no assertion is loosened.
+  retryGate: [
+    async ({}, use, info) => {
+      if (info.retry > 0) {
+        const file = attemptFile(info, info.retry - 1);
+        let record: AttemptRecord | undefined;
+        try {
+          record = JSON.parse(readFileSync(file, "utf8")) as AttemptRecord;
+        } catch {
+          record = undefined;
+        }
+        if (record?.networkOnly !== true) {
+          const errors = record?.errors ?? ["(no record of the failed attempt)"];
+          writeAttempt(info, { networkOnly: false, errors });
+          throw new Error(
+            `not retried: the first attempt failed with more than a dropped connection:\n${errors.join("\n")}`,
+          );
+        }
+      }
+      const note: ConsoleNote = { unexpected: [] };
+      await use(note);
+      if (info.status === info.expectedStatus) return;
+      const errors = info.errors.map((error) => error.message ?? error.value ?? "");
+      const networkOnly =
+        errors.length > 0 &&
+        errors.every((message) =>
+          message.includes(CONSOLE_ASSERTION)
+            ? note.unexpected.length > 0 &&
+              note.unexpected.every((line) => NETWORK_ERROR_RE.test(line))
+            : NETWORK_ERROR_RE.test(message),
+        );
+      writeAttempt(info, { networkOnly, errors });
+    },
+    { auto: true },
+  ],
   // Every test fails on a console warning or error it did not expect: a hydration mismatch, a
   // namespace read before it loaded, a failed words chunk.
   consoleWatch: [
-    async ({ page }, use) => {
+    async ({ page, retryGate }, use) => {
       const messages: string[] = [];
       const allowed = [...ALWAYS_ALLOWED];
       page.on("console", (message) => {
@@ -59,7 +128,8 @@ export const test = base.extend<{ consoleWatch: ConsoleWatch; scripts: ScriptLog
         },
       });
       const unexpected = messages.filter((text) => !allowed.some((pattern) => pattern.test(text)));
-      expect(unexpected, "console warnings and errors").toEqual([]);
+      retryGate.unexpected = unexpected;
+      expect(unexpected, CONSOLE_ASSERTION).toEqual([]);
     },
     { auto: true },
   ],

@@ -48,7 +48,8 @@ export function exampleConfig(servers: Readonly<Record<string, ServerSpec>>): Pl
     // The tests edit language files (HMR) and expect cold servers: one at a time.
     fullyParallel: false,
     workers: 1,
-    retries: process.env["CI"] === undefined ? 0 : 1,
+    // CI retries only a test whose failure was a dropped connection (the retry gate in fixtures.ts).
+    retries: process.env["CI"] === undefined ? 0 : 2,
     forbidOnly: process.env["CI"] !== undefined,
     reporter: process.env["CI"] === undefined ? "list" : [["list"], ["github"]],
     timeout: 60_000,
