@@ -17,12 +17,17 @@ import type {
 import { ERROR_BINDING } from "./error-binding.js";
 import { type ResolvedSource, resolveSource } from "./glob.js";
 import { createIntlWith } from "./intl.js";
+import { type NamespaceRuntimeOptions, namespaceSource } from "../namespace/runtime.js";
 import { createReady } from "./persist.js";
 import { simpleSyntax } from "./syntax.js";
 import type { CatalogLoader, CatalogObject, IntlInstance, SyntaxAdapter } from "./types.js";
 
+/** The catalog type of an app without `messages`: no string keys, namespaces typed by import. */
+// oxlint-disable-next-line typescript/no-generated-empty-object-type -- No keys on purpose: string scopes are not typed
+type NoCatalog = Record<never, never>;
+
 /** `intl.preloadLocale`; a split source's also takes the namespaces to load with the locale. */
-type PreloadLocale = (locale: string, namespaces?: readonly string[]) => Promise<void>;
+type PreloadLocale = (locale: string, namespaces?: readonly unknown[]) => Promise<void>;
 
 type ErasedIntl = IntlInstance<object, string, string>;
 
@@ -81,6 +86,7 @@ function checkErrorsNamespace(
   const configured = config?.errors?.namespace;
   const bound = errors?.namespace ?? "errors";
   if (
+    typeof bound === "string" &&
     typeof process !== "undefined" &&
     process.env.NODE_ENV !== "production" &&
     errors !== undefined &&
@@ -181,24 +187,38 @@ function resolveSetup(options: {
   readonly config?: I18nConfig | undefined;
   readonly locales?: readonly string[] | undefined;
   readonly defaultLocale?: string | undefined;
-  readonly messages: CatalogObject;
+  readonly messages?: CatalogObject | undefined;
   readonly load?: unknown;
+  readonly namespaces?: NamespaceRuntimeOptions | undefined;
 }): Setup {
   const { config } = options;
   const declared = config?.locales ?? options.locales;
   const defaultLocale = config?.defaultLocale ?? options.defaultLocale ?? declared?.[0] ?? "en";
-  const lazyDefault = isLazyMessages(options.messages);
+  if (options.messages === undefined && options.load === undefined) {
+    // Namespaces are catalog modules: each loads its words per locale through its import.
+    const locales = declared ?? [defaultLocale];
+    const source = namespaceSource(locales, defaultLocale, options.namespaces);
+    return {
+      locales,
+      defaultLocale,
+      catalogs: source.catalogs,
+      load: source.load,
+      create: source.create,
+    };
+  }
+  const messages = options.messages ?? lazyMessages<CatalogObject>();
+  const lazyDefault = isLazyMessages(messages);
   const source = resolveSource(options.load, {
     catalogs: config?.catalogs,
     locales: declared,
     lazy: config?.lazy ?? [],
-    bundled: lazyDefault ? undefined : { locale: defaultLocale, catalog: options.messages },
+    bundled: lazyDefault ? undefined : { locale: defaultLocale, catalog: messages },
   });
   warnUndeclared(source.locales, declared);
   const locales = declared ?? [...new Set([defaultLocale, ...source.locales])];
   const catalogs: Record<string, object | undefined> = {};
   for (const locale of locales) catalogs[locale] = source.catalogs[locale];
-  if (!lazyDefault) catalogs[defaultLocale] = options.messages;
+  if (!lazyDefault) catalogs[defaultLocale] = messages;
   return { locales, defaultLocale, catalogs, load: source.load, create: source.create };
 }
 
@@ -217,7 +237,7 @@ function createPinning({ intl, isLocale, loaded, defaultLocale, binding }: Pinni
   readonly forLocale: (locale: string) => ErasedIntl;
   readonly preload: (
     locale: string,
-    options?: { readonly namespaces?: readonly string[] | undefined },
+    options?: { readonly namespaces?: readonly unknown[] | undefined },
   ) => Promise<ErasedIntl>;
 } {
   const pinned = new Map<string, ErasedIntl>();
@@ -276,7 +296,7 @@ function createPinning({ intl, isLocale, loaded, defaultLocale, binding }: Pinni
  * ```
  */
 export function defineI18n<
-  const TCatalog extends CatalogObject,
+  const TCatalog extends CatalogObject = NoCatalog,
   const TConfig extends I18nConfig | undefined = undefined,
   const TLocales extends readonly string[] = never,
   const TDefault extends string = never,
@@ -309,7 +329,7 @@ export function defineI18n<
  * @internal
  */
 export function defineI18nWith<
-  const TCatalog extends CatalogObject,
+  const TCatalog extends CatalogObject = NoCatalog,
   const TConfig extends I18nConfig | undefined = undefined,
   const TLocales extends readonly string[] = never,
   const TDefault extends string = never,

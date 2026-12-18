@@ -1,5 +1,6 @@
 import { DEFAULT_CACHE_SIZE, isObj, isSafeKey, isSafeTree, mergeObj, own } from "@typedintl/shared";
 import { keyOf } from "./helpers.js";
+import { handleState } from "./namespace.js";
 import { simpleSyntax } from "./syntax.js";
 import { trustedCatalogs } from "./trust.js";
 import type {
@@ -40,6 +41,15 @@ const PIN_LOCALE = Symbol.for("typedintl.pinLocale");
  * instance itself for an empty zone). Used by `<IntlProvider timeZone>`.
  */
 const WITH_TIME_ZONE = Symbol.for("typedintl.withTimeZone");
+
+/**
+ * Same well-known symbol in every bundle copy: `view[NAMESPACE_KEY](namespace)` is the string a
+ * namespace value (or a dotted name) is stored under, for `useTranslations(namespace)`.
+ */
+const NAMESPACE_KEY = Symbol.for("typedintl.namespaceKey");
+
+/** The key a namespace argument (a value from `defineMessages`, or a dotted name) reads under. */
+type NamespaceKeyOf = (namespace: unknown) => string;
 const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/u;
 /**
  * Params `has()` passes to `resolveKey` when the key itself is not a message, so the virtual keys
@@ -393,6 +403,7 @@ const createT = <TSyntaxId extends string>(
   engine: Engine,
   prefix: string,
   hasKey: (key: string) => boolean,
+  keyOfNamespace: NamespaceKeyOf,
 ): TranslationFn<unknown, TSyntaxId> => {
   // A scoped key is joined once and reused: a fresh `prefix + key` on every call would defeat V8's
   // `split` cache and re-walk every segment of a deep namespace. Scoped translators hold only
@@ -406,7 +417,7 @@ const createT = <TSyntaxId extends string>(
     ? (arg: unknown): string => cached((joined ??= new Map<string, string>()), keyOf(arg), join)
     : keyOf;
   const makeScope = (name: string): TranslationFn<unknown, TSyntaxId> =>
-    createT<TSyntaxId>(engine, `${prefix}${name}.`, hasKey);
+    createT<TSyntaxId>(engine, `${prefix}${name}.`, hasKey, keyOfNamespace);
   // `t.match` keys by base, then value: a key joined once is reused, so its walk is memoized per
   // catalog like any other key (a fresh string would be re-hashed by every lookup). Bounded in
   // total: past DEFAULT_CACHE_SIZE values it starts over, a base keeps MAX_MATCH_VALUES values,
@@ -449,10 +460,12 @@ const createT = <TSyntaxId extends string>(
           : translateMapObject(engine, keyFor(arg), paramsOrCb),
       match: (arg: unknown, value: string | number, params?: Record<string, unknown>) =>
         engine.formatMessage(matchKey(keyFor(arg), String(value)), params),
-      scope: (namespace: string) =>
+      scope: (namespace: unknown, subtree?: string) =>
         cached(
           (scopes ??= new Map<string, TranslationFn<unknown, TSyntaxId>>()),
-          namespace,
+          subtree === undefined
+            ? keyOfNamespace(namespace)
+            : `${keyOfNamespace(namespace)}.${subtree}`,
           makeScope,
         ),
       has: (key: string) => hasKey(keyFor(key)),
@@ -522,6 +535,11 @@ export interface IntlInternals {
         baseReady: (locale: string) => boolean,
       ) => void)
     | undefined;
+  /**
+   * Receives `forget(locale, namespace)`: the next load of the namespace in that locale runs again
+   * (a hot-updated catalog module) and merges over what was loaded.
+   */
+  readonly forgetter?: ((forget: (locale: string, namespace: string) => void) => void) | undefined;
 }
 
 const createLoader = ({ load, catalogs, chainFor, notify, internals }: LoaderDeps): Loader => {
@@ -536,6 +554,9 @@ const createLoader = ({ load, catalogs, chainFor, notify, internals }: LoaderDep
     (locale, path) => getVal(catalogs.get(locale), path),
     (locale) => done.has(locale),
   );
+  internals?.forgetter?.((locale, namespace) => {
+    done.delete(`${locale}\0${namespace}`);
+  });
   const loadOne = (
     loader: CatalogLoader,
     locale: string,
@@ -612,6 +633,7 @@ interface ViewDeps<TLocale extends string> {
   /** The view pinned to `locale` (`undefined`: following the active locale) in `timeZone`. */
   readonly viewOf: (locale: TLocale | undefined, timeZone: string | undefined) => View<TLocale>;
   readonly isKnown: (locale: string) => locale is TLocale;
+  readonly keyOfNamespace: NamespaceKeyOf;
 }
 
 /** One instance view over the shared state: pinned to a locale, or following the active one. */
@@ -641,11 +663,19 @@ function createView<TLocale extends string>(
     return false;
   };
   const instance: IntlInstance<unknown, TLocale, string> = {
-    t: createT<string>(engine, "", has),
+    t: createT<string>(engine, "", has, deps.keyOfNamespace),
     getLocale,
     setLocale: deps.setLocale,
     preloadLocale: (locale) => deps.loadChain(locale),
-    loadNamespace: (namespace, locale = getLocale()) => deps.loadChain(locale, namespace),
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Both overloads: a name resolves to nothing, a namespace value to its translator
+    loadNamespace: ((namespace: unknown, locale: TLocale = getLocale()) => {
+      const key = deps.keyOfNamespace(namespace);
+      const loading = deps.loadChain(locale, key);
+      if (typeof namespace === "string") return loading;
+      const { t } = pin(locale) ?? instance;
+      // An erased view scopes by key (its id).
+      return loading.then((): unknown => Reflect.apply(t.scope, t, [key]));
+    }) as View<TLocale>["loadNamespace"],
     has,
     getSnapshot: deps.getSnapshot,
     subscribe: deps.subscribe,
@@ -656,6 +686,7 @@ function createView<TLocale extends string>(
     [REPORT_MISSING]: { value: engine.reportMissing },
     [PIN_LOCALE]: { value: pin },
     [WITH_TIME_ZONE]: { value: withTimeZone },
+    [NAMESPACE_KEY]: { value: deps.keyOfNamespace },
   });
 }
 
@@ -776,7 +807,25 @@ export function createIntlWith<
     return loadChain(locale).then(activate);
   };
 
+  // A namespace imported without the bundler plugin carries its default-locale words: they join the
+  // default locale's catalog the first time it is read (no load, no notification: nothing rendered
+  // read it before).
+  const keyOfNamespace: NamespaceKeyOf = (namespace) => {
+    if (typeof namespace === "string") return namespace;
+    const state = handleState(namespace);
+    if (state === undefined) {
+      throw new TypeError("[typedintl] Expected a namespace (an import of a catalog module) or a name");
+    }
+    const { id, words } = state;
+    const base = catalogs.get(defaultLocale);
+    if (words !== undefined && !isObj(base?.[id])) {
+      catalogs.set(defaultLocale, mergeAtPath(base, [id], 0, words));
+    }
+    return id;
+  };
+
   const viewOf = createViewCache<TLocale>({
+    keyOfNamespace,
     engine: { catalogs, syntax, chainFor, onMissing, missing },
     getActive: () => activeLocale,
     setLocale,

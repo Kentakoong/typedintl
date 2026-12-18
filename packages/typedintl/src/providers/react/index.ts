@@ -37,6 +37,7 @@ import type {
   LeafPaths,
   LookupPath,
   MessageDescriptor,
+  Namespace,
   ParamsArgs,
   RegisteredCatalog,
   RegisteredLocale,
@@ -208,6 +209,15 @@ const ENSURE_NAMESPACE = Symbol.for("typedintl.ensure");
  * locale switch loads those first.
  */
 const RETAIN_NAMESPACE = Symbol.for("typedintl.retain");
+/** Same well-known symbol as `core/intl.ts`: the key a namespace value reads under. */
+const NAMESPACE_KEY = Symbol.for("typedintl.namespaceKey");
+
+/** The key a namespace value reads under on `intl` (its id); `""` for no namespace. */
+function namespaceKeyOf(intl: object, namespace: unknown): string {
+  if (namespace === undefined || namespace === null) return "";
+  const keyOf: unknown = Reflect.get(intl, NAMESPACE_KEY);
+  return isFn(keyOf) ? String(Reflect.apply(keyOf, intl, [namespace])) : "";
+}
 
 const toDate = (value: Date | number | undefined): Date =>
   value instanceof Date ? value : new Date(value ?? Date.now());
@@ -304,6 +314,28 @@ export function IntlProvider<
  * return <h1>{tEn("greeting", { name: "Ada" })} {tAuth("title")}</h1>;
  * ```
  */
+export function useTranslations<TWords, TSyntaxId extends string = RegisteredSyntax>(
+  namespace: Namespace<TWords>,
+): ReactTranslationFn<TWords, TSyntaxId>;
+/**
+ * Read the translation function over a namespace's words below `subtree`.
+ *
+ * @param namespace - The namespace.
+ * @param subtree - A dotted path inside it, e.g. `"payment.card"`.
+ * @returns A `t` function typed against that part of the namespace.
+ * @example
+ * ```tsx
+ * const t = useTranslations(checkout, "payment.card");
+ * ```
+ */
+export function useTranslations<
+  TWords,
+  const TSubtree extends ScopePaths<TWords>,
+  TSyntaxId extends string = RegisteredSyntax,
+>(
+  namespace: Namespace<TWords>,
+  subtree: TSubtree,
+): ReactTranslationFn<LookupPath<TWords, TSubtree>, TSyntaxId>;
 export function useTranslations<
   TCatalog = RegisteredCatalog,
   TSyntaxId extends string = RegisteredSyntax,
@@ -359,8 +391,8 @@ export function useTranslations<
   promise: Promise<unknown>,
 ): ReactTranslationFn<LookupPath<TCatalog, TScope>, TSyntaxId>;
 export function useTranslations(
-  namespaceOrPromise?: string | Promise<unknown>,
-  pending?: Promise<unknown>,
+  namespaceOrPromise?: unknown,
+  pendingOrSubtree?: Promise<unknown> | string,
 ): ErasedReactTranslationFn {
   const { intl, namespaceSet } = useIntlContext();
   // Bumps on every change visible to t(): locale switch or namespace loaded.
@@ -368,8 +400,10 @@ export function useTranslations(
   const scope: unknown = isThenable(namespaceOrPromise)
     ? use(namespaceOrPromise)
     : namespaceOrPromise;
-  // `""`: no namespace.
-  const namespace = typeof scope === "string" ? scope : "";
+  const pending = typeof pendingOrSubtree === "string" ? undefined : pendingOrSubtree;
+  // `""`: no namespace. A namespace value reads under its key (its id).
+  const namespace = typeof scope === "string" ? scope : namespaceKeyOf(intl, scope);
+  const subtree = typeof pendingOrSubtree === "string" ? pendingOrSubtree : "";
   const retain: unknown = Reflect.get(intl, RETAIN_NAMESPACE);
   useEffect(() => {
     const release: unknown = isFn(retain) ? retain(namespace) : undefined;
@@ -388,9 +422,10 @@ export function useTranslations(
   // `snapshot` is a deliberate extra dependency: `intl.t` itself is stable, but its output
   // changes on locale switch / namespace load, so a new identity is what lets memoized
   // children (and effects depending on `t`) update. Otherwise the identity stays stable.
+  const path = subtree ? `${namespace}.${subtree}` : namespace;
   return useMemo(
-    () => sharedReactT(namespace ? intl.t.scope(namespace) : intl.t, snapshot),
-    [intl, namespace, snapshot],
+    () => sharedReactT(path ? intl.t.scope(path) : intl.t, snapshot),
+    [intl, path, snapshot],
   );
 }
 
@@ -531,6 +566,11 @@ export interface ReactIntl<TCatalog, TLocale extends string, TSyntaxId extends s
   ) => ReactNode;
   /** {@link useTranslations} typed against the bound catalog. */
   readonly useTranslations: {
+    <TWords>(namespace: Namespace<TWords>): ReactTranslationFn<TWords, TSyntaxId>;
+    <TWords, const TSubtree extends ScopePaths<TWords>>(
+      namespace: Namespace<TWords>,
+      subtree: TSubtree,
+    ): ReactTranslationFn<LookupPath<TWords, TSubtree>, TSyntaxId>;
     (): ReactTranslationFn<TCatalog, TSyntaxId>;
     <TScope extends ScopePaths<TCatalog>>(
       namespace: TScope,
@@ -644,8 +684,20 @@ export function createReactI18n<
   i18n: I18n<TCatalog, TLocale, TDefault, TSyntaxId, TRegistry>,
 ): ReactI18n<TCatalog, TLocale, TDefault, TSyntaxId, TRegistry> {
   const binding = errorBindingOf(i18n);
+  const messages = binding?.namespace;
   const errorHooks =
-    binding === undefined ? {} : { useErrorClient: () => useBoundErrorClient(binding) };
+    binding === undefined
+      ? {}
+      : {
+          useErrorClient:
+            messages === undefined || typeof messages === "string"
+              ? () => useBoundErrorClient(binding)
+              : // A namespace value: wait until its messages loaded (and record them for the page).
+                () => {
+                  useTranslations(messages);
+                  return useBoundErrorClient(binding);
+                },
+        };
   return retypeAtBoundary({ ...i18n, ...createReactIntl(i18n.intl), ...errorHooks });
 }
 
@@ -665,7 +717,7 @@ export function createReactI18n<
  * ```
  */
 export function defineI18n<
-  const TCatalog extends CatalogObject,
+  const TCatalog extends CatalogObject = Record<never, never>,
   const TConfig extends I18nConfig | undefined = undefined,
   const TLocales extends readonly string[] = never,
   const TDefault extends string = never,

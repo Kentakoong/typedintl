@@ -84,7 +84,7 @@ export interface ICUDefineI18n {
    * ```
    */
   <
-    const TCatalog extends CatalogObject,
+    const TCatalog extends CatalogObject = Record<never, never>,
     const TConfig extends I18nConfig | undefined = undefined,
     const TLocales extends readonly string[] = never,
     const TDefault extends string = never,

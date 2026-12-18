@@ -1,5 +1,8 @@
 import { isFn, isObj, own } from "@typedintl/shared";
 
+/** Same well-known symbol as `runtime.ts`. */
+const EXPECT = Symbol.for("typedintl.expect");
+
 /** Longest namespace name a page or request may send. */
 export const MAX_PATH = 512;
 /** Most namespaces one set records per locale, and one hydration loads. */
@@ -12,10 +15,11 @@ export const isName = (value: unknown): value is string =>
 /** What the namespace helpers need from a `defineI18n()` result. */
 export interface NamespacePreloader {
   readonly intl: object;
+  // `never[]`: any app's `preload` takes it (its names are typed by its catalog or namespaces).
   preload(
     this: void,
     locale: string,
-    options?: { readonly namespaces?: readonly string[] | undefined },
+    options?: { readonly namespaces?: readonly never[] | undefined },
   ): Promise<unknown>;
   isLocale(this: void, value: unknown): boolean;
 }
@@ -65,7 +69,12 @@ function preloadAll(
       if (!i18n.isLocale(locale) || !Array.isArray(paths)) continue;
       const namespaces = [...new Set(paths.slice(0, budget.left))].filter((path) => isName(path));
       budget.left -= namespaces.length;
-      const load = i18n.preload(locale, { namespaces });
+      // The namespace runtime loads the defined ones now and each other one once its module runs.
+      const expect: unknown = Reflect.get(i18n.intl, EXPECT);
+      const load: Promise<unknown> = isFn(expect)
+        ? Promise.resolve(Reflect.apply(expect, i18n.intl, [locale, namespaces]))
+        : // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- A whole catalog's lazy namespace names, as its `preload` takes them
+          i18n.preload(locale, { namespaces: namespaces as never[] });
       loads.push(
         onLoadError === undefined
           ? load

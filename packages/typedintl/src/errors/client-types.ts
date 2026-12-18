@@ -10,6 +10,7 @@ import type {
   SurfaceOf,
 } from "./registry/types.js";
 import type { ErrorWireAdapter, FieldPath } from "./types.js";
+import type { Namespace } from "../core/types.js";
 
 /** Metadata every decoded problem carries. */
 export interface ProblemMeta {
@@ -261,8 +262,11 @@ export interface ErrorClientIntl {
 export interface CreateErrorClientOptions<TRegistry extends ErrorRegistry> {
   /** Wire adapters. @default [rfc9457Adapter, structuredCodeAdapter] */
   readonly adapters?: readonly ErrorWireAdapter[] | undefined;
-  /** Catalog namespace of error messages. @default "errors" */
-  readonly namespace?: string | undefined;
+  /**
+   * Catalog namespace of error messages: a name, or a namespace value (the import of its
+   * default-locale catalog module). @default "errors"
+   */
+  readonly namespace?: string | Namespace | undefined;
   /** Time zone for `datetime` params. @default the viewer's */
   readonly timeZone?: string | undefined;
   /**
@@ -368,7 +372,7 @@ export type ClientProblemError<TRegistry extends ErrorRegistry> = ProblemError<P
  */
 export interface ErrorBinding<
   TRegistry extends ErrorRegistry = ErrorRegistry,
-  TNamespace extends string = string,
+  TNamespace extends string | Namespace = string,
 > {
   /** The registry. */
   readonly registry: TRegistry;

@@ -13,9 +13,11 @@ import type {
   MaxDepth,
   MissingBehavior,
   MissingTranslationEvent,
+  Namespace,
   ScopePaths,
   SyntaxAdapter,
 } from "./types.js";
+import type { NamespaceRuntimeOptions } from "../namespace/runtime.js";
 
 /** Built-in message syntaxes a config can name. */
 export type SyntaxName = "icu" | "simple" | "i18next";
@@ -39,12 +41,12 @@ export interface I18nConfig {
   /**
    * Where catalogs live: a pattern such as `"src/i18n/locales/{locale}/{namespace}.ts"` (or
    * namespace first, `"locales/{namespace}/{locale}.ts"`, where the folder path is the namespace),
-   * a list of patterns with mounts, globs, or a per-locale glob map. `glob()` and
+   * a list of `{ pattern }` entries, globs, or a per-locale glob map. `glob()` and
    * `catalogFromGlob()` read the pattern forms to split module paths into locale and namespace.
    */
   readonly catalogs?:
     | string
-    | readonly CatalogMount[]
+    | readonly CatalogPatternEntry[]
     | readonly string[]
     | Readonly<Record<string, string | readonly string[]>>
     | undefined;
@@ -89,25 +91,12 @@ type SyntaxIdOf<TSyntax> =
   TSyntax extends SyntaxAdapter<infer TId> ? TId : TSyntax extends SyntaxName ? TSyntax : "simple";
 
 /**
- * A catalog pattern whose namespaces go under `mount`: e.g. a shared package's
- * `{ pattern: "../../packages/ui/locales/{namespace}/{locale}.ts", mount: "components.ui" }`.
+ * One entry of a `catalogs` list: a pattern, as the string form, for apps whose catalogs follow
+ * several layouts (such as a default locale in `.ts` and the others in `.json`).
  */
-export interface CatalogMount {
+export interface CatalogPatternEntry {
   /** `{locale}/{namespace}` or `{namespace}/{locale}` pattern (see `CatalogPattern`). */
   readonly pattern: string;
-  /** Dotted prefix for every namespace the pattern matches. @default "" */
-  readonly mount?: string | undefined;
-  /**
-   * Only these namespaces of the pattern's files (dotted, with the `mount` prefix), for a shared
-   * package's catalogs of which the app reads a few: the CLI checks and types, and the Vite
-   * plugin's `virtual:typedintl/catalogs` loads, only the files holding their keys (their own,
-   * their parents' and their children's). A listed namespace no file holds is an error, and so is
-   * an empty list (leave it out for every namespace). The runtime `glob()` does not read it: a
-   * glob loads every module the bundler's glob matched.
-   *
-   * @default every namespace
-   */
-  readonly namespaces?: readonly [string, ...string[]] | undefined;
 }
 
 /** Bundler glob result wrapped by `glob()`; `defineI18n` splits it into locales and namespaces. */
@@ -117,7 +106,7 @@ export interface GlobSource {
   /** `import.meta.glob(...)` result: module path → module (eager) or `() => Promise<module>`. */
   readonly modules: Readonly<Record<string, unknown>>;
   /** Pattern(s) overriding `config.catalogs`. */
-  readonly pattern?: string | readonly (string | CatalogMount)[] | undefined;
+  readonly pattern?: string | readonly (string | CatalogPatternEntry)[] | undefined;
   /** Lazy namespaces overriding `config.lazy`. */
   readonly lazy?: readonly string[] | undefined;
   /** Splits `modules` into locales and namespaces (set by `glob()`). */
@@ -155,8 +144,8 @@ export type LoadKeys<TLoad> = [TLoad] extends [GlobSource]
 export interface ErrorBindingLike {
   /** The registry. */
   readonly registry: ErrorRegistry;
-  /** Catalog namespace of the error messages. */
-  readonly namespace?: string | undefined;
+  /** Catalog namespace of the error messages: a name, or a namespace value. */
+  readonly namespace?: string | Namespace | undefined;
   /**
    * Create the error client for an intl instance.
    *
@@ -212,8 +201,14 @@ export interface DefineI18nOptions<
    * error clients bound to the instance.
    */
   readonly errors?: TErrors;
-  /** The default-locale catalog. Its type types every `t()` call. */
-  readonly messages: TCatalog;
+  /**
+   * The default-locale catalog, for an app that does not split it: its type types every `t()`
+   * call. Leave it out (with `load`) for an app whose namespaces are its catalog modules: each
+   * `useTranslations(namespace)` is typed by the import it is given, and its words load per locale.
+   */
+  readonly messages?: TCatalog;
+  /** Options of the namespace runtime (an app without `messages`). */
+  readonly namespaces?: NamespaceRuntimeOptions | undefined;
   /** Non-default locales (and lazy namespaces). See {@link CatalogSource}. */
   readonly load?: TLoad;
   /** Locale tried before `defaultLocale` when a message is missing. */
@@ -298,7 +293,7 @@ export type SyntaxRequirement<TConfig, TSyntax> = TConfig extends {
 
 /** Registry of an `errors` binding (`never` without one). */
 export type RegistryOfBinding<TErrors> =
-  TErrors extends ErrorBinding<infer TRegistry> ? TRegistry : never;
+  TErrors extends ErrorBinding<infer TRegistry, string | Namespace> ? TRegistry : never;
 
 /**
  * Catalog namespace of an `errors` binding: its literal `namespace`, else `"errors"` (the runtime
@@ -306,12 +301,18 @@ export type RegistryOfBinding<TErrors> =
  * `ErrorBinding<ErrorRegistry>` (its `create` returns a registry-specific client).
  */
 export type NamespaceOf<TErrors> = TErrors extends {
-  readonly namespace?: infer TNamespace extends string | undefined;
+  readonly namespace?: infer TNamespace extends Namespace | undefined;
 }
-  ? string extends Exclude<TNamespace, undefined>
+  ? [Exclude<TNamespace, undefined>] extends [never]
     ? "errors"
     : Exclude<TNamespace, undefined>
-  : "errors";
+  : TErrors extends {
+        readonly namespace?: infer TNamespace extends string | undefined;
+      }
+    ? string extends Exclude<TNamespace, undefined>
+      ? "errors"
+      : Exclude<TNamespace, undefined>
+    : "errors";
 
 /** `config.errors.namespace` when it is a literal, else `never`. */
 type ConfigNamespace<TConfig> = TConfig extends {
@@ -330,7 +331,9 @@ type ConfigNamespace<TConfig> = TConfig extends {
  */
 export type ErrorsNamespaceRequirement<TConfig, TErrors> = [TErrors] extends [never]
   ? unknown
-  : [ConfigNamespace<TConfig>] extends [never]
+  : NamespaceOf<TErrors> extends Namespace
+    ? unknown
+    : [ConfigNamespace<TConfig>] extends [never]
     ? unknown
     : ConfigNamespace<TConfig> extends NamespaceOf<TErrors>
       ? unknown
@@ -349,13 +352,13 @@ export type ErrorsRequirement<TCatalog, TErrors, TSyntaxId extends string> = [TE
   never,
 ]
   ? unknown
-  : [LookupPath<TCatalog, NamespaceOf<TErrors>>] extends [never]
-    ? { readonly [TKey in `[typedintl] messages has no "${NamespaceOf<TErrors>}" section`]: true }
-    : CheckErrorCatalog<
-        RegistryOfBinding<TErrors>,
-        LookupPath<TCatalog, NamespaceOf<TErrors>>,
-        TSyntaxId
-      >;
+  : NamespaceOf<TErrors> extends Namespace<infer TWords>
+    ? CheckErrorCatalog<RegistryOfBinding<TErrors>, TWords, TSyntaxId>
+    : NamespaceOf<TErrors> extends infer TName extends string
+      ? [LookupPath<TCatalog, TName>] extends [never]
+        ? { readonly [TKey in `[typedintl] messages has no "${TName}" section`]: true }
+        : CheckErrorCatalog<RegistryOfBinding<TErrors>, LookupPath<TCatalog, TName>, TSyntaxId>
+      : unknown;
 
 /** `{ errors: ErrorClient<TRegistry> }`, or `unknown` without a registry. */
 export type ErrorsPart<TRegistry> = [TRegistry] extends [never]
@@ -382,10 +385,10 @@ export type I18n<
 /** Options for `i18n.preload`. */
 export interface PreloadOptions<TCatalog> {
   /**
-   * Split namespaces (`@typedintl/core/split`) to load with the locale, e.g. the ones a route
-   * renders. Other sources load lazy namespaces with `intl.loadNamespace(namespace, locale)`.
+   * Namespaces (imports of their default-locale catalog modules) to load with the locale. Names
+   * load lazy namespaces of a whole catalog, as `intl.loadNamespace(namespace, locale)` does.
    */
-  readonly namespaces?: readonly ScopePaths<TCatalog>[] | undefined;
+  readonly namespaces?: readonly (ScopePaths<TCatalog> | Namespace)[] | undefined;
 }
 
 /** The members of {@link I18n} that do not depend on an `errors` binding. */

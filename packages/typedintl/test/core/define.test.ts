@@ -176,24 +176,19 @@ describe("glob(): namespace-first layouts", () => {
     expect(ids(entries)).toEqual(["en:checkout"]);
   });
 
-  it("puts mounted patterns under their mount, the most specific pattern first", () => {
+  it("matches the most specific of several patterns first", () => {
     const entries = parseGlob(
       {
         "./locales/pages/auth/en.ts": {},
         "../../../packages/i18n/locales/components/ui/button/en.ts": {},
-        "../../../packages/i18n/locales/components/ui/en.ts": {},
       },
       [
         { pattern: "locales/{namespace}/{locale}.ts" },
-        {
-          pattern: "../../packages/i18n/locales/components/ui/{namespace}/{locale}.ts",
-          mount: "shared.ui",
-        },
-        { pattern: "../../packages/i18n/locales/components/ui/{locale}.ts", mount: "shared.ui" },
+        { pattern: "../../packages/i18n/locales/components/ui/{namespace}/{locale}.ts" },
       ],
       ["en"],
     );
-    expect(ids(entries)).toEqual(["en:pages.auth", "en:shared.ui.button", "en:shared.ui"]);
+    expect(ids(entries)).toEqual(["en:pages.auth", "en:button"]);
   });
 
   it("matches a pattern that starts with {namespace} from the path start", () => {
@@ -253,26 +248,6 @@ describe("glob(): namespace-first layouts", () => {
     expect(i18n.intl.t("pages.reports.title")).toBe("Reports");
     await i18n.intl.loadNamespace("pages.reports");
     expect(i18n.intl.t("pages.reports.title")).toBe("รายงาน");
-  });
-
-  it("reads mounts from config catalogs", async () => {
-    const i18n = defineI18n({
-      config: {
-        locales: ["en", "th"],
-        catalogs: [
-          { pattern: "locales/{namespace}/{locale}.ts" },
-          { pattern: "../ui/locales/{namespace}/{locale}.ts", mount: "components.ui" },
-        ],
-      },
-      messages: { pages: { a: { t: "A" } }, components: { ui: { button: { ok: "OK" } } } },
-      load: glob({
-        "./locales/pages/a/th.ts": { default: { t: "ก" } },
-        "../ui/locales/button/th.ts": { default: { ok: "ตกลง" } },
-      }),
-    });
-    await i18n.intl.setLocale("th");
-    expect(i18n.intl.t("pages.a.t")).toBe("ก");
-    expect(i18n.intl.t("components.ui.button.ok")).toBe("ตกลง");
   });
 });
 

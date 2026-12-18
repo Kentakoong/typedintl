@@ -1,5 +1,5 @@
 import type { DehydratedNamespaces } from "../hydrate.js";
-import type { NamespaceChunks, NamespacePreloadLink } from "../preload.js";
+import type { NamespaceChunks, NamespacePreloadLink, NamespacePreloadOptions } from "../preload.js";
 
 /**
  * The built chunks of the app's namespace modules. This module holds none: the `typedintl()` Vite
@@ -18,19 +18,22 @@ export const namespaceChunks: NamespaceChunks = { base: "/", files: [], locales:
  * It needs the `typedintl()` Vite plugin (`@typedintl/cli/vite`), which gives the server build the
  * chunks of the client build. This module is what everything else gets (the browser bundle,
  * development, a build without the plugin): it returns `[]`, and costs a browser bundle nothing
- * more. `namespacePreloadLinks(chunks, namespaces)` from `@typedintl/core/split` is the same with
- * a chunk map of your own.
+ * more. `namespacePreloadLinks(chunks, namespaces)` from `@typedintl/core/namespace` is the same
+ * with a chunk map of your own.
  *
  * @param _namespaces - The request's `createNamespaceSet(i18n)`, or its `dehydrate()` output.
+ * @param _options - Code chunks the page preloads (a route's), whose namespaces to hint as well.
  * @returns One link per chunk, without duplicates.
  * @example
  * ```ts
- * // TanStack Start: src/routes/__root.tsx (`head` runs after the route loaders)
- * head: ({ match }) => ({ links: namespacePreloadLinks(match.context.namespaces) }),
+ * // TanStack Start: `<NamespacePreloadLinks />` of `@typedintl/core/providers/tanstack-start`
+ * // renders these after the page, where React hoists them into the streamed <head>.
+ * namespacePreloadLinks(set, { code: routeChunks, locale });
  * ```
  */
 export function namespacePreloadLinks(
   _namespaces: DehydratedNamespaces | { dehydrate(this: void): DehydratedNamespaces },
+  _options?: NamespacePreloadOptions,
 ): NamespacePreloadLink[] {
   return [];
 }

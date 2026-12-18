@@ -1,15 +1,14 @@
 import { isFn, isObj, isSafeKey, mergeObj, own } from "@typedintl/shared";
-import type { CatalogMount, GlobSource } from "./define-types.js";
+import type { CatalogPatternEntry, GlobSource } from "./define-types.js";
 import { trustedCatalogs } from "./trust.js";
 import type { CatalogLoader, CreateIntlOptions, IntlInstance, SyntaxAdapter } from "./types.js";
 
 /**
  * A catalog path pattern: `{locale}/{namespace}` (locale first, one namespace segment) or
  * `{namespace}/{locale}` (namespace first: the namespace is the folder path, `pages/auth/en.ts` →
- * `pages.auth`). The object form puts every namespace it matches under `mount`, e.g. a shared
- * package's catalogs under `components.ui`.
+ * `pages.auth`). The object form `{ pattern }` is the same pattern, as a `catalogs` list entry.
  */
-export type CatalogPattern = string | CatalogMount;
+export type CatalogPattern = string | CatalogPatternEntry;
 
 /** Options for {@link glob}. */
 export interface GlobOptions {
@@ -34,8 +33,6 @@ export interface GlobOptions {
  * export named like the namespace, else its default export, else the module itself.
  * Default-locale modules that `messages` already holds are skipped; leave them out of the glob
  * too (`"!./locales/en/**"`) so the bundler does not report ineffective dynamic imports.
- * A `catalogs` entry's `namespaces` is not read here: every module the glob matched loads (narrow
- * the glob itself, or use the Vite plugin's `virtual:typedintl/catalogs`, which applies it).
  *
  * @param modules - `import.meta.glob(...)` result (lazy or `{ eager: true }`).
  * @param options - Pattern and lazy namespaces overriding the config.
@@ -90,10 +87,10 @@ const toSource = (text: string, namespace: string): string =>
   );
 
 /**
- * A pattern compiled for matching module paths, with its mount prefix (`""` for none) and whether
- * its namespace comes first (a folder path, where `index` is a namespace like any other).
+ * A pattern compiled for matching module paths, and whether its namespace comes first (a folder
+ * path, where `index` is a namespace like any other).
  */
-type CompiledPattern = readonly [regex: RegExp, mount: string, namespaceFirst: boolean];
+type CompiledPattern = readonly [regex: RegExp, namespaceFirst: boolean];
 
 /**
  * Regex for a module path (leading `./` and `../` removed). A module path is relative to the
@@ -103,7 +100,7 @@ type CompiledPattern = readonly [regex: RegExp, mount: string, namespaceFirst: b
  * and the last folder before it is required.
  */
 function compilePattern(entry: CatalogPattern): CompiledPattern | undefined {
-  const { pattern, mount = "" } = typeof entry === "string" ? { pattern: entry } : entry;
+  const pattern = typeof entry === "string" ? entry : entry.pattern;
   const localeAt = pattern.indexOf("{locale}");
   if (localeAt === -1) return undefined;
   const namespaceAt = pattern.indexOf("{namespace}");
@@ -122,7 +119,6 @@ function compilePattern(entry: CatalogPattern): CompiledPattern | undefined {
   );
   return [
     new RegExp(`(?:^|/)(?<folders>${optional}${required})${tail}$`, "u"),
-    mount,
     namespaceFirst,
   ];
 }
@@ -133,9 +129,6 @@ export interface GlobEntry {
   readonly namespace: string;
   readonly value: unknown;
 }
-
-const mounted = (mount: string, name: string): string =>
-  mount && name ? `${mount}.${name}` : mount || name;
 
 /** A matched module path: its locale and namespace, and whether it is an `index` barrel. */
 interface PathMatch {
@@ -158,14 +151,14 @@ function matchPath(
   const relative = path.replace(LEADING_RELATIVE, "");
   let best: PathMatch | undefined;
   let shown = -1;
-  for (const [regex, mount, namespaceFirst] of patterns) {
+  for (const [regex, namespaceFirst] of patterns) {
     const groups = regex.exec(relative)?.groups;
     if (groups === undefined) continue;
     const { locale, folders = "", namespace = "" } = groups;
     if (folders.length > shown && isKnown(locale)) {
       best = {
         locale,
-        namespace: mounted(mount, namespace.replaceAll("/", ".")),
+        namespace: namespace.replaceAll("/", "."),
         barrel: !namespaceFirst && namespace === "index",
       };
       shown = folders.length;
@@ -302,7 +295,7 @@ const isGlobSource = (source: unknown): source is GlobSource =>
 
 /** How `defineI18n` resolves its `load` source. */
 export interface SourceSetup {
-  /** Config `catalogs`: a pattern or a list of `{ pattern, mount }` drives the glob. */
+  /** Config `catalogs`: a pattern or a list of `{ pattern }` drives the glob. */
   readonly catalogs: unknown;
   /** Declared locales. */
   readonly locales: readonly string[] | undefined;
@@ -330,13 +323,17 @@ function isBundled(entry: GlobEntry, bundled: SourceSetup["bundled"]): boolean {
   );
 }
 
-const isMount = (entry: unknown): entry is CatalogMount =>
+const isPatternEntry = (entry: unknown): entry is CatalogPatternEntry =>
   isObj(entry) && typeof entry["pattern"] === "string";
 
-/** The pattern forms of config `catalogs` (a pattern, or a list of `{ pattern, mount }`). */
-function configuredPattern(catalogs: unknown): string | readonly CatalogMount[] | undefined {
+/** The pattern forms of config `catalogs` (a pattern, or a list of `{ pattern }`). */
+function configuredPattern(
+  catalogs: unknown,
+): string | readonly CatalogPatternEntry[] | undefined {
   if (typeof catalogs === "string") return catalogs;
-  return Array.isArray(catalogs) && catalogs.length > 0 && catalogs.every((entry) => isMount(entry))
+  return Array.isArray(catalogs) &&
+    catalogs.length > 0 &&
+    catalogs.every((entry) => isPatternEntry(entry))
     ? catalogs
     : undefined;
 }

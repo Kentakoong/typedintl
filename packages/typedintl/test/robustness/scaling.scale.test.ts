@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { parseGlob } from "../../src/core/glob.js";
-import { type CatalogMount, createIntl, defineI18n } from "../../src/core/index.js";
+import { type CatalogPatternEntry, createIntl, defineI18n } from "../../src/core/index.js";
 import { getNumberFormat } from "../../src/intl/index.js";
 import { defineLocalizedRoutes } from "../../src/seo/index.js";
 import { parseAcceptLanguage } from "../../src/server/index.js";
@@ -393,16 +393,15 @@ const modulesFor = (count: number): Record<string, unknown> => {
   return modules;
 };
 
-/** One app pattern and `count - 1` mounted package patterns. */
-const patternsFor = (count: number): CatalogMount[] => [
+/** One app pattern and `count - 1` package patterns. */
+const patternsFor = (count: number): CatalogPatternEntry[] => [
   { pattern: "locales/{namespace}/{locale}.ts" },
   ...Array.from({ length: count - 1 }, (_, index) => ({
     pattern: `../../packages/p${index}/locales/{namespace}/{locale}.ts`,
-    mount: `shared.p${index}`,
   })),
 ];
 
-describe("folder-path namespaces and mounts", () => {
+describe("folder-path namespaces and several patterns", () => {
   const SEGMENTS = ["pages", "management", "courses", "[courseId]", "edit", "live-classes", "tabs"];
 
   it(

@@ -24,6 +24,23 @@ export type CatalogValue =
 /** A catalog (or sub-tree) object. */
 export type CatalogObject = { readonly [key: string]: CatalogValue };
 
+declare const NAMESPACE_WORDS: unique symbol;
+
+/**
+ * A namespace: the default export of a namespace's default-locale catalog module
+ * (`export default defineMessages({ ... })`), passed by value to `useTranslations(namespace)`,
+ * `t.scope(namespace)` and `loadNamespace(namespace)`, which type `t` from its words. The words
+ * are not readable off it: under the `typedintl()` plugin it loads them per locale.
+ */
+export interface Namespace<TWords = unknown> {
+  readonly kind: "typedintl/namespace";
+  /** Type-only, never set: the namespace's default-locale words. */
+  readonly [NAMESPACE_WORDS]?: TWords;
+}
+
+/** The default-locale words of a {@link Namespace}. */
+export type WordsOf<TNamespace> = TNamespace extends Namespace<infer TWords> ? TWords : never;
+
 /** `S` without leading and trailing spaces (shared with the i18next syntax; ICU also trims tabs and newlines). */
 export type Trim<S extends string> = S extends ` ${infer R}`
   ? Trim<R>
@@ -262,7 +279,10 @@ type ObjectShape<T, TOptional extends keyof T> = [TOptional] extends [never]
  * tuple lengths (except `VariableList`s). In an i18next plural group (`item_one`, `item_other`)
  * only `_other` is required: the other forms depend on the locale's plural rules.
  */
-export type LocaleShape<T> = T extends VariableList
+export type LocaleShape<T> =
+  T extends Namespace<infer TWords> ? LocaleShape<TWords> : PlainLocaleShape<T>;
+
+type PlainLocaleShape<T> = T extends VariableList
   ? readonly string[]
   : T extends string
     ? string
@@ -1089,6 +1109,16 @@ export interface TranslationFn<
     ...args: ExactParamsArgs<MatchParams<LookupPath<TCatalog, TPath>, TVal, TSyntaxId>, P>
   ): RichResult<MatchParams<LookupPath<TCatalog, TPath>, TVal, TSyntaxId>, P, TRich>;
 
+  /**
+   * Return a translation function over a namespace's words (the default export of its
+   * default-locale catalog module), optionally below `subtree`. Synchronous: a namespace that has
+   * not loaded reports `not-loaded` misses and starts loading (see `loadNamespace(namespace)`).
+   */
+  scope<TWords>(namespace: Namespace<TWords>): TranslationFn<TWords, TSyntaxId, TRich>;
+  scope<TWords, const TSubtree extends ScopePaths<TWords>>(
+    namespace: Namespace<TWords>,
+    subtree: TSubtree,
+  ): TranslationFn<LookupPath<TWords, TSubtree>, TSyntaxId, TRich>;
   /** Return a translation function whose keys are relative to `namespace`. */
   scope<TScope extends ScopePaths<TCatalog>>(
     namespace: TScope,
@@ -1207,6 +1237,21 @@ export interface IntlInstance<
    * @throws Rejects with the loader's error; a later call retries.
    */
   loadNamespace(this: void, namespace: string, locale?: TLocale): Promise<void>;
+  /**
+   * Load a namespace (the default export of its default-locale catalog module) in `locale` and the
+   * locales of its fallback chain that need it, then return `t` over its words.
+   *
+   * @param namespace - The namespace.
+   * @param locale - Locale to load into.
+   * @default locale The active locale
+   * @returns Resolves with the typed translator once loaded. Concurrent calls share one request.
+   * @throws Rejects with the loader's error; a later call retries.
+   */
+  loadNamespace<TWords>(
+    this: void,
+    namespace: Namespace<TWords>,
+    locale?: TLocale,
+  ): Promise<TranslationFn<TWords, TSyntaxId>>;
   /**
    * Check whether a string message exists for `locale` or its fallback chain. Does not format and
    * does not call `onMissing`. Keys a syntax derives from a count exist too: with the i18next

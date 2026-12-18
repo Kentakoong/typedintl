@@ -1,7 +1,7 @@
 {
   "name": "@typedintl/core",
   "version": "0.3.1",
-  "description": "Type-safe, lightweight internationalization for TypeScript and modern web frameworks — no codegen.",
+  "description": "Type-safe, lightweight internationalization for TypeScript and modern web frameworks \u2014 no codegen.",
   "keywords": [
     "i18n",
     "icu",
@@ -110,15 +110,15 @@
       "import": "./dist/providers/next/proxy.js",
       "default": "./dist/providers/next/proxy.js"
     },
-    "./split": {
-      "types": "./dist/split/index.d.ts",
-      "import": "./dist/split/index.js",
-      "default": "./dist/split/index.js"
+    "./namespace": {
+      "types": "./dist/namespace/index.d.ts",
+      "import": "./dist/namespace/index.js",
+      "default": "./dist/namespace/index.js"
     },
-    "./split/chunks": {
-      "types": "./dist/split/chunks/index.d.ts",
-      "import": "./dist/split/chunks/index.js",
-      "default": "./dist/split/chunks/index.js"
+    "./namespace/chunks": {
+      "types": "./dist/namespace/chunks/index.d.ts",
+      "import": "./dist/namespace/chunks/index.js",
+      "default": "./dist/namespace/chunks/index.js"
     },
     "./trust": {
       "types": "./dist/trust/index.d.ts",
