@@ -9,6 +9,9 @@
 //    fence with `nocheck` in its info string (```ts nocheck) or a `<!-- skip-check -->` line
 //    right above it. Pass --wiki <checkout> to include wiki pages. Fences sharing group="name"
 //    on a page compile together, so a walkthrough can introduce files one step at a time.
+// 3. No README (examples' included) shows a retired catalog form: a language file checked with
+//    `satisfies LocaleShape<...>`, or code importing a language file by its path instead of its
+//    `#locales/...` name.
 import { execFileSync } from "node:child_process";
 import {
   cpSync,
@@ -277,7 +280,46 @@ function checkSnippets(): number {
   return fences.length;
 }
 
+const RETIRED_FORMS: readonly [RegExp, string][] = [
+  [
+    /satisfies LocaleShape</u,
+    "a language file is `defineMessages({ ... }) satisfies TranslationOf<typeof ns>`",
+  ],
+  // A path ending in a language (`./locales/checkout/en`), not a namespace name.
+  [
+    /from ["'][^"'#\0]*\/locales\/[^"']*\/[a-z]{2,3}(?:-[A-Za-z]{2,4})?(?:\.[cm]?tsx?)?["']/u,
+    "code imports a namespace by its `#locales/...` name",
+  ],
+];
+
+function checkRetiredForms(): string[] {
+  const readmes = [
+    ...SNIPPET_READMES,
+    ...readdirSync(resolve(ROOT, "examples"), { withFileTypes: true })
+      .filter(
+        (entry) =>
+          entry.isDirectory() && existsSync(resolve(ROOT, "examples", entry.name, "README.md")),
+      )
+      .map((entry) => `examples/${entry.name}/README.md`),
+  ];
+  const problems: string[] = [];
+  for (const readme of readmes) {
+    readFileSync(resolve(ROOT, readme), "utf8")
+      .split("\n")
+      .forEach((line, index) => {
+        for (const [pattern, fix] of RETIRED_FORMS)
+          if (pattern.test(line)) problems.push(`${readme}:${index + 1}: retired form (${fix})`);
+      });
+  }
+  return problems;
+}
+
 const write = process.argv.includes("--write");
+const retired = checkRetiredForms();
+if (retired.length > 0) {
+  console.error(`[typedintl] check-docs: ${retired.join("\n")}`);
+  process.exitCode = 1;
+}
 const stale = syncRuleList(write);
 if (stale.length > 0 && !write) {
   console.error(

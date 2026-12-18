@@ -32,7 +32,7 @@ export interface NamespaceRuntimeOptions {
    * By default the browser loads a fallback's words only when the page needs them: the server sends
    * the ones it rendered with (`createNamespaceSet()` records the fallback of every namespace whose
    * locale module lacks keys of the fallback's), and a `t()` that falls through to an unloaded one
-   * loads it and renders again. Catalogs checked complete (`satisfies LocaleShape<typeof en>`,
+   * loads it and renders again. Catalogs checked complete (`satisfies TranslationOf<typeof ns>`,
    * `typedintl check`) then never download the fallback. The server always loads the fallbacks.
    *
    * @default false

@@ -242,6 +242,19 @@ A shared package (a UI kit's words) keeps its own config naming its own catalogs
 
 `index` files in the namespace position are barrels and are skipped. `typedintl migrate --from json --to ts` converts the namespace-first layout too (detected per file, or `--layout namespace-first`) and writes `locales/index.ts`, the default locale's catalog nested by namespace, to pass as `messages`.
 
+### Unused-file tools (knip)
+
+Only the main language's file of a namespace is imported by code (through `#locales/...`); the other languages' files are imported by the loaders the plugin writes at build time. A static import-graph tool such as [knip](https://knip.dev) does not see those loaders, so it reports every other language's file as unused. Make the catalog files entries, with the same glob as `catalogs`, next to the entries you already list:
+
+```json
+{
+  "$schema": "https://unpkg.com/knip@5/schema.json",
+  "entry": ["src/main.tsx!", "src/locales/**/*.ts!"]
+}
+```
+
+The `!` keeps them entries in `knip --production`. In a monorepo, put the glob in each workspace that has catalogs (`"workspaces": { "packages/ui": { "entry": ["src/locales/**/*.ts!"] } }`). `typedintl check` still reports keys no code reads (`unused-key`), which knip cannot see.
+
 ### Rules
 
 `check` reads `t()` calls, the namespaces of `useTranslations` and `getTranslations` (including `getTranslations({ namespace })`), `messagesOf` views, and keys built from conditionals, `||` / `??` and `const` strings; `.js`, `.mjs` and `.cjs` files are parsed as JSX. A key it cannot resolve is reported as `dynamic-key` (info) instead of being checked.
