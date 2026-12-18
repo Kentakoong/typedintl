@@ -3,6 +3,7 @@ import type {
   CreateIntlOptions,
   IntlInstance,
   LookupPath,
+  Namespace,
   RegisteredCatalog,
   RegisteredLocale,
   RegisteredSyntax,
@@ -149,6 +150,21 @@ export interface GetTranslationsFn<
   TLocale extends string = RegisteredLocale,
   TSyntaxId extends string = RegisteredSyntax,
 > {
+  /**
+   * Translations of a namespace (the import of its default-locale catalog module) in the request
+   * locale, loaded first.
+   */
+  <TWords>(namespace: Namespace<TWords>): Promise<ReactTranslationFn<TWords, TSyntaxId>>;
+  /** Translations of a namespace below `subtree`, e.g. `getTranslations(checkout, "payment")`. */
+  <TWords, const TSubtree extends ScopePaths<TWords>>(
+    namespace: Namespace<TWords>,
+    subtree: TSubtree,
+  ): Promise<ReactTranslationFn<LookupPath<TWords, TSubtree>, TSyntaxId>>;
+  /** Translations of a namespace in an explicit `locale` (does not change the request locale). */
+  <TWords>(options: {
+    readonly locale?: TLocale | undefined;
+    readonly namespace: Namespace<TWords>;
+  }): Promise<ReactTranslationFn<TWords, TSyntaxId>>;
   /** Translations for the request locale. */
   (): Promise<ReactTranslationFn<TCatalog, TSyntaxId>>;
   /** Translations for the request locale, scoped to `namespace`. */
@@ -345,8 +361,16 @@ export interface NextIntlInstance<
     /** The subtree that can use the hooks. */
     readonly children?: ReactNode;
   }>;
-  /** Client-only `useTranslations` typed against the catalog (throws on the server). */
+  /**
+   * Client-only `useTranslations` typed against the catalog, or against a namespace's words
+   * (throws on the server).
+   */
   readonly useTranslations: {
+    <TWords>(namespace: Namespace<TWords>): ReactTranslationFn<TWords, TSyntaxId>;
+    <TWords, const TSubtree extends ScopePaths<TWords>>(
+      namespace: Namespace<TWords>,
+      subtree: TSubtree,
+    ): ReactTranslationFn<LookupPath<TWords, TSubtree>, TSyntaxId>;
     (): ReactTranslationFn<TCatalog, TSyntaxId>;
     <TScope extends ScopePaths<TCatalog>>(
       namespace: TScope,

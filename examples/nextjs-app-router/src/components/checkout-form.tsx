@@ -2,9 +2,10 @@
 
 import { useState } from "react";
 import { useTranslations } from "../i18n";
+import checkout from "../i18n/locales/en/checkout";
 
 export function CheckoutForm() {
-  const t = useTranslations("checkout");
+  const t = useTranslations(checkout);
   const [card, setCard] = useState("");
   const [expiredDays, setExpiredDays] = useState<number | null>(null);
   const missing = card.trim().length === 0;
