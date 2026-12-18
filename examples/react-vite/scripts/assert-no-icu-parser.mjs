@@ -28,18 +28,13 @@ for (const name of files) {
   }
 }
 
-// Each non-default locale namespace is its own chunk, named after its module (see glob()).
-const namespaces = readdirSync(new URL("../src/i18n/locales/de/", import.meta.url))
-  .filter((name) => name.endsWith(".ts"))
-  .map((name) => name.replace(/\.ts$/u, ""));
-const chunks = namespaces.flatMap((namespace) => {
-  const found = files.filter((name) => name.startsWith(`${namespace}-`));
-  if (found.length === 0) {
-    console.error(`No lazy chunk for the "de" namespace "${namespace}" in dist/assets`);
-    process.exit(1);
-  }
-  return found;
-});
+// The words of each locale are grouped by the code that uses them (`typedintl-<locale>-<hash>`):
+// the shell's namespaces in one chunk, the lazy checkout's in another.
+const chunks = files.filter((name) => name.startsWith("typedintl-de-"));
+if (chunks.length < 2) {
+  console.error(`Expected the "de" words in a shell chunk and a checkout chunk, got ${chunks.length}`);
+  process.exit(1);
+}
 for (const chunk of chunks) {
   const code = readFileSync(new URL(chunk, dir), "utf8");
   // The registration lists each template: every ICU value (`{` or `<`) must also be registered.
@@ -58,5 +53,5 @@ for (const chunk of chunks) {
 }
 console.log(
   `parser-free: ${files.length} JS chunks, ${(total / 1024).toFixed(1)} KB gzip in total; ` +
-    `${chunks.length} lazy catalog chunks register their own IR`,
+    `${chunks.length} "de" words chunks register their own IR`,
 );

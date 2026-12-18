@@ -10,6 +10,7 @@ import { useForm } from "react-hook-form";
 import * as z from "zod";
 import { signUp } from "../api";
 import { useErrorClient, useTranslations } from "../i18n";
+import signup from "../i18n/locales/en/signup";
 
 // Zod issues become registry codes (`validation.min_length { min: 8 }`), encoded in the message
 // and translated when rendered, so a locale switch re-translates errors already on screen.
@@ -19,7 +20,7 @@ const schema = z.object({ email: z.email(), password: z.string().min(8) });
 export type SignUpValues = z.infer<typeof schema>;
 
 export function SignUpForm() {
-  const t = useTranslations("signup");
+  const t = useTranslations(signup);
   const errors = useErrorClient(); // follows the active locale
   const [done, setDone] = useState<string | null>(null);
   const form = useForm({ resolver: typedResolver(schema) });

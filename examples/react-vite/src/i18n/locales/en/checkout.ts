@@ -1,6 +1,8 @@
+import { defineMessages } from "@typedintl/core";
+
 // Nested keys stay readable up to the type-level depth limit of 8 segments:
 // `checkout.payment.card.errors.expired` is 5 deep.
-export const checkout = {
+export default defineMessages({
   title: "Checkout",
   summary: {
     items: "{count, plural, one {# item} other {# items}} in your cart",
@@ -17,4 +19,4 @@ export const checkout = {
       },
     },
   },
-} as const;
+});

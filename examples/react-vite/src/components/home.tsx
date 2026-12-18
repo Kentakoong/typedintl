@@ -1,8 +1,9 @@
 import { useState } from "react";
 import { useTranslations } from "../i18n";
+import home from "../i18n/locales/en/home";
 
 export function Home() {
-  const t = useTranslations("home");
+  const t = useTranslations(home);
   const [count, setCount] = useState(1);
   return (
     <section>

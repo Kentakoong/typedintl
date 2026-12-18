@@ -1,6 +1,7 @@
 // `pnpm test`, after `vite build`: asks the built server for a page and checks that its HTML
-// carries a `<link rel="modulepreload">` for each namespace chunk of the page's locale, that each
-// names a real file of the client build, and that the browser bundle ships no hint code.
+// carries a `<link rel="modulepreload">` for each words chunk the page rendered with, in the page's
+// locale, that each names a real file of the client build, and that the browser bundle ships no
+// hint code.
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -8,6 +9,8 @@ import { fileURLToPath } from "node:url";
 const dist = new URL("../dist/", import.meta.url);
 const { default: server } = await import(new URL("server/server.js", dist).href);
 
+// The first request of the process: a component still waiting for its words has not recorded
+// them when the hints render, so the route chunks' namespaces (from the build) hint them.
 const response = await server.fetch(new Request("http://localhost/de/checkout"));
 assert.equal(response.status, 200);
 const html = await response.text();
@@ -18,7 +21,7 @@ const client = fileURLToPath(new URL("client/", dist));
 const read = (href) => readFileSync(`${client}${href}`, "utf8");
 for (const href of hrefs) read(href);
 
-// The page preloads `common` (the layout) and `checkout`: their German chunks, and no English one.
+// The page renders `common` (the layout) and `checkout`: their German chunks, and no English one.
 const texts = hrefs.map((href) => read(href));
 assert.ok(
   texts.some((code) => code.includes("Kartennummer")),

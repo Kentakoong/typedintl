@@ -1,17 +1,18 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useState } from "react";
 import { i18n, useTranslations } from "../../i18n";
+import home from "../../i18n/locales/en/home";
 import { seoHead } from "../../i18n/seo";
 
 export const Route = createFileRoute("/$locale/")({
-  // The namespaces this page renders; `head` runs after the loader, so `forLocale` has them.
-  loader: ({ context }) => context.namespaces.preload(context.locale, ["home"]),
+  // `head` reads the page's words: load them first (`head` runs after the loader).
+  loader: ({ context }) => context.namespaces.preload(context.locale, [home]),
   // `head` runs on the server and the client: `forLocale` is the instance fixed to that locale.
   head: ({ match }) => {
     const locale = match.context.locale;
-    const { t } = i18n.forLocale(locale);
+    const t = i18n.forLocale(locale).t.scope(home);
     return {
-      meta: [{ title: t("home.title", { name: "Ada" }) }, ...seoHead(locale, "/").meta],
+      meta: [{ title: t("title", { name: "Ada" }) }, ...seoHead(locale, "/").meta],
       links: seoHead(locale, "/").links,
     };
   },
@@ -19,7 +20,7 @@ export const Route = createFileRoute("/$locale/")({
 });
 
 function Home() {
-  const t = useTranslations("home");
+  const t = useTranslations(home);
   const [count, setCount] = useState(1);
   return (
     <section>

@@ -1,10 +1,12 @@
 import { apiErrors } from "@typedintl-examples/api-contract";
+import { defineMessages } from "@typedintl/core";
 import { errorMessages } from "@typedintl/core/errors";
 
 // Every API error code of the contract, plus the generic copy, checked against the registry where
 // it is written: a missing code, an undeclared {param} or a wrong placeholder type is a compile
 // error naming the key. Every locale's errors catalog uses errorMessages the same way.
-export const errors = errorMessages(
+export default defineMessages(
+  errorMessages(
   apiErrors,
   "icu",
 )({
@@ -49,4 +51,5 @@ export const errors = errorMessages(
     network: "You appear to be offline.",
   },
   support: "Error ID: {id}",
-});
+}),
+);

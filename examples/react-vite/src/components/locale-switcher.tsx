@@ -1,7 +1,8 @@
 import { i18n, useLocale, useTranslations } from "../i18n";
+import common from "../i18n/locales/en/common";
 
 export function LocaleSwitcher() {
-  const t = useTranslations("common");
+  const t = useTranslations(common);
   const [locale, setLocale] = useLocale(); // changes are stored and <html lang> follows
   return (
     <label>

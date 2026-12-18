@@ -1,7 +1,7 @@
 import type { LocaleShape } from "@typedintl/core";
-import type { checkout as enCheckout } from "../en/checkout";
+import type en from "../en/checkout";
 
-export const checkout: LocaleShape<typeof enCheckout> = {
+export default {
   title: "Kasse",
   summary: {
     items: "{count, plural, one {# Artikel} other {# Artikel}} im Warenkorb",
@@ -18,4 +18,4 @@ export const checkout: LocaleShape<typeof enCheckout> = {
       },
     },
   },
-};
+} satisfies LocaleShape<typeof en>;

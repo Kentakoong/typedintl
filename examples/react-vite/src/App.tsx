@@ -3,6 +3,7 @@ import { Home } from "./components/home";
 import { LocaleSwitcher } from "./components/locale-switcher";
 import { SignUpForm } from "./components/signup-form";
 import { useTranslations } from "./i18n";
+import common from "./i18n/locales/en/common";
 
 const Checkout = lazy(() => import("./components/checkout"));
 
@@ -10,7 +11,7 @@ type Page = "home" | "checkout" | "signUp";
 const pages = ["home", "checkout", "signUp"] as const satisfies readonly Page[];
 
 export function App() {
-  const t = useTranslations("common");
+  const t = useTranslations(common);
   const [page, setPage] = useState<Page>("home");
   return (
     <>
