@@ -17,6 +17,7 @@ import {
   type NamespaceHost,
   type NamespaceIndex,
 } from "./namespace-index.js";
+import { inlineRuntimeIntoWords } from "./vite-runtime.js";
 import { COMPILED_WORDS_LOADER_ID, WORDS_LOADER_ID, WORDS_LOADER_RE } from "./vite-words.js";
 
 export {
@@ -611,6 +612,11 @@ export function groupingPlugin(index: NamespaceIndex): Plugin {
           ],
         },
       };
+    },
+
+    // Rolldown: grouped words chunks get their own copy of its runtime (see vite-runtime.ts).
+    generateBundle(_options, bundle) {
+      if (!strict && this.meta.rolldownVersion !== undefined) inlineRuntimeIntoWords(bundle);
     },
   };
 }
