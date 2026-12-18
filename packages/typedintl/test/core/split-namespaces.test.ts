@@ -103,6 +103,23 @@ const flush = (): Promise<void> =>
   });
 
 describe("splitNamespaces over a lazy glob", () => {
+  const parent = { "./locales/pages/en.ts": { default: { home: { title: "Parent" } } } };
+  const child = { "./locales/pages/home/en.ts": { default: { title: "Child" } } };
+  for (const path of ["pages", "pages.home"] as const) {
+    it.each([
+      ["Child", { ...parent, ...child }],
+      ["Parent", { ...child, ...parent }],
+    ] as const)(`loading ${path} uses the last module's title (%s)`, async (expected, modules) => {
+      const app = defineI18n({
+        locales: ["en"],
+        messages: lazyMessages<Contract>(),
+        load: splitNamespaces(modules, { pattern: PATTERN }),
+      });
+      const view = await app.preload("en", { namespaces: [path] });
+      expect(view.t("pages.home.title")).toBe(expected);
+    });
+  }
+
   it("preload loads only the named namespaces, their ancestors, and the fallback chain", async () => {
     const { calls, i18n } = splitGlobApp();
     const th = await i18n.preload("th", { namespaces: ["pages.home"] });
