@@ -58,19 +58,18 @@ function keysFor(cache: BoundedCache<object>): CacheTier["keys"] {
 
 /**
  * Cache only plain options that JSON can describe. Intl also reads inherited and hidden fields,
- * and converts an object value with its `toString`, which JSON writes as `{}`.
+ * and converts an object or function value with its `toString`, which JSON writes as `{}` or drops.
  */
 function serializeOptions(options: object): string | undefined {
   const proto: unknown = Object.getPrototypeOf(options);
   if (proto !== Object.prototype && proto !== null) return undefined;
   const keys = Object.keys(options);
-  if (keys.length !== Object.getOwnPropertyNames(options).length || "toJSON" in options)
+  if (
+    keys.length !== Object.getOwnPropertyNames(options).length ||
+    "toJSON" in options ||
+    Object.values(options).some((value: unknown) => Object(value) === value)
+  )
     return undefined;
-  for (const key of keys) {
-    const type = typeof Reflect.get(options, key);
-    if (type === "object" || type === "function" || type === "symbol" || type === "bigint")
-      return undefined;
-  }
   return JSON.stringify(options, keys.toSorted());
 }
 
