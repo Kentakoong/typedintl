@@ -70,7 +70,14 @@ export default defineConfig({
   test: {
     include: ["packages/*/test/**/*.test.{ts,tsx}", "scripts/**/*.test.ts"],
     // Heavy scaling, memory, soak and multi-worker tests run with `pnpm test:scale`.
-    exclude: ["**/node_modules/**", "**/dist/**", ".claude/**", "**/*.scale.test.ts"],
+    // A fixture's own tests run inside the tests that use the fixture, under its config.
+    exclude: [
+      "**/node_modules/**",
+      "**/dist/**",
+      ".claude/**",
+      "**/*.scale.test.ts",
+      "packages/*/test/fixtures/**",
+    ],
     typecheck: {
       include: ["packages/*/test/**/*.test-d.ts"],
       tsconfig: "./tsconfig.vitest.json",

@@ -2,6 +2,9 @@
   "name": "@typedintl-examples/node-hono",
   "private": true,
   "type": "module",
+  "imports": {
+    "#locales/*": "./src/locales/en/*.ts"
+  },
   "scripts": {
     "dev": "node --import @typedintl/cli/register --watch src/server.ts",
     "start": "node --import @typedintl/cli/register src/server.ts",

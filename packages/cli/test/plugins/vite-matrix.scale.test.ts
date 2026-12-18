@@ -417,7 +417,7 @@ describe.skipIf(!existsSync(coreDist)).each(MAJORS)(
     );
 
     it(
-      "dev client: each page's import is a namespace with a loader per locale it has",
+      "dev client: each page's import is a namespace with a loader per locale it has, hoisted",
       async () => {
         const server = await serveApp(vite, fixtureCopy("vite-ns-react"));
         const [cart] = await servedNamespaces(server, "/src/pages/cart.ts");
@@ -425,9 +425,10 @@ describe.skipIf(!existsSync(coreDist)).each(MAJORS)(
         expect(cart?.locales).toEqual(["de", "en", "th"]);
         const [account] = await servedNamespaces(server, "/src/pages/account.ts");
         expect(account?.locales).toEqual(["de", "en"]);
-        // No import() is hoisted while serving: the page's words load when it renders.
-        expect((await server.transformRequest("/src/app.ts"))?.code).not.toContain(
-          "preloadNamespaces",
+        // Each page's import() is hoisted, as in a build: its words load with its code, not
+        // after it rendered ("started loading during render").
+        expect((await server.transformRequest("/src/app.ts"))?.code).toMatch(
+          /lazy\(\(\) => \(__typedintl_preload\(\[__typedintl_ns\d\]\), import\("\/src\/pages\/cart\.ts"\)\)\)/u,
         );
       },
       TIMEOUT,

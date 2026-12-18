@@ -14,7 +14,7 @@ export default defineConfig({
   test: {
     ...base.test,
     include: ["packages/*/test/**/*.scale.test.ts"],
-    exclude: ["**/node_modules/**", "**/dist/**", ".claude/**"],
+    exclude: ["**/node_modules/**", "**/dist/**", ".claude/**", "packages/*/test/fixtures/**"],
     pool: "forks",
     // `--allow-natives-syntax`: string flatness checks (`%StringIsFlat`) in the memory tests.
     // `--min-semi-space-size=16` (MB): fewer scavenges during heap and allocation measurements.

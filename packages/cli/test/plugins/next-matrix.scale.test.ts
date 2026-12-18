@@ -178,7 +178,8 @@ describe.skipIf(!built).each(BUNDLERS)("next dev (%s)", (bundler) => {
     "serves each locale's page with its words",
     async () => {
       const url = await startDev(appCopy(), bundler);
-      for (const locale of ["de", "en"] as const) {
+      // The default locale first: its words must not be the namespace module it also is.
+      for (const locale of ["en", "de", "en"] as const) {
         // oxlint-disable-next-line no-await-in-loop -- One page after the other, as a browser asks.
         const response = await fetch(`${url}/${locale}`);
         // oxlint-disable-next-line no-await-in-loop -- The page's body, before the next one.

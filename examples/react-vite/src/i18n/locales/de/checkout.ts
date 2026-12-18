@@ -1,7 +1,7 @@
-import type { LocaleShape } from "@typedintl/core";
-import type en from "../en/checkout";
+import { defineMessages, type TranslationOf } from "@typedintl/core";
+import type checkout from "#locales/checkout";
 
-export default {
+export default defineMessages({
   title: "Kasse",
   summary: {
     items: "{count, plural, one {# Artikel} other {# Artikel}} im Warenkorb",
@@ -18,4 +18,4 @@ export default {
       },
     },
   },
-} satisfies LocaleShape<typeof en>;
+}) satisfies TranslationOf<typeof checkout>;

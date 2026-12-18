@@ -2,6 +2,9 @@
   "name": "@typedintl-examples/nextjs-app-router",
   "private": true,
   "type": "module",
+  "imports": {
+    "#locales/*": "./src/i18n/locales/en/*.ts"
+  },
   "scripts": {
     "dev": "next dev",
     "build": "next build --webpack && node scripts/assert-no-icu-parser.mjs && next build && node scripts/assert-no-icu-parser.mjs",

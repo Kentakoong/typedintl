@@ -11,6 +11,26 @@ export interface ConfigChanges {
   readonly dropEntries: ReadonlySet<number>;
   /** Catalog patterns to rename (a JSON pattern whose files became `.ts` modules). */
   readonly renamePatterns: ReadonlyMap<string, string>;
+  /** `ignoreUnused` patterns to rename (a mounted name's keys are its package's ids now). */
+  readonly renameIgnored?: ReadonlyMap<string, string> | undefined;
+}
+
+/** The `ignoreUnused` strings of a config object whose text `changes` renames. */
+function renamedIgnores(
+  object: ObjectExpression,
+  changes: ConfigChanges,
+): { readonly node: Node; readonly text: string }[] {
+  const renames = changes.renameIgnored;
+  if (renames === undefined || renames.size === 0) return [];
+  const property = object.properties.find(
+    (entry) => entry.type === "Property" && keyName(entry.key) === "ignoreUnused",
+  );
+  if (property?.type !== "Property" || property.value.type !== "ArrayExpression") return [];
+  return property.value.elements.flatMap((element) => {
+    const text = element === null ? undefined : staticString(element);
+    const next = text === undefined ? undefined : renames.get(text);
+    return element === null || next === undefined ? [] : [{ node: element, text: next }];
+  });
 }
 
 const ENTRY_KEYS = new Set(["mount", "namespaces"]);
@@ -167,6 +187,9 @@ export function editModuleConfig(
       },
     );
   }
+  for (const { node, text } of renamedIgnores(object, changes)) {
+    edit.overwrite(node.start, node.end, quotedLike(code, node, text));
+  }
   return { content: edit.toString() };
 }
 
@@ -205,5 +228,6 @@ export function editJsonConfig(
       },
     );
   }
+  for (const { node, text } of renamedIgnores(object, changes)) json.replace(node, text);
   return { content: json.changed ? json.toString() : code };
 }

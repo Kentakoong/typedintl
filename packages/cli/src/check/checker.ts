@@ -28,7 +28,6 @@ import {
   loadProjectInputs,
   type CatalogIndex,
   type InputOptions,
-  type KeyUsage,
   type NamespaceFinding,
 } from "./project-inputs.js";
 import type { DynamicKeyFinding, ExtractedKeyRef, FileScanResult } from "./scanner.js";
@@ -383,19 +382,6 @@ function reportZodAndEscapes(emit: Emit, scan: FileScanResult): void {
   }
 }
 
-/**
- * Keys another project's own files read of its namespaces: used, but neither checked nor reported
- * here (that project's own check does).
- */
-function recordUsageOnly(usage: UsageInfo, scan: KeyUsage, syntax: CliConfig["syntax"]): void {
-  for (const prefix of scan.dynamicPrefixes) usage.dynamicPrefixes.add(prefix);
-  for (const pattern of scan.dynamicPatterns) {
-    if (!usage.dynamicPatterns.has(pattern))
-      usage.dynamicPatterns.set(pattern, patternRegExp(pattern));
-  }
-  for (const ref of scan.references) markUsed(usage, ref, syntax);
-}
-
 /** Collect code references & dynamic prefixes; Check 9: UI-sink hardcoded static wordings. */
 function collectUsage(ctx: CheckContext, scanResults: readonly FileScanResult[]): UsageInfo {
   const { config, emit } = ctx;
@@ -446,6 +432,8 @@ function checkCrossLocaleKeys(ctx: CheckContext, baseCatalog: LocaleCatalog): vo
     for (const [key, baseLeaf] of baseCatalog.leaves) {
       if (target.leaves.has(key)) continue;
       if (parents.some(({ catalog }) => catalog.leaves.has(key))) continue;
+      // Another project's namespace has that project's locales.
+      if (!ctx.modules.compares(baseLeaf.file, locale)) continue;
       const { file, noFile } = missingKeyAt(ctx, locale, target.files, baseLeaf);
       const absent = noFile === undefined ? "" : ` There is no "${locale}" file for ${noFile}.`;
       const inParents = parentsNote(parents.map(({ parent }) => parent));
@@ -522,6 +510,15 @@ function checkUnusedKeys(ctx: CheckContext, baseCatalog: LocaleCatalog, usage: U
     }
     if (patterns.some((pattern) => pattern.test(key))) continue;
     if (isKeyIgnoredAsUnused(key, config.ignoreUnused, ignoreGlobs)) continue;
+    const foreign = ctx.modules.foreignNamespaceOf(leaf.file);
+    if (foreign !== undefined) {
+      // Another project's key: other projects may read it, so only a run of all of them decides.
+      if (!ctx.modules.reportsForeignUnused) continue;
+      // `ignoreUnused` may name it as its project does (`button.ok` for `packages/ui:button.ok`).
+      const colon = foreign.indexOf(":");
+      const local = key.slice((colon === -1 ? foreign.length : colon) + 1);
+      if (isKeyIgnoredAsUnused(local, config.ignoreUnused, ignoreGlobs)) continue;
+    }
 
     ctx.emit("unused-key", "warning", {
       locale: config.defaultLocale,
@@ -1090,7 +1087,6 @@ export async function checkProjectCached(
   reportUnsupportedSources(emit, unsupported);
   reportNoFiles(emit, config, codeFiles);
   const usage = collectUsage(ctx, scans);
-  for (const scan of inputs.usageScans) recordUsageOnly(usage, scan, config.syntax);
   reportNamespaceFindings(emit, inputs.namespaceFindings);
   const contract = await loadContract(sources, config, emit);
   // `message(problem)` looks error messages up by code: the error rules own that section.

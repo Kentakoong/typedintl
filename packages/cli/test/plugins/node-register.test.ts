@@ -47,6 +47,16 @@ describe.skipIf(!built)("node: an app (node-ns-app)", () => {
     });
   }, 40_000);
 
+  it("with the hook: the default locale first, then another (the order does not matter)", () => {
+    const root = fixtureCopy("node-ns-app");
+    expect(run(root, "src/app.mjs", ["en", "de"], true)).toMatchObject({
+      rendered: {
+        en: "Hello Ada | Your cart | Nothing here",
+        de: "Hallo Ada | Dein Warenkorb | Hier ist nichts",
+      },
+    });
+  }, 40_000);
+
   it("without the hook: the default locale's words, in every locale", () => {
     const root = fixtureCopy("node-ns-app");
     expect(run(root, "src/app.mjs", ["de", "th"], false)).toMatchObject({

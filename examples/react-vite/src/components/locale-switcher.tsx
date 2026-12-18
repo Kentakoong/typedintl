@@ -1,5 +1,5 @@
+import common from "#locales/common";
 import { i18n, useLocale, useTranslations } from "../i18n";
-import common from "../i18n/locales/en/common";
 
 export function LocaleSwitcher() {
   const t = useTranslations(common);

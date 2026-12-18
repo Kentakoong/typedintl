@@ -194,7 +194,7 @@ describe("migrate --to namespaces on a monorepo", () => {
     expect(router).toContain('from "@typedintl/core/namespace"');
     expect(router).toContain("NamespaceSet<LocaleOf<typeof i18n>>");
     const forms = await read(root, "apps/web/src/forms/signup.ts");
-    expect(forms).toContain('formErrors<LookupPath<WordsOf<typeof checkout>, "payment.card">>()');
+    expect(forms).toContain('formErrors(checkout, "payment.card")');
     expect(forms).toContain("formErrors(common)");
     expect(await exists(root, "apps/web/src/typedintl-catalogs.d.ts")).toBe(false);
   });
@@ -225,9 +225,7 @@ describe("migrate --to namespaces --workspace", () => {
     const shop = (file: string) => read(root, `apps/shop/${file}`);
     expect(await shop("src/i18n.ts")).not.toMatch(/messages|glob|locales\/en/u);
     expect(await shop("src/home.tsx")).toContain("const tCart = useTranslations(cart);");
-    expect(await shop("src/signup.ts")).toContain(
-      'formErrors<LookupPath<WordsOf<typeof home>, "form">>()',
-    );
+    expect(await shop("src/signup.ts")).toContain('formErrors(home, "form")');
     expect(await shop("src/locales/de/cart.ts")).toContain(
       "}) satisfies TranslationOf<typeof cart>;",
     );
@@ -361,12 +359,12 @@ describe("migrate --to namespaces reports instead of guessing", () => {
     expect(written.replaceAll("\r\n", "")).not.toContain("\n");
   });
 
-  it("reports an option it cannot carry, and options that are not an object literal", async () => {
+  it("reports an option it cannot carry, and passes options given by name on", async () => {
     const unknown = await migrate(await app(setup(", { preloadFallbacks: true, extra: 1 }")));
     expect(unknown.stderr).toContain('option "extra" has no namespaces() equivalent');
     const opaque = await app(setup(", options"));
     const result = await migrate(opaque);
-    expect(result.stderr).toContain("not an object literal");
-    expect(await read(opaque, "src/i18n.ts")).toContain("load: namespaces()");
+    expect(result.stderr).toBe("");
+    expect(await read(opaque, "src/i18n.ts")).toContain("load: namespaces(options)");
   });
 });

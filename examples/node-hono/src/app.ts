@@ -1,9 +1,9 @@
 import { i18nMiddleware, problemHandler, type I18nEnv } from "@typedintl/core/server/hono";
 import { Hono } from "hono";
 import * as z from "zod";
+import common from "#locales/common";
 import { renderWelcomeEmail } from "./emails.ts";
 import { i18n, problems } from "./i18n.ts";
-import common from "./locales/en/common.ts";
 
 const signUpSchema = z.object({ email: z.email(), password: z.string().min(8) });
 const spendSchema = z.object({ amount: z.coerce.number().int().positive().default(1) });

@@ -2,9 +2,9 @@ import order from "@typedintl-examples/shared-ui/locales/order";
 import { OrderSummary } from "@typedintl-examples/shared-ui/order-summary";
 import { getSeoMetadata } from "@typedintl/core/seo";
 import type { Metadata } from "next";
+import home from "#locales/home";
 import { Inbox } from "../../components/inbox";
 import { SITE_ORIGIN, getLocale, getTranslations, routes, setRequestLocale } from "../../i18n";
-import home from "../../i18n/locales/en/home";
 
 type Props = { params: Promise<{ locale: string }> };
 

@@ -1,6 +1,6 @@
 import { detectLocale, runWithLocale } from "@typedintl/core/server";
+import home from "#locales/home";
 import { getTranslations, routes } from "../../../i18n";
-import home from "../../../i18n/locales/en/home";
 
 /**
  * Route handlers have no React request scope, so detect the locale yourself and run the work

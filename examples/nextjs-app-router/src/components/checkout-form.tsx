@@ -2,8 +2,8 @@
 
 import { AddressFields } from "@typedintl-examples/shared-ui/address-fields";
 import { useState } from "react";
+import checkout from "#locales/checkout";
 import { useTranslations } from "../i18n";
-import checkout from "../i18n/locales/en/checkout";
 
 export function CheckoutForm() {
   const t = useTranslations(checkout);

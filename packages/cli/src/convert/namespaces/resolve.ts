@@ -5,7 +5,21 @@ import type { Node } from "oxc-parser";
 import { keyName } from "./ast.js";
 import { JsonEdit } from "./json-edit.js";
 
-const RESOLVE_EXTENSIONS = [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs", ".json"];
+// `.d.ts` last: a declaration-only module (generated API types) is a file the import names too.
+const RESOLVE_EXTENSIONS = [
+  ".ts",
+  ".tsx",
+  ".mts",
+  ".cts",
+  ".js",
+  ".jsx",
+  ".mjs",
+  ".cjs",
+  ".json",
+  ".d.ts",
+];
+/** A bundler query (`./app.css?url`): not part of the file's path. */
+const QUERY_RE = /\?.*$/u;
 const JS_EXT_RE = /\.([cm]?)jsx?$/u;
 const SCOPED_RE = /^@[^/]+\/[^/]+/u;
 const BARE_RE = /^[a-z0-9][\w.-]*(?:\/|$)/iu;
@@ -103,6 +117,8 @@ export interface PackageInfo {
   readonly name: string | undefined;
   readonly exports: unknown;
   readonly imports: unknown;
+  /** Its `dependencies`, `devDependencies` and `peerDependencies`. */
+  readonly dependencies: ReadonlySet<string>;
 }
 
 /** `paths` of a tsconfig, with the directory its targets are relative to. */
@@ -144,7 +160,8 @@ export class SpecifierResolver {
    * @param spec - The specifier.
    * @returns A file, an external module, or an alias it cannot follow.
    */
-  resolve(from: string, spec: string): Resolved {
+  resolve(from: string, written: string): Resolved {
+    const spec = written.replace(QUERY_RE, "");
     if (spec.startsWith("./") || spec.startsWith("../") || spec === "." || spec === "..") {
       const file = resolveBase(path.resolve(path.dirname(from), spec), this.planned);
       return file === undefined ? { kind: "unresolved" } : { kind: "file", file };
@@ -173,6 +190,12 @@ export class SpecifierResolver {
             name: typeof json["name"] === "string" ? json["name"] : undefined,
             exports: json["exports"],
             imports: json["imports"],
+            dependencies: new Set(
+              ["dependencies", "devDependencies", "peerDependencies"].flatMap((field) => {
+                const value = json[field];
+                return isObj(value) ? Object.keys(value) : [];
+              }),
+            ),
           };
     this.manifests.set(dir, info);
     return info;

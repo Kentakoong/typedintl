@@ -38,8 +38,32 @@ export interface NamespacePreloadOptions {
    * them yet (a component still waiting for its words) hints them all the same.
    */
   readonly code?: readonly string[] | undefined;
+  /**
+   * Ids of the routes the page matched (TanStack's `matches.map((match) => match.routeId)`): their
+   * code chunks join `code`, read from the route manifest of the router the request's set was set
+   * up with (`setupNamespaceHydration` of `@typedintl/core/providers/tanstack-start`). For a
+   * route's `head()`, which has no router: pass the set itself, not its `dehydrate()` output.
+   */
+  readonly routes?: readonly string[] | undefined;
   /** The page's locale, for the namespaces of `code`. @default each locale of `namespaces` */
   readonly locale?: string | undefined;
+}
+
+/**
+ * `set[ROUTE_CHUNKS](routeIds)`: the code chunks of the routes, from the router a namespace set was
+ * set up with (`Symbol.for`: the same in every bundle copy).
+ *
+ * @internal
+ */
+export const ROUTE_CHUNKS = Symbol.for("typedintl.routeChunks");
+
+/** The code chunks of `options`: its `code`, and those of its `routes` by the set's router. */
+function codeOf(namespaces: object, options: NamespacePreloadOptions): readonly string[] {
+  const { code = [], routes } = options;
+  // Set by the router integration (`setupNamespaceHydration`) on the server's set.
+  const chunksOf: unknown = routes && Reflect.get(namespaces, ROUTE_CHUNKS);
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Only that integration sets the slot: it returns hrefs
+  return isFn(chunksOf) ? [...code, ...(chunksOf(routes) as readonly string[])] : code;
 }
 
 const LEADING_SLASH_RE = /^\//u;
@@ -69,6 +93,7 @@ function namesByLocale(
   chunks: NamespaceChunks,
   state: Record<string, unknown>,
   options: NamespacePreloadOptions,
+  code: readonly string[],
 ): Map<string, Set<string>> {
   const byLocale = new Map<string, Set<string>>();
   const at = (locale: string): Set<string> => {
@@ -84,7 +109,6 @@ function namesByLocale(
     const into = at(locale);
     for (const name of names) if (isName(name)) into.add(name);
   }
-  const { code = [] } = options;
   if (code.length === 0 || chunks.code === undefined) return byLocale;
   const targets = options.locale === undefined ? [...byLocale.keys()] : [options.locale];
   for (const href of code) {
@@ -122,11 +146,17 @@ export function namespacePreloadLinks(
   const links: NamespacePreloadLink[] = [];
   if (chunks.files.length === 0) return links;
   // Typed as a set or its state, but a server may pass what it read back from elsewhere.
-  const dehydrate: unknown = isObj(namespaces) ? namespaces["dehydrate"] : undefined;
+  if (!isObj(namespaces)) return links;
+  const dehydrate: unknown = namespaces["dehydrate"];
   const state: unknown = isFn(dehydrate) ? dehydrate() : namespaces;
   if (!isObj(state)) return links;
   const seen = new Set<number>();
-  for (const [locale, names] of namesByLocale(chunks, state, options)) {
+  for (const [locale, names] of namesByLocale(
+    chunks,
+    state,
+    options,
+    codeOf(namespaces, options),
+  )) {
     const modules = own(chunks.locales, locale);
     if (!isObj(modules)) continue;
     for (const name of names) {

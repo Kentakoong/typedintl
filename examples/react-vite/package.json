@@ -2,6 +2,9 @@
   "name": "@typedintl-examples/react-vite",
   "private": true,
   "type": "module",
+  "imports": {
+    "#locales/*": "./src/i18n/locales/en/*.ts"
+  },
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build && node scripts/assert-no-icu-parser.mjs",

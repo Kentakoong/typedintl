@@ -307,7 +307,9 @@ type TrimSpaces<S extends string> = S extends ` ${infer TRest}`
 
 /** The argument name a `{` opens (`count` of `{count, plural, ...}`), if it is a name. */
 type ArgumentName<TAfter extends string> = TAfter extends `${infer TInside}}${string}`
-  ? (TInside extends `${infer TName},${string}` ? TrimSpaces<TName> : TrimSpaces<TInside>) extends infer TName extends string
+  ? (
+      TInside extends `${infer TName},${string}` ? TrimSpaces<TName> : TrimSpaces<TInside>
+    ) extends infer TName extends string
     ? TName extends "" | `${string}${" " | "#" | "{" | "'" | "<"}${string}`
       ? never
       : TName
@@ -318,27 +320,34 @@ type ArgumentName<TAfter extends string> = TAfter extends `${infer TInside}}${st
  * The top-level placeholders of a message, whatever its syntax: `{name}`, ICU's `{name, type, ...}`
  * and i18next's `{{name}}`. Text inside a plural or select branch is not a placeholder.
  */
-type Placeholders<
+type MessagePlaceholders<
   S extends string,
   TDepth extends readonly unknown[] = [],
   TFound extends string = never,
 > = S extends `${infer TBefore}{${infer TAfter}`
   ? TBefore extends `${string}}${infer TClosed}`
-    ? Placeholders<`${TClosed}{${TAfter}`, TDepth extends readonly [unknown, ...infer TOuter] ? TOuter : [], TFound>
+    ? MessagePlaceholders<
+        `${TClosed}{${TAfter}`,
+        TDepth extends readonly [unknown, ...infer TOuter] ? TOuter : [],
+        TFound
+      >
     : TDepth extends readonly []
       ? TAfter extends `{${infer TInner}`
-        ? Placeholders<TInner, [1, 1], TFound | ArgumentName<TInner>>
-        : Placeholders<TAfter, [1], TFound | ArgumentName<TAfter>>
-      : Placeholders<TAfter, [...TDepth, 1], TFound>
+        ? MessagePlaceholders<TInner, [1, 1], TFound | ArgumentName<TInner>>
+        : MessagePlaceholders<TAfter, [1], TFound | ArgumentName<TAfter>>
+      : MessagePlaceholders<TAfter, [...TDepth, 1], TFound>
   : TFound;
 
 /** The tags a message opens (`link` of `<link>...</link>`, `br` of `<br/>`). */
-type Tags<S extends string, TFound extends string = never> = S extends `${string}<${infer TAfter}`
+type MessageTags<
+  S extends string,
+  TFound extends string = never,
+> = S extends `${string}<${infer TAfter}`
   ? TAfter extends `${infer TName}${">" | "/>"}${string}`
     ? TName extends "" | `${string}${" " | "/" | "<" | "{"}${string}`
-      ? Tags<TAfter, TFound>
-      : Tags<TAfter, TFound | TName>
-    : Tags<TAfter, TFound>
+      ? MessageTags<TAfter, TFound>
+      : MessageTags<TAfter, TFound | TName>
+    : MessageTags<TAfter, TFound>
   : TFound;
 
 /**
@@ -348,11 +357,13 @@ type Tags<S extends string, TFound extends string = never> = S extends `${string
 type TranslatedMessage<S extends string> = string extends S
   ? string
   : S extends `${string}${"{" | "<"}${string}`
-    ? [Placeholders<S> | `<${Tags<S>}`] extends [infer TParts extends string]
+    ? [MessagePlaceholders<S> | `<${MessageTags<S>}`] extends [infer TParts extends string]
       ? [TParts] extends [never]
         ? string
         : UnionToIntersection<
-            TParts extends `<${infer TTag}` ? `${string}<${TTag}${string}` : `${string}{${TParts}${string}`
+            TParts extends `<${infer TTag}`
+              ? `${string}<${TTag}${string}`
+              : `${string}{${TParts}${string}`
           >
       : string
     : string;

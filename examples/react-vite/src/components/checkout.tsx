@@ -1,7 +1,7 @@
 import { AddressFields } from "@typedintl-examples/shared-ui/address-fields";
 import { useState } from "react";
+import checkout from "#locales/checkout";
 import { useTranslations } from "../i18n";
-import checkout from "../i18n/locales/en/checkout";
 
 /**
  * Loaded with `React.lazy`. Its words come with it: the plugin sees that this module imports the

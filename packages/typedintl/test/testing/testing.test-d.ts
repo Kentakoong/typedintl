@@ -1,7 +1,8 @@
 import type { ReactNode } from "react";
 import { describe, expectTypeOf, it } from "vitest";
-import { createIntl } from "../../src/core/index.js";
+import { createIntl, defineI18n, defineMessages } from "../../src/core/index.js";
 import type { LocalizedString, TranslationFn } from "../../src/core/index.js";
+import { namespaces } from "../../src/namespace/index.js";
 import type { ReactIntl } from "../../src/providers/react/index.js";
 import {
   createTranslationMock,
@@ -218,5 +219,58 @@ describe("hook mock with intl, no type arguments", () => {
     // @ts-expect-error An instance of another catalog.
     const wrong: App["useTranslations"] = hooks.en;
     expectTypeOf(wrong).toBeFunction();
+  });
+});
+
+/** The catalog of an app without messages (its `t` is typed by namespaces). */
+type NoKeys = Readonly<Record<"", never>>;
+
+describe("mocks over namespaces (imports of catalog modules)", () => {
+  const checkout = defineMessages({
+    title: "Checkout",
+    payment: { card: { label: "Card number", expired: "Expired {days} days ago" } },
+  });
+
+  it("type a namespace and its subtree as the real hook does", () => {
+    const useTranslations = createUseTranslationsMock({ values: "echo" });
+    const t = useTranslations(checkout);
+    expectTypeOf(t).toBeCallableWith("title");
+    // @ts-expect-error A key the namespace lacks.
+    t("nope");
+    const card = useTranslations(checkout, "payment.card");
+    expectTypeOf(card).toBeCallableWith("expired", { days: 1 });
+    // @ts-expect-error A key outside the subtree.
+    card("title");
+    // @ts-expect-error A message with a param called without it.
+    card("expired");
+    // @ts-expect-error A path the namespace lacks.
+    useTranslations(checkout, "nope");
+    expectTypeOf(t.scope(checkout, "payment.card")).toBeCallableWith("label");
+  });
+
+  it("stand where a namespaces app's bound hook goes", () => {
+    type App = ReactIntl<NoKeys, "en" | "th">;
+    const useTranslations: App["useTranslations"] = createUseTranslationsMock({ values: "echo" });
+    expectTypeOf(useTranslations(checkout, "payment.card")).toBeCallableWith("label");
+    const typed: App["useTranslations"] = createUseTranslationsMock<NoKeys, "simple", ReactNode>();
+    expectTypeOf(typed(checkout)).toBeCallableWith("title");
+  });
+
+  it("type the intl form by a namespace", () => {
+    const i18n = defineI18n({ load: namespaces(), locales: ["en"] });
+    const useTranslations = createUseTranslationsMock({ intl: i18n.forLocale("en") });
+    expectTypeOf(useTranslations(checkout, "payment.card")).toBeCallableWith("expired", {
+      days: 1,
+    });
+    // @ts-expect-error A key outside the subtree.
+    useTranslations(checkout, "payment.card")("title");
+  });
+
+  it("type createTypedTranslationMock and createTranslationMock by a namespace", () => {
+    const t = createTypedTranslationMock<typeof checkout>();
+    expectTypeOf(t).toBeCallableWith("payment.card.label");
+    // @ts-expect-error A key the namespace lacks.
+    t("nope");
+    createTranslationMock({ namespace: checkout });
   });
 });

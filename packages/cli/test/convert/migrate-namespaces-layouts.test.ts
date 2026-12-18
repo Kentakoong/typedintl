@@ -89,7 +89,7 @@ describe("migrate --to namespaces on a workspace", () => {
     const first = await migrate(root, "--workspace");
     // `@acme/ui` had no `exports`: the codemod adds one, which closes every other path into it.
     expect(first.stderr).toContain(
-      'packages/ui/package.json: had no "exports": it has "." and "./locales/*" now, which is all another package can import of it; add the other paths it imports',
+      'packages/ui/package.json: had no "exports": it has "." and "./locales/*" now, which is all another package can import of it',
     );
     expect(first.stderr.split("\n")).toHaveLength(1);
     // Only the members it writes change: the indent and the key order stay.

@@ -39,6 +39,22 @@ async function projectHooks(step: SourcesStep, state: RunState): Promise<Set<str
   return hooks;
 }
 
+/** The own namespaces of each workspace project `project` depends on. */
+function dependencyNames(
+  project: Project,
+  workspace: Workspace,
+): ReadonlyMap<string, NamespaceModule>[] {
+  const dependencies = project.manifest?.dependencies ?? new Set<string>();
+  return workspace.projects.flatMap((other) => {
+    const name = other.manifest?.name;
+    if (other === project || name === undefined || !dependencies.has(name)) return [];
+    const own = [...(workspace.names.get(other) ?? new Map<string, NamespaceModule>())].filter(
+      ([, module]) => module.owner === other,
+    );
+    return [new Map(own)];
+  });
+}
+
 /**
  * Rewrite a project's source files: every namespace string to the import of its module (and,
  * for an app, its setup), every import of a namespace's default-locale file to its name
@@ -59,6 +75,7 @@ export async function rewriteSources(step: SourcesStep, state: RunState): Promis
     resolver: state.resolver,
     exportNames: state.exportNames,
     findings: state.findings,
+    dependencyNames: dependencyNames(project, workspace),
   };
   const modules = new Set<NamespaceModule>();
   for (const names of workspace.names.values())

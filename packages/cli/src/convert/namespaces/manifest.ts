@@ -7,6 +7,7 @@ import {
   LOCALE_IMPORTS_KEY,
   localeImportsProblem,
 } from "../../project/locale-imports.js";
+import { SPECIFIER_RE } from "./imports.js";
 import { JsonEdit } from "./json-edit.js";
 import type { RunState } from "./plan.js";
 import type { Project } from "./project.js";
@@ -77,23 +78,28 @@ function writeImports(
  * Set `"./locales/*"` in `exports`, for a package whose namespaces another package imports. A
  * package without `exports` gets one, which closes every other path into it: reported.
  */
-function writeExports({ json, root, file, state }: Manifest, target: string): void {
+function writeExports(
+  { json, root, file, state }: Manifest,
+  target: string,
+  deep: ReadonlyMap<string, string>,
+): void {
   const exports = json.member(root, "exports");
   if (exports === undefined) {
     const main = json.member(root, "module") ?? json.member(root, "main");
     const entry = main === undefined ? undefined : json.valueOf(main.value);
-    const value =
-      typeof entry === "string"
-        ? { ".": asTarget(entry), [LOCALE_EXPORTS_KEY]: target }
-        : { [LOCALE_EXPORTS_KEY]: target };
+    // `exports` closes every other path into the package: the ones the workspace imports stay open.
+    const value = {
+      ...(typeof entry === "string" ? { ".": asTarget(entry) } : {}),
+      [LOCALE_EXPORTS_KEY]: target,
+      ...Object.fromEntries(deep),
+    };
     json.set(root, "exports", value);
+    const named = [".", LOCALE_EXPORTS_KEY].filter((key) => key in value).map((key) => `"${key}"`);
+    const others =
+      deep.size === 0 ? "" : ` and the ${deep.size} other path(s) the workspace imports`;
     state.findings.push({
       file,
-      message: `had no "exports": it has ${Object.keys(value)
-        .map((key) => `"${key}"`)
-        .join(
-          " and ",
-        )} now, which is all another package can import of it; add the other paths it imports`,
+      message: `had no "exports": it has ${named.join(" and ")}${others} now, which is all another package can import of it`,
     });
     return;
   }
@@ -116,6 +122,43 @@ function writeExports({ json, root, file, state }: Manifest, target: string): vo
 }
 
 /**
+ * The paths into a package without `exports` that the workspace's files import by its name
+ * (`@acme/kit/src/field`, `@acme/kit/locales/forms/th`), each with the file it is: what `exports`
+ * must keep open. Its namespaces (`<package>/locales/forms`) are `"./locales/*"`'s.
+ */
+function deepImports(
+  packageDir: string,
+  target: string,
+  files: readonly string[],
+  state: RunState,
+): Map<string, string> {
+  // What `"./locales/*"` maps a subpath to (`locales/forms` → `locales/forms/en.ts`).
+  const viaLocales = (subpath: string): string | undefined =>
+    subpath.startsWith("locales/")
+      ? path.join(packageDir, target.replace("*", subpath.slice("locales/".length)))
+      : undefined;
+  const name = state.resolver.packageAt(packageDir)?.name;
+  const deep = new Map<string, string>();
+  if (name === undefined) return deep;
+  const prefix = `${name}/`;
+  for (const from of files) {
+    const code = state.plan.final(from);
+    if (code === undefined || !code.includes(prefix)) continue;
+    for (const match of code.matchAll(SPECIFIER_RE)) {
+      const specifier = match[1] ?? "";
+      if (!specifier.startsWith(prefix)) continue;
+      const found = state.resolver.resolve(from, specifier);
+      const subpath = specifier.slice(prefix.length);
+      // A namespace, which `"./locales/*"` serves; a language file by its path needs its own.
+      if (found.kind !== "file" || viaLocales(subpath) === found.file) continue;
+      const relative = path.relative(packageDir, found.file).replaceAll("\\", "/");
+      deep.set(`./${subpath}`, `./${relative}`);
+    }
+  }
+  return new Map([...deep].toSorted(([left], [right]) => left.localeCompare(right)));
+}
+
+/**
  * Write the `package.json` entries code imports namespaces through: `imports` `"#locales/*"` in
  * every project with namespaces, and `exports` `"./locales/*"` in a package whose namespaces
  * another package imports. Only those members change; the rest of the file stays as written.
@@ -128,6 +171,7 @@ export async function writeManifests(
   projects: readonly Project[],
   owning: (project: Project) => boolean,
   state: RunState,
+  files: readonly string[] = [],
 ): Promise<void> {
   for (const project of projects) {
     const home = state.homes.get(project);
@@ -154,7 +198,9 @@ export async function writeManifests(
     }
     const manifest = { json, root, file, state };
     writeImports(manifest, { ...home, target });
-    if (state.exported.has(project)) writeExports(manifest, target);
+    if (state.exported.has(project)) {
+      writeExports(manifest, target, deepImports(home.packageDir, target, files, state));
+    }
     if (json.changed) state.plan.set(file, json.toString());
     const after = JsonEdit.of(json.toString());
     const rootAfter = after.root;

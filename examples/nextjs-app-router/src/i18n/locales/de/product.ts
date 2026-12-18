@@ -1,7 +1,7 @@
-import type { LocaleShape } from "@typedintl/core";
-import type en from "../en/product";
+import { defineMessages, type TranslationOf } from "@typedintl/core";
+import type product from "#locales/product";
 
-export default {
+export default defineMessages({
   title: "Produkt {id}",
   description: "Ein sehr gut typisiertes Produkt.",
-} satisfies LocaleShape<typeof en>;
+}) satisfies TranslationOf<typeof product>;

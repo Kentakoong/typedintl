@@ -1,8 +1,8 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { OrderSummary } from "@typedintl-examples/shared-ui/order-summary";
 import { useState } from "react";
+import home from "#locales/home";
 import { i18n, useTranslations } from "../../i18n";
-import home from "../../i18n/locales/en/home";
 import { seoHead } from "../../i18n/seo";
 
 export const Route = createFileRoute("/$locale/")({

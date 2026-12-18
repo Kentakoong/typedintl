@@ -5,8 +5,14 @@ import {
   defineMessages,
   type MissingTranslationEvent,
 } from "../../src/core/index.js";
+import { registry } from "../../src/core/namespace.js";
 import type { NamespaceRuntimeOptions } from "../../src/namespace/index.js";
-import { createNamespaceSet, hydrateNamespaces, namespaces } from "../../src/namespace/index.js";
+import {
+  createNamespaceSet,
+  hydrateNamespaces,
+  namespaces,
+  preloadNamespaces,
+} from "../../src/namespace/index.js";
 import { ensure, flush, inBrowser, namespaceModules, retain } from "../helpers/namespaces.js";
 
 interface AppOptions {
@@ -522,6 +528,26 @@ describe("namespaces in the browser: fallbacks load on demand", () => {
     expect(t("hello", { name: "Ada" })).toBe("Hi Ada");
   });
 
+  it("a miss that downloads a fallback's words says so once, in development", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const { calls, home, i18n, id } = inBrowser(() => app());
+    const th = await i18n.preload("th", { namespaces: [home] });
+    const t = th.t.scope(home);
+    t("hello", { name: "Ada" });
+    t("hello", { name: "Grace" });
+    await flush();
+    expect(calls.toSorted()).toEqual(["home/en", "home/th"]);
+    expect(warn).toHaveBeenCalledOnce();
+    expect(String(warn.mock.calls[0]?.[0])).toBe(
+      `[typedintl] "th" lacks "${id("home")}.hello": it loads namespace "${id("home")}" in "en" ` +
+        "(translate it, or set preloadFallbacks)",
+    );
+    // A complete namespace stays quiet.
+    warn.mockClear();
+    expect(th.t.scope(home)("title")).toBe("หน้าแรก");
+    expect(warn).not.toHaveBeenCalled();
+  });
+
   it("a switch to a locale that lacks some words loads its fallback first: no key renders", async () => {
     const modules = namespaceModules();
     const page = modules.namespace("page", {
@@ -569,6 +595,34 @@ describe("namespaces in the browser: fallbacks load on demand", () => {
     expect(modules.calls.toSorted()).toEqual(["common/fr", "common/fr-CA"]);
     expect(view.t.scope(common)("cancel")).toBe("Annuler");
     expect(view.t.scope(common)("ok")).toBe("Correct");
+  });
+
+  it("an import()-preload in a sparse regional locale loads its parent alone, as a render does", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    // This test's instance only: `preloadNamespaces` reaches every instance of the realm.
+    registry().watchers.clear();
+    const modules = namespaceModules();
+    // No `de-CH` module: complete in `de`, its parent.
+    const checkout = modules.namespace("checkout", {
+      en: { title: "Checkout", card: "Card number" },
+      de: { title: "Kasse", card: "Kartennummer" },
+    });
+    const i18n = inBrowser(() =>
+      defineI18n({ load: namespaces(), locales: ["en", "de", "de-CH"] }),
+    );
+    vi.stubGlobal("window", {});
+    await i18n.intl.setLocale("de-CH");
+    // The plugin's `import()` wrapper, then the lazy module's first render, before the words came.
+    preloadNamespaces([checkout]);
+    const rendering = ensure(i18n.intl, modules.id("checkout"));
+    expect(rendering).toBeInstanceOf(Promise);
+    await rendering;
+    await flush();
+    expect(i18n.intl.t.scope(checkout)("card")).toBe("Kartennummer");
+    await flush();
+    expect(modules.calls).toEqual(["checkout/de"]);
+    // The render joined the preload's load: it did not start one.
+    expect(warn).not.toHaveBeenCalledWith(expect.stringContaining("during render"));
   });
 
   it("the server records a fallback only for a module that lacks some of its messages", async () => {

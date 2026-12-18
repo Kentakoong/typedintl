@@ -133,11 +133,14 @@ pattern at the default locale), and a package whose namespaces another imports g
 defineMessages({ ... }), the others defineMessages({ ... }) satisfies TranslationOf<typeof ns>
 (JSON catalogs become .ts files; the forms swap when the default locale changed).
 useTranslations("a.b") becomes useTranslations(a, "b") with import a from "#locales/a" (t.scope
-of the root translator, loadNamespace, getTranslations, preload lists, formErrors type arguments,
-the config's translationHooks and their aliases alike), and imports of default-locale files
-follow. defineI18n loses messages and load, and removed config keys, barrels and word grouping in
-the bundler config go. The packages whose catalogs the app mounts are converted under their own
-config. What it cannot resolve (dynamic namespaces, msg() and <T id> keys, unresolved aliases) is
+of the root translator, loadNamespace, getTranslations, preload lists, the config's
+translationHooks and their aliases alike; formErrors<...>() becomes formErrors(a, "b")), and
+imports of default-locale files follow. Every script file below a project is converted once, tests
+its config excludes too. defineI18n loses messages and load (its options go to namespaces()), and
+removed config keys, barrels, splitCatalog indexes and word grouping in the bundler config go;
+ignoreUnused ids of a mounted package become package-qualified. namespacePreloadLinks in a route's
+head() gets the page's route ids. The packages whose catalogs the app mounts are converted under
+their own config. What it cannot resolve (dynamic namespaces, msg() and <T id> keys, unresolved aliases) is
 reported as file:line and left as it is. A second run changes nothing.
 
   -c, --config <file>       Config file (--to namespaces)

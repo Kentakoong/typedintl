@@ -24,8 +24,11 @@ export const HANDLE: unique symbol = Symbol.for("typedintl.namespace");
 export interface NamespaceWatcher {
   /** A module defined the namespace (its handle module evaluated). */
   readonly define: (state: HandleState) => void;
-  /** Code about to load (`import()`) asked for the namespace; load it in the active locale. */
-  readonly preload: (state: HandleState) => void;
+  /**
+   * Code about to load (`import()`) asked for the namespace; load it in the active locale. Returns
+   * the load it started or joined (once the page's locale is known), else `undefined`.
+   */
+  readonly preload: (state: HandleState) => Promise<void> | undefined;
   /** A namespace was defined again (hot update): drop what was loaded of it. */
   readonly replace: (state: HandleState) => void;
 }
@@ -171,8 +174,112 @@ export function preloadNamespaces(namespaces: readonly unknown[]): void {
   if (shared.watchers.size === 0) return;
   for (const namespace of namespaces) {
     const state = handleState(namespace);
-    if (state !== undefined) for (const watcher of shared.watchers) watcher.preload(state);
+    if (state === undefined) continue;
+    for (const watcher of shared.watchers) {
+      const loading = watcher.preload(state);
+      if (loading !== undefined) collecting?.push(loading);
+    }
   }
+}
+
+/** The loads {@link preloadNamespaces} starts while {@link loadWithWords} runs its callback. */
+let collecting: Promise<void>[] | undefined;
+
+/**
+ * Loads a module with `import()` and resolves once the words of the namespaces it reaches loaded
+ * too, for code that reads them outside React right after (a route loader, a store, a command).
+ * The `typedintl()` plugins start those namespaces' loads beside each `import()` they see (they
+ * hoist `preloadNamespaces([...])` into it); this waits for the loads that `load` started. In the
+ * browser only, in the page's locale (once it is known); on a server, or without the plugin, it is
+ * the `import()` alone (load words there with `i18n.preload(locale, { namespaces })`).
+ *
+ * @param load - `() => import("./module")`, written as is so the plugin sees the `import()`.
+ * @returns The module, once its namespaces loaded; rejects when one fails to load.
+ * @example
+ * ```ts
+ * const { chartTitle } = await loadWithWords(() => import("./chart"));
+ * document.title = chartTitle(); // reads `t.scope(chart)`: loaded, not the key
+ * ```
+ */
+export async function loadWithWords<TModule>(load: () => Promise<TModule>): Promise<TModule> {
+  const loads: Promise<void>[] = [];
+  const previous = collecting;
+  collecting = loads;
+  let module: Promise<TModule>;
+  try {
+    module = load();
+  } finally {
+    collecting = previous;
+  }
+  const [loaded] = await Promise.all([module, ...loads]);
+  return loaded;
+}
+
+/** The default locale's words of a handle that loaded them (`Symbol.for`: one slot per realm). */
+const DEFAULT_WORDS = Symbol.for("typedintl.defaultWords");
+
+/**
+ * Freezes loaded words, deeply, in development: every instance of a realm (each request of a
+ * server) reads the same module objects, so a write to them (which would change what every other
+ * request renders) throws there. Production leaves them as they are, as React does with props.
+ *
+ * @internal
+ */
+export function freezeWords<TValue>(value: TValue): TValue {
+  // Inline (not `isDev()`) so production bundles drop the walk.
+  if (typeof process !== "undefined" && process.env.NODE_ENV !== "production") deepFreeze(value, 0);
+  return value;
+}
+
+function deepFreeze(value: unknown, depth: number): void {
+  if (isObj(value) && !Object.isFrozen(value) && depth <= 64) {
+    Object.freeze(value);
+    for (const key of Object.keys(value)) deepFreeze(value[key], depth + 1);
+  }
+}
+
+/**
+ * Keeps the default locale's words of a namespace the runtime loaded, for {@link defaultWords}.
+ *
+ * @internal
+ */
+export function rememberDefaultWords(state: HandleState, words: object): void {
+  if (!Object.hasOwn(state, DEFAULT_WORDS)) {
+    Object.defineProperty(state, DEFAULT_WORDS, { value: words });
+  }
+}
+
+/**
+ * The default locale's words of a namespace, as plain data, synchronously: for code outside the
+ * runtime (a fatal error document, a 404, an email, a build script). Typed as the words, deeply
+ * frozen.
+ *
+ * Synchronous when the words are in memory: a handle carries them when no bundler plugin compiled
+ * its import (Node scripts, tests, Vitest without the plugin), and under the plugins (or Node's
+ * `--import @typedintl/cli/register`), whose handles carry loaders only, once the default locale's
+ * module of the namespace loaded in any instance of the realm. Load it first where it may not
+ * have: `await i18n.preload(i18n.defaultLocale, { namespaces: [checkout] })` (at startup for an
+ * error page, in the handler on a server). Throws when the words are not in memory.
+ *
+ * @param namespace - A namespace (the import of its default-locale module).
+ * @returns Its default-locale words.
+ * @example
+ * ```ts
+ * import errors from "#locales/errors";
+ * await i18n.preload(i18n.defaultLocale, { namespaces: [errors] });
+ * renderFatalPage(defaultWords(errors).fatal.title);
+ * ```
+ */
+export function defaultWords<TWords>(namespace: Namespace<TWords>): TWords {
+  const state = handleState(namespace);
+  const words: unknown = state && (state.words ?? Reflect.get(state, DEFAULT_WORDS));
+  if (!isObj(words)) {
+    throw new TypeError(
+      `[typedintl] defaultWords(): "${state?.id}" has not loaded its default locale (preload it)`,
+    );
+  }
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- The words of the handle's type, frozen
+  return freezeWords(words) as TWords;
 }
 
 /**

@@ -1,5 +1,5 @@
+import emails from "#locales/emails";
 import type { i18n } from "./i18n.ts";
-import emails from "./locales/en/emails.ts";
 
 /** Render a plain-text email in the recipient's locale (`i18n.forLocale(locale)`). */
 export async function renderWelcomeEmail(

@@ -1,0 +1,8 @@
+{
+  "name": "docs-lib",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./index.ts"
+  }
+}

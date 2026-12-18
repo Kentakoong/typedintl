@@ -2,8 +2,8 @@ import type { ArrayExpression, CallExpression, Node, ObjectPropertyKind } from "
 import { translatorOrigin, type StaticName } from "./arguments.js";
 import { calleeName, keyName, staticString, walk } from "./ast.js";
 import { removeListItem } from "./edit.js";
-import { moduleByKeys, scopeWholeTranslator } from "./keys.js";
-import { isNamespacesCall } from "./mode.js";
+import { deeperByKeys, moduleByKeys, scopeWholeTranslator } from "./keys.js";
+import { setupKind } from "./mode.js";
 import type { NamespaceModule } from "./project.js";
 import type { SourceFile } from "./source-file.js";
 import { formErrorsCall } from "./type-args.js";
@@ -44,6 +44,8 @@ function rewriteNamespace(
     if (module === undefined) return false;
   } else {
     ({ module, remainder } = found);
+    // Every key read in a namespace below it (`pages` read as `t("home.title")`): that one.
+    if (remainder === "") module = deeperByKeys(source, site.call, site.parents, name) ?? module;
   }
   if (remainder !== "" && !options.subtree) {
     source.report(
@@ -336,17 +338,12 @@ const REMOVED_OPTIONS = new Set(["pattern", "freeze"]);
  * The options `namespaces({ … })` takes over from the removed `load: splitNamespaces(…)`, as
  * source text; reports what it cannot carry.
  */
-function carriedOptions(source: SourceFile, load: Node | undefined): string[] {
+function carriedOptions(source: SourceFile, load: Node | undefined): string[] | string {
   if (load?.type !== "CallExpression" || calleeName(load.callee) !== "splitNamespaces") return [];
   const options = load.arguments[1];
   if (options === undefined) return [];
-  if (options.type !== "ObjectExpression") {
-    source.report(
-      load,
-      "splitNamespaces options are not an object literal: move preloadFallbacks, onRenderLoad and localeSwitch into namespaces({ … }) by hand",
-    );
-    return [];
-  }
+  // Options passed by name (`splitNamespaces(map, options)`): `namespaces(options)`, as written.
+  if (options.type !== "ObjectExpression") return source.text(options);
   const carried: string[] = [];
   for (const property of options.properties) {
     const name =
@@ -365,16 +362,10 @@ function carriedOptions(source: SourceFile, load: Node | undefined): string[] {
 /** `defineI18n({ messages, load, … })` → `defineI18n({ load: namespaces(), … })`. */
 function defineI18nCall(source: SourceFile, call: CallExpression): void {
   const options = call.arguments[0];
-  if (options?.type !== "ObjectExpression") return;
+  // Another library's `defineI18n`, a whole catalog (a test's inline words) or 0.4 already.
+  if (options?.type !== "ObjectExpression" || setupKind(source.program, call) !== "split") return;
   const { properties } = options;
-  const loads = properties.some(
-    (property) =>
-      property.type === "Property" &&
-      keyName(property.key) === "load" &&
-      isNamespacesCall(property.value),
-  );
-  if (loads) return;
-  let carried: string[] = [];
+  let carried: string[] | string = [];
   for (const [index, property] of properties.entries()) {
     if (property.type !== "Property" || property.computed) continue;
     const name = keyName(property.key);
@@ -382,8 +373,7 @@ function defineI18nCall(source: SourceFile, call: CallExpression): void {
     if (name === "messages" || name === "load")
       removeListItem(source.edit, source.code, properties, index);
   }
-  const runtime = carried.length === 0 ? "" : `{ ${carried.join(", ")} }`;
-  const load = `load: ${namespacesBinding(source)}(${runtime})`;
+  const load = `load: ${namespacesBinding(source)}(${runtimeArgument(carried)})`;
   // Written as the options are: one per line (at their indent) or on one line.
   const indent = /^\r?\n([ \t]*)/u.exec(source.code.slice(options.start + 1))?.[1];
   if (properties.length === 0) source.edit.overwrite(options.start, options.end, `{ ${load} }`);
@@ -392,6 +382,69 @@ function defineI18nCall(source: SourceFile, call: CallExpression): void {
       options.start + 1,
       indent === undefined ? ` ${load},` : `\n${indent}${load},`,
     );
+}
+
+/** The function a route's `head` property is (`head: ({ match }) => …`), if `call` is in one. */
+function routeHead(parents: readonly Node[]): Node | undefined {
+  for (let at = parents.length - 1; at > 0; at--) {
+    const node = parents[at];
+    const parent = parents[at - 1];
+    if (node?.type !== "ArrowFunctionExpression" && node?.type !== "FunctionExpression") continue;
+    if (parent?.type === "Property" && keyName(parent.key) === "head") return node;
+    return undefined;
+  }
+  return undefined;
+}
+
+/**
+ * The expression for the matched routes in a `head()` whose parameter is `param`: `context.matches`,
+ * or `matches` from its destructuring, added to it when it is not there.
+ */
+function matchesOf(source: SourceFile, param: Node | undefined): string | undefined {
+  if (param?.type === "Identifier") return `${param.name}.matches`;
+  if (param?.type !== "ObjectPattern") return undefined;
+  const { properties } = param;
+  const has = properties.find(
+    (property) => property.type === "Property" && keyName(property.key) === "matches",
+  );
+  if (has !== undefined) {
+    return has.type === "Property" && has.value.type === "Identifier" ? has.value.name : undefined;
+  }
+  if (properties.some((property) => property.type === "RestElement")) return undefined;
+  const last = properties.at(-1);
+  if (last === undefined) source.edit.appendLeft(param.start + 1, " matches ");
+  else source.edit.appendLeft(last.end, ", matches");
+  return "matches";
+}
+
+/** What `namespaces()` is called with: the options passed by name, or those carried over. */
+function runtimeArgument(carried: readonly string[] | string): string {
+  if (typeof carried === "string") return carried;
+  return carried.length === 0 ? "" : `{ ${carried.join(", ")} }`;
+}
+
+/**
+ * `namespacePreloadLinks(namespaces)` in a TanStack route's `head()`: with the route ids of the
+ * page (`{ routes: matches.map((entry) => entry.routeId) }`), so it hints the code chunks' words
+ * too, which `routeChunks(router)` gave only where the router was at hand.
+ */
+function preloadLinksCall(
+  source: SourceFile,
+  call: CallExpression,
+  parents: readonly Node[],
+): void {
+  if (call.arguments.length !== 1) return;
+  const head = routeHead(parents);
+  if (
+    head === undefined ||
+    (head.type !== "ArrowFunctionExpression" && head.type !== "FunctionExpression")
+  ) {
+    return;
+  }
+  const matches = matchesOf(source, head.params[0]);
+  const [first] = call.arguments;
+  if (matches === undefined || first === undefined) return;
+  source.edit.appendLeft(first.end, `, { routes: ${matches}.map((entry) => entry.routeId) }`);
 }
 
 type CallRewrite = (source: SourceFile, call: CallExpression, parents: readonly Node[]) => void;
@@ -403,6 +456,7 @@ const CALLS: Readonly<Record<string, CallRewrite>> = {
   isLoaded: preloadCall,
   createNamespaceSet: namespaceOptions,
   formErrors: formErrorsCall,
+  namespacePreloadLinks: preloadLinksCall,
 };
 
 /** Rewrites only the setup of an app moving to the namespace runtime makes. */

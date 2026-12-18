@@ -267,3 +267,6 @@ export function addImports(
   else if (anchor === undefined) edit.prependLeft(top, `${lines.join("\n")}\n\n`);
   else edit.appendLeft(anchor.end, `\n${lines.join("\n")}`);
 }
+
+/** A module specifier in source text (`from "x"`, `import("x")`): the run's quick scan of imports. */
+export const SPECIFIER_RE = /(?:from|import)\s*\(?\s*["']([^"'\s,()]+)["']/gu;

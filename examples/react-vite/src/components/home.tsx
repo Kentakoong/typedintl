@@ -1,8 +1,8 @@
 import order from "@typedintl-examples/shared-ui/locales/order";
 import { OrderSummary } from "@typedintl-examples/shared-ui/order-summary";
 import { useState } from "react";
+import home from "#locales/home";
 import { useTranslations } from "../i18n";
-import home from "../i18n/locales/en/home";
 
 export function Home() {
   const t = useTranslations(home);

@@ -417,7 +417,8 @@ export class NamespaceResolver {
     if (target === undefined) return undefined;
     const file = path.posix.normalize(path.posix.join(dir, target));
     const own = this.own.at(file);
-    if (own !== undefined || !file.startsWith("../")) return own;
+    if (own !== undefined) return own;
+    // Another project's module: outside this one, or a project nested in it (`apps/web/admin`).
     await this.indexedProjects();
     return this.all.at(file);
   }
@@ -546,8 +547,11 @@ export interface NamespaceLink {
   readonly scans: readonly FileScanResult[];
   /** Files of other projects' namespaces the project imports, to merge into its catalogs. */
   readonly foreign: readonly ListedCatalogFile[];
-  /** The projects those namespaces belong to. */
-  readonly owners: readonly IndexedProject[];
+  /**
+   * The locales of each of those namespaces (by its prefix here): its own project's. It is
+   * compared across those only, whatever locales the checking project has.
+   */
+  readonly foreignLocales: ReadonlyMap<string, ReadonlySet<string>>;
   readonly findings: readonly NamespaceFinding[];
 }
 
@@ -658,6 +662,9 @@ async function indirectNamespace(
 ): Promise<string | undefined> {
   if (arg.kind === "string") {
     return `The namespace ${arg.expression} is a string: namespaces are catalog modules here. ${DIRECT_IMPORT_HINT}`;
+  }
+  if (arg.kind === "parameter") {
+    return `\`${arg.expression}\` is a parameter: the namespace each caller passes is not followed, so the keys read through it are not checked. A function that forwards its namespace to useTranslations is a translation hook: add its name to translationHooks, and its callers' namespaces are checked.`;
   }
   if (arg.kind === "other" || arg.source === undefined) {
     return `\`${arg.expression}\` is not a default import of a catalog module (a re-export from a barrel, a variable or an expression is not followed). ${DIRECT_IMPORT_HINT}`;
@@ -770,6 +777,8 @@ async function foreignImports(
 ): Promise<ForeignImport[]> {
   const candidates = scans.flatMap((scan) =>
     scan.imports.flatMap((site): ForeignImport[] => {
+      // `#locales/…` of another project is that project's file importing its own namespace.
+      if (site.source.startsWith("#")) return [];
       const found = resolvedOf(scan.file, site.source);
       return found?.owner.project === undefined
         ? []
@@ -852,83 +861,26 @@ async function foreignFiles(
   input: LinkInput,
   resolver: NamespaceResolver,
   resolved: ReadonlyMap<string, ResolvedCatalog | undefined>,
-): Promise<{ foreign: ListedCatalogFile[]; owners: IndexedProject[] }> {
+): Promise<Pick<NamespaceLink, "foreign" | "foreignLocales">> {
   const locales = new Set(input.config.locales ?? input.loaded.catalogs.keys());
-  const seen = new Set<string>();
+  const foreignLocales = new Map<string, ReadonlySet<string>>();
   const foreign: ListedCatalogFile[] = [];
-  const owners = new Set<IndexedProject>();
   for (const found of resolved.values()) {
     if (found?.owner.project === undefined) continue;
     const prefix = found.owner.prefixOf(found.namespace);
-    if (seen.has(prefix)) continue;
-    seen.add(prefix);
+    if (foreignLocales.has(prefix)) continue;
     // oxlint-disable-next-line eslint/no-await-in-loop -- the projects are listed once
     const indexed = await resolver.projectOf(found.owner);
-    if (indexed !== undefined) owners.add(indexed);
+    foreignLocales.set(prefix, ownLocales(indexed, found.owner));
     // oxlint-disable-next-line eslint/no-await-in-loop -- the projects are listed once
     foreign.push(...(await resolver.filesOf(found, locales)));
   }
-  return { foreign, owners: [...owners] };
+  return { foreign, foreignLocales };
 }
 
-/** The keys a file reads: what counts toward a key's use. */
-export type KeyUsage = Pick<FileScanResult, "references" | "dynamicPrefixes" | "dynamicPatterns">;
-
-/** Scans a project's own source files (its config's `include`, catalogs left out). */
-export type ProjectScanner = (
-  sources: SourceProvider,
-  config: CliConfig,
-) => Promise<readonly FileScanResult[]>;
-
-/**
- * What another project's own source files read of its namespaces, under the prefixes they get in
- * the checked project: keys a package's own components use are used, though the app that imports
- * the namespace does not scan them. Only keys read through the project's namespace modules count.
- *
- * @param indexed - The project whose namespaces the checked project imports.
- * @param scanProject - Scans its source files.
- * @returns The keys, per file (they count as used; nothing in them is reported).
- */
-export async function ownerUsage(
-  indexed: IndexedProject,
-  scanProject: ProjectScanner,
-): Promise<KeyUsage[]> {
-  const { project, owner } = indexed;
-  const [scans, listed] = await Promise.all([
-    scanProject(project.sources, project.config),
-    listingOf(project),
-  ]);
-  if (scans.length === 0 || listed === undefined) return [];
-  const resolver = new NamespaceResolver({
-    sources: project.sources,
-    config: project.config,
-    loaded: { modules: listed, handles: new Set() },
-    workspace: undefined,
-  });
-  const resolved = await resolveAll(
-    resolver,
-    scans.flatMap((scan) => [...namespaceImports(scan)]),
-  );
-  const rewrite = (key: string): string | undefined => {
-    const token = parseNamespaceToken(key);
-    const found = token && resolved.get(fileKey(token.file, token.source));
-    // Keys of its own namespaces only (not string scopes, nor a third project's namespaces).
-    if (token === undefined || found === undefined || found.owner.project !== undefined) {
-      return undefined;
-    }
-    return joinNamespaceKey(owner.prefixOf(found.namespace), token.rest);
-  };
-  const keep = (keys: readonly string[]): string[] =>
-    keys.flatMap((key) => {
-      const out = rewrite(key);
-      return out === undefined ? [] : [out];
-    });
-  return scans.map((scan) => ({
-    references: scan.references.flatMap((ref) => {
-      const key = rewrite(ref.key);
-      return key === undefined ? [] : [{ ...ref, key }];
-    }),
-    dynamicPrefixes: keep(scan.dynamicPrefixes),
-    dynamicPatterns: keep(scan.dynamicPatterns),
-  }));
+/** A project's locales: its config's, else those its catalog modules are in. */
+function ownLocales(indexed: IndexedProject | undefined, owner: CatalogOwner): Set<string> {
+  const configured = owner.project?.config.locales;
+  if (configured !== undefined) return new Set(configured);
+  return new Set([owner.defaultLocale, ...(indexed?.entries.map((entry) => entry.locale) ?? [])]);
 }

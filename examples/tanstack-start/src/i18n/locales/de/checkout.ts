@@ -1,7 +1,7 @@
-import type { LocaleShape } from "@typedintl/core";
-import type en from "../en/checkout";
+import { defineMessages, type TranslationOf } from "@typedintl/core";
+import type checkout from "#locales/checkout";
 
-export default {
+export default defineMessages({
   stock: {
     check: "Lagerbestand prüfen",
     left: "Nur noch {count, plural, one {# Kartenleser} other {# Kartenleser}} übrig.",
@@ -22,4 +22,4 @@ export default {
       },
     },
   },
-} satisfies LocaleShape<typeof en>;
+}) satisfies TranslationOf<typeof checkout>;

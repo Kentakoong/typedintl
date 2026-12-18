@@ -23,6 +23,7 @@ const NAMESPACE_EXPORTS = new Set([
   "NamespaceChunks",
   "NamespacePreloadLink",
   "namespacePreloadLinks",
+  "SplitNamespacesOptions",
 ]);
 
 /** What the second pass over a rewritten source file needs. */
@@ -186,6 +187,17 @@ function renameSplit({ edit, file, context }: Pass, declaration: ImportDeclarati
     return;
   }
   if (source !== SPLIT) return;
+  // The options type of `splitNamespaces(map, options)`: the one of `namespaces(options)`.
+  for (const specifier of declaration.specifiers) {
+    if (importedName(specifier) !== "SplitNamespacesOptions") continue;
+    const type =
+      specifier.type === "ImportSpecifier" && specifier.importKind === "type" ? "type " : "";
+    edit.overwrite(
+      specifier.start,
+      specifier.end,
+      `${type}NamespaceRuntimeOptions as ${specifier.local.name}`,
+    );
+  }
   const gone = declaration.specifiers
     .map((specifier) => importedName(specifier) ?? "*")
     .filter((name) => !NAMESPACE_EXPORTS.has(name));

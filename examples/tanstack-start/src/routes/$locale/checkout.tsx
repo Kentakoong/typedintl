@@ -1,8 +1,8 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { AddressFields } from "@typedintl-examples/shared-ui/address-fields";
 import { useState } from "react";
+import checkout from "#locales/checkout";
 import { i18n, useTranslations } from "../../i18n";
-import checkout from "../../i18n/locales/en/checkout";
 import { seoHead } from "../../i18n/seo";
 import { getStockNote } from "../../server-fns";
 

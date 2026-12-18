@@ -119,9 +119,11 @@ export function localeImportsProblem(
   expected: string,
   config: Pick<CliConfig, "defaultLocale" | "locales">,
 ): string | undefined {
-  const imports =
-    typeof manifest === "object" && manifest !== null ? Reflect.get(manifest, "imports") : undefined;
-  const value =
+  const imports: unknown =
+    typeof manifest === "object" && manifest !== null
+      ? Reflect.get(manifest, "imports")
+      : undefined;
+  const value: unknown =
     typeof imports === "object" && imports !== null
       ? Reflect.get(imports, LOCALE_IMPORTS_KEY)
       : undefined;
@@ -147,7 +149,9 @@ export function localeImportsProblem(
 function swapLocale(target: string, from: string, to: string): string {
   return target
     .split("/")
-    .map((segment) => (segment === from ? to : segment.replace(new RegExp(`^${escape(from)}(\\.)`, "u"), `${to}$1`)))
+    .map((segment) =>
+      segment === from ? to : segment.replace(new RegExp(`^${escape(from)}(\\.)`, "u"), `${to}$1`),
+    )
     .join("/");
 }
 

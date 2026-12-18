@@ -1,5 +1,5 @@
 import { writeManifests } from "./manifest.js";
-import { modeOf, sourcesOf, type Mode } from "./mode.js";
+import { modeOf, ownedSources, type Mode } from "./mode.js";
 import { apply, createState, inOrder, type FileChange } from "./plan.js";
 import { type NamespaceModule, type Project, targetOf } from "./project.js";
 import { SpecifierResolver } from "./resolve.js";
@@ -72,8 +72,9 @@ export async function migrateToNamespaces(
   findings.push(...loadFindings);
   const skip = catalogFiles(workspace);
   const projects = new Map<Project, { mode: Mode; sources: string[] }>();
+  const owned = await ownedSources(workspace.projects, workspace.packages, skip);
   await inOrder(workspace.projects, async (project) => {
-    const sources = await sourcesOf(project, skip);
+    const sources = owned.get(project) ?? [];
     const mode = await modeOf(project, sources, plan, workspace.names.get(project) ?? new Map());
     projects.set(project, { mode, sources });
     if (mode === "whole") findings.push({ file: project.root, message: WHOLE_CATALOG });
@@ -94,14 +95,25 @@ export async function migrateToNamespaces(
     await editConfigs(project, mode, workspace, state);
   });
   const owners = new Set([...modules.values()].map((module) => module.owner));
+  const sources = [...projects.values()].flatMap((entry) => entry.sources);
+  const files = [...new Set([...sources, ...skip, ...plan.after.keys()])];
   await writeManifests(
     converting.map(([project]) => project),
     (project) => owners.has(project),
     state,
+    files,
   );
-  const sources = [...projects.values()].flatMap((entry) => entry.sources);
-  const files = [...new Set([...sources, ...skip, ...plan.after.keys()])];
-  await inOrder(converting, ([project]) => deleteLeftovers(project, files, state));
+  const targets = new Set(modules.keys());
+  await inOrder(converting, ([project]) => deleteLeftovers(project, files, state, targets));
+  // The same thing said of the same line once.
+  const seen = new Set<string>();
+  const unique = findings.filter((finding) => {
+    const key = `${finding.file}\0${finding.line ?? ""}\0${finding.message}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+  findings.splice(0, findings.length, ...unique);
   const changes = plan.changes();
   if (options.dryRun !== true) await apply(changes);
   return { changes, findings };

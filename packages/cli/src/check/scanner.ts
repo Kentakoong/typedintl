@@ -209,9 +209,10 @@ export interface EncoderArgument {
 export interface NamespaceArgument {
   /**
    * `"import"`: a name a default import binds (`source` is its module specifier); `"string"`: a
-   * static string; `"other"`: anything else (a named import, a member of one, a variable).
+   * static string; `"parameter"`: a parameter of the enclosing function; `"other"`: anything else
+   * (a named import, a member of one, a variable).
    */
-  readonly kind: "import" | "string" | "other";
+  readonly kind: "import" | "string" | "parameter" | "other";
   /** Module specifier of the default import (kind `"import"`). */
   readonly source?: string | undefined;
   /** The argument's source, whitespace collapsed and shortened. */
@@ -525,12 +526,14 @@ type Binding =
   | { readonly kind: "function"; readonly fn: number }
   | ({ readonly kind: "param" } & EncoderParamRef)
   | { readonly kind: "opaque" }
-  | { readonly kind: "shadow" };
+  | { readonly kind: "shadow"; readonly parameter?: true };
 
 const ROOT_TRANSLATOR: Binding = { kind: "translator", prefix: "" };
 const OPAQUE: Binding = { kind: "opaque" };
 const DESCRIPTOR: Binding = { kind: "descriptor" };
 const SHADOW: Binding = { kind: "shadow" };
+/** A parameter of a function that is not named (`(namespace) => …` as a property). */
+const PARAMETER: Binding = { kind: "shadow", parameter: true };
 
 const translatorAt = (prefix: string): Binding =>
   prefix.length === 0 ? ROOT_TRANSLATOR : { kind: "translator", prefix };
@@ -985,10 +988,28 @@ function encoderOfInit(init: Expression, bindings: Bindings): Binding | undefine
   if (node.type !== "CallExpression" || calledName(unwrapExpr(node.callee)) !== FORM_ERRORS) {
     return undefined;
   }
-  return {
-    kind: "encoder",
-    site: { call: node, namespace: namespaceOf(node.arguments[0], bindings) },
-  };
+  return { kind: "encoder", site: { call: node, namespace: encoderNamespace(node, bindings) } };
+}
+
+/**
+ * What reading an encoder's catalog type needs: the file's type aliases, and the namespace prefix
+ * (a {@link namespaceToken}) of a name a default import binds, type-only ones included.
+ */
+interface TypeContext {
+  readonly aliases: ReadonlyMap<string, TSType>;
+  readonly namespaceOf: (name: string) => string | undefined;
+}
+
+/**
+ * The key prefix of `formErrors(checkout)` or `formErrors(checkout, "payment")`: the namespace's,
+ * and the sub-path when it is static (`undefined` otherwise, so the encoder is not static).
+ */
+function encoderNamespace(call: CallExpression, bindings: Bindings): string | undefined {
+  const [namespace, subPath] = call.arguments;
+  const token = namespaceOf(namespace, bindings);
+  if (token === undefined || subPath === undefined) return token;
+  const path = extractStaticKey(subPath, bindings);
+  return path === undefined ? undefined : joinPrefix(token, path);
 }
 
 /** Deepest chain of type aliases followed when reading an encoder's catalog type. */
@@ -1013,21 +1034,24 @@ function typeRefName(type: Extract<TSType, { type: "TSTypeReference" }>): string
  * file does not alias (`CatalogContract`, `RegisteredCatalog<unknown>`) is the root catalog. Used
  * where the API takes a whole catalog: `LookupPath`'s first argument, an indexed access's object.
  */
-function catalogTypePrefix(
-  type: TSType,
-  aliases: ReadonlyMap<string, TSType>,
-  depth: number,
-): string | undefined {
+function catalogTypePrefix(type: TSType, types: TypeContext, depth: number): string | undefined {
   if (type.type === "TSTypeReference") {
     const name = typeRefName(type);
-    const isAlias = type.typeName.type === "Identifier" && name !== undefined && aliases.has(name);
-    if (!isAlias && name !== "LookupPath") return "";
+    const isAlias =
+      type.typeName.type === "Identifier" && name !== undefined && types.aliases.has(name);
+    if (!isAlias && name !== "LookupPath" && name !== "WordsOf") return "";
   }
-  return typePrefix(type, aliases, depth);
+  return typePrefix(type, types, depth);
 }
 
-/** `typeof en.a.b` is `"a.b"`: the first name is the whole catalog (`typeof en` is the root). */
-function typeQueryPrefix(type: Extract<TSType, { type: "TSTypeQuery" }>): string | undefined {
+/**
+ * `typeof en.a.b` is `"a.b"`: the first name is the whole catalog (`typeof en` is the root), unless
+ * it is a default import, maybe type-only (`typeof checkout` is that namespace's prefix).
+ */
+function typeQueryPrefix(
+  type: Extract<TSType, { type: "TSTypeQuery" }>,
+  types: TypeContext,
+): string | undefined {
   if (type.typeArguments !== null) return undefined;
   const segments: string[] = [];
   let name = type.exprName;
@@ -1035,27 +1059,43 @@ function typeQueryPrefix(type: Extract<TSType, { type: "TSTypeQuery" }>): string
     segments.unshift(name.right.name);
     name = name.left;
   }
-  return name.type === "Identifier" ? segments.join(".") : undefined;
+  if (name.type !== "Identifier") return undefined;
+  const root = types.namespaceOf(name.name);
+  if (root === undefined) return segments.join(".");
+  return segments.length === 0 ? root : joinPrefix(root, segments.join("."));
+}
+
+/** `LookupPath<Catalog, "a.b">`: the catalog's prefix, then `a.b`. */
+function lookupPathPrefix(
+  params: readonly TSType[],
+  types: TypeContext,
+  depth: number,
+): string | undefined {
+  const [catalog, path, ...rest] = params;
+  const namespace = path === undefined ? undefined : literalTypeText(path);
+  if (catalog === undefined || namespace === undefined || rest.length > 0) return undefined;
+  const base = catalogTypePrefix(catalog, types, depth + 1);
+  if (base === undefined || namespace.length === 0) return base;
+  return joinPrefix(base, namespace);
 }
 
 /** `LookupPath<Catalog, "a.b">` is `"a.b"`; another reference is followed when it names a type alias. */
 function typeReferencePrefix(
   type: Extract<TSType, { type: "TSTypeReference" }>,
-  aliases: ReadonlyMap<string, TSType>,
+  types: TypeContext,
   depth: number,
 ): string | undefined {
   const name = typeRefName(type);
-  if (name === "LookupPath") {
-    const [catalog, path, ...rest] = type.typeArguments?.params ?? [];
-    const namespace = path === undefined ? undefined : literalTypeText(path);
-    if (catalog === undefined || namespace === undefined || rest.length > 0) return undefined;
-    const base = catalogTypePrefix(catalog, aliases, depth + 1);
-    if (base === undefined || namespace.length === 0) return base;
-    return joinPrefix(base, namespace);
+  const params = type.typeArguments?.params ?? [];
+  if (name === "LookupPath") return lookupPathPrefix(params, types, depth);
+  // `WordsOf<typeof checkout>`: the words of a namespace are the namespace's keys.
+  if (name === "WordsOf") {
+    const [words, ...rest] = params;
+    return words === undefined || rest.length > 0 ? undefined : typePrefix(words, types, depth + 1);
   }
   const isPlainName = type.typeName.type === "Identifier" && type.typeArguments === null;
-  const alias = isPlainName && name !== undefined ? aliases.get(name) : undefined;
-  return alias === undefined ? undefined : typePrefix(alias, aliases, depth + 1);
+  const alias = isPlainName && name !== undefined ? types.aliases.get(name) : undefined;
+  return alias === undefined ? undefined : typePrefix(alias, types, depth + 1);
 }
 
 /**
@@ -1063,19 +1103,15 @@ function typeReferencePrefix(
  * `typeof en.a.b` is `"a.b"` (`typeof en` is the root), `Catalog["a"]["b"]` is `"a.b"`, and a type
  * alias declared in the file is followed. Anything else is `undefined`: not static.
  */
-function typePrefix(
-  type: TSType,
-  aliases: ReadonlyMap<string, TSType>,
-  depth: number,
-): string | undefined {
+function typePrefix(type: TSType, types: TypeContext, depth: number): string | undefined {
   if (depth > MAX_TYPE_ALIAS_DEPTH) return undefined;
-  if (type.type === "TSParenthesizedType") return typePrefix(type.typeAnnotation, aliases, depth);
-  if (type.type === "TSTypeQuery") return typeQueryPrefix(type);
-  if (type.type === "TSTypeReference") return typeReferencePrefix(type, aliases, depth);
+  if (type.type === "TSParenthesizedType") return typePrefix(type.typeAnnotation, types, depth);
+  if (type.type === "TSTypeQuery") return typeQueryPrefix(type, types);
+  if (type.type === "TSTypeReference") return typeReferencePrefix(type, types, depth);
   if (type.type !== "TSIndexedAccessType") return undefined;
   const segment = literalTypeText(type.indexType);
   if (segment === undefined || segment.length === 0) return undefined;
-  const base = catalogTypePrefix(type.objectType, aliases, depth + 1);
+  const base = catalogTypePrefix(type.objectType, types, depth + 1);
   return base === undefined ? undefined : joinPrefix(base, segment);
 }
 
@@ -1135,6 +1171,8 @@ interface ScanState {
   readonly encoderSites: Set<EncoderSite>;
   /** Calls through local encoders, recorded once the encoders' prefixes are read. */
   readonly encoderCalls: EncoderCall[];
+  /** Default imports that are type-only (`import type checkout from …`), as namespace prefixes. */
+  readonly typeNamespaces: Map<string, string>;
   /** Type aliases declared in the file (`type Form = LookupPath<Catalog, "form">`). */
   readonly typeAliases: Map<string, TSType>;
   /** Names the file exports without a `from` clause, with the local each one exports. */
@@ -1435,14 +1473,25 @@ function classifyNamespace(
     if (bound?.kind === "default-import") return { kind: "import", source: bound.source };
     // A translation hook forwarding its namespace parameter: its callers pass the namespace.
     if (bound?.kind === "param" && state.hookFunctions.has(bound.fn)) return undefined;
+    if (bound?.kind === "param" || (bound?.kind === "shadow" && bound.parameter === true)) {
+      return { kind: "parameter" };
+    }
   }
   return staticString(node, state) === undefined ? { kind: "other" } : { kind: "string" };
 }
 
-function pushNamespaceArgument(state: ScanState, arg: Argument | null | undefined): void {
+/**
+ * Record a namespace argument. A parameter forwarded to a call that only loads (`loadNamespace`,
+ * `preload`) is left alone: no keys are read through it, and the caller picks the namespace.
+ */
+function pushNamespaceArgument(
+  state: ScanState,
+  arg: Argument | null | undefined,
+  loads = false,
+): void {
   if (!arg) return;
   const found = classifyNamespace(state, arg);
-  if (found === undefined) return;
+  if (found === undefined || (loads && found.kind === "parameter")) return;
   const at = dynamicKeyFinding(state, arg, "namespace");
   if (at === undefined) return;
   state.namespaceArguments.push({
@@ -1528,9 +1577,9 @@ function recordMethodNamespace(
 ): void {
   if (callee.computed) return;
   const method = callee.property.name;
-  if (method === "loadNamespace") pushNamespaceArgument(state, arg0);
+  if (method === "loadNamespace") pushNamespaceArgument(state, arg0, true);
   else if (method === "preload" && arg1?.type === "ArrayExpression") {
-    for (const element of arg1.elements) pushNamespaceArgument(state, element);
+    for (const element of arg1.elements) pushNamespaceArgument(state, element, true);
   } else if (
     method === "scope" &&
     (namespaceOf(arg0, state) !== undefined || isImportMember(state, arg0)) &&
@@ -2121,8 +2170,7 @@ function bindFunctionParams(
     }
     for (const name of patternNames(param)) {
       if (scope.has(name)) continue;
-      if (isTranslatorName(state, name)) scope.set(name, ROOT_TRANSLATOR);
-      else if (lookupBinding(state, name) !== undefined) scope.set(name, SHADOW);
+      scope.set(name, isTranslatorName(state, name) ? ROOT_TRANSLATOR : PARAMETER);
     }
   }
 }
@@ -2291,7 +2339,10 @@ function inspectModuleNode(state: ScanState, node: Node): void {
   if (node.type === "TSTypeAliasDeclaration") {
     state.typeAliases.set(node.id.name, node.typeAnnotation);
   } else if (node.type === "ImportDeclaration") {
-    if (node.importKind === "type") return;
+    if (node.importKind === "type") {
+      bindTypeImports(state, node);
+      return;
+    }
     addImport(state, node.source);
     bindImports(state, node);
   } else if (node.type === "ImportExpression") {
@@ -2364,6 +2415,18 @@ function bindImports(state: ScanState, node: Extract<Node, { type: "ImportDeclar
   }
 }
 
+/** `import type checkout from "#locales/checkout"`: `typeof checkout` types an encoder. */
+function bindTypeImports(
+  state: ScanState,
+  node: Extract<Node, { type: "ImportDeclaration" }>,
+): void {
+  for (const spec of node.specifiers) {
+    if (spec.type === "ImportDefaultSpecifier") {
+      state.typeNamespaces.set(spec.local.name, namespaceToken(state.file, node.source.value));
+    }
+  }
+}
+
 /** `import checkout from "./en"`: a namespace when the module is a catalog (`check` resolves it). */
 function bindDefaultImport(state: ScanState, local: string, source: string): void {
   // A default import named `t` keeps meaning the root translator, as a named one does.
@@ -2408,11 +2471,17 @@ function recordNamedExport(
 /** Each encoder's prefix, read once every type alias is known; one that is not static is reported. */
 function readEncoderPrefixes(state: ScanState): Map<EncoderSite, string | undefined> {
   const prefixes = new Map<EncoderSite, string | undefined>();
+  const types: TypeContext = {
+    aliases: state.typeAliases,
+    namespaceOf: (name) => {
+      const bound = state.scopes[0]?.get(name);
+      return bound?.kind === "default-import" ? bound.token : state.typeNamespaces.get(name);
+    },
+  };
   for (const site of state.encoderSites) {
     const typeArg = site.call.typeArguments?.params[0];
     const prefix =
-      site.namespace ??
-      (typeArg === undefined ? undefined : typePrefix(typeArg, state.typeAliases, 0));
+      site.namespace ?? (typeArg === undefined ? undefined : typePrefix(typeArg, types, 0));
     prefixes.set(site, prefix);
     if (prefix === undefined) pushDynamicKey(state, site.call, "encoder");
   }
@@ -2657,6 +2726,7 @@ export function scanSourceFile(
     encoderSites: new Set(),
     encoderCalls: [],
     typeAliases: new Map(),
+    typeNamespaces: new Map(),
     exportedLocals: [],
     reExports: [],
     encoderCodes: [],

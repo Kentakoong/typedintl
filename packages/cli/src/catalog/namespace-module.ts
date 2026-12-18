@@ -48,7 +48,8 @@ function defineMessagesNames(program: Program): Set<string> {
     if (stmt.source.value !== CORE) continue;
     for (const spec of stmt.specifiers) {
       if (spec.type !== "ImportSpecifier" || spec.importKind === "type") continue;
-      const imported = spec.imported.type === "Identifier" ? spec.imported.name : spec.imported.value;
+      const imported =
+        spec.imported.type === "Identifier" ? spec.imported.name : spec.imported.value;
       if (imported === DEFINE_MESSAGES) names.add(spec.local.name);
     }
   }
@@ -155,7 +156,7 @@ export function isNamespaceSource(code: string, file = "module.ts"): boolean {
 /** The binding a language file gives its namespace's type: the namespace's last segment. */
 export function namespaceBinding(namespace: string): string {
   const last = namespace.split(".").at(-1) ?? namespace;
-  const camel = last.replace(/[^A-Za-z0-9_$]+(.)?/gu, (_, next: string | undefined) =>
+  const camel = last.replaceAll(/[^A-Za-z0-9_$]+(.)?/gu, (_, next: string | undefined) =>
     next === undefined ? "" : next.toUpperCase(),
   );
   const head = camel.charAt(0).toLowerCase() + camel.slice(1);
@@ -231,51 +232,108 @@ export interface LanguageFileShape {
   readonly at: number;
 }
 
+/** The default export as written (a `satisfies` kept), and where it starts. */
+function writtenDefaultExport(
+  program: Program,
+): { readonly expr: Expression; readonly at: number } | undefined {
+  for (const stmt of program.body) {
+    if (stmt.type === "ExportDefaultDeclaration") {
+      const decl = stmt.declaration;
+      if (
+        decl.type === "FunctionDeclaration" ||
+        decl.type === "ClassDeclaration" ||
+        decl.type === "TSInterfaceDeclaration" ||
+        decl.type === "TSDeclareFunction"
+      ) {
+        return undefined;
+      }
+      return { expr: decl, at: stmt.start };
+    }
+    if (stmt.type === "ExportNamedDeclaration" && stmt.source === null) {
+      for (const spec of stmt.specifiers) {
+        const exported =
+          spec.exported.type === "Identifier" ? spec.exported.name : spec.exported.value;
+        if (exported === "default" && spec.local.type === "Identifier") {
+          return { expr: spec.local, at: spec.start };
+        }
+      }
+    }
+  }
+  return undefined;
+}
+
+/** The namespace `expr satisfies TranslationOf<typeof x>` checks against, if it is one. */
+function checkOf(
+  program: Program,
+  expr: Expression,
+  translationOf: ReadonlySet<string>,
+): LanguageFileShape["checkedAgainst"] {
+  let node = expr;
+  while (node.type === "ParenthesizedExpression") node = node.expression;
+  if (node.type !== "TSSatisfiesExpression") return undefined;
+  const type = node.typeAnnotation;
+  if (
+    type.type !== "TSTypeReference" ||
+    type.typeName.type !== "Identifier" ||
+    !translationOf.has(type.typeName.name)
+  ) {
+    return undefined;
+  }
+  const [argument] = type.typeArguments?.params ?? [];
+  if (argument?.type !== "TSTypeQuery" || argument.exprName.type !== "Identifier") return undefined;
+  const binding = argument.exprName.name;
+  return { binding, specifier: typeImportOf(program, binding) };
+}
+
+/** `name satisfies TranslationOf<typeof x>;` written as a statement of its own. */
+function statementCheckOf(
+  program: Program,
+  name: string,
+  translationOf: ReadonlySet<string>,
+): LanguageFileShape["checkedAgainst"] {
+  for (const stmt of program.body) {
+    if (stmt.type !== "ExpressionStatement") continue;
+    const expr = stmt.expression;
+    if (expr.type !== "TSSatisfiesExpression") continue;
+    const subject = unwrap(expr.expression);
+    if (subject.type !== "Identifier" || subject.name !== name) continue;
+    const found = checkOf(program, expr, translationOf);
+    if (found !== undefined) return found;
+  }
+  return undefined;
+}
+
 /**
  * How a language file is written: whether it default-exports `defineMessages(...)`, and the
  * namespace its export is checked against (`satisfies TranslationOf<typeof checkout>`), with the
- * specifier that namespace is imported from.
+ * specifier that namespace is imported from. A default export that names a top-level `const` is
+ * read through it: the call and its check may be on the const, on the export, or (the check) in a
+ * statement of its own (`words satisfies TranslationOf<typeof checkout>;`).
  *
  * @param program - The parsed file.
  * @returns Its shape.
  */
 export function languageFileShape(program: Program): LanguageFileShape {
+  const exported = writtenDefaultExport(program);
+  if (exported === undefined) return { defines: false, checkedAgainst: undefined, at: 0 };
+  const { at } = exported;
   const names = defineMessagesNames(program);
-  let exported: Expression | undefined;
-  let at = 0;
-  for (const stmt of program.body) {
-    if (stmt.type !== "ExportDefaultDeclaration") continue;
-    at = stmt.start;
-    const decl = stmt.declaration;
-    if (
-      decl.type !== "FunctionDeclaration" &&
-      decl.type !== "ClassDeclaration" &&
-      decl.type !== "TSInterfaceDeclaration" &&
-      decl.type !== "TSDeclareFunction"
-    ) {
-      exported = decl;
-    }
+  const translationOf = translationOfNames(program);
+  const onExport = checkOf(program, exported.expr, translationOf);
+  const value = unwrap(exported.expr);
+  if (value.type !== "Identifier") {
+    return { defines: isDefineCall(value, names), checkedAgainst: onExport, at };
   }
-  if (exported === undefined) return { defines: false, checkedAgainst: undefined, at };
-  let checkedAgainst: LanguageFileShape["checkedAgainst"];
-  let node = exported;
-  while (node.type === "ParenthesizedExpression") node = node.expression;
-  if (node.type === "TSSatisfiesExpression") {
-    const type = node.typeAnnotation;
-    const translationOf = translationOfNames(program);
-    if (
-      type.type === "TSTypeReference" &&
-      type.typeName.type === "Identifier" &&
-      translationOf.has(type.typeName.name)
-    ) {
-      const [argument] = type.typeArguments?.params ?? [];
-      if (argument?.type === "TSTypeQuery" && argument.exprName.type === "Identifier") {
-        const binding = argument.exprName.name;
-        checkedAgainst = { binding, specifier: typeImportOf(program, binding) };
-      }
-    }
-  }
-  return { defines: isDefineCall(exported, names), checkedAgainst, at };
+  const init = topLevelConsts(program).get(value.name);
+  if (init === undefined) return { defines: false, checkedAgainst: onExport, at };
+  return {
+    defines: isDefineCall(init, names),
+    checkedAgainst:
+      onExport ??
+      checkOf(program, init, translationOf) ??
+      statementCheckOf(program, value.name, translationOf),
+    at,
+  };
 }
 
 /** Local names `TranslationOf` is imported as from `@typedintl/core`. */

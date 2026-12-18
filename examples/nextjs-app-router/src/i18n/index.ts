@@ -6,8 +6,8 @@ import NextLink from "next/link";
 import config from "../../typedintl.config";
 
 // Locales and syntax, shared with the CLI through `typedintl.config.ts`. No `messages`: each
-// namespace is its catalog module. A component imports the default locale's module
-// (`import checkout from "@/i18n/locales/en/checkout"`) and `withTypedintl` turns the import into
+// namespace is its catalog module. A component imports it by a name with no language
+// (`import checkout from "#locales/checkout"`, the `imports` entry of package.json) and `withTypedintl` turns the import into
 // the namespace, which loads the words of the locale being rendered, German included, on demand.
 export const i18n = defineI18n({ config, syntax: icuSyntax, load: namespaces() });
 

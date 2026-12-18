@@ -44,6 +44,30 @@ export interface SourceContext {
   /** Default-locale catalog file → the named export that became its default export. */
   readonly exportNames: ReadonlyMap<string, string>;
   readonly findings: Finding[];
+  /**
+   * The namespaces of the workspace packages the project depends on, by their own names: a name
+   * the project's config no longer mounts (a run stopped halfway) is found by its end there.
+   */
+  readonly dependencyNames?: readonly ReadonlyMap<string, NamespaceModule>[] | undefined;
+}
+
+/**
+ * A mounted name (`kit.forms`) found by its end (`forms`) among the namespaces of the packages a
+ * project depends on, when exactly one of them holds it.
+ */
+function resolveByEnd(
+  packages: readonly ReadonlyMap<string, NamespaceModule>[],
+  name: string,
+): Resolution {
+  const segments = name.split(".");
+  for (let start = 1; start < segments.length; start++) {
+    const end = segments.slice(start).join(".");
+    const found = packages
+      .map((names) => resolveName(names, end))
+      .filter((entry) => entry.kind === "module");
+    if (found.length === 1 && found[0] !== undefined) return found[0];
+  }
+  return { kind: "none" };
 }
 
 /**
@@ -91,6 +115,7 @@ interface Binding {
   readonly name: string;
   value: boolean;
   readonly existing: ExistingImport | undefined;
+  readonly module: NamespaceModule;
 }
 
 /** One source file being rewritten: its edits, and the imports the rewrites need. */
@@ -133,9 +158,17 @@ export class SourceFile {
     return this.code.slice(node.start, node.end);
   }
 
+  /** The dotted names of the namespaces the project's code may name. */
+  names(): IterableIterator<string> {
+    return this.context.names.keys();
+  }
+
   /** What a namespace string names in this project. */
   resolve(name: string): Resolution {
-    return resolveName(this.context.names, name);
+    const found = resolveName(this.context.names, name);
+    const packages = this.context.dependencyNames;
+    if (found.kind !== "none" || packages === undefined) return found;
+    return resolveByEnd(packages, name);
   }
 
   /** The file each import declaration of the file names (`undefined`: none of the run's). */
@@ -166,7 +199,11 @@ export class SourceFile {
   moduleOf(declaration: ImportDeclaration): NamespaceModule | undefined {
     const file = this.importTarget(declaration);
     if (file === undefined) return undefined;
-    return [...this.context.names.values()].find((module) => isModuleFile(module, file));
+    const modules = [this.context.names, ...(this.context.dependencyNames ?? [])];
+    for (const names of modules) {
+      for (const module of names.values()) if (isModuleFile(module, file)) return module;
+    }
+    return undefined;
   }
 
   /**
@@ -184,7 +221,7 @@ export class SourceFile {
       const existing = this.existingImport(module);
       const name = existing?.specifier.local.name ?? bindingName(module.namespace, this.taken);
       this.taken.add(name);
-      binding = { name, value: false, existing };
+      binding = { name, value: false, existing, module };
       this.bindings.set(module.target, binding);
     }
     if (use === "value") {
@@ -241,10 +278,9 @@ export class SourceFile {
   /** The source with every edit and the imports they need. */
   finish(): string {
     const defaults: ImportRequest[] = [];
-    for (const [target, binding] of this.bindings) {
+    for (const binding of this.bindings.values()) {
       if (binding.existing !== undefined) continue;
-      const module = [...this.context.names.values()].find((entry) => entry.target === target);
-      if (module === undefined) continue;
+      const { module } = binding;
       defaults.push({
         specifier: this.context.specifier(this.file, module, this.style),
         defaultName: binding.name,

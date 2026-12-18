@@ -205,6 +205,32 @@ const EXAMPLES: Readonly<Record<string, string>> = {
   "Integrating-with-TanStack-Start.md": "tanstack-start",
 };
 
+/**
+ * A sample's namespaces are imported by name (`#locales/checkout`), through the `imports` entry of
+ * its package.json: an example's own, or the one its language files imply.
+ */
+function writeImportsEntries(examples: ReadonlyMap<string, string>): void {
+  for (const entry of readdirSync(OUT_DIR, { withFileTypes: true })) {
+    if (!entry.isDirectory() || entry.name === "node_modules") continue;
+    const dir = join(OUT_DIR, entry.name);
+    const example = examples.get(dir);
+    let imports: unknown;
+    if (example !== undefined) {
+      const manifest: unknown = JSON.parse(
+        readFileSync(resolve(ROOT, "examples", example, "package.json"), "utf8"),
+      );
+      imports =
+        typeof manifest === "object" && manifest !== null
+          ? Reflect.get(manifest, "imports")
+          : undefined;
+    } else if (existsSync(join(dir, "src/locales/en"))) {
+      imports = { "#locales/*": "./src/locales/en/*.ts" };
+    }
+    if (imports !== undefined)
+      writeFileSync(join(dir, "package.json"), JSON.stringify({ imports }));
+  }
+}
+
 function checkSnippets(): number {
   rmSync(OUT_DIR, { recursive: true, force: true });
   const fences = snippetSources().flatMap((readme) => fencesOf(readme));
@@ -236,6 +262,7 @@ function checkSnippets(): number {
       force: false,
     });
   }
+  writeImportsEntries(examples);
   for (const [name, target] of Object.entries(LINKED_PACKAGES)) {
     const link = join(OUT_DIR, "node_modules", name);
     mkdirSync(dirname(link), { recursive: true });

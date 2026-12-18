@@ -222,21 +222,114 @@ describe("namespaces of another workspace package, through its exports", () => {
     expect(summary(result.diagnostics)).toEqual(["undefined-key:packages/ui:button.nope"]);
   });
 
-  it("reports a package's key that neither the package nor the app reads", async () => {
+  it("leaves another package's keys out of unused-key when not every project is checked", async () => {
+    // `cancel` is read by packages/ui itself, and some other app may read what no one here does.
     const files = workspace();
-    files["packages/ui/src/Button.tsx"] = "export const none = 1;\n";
+    files["packages/ui/locales/button/en.ts"] = main(
+      `{ ok: "OK", cancel: "Cancel", spare: "Spare" }`,
+    );
+    files["packages/ui/locales/button/th.ts"] = other(
+      "button",
+      "#locales/button",
+      `{ ok: "ตกลง", cancel: "ยกเลิก", spare: "สำรอง" }`,
+    );
     const result = await checkWorkspace(createMemorySourceProvider(files), {
       packages: ["apps/web"],
       configure: (config) => ({ ...config, workers: false }),
     });
-    expect(summary(result.diagnostics)).toEqual([
-      "undefined-key:packages/ui:button.nope",
-      "unused-key:packages/ui:button.cancel",
+    expect(summary(result.diagnostics)).toEqual(["undefined-key:packages/ui:button.nope"]);
+  });
+
+  it("reports a package's key no project reads when the whole workspace is checked", async () => {
+    const files = workspace();
+    files["packages/ui/src/Button.tsx"] = "export const none = 1;\n";
+    const result = await checkAll(files);
+    expect(
+      result.diagnostics.map((d) => `${d.rule}:${d.file ?? ""}:${d.line ?? ""}`).toSorted(),
+    ).toEqual([
+      "undefined-key:apps/web/src/App.tsx:5",
+      "unused-key:packages/ui/locales/button/en.ts:3",
     ]);
+  });
+
+  it("matches ignoreUnused against another package's keys with or without the package prefix", async () => {
+    const files = workspace();
+    files["packages/ui/src/Button.tsx"] = "export const none = 1;\n";
+    const withIgnore = (ignoreUnused: string[]) =>
+      checkWorkspace(createMemorySourceProvider(files), {
+        configure: (config, dir) => ({
+          ...config,
+          workers: false,
+          ...(dir === "apps/web" ? { ignoreUnused } : {}),
+        }),
+      });
+    const unused = async (ignoreUnused: string[]) =>
+      (await withIgnore(ignoreUnused)).diagnostics.filter((d) => d.rule === "unused-key").length;
+    // Merged, a key is unused only when every project that loads it says so: web's ignore wins.
+    expect(await unused([])).toBe(1);
+    expect(
+      await Promise.all(
+        [["button.cancel"], ["packages/ui:button.cancel"], ["button.*"], ["packages/ui:*"]].map(
+          (ignoreUnused) => unused(ignoreUnused),
+        ),
+      ),
+    ).toEqual([0, 0, 0, 0]);
+  });
+
+  it("checks another project's namespace in that project's locales, when the include spans its sources", async () => {
+    // apps/web (en, th, ja) scans everything under it, so also apps/web/admin (en, th), whose
+    // source imports its own namespace: web compares it in en and th only.
+    const files: Record<string, string> = {
+      "package.json": JSON.stringify({ name: "root", private: true }),
+      "pnpm-workspace.yaml": 'packages:\n  - "apps/web"\n  - "apps/web/admin"\n',
+      "apps/web/package.json": JSON.stringify({
+        name: "web",
+        imports: { "#locales/*": "./locales/*/en.ts" },
+      }),
+      "apps/web/typedintl.config.json": JSON.stringify({
+        defaultLocale: "en",
+        locales: ["en", "th", "ja"],
+        catalogs: "locales/{namespace}/{locale}.ts",
+        include: ["**/*.tsx"],
+      }),
+      "apps/web/locales/home/en.ts": main(`{ hero: "Welcome" }`),
+      "apps/web/locales/home/th.ts": other("home", "#locales/home", `{ hero: "ยินดีต้อนรับ" }`),
+      "apps/web/locales/home/ja.ts": other("home", "#locales/home", `{ hero: "ようこそ" }`),
+      "apps/web/src/App.tsx": [
+        'import home from "#locales/home";',
+        'export const a = useTranslations(home)("hero");',
+        "",
+      ].join("\n"),
+      "apps/web/admin/package.json": JSON.stringify({
+        name: "admin",
+        imports: { "#locales/*": "./locales/*/en.ts" },
+      }),
+      "apps/web/admin/typedintl.config.json": JSON.stringify({
+        defaultLocale: "en",
+        locales: ["en", "th"],
+        catalogs: "locales/{namespace}/{locale}.ts",
+        include: ["src/**/*.tsx"],
+      }),
+      "apps/web/admin/locales/panel/en.ts": main(`{ title: "Panel", save: "Save" }`),
+      "apps/web/admin/locales/panel/th.ts": other("panel", "#locales/panel", `{ title: "แผง" }`),
+      "apps/web/admin/src/Panel.tsx": [
+        'import panel from "#locales/panel";',
+        'export const a = useTranslations(panel)("title");',
+        'export const b = useTranslations(panel)("save");',
+        "",
+      ].join("\n"),
+    };
+    const result = await checkWorkspace(createMemorySourceProvider(files), {
+      packages: ["apps/web"],
+      configure: (config) => ({ ...config, workers: false }),
+    });
+    // th lacks `save`, at admin's th file; no ja findings for admin's namespace.
+    expect(
+      result.diagnostics.map((d) => `${d.rule}:${d.locale ?? ""}:${d.key ?? ""}:${d.file ?? ""}`),
+    ).toEqual(["missing-key:th:apps/web/admin:panel.save:apps/web/admin/locales/panel/th.ts"]);
   });
 });
 
-/** Review fixes: each test failed before its fix. */
 /** An app whose `useWords` hook (`definition`) forwards the namespace its callers pass. */
 const forwards = (definition: string): Record<string, string> =>
   app({
@@ -260,6 +353,7 @@ const forwards = (definition: string): Record<string, string> =>
     ].join("\n"),
   });
 
+/** Review fixes: each test failed before its fix. */
 describe("namespace check fixes", () => {
   it("counts `import { default as home }` as a default import", async () => {
     const result = await check(
@@ -468,5 +562,44 @@ describe("namespace check fixes", () => {
       ),
     );
     expect(summary(plain.diagnostics)).toContain("indirect-namespace:src/use-words.ts:4");
+  });
+  it("lets a parameter be forwarded to a call that only loads a namespace", async () => {
+    const result = await check(
+      app({
+        "src/errors.ts": USES_ERRORS,
+        "src/App.tsx": [
+          'import type { Namespace } from "@typedintl/core";',
+          'import checkout from "#locales/checkout";',
+          "export const options = {",
+          "  loadNamespace: (namespace, locale) =>",
+          "    i18n.intl.loadNamespace(namespace, i18n.isLocale(locale) ? locale : undefined),",
+          "};",
+          "export const load = (namespace: Namespace, locale: string) =>",
+          "  Promise.all([intl.loadNamespace(namespace), namespaces.preload(locale, [namespace])]);",
+          "export async function warm({ namespace }: { namespace: Namespace }) {",
+          "  await intl.loadNamespace(namespace);",
+          "}",
+          'export const a = useTranslations(checkout)("title");',
+          "",
+        ].join("\n"),
+      }),
+      { ...CONFIG, rules: { "unused-key": "off" } },
+    );
+    expect(summary(result.diagnostics)).toEqual([]);
+  });
+
+  it("says a parameter forwarded to a hook needs the function in translationHooks", async () => {
+    const result = await check(
+      forwards(
+        "export function useWords<W>(namespace: Namespace<W>) {\n  return useTranslations(namespace);\n}",
+      ),
+      { ...CONFIG, rules: { "unused-key": "off", "undefined-key": "off" } },
+    );
+    expect(result.diagnostics.map((d) => [d.rule, d.message])).toEqual([
+      [
+        "indirect-namespace",
+        "`namespace` is a parameter: the namespace each caller passes is not followed, so the keys read through it are not checked. A function that forwards its namespace to useTranslations is a translation hook: add its name to translationHooks, and its callers' namespaces are checked.",
+      ],
+    ]);
   });
 });

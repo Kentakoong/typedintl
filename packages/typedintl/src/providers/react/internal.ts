@@ -37,7 +37,7 @@ const renderRichText = (value: unknown): unknown =>
 
 type LooseTranslationFn = ((key: unknown, params: unknown) => unknown) & {
   readonly match: (key: unknown, value: unknown, params: unknown) => unknown;
-  readonly scope: (namespace: string) => object;
+  readonly scope: (namespace: unknown, subtree?: string) => object;
 };
 
 /**
@@ -58,8 +58,10 @@ export const toReactTranslationFn = (translate: unknown): ErasedReactTranslation
     Object.assign((key: unknown, params: unknown) => renderRichText(loose(key, params)), loose, {
       match: (key: unknown, value: unknown, params: unknown) =>
         renderRichText(loose.match(key, value, params)),
-      scope: (namespace: string) => {
-        const core = loose.scope(namespace);
+      // Every argument passes through: `t.scope(namespace, "errors")` scopes below `errors`.
+      scope: (namespace: unknown, subtree?: string) => {
+        const core =
+          subtree === undefined ? loose.scope(namespace) : loose.scope(namespace, subtree);
         scopes ??= new WeakMap<object, ErasedReactTranslationFn>();
         let scoped = scopes.get(core);
         if (scoped === undefined) {

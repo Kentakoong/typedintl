@@ -1,15 +1,14 @@
 import path from "node:path";
 import { createDiskSourceProvider } from "../../project/source-provider.js";
-import { lineOf } from "./ast.js";
 import { BUNDLER_CONFIGS, editBundlerConfig } from "./bundler.js";
+import { catalogIndexes, importedFiles, reportWholeIndexes, shownList } from "./catalog-index.js";
 import { rewriteBarrel } from "./cleanup.js";
 import { editJsonConfig, editModuleConfig } from "./config-file.js";
 import type { Mode } from "./mode.js";
 import { inOrder, type RunState } from "./plan.js";
-import type { Project } from "./project.js";
+import type { NamespaceModule, Project } from "./project.js";
 import type { Workspace } from "./workspace.js";
 
-const SPECIFIER_RE = /(?:from|import)\s*\(?\s*["']([^"']+)["']/gu;
 const GLOB_META_RE = /[*?{[]/u;
 const GENERIC_DIRS = new Set(["", ".", "..", "src", "app", "lib"]);
 
@@ -32,6 +31,48 @@ function catalogTokens(project: Project): string[] {
 
 const JSON_EXT_RE = /\.json$/u;
 
+const DOT_RE = /\./gu;
+
+/**
+ * `ignoreUnused` patterns that name another package's keys by a mounted name (`kit.forms.email`),
+ * as `typedintl check` names those keys now: by package (`packages/kit:forms.email`).
+ */
+function ignoredIds(project: Project, workspace: Workspace): Map<string, string> {
+  const renames = new Map<string, string>();
+  const foreign = [...(workspace.names.get(project) ?? new Map<string, NamespaceModule>())].filter(
+    ([, module]) => module.owner !== project,
+  );
+  if (foreign.length === 0) return renames;
+  const labelOf = (owner: Project): string =>
+    path.relative(workspace.root, owner.root).replaceAll("\\", "/").replaceAll(DOT_RE, "~");
+  for (const pattern of project.config.ignoreUnused) {
+    const named = foreign
+      .filter(([name]) => pattern === name || pattern.startsWith(`${name}.`))
+      .toSorted(([left], [right]) => right.length - left.length)[0];
+    if (named !== undefined) {
+      const [name, module] = named;
+      const rest = `${module.namespace}${pattern.slice(name.length)}`.replace(/^\./u, "");
+      renames.set(pattern, `${labelOf(module.owner)}:${rest}`);
+      continue;
+    }
+    // `kit.*`: every name below `kit.` is its package's namespace without `kit.`.
+    const dot = pattern.indexOf(".");
+    const prefix = dot === -1 ? undefined : pattern.slice(0, dot + 1);
+    const below = prefix === undefined ? [] : foreign.filter(([name]) => name.startsWith(prefix));
+    const owners = new Set(below.map(([, module]) => module.owner));
+    const [owner] = owners;
+    if (
+      prefix !== undefined &&
+      owner !== undefined &&
+      owners.size === 1 &&
+      below.every(([name, module]) => module.namespace === name.slice(prefix.length))
+    ) {
+      renames.set(pattern, `${labelOf(owner)}:${pattern.slice(prefix.length)}`);
+    }
+  }
+  return renames;
+}
+
 /** Edit the config: removed keys go, `mount` entries of imported packages go, JSON patterns become `.ts`. */
 async function editConfig(project: Project, workspace: Workspace, state: RunState): Promise<void> {
   const file = project.configFile;
@@ -51,8 +92,10 @@ async function editConfig(project: Project, workspace: Workspace, state: RunStat
   const changes = {
     dropEntries: workspace.dropEntries.get(project) ?? new Set<number>(),
     renamePatterns: renames,
+    renameIgnored: ignoredIds(project, workspace),
   };
-  const needed = project.removedKeys.length > 0 || renames.size > 0 || changes.dropEntries.size > 0;
+  const edits = [changes.dropEntries, renames, changes.renameIgnored];
+  const needed = project.removedKeys.length > 0 || edits.some((edit) => edit.size > 0);
   if (file === undefined || !needed) return;
   const code = await state.plan.read(file);
   const edited = file.endsWith(".json")
@@ -89,38 +132,6 @@ export async function editConfigs(
   });
 }
 
-/** A specifier of a final source the codemod cannot follow. */
-interface Unresolved {
-  readonly file: string;
-  readonly line: number;
-  readonly specifier: string;
-}
-
-/** Files the final sources import, as their tools resolve them, and the aliases it cannot follow. */
-function importedFiles(
-  state: RunState,
-  files: readonly string[],
-): { readonly imported: Set<string>; readonly unresolved: Unresolved[] } {
-  const imported = new Set<string>();
-  const unresolved: Unresolved[] = [];
-  for (const file of files) {
-    const code = state.plan.final(file);
-    if (code === undefined) continue;
-    for (const match of code.matchAll(SPECIFIER_RE)) {
-      const specifier = match[1] ?? "";
-      const found = state.resolver.resolve(file, specifier);
-      if (found.kind === "file") imported.add(found.file);
-      else if (found.kind === "unresolved" && !specifier.startsWith(".")) {
-        unresolved.push({ file, line: lineOf(code, match.index), specifier });
-      }
-    }
-  }
-  return { imported, unresolved };
-}
-
-const shownList = (root: string, files: readonly string[]): string =>
-  files.map((file) => path.relative(root, file).replaceAll("\\", "/")).join(", ");
-
 /**
  * Delete what nothing reads once the sources are rewritten: barrels (`locales/en/index.ts`), JSON
  * catalogs that became `.ts` modules, the catalog-types declaration. Imports are resolved as the
@@ -135,17 +146,20 @@ export async function deleteLeftovers(
   project: Project,
   files: readonly string[],
   state: RunState,
+  targets: ReadonlySet<string> = new Set(),
 ): Promise<void> {
   const { plan } = state;
   const sources = createDiskSourceProvider(project.root);
   const globs = (project.config.catalogPatterns ?? []).flatMap((pattern) => pattern.barrels ?? []);
   const barrels = globs.length === 0 ? [] : await sources.listFiles(globs, ["**/node_modules/**"]);
-  const { imported, unresolved } = importedFiles(state, files);
+  const { imported, unresolved, importers } = importedFiles(state, files);
+  const indexes = catalogIndexes(project.root, files, state, targets);
   const json = [...state.movedJson.keys()].filter(
     (file) => !path.relative(project.root, file).startsWith(".."),
   );
   const barrelFiles = barrels.map((barrel) => path.join(project.root, barrel));
-  const unread = [...barrelFiles, ...json].filter((file) => !imported.has(file));
+  const unread = [...barrelFiles, ...json, ...indexes.keys()].filter((file) => !imported.has(file));
+  reportWholeIndexes({ root: project.root, indexes, unread, importers }, state);
   const own = unresolved.filter(
     (entry) => !path.relative(project.root, entry.file).startsWith(".."),
   );
@@ -162,6 +176,10 @@ export async function deleteLeftovers(
       await plan.read(file);
       plan.set(file, null);
     });
+    // What was said of a file that goes is moot.
+    const gone = new Set(unread);
+    const kept = state.findings.filter((finding) => !gone.has(finding.file));
+    state.findings.splice(0, state.findings.length, ...kept);
   }
   // A barrel that stays re-exports what its language files export now.
   await inOrder(barrelFiles, async (file) => {

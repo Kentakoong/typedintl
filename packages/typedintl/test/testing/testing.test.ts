@@ -1,14 +1,17 @@
 import { describe, expect, it } from "vitest";
-import { createIntl, msg } from "../../src/core/index.js";
+import { createIntl, defineI18n, defineMessages, msg } from "../../src/core/index.js";
+import { namespaces } from "../../src/namespace/index.js";
 import { icuSyntax } from "../../src/syntax/icu/index.js";
 import {
   createTranslationMock,
   createTypedTranslationMock,
   createUseLocaleMock,
   createUseTranslationsMock,
+  echoNamespaces,
   resolveTranslationMockPath,
   translateByKey,
 } from "../../src/testing/index.js";
+import { namespaceModules } from "../helpers/namespaces.js";
 
 describe("resolveTranslationMockPath", () => {
   it("resolves keys, msg() descriptors and selectors, minus the namespace", () => {
@@ -278,5 +281,77 @@ describe("createUseTranslationsMock with intl", () => {
     expect(t("greeting", { name: "Ada" })).toBe("Hello Ada");
     expect(useTranslations("pages.home")).toBe(t);
     expect(useTranslations()("pages.home.title")).toBe("Home");
+  });
+});
+
+describe("mocks over namespaces (imports of catalog modules)", () => {
+  const checkout = defineMessages({
+    title: "Checkout",
+    payment: { card: { label: "Card number", expired: "Expired {days} days ago" } },
+  });
+
+  it("createUseTranslationsMock echoes keys relative to a namespace, or below its subtree", () => {
+    const useTranslations = createUseTranslationsMock({ values: "echo" });
+    const t = useTranslations(checkout);
+    expect(t("title")).toBe("title");
+    expect(useTranslations(checkout)).toBe(t);
+    const card = useTranslations(checkout, "payment.card");
+    expect(card("expired", { days: 2 })).toBe("payment.card.expired(days=2)");
+    expect(useTranslations(checkout, "payment.card")).toBe(card);
+    expect(t.scope(checkout, "payment")("card.label")).toBe("payment.card.label");
+    expect(t.scope(checkout)("title")).toBe("title");
+  });
+
+  it("fixture messages are keyed by path in the namespace", () => {
+    const useTranslations = createUseTranslationsMock({
+      messages: { "payment.card.expired": "Expired {days} days ago" },
+    });
+    expect(useTranslations(checkout, "payment.card")("expired", { days: 3 })).toBe(
+      "Expired 3 days ago",
+    );
+    expect(createTranslationMock({ namespace: checkout })("title")).toBe("title");
+  });
+
+  it("createUseTranslationsMock with intl answers a namespace with its real messages", () => {
+    const i18n = defineI18n({ load: namespaces(), locales: ["en"] });
+    const useTranslations = createUseTranslationsMock({ intl: i18n.forLocale("en") });
+    expect(useTranslations(checkout)("title")).toBe("Checkout");
+    expect(useTranslations(checkout, "payment.card")("expired", { days: 1 })).toBe(
+      "Expired 1 days ago",
+    );
+  });
+
+  it("createTypedTranslationMock is typed by a namespace", () => {
+    const t = createTypedTranslationMock<typeof checkout>({ values: "echo" });
+    expect(t("payment.card.label")).toBe("payment.card.label");
+    expect(t.scope(checkout, "payment.card")("label")).toBe("payment.card.label");
+  });
+});
+
+describe("echoNamespaces", () => {
+  it("is a real namespaces instance whose every message reads as its key in the namespace", async () => {
+    const modules = namespaceModules();
+    const checkout = modules.namespace("checkout", {
+      en: { title: "Checkout", payment: { card: { expired: "Expired {days} days ago" } } },
+      th: { title: "ชำระเงิน", payment: { card: { expired: "หมดอายุ {days} วัน" } } },
+    });
+    const i18n = defineI18n({ load: echoNamespaces(), locales: ["en", "th"] });
+    const en = await i18n.intl.loadNamespace(checkout);
+    expect(en("title")).toBe("title");
+    expect(en("payment.card.expired", { days: 2 })).toBe("payment.card.expired");
+    expect(i18n.intl.t.scope(checkout, "payment.card")("expired", { days: 2 })).toBe(
+      "payment.card.expired",
+    );
+    const th = await i18n.intl.loadNamespace(checkout, "th");
+    expect(th("title")).toBe("title");
+    // A key the namespace lacks reads as the runtime writes a missing one, not as a key of it.
+    const loose: (key: string) => unknown = en;
+    expect(loose("nope")).toBe(`${modules.id("checkout")}.nope`);
+  });
+
+  it("echoes a namespace that carries its words (no plugin)", async () => {
+    const errors = defineMessages({ fatal: { title: "Something broke" } });
+    const i18n = defineI18n({ load: echoNamespaces(), locales: ["en"] });
+    expect((await i18n.intl.loadNamespace(errors))("fatal.title")).toBe("fatal.title");
   });
 });

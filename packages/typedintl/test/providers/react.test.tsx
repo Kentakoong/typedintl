@@ -24,181 +24,8 @@ import {
   useOnLocaleChange,
   useTranslations,
 } from "../../src/providers/react/index.js";
+import { asRootContainer, installMockDom, MockElement, MockText } from "../helpers/mock-dom.js";
 import { namespaceModules } from "../helpers/namespaces.js";
-
-function detachFromParent(node: MockNode): void {
-  const parent = node.parentNode;
-  if (!parent) return;
-  const idx = parent.childNodes.indexOf(node);
-  if (idx >= 0) parent.childNodes.splice(idx, 1);
-  node.parentNode = null;
-}
-
-// Minimal in-memory DOM shim so react-dom/client + React.act work without jsdom.
-class MockNode {
-  nodeType: number;
-  childNodes: MockNode[] = [];
-  parentNode: MockNode | null = null;
-  constructor(nodeType: number) {
-    this.nodeType = nodeType;
-  }
-  appendChild(child: MockNode): MockNode {
-    detachFromParent(child);
-    child.parentNode = this;
-    this.childNodes.push(child);
-    return child;
-  }
-  append(...children: MockNode[]): void {
-    for (const child of children) this.insertBefore(child, null);
-  }
-  insertBefore(child: MockNode, ref: MockNode | null): MockNode {
-    detachFromParent(child);
-    child.parentNode = this;
-    if (!ref) {
-      this.childNodes.push(child);
-      return child;
-    }
-    const idx = this.childNodes.indexOf(ref);
-    this.childNodes.splice(idx >= 0 ? idx : this.childNodes.length, 0, child);
-    return child;
-  }
-  removeChild(child: MockNode): MockNode {
-    const idx = this.childNodes.indexOf(child);
-    if (idx >= 0) this.childNodes.splice(idx, 1);
-    child.parentNode = null;
-    return child;
-  }
-  get firstChild(): MockNode | null {
-    return this.childNodes[0] ?? null;
-  }
-  get nextSibling(): MockNode | null {
-    if (!this.parentNode) return null;
-    const siblings = this.parentNode.childNodes;
-    return siblings[siblings.indexOf(this) + 1] ?? null;
-  }
-  get textContent(): string {
-    if (this instanceof MockText) return this.data;
-    return this.childNodes.map((c) => c.textContent).join("");
-  }
-  set textContent(v: string) {
-    this.childNodes = v ? [new MockText(v)] : [];
-  }
-}
-
-class MockText extends MockNode {
-  data: string;
-  readonly nodeName = "#text";
-  constructor(data: string) {
-    super(3);
-    this.data = data;
-  }
-  get nodeValue(): string {
-    return this.data;
-  }
-  set nodeValue(v: string) {
-    this.data = v;
-  }
-}
-
-class MockComment extends MockNode {
-  data: string;
-  constructor(data: string) {
-    super(8);
-    this.data = data;
-  }
-}
-
-class MockElement extends MockNode {
-  tagName: string;
-  attributes: Record<string, string> = {};
-  style: Record<string, string> = {};
-  constructor(tag: string) {
-    super(1);
-    this.tagName = tag.toUpperCase();
-  }
-  get nodeName(): string {
-    return this.tagName;
-  }
-  setAttribute(k: string, v: string): void {
-    this.attributes[k] = v;
-  }
-  removeAttribute(k: string): void {
-    delete this.attributes[k];
-  }
-  addEventListener(): void {}
-  removeEventListener(): void {}
-  get ownerDocument(): unknown {
-    return globalThis.document;
-  }
-  toHTML(): string {
-    const tag = this.tagName.toLowerCase();
-    const attrs = Object.entries(this.attributes)
-      .map(([k, v]) => ` ${k}="${v}"`)
-      .join("");
-    const inner = this.childNodes
-      .map((c) => {
-        if (c instanceof MockElement) return c.toHTML();
-        return c instanceof MockText ? c.data : "";
-      })
-      .join("");
-    return `<${tag}${attrs}>${inner}</${tag}>`;
-  }
-}
-
-class MockIFrameElement extends MockElement {}
-
-function installMockDom(): {
-  container: MockElement;
-  cleanup: () => void;
-} {
-  const g = globalThis as Record<string, unknown>;
-  const prev = {
-    actEnv: g["IS_REACT_ACT_ENVIRONMENT"],
-    document: g["document"],
-    window: g["window"],
-    Node: g["Node"],
-    Element: g["Element"],
-    HTMLElement: g["HTMLElement"],
-    HTMLIFrameElement: g["HTMLIFrameElement"],
-    Text: g["Text"],
-  };
-  const doc = {
-    nodeType: 9,
-    activeElement: null,
-    defaultView: globalThis,
-    createElement: (t: string) => new MockElement(t),
-    createElementNS: (_ns: string, t: string) => new MockElement(t),
-    createTextNode: (t: string) => new MockText(t),
-    createComment: (t: string) => new MockComment(t),
-    addEventListener: () => {},
-    removeEventListener: () => {},
-  };
-  Object.assign(globalThis, {
-    IS_REACT_ACT_ENVIRONMENT: true,
-    document: doc,
-    window: globalThis,
-    Node: MockNode,
-    Element: MockElement,
-    HTMLElement: MockElement,
-    HTMLIFrameElement: MockIFrameElement,
-    Text: MockText,
-  });
-  return {
-    container: new MockElement("div"),
-    cleanup: () => {
-      Object.assign(globalThis, {
-        IS_REACT_ACT_ENVIRONMENT: prev.actEnv,
-        document: prev.document,
-        window: prev.window,
-        Node: prev.Node,
-        Element: prev.Element,
-        HTMLElement: prev.HTMLElement,
-        HTMLIFrameElement: prev.HTMLIFrameElement,
-        Text: prev.Text,
-      });
-    },
-  };
-}
 
 const en = {
   greeting: "Hello {name}",
@@ -231,11 +58,6 @@ const fr = {
     busy: "En cours <b>maintenant</b>",
   },
 } as const;
-
-function asRootContainer(el: MockElement): HTMLElement {
-  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Minimal MockElement test shim for ReactDOM createRoot
-  return el as unknown as HTMLElement;
-}
 
 function emptyEnCatalog(): typeof en {
   const empty: Record<string, unknown> = {};
@@ -1087,6 +909,40 @@ describe("namespaces in React", () => {
     expect(calls).toEqual([]);
   });
 
+  it("a new controlled locale (a link to another locale's URL) starts its words before the render", async () => {
+    const { createRoot } = await import("react-dom/client");
+    const { calls, home, i18n, Title } = namespaceApp();
+    await i18n.preload("en", { namespaces: [home] });
+    const root = createRoot(asRootContainer(dom.container));
+    const page = (locale: "en" | "th") =>
+      createElement(
+        i18n.IntlProvider,
+        { locale },
+        createElement(
+          Suspense,
+          { fallback: createElement("i", null, "fallback") },
+          createElement(Title, { ns: "home" }),
+        ),
+      );
+    await React.act(async () => {
+      root.render(page("en"));
+      await Promise.resolve();
+    });
+    expect(dom.container.toHTML()).toContain("<p>Home</p>");
+    await React.act(async () => {
+      root.render(page("th"));
+      await new Promise((resolve) => {
+        setTimeout(resolve, 0);
+      });
+    });
+    expect(dom.container.toHTML()).toContain("<p>หน้าแรก</p>");
+    expect(calls).toEqual(["home/en", "home/th"]);
+    expect(warnSpy).not.toHaveBeenCalledWith(expect.stringContaining("during render"));
+    React.act(() => {
+      root.unmount();
+    });
+  });
+
   it("localeSwitch: loaded switches with every loaded namespace", async () => {
     const { createRoot } = await import("react-dom/client");
     const { about, calls, home, i18n, Title } = namespaceApp(undefined, { localeSwitch: "loaded" });
@@ -1258,6 +1114,50 @@ describe("namespaces in React", () => {
     expect(
       renderToString(createElement(i18n.IntlProvider, { locale: "th" }, createElement(Card))),
     ).toBe("<p>การ์ด 2</p>");
+  });
+
+  it("useTranslations(namespace).scope(namespace, subtree) reads below the subtree", async () => {
+    const { home, i18n } = namespaceApp();
+    await i18n.preload("th", { namespaces: [home] });
+    function Card(): React.ReactNode {
+      const t = i18n.useTranslations(home);
+      return createElement("p", null, t.scope(home, "card")("label", { n: 2 }));
+    }
+    expect(
+      renderToString(createElement(i18n.IntlProvider, { locale: "th" }, createElement(Card))),
+    ).toBe("<p>การ์ด 2</p>");
+  });
+
+  it("a fully translated page in the browser fetches no default-locale words, scoped or not", async () => {
+    const { createRoot } = await import("react-dom/client");
+    const modules = namespaceModules();
+    const address = modules.namespace("address", {
+      en: { street: "Street", errors: { required: "Enter {field}" } },
+      th: { street: "ถนน", errors: { required: "กรอก{field}" } },
+    });
+    // A browser instance (the mock DOM defines `window`): fallbacks load on demand only.
+    const i18n = defineI18n({ locales: ["en", "th"], load: namespaces() });
+    await i18n.preload("th", { namespaces: [address] });
+    function Fields(): React.ReactNode {
+      const t = i18n.useTranslations(address);
+      return createElement(
+        "p",
+        null,
+        t.scope(address, "errors")("required", { field: t("street") }),
+      );
+    }
+    const root = createRoot(asRootContainer(dom.container));
+    await React.act(async () => {
+      root.render(createElement(i18n.IntlProvider, { locale: "th" }, createElement(Fields)));
+      await new Promise((resolve) => {
+        setTimeout(resolve, 0);
+      });
+    });
+    expect(dom.container.toHTML()).toContain("<p>กรอกถนน</p>");
+    expect(modules.calls).toEqual(["address/th"]);
+    React.act(() => {
+      root.unmount();
+    });
   });
 
   it("useTranslations(namespace).scope(other) reads the other namespace's words", () => {

@@ -7,6 +7,7 @@ import {
 } from "../../src/namespace/chunks/index.js";
 import {
   createNamespaceSet,
+  loadWithWords,
   type NamespaceChunks,
   namespacePreloadLinks,
   preloadNamespaces,
@@ -15,6 +16,7 @@ import {
 import { ensure, flush, inBrowser, namespaceModules } from "../helpers/namespaces.js";
 
 afterEach(() => {
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
   // Each test's instances only: `preloadNamespaces` reaches every instance of the realm.
   registry().watchers.clear();
@@ -72,6 +74,88 @@ describe("preloadNamespaces", () => {
     await flush();
     expect(calls).toEqual([]);
     expect(i18n.intl.t.scope(words)("title")).toBe("Words");
+  });
+});
+
+/** What the plugin makes of `import("./chart")` in a callback: the hoisted preload, then it. */
+const importChart = (chart: unknown) => (): Promise<{ readonly draw: string }> => {
+  preloadNamespaces([chart]);
+  return Promise.resolve({ draw: "chart" });
+};
+
+/** Whether `promise` settled within the current turns. */
+async function settles(promise: Promise<unknown>): Promise<boolean> {
+  let done = false;
+  void promise.finally(() => {
+    done = true;
+  });
+  await flush();
+  return done;
+}
+
+describe("loadWithWords", () => {
+  it("resolves with the module once the namespaces hoisted beside its import() loaded", async () => {
+    const { chart, i18n, intercept } = browserApp();
+    vi.stubGlobal("window", {});
+    await i18n.intl.setLocale("th");
+    const gate = Promise.withResolvers<void>();
+    intercept((path) =>
+      path === "chart/th" ? gate.promise.then(() => ({ default: { title: "แผนภูมิ" } })) : undefined,
+    );
+    const module = loadWithWords(importChart(chart));
+    expect(await settles(module)).toBe(false);
+    gate.resolve();
+    expect(await module).toEqual({ draw: "chart" });
+    // Read outside React, synchronously, right after: the words are there.
+    expect(i18n.intl.t.scope(chart)("title")).toBe("แผนภูมิ");
+  });
+
+  it("waits for the page's locale when it is not known yet", async () => {
+    const { chart, i18n } = browserApp();
+    vi.stubGlobal("window", {});
+    const module = loadWithWords(importChart(chart));
+    expect(await settles(module)).toBe(false);
+    await i18n.intl.setLocale("th");
+    await module;
+    expect(i18n.intl.t.scope(chart)("title")).toBe("แผนภูมิ");
+  });
+
+  it("resolves with the module alone where nothing is hoisted, or on a server", async () => {
+    expect(await loadWithWords(() => Promise.resolve(42))).toBe(42);
+    const { chart } = namespaceModulesOnServer();
+    expect(await loadWithWords(importChart(chart))).toEqual({ draw: "chart" });
+  });
+});
+
+describe("reads before a namespace loaded, in development", () => {
+  it("a t() read of a namespace that has not loaded says so once", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const { chart, i18n, id } = browserApp();
+    vi.stubGlobal("window", {});
+    await i18n.intl.setLocale("th");
+    const t = i18n.intl.t.scope(chart);
+    t("title");
+    t("title");
+    const said = warn.mock.calls.map((call) => String(call[0]));
+    expect(said.filter((message) => message.includes("before namespace"))).toEqual([
+      `[typedintl] "${id("chart")}.title" was read before namespace "${id("chart")}" (th) ` +
+        "loaded; outside React, await loadWithWords, i18n.preload or intl.loadNamespace first",
+    ]);
+    await flush();
+    expect(t("title")).toBe("แผนภูมิ");
+  });
+
+  it("i18n.preload(locale) with no namespaces says it loads none", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const { i18n } = browserApp();
+    await i18n.preload("th");
+    expect(warn).toHaveBeenCalledWith(
+      '[typedintl] i18n.preload("th") names no namespaces: it loads none',
+    );
+    warn.mockClear();
+    const plain = defineI18n({ messages: { hi: "Hi" }, load: { th: { hi: "สวัสดี" } } });
+    await plain.preload("th");
+    expect(warn).not.toHaveBeenCalled();
   });
 });
 

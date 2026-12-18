@@ -206,9 +206,10 @@ export async function checkWorkspace(
   sources: SourceProvider,
   options: WorkspaceCheckOptions = {},
 ): Promise<WorkspaceCheckResult> {
-  const dirs = (options.packages ?? (await findWorkspacePackages(sources))).map((dir) =>
-    cleanGlob(dir),
-  );
+  const found = await findWorkspacePackages(sources);
+  const dirs = (options.packages ?? found).map((dir) => cleanGlob(dir));
+  // Another project's keys are reported unused only when every project that may read them is here.
+  const wholeWorkspace = found.every((dir) => dirs.includes(cleanGlob(dir)));
   const root = sources.root;
   const providerFor =
     options.providerFor ??
@@ -251,7 +252,7 @@ export async function checkWorkspace(
       const { result, catalogFiles } = await checkProjectCached(
         provider,
         config,
-        { ...options, pool, workspace, checkedInRun: (other: string) => dirs.includes(other) },
+        { ...options, pool, workspace, wholeWorkspace },
         cache,
       );
       /* oxlint-enable eslint/no-await-in-loop */

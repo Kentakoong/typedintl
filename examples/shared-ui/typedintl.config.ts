@@ -7,4 +7,6 @@ export default defineConfig({
   syntax: "icu",
   catalogs: "src/locales/{namespace}/{locale}.ts",
   include: ["src/**/*.{ts,tsx}"],
+  // Calls of `useUiTranslations` are translation hooks too: their keys are checked.
+  translationHooks: ["useUiTranslations"],
 });

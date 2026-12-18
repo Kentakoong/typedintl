@@ -2,6 +2,9 @@
   "name": "@typedintl-examples/tanstack-start",
   "private": true,
   "type": "module",
+  "imports": {
+    "#locales/*": "./src/i18n/locales/en/*.ts"
+  },
   "scripts": {
     "dev": "vite dev",
     "build": "vite build",

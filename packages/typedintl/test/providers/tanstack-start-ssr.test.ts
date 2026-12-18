@@ -308,6 +308,42 @@ describe("routeChunks", () => {
     expect(routeChunks({ state: { matches: [] }, ssr: { manifest: { routes: {} } } })).toEqual([]);
   });
 
+  it("lets head() hint the matched routes' words by route id, with the request's set alone", () => {
+    const { i18n } = namespaceApp();
+    const namespaces = createNamespaceSet(i18n);
+    const router: NamespaceHydrationRouter = {
+      isServer: true,
+      options: {},
+      // Start attaches the manifest after getRouter(): read when the links are made.
+      ssr: undefined,
+    };
+    setupNamespaceHydration(router, { i18n, namespaces });
+    Object.assign(router, {
+      ssr: { manifest: { routes: { "/checkout": { preloads: ["/assets/checkout.js"] } } } },
+    });
+    const chunks = {
+      base: "/",
+      files: ["assets/checkout-th.js"],
+      locales: { th: { "src/checkout": [0] } },
+      code: { "assets/checkout.js": ["src/checkout"] },
+    };
+    // TanStack's `head: ({ match, matches }) => ({ links: ... })`: no router there.
+    const head = { matches: [{ routeId: "__root__" }, { routeId: "/checkout" }] };
+    expect(
+      namespacePreloadLinks(chunks, namespaces, {
+        routes: head.matches.map((match) => match.routeId),
+        locale: "th",
+      }),
+    ).toEqual([{ rel: "modulepreload", href: "/assets/checkout-th.js" }]);
+    // Without the set's router (a browser, a set no router was set up with): the set alone.
+    expect(
+      namespacePreloadLinks(chunks, createNamespaceSet(i18n), {
+        routes: ["/checkout"],
+        locale: "th",
+      }),
+    ).toEqual([]);
+  });
+
   it("gives namespacePreloadLinks the route's chunks, whose words it hints", () => {
     const router = {
       state: { matches: [{ routeId: "/checkout" }] },

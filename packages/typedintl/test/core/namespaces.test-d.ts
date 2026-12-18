@@ -1,6 +1,7 @@
 import { describe, expectTypeOf, it } from "vitest";
 import { defineConfig } from "../../src/config/index.js";
 import {
+  defaultWords,
   defineI18n,
   defineMessages,
   type LocaleShape,
@@ -144,5 +145,14 @@ describe("translators over a namespace", () => {
     expectTypeOf(chunkLinks(set.dehydrate(), { code: [], locale: "de" })).toEqualTypeOf<
       NamespacePreloadLink[]
     >();
+  });
+});
+
+describe("defaultWords(namespace)", () => {
+  it("types the namespace's default-locale words, and takes only a namespace", () => {
+    expectTypeOf(defaultWords(checkout)).toEqualTypeOf<CheckoutWords>();
+    expectTypeOf(defaultWords(checkout).payment.card.label).toEqualTypeOf<"Card number">();
+    // @ts-expect-error -- words, not a namespace
+    defaultWords({ title: "Checkout" });
   });
 });

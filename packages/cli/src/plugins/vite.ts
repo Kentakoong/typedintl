@@ -25,12 +25,15 @@ import {
 } from "../precompile/transform.js";
 import { normalizePosixPath } from "../project/source-provider.js";
 import { escapeControls, trimEndOf } from "../terminal-text.js";
+import { WORDS_QUERY } from "./namespace-index.js";
 import {
   chunksPlugin,
   groupingPlugin,
   hoistPlugin,
   NamespaceIndex,
   namespacesPlugin,
+  relatedPlugin,
+  wordsPlugin,
 } from "./vite-namespaces.js";
 
 /** Options for {@link typedintl}. */
@@ -297,7 +300,9 @@ function mainPlugin(state: PluginState): Plugin {
 
     transform: {
       filter: { id: state.filters.modules },
-      async handler(code, id) {
+      async handler(code, rawId) {
+        // The default locale's words a namespace definition imports are the catalog module.
+        const id = withoutWordsQuery(rawId);
         const loaded = projectOf(await ready(state), id);
         try {
           return transformCatalogModule({
@@ -321,6 +326,10 @@ function mainPlugin(state: PluginState): Plugin {
     },
   };
 }
+
+/** A module id without {@link WORDS_QUERY} (`<file>?typedintl-words` names the file's words). */
+const withoutWordsQuery = (id: string): string =>
+  id.endsWith(WORDS_QUERY) ? id.slice(0, -WORDS_QUERY.length) : id;
 
 /** Appends the registration to JSON catalogs after Vite turned them into JavaScript. */
 function jsonPlugin(state: PluginState): Plugin {
@@ -413,11 +422,20 @@ export function typedintl(options: TypedintlPluginOptions = {}): Plugin[] {
     },
   };
   const namespaceHost = { ready: () => ready(state) };
+  /** Whether an environment's catalogs register compiled messages (see vite-words.ts). */
+  const registers = async (environment: unknown, file: string): Promise<boolean> =>
+    precompilesIn(
+      state,
+      projectOf(await ready(state), file),
+      environment as Pick<Environment, "config">,
+    );
   const index = new NamespaceIndex(namespaceHost);
   return [
     mainPlugin(state),
     jsonPlugin(state),
-    namespacesPlugin(index),
+    namespacesPlugin(index, registers),
+    wordsPlugin(registers),
+    relatedPlugin(index),
     hoistPlugin(namespaceHost),
     groupingPlugin(index),
     chunksPlugin({ options, namespaces: () => index.load().then(() => index) }),

@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { createServer, normalizePath, type ViteDevServer } from "vite";
+import { build, createServer, normalizePath, type ViteDevServer } from "vite";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { CHUNKS_FILE, isNamespaceChunks } from "../../src/plugins/namespace-chunks.js";
 import { namespaceId } from "../../src/plugins/namespace-index.js";
@@ -338,6 +338,55 @@ describe.skipIf(!existsSync(coreDist))("typedintl() workspace namespaces (vite.b
   );
 });
 
+describe("the hoisted importer's shape", () => {
+  // Documented in the README (Hoisting): tools that read the output may rely on it. A plugin after
+  // ours sees the importer's code exactly as the hoisting left it.
+  it(
+    "is a preload of the namespaces' definitions, then the import() itself, in a build",
+    async () => {
+      const root = fixtureCopy("vite-ns-app");
+      const seen = new Map<string, string>();
+      await build({
+        root,
+        configFile: false,
+        logLevel: "silent",
+        plugins: [
+          typedintl(),
+          {
+            name: "observer",
+            enforce: "post",
+            transform(code, id) {
+              seen.set(id, code);
+            },
+          },
+        ],
+        build: {
+          write: false,
+          minify: false,
+          rollupOptions: { input: path.join(root, "src/main.ts") },
+        },
+      });
+      const main = seen.get(normalizePath(path.join(root, "src/main.ts"))) ?? "";
+      const define = (namespace: string): string =>
+        JSON.stringify(
+          `\0typedintl-def:${normalizePath(path.join(root, `src/locales/en/${namespace}.ts`))}`,
+        );
+      expect(main.split("\n").slice(0, 3)).toEqual([
+        'import { preloadNamespaces as __typedintl_preload } from "@typedintl/core/namespace";',
+        `import __typedintl_ns0 from ${define("checkout")};`,
+        `import __typedintl_ns1 from ${define("account")};`,
+      ]);
+      expect(main).toContain(
+        'checkout: () => (__typedintl_preload([__typedintl_ns0]), import("./routes/checkout")),',
+      );
+      expect(main).toContain(
+        'account: () => (__typedintl_preload([__typedintl_ns1]), import("./routes/account"))',
+      );
+    },
+    TIMEOUT,
+  );
+});
+
 describe("typedintl() namespaces (dev server)", () => {
   let root: string;
   let server: ViteDevServer;
@@ -369,9 +418,54 @@ describe("typedintl() namespaces (dev server)", () => {
     const definition = await server.transformRequest(defineId("checkout"));
     expect(definition?.code).toContain(`defineNamespace(${JSON.stringify(idOf(root, "checkout"))}`);
     expect(definition?.code).toContain("import.meta.hot.accept()");
-    // No import() is hoisted while serving.
-    const main = await server.transformRequest("/src/main.ts");
-    expect(main?.code).not.toContain("preloadNamespaces");
+  });
+
+  it("hoists each import() in the client, as a build does, and not in SSR", async () => {
+    // The same importer shape as a build (see the README): the route's namespaces start loading
+    // with the route's code, so the page does not wait for its code to run first.
+    const main = (await server.transformRequest("/src/main.ts"))?.code ?? "";
+    expect(main).toMatch(
+      /\(__typedintl_preload\(\[__typedintl_ns0\]\), import\("\/src\/routes\/checkout\.ts"\)\)/u,
+    );
+    expect(main).toMatch(
+      /\(__typedintl_preload\(\[__typedintl_ns1\]\), import\("\/src\/routes\/account\.ts"\)\)/u,
+    );
+    expect(main).toContain(
+      `import __typedintl_ns0 from "/@id/__x00__${defineId("checkout").slice(1)}"`,
+    );
+    expect(main).toContain(
+      `import __typedintl_ns1 from "/@id/__x00__${defineId("account").slice(1)}"`,
+    );
+    expect(main).toMatch(/import \{ preloadNamespaces as __typedintl_preload \} from "[^"]+"/u);
+    // The server awaits each route: nothing to hoist there.
+    const ssr = await server.transformRequest("/src/main.ts", { ssr: true });
+    expect(ssr?.code).not.toContain("__typedintl_preload");
+  });
+
+  it("hoists the namespace a route starts using, after the edit (no restart)", async () => {
+    const before = (await server.transformRequest("/src/main.ts"))?.code ?? "";
+    expect(before).not.toContain(defineId("common").slice(1));
+    const file = normalizePath(path.join(root, "src/routes/account.ts"));
+    const original = readFileSync(file, "utf8");
+    // What the dev server does on a change (Vite's watcher): the plugins hear of it, and the
+    // file's modules are invalidated.
+    const changed = async (): Promise<void> => {
+      const { client } = server.environments;
+      await client.pluginContainer.watchChange(file, { event: "update" });
+      client.moduleGraph.onFileChange(file);
+    };
+    writeFileSync(file, `import "#locales/common";\n${original}`);
+    try {
+      await changed();
+      const after = (await server.transformRequest("/src/main.ts"))?.code ?? "";
+      expect(after).toMatch(
+        /\(__typedintl_preload\(\[__typedintl_ns1, __typedintl_ns2\]\), import\("\/src\/routes\/account\.ts"\)\)/u,
+      );
+      expect(after).toContain(defineId("common").slice(1));
+    } finally {
+      writeFileSync(file, original);
+      await changed();
+    }
   });
 
   it("defines the namespaces again and reloads the page when a catalog file is added", async () => {

@@ -261,7 +261,6 @@ const listed = (names: readonly string[]): string =>
     : `${names.slice(0, -1).join(", ")} and ${names.at(-1) ?? ""}`;
 
 const CIRCULAR = "is the main language";
-const NO_DEFINE = "does not default-export";
 const LACKS = "lacks ";
 
 /** A form finding at `at` (an offset) in `file`. */
@@ -306,16 +305,13 @@ function namespaceForms(
   namespace: string,
   files: readonly LanguageFile[],
   defaultLocale: string,
-  handles: ReadonlySet<string>,
 ): NamespaceFinding[] {
   const specifier = localeSpecifier(namespace);
   const main = files.find((file) => file.module.locale === defaultLocale);
   const swap = main === undefined ? undefined : swapFinding(namespace, files, main, defaultLocale);
   const findings: NamespaceFinding[] = swap === undefined ? [] : [swap.finding];
   const skipped = (file: LanguageFile, message: string): boolean =>
-    // A handle whose default export names a const (`export default checkout`) does define.
-    (handles.has(file.module.file) && message.startsWith(NO_DEFINE)) ||
-    (swap?.swapped.has(file) === true && message.startsWith(file === main ? CIRCULAR : LACKS));
+    swap?.swapped.has(file) === true && message.startsWith(file === main ? CIRCULAR : LACKS);
   for (const file of files) {
     const isMain = file === main;
     for (const problem of languageFileProblems(file.program, { main: isMain, specifier })) {
@@ -358,7 +354,7 @@ export async function languageFileForms(
     }),
   );
   return read.flatMap(({ namespace, files }) =>
-    namespaceForms(namespace, files, config.defaultLocale, loaded.handles),
+    namespaceForms(namespace, files, config.defaultLocale),
   );
 }
 

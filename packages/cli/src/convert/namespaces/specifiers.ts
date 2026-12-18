@@ -104,17 +104,28 @@ export function createLocator(input: LocatorInput): Locator {
       return relative();
     }
     const name = owner.manifest?.name;
-    const depends = name !== undefined && importer?.manifest?.dependencies.has(name) === true;
-    if (viaImports && depends) {
+    // The package the importing file is in decides, not the project whose include listed it.
+    const depends = dependsOn(input.resolver, fromPackage, name);
+    if (viaImports && depends && name !== undefined) {
       input.exported.add(owner);
       return exportedLocaleSpecifier(name, module.namespace);
     }
     report(
-      importer?.root ?? from,
+      fromPackage ?? importer?.root ?? from,
       `imports namespaces of ${owner.root} by relative path: ${whyRelative(name, depends)}`,
     );
     return relative();
   };
+}
+
+/** Whether the package at `dir` lists `name` among its dependencies (of any kind). */
+function dependsOn(
+  resolver: SpecifierResolver,
+  dir: string | undefined,
+  name: string | undefined,
+): boolean {
+  if (dir === undefined || name === undefined) return false;
+  return resolver.packageAt(dir)?.dependencies.has(name) === true;
 }
 
 /** Why a package imports its own namespace by relative path. */
