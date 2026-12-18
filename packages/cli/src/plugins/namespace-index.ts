@@ -197,8 +197,16 @@ export class NamespaceIndex {
     if (found === undefined || found.module.locale !== found.defaultLocale) return undefined;
     if (!(await this.isNamespace(file))) return undefined;
     if (indexed.byFile.has(importer)) return undefined;
-    return indexed.byId.get(found.id);
+    const files = indexed.byId.get(found.id);
+    if (files !== undefined) this.resolved.add(found.id);
+    return files;
   }
+
+  /**
+   * Ids of the namespaces an import resolved to. The chunk map and the words grouping name only
+   * these: a whole catalog (no `defineMessages`) is a catalog module, not a namespace.
+   */
+  private readonly resolved = new Set<string>();
 
   /**
    * The last segment an import specifier of each namespace module ends with (its file name without
@@ -219,10 +227,12 @@ export class NamespaceIndex {
     return names;
   }
 
-  /** The namespace module of a module id, once loaded (for the chunk map). */
+  /** The namespace module of a module id, once an import resolved to it (for the chunk map). */
   catalogOf = (moduleId: string): { readonly locale: string; readonly id: string } | undefined => {
     const found = this.indexed?.byFile.get(cleanModuleId(moduleId));
-    return found === undefined ? undefined : { locale: found.module.locale, id: found.id };
+    return found === undefined || !this.resolved.has(found.id)
+      ? undefined
+      : { locale: found.module.locale, id: found.id };
   };
 
   /** The id of the namespace a module uses: the module an import of its catalog resolved to. */
