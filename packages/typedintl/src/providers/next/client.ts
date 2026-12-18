@@ -19,6 +19,8 @@ import {
   isLocalizedRoutes,
   localizeHref,
   localizePathname,
+  namespaceIntlOf,
+  pinnedView,
   renderLocalizedLink,
   resolveLocalizedHref,
   seedCompiled,
@@ -382,7 +384,11 @@ export function createNextIntl<
   TPathnames
 >;
 export function createNextIntl(input: unknown, options?: object): unknown {
-  return createFromConfig(toNextIntlConfig(input, options), errorBindingOf(input));
+  return createFromConfig(
+    toNextIntlConfig(input, options),
+    errorBindingOf(input),
+    namespaceIntlOf(input),
+  );
 }
 
 /**
@@ -461,6 +467,7 @@ function createFromConfig<
 >(
   config: NextIntlConfig<TLocales, TDefaultLocale, TSyntax, TPathnames>,
   binding: ErrorBindingLike | undefined,
+  namespaceIntl: ErasedIntl | undefined,
 ): NextIntlInstance<
   NonNullable<TLocales[TDefaultLocale]>,
   keyof TLocales & string,
@@ -471,10 +478,18 @@ function createFromConfig<
   type TCatalog = NonNullable<TLocales[TDefaultLocale]>;
 
   // `locale`, not `defaultLocale`: the pinned instance must still fall back to the default locale.
+  // Namespace mode keeps the `defineI18n` instance: a locale is a view of its store.
   const createLocaleIntl = (locale: TLocale): ErasedIntl =>
-    retypeAtBoundary<ErasedIntl>(createIntl({ ...config, locale }));
+    namespaceIntl === undefined
+      ? retypeAtBoundary<ErasedIntl>(createIntl({ ...config, locale }))
+      : pinnedView(namespaceIntl, locale);
 
-  const clientIntl = createIntl(config);
+  const clientIntl =
+    namespaceIntl === undefined
+      ? createIntl(config)
+      : retypeAtBoundary<ReturnType<typeof createIntl<TLocales, TDefaultLocale, TSyntax>>>(
+          namespaceIntl,
+        );
   const erasedClientIntl = retypeAtBoundary<ErasedIntl>(clientIntl);
 
   const routes =

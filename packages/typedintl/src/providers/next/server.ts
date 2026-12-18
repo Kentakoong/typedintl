@@ -29,6 +29,8 @@ import {
   isLocalizedRoutes,
   localizePathname,
   createGetMessages,
+  namespaceIntlOf,
+  pinnedView,
   renderLocalizedLink,
   throwUnsupportedLocale,
   toNextIntlConfig,
@@ -309,6 +311,20 @@ function createRequestIntlFor(
   };
 }
 
+/**
+ * The instance resolver of the server entry. Namespace mode keeps one process-wide store (words
+ * are immutable), read through a view pinned to the request's (or an explicit) locale.
+ */
+const createIntlFor = (
+  config: ErasedNextIntlConfig,
+  catalogsFor: (locale: string) => Promise<Readonly<Record<string, object | undefined>>>,
+  localeFor: (requested: string | undefined) => Promise<string>,
+  namespaceIntl: ErasedIntl | undefined,
+): IntlFor =>
+  namespaceIntl === undefined
+    ? createRequestIntlFor(config, catalogsFor, localeFor)
+    : async (requested) => pinnedView(namespaceIntl, await localeFor(requested));
+
 /** Precompiled ICU messages (from the realm-global registry) for every message under `node`. */
 function collectCompiled(node: unknown, out: Record<string, unknown>): Record<string, unknown> {
   if (typeof node === "string") {
@@ -376,7 +392,11 @@ export function createNextIntl<
   TPathnames
 >;
 export function createNextIntl(input: unknown, options?: object): unknown {
-  return createFromConfig(toNextIntlConfig(input, options), errorBindingOf(input));
+  return createFromConfig(
+    toNextIntlConfig(input, options),
+    errorBindingOf(input),
+    namespaceIntlOf(input),
+  );
 }
 
 function createFromConfig<
@@ -390,6 +410,7 @@ function createFromConfig<
 >(
   config: NextIntlConfig<TLocales, TDefaultLocale, TSyntax, TPathnames>,
   binding: ErrorBindingLike | undefined,
+  namespaceIntl: ErasedIntl | undefined,
 ): NextIntlInstance<
   NonNullable<TLocales[TDefaultLocale]>,
   keyof TLocales & string,
@@ -426,7 +447,7 @@ function createFromConfig<
     return isSupported(requested) ? Promise.resolve(requested) : getLocale();
   };
   const catalogsFor = createCatalogCache(config);
-  const intlFor = createRequestIntlFor(config, catalogsFor, localeFor);
+  const intlFor = createIntlFor(config, catalogsFor, localeFor, namespaceIntl);
   const getMessages = createGetMessages(config, localeFor, {
     catalogsFor,
     compiledOf: (catalog) => (config.syntax?.id === "icu" ? collectCompiled(catalog, {}) : {}),

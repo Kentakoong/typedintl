@@ -223,6 +223,46 @@ export function toNextIntlConfig(
   return retypeAtBoundary<ErasedNextIntlConfig>(isObj(setup) ? { ...setup, ...options } : input);
 }
 
+/** Same well-known symbol as `core/namespace.ts`: a namespace value's state. */
+const NAMESPACE_HANDLE = Symbol.for("typedintl.namespace");
+
+/** Whether `value` is a namespace (the import of a default-locale catalog module). */
+const isNamespaceValue = (value: unknown): boolean =>
+  (isObj(value) || isFn(value)) && Reflect.get(value, NAMESPACE_HANDLE) !== undefined;
+
+/** Same well-known symbol as `namespace/runtime.ts`: only an instance of the namespace runtime has it. */
+const EXPECT_NAMESPACES = Symbol.for("typedintl.expect");
+/** Same well-known symbol as `core/intl.ts`: returns the instance's sibling pinned to a locale. */
+const PIN_LOCALE = Symbol.for("typedintl.pinLocale");
+
+/**
+ * The instance of a `defineI18n` result in namespace mode (neither `messages` nor `load`: each
+ * namespace is its catalog module), else `undefined`. Namespace mode keeps that one instance: its
+ * store holds each namespace once per locale, every request reads it through a locale-pinned view,
+ * and words are immutable, so requests can share them.
+ *
+ * @param input - The first argument of `createNextIntl`.
+ * @returns The namespace runtime's instance.
+ */
+export function namespaceIntlOf(input: unknown): ErasedIntl | undefined {
+  const intl: unknown = isObj(input) ? Reflect.get(input, "intl") : undefined;
+  if (!isObj(intl) || !isFn(Reflect.get(intl, EXPECT_NAMESPACES))) return undefined;
+  return retypeAtBoundary<ErasedIntl>(intl);
+}
+
+/**
+ * The view of `intl` pinned to `locale` (sharing its store).
+ *
+ * @param intl - An instance.
+ * @param locale - A configured locale.
+ * @returns The view.
+ */
+export function pinnedView(intl: ErasedIntl, locale: string): ErasedIntl {
+  const pin: unknown = Reflect.get(intl, PIN_LOCALE);
+  const view: unknown = isFn(pin) ? pin(locale) : undefined;
+  return isObj(view) ? retypeAtBoundary<ErasedIntl>(view) : intl;
+}
+
 export { errorBindingOf } from "../../core/error-binding.js";
 
 export type { ErrorBindingLike, ErrorRegistry };
@@ -392,19 +432,30 @@ export const seedCompiled = (icu: Readonly<Record<string, unknown>> | undefined)
 /** The instance for a requested locale (`undefined`: the active or request locale), loaded. */
 export type IntlFor = (requested: string | undefined) => Promise<ErasedIntl>;
 
-type TranslationsArg =
-  | string
-  | { readonly locale?: string | undefined; readonly namespace?: string | undefined };
-
-/** `getTranslations` for both entries: the instance from `intlFor`, scoped to the namespace. */
+/**
+ * `getTranslations` for both entries: the instance from `intlFor`, scoped to the namespace. A
+ * namespace value (the import of its catalog module) loads first in that instance's locale, and
+ * `subtree` scopes below it.
+ */
 export const createGetTranslations =
   (intlFor: IntlFor) =>
-  async (arg?: TranslationsArg): Promise<ErasedReactTranslationFn> => {
-    const options = typeof arg === "object" ? arg : undefined;
-    const namespace = typeof arg === "string" ? arg : options?.namespace;
-    const intl = await intlFor(options?.locale);
+  async (arg?: unknown, subtree?: string): Promise<ErasedReactTranslationFn> => {
+    const isHandle = isNamespaceValue(arg);
+    const options = !isHandle && isObj(arg) ? arg : undefined;
+    const namespace: unknown =
+      isHandle || typeof arg === "string" ? arg : options && Reflect.get(options, "namespace");
+    const requested: unknown = options && Reflect.get(options, "locale");
+    const intl = await intlFor(typeof requested === "string" ? requested : undefined);
+    if (isNamespaceValue(namespace)) {
+      const load: unknown = Reflect.get(intl, "loadNamespace");
+      if (isFn(load)) await load(namespace);
+      const scopeOf: unknown = Reflect.get(intl.t, "scope");
+      return toReactTranslationFn(
+        isFn(scopeOf) ? Reflect.apply(scopeOf, intl.t, [namespace, subtree]) : intl.t,
+      );
+    }
     return toReactTranslationFn(
-      namespace !== undefined && namespace.length > 0 ? intl.t.scope(namespace) : intl.t,
+      typeof namespace === "string" && namespace.length > 0 ? intl.t.scope(namespace) : intl.t,
     );
   };
 
