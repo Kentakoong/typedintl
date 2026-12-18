@@ -229,8 +229,8 @@ describe("catalogs pattern", () => {
       locales: ["en", "th"],
       catalogs: [
         { pattern: "apps/web/locales/{namespace}/{locale}.{ts,json}" },
-        { pattern: "packages/ui/locales/{namespace}/{locale}.ts", mount: "components.ui" },
-        { pattern: "packages/ui/locales/{locale}.ts", mount: "components.ui" },
+        { pattern: "packages/ui/locales/{namespace}/{locale}.ts" },
+        { pattern: "packages/ui/locales/{locale}.ts" },
       ],
       include: ["apps/web/src/**/*.tsx"],
     });
@@ -266,7 +266,7 @@ describe("catalogs pattern", () => {
       locales: ["en", "th"],
       catalogs: [
         { pattern: "apps/web/locales/{namespace}/{locale}.ts" },
-        { pattern: "packages/ui/locales/{namespace}/{locale}.ts", mount: "components.ui" },
+        { pattern: "packages/ui/locales/{namespace}/{locale}.ts" },
       ],
       include: ["apps/web/src/**/*.tsx"],
     });
@@ -275,19 +275,14 @@ describe("catalogs pattern", () => {
     expect(result.diagnostics.map((diagnostic) => diagnostic.rule)).toEqual([]);
   });
 
-  it("a catalogs entry: an empty namespaces list and an unknown key are errors", () => {
+  it("a catalogs entry: mount, namespaces and unknown keys are errors", () => {
     const pattern = "locales/{namespace}/{locale}.ts";
-    expect(() => parseCliConfig({ catalogs: [{ pattern, namespaces: [] }] })).toThrow(
-      /"too_small"[\s\S]*"namespaces"/u,
-    );
-    // A misspelt `namespaces` would otherwise be dropped, and every namespace load.
-    expect(() => parseCliConfig({ catalogs: [{ pattern, namespace: ["forms"] }] })).toThrow(
-      /"unrecognized_keys"[\s\S]*"namespace"/u,
-    );
-    expect(
-      parseCliConfig({ catalogs: [{ pattern, namespaces: ["forms"] }] }).catalogPatterns?.[0]
-        ?.namespaces,
-    ).toEqual(["forms"]);
+    for (const extra of [{ mount: "ui" }, { namespaces: ["forms"] }, { namespace: ["forms"] }]) {
+      expect(() => parseCliConfig({ catalogs: [{ pattern, ...extra }] })).toThrow(
+        /"unrecognized_keys"/u,
+      );
+    }
+    expect(parseCliConfig({ catalogs: [{ pattern }] }).catalogPatterns?.[0]?.pattern).toBe(pattern);
   });
 
   it("keeps glob lists and per-locale maps unchanged", () => {

@@ -59,8 +59,8 @@ function writeApp(write: (file: string, content: string) => void, dir: string, f
       syntax: "icu",
       catalogs: [
         { pattern: "locales/{namespace}/{locale}.json" },
-        { pattern: "../../packages/i18n/locales/{namespace}/{locale}.json", mount: "shared" },
-        { pattern: "../../packages/i18n/locales/{namespace}/{locale}.ts", mount: "shared" },
+        { pattern: "../../packages/i18n/locales/{namespace}/{locale}.json" },
+        { pattern: "../../packages/i18n/locales/{namespace}/{locale}.ts" },
       ],
       include: ["src/**/*.ts"],
     }),

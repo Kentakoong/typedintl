@@ -31,10 +31,8 @@ import { parseModule } from "./parse-module.js";
 import {
   type CompiledCatalogPattern,
   compareMergeOrder,
-  isSelected,
   matchCatalogEntry,
   matchCatalogFile,
-  unheldNamespaces,
 } from "./patterns.js";
 
 /** One message string in a loaded catalog, with its source location. */
@@ -293,7 +291,7 @@ function evalObject(
 /** Library helpers that return their (curried) argument unchanged: `errorMessages(registry)({...})`. */
 const CURRIED_IDENTITY_HELPERS: ReadonlySet<string> = new Set(["errorMessages"]);
 /** Library helpers that return their first argument unchanged. */
-const IDENTITY_HELPERS: ReadonlySet<string> = new Set(["variableList"]);
+const IDENTITY_HELPERS: ReadonlySet<string> = new Set(["variableList", "defineMessages"]);
 
 function evalFirstArgument(
   node: Extract<Expression, { type: "CallExpression" }>,
@@ -534,7 +532,13 @@ export interface ModuleCatalogExtraction {
   readonly unsafeKeys: readonly UnsafeCatalogKey[];
   /** Offsets of an `export default <expression>`: the statement start and end, and the expression start. */
   readonly defaultExport?:
-    | { readonly start: number; readonly expressionStart: number; readonly end: number }
+    | {
+        readonly start: number;
+        readonly expressionStart: number;
+        readonly end: number;
+        /** `export default defineMessages(<value>)`: where the value ends, and the call's name. */
+        readonly wrapped?: { readonly valueEnd: number; readonly callee: string } | undefined;
+      }
     | undefined;
 }
 
@@ -845,6 +849,27 @@ function visitDefaultExport(
     return;
   }
   if (!isExpressionDeclaration(declaration)) return;
+  // `export default defineMessages({ ... })`: the messages are the argument.
+  const call = unwrapExpression(declaration);
+  const [arg] = call.type === "CallExpression" ? call.arguments : [];
+  const callee = call.type === "CallExpression" ? unwrapExpression(call.callee) : undefined;
+  if (
+    call.type === "CallExpression" &&
+    call.arguments.length === 1 &&
+    callee?.type === "Identifier" &&
+    callee.name === "defineMessages" &&
+    arg !== undefined &&
+    arg.type !== "SpreadElement"
+  ) {
+    acc.roots.push(arg);
+    acc.defaultExport = {
+      start: stmt.start,
+      expressionStart: arg.start,
+      end: stmt.end,
+      wrapped: { valueEnd: arg.end, callee: callee.name },
+    };
+    return;
+  }
   acc.roots.push(declaration);
   acc.defaultExport = { start: stmt.start, expressionStart: declaration.start, end: stmt.end };
 }
@@ -895,12 +920,8 @@ async function listPatternFiles(
     const match = matchCatalogEntry(file, patterns, undefined);
     return match === undefined ? [] : [{ file, ...match }];
   });
-  const problems = unheldNamespaces(patterns, matches);
-  if (problems.length > 0) throw new Error(problems.join("\n"));
-  // An entry's `namespaces` select its files: the app's catalog is the selected ones, merged in
-  // the order the Vite plugin's indexes merge them (a later entry, a child namespace wins).
+  // Merged in order: a later entry, a child namespace wins.
   return matches
-    .filter((match) => isSelected(patterns[match.entry], match.namespace))
     .toSorted((left, right) =>
       compareMergeOrder({ ...left, path: left.file }, { ...right, path: right.file }),
     )

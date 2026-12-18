@@ -4,6 +4,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { DEFAULT_CONFIG_PATHS, loadCliConfig, type CliConfig } from "../project/config.js";
 import { findWorkspaceRoot } from "../project/project-path.js";
+import { findWorkspacePackages } from "../project/workspace-packages.js";
 import {
   compileGlobs,
   createDiskSourceProvider,
@@ -57,6 +58,18 @@ export interface TypedintlBuildOptions {
   readonly exclude?: readonly string[] | undefined;
 }
 
+/** A typedintl project: a directory with its own config, whose catalogs it describes. */
+export interface CatalogProject {
+  /** Real path of the project's root (the directory of its config). */
+  readonly root: string;
+  /** Real path of the workspace root. */
+  readonly workspaceRoot: string;
+  /** Its loaded config. */
+  readonly config: CliConfig;
+  /** Absolute path of its config file, when there is one. */
+  readonly configFile: string | undefined;
+}
+
 /** Resolved plugin state. */
 export interface BuildSetup {
   /** Absolute project root. */
@@ -79,6 +92,49 @@ export interface BuildSetup {
   readonly warnings: readonly string[];
   /** Absolute paths of the catalog files the `catalogs` globs list (empty unless the syntax is ICU). */
   readonly catalogFiles: readonly string[];
+  /**
+   * The workspace's other projects (packages with a typedintl config of their own): an app may
+   * import their catalogs, which their own config describes.
+   */
+  readonly projects: readonly CatalogProject[];
+}
+
+/**
+ * The workspace packages with a typedintl config, other than `root`: each loaded on its own. A
+ * package whose config does not load is left out, with a warning.
+ */
+async function loadWorkspaceProjects(
+  workspaceRoot: string,
+  root: string,
+  warnings: string[],
+): Promise<CatalogProject[]> {
+  let dirs: string[];
+  try {
+    dirs = await findWorkspacePackages(createDiskSourceProvider(workspaceRoot));
+  } catch {
+    return [];
+  }
+  const projects: CatalogProject[] = [];
+  for (const dir of dirs) {
+    const projectRoot = realDirOf(path.resolve(workspaceRoot, dir));
+    if (projectRoot === root) continue;
+    try {
+      const config = await loadCliConfig(createDiskSourceProvider(projectRoot));
+      projects.push({
+        root: projectRoot,
+        workspaceRoot,
+        config,
+        configFile: resolveConfigFile(projectRoot),
+      });
+    } catch (error) {
+      warnings.push(
+        escapeControls(
+          `[typedintl] The config of ${dir} does not load, so its catalogs are not namespaces: ${error instanceof Error ? error.message : String(error)}`,
+        ),
+      );
+    }
+  }
+  return projects;
 }
 
 /** Catalog file types the transforms precompile (not CommonJS `.cjs`: they append ES imports). */
@@ -261,9 +317,11 @@ export async function loadBuildSetup(
     exclude: options.exclude ?? [],
     warnings,
     catalogFiles: [],
+    projects: [] as CatalogProject[],
   };
   // The boundary is searched from the logical root (a symlinked project dir keeps its checkout).
   const workspaceRoot = await findWorkspaceRoot(logicalRoot);
+  base.projects = await loadWorkspaceProjects(workspaceRoot, root, warnings);
   // Other syntaxes are not precompiled; their catalogs are still checked and marked trusted.
   if (config.syntax !== "icu") return { ...base, workspaceRoot };
   const files = await sources.listFiles(catalogGlobs(config), config.exclude);
