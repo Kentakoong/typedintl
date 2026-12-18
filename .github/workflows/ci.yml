@@ -151,7 +151,10 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
       - run: pnpm pack:smoke
-      - run: pnpm vitest run packages/cli
+      # Hosted Windows and macOS runners load modules slowly, and the first test of a file pays
+      # for it, so Vitest's default 5 s per test is too tight here. These tests check correctness
+      # only; the timing budgets live in the scale job.
+      - run: pnpm vitest run packages/cli --testTimeout=30000
 
   examples:
     # The example apps (Next.js, TanStack Start, Vite, Hono) use the built workspace packages the
