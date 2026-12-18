@@ -202,9 +202,11 @@ describe("setupNamespaceHydration with TanStack Router's SSR handler", () => {
         ? Reflect.get(namespaces, "rendered")
         : undefined;
     await expect(rendered).resolves.toEqual({ th: ["pages.home"], en: ["pages.home"] });
-    expect(reported).toEqual([
-      expect.objectContaining({ cause: expect.objectContaining({ message: "secret th,en" }) }),
-    ]);
+    expect(reported).toHaveLength(1);
+    const [error] = reported;
+    expect(
+      error instanceof Error && error.cause instanceof Error ? error.cause.message : error,
+    ).toBe("secret th,en");
   });
 
   it("keeps the router's own dehydrate and hydrate", async () => {
