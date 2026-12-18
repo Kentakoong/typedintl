@@ -15,8 +15,12 @@ import { fixtures, loadVite, type ViteName } from "../helpers/namespace-build.js
 //   that map: 10247).
 //
 // The plugin must not add root files (each namespace's handle, or a runtime chunk the words split
-// off, was one) nor make the loader tables cost more than 0.3.1's map. The rest of the entry is the
-// runtime, whose own growth since 0.3.1 is the core's (`ENTRY_CEILING` keeps it from creeping).
+// off, was one) nor make the loader tables cost more than 0.3.1's map. The rest of the entry, the
+// runtime and the app, is within ~20 bytes of 0.3.1's 10247. What the entry has more than 0.3.1 is
+// Vite's table of preload dependencies (`__vite__mapDeps`, ~760 bytes): a words chunk that groups
+// several namespaces hands each over as a namespace object, built by a helper of Rolldown's runtime
+// in a chunk of its own, which every import of such a chunk preloads. `ENTRY_CEILING` keeps the
+// whole from creeping.
 
 const LOCALES = ["en", "de", "fr", "es", "it", "pt", "nl", "sv", "pl", "cs", "ja", "th"];
 const NAMESPACES = 20;
@@ -25,8 +29,8 @@ const TIMEOUT = 300_000;
 
 /** 0.3.1's numbers (see above). */
 const V031 = { rootFiles: 1, entryGzip: 13_437, tablesGzip: 3190 };
-/** The entry's gzip size now (14573 when written), with room for small runtime changes. */
-const ENTRY_CEILING = 15_000;
+/** The entry's gzip size now (14330 when measured), with ~1.5% room for small runtime changes. */
+const ENTRY_CEILING = 14_550;
 
 const created: string[] = [];
 afterAll(() => {
