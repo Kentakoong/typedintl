@@ -26,9 +26,9 @@ export const namespaceChunks: NamespaceChunks = { base: "/", files: [], locales:
  * @returns One link per chunk, without duplicates.
  * @example
  * ```ts
- * // TanStack Start: `<NamespacePreloadLinks />` of `@typedintl/core/providers/tanstack-start`
- * // renders these after the page, where React hoists them into the streamed <head>.
- * namespacePreloadLinks(set, { code: routeChunks, locale });
+ * // TanStack Start: render these after the page, where React hoists them into the streamed
+ * // <head>; `routeChunks(router)` is from `@typedintl/core/providers/tanstack-start`.
+ * namespacePreloadLinks(set, { code: routeChunks(router), locale });
  * ```
  */
 export function namespacePreloadLinks(

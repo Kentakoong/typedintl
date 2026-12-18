@@ -21,7 +21,7 @@ export const MAX_PATHS = 4096;
 
 type ErasedIntl = IntlInstance<object, string, string>;
 
-/** Options of the namespace runtime (`defineI18n` without `messages`). */
+/** Options of the namespace runtime (`namespaces()`, the `load` of `defineI18n`). */
 export interface NamespaceRuntimeOptions {
   /**
    * Load each namespace in the browser with the fallbacks of its locale (`fallbackLocale`, and

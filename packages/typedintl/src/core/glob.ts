@@ -274,7 +274,7 @@ export interface ResolvedSource {
   /** Every locale the source provides. */
   readonly locales: readonly string[];
   readonly load: CatalogLoader | undefined;
-  /** Builds the instance in place of `createIntl` (split namespaces add their hooks). */
+  /** Builds the instance in place of `createIntl` (the namespace runtime adds its hooks). */
   readonly create?:
     | ((options: ErasedIntlOptions, syntax: SyntaxAdapter) => IntlInstance<object, string, string>)
     | undefined;

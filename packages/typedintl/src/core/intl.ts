@@ -526,7 +526,7 @@ interface LoaderDeps {
 }
 
 /**
- * What split namespaces (`@typedintl/core/split`) add to {@link createIntlWith}.
+ * What the namespace runtime (`@typedintl/core/namespace`) adds to {@link createIntlWith}.
  *
  * @internal
  */

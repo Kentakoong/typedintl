@@ -442,13 +442,13 @@ export interface I18nBase<
     locale: TLocale,
   ): IntlInstance<TCatalog, TLocale, TSyntaxId> & ErrorsPart<TRegistry>;
   /**
-   * Load `locale`'s catalog (a no-op when it is bundled or already loaded), and, with split
-   * namespaces, `namespaces` (each with its fallbacks), and resolve to `forLocale(locale)`.
-   * Use it on servers and in jobs whenever locales are lazy, and in route loaders with split
-   * namespaces (`@typedintl/core/split`) so a page loads only the namespaces it renders.
+   * Load `locale`'s catalog (a no-op when it is bundled or already loaded), and, with the namespace
+   * runtime (`namespaces()`), `namespaces` (each with its fallbacks), and resolve to `forLocale(locale)`.
+   * Use it on servers and in jobs whenever locales are lazy, and in route loaders with namespaces
+   * (`@typedintl/core/namespace`) so a page loads only the namespaces it renders.
    *
    * @param locale - A supported locale.
-   * @param options - `namespaces`: split namespaces to load as well (1 to 512 characters each, at
+   * @param options - `namespaces`: namespaces (catalog module handles) to load as well (1 to 512 characters each, at
    *   most 4096).
    * @returns The cached instance for `locale`, with its catalog loaded.
    * @throws (rejects) When `locale` is not supported or its catalog fails to load.

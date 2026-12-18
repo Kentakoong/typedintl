@@ -26,7 +26,7 @@ import type { CatalogLoader, CatalogObject, IntlInstance, SyntaxAdapter } from "
 // oxlint-disable-next-line typescript/no-generated-empty-object-type -- No keys on purpose: string scopes are not typed
 type NoCatalog = Record<never, never>;
 
-/** `intl.preloadLocale`; a split source's also takes the namespaces to load with the locale. */
+/** `intl.preloadLocale`; the namespace runtime's also takes the namespaces to load with the locale. */
 type PreloadLocale = (locale: string, namespaces?: readonly unknown[]) => Promise<void>;
 
 type ErasedIntl = IntlInstance<object, string, string>;
@@ -279,7 +279,7 @@ function createPinning({ intl, isLocale, loaded, defaultLocale, binding }: Pinni
     return view;
   };
   const preload: ReturnType<typeof createPinning>["preload"] = async (locale, options) => {
-    // A split source (`@typedintl/core/split`) loads `namespaces` with the locale.
+    // The namespace runtime (`namespaces()`) loads `namespaces` with the locale.
     const preloadLocale: PreloadLocale = intl.preloadLocale;
     await preloadLocale(locale, options?.namespaces);
     return forLocale(locale);

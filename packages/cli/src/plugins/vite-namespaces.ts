@@ -294,8 +294,8 @@ type ManualChunks = (
 /**
  * Puts each catalog module in its words chunk (see {@link createWordsGrouping}), in builds: a
  * Rolldown `codeSplitting` group (Vite 8), else `manualChunks` (Rollup, Vite 6 and 7). An app's
- * own function `manualChunks` still decides every other module (and words it names first are
- * left where it put them only when ours has no group for them). An object `manualChunks`
+ * own function `manualChunks` still decides every other module; ours wins for the namespace
+ * catalog modules it has a group for, even when theirs names them. An object `manualChunks`
  * (Rollup) is left alone, without words grouping: each words module is then its own chunk.
  */
 export function groupingPlugin(index: NamespaceIndex): Plugin {

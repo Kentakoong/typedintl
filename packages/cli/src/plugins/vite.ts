@@ -362,18 +362,18 @@ function jsonPlugin(state: PluginState): Plugin {
  * - With `precompile: "client"`, only the client environment is precompiled: server environments
  *   (SSR, a Cloudflare Worker) keep the parser and register no IR, and their catalogs are still
  *   checked and marked trusted. For a server bundle with a size cap.
+ * - Each import of a default-locale catalog module (one that default-exports `defineMessages`)
+ *   resolves to a namespace handle that loads per locale, so `useTranslations(checkout)`,
+ *   `t.scope(checkout)` and `intl.loadNamespace(checkout)` fetch only that namespace's words. A lazy
+ *   route's namespaces are hoisted beside its `import()`, and each route's words are grouped into
+ *   one chunk per locale.
  * - The client build records which of its chunks hold each catalog module, by locale and
- *   namespace, with the chunks they import, and writes the record into its output directory. A
+ *   namespace, with the chunks they import, and writes the chunk map into its output directory. A
  *   server build (TanStack Start, any app build of both environments; a separate `vite build
- *   --ssr` with `clientOutDir`) resolves `@typedintl/core/split/chunks` to it, so
- *   `namespacePreloadLinks(namespaces)` returns the `<link rel="modulepreload">` hints of the
- *   namespaces a request preloaded. In development, and in the browser, it returns none. A
+ *   --ssr` with `clientOutDir`) resolves `@typedintl/core/namespace/chunks` to it, so
+ *   `namespacePreloadLinks(set, { code, locale })` returns the `<link rel="modulepreload">` hints
+ *   of the namespaces a request preloaded. In development, and in the browser, it returns none. A
  *   relative `base` or `experimental.renderBuiltUrl` gives no hints (the URLs are not known).
- * - `virtual:typedintl/catalogs` maps each locale of the config to a loader of its namespace
- *   index (one chunk per locale, one `import()` per catalog file), for `splitNamespaces`: no
- *   index file per locale. The config's `catalogTypes` is where its declaration goes (with
- *   `Catalog`, the type of the default locale's catalog files), and a `catalogs` entry's
- *   `namespaces` select its files. Loaded catalogs are deep-frozen unless `freezeCatalogs: false`.
  * - An invalid ICU message fails the build, or shows in the dev error overlay, at its
  *   `file:line:column`. Catalog edits hot-update like any module; editing the config restarts
  *   the dev server.

@@ -602,8 +602,8 @@ export interface MissingTranslationEvent {
   /**
    * `"format-error"` when the syntax adapter threw; `"missing-params"` when an error message exists
    * but its params were not supplied, or a message rendered without an argument it uses (`param`;
-   * it renders with the syntax's fallback); `"not-loaded"` when the key's split namespace
-   * (`@typedintl/core/split`) had not loaded yet: its load starts, and the message appears on the
+   * it renders with the syntax's fallback); `"not-loaded"` when the key's namespace
+   * (a catalog module used as a handle) had not loaded yet: its load starts, and the message appears on the
    * next render; absent for plain misses and fallbacks.
    */
   readonly reason?: "format-error" | "missing-params" | "not-loaded" | undefined;
@@ -612,7 +612,7 @@ export interface MissingTranslationEvent {
    * `reportMissingParam`).
    */
   readonly param?: string | undefined;
-  /** The split namespace that had not loaded (only with `reason: "not-loaded"`). */
+  /** The namespace that had not loaded (only with `reason: "not-loaded"`). */
   readonly namespace?: string | undefined;
   /** The error the syntax adapter threw (only with `reason: "format-error"`). */
   readonly error?: unknown;

@@ -63,7 +63,7 @@ export type ReactTranslationFn<TCatalog, TSyntaxId extends string = "simple"> = 
   ReactNode
 >;
 
-/** Records the namespaces a render uses: `createNamespaceSet()` from `@typedintl/core/split`. */
+/** Records the namespaces a render uses: `createNamespaceSet()` from `@typedintl/core/namespace`. */
 export interface NamespaceRecorder {
   /** Called with the rendered locale for each `useTranslations(namespace)`. */
   readonly record: (locale: string, namespace: string) => void;
@@ -109,7 +109,7 @@ export interface IntlProviderProps<
    */
   readonly timeZone?: string | undefined;
   /**
-   * The request's `createNamespaceSet()` (split namespaces, server rendering): each
+   * The request's `createNamespaceSet()` (namespaces, server rendering): each
    * `useTranslations(namespace)` below records its namespace on it (`set.record(locale, name)`),
    * so the page sends what this request rendered with, and nothing another request did.
    */
@@ -199,12 +199,12 @@ function use(promise: PromiseLike<unknown>): unknown {
 }
 
 /**
- * Same well-known symbol as `split/index.ts`: `intl[ENSURE_NAMESPACE](namespace)` returns a promise
- * while a split namespace (`@typedintl/core/split`) holding `namespace` still has to load.
+ * Same well-known symbol as `namespace/runtime.ts`: `intl[ENSURE_NAMESPACE](namespace)` returns a promise
+ * while a namespace (`@typedintl/core/namespace`) holding `namespace` still has to load.
  */
 const ENSURE_NAMESPACE = Symbol.for("typedintl.ensure");
 /**
- * Same well-known symbol as `split/index.ts`: `intl[RETAIN_NAMESPACE](namespace)` marks a namespace
+ * Same well-known symbol as `namespace/runtime.ts`: `intl[RETAIN_NAMESPACE](namespace)` marks a namespace
  * a mounted `useTranslations` reads (`""`: unscoped), until the function it returns is called; a
  * locale switch loads those first.
  */
@@ -296,9 +296,9 @@ export function IntlProvider<
  * when its output can change (locale switch, namespace loaded), so it is safe in
  * dependency arrays and as a prop to memoized children.
  *
- * With split namespaces (`@typedintl/core/split`), a namespace that has not loaded for the
+ * With namespaces (`@typedintl/core/namespace`), a namespace that has not loaded for the
  * rendered locale suspends the component until it has (requires React 19): preload it in the
- * route (`i18n.preload(locale, { namespaces })`) to skip the wait.
+ * route (`i18n.preload(locale, { namespaces: [checkout] })`) to skip the wait.
  *
  * Pass a namespace to scope keys, and/or a promise (e.g. from `intl.loadNamespace()`) to
  * suspend until it settles (requires React 19 `use`).
@@ -412,7 +412,7 @@ export function useTranslations(
       release();
     };
   }, [retain, namespace]);
-  // Wait for `pending`, else (split namespaces) for the namespace when it has not loaded: it loads
+  // Wait for `pending`, else (namespaces) for the namespace when it has not loaded: it loads
   // now if no route preloaded it.
   const ensure: unknown = namespace && Reflect.get(intl, ENSURE_NAMESPACE);
   const loading: unknown = pending ?? (isFn(ensure) ? ensure(namespace) : 0);
