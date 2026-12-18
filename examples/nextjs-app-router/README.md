@@ -7,9 +7,9 @@ A small shop on Next.js 16 (App Router) with type-safe i18n. Guide: [Integrating
 - `[locale]` segment, `generateStaticParams`, `setRequestLocale`: pages stay statically rendered.
 - `defineI18n` + `createNextIntl(i18n, { prefixMode, pathnames, navigation })`, shared by Server and Client Components (one `src/i18n/index.ts`, as small as the Vite example's).
 - `src/proxy.ts` (`middleware.ts` before Next 16) is `createProxy(i18n, { routes })`: rewrites of localized pathnames (`/de/kasse` to `/de/checkout`), the locale a URL names remembered in the locale cookie, and for URLs without a locale, detection (cookie, `Accept-Language`), a redirect to the localized URL and a `Vary` header.
-- Namespaces are catalog modules: `defineI18n({ config, syntax })` has no `messages`, and a component imports the default locale's module (`import checkout from "../i18n/locales/en/checkout"`) and passes it: `await getTranslations(checkout)` or `getTranslations(checkout, "summary")` in Server Components, `useTranslations(checkout)` in Client Components. `withTypedintl` turns the import into the namespace, which loads the words of the locale being rendered on demand (each locale's words are a chunk of their own, German included). The layout passes `messages={await getMessages()}` (the locale) to the client `IntlProvider`.
+- Namespaces are catalog modules: `defineI18n({ config, syntax: icuSyntax, load: namespaces() })` has no `messages`, and a component imports the default locale's module (`import checkout from "../i18n/locales/en/checkout"`) and passes it: `await getTranslations(checkout)` or `getTranslations(checkout, "summary")` in Server Components, `useTranslations(checkout)` in Client Components. `withTypedintl` turns the import into the namespace (webpack and Turbopack), which loads the words of the locale being rendered on demand: each locale's words are a chunk of their own, German included. The layout passes `messages={await getMessages()}` (the locale) to the client `IntlProvider`.
 - `typedintl.config.ts` shared by the app (`defineI18n({ config })`), the CLI and `withTypedintl`.
-- `withTypedintl(config, { root: import.meta.dirname })` from `@typedintl/cli/next` in `next.config.ts`: ICU catalogs are precompiled at build time with webpack and Turbopack, and `@typedintl/core/syntax/icu` resolves to its parser-free build, so the client bundle has no ICU parser (`pnpm build` builds with both bundlers and runs `scripts/assert-no-icu-parser.mjs`).
+- `withTypedintl(config, { root: import.meta.dirname })` from `@typedintl/cli/next` in `next.config.ts`: besides the namespaces, ICU catalogs are precompiled at build time with webpack and Turbopack, and `@typedintl/core/syntax/icu` resolves to its parser-free build, so the client bundle has no ICU parser (`pnpm build` builds with both bundlers and runs `scripts/assert-no-icu-parser.mjs`).
 - Typed routes (`pathnames`) and the localized `Link`, `useLocalizedPathname` for a locale switcher.
 - `getSeoMetadata` in `generateMetadata`: canonical, `hreflang` and `x-default`, OpenGraph locales.
 - `src/app/sitemap.ts` returns `getSitemapEntries(...)` as `MetadataRoute.Sitemap`: `/sitemap.xml` with `hreflang` alternates.
@@ -30,11 +30,10 @@ next.config.ts
 scripts/assert-no-icu-parser.mjs
 ```
 
-| Locale routing              | Before                           | After                           |
-| --------------------------- | -------------------------------- | ------------------------------- |
-| `src/proxy.ts`              | 57 lines                         | 12 lines (`createProxy`)        |
-| Config                      | `typedintl.config.json`, 8 lines | `typedintl.config.ts`, 10 lines |
-| Source files in the example | 22 files, 512 lines              | 23 files, 455 lines             |
+| Locale routing | Before                           | After                           |
+| -------------- | -------------------------------- | ------------------------------- |
+| `src/proxy.ts` | 57 lines                         | 12 lines (`createProxy`)        |
+| Config         | `typedintl.config.json`, 8 lines | `typedintl.config.ts`, 10 lines |
 
 ## Run
 

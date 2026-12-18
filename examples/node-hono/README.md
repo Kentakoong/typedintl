@@ -5,10 +5,10 @@ A localized JSON API on Node with Hono and a typed error contract. Guide: [Integ
 ## What it shows
 
 - `defineI18n` in `src/i18n.ts`, `i18nMiddleware(i18n)` for detection (`?lang=`, cookie, `Accept-Language`), `Vary`, `Content-Language`, `runWithLocale` and `c.var.intl`, and `i18n.forLocale(locale)` for emails.
-- Namespaces are catalog modules: the English module is `export default defineMessages({ ... })`, code imports it (`import common from "./locales/en/common.ts"`) and loads it in the request locale (`const t = await c.var.intl.loadNamespace(common)`). The `start`, `dev` and `test` scripts run Node with `--import @typedintl/cli/register`, whose module hooks turn that import into the namespace, with a loader per locale; without the hook it carries English only.
+- Namespaces are catalog modules: `defineI18n({ config, syntax: icuSyntax, load: namespaces() })` holds no catalog, the English module is `export default defineMessages({ ... })` (the German `common` and `emails` are plain objects that `satisfies LocaleShape<typeof en>`), code imports it (`import common from "./locales/en/common.ts"`) and loads it in the request locale (`const t = await c.var.intl.loadNamespace(common)`; emails do the same with `i18n.forLocale(locale)`). The `start`, `dev` and `test` scripts run Node with `--import @typedintl/cli/register`, whose module hooks turn that import into the namespace, with a loader per locale; without the hook it carries English only.
 - The error contract from [`../api-contract`](../api-contract), shared with [`react-vite`](../react-vite). Throws are typed: `throw problems.problem("credits.not_found", { id })`, `problems.problem("credits.insufficient", { required, balance })` (a wrong code or param is a compile error), `problems.validation(parsed.error.issues)` for Zod issues, and `problems.validation([problems.field("email", "auth.email_taken", { email })])`.
 - `app.onError(problemHandler(problems))`: every thrown problem becomes `application/problem+json` with `code`, `params`, `errors[]` and a `title` and `detail` localized from the `errors` catalog (`createProblems(apiErrors, { localize: i18n })`). `app.notFound` throws `request.not_found`.
-- `errorMessages(apiErrors, "icu")` and `bindErrors(apiErrors, { namespace: errors })` check the `errors` catalog against the contract at compile time; `errors.registry` in `typedintl.config.ts` makes `typedintl check` do the same for every locale.
+- `errorMessages(apiErrors, "icu")` and `bindErrors(apiErrors, { namespace: errors })` check the `errors` namespace against the contract at compile time, and its words load in every locale at startup, so problems are localized synchronously as they are thrown; `errors.registry` in `typedintl.config.ts` makes `typedintl check` do the same for every locale.
 - Emails and text rendered with `t()` (ICU plurals); tests with `node:test` against `app.request()`, including typed problem responses per `Accept-Language`.
 
 ## Files
@@ -20,12 +20,11 @@ src/locales/<locale>/<namespace>.ts
 test/app.test.ts
 ```
 
-| i18n and error plumbing     | Before                                                                                                 | After                                |
-| --------------------------- | ------------------------------------------------------------------------------------------------------ | ------------------------------------ |
-| Files                       | 5 (`i18n/catalogs.ts`, `i18n/index.ts`, `middleware/locale.ts`, `problem.ts`, `typedintl.config.json`) | 2 (`i18n.ts`, `typedintl.config.ts`) |
-| Lines                       | 142                                                                                                    | 37                                   |
-| Error codes                 | untyped strings (`"validation.failed"`)                                                                | typed by the registry                |
-| Source files in the example | 17 files, 339 lines                                                                                    | 14 files, 389 lines (6 more tests)   |
+| i18n and error plumbing | Before                                                                                                 | After                                |
+| ----------------------- | ------------------------------------------------------------------------------------------------------ | ------------------------------------ |
+| Files                   | 5 (`i18n/catalogs.ts`, `i18n/index.ts`, `middleware/locale.ts`, `problem.ts`, `typedintl.config.json`) | 2 (`i18n.ts`, `typedintl.config.ts`) |
+| Lines                   | 142                                                                                                    | 39                                   |
+| Error codes             | untyped strings (`"validation.failed"`)                                                                | typed by the registry                |
 
 ## Run
 

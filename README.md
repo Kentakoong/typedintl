@@ -9,7 +9,7 @@ error TS2769: No overload matches this call.
   Argument of type '"nav.hom"' is not assignable to parameter of type '"cart" | "greeting" | "nav.home"'.
 ```
 
-- **No codegen.** No `.d.ts` generation and no watch process: types come from your catalog objects. The optional Vite and Next.js plugins only precompile ICU messages; types never depend on them.
+- **No codegen.** No `.d.ts` generation and no watch process: types come from your catalog objects. The optional Vite and Next.js plugins precompile ICU messages and load each namespace in the page's locale; types never depend on them.
 - **Pluggable message syntax.** Simple `{name}` placeholders by default, ICU MessageFormat 1.0 through `@typedintl/core/syntax/icu`, or i18next-style `{{name}}` and plural suffixes through `@typedintl/core/syntax/i18next`.
 - **Rich text** with typed tag renderers: `"Read the <a>terms</a>"` requires an `a` renderer.
 - **Small.** The core (`createIntl`) is <!-- size:core -->4.1 KB<!-- /size:core --> gzipped, and every feature is a separate subpath import.
@@ -158,12 +158,12 @@ Start with [Getting started](https://github.com/Kentakoong/typedintl/wiki/Gettin
 
 ## Examples
 
-| Example                                                    | What it shows                                                                                                              |
-| ---------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
-| [`examples/nextjs-app-router`](examples/nextjs-app-router) | Next.js App Router with localized routes, a `proxy.ts`, server and client components, a lazily loaded locale and a sitemap |
-| [`examples/tanstack-start`](examples/tanstack-start)       | TanStack Start with SSR, locale-aware server functions and typed routes                                                    |
-| [`examples/react-vite`](examples/react-vite)               | A client-rendered React app with lazy-loaded locales                                                                       |
-| [`examples/node-hono`](examples/node-hono)                 | A Hono API with locale detection and translated errors                                                                     |
+| Example                                                    | What it shows                                                                                                                      |
+| ---------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| [`examples/nextjs-app-router`](examples/nextjs-app-router) | Next.js App Router with localized routes, a `proxy.ts`, namespaces in server and client components, and a sitemap                  |
+| [`examples/tanstack-start`](examples/tanstack-start)       | TanStack Start with SSR, namespaces hydrated with the page and their preload hints, locale-aware server functions and typed routes |
+| [`examples/react-vite`](examples/react-vite)               | A client-rendered React app with namespaces loaded per locale, a lazy component and its words, and forms                           |
+| [`examples/node-hono`](examples/node-hono)                 | A Hono API with locale detection, namespaces on Node and translated errors                                                         |
 
 ## Packages
 

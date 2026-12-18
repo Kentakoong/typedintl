@@ -27,8 +27,8 @@ const CatalogPatternSchema = zod.string().check(
 );
 
 /**
- * `{ pattern }`: one of several catalog layouts. Strict: `mount` and `namespaces` were removed in
- * 0.4 (a shared package's catalogs are imported like the app's, under its own config).
+ * `{ pattern }`: one of several catalog layouts. Strict, so an unknown key is an error. A shared
+ * package's catalogs are listed by its own config, and the app imports them like its own.
  */
 const CatalogPatternEntrySchema = zod.strictObject({
   pattern: zod.string().check(

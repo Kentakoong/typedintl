@@ -1,14 +1,15 @@
 # typedintl + React + Vite
 
-A client-side React app with typed i18n, lazy namespaces, ICU precompiled by the Vite plugin for a parser-free bundle, forms, and a typed error contract shared with the backend. Guide: [Integrating with React and Vite](https://github.com/Kentakoong/typedintl/wiki/Integrating-with-React-and-Vite).
+A client-side React app with typed i18n, namespaces imported from their catalog modules, ICU precompiled by the Vite plugin for a parser-free bundle, forms, and a typed error contract shared with the backend. Guide: [Integrating with React and Vite](https://github.com/Kentakoong/typedintl/wiki/Integrating-with-React-and-Vite).
 
 ## What it shows
 
-- `defineI18n` with `config`, `glob(import.meta.glob(...))` loaders, `persist` and `ready()`: one `src/i18n/index.ts` instead of catalogs, loaders and locale-storage modules. `de` loads on demand, `checkout` is a lazy namespace behind `Suspense`.
-- The error contract from [`../api-contract`](../api-contract), shared with [`node-hono`](../node-hono). `errorMessages(apiErrors, "icu")` types each code's English copy where it is written, `bindErrors(apiErrors)` checks the catalog again and gives `useErrorClient()`, and `errors.registry` in `typedintl.config.ts` lets `typedintl check` check every locale against the contract.
+- `defineI18n({ config, load: namespaces() })` and `ready()`: one `src/i18n/index.ts` and no catalog in it. `ready()` activates the stored or browser locale before the first render and stores every later choice.
+- Namespaces are catalog modules: `src/i18n/locales/en/<namespace>.ts` is `export default defineMessages({ ... })`, `de` is `export default { ... } satisfies LocaleShape<typeof en>`, and a component imports the English module and passes it (`useTranslations(home)`). `typedintl()` turns each import into a handle that loads the words of the active locale: `de` loads only when chosen. `checkout` is a component behind `lazy(() => import(...))` and `Suspense`; the plugin starts loading its words beside the chunk, and groups the words of each locale by the code that uses them (one `de` chunk for the shell's namespaces, one for the checkout's).
+- The error contract from [`../api-contract`](../api-contract), shared with [`node-hono`](../node-hono). `errorMessages(apiErrors, "icu")` types each code's English copy where it is written, `bindErrors(apiErrors, { namespace: errors })` checks the `errors` namespace again and gives `useErrorClient()`, and `errors.registry` in `typedintl.config.ts` lets `typedintl check` check every locale against the contract.
 - `src/api.ts` stands in for the backend with `createProblems(apiErrors)`: no bare code strings (`auth.email_taken` and its `email` param are typed).
 - Forms with React Hook Form and Zod: `createZodV4ErrorMap({ registry })` maps Zod issues to the same `errors.validation.*` codes the server uses (the separate `validation` namespace is gone), `errors.parse` + `toFormErrors` + `applyRHFApiErrors` apply API errors, and `formatFieldError(error, errors.t)` re-translates what is on screen when the locale changes. Try `taken@example.com`, a short password, or the password `server-error`.
-- ICU precompiled by `typedintl()` from `@typedintl/cli/vite` in `vite.config.ts`: each catalog module registers its own parsed messages (the German chunks carry the German IR) and `@typedintl/core/syntax/icu` resolves to its parser-free build, so the parser stays out of the bundle (`pnpm build` runs `scripts/assert-no-icu-parser.mjs`, which also checks that every lazy catalog chunk registers its own IR). Nothing is generated or committed, and an invalid ICU message fails the build or shows in the dev overlay.
+- ICU precompiled by `typedintl()` from `@typedintl/cli/vite` in `vite.config.ts`: each catalog module registers its own parsed messages (the German words chunks carry the German IR) and `@typedintl/core/syntax/icu` resolves to its parser-free build, so the parser stays out of the bundle (`pnpm build` runs `scripts/assert-no-icu-parser.mjs`, which also checks that the `de` words are in two chunks, each registering its own IR). Nothing is generated or committed, and an invalid ICU message fails the build or shows in the dev overlay.
 - Where ICU is named, and why: `syntax: "icu"` in `typedintl.config.ts` is for the CLI and the plugin, which never run app code; `defineI18n` from `@typedintl/core/syntax/icu` uses the runtime adapter `icuSyntax` by default, without bundling the simple syntax (a mismatch with the config is a compile error). `"icu"` in `errorMessages(apiErrors, "icu")` is optional: `defineI18n({ errors })` checks the errors section with the instance's syntax anyway, and the wrapper only moves the error to the catalog line.
 
 ## Files
@@ -16,17 +17,16 @@ A client-side React app with typed i18n, lazy namespaces, ICU precompiled by the
 ```text
 typedintl.config.ts
 vite.config.ts
-src/i18n/{index.ts,locales/<locale>/<namespace>.ts,locales/en/index.ts}
+src/i18n/{index.ts,locales/<locale>/<namespace>.ts}
 src/components/{home,checkout,signup-form,locale-switcher}.tsx
 src/{main.tsx,App.tsx,api.ts}
 scripts/assert-no-icu-parser.mjs
 ```
 
-| i18n setup (excluding catalogs) | Before                                                                                    | After                                                        |
-| ------------------------------- | ----------------------------------------------------------------------------------------- | ------------------------------------------------------------ |
-| Files                           | 5 (`catalogs.ts`, `index.ts`, `loaders.ts`, `locale-storage.ts`, `typedintl.config.json`) | 3 (`index.ts`, `typedintl.config.ts`, `locales/en/index.ts`) |
-| Lines                           | 154                                                                                       | 35                                                           |
-| Source files in the example     | 29 files, 577 lines                                                                       | 23 files, 486 lines                                          |
+| i18n setup (excluding catalogs) | Before                                                                                    | After                                 |
+| ------------------------------- | ----------------------------------------------------------------------------------------- | ------------------------------------- |
+| Files                           | 5 (`catalogs.ts`, `index.ts`, `loaders.ts`, `locale-storage.ts`, `typedintl.config.json`) | 2 (`index.ts`, `typedintl.config.ts`) |
+| Lines                           | 154                                                                                       | 37                                    |
 
 ## Run
 
@@ -40,4 +40,4 @@ pnpm --filter @typedintl-examples/react-vite dev
 
 ## What to copy
 
-`typedintl.config.ts`, `vite.config.ts` and `src/i18n/index.ts` (the whole setup), the `main.tsx` bootstrap, the lazy `checkout` pattern, and the error path of `signup-form.tsx`. Replace `src/api.ts` with a real `fetch`.
+`typedintl.config.ts`, `vite.config.ts` and `src/i18n/index.ts` (the whole setup), the `main.tsx` bootstrap, a component importing its namespace (`components/home.tsx`, and `components/checkout.tsx` behind `lazy`), and the error path of `signup-form.tsx`. Replace `src/api.ts` with a real `fetch`.

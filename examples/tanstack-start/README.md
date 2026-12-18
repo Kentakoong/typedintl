@@ -6,28 +6,28 @@ A small shop on TanStack Start (React) with the locale in the URL and SSR-safe i
 
 - Locale in the URL (`/$locale/...`), typed `Link`, a locale switcher that keeps the route (`to="."`).
 - `src/start.ts` registers `localeMiddleware(i18n)`: path, cookie and `Accept-Language` detection, `runWithLocale`, and a `Vary` header when the locale was negotiated rather than named by the path; `/` redirects to the detected locale through a server function. It also registers `localeFunctionMiddleware(i18n)`, so server functions called from the browser run in the locale the page shows.
-- One `defineI18n` instance with split namespaces (`splitNamespaces(import.meta.glob(...))` from `@typedintl/core/split`): every `locales/<locale>/<namespace>.ts` is its own chunk, and a page loads only the namespaces its routes preload (`context.namespaces.preload(locale, ["checkout"])` in a loader). `setupNamespaceHydration(router, { i18n, namespaces })` (from `@typedintl/core/providers/tanstack-start`) sends the list with the page, plus what the render added (`<IntlProvider namespaceSet={namespaces}>` records each `useTranslations` namespace) once it ends, and the browser loads the same namespaces before it hydrates, so the markup matches. A `de` page downloads only `de` modules: `de` is checked complete, so the `en` fallback never loads in the browser. `<IntlProvider locale>` renders each request in its own locale without touching the shared instance, so concurrent requests never mix languages.
-- Preload hints for the page's namespace chunks: `vite.config.ts` adds `typedintl()` from `@typedintl/cli/vite`, and the root route's `head` returns `namespacePreloadLinks(match.context.namespaces)` (from `@typedintl/core/split/chunks`) as its `links`. The server's HTML then carries one `<link rel="modulepreload">` per namespace chunk the request preloaded, in the page's locale, so the browser requests them with the page instead of after the entry script ran. In the browser bundle the import is a stub that returns no links. `pnpm test` builds the app and checks the hints in the server's HTML.
+- Namespaces are catalog modules: `defineI18n({ config, syntax: icuSyntax, load: namespaces() })` holds no catalog. `src/i18n/locales/en/<namespace>.ts` is `export default defineMessages({ ... })`, which types keys and ICU parameters; `de` is `export default { ... } satisfies LocaleShape<typeof en>`. A component imports the English module (`import checkout from "../../i18n/locales/en/checkout"`) and calls `useTranslations(checkout)`; `typedintl()` from `@typedintl/cli/vite` in `vite.config.ts` turns that import into a handle that loads the words of the page's locale, grouped into one chunk per locale for the modules a route uses. No route lists its namespaces: the two pages preload theirs in a loader (`context.namespaces.preload(context.locale, [checkout])`) only because their `head` reads a localized title (`i18n.forLocale(locale).t.scope(checkout)`).
+- `src/router.tsx` creates a namespace set per request (`createNamespaceSet(i18n)`) and calls `setupNamespaceHydration(router, { i18n, namespaces })` from `@typedintl/core/providers/tanstack-start`: `<IntlProvider locale namespaceSet>` in `src/routes/$locale/route.tsx` records each `useTranslations` namespace as it renders, the page carries the list (what the render adds streams in once it ends), and the browser loads the same namespaces before it hydrates, so the markup matches. A `de` page downloads only `de` words: `de` is checked complete, so the `en` fallback never loads in the browser. `<IntlProvider locale>` renders each request in its own locale without touching the shared instance, so concurrent requests never mix languages.
+- Preload hints for the page's words: after the page, the locale layout renders `namespacePreloadLinks(namespaces, { code: routeChunks(useRouter()), locale })` (from `@typedintl/core/namespace/chunks` and `@typedintl/core/providers/tanstack-start`) as `<link>`s that React hoists into the streamed `<head>`. The server's HTML then carries one `<link rel="modulepreload">` per words chunk the page uses, in its locale, so the browser requests them with the page instead of after the entry script ran; `code` covers the first request of a cold server, whose render has not recorded the words of a component still waiting for them. The plugin writes the chunk map into the client build's output; in the browser bundle the import is a stub that returns no links. `pnpm test` builds the app and checks the hints in the server's HTML.
 - `typedintl()` also precompiles the ICU messages at build time: the browser and server bundles ship no ICU parser, and an invalid message fails the build at its `file:line:column`.
-- `head` with a localized title (`i18n.forLocale(locale).t`), canonical, `hreflang`/`x-default` and `og:locale` from `getSeoMetadata`; `<html lang dir>` from `getLocaleInfo`.
-- Catalogs: `src/i18n/locales/<locale>/<namespace>.ts` (TypeScript `as const` for typed keys and ICU parameters, one file per namespace, `de` checked with `LocaleShape<typeof en>`).
+- `head` with a localized title, canonical, `hreflang`/`x-default` and `og:locale` from `getSeoMetadata`; `<html lang dir>` from `getLocaleInfo`.
 
 ## Files
 
 ```text
 typedintl.config.ts
+vite.config.ts
 src/{start.ts,server-fns.ts,router.tsx,routeTree.gen.ts}
-src/i18n/{index.ts,seo.ts,locales/<locale>/<namespace>.ts,locales/en/index.ts}
+src/i18n/{index.ts,seo.ts,locales/<locale>/<namespace>.ts}
 src/routes/{__root.tsx,index.tsx,$locale/route.tsx,$locale/index.tsx,$locale/checkout.tsx}
 src/components/{nav,locale-switcher}.tsx
+scripts/check-preload-hints.mjs
 ```
 
-| i18n setup                  | Before                                                                                           | After                                                                         |
-| --------------------------- | ------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------- |
-| Files                       | 5 (`start.ts`, `i18n/messages.ts`, `i18n/catalogs.ts`, `i18n/index.ts`, `typedintl.config.json`) | 4 (`start.ts`, `i18n/index.ts`, `typedintl.config.ts`, `locales/en/index.ts`) |
-| Lines                       | 116                                                                                              | 38                                                                            |
-| `routes/$locale/route.tsx`  | 43 lines (loader data merge, per-render instance)                                                | 28 lines                                                                      |
-| Source files in the example | 22 files, 473 lines                                                                              | 21 files, 373 lines                                                           |
+| i18n setup | Before                                                                                           | After                                                  |
+| ---------- | ------------------------------------------------------------------------------------------------ | ------------------------------------------------------ |
+| Files      | 5 (`start.ts`, `i18n/messages.ts`, `i18n/catalogs.ts`, `i18n/index.ts`, `typedintl.config.json`) | 3 (`start.ts`, `i18n/index.ts`, `typedintl.config.ts`) |
+| Lines      | 116                                                                                              | 40                                                     |
 
 ## Run
 
@@ -41,4 +41,4 @@ Open <http://localhost:3000>, or `curl -si -H "Accept-Language: de" localhost:30
 
 ## What to copy
 
-`src/start.ts`, `src/i18n/index.ts` and `typedintl.config.ts`, `src/router.tsx` (the namespace set) and `src/routes/$locale/route.tsx` (validation, provider, the layout's namespaces). For small catalogs, `glob(import.meta.glob(..., { eager: true }))` bundles every locale instead and needs no route preloads.
+`vite.config.ts`, `src/start.ts`, `src/i18n/index.ts` and `typedintl.config.ts`, `src/router.tsx` (the namespace set and hydration) and `src/routes/$locale/route.tsx` (validation, provider, preload hints). For small catalogs, a whole catalog (`defineI18n({ messages })` with `glob(import.meta.glob(..., { eager: true }))`) bundles every locale instead.
