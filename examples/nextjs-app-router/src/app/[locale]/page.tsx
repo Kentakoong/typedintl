@@ -2,6 +2,7 @@ import { getSeoMetadata } from "@typedintl/core/seo";
 import type { Metadata } from "next";
 import { Inbox } from "../../components/inbox";
 import { SITE_ORIGIN, getLocale, getTranslations, routes, setRequestLocale } from "../../i18n";
+import home from "../../i18n/locales/en/home";
 
 type Props = { params: Promise<{ locale: string }> };
 
@@ -9,7 +10,7 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
   const { locale: raw } = await params;
   const locale = routes.locales.find((candidate) => candidate === raw) ?? routes.defaultLocale;
   setRequestLocale(locale);
-  const t = await getTranslations("home");
+  const t = await getTranslations(home);
   const seo = getSeoMetadata({ origin: SITE_ORIGIN, locale, pathname: "/", routes });
   return {
     title: t("title", { name: "Ada" }),
@@ -23,7 +24,7 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
 export default async function HomePage({ params }: Props) {
   const { locale: raw } = await params;
   setRequestLocale(routes.locales.find((candidate) => candidate === raw) ?? routes.defaultLocale);
-  const t = await getTranslations("home");
+  const t = await getTranslations(home);
   const locale = await getLocale();
   return (
     <>

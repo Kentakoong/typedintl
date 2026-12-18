@@ -8,6 +8,8 @@
   // Augments `Register` globally, so it is checked as its own program (see register.test.ts).
   "exclude": [
     "packages/typedintl/test/fixtures/register/**",
-    "packages/typedintl/test/fixtures/register-syntax/**"
+    "packages/typedintl/test/fixtures/register-syntax/**",
+    // A 0.3 app the codemod migrates: it type-checks after the migration, not before.
+    "packages/cli/test/fixtures/ns-monorepo/**"
   ]
 }

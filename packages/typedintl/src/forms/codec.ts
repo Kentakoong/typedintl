@@ -3,6 +3,7 @@ import type {
   InferSyntaxParams,
   LeafPaths,
   LookupPath,
+  Namespace,
   ParamsArgs,
   RegisteredCatalog,
   RegisteredSyntax,
@@ -179,7 +180,25 @@ export const encodeError = (error: TypedIntlError): EncodedError =>
 export function formErrors<
   TCatalog,
   TSyntaxId extends string = RegisteredSyntax,
->(): FormErrorEncoder<TCatalog, TSyntaxId> {
+>(): FormErrorEncoder<TCatalog extends Namespace<infer TWords> ? TWords : TCatalog, TSyntaxId>;
+/**
+ * An encoder of form errors typed by a namespace: `formErrors(signup)`, where `signup` is the
+ * import of its default-locale catalog module. `formatError` with `useTranslations(signup)`
+ * renders what it encodes.
+ *
+ * @param namespace - The namespace.
+ * @returns `(code, params?) => EncodedError`.
+ * @example
+ * ```ts
+ * import signup from "./locales/en/signup";
+ * const error = formErrors(signup);
+ * const schema = z.object({ name: z.string().min(1, error("name.required")) });
+ * ```
+ */
+export function formErrors<TWords, TSyntaxId extends string = RegisteredSyntax>(
+  namespace: Namespace<TWords>,
+): FormErrorEncoder<TWords, TSyntaxId>;
+export function formErrors(_namespace?: unknown): FormErrorEncoder<unknown, string> {
   return Object.assign(
     (code: string, ...params: readonly unknown[]) => encodeCode(code, params[0]),
     { raw: encodeCode, rendered: renderedError },

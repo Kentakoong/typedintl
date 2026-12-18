@@ -1,3 +1,4 @@
+import type { Namespace } from "../core/types.js";
 import type { ApiErrorPayload, ApiFieldErrorInput, FieldMap } from "../forms/types.js";
 import type { ProblemError } from "./problem-error.js";
 import type {
@@ -257,12 +258,18 @@ export interface ErrorClientIntl {
   readonly has?: ((key: string) => boolean) | undefined;
 }
 
+/** Where error messages live: a catalog namespace name, or a namespace value. */
+export type ErrorNamespace = string | Namespace;
+
 /** Options for `createErrorClient`. */
 export interface CreateErrorClientOptions<TRegistry extends ErrorRegistry> {
   /** Wire adapters. @default [rfc9457Adapter, structuredCodeAdapter] */
   readonly adapters?: readonly ErrorWireAdapter[] | undefined;
-  /** Catalog namespace of error messages. @default "errors" */
-  readonly namespace?: string | undefined;
+  /**
+   * Catalog namespace of error messages: a name, or a namespace value (the import of its
+   * default-locale catalog module). @default "errors"
+   */
+  readonly namespace?: ErrorNamespace | undefined;
   /** Time zone for `datetime` params. @default the viewer's */
   readonly timeZone?: string | undefined;
   /**
@@ -368,7 +375,7 @@ export type ClientProblemError<TRegistry extends ErrorRegistry> = ProblemError<P
  */
 export interface ErrorBinding<
   TRegistry extends ErrorRegistry = ErrorRegistry,
-  TNamespace extends string = string,
+  TNamespace extends ErrorNamespace = string,
 > {
   /** The registry. */
   readonly registry: TRegistry;

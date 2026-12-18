@@ -468,8 +468,17 @@ function bindDefault(
   code: string,
   defaultExport: NonNullable<ModuleCatalogExtraction["defaultExport"]>,
 ): void {
-  const { start, expressionStart, end } = defaultExport;
+  const { start, expressionStart, end, wrapped } = defaultExport;
   output.overwrite(start, expressionStart, `const ${DEFAULT_BINDING} = `);
+  if (wrapped !== undefined) {
+    // The handle wraps the bound messages: refs and trust marks read the object itself.
+    output.overwrite(
+      wrapped.valueEnd,
+      end,
+      `;\nexport default ${wrapped.callee}(${DEFAULT_BINDING});`,
+    );
+    return;
+  }
   const terminator = code.slice(start, end).trimEnd().endsWith(";") ? "" : ";";
   output.appendLeft(end, `${terminator}\nexport { ${DEFAULT_BINDING} as default };`);
 }

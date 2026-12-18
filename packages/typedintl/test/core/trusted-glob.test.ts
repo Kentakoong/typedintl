@@ -9,7 +9,6 @@ import {
   trustedCatalog,
 } from "../../src/core/index.js";
 import { trustedCatalogs } from "../../src/core/trust.js";
-import { splitCatalog, splitNamespaces } from "../../src/split/index.js";
 
 const PATTERN = "locales/{namespace}/{locale}.ts";
 
@@ -120,32 +119,6 @@ describe("trusted module catalogs through glob sources", () => {
     await i18n.intl.loadNamespace("common", "de");
     expect(lookup(view, "pages.home.title")).toBe("Home de");
     expect(lookup(view, "common.ok")).toBe("OK de");
-    expect(de.listings()).toBe(0);
-  });
-
-  it("split namespaces keep trusted modules unscanned, by glob and by locale index", async () => {
-    const de = trustedModules("de");
-    const byGlob = defineI18n({
-      locales: ["en", "de"],
-      defaultLocale: "de",
-      messages: lazyMessages<Shape>(),
-      load: splitNamespaces(lazy(de.modules), { pattern: PATTERN }),
-    });
-    const view = await byGlob.preload("de", { namespaces: ["pages.home", "common"] });
-    expect(lookup(view, "pages.home.nested.deep")).toBe("Deep");
-    const byIndex = defineI18n({
-      locales: ["en", "de"],
-      defaultLocale: "de",
-      messages: lazyMessages<Shape>(),
-      load: splitNamespaces({
-        de: () =>
-          Promise.resolve({
-            default: splitCatalog(lazy(de.modules), { pattern: PATTERN, locale: "de" }),
-          }),
-      }),
-    });
-    const indexed = await byIndex.preload("de", { namespaces: ["pages"] });
-    expect(lookup(indexed, "pages.auth.title")).toBe("Sign in de");
     expect(de.listings()).toBe(0);
   });
 

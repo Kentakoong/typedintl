@@ -1,0 +1,216 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { defineI18n, defineMessages } from "../../src/core/index.js";
+import { registry } from "../../src/core/namespace.js";
+import {
+  namespaceChunks as emptyChunks,
+  namespacePreloadLinks as chunkLinks,
+} from "../../src/namespace/chunks/index.js";
+import {
+  createNamespaceSet,
+  type NamespaceChunks,
+  namespacePreloadLinks,
+  preloadNamespaces,
+  namespaces,
+} from "../../src/namespace/index.js";
+import { ensure, flush, inBrowser, namespaceModules } from "../helpers/namespaces.js";
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  // Each test's instances only: `preloadNamespaces` reaches every instance of the realm.
+  registry().watchers.clear();
+});
+
+/** A browser app with `chart` (lazy code's words) and `table`. */
+function browserApp() {
+  const modules = namespaceModules();
+  const chart = modules.namespace("chart", { en: { title: "Chart" }, th: { title: "แผนภูมิ" } });
+  const table = modules.namespace("table", { en: { title: "Table" }, th: { title: "ตาราง" } });
+  const i18n = inBrowser(() => defineI18n({ load: namespaces(), locales: ["en", "th"] }));
+  return { ...modules, chart, i18n, table };
+}
+
+describe("preloadNamespaces", () => {
+  it("loads nothing on a server", async () => {
+    const { calls, chart, i18n } = namespaceModulesOnServer();
+    await i18n.intl.setLocale("th");
+    preloadNamespaces([chart]);
+    await flush();
+    expect(calls).toEqual([]);
+  });
+
+  it("waits for the page's locale, then loads in it alone", async () => {
+    const { calls, chart, i18n } = browserApp();
+    vi.stubGlobal("window", {});
+    preloadNamespaces([chart]);
+    await flush();
+    // A visitor of another locale must not download the default's words first.
+    expect(calls).toEqual([]);
+    await i18n.intl.setLocale("th");
+    await flush();
+    expect(calls).toEqual(["chart/th"]);
+    expect(i18n.intl.t.scope(chart)("title")).toBe("แผนภูมิ");
+  });
+
+  it("loads at once in the locale a render settled on", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const { calls, chart, i18n, id, table } = browserApp();
+    vi.stubGlobal("window", {});
+    // The first render reads `table` in `th`: the page's locale is known from then on.
+    await ensure(i18n.forLocale("th"), id("table"));
+    expect(calls).toEqual(["table/th"]);
+    preloadNamespaces([chart, table, { not: "a namespace" }, undefined]);
+    await flush();
+    expect(calls).toEqual(["table/th", "chart/th"]);
+  });
+
+  it("starts nothing for a namespace carrying its words (no plugin)", async () => {
+    const { calls, i18n } = browserApp();
+    vi.stubGlobal("window", {});
+    await i18n.intl.setLocale("th");
+    const words = defineMessages({ title: "Words" });
+    preloadNamespaces([words]);
+    await flush();
+    expect(calls).toEqual([]);
+    expect(i18n.intl.t.scope(words)("title")).toBe("Words");
+  });
+});
+
+function namespaceModulesOnServer() {
+  const modules = namespaceModules();
+  const chart = modules.namespace("chart", { en: { title: "Chart" }, th: { title: "แผนภูมิ" } });
+  return { ...modules, chart, i18n: defineI18n({ load: namespaces(), locales: ["en", "th"] }) };
+}
+
+/** `namespacePreloadLinks` given values outside its types, as a map or state read back may hold. */
+const looseLinks = (...args: unknown[]): unknown =>
+  Reflect.apply(namespacePreloadLinks, undefined, args);
+
+const hrefs = (links: readonly { readonly href: string }[]): string[] =>
+  links.map((link) => link.href);
+
+describe("namespacePreloadLinks", () => {
+  const CHUNKS: NamespaceChunks = {
+    base: "/",
+    files: [
+      "assets/entry.js",
+      "assets/common-th.js",
+      "assets/home-th.js",
+      "assets/shared.js",
+      "assets/home-en.js",
+      "assets/route-home.js",
+    ],
+    locales: {
+      th: { "src/common": [1], "src/home": [2, 3] },
+      en: { "src/home": [4, 3], "src/common": [] },
+    },
+    code: {
+      "assets/route-home.js": ["src/home"],
+      "assets/route-both.js": ["src/home", "src/common", "src/unknown"],
+    },
+  };
+
+  it("names the chunks of each namespace and what they import, once", () => {
+    expect(namespacePreloadLinks(CHUNKS, { th: ["src/common", "src/home"] })).toEqual([
+      { rel: "modulepreload", href: "/assets/common-th.js" },
+      { rel: "modulepreload", href: "/assets/home-th.js" },
+      { rel: "modulepreload", href: "/assets/shared.js" },
+    ]);
+    expect(hrefs(namespacePreloadLinks(CHUNKS, { th: ["src/home"], en: ["src/home"] }))).toEqual([
+      "/assets/home-th.js",
+      "/assets/shared.js",
+      "/assets/home-en.js",
+    ]);
+    // In the entry already: listed with no chunk.
+    expect(namespacePreloadLinks(CHUNKS, { en: ["src/common"] })).toEqual([]);
+  });
+
+  it("reads a namespace set, with the fallback namespaces its page needs", async () => {
+    const modules = namespaceModules();
+    const home = modules.namespace("home", {
+      en: { title: "Home", hello: "Hi" },
+      th: { title: "หน้าแรก" },
+    });
+    const i18n = defineI18n({ load: namespaces(), locales: ["en", "th"] });
+    const set = createNamespaceSet(i18n);
+    await set.preload("th", [home]);
+    const chunks: NamespaceChunks = {
+      base: "/",
+      files: ["a/home-th.js", "a/home-en.js"],
+      locales: { th: { [modules.id("home")]: [0] }, en: { [modules.id("home")]: [1] } },
+    };
+    // `th` lacks `hello`: the set sends `en`'s module, and the hints name it.
+    expect(hrefs(namespacePreloadLinks(chunks, set))).toEqual(["/a/home-th.js", "/a/home-en.js"]);
+    expect(hrefs(namespacePreloadLinks(chunks, set.dehydrate()))).toEqual([
+      "/a/home-th.js",
+      "/a/home-en.js",
+    ]);
+  });
+
+  it("prefixes the base, and skips what the build does not know", () => {
+    const cdn = { ...CHUNKS, base: "https://cdn.example/app/" };
+    expect(hrefs(namespacePreloadLinks(cdn, { th: ["src/common"] }))).toEqual([
+      "https://cdn.example/app/assets/common-th.js",
+    ]);
+    const odd: unknown = JSON.parse(
+      `{"fr": ["src/common"], "__proto__": ["src/common"], "en": "src/home",
+        "th": ["nothing", "__proto__", "constructor", "", 7, "${"x".repeat(513)}"]}`,
+    );
+    expect(looseLinks(CHUNKS, odd)).toEqual([]);
+    const broken = { base: "/", files: ["x.js"], locales: { th: { common: [7, -1, "0"] } } };
+    expect(looseLinks(broken, { th: ["common"] })).toEqual([]);
+    expect(looseLinks(CHUNKS, null)).toEqual([]);
+    // A code entry that is not a list of ids.
+    const oddCode = { ...CHUNKS, code: { "assets/odd.js": "src/home" } };
+    expect(looseLinks(oddCode, {}, { code: ["/assets/odd.js"], locale: "th" })).toEqual([]);
+  });
+
+  it("hints the namespaces of the code chunks a page preloads, in its locale", () => {
+    // A first request: the render recorded nothing yet, the route's chunk is known.
+    expect(
+      hrefs(namespacePreloadLinks(CHUNKS, {}, { code: ["/assets/route-home.js"], locale: "th" })),
+    ).toEqual(["/assets/home-th.js", "/assets/shared.js"]);
+    // Without a locale, in each locale of the state; a full URL or a path under the base.
+    expect(
+      hrefs(
+        namespacePreloadLinks(
+          CHUNKS,
+          { th: ["src/common"], en: [] },
+          { code: ["http://localhost/assets/route-both.js"] },
+        ),
+      ),
+    ).toEqual([
+      "/assets/common-th.js",
+      "/assets/home-th.js",
+      "/assets/shared.js",
+      "/assets/home-en.js",
+    ]);
+    const cdn = { ...CHUNKS, base: "https://cdn.example/app/" };
+    expect(
+      hrefs(
+        namespacePreloadLinks(
+          cdn,
+          {},
+          {
+            code: ["https://cdn.example/app/assets/route-home.js", "nope.js"],
+            locale: "th",
+          },
+        ),
+      ),
+    ).toEqual([
+      "https://cdn.example/app/assets/home-th.js",
+      "https://cdn.example/app/assets/shared.js",
+    ]);
+    // A map without code entries (an older build): the state alone.
+    const { code: _code, ...plain } = CHUNKS;
+    expect(
+      namespacePreloadLinks(plain, {}, { code: ["/assets/route-home.js"], locale: "th" }),
+    ).toEqual([]);
+  });
+
+  it("the unfilled chunks module gives no hints", () => {
+    expect(emptyChunks).toEqual({ base: "/", files: [], locales: {} });
+    expect(namespacePreloadLinks(emptyChunks, { th: ["src/common"] })).toEqual([]);
+    expect(chunkLinks({ th: ["src/common"] })).toEqual([]);
+    expect(chunkLinks({ th: ["src/common"] }, { code: ["/a.js"], locale: "th" })).toEqual([]);
+  });
+});

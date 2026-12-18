@@ -70,6 +70,9 @@ for (const target of [
   ...exportTargets(typedintl, typedintlDir),
   ...exportTargets(readManifest(cliDir), cliDir),
 ]) {
+  // `node --import @typedintl/cli/register` hooks: a side effect with top-level await (it reads
+  // the config before the app's first import), never `require()`d and with no exports.
+  if (target.pathname.endsWith("/register.js")) continue;
   const loaded: unknown = require(fileURLToPath(target));
   if (typeof loaded !== "object" || loaded === null || Object.keys(loaded).length === 0) {
     fail(`require(${fileURLToPath(target)}) returned no exports`);

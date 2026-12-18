@@ -9,10 +9,10 @@ error TS2769: No overload matches this call.
   Argument of type '"nav.hom"' is not assignable to parameter of type '"cart" | "greeting" | "nav.home"'.
 ```
 
-- **No codegen.** No `.d.ts` generation and no watch process: types come from your catalog objects. The optional Vite and Next.js plugins only precompile ICU messages; types never depend on them.
+- **No codegen.** No `.d.ts` generation and no watch process: types come from your catalog objects. The optional Vite and Next.js plugins precompile ICU messages and load each namespace in the page's locale; types never depend on them.
 - **Pluggable message syntax.** Simple `{name}` placeholders by default, ICU MessageFormat 1.0 through `@typedintl/core/syntax/icu`, or i18next-style `{{name}}` and plural suffixes through `@typedintl/core/syntax/i18next`.
 - **Rich text** with typed tag renderers: `"Read the <a>terms</a>"` requires an `a` renderer.
-- **Small.** The core (`createIntl`) is <!-- size:core -->3.8 KB<!-- /size:core --> gzipped, and every feature is a separate subpath import.
+- **Small.** The core (`createIntl`) is <!-- size:core -->4.1 KB<!-- /size:core --> gzipped, and every feature is a separate subpath import.
 - **Framework providers.** React hooks, a Next.js App Router integration with a server and a client entry, localized `Link` and navigation.
 - **Server utilities.** Locale detection from the path, cookie and `Accept-Language`, `Vary` headers, localized routes, `hreflang` metadata and sitemap entries.
 - **Typed errors.** Turn RFC 9457, GraphQL, gRPC-Web, tRPC/Zod and plain `{ code }` API errors into translated messages and form errors.
@@ -79,20 +79,47 @@ export const i18n = createReactI18n(
 export const { IntlProvider, useTranslations } = i18n;
 ```
 
-For large catalogs, `@typedintl/core/split` loads only the namespaces a page renders instead of whole locales: every namespace module is its own chunk, and routes preload theirs.
+For large apps, a namespace can be its catalog module, so a page loads only the words it renders. The default locale's module wraps its words in `defineMessages` (no `as const`), every other locale is a plain object checked against it, and `load: namespaces()` from `@typedintl/core/namespace` turns the namespace runtime on (an app with a whole catalog does not bundle it):
 
-```ts nocheck
-import { splitNamespaces } from "@typedintl/core/split";
-export const i18n = defineI18n({
-  config,
-  messages: lazyMessages<typeof en>(),
-  load: splitNamespaces(import.meta.glob("./locales/*/*.ts")), // one chunk per locale and namespace
+```tsx
+// locales/en/checkout.ts
+import { defineMessages } from "@typedintl/core";
+export default defineMessages({ title: "Checkout", payment: { title: "Pay by card" } });
+
+// locales/de/checkout.ts
+import type { LocaleShape } from "@typedintl/core";
+import type en from "../en/checkout";
+export default {
+  title: "Kasse",
+  payment: { title: "Mit Karte zahlen" },
+} satisfies LocaleShape<typeof en>;
+
+// i18n.ts
+import { namespaces } from "@typedintl/core/namespace";
+import { defineI18n } from "@typedintl/core/providers/react";
+export const { IntlProvider, useTranslations } = defineI18n({
+  locales: ["en", "de"],
+  load: namespaces(),
 });
-// in a route
-loader: ({ params }) => i18n.preload(params.locale, { namespaces: ["checkout"] }),
+
+// checkout.tsx
+import { useTranslations } from "./i18n";
+import checkout from "./locales/en/checkout";
+export function Checkout() {
+  const t = useTranslations(checkout); // typed from the import
+  const tPayment = useTranslations(checkout, "payment"); // a subtree
+  return (
+    <section>
+      <h1>{t("title")}</h1>
+      <h2>{tPayment("title")}</h2>
+    </section>
+  );
+}
 ```
 
-`useTranslations("checkout")` keeps its key types and suspends until the namespace has loaded (React 19); `t()` of a namespace that has not loaded is reported through `onMissing` (`reason: "not-loaded"`) and loads it, so keys never render silently. For server rendering, `createNamespaceSet(i18n)` records what a request preloaded (and, passed to `<IntlProvider namespaceSet={set}>`, what its `useTranslations` calls rendered) and `hydrateNamespaces(i18n, state)` loads the same namespaces before the browser hydrates. With TanStack Start, `setupNamespaceHydration(router, { i18n, namespaces: set })` from `@typedintl/core/providers/tanstack-start` does both, including what the render records after Start has serialized the page state, and reports a namespace that fails to load in the browser (`onLoadError`, `reportError` by default) instead of stopping hydration ([`examples/tanstack-start`](https://github.com/Kentakoong/typedintl/tree/main/examples/tanstack-start)). In the browser a fallback locale's namespace loads only when the page needs it: the server sends the ones it rendered with, so a `th` page whose catalog is complete (`satisfies LocaleShape<typeof en>`) never downloads English; `splitNamespaces(modules, { preloadFallbacks: true })` loads them with every namespace for catalogs that are not complete. For one index chunk per locale instead of a glob map in the entry, the `typedintl()` Vite plugin generates the indexes from the `catalogs` of your config: `load: splitNamespaces(catalogs)` and `messages: lazyMessages<Catalog>()`, both from `import catalogs, { type Catalog } from "virtual:typedintl/catalogs"`, with no index file per locale and no catalog type to write ([`@typedintl/cli`](https://github.com/Kentakoong/typedintl/tree/main/packages/cli#build-plugins)). Without it, pass a locale map of modules that export `splitCatalog(import.meta.glob("./**/th.ts"), { locale: "th" })`, or `splitCatalogByNamespace("th", [["checkout", () => import("./checkout/th.ts")]])` for modules already named; `{ freeze: true }` deep-freezes each module's exports as it loads. `createNextIntl` does not read split namespaces yet: keep whole-locale `load` sources with Next.js. Route preloads are what keep a page free of load waterfalls; a namespace that loads during render is a safety net, not the plan. `splitNamespaces(modules, { onRenderLoad })` hears each such load, and a hook that throws fails the render, so development and tests catch a route that does not preload what it renders. A component behind `lazy(() => import(...))` is part of its route: list its namespaces in the route's preload, which loads them alongside the chunk instead of after it. `set.isLoaded(locale, namespaces)` asks, without starting a load or recording anything, whether they have loaded already (by a preload, hydration or a locale switch): for code with its own loading state, so it renders at once what typedintl already holds. To have the browser request a page's namespace chunks with the page, rather than after its entry script ran, render `namespacePreloadLinks(set)` from `@typedintl/core/split/chunks` in the server's `<head>` (in TanStack Start, as the root route's `head` links): one `<link rel="modulepreload">` per chunk of the namespaces the request preloaded, with the chunks they import. The `typedintl()` Vite plugin (`@typedintl/cli/vite`) gives the server build the chunk names; without the plugin, in development and in the browser the import is a stub that returns no links. A locale switch (`setLocale`) loads, in the new locale, the namespaces mounted `useTranslations` calls read before it switches (`localeSwitch: "loaded"` loads every namespace loaded so far instead).
+The import is a handle, not the words: reading `checkout.title` is a type error. `useTranslations(checkout)` suspends until the namespace has loaded in the rendered locale (React 19); outside React, `await intl.loadNamespace(checkout)` loads it and returns its `t`, and `t.scope(checkout)` reads it at once (a namespace that has not loaded is reported through `onMissing` with `reason: "not-loaded"` and starts loading). The `typedintl()` Vite plugin (`@typedintl/cli/vite`) resolves each such import to a handle that loads the namespace per locale, starts the namespaces of a lazy component's module graph beside its `import()` (the words are requested with the chunk, not after it ran), and groups the words that the same entry and lazy chunks use into one chunk per locale; library builds (`preserveEntrySignatures: "strict"`) are not grouped. With Next.js, `withTypedintl` does the resolution for webpack and Turbopack (Next 16); a Node server runs with `node --import @typedintl/cli/register`. Without any of them (tests, plain Node), a handle carries the default locale's words only. TypeScript types a JSON import as its data, so it cannot be a handle: a namespace's default locale is a `.ts` module wrapping its words in `defineMessages`, and its other locales may stay JSON ([`@typedintl/cli`](https://github.com/Kentakoong/typedintl/tree/main/packages/cli#build-plugins)).
+
+For server rendering, `createNamespaceSet(i18n)` records what a request preloaded (`context.namespaces.preload(locale, [checkout])` in a route loader) and, passed to `<IntlProvider namespaceSet={set}>`, what its `useTranslations` calls rendered; `hydrateNamespaces(i18n, state)` loads the same namespaces before the browser hydrates. With TanStack Start, `setupNamespaceHydration(router, { i18n, namespaces: set })` from `@typedintl/core/providers/tanstack-start` does both, including what the render records after Start has serialized the page state, and reports a namespace that fails to load in the browser (`onLoadError`, `reportError` by default) instead of stopping hydration ([`examples/tanstack-start`](https://github.com/Kentakoong/typedintl/tree/main/examples/tanstack-start)). In the browser a fallback locale's namespace loads only when the page needs it: the server sends the ones it rendered with, so a `th` page whose catalog is complete (`satisfies LocaleShape<typeof en>`) never downloads English; `namespaces({ preloadFallbacks: true })` loads them with every namespace for catalogs that are not complete. A namespace that a render has to wait for, with nothing loading it yet, is reported to `namespaces({ onRenderLoad })` (a console warning in development by default); a hook that throws fails the render, so tests catch a page that does not load what it renders. `set.isLoaded(locale, [checkout])` asks, without starting a load or recording anything, whether they have loaded already. A locale switch (`setLocale`) loads, in the new locale, the namespaces mounted `useTranslations` calls read before it switches (`namespaces({ localeSwitch: "loaded" })` loads every namespace loaded so far instead). To have the browser request a page's words with the page, render `namespacePreloadLinks(set, { code, locale })` from `@typedintl/core/namespace/chunks` on the server: one `<link rel="modulepreload">` per chunk of the namespaces the request used, with the chunks they import, read from the chunk map the Vite plugin writes into the build's output folder (`.vite/typedintl-namespace-chunks.json`, never source). A cold server's first request has not recorded the words of a component that is still waiting for them, so pass the route's chunks too: `code: routeChunks(router)` from `@typedintl/core/providers/tanstack-start` hints the namespaces they import. In the browser and in development the module is a stub that returns no links.
 
 ## Subpath exports
 
@@ -100,29 +127,29 @@ Sizes are minified plus gzip, measured by `pnpm check:sizes` on the built output
 
 <!-- sizes:start -->
 
-| Import                                     | What it gives you                                                                                                                                                                                                      | Gzip                         |
-| ------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------- |
-| `@typedintl/core`                          | `defineI18n` (6.7 KB with `glob`), `createIntl` (3.8 KB alone), `messagesOf`, `msg`, `composeCatalogs`, `simpleSyntax`, types                                                                                          | 7.2 KB                       |
-| `@typedintl/core/config`                   | `defineConfig` for a `typedintl.config.ts` that the app and the CLI share                                                                                                                                              | 0.2 KB                       |
-| `@typedintl/core/intl`                     | Locale-bound formatters (numbers, dates, relative time, lists, collation, graphemes) and `selectPlural`                                                                                                                | 2.5 KB                       |
-| `@typedintl/core/server`                   | `detectLocale`, `createLocaleMiddleware`, `runWithLocale`, `Vary` and cookie helpers                                                                                                                                   | 3.2 KB                       |
-| `@typedintl/core/server/hono`              | Hono `i18nMiddleware` and `problemHandler` (0.8 KB alone) for `createProblems` errors                                                                                                                                  | 3.0 KB                       |
-| `@typedintl/core/seo`                      | `defineLocalizedRoutes`, `getSeoMetadata`, `getSitemapEntries`, `getLocaleInfo`                                                                                                                                        | 3.7 KB                       |
-| `@typedintl/core/syntax/icu`               | `icuSyntax`, `createICUSyntax`, `parseICU`; `createIntl` and `defineI18n` defaulting to `icuSyntax`, without the simple syntax (`createIntl` precompiled: 6.4 KB, vs 7.0 KB from `@typedintl/core`)                    | 11.6 KB                      |
-| `@typedintl/core/syntax/icu/runtime`       | `createICURuntimeSyntax` for messages precompiled by `typedintl compile` (no ICU parser)                                                                                                                               | 3.2 KB                       |
-| `@typedintl/core/syntax/icu/precompiled`   | What the Vite and Next.js plugins alias `@typedintl/core/syntax/icu` to: the same API, reading messages they precompiled (no ICU parser)                                                                               | 3.8 KB                       |
-| `@typedintl/core/syntax/icu/build`         | `packCompiled` and `ICU_PACKED_VERSION` for build tools (build time only)                                                                                                                                              | –                            |
-| `@typedintl/core/syntax/i18next`           | `i18nextSyntax`, `createI18nextSyntax`                                                                                                                                                                                 | 1.1 KB                       |
-| `@typedintl/core/providers/react`          | `createReactIntl`, `createReactI18n`, `IntlProvider`, `useTranslations`, `useLocale`, `T`, `useNow`; `defineI18n` (6.7 KB)                                                                                             | 1.4 KB                       |
-| `@typedintl/core/providers/next`           | `createNextIntl`, localized `Link` and navigation (server and client entries)                                                                                                                                          | 9.4 KB client, 9.7 KB server |
-| `@typedintl/core/providers/tanstack-start` | `localeMiddleware` and `localeFunctionMiddleware` for TanStack Start requests and server functions; `setupNamespaceHydration` for split namespaces                                                                     | 4.7 KB                       |
-| `@typedintl/core/split`                    | `splitNamespaces`, `splitCatalog`, `createNamespaceSet`, `hydrateNamespaces`, `namespacePreloadLinks`: load only the namespaces a page renders, with SSR hydration and preload hints                                   | 10.4 KB with `defineI18n`    |
-| `@typedintl/core/split/chunks`             | `namespacePreloadLinks(namespaces)` bound to the chunks the Vite plugin recorded, for the server's `<head>`; a stub that returns no links in the browser                                                               | 0.1 KB                       |
-| `@typedintl/core/providers/next/proxy`     | `createProxy`: locale detection and redirects for a Next.js `proxy.ts` (or `middleware.ts`)                                                                                                                            | 3.3 KB                       |
-| `@typedintl/core/errors`                   | Error contract: `defineErrors` (1.3 KB), `createProblems` (5.5 KB with the contract), `createErrorClient` (6.2 KB); `createErrorResolver` with one wire adapter (2.6 KB)                                               | 1.3 to 6.2 KB                |
-| `@typedintl/core/forms`                    | Error maps and helpers for Zod, Valibot, TanStack Form, React Hook Form, Conform (core helpers)                                                                                                                        | 2.2 KB                       |
-| `@typedintl/core/testing`                  | `createTranslationMock` / `createTypedTranslationMock` for component tests: echoes keys or fixture messages, renders tags, answers every translator member; `createTestIntl` (3.8 KB), an instance that records misses | 1.8 KB                       |
-| `@typedintl/core/schema/*`                 | JSON Schema for error registry files (`errors-registry-1.json`), for editors                                                                                                                                           | –                            |
+| Import                                     | What it gives you                                                                                                                                                                                                      | Gzip                          |
+| ------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------- |
+| `@typedintl/core`                          | `defineI18n` (7.1 KB with `glob`), `createIntl` (4.1 KB alone), `messagesOf`, `msg`, `composeCatalogs`, `simpleSyntax`, types                                                                                          | 7.7 KB                        |
+| `@typedintl/core/config`                   | `defineConfig` for a `typedintl.config.ts` that the app and the CLI share                                                                                                                                              | 0.2 KB                        |
+| `@typedintl/core/intl`                     | Locale-bound formatters (numbers, dates, relative time, lists, collation, graphemes) and `selectPlural`                                                                                                                | 2.5 KB                        |
+| `@typedintl/core/server`                   | `detectLocale`, `createLocaleMiddleware`, `runWithLocale`, `Vary` and cookie helpers                                                                                                                                   | 3.2 KB                        |
+| `@typedintl/core/server/hono`              | Hono `i18nMiddleware` and `problemHandler` (0.8 KB alone) for `createProblems` errors                                                                                                                                  | 3.0 KB                        |
+| `@typedintl/core/seo`                      | `defineLocalizedRoutes`, `getSeoMetadata`, `getSitemapEntries`, `getLocaleInfo`                                                                                                                                        | 3.7 KB                        |
+| `@typedintl/core/syntax/icu`               | `icuSyntax`, `createICUSyntax`, `parseICU`; `createIntl` and `defineI18n` defaulting to `icuSyntax`, without the simple syntax (`createIntl` precompiled: 6.7 KB, vs 7.3 KB from `@typedintl/core`)                    | 11.6 KB                       |
+| `@typedintl/core/syntax/icu/runtime`       | `createICURuntimeSyntax` for messages precompiled by `typedintl compile` (no ICU parser)                                                                                                                               | 3.2 KB                        |
+| `@typedintl/core/syntax/icu/precompiled`   | What the Vite and Next.js plugins alias `@typedintl/core/syntax/icu` to: the same API, reading messages they precompiled (no ICU parser)                                                                               | 3.8 KB                        |
+| `@typedintl/core/syntax/icu/build`         | `packCompiled` and `ICU_PACKED_VERSION` for build tools (build time only)                                                                                                                                              | –                             |
+| `@typedintl/core/syntax/i18next`           | `i18nextSyntax`, `createI18nextSyntax`                                                                                                                                                                                 | 1.1 KB                        |
+| `@typedintl/core/providers/react`          | `createReactIntl`, `createReactI18n`, `IntlProvider`, `useTranslations`, `useLocale`, `T`, `useNow`; `defineI18n` (7.2 KB)                                                                                             | 1.5 KB                        |
+| `@typedintl/core/providers/next`           | `createNextIntl`, localized `Link` and navigation (server and client entries)                                                                                                                                          | 9.9 KB client, 10.1 KB server |
+| `@typedintl/core/providers/tanstack-start` | `localeMiddleware` and `localeFunctionMiddleware` for TanStack Start requests and server functions; `setupNamespaceHydration` and `routeChunks` for namespaces                                                         | 4.8 KB                        |
+| `@typedintl/core/namespace`                | `namespaces()` (namespaces imported from their catalog modules, each loading per locale), `createNamespaceSet`, `hydrateNamespaces`, `namespacePreloadLinks`: SSR hydration and preload hints                          | 9.1 KB with `defineI18n`      |
+| `@typedintl/core/namespace/chunks`         | `namespacePreloadLinks(namespaces)` bound to the build's chunk map, for the server's `<head>`; a stub that returns no links in the browser                                                                             | 0.1 KB                        |
+| `@typedintl/core/providers/next/proxy`     | `createProxy`: locale detection and redirects for a Next.js `proxy.ts` (or `middleware.ts`)                                                                                                                            | 3.3 KB                        |
+| `@typedintl/core/errors`                   | Error contract: `defineErrors` (1.3 KB), `createProblems` (5.5 KB with the contract), `createErrorClient` (6.3 KB); `createErrorResolver` with one wire adapter (2.6 KB)                                               | 1.3 to 6.3 KB                 |
+| `@typedintl/core/forms`                    | Error maps and helpers for Zod, Valibot, TanStack Form, React Hook Form, Conform (core helpers)                                                                                                                        | 2.2 KB                        |
+| `@typedintl/core/testing`                  | `createTranslationMock` / `createTypedTranslationMock` for component tests: echoes keys or fixture messages, renders tags, answers every translator member; `createTestIntl` (4.1 KB), an instance that records misses | 1.8 KB                        |
+| `@typedintl/core/schema/*`                 | JSON Schema for error registry files (`errors-registry-1.json`), for editors                                                                                                                                           | –                             |
 
 <!-- sizes:end -->
 
@@ -146,12 +173,12 @@ Start with [Getting started](https://github.com/Kentakoong/typedintl/wiki/Gettin
 
 ## Examples
 
-| Example                                                                                                      | What it shows                                                                                                              |
-| ------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------- |
-| [`examples/nextjs-app-router`](https://github.com/Kentakoong/typedintl/tree/main/examples/nextjs-app-router) | Next.js App Router with localized routes, a `proxy.ts`, server and client components, a lazily loaded locale and a sitemap |
-| [`examples/tanstack-start`](https://github.com/Kentakoong/typedintl/tree/main/examples/tanstack-start)       | TanStack Start with SSR, locale-aware server functions and typed routes                                                    |
-| [`examples/react-vite`](https://github.com/Kentakoong/typedintl/tree/main/examples/react-vite)               | A client-rendered React app with lazy-loaded locales                                                                       |
-| [`examples/node-hono`](https://github.com/Kentakoong/typedintl/tree/main/examples/node-hono)                 | A Hono API with locale detection and translated errors                                                                     |
+| Example                                                                                                      | What it shows                                                                                                                      |
+| ------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------- |
+| [`examples/nextjs-app-router`](https://github.com/Kentakoong/typedintl/tree/main/examples/nextjs-app-router) | Next.js App Router with localized routes, a `proxy.ts`, namespaces in server and client components, and a sitemap                  |
+| [`examples/tanstack-start`](https://github.com/Kentakoong/typedintl/tree/main/examples/tanstack-start)       | TanStack Start with SSR, namespaces hydrated with the page and their preload hints, locale-aware server functions and typed routes |
+| [`examples/react-vite`](https://github.com/Kentakoong/typedintl/tree/main/examples/react-vite)               | A client-rendered React app with namespaces loaded per locale, a lazy component and its words, and forms                           |
+| [`examples/node-hono`](https://github.com/Kentakoong/typedintl/tree/main/examples/node-hono)                 | A Hono API with locale detection, namespaces on Node and translated errors                                                         |
 
 ## Related packages
 

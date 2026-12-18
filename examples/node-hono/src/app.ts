@@ -3,6 +3,7 @@ import { Hono } from "hono";
 import * as z from "zod";
 import { renderWelcomeEmail } from "./emails.ts";
 import { i18n, problems } from "./i18n.ts";
+import common from "./locales/en/common.ts";
 
 const signUpSchema = z.object({ email: z.email(), password: z.string().min(8) });
 const spendSchema = z.object({ amount: z.coerce.number().int().positive().default(1) });
@@ -17,13 +18,16 @@ app.notFound(() => {
   throw problems.problem("request.not_found");
 });
 
-app.get("/", (c) =>
-  c.json({ locale: c.var.locale, message: c.var.t("common.greeting", { name: "Ada" }) }),
-);
+app.get("/", async (c) => {
+  // The `common` namespace in the request locale (loaded once per locale, then shared).
+  const t = await c.var.intl.loadNamespace(common);
+  return c.json({ locale: c.var.locale, message: t("greeting", { name: "Ada" }) });
+});
 
-app.get("/api/cart", (c) => {
+app.get("/api/cart", async (c) => {
   const count = Number(c.req.query("items") ?? "0");
-  return c.json({ summary: c.var.t("common.cart", { count }) });
+  const t = await c.var.intl.loadNamespace(common);
+  return c.json({ summary: t("cart", { count }) });
 });
 
 app.post("/api/signup", async (c) => {
@@ -57,7 +61,7 @@ app.post("/api/credits/:id/spend", (c) => {
   return c.json({ id, balance: balance - required });
 });
 
-app.get("/emails/welcome", (c) => {
-  const email = renderWelcomeEmail(c.var.intl, c.req.query("name") ?? "Ada", 3);
+app.get("/emails/welcome", async (c) => {
+  const email = await renderWelcomeEmail(c.var.intl, c.req.query("name") ?? "Ada", 3);
   return c.text(`${email.subject}\n\n${email.text}\n`);
 });

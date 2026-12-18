@@ -27,6 +27,7 @@ Usage:
   typedintl check [--workspace] [--strict] [options]
   typedintl compile [--out <file>] [--check] [--allow-dynamic] [options]
   typedintl migrate --from <i18next|next-intl|json> (--out <dir> | --in-place | --dry-run) [options]
+  typedintl migrate --to namespaces [--workspace] [--dry-run] [options]
   typedintl export --format <json|po|xliff> --in <file> [--source <file>] [--locale <loc>] [--out <file>]
   typedintl import --format <json|po|xliff> --in <file> [--out <file>] [--flat] [--include-fuzzy] [--source-fallback]
   typedintl gen errors --lang <ts|json|go|py> --registry <file> [--out <file>] [--public] [--check]
@@ -96,6 +97,7 @@ Example:
 `;
 
 const MIGRATE_HELP = `Usage: typedintl migrate --from <i18next|next-intl|json> (--out <dir> | --in-place | --dry-run) [options]
+       typedintl migrate --to namespaces [--workspace] [--dry-run] [options]
 
 Convert catalogs to ICU message syntax (and optionally TypeScript modules). Pass --out to write a
 copy, or --in-place to write next to the inputs (with --to icu that OVERWRITES the input JSON).
@@ -124,8 +126,21 @@ file by auto when the file name is a locale and the first folder is not) the fol
 namespace, and --to ts also writes locales/index.ts, the default locale's catalog nested by
 namespace, to pass as messages. Two inputs that map to the same output file are an error.
 
+--to namespaces edits the app's source once, in place, from string namespaces (0.3) to namespace
+values (0.4): each default-locale catalog module default-exports defineMessages({ ... }), other
+locales satisfy LocaleShape<typeof en>, useTranslations("a.b") becomes useTranslations(a, "b")
+with the import of the catalog module (t.scope, loadNamespace, getTranslations, preload lists,
+formErrors type arguments and the config's translationHooks alike), defineI18n loses messages
+and load, and removed config keys, barrels and word grouping in the bundler config go. The
+packages whose catalogs the app mounts are converted under their own config. What it cannot
+resolve is reported and left as it is. A second run changes nothing.
+
+  -c, --config <file>       Config file (--to namespaces)
+  -w, --workspace           Every workspace package with a typedintl config (--to namespaces)
+
 Example:
   typedintl migrate --from i18next --to icu --in locales --out locales-icu --dry-run
+  typedintl migrate --to namespaces --dry-run
 `;
 
 const EXPORT_HELP = `Usage: typedintl export --in <file> [options]
@@ -172,15 +187,8 @@ Example:
 `;
 
 const GEN_HELP = `Usage: typedintl gen errors --lang <ts|json|go|py> --registry <file> [options]
-       typedintl gen catalog-types [--out <file>] [--check] [--config <file>] [--cwd <dir>]
 
-gen catalog-types: write the declaration of "virtual:typedintl/catalogs" (the typedintl() Vite
-plugin's catalog indexes) to the config's "catalogTypes" (or --out): its loaders keyed by the
-config's locales, and the type Catalog built from the defaultLocale's catalog files at their
-namespaces (mounts included; only the namespaces a catalogs entry selects). With --check, write
-nothing and exit 1 when the file is missing or stale (CI).
-
-gen errors: project an error registry (typedintl/errors-registry@1). The registry is validated first.
+Project an error registry (typedintl/errors-registry@1). The registry is validated first.
 
 Options:
       --lang <lang>         ts: an "as const" data module wrapped in defineErrors (for JSON-first
@@ -196,13 +204,10 @@ Options:
       --name <identifier>   Constant name for --lang ts (default: apiErrors)
       --package <name>      Go package name for --lang go (default: apierrors)
       --export <name>       Export to read from a module registry (default: the first registry)
-  -c, --config <file>       gen catalog-types: config file (default: typedintl.config.{ts,mts,json}
-                            or .typedintlrc.json)
       --cwd <dir>           Project root (default: current directory)
   -h, --help                Print this help
 
 Example:
-  typedintl gen catalog-types --check
   typedintl gen errors --lang ts --registry errors.registry.json --out src/errors.registry.ts
   typedintl gen errors --lang json --public --registry src/contract/errors.ts --out public/errors.registry.json
   typedintl gen errors --lang go --package apierrors --registry errors.registry.json --out internal/apierrors/errors_gen.go
@@ -698,7 +703,62 @@ const projectRelative = (sources: SourceProvider, file: string | undefined): str
     ? path.relative(sources.root, file).replaceAll(path.sep, "/") || "."
     : file;
 
+/** `migrate --to namespaces`: the one-time source edit from string namespaces to namespace values. */
+async function runMigrateNamespaces(ctx: CommandContext): Promise<number> {
+  const { values, positionals } = withArgsErrors("migrate", () =>
+    parseArgs({
+      args: [...ctx.args],
+      options: {
+        to: { type: "string" },
+        cwd: { type: "string" },
+        config: { type: "string", short: "c" },
+        workspace: { type: "boolean", short: "w", default: false },
+        "dry-run": { type: "boolean", default: false },
+      },
+      allowPositionals: true,
+    }),
+  );
+  checkPositionals("migrate", positionals, 0);
+  const cwd = path.resolve(values.cwd ?? ".");
+  if (!(await isDirectory(cwd))) return ctx.fail(`--cwd "${cwd}" is not an existing directory.`);
+  const { migrateToNamespaces, lineDiff } = await import("./convert/namespaces/index.js");
+  const dryRun = values["dry-run"];
+  const result = await migrateToNamespaces({
+    cwd,
+    configPath: values.config,
+    workspace: values.workspace,
+    dryRun,
+  });
+  const shownPath = (file: string): string =>
+    shown(path.relative(cwd, file).replaceAll(path.sep, "/") || ".");
+  const created = result.changes.filter((change) => change.kind === "create").length;
+  const deleted = result.changes.filter((change) => change.kind === "delete").length;
+  ctx.io.stdout(
+    `${dryRun ? "[dry-run] " : ""}${result.changes.length} files ${dryRun ? "to change" : "changed"} (${created} created, ${deleted} deleted), ${result.findings.length} left to review`,
+  );
+  const marks = { modify: "M", create: "A", delete: "D" } as const;
+  for (const change of result.changes) {
+    ctx.io.stdout(`${marks[change.kind]} ${shownPath(change.file)}`);
+    if (dryRun && change.kind !== "delete") {
+      for (const line of lineDiff(change.before, change.after)) ctx.io.stdout(`    ${shown(line)}`);
+    }
+  }
+  for (const finding of result.findings) {
+    const where = `${shownPath(finding.file)}${finding.line === undefined ? "" : `:${finding.line}`}`;
+    ctx.io.stderr(`${ERROR_PREFIX} ${where}: ${shown(finding.message)}`);
+  }
+  return 0;
+}
+
 async function runMigrate(ctx: CommandContext): Promise<number> {
+  if (
+    ctx.args.some(
+      (arg, at) =>
+        arg === "--to=namespaces" || (arg === "--to" && ctx.args[at + 1] === "namespaces"),
+    )
+  ) {
+    return runMigrateNamespaces(ctx);
+  }
   const { values, positionals } = withArgsErrors("migrate", () =>
     parseArgs({
       args: [...ctx.args],
@@ -722,7 +782,7 @@ async function runMigrate(ctx: CommandContext): Promise<number> {
     return ctx.fail('Missing or invalid --from. Expected: "i18next" | "next-intl" | "json".');
   }
   if (values.to !== undefined && !isMigrateTarget(values.to)) {
-    return ctx.fail('Invalid --to. Expected: "icu" | "ts".');
+    return ctx.fail('Invalid --to. Expected: "icu" | "ts" | "namespaces".');
   }
   if (values.layout !== undefined && !isMigrateLayout(values.layout)) {
     return ctx.fail('Invalid --layout. Expected: "auto" | "locale-first" | "namespace-first".');
@@ -937,62 +997,6 @@ async function checkGenerated(
   return 0;
 }
 
-/** `typedintl gen catalog-types`: the declaration of `virtual:typedintl/catalogs`. */
-async function runGenCatalogTypes(
-  ctx: CommandContext,
-  values: {
-    readonly out?: string | undefined;
-    readonly check?: boolean | undefined;
-    readonly config?: string | undefined;
-    readonly cwd?: string | undefined;
-    readonly lang?: string | undefined;
-    readonly registry?: string | undefined;
-    readonly public?: boolean | undefined;
-    readonly name?: string | undefined;
-    readonly export?: string | undefined;
-    readonly package?: string | undefined;
-  },
-): Promise<number> {
-  const foreign = (["lang", "registry", "name", "export", "package"] as const).find(
-    (key) => values[key] !== undefined,
-  );
-  if (foreign !== undefined || values.public === true) {
-    return ctx.fail(`--${foreign ?? "public"} is an option of "gen errors".`);
-  }
-  const sources = ctx.getProvider(values.cwd);
-  const config = await loadConfig(sources, values.config);
-  const out = values.out !== undefined && values.out.length > 0 ? values.out : config.catalogTypes;
-  if (out === undefined) {
-    return ctx.fail(
-      'Where does the declaration go? Set "catalogTypes" in the config, or pass --out <file>.',
-    );
-  }
-  const { realDirOf } = await import("./project/source-provider.js");
-  const { generateCatalogTypes } = await import("./plugins/catalog-indexes.js");
-  const root = realDirOf(path.resolve(values.cwd ?? process.cwd()));
-  const content = await generateCatalogTypes({ config, root }, path.resolve(root, out), sources);
-  if (values.check === true) {
-    let current: string | undefined;
-    try {
-      current = await sources.readFile(out);
-    } catch {
-      current = undefined;
-    }
-    const { normalizeEol } = await import("./contract/registry-hash.js");
-    if (current === undefined || normalizeEol(current) !== normalizeEol(content)) {
-      ctx.io.stderr(
-        `${ERROR_PREFIX} ${shown(out)} is ${current === undefined ? "missing" : "stale"}. Run "typedintl gen catalog-types" without --check.`,
-      );
-      return 1;
-    }
-    ctx.io.stdout(`${out} is up to date`);
-    return 0;
-  }
-  await sources.writeFile(out, content);
-  ctx.io.stdout(`Generated ${out}`);
-  return 0;
-}
-
 async function runGen(ctx: CommandContext): Promise<number> {
   const { values, positionals } = withArgsErrors("gen", () =>
     parseArgs({
@@ -1006,20 +1010,15 @@ async function runGen(ctx: CommandContext): Promise<number> {
         name: { type: "string" },
         export: { type: "string" },
         package: { type: "string" },
-        config: { type: "string", short: "c" },
         cwd: { type: "string" },
       },
       allowPositionals: true,
     }),
   );
   checkPositionals("gen", positionals, 1);
-  if (positionals[0] === "catalog-types") return runGenCatalogTypes(ctx, values);
   if (positionals[0] !== "errors") {
-    return ctx.fail(
-      'Unknown generator. Expected: "typedintl gen errors" | "typedintl gen catalog-types".',
-    );
+    return ctx.fail('Unknown generator. Expected: "typedintl gen errors".');
   }
-  if (values.config !== undefined) return ctx.fail('--config is an option of "gen catalog-types".');
   if (!isGenErrorsLang(values.lang))
     return ctx.fail('Missing or invalid --lang. Expected: "ts" | "json" | "go" | "py".');
   if (values.registry === undefined || values.registry.length === 0) {

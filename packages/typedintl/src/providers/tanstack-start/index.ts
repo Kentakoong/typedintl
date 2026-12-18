@@ -1,12 +1,12 @@
 import { isFn, isObj } from "@typedintl/shared";
-import { detectLocaleDetails } from "../../server/detect.js";
 import {
   type DehydratedNamespaces,
   hydrateNamespaces,
   type NamespaceLoadFailure,
   type NamespacePreloader,
   type StreamedNamespaces,
-} from "../../split/hydrate.js";
+} from "../../namespace/hydrate.js";
+import { detectLocaleDetails } from "../../server/detect.js";
 
 /**
  * Request header {@link localeFunctionMiddleware} sends with every server function call from the
@@ -252,13 +252,14 @@ export interface NamespaceHydrationOptions {
   readonly namespaces: { dehydrateUntil(finished: PromiseLike<unknown>): StreamedNamespaces };
   /**
    * Called on the server once a page rendered, with the namespaces it recorded while rendering
-   * that no route preloaded (they reach the browser at the end of the page, so it hydrates later).
-   * Collect the names in tests and assert after rendering. The page has been rendered and
+   * that no route preloaded (they reach the browser at the end of the page; the browser loads
+   * them as soon as their modules define them, without holding hydration back). Collect the
+   * names in tests to assert what a page renders. The page has been rendered and
    * streamed by then, so a throw cannot fail the request: it is reported like `onLoadError`'s
    * default (`reportError`, else `console.error`) on the server, and the browser still gets the
    * namespaces.
    *
-   * @default a console warning in development, nothing in production
+   * @default nothing
    */
   readonly onUnpreloaded?: ((namespaces: DehydratedNamespaces) => void) | undefined;
   /**
@@ -288,22 +289,11 @@ const reportLoadError = (error: unknown, { locale, namespaces }: NamespaceLoadFa
   );
 };
 
-const warnUnpreloaded = (namespaces: DehydratedNamespaces): void => {
-  if (typeof process !== "undefined" && process.env.NODE_ENV !== "production") {
-    const list = Object.entries(namespaces)
-      .map(([locale, names]) => `${locale}: ${names.join(", ")}`)
-      .join("; ");
-    console.warn(
-      `[typedintl] The page rendered namespaces no route preloaded (${list}). They reach the ` +
-        "browser at the end of the page, so it hydrates only then: preload them in the route's " +
-        "loader (context.namespaces.preload(locale, [...]))",
-    );
-  }
-};
+const ignoreUnpreloaded = (): void => {};
 
 /**
- * Send the split namespaces of a request with its page, and load them in the browser before it
- * hydrates (`@typedintl/core/split`). Call it in `getRouter()` with the router and the request's
+ * Send the namespaces of a request with its page, and load them in the browser before it
+ * hydrates (`@typedintl/core/namespace`). Call it in `getRouter()` with the router and the request's
  * namespace set; it wraps the router's `dehydrate` and `hydrate` (keeping any you set).
  *
  * Start serializes the router state after the route loaders ran but before the page renders, so
@@ -312,7 +302,7 @@ const warnUnpreloaded = (namespaces: DehydratedNamespaces): void => {
  * ones recorded while rendering as a promise that resolves when the render ends (Start streams
  * it). The browser hydrates once both loaded: for a page without slow streamed Suspense boundaries
  * that costs nothing; one that streams hydrates at the end of the stream. When the route preloads
- * cover the page, the promise brings nothing; `onUnpreloaded` reports when they do not.
+ * cover the page, the promise brings nothing; `onUnpreloaded` hears the others.
  *
  * A namespace that fails to load in the browser does not stop hydration: `onLoadError` reports it
  * and the page hydrates with what loaded.
@@ -337,7 +327,7 @@ export function setupNamespaceHydration(
   const {
     i18n,
     namespaces,
-    onUnpreloaded = warnUnpreloaded,
+    onUnpreloaded = ignoreUnpreloaded,
     onLoadError = reportLoadError,
   } = options;
   const routerOptions = router.options;
@@ -385,4 +375,62 @@ export function setupNamespaceHydration(
       ]);
     };
   }
+}
+
+/**
+ * What {@link routeChunks} reads of a TanStack router, typed structurally: its matches and, on
+ * the server, Start's manifest of each route's chunks.
+ */
+export interface RouteChunksRouter {
+  readonly state: { readonly matches: readonly { readonly routeId: string }[] };
+  readonly ssr?:
+    | {
+        readonly manifest?:
+          | {
+              readonly routes: Readonly<
+                Record<string, { readonly preloads?: readonly unknown[] | undefined } | undefined>
+              >;
+            }
+          | undefined;
+      }
+    | undefined;
+}
+
+/** The `href` of a manifest preload: the entry itself when it is a string, else its field. */
+function hrefOf(preload: unknown): unknown {
+  if (typeof preload === "string") return preload;
+  return isObj(preload) ? Reflect.get(preload, "href") : undefined;
+}
+
+/**
+ * The chunks Start preloads for the matched routes (the server's manifest): pass them to
+ * `namespacePreloadLinks(namespaces, { code, locale })` of `@typedintl/core/namespace/chunks` so
+ * the page hints the words of every route chunk, also on a first request whose render has not
+ * recorded them yet. `[]` in the browser and in development.
+ *
+ * @param router - The router (`useRouter()`).
+ * @returns The chunk URLs.
+ * @example
+ * ```tsx
+ * // After the page's content: React hoists the links into the streamed <head>.
+ * function NamespaceLinks() {
+ *   const { namespaces, locale } = Route.useRouteContext();
+ *   const code = routeChunks(useRouter());
+ *   return namespacePreloadLinks(namespaces, { code, locale }).map((link) => (
+ *     <link key={link.href} {...link} />
+ *   ));
+ * }
+ * ```
+ */
+export function routeChunks(router: RouteChunksRouter): string[] {
+  const routes = router.ssr?.manifest?.routes;
+  if (routes === undefined) return [];
+  const out: string[] = [];
+  for (const match of router.state.matches) {
+    for (const preload of routes[match.routeId]?.preloads ?? []) {
+      const href = hrefOf(preload);
+      if (typeof href === "string") out.push(href);
+    }
+  }
+  return out;
 }

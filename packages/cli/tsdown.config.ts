@@ -13,6 +13,8 @@ export default defineConfig({
     vite: "src/plugins/vite.ts",
     next: "src/plugins/next.ts",
     "next-loader": "src/plugins/next-loader.ts",
+    // `node --import @typedintl/cli/register`: module hooks for namespaces.
+    register: "src/register/index.ts",
   },
   format: ["esm"],
   // Generated-code runtimes are real `.py` / `.go` source files, inlined as strings.

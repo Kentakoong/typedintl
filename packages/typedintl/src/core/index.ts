@@ -2,10 +2,12 @@
 export const TYPEDINTL_VERSION: string = __TYPEDINTL_VERSION__;
 
 export { defineI18n, lazyMessages } from "./define.js";
+export { defineMessages } from "./namespace.js";
 export type {
   AssertLocales,
-  CatalogMount,
+  CatalogPatternEntry,
   CatalogSource,
+  NamespacesSource,
   DefaultLocaleOf,
   DefineI18nOptions,
   ErrorBindingLike,
@@ -44,6 +46,8 @@ export type {
   LeafPaths,
   ListPaths,
   LocaleShape,
+  Namespace,
+  WordsOf,
   LocalizedString,
   LookupPath,
   MapPaths,

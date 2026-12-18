@@ -190,6 +190,12 @@ const RULE_DESCRIPTIONS: Readonly<Record<CheckRuleId, string>> = {
   "unused-key": "A default-locale key is not referenced from source code.",
   "dynamic-key":
     "A translation call's key (or its translator's namespace, or a form error encoder's catalog) cannot be resolved statically, so it is not checked; list its prefix in dynamicPrefixes or its keys in ignoreUnused. Info by default.",
+  "indirect-namespace":
+    "A namespace argument (of useTranslations, getTranslations, t.scope, loadNamespace, formErrors, bindErrors or preload) is not the default import of a default-locale namespace module: a string, a re-export from a barrel, a variable or an expression. Projects with namespace modules only.",
+  "unused-namespace":
+    "A default-locale namespace module (one that default-exports defineMessages) is not imported by any checked source file.",
+  "namespace-member-read":
+    "Words are read off a namespace import (checkout.title): a namespace is a handle; read its words through a translator.",
   "duplicate-key":
     "A catalog defines the same key twice (a duplicate JSON key, a dotted key next to the nested one, or two files for one namespace); one message is lost.",
   "icu-syntax": "A message is not valid ICU MessageFormat.",

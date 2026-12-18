@@ -27,24 +27,21 @@ const CatalogPatternSchema = zod.string().check(
 );
 
 /**
- * `{ pattern, mount, namespaces }`: a pattern whose namespaces go under the dotted `mount` prefix.
- * Strict: a misspelt key (`namespace:`) would otherwise be dropped and every namespace load.
+ * `{ pattern }`: one of several catalog layouts. Strict, so an unknown key is an error. A shared
+ * package's catalogs are listed by its own config, and the app imports them like its own.
  */
-const CatalogMountSchema = zod.strictObject({
+const CatalogPatternEntrySchema = zod.strictObject({
   pattern: zod.string().check(
     zod.refine((pattern) => pattern.includes(LOCALE_TOKEN), {
-      message: "a catalogs mount pattern needs {locale}",
+      message: "a catalogs pattern needs {locale}",
     }),
   ),
-  mount: zod.optional(zod.string()),
-  // At least one: an empty list would select nothing (leave it out for every namespace).
-  namespaces: zod.optional(zod.array(zod.string().check(zod.minLength(1))).check(zod.minLength(1))),
 });
 
 const CatalogsSchema = zod.union([
   CatalogPatternSchema,
   zod.array(zod.string()),
-  zod.array(CatalogMountSchema),
+  zod.array(CatalogPatternEntrySchema),
   zod.record(zod.string(), zod.union([zod.string(), zod.array(zod.string())])),
 ]);
 
@@ -87,7 +84,6 @@ const configShape = {
   failOnWarnings: zod.prefault(zod.boolean(), false),
   workers: zod.prefault(zod.union([zod.boolean(), zod.number()]), true),
   compileOut: zod.prefault(zod.string(), "src/i18n/icu.compiled.ts"),
-  catalogTypes: zod.optional(zod.string().check(zod.minLength(1))),
   rules: zod.optional(RulesSchema),
   overrides: zod.prefault(zod.array(OverrideSchema), []),
 };
@@ -125,7 +121,7 @@ type ParsedCliConfig = zod.infer<typeof CliConfigSchema>;
 export type CliConfig = Omit<ParsedCliConfig, "catalogs"> & {
   catalogs: string[] | Record<string, string | string[]>;
   /**
-   * Compiled pattern forms of `catalogs` (a pattern string or mounts): files are assigned a locale
+   * Compiled pattern forms of `catalogs` (a pattern string or `{ pattern }` entries): files are assigned a locale
    * and namespace by matching them, not by their folders. Absent for globs and per-locale maps.
    */
   catalogPatterns?: readonly CompiledCatalogPattern[] | undefined;
@@ -135,19 +131,12 @@ export type CliConfigInput = zod.input<typeof CliConfigSchema>;
 
 /**
  * Expand the pattern forms of `catalogs` (a `{locale}`/`{namespace}` pattern string, or a list of
- * `{ pattern, mount }`) into globs, excluding `index` barrels in the namespace position, and keep
+ * `{ pattern }`) into globs, excluding `index` barrels in the namespace position, and keep
  * the compiled patterns so files are matched by them. A string without `{locale}` is one glob.
  */
 function expandCatalogs(config: ParsedCliConfig): CliConfig {
   const { catalogs } = config;
-  let inputs: readonly (
-    | string
-    | {
-        pattern: string;
-        mount?: string | undefined;
-        namespaces?: readonly string[] | undefined;
-      }
-  )[];
+  let inputs: readonly (string | { pattern: string })[];
   if (typeof catalogs === "string") {
     if (!catalogs.includes(LOCALE_TOKEN)) return { ...config, catalogs: [catalogs] };
     inputs = [catalogs];
@@ -174,7 +163,7 @@ function expandCatalogs(config: ParsedCliConfig): CliConfig {
 }
 
 const isCompiledPattern = (value: unknown): value is CompiledCatalogPattern =>
-  isObj(value) && value["regex"] instanceof RegExp && typeof value["mount"] === "string";
+  isObj(value) && value["regex"] instanceof RegExp && typeof value["glob"] === "string";
 
 const isStringList = (value: unknown): value is string[] =>
   Array.isArray(value) && value.every((entry) => typeof entry === "string");
@@ -430,6 +419,19 @@ async function loadConfigModule(sources: SourceProvider, file: string): Promise<
   } catch (error) {
     throw importError(file, error);
   }
+  return configFromModuleExport(file, exported);
+}
+
+/**
+ * Validate the default export of a config module, as {@link loadCliConfig} does: its first locale
+ * is the default unless `defaultLocale` is set, and its syntax is `"simple"` unless `syntax` is.
+ *
+ * @param file - The config file, for error messages.
+ * @param exported - The module's default export.
+ * @returns The validated config.
+ * @throws When it fails schema validation.
+ */
+export function configFromModuleExport(file: string, exported: unknown): CliConfig {
   if (typeof exported !== "object" || exported === null)
     return validateConfig(file, exported, true);
   const locales = "locales" in exported ? exported.locales : undefined;

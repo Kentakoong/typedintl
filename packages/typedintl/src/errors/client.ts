@@ -19,6 +19,7 @@ import type {
   ErrorBinding,
   ErrorClient,
   ErrorClientIntl,
+  ErrorNamespace,
   FormErrorPayload,
   Presentation,
   ResponseLike,
@@ -30,6 +31,9 @@ import { ProblemError } from "./problem-error.js";
 import { formatArgs, isTransportCode, type CodeDef, type ErrorRegistry } from "./registry/index.js";
 import { isMarkedDecoded } from "./trust.js";
 import { guarded } from "./utils.js";
+
+/** Same well-known symbol as `core/intl.ts`: the key a namespace value reads under. */
+const NAMESPACE_KEY = Symbol.for("typedintl.namespaceKey");
 
 const FALLBACK_MESSAGE = "Something went wrong.";
 
@@ -274,7 +278,13 @@ export function createErrorClient<TRegistry extends ErrorRegistry, TIntl extends
     readonly intl: TIntl & CatalogHasErrorMessages<TIntl, TRegistry>;
   },
 ): ErrorClient<TRegistry> {
-  const namespace = options.namespace ?? "errors";
+  const named = options.namespace ?? "errors";
+  // A namespace value reads under the key the instance stores it at (its id).
+  const keyOf: unknown = Reflect.get(options.intl, NAMESPACE_KEY);
+  const namespace =
+    typeof named === "string"
+      ? named
+      : String(isFn(keyOf) ? Reflect.apply(keyOf, options.intl, [named]) : "");
   const env: Env = {
     registry,
     intl: options.intl,
@@ -325,7 +335,7 @@ export function createErrorClient<TRegistry extends ErrorRegistry, TIntl extends
  */
 export function bindErrors<
   TRegistry extends ErrorRegistry,
-  const TNamespace extends string = "errors",
+  const TNamespace extends ErrorNamespace = "errors",
 >(
   registry: TRegistry,
   options: CreateErrorClientOptions<TRegistry> & {

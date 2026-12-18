@@ -40,14 +40,9 @@ describe("defineConfig", () => {
     defineConfig({ locales: [] });
   });
 
-  it("a catalogs entry's namespaces: at least one", () => {
+  it("a catalogs entry is a pattern", () => {
     const pattern = "locales/{namespace}/{locale}.ts";
-    defineConfig({
-      locales: ["en"],
-      catalogs: [{ pattern, mount: "ui", namespaces: ["ui.forms"] }],
-    });
-    // @ts-expect-error -- an empty list would select nothing
-    defineConfig({ locales: ["en"], catalogs: [{ pattern, namespaces: [] }] });
+    defineConfig({ locales: ["en"], catalogs: [{ pattern }] });
   });
 });
 

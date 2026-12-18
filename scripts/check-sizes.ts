@@ -57,7 +57,8 @@ const BUDGETS: readonly SizeBudget[] = [
     // +~10 B: `has()` never calls `onMissing`.
     // 0.2.0 combined (#77 + #78 + #79): measured 3779 B, ~1% headroom.
     // 0.2.1, +~30 B: `t()` hands the syntax a context that reports an argument the call did not pass as `missing-params` (`onMissing`). Measured 3847 B + 1%.
-    maxGzipBytes: 3890,
+    // 0.4.0, +~310 B: namespace values in every instance: `t.scope(checkout)`, `loadNamespace(checkout)` and the words a `defineMessages` handle carries (merged into the default locale on first use). Measured 4164 B + 1%.
+    maxGzipBytes: 4210,
   },
   {
     name: "typedintl (defineI18n)",
@@ -72,7 +73,8 @@ const BUDGETS: readonly SizeBudget[] = [
     // defers; the source reads stored catalogs to find the ones a page needs).
     // +~15 B: `has()` never calls `onMissing`.
     // 0.2.1, +~60 B: `t()` hands the syntax a context that reports an argument the call did not pass as `missing-params` (`onMissing`). Measured 6907 B + 1%.
-    maxGzipBytes: 6980,
+    // 0.4.0, +~350 B: namespace values in every instance: `t.scope(checkout)`, `loadNamespace(checkout)` and the words a `defineMessages` handle carries (merged into the default locale on first use). Measured 7258 B + 1%.
+    maxGzipBytes: 7340,
   },
   {
     // defineI18n only bundles the simple syntax; the ICU parser is opt-in (`syntax: icuSyntax`).
@@ -84,7 +86,8 @@ const BUDGETS: readonly SizeBudget[] = [
     // +~50 B: split namespaces' on-demand fallbacks (a load skips the fallbacks the split source
     // defers; the source reads stored catalogs to find the ones a page needs).
     // 0.2.1, +~10 B: `t()` hands the syntax a context that reports an argument the call did not pass as `missing-params` (`onMissing`). Measured 7361 B + 1%.
-    maxGzipBytes: 7440,
+    // 0.4.0, +~520 B: namespace values in every instance: `t.scope(checkout)`, `loadNamespace(checkout)` and the words a `defineMessages` handle carries (merged into the default locale on first use). Measured 7885 B + 1%.
+    maxGzipBytes: 7970,
   },
   {
     name: "@typedintl/core/config",
@@ -192,7 +195,8 @@ const BUDGETS: readonly SizeBudget[] = [
     exports: ["createTestIntl"],
     // 0.2.0 combined (#77 + #78 + #79): measured 3858 B, ~1% headroom.
     // 0.2.1, +~20 B: `t()` hands the syntax a context that reports an argument the call did not pass as `missing-params` (`onMissing`). Measured 3923 B + 1%.
-    maxGzipBytes: 3970,
+    // 0.4.0, +~320 B: namespace values in every instance: `t.scope(checkout)`, `loadNamespace(checkout)` and the words a `defineMessages` handle carries (merged into the default locale on first use). Measured 4246 B + 1%.
+    maxGzipBytes: 4290,
   },
   {
     name: "@typedintl/core/syntax/i18next",
@@ -219,7 +223,8 @@ const BUDGETS: readonly SizeBudget[] = [
     // +~40 B: the React 18 error names unloaded split namespaces too (a namespace string threw a
     // promise-only message).
     // 0.2.1, +~30 B: `useTranslations` reports the namespaces mounted components read, which a split locale switch loads. Measured 1427 B + 1%.
-    maxGzipBytes: 1450,
+    // 0.4.0, +~80 B: `useTranslations(namespace, subtree)` and the hook that waits for a namespace-valued errors binding. Measured 1513 B + 1%.
+    maxGzipBytes: 1530,
   },
   {
     name: "typedintl/providers/react (defineI18n)",
@@ -235,7 +240,8 @@ const BUDGETS: readonly SizeBudget[] = [
     // +~15 B: `has()` never calls `onMissing`.
     // 0.2.0 combined (#77 + #78 + #79): measured 6786 B, ~1% headroom.
     // 0.2.1, +~30 B: `t()` hands the syntax a context that reports an argument the call did not pass as `missing-params` (`onMissing`); `useTranslations` reports the namespaces mounted components read, which a split locale switch loads. Measured 6892 B + 1%.
-    maxGzipBytes: 6970,
+    // 0.4.0, +~460 B: namespace values in every instance: `t.scope(checkout)`, `loadNamespace(checkout)` and the words a `defineMessages` handle carries (merged into the default locale on first use). Measured 7357 B + 1%.
+    maxGzipBytes: 7440,
     forbidInputs: ["dist/testing/"],
   },
   {
@@ -261,7 +267,8 @@ const BUDGETS: readonly SizeBudget[] = [
     // +~15 B: `has()` never calls `onMissing`.
     // 0.2.0 combined (#77 + #78 + #79): measured 9486 B, ~1% headroom.
     // 0.2.1, +~10 B: `t()` hands the syntax a context that reports an argument the call did not pass as `missing-params` (`onMissing`); `useTranslations` reports the namespaces mounted components read, which a split locale switch loads. Measured 9593 B + 1%.
-    maxGzipBytes: 9690,
+    // 0.4.0, +~540 B: namespace values in every instance, and `createNextIntl`'s namespace mode (`getTranslations(checkout)`, request-pinned views of the one namespace store). Measured 10139 B + 1%.
+    maxGzipBytes: 10250,
   },
   {
     name: "@typedintl/core/providers/next/server",
@@ -274,7 +281,8 @@ const BUDGETS: readonly SizeBudget[] = [
     // validates the locale segment it prefixes, and `withLocale` encodes the `?query#hash` suffix;
     // measured 9805 B together with the split-namespace changes.
     // 0.2.0 combined (#77 + #78 + #79): measured 9838 B, ~1% headroom.
-    maxGzipBytes: 9940,
+    // 0.4.0, +~550 B: namespace values in every instance, and `createNextIntl`'s namespace mode (`getTranslations(checkout)`, request-pinned views of the one namespace store). Measured 10390 B + 1%.
+    maxGzipBytes: 10500,
     allowImports: ["node:*"],
   },
   {
@@ -283,65 +291,38 @@ const BUDGETS: readonly SizeBudget[] = [
     // The lazily imported `server/context` chunk counts too (cookie and header validation).
     // +~500 B: `setupNamespaceHydration` (wraps the router's dehydrate/hydrate, streams what the
     // render records) and `hydrateNamespaces` with streamed state (shared with
-    // `@typedintl/core/split` in an app bundle).
+    // `@typedintl/core/namespace` in an app bundle).
     // +~170 B: `onLoadError` (a failed namespace load is reported, by default through
     // `reportError` with the locale and namespaces, and hydration goes on). Measured 4763 B + 1%.
-    maxGzipBytes: 4810,
+    // 0.4.0, +~180 B: `routeChunks(router)` (the route chunks a page's hints come from). Measured 4941 B + 1%.
+    maxGzipBytes: 5000,
     allowImports: ["node:*"],
   },
   {
-    name: "@typedintl/core/split",
-    entry: "packages/typedintl/dist/split/index.js",
-    exports: [
-      "createNamespaceSet",
-      "hydrateNamespaces",
-      "splitCatalog",
-      "splitCatalogByNamespace",
-      "splitNamespaces",
-    ],
-    // Every export, with the `defineI18n` it plugs into: the namespace loader (its index, module
-    // and ancestor-subtree tracking, ~1.2 KB over `glob()`), render-time loads (retry hold-off,
-    // one report per change, locale switches that carry loaded namespaces: ~0.5 KB),
-    // `splitCatalog` (glob path matching, shared with the locale index chunks) and the request
-    // namespace set and hydration (~0.5 KB).
+    name: "@typedintl/core/namespace",
+    entry: "packages/typedintl/dist/namespace/index.js",
+    exports: ["createNamespaceSet", "hydrateNamespaces", "namespaces"],
+    // An app whose namespaces are its catalog modules, with the `defineI18n` it plugs into: the
+    // per-locale namespace store (loads, fallbacks, retry hold-off, locale switches that carry
+    // mounted namespaces, render-time loads) and the request namespace set and hydration.
     also: [{ entry: "packages/typedintl/dist/core/index.js", exports: ["defineI18n"] }],
-    // +~150 B: the review fixes counted at `typedintl (createIntl)`.
-    // +~1.2 KB: on-demand fallbacks (deferred fallback loads, misses that load a fallback, the
-    // per-namespace completeness check that records the fallbacks a page needs), `dehydrateUntil`
-    // and streamed hydration, names no module holds dropped from the set, and the
-    // newest-`setLocale`-wins counter. The set records with indexed loops in a class and checks
-    // fallbacks once a request, with one mark per module: a warm request allocates less than
-    // before. About 1% headroom.
-    // 0.2.1, +~250 B: `t()` hands the syntax a context that reports an argument the call did not pass as `missing-params` (`onMissing`); `onRenderLoad`, and the mounted-namespace count that `localeSwitch` reads. Measured 10351 B + 1%.
-    // 0.3.0, +~16 B: `NamespaceSet.isLoaded` (the warm `preload` check, also on its own).
-    // +~150 B: the split catalogs' `freeze` (a deep-freeze of each module's exports as it loads)
-    // and `splitCatalogByNamespace`, the per-locale indexes the Vite plugin generates. Measured
-    // 10540 B + 1%.
-    maxGzipBytes: 10645,
+    // 0.4.0: replaces `@typedintl/core/split` (10540 B): no path index, ancestor covers or glob
+    // matching, as a namespace is a module the bundler resolved. Measured 9354 B + 1%.
+    maxGzipBytes: 9450,
   },
   {
-    // What each per-locale index of `virtual:typedintl/catalogs` imports: no glob path matching,
-    // with the deep-freeze of loaded modules (each export read guarded, for cyclic imports).
-    // Measured 447 B + 1%.
-    name: "@typedintl/core/split (splitCatalogByNamespace)",
-    entry: "packages/typedintl/dist/split/index.js",
-    exports: ["splitCatalogByNamespace"],
-    maxGzipBytes: 452,
-  },
-  {
-    // A server renders the hints: browser bundles import the stub below instead. With the
-    // development warning for names the chunk map does not know. Measured 692 B + 1%.
-    name: "@typedintl/core/split (namespacePreloadLinks)",
-    entry: "packages/typedintl/dist/split/index.js",
+    // A server renders the hints from the build's chunk map: browser bundles import the stub
+    // below instead. Measured 688 B + 1%.
+    name: "@typedintl/core/namespace (namespacePreloadLinks)",
+    entry: "packages/typedintl/dist/namespace/index.js",
     exports: ["namespacePreloadLinks"],
-    maxGzipBytes: 699,
+    maxGzipBytes: 700,
   },
   {
-    // What a browser bundle gets for an isomorphic `head` that renders the hints: a stub
-    // (117 B raw; gzip's framing makes it 122 B).
-    name: "@typedintl/core/split/chunks",
-    entry: "packages/typedintl/dist/split/chunks/index.js",
-    maxGzipBytes: 124,
+    // What a browser bundle gets for an isomorphic `head` that renders the hints: a stub.
+    name: "@typedintl/core/namespace/chunks",
+    entry: "packages/typedintl/dist/namespace/chunks/index.js",
+    maxGzipBytes: 126,
   },
   {
     name: "@typedintl/core/providers/next/proxy",
@@ -425,7 +406,8 @@ const BUDGETS: readonly SizeBudget[] = [
     // +~10 B: `has()` never calls `onMissing`.
     // 0.2.0 combined (#77 + #78 + #79): measured 4665 B, ~1% headroom.
     // 0.2.1, +~50 B: `t()` hands the syntax a context that reports an argument the call did not pass as `missing-params` (`onMissing`); `useTranslations` reports the namespaces mounted components read, which a split locale switch loads. Measured 4770 B + 1%.
-    maxGzipBytes: 4820,
+    // 0.4.0, +~380 B: namespace values in every instance: `t.scope(checkout)`, `loadNamespace(checkout)` and the words a `defineMessages` handle carries (merged into the default locale on first use). Measured 5148 B + 1%.
+    maxGzipBytes: 5200,
   },
   {
     // An ICU app that passes the precompiled `icuSyntax` to `createIntl` from the core entry: the
@@ -441,7 +423,8 @@ const BUDGETS: readonly SizeBudget[] = [
     ],
     // +~150 B: the review fixes counted at `typedintl (createIntl)`.
     // 0.2.0 combined (#77 + #78 + #79): measured 7080 B, ~1% headroom.
-    maxGzipBytes: 7160,
+    // 0.4.0, +~380 B: namespace values in every instance: `t.scope(checkout)`, `loadNamespace(checkout)` and the words a `defineMessages` handle carries (merged into the default locale on first use). Measured 7474 B + 1%.
+    maxGzipBytes: 7550,
   },
   {
     // `createIntl` from the ICU entry defaults to its `icuSyntax`: no simple syntax (~0.6 KB less).
@@ -451,7 +434,8 @@ const BUDGETS: readonly SizeBudget[] = [
     // +~150 B: the review fixes counted at `typedintl (createIntl)`.
     // 0.2.0 combined (#77 + #78 + #79): measured 6451 B, ~1% headroom.
     // 0.2.1, +~20 B: `t()` hands the syntax a context that reports an argument the call did not pass as `missing-params` (`onMissing`). Measured 6535 B + 1%.
-    maxGzipBytes: 6610,
+    // 0.4.0, +~300 B: namespace values in every instance: `t.scope(checkout)`, `loadNamespace(checkout)` and the words a `defineMessages` handle carries (merged into the default locale on first use). Measured 6842 B + 1%.
+    maxGzipBytes: 6920,
     forbidInputs: [
       "node_modules/@formatjs/icu-messageformat-parser/",
       "node_modules/@formatjs/icu-skeleton-parser/",
@@ -476,7 +460,8 @@ const BUDGETS: readonly SizeBudget[] = [
     // promise-only message).
     // 0.2.0 combined (#77 + #78 + #79): measured 9423 B, ~1% headroom.
     // 0.2.1, +~20 B: `t()` hands the syntax a context that reports an argument the call did not pass as `missing-params` (`onMissing`); `useTranslations` reports the namespaces mounted components read, which a split locale switch loads. Measured 9539 B + 1%.
-    maxGzipBytes: 9640,
+    // 0.4.0, +~430 B: namespace values in every instance: `t.scope(checkout)`, `loadNamespace(checkout)` and the words a `defineMessages` handle carries (merged into the default locale on first use). Measured 9973 B + 1%.
+    maxGzipBytes: 10080,
     forbidInputs: ["dist/testing/"],
   },
   {
@@ -497,7 +482,8 @@ const BUDGETS: readonly SizeBudget[] = [
     // promise-only message).
     // 0.2.0 combined (#77 + #78 + #79): measured 10046 B, ~1% headroom.
     // 0.2.1, +~10 B: `t()` hands the syntax a context that reports an argument the call did not pass as `missing-params` (`onMissing`); `useTranslations` reports the namespaces mounted components read, which a split locale switch loads. Measured 10161 B + 1%.
-    maxGzipBytes: 10270,
+    // 0.4.0, +~430 B: namespace values in every instance: `t.scope(checkout)`, `loadNamespace(checkout)` and the words a `defineMessages` handle carries (merged into the default locale on first use). Measured 10596 B + 1%.
+    maxGzipBytes: 10710,
   },
   {
     name: "app: errors client + bindErrors",
@@ -600,20 +586,20 @@ const README_ROWS: readonly ReadmeRow[] = [
   {
     path: "@typedintl/core/providers/tanstack-start",
     what: () =>
-      "`localeMiddleware` and `localeFunctionMiddleware` for TanStack Start requests and server functions; `setupNamespaceHydration` for split namespaces",
+      "`localeMiddleware` and `localeFunctionMiddleware` for TanStack Start requests and server functions; `setupNamespaceHydration` and `routeChunks` for namespaces",
     gzip: (size) => size("@typedintl/core/providers/tanstack-start"),
   },
   {
-    path: "@typedintl/core/split",
+    path: "@typedintl/core/namespace",
     what: () =>
-      "`splitNamespaces`, `splitCatalog`, `createNamespaceSet`, `hydrateNamespaces`, `namespacePreloadLinks`: load only the namespaces a page renders, with SSR hydration and preload hints",
-    gzip: (size) => `${size("@typedintl/core/split")} with \`defineI18n\``,
+      "`namespaces()` (namespaces imported from their catalog modules, each loading per locale), `createNamespaceSet`, `hydrateNamespaces`, `namespacePreloadLinks`: SSR hydration and preload hints",
+    gzip: (size) => `${size("@typedintl/core/namespace")} with \`defineI18n\``,
   },
   {
-    path: "@typedintl/core/split/chunks",
+    path: "@typedintl/core/namespace/chunks",
     what: () =>
-      "`namespacePreloadLinks(namespaces)` bound to the chunks the Vite plugin recorded, for the server's `<head>`; a stub that returns no links in the browser",
-    gzip: (size) => size("@typedintl/core/split/chunks"),
+      "`namespacePreloadLinks(namespaces)` bound to the build's chunk map, for the server's `<head>`; a stub that returns no links in the browser",
+    gzip: (size) => size("@typedintl/core/namespace/chunks"),
   },
   {
     path: "@typedintl/core/providers/next/proxy",

@@ -259,20 +259,20 @@ describe("merge order", () => {
       parseCliConfig({
         locales: ["th"],
         catalogs: [
-          { pattern: "shared/{namespace}/{locale}.ts", mount: "ui" },
-          { pattern: "a-overrides/{namespace}/{locale}.ts", mount: "ui" },
+          { pattern: "shared/{namespace}/{locale}.ts" },
+          { pattern: "a-overrides/{namespace}/{locale}.ts" },
         ],
       }),
     );
     const th = catalogs.get("th");
-    expect(th?.leaves.get("ui.forms.fields.title")?.value).toBe("Child");
-    expect(th?.leaves.get("ui.forms.title")?.value).toBe("Override");
+    expect(th?.leaves.get("forms.fields.title")?.value).toBe("Child");
+    expect(th?.leaves.get("forms.title")?.value).toBe("Override");
     // Each overlap is still reported, the earlier module as `previous`.
     expect(
       duplicates.map((duplicate) => [duplicate.key, duplicate.previous.file, duplicate.file]),
     ).toEqual([
-      ["ui.forms.fields.title", "shared/forms/th.ts", "shared/forms/fields/th.ts"],
-      ["ui.forms.title", "shared/forms/th.ts", "a-overrides/forms/th.ts"],
+      ["forms.fields.title", "shared/forms/th.ts", "shared/forms/fields/th.ts"],
+      ["forms.title", "shared/forms/th.ts", "a-overrides/forms/th.ts"],
     ]);
   });
 });

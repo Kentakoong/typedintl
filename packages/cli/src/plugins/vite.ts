@@ -24,30 +24,25 @@ import {
 } from "../precompile/transform.js";
 import { normalizePosixPath } from "../project/source-provider.js";
 import { escapeControls, trimEndOf } from "../terminal-text.js";
-import { catalogsPlugin, chunksPlugin, globBase, type SplitHost } from "./vite-split.js";
-
-export { catalogIndexLocale, isCatalogIndexId } from "./vite-split.js";
+import {
+  chunksPlugin,
+  groupingPlugin,
+  hoistPlugin,
+  NamespaceIndex,
+  namespacesPlugin,
+} from "./vite-namespaces.js";
 
 /** Options for {@link typedintl}. */
 export interface TypedintlPluginOptions extends TypedintlBuildOptions {
   /**
    * The client build's output directory (relative to Vite's `root`), where a server build finds
-   * the namespace chunks for `@typedintl/core/split/chunks`. Set it when the server is built by a
+   * the namespace chunks for `@typedintl/core/namespace/chunks`. Set it when the server is built by a
    * separate command with its own `build.outDir` (`vite build --outDir dist/client`, then
    * `vite build --ssr --outDir dist/server`).
    *
    * @default the `client` environment's `build.outDir`
    */
   readonly clientOutDir?: string | undefined;
-  /**
-   * Deep-freeze each catalog module's exports when `virtual:typedintl/catalogs` loads it
-   * (`splitCatalogByNamespace`'s `freeze`): a mutation of a catalog every request shares throws
-   * where it happens. The indexes, their namespaces and their declaration (`catalogTypes`) come
-   * from the config.
-   *
-   * @default true
-   */
-  readonly freezeCatalogs?: boolean | undefined;
 }
 
 const ICU_SPECIFIER_RE = /^@typedintl\/core\/syntax\/icu$/u;
@@ -55,6 +50,14 @@ const NODE_MODULES_RE = /[\\/]node_modules[\\/]/u;
 const JSON_ID_RE = /\.json(?:$|\?)/u;
 const MODULE_ID_RE = /\.[cm]?[jt]sx?(?:$|[?#])/u;
 const REGEXP_META_RE = /[$()*+.?[\\\]^{|}]/gu;
+const GLOB_META_RE = /[*?{[]/u;
+
+/** Directory of a glob up to its first wildcard (`src/i18n/locales/` for `src/i18n/locales/{locale}/*.ts`). */
+function globBase(glob: string): string {
+  const wildcard = glob.search(GLOB_META_RE);
+  const literal = wildcard === -1 ? glob : glob.slice(0, wildcard);
+  return literal.slice(0, literal.lastIndexOf("/") + 1);
+}
 
 /** Hook `id` filters, narrowed to the catalog directories once the config is loaded. */
 interface IdFilters {
@@ -78,7 +81,13 @@ function catalogBase(root: string, glob: string): string {
  */
 function catalogIdFilter(setup: BuildSetup, roots: readonly string[], extension: string): RegExp {
   const globs = catalogGlobs(setup.config);
-  const bases = roots.flatMap((root) => globs.map((glob) => catalogBase(root, glob)));
+  const bases = [
+    ...roots.flatMap((root) => globs.map((glob) => catalogBase(root, glob))),
+    // The other projects' catalogs: an app may import them, and they are precompiled the same.
+    ...setup.projects.flatMap((project) =>
+      catalogGlobs(project.config).map((glob) => catalogBase(project.root, glob)),
+    ),
+  ];
   const flags = process.platform === "win32" ? "iu" : "u";
   return new RegExp(`^\\0?(?:${bases.join("|")})[^?#]*\\.${extension}(?:$|[?#])`, flags);
 }
@@ -206,6 +215,20 @@ async function watchSetup(state: PluginState, server: ViteDevServer): Promise<vo
 }
 
 /** `error` with its message (which may hold file names and catalog text) terminal-safe. */
+/**
+ * The project whose catalogs hold `id`, as the setup the transforms read: the app's, else another
+ * project's config and root (with the app's compiler). The app's when none does.
+ */
+function projectOf(setup: BuildSetup, id: string): BuildSetup {
+  if (isCatalogModule(id, setup.config, setup.root, setup.workspaceRoot)) return setup;
+  const project = setup.projects.find((candidate) =>
+    isCatalogModule(id, candidate.config, candidate.root, candidate.workspaceRoot),
+  );
+  return project === undefined
+    ? setup
+    : { ...setup, config: project.config, root: project.root, configFile: project.configFile };
+}
+
 function safeError(error: unknown): unknown {
   if (error instanceof Error) error.message = escapeControls(error.message);
   return error;
@@ -269,7 +292,7 @@ function mainPlugin(state: PluginState): Plugin {
     transform: {
       filter: { id: state.filters.modules },
       async handler(code, id) {
-        const loaded = await ready(state);
+        const loaded = projectOf(await ready(state), id);
         try {
           return transformCatalogModule({
             ...loaded,
@@ -301,7 +324,7 @@ function jsonPlugin(state: PluginState): Plugin {
       order: "post",
       filter: { id: state.filters.json },
       async handler(code, id) {
-        const loaded = await ready(state);
+        const loaded = projectOf(await ready(state), id);
         if (!isCatalogModule(id, loaded.config, loaded.root, loaded.workspaceRoot)) return null;
         const json = await readFile(cleanModuleId(id), "utf8");
         try {
@@ -339,18 +362,18 @@ function jsonPlugin(state: PluginState): Plugin {
  * - With `precompile: "client"`, only the client environment is precompiled: server environments
  *   (SSR, a Cloudflare Worker) keep the parser and register no IR, and their catalogs are still
  *   checked and marked trusted. For a server bundle with a size cap.
+ * - Each import of a default-locale catalog module (one that default-exports `defineMessages`)
+ *   resolves to a namespace handle that loads per locale, so `useTranslations(checkout)`,
+ *   `t.scope(checkout)` and `intl.loadNamespace(checkout)` fetch only that namespace's words. A lazy
+ *   route's namespaces are hoisted beside its `import()`, and each route's words are grouped into
+ *   one chunk per locale.
  * - The client build records which of its chunks hold each catalog module, by locale and
- *   namespace, with the chunks they import, and writes the record into its output directory. A
+ *   namespace, with the chunks they import, and writes the chunk map into its output directory. A
  *   server build (TanStack Start, any app build of both environments; a separate `vite build
- *   --ssr` with `clientOutDir`) resolves `@typedintl/core/split/chunks` to it, so
- *   `namespacePreloadLinks(namespaces)` returns the `<link rel="modulepreload">` hints of the
- *   namespaces a request preloaded. In development, and in the browser, it returns none. A
+ *   --ssr` with `clientOutDir`) resolves `@typedintl/core/namespace/chunks` to it, so
+ *   `namespacePreloadLinks(set, { code, locale })` returns the `<link rel="modulepreload">` hints
+ *   of the namespaces a request preloaded. In development, and in the browser, it returns none. A
  *   relative `base` or `experimental.renderBuiltUrl` gives no hints (the URLs are not known).
- * - `virtual:typedintl/catalogs` maps each locale of the config to a loader of its namespace
- *   index (one chunk per locale, one `import()` per catalog file), for `splitNamespaces`: no
- *   index file per locale. The config's `catalogTypes` is where its declaration goes (with
- *   `Catalog`, the type of the default locale's catalog files), and a `catalogs` entry's
- *   `namespaces` select its files. Loaded catalogs are deep-frozen unless `freezeCatalogs: false`.
  * - An invalid ICU message fails the build, or shows in the dev error overlay, at its
  *   `file:line:column`. Catalog edits hot-update like any module; editing the config restarts
  *   the dev server.
@@ -383,6 +406,14 @@ export function typedintl(options: TypedintlPluginOptions = {}): Plugin[] {
       json: { include: [JSON_ID_RE], exclude: NODE_MODULES_RE },
     },
   };
-  const host: SplitHost = { options, ready: () => ready(state), catalogModules: undefined };
-  return [mainPlugin(state), jsonPlugin(state), chunksPlugin(host), catalogsPlugin(host)];
+  const namespaceHost = { ready: () => ready(state) };
+  const index = new NamespaceIndex(namespaceHost);
+  return [
+    mainPlugin(state),
+    jsonPlugin(state),
+    namespacesPlugin(index),
+    hoistPlugin(namespaceHost),
+    groupingPlugin(index),
+    chunksPlugin({ options, namespaces: () => index.load().then(() => index) }),
+  ];
 }

@@ -254,11 +254,32 @@ function isExpressionNode(decl: unknown): decl is Expression {
   return isObj(decl) && typeof decl["type"] === "string" && !DEFAULT_DECLARATIONS.has(decl["type"]);
 }
 
-/** The expression of `export default <expression>`. */
+/**
+ * The messages of `export default <expression>`: the expression, or the argument of
+ * `defineMessages(<expression>)` (a namespace's default-locale catalog), which the transform binds
+ * in its place (the handle wraps the very object the refs read).
+ */
 function defaultExpression(stmt: Statement): Expression | undefined {
   if (stmt.type !== "ExportDefaultDeclaration") return undefined;
   const decl: unknown = stmt.declaration;
-  return isExpressionNode(decl) ? decl : undefined;
+  if (!isExpressionNode(decl)) return undefined;
+  return definedMessages(decl) ?? decl;
+}
+
+/** The argument of `defineMessages(<argument>)`, or `undefined` for any other expression. */
+export function definedMessages(expr: Expression): Expression | undefined {
+  const node = unwrap(expr);
+  if (node.type !== "CallExpression" || node.optional || node.arguments.length !== 1) {
+    return undefined;
+  }
+  const callee = unwrap(node.callee);
+  const [arg] = node.arguments;
+  return callee.type === "Identifier" &&
+    callee.name === "defineMessages" &&
+    arg !== undefined &&
+    arg.type !== "SpreadElement"
+    ? arg
+    : undefined;
 }
 
 function addImports(

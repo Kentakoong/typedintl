@@ -84,7 +84,8 @@ export interface ICUDefineI18n {
    * ```
    */
   <
-    const TCatalog extends CatalogObject,
+    // oxlint-disable-next-line typescript/no-generated-empty-object-type -- No keys on purpose: string scopes are not typed
+    const TCatalog extends CatalogObject = Record<never, never>,
     const TConfig extends I18nConfig | undefined = undefined,
     const TLocales extends readonly string[] = never,
     const TDefault extends string = never,

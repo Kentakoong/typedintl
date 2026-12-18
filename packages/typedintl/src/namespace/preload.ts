@@ -1,0 +1,142 @@
+import { isFn, isObj, own } from "@typedintl/shared";
+import { type DehydratedNamespaces, isName } from "./hydrate.js";
+
+/**
+ * The built chunks of an app's namespaces: `namespaceChunks` of `@typedintl/core/namespace/chunks`,
+ * once the `typedintl()` Vite plugin filled it in from the client build. It lives in the build
+ * output (like Vite's manifest), never in source.
+ */
+export interface NamespaceChunks {
+  /** The public base path of the client build, which every file is under (`"/"`). */
+  readonly base: string;
+  /** Chunk files of the client build, relative to `base`. */
+  readonly files: readonly string[];
+  /**
+   * Locale → namespace id → indexes into `files`: the chunk holding the namespace's words in that
+   * locale, and every chunk it imports that the entry does not load anyway.
+   */
+  readonly locales: Readonly<Record<string, Readonly<Record<string, readonly number[]>>>>;
+  /**
+   * Code chunk (relative to `base`) → the ids of the namespaces its modules import, with those of
+   * the chunks it imports statically. A page that preloads a route's chunks can hint their words
+   * before anything rendered.
+   */
+  readonly code?: Readonly<Record<string, readonly string[]>> | undefined;
+}
+
+/** A `<link rel="modulepreload">` for one chunk: spread it on a `<link>`, or return it as a head link. */
+export interface NamespacePreloadLink {
+  readonly rel: "modulepreload";
+  readonly href: string;
+}
+
+/** Options for {@link namespacePreloadLinks}. */
+export interface NamespacePreloadOptions {
+  /**
+   * Code chunks the page preloads (URLs or paths under `base`, such as a route's chunks): their
+   * namespaces are hinted too, in `locale`, so a first request whose render has not recorded
+   * them yet (a component still waiting for its words) hints them all the same.
+   */
+  readonly code?: readonly string[] | undefined;
+  /** The page's locale, for the namespaces of `code`. @default each locale of `namespaces` */
+  readonly locale?: string | undefined;
+}
+
+const LEADING_SLASH_RE = /^\//u;
+
+/** The file indexes in `value` (a namespace's list of a manifest). */
+const indexesOf = (value: unknown): number[] =>
+  Array.isArray(value) ? value.filter((index): index is number => typeof index === "number") : [];
+
+/** `href` relative to `base` (`/assets/a.js` → `assets/a.js` under `/`). */
+function underBase(base: string, href: string): string {
+  if (href.startsWith(base)) return href.slice(base.length);
+  let pathname: string;
+  let basePath: string;
+  try {
+    pathname = new URL(href, "http://localhost").pathname;
+    basePath = new URL(base, "http://localhost").pathname;
+  } catch {
+    return href;
+  }
+  return pathname.startsWith(basePath)
+    ? pathname.slice(basePath.length)
+    : pathname.replace(LEADING_SLASH_RE, "");
+}
+
+/** The namespaces of `state` by locale, with those of the `code` chunks in their locale. */
+function namesByLocale(
+  chunks: NamespaceChunks,
+  state: Record<string, unknown>,
+  options: NamespacePreloadOptions,
+): Map<string, Set<string>> {
+  const byLocale = new Map<string, Set<string>>();
+  const at = (locale: string): Set<string> => {
+    let names = byLocale.get(locale);
+    if (names === undefined) {
+      names = new Set();
+      byLocale.set(locale, names);
+    }
+    return names;
+  };
+  for (const [locale, names] of Object.entries(state)) {
+    if (!Array.isArray(names)) continue;
+    const into = at(locale);
+    for (const name of names) if (isName(name)) into.add(name);
+  }
+  const { code = [] } = options;
+  if (code.length === 0 || chunks.code === undefined) return byLocale;
+  const targets = options.locale === undefined ? [...byLocale.keys()] : [options.locale];
+  for (const href of code) {
+    const ids: unknown = own(chunks.code, underBase(chunks.base, href));
+    if (!Array.isArray(ids)) continue;
+    for (const locale of targets) {
+      const into = at(locale);
+      for (const id of ids) if (isName(id)) into.add(id);
+    }
+  }
+  return byLocale;
+}
+
+/**
+ * The `<link rel="modulepreload">` hints for the namespace chunks a page loads, from a chunk map:
+ * what `namespacePreloadLinks(namespaces)` of `@typedintl/core/namespace/chunks` does with the map
+ * the `typedintl()` Vite plugin built. Use that one in an app (a browser bundle then ships neither
+ * this function nor a map); use this one with a map of your own, or to change the map first (its
+ * `base`, for a CDN).
+ *
+ * @param chunks - The chunk map (`namespaceChunks` of `@typedintl/core/namespace/chunks`).
+ * @param namespaces - The request's `createNamespaceSet(i18n)`, or its `dehydrate()` output.
+ * @param options - Code chunks the page preloads, whose namespaces to hint as well.
+ * @returns One link per chunk, without duplicates.
+ * @example
+ * ```ts
+ * namespacePreloadLinks({ ...namespaceChunks, base: "https://cdn.example/" }, set);
+ * ```
+ */
+export function namespacePreloadLinks(
+  chunks: NamespaceChunks,
+  namespaces: DehydratedNamespaces | { dehydrate(this: void): DehydratedNamespaces },
+  options: NamespacePreloadOptions = {},
+): NamespacePreloadLink[] {
+  const links: NamespacePreloadLink[] = [];
+  if (chunks.files.length === 0) return links;
+  // Typed as a set or its state, but a server may pass what it read back from elsewhere.
+  const dehydrate: unknown = isObj(namespaces) ? namespaces["dehydrate"] : undefined;
+  const state: unknown = isFn(dehydrate) ? dehydrate() : namespaces;
+  if (!isObj(state)) return links;
+  const seen = new Set<number>();
+  for (const [locale, names] of namesByLocale(chunks, state, options)) {
+    const modules = own(chunks.locales, locale);
+    if (!isObj(modules)) continue;
+    for (const name of names) {
+      for (const index of indexesOf(own(modules, name))) {
+        const file = chunks.files[index];
+        if (file === undefined || seen.has(index)) continue;
+        seen.add(index);
+        links.push({ rel: "modulepreload", href: chunks.base + file });
+      }
+    }
+  }
+  return links;
+}

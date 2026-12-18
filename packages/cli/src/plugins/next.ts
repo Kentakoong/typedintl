@@ -1,7 +1,6 @@
 import { existsSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import { keepsParserImporter, SPECIFIER_CONTENT_RE } from "../precompile/redirect.js";
 import {
   loadBuildSetup,
@@ -17,6 +16,7 @@ import {
 } from "../precompile/transform.js";
 import { compileGlobs, expandBraces, normalizePosixPath } from "../project/source-provider.js";
 import { escapeControls } from "../terminal-text.js";
+import { NAMESPACE_QUERY_RE, NamespaceIndex } from "./namespace-index.js";
 import type { TypedintlLoaderOptions } from "./next-loader.js";
 
 export type { TypedintlBuildOptions as WithTypedintlOptions } from "../precompile/setup.js";
@@ -49,11 +49,16 @@ interface Loader {
   readonly options: TypedintlLoaderOptions;
 }
 
-/** One loader per job: catalog modules, JSON catalogs, and `exclude`d importers. */
+/**
+ * One loader per job: catalog modules, JSON catalogs, `exclude`d importers, imports of namespace
+ * modules, and the modules those imports name.
+ */
 interface Loaders {
   readonly catalog: Loader;
   readonly json: Loader | undefined;
   readonly redirect: Loader | undefined;
+  readonly importer: Loader;
+  readonly namespace: Loader;
 }
 
 /**
@@ -70,10 +75,18 @@ type TurbopackCondition =
   | string
   | { readonly path: RegExp }
   | { readonly content: RegExp }
+  | { readonly query: RegExp }
   | { readonly not: TurbopackCondition }
   | { readonly all: readonly TurbopackCondition[] };
 
 const LEADING_RELATIVE_RE = /^(?:\.\.?\/)+/u;
+const NODE_MODULES_RE = /[\\/]node_modules[\\/]/u;
+const REGEX_META_RE = /[$()*+.?[\\\]^{|}]/gu;
+// Flag-free on purpose, like `pathPattern`: Turbopack hands patterns to its Rust regex engine.
+// oxlint-disable-next-line eslint/require-unicode-regexp -- passed to Turbopack
+const TURBOPACK_NAMESPACE_QUERY = /[?&]typedintl-(?:ns|def)(?:&|$)/;
+// oxlint-disable-next-line eslint/require-unicode-regexp -- passed to Turbopack
+const TURBOPACK_CODE_PATH = /\.[cm]?[jt]sx?$/;
 const JSON_PATH_RE = /\.json$/u;
 const CODE_EXT_RE = /\.[cm]?[jt]sx?$/u;
 const CODE_EXTENSIONS = "{ts,tsx,mts,cts,js,jsx,mjs,cjs}";
@@ -83,9 +96,9 @@ const isWebpackConfig = (value: unknown): value is WebpackConfigLike =>
 
 /** Path of the loader module next to this file (`dist/next-loader.js`, or the source in tests). */
 function loaderPath(): string {
-  const built = fileURLToPath(new URL("next-loader.js", import.meta.url));
+  const built = path.join(import.meta.dirname, "next-loader.js");
   if (existsSync(built)) return built;
-  return fileURLToPath(new URL("next-loader.ts", import.meta.url));
+  return path.join(import.meta.dirname, "next-loader.ts");
 }
 
 /** Major version of the `next` installed for `root`, if it resolves. */
@@ -126,23 +139,42 @@ function appendRule(rules: Record<string, unknown>, key: string, rule: object): 
   rules[key] = [...list, rule];
 }
 
+/**
+ * Turbopack's `content` condition for modules that may import a namespace module: a string literal
+ * ending in one of `names` (see `NamespaceIndex.specifierNames`). `undefined` when there are none.
+ */
+function namespaceImportPattern(names: ReadonlySet<string>): RegExp | undefined {
+  if (names.size === 0) return undefined;
+  const alternatives = [...names].map((name) => name.replaceAll(REGEX_META_RE, "\\$&")).join("|");
+  // oxlint-disable-next-line eslint/require-unicode-regexp -- passed to Turbopack, see `pathPattern`
+  return new RegExp(`["'/](?:${alternatives})(?:\\.[cm]?[jt]sx?)?["'?]`);
+}
+
 /** Next 16+: one rule per job, scoped by `condition` (never `node_modules` for catalogs). */
 function conditionRules(
   globs: readonly string[],
   setup: BuildSetup,
-  loaders: Loaders,
+  { loaders, importers }: { readonly loaders: Loaders; readonly importers: RegExp | undefined },
   scope?: TurbopackCondition,
 ) {
   const catalogs = { path: pathPattern(globs) };
+  const marked = { query: TURBOPACK_NAMESPACE_QUERY };
   const within = (first: TurbopackCondition, ...rest: TurbopackCondition[]): TurbopackCondition => {
     if (scope !== undefined) return { all: [scope, first, ...rest] };
     return rest.length === 0 ? first : { all: [first, ...rest] };
   };
+  // An app with namespace modules marks their imports; the catalog loader leaves marked ones alone.
+  const unmarked: TurbopackCondition[] = importers === undefined ? [] : [{ not: marked }];
   const rules: [string, object][] = [
     [
       "*",
       {
-        condition: within({ not: "foreign" }, { not: { path: JSON_PATH_RE } }, catalogs),
+        condition: within(
+          { not: "foreign" },
+          { not: { path: JSON_PATH_RE } },
+          catalogs,
+          ...unmarked,
+        ),
         loaders: [loaders.catalog],
       },
     ],
@@ -167,6 +199,28 @@ function conditionRules(
       },
     ]);
   }
+  if (importers !== undefined) {
+    rules.push(
+      // The modules a marked import names (built in memory by the loader).
+      [
+        "*",
+        { condition: within({ not: "foreign" }, marked, catalogs), loaders: [loaders.namespace] },
+      ],
+      [
+        "*",
+        {
+          condition: within(
+            { not: "foreign" },
+            { path: TURBOPACK_CODE_PATH },
+            { not: catalogs },
+            { not: marked },
+            { content: importers },
+          ),
+          loaders: [loaders.importer],
+        },
+      ],
+    );
+  }
   return rules;
 }
 
@@ -174,11 +228,17 @@ function conditionRules(
  * Next 16+ rules: one set for every compilation, or with `precompile: "client"` one set for the
  * browser (precompiled) and one for the server (checked only, the parser kept).
  */
-function conditionRuleSets(globs: readonly string[], setup: BuildSetup, loaders: NextLoaders) {
-  if (loaders.server === undefined) return conditionRules(globs, setup, loaders.client);
+function conditionRuleSets(
+  globs: readonly string[],
+  setup: BuildSetup,
+  loaders: NextLoaders,
+  importers: RegExp | undefined,
+) {
+  const client = { loaders: loaders.client, importers };
+  if (loaders.server === undefined) return conditionRules(globs, setup, client);
   return [
-    ...conditionRules(globs, setup, loaders.client, "browser"),
-    ...conditionRules(globs, setup, loaders.server, { not: "browser" }),
+    ...conditionRules(globs, setup, client, "browser"),
+    ...conditionRules(globs, setup, { loaders: loaders.server, importers }, { not: "browser" }),
   ];
 }
 
@@ -231,15 +291,17 @@ function turbopackConfig(
   turbopack: TurbopackLike,
   setup: BuildSetup,
   loaders: NextLoaders,
+  namespaceNames: ReadonlySet<string>,
 ): TurbopackLike {
   const globs = catalogGlobs(setup.config);
   const major = nextMajor(setup.root);
   const rules: Record<string, unknown> = { ...turbopack.rules };
-  // Next 15 has no rule conditions: every compilation is precompiled there.
+  // Next 15 has no rule conditions: every compilation is precompiled there, and namespace modules
+  // import as themselves (no rule can tell a marked import from the file).
   const next15 = major !== undefined && major < 16;
   const ours = next15
     ? globRules(globs, setup, loaders.client)
-    : conditionRuleSets(globs, setup, loaders);
+    : conditionRuleSets(globs, setup, loaders, namespaceImportPattern(namespaceNames));
   for (const [key, rule] of ours) appendRule(rules, key, rule);
   if (!setup.precompile) return { ...turbopack, rules };
   // A conditional alias (the browser only) where the server keeps the parser.
@@ -254,12 +316,43 @@ function turbopackConfig(
   };
 }
 
-function addWebpackRules(out: WebpackConfigLike, setup: BuildSetup, loaders: Loaders): void {
+/**
+ * Webpack rules for namespaces: the importer loader marks each import of a namespace module in the
+ * app's code, and the namespace loader builds the modules the marks name.
+ */
+function namespaceWebpackRules(setup: BuildSetup, loaders: Loaders): object[] {
+  const { config, root, workspaceRoot } = setup;
+  const isCatalog = (file: string): boolean => isCatalogModule(file, config, root, workspaceRoot);
+  return [
+    {
+      test: isCatalog,
+      resourceQuery: NAMESPACE_QUERY_RE,
+      enforce: "pre",
+      use: [loaders.namespace],
+    },
+    {
+      test: (file: string) =>
+        CODE_EXT_RE.test(file) && !NODE_MODULES_RE.test(file) && !isCatalog(file),
+      resourceQuery: { not: [NAMESPACE_QUERY_RE] },
+      enforce: "pre",
+      use: [loaders.importer],
+    },
+  ];
+}
+
+function addWebpackRules(
+  out: WebpackConfigLike,
+  setup: BuildSetup,
+  loaders: Loaders,
+  namespaces: boolean,
+): void {
   const { config, root, workspaceRoot } = setup;
   out.module ??= {};
   out.module.rules ??= [];
   out.module.rules.push({
     test: (file: string) => !file.endsWith(".json") && isPrecompileTarget(file, setup),
+    // A marked import of a namespace module is the namespace, not the words.
+    ...(namespaces && { resourceQuery: { not: [NAMESPACE_QUERY_RE] } }),
     enforce: "pre",
     use: [loaders.catalog],
   });
@@ -278,6 +371,7 @@ function addWebpackRules(out: WebpackConfigLike, setup: BuildSetup, loaders: Loa
       use: [loaders.redirect],
     });
   }
+  if (namespaces) out.module.rules.push(...namespaceWebpackRules(setup, loaders));
 }
 
 /** Whether a webpack compilation is one of Next's server compilations (`context.isServer`). */
@@ -288,6 +382,7 @@ function webpackFor(
   userWebpack: NextConfigLike["webpack"],
   setup: BuildSetup,
   loaders: NextLoaders,
+  namespaces: boolean,
 ) {
   const webpack: WebpackFn = (webpackConfig, webpackContext) => {
     const returned: unknown =
@@ -296,7 +391,7 @@ function webpackFor(
         : webpackConfig;
     const out = isWebpackConfig(returned) ? returned : webpackConfig;
     const server = isServerCompilation(webpackContext) ? loaders.server : undefined;
-    addWebpackRules(out, setup, server ?? loaders.client);
+    addWebpackRules(out, setup, server ?? loaders.client, namespaces);
     if (setup.precompile && server === undefined) {
       out.resolve ??= {};
       const alias = out.resolve.alias ?? {};
@@ -323,6 +418,8 @@ function loadersOf(setup: BuildSetup, options: TypedintlBuildOptions, register: 
     redirect: register
       ? { loader, options: { ...base, mode: "redirect", exclude: setup.exclude } }
       : undefined,
+    importer: { loader, options: { ...base, mode: "importer" } },
+    namespace: { loader, options: { ...base, mode: "namespace" } },
   };
 }
 
@@ -352,6 +449,14 @@ function loadersFor(setup: BuildSetup, options: TypedintlBuildOptions): NextLoad
  *   and marked trusted. Webpack reads `isServer`; Turbopack (Next 16+) the `browser` rule
  *   condition. Turbopack with Next 15 has no rule conditions, so it precompiles every compilation.
  *
+ * - Namespaces: an import of a default-locale catalog module that default-exports
+ *   `defineMessages(...)`, from code that is not a catalog, becomes the namespace's handle
+ *   (`defineNamespace(id, { locale: () => import(file) })`), built in memory as with the Vite
+ *   plugin. A loader marks each such import (`?typedintl-ns`) after resolving it with the
+ *   bundler's resolver, and builds the modules the marks name. Webpack, and Turbopack with Next 16+
+ *   (its `query` rule condition); with Next 15, Turbopack imports the catalog as itself, so the
+ *   handle carries the default locale only.
+ *
  * `root` defaults to `process.cwd()`: pass `{ root: import.meta.dirname }` when running
  * `next build <dir>` from another directory.
  *
@@ -376,10 +481,14 @@ export function withTypedintl<Config extends object>(
     const setup = await loadBuildSetup(options, process.cwd());
     for (const warning of setup.warnings) console.warn(escapeControls(warning));
     const loaders = loadersFor(setup, options);
+    const index = new NamespaceIndex({ ready: () => Promise.resolve(setup) });
+    for (const problem of (await index.load()).problems) console.warn(escapeControls(problem));
+    // Only an app with namespace modules gets their rules: a whole-catalog app is left as it was.
+    const names = await index.specifierNames();
     return {
       ...base,
-      webpack: webpackFor(like.webpack, setup, loaders),
-      turbopack: turbopackConfig(like.turbopack ?? {}, setup, loaders),
+      webpack: webpackFor(like.webpack, setup, loaders, names.size > 0),
+      turbopack: turbopackConfig(like.turbopack ?? {}, setup, loaders, names),
     };
   };
 }

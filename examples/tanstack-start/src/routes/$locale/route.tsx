@@ -1,4 +1,6 @@
-import { Outlet, createFileRoute, notFound } from "@tanstack/react-router";
+import { Outlet, createFileRoute, notFound, useRouter } from "@tanstack/react-router";
+import { namespacePreloadLinks } from "@typedintl/core/namespace/chunks";
+import { routeChunks } from "@typedintl/core/providers/tanstack-start";
 import { LocaleSwitcher } from "../../components/locale-switcher";
 import { Nav } from "../../components/nav";
 import { IntlProvider, i18n } from "../../i18n";
@@ -9,9 +11,6 @@ export const Route = createFileRoute("/$locale")({
     if (!i18n.isLocale(params.locale)) throw notFound();
     return { locale: params.locale };
   },
-  // The header's namespace, for every page under `/$locale` (`undefined`, not a promise, once it
-  // has loaded: nothing to wait for).
-  loader: ({ context }) => context.namespaces.preload(context.locale, ["common"]),
   component: LocaleLayout,
 });
 
@@ -27,6 +26,21 @@ function LocaleLayout() {
       <main>
         <Outlet />
       </main>
+      {/* After the page: what it rendered with is recorded by now. React 19 hoists each link into
+          the <head> it streams. In the browser the chunk map is a stub: nothing renders. */}
+      <NamespaceLinks />
     </IntlProvider>
   );
+}
+
+/**
+ * Renders after the page (siblings render in order), so the set holds what the page read; the
+ * matched routes' chunks add the words of components still waiting for theirs (a first request).
+ */
+function NamespaceLinks() {
+  const { locale, namespaces } = Route.useRouteContext();
+  const code = routeChunks(useRouter());
+  return namespacePreloadLinks(namespaces, { code, locale }).map((link) => (
+    <link key={link.href} rel={link.rel} href={link.href} />
+  ));
 }

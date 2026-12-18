@@ -3,10 +3,10 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "node --watch src/server.ts",
-    "start": "node src/server.ts",
+    "dev": "node --import @typedintl/cli/register --watch src/server.ts",
+    "start": "node --import @typedintl/cli/register src/server.ts",
     "build": "tsc --noEmit",
-    "test": "node --test test/*.test.ts",
+    "test": "node --import @typedintl/cli/register --test test/*.test.ts",
     "typecheck": "tsc --noEmit",
     "i18n:check": "typedintl check --render-errors",
     "check": "pnpm typecheck && pnpm i18n:check"

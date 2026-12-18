@@ -5,9 +5,14 @@ import {
   jsonToModule,
   transformCatalogModule,
   transformJsonCatalog,
-  type TransformCatalogResult,
 } from "../precompile/transform.js";
 import { escapeControls } from "../terminal-text.js";
+import { NamespaceIndex } from "./namespace-index.js";
+import {
+  type ImportResolver,
+  namespaceModuleCode,
+  rewriteNamespaceImports,
+} from "./next-namespaces.js";
 
 /** Options `withTypedintl` passes to the loader (JSON only, as Turbopack requires). */
 export interface TypedintlLoaderOptions {
@@ -20,9 +25,11 @@ export interface TypedintlLoaderOptions {
   /**
    * `"catalog"`: precompile a `.ts`/`.js` catalog module (or barrel). `"json"`: turn a JSON
    * catalog into a JavaScript module that registers its IR. `"redirect"`: point an excluded
-   * importer's `@typedintl/core/syntax/icu` imports at the real parser. @default "catalog"
+   * importer's `@typedintl/core/syntax/icu` imports at the real parser. `"importer"`: mark each
+   * import of a namespace module (`?typedintl-ns`). `"namespace"`: build the module a marked
+   * import names (`?typedintl-ns`) and its definition (`?typedintl-def`). @default "catalog"
    */
-  readonly mode?: "catalog" | "json" | "redirect" | undefined;
+  readonly mode?: "catalog" | "json" | "redirect" | "importer" | "namespace" | undefined;
   /** The plugin's `exclude` globs (for `"redirect"`, which also redirects `node_modules`). */
   readonly exclude?: readonly string[] | undefined;
 }
@@ -35,6 +42,10 @@ export interface TypedintlLoaderContext {
   getOptions(): TypedintlLoaderOptions;
   async(): (error: Error | null, content?: string, sourceMap?: object) => void;
   emitWarning(warning: Error): void;
+  /** Rebuilds the module when `file` changes (webpack and Turbopack; optional for tests). */
+  addDependency?(file: string): void;
+  /** The bundler's resolver, with the module's own aliases and conditions. */
+  getResolve?(options?: object): ImportResolver;
 }
 
 interface CachedSetup {
@@ -72,14 +83,51 @@ function setupFor(options: TypedintlLoaderOptions): Promise<BuildSetup> {
   return setup;
 }
 
-function transformFor(
+/** What the loader hands back: the new source, and its source map when it has one. */
+interface LoaderResult {
+  readonly code: string;
+  readonly map?: object | undefined;
+}
+
+/** One namespace index per setup (a config edit makes a new setup, and a new index). */
+const indexes = new WeakMap<Promise<BuildSetup>, NamespaceIndex>();
+
+function indexFor(setup: Promise<BuildSetup>): NamespaceIndex {
+  let index = indexes.get(setup);
+  if (index === undefined) {
+    index = new NamespaceIndex({ ready: () => setup });
+    indexes.set(setup, index);
+  }
+  return index;
+}
+
+async function transformFor(
   context: TypedintlLoaderContext,
   options: TypedintlLoaderOptions,
-  setup: BuildSetup,
+  setupPromise: Promise<BuildSetup>,
   source: string,
-): TransformCatalogResult | null {
+): Promise<LoaderResult | null> {
+  const setup = await setupPromise;
   const file = context.resourcePath;
   const id = `${file}${context.resourceQuery ?? ""}`;
+  if (options.mode === "importer" || options.mode === "namespace") {
+    const index = indexFor(setupPromise);
+    const addDependency = (dependency: string): void => {
+      context.addDependency?.(dependency);
+    };
+    if (options.mode === "namespace") {
+      const code = await namespaceModuleCode(index, file, context.resourceQuery, addDependency);
+      return code === null ? null : { code, map: undefined };
+    }
+    return rewriteNamespaceImports({
+      index,
+      setup,
+      file,
+      source,
+      resolver: context.getResolve?.({ dependencyType: "esm" }),
+      addDependency,
+    });
+  }
   if (options.mode === "redirect") {
     if (setup.parserImport === undefined) return null;
     if (!keepsParserImporter(file, setup.root, options.exclude ?? [])) return null;
@@ -110,10 +158,10 @@ async function runLoader(
   source: string,
   map: object | undefined,
 ): Promise<void> {
-  let result: TransformCatalogResult | null;
+  let result: LoaderResult | null;
   try {
     const options = context.getOptions();
-    result = transformFor(context, options, await setupFor(options), source);
+    result = await transformFor(context, options, setupFor(options), source);
   } catch (error) {
     // The message may carry file names and catalog text: no terminal control sequences.
     if (!(error instanceof Error)) {

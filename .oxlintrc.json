@@ -112,6 +112,7 @@
     "coverage",
     ".claude",
     "examples",
-    "benchmarks"
+    "benchmarks",
+    "packages/cli/test/fixtures/ns-monorepo"
   ]
 }

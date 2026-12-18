@@ -181,6 +181,40 @@ function isTypeOnly(stmt: Statement): boolean {
 const isLocalExportList = (stmt: Statement): boolean =>
   stmt.type === "ExportNamedDeclaration" && stmt.source === null && stmt.declaration === null;
 
+const TYPEDINTL_SPECIFIER_RE = /^@typedintl\/core(?:\/[\w/-]+)?$/u;
+
+/**
+ * Whether `stmt` imports only `defineMessages` from typedintl (adding its local names to
+ * `wrappers`): the import of a default-locale catalog module, whose call returns a handle holding
+ * the very object it was given.
+ */
+function definesMessages(stmt: Statement, wrappers: Set<string>): boolean {
+  if (stmt.type !== "ImportDeclaration" || stmt.importKind === "type") return false;
+  if (!TYPEDINTL_SPECIFIER_RE.test(stmt.source.value) || stmt.specifiers.length === 0) return false;
+  const names: string[] = [];
+  for (const spec of stmt.specifiers) {
+    if (spec.type !== "ImportSpecifier") return false;
+    if (spec.importKind === "type") continue;
+    const imported = spec.imported.type === "Identifier" ? spec.imported.name : spec.imported.value;
+    if (imported !== "defineMessages") return false;
+    names.push(spec.local.name);
+  }
+  for (const name of names) wrappers.add(name);
+  return true;
+}
+
+/** The argument of `defineMessages(arg)` (a local wrapper name), else `undefined`. */
+function wrappedWords(
+  expression: Expression,
+  wrappers: ReadonlySet<string>,
+): Expression | undefined {
+  if (expression.type !== "CallExpression" || expression.arguments.length !== 1) return undefined;
+  const { callee } = expression;
+  const [argument] = expression.arguments;
+  if (callee.type !== "Identifier" || !wrappers.has(callee.name)) return undefined;
+  return argument === undefined || argument.type === "SpreadElement" ? undefined : argument;
+}
+
 /**
  * Top-level `const` initializers and the default export, or `undefined` when the module runs
  * anything else (a top-level statement, `let`, a function or class declaration, a re-export).
@@ -199,16 +233,20 @@ function moduleConsts(
     }
     return true;
   };
+  const addExported = (stmt: Extract<Statement, { type: "ExportNamedDeclaration" }>): boolean =>
+    stmt.source === null && stmt.declaration !== null && addDeclaration(stmt.declaration);
+  /** Local names of `defineMessages` imported from typedintl: an identity at runtime. */
+  const wrappers = new Set<string>();
   for (const stmt of program.body) {
     if (typed && (isTypeOnly(stmt) || isLocalExportList(stmt))) continue;
+    if (typed && definesMessages(stmt, wrappers)) continue;
     if (stmt.type === "ExportNamedDeclaration") {
-      if (stmt.source !== null || stmt.declaration === null || !addDeclaration(stmt.declaration)) {
-        return undefined;
-      }
+      if (!addExported(stmt)) return undefined;
     } else if (stmt.type === "ExportDefaultDeclaration") {
       const { declaration } = stmt;
       if (root !== undefined || !isExpression(declaration)) return undefined;
-      root = declaration;
+      // `export default defineMessages({ ... })`: the words are the argument.
+      root = wrappedWords(declaration, wrappers) ?? declaration;
     } else if (!addDeclaration(stmt)) {
       return undefined;
     }
