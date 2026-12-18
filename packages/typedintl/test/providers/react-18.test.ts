@@ -3,6 +3,7 @@ import type * as ReactModule from "react";
 import { renderToString } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import { createIntl } from "../../src/core/index.js";
+import { namespaces } from "../../src/namespace/index.js";
 import { defineI18n, IntlProvider, useTranslations } from "../../src/providers/react/index.js";
 import { namespaceModules } from "../helpers/namespaces.js";
 
@@ -38,7 +39,7 @@ describe("useTranslations(promise) on React 18", () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     vi.spyOn(console, "warn").mockImplementation(() => {});
     const home = namespaceModules().namespace("home", { en: { title: "Home" } });
-    const i18n = defineI18n({ locales: ["en"] });
+    const i18n = defineI18n({ load: namespaces(), locales: ["en"] });
     function Title(): ReactNode {
       return createElement("p", null, i18n.useTranslations(home)("title"));
     }
@@ -49,7 +50,7 @@ describe("useTranslations(promise) on React 18", () => {
 
   it("renders a namespace that loaded ahead", async () => {
     const home = namespaceModules().namespace("loaded", { en: { title: "Home" } });
-    const i18n = defineI18n({ locales: ["en"] });
+    const i18n = defineI18n({ load: namespaces(), locales: ["en"] });
     await i18n.preload("en", { namespaces: [home] });
     function Title(): ReactNode {
       return createElement("p", null, i18n.useTranslations(home)("title"));

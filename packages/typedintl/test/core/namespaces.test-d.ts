@@ -16,6 +16,7 @@ import {
   hydrateNamespaces,
   type NamespacePreloadLink,
   namespacePreloadLinks,
+  namespaces,
 } from "../../src/namespace/index.js";
 import de from "../fixtures/namespaces/checkout/de.js";
 import checkout from "../fixtures/namespaces/checkout/en.js";
@@ -71,7 +72,7 @@ describe("namespace handles", () => {
   });
 });
 
-const i18n = defineI18n({ locales: ["en", "de"] });
+const i18n = defineI18n({ load: namespaces(), locales: ["en", "de"] });
 
 describe("translators over a namespace", () => {
   it("t.scope(namespace) and t.scope(namespace, subtree) type the same way", () => {
@@ -100,7 +101,7 @@ describe("translators over a namespace", () => {
 
   it("an app without messages has no string scopes or keys", () => {
     const config = defineConfig({ locales: ["en", "de"], defaultLocale: "en" });
-    const fromConfig = defineI18n({ config });
+    const fromConfig = defineI18n({ load: namespaces(), config });
     // @ts-expect-error -- no catalog types a key
     fromConfig.intl.t("title");
     // @ts-expect-error -- namespaces are imports, not names

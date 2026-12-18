@@ -1,4 +1,5 @@
 import { DEFAULT_CACHE_SIZE, isFn, isObj, own } from "@typedintl/shared";
+import type { NamespacesSource } from "../core/define-types.js";
 import type { ResolvedSource } from "../core/glob.js";
 import { createChainResolver, createIntlWith } from "../core/intl.js";
 import {
@@ -475,11 +476,11 @@ function wrapViews(hooks: ViewHooks): (view: ErasedIntl) => ErasedIntl {
     descriptors["setLocale"] = { ...descriptors["setLocale"], value: hooks.setLocale };
     descriptors["preloadLocale"] = {
       ...descriptors["preloadLocale"],
-      value: (locale: string, namespaces?: readonly unknown[]): Promise<void> => {
+      value: (locale: string, wanted?: readonly unknown[]): Promise<void> => {
         const base = view.preloadLocale(locale);
-        return namespaces === undefined
+        return wanted === undefined
           ? base
-          : base.then(() => hooks.preloadNamespaces(locale, namespaces));
+          : base.then(() => hooks.preloadNamespaces(locale, wanted));
       },
     };
     out = Object.defineProperties({ ...view }, descriptors);
@@ -568,9 +569,9 @@ function createStarter(
 }
 
 /** Keys of namespace arguments: handles resolve through the instance, names pass through. */
-const keysOf = (intl: ErasedIntl, namespaces: readonly unknown[]): string[] => {
+const keysOf = (intl: ErasedIntl, values: readonly unknown[]): string[] => {
   const keyOf: unknown = Reflect.get(intl, Symbol.for("typedintl.namespaceKey"));
-  return namespaces
+  return values
     .slice(0, MAX_PATHS)
     .map((namespace) => (isFn(keyOf) ? String(keyOf(namespace)) : String(namespace)));
 };
@@ -718,3 +719,22 @@ export function namespaceSource(
 
 /** Whether `value` is a namespace handle. */
 export const isNamespace = (value: unknown): boolean => handleState(value) !== undefined;
+
+/**
+ * The `load` of an app whose namespaces are its catalog modules: `useTranslations(checkout)` is
+ * typed by the import it is given, and each namespace loads its words per locale through it. Its
+ * own entry point, so an app with a whole catalog does not ship this runtime.
+ *
+ * @example
+ * ```ts
+ * import { namespaces } from "@typedintl/core/namespace";
+ *
+ * export const i18n = defineI18n({ config, load: namespaces() });
+ * ```
+ */
+export function namespaces(options: NamespaceRuntimeOptions = {}): NamespacesSource {
+  return {
+    kind: "typedintl/namespaces",
+    resolve: (locales, defaultLocale) => namespaceSource(locales, defaultLocale, options),
+  };
+}

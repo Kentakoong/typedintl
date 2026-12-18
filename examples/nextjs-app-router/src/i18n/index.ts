@@ -1,4 +1,5 @@
 import { defineI18n, type LocaleOf } from "@typedintl/core";
+import { namespaces } from "@typedintl/core/namespace";
 import { createNextIntl } from "@typedintl/core/providers/next";
 import { icuSyntax } from "@typedintl/core/syntax/icu";
 import NextLink from "next/link";
@@ -8,7 +9,7 @@ import config from "../../typedintl.config";
 // namespace is its catalog module. A component imports the default locale's module
 // (`import checkout from "@/i18n/locales/en/checkout"`) and `withTypedintl` turns the import into
 // the namespace, which loads the words of the locale being rendered, German included, on demand.
-export const i18n = defineI18n({ config, syntax: icuSyntax });
+export const i18n = defineI18n({ config, syntax: icuSyntax, load: namespaces() });
 
 /**
  * The single place that creates the Next.js integration. The same module is imported by Server

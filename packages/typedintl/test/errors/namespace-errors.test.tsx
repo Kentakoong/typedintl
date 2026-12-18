@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import { defineI18n, defineMessages } from "../../src/core/index.js";
 import { bindErrors, createProblems } from "../../src/errors/index.js";
 import { formatError, formErrors } from "../../src/forms/index.js";
-import { createNamespaceSet } from "../../src/namespace/index.js";
+import { createNamespaceSet, namespaces } from "../../src/namespace/index.js";
 import { defineI18n as defineReactI18n } from "../../src/providers/react/index.js";
 import { icuSyntax } from "../../src/syntax/icu/index.js";
 import { apiErrors, enErrors, thErrors } from "../fixtures/error-contract.js";
@@ -24,6 +24,7 @@ describe("bindErrors(registry, { namespace: handle })", () => {
   it("reads the messages of the namespace once it loaded, in each locale", async () => {
     const { errors } = errorsApp();
     const i18n = defineI18n({
+      load: namespaces(),
       locales: ["en", "th"],
       syntax: icuSyntax,
       errors: bindErrors(apiErrors, { namespace: errors, timeZone: "UTC" }),
@@ -52,6 +53,7 @@ describe("bindErrors(registry, { namespace: handle })", () => {
     vi.spyOn(console, "warn").mockImplementation(() => undefined);
     const { calls, errors, id } = errorsApp();
     const i18n = defineReactI18n({
+      load: namespaces(),
       locales: ["en", "th"],
       syntax: icuSyntax,
       errors: bindErrors(apiErrors, { namespace: errors }),
@@ -89,7 +91,7 @@ describe("formErrors(handle)", () => {
       en: { name: { required: "Name is required", short: "At least {min} letters" } },
       th: { name: { required: "กรุณากรอกชื่อ", short: "อย่างน้อย {min} ตัว" } },
     });
-    const i18n = defineI18n({ locales: ["en", "th"] });
+    const i18n = defineI18n({ load: namespaces(), locales: ["en", "th"] });
     const error = formErrors(signup);
     const required = error("name.required");
     const short = error("name.short", { min: 3 });

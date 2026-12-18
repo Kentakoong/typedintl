@@ -1,3 +1,4 @@
+import { namespaces } from "@typedintl/core/namespace";
 import { defineI18n, type LocaleOf } from "@typedintl/core/providers/react";
 import { icuSyntax } from "@typedintl/core/syntax/icu";
 import config from "../../typedintl.config";
@@ -8,6 +9,6 @@ import config from "../../typedintl.config";
 // (`import checkout from "./i18n/locales/en/checkout"`) and `useTranslations(checkout)` is typed
 // from it; the `typedintl()` Vite plugin turns that import into a handle that loads the words of
 // the page's locale, in one chunk per locale for the modules a route uses.
-export const i18n = defineI18n({ config, syntax: icuSyntax });
+export const i18n = defineI18n({ config, syntax: icuSyntax, load: namespaces() });
 export const { IntlProvider, useTranslations, useLocale } = i18n;
 export type Locale = LocaleOf<typeof i18n>;

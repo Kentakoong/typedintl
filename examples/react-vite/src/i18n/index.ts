@@ -1,5 +1,6 @@
 import { apiErrors } from "@typedintl-examples/api-contract";
 import { bindErrors } from "@typedintl/core/errors";
+import { namespaces } from "@typedintl/core/namespace";
 import { createReactI18n, type LocaleOf } from "@typedintl/core/providers/react";
 // defineI18n from the ICU entry defaults to icuSyntax and leaves the simple syntax out of the bundle;
 // the Vite plugin swaps in the parser-free build and precompiles each catalog.
@@ -14,6 +15,8 @@ import errors from "./locales/en/errors";
 export const i18n = createReactI18n(
   defineI18n({
     config,
+    // Each namespace is the catalog module a component imports; its words load per locale.
+    load: namespaces(),
     // A missing or wrong error message in the `errors` namespace is a compile error here.
     errors: bindErrors(apiErrors, { namespace: errors }),
   }),

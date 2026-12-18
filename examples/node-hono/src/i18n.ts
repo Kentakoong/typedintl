@@ -1,6 +1,7 @@
 import { apiErrors } from "@typedintl-examples/api-contract";
 import { defineI18n } from "@typedintl/core";
 import { bindErrors, createProblems } from "@typedintl/core/errors";
+import { namespaces } from "@typedintl/core/namespace";
 import { icuSyntax } from "@typedintl/core/syntax/icu";
 import config from "../typedintl.config.ts";
 import errors from "./locales/en/errors.ts";
@@ -12,6 +13,7 @@ import errors from "./locales/en/errors.ts";
 export const i18n = defineI18n({
   config,
   syntax: icuSyntax,
+  load: namespaces(),
   errors: bindErrors(apiErrors, { namespace: errors }), // a missing or wrong message is a compile error
 });
 

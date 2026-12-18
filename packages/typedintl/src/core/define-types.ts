@@ -1,7 +1,6 @@
 import type { ErrorBinding, ErrorClient, ErrorClientIntl } from "../errors/client-types.js";
 import type { CheckErrorCatalog } from "../errors/messages.js";
 import type { ErrorRegistry } from "../errors/registry/types.js";
-import type { NamespaceRuntimeOptions } from "../namespace/runtime.js";
 import type { ParseICUParams } from "../syntax/icu/types.js";
 import type { ResolvedSource, SourceSetup } from "./glob.js";
 import type { LoadErrorHandler } from "./persist.js";
@@ -118,13 +117,28 @@ export type LazyCatalog = () => Promise<unknown>;
 
 /**
  * Where non-default locales come from:
- * - `glob(import.meta.glob(["./locales/*\/*.ts", "!./locales/en/**"]))`: one module per locale
+ * - `glob(import.meta.glob(["./locales/*\/*.ts", "!./locales/en/**
+ * `namespaces()` of `@typedintl/core/namespace`, as `defineI18n`'s `load`: the app's namespaces
+ * are its catalog modules, and each loads its words per locale through its import.
+ */
+export interface NamespacesSource {
+  readonly kind: "typedintl/namespaces";
+  /**
+   * The source for the app's locales.
+   *
+   * @internal
+   */
+  readonly resolve: (locales: readonly string[], defaultLocale: string) => ResolvedSource;
+}
+
+/**"]))`: one module per locale
  *   and namespace (the default locale comes from `messages`);
  * - a map of locale → catalog (eager) or `() => import(...)` (lazy);
  * - a `CatalogLoader` function `(locale, namespace?) => catalog`.
  */
 export type CatalogSource<TCatalog = CatalogObject> =
   | GlobSource
+  | NamespacesSource
   | CatalogLoader
   | { readonly [locale: string]: LocaleShape<TCatalog> | LazyCatalog };
 
@@ -134,7 +148,7 @@ export type CatalogSource<TCatalog = CatalogObject> =
  */
 export type LoadKeys<TLoad> = [TLoad] extends [GlobSource]
   ? string
-  : [TLoad] extends [CatalogLoader]
+  : [TLoad] extends [CatalogLoader | NamespacesSource]
     ? never
     : string extends keyof TLoad
       ? never
@@ -203,12 +217,11 @@ export interface DefineI18nOptions<
   readonly errors?: TErrors;
   /**
    * The default-locale catalog, for an app that does not split it: its type types every `t()`
-   * call. Leave it out (with `load`) for an app whose namespaces are its catalog modules: each
-   * `useTranslations(namespace)` is typed by the import it is given, and its words load per locale.
+   * call. Leave it out for an app whose namespaces are its catalog modules (`load: namespaces()`
+   * from `@typedintl/core/namespace`): each `useTranslations(namespace)` is typed by the import
+   * it is given, and its words load per locale.
    */
   readonly messages?: TCatalog;
-  /** Options of the namespace runtime (an app without `messages`). */
-  readonly namespaces?: NamespaceRuntimeOptions | undefined;
   /** Non-default locales (and lazy namespaces). See {@link CatalogSource}. */
   readonly load?: TLoad;
   /** Locale tried before `defaultLocale` when a message is missing. */

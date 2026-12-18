@@ -7,6 +7,7 @@ export type {
   AssertLocales,
   CatalogPatternEntry,
   CatalogSource,
+  NamespacesSource,
   DefaultLocaleOf,
   DefineI18nOptions,
   ErrorBindingLike,

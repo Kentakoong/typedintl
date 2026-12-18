@@ -2,6 +2,7 @@ import type { ArrayExpression, CallExpression, Node, ObjectPropertyKind } from "
 import { calleeName, keyName, staticString, walk } from "./ast.js";
 import { removeListItem } from "./edit.js";
 import { moduleByKeys, scopeWholeTranslator } from "./keys.js";
+import { isNamespacesCall } from "./mode.js";
 import type { NamespaceModule } from "./project.js";
 import type { SourceFile } from "./source-file.js";
 import { formErrorsCall } from "./type-args.js";
@@ -204,17 +205,47 @@ function bindErrorsCall(source: SourceFile, call: CallExpression): void {
   else source.edit.appendLeft(options.start + 1, ` namespace: ${binding},`);
 }
 
-/** `defineI18n({ messages, load, … })` → without `messages` and `load`. */
+const NAMESPACE_ENTRY = "@typedintl/core/namespace";
+const DECLARES_NAMESPACES_RE =
+  /\b(?:const|let|var|function|class)\s+namespaces\b|\bnamespaces\s*[,}]\s*=|\bas\s+namespaces\b/u;
+
+/** The name `namespaces` from `@typedintl/core/namespace` goes by in `source`: aliased on a clash. */
+function namespacesBinding(source: SourceFile): string {
+  if (!DECLARES_NAMESPACES_RE.test(source.code)) {
+    source.need(NAMESPACE_ENTRY, "namespaces", false);
+    return "namespaces";
+  }
+  source.need(NAMESPACE_ENTRY, "namespaces as namespaceModules", false);
+  return "namespaceModules";
+}
+
+/** `defineI18n({ messages, load, … })` → `defineI18n({ load: namespaces(), … })`. */
 function defineI18nCall(source: SourceFile, call: CallExpression): void {
   const options = call.arguments[0];
   if (options?.type !== "ObjectExpression") return;
   const { properties } = options;
+  const loads = properties.some(
+    (property) =>
+      property.type === "Property" &&
+      keyName(property.key) === "load" &&
+      isNamespacesCall(property.value),
+  );
+  if (loads) return;
   for (const [index, property] of properties.entries()) {
     if (property.type !== "Property" || property.computed) continue;
     const name = keyName(property.key);
     if (name === "messages" || name === "load")
       removeListItem(source.edit, source.code, properties, index);
   }
+  const load = `load: ${namespacesBinding(source)}()`;
+  // Written as the options are: one per line (at their indent) or on one line.
+  const indent = /^\r?\n([ \t]*)/u.exec(source.code.slice(options.start + 1))?.[1];
+  if (properties.length === 0) source.edit.overwrite(options.start, options.end, `{ ${load} }`);
+  else
+    source.edit.appendLeft(
+      options.start + 1,
+      indent === undefined ? ` ${load},` : `\n${indent}${load},`,
+    );
 }
 
 /** Calls whose name says what they take, rewritten in a source file. */

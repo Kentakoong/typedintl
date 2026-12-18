@@ -14,6 +14,7 @@ import {
   createNamespaceSet,
   namespacePreloadLinks,
   type NamespaceSet,
+  namespaces as namespaceModulesLoad,
 } from "../../src/namespace/index.js";
 import { defineI18n } from "../../src/providers/react/index.js";
 import {
@@ -32,7 +33,7 @@ function namespaceApp() {
     en: { title: "Home", hello: "Hello" },
     th: { title: "หน้าแรก" },
   });
-  const i18n = defineI18n({ locales: ["en", "th"] });
+  const i18n = defineI18n({ load: namespaceModulesLoad(), locales: ["en", "th"] });
   return { ...modules, common, home, i18n };
 }
 
@@ -154,7 +155,7 @@ describe("setupNamespaceHydration with TanStack Router's SSR handler", () => {
     // `hydrate` waits for the namespaces.
     vi.stubGlobal("window", {});
     server.calls.length = 0;
-    const client = defineI18n({ locales: ["en", "th"] });
+    const client = defineI18n({ load: namespaceModulesLoad(), locales: ["en", "th"] });
     const router = { isServer: false, options: {} };
     setupNamespaceHydration(router, { i18n: client, namespaces: createNamespaceSet(client) });
     const hydrate: unknown = Reflect.get(router.options, "hydrate");

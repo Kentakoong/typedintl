@@ -10,6 +10,7 @@ import {
   type NamespaceChunks,
   namespacePreloadLinks,
   preloadNamespaces,
+  namespaces,
 } from "../../src/namespace/index.js";
 import { ensure, flush, inBrowser, namespaceModules } from "../helpers/namespaces.js";
 
@@ -24,7 +25,7 @@ function browserApp() {
   const modules = namespaceModules();
   const chart = modules.namespace("chart", { en: { title: "Chart" }, th: { title: "แผนภูมิ" } });
   const table = modules.namespace("table", { en: { title: "Table" }, th: { title: "ตาราง" } });
-  const i18n = inBrowser(() => defineI18n({ locales: ["en", "th"] }));
+  const i18n = inBrowser(() => defineI18n({ load: namespaces(), locales: ["en", "th"] }));
   return { ...modules, chart, i18n, table };
 }
 
@@ -77,7 +78,7 @@ describe("preloadNamespaces", () => {
 function namespaceModulesOnServer() {
   const modules = namespaceModules();
   const chart = modules.namespace("chart", { en: { title: "Chart" }, th: { title: "แผนภูมิ" } });
-  return { ...modules, chart, i18n: defineI18n({ locales: ["en", "th"] }) };
+  return { ...modules, chart, i18n: defineI18n({ load: namespaces(), locales: ["en", "th"] }) };
 }
 
 /** `namespacePreloadLinks` given values outside its types, as a map or state read back may hold. */
@@ -129,7 +130,7 @@ describe("namespacePreloadLinks", () => {
       en: { title: "Home", hello: "Hi" },
       th: { title: "หน้าแรก" },
     });
-    const i18n = defineI18n({ locales: ["en", "th"] });
+    const i18n = defineI18n({ load: namespaces(), locales: ["en", "th"] });
     const set = createNamespaceSet(i18n);
     await set.preload("th", [home]);
     const chunks: NamespaceChunks = {

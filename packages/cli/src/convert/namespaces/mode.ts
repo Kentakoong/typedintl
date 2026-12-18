@@ -1,4 +1,5 @@
 import path from "node:path";
+import type { Node } from "oxc-parser";
 import { createDiskSourceProvider } from "../../project/source-provider.js";
 import { calleeName, keyName, parse, walk } from "./ast.js";
 import { inOrder, type Plan } from "./plan.js";
@@ -11,6 +12,10 @@ type SetupKind = "split" | "whole" | "ready";
 
 const DEFINE_I18N_RE = /\bdefineI18n\s*\(/u;
 const SPLIT_RE = /virtual:typedintl\/catalogs|@typedintl\/core\/split/u;
+
+/** Whether `node` is `namespaces(…)`, the 0.4 `load` of an app whose namespaces are modules. */
+export const isNamespacesCall = (node: Node): boolean =>
+  node.type === "CallExpression" && calleeName(node.callee) === "namespaces";
 
 /**
  * A project's source files: its `include`, without the files in `skip` (catalogs).
@@ -38,6 +43,8 @@ function setupKinds(file: string, code: string): SetupKind[] {
     for (const property of options.properties) {
       if (property.type !== "Property") continue;
       const name = keyName(property.key);
+      // `load: namespaces()` is 0.4's namespace runtime: converted already.
+      if (name === "load" && isNamespacesCall(property.value)) continue;
       if (name === "messages" || name === "load") values.push(property.value.type);
     }
     // `lazyMessages<…>()`, `glob(…)`, `splitNamespaces(…)`: split. An object of loaders: whole.

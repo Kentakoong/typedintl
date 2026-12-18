@@ -171,9 +171,11 @@ describe("migrate --to namespaces on a monorepo", () => {
     );
   });
 
-  it("drops messages and load, binds the errors namespace, and moves split imports", async () => {
+  it("loads namespaces from their modules, binds the errors namespace, and moves split imports", async () => {
     const setup = await read(root, "apps/web/src/i18n.ts");
-    expect(setup).not.toMatch(/messages|load:|splitNamespaces|lazyMessages|virtual:/u);
+    expect(setup).not.toMatch(/messages|splitNamespaces|lazyMessages|virtual:/u);
+    expect(setup).toContain("load: namespaces(),");
+    expect(setup).toContain('import { namespaces } from "@typedintl/core/namespace";');
     expect(setup).toContain('import errors from "./locales/errors/en";');
     expect(setup).toContain("bindErrors(registry, { namespace: errors })");
     const router = await read(root, "apps/web/src/router.ts");

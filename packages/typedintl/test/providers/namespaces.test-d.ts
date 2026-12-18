@@ -3,6 +3,7 @@ import { defineConfig } from "../../src/config/index.js";
 import { defineI18n, defineMessages } from "../../src/core/index.js";
 import { bindErrors } from "../../src/errors/index.js";
 import { formErrors } from "../../src/forms/index.js";
+import { namespaces } from "../../src/namespace/index.js";
 import { defineI18n as defineReactI18n, useTranslations } from "../../src/providers/react/index.js";
 import { icuSyntax } from "../../src/syntax/icu/index.js";
 import { apiErrors, enErrors } from "../fixtures/error-contract.js";
@@ -49,7 +50,7 @@ describe("useTranslations over a namespace", () => {
     expectTypeOf(fromConfig.useTranslations(checkout)).toBeCallableWith("title");
     // @ts-expect-error -- a namespace, not a name
     i18n.useTranslations("checkout");
-    const core = defineI18n({ locales: ["en", "de"] });
+    const core = defineI18n({ load: namespaces(), locales: ["en", "de"] });
     // @ts-expect-error -- namespaces are imports, not names
     core.intl.t.scope("checkout");
   });
@@ -74,6 +75,7 @@ describe("forms and errors over a namespace", () => {
   it("bindErrors with a namespace checks its words against the registry", () => {
     const errors = defineMessages(enErrors);
     const bound = defineI18n({
+      load: namespaces(),
       locales: ["en"],
       syntax: icuSyntax,
       errors: bindErrors(apiErrors, { namespace: errors }),
@@ -82,6 +84,7 @@ describe("forms and errors over a namespace", () => {
     const partial = defineMessages({ auth: { email_taken: { message: "Taken" } } });
     // @ts-expect-error -- the namespace lacks messages of the registry's codes
     defineI18n({
+      load: namespaces(),
       locales: ["en"],
       syntax: icuSyntax,
       errors: bindErrors(apiErrors, { namespace: partial }),

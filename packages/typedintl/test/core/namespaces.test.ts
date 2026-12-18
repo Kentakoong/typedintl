@@ -6,7 +6,7 @@ import {
   type MissingTranslationEvent,
 } from "../../src/core/index.js";
 import type { NamespaceRuntimeOptions } from "../../src/namespace/index.js";
-import { createNamespaceSet, hydrateNamespaces } from "../../src/namespace/index.js";
+import { createNamespaceSet, hydrateNamespaces, namespaces } from "../../src/namespace/index.js";
 import { ensure, flush, inBrowser, namespaceModules, retain } from "../helpers/namespaces.js";
 
 interface AppOptions {
@@ -29,7 +29,7 @@ function app(options: AppOptions = {}) {
   const i18n = defineI18n({
     locales: ["en", "th"],
     onMissing: options.onMissing,
-    namespaces: options.namespaces,
+    load: namespaces(options.namespaces),
   });
   return { ...modules, auth, common, home, i18n };
 }
@@ -223,7 +223,7 @@ describe("namespace runtime: loading", () => {
   it("a namespace defined again (a hot update) reloads where it had loaded", async () => {
     const modules = namespaceModules();
     const first = modules.namespace("hot", { en: { title: "Old" } });
-    const i18n = defineI18n({ locales: ["en"] });
+    const i18n = defineI18n({ load: namespaces(), locales: ["en"] });
     expect((await i18n.intl.loadNamespace(first))("title")).toBe("Old");
     const second = modules.namespace("hot", { en: { title: "New" } });
     await flush();
@@ -235,7 +235,7 @@ describe("namespace runtime: loading", () => {
 describe("defineMessages without the plugin", () => {
   it("carries the default locale's words: t.scope reads them with no load", () => {
     const home = defineMessages({ title: "Home", hello: "Hi {name}" });
-    const i18n = defineI18n({ locales: ["en", "de"] });
+    const i18n = defineI18n({ load: namespaces(), locales: ["en", "de"] });
     const t = i18n.intl.t.scope(home);
     expect(t("title")).toBe("Home");
     expect(t("hello", { name: "Ada" })).toBe("Hi Ada");
@@ -243,7 +243,7 @@ describe("defineMessages without the plugin", () => {
 
   it("loadNamespace resolves at once, and other locales fall back to the default's words", async () => {
     const home = defineMessages({ title: "Home", nested: { deep: "Deep" } });
-    const i18n = defineI18n({ locales: ["en", "de"] });
+    const i18n = defineI18n({ load: namespaces(), locales: ["en", "de"] });
     expect((await i18n.intl.loadNamespace(home))("title")).toBe("Home");
     const de = await i18n.intl.loadNamespace(home, "de");
     expect(de("title")).toBe("Home");
@@ -257,11 +257,11 @@ describe("defineMessages without the plugin", () => {
     const seen: string[] = [];
     const i18n = defineI18n({
       locales: ["en", "de"],
-      namespaces: {
+      load: namespaces({
         onRenderLoad: (locale, namespace) => {
           seen.push(`${locale}:${namespace}`);
         },
-      },
+      }),
     });
     const id = namespaceIdOf(i18n.intl, home);
     expect(ensure(i18n.forLocale("en"), id)).toBeUndefined();
@@ -286,7 +286,7 @@ describe("defineMessages without the plugin", () => {
   it("a value that is not a namespace is refused", () => {
     // @ts-expect-error -- words are not a namespace
     expect(() => defineMessages("Home")).toThrow("defineMessages() takes an object");
-    const i18n = defineI18n({ locales: ["en"] });
+    const i18n = defineI18n({ load: namespaces(), locales: ["en"] });
     const scope: unknown = Reflect.get(i18n.intl.t, "scope");
     const call = (): unknown =>
       typeof scope === "function" ? Reflect.apply(scope, i18n.intl.t, [{ title: "Home" }]) : 0;
@@ -317,7 +317,7 @@ describe("namespace sets: server render state for hydration", () => {
 
     // The browser build defines the same ids (the plugin names them alike in both builds).
     server.calls.length = 0;
-    const client = inBrowser(() => defineI18n({ locales: ["en", "th"] }));
+    const client = inBrowser(() => defineI18n({ load: namespaces(), locales: ["en", "th"] }));
     await hydrateNamespaces(client, state);
     expect(server.calls.toSorted()).toEqual(["common/th", "home/en", "home/th"]);
     const hydrated = client.forLocale("th");
@@ -412,7 +412,7 @@ describe("namespace sets: server render state for hydration", () => {
 
   it("hydrateNamespaces does not wait for ids whose modules are not defined yet", async () => {
     const modules = namespaceModules();
-    const i18n = defineI18n({ locales: ["en", "th"] });
+    const i18n = defineI18n({ load: namespaces(), locales: ["en", "th"] });
     const settled = vi.fn<() => void>();
     const hydrating = hydrateNamespaces(i18n, { th: [modules.id("later")] }).then(settled);
     await flush();
@@ -537,7 +537,9 @@ describe("namespaces in the browser: fallbacks load on demand", () => {
       fr: { ok: "D'accord", cancel: "Annuler" },
       "fr-CA": { ok: "Correct" },
     });
-    const i18n = inBrowser(() => defineI18n({ locales: ["en", "fr", "fr-CA"] }));
+    const i18n = inBrowser(() =>
+      defineI18n({ load: namespaces(), locales: ["en", "fr", "fr-CA"] }),
+    );
     const view = await i18n.preload("fr-CA", { namespaces: [common] });
     expect(modules.calls.toSorted()).toEqual(["common/fr", "common/fr-CA"]);
     expect(view.t.scope(common)("cancel")).toBe("Annuler");
@@ -554,7 +556,7 @@ describe("namespaces in the browser: fallbacks load on demand", () => {
       en: { open: "Open", close: "Close" },
       th: { open: "เปิด", close: "ปิด" },
     });
-    const server = defineI18n({ locales: ["en", "th"] });
+    const server = defineI18n({ load: namespaces(), locales: ["en", "th"] });
     const request = createNamespaceSet(server);
     await request.preload("th", [cart, menu]);
     expect(request.dehydrate()).toEqual({
@@ -562,7 +564,7 @@ describe("namespaces in the browser: fallbacks load on demand", () => {
       en: [modules.id("cart")],
     });
     modules.calls.length = 0;
-    const browser = inBrowser(() => defineI18n({ locales: ["en", "th"] }));
+    const browser = inBrowser(() => defineI18n({ load: namespaces(), locales: ["en", "th"] }));
     await hydrateNamespaces(browser, request.dehydrate());
     expect(modules.calls.toSorted()).toEqual(["cart/en", "cart/th", "menu/th"]);
     expect(browser.forLocale("th").t.scope(cart)("items_one", { count: 1 })).toBe("1 item");
@@ -625,7 +627,7 @@ describe("namespace sets: isLoaded", () => {
   it("a namespace not translated into a locale is loaded once its fallback's module is", async () => {
     const modules = namespaceModules();
     const only = modules.namespace("only", { en: { title: "Only" } });
-    const i18n = defineI18n({ locales: ["en", "th"] });
+    const i18n = defineI18n({ load: namespaces(), locales: ["en", "th"] });
     const set = createNamespaceSet(i18n);
     // `th` has no module of it: a `th` page renders `en`'s words, so it waits for them.
     expect(set.isLoaded("th", [only])).toBe(false);
@@ -642,7 +644,7 @@ describe("namespace sets: isLoaded", () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
     const modules = namespaceModules();
     const only = modules.namespace("only", { en: { title: "Only" } });
-    const i18n = inBrowser(() => defineI18n({ locales: ["en", "th"] }));
+    const i18n = inBrowser(() => defineI18n({ load: namespaces(), locales: ["en", "th"] }));
     const th = i18n.forLocale("th");
     const pending = ensure(th, modules.id("only"));
     expect(pending).toBeInstanceOf(Promise);
@@ -656,7 +658,9 @@ describe("namespace sets: isLoaded", () => {
   it("a locale switch loads the fallback of a mounted namespace the new locale lacks", async () => {
     const modules = namespaceModules();
     const only = modules.namespace("only", { en: { title: "Only" }, de: { title: "Nur" } });
-    const i18n = inBrowser(() => defineI18n({ locales: ["en", "de", "th"], fallbackLocale: "de" }));
+    const i18n = inBrowser(() =>
+      defineI18n({ load: namespaces(), locales: ["en", "de", "th"], fallbackLocale: "de" }),
+    );
     await i18n.preload("en", { namespaces: [only] });
     const release = retain(i18n.intl, modules.id("only"));
     // `th` has no module of it: it renders `de`'s (its fallback), loaded before the switch.
@@ -716,7 +720,7 @@ describe("namespace runtime: budgets", () => {
     const modules = namespaceModules();
     const names = Array.from({ length: 4100 }, (_, index) => `n${index}`);
     for (const name of names) modules.namespace(name, { en: { title: name } });
-    const i18n = defineI18n({ locales: ["en"] });
+    const i18n = defineI18n({ load: namespaces(), locales: ["en"] });
     await hydrateNamespaces(i18n, { en: names.map((name) => modules.id(name)) });
     expect(modules.calls).toHaveLength(4096);
     expect(modules.calls).not.toContain("n4096/en");

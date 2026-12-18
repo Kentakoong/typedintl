@@ -6,7 +6,7 @@ import {
   type MissingBehavior,
   type MissingTranslationEvent,
 } from "../../src/core/index.js";
-import { createNamespaceSet, hydrateNamespaces } from "../../src/namespace/index.js";
+import { createNamespaceSet, hydrateNamespaces, namespaces } from "../../src/namespace/index.js";
 import { ensure, flush, namespaceModules } from "../helpers/namespaces.js";
 
 interface AppOptions {
@@ -27,6 +27,7 @@ function app(options: AppOptions = {}) {
     return Promise.reject(new Error("chunk failed"));
   });
   const i18n = defineI18n({
+    load: namespaces(),
     locales: ["en", "th"],
     onMissing: options.onMissing,
     missing: options.missing,
@@ -38,9 +39,9 @@ function app(options: AppOptions = {}) {
 const preloadNames = async (
   i18n: { readonly preload: (...args: never[]) => Promise<unknown> },
   locale: string,
-  namespaces: readonly string[],
+  names: readonly string[],
 ): Promise<void> => {
-  await Reflect.apply(i18n.preload, i18n, [locale, { namespaces }]);
+  await Reflect.apply(i18n.preload, i18n, [locale, { namespaces: names }]);
 };
 
 const importsOf = (calls: readonly string[], path: string): number =>
@@ -220,7 +221,7 @@ describe("namespace runtime: locale switch", () => {
           }, delays[locale]);
         }),
     );
-    const i18n = defineI18n({ locales: ["en", "th", "de"] });
+    const i18n = defineI18n({ load: namespaces(), locales: ["en", "th", "de"] });
     const preloading = i18n.preload("en", { namespaces: [common] });
     await vi.runAllTimersAsync();
     await preloading;

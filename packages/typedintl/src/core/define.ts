@@ -1,7 +1,7 @@
-import { isFn } from "@typedintl/shared";
-import { type NamespaceRuntimeOptions, namespaceSource } from "../namespace/runtime.js";
+import { isFn, isObj } from "@typedintl/shared";
 import type {
   CatalogSource,
+  NamespacesSource,
   DefineI18nOptions,
   ErrorBindingLike,
   ErrorsNamespaceRequirement,
@@ -189,18 +189,20 @@ interface SetupOptions {
   readonly defaultLocale?: string | undefined;
   readonly messages?: CatalogObject | undefined;
   readonly load?: unknown;
-  readonly namespaces?: NamespaceRuntimeOptions | undefined;
 }
+
+const isNamespacesSource = (load: unknown): load is NamespacesSource =>
+  isObj(load) && load["kind"] === "typedintl/namespaces" && isFn(load["resolve"]);
 
 /** Resolve locales, default and catalogs from `config`, inline options and the `load` source. */
 function resolveSetup(options: SetupOptions): Setup {
   const { config } = options;
   const declared = config?.locales ?? options.locales;
   const defaultLocale = config?.defaultLocale ?? options.defaultLocale ?? declared?.[0] ?? "en";
-  if (options.messages === undefined && options.load === undefined) {
+  if (isNamespacesSource(options.load)) {
     // Namespaces are catalog modules: each loads its words per locale through its import.
     const locales = declared ?? [defaultLocale];
-    const source = namespaceSource(locales, defaultLocale, options.namespaces);
+    const source = options.load.resolve(locales, defaultLocale);
     return {
       locales,
       defaultLocale,

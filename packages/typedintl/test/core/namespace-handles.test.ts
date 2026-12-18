@@ -1,11 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { defineI18n, defineMessages } from "../../src/core/index.js";
-import { defineNamespace } from "../../src/namespace/index.js";
+import { defineNamespace, namespaces } from "../../src/namespace/index.js";
 
 describe("namespace handles", () => {
   it("a defineMessages handle (no plugin) formats its words in every locale", async () => {
     const greet = defineMessages({ hello: "Hello {name}" });
-    const i18n = defineI18n({ locales: ["en", "de"] });
+    const i18n = defineI18n({ load: namespaces(), locales: ["en", "de"] });
     const tDe = await i18n.intl.loadNamespace(greet, "de");
     expect(tDe("hello", { name: "Ada" })).toBe("Hello Ada");
   });
@@ -20,7 +20,7 @@ describe("namespace handles", () => {
       },
     };
     const first = defineNamespace("test:revision", loaders, "r1");
-    const i18n = defineI18n({ locales: ["en", "de"] });
+    const i18n = defineI18n({ load: namespaces(), locales: ["en", "de"] });
     const t = await i18n.intl.loadNamespace(first, "de");
     expect(t("hi")).toBe("Hallo");
     // Next.js evaluates the definition once per graph: the same files, the same revision.

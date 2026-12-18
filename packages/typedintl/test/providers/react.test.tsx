@@ -12,6 +12,7 @@ import {
   createNamespaceSet,
   hydrateNamespaces,
   type NamespaceRuntimeOptions,
+  namespaces,
 } from "../../src/namespace/index.js";
 import {
   createReactIntl,
@@ -928,7 +929,7 @@ function namespaceApp(fail?: string, options?: NamespaceRuntimeOptions) {
       path.includes(fail) ? Promise.reject(new Error(`offline: ${path}`)) : undefined,
     );
   }
-  const i18n = defineI18n({ locales: ["en", "th"], namespaces: options });
+  const i18n = defineI18n({ locales: ["en", "th"], load: namespaces(options) });
   const pages: Readonly<Record<"home" | "about", Namespace<{ readonly title: string }>>> = {
     home,
     about,
@@ -1029,7 +1030,7 @@ describe("namespaces in React", () => {
 
     // The browser build: the same namespaces (ids), another instance.
     server.calls.length = 0;
-    const client = defineI18n({ locales: ["en", "th"] });
+    const client = defineI18n({ load: namespaces(), locales: ["en", "th"] });
     function ClientTitle(): React.ReactNode {
       return createElement("p", null, client.useTranslations(server.home)("title"));
     }
@@ -1261,7 +1262,7 @@ describe("namespaces in React", () => {
 
   it("a namespace from defineMessages (no plugin) renders its words without suspending", () => {
     const words: Namespace<{ readonly title: "Words" }> = defineMessages({ title: "Words" });
-    const i18n = defineI18n({ locales: ["en", "th"] });
+    const i18n = defineI18n({ load: namespaces(), locales: ["en", "th"] });
     function Words(): React.ReactNode {
       return createElement("p", null, i18n.useTranslations(words)("title"));
     }
