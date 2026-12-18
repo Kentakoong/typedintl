@@ -54,7 +54,7 @@ function onlyFileWith(run: AppBuild, text: string): string {
 }
 
 /** The group hash of a words chunk's file name. */
-const groupOf = (file: string): string => /typedintl-\w+-([\da-f]{8})-/u.exec(file)?.[1] ?? "";
+const groupOf = (file: string): string => /typedintl-\w+-([\da-f]{6})-/u.exec(file)?.[1] ?? "";
 
 /** The built renderer an app put on `globalThis[name]`. */
 async function renderer(run: AppBuild, entry: string, name: string): Promise<Render> {

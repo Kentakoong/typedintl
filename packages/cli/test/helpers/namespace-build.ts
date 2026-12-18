@@ -259,7 +259,7 @@ export const filesWith = (run: AppBuild, text: string): string[] =>
 
 /** Words chunks of one locale (`assets/typedintl-de-<group>-<hash>.js`). */
 export const wordsChunkRe = (locale: string): RegExp =>
-  new RegExp(String.raw`^assets/typedintl-${locale}-[\da-f]{8}-[\w-]+\.js$`, "u");
+  new RegExp(String.raw`^assets/typedintl-${locale}-[\da-f]{6}-[\w-]+\.js$`, "u");
 
 /** The specifiers a built file imports statically (`import ... from "x"`, `import "x"`). */
 export function staticImportsOf(code: string): string[] {
@@ -268,7 +268,7 @@ export function staticImportsOf(code: string): string[] {
 }
 
 /** Any words chunk, of any locale. */
-const ANY_WORDS_RE = /(?:^|\/)typedintl-[a-zA-Z]+(?:-[a-zA-Z\d]+)*-[\da-f]{8}-[\w-]+\.js$/u;
+const ANY_WORDS_RE = /(?:^|\/)typedintl-[a-zA-Z]+(?:-[a-zA-Z\d]+)*-[\da-f]{6}-[\w-]+\.js$/u;
 
 /**
  * What breaks "the words chunks hold words only, and the entry loads none of them up front": a

@@ -496,7 +496,9 @@ function entryPointsOf(
  * The chunk group of a catalog module: one chunk per locale for the namespaces used by the same
  * set of entry points (`typedintl-<locale>-<hash>`), so a page's words arrive in one request per
  * locale without configuration. `null` for any other module. For one module graph (one output):
- * the entry points of each namespace definition are read once, for all of its locales.
+ * the entry points of each namespace definition are read once, for all of its locales. The hash
+ * is short (6 hex digits): every loader in the entry names its chunk, so each digit costs the entry
+ * bytes, and two sets of entry points that share one only share a chunk.
  */
 export function createWordsGrouping(
   index: Pick<NamespaceIndex, "catalogOf">,
@@ -521,7 +523,7 @@ export function createWordsGrouping(
     const hash = createHash("sha256")
       .update([...points].toSorted().join("\n"))
       .digest("hex")
-      .slice(0, 8);
+      .slice(0, 6);
     return `typedintl-${module.locale}-${hash}`;
   };
 }

@@ -61,9 +61,9 @@ describe("createWordsGrouping", () => {
     const info = (id: string): Info | null => modules.get(id) ?? null;
     const home = LOCALES.map((locale) => group(catalogFile(locale, "home"), info));
     const cart = LOCALES.map((locale) => group(catalogFile(locale, "cart"), info));
-    expect(home[1]).toMatch(/^typedintl-de-[\da-f]{8}$/u);
-    expect(new Set(home.map((name) => name?.slice(-8))).size).toBe(1);
-    expect(home[0]?.slice(-8)).not.toBe(cart[0]?.slice(-8));
+    expect(home[1]).toMatch(/^typedintl-de-[\da-f]{6}$/u);
+    expect(new Set(home.map((name) => name?.slice(-6))).size).toBe(1);
+    expect(home[0]?.slice(-6)).not.toBe(cart[0]?.slice(-6));
     expect(group("/app/pages/home.ts", info)).toBeNull();
   });
 

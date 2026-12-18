@@ -15,12 +15,12 @@ import { fixtures, loadVite, type ViteName } from "../helpers/namespace-build.js
 //   that map: 10247).
 //
 // The plugin must not add root files (each namespace's handle, or a runtime chunk the words split
-// off, was one) nor make the loader tables cost more than 0.3.1's map. The rest of the entry, the
-// runtime and the app, is within ~20 bytes of 0.3.1's 10247. What the entry has more than 0.3.1 is
-// Vite's table of preload dependencies (`__vite__mapDeps`, ~760 bytes): a words chunk that groups
-// several namespaces hands each over as a namespace object, built by a helper of Rolldown's runtime
-// in a chunk of its own, which every import of such a chunk preloads. `ENTRY_CEILING` keeps the
-// whole from creeping.
+// off, was one), nor make the loader tables cost more than 0.3.1's map, nor give a words import
+// anything to preload but its own chunk: on Vite 8, a words chunk that groups several namespaces
+// hands each over as a namespace object, built by a helper of Rolldown's runtime that lives in a
+// chunk of its own unless the build copies it into the words chunk, and every import of that chunk
+// then preloads the runtime too, from a table of the URLs in the entry (`__vite__mapDeps`, ~760
+// bytes). `ENTRY_CEILING` keeps the whole at or under 0.3.1's.
 
 const LOCALES = ["en", "de", "fr", "es", "it", "pt", "nl", "sv", "pl", "cs", "ja", "th"];
 const NAMESPACES = 20;
@@ -29,8 +29,8 @@ const TIMEOUT = 300_000;
 
 /** 0.3.1's numbers (see above). */
 const V031 = { rootFiles: 1, entryGzip: 13_437, tablesGzip: 3190 };
-/** The entry's gzip size now (14330 when measured), with ~1.5% room for small runtime changes. */
-const ENTRY_CEILING = 14_550;
+/** The entry's gzip size now (13400 when measured), with ~0.3% room: at most 0.3.1's. */
+const ENTRY_CEILING = V031.entryGzip;
 
 const created: string[] = [];
 afterAll(() => {
@@ -102,8 +102,22 @@ interface Manifest {
 const isManifest = (value: unknown): value is Manifest =>
   typeof value === "object" && value !== null && "index.html" in value;
 
+interface Measured {
+  readonly rootFiles: string[];
+  readonly entry: string;
+}
+
+const builds = new Map<ViteName, Promise<Measured>>();
+
+/** The app built once per Vite major (see `build`). */
+function measure(vite: ViteName): Promise<Measured> {
+  let found = builds.get(vite);
+  if (found === undefined) builds.set(vite, (found = build(vite)));
+  return found;
+}
+
 /** A production client build of the app: its entry, and the files the entry imports statically. */
-async function measure(vite: ViteName): Promise<{ rootFiles: string[]; entry: string }> {
+async function build(vite: ViteName): Promise<Measured> {
   const root = writeApp();
   const outDir = path.join(root, ".out-size");
   await (
@@ -149,6 +163,15 @@ describe("the namespace runtime's cost to a page (20 namespaces, 12 locales)", (
     async (vite) => {
       const { rootFiles } = await measure(vite);
       expect(rootFiles).toHaveLength(V031.rootFiles);
+    },
+    TIMEOUT,
+  );
+
+  it.each(["vite", "vite6", "vite7"] as const)(
+    "%s: a words import preloads nothing but its own chunk",
+    async (vite) => {
+      const { entry } = await measure(vite);
+      expect(entry).not.toContain("__vite__mapDeps");
     },
     TIMEOUT,
   );
