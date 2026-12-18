@@ -7,6 +7,7 @@ import {
   NamespaceIndex,
   USE_QUERY,
   defineCode,
+  fileKey,
   startCode,
 } from "../plugins/namespace-index.js";
 import { loadBuildSetup } from "../precompile/setup.js";
@@ -83,9 +84,10 @@ export async function createNamespaceHooks(root: string): Promise<NamespaceHooks
       const resolved = nextResolve(specifier, context);
       const file = plainFile(resolved.url);
       const importer = plainFile(context.parentURL);
-      if (file === undefined || importer === undefined || !namespaces.has(file)) return resolved;
+      if (file === undefined || importer === undefined || !namespaces.has(fileKey(file)))
+        return resolved;
       // A catalog (a type import of the default locale) or a dependency imports the file as is.
-      if (indexed.byFile.has(importer) || NODE_MODULES_RE.test(importer)) return resolved;
+      if (indexed.byFile.has(fileKey(importer)) || NODE_MODULES_RE.test(importer)) return resolved;
       return { url: `${resolved.url}${USE_QUERY}`, format: "module", shortCircuit: true };
     },
 
@@ -93,7 +95,7 @@ export async function createNamespaceHooks(root: string): Promise<NamespaceHooks
       if (!NAMESPACE_QUERY_RE.test(url)) return nextLoad(url, context);
       const parsed = new URL(url);
       const file = fileURLToPath(parsed);
-      const files = namespaces.get(file);
+      const files = namespaces.get(fileKey(file));
       if (files === undefined) return nextLoad(url, context);
       const source =
         parsed.search === USE_QUERY

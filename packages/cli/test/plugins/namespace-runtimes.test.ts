@@ -3,6 +3,7 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { afterAll, describe, expect, it } from "vitest";
 
 // Real runs of the built CLI (`pnpm build` first, as CI does): webpack through `withTypedintl`'s
@@ -113,7 +114,8 @@ describe.skipIf(!built)("node --import @typedintl/cli/register", () => {
   const app = path.join(fixture, "src/app.mjs");
 
   it("resolves an import of a namespace module to a handle that loads each locale", () => {
-    const register = path.join(dist, "register.js");
+    // `--import` takes a URL: a Windows path would read as one with the scheme `d:`.
+    const register = pathToFileURL(path.join(dist, "register.js")).href;
     expect(JSON.parse(node(["--import", register, app], fixture))).toEqual(expected);
   }, 40_000);
 

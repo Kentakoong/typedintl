@@ -30,7 +30,12 @@ export class Plan {
   }
 
   set(file: string, content: string | null): void {
-    this.after.set(file, content);
+    // Edits insert `\n` lines: a file checked out with `\r\n` (Windows) keeps one line ending.
+    const crlf = this.before.get(file)?.includes("\r\n") === true;
+    this.after.set(
+      file,
+      crlf && content !== null ? content.replaceAll(/\r?\n/gu, "\r\n") : content,
+    );
   }
 
   /** The content a file ends with (`undefined`: deleted, or never read). */

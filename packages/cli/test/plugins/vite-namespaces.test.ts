@@ -1,7 +1,7 @@
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { createServer, type ViteDevServer } from "vite";
+import { createServer, normalizePath, type ViteDevServer } from "vite";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { CHUNKS_FILE, isNamespaceChunks } from "../../src/plugins/namespace-chunks.js";
 import { namespaceId } from "../../src/plugins/namespace-index.js";
@@ -267,7 +267,7 @@ describe("typedintl() namespaces (dev server)", () => {
   let root: string;
   let server: ViteDevServer;
   const defineId = (namespace: string): string =>
-    `\0typedintl-def:${path.join(root, `src/locales/en/${namespace}.ts`)}`;
+    `\0typedintl-def:${normalizePath(path.join(root, `src/locales/en/${namespace}.ts`))}`;
 
   beforeAll(async () => {
     root = fixtureCopy("vite-ns-app");
@@ -287,7 +287,7 @@ describe("typedintl() namespaces (dev server)", () => {
 
   it("serves the namespace definition as a module that accepts its own updates", async () => {
     const route = await server.transformRequest("/src/routes/checkout.ts");
-    const use = path.join(root, "src/locales/en/checkout.ts");
+    const use = normalizePath(path.join(root, "src/locales/en/checkout.ts"));
     expect(route?.code).toContain(`/@id/__x00__typedintl-ns:${use}`);
     const handle = await server.transformRequest(`\0typedintl-ns:${use}`);
     expect(handle?.code).toContain(`/@id/__x00__${defineId("checkout").slice(1)}`);

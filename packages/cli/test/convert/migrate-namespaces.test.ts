@@ -253,6 +253,9 @@ async function app(files: Record<string, string>): Promise<string> {
 }
 
 /** A `defineI18n` setup loading with `splitNamespaces(catalogs<options>)`. */
+/** Text with Windows line endings. */
+const crlf = (text: string): string => text.replaceAll("\n", "\r\n");
+
 const setup = (options: string): Record<string, string> => ({
   "src/i18n.ts": [
     'import { defineI18n } from "@typedintl/core";',
@@ -323,6 +326,16 @@ describe("migrate --to namespaces reports instead of guessing", () => {
     expect(await read(root, "src/i18n.ts")).toContain(
       '{ load: namespaces({ preloadFallbacks: true, onRenderLoad: report, localeSwitch: "loaded" })',
     );
+  });
+
+  it("keeps a file's \\r\\n line endings (a Windows checkout)", async () => {
+    const root = await app(
+      Object.fromEntries(Object.entries(setup("")).map(([file, text]) => [file, crlf(text)])),
+    );
+    await migrate(root);
+    const written = await read(root, "src/i18n.ts");
+    expect(written).toContain("load: namespaces()");
+    expect(written.replaceAll("\r\n", "")).not.toContain("\n");
   });
 
   it("reports an option it cannot carry, and options that are not an object literal", async () => {

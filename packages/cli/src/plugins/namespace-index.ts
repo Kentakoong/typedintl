@@ -139,15 +139,16 @@ export class NamespaceIndex {
         const defaultLocale = defaultLocaleOf(project);
         for (const module of modules) {
           // A file two projects list belongs to the first (the app).
-          if (byFile.has(module.file)) continue;
+          const file = fileKey(module.file);
+          if (byFile.has(file)) continue;
           const id = namespaceId(project, module.namespace);
-          byFile.set(module.file, { module, id, defaultLocale });
+          byFile.set(file, { module: { ...module, file }, id, defaultLocale });
           let entry = byId.get(id);
           if (entry === undefined) {
             entry = { id, locales: new Map() };
             byId.set(id, entry);
           }
-          entry.locales.set(module.locale, module.file);
+          entry.locales.set(module.locale, file);
         }
       }
       const indexed = { byFile, byId, problems };
@@ -159,7 +160,7 @@ export class NamespaceIndex {
 
   /** The catalog module at `file`, if it is one. */
   async moduleAt(file: string): Promise<IndexedModule | undefined> {
-    return (await this.load()).byFile.get(file);
+    return (await this.load()).byFile.get(fileKey(file));
   }
 
   /** Files read for {@link isNamespace}, until they change. */
@@ -167,17 +168,18 @@ export class NamespaceIndex {
 
   /** Whether `file` (a default-locale catalog module) default-exports `defineMessages(...)`. */
   isNamespace(file: string): Promise<boolean> {
-    let found = this.namespaceFiles.get(file);
+    const key = fileKey(file);
+    let found = this.namespaceFiles.get(key);
     if (found === undefined) {
       found = isNamespaceModule(file);
-      this.namespaceFiles.set(file, found);
+      this.namespaceFiles.set(key, found);
     }
     return found;
   }
 
   /** Forgets what was read of `file` (it changed). */
   changed(file: string): void {
-    this.namespaceFiles.delete(file);
+    this.namespaceFiles.delete(fileKey(file));
   }
 
   /**
@@ -192,11 +194,11 @@ export class NamespaceIndex {
   async namespaceOf(file: string, importer: string): Promise<NamespaceFiles | undefined> {
     if (NODE_MODULES_RE.test(importer)) return undefined;
     const indexed = await this.load();
-    const found = indexed.byFile.get(file);
+    const found = indexed.byFile.get(fileKey(file));
     // Another locale's file, or a catalog of a whole-catalog app: imported as itself.
     if (found === undefined || found.module.locale !== found.defaultLocale) return undefined;
     if (!(await this.isNamespace(file))) return undefined;
-    if (indexed.byFile.has(importer)) return undefined;
+    if (indexed.byFile.has(fileKey(importer))) return undefined;
     const files = indexed.byId.get(found.id);
     if (files !== undefined) this.resolved.add(found.id);
     return files;
@@ -229,7 +231,7 @@ export class NamespaceIndex {
 
   /** The namespace module of a module id, once an import resolved to it (for the chunk map). */
   catalogOf = (moduleId: string): { readonly locale: string; readonly id: string } | undefined => {
-    const found = this.indexed?.byFile.get(cleanModuleId(moduleId));
+    const found = this.indexed?.byFile.get(fileKey(cleanModuleId(moduleId)));
     return found === undefined || !this.resolved.has(found.id)
       ? undefined
       : { locale: found.module.locale, id: found.id };
@@ -238,9 +240,19 @@ export class NamespaceIndex {
   /** The id of the namespace a module uses: the module an import of its catalog resolved to. */
   usedBy = (moduleId: string): string | undefined =>
     moduleId.startsWith(USE_PREFIX)
-      ? this.indexed?.byFile.get(moduleId.slice(USE_PREFIX.length))?.id
+      ? this.indexed?.byFile.get(fileKey(moduleId.slice(USE_PREFIX.length)))?.id
       : undefined;
 }
+
+/**
+ * The one form of a file path the index keys on: Vite names files with `/` on Windows too, webpack
+ * and Node with `\\`, so a lookup by either finds the same module.
+ *
+ * @param file - An absolute path.
+ * @returns The path with `/` separators on Windows, as it is elsewhere.
+ */
+export const fileKey = (file: string): string =>
+  path.sep === "\\" ? file.replaceAll("\\", "/") : file;
 
 /**
  * A hash of a namespace's catalog files: the same in every module graph of one build, new when a
