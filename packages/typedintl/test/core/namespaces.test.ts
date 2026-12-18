@@ -803,5 +803,7 @@ describe("namespace runtime: budgets", () => {
     await hydrateNamespaces(i18n, { en: names.map((name) => modules.id(name)) });
     expect(modules.calls).toHaveLength(4096);
     expect(modules.calls).not.toContain("n4096/en");
-  });
+    // Each load copies the locale's top level (one key per namespace), so 4096 loads take ~1 s
+    // on an idle machine: the default 5 s is not enough beside a loaded test run.
+  }, 30_000);
 });
