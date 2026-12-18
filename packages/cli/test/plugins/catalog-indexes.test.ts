@@ -12,7 +12,7 @@ import {
   indexLocales,
   listCatalogModules,
   localeIndexCode,
-  selectNamespaces,
+  typeSpecifier,
 } from "../../src/plugins/catalog-indexes.js";
 import { parseCliConfig } from "../../src/project/config.js";
 
@@ -23,7 +23,7 @@ afterAll(() => {
   for (const dir of dirs) rmSync(dir, { recursive: true, force: true });
 });
 
-/** A workspace with an app (`app/`) and a shared package's catalogs (`shared/locales/`). */
+/** A workspace with an app (`app/`) and other packages' catalogs beside it. */
 function workspace(files: Readonly<Record<string, string>>): { root: string; app: string } {
   const root = realpathSync(mkdtempSync(path.join(tmpdir(), "typedintl-indexes-")));
   dirs.push(root);
@@ -34,82 +34,37 @@ function workspace(files: Readonly<Record<string, string>>): { root: string; app
   return { root, app: path.join(root, "app") };
 }
 
+const APP = "src/locales/{namespace}/{locale}.ts";
 const SHARED = "../shared/locales/{namespace}/{locale}.ts";
-const config = parseCliConfig({
-  locales: ["en", "de"],
-  catalogs: [
-    { pattern: "src/locales/{namespace}/{locale}.ts" },
-    { pattern: SHARED, mount: "shared" },
-  ],
-});
+const OVERRIDES = "../overrides/locales/{namespace}/{locale}.ts";
 
-const catalog = (text: string): string =>
-  `export default { title: ${JSON.stringify(text)}, greet: "Hi {name}" } as const;\n`;
+const configWith = (namespaces?: readonly string[]) =>
+  parseCliConfig({
+    locales: ["en", "de"],
+    catalogs: [
+      { pattern: APP },
+      { pattern: SHARED, mount: "shared", ...(namespaces === undefined ? {} : { namespaces }) },
+      { pattern: OVERRIDES },
+    ],
+  });
+
+const catalog = (fields: Readonly<Record<string, unknown>>): string =>
+  `export default ${JSON.stringify(fields)} as const;\n`;
 
 const FILES = {
-  "app/src/locales/auth/en.ts": catalog("Sign in"),
-  "app/src/locales/auth/de.ts": catalog("Anmelden"),
-  "app/src/locales/pages/home/en.ts": catalog("Home"),
-  "app/src/locales/pages/home/fr.ts": catalog("Accueil"),
-  "shared/locales/forms/en.ts": catalog("Form"),
-  "shared/locales/forms/fields/en.ts": catalog("Field"),
-  "shared/locales/errors/en.ts": catalog("Error"),
-  "shared/locales/unused/en.ts": catalog("Unused"),
+  "app/src/locales/auth/en.ts": catalog({ title: "Sign in", greet: "Hi {name}" }),
+  "app/src/locales/auth/de.ts": catalog({ title: "Anmelden" }),
+  "app/src/locales/pages/home/en.ts": catalog({ title: "Home" }),
+  "app/src/locales/pages/home/fr.ts": catalog({ title: "Accueil" }),
+  "shared/locales/forms/en.ts": catalog({ title: "Form", fields: { title: "Parent" } }),
+  "shared/locales/forms/fields/en.ts": catalog({ title: "Field" }),
+  "shared/locales/errors/en.ts": catalog({ title: "Error" }),
+  "shared/locales/unused/en.ts": catalog({ title: "Unused" }),
+  "overrides/locales/auth/en.ts": catalog({ title: "Log in" }),
 };
 
 const names = (modules: readonly CatalogModule[]): string[] =>
-  modules.map((module) => `${module.locale}:${module.namespace}`);
-
-describe("listCatalogModules", () => {
-  it("names every catalog file by the config, mounts and outside the root included", async () => {
-    const { app } = workspace(FILES);
-    const modules = await listCatalogModules({ config, root: app });
-    // `fr` is not a configured locale.
-    expect(names(modules)).toEqual([
-      "en:shared.errors",
-      "en:shared.forms",
-      "en:shared.forms.fields",
-      "en:shared.unused",
-      "de:auth",
-      "en:auth",
-      "en:pages.home",
-    ]);
-    expect(modules[0]).toEqual({
-      file: path.join(app, "../shared/locales/errors/en.ts"),
-      rel: "../shared/locales/errors/en.ts",
-      locale: "en",
-      namespace: "shared.errors",
-      pattern: SHARED,
-    });
-    expect(modules.at(-1)?.pattern).toBe("src/locales/{namespace}/{locale}.ts");
-  });
-
-  it("a per-locale glob map: names from the folders, and unnamed files are reported", async () => {
-    const { app } = workspace({
-      "app/locales/en/common.json": "{}",
-      "app/locales/en/nested/deep.json": "{}",
-      "app/other/de-messages.json": "{}",
-    });
-    const warnings: string[] = [];
-    const modules = await listCatalogModules(
-      {
-        config: parseCliConfig({
-          locales: ["en", "de"],
-          catalogs: { en: "locales/en/**/*.json", de: "other/*-messages.json" },
-        }),
-        root: app,
-      },
-      (message) => {
-        warnings.push(message);
-      },
-    );
-    expect(names(modules)).toEqual(["en:common", "en:nested.deep"]);
-    expect(modules.every((module) => module.pattern === undefined)).toBe(true);
-    expect(warnings).toEqual([
-      "[typedintl] other/de-messages.json is left out of virtual:typedintl/catalogs: its path does not tell its namespace.",
-    ]);
-  });
-});
+  modules.map((module) => `${module.entry}:${module.locale}:${module.namespace}`);
 
 /** A catalog module for the pure functions (no file behind it). */
 const catalogModule = (
@@ -120,52 +75,83 @@ const catalogModule = (
   rel: `${namespace}.ts`,
   locale: "en",
   namespace,
-  pattern: SHARED,
+  entry: 0,
   ...overrides,
 });
 
-const typeOf = (specifier: string, leaf: string): string =>
-  `CatalogOf<typeof import("${specifier}"), "${leaf}">`;
+const typeOf = (specifier: string, leaf: string, attributes = ""): string =>
+  `CatalogOf<typeof import("${specifier}"${attributes}), "${leaf}">`;
 
-describe("selectNamespaces", () => {
-  const all = [
-    catalogModule(""),
-    catalogModule("shared"),
-    catalogModule("shared.forms"),
-    catalogModule("shared.forms.fields"),
-    catalogModule("shared.formsy"),
-    catalogModule("shared.errors"),
-    catalogModule("auth", { pattern: "src/locales/{namespace}/{locale}.ts" }),
-    catalogModule("glob", { pattern: undefined }),
-  ];
-
-  it("keeps the listed namespaces' own, parent and child modules, and other patterns' all", () => {
-    const { modules, warnings } = selectNamespaces(all, { [SHARED]: ["shared.forms"] }, config);
-    expect(modules.map((module) => module.namespace)).toEqual([
-      "",
-      "shared",
-      "shared.forms",
-      "shared.forms.fields",
-      "auth",
-      "glob",
+describe("listCatalogModules", () => {
+  it("names every file, mounts and outside the root included, in merge order", async () => {
+    const { app } = workspace(FILES);
+    const modules = await listCatalogModules({ config: configWith(), root: app });
+    // Config order, then a namespace before its children; `fr` is not a configured locale.
+    expect(names(modules)).toEqual([
+      "0:de:auth",
+      "0:en:auth",
+      "0:en:pages.home",
+      "1:en:shared.errors",
+      "1:en:shared.forms",
+      "1:en:shared.forms.fields",
+      "1:en:shared.unused",
+      "2:en:auth",
     ]);
-    expect(warnings).toEqual([]);
+    expect(modules[3]).toEqual({
+      file: path.join(app, "../shared/locales/errors/en.ts"),
+      rel: "../shared/locales/errors/en.ts",
+      locale: "en",
+      namespace: "shared.errors",
+      entry: 1,
+    });
   });
 
-  it("keeps everything without a selection, and reports listed names no module holds", () => {
-    expect(selectNamespaces(all, undefined, config).modules).toEqual(all);
-    expect(selectNamespaces(all, { [SHARED]: ["shared.nope"] }, config).warnings).toEqual([
-      `[typedintl] catalogs.namespaces: no catalog of ${JSON.stringify(SHARED)} holds the namespace "shared.nope".`,
+  it("an entry's namespaces keep the files holding their keys: their own, parents', children's", async () => {
+    const { app } = workspace(FILES);
+    const modules = await listCatalogModules({ config: configWith(["shared.forms"]), root: app });
+    expect(names(modules).filter((name) => name.startsWith("1:"))).toEqual([
+      "1:en:shared.forms",
+      "1:en:shared.forms.fields",
     ]);
+    // Other entries keep every file.
+    expect(names(modules)).toContain("0:en:pages.home");
   });
 
-  it("refuses a pattern the config does not have", () => {
-    expect(() => selectNamespaces(all, { "x/{namespace}/{locale}.ts": [] }, config)).toThrow(
-      /not a pattern of the config's `catalogs` \("src\/locales/u,
+  it("a listed namespace no file holds is an error, with the mount hint", async () => {
+    const { app } = workspace(FILES);
+    await expect(
+      listCatalogModules({ config: configWith(["shared.nope", "forms"]), root: app }),
+    ).rejects.toThrow(
+      [
+        `[typedintl] catalogs entry ${JSON.stringify(SHARED)} lists the namespace "shared.nope", which none of its files holds.`,
+        `[typedintl] catalogs entry ${JSON.stringify(SHARED)} lists the namespace "forms", which none of its files holds (namespaces carry the mount: "shared.forms"?).`,
+      ].join("\n"),
     );
-    expect(() =>
-      selectNamespaces(all, { x: [] }, parseCliConfig({ catalogs: ["locales/**/*.json"] })),
-    ).toThrow(/\(they are not patterns\)/u);
+  });
+
+  it("a file whose path does not tell its namespace, or with ? or #, is an error", async () => {
+    const { app } = workspace({
+      "app/locales/en/common.json": "{}",
+      "app/locales/en/nested/deep.json": "{}",
+      "app/other/de-messages.json": "{}",
+    });
+    const config = parseCliConfig({
+      locales: ["en", "de"],
+      catalogs: { en: "locales/en/**/*.json", de: "other/*-messages.json" },
+    });
+    await expect(listCatalogModules({ config, root: app })).rejects.toThrow(
+      "[typedintl] other/de-messages.json: its path does not tell its namespace (glob other/*-messages.json).",
+    );
+    const special = workspace({
+      "app/src/locales/what?/en.ts": catalog({}),
+      "app/src/locales/c#/en.ts": catalog({}),
+    });
+    await expect(
+      listCatalogModules({
+        config: parseCliConfig({ locales: ["en"], catalogs: APP }),
+        root: special.app,
+      }),
+    ).rejects.toThrow(/src\/locales\/c#\/en\.ts: a catalog path with "\?" or "#"/u);
   });
 });
 
@@ -184,9 +170,9 @@ describe("generated modules", () => {
 
   it("a locale's index: one dynamic import per module of the locale, in order, frozen or not", () => {
     const modules: CatalogModule[] = [
-      { file: "/app/a/en.ts", rel: "a/en.ts", locale: "en", namespace: "a", pattern: undefined },
-      { file: "/app/a/de.ts", rel: "a/de.ts", locale: "de", namespace: "a", pattern: undefined },
-      { file: String.raw`C:\app\b "q"\en.ts`, rel: "", locale: "en", namespace: "", pattern: "" },
+      catalogModule("a", { file: "/app/a/en.ts" }),
+      catalogModule("a", { file: "/app/a/de.ts", locale: "de" }),
+      catalogModule("", { file: String.raw`C:\app\b "q"\en.ts` }),
     ];
     expect(localeIndexCode("en", modules, true)).toBe(
       [
@@ -210,37 +196,44 @@ describe("generated modules", () => {
 
   it("the locales are the config's, else the files'", () => {
     const modules = ["th", "en", "th"].map((locale) => catalogModule("x", { locale }));
-    expect(indexLocales(config, modules)).toEqual(["en", "de"]);
+    expect(indexLocales(configWith(), modules)).toEqual(["en", "de"]);
     expect(indexLocales(parseCliConfig({}), modules)).toEqual(["en", "th"]);
   });
 });
 
+describe("typeSpecifier", () => {
+  it("is relative with the extension TypeScript resolves, and refuses another drive", () => {
+    expect(typeSpecifier("/w/app/src", "/w/shared/x/en.mts")).toBe("../../shared/x/en.mjs");
+    expect(typeSpecifier(String.raw`C:\w\app`, String.raw`C:\w\app\l\en.tsx`, path.win32)).toBe(
+      "./l/en.js",
+    );
+    expect(() => typeSpecifier(String.raw`C:\w\app`, String.raw`D:\l\en.ts`, path.win32)).toThrow(
+      /D:\\l\\en\.ts is on another drive than the catalog declaration/u,
+    );
+  });
+});
+
 describe("catalogDeclaration", () => {
-  it("nests the source locale's modules at their namespaces, relative to the file", () => {
+  const options = { out: "/w/app/src/catalogs.d.ts", sourceLocale: "en", locales: ["en", "de"] };
+
+  it("one plain nested type when no namespace is inside another", () => {
     const text = catalogDeclaration(
       [
-        catalogModule("", { file: "/w/app/src/locales/en.json", pattern: undefined }),
-        catalogModule("pages.home", {
-          file: "/w/app/src/locales/pages/home/en.tsx",
-          pattern: undefined,
-        }),
-        catalogModule("pages", { file: "/w/app/src/locales/pages/en.mts", pattern: undefined }),
-        catalogModule("pages", {
-          file: "/w/app/src/locales/pages/de.ts",
-          pattern: undefined,
+        catalogModule("pages.home", { file: "/w/app/src/locales/pages/home/en.tsx" }),
+        catalogModule("pages.about", {
+          file: "/w/app/src/locales/pages/about/de.ts",
           locale: "de",
         }),
-        catalogModule("shared.forms", {
-          file: "/w/shared/locales/forms/en.ts",
-          pattern: undefined,
-        }),
+        catalogModule("meta", { file: "/w/app/src/locales/meta/en.json" }),
+        catalogModule("shared.forms", { file: "/w/shared/locales/forms/en.ts", entry: 1 }),
       ],
-      { out: "/w/app/src/catalogs.d.ts", sourceLocale: "en", locales: ["en", "de"] },
+      options,
     );
     expect(text).toContain(
       [
-        `  export type Catalog = ${typeOf("./locales/en.json", "")} & {`,
-        `    readonly "pages": ${typeOf("./locales/pages/en.mjs", "pages")} & {`,
+        "  export type Catalog = {",
+        `    readonly "meta": ${typeOf("./locales/meta/en.json", "meta", ', { with: { type: "json" } }')};`,
+        '    readonly "pages": {',
         `      readonly "home": ${typeOf("./locales/pages/home/en.js", "home")};`,
         "    };",
         '    readonly "shared": {',
@@ -249,31 +242,73 @@ describe("catalogDeclaration", () => {
         "  };",
       ].join("\n"),
     );
-    expect(text).not.toContain("de.js");
+    expect(text).not.toContain("Part0");
+    expect(text).toContain("// JSON catalogs: the app's tsconfig needs `resolveJsonModule`.");
+    expect(text).not.toContain("allowJs");
     expect(text).toContain(
       '    readonly "de": () => Promise<{ readonly default: SplitCatalog }>;\n  };',
     );
-    expect(catalogDeclaration([], { out: "/x.d.ts", sourceLocale: "en", locales: [] })).toContain(
+  });
+
+  it("overlapping modules fold in merge order: Merge for namespaces, Assign for a whole locale", () => {
+    const text = catalogDeclaration(
+      [
+        catalogModule("", { file: "/w/app/src/locales/en.js" }),
+        catalogModule("pages", { file: "/w/app/src/locales/pages/en.ts" }),
+        catalogModule("pages.home", { file: "/w/app/src/locales/pages/home/en.ts" }),
+        catalogModule("misc", { file: "/w/app/src/locales/misc/en.ts" }),
+        catalogModule("", { file: "/w/o/en.ts", entry: 1 }),
+      ],
+      options,
+    );
+    expect(text).toContain(`  type Part0 = ${typeOf("./locales/en.js", "")};`);
+    expect(text).toContain(
+      `  type Part1 = {\n    readonly "pages": ${typeOf("./locales/pages/en.js", "pages")};\n  };`,
+    );
+    // `misc` cannot meet `pages.home`: same run.
+    expect(text).toContain(
+      [
+        "  type Part2 = {",
+        `    readonly "misc": ${typeOf("./locales/misc/en.js", "misc")};`,
+        '    readonly "pages": {',
+        `      readonly "home": ${typeOf("./locales/pages/home/en.js", "home")};`,
+      ].join("\n"),
+    );
+    expect(text).toContain(
+      "  export type Catalog = Assign<Merge<Merge<Part0, Part1>, Part2>, Part3>;",
+    );
+    expect(text).toContain("allowJs");
+  });
+
+  it("an empty catalog", () => {
+    expect(catalogDeclaration([], { ...options, locales: [] })).toContain(
       "export type Catalog = {};",
     );
   });
 
-  it("type-checks: keys and `as const` text per namespace, mounts, loaders by locale", async () => {
+  it("type-checks: selected namespaces only, later modules win, mounts, JSON, locales", async () => {
     const { app } = workspace({
       ...FILES,
-      "shared/locales/forms/en.ts": `export const forms = { title: "Form", greet: "Hi {name}" } as const;\nexport default { wrong: true };\n`,
+      "shared/locales/forms/en.ts": `export const forms = { title: "Form", fields: { title: "Parent", hint: "Hint" } } as const;\nexport default { wrong: true };\n`,
+      "app/src/locales/meta/en.json": '{ "title": "Meta" }',
       "app/src/use.ts": [
         'import catalogs, { type Catalog } from "virtual:typedintl/catalogs";',
         'import { lazyMessages } from "@typedintl/core";',
         "export const messages = lazyMessages<Catalog>();",
+        "// The override entry comes later in the config: its title wins, the rest merges.",
+        'export const title: Catalog["auth"]["title"] = "Log in";',
         'export const greet: Catalog["auth"]["greet"] = "Hi {name}";',
+        "// The child module wins over its parent's subtree, which still adds its other keys.",
+        'export const field: Catalog["shared"]["forms"]["fields"]["title"] = "Field";',
+        'export const hint: Catalog["shared"]["forms"]["fields"]["hint"] = "Hint";',
         "// The export named like the namespace wins over the default export, as at runtime.",
         'export const form: Catalog["shared"]["forms"]["title"] = "Form";',
-        'export const field: Catalog["shared"]["forms"]["fields"]["title"] = "Field";',
-        'export const home: Catalog["pages"]["home"]["title"] = "Home";',
+        'export const meta: Catalog["meta"]["title"] = "anything";',
         "export const loaders = [catalogs.en, catalogs.de];",
         "// @ts-expect-error -- `as const` text",
-        'export const other: Catalog["auth"]["title"] = "Log in";',
+        'export const other: Catalog["auth"]["title"] = "Sign in";',
+        "// @ts-expect-error -- not selected by the shared entry's namespaces",
+        'export type Unused = Catalog["shared"]["unused"];',
         "// @ts-expect-error -- not a configured locale",
         "export const fr = catalogs.fr;",
         "// @ts-expect-error -- the default export is not the catalog",
@@ -281,45 +316,63 @@ describe("catalogDeclaration", () => {
         "",
       ].join("\n"),
     });
+    const config = parseCliConfig({
+      locales: ["en", "de"],
+      catalogs: [
+        { pattern: "src/locales/{namespace}/{locale}.{ts,json}" },
+        { pattern: SHARED, mount: "shared", namespaces: ["shared.forms"] },
+        { pattern: OVERRIDES },
+      ],
+    });
     const out = path.join(app, "src/typedintl-catalogs.d.ts");
     writeFileSync(out, await generateCatalogTypes({ config, root: app }, out));
     const src = (file: string): string[] => [path.join(REPO, "packages", file)];
-    writeFileSync(
-      path.join(app, "tsconfig.json"),
-      JSON.stringify({
-        compilerOptions: {
-          strict: true,
-          noEmit: true,
-          module: "ESNext",
-          moduleResolution: "bundler",
-          target: "ES2022",
-          lib: ["ES2024", "DOM"],
-          types: ["node"],
-          typeRoots: [path.join(REPO, "node_modules/@types")],
-          skipLibCheck: true,
-          paths: {
-            "@typedintl/core/*": src("typedintl/src/*/index.ts"),
-            "@typedintl/core": src("typedintl/src/core/index.ts"),
-            "@typedintl/shared": src("shared/src/index.ts"),
-          },
-        },
-        include: [
-          "src",
-          "../shared",
-          path.join(REPO, "packages/typedintl/src/env.d.ts"),
-          path.join(REPO, "packages/typedintl/src/providers/env.d.ts"),
-        ],
-      }),
-    );
     const tsc = path.join(REPO, "node_modules/typescript/bin/tsc");
-    let output = "";
-    try {
-      execFileSync(process.execPath, [tsc, "-p", path.join(app, "tsconfig.json")], {
-        encoding: "utf8",
-      });
-    } catch (error) {
-      output = error instanceof Error && "stdout" in error ? String(error.stdout) : String(error);
-    }
-    expect(output).toBe("");
+    const check = (module: string, moduleResolution: string): string => {
+      writeFileSync(
+        path.join(app, "tsconfig.json"),
+        JSON.stringify({
+          compilerOptions: {
+            strict: true,
+            noEmit: true,
+            module,
+            moduleResolution,
+            resolveJsonModule: true,
+            target: "ES2022",
+            lib: ["ES2024", "DOM"],
+            types: ["node"],
+            typeRoots: [path.join(REPO, "node_modules/@types")],
+            skipLibCheck: true,
+            paths: {
+              "@typedintl/core/*": src("typedintl/src/*/index.ts"),
+              "@typedintl/core": src("typedintl/src/core/index.ts"),
+              "@typedintl/shared": src("shared/src/index.ts"),
+            },
+          },
+          include: [
+            "src",
+            "../shared",
+            "../overrides",
+            path.join(REPO, "packages/typedintl/src/env.d.ts"),
+            path.join(REPO, "packages/typedintl/src/providers/env.d.ts"),
+          ],
+        }),
+      );
+      try {
+        execFileSync(process.execPath, [tsc, "-p", path.join(app, "tsconfig.json")], {
+          encoding: "utf8",
+        });
+        return "";
+      } catch (error) {
+        return error instanceof Error && "stdout" in error ? String(error.stdout) : String(error);
+      }
+    };
+    expect(check("ESNext", "bundler")).toBe("");
+    // The JSON import attribute is what `nodenext` asks for (the declaration has no errors there).
+    writeFileSync(path.join(app, "package.json"), '{ "type": "module" }');
+    const nodenext = check("NodeNext", "NodeNext")
+      .split("\n")
+      .filter((line) => line.includes("typedintl-catalogs.d.ts"));
+    expect(nodenext).toEqual([]);
   }, 60_000);
 });

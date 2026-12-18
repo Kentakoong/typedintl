@@ -80,22 +80,25 @@ export interface SplitCatalogOptions extends SplitCatalogFreezeOptions {
 /** Objects already deep-frozen by a split catalog (a module loads once; walk it once). */
 const frozen = new WeakSet<object>();
 
-/** Freezes `value` and every plain object and array under it (class instances stay as they are). */
+/**
+ * Freezes `value` and every plain object and array under it (class instances stay as they are).
+ * A module namespace object (the module itself, or an `export * as name from` re-export) is
+ * walked but not frozen: its exports are live bindings, which `Object.freeze` refuses.
+ */
 function deepFreeze(value: unknown): void {
   if (typeof value !== "object" || value === null || frozen.has(value)) return;
   const proto: unknown = Object.getPrototypeOf(value);
   if (!Array.isArray(value) && proto !== Object.prototype && proto !== null) return;
   frozen.add(value);
-  for (const child of Object.values(value)) deepFreeze(child);
-  Object.freeze(value);
+  for (const key of Object.keys(value)) deepFreeze(Reflect.get(value, key));
+  if (Reflect.get(value, Symbol.toStringTag) !== "Module") Object.freeze(value);
 }
 
-/**
- * Deep-freezes what a loaded module exports. Not the module namespace object itself: its exports
- * are live bindings, which `Object.freeze` refuses.
- */
+/** Deep-freezes what a loaded module exports; the module object itself is not frozen. */
 function freezeExports(module: unknown): unknown {
-  if (isObj(module)) for (const key of Object.keys(module)) deepFreeze(own(module, key));
+  if (typeof module === "object" && module !== null) {
+    for (const key of Object.keys(module)) deepFreeze(Reflect.get(module, key));
+  }
   return module;
 }
 
@@ -233,6 +236,8 @@ interface LocaleIndex {
   readonly descendants: ReadonlyMap<string, readonly string[]>;
   /** Path → namespaces of the modules it needs (ancestors, itself, descendants); bounded. */
   readonly covers: Map<string, readonly string[]>;
+  /** Each module's position in the catalog: modules merge in this order, later keys winning. */
+  readonly order: ReadonlyMap<GlobEntry, number>;
 }
 
 const isEntry = (value: unknown): value is GlobEntry =>
@@ -284,7 +289,8 @@ function indexOf(entries: readonly GlobEntry[]): LocaleIndex {
       else list.push(id);
     }
   }
-  return { modules, ordinals, descendants, covers: new Map() };
+  const order = new Map(entries.map((entry, at) => [entry, at]));
+  return { modules, ordinals, descendants, covers: new Map(), order };
 }
 
 function cover(index: LocaleIndex, path: string): readonly string[] {
@@ -604,6 +610,10 @@ function createModules(indexes: Indexes, instance: () => Instance | undefined): 
     // No module holds the path: nothing to load, merge or remember (names may come from requests).
     if (ids.length === 0 && namespace !== undefined) return undefined;
     const entries = ids.flatMap((id) => index.modules.get(id) ?? []);
+    // Modules merge in catalog order (a later one wins), whichever namespace each belongs to.
+    if (ids.length > 1) {
+      entries.sort((left, right) => (index.order.get(left) ?? 0) - (index.order.get(right) ?? 0));
+    }
     const path = namespace ?? "";
     const [values] = await Promise.all([
       Promise.all(entries.map((entry) => resolveEntry(entry))),

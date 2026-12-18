@@ -172,11 +172,12 @@ Example:
 `;
 
 const GEN_HELP = `Usage: typedintl gen errors --lang <ts|json|go|py> --registry <file> [options]
-       typedintl gen catalog-types --out <file> [--check] [--config <file>] [--cwd <dir>]
+       typedintl gen catalog-types [--out <file>] [--check] [--config <file>] [--cwd <dir>]
 
 gen catalog-types: write the declaration of "virtual:typedintl/catalogs" (the typedintl() Vite
-plugin's catalog indexes): its loaders keyed by the config's locales, and the type Catalog built
-from the defaultLocale's catalog files at their namespaces (mounts included). With --check, write
+plugin's catalog indexes) to the config's "catalogTypes" (or --out): its loaders keyed by the
+config's locales, and the type Catalog built from the defaultLocale's catalog files at their
+namespaces (mounts included; only the namespaces a catalogs entry selects). With --check, write
 nothing and exit 1 when the file is missing or stale (CI).
 
 gen errors: project an error registry (typedintl/errors-registry@1). The registry is validated first.
@@ -201,7 +202,7 @@ Options:
   -h, --help                Print this help
 
 Example:
-  typedintl gen catalog-types --out src/typedintl-catalogs.d.ts
+  typedintl gen catalog-types --check
   typedintl gen errors --lang ts --registry errors.registry.json --out src/errors.registry.ts
   typedintl gen errors --lang json --public --registry src/contract/errors.ts --out public/errors.registry.json
   typedintl gen errors --lang go --package apierrors --registry errors.registry.json --out internal/apierrors/errors_gen.go
@@ -958,22 +959,18 @@ async function runGenCatalogTypes(
   if (foreign !== undefined || values.public === true) {
     return ctx.fail(`--${foreign ?? "public"} is an option of "gen errors".`);
   }
-  const { out } = values;
-  if (out === undefined || out.length === 0)
-    return ctx.fail("Missing required --out <file> argument.");
   const sources = ctx.getProvider(values.cwd);
   const config = await loadConfig(sources, values.config);
+  const out = values.out !== undefined && values.out.length > 0 ? values.out : config.catalogTypes;
+  if (out === undefined) {
+    return ctx.fail(
+      'Where does the declaration go? Set "catalogTypes" in the config, or pass --out <file>.',
+    );
+  }
   const { realDirOf } = await import("./project/source-provider.js");
   const { generateCatalogTypes } = await import("./plugins/catalog-indexes.js");
   const root = realDirOf(path.resolve(values.cwd ?? process.cwd()));
-  const content = await generateCatalogTypes(
-    { config, root },
-    path.resolve(root, out),
-    (message) => {
-      ctx.io.stderr(shown(message));
-    },
-    sources,
-  );
+  const content = await generateCatalogTypes({ config, root }, path.resolve(root, out), sources);
   if (values.check === true) {
     let current: string | undefined;
     try {
@@ -984,7 +981,7 @@ async function runGenCatalogTypes(
     const { normalizeEol } = await import("./contract/registry-hash.js");
     if (current === undefined || normalizeEol(current) !== normalizeEol(content)) {
       ctx.io.stderr(
-        `${ERROR_PREFIX} ${shown(out)} is ${current === undefined ? "missing" : "stale"}. Run "typedintl gen catalog-types --out ${shown(out)}" without --check.`,
+        `${ERROR_PREFIX} ${shown(out)} is ${current === undefined ? "missing" : "stale"}. Run "typedintl gen catalog-types" without --check.`,
       );
       return 1;
     }

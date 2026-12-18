@@ -24,16 +24,7 @@ import {
 } from "../precompile/transform.js";
 import { normalizePosixPath } from "../project/source-provider.js";
 import { escapeControls, trimEndOf } from "../terminal-text.js";
-import {
-  type CatalogIndexOptions,
-  catalogsPlugin,
-  chunksPlugin,
-  globBase,
-  type SplitHost,
-} from "./vite-split.js";
-
-export type { CatalogIndexOptions } from "./vite-split.js";
-export type { NamespaceSelection } from "./catalog-indexes.js";
+import { catalogsPlugin, chunksPlugin, globBase, type SplitHost } from "./vite-split.js";
 
 /** Options for {@link typedintl}. */
 export interface TypedintlPluginOptions extends TypedintlBuildOptions {
@@ -46,8 +37,15 @@ export interface TypedintlPluginOptions extends TypedintlBuildOptions {
    * @default the `client` environment's `build.outDir`
    */
   readonly clientOutDir?: string | undefined;
-  /** The per-locale catalog indexes of `virtual:typedintl/catalogs`, and their types. */
-  readonly catalogs?: CatalogIndexOptions | undefined;
+  /**
+   * Deep-freeze each catalog module's exports when `virtual:typedintl/catalogs` loads it
+   * (`splitCatalogByNamespace`'s `freeze`): a mutation of a catalog every request shares throws
+   * where it happens. The indexes, their namespaces and their declaration (`catalogTypes`) come
+   * from the config.
+   *
+   * @default true
+   */
+  readonly freezeCatalogs?: boolean | undefined;
 }
 
 const ICU_SPECIFIER_RE = /^@typedintl\/core\/syntax\/icu$/u;
@@ -348,9 +346,9 @@ function jsonPlugin(state: PluginState): Plugin {
  *   relative `base` or `experimental.renderBuiltUrl` gives no hints (the URLs are not known).
  * - `virtual:typedintl/catalogs` maps each locale of the config to a loader of its namespace
  *   index (one chunk per locale, one `import()` per catalog file), for `splitNamespaces`: no
- *   index file per locale. `catalogs.types` writes its declaration with `Catalog`, the type of the
- *   default locale's catalog files at their namespaces; `catalogs.namespaces` keeps only some
- *   namespaces of a pattern; loaded catalogs are deep-frozen unless `catalogs.freeze` is `false`.
+ *   index file per locale. The config's `catalogTypes` is where its declaration goes (with
+ *   `Catalog`, the type of the default locale's catalog files), and a `catalogs` entry's
+ *   `namespaces` select its files. Loaded catalogs are deep-frozen unless `freezeCatalogs: false`.
  * - An invalid ICU message fails the build, or shows in the dev error overlay, at its
  *   `file:line:column`. Catalog edits hot-update like any module; editing the config restarts
  *   the dev server.

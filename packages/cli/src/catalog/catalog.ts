@@ -28,7 +28,13 @@ import {
   type ParsedValueNode,
 } from "./json-source-map.js";
 import { parseModule } from "./parse-module.js";
-import { type CompiledCatalogPattern, matchCatalogFile } from "./patterns.js";
+import {
+  type CompiledCatalogPattern,
+  isSelected,
+  matchCatalogEntry,
+  matchCatalogFile,
+  unheldNamespaces,
+} from "./patterns.js";
 
 /** One message string in a loaded catalog, with its source location. */
 export interface CatalogLeaf {
@@ -884,10 +890,16 @@ async function listPatternFiles(
 ): Promise<{ file: string; locale: string; namespace: string }[]> {
   const globs = Array.isArray(config.catalogs) ? config.catalogs : [];
   const files = await sources.listFiles(globs, config.exclude);
-  return files.flatMap((file) => {
-    const match = matchCatalogFile(file, patterns, undefined);
+  const matches = files.flatMap((file) => {
+    const match = matchCatalogEntry(file, patterns, undefined);
     return match === undefined ? [] : [{ file, ...match }];
   });
+  const problems = unheldNamespaces(patterns, matches);
+  if (problems.length > 0) throw new Error(problems.join("\n"));
+  // An entry's `namespaces` select its files: the app's catalog is the selected ones.
+  return matches
+    .filter((match) => isSelected(patterns[match.entry], match.namespace))
+    .map(({ file, locale, namespace }) => ({ file, locale, namespace }));
 }
 
 /** Infer `{ locale, namespace }` from a catalog file path and glob patterns. */

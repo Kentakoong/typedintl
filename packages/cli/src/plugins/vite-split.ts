@@ -1,6 +1,7 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { Environment, Plugin, ViteDevServer } from "vite";
+import { normalizeEol } from "../contract/registry-hash.js";
 import type { BuildSetup } from "../precompile/setup.js";
 import { catalogGlobs, isCatalogModule } from "../precompile/transform.js";
 import { normalizePosixPath } from "../project/source-provider.js";
@@ -10,11 +11,10 @@ import {
   type CatalogModule,
   catalogDeclaration,
   catalogsModuleCode,
+  declarationPath,
   indexLocales,
   listCatalogModules,
   localeIndexCode,
-  type NamespaceSelection,
-  selectNamespaces,
 } from "./catalog-indexes.js";
 import {
   ABSOLUTE_BASE_RE,
@@ -30,7 +30,7 @@ import {
 export interface SplitHost {
   readonly options: {
     readonly clientOutDir?: string | undefined;
-    readonly catalogs?: CatalogIndexOptions | undefined;
+    readonly freezeCatalogs?: boolean | undefined;
   };
   /** The setup, loaded once. */
   readonly ready: () => Promise<BuildSetup>;
@@ -51,45 +51,6 @@ export function globBase(glob: string): string {
 function isWithin(dir: string, file: string): boolean {
   const rel = path.relative(dir, file);
   return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
-}
-
-/**
- * Options of `virtual:typedintl/catalogs`: a module whose default export maps each locale of the
- * config to its namespace index (`{ en: () => import(...) }`), for `splitNamespaces`. Each index is
- * its own chunk, of `() => import()`s of that locale's catalog files (the config's `catalogs`), so
- * each namespace module stays its own chunk too.
- */
-export interface CatalogIndexOptions {
-  /**
-   * Only some namespaces of a pattern of the config's `catalogs` (keyed by the pattern as
-   * written), for a shared package's catalogs of which the app reads a few: the others would be
-   * chunks the app never loads. A listed namespace brings the modules holding its keys: its own,
-   * its parents' and its children's. Patterns not named keep every namespace.
-   *
-   * @example
-   * ```ts
-   * namespaces: {
-   *   "../../packages/ui/locales/{namespace}/{locale}.ts": ["shared.forms", "shared.errors"],
-   * }
-   * ```
-   */
-  readonly namespaces?: NamespaceSelection | undefined;
-  /**
-   * Deep-freeze each catalog module's exports when it loads (`splitCatalogByNamespace`'s
-   * `freeze`): a mutation of a catalog every request shares throws where it happens.
-   *
-   * @default true
-   */
-  readonly freeze?: boolean | undefined;
-  /**
-   * Write the declaration of `virtual:typedintl/catalogs` here (relative to the config's root),
-   * on every build and dev server start and when a catalog file is added or removed: its loaders
-   * keyed by the config's locales, and `Catalog`, the type of the `defaultLocale`'s catalog files
-   * at their namespaces (mounts included), for `lazyMessages<Catalog>()`. Keep it inside a folder
-   * the app's `tsconfig.json` includes. `typedintl gen catalog-types --check` checks it in CI.
-   * Without it, reference `@typedintl/cli/vite/client` for untyped keys.
-   */
-  readonly types?: string | undefined;
 }
 
 const CHUNKS_SPECIFIER_RE = /^@typedintl\/core\/split\/chunks$/u;
@@ -242,20 +203,32 @@ export function chunksPlugin(state: SplitHost): Plugin {
 }
 
 const CATALOGS_RE = /^virtual:typedintl\/catalogs(?:\/[^/]+)?$/u;
-const CATALOGS_ID_RE = /^\0virtual:typedintl\/catalogs(?:\/[^/]+)?$/u;
-const CATALOGS_PREFIX = `\0${CATALOGS_SPECIFIER}`;
+const CATALOGS_ID_RE = /^\0virtual:typedintl\/catalogs(?:\/typedintl-catalogs-[^/]+)?$/u;
+const CATALOGS_ID = `\0${CATALOGS_SPECIFIER}`;
+/**
+ * A locale index's id. Its last segment names the chunk (`typedintl-catalogs-en-<hash>.js`), so
+ * a build's locale indexes are told from its namespace chunks at a glance.
+ */
+const LOCALE_ID_PREFIX = `${CATALOGS_ID}/typedintl-catalogs-`;
 
-/** The catalog files of the setup, listed once until one is added or removed. */
+/** Whether the config asks for anything the indexes check: their declaration or a selection. */
+const usesIndexes = (setup: BuildSetup): boolean =>
+  setup.config.catalogTypes !== undefined ||
+  (setup.config.catalogPatterns ?? []).some((pattern) => pattern.namespaces !== undefined);
+
+/** The app's catalog files, listed once until one is added or removed. */
 function catalogModulesOf(state: SplitHost, setup: BuildSetup): Promise<CatalogModule[]> {
   state.catalogModules ??= listCatalogModules(setup);
   return state.catalogModules;
 }
 
-/** Writes the declaration when it changed (a dev server and a build share it). */
+/**
+ * Writes the declaration (the config's `catalogTypes`) when it changed; line endings are compared
+ * as `typedintl gen catalog-types --check` compares them, so a checkout with CRLF is not rewritten.
+ */
 async function writeTypes(state: SplitHost, setup: BuildSetup): Promise<void> {
-  const types = state.options.catalogs?.types;
-  if (types === undefined) return;
-  const out = path.resolve(setup.root, types);
+  const out = declarationPath(setup);
+  if (out === undefined) return;
   const modules = await catalogModulesOf(state, setup);
   const content = catalogDeclaration(modules, {
     out,
@@ -263,15 +236,15 @@ async function writeTypes(state: SplitHost, setup: BuildSetup): Promise<void> {
     locales: indexLocales(setup.config, modules),
   });
   const current = await readFile(out, "utf8").catch(() => undefined);
-  if (current === content) return;
+  if (current !== undefined && normalizeEol(current) === normalizeEol(content)) return;
   await mkdir(path.dirname(out), { recursive: true });
   await writeFile(out, content);
 }
 
 /**
- * In development, a catalog file added or removed changes the indexes: list again, drop the
- * generated modules of every environment, rewrite the declaration and reload (the app's i18n
- * instance holds the index it loaded). Catalog directories outside Vite's root are watched too.
+ * In development, a catalog file added or removed changes the indexes: list (and check) again,
+ * drop the generated modules of every environment, rewrite the declaration and reload (the app's
+ * i18n instance holds the index it loaded). Catalog directories outside Vite's root are watched.
  */
 function watchCatalogs(state: SplitHost, server: ViteDevServer, setup: BuildSetup): void {
   const root = path.resolve(server.config.root);
@@ -285,30 +258,42 @@ function watchCatalogs(state: SplitHost, server: ViteDevServer, setup: BuildSetu
     for (const environment of Object.values(server.environments)) {
       const { moduleGraph } = environment;
       for (const [id, module] of moduleGraph.idToModuleMap) {
-        if (id.startsWith(CATALOGS_PREFIX)) moduleGraph.invalidateModule(module);
+        if (id.startsWith(CATALOGS_ID)) moduleGraph.invalidateModule(module);
       }
       environment.hot.send({ type: "full-reload" });
     }
+    // A problem (a listed namespace now held by no file) shows here and when the page reloads.
     writeTypes(state, setup).catch((error: unknown) => {
-      server.config.logger.error(escapeControls(`[typedintl] ${String(error)}`));
+      server.config.logger.error(escapeControls(errorMessage(error)));
     });
   };
   server.watcher.on("add", changed);
   server.watcher.on("unlink", changed);
 }
 
+const errorMessage = (error: unknown): string =>
+  error instanceof Error ? error.message : String(error);
+
 /**
  * Serves `virtual:typedintl/catalogs` (each locale's index loader) and
  * `virtual:typedintl/catalogs/<locale>` (that locale's index), and writes their declaration.
  */
 export function catalogsPlugin(state: SplitHost): Plugin {
-  let warned = false;
   return {
     name: "typedintl:catalogs",
     enforce: "pre",
 
     async buildStart() {
-      await writeTypes(state, await state.ready());
+      const loaded = await state.ready();
+      // A config that types or selects catalogs is checked up front, used or not; otherwise the
+      // first import of the module lists them.
+      if (!usesIndexes(loaded)) return;
+      try {
+        await catalogModulesOf(state, loaded);
+        await writeTypes(state, loaded);
+      } catch (error) {
+        this.error(escapeControls(errorMessage(error)));
+      }
     },
 
     async configureServer(server) {
@@ -318,7 +303,9 @@ export function catalogsPlugin(state: SplitHost): Plugin {
     resolveId: {
       filter: { id: CATALOGS_RE },
       handler(source) {
-        return CATALOGS_RE.test(source) ? `\0${source}` : null;
+        if (!CATALOGS_RE.test(source)) return null;
+        if (source === CATALOGS_SPECIFIER) return CATALOGS_ID;
+        return `${LOCALE_ID_PREFIX}${source.slice(CATALOGS_SPECIFIER.length + 1)}`;
       },
     },
 
@@ -327,16 +314,23 @@ export function catalogsPlugin(state: SplitHost): Plugin {
       async handler(id) {
         if (!CATALOGS_ID_RE.test(id)) return null;
         const loaded = await state.ready();
-        const options = state.options.catalogs ?? {};
-        const all = await catalogModulesOf(state, loaded);
-        if (id === CATALOGS_PREFIX) return catalogsModuleCode(indexLocales(loaded.config, all));
-        const { modules, warnings } = selectNamespaces(all, options.namespaces, loaded.config);
-        if (!warned) {
-          warned = true;
-          for (const warning of warnings) this.warn(escapeControls(warning));
+        let modules: CatalogModule[];
+        try {
+          modules = await catalogModulesOf(state, loaded);
+        } catch (error) {
+          return this.error(escapeControls(errorMessage(error)));
         }
-        const locale = id.slice(CATALOGS_PREFIX.length + 1);
-        return localeIndexCode(locale, modules, options.freeze !== false);
+        const locales = indexLocales(loaded.config, modules);
+        if (id === CATALOGS_ID) return catalogsModuleCode(locales);
+        const locale = id.slice(LOCALE_ID_PREFIX.length);
+        if (!locales.includes(locale)) {
+          return this.error(
+            escapeControls(
+              `[typedintl] ${CATALOGS_SPECIFIER}/${locale}: "${locale}" is not one of the config's locales (${locales.join(", ")}).`,
+            ),
+          );
+        }
+        return localeIndexCode(locale, modules, state.options.freezeCatalogs !== false);
       },
     },
   };

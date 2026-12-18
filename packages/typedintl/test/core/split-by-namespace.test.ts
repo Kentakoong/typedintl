@@ -1,3 +1,7 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { defineI18n, lazyMessages } from "../../src/core/index.js";
 import { splitCatalog, splitCatalogByNamespace, splitNamespaces } from "../../src/split/index.js";
@@ -126,5 +130,67 @@ describe("freeze", () => {
     }
     expect(Object.isFrozen(catalog)).toBe(false);
     expect(Object.isFrozen(catalog.box)).toBe(false);
+  });
+});
+
+/** `value[key]`, for an object; `undefined` otherwise. */
+const field = (value: unknown, key: string): unknown =>
+  typeof value === "object" && value !== null ? Reflect.get(value, key) : undefined;
+
+describe("freeze: native module namespaces", () => {
+  it("walks an `export * as` re-export (a real, null-prototype namespace) without freezing it", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "typedintl-freeze-"));
+    try {
+      writeFileSync(path.join(dir, "inner.mjs"), 'export const labels = { ok: "OK" };\n');
+      writeFileSync(
+        path.join(dir, "en.mjs"),
+        'export * as parts from "./inner.mjs";\nexport default { title: "Home", list: [{ x: 1 }] };\n',
+      );
+      // `require` of ES modules is Node's own loader: real module namespace objects, which
+      // `Object.freeze` refuses (their exports are live bindings).
+      const load = (): Promise<unknown> =>
+        Promise.resolve(createRequire(import.meta.url)(path.join(dir, "en.mjs")));
+      const mod = await load();
+      const parts = field(mod, "parts");
+      expect(Object.getPrototypeOf(parts)).toBe(null);
+      expect(() => Object.freeze(parts)).toThrow(TypeError);
+
+      const index = splitCatalogByNamespace("en", [["pages.home", load]], { freeze: true });
+      const i18n = defineI18n({
+        locales: ["en"],
+        messages: lazyMessages<Contract>(),
+        load: splitNamespaces({ en: () => Promise.resolve({ default: index }) }),
+      });
+      await i18n.preload("en", { namespaces: ["pages.home"] });
+      const labels = field(parts, "labels");
+      expect(Object.isFrozen(labels)).toBe(true);
+      expect(Object.isFrozen(field(mod, "default"))).toBe(true);
+      expect(Object.isFrozen(parts)).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("merge order", () => {
+  it("follows the modules' order, not their namespaces' or paths' order", async () => {
+    const calls: string[] = [];
+    // Listed in config order: the later module wins, even where its namespace sorts first.
+    const en = splitCatalogByNamespace("en", [
+      ["pages.home", moduleOf(calls, "home", { title: "Home", hello: "Hi" })],
+      ["pages", moduleOf(calls, "pages", { home: { title: "Pages wins", extra: "kept" } })],
+      ["", moduleOf(calls, "root", { common: { ok: "Root OK", cancel: "Cancel" } })],
+      ["common", moduleOf(calls, "common", { ok: "Common OK" })],
+    ]);
+    const i18n = defineI18n({
+      locales: ["en"],
+      messages: lazyMessages<Contract>(),
+      load: splitNamespaces({ en: () => Promise.resolve({ default: en }) }),
+    });
+    const loaded = await i18n.preload("en", { namespaces: ["pages.home", "common"] });
+    expect(loaded.t("pages.home.title")).toBe("Pages wins");
+    expect(loaded.t("pages.home.hello")).toBe("Hi");
+    expect(loaded.t("common.ok")).toBe("Common OK");
+    expect(loaded.t("common.cancel")).toBe("Cancel");
   });
 });

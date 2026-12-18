@@ -1,5 +1,5 @@
-import { existsSync } from "node:fs";
-import { resolve } from "node:path";
+import { existsSync, readdirSync, statSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { gzipSync } from "node:zlib";
 import { build } from "esbuild";
 import { replaceBlock, replaceInline, syncReadmes } from "./readme-blocks.js";
@@ -325,7 +325,7 @@ const BUDGETS: readonly SizeBudget[] = [
     name: "@typedintl/core/split (splitCatalogByNamespace)",
     entry: "packages/typedintl/dist/split/index.js",
     exports: ["splitCatalogByNamespace"],
-    maxGzipBytes: 457,
+    maxGzipBytes: 440,
   },
   {
     // A server renders the hints: browser bundles import the stub below instead. With the
@@ -743,7 +743,41 @@ async function measureBudget(item: SizeBudget): Promise<Measured> {
   };
 }
 
+/** Newest (`newest`) or oldest modification time of the files under `dir` matching `keep`. */
+function mtimeOf(dir: string, keep: (file: string) => boolean, newest: boolean): number {
+  let found = newest ? 0 : Infinity;
+  for (const entry of readdirSync(dir, { recursive: true, withFileTypes: true })) {
+    if (!entry.isFile() || !keep(entry.name)) continue;
+    const time = statSync(join(entry.parentPath, entry.name)).mtimeMs;
+    found = newest ? Math.max(found, time) : Math.min(found, time);
+  }
+  return found;
+}
+
+/**
+ * The packages whose `dist` is measured (`@typedintl/core` bundles `@typedintl/shared`), and
+ * whether a source file is newer than that `dist`. Measuring a stale build (another branch's, or
+ * one from before an edit) writes tables CI cannot reproduce: build first.
+ */
+function staleBuilds(): string[] {
+  return ["packages/typedintl", "packages/shared"].filter((pkg) => {
+    const dist = resolve(pkg, "dist");
+    if (!existsSync(dist)) return true;
+    const built = mtimeOf(dist, (file) => file.endsWith(".js"), false);
+    const edited = mtimeOf(resolve(pkg, "src"), () => true, true);
+    return edited > built;
+  });
+}
+
 async function main(): Promise<void> {
+  const outdated = staleBuilds();
+  if (outdated.length > 0) {
+    console.error(
+      `The build of ${outdated.join(", ")} is older than its sources: run \`pnpm build\` before \`pnpm check:sizes\`.`,
+    );
+    process.exitCode = 1;
+    return;
+  }
   console.log(
     "Subpath".padEnd(40) +
       "Minified".padStart(12) +

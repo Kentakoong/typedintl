@@ -34,6 +34,7 @@ const CatalogMountSchema = zod.object({
     }),
   ),
   mount: zod.optional(zod.string()),
+  namespaces: zod.optional(zod.array(zod.string().check(zod.minLength(1)))),
 });
 
 const CatalogsSchema = zod.union([
@@ -82,6 +83,7 @@ const configShape = {
   failOnWarnings: zod.prefault(zod.boolean(), false),
   workers: zod.prefault(zod.union([zod.boolean(), zod.number()]), true),
   compileOut: zod.prefault(zod.string(), "src/i18n/icu.compiled.ts"),
+  catalogTypes: zod.optional(zod.string().check(zod.minLength(1))),
   rules: zod.optional(RulesSchema),
   overrides: zod.prefault(zod.array(OverrideSchema), []),
 };
@@ -134,7 +136,14 @@ export type CliConfigInput = zod.input<typeof CliConfigSchema>;
  */
 function expandCatalogs(config: ParsedCliConfig): CliConfig {
   const { catalogs } = config;
-  let inputs: readonly (string | { pattern: string; mount?: string | undefined })[];
+  let inputs: readonly (
+    | string
+    | {
+        pattern: string;
+        mount?: string | undefined;
+        namespaces?: readonly string[] | undefined;
+      }
+  )[];
   if (typeof catalogs === "string") {
     if (!catalogs.includes(LOCALE_TOKEN)) return { ...config, catalogs: [catalogs] };
     inputs = [catalogs];

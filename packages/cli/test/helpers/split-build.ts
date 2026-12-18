@@ -47,7 +47,8 @@ export async function loadVite(name: ViteName): Promise<ViteLike> {
 
 export interface BuildOptions {
   readonly mode: "client" | "ssr";
-  readonly entry?: "entry" | "glob-entry" | "virtual-entry";
+  /** A file of `src/`, without its extension. */
+  readonly entry?: string;
   readonly base?: string;
   readonly vite?: ViteName;
   readonly plugin?: TypedintlPluginOptions;
