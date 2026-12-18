@@ -7,10 +7,20 @@
 //    workspace sources. A fence is split into files at `// name.ts` header lines (or named by
 //    `title="name.ts"` in its info string), so `import ... from "./i18n"` works across them. Skip a
 //    fence with `nocheck` in its info string (```ts nocheck) or a `<!-- skip-check -->` line
-//    right above it.
+//    right above it. Pass --wiki <checkout> to include wiki pages. Fences sharing group="name"
+//    on a page compile together, so a walkthrough can introduce files one step at a time.
 import { execFileSync } from "node:child_process";
-import { mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { basename, dirname, join, resolve, sep } from "node:path";
 import { ROOT, replaceBlock, syncReadmes } from "./readme-blocks.js";
 
 const SNIPPET_READMES = ["README.md", "packages/typedintl/README.md", "packages/cli/README.md"];
@@ -69,11 +79,12 @@ interface Fence {
   readonly line: number;
   readonly lang: "ts" | "tsx";
   readonly title: string | undefined;
+  readonly group: string | undefined;
   readonly code: string;
 }
 
 function fencesOf(readme: string): Fence[] {
-  const lines = readFileSync(resolve(ROOT, readme), "utf8").split("\n");
+  const lines = readFileSync(resolve(ROOT, readme), "utf8").split(/\r?\n/u);
   const fences: Fence[] = [];
   for (let idx = 0; idx < lines.length; idx += 1) {
     const open = /^```(tsx?)\b(.*)$/u.exec(lines[idx] ?? "");
@@ -88,6 +99,7 @@ function fencesOf(readme: string): Fence[] {
         readme,
         line: idx + 1,
         lang: open[1] === "tsx" ? "tsx" : "ts",
+        group: /\bgroup="([\w-]+)"/u.exec(info)?.[1],
         title: /title="([^"]+)"/u.exec(info)?.[1],
         code: lines.slice(idx + 1, end).join("\n"),
       });
@@ -97,21 +109,22 @@ function fencesOf(readme: string): Fence[] {
   return fences;
 }
 
-const FILE_HEADER = /^\/\/ ([\w./-]+\.(?:[cm]?tsx?))$/u;
+const FILE_HEADER = /^\/\/ ([\w.$/[\]-]+\.(?:[cm]?tsx?))$/u;
 
 /** Splits a fence into files at `// name.ts` header lines. */
 function filesOf(fence: Fence): [string, string][] {
   if (fence.title !== undefined) return [[fence.title, fence.code]];
   const files: [string, string][] = [];
-  let name = `snippet.${fence.lang}`;
+  let name = `snippet-${fence.line}.${fence.lang}`;
   let current: string[] = [];
   for (const line of fence.code.split("\n")) {
     const header = FILE_HEADER.exec(line);
     if (header?.[1] !== undefined) {
       if (current.some((text) => text.trim() !== "")) files.push([name, current.join("\n")]);
       name = header[1];
+      current = [];
     }
-    current = header === null ? [...current, line] : [line];
+    current.push(line);
   }
   files.push([name, current.join("\n")]);
   return files;
@@ -123,6 +136,12 @@ function filesOf(fence: Fence): [string, string][] {
  */
 const LINKED_PACKAGES: Readonly<Record<string, string>> = {
   vite: "packages/cli/node_modules/vite",
+  "@hono/node-server": "examples/node-hono/node_modules/@hono/node-server",
+  hono: "examples/node-hono/node_modules/hono",
+  "@typedintl-examples/api-contract": "examples/api-contract",
+  "react-hook-form": "examples/react-vite/node_modules/react-hook-form",
+  "@tanstack/react-router": "examples/tanstack-start/node_modules/@tanstack/react-router",
+  "@tanstack/react-start": "examples/tanstack-start/node_modules/@tanstack/react-start",
   next: "packages/cli/node_modules/next",
   "@vitejs/plugin-react": "examples/react-vite/node_modules/@vitejs/plugin-react",
 };
@@ -136,6 +155,8 @@ function snippetTsconfig(): object {
     extends: "../../tsconfig.base.json",
     compilerOptions: {
       declaration: false,
+      allowImportingTsExtensions: true,
+      types: ["node", "vite/client"],
       declarationMap: false,
       sourceMap: false,
       jsx: "react-jsx",
@@ -146,6 +167,9 @@ function snippetTsconfig(): object {
         "@typedintl/shared": rel("packages/shared/src/index.ts"),
         "@typedintl/core": rel("packages/typedintl/src/core/index.ts"),
         "@typedintl/core/providers/next": rel("packages/typedintl/src/providers/next/client.ts"),
+        "@typedintl/core/providers/next/proxy": rel(
+          "packages/typedintl/src/providers/next/proxy.ts",
+        ),
         "@typedintl/core/*": rel("packages/typedintl/src/*/index.ts"),
         "@typedintl/cli": rel("packages/cli/src/index.ts"),
         "@typedintl/cli/vite": rel("packages/cli/src/plugins/vite.ts"),
@@ -159,17 +183,58 @@ function snippetTsconfig(): object {
   };
 }
 
+/** Include a local checkout of the separate GitHub wiki when requested. */
+function snippetSources(): string[] {
+  const index = process.argv.indexOf("--wiki");
+  if (index === -1) return SNIPPET_READMES;
+  const wiki = process.argv[index + 1];
+  if (wiki === undefined || wiki === "" || !existsSync(resolve(wiki, "Home.md")))
+    fail("--wiki needs the wiki checkout path");
+  const pages = readdirSync(wiki)
+    .filter((name) => name.endsWith(".md"))
+    .map((name) => resolve(wiki, name));
+  return [...SNIPPET_READMES, ...pages];
+}
+
+// Framework guides omit supporting files such as catalogs and generated route trees.
+// Fill in only those files, leaving the wiki's code in place for the actual check.
+const EXAMPLES: Readonly<Record<string, string>> = {
+  "Integrating-with-React-and-Vite.md": "react-vite",
+  "Integrating-with-Next.js.md": "nextjs-app-router",
+  "Integrating-with-Node-Servers.md": "node-hono",
+  "Integrating-with-TanStack-Start.md": "tanstack-start",
+};
+
 function checkSnippets(): number {
   rmSync(OUT_DIR, { recursive: true, force: true });
-  const fences = SNIPPET_READMES.flatMap((readme) => fencesOf(readme));
+  const fences = snippetSources().flatMap((readme) => fencesOf(readme));
+  const examples = new Map<string, string>();
   for (const fence of fences) {
-    const dir = join(OUT_DIR, `${fence.readme.replaceAll(/[^\w]+/gu, "_")}_L${fence.line}`);
+    const example = EXAMPLES[basename(fence.readme)];
+    const dir = join(
+      OUT_DIR,
+      `${fence.readme.replaceAll(/[^\w]+/gu, "_")}_${fence.group ?? example ?? `L${fence.line}`}`,
+    );
+    if (example !== undefined) examples.set(dir, example);
     for (const [name, code] of filesOf(fence)) {
-      const file = join(dir, name);
+      // TypeScript accepts a parenthesized expression, but Next needs a directive.
+      if (/^\s*\(\s*["']use (?:client|server)["']\s*\)\s*;?\s*$/mu.test(code)) {
+        fail(`${fence.readme}:${fence.line}: remove parentheses around the directive in ${name}`);
+      }
+      const file = resolve(dir, name);
+      if (!file.startsWith(dir + sep) || existsSync(file)) {
+        fail(`${fence.readme}:${fence.line}: invalid or duplicate sample path ${name}`);
+      }
       mkdirSync(dirname(file), { recursive: true });
       // A `.ts` header naming a module that holds JSX (`// i18n.ts` in a ```tsx fence) stays `.ts`.
       writeFileSync(file, `${code}\n`);
     }
+  }
+  for (const [dir, example] of examples) {
+    cpSync(resolve(ROOT, "examples", example, "src"), join(dir, "src"), {
+      recursive: true,
+      force: false,
+    });
   }
   for (const [name, target] of Object.entries(LINKED_PACKAGES)) {
     const link = join(OUT_DIR, "node_modules", name);
@@ -197,8 +262,8 @@ if (stale.length > 0 && !write) {
 }
 try {
   const count = checkSnippets();
-  console.log(`check:docs: ${count} README code samples type-check`);
-} catch {
-  console.error("[typedintl] check-docs: README code samples do not type-check (errors above)");
+  console.log(`check:docs: ${count} documentation code samples type-check`);
+} catch (error) {
+  console.error(error instanceof Error ? error.message : error);
   process.exitCode = 1;
 }

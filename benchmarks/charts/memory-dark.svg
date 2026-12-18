@@ -10,41 +10,41 @@
 <line x1="196" y1="64" x2="196" y2="376" stroke="#383835" stroke-width="1"/>
 <rect x="0" y="69" width="3" height="16" rx="1.5" fill="#3987e5"/>
 <text x="10" y="81" font-size="12.5" font-weight="600" fill="#f0efec">typedintl · simple</text>
-<path d="M196,70h32.268841918726764a4,4 0 0 1 4,4v6a4,4 0 0 1 -4,4h-32.268841918726764z" fill="#3987e5"/>
-<text x="238.26884191872676" y="81" font-size="12" font-weight="600" fill="#c3c2b7">2.6 MiB</text>
+<path d="M196,70h31.69367743621224a4,4 0 0 1 4,4v6a4,4 0 0 1 -4,4h-31.69367743621224z" fill="#3987e5"/>
+<text x="237.69367743621223" y="81" font-size="12" font-weight="600" fill="#c3c2b7">2.6 MiB</text>
 <text x="0" y="107" font-size="12.5" font-weight="400" fill="#f0efec">rosetta</text>
-<path d="M196,96h36.45122871649693a4,4 0 0 1 4,4v6a4,4 0 0 1 -4,4h-36.45122871649693z" fill="#898781"/>
-<text x="242.45122871649693" y="107" font-size="12" font-weight="400" fill="#c3c2b7">2.9 MiB</text>
+<path d="M196,96h35.78458795094934a4,4 0 0 1 4,4v6a4,4 0 0 1 -4,4h-35.78458795094934z" fill="#898781"/>
+<text x="241.78458795094934" y="107" font-size="12" font-weight="400" fill="#c3c2b7">2.9 MiB</text>
 <text x="0" y="133" font-size="12.5" font-weight="400" fill="#f0efec">i18next</text>
-<path d="M196,122h36.846033935517006a4,4 0 0 1 4,4v6a4,4 0 0 1 -4,4h-36.846033935517006z" fill="#898781"/>
-<text x="242.846033935517" y="133" font-size="12" font-weight="400" fill="#c3c2b7">2.9 MiB</text>
+<path d="M196,122h36.08852299827755a4,4 0 0 1 4,4v6a4,4 0 0 1 -4,4h-36.08852299827755z" fill="#898781"/>
+<text x="242.08852299827754" y="133" font-size="12" font-weight="400" fill="#c3c2b7">2.9 MiB</text>
 <rect x="0" y="147" width="3" height="16" rx="1.5" fill="#3987e5"/>
 <text x="10" y="159" font-size="12.5" font-weight="600" fill="#f0efec">typedintl · ICU</text>
-<path d="M196,148h52.661136215585046a4,4 0 0 1 4,4v6a4,4 0 0 1 -4,4h-52.661136215585046z" fill="#3987e5"/>
-<text x="258.66113621558503" y="159" font-size="12" font-weight="600" fill="#c3c2b7">4.0 MiB</text>
+<path d="M196,148h51.60949398785155a4,4 0 0 1 4,4v6a4,4 0 0 1 -4,4h-51.60949398785155z" fill="#3987e5"/>
+<text x="257.6094939878516" y="159" font-size="12" font-weight="600" fill="#c3c2b7">4.0 MiB</text>
 <text x="0" y="185" font-size="12.5" font-weight="400" fill="#f0efec">Lingui</text>
-<path d="M196,174h52.70778716050207a4,4 0 0 1 4,4v6a4,4 0 0 1 -4,4h-52.70778716050207z" fill="#898781"/>
-<text x="258.7077871605021" y="185" font-size="12" font-weight="400" fill="#c3c2b7">4.0 MiB</text>
+<path d="M196,174h51.99923599473295a4,4 0 0 1 4,4v6a4,4 0 0 1 -4,4h-51.99923599473295z" fill="#898781"/>
+<text x="257.99923599473294" y="185" font-size="12" font-weight="400" fill="#c3c2b7">4.0 MiB</text>
 <text x="0" y="211" font-size="12.5" font-weight="400" fill="#f0efec">typesafe-i18n</text>
-<path d="M196,200h54.87424840338524a4,4 0 0 1 4,4v6a4,4 0 0 1 -4,4h-54.87424840338524z" fill="#898781"/>
-<text x="260.87424840338525" y="211" font-size="12" font-weight="400" fill="#c3c2b7">4.2 MiB</text>
+<path d="M196,200h53.87626323495874a4,4 0 0 1 4,4v6a4,4 0 0 1 -4,4h-53.87626323495874z" fill="#898781"/>
+<text x="259.87626323495874" y="211" font-size="12" font-weight="400" fill="#c3c2b7">4.2 MiB</text>
 <rect x="0" y="225" width="3" height="16" rx="1.5" fill="#3987e5"/>
 <text x="10" y="237" font-size="12.5" font-weight="600" fill="#f0efec">typedintl · ICU precompiled</text>
-<path d="M196,226h69.26271727303909a4,4 0 0 1 4,4v6a4,4 0 0 1 -4,4h-69.26271727303909z" fill="#3987e5"/>
-<text x="275.2627172730391" y="237" font-size="12" font-weight="600" fill="#c3c2b7">5.2 MiB</text>
+<path d="M196,226h67.68268798445096a4,4 0 0 1 4,4v6a4,4 0 0 1 -4,4h-67.68268798445096z" fill="#3987e5"/>
+<text x="273.682687984451" y="237" font-size="12" font-weight="600" fill="#c3c2b7">5.1 MiB</text>
 <text x="0" y="263" font-size="12.5" font-weight="400" fill="#f0efec">@formatjs/intl precompiled</text>
-<path d="M196,252h215.96719641789605a4,4 0 0 1 4,4v6a4,4 0 0 1 -4,4h-215.96719641789605z" fill="#898781"/>
-<text x="421.96719641789605" y="263" font-size="12" font-weight="400" fill="#c3c2b7">15.5 MiB</text>
+<path d="M196,252h214.88208457309105a4,4 0 0 1 4,4v6a4,4 0 0 1 -4,4h-214.88208457309105z" fill="#898781"/>
+<text x="420.88208457309105" y="263" font-size="12" font-weight="400" fill="#c3c2b7">15.7 MiB</text>
 <text x="0" y="289" font-size="12.5" font-weight="400" fill="#f0efec">use-intl</text>
-<path d="M196,278h245.58266329442776a4,4 0 0 1 4,4v6a4,4 0 0 1 -4,4h-245.58266329442776z" fill="#898781"/>
-<text x="451.5826632944278" y="289" font-size="12" font-weight="400" fill="#c3c2b7">17.6 MiB</text>
+<path d="M196,278h241.46992321365065a4,4 0 0 1 4,4v6a4,4 0 0 1 -4,4h-241.46992321365065z" fill="#898781"/>
+<text x="447.46992321365065" y="289" font-size="12" font-weight="400" fill="#c3c2b7">17.6 MiB</text>
 <text x="0" y="315" font-size="12.5" font-weight="400" fill="#f0efec">i18next + ICU</text>
-<path d="M196,304h441.50540116293297a4,4 0 0 1 4,4v6a4,4 0 0 1 -4,4h-441.50540116293297z" fill="#898781"/>
-<text x="647.5054011629329" y="315" font-size="12" font-weight="400" fill="#c3c2b7">31.5 MiB</text>
+<path d="M196,304h434.62946011949805a4,4 0 0 1 4,4v6a4,4 0 0 1 -4,4h-434.62946011949805z" fill="#898781"/>
+<text x="640.629460119498" y="315" font-size="12" font-weight="400" fill="#c3c2b7">31.5 MiB</text>
 <text x="0" y="341" font-size="12.5" font-weight="400" fill="#f0efec">Paraglide JS</text>
-<path d="M196,330h466.1764078197512a4,4 0 0 1 4,4v6a4,4 0 0 1 -4,4h-466.1764078197512z" fill="#898781"/>
-<text x="672.1764078197511" y="341" font-size="12" font-weight="400" fill="#c3c2b7">33.2 MiB</text>
+<path d="M196,330h464.6494709454527a4,4 0 0 1 4,4v6a4,4 0 0 1 -4,4h-464.6494709454527z" fill="#898781"/>
+<text x="670.6494709454528" y="341" font-size="12" font-weight="400" fill="#c3c2b7">33.7 MiB</text>
 <text x="0" y="367" font-size="12.5" font-weight="400" fill="#f0efec">@formatjs/intl</text>
 <path d="M196,356h552a4,4 0 0 1 4,4v6a4,4 0 0 1 -4,4h-552z" fill="#898781"/>
-<text x="758" y="367" font-size="12" font-weight="400" fill="#c3c2b7">39.3 MiB</text>
+<text x="758" y="367" font-size="12" font-weight="400" fill="#c3c2b7">39.9 MiB</text>
 </svg>

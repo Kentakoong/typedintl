@@ -26,9 +26,9 @@
 <text x="295.21159912642565" y="159" font-size="12" font-weight="400" fill="#c3c2b7">2.6 kB + 3.6 kB</text>
 <rect x="0" y="173" width="3" height="16" rx="1.5" fill="#3987e5"/>
 <text x="10" y="185" font-size="12.5" font-weight="600" fill="#f0efec">typedintl · simple</text>
-<path d="M196,174h62.819461295801986v14h-62.819461295801986z" fill="#3987e5"/>
-<path d="M260.819461295802,174h49.11307934967241a4,4 0 0 1 4,4v6a4,4 0 0 1 -4,4h-49.11307934967241z" fill="#1c5cab"/>
-<text x="319.93254064547443" y="185" font-size="12" font-weight="600" fill="#c3c2b7">4.2 kB + 3.6 kB</text>
+<path d="M196,174h63.91142926474157v14h-63.91142926474157z" fill="#3987e5"/>
+<path d="M261.91142926474157,174h49.158578015044895a4,4 0 0 1 4,4v6a4,4 0 0 1 -4,4h-49.158578015044895z" fill="#1c5cab"/>
+<text x="321.07000727978647" y="185" font-size="12" font-weight="600" fill="#c3c2b7">4.3 kB + 3.6 kB</text>
 <text x="0" y="211" font-size="12.5" font-weight="400" fill="#f0efec">Paraglide JS</text>
 <path d="M196,200h68.44612958019898v14h-68.44612958019898z" fill="#898781"/>
 <path d="M266.446129580199,200h56.377699587478766a4,4 0 0 1 4,4v6a4,4 0 0 1 -4,4h-56.377699587478766z" fill="#4a4945"/>
@@ -39,9 +39,9 @@
 <text x="352.05459839844696" y="237" font-size="12" font-weight="400" fill="#c3c2b7">6.1 kB + 3.8 kB</text>
 <rect x="0" y="251" width="3" height="16" rx="1.5" fill="#3987e5"/>
 <text x="10" y="263" font-size="12.5" font-weight="600" fill="#f0efec">typedintl · ICU precompiled</text>
-<path d="M196,252h112.42817277359863v14h-112.42817277359863z" fill="#3987e5"/>
-<path d="M310.42817277359865,252h57.37867022567338a4,4 0 0 1 4,4v6a4,4 0 0 1 -4,4h-57.37867022567338z" fill="#1c5cab"/>
-<text x="377.806842999272" y="263" font-size="12" font-weight="600" fill="#c3c2b7">7.5 kB + 4.1 kB</text>
+<path d="M196,252h113.62630429507401v14h-113.62630429507401z" fill="#3987e5"/>
+<path d="M311.626304295074,252h57.46966755641835a4,4 0 0 1 4,4v6a4,4 0 0 1 -4,4h-57.46966755641835z" fill="#1c5cab"/>
+<text x="379.0959718514924" y="263" font-size="12" font-weight="600" fill="#c3c2b7">7.6 kB + 4.1 kB</text>
 <text x="0" y="289" font-size="12.5" font-weight="400" fill="#f0efec">@formatjs/intl</text>
 <path d="M196,278h202.83402086872118v14h-202.83402086872118z" fill="#898781"/>
 <path d="M400.83402086872115,278h50.00788643533123a4,4 0 0 1 4,4v6a4,4 0 0 1 -4,4h-50.00788643533123z" fill="#4a4945"/>
@@ -52,9 +52,9 @@
 <text x="482.8177626789614" y="315" font-size="12" font-weight="400" fill="#c3c2b7">14.8 kB + 3.7 kB</text>
 <rect x="0" y="329" width="3" height="16" rx="1.5" fill="#3987e5"/>
 <text x="10" y="341" font-size="12.5" font-weight="600" fill="#f0efec">typedintl · ICU</text>
-<path d="M196,330h231.5133462751759v14h-231.5133462751759z" fill="#3987e5"/>
-<path d="M429.5133462751759,330h51.09985440427081a4,4 0 0 1 4,4v6a4,4 0 0 1 -4,4h-51.09985440427081z" fill="#1c5cab"/>
-<text x="490.61320067944666" y="341" font-size="12" font-weight="600" fill="#c3c2b7">15.3 kB + 3.7 kB</text>
+<path d="M196,330h232.74181024023298v14h-232.74181024023298z" fill="#3987e5"/>
+<path d="M430.741810240233,330h51.130186847852464a4,4 0 0 1 4,4v6a4,4 0 0 1 -4,4h-51.130186847852464z" fill="#1c5cab"/>
+<text x="491.8719970880855" y="341" font-size="12" font-weight="600" fill="#c3c2b7">15.4 kB + 3.7 kB</text>
 <text x="0" y="367" font-size="12.5" font-weight="400" fill="#f0efec">i18next</text>
 <path d="M196,356h250.2587964086387v14h-250.2587964086387z" fill="#898781"/>
 <path d="M448.25879640863866,356h53.07146323707838a4,4 0 0 1 4,4v6a4,4 0 0 1 -4,4h-53.07146323707838z" fill="#4a4945"/>

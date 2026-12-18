@@ -6,5 +6,10 @@ import { join } from "node:path";
 import { readJson, RESULTS } from "./paths.ts";
 import { type Results, writeReadme } from "./report.ts";
 
-writeReadme(readJson<Results>(join(RESULTS, "latest.json")));
-process.stderr.write("[bench] README.md tables and charts regenerated from results/latest.json\n");
+const write = !process.argv.includes("--check");
+writeReadme(readJson<Results>(join(RESULTS, "latest.json")), write);
+process.stderr.write(
+  write
+    ? "[bench] Updated tables and charts\n"
+    : "[bench] Tables and charts match results/latest.json\n",
+);
