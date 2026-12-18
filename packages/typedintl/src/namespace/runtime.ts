@@ -114,6 +114,11 @@ export interface Modules {
   readonly load: CatalogLoader;
   /** `true` when `locale` holds everything of `namespace` it will ever hold. */
   readonly isComplete: (locale: string, namespace: string) => boolean;
+  /**
+   * The locale whose module serves `namespace` in `locale`: `locale` itself, or, when it has no
+   * module of it (not translated yet), its first fallback that has one.
+   */
+  readonly sourceOf: (locale: string, namespace: string) => string;
   /** The unloaded namespace a miss of `key` in `locale` belongs to, and its locale. */
   readonly unloadedNamespace: (
     locale: string,
@@ -146,6 +151,13 @@ function createModules(
   const loaded = new Set<string>();
   /** Namespaces that loaded, by locale. */
   const paths = new Map<string, Set<string>>();
+  const sourceIn = (state: HandleState, locale: string): string | undefined => {
+    if (hasSource(state, locale, defaultLocale())) return locale;
+    for (const fallback of instance()?.chainFor(locale) ?? []) {
+      if (hasSource(state, fallback, defaultLocale())) return fallback;
+    }
+    return undefined;
+  };
   const isComplete = (locale: string, namespace: string): boolean => {
     if (loaded.has(`${locale}\0${namespace}`)) return true;
     const state = stateOf(namespace);
@@ -153,7 +165,9 @@ function createModules(
     if (state === undefined) return false;
     // Words carried by the handle (no plugin) join the default locale when it is read: no load.
     if (state.loaders === undefined) return true;
-    return !hasSource(state, locale, defaultLocale());
+    // A locale without a module of it renders its fallback's words, which must have loaded.
+    const source = sourceIn(state, locale);
+    return source === undefined || (source !== locale && loaded.has(`${source}\0${namespace}`));
   };
   const load: CatalogLoader = async (locale, namespace) => {
     if (namespace === undefined) return {};
@@ -186,6 +200,10 @@ function createModules(
   return {
     load,
     isComplete,
+    sourceOf: (locale, namespace) => {
+      const state = stateOf(namespace);
+      return (state === undefined ? undefined : sourceIn(state, locale)) ?? locale;
+    },
     unloadedNamespace: (locale, key) => {
       if (settled.get(locale)?.has(key) === true) return undefined;
       const id = idOfKey(key);
@@ -311,9 +329,9 @@ function createHooks(
     ensure: (locale, namespace) => {
       // A name no module defined has nothing to wait for (a string scope, read as a plain key).
       if (!modules.known(namespace) || modules.isComplete(locale, namespace)) return undefined;
-      const key = `${locale}\0${namespace}`;
-      if (!ensuring.has(key)) onRenderLoad(locale, namespace);
-      return request(locale, namespace);
+      const source = modules.sourceOf(locale, namespace);
+      if (!ensuring.has(`${source}\0${namespace}`)) onRenderLoad(locale, namespace);
+      return request(source, namespace);
     },
     onMissing: (report) => (event) => {
       const namespace = notLoaded(event);
@@ -566,7 +584,9 @@ export function namespaceSource(
           starter.settle(locale);
           const names = options.localeSwitch === "loaded" ? undefined : mounted.namespaces();
           await Promise.allSettled(
-            (names ?? modules.loadedPaths(current)).map((name) => base.loadNamespace(name, locale)),
+            (names ?? modules.loadedPaths(current)).map((name) =>
+              base.loadNamespace(name, modules.sourceOf(locale, name)),
+            ),
           );
           if (id !== switches) return undefined;
         }
