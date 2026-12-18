@@ -48,6 +48,26 @@ const ALWAYS_ALLOWED = [
 const NETWORK_ERROR_RE = /net::ERR_NETWORK_CHANGED|net::ERR_CONNECTION_RESET|\bECONNRESET\b/u;
 const CONSOLE_ASSERTION = "console warnings and errors";
 
+/** A wait that ran out: what a page whose scripts never arrived ends with. */
+const TIMEOUT_RE = /\b[Tt]imeout (?:of )?\d+ms exceeded/u;
+
+/**
+ * Whether a failed attempt's `errors` (and the console lines it did not expect) come from a
+ * dropped connection alone: a connection error is among them, and every other error is a wait
+ * that ran out (the page never loaded what the connection dropped). An assertion that failed, or
+ * any console line other than a connection error, makes it a real failure.
+ */
+function droppedConnectionOnly(errors: readonly string[], unexpected: readonly string[]): boolean {
+  let dropped = unexpected.some((line) => NETWORK_ERROR_RE.test(line));
+  for (const message of errors) {
+    if (message.includes(CONSOLE_ASSERTION)) {
+      if (!unexpected.every((line) => NETWORK_ERROR_RE.test(line))) return false;
+    } else if (NETWORK_ERROR_RE.test(message)) dropped = true;
+    else if (!TIMEOUT_RE.test(message) || /\bexpect\(/u.test(message)) return false;
+  }
+  return dropped;
+}
+
 /** What a failed attempt left for the next one: whether every error it had was a dropped connection. */
 interface AttemptRecord {
   readonly networkOnly: boolean;
@@ -98,15 +118,7 @@ export const test = base.extend<{
       await use(note);
       if (info.status === info.expectedStatus) return;
       const errors = info.errors.map((error) => error.message ?? error.value ?? "");
-      const networkOnly =
-        errors.length > 0 &&
-        errors.every((message) =>
-          message.includes(CONSOLE_ASSERTION)
-            ? note.unexpected.length > 0 &&
-              note.unexpected.every((line) => NETWORK_ERROR_RE.test(line))
-            : NETWORK_ERROR_RE.test(message),
-        );
-      writeAttempt(info, { networkOnly, errors });
+      writeAttempt(info, { networkOnly: droppedConnectionOnly(errors, note.unexpected), errors });
     },
     { auto: true },
   ],
