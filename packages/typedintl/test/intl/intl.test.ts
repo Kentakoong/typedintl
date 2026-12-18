@@ -66,6 +66,13 @@ describe("createBoundedCache", () => {
   });
 });
 
+/** Hour options whose `timeZone` is an object Intl reads through `toString`. */
+function hourIn(zone: string): Intl.DateTimeFormatOptions {
+  const options: Intl.DateTimeFormatOptions = { hour: "numeric" };
+  Reflect.set(options, "timeZone", { toString: () => zone });
+  return options;
+}
+
 describe("cached Intl.* getters", () => {
   it("isolates inherited and non-enumerable options from plain objects in both orders", () => {
     class Percent {
@@ -89,6 +96,13 @@ describe("cached Intl.* getters", () => {
         }
       }
     }
+  });
+
+  it("does not share a formatter between options whose object values JSON writes alike", () => {
+    const cache = createBoundedCache<object>(8);
+    const at = new Date(Date.UTC(2020, 0, 1));
+    expect(getDateTimeFormat("en", hourIn("UTC"), cache).format(at)).toBe("12 AM");
+    expect(getDateTimeFormat("en", hourIn("Asia/Bangkok"), cache).format(at)).toBe("7 AM");
   });
 
   it("honours eviction and refreshes recency on identity hits", () => {
