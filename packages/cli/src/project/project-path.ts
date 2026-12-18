@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { constants } from "node:fs";
 import {
   lstat,
@@ -234,20 +234,24 @@ const TYPE_STRIPPING_LIMITS: ReadonlySet<unknown> = new Set([
 const errorCode = (error: unknown): unknown =>
   typeof error === "object" && error !== null && "code" in error ? error.code : undefined;
 
-/** Modification time of each module when it was first imported. */
-const importedAt = new Map<string, number>();
+/** Content hash of each module when it was first imported. */
+const importedAs = new Map<string, string>();
 
 /**
- * URL to import `resolved` from. A file edited since its first import gets a `?mtime=` query that
- * busts Node's module cache, so a long-lived process (a dev server restarting after a config edit)
- * sees the edit. The first import has no query.
+ * URL to import `resolved` from. A file whose content changed since its first import gets a
+ * `?v=` query (a hash of the content) that busts Node's module cache, so a long-lived process (a
+ * dev server restarting after a config edit) sees the edit. The content decides, not the
+ * modification time: two writes within the file system's timestamp resolution share an mtime.
+ * The first import, and any import of unchanged content, has no query.
  */
 async function moduleUrl(resolved: string): Promise<string> {
   const href = pathToFileURL(resolved).href;
-  const { mtimeMs } = await stat(resolved).catch(() => ({ mtimeMs: 0 }));
-  const first = importedAt.get(resolved);
-  if (first === undefined) importedAt.set(resolved, mtimeMs);
-  return first === undefined || first === mtimeMs ? href : `${href}?mtime=${mtimeMs}`;
+  const content = await readFile(resolved).catch(() => undefined);
+  if (content === undefined) return href;
+  const hash = createHash("sha256").update(content).digest("hex").slice(0, 16);
+  const first = importedAs.get(resolved);
+  if (first === undefined) importedAs.set(resolved, hash);
+  return first === undefined || first === hash ? href : `${href}?v=${hash}`;
 }
 
 /**

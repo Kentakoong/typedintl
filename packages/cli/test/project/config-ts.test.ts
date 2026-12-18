@@ -1,6 +1,6 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, utimes } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -77,6 +77,19 @@ describe("typedintl.config.ts", () => {
       `export default { locales: ["en"], rules: { "unused-keys": "off" } };\n`,
     );
     await expect(loadCliConfig(disk)).rejects.toThrow(/unknown rule "unused-keys"/u);
+  });
+
+  it("reloads a config rewritten within the same modification time", async () => {
+    const disk = createDiskSourceProvider(dir);
+    const file = path.join(dir, "typedintl.config.ts");
+    // Coarse timestamps or a fast second write: both versions carry the same mtime.
+    const sameTime = new Date(1_700_000_000_000);
+    await disk.writeFile("typedintl.config.ts", 'export default { locales: ["en"] };\n');
+    await utimes(file, sameTime, sameTime);
+    expect((await loadCliConfig(disk)).locales).toEqual(["en"]);
+    await disk.writeFile("typedintl.config.ts", 'export default { locales: ["en", "de"] };\n');
+    await utimes(file, sameTime, sameTime);
+    expect((await loadCliConfig(disk)).locales).toEqual(["en", "de"]);
   });
 
   it("defaults the syntax of a module config to simple, as defineI18n does", async () => {
