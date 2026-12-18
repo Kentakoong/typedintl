@@ -252,6 +252,26 @@ describe("createIntlFormatters", () => {
     }
   });
 
+  it("bounds the currency memo for a long-lived options object", () => {
+    const fmt = createIntlFormatters({ locale: "en-US", cacheSize: 1 });
+    const options: Intl.NumberFormatOptions = { signDisplay: "always" };
+    expect(fmt.money(100, "USD", options)).toBe("+$1.00");
+    // Intl accepts any three ASCII letters. Exceed the 256-entry memo with distinct codes.
+    for (let index = 0; index < 256; index++) {
+      const code = String.fromCodePoint(65 + Math.floor(index / 26), 65 + (index % 26), 65);
+      fmt.money(100, code, options);
+    }
+    const resolved = vi.spyOn(Intl.NumberFormat.prototype, "resolvedOptions");
+    try {
+      expect(fmt.money(100, "USD", options)).toBe("+$1.00");
+      expect(resolved).toHaveBeenCalledOnce();
+      fmt.money(200, "USD", options);
+      expect(resolved).toHaveBeenCalledOnce();
+    } finally {
+      resolved.mockRestore();
+    }
+  });
+
   it("lets money options override the number defaults, per currency", () => {
     const fmt = createIntlFormatters({ locale: "en-US" });
     const always: Intl.NumberFormatOptions = { signDisplay: "always" };
