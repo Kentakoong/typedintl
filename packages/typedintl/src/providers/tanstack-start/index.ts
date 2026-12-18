@@ -253,7 +253,7 @@ export interface NamespaceHydrationOptions {
   /**
    * Called on the server once a page rendered, with the namespaces it recorded while rendering
    * that no route preloaded (they reach the browser at the end of the page, so it hydrates later).
-   * Throw or collect in tests to keep route preloads complete.
+   * Throw to reject the streamed `rendered` promise, or collect the names in tests.
    *
    * @default a console warning in development, nothing in production
    */
@@ -350,11 +350,14 @@ export function setupNamespaceHydration(
           resolve();
         });
       });
-      const state = namespaces.dehydrateUntil(finished);
-      void state.rendered.then((late) => {
-        if (Object.keys(late).length > 0) onUnpreloaded(late);
-        return undefined;
-      });
+      const { preloaded, rendered } = namespaces.dehydrateUntil(finished);
+      const state: StreamedNamespaces = {
+        preloaded,
+        rendered: rendered.then((late) => {
+          if (Object.keys(late).length > 0) onUnpreloaded(late);
+          return late;
+        }),
+      };
       return { ...(isObj(base) ? base : undefined), [STATE_KEY]: state };
     };
   } else {

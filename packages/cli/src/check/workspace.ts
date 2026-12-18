@@ -73,7 +73,7 @@ export function parseWorkspaceYaml(text: string): string[] {
   const start = lines.findIndex((line) => PACKAGES_KEY_RE.test(line));
   if (start === -1) return [];
   const match = PACKAGES_KEY_RE.exec(lines[start] ?? "")?.[1];
-  const inline = match === undefined ? undefined : stripHashComment(match).trim();
+  const inline = match === undefined ? undefined : match.trim();
   if (inline?.startsWith("[") === true) return flowList(inline, lines.slice(start + 1));
   const globs: string[] = [];
   for (const line of lines.slice(start + 1)) {
@@ -84,18 +84,43 @@ export function parseWorkspaceYaml(text: string): string[] {
   return globs;
 }
 
+/** YAML doubles single quotes and uses backslash escapes inside double quotes. */
+function quotedGlob(flow: string, start: number, quote: string): { value: string; end: number } {
+  let value = "";
+  for (let end = start + 1; end < flow.length; end++) {
+    const char = flow[end];
+    if (quote === '"' && char === "\\") value += flow[++end];
+    else if (char === "'" && quote === "'" && flow[end + 1] === "'") {
+      value += char;
+      end++;
+    } else if (char === quote) return { value, end };
+    else value += char;
+  }
+  throw new Error("[typedintl] Unterminated quoted workspace glob");
+}
+
 /** A YAML flow list (`["apps/*", "packages/*"]`) that starts at `first` and may span `rest`. */
 function flowList(first: string, rest: readonly string[]): string[] {
-  let flow = first;
-  for (const line of rest) {
-    if (flow.includes("]")) break;
-    flow += stripHashComment(line);
+  const globs: string[] = [];
+  const flow = [first.slice(1), ...rest].join("\n");
+  let item = "";
+  for (let index = 0; index < flow.length; index++) {
+    const char = flow[index];
+    if (char === '"' || char === "'") {
+      const quoted = quotedGlob(flow, index, char);
+      item += quoted.value;
+      index = quoted.end;
+    } else if (char === "#" && /\s/u.test(flow[index - 1] ?? " ")) {
+      const newline = flow.indexOf("\n", index);
+      if (newline === -1) break;
+      index = newline;
+    } else if (char === "," || char === "]") {
+      if (item.trim()) globs.push(item.trim());
+      if (char === "]") return globs;
+      item = "";
+    } else item += char;
   }
-  return flow
-    .slice(1, flow.indexOf("]"))
-    .split(",")
-    .map((glob) => unquote(glob))
-    .filter((glob) => glob.length > 0);
+  throw new Error("[typedintl] Unterminated packages list in pnpm-workspace.yaml");
 }
 
 /** `workspaces` of a root `package.json`: an array, or `{ packages: [...] }` (Yarn). */

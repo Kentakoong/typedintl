@@ -176,6 +176,30 @@ describe("setupNamespaceHydration with TanStack Router's SSR handler", () => {
     ).toBe("ตกลง หน้าแรก Hello");
   });
 
+  it("propagates onUnpreloaded errors through the streamed promise", async () => {
+    const { i18n } = splitApp();
+    const options: NamespaceHydrationRouter["options"] = {};
+    setupNamespaceHydration(
+      { isServer: true, options },
+      {
+        i18n,
+        namespaces: {
+          dehydrateUntil: () => ({ preloaded: {}, rendered: Promise.resolve({ th: ["common"] }) }),
+        },
+        onUnpreloaded: () => {
+          throw new Error("late namespace");
+        },
+      },
+    );
+    const state: unknown = await options.dehydrate?.();
+    if (state === null || typeof state !== "object" || !("typedintlNamespaces" in state))
+      throw new Error("missing state");
+    const streamed = state.typedintlNamespaces;
+    if (streamed === null || typeof streamed !== "object" || !("rendered" in streamed))
+      throw new Error("missing stream");
+    await expect(streamed.rendered).rejects.toThrow("late namespace");
+  });
+
   it("keeps the router's own dehydrate and hydrate", async () => {
     const app = splitApp();
     const set = createNamespaceSet(app.i18n);
