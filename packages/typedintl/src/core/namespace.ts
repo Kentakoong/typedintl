@@ -13,6 +13,8 @@ export interface HandleState {
   id: string;
   readonly loaders: Readonly<Record<string, () => Promise<unknown>>> | undefined;
   readonly words: CatalogObject | undefined;
+  /** What the plugin built the loaders from (a hash of the catalog files), when it says. */
+  readonly revision?: string | undefined;
 }
 
 /** @internal */
@@ -59,8 +61,11 @@ export function registry(): Registry {
 
 let anonymous = 0;
 
+// `defineMessages` carries words, `defineNamespace` loaders: either makes a handle.
 const isHandleState = (value: unknown): value is HandleState =>
-  isObj(value) && typeof value["id"] === "string" && isObj(value["loaders"]);
+  isObj(value) &&
+  typeof value["id"] === "string" &&
+  (isObj(value["loaders"]) || isObj(value["words"]));
 
 /**
  * The state of a namespace handle, or `undefined` for any other value.
@@ -104,8 +109,11 @@ function makeHandle(state: HandleState): Namespace<never> {
  * const t = useTranslations(checkout);
  * ```
  */
-export function defineMessages<const TWords extends CatalogObject>(words: TWords): Namespace<TWords> {
-  if (!isObj(words)) throw new TypeError("[typedintl] defineMessages() takes an object of messages");
+export function defineMessages<const TWords extends CatalogObject>(
+  words: TWords,
+): Namespace<TWords> {
+  if (!isObj(words))
+    throw new TypeError("[typedintl] defineMessages() takes an object of messages");
   anonymous++;
   const state: HandleState = { id: `#${anonymous}`, loaders: undefined, words };
   registry().byId.set(state.id, state);
@@ -118,15 +126,20 @@ export function defineMessages<const TWords extends CatalogObject>(words: TWords
  *
  * @param id - The namespace's id.
  * @param loaders - `locale → () => import(<that locale's catalog module>)`.
+ * @param revision - What the loaders were built from (a hash of the catalog files). A second
+ *   definition of the same revision is the same namespace, not a hot update: Next.js evaluates the
+ *   module once in its server-component graph and once in its server-rendering graph.
  * @returns The namespace (the same handle state for every module defining the id).
  */
 export function defineNamespace(
   id: string,
   loaders: Readonly<Record<string, () => Promise<unknown>>>,
+  revision?: string,
 ): Namespace<never> {
   const shared = registry();
   const known = shared.byId.get(id);
-  const state: HandleState = { id, loaders, words: undefined };
+  if (revision !== undefined && known?.revision === revision) return makeHandle(known);
+  const state: HandleState = { id, loaders, words: undefined, revision };
   shared.byId.set(id, state);
   // A hot update defines it again: loaded words of the old modules are stale.
   if (known !== undefined && known.loaders !== loaders) {
