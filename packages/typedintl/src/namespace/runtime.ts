@@ -151,6 +151,8 @@ function createModules(
     const state = stateOf(namespace);
     // Unknown (not defined yet) is not complete: its module may still evaluate (hydration).
     if (state === undefined) return false;
+    // Words carried by the handle (no plugin) join the default locale when it is read: no load.
+    if (state.loaders === undefined) return true;
     return !hasSource(state, locale, defaultLocale());
   };
   const load: CatalogLoader = async (locale, namespace) => {
@@ -307,7 +309,8 @@ function createHooks(
   return {
     request,
     ensure: (locale, namespace) => {
-      if (modules.isComplete(locale, namespace)) return undefined;
+      // A name no module defined has nothing to wait for (a string scope, read as a plain key).
+      if (!modules.known(namespace) || modules.isComplete(locale, namespace)) return undefined;
       const key = `${locale}\0${namespace}`;
       if (!ensuring.has(key)) onRenderLoad(locale, namespace);
       return request(locale, namespace);
