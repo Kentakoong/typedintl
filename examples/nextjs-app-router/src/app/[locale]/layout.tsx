@@ -3,6 +3,7 @@ import { notFound } from "next/navigation";
 import type { ReactNode } from "react";
 import { LocaleSwitcher } from "../../components/locale-switcher";
 import { Link, getMessages, getTranslations, routes, setRequestLocale } from "../../i18n";
+import common from "../../i18n/locales/en/common";
 import { Providers } from "./providers";
 
 // Pre-render every locale at build time. Combined with `setRequestLocale` below, pages
@@ -26,14 +27,14 @@ export default async function LocaleLayout({
   // Pin the locale for this request so every Server Component below can call
   // `getTranslations()` without a `params` prop.
   setRequestLocale(locale);
-  const t = await getTranslations("common");
+  const t = await getTranslations(common);
   const { lang, dir } = getLocaleInfo(locale);
 
   return (
     <html lang={lang} dir={dir}>
       <body>
-        {/* Only the namespaces Client Components use; nothing for the bundled English. */}
-        <Providers messages={await getMessages({ namespaces: ["common", "home", "checkout"] })}>
+        {/* The locale of the URL: Client Components load the namespaces they import in it. */}
+        <Providers messages={await getMessages()}>
           <header>
             <strong>{t("appName")}</strong>
             <nav>

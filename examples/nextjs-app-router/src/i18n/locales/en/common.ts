@@ -1,7 +1,10 @@
-// The default locale is the source of truth: `as const` keeps every message a string literal,
-// so keys and ICU parameters are inferred from it. Other locales are checked against its shape.
-export const common = {
+import { defineMessages } from "@typedintl/core";
+
+// The default locale is the source of truth: `defineMessages` types keys and ICU parameters from
+// the words, and its import is the namespace (`getTranslations(common)`). Other locales are
+// checked against its shape.
+export default defineMessages({
   appName: "Typed Shop",
   nav: { home: "Home", checkout: "Go to checkout", product: "Featured product" },
   language: { label: "Language", en: "English", de: "Deutsch" },
-} as const;
+});

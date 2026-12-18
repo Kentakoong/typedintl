@@ -1,6 +1,7 @@
 import { getSeoMetadata } from "@typedintl/core/seo";
 import type { Metadata } from "next";
 import { SITE_ORIGIN, getTranslations, routes, setRequestLocale } from "../../../../i18n";
+import product from "../../../../i18n/locales/en/product";
 
 type Props = { params: Promise<{ locale: string; id: string }> };
 
@@ -16,7 +17,7 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
   const { locale: raw, id } = await params;
   const locale = toLocale(raw);
   setRequestLocale(locale);
-  const t = await getTranslations("product");
+  const t = await getTranslations(product);
   const seo = getSeoMetadata({
     origin: SITE_ORIGIN,
     locale,
@@ -33,7 +34,7 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
 export default async function ProductPage({ params }: Props) {
   const { locale, id } = await params;
   setRequestLocale(toLocale(locale));
-  const t = await getTranslations("product");
+  const t = await getTranslations(product);
   return (
     <>
       <h1>{t("title", { id })}</h1>

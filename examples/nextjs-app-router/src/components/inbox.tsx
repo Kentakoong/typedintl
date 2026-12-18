@@ -2,10 +2,11 @@
 
 import { useState } from "react";
 import { useTranslations } from "../i18n";
+import home from "../i18n/locales/en/home";
 
-/** A Client Component: `useTranslations` is typed against the default catalog, scoped to "home". */
+/** A Client Component: `useTranslations(home)` is typed by the `home` namespace's words. */
 export function Inbox() {
-  const t = useTranslations("home");
+  const t = useTranslations(home);
   const [count, setCount] = useState(1);
   return (
     <section>
