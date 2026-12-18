@@ -32,9 +32,13 @@ afterAll(() => {
 /** What a fixture copy leaves out: installed links, caches and build outputs of earlier runs. */
 const NOT_COPIED_RE = /[\\/](?:node_modules|\.out-[^\\/]*|\.next)$/u;
 
-/** A copy of a fixture next to it (it resolves the same packages), for a test that edits it. */
+/**
+ * A copy of a fixture next to it (it resolves the same packages), for a test that edits it. Its
+ * name starts `.copy-`: `next dev` with webpack ignores changes under any directory whose name
+ * starts `.next` or `.git` (not only `.next/`), so a copy of `next-*` named `.next-…` never rebuilds.
+ */
 export function fixtureCopy(name: string): string {
-  const dir = mkdtempSync(path.join(fixtures, `.${name}-`));
+  const dir = mkdtempSync(path.join(fixtures, `.copy-${name}-`));
   created.push(dir);
   cpSync(path.join(fixtures, name), dir, {
     recursive: true,

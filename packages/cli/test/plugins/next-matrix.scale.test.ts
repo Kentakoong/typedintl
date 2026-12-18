@@ -1,5 +1,5 @@
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { createServer } from "node:net";
 import path from "node:path";
@@ -163,6 +163,9 @@ afterEach(async () => {
   );
 }, 60_000);
 
+/** What `next dev` printed so far, by its URL (for a failure's message). */
+const devOutput = new Map<string, () => string>();
+
 /** Starts `next dev` and resolves with its URL once it is ready. */
 async function startDev(web: string, bundler: (typeof BUNDLERS)[number]): Promise<string> {
   const port = await freePort();
@@ -184,7 +187,9 @@ async function startDev(web: string, bundler: (typeof BUNDLERS)[number]): Promis
       reject(new Error(`next dev exited (${String(code)}):\n${output}`));
     });
   });
-  return `http://127.0.0.1:${port}`;
+  const url = `http://127.0.0.1:${port}`;
+  devOutput.set(url, () => output);
+  return url;
 }
 
 describe.skipIf(!built).each(BUNDLERS)("next dev (%s)", (bundler) => {
@@ -209,4 +214,49 @@ describe.skipIf(!built).each(BUNDLERS)("next dev (%s)", (bundler) => {
     },
     TIMEOUT,
   );
+
+  it(
+    "sends a namespace a Client Component starts to import with the route, once the edit rebuilds",
+    async () => {
+      const web = appCopy();
+      const url = await startDev(web, bundler);
+      const payloadOf = async (): Promise<string> =>
+        (await fetch(`${url}/de`, { headers: { RSC: "1" } })).text();
+      const before = await payloadOf();
+      expectRouteWords(before, "de");
+      expect(routeWordIds(before)).toEqual(["apps/web:cart"]);
+      // The page module itself does not change: only a Client Component it reaches. The words the
+      // route sends follow because the loader made that component a dependency of the page.
+      const file = path.join(web, "src/components/cart.jsx");
+      writeFileSync(
+        file,
+        readFileSync(file, "utf8")
+          .replace(
+            'import cart from "#locales/cart";',
+            'import cart from "#locales/cart";\nimport home from "#locales/home";',
+          )
+          .replace(
+            '<p id="cart">{t("empty")}</p>',
+            '<p id="cart">{t("empty")}</p>\n      <p id="cart-home">{useTranslations(home)("title")}</p>',
+          ),
+      );
+      try {
+        await expect
+          .poll(async () => routeWordIds(await payloadOf()), { timeout: 120_000, interval: 1000 })
+          .toEqual(["apps/web:cart", "apps/web:home"]);
+      } catch (error) {
+        throw new Error(`next dev printed:\n${devOutput.get(url)?.() ?? ""}`, { cause: error });
+      }
+    },
+    TIMEOUT,
+  );
 });
+
+/** The namespace ids whose words a route's payload carries (`NamespaceWords`), sorted. */
+function routeWordIds(payload: string): string[] {
+  const ids = new Set<string>();
+  for (const match of payload.matchAll(/"words":\{((?:"[^"]+":\{[^]*?\}\}?,?)+)/gu)) {
+    for (const id of (match[1] ?? "").matchAll(/"([a-z/-]+:[a-z/-]+)":\{/gu)) ids.add(id[1] ?? "");
+  }
+  return [...ids].toSorted();
+}
