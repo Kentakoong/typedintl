@@ -419,6 +419,19 @@ async function loadConfigModule(sources: SourceProvider, file: string): Promise<
   } catch (error) {
     throw importError(file, error);
   }
+  return configFromModuleExport(file, exported);
+}
+
+/**
+ * Validate the default export of a config module, as {@link loadCliConfig} does: its first locale
+ * is the default unless `defaultLocale` is set, and its syntax is `"simple"` unless `syntax` is.
+ *
+ * @param file - The config file, for error messages.
+ * @param exported - The module's default export.
+ * @returns The validated config.
+ * @throws When it fails schema validation.
+ */
+export function configFromModuleExport(file: string, exported: unknown): CliConfig {
   if (typeof exported !== "object" || exported === null)
     return validateConfig(file, exported, true);
   const locales = "locales" in exported ? exported.locales : undefined;
