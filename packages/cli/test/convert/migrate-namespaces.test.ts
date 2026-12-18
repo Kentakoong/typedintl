@@ -76,7 +76,8 @@ describe("migrate --to namespaces on a monorepo", () => {
   });
 
   it("wraps default-locale modules in defineMessages and shapes the other locales", async () => {
-    expect(await read(root, "apps/web/src/locales/common/en.ts")).toBe(
+    // The fixture is checked out with \r\n on Windows, and the codemod keeps it.
+    expect((await read(root, "apps/web/src/locales/common/en.ts")).replaceAll("\r\n", "\n")).toBe(
       [
         'import { defineMessages } from "@typedintl/core";',
         "",
@@ -88,7 +89,7 @@ describe("migrate --to namespaces on a monorepo", () => {
         "",
       ].join("\n"),
     );
-    expect(await read(root, "apps/web/src/locales/common/th.ts")).toBe(
+    expect((await read(root, "apps/web/src/locales/common/th.ts")).replaceAll("\r\n", "\n")).toBe(
       [
         'import type { LocaleShape } from "@typedintl/core";',
         'import type en from "./en";',
