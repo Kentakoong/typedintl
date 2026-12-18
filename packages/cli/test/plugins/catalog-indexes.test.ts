@@ -415,7 +415,8 @@ describe("catalogDeclaration", () => {
     }
     // The repository's own strict, type-aware lint config: nothing to report (exit 0), where the
     // same file without its header has errors.
-    expect(lint(files.map(({ file }) => file))).toContain("Found 0 warnings and 0 errors.");
+    // A finding fails `lint` (non-zero exit); the summary, where the linter prints one, counts none.
+    expect(lint(files.map(({ file }) => file))).not.toMatch(/\b[1-9]\d* (?:warning|error)s?\b/u);
     const bare = path.join(dir, "bare.d.ts");
     writeFileSync(
       bare,
