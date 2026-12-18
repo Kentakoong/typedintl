@@ -226,8 +226,9 @@ describe("withTypedintl", () => {
     const server = compile(true);
     expect(server.resolve.alias).toEqual({});
     // The catalog and JSON loaders only: no redirect, since nothing is aliased.
-    expect(server.module.rules).toHaveLength(2);
-    expect(server.module.rules.map((rule) => get(rule, "use", 0, "options", "register"))).toEqual([
+    const serverRules = withoutNamespaceRules(server.module.rules);
+    expect(serverRules).toHaveLength(2);
+    expect(serverRules.map((rule) => get(rule, "use", 0, "options", "register"))).toEqual([
       false,
       false,
     ]);
@@ -242,8 +243,9 @@ describe("withTypedintl", () => {
     expect(get(config, "turbopack", "resolveAlias")).toEqual({
       "@typedintl/core/syntax/icu": { browser: "@typedintl/core/syntax/icu/precompiled" },
     });
-    const rules = get(config, "turbopack", "rules", "*");
-    if (!Array.isArray(rules)) throw new TypeError("no * rules");
+    const all = get(config, "turbopack", "rules", "*");
+    if (!Array.isArray(all)) throw new TypeError("no * rules");
+    const rules = withoutNamespaceRules(all);
     // The browser's catalog and redirect rules, then the server's catalog rule.
     expect(rules.map((rule) => get(rule, "loaders", 0, "options", "mode"))).toEqual([
       undefined,
@@ -273,9 +275,22 @@ describe("withTypedintl", () => {
     const config = await make("phase-production-build", ctx);
     expect(config.poweredByHeader).toBe(false);
     expect(get(config, "turbopack", "resolveAlias")).toBeUndefined();
-    expect(get(config, "turbopack", "rules", "*", "loaders", 0, "options", "register")).toBe(false);
+    expect(get(config, "turbopack", "rules", "*", 0, "loaders", 0, "options", "register")).toBe(
+      false,
+    );
   });
 });
+
+/**
+ * The rules other than the namespace ones: the fixture sits in this repository's workspace, whose
+ * other projects have namespace modules, so its config gets those rules too.
+ */
+const withoutNamespaceRules = <TRule>(rules: readonly TRule[]): TRule[] =>
+  rules.filter((rule) => {
+    const mode: unknown =
+      get(rule, "use", 0, "options", "mode") ?? get(rule, "loaders", 0, "options", "mode");
+    return mode !== "importer" && mode !== "namespace";
+  });
 
 let tmp = "";
 

@@ -1,0 +1,5 @@
+{
+  "locales": ["en", "de"],
+  "catalogs": "src/locales/{locale}/{namespace}.mjs",
+  "include": ["src/**/*.mjs"]
+}

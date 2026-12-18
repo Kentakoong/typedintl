@@ -1,0 +1,293 @@
+import { createHash } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import path from "node:path";
+import type { BuildSetup } from "../precompile/setup.js";
+import { cleanModuleId } from "../precompile/transform.js";
+import { type CatalogModule, listCatalogModules } from "./catalog-modules.js";
+
+/**
+ * The resolution every bundler integration shares (Vite, webpack, Turbopack, Node's module hooks):
+ * an import of a default-locale catalog module that default-exports `defineMessages(...)`, from
+ * code that is not a catalog, becomes a namespace handle built in memory. The import resolves to a
+ * USE module (`startNamespace(definition)`), which imports the DEF module
+ * (`defineNamespace(id, { locale: () => import(file) })`). Each integration names the two modules
+ * its own way (Vite: `\0` ids; webpack, Turbopack and Node: a query on the catalog file).
+ */
+
+/** Vite's id of the module a catalog import resolves to: the namespace, marked as used. */
+export const USE_PREFIX = "\0typedintl-ns:";
+/** Vite's id of the namespace's definition: its id and a loader per locale. */
+export const DEFINE_PREFIX = "\0typedintl-def:";
+/** The query naming the USE module of a catalog file (webpack, Turbopack, Node). */
+export const USE_QUERY = "?typedintl-ns";
+/** The query naming the DEF module of a catalog file (webpack, Turbopack, Node). */
+export const DEFINE_QUERY = "?typedintl-def";
+/** Matches a request or URL carrying either query. */
+export const NAMESPACE_QUERY_RE = /[?&]typedintl-(?:ns|def)(?:&|$)/u;
+
+export const NAMESPACE_SPECIFIER = "@typedintl/core/namespace";
+
+const DOT_RE = /\./gu;
+const NODE_MODULES_RE = /[\\/]node_modules[\\/]/u;
+
+/** What the namespace index reads of the build: the setup, once loaded. */
+export interface NamespaceHost {
+  readonly ready: () => Promise<BuildSetup>;
+}
+
+/** A namespace: its id and its catalog module per locale. */
+export interface NamespaceFiles {
+  readonly id: string;
+  readonly locales: ReadonlyMap<string, string>;
+}
+
+/**
+ * The id of a namespace: its dotted name as a path, after the project's path from the workspace
+ * root (two packages may both have a `common`). Ids hold no `.`: they are top-level keys of the
+ * instance's store.
+ *
+ * @param setup - The project's root and workspace root.
+ * @param namespace - The dotted namespace.
+ * @returns The id.
+ */
+export function namespaceId(
+  setup: Pick<BuildSetup, "root" | "workspaceRoot">,
+  namespace: string,
+): string {
+  const project = path.relative(setup.workspaceRoot, setup.root).replaceAll("\\", "/");
+  const name = namespace === "" ? "~" : namespace.replaceAll(".", "/");
+  return (project === "" ? name : `${project}:${name}`).replaceAll(DOT_RE, "~");
+}
+
+const DEFINE_MESSAGES_RE = /\bexport\s+default\s+defineMessages\s*\(/u;
+const DEFINE_MESSAGES_IMPORT_RE =
+  /\bimport\s*\{[^}]*\bdefineMessages\b[^}]*\}\s*from\s*["']@typedintl\/core/u;
+
+/**
+ * Whether a default-locale catalog module's source makes it a namespace: its default export is
+ * `defineMessages({ ... })` from `@typedintl/core`. A catalog without it (an app with a whole
+ * catalog, a JSON file) resolves as it always did.
+ *
+ * @param code - The module's source.
+ * @returns `true` for a namespace module.
+ */
+export const isNamespaceSource = (code: string): boolean =>
+  DEFINE_MESSAGES_RE.test(code) && DEFINE_MESSAGES_IMPORT_RE.test(code);
+
+async function isNamespaceModule(file: string): Promise<boolean> {
+  try {
+    return isNamespaceSource(await readFile(file, "utf8"));
+  } catch {
+    return false;
+  }
+}
+
+/** A catalog module, with its namespace's id and its project's default locale. */
+export interface IndexedModule {
+  readonly module: CatalogModule;
+  readonly id: string;
+  readonly defaultLocale: string | undefined;
+}
+
+/** Every project's catalog modules, by file and by namespace id. */
+export interface Indexed {
+  readonly byFile: ReadonlyMap<string, IndexedModule>;
+  readonly byId: ReadonlyMap<string, NamespaceFiles>;
+  /** Projects whose catalogs could not be listed (left out). */
+  readonly problems: readonly string[];
+}
+
+type Project = Pick<BuildSetup, "root" | "workspaceRoot" | "config">;
+
+const defaultLocaleOf = (project: Pick<BuildSetup, "config">): string | undefined =>
+  project.config.defaultLocale ?? project.config.locales?.[0];
+
+/**
+ * The catalog modules of the app and of the workspace's other projects (each named by its own
+ * config), listed once until a catalog file is added or removed.
+ */
+export class NamespaceIndex {
+  private listing: Promise<Indexed> | undefined;
+  private indexed: Indexed | undefined;
+
+  constructor(private readonly host: NamespaceHost) {}
+
+  reset(): void {
+    this.listing = undefined;
+  }
+
+  load(): Promise<Indexed> {
+    this.listing ??= this.host.ready().then(async (setup) => {
+      const byFile = new Map<string, IndexedModule>();
+      const byId = new Map<string, { id: string; locales: Map<string, string> }>();
+      const problems: string[] = [];
+      const projects: Project[] = [setup, ...setup.projects];
+      const listed = await Promise.allSettled(
+        projects.map((project) => listCatalogModules(project)),
+      );
+      for (const [at, project] of projects.entries()) {
+        const result = listed[at];
+        if (result === undefined) continue;
+        if (result.status === "rejected") {
+          // The app's own catalogs must list; another project's problem only leaves it out.
+          const reason: unknown = result.reason;
+          if (at === 0) throw reason;
+          problems.push(reason instanceof Error ? reason.message : String(reason));
+          continue;
+        }
+        const modules: CatalogModule[] = result.value;
+        const defaultLocale = defaultLocaleOf(project);
+        for (const module of modules) {
+          // A file two projects list belongs to the first (the app).
+          if (byFile.has(module.file)) continue;
+          const id = namespaceId(project, module.namespace);
+          byFile.set(module.file, { module, id, defaultLocale });
+          let entry = byId.get(id);
+          if (entry === undefined) {
+            entry = { id, locales: new Map() };
+            byId.set(id, entry);
+          }
+          entry.locales.set(module.locale, module.file);
+        }
+      }
+      const indexed = { byFile, byId, problems };
+      this.indexed = indexed;
+      return indexed;
+    });
+    return this.listing;
+  }
+
+  /** The catalog module at `file`, if it is one. */
+  async moduleAt(file: string): Promise<IndexedModule | undefined> {
+    return (await this.load()).byFile.get(file);
+  }
+
+  /** Files read for {@link isNamespace}, until they change. */
+  private readonly namespaceFiles = new Map<string, Promise<boolean>>();
+
+  /** Whether `file` (a default-locale catalog module) default-exports `defineMessages(...)`. */
+  isNamespace(file: string): Promise<boolean> {
+    let found = this.namespaceFiles.get(file);
+    if (found === undefined) {
+      found = isNamespaceModule(file);
+      this.namespaceFiles.set(file, found);
+    }
+    return found;
+  }
+
+  /** Forgets what was read of `file` (it changed). */
+  changed(file: string): void {
+    this.namespaceFiles.delete(file);
+  }
+
+  /**
+   * The namespace an import of `file` from `importer` resolves to: `file` is a default-locale
+   * catalog module that default-exports `defineMessages(...)`, and `importer` is neither a catalog
+   * (a type import of the default locale) nor a dependency. Every other import resolves as is.
+   *
+   * @param file - The imported file (absolute, no query).
+   * @param importer - The importing file (absolute, no query).
+   * @returns The namespace's files, or `undefined`.
+   */
+  async namespaceOf(file: string, importer: string): Promise<NamespaceFiles | undefined> {
+    if (NODE_MODULES_RE.test(importer)) return undefined;
+    const indexed = await this.load();
+    const found = indexed.byFile.get(file);
+    // Another locale's file, or a catalog of a whole-catalog app: imported as itself.
+    if (found === undefined || found.module.locale !== found.defaultLocale) return undefined;
+    if (!(await this.isNamespace(file))) return undefined;
+    if (indexed.byFile.has(importer)) return undefined;
+    return indexed.byId.get(found.id);
+  }
+
+  /**
+   * The last segment an import specifier of each namespace module ends with (its file name without
+   * the extension, or its folder's name for an `index` file): a cheap filter before resolving.
+   * Empty for an app without namespaces.
+   */
+  async specifierNames(): Promise<ReadonlySet<string>> {
+    const modules = [...(await this.load()).byFile.values()]
+      .filter(({ module, defaultLocale }) => module.locale === defaultLocale)
+      .map(({ module }) => module.file);
+    const namespaces = await Promise.all(modules.map((file) => this.isNamespace(file)));
+    const names = new Set<string>();
+    for (const [at, file] of modules.entries()) {
+      if (namespaces[at] !== true) continue;
+      const base = path.basename(file).replace(/\.[^.]+$/u, "");
+      names.add(base === "index" ? path.basename(path.dirname(file)) : base);
+    }
+    return names;
+  }
+
+  /** The namespace module of a module id, once loaded (for the chunk map). */
+  catalogOf = (moduleId: string): { readonly locale: string; readonly id: string } | undefined => {
+    const found = this.indexed?.byFile.get(cleanModuleId(moduleId));
+    return found === undefined ? undefined : { locale: found.module.locale, id: found.id };
+  };
+
+  /** The id of the namespace a module uses: the module an import of its catalog resolved to. */
+  usedBy = (moduleId: string): string | undefined =>
+    moduleId.startsWith(USE_PREFIX)
+      ? this.indexed?.byFile.get(moduleId.slice(USE_PREFIX.length))?.id
+      : undefined;
+}
+
+/**
+ * A hash of a namespace's catalog files: the same in every module graph of one build, new when a
+ * file changes (so a second definition of the same files is not taken for a hot update).
+ *
+ * @param files - The namespace.
+ * @returns The revision.
+ */
+export async function namespaceRevision(files: NamespaceFiles): Promise<string> {
+  const entries = [...files.locales].toSorted(([left], [right]) => (left < right ? -1 : 1));
+  const contents = await Promise.all(entries.map(([, file]) => readFile(file).catch(() => "")));
+  const hash = createHash("sha256");
+  for (const [at, [locale]] of entries.entries()) {
+    hash.update(`${locale}\0`);
+    hash.update(contents[at] ?? "");
+    hash.update("\0");
+  }
+  return hash.digest("hex").slice(0, 16);
+}
+
+/**
+ * The definition module: `defineNamespace(id, { locale: () => import(file) })`.
+ *
+ * @param files - The namespace.
+ * @param specifierOf - The import specifier of a catalog file, as the module will be resolved.
+ * @param revision - See {@link namespaceRevision}; Vite leaves it out.
+ * @returns The module's code.
+ */
+export function defineCode(
+  files: NamespaceFiles,
+  specifierOf: (file: string) => string = (file) => file,
+  revision?: string,
+): string {
+  const loaders = [...files.locales]
+    .map(
+      ([locale, file]) =>
+        `  ${JSON.stringify(locale)}: () => import(${JSON.stringify(specifierOf(file))}),`,
+    )
+    .join("\n");
+  const tail = revision === undefined ? "})" : `}, ${JSON.stringify(revision)})`;
+  return [
+    `import { defineNamespace } from ${JSON.stringify(NAMESPACE_SPECIFIER)};`,
+    `export default /*#__PURE__*/ defineNamespace(${JSON.stringify(files.id)}, {`,
+    loaders,
+    `${tail};`,
+  ].join("\n");
+}
+
+/**
+ * The module a catalog import resolves to: the definition, marked as used when it evaluates.
+ *
+ * @param definition - The import specifier of the DEF module.
+ * @returns The module's code.
+ */
+export const startCode = (definition: string): string =>
+  [
+    `import { startNamespace } from ${JSON.stringify(NAMESPACE_SPECIFIER)};`,
+    `import namespace from ${JSON.stringify(definition)};`,
+    "export default /*#__PURE__*/ startNamespace(namespace);",
+  ].join("\n");
