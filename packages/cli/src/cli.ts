@@ -172,8 +172,14 @@ Example:
 `;
 
 const GEN_HELP = `Usage: typedintl gen errors --lang <ts|json|go|py> --registry <file> [options]
+       typedintl gen catalog-types --out <file> [--check] [--config <file>] [--cwd <dir>]
 
-Project an error registry (typedintl/errors-registry@1). The registry is validated first.
+gen catalog-types: write the declaration of "virtual:typedintl/catalogs" (the typedintl() Vite
+plugin's catalog indexes): its loaders keyed by the config's locales, and the type Catalog built
+from the defaultLocale's catalog files at their namespaces (mounts included). With --check, write
+nothing and exit 1 when the file is missing or stale (CI).
+
+gen errors: project an error registry (typedintl/errors-registry@1). The registry is validated first.
 
 Options:
       --lang <lang>         ts: an "as const" data module wrapped in defineErrors (for JSON-first
@@ -189,10 +195,13 @@ Options:
       --name <identifier>   Constant name for --lang ts (default: apiErrors)
       --package <name>      Go package name for --lang go (default: apierrors)
       --export <name>       Export to read from a module registry (default: the first registry)
+  -c, --config <file>       gen catalog-types: config file (default: typedintl.config.{ts,mts,json}
+                            or .typedintlrc.json)
       --cwd <dir>           Project root (default: current directory)
   -h, --help                Print this help
 
 Example:
+  typedintl gen catalog-types --out src/typedintl-catalogs.d.ts
   typedintl gen errors --lang ts --registry errors.registry.json --out src/errors.registry.ts
   typedintl gen errors --lang json --public --registry src/contract/errors.ts --out public/errors.registry.json
   typedintl gen errors --lang go --package apierrors --registry errors.registry.json --out internal/apierrors/errors_gen.go
@@ -927,6 +936,66 @@ async function checkGenerated(
   return 0;
 }
 
+/** `typedintl gen catalog-types`: the declaration of `virtual:typedintl/catalogs`. */
+async function runGenCatalogTypes(
+  ctx: CommandContext,
+  values: {
+    readonly out?: string | undefined;
+    readonly check?: boolean | undefined;
+    readonly config?: string | undefined;
+    readonly cwd?: string | undefined;
+    readonly lang?: string | undefined;
+    readonly registry?: string | undefined;
+    readonly public?: boolean | undefined;
+    readonly name?: string | undefined;
+    readonly export?: string | undefined;
+    readonly package?: string | undefined;
+  },
+): Promise<number> {
+  const foreign = (["lang", "registry", "name", "export", "package"] as const).find(
+    (key) => values[key] !== undefined,
+  );
+  if (foreign !== undefined || values.public === true) {
+    return ctx.fail(`--${foreign ?? "public"} is an option of "gen errors".`);
+  }
+  const { out } = values;
+  if (out === undefined || out.length === 0)
+    return ctx.fail("Missing required --out <file> argument.");
+  const sources = ctx.getProvider(values.cwd);
+  const config = await loadConfig(sources, values.config);
+  const { realDirOf } = await import("./project/source-provider.js");
+  const { generateCatalogTypes } = await import("./plugins/catalog-indexes.js");
+  const root = realDirOf(path.resolve(values.cwd ?? process.cwd()));
+  const content = await generateCatalogTypes(
+    { config, root },
+    path.resolve(root, out),
+    (message) => {
+      ctx.io.stderr(shown(message));
+    },
+    sources,
+  );
+  if (values.check === true) {
+    let current: string | undefined;
+    try {
+      current = await sources.readFile(out);
+    } catch {
+      current = undefined;
+    }
+    const { normalizeEol } = await import("./contract/registry-hash.js");
+    if (current === undefined || normalizeEol(current) !== normalizeEol(content)) {
+      ctx.io.stderr(
+        `${ERROR_PREFIX} ${shown(out)} is ${current === undefined ? "missing" : "stale"}. Run "typedintl gen catalog-types --out ${shown(out)}" without --check.`,
+      );
+      return 1;
+    }
+    ctx.io.stdout(`${out} is up to date`);
+    return 0;
+  }
+  await sources.writeFile(out, content);
+  ctx.io.stdout(`Generated ${out}`);
+  return 0;
+}
+
 async function runGen(ctx: CommandContext): Promise<number> {
   const { values, positionals } = withArgsErrors("gen", () =>
     parseArgs({
@@ -940,15 +1009,20 @@ async function runGen(ctx: CommandContext): Promise<number> {
         name: { type: "string" },
         export: { type: "string" },
         package: { type: "string" },
+        config: { type: "string", short: "c" },
         cwd: { type: "string" },
       },
       allowPositionals: true,
     }),
   );
   checkPositionals("gen", positionals, 1);
+  if (positionals[0] === "catalog-types") return runGenCatalogTypes(ctx, values);
   if (positionals[0] !== "errors") {
-    return ctx.fail('Unknown generator. Expected: "typedintl gen errors".');
+    return ctx.fail(
+      'Unknown generator. Expected: "typedintl gen errors" | "typedintl gen catalog-types".',
+    );
   }
+  if (values.config !== undefined) return ctx.fail('--config is an option of "gen catalog-types".');
   if (!isGenErrorsLang(values.lang))
     return ctx.fail('Missing or invalid --lang. Expected: "ts" | "json" | "go" | "py".');
   if (values.registry === undefined || values.registry.length === 0) {

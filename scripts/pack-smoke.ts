@@ -482,7 +482,14 @@ function installTypesFixture(root: string, typesDir: string, tarballs: PackedTar
   run(PNPM, ["install", "--no-lockfile"], typesDir);
 }
 
-/** Every importable specifier of an installed package (its exports map, without patterns). */
+/** Whether an exports target holds declarations only (no module to import). */
+const isTypesOnlyTarget = (target: unknown): boolean =>
+  isObj(target) && Object.keys(target).every((condition) => condition === "types");
+
+/**
+ * Every importable specifier of an installed package (its exports map, without patterns and
+ * without declaration-only entries such as `@typedintl/cli/vite/client`).
+ */
 function packageSpecifiers(appDir: string, packageName: string): string[] {
   const manifest: unknown = JSON.parse(
     readFileSync(join(appDir, "node_modules", packageName, "package.json"), "utf8"),
@@ -491,6 +498,7 @@ function packageSpecifiers(appDir: string, packageName: string): string[] {
   if (!isObj(exportsMap)) throw new Error(`[typedintl] pack-smoke: ${packageName} has no exports`);
   return Object.keys(exportsMap)
     .filter((subpath) => subpath !== "./package.json" && !subpath.includes("*"))
+    .filter((subpath) => !isTypesOnlyTarget(exportsMap[subpath]))
     .map((subpath) => `${packageName}${subpath.slice(1)}`);
 }
 

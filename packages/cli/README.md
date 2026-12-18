@@ -29,24 +29,26 @@ typedintl migrate --from <i18next|next-intl|json> (--out <dir> | --in-place | --
 typedintl export --format <json|po|xliff> --in <file> [--source <file>] [--locale <loc>] [--out <file>]
 typedintl import --format <json|po|xliff> --in <file> [--out <file>] [--flat] [--include-fuzzy] [--source-fallback]
 typedintl gen errors --lang <ts|json|go|py> --registry <file> [--out <file>] [--public] [--check]
+typedintl gen catalog-types --out <file> [--check] [--config <file>]
 typedintl contract pull [--from <path|https URL|git+https URL>] [--from-format <auto|typedintl|code-list-v3>] [--gen <ts|json|go|py>:<file>] [--frozen] [--expect-sha256 <hex>]
 typedintl contract check [--against <path|URL>] [--from-format <auto|typedintl|code-list-v3>] [--format <pretty|json|github>] [--path-prefix <dir>]
 typedintl contract diff <old> <new> [--require-bump] [--format <pretty|json|github>]
 typedintl import-registry --from <code-list-v3|typedintl> <file> [--out <file>]
 ```
 
-| Command           | What it does                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
-| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `check`           | Validate catalogs and sources. Output as `pretty`, `json` (led by `"schemaVersion": 1`), `github` annotations or `sarif`; in a monorepo, `--path-prefix` (default: from `GITHUB_WORKSPACE`) makes their paths repository-relative. `--workspace` checks every package of a pnpm or npm workspace that has a typedintl config and reports one result. `--render-errors` renders every error code in every locale.                                                                                                                           |
-| `compile`         | Precompile ICU messages for `@typedintl/core/syntax/icu/runtime` so the ICU parser stays out of your bundle (`--check` fails when the output is missing or stale). A catalog value it cannot read without running the module (a computed value, an import from a module that is not a catalog) fails the command, since its messages would be missing; `--allow-dynamic` compiles the rest. No matching catalog, or a `--cwd` that is not a directory, is an error.                                                                        |
-| `migrate`         | Convert i18next or next-intl catalogs to ICU (plurals, ordinals, `_male`/`_female` context keys), or generate `as const` TypeScript catalogs. Writes to `--out <dir>` (keeping the `{lng}/{ns}` or `{ns path}/{lng}` layout) or `--in-place`; `--dry-run` previews. Category suffixes become a plural only with an `_other` form, and a plural never replaces an existing key. `--layout auto` tells locale folders from namespaces by the config's `locales` (else by known languages). Every result is checked with the ICU parser.      |
-| `export`          | Write a JSON catalog as JSON, PO or XLIFF. With `--source`, keys the catalog lacks are exported untranslated (`msgstr ""`, XLIFF `needs-translation`).                                                                                                                                                                                                                                                                                                                                                                                     |
-| `import`          | Read a translated PO, XLIFF 1.2 or JSON file back into a JSON catalog. Untranslated and fuzzy entries are left out (and listed) unless `--include-fuzzy` or `--source-fallback`; so are XLIFF units with inline elements (`<g>`, `<x/>`) and PO plural entries (`msgid_plural`). A file that does not parse (not PO, not XLIFF 1.2, JSON that is no object), PO entries that differ only by `msgctxt`, XLIFF files in several languages and keys that are both a message and a parent (`a` and `a.b`) are refused, and nothing is written. |
-| `gen errors`      | Generate code from an error registry: a `defineErrors` TypeScript module, the canonical JSON (`--public` strips internal codes and descriptions), a Go package or a Python module. `--check` fails when `--out` is missing or stale.                                                                                                                                                                                                                                                                                                       |
-| `contract pull`   | Copy or fetch an error registry (path, `https://` or `git+https://`), validate it, vendor it with a lock file and generate code from it (`--gen`). A `code-list-v3` registry is converted on the way (`--from-format`).                                                                                                                                                                                                                                                                                                                    |
-| `contract check`  | CI drift check of a vendored registry: lock hash, generated files, and (with `--against`) the upstream source.                                                                                                                                                                                                                                                                                                                                                                                                                             |
-| `contract diff`   | Classify the changes between two registries as patch, minor, major or forbidden; `--require-bump` also checks the version bump. Each `contract` subcommand refuses the options of the others.                                                                                                                                                                                                                                                                                                                                              |
-| `import-registry` | Convert an error registry (`code-list-v3`, or `typedintl` to validate and normalize one) to the canonical `typedintl/errors-registry@1` JSON.                                                                                                                                                                                                                                                                                                                                                                                              |
+| Command             | What it does                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `check`             | Validate catalogs and sources. Output as `pretty`, `json` (led by `"schemaVersion": 1`), `github` annotations or `sarif`; in a monorepo, `--path-prefix` (default: from `GITHUB_WORKSPACE`) makes their paths repository-relative. `--workspace` checks every package of a pnpm or npm workspace that has a typedintl config and reports one result. `--render-errors` renders every error code in every locale.                                                                                                                           |
+| `compile`           | Precompile ICU messages for `@typedintl/core/syntax/icu/runtime` so the ICU parser stays out of your bundle (`--check` fails when the output is missing or stale). A catalog value it cannot read without running the module (a computed value, an import from a module that is not a catalog) fails the command, since its messages would be missing; `--allow-dynamic` compiles the rest. No matching catalog, or a `--cwd` that is not a directory, is an error.                                                                        |
+| `migrate`           | Convert i18next or next-intl catalogs to ICU (plurals, ordinals, `_male`/`_female` context keys), or generate `as const` TypeScript catalogs. Writes to `--out <dir>` (keeping the `{lng}/{ns}` or `{ns path}/{lng}` layout) or `--in-place`; `--dry-run` previews. Category suffixes become a plural only with an `_other` form, and a plural never replaces an existing key. `--layout auto` tells locale folders from namespaces by the config's `locales` (else by known languages). Every result is checked with the ICU parser.      |
+| `export`            | Write a JSON catalog as JSON, PO or XLIFF. With `--source`, keys the catalog lacks are exported untranslated (`msgstr ""`, XLIFF `needs-translation`).                                                                                                                                                                                                                                                                                                                                                                                     |
+| `import`            | Read a translated PO, XLIFF 1.2 or JSON file back into a JSON catalog. Untranslated and fuzzy entries are left out (and listed) unless `--include-fuzzy` or `--source-fallback`; so are XLIFF units with inline elements (`<g>`, `<x/>`) and PO plural entries (`msgid_plural`). A file that does not parse (not PO, not XLIFF 1.2, JSON that is no object), PO entries that differ only by `msgctxt`, XLIFF files in several languages and keys that are both a message and a parent (`a` and `a.b`) are refused, and nothing is written. |
+| `gen errors`        | Generate code from an error registry: a `defineErrors` TypeScript module, the canonical JSON (`--public` strips internal codes and descriptions), a Go package or a Python module. `--check` fails when `--out` is missing or stale.                                                                                                                                                                                                                                                                                                       |
+| `gen catalog-types` | Write the declaration of the Vite plugin's `virtual:typedintl/catalogs` (see [Build plugins](#build-plugins)): its loaders keyed by the config's locales, and `Catalog`, the type of the `defaultLocale`'s catalog files at their namespaces, mounts included. `--check` fails when `--out` is missing or stale.                                                                                                                                                                                                                           |
+| `contract pull`     | Copy or fetch an error registry (path, `https://` or `git+https://`), validate it, vendor it with a lock file and generate code from it (`--gen`). A `code-list-v3` registry is converted on the way (`--from-format`).                                                                                                                                                                                                                                                                                                                    |
+| `contract check`    | CI drift check of a vendored registry: lock hash, generated files, and (with `--against`) the upstream source.                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `contract diff`     | Classify the changes between two registries as patch, minor, major or forbidden; `--require-bump` also checks the version bump. Each `contract` subcommand refuses the options of the others.                                                                                                                                                                                                                                                                                                                                              |
+| `import-registry`   | Convert an error registry (`code-list-v3`, or `typedintl` to validate and normalize one) to the canonical `typedintl/errors-registry@1` JSON.                                                                                                                                                                                                                                                                                                                                                                                              |
 
 Run `typedintl <command> --help` for every flag. `--allow-outside-root` lets a config or registry module that resolves outside the workspace root load (the CLI imports and runs those modules).
 
@@ -59,6 +61,7 @@ typedintl import --format po --in fr.po --out locales/fr.json
 typedintl check --cwd apps/web --format sarif --path-prefix apps/web
 typedintl check --workspace --format github
 typedintl gen errors --lang go --package apierrors --registry errors.registry.json --out internal/apierrors/errors_gen.go
+typedintl gen catalog-types --out src/typedintl-catalogs.d.ts --check
 typedintl contract pull --from git+https://github.com/acme/api.git#contract/errors.registry.json --gen ts:src/errors.registry.ts
 typedintl contract diff base/errors.registry.json errors.registry.json --require-bump
 ```
@@ -106,6 +109,54 @@ export default defineConfig({ plugins: [typedintl(), react()] });
 ```
 
 The Vite plugin also records which client chunks hold each catalog module, by locale and namespace, with the chunks they import, and writes the record to `.vite/typedintl-namespace-chunks.json` in the client output. A server build resolves `@typedintl/core/split/chunks` to it, so `namespacePreloadLinks(namespaces)` from that module returns the `<link rel="modulepreload">` hints of the namespaces a request preloaded. An app build of both environments (TanStack Start) needs no option; a server built by a separate command names the client's output with `typedintl({ clientOutDir: "dist/client" })`. Namespaces are named as the `catalogs` of your config name them, so keep that in step with the pattern `splitNamespaces` reads. The file is emitted with the client build's assets and holds only the public paths of its chunks, nothing a browser could not already request. In development and in the browser the module is a stub that returns no links. A relative `base` or `experimental.renderBuiltUrl` gives no hints, with a build warning.
+
+The Vite plugin also serves `virtual:typedintl/catalogs`, the per-locale namespace indexes of split loading, from the `catalogs` of your config: its default export maps each of the config's `locales` to a loader of that locale's index, for `splitNamespaces`. Each index is its own chunk, made of one `() => import()` per catalog file of its locale (listed by the plugin, not by `import.meta.glob`), so every namespace module stays its own chunk, a page loads only the namespaces it preloads, and the chunk map above lists each index under its locale. There is no index file per locale to keep, in the client build, the server build (TanStack Start loads the same catalogs) and Vitest with `plugins: [typedintl()]`. In development, a catalog file added or removed lists them again and reloads the page; an edit hot-updates like any module.
+
+- `catalogs.types` writes the module's declaration to a file (relative to the config's root, inside a folder your `tsconfig.json` includes) on every build and dev server start, and again when a catalog file is added or removed: the loaders keyed by your locales, and `Catalog`, the `defaultLocale`'s catalog files at their namespaces, each typed as the module itself (`as const` keys and texts), mounted catalogs of other packages included. `lazyMessages<Catalog>()` then types every key with no catalog index to write. Commit the file and check it in CI with `typedintl gen catalog-types --out <file> --check`. Without the option, `"types": ["@typedintl/cli/vite/client"]` in your `tsconfig.json` types the module loosely (any locale, no `Catalog`); use one or the other.
+- `catalogs.namespaces` loads only some namespaces of a catalog pattern of your config (keyed by the pattern as written), for a shared package whose catalogs the app reads a few of: the others would be chunks no page loads. A listed namespace brings the modules that hold its keys (its own, its parents' and its children's); a listed name no file holds is a build warning. The `Catalog` type keeps every namespace.
+- `catalogs.freeze` (default `true`) deep-freezes what each catalog module exports when it loads, so a mutation of a catalog every request shares throws where it happens; `false` skips the walk.
+
+The catalogs of a shared package belong in the config's `catalogs`, as a pattern outside the root with a `mount`, as they do for `typedintl check`: the plugin precompiles them, hints them, indexes and types them from there.
+
+```ts
+// vite.config.ts (vitest.config.ts takes the same plugin)
+import { typedintl } from "@typedintl/cli/vite";
+import { defineConfig } from "vite";
+
+export default defineConfig({
+  plugins: [
+    typedintl({
+      catalogs: {
+        types: "src/typedintl-catalogs.d.ts",
+        namespaces: { "../../packages/ui/locales/{namespace}/{locale}.ts": ["ui.forms"] },
+      },
+    }),
+  ],
+});
+```
+
+```ts nocheck
+// typedintl.config.ts
+export default defineConfig({
+  locales: ["en", "th"],
+  syntax: "icu",
+  catalogs: [
+    { pattern: "src/locales/{namespace}/{locale}.ts" },
+    { pattern: "../../packages/ui/locales/{namespace}/{locale}.ts", mount: "ui" },
+  ],
+});
+
+// src/i18n.ts
+import { defineI18n, lazyMessages } from "@typedintl/core";
+import { splitNamespaces } from "@typedintl/core/split";
+import catalogs, { type Catalog } from "virtual:typedintl/catalogs";
+
+export const i18n = defineI18n({
+  config,
+  messages: lazyMessages<Catalog>(),
+  load: splitNamespaces(catalogs),
+});
+```
 
 ```ts
 // next.config.ts

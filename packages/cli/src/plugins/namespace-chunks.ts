@@ -71,7 +71,25 @@ function namespaceUnder(file: string, locale: string, glob: string): string | un
 export function createCatalogNamer(
   setup: Setup,
 ): (id: string) => CatalogName | UnnamedCatalog | undefined {
-  const { catalogs, catalogPatterns, locales } = setup.config;
+  const nameOf = createPathNamer(setup.config);
+  return (id) => {
+    if (!isCatalogModule(id, setup.config, setup.root, setup.workspaceRoot)) return undefined;
+    const real = realPathOf(cleanModuleId(id));
+    return nameOf(path.relative(setup.root, real).replaceAll("\\", "/"));
+  };
+}
+
+/**
+ * A function that names a catalog file by its root-relative POSIX path, as the config's
+ * `catalogs` name it, without checking that the file is a catalog (see {@link createCatalogNamer}).
+ *
+ * @param config - The loaded config.
+ * @returns The naming function.
+ */
+export function createPathNamer(
+  config: Setup["config"],
+): (file: string) => CatalogName | UnnamedCatalog | undefined {
+  const { catalogs, catalogPatterns, locales } = config;
   const perLocale = Array.isArray(catalogs)
     ? []
     : Object.entries(catalogs).flatMap(([locale, value]) =>
@@ -94,11 +112,7 @@ export function createCatalogNamer(
     }
     return undefined;
   };
-  return (id) => {
-    if (!isCatalogModule(id, setup.config, setup.root, setup.workspaceRoot)) return undefined;
-    const real = realPathOf(cleanModuleId(id));
-    return nameOf(path.relative(setup.root, real).replaceAll("\\", "/"));
-  };
+  return nameOf;
 }
 
 /** `value`'s set at `key`, created when missing. */

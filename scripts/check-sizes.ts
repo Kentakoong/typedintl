@@ -292,7 +292,13 @@ const BUDGETS: readonly SizeBudget[] = [
   {
     name: "@typedintl/core/split",
     entry: "packages/typedintl/dist/split/index.js",
-    exports: ["createNamespaceSet", "hydrateNamespaces", "splitCatalog", "splitNamespaces"],
+    exports: [
+      "createNamespaceSet",
+      "hydrateNamespaces",
+      "splitCatalog",
+      "splitCatalogByNamespace",
+      "splitNamespaces",
+    ],
     // Every export, with the `defineI18n` it plugs into: the namespace loader (its index, module
     // and ancestor-subtree tracking, ~1.2 KB over `glob()`), render-time loads (retry hold-off,
     // one report per change, locale switches that carry loaded namespaces: ~0.5 KB),
@@ -308,7 +314,18 @@ const BUDGETS: readonly SizeBudget[] = [
     // before. About 1% headroom.
     // 0.2.1, +~250 B: `t()` hands the syntax a context that reports an argument the call did not pass as `missing-params` (`onMissing`); `onRenderLoad`, and the mounted-namespace count that `localeSwitch` reads. Measured 10351 B + 1%.
     // 0.3.0, +~16 B: `NamespaceSet.isLoaded` (the warm `preload` check, also on its own).
-    maxGzipBytes: 10460,
+    // +~150 B: the split catalogs' `freeze` (a deep-freeze of each module's exports as it loads)
+    // and `splitCatalogByNamespace`, the per-locale indexes the Vite plugin generates. Measured
+    // 10540 B + 1%.
+    maxGzipBytes: 10645,
+  },
+  {
+    // What each per-locale index of `virtual:typedintl/catalogs` imports: no glob path matching,
+    // with the deep-freeze of loaded modules. Measured 452 B + 1%.
+    name: "@typedintl/core/split (splitCatalogByNamespace)",
+    entry: "packages/typedintl/dist/split/index.js",
+    exports: ["splitCatalogByNamespace"],
+    maxGzipBytes: 457,
   },
   {
     // A server renders the hints: browser bundles import the stub below instead. With the

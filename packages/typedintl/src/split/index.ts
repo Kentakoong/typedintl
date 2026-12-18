@@ -56,12 +56,59 @@ export interface SplitCatalog {
   readonly [SPLIT]: unknown;
 }
 
+/** Options for {@link splitCatalog} and {@link splitCatalogByNamespace}. */
+export interface SplitCatalogFreezeOptions {
+  /**
+   * Deep-freeze what each namespace module exports once it loads: its catalog objects, and every
+   * plain object and array under them. A loaded catalog is shared by every request a server
+   * renders and every instance of the app, so a mutation would reach them all; frozen, it throws
+   * (ES modules run in strict mode) where it happens. Each module is walked once.
+   *
+   * @default false
+   */
+  readonly freeze?: boolean | undefined;
+}
+
 /** Options for {@link splitCatalog}. */
-export interface SplitCatalogOptions {
+export interface SplitCatalogOptions extends SplitCatalogFreezeOptions {
   /** Pattern(s) splitting module paths into locale and namespace (see `glob()`). */
   readonly pattern?: string | readonly CatalogPattern[] | undefined;
   /** The locale to keep. */
   readonly locale?: string | undefined;
+}
+
+/** Objects already deep-frozen by a split catalog (a module loads once; walk it once). */
+const frozen = new WeakSet<object>();
+
+/** Freezes `value` and every plain object and array under it (class instances stay as they are). */
+function deepFreeze(value: unknown): void {
+  if (typeof value !== "object" || value === null || frozen.has(value)) return;
+  const proto: unknown = Object.getPrototypeOf(value);
+  if (!Array.isArray(value) && proto !== Object.prototype && proto !== null) return;
+  frozen.add(value);
+  for (const child of Object.values(value)) deepFreeze(child);
+  Object.freeze(value);
+}
+
+/**
+ * Deep-freezes what a loaded module exports. Not the module namespace object itself: its exports
+ * are live bindings, which `Object.freeze` refuses.
+ */
+function freezeExports(module: unknown): unknown {
+  if (isObj(module)) for (const key of Object.keys(module)) deepFreeze(own(module, key));
+  return module;
+}
+
+/** `entries` whose modules are deep-frozen when they load, when `freeze` is set. */
+function freezing(entries: GlobEntry[], freeze: boolean | undefined): GlobEntry[] {
+  if (freeze !== true) return entries;
+  return entries.map(({ locale, namespace, value }) => ({
+    locale,
+    namespace,
+    value: isFn(value)
+      ? () => Promise.resolve(value()).then((module) => freezeExports(module))
+      : freezeExports(value),
+  }));
 }
 
 /**
@@ -88,7 +135,36 @@ export function splitCatalog(
 ): SplitCatalog {
   const { locale } = options;
   const entries = parseGlob(modules, options.pattern, locale === undefined ? undefined : [locale]);
-  return { kind: "typedintl/split", [SPLIT]: entries };
+  return { kind: "typedintl/split", [SPLIT]: freezing(entries, options.freeze) };
+}
+
+/**
+ * One locale's catalog from its namespace modules, already named: each `[namespace, load]` pair
+ * is one module, `namespace` dotted (`"pages.auth"`, `""` for a module holding the whole locale).
+ * Pairs that share a namespace merge in order, later keys winning, as a glob's modules do.
+ *
+ * What the per-locale indexes of `virtual:typedintl/catalogs` (the `typedintl()` Vite plugin of
+ * `@typedintl/cli/vite`) are made of; {@link splitCatalog} takes a bundler glob instead.
+ *
+ * @param locale - The locale of every module.
+ * @param modules - `[namespace, () => import(...)]` pairs.
+ * @param options - Whether loaded modules are deep-frozen.
+ * @returns The split catalog, for {@link splitNamespaces}.
+ * @example
+ * ```ts
+ * export default splitCatalogByNamespace("th", [
+ *   ["auth", () => import("../locales/auth/th.ts")],
+ *   ["pages.home", () => import("../locales/pages/home/th.ts")],
+ * ]);
+ * ```
+ */
+export function splitCatalogByNamespace(
+  locale: string,
+  modules: readonly (readonly [namespace: string, load: () => Promise<unknown>])[],
+  options: SplitCatalogFreezeOptions = {},
+): SplitCatalog {
+  const entries = modules.map(([namespace, value]): GlobEntry => ({ locale, namespace, value }));
+  return { kind: "typedintl/split", [SPLIT]: freezing(entries, options.freeze) };
 }
 
 /** Options for {@link splitNamespaces}. */
