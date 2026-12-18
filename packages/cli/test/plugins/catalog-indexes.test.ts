@@ -129,7 +129,7 @@ describe("listCatalogModules", () => {
     );
   });
 
-  it("a file whose path does not tell its namespace, or with ? or #, is an error", async () => {
+  it("a file whose path does not tell its namespace, or with #, is an error", async () => {
     const { app } = workspace({
       "app/locales/en/common.json": "{}",
       "app/locales/en/nested/deep.json": "{}",
@@ -142,16 +142,24 @@ describe("listCatalogModules", () => {
     await expect(listCatalogModules({ config, root: app })).rejects.toThrow(
       "[typedintl] other/de-messages.json: its path does not tell its namespace (glob other/*-messages.json).",
     );
-    const special = workspace({
-      "app/src/locales/what?/en.ts": catalog({}),
-      "app/src/locales/c#/en.ts": catalog({}),
-    });
+    const hash = workspace({ "app/src/locales/c#/en.ts": catalog({}) });
     await expect(
       listCatalogModules({
         config: parseCliConfig({ locales: ["en"], catalogs: APP }),
-        root: special.app,
+        root: hash.app,
       }),
     ).rejects.toThrow(/src\/locales\/c#\/en\.ts: a catalog path with "\?" or "#"/u);
+  });
+
+  // Windows file names cannot hold "?", so only other systems can meet such a path.
+  it.skipIf(process.platform === "win32")("a file with ? in its path is an error", async () => {
+    const query = workspace({ "app/src/locales/what?/en.ts": catalog({}) });
+    await expect(
+      listCatalogModules({
+        config: parseCliConfig({ locales: ["en"], catalogs: APP }),
+        root: query.app,
+      }),
+    ).rejects.toThrow(/src\/locales\/what\?\/en\.ts: a catalog path with "\?" or "#"/u);
   });
 });
 
