@@ -252,6 +252,17 @@ async function app(files: Record<string, string>): Promise<string> {
   return root;
 }
 
+/** A `defineI18n` setup loading with `splitNamespaces(catalogs<options>)`. */
+const setup = (options: string): Record<string, string> => ({
+  "src/i18n.ts": [
+    'import { defineI18n } from "@typedintl/core";',
+    'import { splitNamespaces } from "@typedintl/core/split";',
+    'import catalogs from "virtual:typedintl/catalogs";',
+    `export const i18n = defineI18n({ config: {}, load: splitNamespaces(catalogs${options}) });`,
+    "",
+  ].join("\n"),
+});
+
 describe("migrate --to namespaces reports instead of guessing", () => {
   it("leaves a parent read across modules, and an unknown namespace, as they are", async () => {
     const both = [
@@ -299,5 +310,27 @@ describe("migrate --to namespaces reports instead of guessing", () => {
     const result = await migrate(root);
     expect(result.stdout).toMatch(/^0 files changed/u);
     expect(result.stderr).toContain("keeps a whole catalog");
+  });
+
+  it("carries the runtime options of splitNamespaces over to namespaces()", async () => {
+    const root = await app(
+      setup(
+        ', { pattern: "x", preloadFallbacks: true, onRenderLoad: report, localeSwitch: "loaded", freeze: false }',
+      ),
+    );
+    const result = await migrate(root);
+    expect(result.stderr).toBe("");
+    expect(await read(root, "src/i18n.ts")).toContain(
+      '{ load: namespaces({ preloadFallbacks: true, onRenderLoad: report, localeSwitch: "loaded" })',
+    );
+  });
+
+  it("reports an option it cannot carry, and options that are not an object literal", async () => {
+    const unknown = await migrate(await app(setup(", { preloadFallbacks: true, extra: 1 }")));
+    expect(unknown.stderr).toContain('option "extra" has no namespaces() equivalent');
+    const opaque = await app(setup(", options"));
+    const result = await migrate(opaque);
+    expect(result.stderr).toContain("not an object literal");
+    expect(await read(opaque, "src/i18n.ts")).toContain("load: namespaces()");
   });
 });

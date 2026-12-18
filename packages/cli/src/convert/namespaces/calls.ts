@@ -219,6 +219,41 @@ function namespacesBinding(source: SourceFile): string {
   return "namespaceModules";
 }
 
+/** Runtime options `splitNamespaces(…)` and `namespaces(…)` share: copied as written. */
+const RUNTIME_OPTIONS = new Set(["preloadFallbacks", "onRenderLoad", "localeSwitch"]);
+/** Options of `splitNamespaces(…)` that mean nothing to a catalog module: dropped silently. */
+const REMOVED_OPTIONS = new Set(["pattern", "freeze"]);
+
+/**
+ * The options `namespaces({ … })` takes over from the removed `load: splitNamespaces(…)`, as
+ * source text; reports what it cannot carry.
+ */
+function carriedOptions(source: SourceFile, load: Node | undefined): string[] {
+  if (load?.type !== "CallExpression" || calleeName(load.callee) !== "splitNamespaces") return [];
+  const options = load.arguments[1];
+  if (options === undefined) return [];
+  if (options.type !== "ObjectExpression") {
+    source.report(
+      load,
+      "splitNamespaces options are not an object literal: move preloadFallbacks, onRenderLoad and localeSwitch into namespaces({ … }) by hand",
+    );
+    return [];
+  }
+  const carried: string[] = [];
+  for (const property of options.properties) {
+    const name =
+      property.type === "Property" && !property.computed ? keyName(property.key) : undefined;
+    if (name !== undefined && RUNTIME_OPTIONS.has(name))
+      carried.push(source.code.slice(property.start, property.end));
+    else if (name === undefined || !REMOVED_OPTIONS.has(name))
+      source.report(
+        property,
+        `splitNamespaces option ${name === undefined ? "(not a plain property)" : `"${name}"`} has no namespaces() equivalent: it was dropped`,
+      );
+  }
+  return carried;
+}
+
 /** `defineI18n({ messages, load, … })` → `defineI18n({ load: namespaces(), … })`. */
 function defineI18nCall(source: SourceFile, call: CallExpression): void {
   const options = call.arguments[0];
@@ -231,13 +266,16 @@ function defineI18nCall(source: SourceFile, call: CallExpression): void {
       isNamespacesCall(property.value),
   );
   if (loads) return;
+  let carried: string[] = [];
   for (const [index, property] of properties.entries()) {
     if (property.type !== "Property" || property.computed) continue;
     const name = keyName(property.key);
+    if (name === "load") carried = carriedOptions(source, property.value);
     if (name === "messages" || name === "load")
       removeListItem(source.edit, source.code, properties, index);
   }
-  const load = `load: ${namespacesBinding(source)}()`;
+  const runtime = carried.length === 0 ? "" : `{ ${carried.join(", ")} }`;
+  const load = `load: ${namespacesBinding(source)}(${runtime})`;
   // Written as the options are: one per line (at their indent) or on one line.
   const indent = /^\r?\n([ \t]*)/u.exec(source.code.slice(options.start + 1))?.[1];
   if (properties.length === 0) source.edit.overwrite(options.start, options.end, `{ ${load} }`);
