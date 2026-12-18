@@ -53,7 +53,7 @@ function splitApp() {
 type App = ReturnType<typeof splitApp>;
 
 /** The app's `getRouter()`: one router and namespace set per request, as Start creates them. */
-function getRouter(app: App) {
+function getRouter(app: App, hooks: Pick<NamespaceHydrationOptions, "onUnpreloaded"> = {}) {
   const { i18n } = app;
   const namespaces = createNamespaceSet(i18n);
   const rootRoute = createRootRouteWithContext<{
@@ -94,7 +94,7 @@ function getRouter(app: App) {
     context: { namespaces },
     isServer: true,
   });
-  setupNamespaceHydration(router, { i18n, namespaces });
+  setupNamespaceHydration(router, { i18n, namespaces, ...hooks });
   return router;
 }
 
@@ -176,28 +176,35 @@ describe("setupNamespaceHydration with TanStack Router's SSR handler", () => {
     ).toBe("ตกลง หน้าแรก Hello");
   });
 
-  it("propagates onUnpreloaded errors through the streamed promise", async () => {
-    const { i18n } = splitApp();
-    const options: NamespaceHydrationRouter["options"] = {};
-    setupNamespaceHydration(
-      { isServer: true, options },
-      {
-        i18n,
-        namespaces: {
-          dehydrateUntil: () => ({ preloaded: {}, rendered: Promise.resolve({ th: ["common"] }) }),
-        },
-        onUnpreloaded: () => {
-          throw new Error("late namespace");
-        },
-      },
-    );
-    const state: unknown = await options.dehydrate?.();
-    if (state === null || typeof state !== "object" || !("typedintlNamespaces" in state))
-      throw new Error("missing state");
-    const streamed = state.typedintlNamespaces;
-    if (streamed === null || typeof streamed !== "object" || !("rendered" in streamed))
-      throw new Error("missing stream");
-    await expect(streamed.rendered).rejects.toThrow("late namespace");
+  it("reports a throwing onUnpreloaded on the server and still streams the namespaces", async () => {
+    const reported: unknown[] = [];
+    vi.stubGlobal("reportError", (error: unknown) => reported.push(error));
+    const server = splitApp();
+    const response = await createRequestHandler({
+      createRouter: () =>
+        getRouter(server, {
+          onUnpreloaded: (late) => {
+            throw new Error(`secret ${Object.keys(late).join()}`);
+          },
+        }),
+      request: new Request("http://localhost/"),
+    })(defaultStreamHandler);
+    const html = await response.text();
+    // The error stays on the server: it is not serialized into the page.
+    expect(html).not.toContain("secret");
+    const state = dehydratedDataOf(html);
+    const namespaces: unknown =
+      state !== null && typeof state === "object"
+        ? Reflect.get(state, "typedintlNamespaces")
+        : undefined;
+    const rendered: unknown =
+      namespaces !== null && typeof namespaces === "object"
+        ? Reflect.get(namespaces, "rendered")
+        : undefined;
+    await expect(rendered).resolves.toEqual({ th: ["pages.home"], en: ["pages.home"] });
+    expect(reported).toEqual([
+      expect.objectContaining({ cause: expect.objectContaining({ message: "secret th,en" }) }),
+    ]);
   });
 
   it("keeps the router's own dehydrate and hydrate", async () => {
