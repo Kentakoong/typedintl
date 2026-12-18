@@ -24,6 +24,7 @@ export default defineConfig({
     "providers/next/proxy": "src/providers/next/proxy.ts",
     "providers/tanstack-start/index": "src/providers/tanstack-start/index.ts",
     "split/index": "src/split/index.ts",
+    "split/chunks/index": "src/split/chunks/index.ts",
     "errors/index": "src/errors/index.ts",
     "forms/index": "src/forms/index.ts",
     "testing/index": "src/testing/index.ts",

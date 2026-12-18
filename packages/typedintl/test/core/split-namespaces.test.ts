@@ -5,9 +5,13 @@ import {
   lazyMessages,
   type MissingTranslationEvent,
 } from "../../src/core/index.js";
+import emptyChunks from "../../src/split/chunks/index.js";
 import {
   createNamespaceSet,
   hydrateNamespaces,
+  type NamespaceChunks,
+  type NamespacePreloader,
+  namespacePreloadLinks,
   splitCatalog,
   splitNamespaces,
 } from "../../src/split/index.js";
@@ -568,5 +572,189 @@ describe("split namespaces in the browser: fallbacks load on demand", () => {
     const request = createNamespaceSet(i18n);
     await request.preload("th", ["cart", "menu"]);
     expect(request.dehydrate()).toEqual({ th: ["cart", "menu"], en: ["menu"] });
+  });
+});
+
+describe("split namespaces: isLoaded", () => {
+  it("answers for what a preload loaded, on every set of the instance, and loads nothing", async () => {
+    const { calls, i18n } = splitGlobApp();
+    const request = createNamespaceSet(i18n);
+    expect(request.isLoaded("th", ["common"])).toBe(false);
+    expect(request.isLoaded("th", [])).toBe(true);
+    await flush();
+    expect(calls).toEqual([]);
+    await request.preload("th", ["common"]);
+    expect(request.isLoaded("th", ["common"])).toBe(true);
+    expect(request.isLoaded("th", ["common", "pages.home"])).toBe(false);
+    expect(request.isLoaded("en", ["common"])).toBe(true);
+    // Loaded by `i18n.preload`, not by a set: another set of the instance sees it too.
+    await i18n.preload("th", { namespaces: ["pages.home"] });
+    const other = createNamespaceSet(i18n);
+    expect(other.isLoaded("th", ["common", "pages.home"])).toBe(true);
+    // A question records nothing.
+    expect(other.dehydrate()).toEqual({});
+    expect(request.dehydrate()).toEqual({ th: ["common"] });
+  });
+
+  it("a path is loaded once every module at, above and below it merged", async () => {
+    const { i18n } = splitGlobApp();
+    const set = createNamespaceSet(i18n);
+    await set.preload("th", ["pages.auth.login"]);
+    expect(set.isLoaded("th", ["pages.auth.login"])).toBe(true);
+    // `pages.auth` holds its own module too, which that load did not merge whole.
+    expect(set.isLoaded("th", ["pages.auth"])).toBe(false);
+    await set.preload("th", ["pages"]);
+    expect(set.isLoaded("th", ["pages", "pages.auth", "pages.home"])).toBe(true);
+  });
+
+  it("answers for what hydration loaded", async () => {
+    const client = splitMapApp();
+    const set = createNamespaceSet(client.i18n);
+    // The locale's index has not loaded: nothing of it has.
+    expect(set.isLoaded("th", [])).toBe(false);
+    await hydrateNamespaces(client.i18n, { th: ["pages.home"] });
+    expect(set.isLoaded("th", ["pages.home"])).toBe(true);
+    expect(set.isLoaded("th", ["common"])).toBe(false);
+    expect(set.isLoaded("en", ["common"])).toBe(false);
+  });
+
+  it("answers for what a locale switch loaded for mounted namespaces", async () => {
+    const { calls, i18n } = splitGlobApp();
+    const set = createNamespaceSet(i18n);
+    await set.preload("en", ["common", "pages.auth"]);
+    const hook: unknown = Reflect.get(i18n.intl, Symbol.for("typedintl.retain"));
+    if (typeof hook === "function") Reflect.apply(hook, undefined, ["common"]);
+    expect(set.isLoaded("th", ["common"])).toBe(false);
+    await i18n.intl.setLocale("th");
+    // The switch loaded what is mounted, and only that.
+    expect(set.isLoaded("th", ["common"])).toBe(true);
+    expect(set.isLoaded("th", ["pages.auth"])).toBe(false);
+    calls.length = 0;
+    expect(set.preload("th", ["common"])).toBeUndefined();
+    expect(calls).toEqual([]);
+  });
+
+  it("a name no module holds is loaded, an unknown locale never is", () => {
+    const { i18n } = splitGlobApp();
+    // Typed loosely, as a caller that takes names from a URL is.
+    const set = createNamespaceSet<NamespacePreloader>(i18n);
+    expect(set.isLoaded("en", ["nothing.here"])).toBe(true);
+    expect(set.isLoaded("fr", [])).toBe(false);
+    expect(set.isLoaded("__proto__", ["common"])).toBe(false);
+  });
+
+  it("a bundled locale is loaded from the start", () => {
+    const { modules } = lazyGlob("th");
+    const i18n = defineI18n({
+      locales: ["en", "th"],
+      messages: { common: { ok: "OK" } },
+      load: splitNamespaces(modules, { pattern: PATTERN }),
+    });
+    const set = createNamespaceSet(i18n);
+    expect(set.isLoaded("en", ["common"])).toBe(true);
+    expect(set.isLoaded("th", ["common"])).toBe(false);
+  });
+
+  it("without split namespaces, a locale is loaded once the set preloaded it", async () => {
+    const i18n = defineI18n({
+      locales: ["en", "th"],
+      messages: lazyMessages<Contract>(),
+      load: (locale) => Promise.resolve({ common: { ok: locale } }),
+    });
+    const set = createNamespaceSet(i18n);
+    expect(set.isLoaded("th", ["common"])).toBe(false);
+    await set.preload("th", ["common"]);
+    expect(set.isLoaded("th", ["common"])).toBe(true);
+  });
+});
+
+const hrefs = (links: readonly { readonly href: string }[]): string[] =>
+  links.map((link) => link.href);
+
+describe("split namespaces: preload links", () => {
+  const CHUNKS: NamespaceChunks = {
+    base: "/",
+    files: [
+      "a/th-index.js",
+      "a/common-th.js",
+      "a/home-th.js",
+      "a/dep.js",
+      "a/auth-th.js",
+      "a/login-th.js",
+      "a/pages-en.js",
+      "a/home-en.js",
+    ],
+    locales: {
+      th: {
+        "": [0],
+        common: [1],
+        "pages.home": [2, 3],
+        "pages.auth": [4, 3],
+        "pages.auth.login": [5],
+      },
+      en: { pages: [6], "pages.home": [7, 3] },
+    },
+  };
+  it("names the chunks of each namespace, what it imports and what the locale needs, once", () => {
+    const links = namespacePreloadLinks(CHUNKS, { th: ["common", "pages.home"] });
+    expect(links).toEqual([
+      { rel: "modulepreload", href: "/a/common-th.js" },
+      { rel: "modulepreload", href: "/a/th-index.js" },
+      { rel: "modulepreload", href: "/a/home-th.js" },
+      { rel: "modulepreload", href: "/a/dep.js" },
+    ]);
+  });
+
+  it("covers a path as a load does: the modules at, below and above it", () => {
+    expect(hrefs(namespacePreloadLinks(CHUNKS, { th: ["pages.auth"] })).toSorted()).toEqual([
+      "/a/auth-th.js",
+      "/a/dep.js",
+      "/a/login-th.js",
+      "/a/th-index.js",
+    ]);
+    expect(hrefs(namespacePreloadLinks(CHUNKS, { en: ["pages.home.title"] })).toSorted()).toEqual([
+      "/a/dep.js",
+      "/a/home-en.js",
+      "/a/pages-en.js",
+    ]);
+  });
+
+  it("reads a namespace set, with the fallback namespaces its page needs", async () => {
+    const { i18n } = splitMapApp();
+    const request = createNamespaceSet(i18n);
+    await request.preload("th", ["pages.home"]);
+    // `th` lacks `pages.home.hello`: the set sends `en`'s `pages.home`, and the hints name it.
+    expect(hrefs(namespacePreloadLinks(CHUNKS, request)).toSorted()).toEqual([
+      "/a/dep.js",
+      "/a/home-en.js",
+      "/a/home-th.js",
+      "/a/pages-en.js",
+      "/a/th-index.js",
+    ]);
+  });
+
+  it("prefixes the base, and skips what the build does not know", () => {
+    const cdn = { ...CHUNKS, base: "https://cdn.example/app/" };
+    expect(hrefs(namespacePreloadLinks(cdn, { th: ["common"] }))).toEqual([
+      "https://cdn.example/app/a/common-th.js",
+      "https://cdn.example/app/a/th-index.js",
+    ]);
+    const odd = Object.fromEntries([
+      ["fr", ["common"]],
+      ["__proto__", ["common"]],
+      ["th", ["nothing", "__proto__", "constructor", ""]],
+    ]);
+    expect(hrefs(namespacePreloadLinks(CHUNKS, odd))).toEqual(["/a/th-index.js"]);
+    const broken: NamespaceChunks = {
+      base: "/",
+      files: ["x.js"],
+      locales: { th: { common: [7] } },
+    };
+    expect(namespacePreloadLinks(broken, { th: ["common"] })).toEqual([]);
+  });
+
+  it("the unfilled chunks module gives no hints", () => {
+    expect(emptyChunks).toEqual({ base: "/", files: [], locales: {} });
+    expect(namespacePreloadLinks(emptyChunks, { th: ["common"] })).toEqual([]);
   });
 });

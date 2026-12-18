@@ -24,6 +24,12 @@ import {
 } from "../precompile/transform.js";
 import { normalizePosixPath } from "../project/source-provider.js";
 import { escapeControls, trimEndOf } from "../terminal-text.js";
+import {
+  type BuiltChunk,
+  CHUNKS_SPECIFIER,
+  collectNamespaceChunks,
+  type NamespaceChunks,
+} from "./namespace-chunks.js";
 
 export type { TypedintlBuildOptions as TypedintlPluginOptions } from "../precompile/setup.js";
 
@@ -307,6 +313,69 @@ function jsonPlugin(state: PluginState): Plugin {
   };
 }
 
+const CHUNKS_SPECIFIER_RE = /^@typedintl\/core\/split\/chunks$/u;
+const CHUNKS_ID = "\0typedintl:namespace-chunks";
+const CHUNKS_ID_RE = /^\0typedintl:namespace-chunks$/u;
+
+/**
+ * The namespace chunks of the client builds of this process, by setup root. Module state, not
+ * plugin state: a builder that does not share plugins between environments creates the plugin
+ * once per environment.
+ */
+const builtChunks = new Map<string, NamespaceChunks>();
+
+const isBuiltChunk = (file: object): file is BuiltChunk =>
+  "type" in file && file.type === "chunk" && "moduleIds" in file;
+
+/**
+ * Hands the server build the client build's namespace chunks: the client environment records
+ * which chunks hold each catalog module, and server environments resolve
+ * `@typedintl/core/split/chunks` to that record. The client's own copy of the module stays empty.
+ */
+function chunksPlugin(state: PluginState): Plugin {
+  return {
+    name: "typedintl:namespace-chunks",
+    enforce: "pre",
+    apply: "build",
+
+    resolveId: {
+      filter: { id: CHUNKS_SPECIFIER_RE },
+      handler(source) {
+        if (source !== CHUNKS_SPECIFIER) return null;
+        return this.environment.config.consumer === "client" ? null : CHUNKS_ID;
+      },
+    },
+
+    load: {
+      filter: { id: CHUNKS_ID_RE },
+      async handler(id) {
+        if (id !== CHUNKS_ID) return null;
+        const { root } = await ready(state);
+        const chunks = builtChunks.get(root);
+        if (chunks === undefined) {
+          this.warn(
+            `[typedintl] ${CHUNKS_SPECIFIER} is empty: the client build has to run before this ` +
+              "one, in the same Vite process (an app build of both environments), for the " +
+              "namespace preload hints.",
+          );
+          return 'export default { base: "/", files: [], locales: {} };';
+        }
+        return `export default ${JSON.stringify(chunks)};`;
+      },
+    },
+
+    async generateBundle(_options, bundle) {
+      if (this.environment.config.consumer !== "client") return;
+      const loaded = await ready(state);
+      const chunks = Object.values(bundle).filter((file) => isBuiltChunk(file));
+      builtChunks.set(
+        loaded.root,
+        collectNamespaceChunks(chunks, loaded, this.environment.config.base),
+      );
+    },
+  };
+}
+
 /**
  * Vite plugin that precompiles ICU messages per catalog module and swaps the ICU parser out of
  * the bundle.
@@ -324,6 +393,11 @@ function jsonPlugin(state: PluginState): Plugin {
  * - With `precompile: "client"`, only the client environment is precompiled: server environments
  *   (SSR, a Cloudflare Worker) keep the parser and register no IR, and their catalogs are still
  *   checked and marked trusted. For a server bundle with a size cap.
+ * - `@typedintl/core/split/chunks` resolves, in a server build that follows the client build
+ *   (TanStack Start, any app build of both environments), to the client chunks of each catalog
+ *   module by locale and namespace, with the chunks they import: `namespacePreloadLinks`
+ *   (`@typedintl/core/split`) turns the namespaces a request preloaded into
+ *   `<link rel="modulepreload">` hints. In development, and in the browser, it stays empty.
  * - An invalid ICU message fails the build, or shows in the dev error overlay, at its
  *   `file:line:column`. Catalog edits hot-update like any module; editing the config restarts
  *   the dev server.
@@ -356,5 +430,5 @@ export function typedintl(options: TypedintlBuildOptions = {}): Plugin[] {
       json: { include: [JSON_ID_RE], exclude: NODE_MODULES_RE },
     },
   };
-  return [mainPlugin(state), jsonPlugin(state)];
+  return [mainPlugin(state), jsonPlugin(state), chunksPlugin(state)];
 }

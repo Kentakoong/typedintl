@@ -105,6 +105,8 @@ import { defineConfig } from "vite";
 export default defineConfig({ plugins: [typedintl(), react()] });
 ```
 
+The Vite plugin also records which client chunks hold each catalog module, by locale and namespace, with the chunks they import. In a server build that follows the client build in the same Vite process (TanStack Start, or any app build of both environments), `@typedintl/core/split/chunks` resolves to that record, and `namespacePreloadLinks` from `@typedintl/core/split` turns the namespaces a request preloaded into `<link rel="modulepreload">` hints for its `<head>`. Namespaces are named as the `catalogs` pattern of your config names them. In development and in the browser the module stays empty.
+
 ```ts
 // next.config.ts
 import { withTypedintl } from "@typedintl/cli/next";

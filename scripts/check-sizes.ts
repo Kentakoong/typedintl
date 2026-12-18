@@ -307,7 +307,18 @@ const BUDGETS: readonly SizeBudget[] = [
     // fallbacks once a request, with one mark per module: a warm request allocates less than
     // before. About 1% headroom.
     // 0.2.1, +~250 B: `t()` hands the syntax a context that reports an argument the call did not pass as `missing-params` (`onMissing`); `onRenderLoad`, and the mounted-namespace count that `localeSwitch` reads. Measured 10351 B + 1%.
+    // 0.3.0, +~16 B: `NamespaceSet.isLoaded` (the warm `preload` check, also on its own).
     maxGzipBytes: 10460,
+  },
+  {
+    // On its own: a server renders the hints, and a browser bundle that imports it (an isomorphic
+    // root route) pays this much. The chunk map it reads (`@typedintl/core/split/chunks`) is
+    // empty outside a server build. Measured 639 B + 1%.
+    name: "@typedintl/core/split (namespacePreloadLinks)",
+    entry: "packages/typedintl/dist/split/index.js",
+    exports: ["namespacePreloadLinks"],
+    also: [{ entry: "packages/typedintl/dist/split/chunks/index.js", exports: ["default"] }],
+    maxGzipBytes: 646,
   },
   {
     name: "@typedintl/core/providers/next/proxy",
@@ -572,8 +583,14 @@ const README_ROWS: readonly ReadmeRow[] = [
   {
     path: "@typedintl/core/split",
     what: () =>
-      "`splitNamespaces`, `splitCatalog`, `createNamespaceSet`, `hydrateNamespaces`: load only the namespaces a page renders, with SSR hydration",
+      "`splitNamespaces`, `splitCatalog`, `createNamespaceSet`, `hydrateNamespaces`, `namespacePreloadLinks`: load only the namespaces a page renders, with SSR hydration and preload hints",
     gzip: (size) => `${size("@typedintl/core/split")} with \`defineI18n\``,
+  },
+  {
+    path: "@typedintl/core/split/chunks",
+    what: () =>
+      "The client chunks of each namespace, for `namespacePreloadLinks`: filled in by the Vite plugin in the server build, empty elsewhere",
+    gzip: NO_RUNTIME,
   },
   {
     path: "@typedintl/core/providers/next/proxy",

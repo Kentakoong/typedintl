@@ -115,6 +115,11 @@
       "import": "./dist/split/index.js",
       "default": "./dist/split/index.js"
     },
+    "./split/chunks": {
+      "types": "./dist/split/chunks/index.d.ts",
+      "import": "./dist/split/chunks/index.js",
+      "default": "./dist/split/chunks/index.js"
+    },
     "./trust": {
       "types": "./dist/trust/index.d.ts",
       "import": "./dist/trust/index.js",
