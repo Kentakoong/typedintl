@@ -1,9 +1,9 @@
 import { isFn, isObj, own } from "@typedintl/shared";
-import type { DehydratedNamespaces } from "./hydrate.js";
+import { type DehydratedNamespaces, isName } from "./hydrate.js";
 
 /**
- * The built chunks of an app's namespace modules: what `@typedintl/core/split/chunks` exports once
- * the `typedintl()` Vite plugin filled it in.
+ * The built chunks of an app's namespace modules: `namespaceChunks` of
+ * `@typedintl/core/split/chunks`, once the `typedintl()` Vite plugin filled it in.
  */
 export interface NamespaceChunks {
   /** The public base path of the client build, which every file is under (`"/"`). */
@@ -33,52 +33,96 @@ const indexesOf = (value: unknown): number[] =>
 
 type FilesByPath = ReadonlyMap<string, readonly number[]>;
 
-/** Per manifest and locale, path → the files of the modules at or below it (built once). */
-const cache = new WeakMap<NamespaceChunks, Map<string, FilesByPath | undefined>>();
+/**
+ * Per manifest and locale, path → the files of the modules at or below it (built once). Only the
+ * manifest's own locales are kept: a locale name from a request adds nothing.
+ */
+const cache = new WeakMap<NamespaceChunks, Map<string, FilesByPath>>();
 
-function filesBelow(chunks: NamespaceChunks, locale: string): FilesByPath | undefined {
+function filesBelow(
+  chunks: NamespaceChunks,
+  locale: string,
+  modules: Readonly<Record<string, unknown>>,
+): FilesByPath {
   let byLocale = cache.get(chunks);
   if (byLocale === undefined) {
-    byLocale = new Map<string, FilesByPath | undefined>();
+    byLocale = new Map<string, FilesByPath>();
     cache.set(chunks, byLocale);
   }
-  if (byLocale.has(locale)) return byLocale.get(locale);
-  const modules = own(chunks.locales, locale);
-  let below: Map<string, number[]> | undefined;
-  if (isObj(modules)) {
-    below = new Map<string, number[]>();
+  let below = byLocale.get(locale);
+  if (below === undefined) {
+    const built = new Map<string, number[]>();
     for (const [id, value] of Object.entries(modules)) {
       const files = indexesOf(value);
       for (let path = id; ; path = parentOf(path)) {
-        const list = below.get(path);
-        if (list === undefined) below.set(path, [...files]);
+        const list = built.get(path);
+        if (list === undefined) built.set(path, [...files]);
         else list.push(...files);
         if (path === "") break;
       }
     }
+    below = built;
+    byLocale.set(locale, below);
   }
-  byLocale.set(locale, below);
   return below;
 }
 
+/** Manifests already warned about (see {@link warnUnknown}). */
+const warned = new WeakSet<NamespaceChunks>();
+
+/** Warns once per manifest, outside production, that it knows `locale` but none of `names`. */
+function warnUnknown(
+  chunks: NamespaceChunks,
+  locale: string,
+  names: readonly unknown[],
+  modules: Readonly<Record<string, unknown>>,
+): void {
+  if (typeof process === "undefined" || process.env.NODE_ENV === "production") return;
+  if (warned.has(chunks)) return;
+  warned.add(chunks);
+  const known = Object.keys(modules).filter((id) => id !== "");
+  console.warn(
+    `[typedintl] No preload hint for the namespaces of "${locale}" (${names.join(", ")}): the ` +
+      `built chunks are named ${known.slice(0, 5).join(", ")}. The \`catalogs\` pattern of ` +
+      "typedintl.config names them, and has to match the pattern splitNamespaces reads.",
+  );
+}
+
 /**
- * The `<link rel="modulepreload">` hints for the namespace chunks a page loads, for the server to
- * render in its `<head>`: the browser then requests them with the page, instead of after the
- * entry script ran and asked for them. Pass the request's namespace set once its routes preloaded
- * (it is read with `dehydrate()`), or `dehydrate()` output: the hints name exactly the chunks of
- * those locales and namespaces, with the chunks they import.
+ * Adds the files a load of `name` needs, as it reads them: the modules at or below it, and each
+ * ancestor's (`""` too). `true` when the manifest names a module of that namespace (`""` aside).
+ */
+function addNamespace(
+  add: (files: unknown) => boolean,
+  below: FilesByPath,
+  modules: Readonly<Record<string, unknown>>,
+  name: string,
+): boolean {
+  let known = add(below.get(name));
+  for (let path = parentOf(name); ; path = parentOf(path)) {
+    if (add(own(modules, path)) && path !== "") known = true;
+    if (path === "") break;
+  }
+  return known;
+}
+
+/**
+ * The `<link rel="modulepreload">` hints for the namespace chunks a page loads, from a chunk map:
+ * what `namespacePreloadLinks(namespaces)` of `@typedintl/core/split/chunks` does with the map the
+ * `typedintl()` Vite plugin built. Use that one in an app (a browser bundle then ships neither
+ * this function nor a map); use this one with a map of your own, or to change the map first (its
+ * `base`, for a CDN).
  *
- * `chunks` is the default export of `@typedintl/core/split/chunks`, which the `typedintl()` Vite
- * plugin (`@typedintl/cli/vite`) fills in for the server build. Without the plugin, in development
- * and in the browser it is empty and this returns `[]`.
+ * Outside production it warns once when the map knows a locale but none of the namespaces asked
+ * for it: the `catalogs` pattern of `typedintl.config`, which names the map's namespaces, has
+ * drifted from the pattern `splitNamespaces` reads.
  *
- * @param chunks - `import namespaceChunks from "@typedintl/core/split/chunks"`.
+ * @param chunks - The chunk map (`namespaceChunks` of `@typedintl/core/split/chunks`).
  * @param namespaces - The request's `createNamespaceSet(i18n)`, or its `dehydrate()` output.
  * @returns One link per chunk, without duplicates.
  * @example
  * ```ts
- * // TanStack Start: src/routes/__root.tsx (`head` runs after the route loaders)
- * head: ({ match }) => ({ links: namespacePreloadLinks(namespaceChunks, match.context.namespaces) }),
+ * namespacePreloadLinks({ ...namespaceChunks, base: "https://cdn.example/" }, set);
  * ```
  */
 export function namespacePreloadLinks(
@@ -91,27 +135,26 @@ export function namespacePreloadLinks(
   const state: unknown = isFn(dehydrate) ? dehydrate() : namespaces;
   if (!isObj(state)) return links;
   const seen = new Set<number>();
-  const add = (files: unknown): void => {
-    for (const index of indexesOf(files)) {
+  /** Adds the links of `files`: `true` when the manifest lists any there. */
+  const add = (files: unknown): boolean => {
+    const indexes = indexesOf(files);
+    for (const index of indexes) {
       const file = chunks.files[index];
       if (file === undefined || seen.has(index)) continue;
       seen.add(index);
       links.push({ rel: "modulepreload", href: chunks.base + file });
     }
+    return indexes.length > 0;
   };
   for (const [locale, names] of Object.entries(state)) {
-    const below = filesBelow(chunks, locale);
-    if (below === undefined || !Array.isArray(names)) continue;
     const modules = own(chunks.locales, locale);
+    if (!isObj(modules) || !Array.isArray(names)) continue;
+    const below = filesBelow(chunks, locale, modules);
+    let known = false;
     for (const name of names) {
-      if (typeof name !== "string" || name === "") continue;
-      // As a load of `name` does: the modules at or below it, and each ancestor's (`""` too).
-      add(below.get(name));
-      for (let path = name; path !== "";) {
-        path = parentOf(path);
-        add(isObj(modules) ? own(modules, path) : undefined);
-      }
+      if (isName(name) && addNamespace(add, below, modules, name)) known = true;
     }
+    if (!known && names.length > 0) warnUnknown(chunks, locale, names, modules);
   }
   return links;
 }

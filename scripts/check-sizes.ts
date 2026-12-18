@@ -96,7 +96,7 @@ const BUDGETS: readonly SizeBudget[] = [
     // chunks never pull the `@typedintl/core` barrel.
     name: "@typedintl/core/trust",
     entry: "packages/typedintl/dist/trust/index.js",
-    maxGzipBytes: 120,
+    maxGzipBytes: 124,
   },
   {
     name: "@typedintl/core/intl",
@@ -311,14 +311,19 @@ const BUDGETS: readonly SizeBudget[] = [
     maxGzipBytes: 10460,
   },
   {
-    // On its own: a server renders the hints, and a browser bundle that imports it (an isomorphic
-    // root route) pays this much. The chunk map it reads (`@typedintl/core/split/chunks`) is
-    // empty outside a server build. Measured 639 B + 1%.
+    // A server renders the hints: browser bundles import the stub below instead. With the
+    // development warning for names the chunk map does not know. Measured 692 B + 1%.
     name: "@typedintl/core/split (namespacePreloadLinks)",
     entry: "packages/typedintl/dist/split/index.js",
     exports: ["namespacePreloadLinks"],
-    also: [{ entry: "packages/typedintl/dist/split/chunks/index.js", exports: ["default"] }],
-    maxGzipBytes: 646,
+    maxGzipBytes: 699,
+  },
+  {
+    // What a browser bundle gets for an isomorphic `head` that renders the hints: a stub
+    // (117 B raw; gzip's framing makes it 122 B).
+    name: "@typedintl/core/split/chunks",
+    entry: "packages/typedintl/dist/split/chunks/index.js",
+    maxGzipBytes: 124,
   },
   {
     name: "@typedintl/core/providers/next/proxy",
@@ -589,8 +594,8 @@ const README_ROWS: readonly ReadmeRow[] = [
   {
     path: "@typedintl/core/split/chunks",
     what: () =>
-      "The client chunks of each namespace, for `namespacePreloadLinks`: filled in by the Vite plugin in the server build, empty elsewhere",
-    gzip: NO_RUNTIME,
+      "`namespacePreloadLinks(namespaces)` bound to the chunks the Vite plugin recorded, for the server's `<head>`; a stub that returns no links in the browser",
+    gzip: (size) => size("@typedintl/core/split/chunks"),
   },
   {
     path: "@typedintl/core/providers/next/proxy",

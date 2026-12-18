@@ -31,3 +31,7 @@ skills-lock.json
 .scratch/
 docs/adr/
 docs/agents/
+
+# Copies and outputs the plugin build tests make next to their fixtures (removed after the run)
+packages/cli/test/fixtures/.*-*/
+packages/cli/test/fixtures/*/.out-*/

@@ -5,7 +5,10 @@ import {
   lazyMessages,
   type MissingTranslationEvent,
 } from "../../src/core/index.js";
-import emptyChunks from "../../src/split/chunks/index.js";
+import {
+  namespaceChunks as emptyChunks,
+  namespacePreloadLinks as stubLinks,
+} from "../../src/split/chunks/index.js";
 import {
   createNamespaceSet,
   hydrateNamespaces,
@@ -655,6 +658,57 @@ describe("split namespaces: isLoaded", () => {
     expect(set.isLoaded("th", ["common"])).toBe(false);
   });
 
+  it("is false while a load is in flight and after it failed, true once a retry loaded", async () => {
+    const { modules } = lazyGlob();
+    let fail = true;
+    const { promise: gate, resolve: release } = Promise.withResolvers<void>();
+    const common = modules["./locales/common/th.ts"];
+    modules["./locales/common/th.ts"] = async () => {
+      await gate;
+      if (fail) throw new Error("offline");
+      return common?.();
+    };
+    const i18n = defineI18n({
+      locales: ["en", "th"],
+      messages: lazyMessages<Contract>(),
+      load: splitNamespaces(modules, { pattern: PATTERN }),
+    });
+    const set = createNamespaceSet(i18n);
+    const pending = set.preload("th", ["common"]);
+    await flush();
+    expect(set.isLoaded("th", ["common"])).toBe(false);
+    release();
+    await expect(pending).rejects.toThrow("offline");
+    expect(set.isLoaded("th", ["common"])).toBe(false);
+    expect(set.dehydrate()).toEqual({});
+    fail = false;
+    await set.preload("th", ["common"]);
+    expect(set.isLoaded("th", ["common"])).toBe(true);
+  });
+
+  it("without split namespaces, what a render recorded is not loaded", async () => {
+    let loads = 0;
+    const i18n = defineI18n({
+      locales: ["en", "th"],
+      messages: lazyMessages<Contract>(),
+      load: (locale) => {
+        loads++;
+        return Promise.resolve({ common: { ok: locale } });
+      },
+    });
+    const set = createNamespaceSet(i18n);
+    // `<IntlProvider namespaceSet>` records each `useTranslations`, loaded or not.
+    set.record("th", "common");
+    expect(set.dehydrate()).toEqual({ th: ["common"] });
+    expect(set.isLoaded("th", ["common"])).toBe(false);
+    expect(loads).toBe(0);
+    // Loaded another way: the set cannot see it (as documented), and asks for nothing.
+    await i18n.preload("th");
+    const loaded = loads;
+    expect(set.isLoaded("th", ["common"])).toBe(false);
+    expect(loads).toBe(loaded);
+  });
+
   it("without split namespaces, a locale is loaded once the set preloaded it", async () => {
     const i18n = defineI18n({
       locales: ["en", "th"],
@@ -756,5 +810,37 @@ describe("split namespaces: preload links", () => {
   it("the unfilled chunks module gives no hints", () => {
     expect(emptyChunks).toEqual({ base: "/", files: [], locales: {} });
     expect(namespacePreloadLinks(emptyChunks, { th: ["common"] })).toEqual([]);
+    expect(stubLinks({ th: ["common"] })).toEqual([]);
+  });
+
+  it("warns once, outside production, when the map knows the locale but none of its names", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    try {
+      const chunks: NamespaceChunks = { ...CHUNKS };
+      // The app's pattern names `home`; the build's named `pages.home`.
+      expect(hrefs(namespacePreloadLinks(chunks, { th: ["home"] }))).toEqual(["/a/th-index.js"]);
+      namespacePreloadLinks(chunks, { th: ["home", "cart"] });
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(String(warn.mock.calls[0]?.[0])).toContain('"th" (home)');
+      expect(String(warn.mock.calls[0]?.[0])).toContain("pages.home");
+      // A known name, a locale the map does not hold, an empty list: nothing to say.
+      const quiet: NamespaceChunks = { ...CHUNKS };
+      namespacePreloadLinks(quiet, { th: ["common", "nothing"], fr: ["home"], en: [] });
+      expect(warn).toHaveBeenCalledTimes(1);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("is silent about unknown names in production", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    vi.stubEnv("NODE_ENV", "production");
+    try {
+      namespacePreloadLinks({ ...CHUNKS }, { th: ["home"] });
+      expect(warn).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllEnvs();
+      warn.mockRestore();
+    }
   });
 });

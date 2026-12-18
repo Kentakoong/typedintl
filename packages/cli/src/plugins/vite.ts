@@ -26,12 +26,25 @@ import { normalizePosixPath } from "../project/source-provider.js";
 import { escapeControls, trimEndOf } from "../terminal-text.js";
 import {
   type BuiltChunk,
+  CHUNKS_FILE,
   CHUNKS_SPECIFIER,
   collectNamespaceChunks,
+  isNamespaceChunks,
   type NamespaceChunks,
 } from "./namespace-chunks.js";
 
-export type { TypedintlBuildOptions as TypedintlPluginOptions } from "../precompile/setup.js";
+/** Options for {@link typedintl}. */
+export interface TypedintlPluginOptions extends TypedintlBuildOptions {
+  /**
+   * The client build's output directory (relative to Vite's `root`), where a server build finds
+   * the namespace chunks for `@typedintl/core/split/chunks`. Set it when the server is built by a
+   * separate command with its own `build.outDir` (`vite build --outDir dist/client`, then
+   * `vite build --ssr --outDir dist/server`).
+   *
+   * @default the `client` environment's `build.outDir`
+   */
+  readonly clientOutDir?: string | undefined;
+}
 
 const ICU_SPECIFIER_RE = /^@typedintl\/core\/syntax\/icu$/u;
 const NODE_MODULES_RE = /[\\/]node_modules[\\/]/u;
@@ -99,7 +112,7 @@ function realOrSelf(file: string): string {
 }
 
 interface PluginState {
-  readonly options: TypedintlBuildOptions;
+  readonly options: TypedintlPluginOptions;
   setup: Promise<BuildSetup> | undefined;
   viteRoot: string;
   /** Running under Vitest: `@typedintl/core/syntax/icu` is only aliased with `precompile: true`. */
@@ -316,27 +329,84 @@ function jsonPlugin(state: PluginState): Plugin {
 const CHUNKS_SPECIFIER_RE = /^@typedintl\/core\/split\/chunks$/u;
 const CHUNKS_ID = "\0typedintl:namespace-chunks";
 const CHUNKS_ID_RE = /^\0typedintl:namespace-chunks$/u;
+const SPLIT_CATALOG_RE = /\bsplitCatalog\b/u;
+const SPLIT_IMPORT_RE = /["']@typedintl\/core\/split["']/u;
+/** A base every page resolves alike: a root-relative path or a full URL (never `./` or `""`). */
+const ABSOLUTE_BASE_RE = /^(?:\/|[a-z][\d+.a-z-]*:\/\/)/iu;
+const EMPTY_CHUNKS: NamespaceChunks = { base: "/", files: [], locales: {} };
 
 /**
- * The namespace chunks of the client builds of this process, by setup root. Module state, not
+ * The chunk maps of the client builds of this process, by absolute output directory (the same
+ * build also writes its map there, for a server build in another process). Module state, not
  * plugin state: a builder that does not share plugins between environments creates the plugin
- * once per environment.
+ * once per environment. A client build clears its entry when it starts.
  */
 const builtChunks = new Map<string, NamespaceChunks>();
 
 const isBuiltChunk = (file: object): file is BuiltChunk =>
   "type" in file && file.type === "chunk" && "moduleIds" in file;
 
+/** Why a client build's URLs cannot be named ahead of time, if they cannot. */
+function unhintable(config: Environment["config"]): string | undefined {
+  if (config.experimental.renderBuiltUrl !== undefined) {
+    return "`experimental.renderBuiltUrl` decides the chunk URLs";
+  }
+  return ABSOLUTE_BASE_RE.test(config.base)
+    ? undefined
+    : `\`base\` is relative (${JSON.stringify(config.base)}), so a chunk URL depends on the page's path`;
+}
+
+/** The chunk map a server build reads: this process's client build, else the file it wrote. */
+async function readChunks(dir: string): Promise<NamespaceChunks | undefined> {
+  const built = builtChunks.get(dir);
+  if (built !== undefined) return built;
+  try {
+    const parsed: unknown = JSON.parse(await readFile(path.join(dir, CHUNKS_FILE), "utf8"));
+    return isNamespaceChunks(parsed) ? parsed : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** A build's absolute output directory. */
+const outDirOf = (environment: Environment): string =>
+  path.resolve(environment.config.root, environment.config.build.outDir);
+
+/** The directory a server build looks for the client build's chunk map in. */
+function clientOutDir(state: PluginState, environment: Environment): string {
+  const top = environment.getTopLevelConfig();
+  const dir =
+    state.options.clientOutDir ?? top.environments["client"]?.build.outDir ?? top.build.outDir;
+  return path.resolve(top.root, dir);
+}
+
+/** The server build's `@typedintl/core/split/chunks`: the map, and the helper bound to it. */
+const chunksModule = (chunks: NamespaceChunks): string =>
+  [
+    'import { namespacePreloadLinks as links } from "@typedintl/core/split";',
+    `export const namespaceChunks = ${JSON.stringify(chunks)};`,
+    "export const namespacePreloadLinks = (namespaces) => links(namespaceChunks, namespaces);",
+  ].join("\n");
+
 /**
  * Hands the server build the client build's namespace chunks: the client environment records
- * which chunks hold each catalog module, and server environments resolve
- * `@typedintl/core/split/chunks` to that record. The client's own copy of the module stays empty.
+ * which chunks hold each catalog module (and which modules call `splitCatalog`), and server
+ * environments resolve `@typedintl/core/split/chunks` to that record with the helper that reads
+ * it. The client's own copy of the module stays the empty stub.
  */
 function chunksPlugin(state: PluginState): Plugin {
+  /** Ids of the client build's modules that call `splitCatalog`: the locale index modules. */
+  const indexModules = new Set<string>();
   return {
     name: "typedintl:namespace-chunks",
     enforce: "pre",
     apply: "build",
+
+    buildStart() {
+      if (this.environment.config.consumer !== "client") return;
+      indexModules.clear();
+      builtChunks.delete(outDirOf(this.environment));
+    },
 
     resolveId: {
       filter: { id: CHUNKS_SPECIFIER_RE },
@@ -350,28 +420,57 @@ function chunksPlugin(state: PluginState): Plugin {
       filter: { id: CHUNKS_ID_RE },
       async handler(id) {
         if (id !== CHUNKS_ID) return null;
-        const { root } = await ready(state);
-        const chunks = builtChunks.get(root);
+        const dir = clientOutDir(state, this.environment);
+        const chunks = await readChunks(dir);
         if (chunks === undefined) {
           this.warn(
-            `[typedintl] ${CHUNKS_SPECIFIER} is empty: the client build has to run before this ` +
-              "one, in the same Vite process (an app build of both environments), for the " +
-              "namespace preload hints.",
+            `[typedintl] ${CHUNKS_SPECIFIER} is empty: no namespace chunks of a client build in ` +
+              `${escapeControls(dir)}. Build the client first (an app build of both ` +
+              "environments does), or name its output directory with the `clientOutDir` option.",
           );
-          return 'export default { base: "/", files: [], locales: {} };';
         }
-        return `export default ${JSON.stringify(chunks)};`;
+        return chunksModule(chunks ?? EMPTY_CHUNKS);
+      },
+    },
+
+    transform: {
+      filter: { code: SPLIT_CATALOG_RE },
+      handler(code, id) {
+        if (
+          this.environment.config.consumer === "client" &&
+          SPLIT_CATALOG_RE.test(code) &&
+          SPLIT_IMPORT_RE.test(code)
+        ) {
+          indexModules.add(id);
+        }
+        return null;
       },
     },
 
     async generateBundle(_options, bundle) {
       if (this.environment.config.consumer !== "client") return;
       const loaded = await ready(state);
-      const chunks = Object.values(bundle).filter((file) => isBuiltChunk(file));
-      builtChunks.set(
-        loaded.root,
-        collectNamespaceChunks(chunks, loaded, this.environment.config.base),
+      const reason = unhintable(this.environment.config);
+      let chunks = collectNamespaceChunks(
+        Object.values(bundle).filter((file) => isBuiltChunk(file)),
+        loaded,
+        {
+          base: this.environment.config.base,
+          indexModules,
+          onWarning: (message) => {
+            this.warn(escapeControls(message));
+          },
+        },
       );
+      if (reason !== undefined) {
+        // A wrong URL costs a request and hints nothing: no hints, and say why when there were some.
+        if (chunks.files.length > 0) {
+          this.warn(`[typedintl] No namespace preload hints: ${escapeControls(reason)}.`);
+        }
+        chunks = EMPTY_CHUNKS;
+      }
+      builtChunks.set(outDirOf(this.environment), chunks);
+      this.emitFile({ type: "asset", fileName: CHUNKS_FILE, source: JSON.stringify(chunks) });
     },
   };
 }
@@ -393,11 +492,13 @@ function chunksPlugin(state: PluginState): Plugin {
  * - With `precompile: "client"`, only the client environment is precompiled: server environments
  *   (SSR, a Cloudflare Worker) keep the parser and register no IR, and their catalogs are still
  *   checked and marked trusted. For a server bundle with a size cap.
- * - `@typedintl/core/split/chunks` resolves, in a server build that follows the client build
- *   (TanStack Start, any app build of both environments), to the client chunks of each catalog
- *   module by locale and namespace, with the chunks they import: `namespacePreloadLinks`
- *   (`@typedintl/core/split`) turns the namespaces a request preloaded into
- *   `<link rel="modulepreload">` hints. In development, and in the browser, it stays empty.
+ * - The client build records which of its chunks hold each catalog module, by locale and
+ *   namespace, with the chunks they import, and writes the record into its output directory. A
+ *   server build (TanStack Start, any app build of both environments; a separate `vite build
+ *   --ssr` with `clientOutDir`) resolves `@typedintl/core/split/chunks` to it, so
+ *   `namespacePreloadLinks(namespaces)` returns the `<link rel="modulepreload">` hints of the
+ *   namespaces a request preloaded. In development, and in the browser, it returns none. A
+ *   relative `base` or `experimental.renderBuiltUrl` gives no hints (the URLs are not known).
  * - An invalid ICU message fails the build, or shows in the dev error overlay, at its
  *   `file:line:column`. Catalog edits hot-update like any module; editing the config restarts
  *   the dev server.
@@ -415,7 +516,7 @@ function chunksPlugin(state: PluginState): Plugin {
  * export default defineConfig({ plugins: [typedintl(), react()] });
  * ```
  */
-export function typedintl(options: TypedintlBuildOptions = {}): Plugin[] {
+export function typedintl(options: TypedintlPluginOptions = {}): Plugin[] {
   const state: PluginState = {
     options,
     setup: undefined,

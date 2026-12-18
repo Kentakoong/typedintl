@@ -105,7 +105,7 @@ import { defineConfig } from "vite";
 export default defineConfig({ plugins: [typedintl(), react()] });
 ```
 
-The Vite plugin also records which client chunks hold each catalog module, by locale and namespace, with the chunks they import. In a server build that follows the client build in the same Vite process (TanStack Start, or any app build of both environments), `@typedintl/core/split/chunks` resolves to that record, and `namespacePreloadLinks` from `@typedintl/core/split` turns the namespaces a request preloaded into `<link rel="modulepreload">` hints for its `<head>`. Namespaces are named as the `catalogs` pattern of your config names them. In development and in the browser the module stays empty.
+The Vite plugin also records which client chunks hold each catalog module, by locale and namespace, with the chunks they import, and writes the record to `.vite/typedintl-namespace-chunks.json` in the client output. A server build resolves `@typedintl/core/split/chunks` to it, so `namespacePreloadLinks(namespaces)` from that module returns the `<link rel="modulepreload">` hints of the namespaces a request preloaded. An app build of both environments (TanStack Start) needs no option; a server built by a separate command names the client's output with `typedintl({ clientOutDir: "dist/client" })`. Namespaces are named as the `catalogs` of your config name them, so keep that in step with the pattern `splitNamespaces` reads. In development and in the browser the module is a stub that returns no links. A relative `base` or `experimental.renderBuiltUrl` gives no hints, with a build warning.
 
 ```ts
 // next.config.ts

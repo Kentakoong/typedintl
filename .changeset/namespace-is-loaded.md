@@ -8,4 +8,4 @@
 const ready = () => namespaces.isLoaded(i18n.intl.getLocale(), ["checkout"]);
 ```
 
-A name no module holds counts as loaded (a preload of it would load nothing), and an unsupported locale never is.
+`true` means the locale's own modules for those namespaces have merged. It is `false` while a load is in flight and after one failed, and it says nothing about a fallback locale that loads on demand. A name no module holds counts as loaded (a preload of it would load nothing), and an unsupported locale never is. Without `splitNamespaces` it is `true` only once a `preload` of the locale through the same set resolved.

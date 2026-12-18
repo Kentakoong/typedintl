@@ -8,7 +8,8 @@
     "start": "vite preview",
     "typecheck": "tsc --noEmit",
     "i18n:check": "typedintl check",
-    "check": "pnpm typecheck && pnpm i18n:check"
+    "check": "pnpm typecheck && pnpm i18n:check",
+    "test": "vite build && node scripts/check-preload-hints.mjs"
   },
   "dependencies": {
     "@tanstack/react-router": "^1.171.0",

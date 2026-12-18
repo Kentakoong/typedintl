@@ -1,26 +1,18 @@
 import path from "node:path";
+import type { NamespaceChunks } from "@typedintl/core/split";
 import { inferLocaleAndNamespace } from "../catalog/catalog.js";
 import { matchCatalogFile } from "../catalog/patterns.js";
 import type { BuildSetup } from "../precompile/setup.js";
 import { cleanModuleId, isCatalogModule } from "../precompile/transform.js";
-import type { CliConfig } from "../project/config.js";
 import { compileGlobs, matchesAnyGlob, realPathOf } from "../project/source-provider.js";
+
+export type { NamespaceChunks } from "@typedintl/core/split";
 
 /** The specifier the server build resolves to the client build's namespace chunks. */
 export const CHUNKS_SPECIFIER = "@typedintl/core/split/chunks";
 
-/**
- * The built chunks of an app's namespace modules, as `@typedintl/core/split` reads them
- * (`NamespaceChunks` there).
- */
-export interface NamespaceChunks {
-  /** The public base path of the client build. */
-  readonly base: string;
-  /** Chunk files of the client build, relative to `base`. */
-  readonly files: readonly string[];
-  /** Locale → dotted namespace → indexes into `files` (`""`: what every namespace needs). */
-  readonly locales: Readonly<Record<string, Readonly<Record<string, readonly number[]>>>>;
-}
+/** Where the client build writes its namespace chunks, inside its output directory. */
+export const CHUNKS_FILE = ".vite/typedintl-namespace-chunks.json";
 
 /** What the collector reads of a bundle's output chunk. */
 export interface BuiltChunk {
@@ -36,40 +28,77 @@ export interface BuiltChunk {
 
 type Setup = Pick<BuildSetup, "config" | "root" | "workspaceRoot">;
 
-/** Locale and dotted namespace of a root-relative catalog file, as `typedintl check` reads it. */
-function catalogName(
-  file: string,
-  config: CliConfig,
-): { readonly locale: string; readonly namespace: string } | undefined {
-  const { catalogs, catalogPatterns, locales } = config;
-  if (Array.isArray(catalogs)) {
-    if (catalogPatterns !== undefined) return matchCatalogFile(file, catalogPatterns, locales);
-    const found = inferLocaleAndNamespace(file, catalogs, locales);
-    return locales === undefined || locales.includes(found.locale) ? found : undefined;
+/** A catalog module's locale and dotted namespace. */
+export interface CatalogName {
+  readonly locale: string;
+  readonly namespace: string;
+}
+
+/** A catalog module whose namespace its path does not tell: the locale, and the glob it matched. */
+export interface UnnamedCatalog {
+  readonly locale: string;
+  readonly glob: string;
+}
+
+const GLOB_META_RE = /[*?{[]/u;
+const EXTENSION_RE = /\.[^./]+$/u;
+
+/**
+ * The namespace of `file` under a per-locale `catalogs` glob, as the runtime's default pattern
+ * (`{locale}/{namespace}.*`) reads it: the path after the locale's folder. A glob without a
+ * wildcard names one whole-locale file (`""`). `undefined` when the path does not tell.
+ */
+function namespaceUnder(file: string, locale: string, glob: string): string | undefined {
+  const segments = file.split("/");
+  const at = segments.lastIndexOf(locale, segments.length - 2);
+  if (at !== -1) {
+    return segments
+      .slice(at + 1)
+      .join(".")
+      .replace(EXTENSION_RE, "");
   }
-  for (const [locale, value] of Object.entries(catalogs)) {
-    const globs = Array.isArray(value) ? value : [value];
-    if (!matchesAnyGlob(file, compileGlobs(globs))) continue;
-    const { namespace } = inferLocaleAndNamespace(file, globs, [locale]);
-    return { locale, namespace: namespace === locale ? "" : namespace };
-  }
-  return undefined;
+  return GLOB_META_RE.test(glob) ? undefined : "";
 }
 
 /**
- * Locale and namespace of module `id` when it is a catalog module of the setup's config.
+ * A function that names the catalog modules of a setup: the locale and dotted namespace of a
+ * module id, as the config's `catalogs` name them (its globs are compiled once). `undefined` for
+ * any other module; an {@link UnnamedCatalog} for a catalog whose namespace the path does not tell.
  *
- * @param id - Module id (absolute path, optionally with a query).
  * @param setup - Config, root and workspace root.
- * @returns The locale and dotted namespace, or `undefined` for any other module.
+ * @returns The naming function.
  */
-export function catalogModuleName(
-  id: string,
+export function createCatalogNamer(
   setup: Setup,
-): { readonly locale: string; readonly namespace: string } | undefined {
-  if (!isCatalogModule(id, setup.config, setup.root, setup.workspaceRoot)) return undefined;
-  const real = realPathOf(cleanModuleId(id));
-  return catalogName(path.relative(setup.root, real).replaceAll("\\", "/"), setup.config);
+): (id: string) => CatalogName | UnnamedCatalog | undefined {
+  const { catalogs, catalogPatterns, locales } = setup.config;
+  const perLocale = Array.isArray(catalogs)
+    ? []
+    : Object.entries(catalogs).flatMap(([locale, value]) =>
+        (Array.isArray(value) ? value : [value]).map((glob) => ({
+          locale,
+          glob,
+          matchers: compileGlobs([glob]),
+        })),
+      );
+  const nameOf = (file: string): CatalogName | UnnamedCatalog | undefined => {
+    if (Array.isArray(catalogs)) {
+      if (catalogPatterns !== undefined) return matchCatalogFile(file, catalogPatterns, locales);
+      const found = inferLocaleAndNamespace(file, catalogs, locales);
+      return locales === undefined || locales.includes(found.locale) ? found : undefined;
+    }
+    for (const { locale, glob, matchers } of perLocale) {
+      if (!matchesAnyGlob(file, matchers)) continue;
+      const namespace = namespaceUnder(file, locale, glob);
+      return namespace === undefined ? { locale, glob } : { locale, namespace };
+    }
+    return undefined;
+  };
+  return (id) => {
+    if (!isCatalogModule(id, setup.config, setup.root, setup.workspaceRoot)) return undefined;
+    const real = realPathOf(cleanModuleId(id));
+    return nameOf(path.relative(setup.root, real).replaceAll("\\", "/"));
+  };
 }
 
 /** `value`'s set at `key`, created when missing. */
@@ -89,13 +118,28 @@ type Owners = Map<string, Map<string, Set<string>>>;
 function catalogOwners(
   sorted: readonly BuiltChunk[],
   setup: Setup,
+  onWarning: (message: string) => void,
 ): { readonly owners: Owners; readonly localesOf: Map<string, Set<string>> } {
   const owners: Owners = new Map();
   const localesOf = new Map<string, Set<string>>();
+  const nameOf = createCatalogNamer(setup);
+  const unnamed = new Set<string>();
   for (const chunk of sorted) {
     for (const id of chunk.moduleIds) {
-      const name = catalogModuleName(id, setup);
+      const name = nameOf(id);
       if (name === undefined) continue;
+      if (!("namespace" in name)) {
+        // Guessing would hint the whole locale on every page: no hint is the safe answer.
+        if (!unnamed.has(name.glob)) {
+          unnamed.add(name.glob);
+          onWarning(
+            `[typedintl] No preload hints for the "${name.locale}" catalogs of ${name.glob}: ` +
+              "their paths do not tell their namespaces. Use a `catalogs` pattern " +
+              '("locales/{locale}/{namespace}.json"), or keep them in a folder named after the locale.',
+          );
+        }
+        continue;
+      }
       let byNamespace = owners.get(name.locale);
       if (byNamespace === undefined) {
         byNamespace = new Map<string, Set<string>>();
@@ -109,49 +153,54 @@ function catalogOwners(
 }
 
 /**
- * Adds each locale's index chunk under its `""`: a chunk that `import()`s that locale's namespace
- * chunks, all of them, and no other locale's (a page that imports one namespace module itself is
- * not an index).
+ * Adds each locale's index chunk under its `""`: a chunk that holds an index module (one that
+ * calls `splitCatalog`) and whose `import()`s of namespace chunks are all one locale's.
  */
 function addIndexChunks(
   sorted: readonly BuiltChunk[],
-  initial: ReadonlySet<string>,
+  indexModules: ReadonlySet<string>,
   owners: Owners,
   localesOf: ReadonlyMap<string, ReadonlySet<string>>,
 ): void {
   for (const chunk of sorted) {
-    if (initial.has(chunk.fileName) || localesOf.has(chunk.fileName)) continue;
-    const imported = new Set(chunk.dynamicImports.filter((name) => localesOf.has(name)));
+    if (!chunk.moduleIds.some((id) => indexModules.has(id))) continue;
     const locales = new Set<string>();
-    for (const name of imported)
+    for (const name of chunk.dynamicImports) {
       for (const locale of localesOf.get(name) ?? []) locales.add(locale);
+    }
     const [locale] = locales;
     const byNamespace = locale === undefined ? undefined : owners.get(locale);
-    if (locales.size !== 1 || byNamespace === undefined) continue;
-    const lazy = [...byNamespace.values()].flatMap((names) =>
-      [...names].filter((name) => !initial.has(name)),
-    );
-    if (lazy.every((name) => imported.has(name))) setAt(byNamespace, "").add(chunk.fileName);
+    if (locales.size === 1 && byNamespace !== undefined) setAt(byNamespace, "").add(chunk.fileName);
   }
+}
+
+/** Options for {@link collectNamespaceChunks}. */
+export interface CollectOptions {
+  /** The client build's public base path. */
+  readonly base: string;
+  /** Ids of the modules that call `splitCatalog` (a locale's namespace index). */
+  readonly indexModules?: ReadonlySet<string> | undefined;
+  /** Hears each problem once (catalogs whose namespaces their paths do not tell). */
+  readonly onWarning?: ((message: string) => void) | undefined;
 }
 
 /**
  * Map each namespace module of a client bundle to the chunks a browser needs to run it: its own
  * chunk and every chunk that one imports statically, without the chunks an entry loads anyway.
- * A chunk whose `import()`s are exactly one locale's namespace chunks (a `splitCatalog` index) is
- * listed under that locale's `""`, with whole-locale modules: every namespace needs them.
+ * The chunk of a locale's index module (`indexModules`) is listed under that locale's `""`, with
+ * whole-locale modules: every namespace needs them.
  *
  * The output is deterministic: files, locales and namespaces are sorted.
  *
  * @param bundle - The client build's output chunks.
  * @param setup - Config, root and workspace root (which modules are catalogs, and their names).
- * @param base - The client build's public base path.
+ * @param options - The base path, the index modules, and where warnings go.
  * @returns The chunks by locale and namespace.
  */
 export function collectNamespaceChunks(
   bundle: readonly BuiltChunk[],
   setup: Setup,
-  base: string,
+  options: CollectOptions,
 ): NamespaceChunks {
   const sorted = bundle.toSorted((left, right) => byCodeUnit(left.fileName, right.fileName));
   const chunks = new Map(sorted.map((chunk) => [chunk.fileName, chunk]));
@@ -168,9 +217,8 @@ export function collectNamespaceChunks(
     return out;
   };
   const initial = closure(sorted.filter((chunk) => chunk.isEntry).map((chunk) => chunk.fileName));
-
-  const { owners, localesOf } = catalogOwners(sorted, setup);
-  addIndexChunks(sorted, initial, owners, localesOf);
+  const { owners, localesOf } = catalogOwners(sorted, setup, options.onWarning ?? (() => {}));
+  addIndexChunks(sorted, options.indexModules ?? new Set(), owners, localesOf);
 
   const files: string[] = [];
   const indexes = new Map<string, number>();
@@ -194,5 +242,31 @@ export function collectNamespaceChunks(
     }
     if (Object.keys(out).length > 0) locales[locale] = out;
   }
-  return { base, files, locales };
+  return { base: options.base, files, locales };
+}
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+const isIndexList = (value: unknown): boolean =>
+  Array.isArray(value) && value.every((index) => typeof index === "number");
+
+/**
+ * Whether `value` (the parsed {@link CHUNKS_FILE} of a client build) is a chunk map.
+ *
+ * @param value - Parsed JSON.
+ * @returns `true` for a well-formed map.
+ */
+export function isNamespaceChunks(value: unknown): value is NamespaceChunks {
+  if (!isRecord(value)) return false;
+  const { base, files, locales } = value;
+  return (
+    typeof base === "string" &&
+    Array.isArray(files) &&
+    files.every((file) => typeof file === "string") &&
+    isRecord(locales) &&
+    Object.values(locales).every(
+      (modules) => isRecord(modules) && Object.values(modules).every((list) => isIndexList(list)),
+    )
+  );
 }
