@@ -1,0 +1,325 @@
+import { runInNewContext } from "node:vm";
+import {
+  HeadContent,
+  Outlet,
+  Scripts,
+  createRootRouteWithContext,
+  createRoute,
+  createRouter,
+} from "@tanstack/react-router";
+import { createRequestHandler, defaultStreamHandler } from "@tanstack/react-router/ssr/server";
+import { createElement, type ReactNode } from "react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  createNamespaceSet,
+  namespacePreloadLinks,
+  type NamespaceSet,
+} from "../../src/namespace/index.js";
+import { defineI18n } from "../../src/providers/react/index.js";
+import {
+  type NamespaceHydrationOptions,
+  type NamespaceHydrationRouter,
+  routeChunks,
+  setupNamespaceHydration,
+} from "../../src/providers/tanstack-start/index.js";
+import { namespaceModules } from "../helpers/namespaces.js";
+
+/** An app with `common` and `home`; `th`'s `home` lacks `hello`, so a `th` page needs `en`'s. */
+function namespaceApp() {
+  const modules = namespaceModules();
+  const common = modules.namespace("common", { en: { ok: "OK" }, th: { ok: "ตกลง" } });
+  const home = modules.namespace("home", {
+    en: { title: "Home", hello: "Hello" },
+    th: { title: "หน้าแรก" },
+  });
+  const i18n = defineI18n({ locales: ["en", "th"] });
+  return { ...modules, common, home, i18n };
+}
+
+type App = ReturnType<typeof namespaceApp>;
+
+/** The app's `getRouter()`: one router and namespace set per request, as Start creates them. */
+function getRouter(app: App, hooks: Pick<NamespaceHydrationOptions, "onUnpreloaded"> = {}) {
+  const { common, home, i18n } = app;
+  const namespaces = createNamespaceSet(i18n);
+  const rootRoute = createRootRouteWithContext<{
+    readonly namespaces: NamespaceSet<"en" | "th">;
+  }>()({
+    // The root route preloads `common` only.
+    loader: ({ context }) => context.namespaces.preload("th", [common]),
+    component: function Root(): ReactNode {
+      return createElement(
+        "html",
+        null,
+        createElement("head", null, createElement(HeadContent)),
+        createElement(
+          "body",
+          null,
+          createElement(
+            i18n.IntlProvider,
+            { locale: "th", namespaceSet: namespaces },
+            createElement(Outlet),
+          ),
+          createElement(Scripts),
+        ),
+      );
+    },
+  });
+  const homeRoute = createRoute({
+    getParentRoute: () => rootRoute,
+    path: "/",
+    component: function Home(): ReactNode {
+      const tCommon = i18n.useTranslations(common);
+      // No route preloads `home`: the render loads and records it.
+      const tHome = i18n.useTranslations(home);
+      return createElement("p", null, `${tCommon("ok")} ${tHome("title")} ${tHome("hello")}`);
+    },
+  });
+  const router = createRouter({
+    routeTree: rootRoute.addChildren([homeRoute]),
+    context: { namespaces },
+    isServer: true,
+  });
+  setupNamespaceHydration(router, { i18n, namespaces, ...hooks });
+  return router;
+}
+
+/** The inline scripts of a page, in document order. */
+const scriptsOf = (html: string): string[] =>
+  [...html.matchAll(/<script(?:\s[^>]*)?>([\s\S]*?)<\/script>/gu)].map((match) => match[1] ?? "");
+
+/**
+ * Runs a page's hydration scripts as a browser would (TanStack's `$_TSR` bootstrap and seroval's
+ * stream), and returns what the router dehydrated: `window.$_TSR.router.dehydratedData`.
+ */
+function dehydratedDataOf(html: string): unknown {
+  const script = { remove: () => undefined, previousElementSibling: null };
+  const sandbox: Record<string, unknown> = { document: { currentScript: script } };
+  sandbox["self"] = sandbox;
+  sandbox["window"] = sandbox;
+  // TanStack's scripts only (React's own streaming scripts move DOM nodes).
+  for (const source of scriptsOf(html)) {
+    if (/\$R\b|\$_TSR/u.test(source)) runInNewContext(source, sandbox);
+  }
+  const tsr: unknown = runInNewContext("self.$_TSR", sandbox);
+  const router: unknown = tsr !== null && typeof tsr === "object" ? Reflect.get(tsr, "router") : 0;
+  return router !== null && typeof router === "object"
+    ? Reflect.get(router, "dehydratedData")
+    : undefined;
+}
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+describe("setupNamespaceHydration with TanStack Router's SSR handler", () => {
+  it("sends a namespace recorded only while rendering, and the browser loads it before hydrating", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const server = namespaceApp();
+    const { id } = server;
+    const unpreloaded: unknown[] = [];
+    // Start's order (createStartHandler, like createRequestHandler): load the routes, dehydrate,
+    // then render.
+    const response = await createRequestHandler({
+      createRouter: () =>
+        getRouter(server, {
+          onUnpreloaded: (late) => {
+            unpreloaded.push(late);
+          },
+        }),
+      request: new Request("http://localhost/"),
+    })(defaultStreamHandler);
+    const html = await response.text();
+    expect(html).toContain("<p>ตกลง หน้าแรก Hello</p>");
+
+    const state = dehydratedDataOf(html);
+    expect(state).toMatchObject({
+      typedintlNamespaces: { preloaded: { th: [id("common")] } },
+    });
+    const namespaces: unknown =
+      state !== null && typeof state === "object"
+        ? Reflect.get(state, "typedintlNamespaces")
+        : undefined;
+    const rendered: unknown =
+      namespaces !== null && typeof namespaces === "object"
+        ? Reflect.get(namespaces, "rendered")
+        : undefined;
+    // Streamed by seroval after the render: `home`, and `en`'s, which `th` falls back to.
+    await expect(rendered).resolves.toEqual({ th: [id("home")], en: [id("home")] });
+    // Nothing preloaded `home`: `onUnpreloaded` hears it (nothing by default).
+    expect(unpreloaded).toEqual([{ th: [id("home")], en: [id("home")] }]);
+
+    // The browser build (the same namespace ids): fallbacks load on demand, and the router's
+    // `hydrate` waits for the namespaces.
+    vi.stubGlobal("window", {});
+    server.calls.length = 0;
+    const client = defineI18n({ locales: ["en", "th"] });
+    const router = { isServer: false, options: {} };
+    setupNamespaceHydration(router, { i18n: client, namespaces: createNamespaceSet(client) });
+    const hydrate: unknown = Reflect.get(router.options, "hydrate");
+    expect(typeof hydrate).toBe("function");
+    if (typeof hydrate === "function") await hydrate.call(router.options, state);
+    // Exactly what the server rendered with: no `common/en` (`th` holds every key of it).
+    expect(server.calls.toSorted()).toEqual(["common/th", "home/en", "home/th"]);
+    const view = client.forLocale("th");
+    const tHome = view.t.scope(server.home);
+    expect(`${view.t.scope(server.common)("ok")} ${tHome("title")} ${tHome("hello")}`).toBe(
+      "ตกลง หน้าแรก Hello",
+    );
+  });
+
+  it("reports a throwing onUnpreloaded on the server and still streams the namespaces", async () => {
+    const reported: unknown[] = [];
+    vi.stubGlobal("reportError", (error: unknown) => reported.push(error));
+    const server = namespaceApp();
+    const { id } = server;
+    const response = await createRequestHandler({
+      createRouter: () =>
+        getRouter(server, {
+          onUnpreloaded: (late) => {
+            throw new Error(`secret ${Object.keys(late).join()}`);
+          },
+        }),
+      request: new Request("http://localhost/"),
+    })(defaultStreamHandler);
+    const html = await response.text();
+    // The error stays on the server: it is not serialized into the page.
+    expect(html).not.toContain("secret");
+    const state = dehydratedDataOf(html);
+    const namespaces: unknown =
+      state !== null && typeof state === "object"
+        ? Reflect.get(state, "typedintlNamespaces")
+        : undefined;
+    const rendered: unknown =
+      namespaces !== null && typeof namespaces === "object"
+        ? Reflect.get(namespaces, "rendered")
+        : undefined;
+    await expect(rendered).resolves.toEqual({ th: [id("home")], en: [id("home")] });
+    expect(reported).toHaveLength(1);
+    const [error] = reported;
+    expect(
+      error instanceof Error && error.cause instanceof Error ? error.cause.message : error,
+    ).toBe("secret th,en");
+  });
+
+  it("keeps the router's own dehydrate and hydrate", async () => {
+    const app = namespaceApp();
+    const set = createNamespaceSet(app.i18n);
+    await set.preload("th", [app.common]);
+    const own = vi.fn<(state: unknown) => unknown>((state) => state);
+    const options: NamespaceHydrationRouter["options"] = { dehydrate: () => ({ queries: 1 }) };
+    setupNamespaceHydration({ isServer: true, options }, { i18n: app.i18n, namespaces: set });
+    const state: unknown = await options.dehydrate?.();
+    expect(state).toMatchObject({
+      queries: 1,
+      typedintlNamespaces: { preloaded: { th: [app.id("common")] } },
+    });
+    const client: NamespaceHydrationRouter = { isServer: false, options: { hydrate: own } };
+    setupNamespaceHydration(client, { i18n: app.i18n, namespaces: set });
+    await client.options.hydrate?.(state);
+    expect(own).toHaveBeenCalledWith(state);
+  });
+
+  it("reports a namespace that fails to load and hydrates with what loaded", async () => {
+    const failing = new Error("chunk failed");
+    const i18n: NamespaceHydrationOptions["i18n"] = {
+      intl: {},
+      isLocale: (value) => value === "th" || value === "en",
+      preload: (locale) => (locale === "th" ? Promise.reject(failing) : Promise.resolve()),
+    };
+    const set = { dehydrateUntil: () => ({ preloaded: {}, rendered: Promise.resolve({}) }) };
+    const own = vi.fn<(state: unknown) => unknown>();
+    const onLoadError = vi.fn<NonNullable<NamespaceHydrationOptions["onLoadError"]>>();
+    const client: NamespaceHydrationRouter = { isServer: false, options: { hydrate: own } };
+    setupNamespaceHydration(client, { i18n, namespaces: set, onLoadError });
+    const state = {
+      typedintlNamespaces: {
+        preloaded: { en: ["src/common"] },
+        rendered: Promise.resolve({ th: ["src/home", "src/common"] }),
+      },
+    };
+    await expect(client.options.hydrate?.(state)).resolves.toBeUndefined();
+    expect(own).toHaveBeenCalledWith(state);
+    expect(onLoadError).toHaveBeenCalledExactlyOnceWith(failing, {
+      locale: "th",
+      namespaces: ["src/home", "src/common"],
+    });
+  });
+
+  it("by default reports a failed load with reportError, naming the namespaces", async () => {
+    const reported: unknown[] = [];
+    vi.stubGlobal("reportError", (error: unknown) => {
+      reported.push(error);
+    });
+    const failing = new Error("offline");
+    const client: NamespaceHydrationRouter = { isServer: false, options: {} };
+    setupNamespaceHydration(client, {
+      i18n: { intl: {}, isLocale: () => true, preload: () => Promise.reject(failing) },
+      namespaces: { dehydrateUntil: () => ({ preloaded: {}, rendered: Promise.resolve({}) }) },
+    });
+    await client.options.hydrate?.({ typedintlNamespaces: { th: ["common"] } });
+    expect(reported).toHaveLength(1);
+    const [report] = reported;
+    if (!(report instanceof Error)) throw new TypeError("reportError was not given an Error");
+    expect(report.message).toContain('Namespaces of "th" failed to load before hydrating (common)');
+    expect(report.cause).toBe(failing);
+  });
+
+  it("stops hydrating when onLoadError rethrows", async () => {
+    const failing = new Error("offline");
+    const client: NamespaceHydrationRouter = { isServer: false, options: {} };
+    setupNamespaceHydration(client, {
+      i18n: { intl: {}, isLocale: () => true, preload: () => Promise.reject(failing) },
+      namespaces: { dehydrateUntil: () => ({ preloaded: {}, rendered: Promise.resolve({}) }) },
+      onLoadError: (error) => {
+        throw error;
+      },
+    });
+    await expect(
+      client.options.hydrate?.({ typedintlNamespaces: { th: ["common"] } }),
+    ).rejects.toBe(failing);
+  });
+});
+
+describe("routeChunks", () => {
+  const matches = [{ routeId: "__root__" }, { routeId: "/checkout" }, { routeId: "/missing" }];
+
+  it("lists the chunks Start's manifest preloads for the matched routes", () => {
+    const router = {
+      state: { matches },
+      ssr: {
+        manifest: {
+          routes: {
+            __root__: { preloads: ["/assets/root.js"] },
+            "/checkout": { preloads: [{ href: "/assets/checkout.js" }, { rel: "x" }, 7, null] },
+            "/other": { preloads: ["/assets/other.js"] },
+          },
+        },
+      },
+    };
+    expect(routeChunks(router)).toEqual(["/assets/root.js", "/assets/checkout.js"]);
+  });
+
+  it("is empty in the browser and in development (no manifest)", () => {
+    expect(routeChunks({ state: { matches } })).toEqual([]);
+    expect(routeChunks({ state: { matches }, ssr: {} })).toEqual([]);
+    expect(routeChunks({ state: { matches: [] }, ssr: { manifest: { routes: {} } } })).toEqual([]);
+  });
+
+  it("gives namespacePreloadLinks the route's chunks, whose words it hints", () => {
+    const router = {
+      state: { matches: [{ routeId: "/checkout" }] },
+      ssr: { manifest: { routes: { "/checkout": { preloads: ["/assets/checkout.js"] } } } },
+    };
+    const chunks = {
+      base: "/",
+      files: ["assets/checkout-th.js"],
+      locales: { th: { "src/checkout": [0] } },
+      code: { "assets/checkout.js": ["src/checkout"] },
+    };
+    expect(namespacePreloadLinks(chunks, {}, { code: routeChunks(router), locale: "th" })).toEqual([
+      { rel: "modulepreload", href: "/assets/checkout-th.js" },
+    ]);
+  });
+});
