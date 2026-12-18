@@ -1,5 +1,12 @@
 {
   "name": "@fixture/kit",
   "private": true,
-  "type": "module"
+  "type": "module",
+  "imports": {
+    "#locales/*": "./locales/en/*.ts"
+  },
+  "exports": {
+    "./locales/*": "./locales/en/*.ts",
+    "./email-field": "./src/email-field.ts"
+  }
 }

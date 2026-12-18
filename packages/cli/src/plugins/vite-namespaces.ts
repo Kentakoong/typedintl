@@ -83,10 +83,12 @@ export function namespacesPlugin(index: NamespaceIndex): Plugin {
         if (VIRTUAL_RE.test(source)) return source;
         if (importer === undefined || VIRTUAL_RE.test(importer)) return null;
         if (NODE_MODULES_RE.test(importer)) return null;
-        // Only a catalog import is answered: everything else resolves as if this hook were not
-        // here (Vite decides SSR externals in its own resolution).
+        // Only an import that can name a namespace is resolved here: every other one resolves once,
+        // as if this hook were not here (Vite decides SSR externals in its own resolution).
+        if (!(await index.candidateNames()).has(specifierTail(source))) return null;
         const resolved = await this.resolve(source, importer, { ...options, skipSelf: true });
-        if (resolved?.external !== false) return null;
+        // Under `vite dev` a resolution carries no `external` field: only a set one is external.
+        if (resolved === null || isExternal(resolved.external)) return null;
         const file = resolved.id;
         if (cleanModuleId(file) !== file) return null;
         if ((await index.namespaceOf(file, cleanModuleId(importer))) === undefined) return null;
@@ -118,6 +120,19 @@ export function namespacesPlugin(index: NamespaceIndex): Plugin {
       },
     },
   };
+}
+
+/** Whether a resolution's `external` makes the module external (`true`, "absolute", "relative"). */
+const isExternal = (external: unknown): boolean => Boolean(external);
+
+/**
+ * The last path segment of an import specifier, without its query or extension: what
+ * {@link NamespaceIndex.candidateNames} holds of a namespace's specifiers.
+ */
+export function specifierTail(source: string): string {
+  const bare = source.replace(/[?].*$/su, "");
+  const last = bare.slice(bare.lastIndexOf("/") + 1);
+  return last.replace(/\.[cm]?[jt]sx?$/u, "");
 }
 
 /** What the hoisting walk needs of a transform's context. */

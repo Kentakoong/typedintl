@@ -1,7 +1,7 @@
-import type { LocaleShape } from "@typedintl/core";
-import type en from "../en/checkout";
+import { type TranslationOf, defineMessages } from "@typedintl/core";
+import type checkout from "#locales/checkout";
 
-export default {
+export default defineMessages({
   title: "Zur Kasse gehen",
   payment: { submit: "Jetzt {amount, number} bezahlen" },
-} satisfies LocaleShape<typeof en>;
+}) satisfies TranslationOf<typeof checkout>;

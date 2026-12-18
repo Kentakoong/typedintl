@@ -345,3 +345,35 @@ export function typedintlPackageDir(root: string): string | undefined {
     return undefined;
   }
 }
+
+/**
+ * The project whose catalogs hold `id`, as the setup the transforms read: the app's, else another
+ * project's config and root (with the app's compiler). The app's when none does.
+ *
+ * @param setup - The app's build setup.
+ * @param id - A module id (absolute path, optionally with a query).
+ * @returns The setup of the project that owns the catalog.
+ */
+export function projectOf(setup: BuildSetup, id: string): BuildSetup {
+  if (isCatalogModule(id, setup.config, setup.root, setup.workspaceRoot)) return setup;
+  const project = setup.projects.find((candidate) =>
+    isCatalogModule(id, candidate.config, candidate.root, candidate.workspaceRoot),
+  );
+  return project === undefined
+    ? setup
+    : { ...setup, config: project.config, root: project.root, configFile: project.configFile };
+}
+
+/**
+ * Whether `id` is a catalog module of the app or of another project of the workspace (a package
+ * the app imports words from).
+ *
+ * @param setup - The app's build setup.
+ * @param id - A module id (absolute path, optionally with a query).
+ * @returns `true` for a catalog module of any project.
+ */
+export function isWorkspaceCatalogModule(setup: BuildSetup, id: string): boolean {
+  return [setup, ...setup.projects].some((project) =>
+    isCatalogModule(id, project.config, project.root, project.workspaceRoot),
+  );
+}

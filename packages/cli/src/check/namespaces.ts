@@ -233,7 +233,7 @@ export class NamespaceResolver {
     if (found === undefined) {
       found = entry.file.endsWith(".json")
         ? Promise.resolve(false)
-        : this.input.sources.readFile(entry.file).then(isNamespaceModuleSource, () => false);
+        : this.input.sources.readFile(entry.file).then((code) => isNamespaceModuleSource(code, entry.file), () => false);
       this.handleFiles.set(entry.file, found);
     }
     return found;

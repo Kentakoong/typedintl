@@ -1,4 +1,4 @@
-import type { LocaleShape } from "@typedintl/core";
-import type en from "../en/common";
+import { type TranslationOf, defineMessages } from "@typedintl/core";
+import type common from "#locales/common";
 
-export default { appName: "Eckladen", hello: "Hallo {name}" } satisfies LocaleShape<typeof en>;
+export default defineMessages({ appName: "Eckladen", hello: "Hallo {name}" }) satisfies TranslationOf<typeof common>;

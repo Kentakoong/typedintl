@@ -46,6 +46,7 @@ export type {
   LeafPaths,
   ListPaths,
   LocaleShape,
+  TranslationOf,
   Namespace,
   WordsOf,
   LocalizedString,

@@ -1,6 +1,11 @@
 import { statSync } from "node:fs";
 import { keepsParserImporter, redirectParserImports } from "../precompile/redirect.js";
-import { loadBuildSetup, resolveConfigFile, type BuildSetup } from "../precompile/setup.js";
+import {
+  loadBuildSetup,
+  projectOf,
+  resolveConfigFile,
+  type BuildSetup,
+} from "../precompile/setup.js";
 import {
   jsonToModule,
   transformCatalogModule,
@@ -134,13 +139,19 @@ async function transformFor(
     return redirectParserImports(source, file, setup.parserImport);
   }
   if (options.mode === "json") {
-    const result = transformJsonCatalog({ ...setup, json: source, id, register: options.register });
+    const result = transformJsonCatalog({
+      ...projectOf(setup, file),
+      json: source,
+      id,
+      register: options.register,
+    });
     // The rule declared the output JavaScript: a JSON file that is not a catalog still becomes one,
     // holding its parsed value as data. A file that is not JSON fails the module.
     return result ?? jsonToModule(source, file);
   }
   return transformCatalogModule({
-    ...setup,
+    // A workspace package's catalog is named and checked by its own config.
+    ...projectOf(setup, file),
     code: source,
     id,
     register: options.register,

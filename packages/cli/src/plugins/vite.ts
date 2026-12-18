@@ -9,6 +9,7 @@ import {
   typedintlPackageDir,
   type BuildSetup,
   type TypedintlBuildOptions,
+  projectOf,
 } from "../precompile/setup.js";
 import {
   CatalogTransformError,
@@ -215,20 +216,6 @@ async function watchSetup(state: PluginState, server: ViteDevServer): Promise<vo
 }
 
 /** `error` with its message (which may hold file names and catalog text) terminal-safe. */
-/**
- * The project whose catalogs hold `id`, as the setup the transforms read: the app's, else another
- * project's config and root (with the app's compiler). The app's when none does.
- */
-function projectOf(setup: BuildSetup, id: string): BuildSetup {
-  if (isCatalogModule(id, setup.config, setup.root, setup.workspaceRoot)) return setup;
-  const project = setup.projects.find((candidate) =>
-    isCatalogModule(id, candidate.config, candidate.root, candidate.workspaceRoot),
-  );
-  return project === undefined
-    ? setup
-    : { ...setup, config: project.config, root: project.root, configFile: project.configFile };
-}
-
 function safeError(error: unknown): unknown {
   if (error instanceof Error) error.message = escapeControls(error.message);
   return error;

@@ -1,4 +1,4 @@
-import type { LocaleShape } from "@typedintl/core";
-import type en from "../en/account";
+import { type TranslationOf, defineMessages } from "@typedintl/core";
+import type account from "#locales/account";
 
-export default { title: "Dein Konto", logout: "Abmelden" } satisfies LocaleShape<typeof en>;
+export default defineMessages({ title: "Dein Konto", logout: "Abmelden" }) satisfies TranslationOf<typeof account>;

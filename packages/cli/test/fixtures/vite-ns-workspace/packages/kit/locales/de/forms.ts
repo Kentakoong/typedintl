@@ -1,6 +1,4 @@
-import type { LocaleShape } from "@typedintl/core";
-import type en from "../en/forms";
+import { type TranslationOf, defineMessages } from "@typedintl/core";
+import type forms from "#locales/forms";
 
-export default {
-  email: { label: "E-Mail-Adresse", required: "Gib deine E-Mail-Adresse ein" },
-} satisfies LocaleShape<typeof en>;
+export default defineMessages({ email: { label: "E-Mail-Adresse", required: "Gib deine E-Mail-Adresse ein" } }) satisfies TranslationOf<typeof forms>;

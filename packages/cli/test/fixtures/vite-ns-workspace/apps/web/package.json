@@ -1,5 +1,8 @@
 {
   "name": "@fixture/web",
   "private": true,
-  "type": "module"
+  "type": "module",
+  "imports": {
+    "#locales/*": "./src/locales/en/*.ts"
+  }
 }

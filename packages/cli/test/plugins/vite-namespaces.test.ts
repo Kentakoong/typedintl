@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { createServer, normalizePath, type ViteDevServer } from "vite";
@@ -312,6 +312,11 @@ describe.skipIf(!existsSync(coreDist))("typedintl() workspace namespaces (vite.b
   it(
     "makes a sibling package's catalog a namespace named by its package path",
     async () => {
+      // The app depends on the kit (a workspace link): it imports the kit's namespaces through
+      // the kit's `exports`, and the kit's own code through its `imports`.
+      const link = path.join(workspace, "apps/web/node_modules/@fixture/kit");
+      mkdirSync(path.dirname(link), { recursive: true });
+      if (!existsSync(link)) symlinkSync(path.join(workspace, "packages/kit"), link, "junction");
       const run = await buildApp(path.join(workspace, "apps/web"), { name: "web" }, workspace);
       expect(run.warnings).toEqual([]);
       const map = chunkMapOf(run);
@@ -324,8 +329,10 @@ describe.skipIf(!existsSync(coreDist))("typedintl() workspace namespaces (vite.b
       const kitWords = onlyFileWith(run, "E-Mail-Adresse");
       expect(kitWords).toMatch(wordsChunkRe("de"));
       const render = await renderer(run, "main.js", "renderSignup");
-      await expect(render("de")).resolves.toBe("Registrieren | E-Mail-Adresse");
-      await expect(render("en")).resolves.toBe("Sign up | Email address");
+      await expect(render("de")).resolves.toBe(
+        "Registrieren | E-Mail-Adresse | Gib deine E-Mail-Adresse ein",
+      );
+      await expect(render("en")).resolves.toBe("Sign up | Email address | Enter your email");
     },
     TIMEOUT,
   );

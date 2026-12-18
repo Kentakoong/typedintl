@@ -299,6 +299,94 @@ type PlainLocaleShape<T> = T extends VariableList
           : ObjectShape<T, OptionalPluralKeys<T>>
         : never;
 
+type TrimSpaces<S extends string> = S extends ` ${infer TRest}`
+  ? TrimSpaces<TRest>
+  : S extends `${infer TRest} `
+    ? TrimSpaces<TRest>
+    : S;
+
+/** The argument name a `{` opens (`count` of `{count, plural, ...}`), if it is a name. */
+type ArgumentName<TAfter extends string> = TAfter extends `${infer TInside}}${string}`
+  ? (TInside extends `${infer TName},${string}` ? TrimSpaces<TName> : TrimSpaces<TInside>) extends infer TName extends string
+    ? TName extends "" | `${string}${" " | "#" | "{" | "'" | "<"}${string}`
+      ? never
+      : TName
+    : never
+  : never;
+
+/**
+ * The top-level placeholders of a message, whatever its syntax: `{name}`, ICU's `{name, type, ...}`
+ * and i18next's `{{name}}`. Text inside a plural or select branch is not a placeholder.
+ */
+type Placeholders<
+  S extends string,
+  TDepth extends readonly unknown[] = [],
+  TFound extends string = never,
+> = S extends `${infer TBefore}{${infer TAfter}`
+  ? TBefore extends `${string}}${infer TClosed}`
+    ? Placeholders<`${TClosed}{${TAfter}`, TDepth extends readonly [unknown, ...infer TOuter] ? TOuter : [], TFound>
+    : TDepth extends readonly []
+      ? TAfter extends `{${infer TInner}`
+        ? Placeholders<TInner, [1, 1], TFound | ArgumentName<TInner>>
+        : Placeholders<TAfter, [1], TFound | ArgumentName<TAfter>>
+      : Placeholders<TAfter, [...TDepth, 1], TFound>
+  : TFound;
+
+/** The tags a message opens (`link` of `<link>...</link>`, `br` of `<br/>`). */
+type Tags<S extends string, TFound extends string = never> = S extends `${string}<${infer TAfter}`
+  ? TAfter extends `${infer TName}${">" | "/>"}${string}`
+    ? TName extends "" | `${string}${" " | "/" | "<" | "{"}${string}`
+      ? Tags<TAfter, TFound>
+      : Tags<TAfter, TFound | TName>
+    : Tags<TAfter, TFound>
+  : TFound;
+
+/**
+ * What a translation of message `S` must contain: each of its placeholders (`{name`) and tags
+ * (`<name`). Only the main language's message is parsed; a translation is matched against it.
+ */
+type TranslatedMessage<S extends string> = string extends S
+  ? string
+  : S extends `${string}${"{" | "<"}${string}`
+    ? [Placeholders<S> | `<${Tags<S>}`] extends [infer TParts extends string]
+      ? [TParts] extends [never]
+        ? string
+        : UnionToIntersection<
+            TParts extends `<${infer TTag}` ? `${string}<${TTag}${string}` : `${string}{${TParts}${string}`
+          >
+      : string
+    : string;
+
+type TranslationShape<T> = T extends VariableList
+  ? readonly string[]
+  : T extends string
+    ? TranslatedMessage<T>
+    : T extends readonly unknown[]
+      ? number extends T["length"]
+        ? readonly TranslationShape<T[number]>[]
+        : { readonly [K in keyof T]: TranslationShape<T[K]> }
+      : T extends object
+        ? [Extract<keyof T, `${string}_other`>] extends [never]
+          ? { readonly [K in keyof T]: TranslationShape<T[K]> }
+          : { readonly [K in Exclude<keyof T, OptionalPluralKeys<T>>]: TranslationShape<T[K]> } & {
+              readonly [K in OptionalPluralKeys<T>]?: TranslationShape<T[K]>;
+            }
+        : never;
+
+/**
+ * What every language file of a namespace satisfies, the main language's included: the same keys
+ * as the main language, each message with the same placeholders and tags.
+ *
+ * @example
+ * ```ts
+ * import type checkout from "#locales/pages/checkout";
+ * const words = defineMessages({ title: "Kassa", pay: "Betala {amount}" });
+ * words satisfies TranslationOf<typeof checkout>;
+ * export default words;
+ * ```
+ */
+export type TranslationOf<TNamespace> = Namespace<TranslationShape<WordsOf<TNamespace>>>;
+
 /** Selector result pointing at a message (or array); carries its path and value type. */
 export interface SelectorLeaf<TPath extends string = string, TVal = string> {
   readonly [SELECTOR_PATH]: TPath;

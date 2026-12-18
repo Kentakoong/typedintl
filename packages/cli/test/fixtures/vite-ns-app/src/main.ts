@@ -1,5 +1,5 @@
 import { i18n } from "./i18n";
-import common from "./locales/en/common";
+import common from "#locales/common";
 
 const routes = {
   checkout: () => import("./routes/checkout"),

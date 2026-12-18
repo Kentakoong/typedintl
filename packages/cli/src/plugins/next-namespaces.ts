@@ -30,6 +30,8 @@ export type ImportResolver = (
 ) => void;
 
 const QUERY_RE = /[?#]/u;
+/** A query or a hash in a specifier: a leading `#` names a package import (`#locales/checkout`). */
+const SPECIFIER_QUERY_RE = /\?|(?<!^)#/u;
 const CODE_EXT_RE = /\.[cm]?[jt]sx?$/u;
 const MODULE_EXTENSIONS = [".ts", ".tsx", ".mts", ".js", ".jsx", ".mjs"];
 
@@ -145,7 +147,7 @@ export async function rewriteNamespaceImports(
   const dir = path.dirname(file);
   const candidates = requestsOf(file, source).filter((request) => {
     const specifier = source.slice(request.start + 1, request.end - 1);
-    return !QUERY_RE.test(specifier) && names.has(lastSegment(specifier));
+    return !SPECIFIER_QUERY_RE.test(specifier) && names.has(lastSegment(specifier));
   });
   if (candidates.length === 0) return null;
   const resolved = await Promise.all(
@@ -170,14 +172,26 @@ export async function rewriteNamespaceImports(
       // Read again if the file changed since another module asked.
       refresh(index, target);
       options.addDependency(target);
-      return (await index.namespaceOf(target, file)) === undefined ? undefined : request;
+      return (await index.namespaceOf(target, file)) === undefined
+        ? undefined
+        : { ...request, target };
     }),
   );
   let output: MagicString | undefined;
   for (const request of marked) {
     if (request === undefined) continue;
     output ??= new MagicString(source);
-    output.appendLeft(request.end - 1, USE_QUERY);
+    const specifier = source.slice(request.start + 1, request.end - 1);
+    if (specifier.startsWith(".")) output.appendLeft(request.end - 1, USE_QUERY);
+    else {
+      // A package import (`#locales/checkout`) or export (`@acme/kit/locales/forms`): the file it
+      // resolved to, so no bundler has to map a specifier that carries a query.
+      output.overwrite(
+        request.start + 1,
+        request.end - 1,
+        `${relativeSpecifier(dir, request.target)}${USE_QUERY}`,
+      );
+    }
   }
   if (output === undefined) return null;
   return {

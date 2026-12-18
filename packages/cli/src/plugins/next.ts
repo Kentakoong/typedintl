@@ -6,12 +6,12 @@ import {
   loadBuildSetup,
   type BuildSetup,
   type TypedintlBuildOptions,
+  isWorkspaceCatalogModule,
 } from "../precompile/setup.js";
 import {
   ICU_SPECIFIER,
   PRECOMPILED_SPECIFIER,
   catalogGlobs,
-  isCatalogModule,
   isPrecompileTarget,
 } from "../precompile/transform.js";
 import { compileGlobs, expandBraces, normalizePosixPath } from "../project/source-provider.js";
@@ -287,13 +287,27 @@ function globRules(globs: readonly string[], setup: BuildSetup, loaders: Loaders
   return rules;
 }
 
+/**
+ * The catalog globs of the app and of the workspace's other projects (packages it imports words
+ * from), each relative to the app's root.
+ */
+function workspaceCatalogGlobs(setup: BuildSetup): string[] {
+  return [
+    ...catalogGlobs(setup.config),
+    ...setup.projects.flatMap((project) => {
+      const prefix = path.relative(setup.root, project.root).replaceAll("\\", "/");
+      return catalogGlobs(project.config).map((glob) => `${prefix}/${glob.replace(/^\.\//u, "")}`);
+    }),
+  ];
+}
+
 function turbopackConfig(
   turbopack: TurbopackLike,
   setup: BuildSetup,
   loaders: NextLoaders,
   namespaceNames: ReadonlySet<string>,
 ): TurbopackLike {
-  const globs = catalogGlobs(setup.config);
+  const globs = workspaceCatalogGlobs(setup);
   const major = nextMajor(setup.root);
   const rules: Record<string, unknown> = { ...turbopack.rules };
   // Next 15 has no rule conditions: every compilation is precompiled there, and namespace modules
@@ -321,8 +335,7 @@ function turbopackConfig(
  * app's code, and the namespace loader builds the modules the marks name.
  */
 function namespaceWebpackRules(setup: BuildSetup, loaders: Loaders): object[] {
-  const { config, root, workspaceRoot } = setup;
-  const isCatalog = (file: string): boolean => isCatalogModule(file, config, root, workspaceRoot);
+  const isCatalog = (file: string): boolean => isWorkspaceCatalogModule(setup, file);
   return [
     {
       test: isCatalog,
@@ -346,11 +359,13 @@ function addWebpackRules(
   loaders: Loaders,
   namespaces: boolean,
 ): void {
-  const { config, root, workspaceRoot } = setup;
+  const { root } = setup;
   out.module ??= {};
   out.module.rules ??= [];
   out.module.rules.push({
-    test: (file: string) => !file.endsWith(".json") && isPrecompileTarget(file, setup),
+    test: (file: string) =>
+      !file.endsWith(".json") &&
+      [setup, ...setup.projects].some((project) => isPrecompileTarget(file, project)),
     // A marked import of a namespace module is the namespace, not the words.
     ...(namespaces && { resourceQuery: { not: [NAMESPACE_QUERY_RE] } }),
     enforce: "pre",
@@ -359,7 +374,7 @@ function addWebpackRules(
   if (loaders.json !== undefined) {
     out.module.rules.push({
       test: (file: string) =>
-        file.endsWith(".json") && isCatalogModule(file, config, root, workspaceRoot),
+        file.endsWith(".json") && isWorkspaceCatalogModule(setup, file),
       type: "javascript/auto",
       use: [loaders.json],
     });

@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import type { BuildSetup } from "../precompile/setup.js";
 import { cleanModuleId } from "../precompile/transform.js";
+import { isNamespaceSource as isNamespaceModuleSource } from "../catalog/namespace-module.js";
 import { type CatalogModule, listCatalogModules } from "./catalog-modules.js";
 
 /**
@@ -59,24 +60,21 @@ export function namespaceId(
   return (project === "" ? name : `${project}:${name}`).replaceAll(DOT_RE, "~");
 }
 
-const DEFINE_MESSAGES_RE = /\bexport\s+default\s+defineMessages\s*\(/u;
-const DEFINE_MESSAGES_IMPORT_RE =
-  /\bimport\s*\{[^}]*\bdefineMessages\b[^}]*\}\s*from\s*["']@typedintl\/core/u;
-
 /**
  * Whether a default-locale catalog module's source makes it a namespace: its default export is
- * `defineMessages({ ... })` from `@typedintl/core`. A catalog without it (an app with a whole
- * catalog, a JSON file) resolves as it always did.
+ * `defineMessages({ ... })` from `@typedintl/core` (read from its syntax). A catalog without it (an
+ * app with a whole catalog, a JSON file) resolves as it always did.
  *
  * @param code - The module's source.
+ * @param file - Its file name.
  * @returns `true` for a namespace module.
  */
-export const isNamespaceSource = (code: string): boolean =>
-  DEFINE_MESSAGES_RE.test(code) && DEFINE_MESSAGES_IMPORT_RE.test(code);
+export const isNamespaceSource = (code: string, file?: string): boolean =>
+  isNamespaceModuleSource(code, file);
 
 async function isNamespaceModule(file: string): Promise<boolean> {
   try {
-    return isNamespaceSource(await readFile(file, "utf8"));
+    return isNamespaceSource(await readFile(file, "utf8"), file);
   } catch {
     return false;
   }
@@ -210,6 +208,28 @@ export class NamespaceIndex {
    */
   private readonly resolved = new Set<string>();
 
+  /** {@link candidateNames}, per listing. */
+  private candidates: { readonly of: Indexed; readonly names: ReadonlySet<string> } | undefined;
+
+  /**
+   * Every last segment an import of a default-locale catalog module can end with: its file name
+   * without the extension, its folder's name, and its namespace's last segment. Read from the
+   * listing alone (no file is read), so a resolver skips every other import before resolving it.
+   */
+  async candidateNames(): Promise<ReadonlySet<string>> {
+    const indexed = await this.load();
+    if (this.candidates?.of === indexed) return this.candidates.names;
+    const names = new Set<string>();
+    for (const { module, defaultLocale } of indexed.byFile.values()) {
+      if (module.locale !== defaultLocale) continue;
+      names.add(path.basename(module.file).replace(/\.[^.]+$/u, ""));
+      names.add(path.basename(path.dirname(module.file)));
+      names.add(module.namespace.split(".").at(-1) ?? module.namespace);
+    }
+    this.candidates = { of: indexed, names };
+    return names;
+  }
+
   /**
    * The last segment an import specifier of each namespace module ends with (its file name without
    * the extension, or its folder's name for an `index` file): a cheap filter before resolving.
@@ -225,6 +245,8 @@ export class NamespaceIndex {
       if (namespaces[at] !== true) continue;
       const base = path.basename(file).replace(/\.[^.]+$/u, "");
       names.add(base === "index" ? path.basename(path.dirname(file)) : base);
+      const namespace = (await this.moduleAt(file))?.module.namespace;
+      if (namespace !== undefined) names.add(namespace.split(".").at(-1) ?? namespace);
     }
     return names;
   }
