@@ -59,8 +59,11 @@ export function registry(): Registry {
 
 let anonymous = 0;
 
+// `defineMessages` gives words and no loaders, `defineNamespace` loaders and no words.
 const isHandleState = (value: unknown): value is HandleState =>
-  isObj(value) && typeof value["id"] === "string" && isObj(value["loaders"]);
+  isObj(value) &&
+  typeof value["id"] === "string" &&
+  (isObj(value["loaders"]) || isObj(value["words"]));
 
 /**
  * The state of a namespace handle, or `undefined` for any other value.
