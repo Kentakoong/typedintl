@@ -1,10 +1,11 @@
 import { realpath } from "node:fs/promises";
 import path from "node:path";
 import { isObj } from "@typedintl/shared";
-import { DEFAULT_CONFIG_PATHS } from "./config.js";
-import { normalizePosixPath } from "./source-provider.js";
 import { stripHashComment, trimEndOf } from "../terminal-text.js";
 import type { SourceProvider } from "../types.js";
+import { DEFAULT_CONFIG_PATHS, loadCliConfig, type CliConfig } from "./config.js";
+import { findWorkspaceRoot } from "./project-path.js";
+import { createDiskSourceProvider, normalizePosixPath } from "./source-provider.js";
 
 const WORKSPACE_FILES = ["pnpm-workspace.yaml", "pnpm-workspace.yml"] as const;
 const PACKAGES_KEY_RE = /^packages\s*:\s*(.*)$/u;
@@ -148,4 +149,67 @@ async function insideRoot(sources: SourceProvider, dirs: readonly string[]): Pro
     }),
   );
   return lexical.filter((_, index) => inside[index] === true);
+}
+
+/** Another project of the workspace: the checked project may import its catalog modules. */
+export interface WorkspaceProject {
+  /** Its directory, relative to the workspace root (POSIX separators). */
+  readonly dir: string;
+  /** Lists and reads its files (paths relative to `dir`). */
+  readonly sources: SourceProvider;
+  /** Its config, whose `catalogs` name its namespaces. */
+  readonly config: CliConfig;
+}
+
+/** Where the checked project sits in its workspace, and the workspace's other projects. */
+export interface WorkspaceView {
+  /** The checked project's directory, relative to the workspace root (`"."` for the root). */
+  readonly dir: string;
+  /** The other projects with a typedintl config. */
+  readonly projects: readonly WorkspaceProject[];
+}
+
+/** The workspace around a checked project, read on first need (an import no own catalog is). */
+export type CheckWorkspace = () => Promise<WorkspaceView>;
+
+/** A project outside any workspace: nothing else to import from. */
+export const NO_WORKSPACE: WorkspaceView = { dir: ".", projects: [] };
+
+const toPosix = (file: string): string => file.split(path.sep).join("/");
+
+/**
+ * The workspace around a project on disk (`typedintl check` without `--workspace`): the packages
+ * with a typedintl config that `findWorkspacePackages` finds from the nearest workspace root, each
+ * with the config its own directory loads. A package whose config does not load is left out.
+ *
+ * @param sources - The project's provider.
+ * @returns The workspace, or `undefined` for a provider that is not on disk.
+ */
+export function diskWorkspace(sources: SourceProvider): CheckWorkspace | undefined {
+  const { root } = sources;
+  if (sources.kind !== "disk" || root === undefined) return undefined;
+  let found: Promise<WorkspaceView> | undefined;
+  return () => {
+    found ??= (async (): Promise<WorkspaceView> => {
+      const workspaceRoot = await findWorkspaceRoot(root);
+      const realRoot = await realpath(root).catch(() => path.resolve(root));
+      const dir = toPosix(path.relative(workspaceRoot, realRoot)) || ".";
+      if (dir === ".." || dir.startsWith("../")) return NO_WORKSPACE;
+      const options = { allowOutsideRoot: sources.allowOutsideRoot };
+      const dirs = await findWorkspacePackages(
+        createDiskSourceProvider(workspaceRoot, options),
+      ).catch(() => []);
+      const loaded = await Promise.all(
+        dirs
+          .filter((other) => other !== dir)
+          .map(async (other): Promise<WorkspaceProject | undefined> => {
+            const provider = createDiskSourceProvider(path.join(workspaceRoot, other), options);
+            const config = await loadCliConfig(provider).catch(() => undefined);
+            return config === undefined ? undefined : { dir: other, sources: provider, config };
+          }),
+      );
+      return { dir, projects: loaded.filter((project) => project !== undefined) };
+    })();
+    return found;
+  };
 }
