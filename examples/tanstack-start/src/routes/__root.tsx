@@ -6,16 +6,23 @@ import {
   useParams,
 } from "@tanstack/react-router";
 import { getLocaleInfo } from "@typedintl/core/seo";
+import { namespacePreloadLinks } from "@typedintl/core/split/chunks";
 import type { ReactNode } from "react";
 import { i18n } from "../i18n";
 import type { RouterContext } from "../router";
 
 export const Route = createRootRouteWithContext<RouterContext>()({
-  head: () => ({
+  // `head` runs after every route's loader, so the request's namespace set holds what they
+  // preloaded: one `<link rel="modulepreload">` per namespace chunk of the page's locale, and the
+  // browser requests them with the page instead of after the entry script ran. The `typedintl()`
+  // Vite plugin gives the server build the chunk names; in the browser and in development this
+  // import is a stub that returns no links.
+  head: ({ match }) => ({
     meta: [
       { charSet: "utf-8" },
       { name: "viewport", content: "width=device-width, initial-scale=1" },
     ],
+    links: namespacePreloadLinks(match.context.namespaces),
   }),
   component: () => (
     <RootDocument>

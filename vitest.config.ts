@@ -20,6 +20,7 @@ const packageEntries: Record<string, string> = {
   "/providers/next": "providers/next/client.ts",
   "/providers/next/proxy": "providers/next/proxy.ts",
   "/providers/tanstack-start": "providers/tanstack-start/index.ts",
+  "/split/chunks": "split/chunks/index.ts",
   "/split": "split/index.ts",
   "/errors": "errors/index.ts",
   "/forms": "forms/index.ts",

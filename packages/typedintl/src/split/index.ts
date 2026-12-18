@@ -32,6 +32,11 @@ export {
   type NamespacePreloader,
   type StreamedNamespaces,
 } from "./hydrate.js";
+export {
+  type NamespaceChunks,
+  type NamespacePreloadLink,
+  namespacePreloadLinks,
+} from "./preload.js";
 
 /** Most namespaces a set records per locale, and other per-instance bounds (as in `hydrate.ts`). */
 const MAX_PATHS = 4096;
@@ -960,6 +965,36 @@ export interface NamespaceSet<TI18n extends NamespacePreloader> {
     namespaces: readonly NamespaceOf<TI18n>[],
   ): Promise<void> | undefined;
   /**
+   * Whether the locale and every one of the namespaces have loaded already, whoever loaded them:
+   * a `preload` (of this set, another one or `i18n.preload`), `hydrateNamespaces`, a locale switch
+   * or a render. It starts no load and records nothing on the set. For code with its own loading
+   * state (a lazy module's `ready()`), so it renders at once what typedintl already holds instead
+   * of a fallback until its own load resolves.
+   *
+   * `true` means a `preload` of them would load nothing: the modules of `locale` that hold them
+   * have merged. It says nothing about a fallback locale that loads on demand (the browser's
+   * default, see `preloadFallbacks`): a key the locale lacks still loads its fallback's namespace
+   * when it is first read. While a load is in flight, and after one failed, it is `false`.
+   *
+   * A name no module holds counts as loaded (nothing would load for it); an unsupported locale is
+   * never loaded. Without `splitNamespaces` the set cannot see what the instance holds: it is
+   * `true` only once a `preload` of the locale through this set resolved, and `false` for a locale
+   * loaded any other way.
+   *
+   * @param locale - A supported locale.
+   * @param namespaces - The namespaces to ask about.
+   * @returns `true` when a `preload` of them would load nothing.
+   * @example
+   * ```ts
+   * const ready = () => namespaces.isLoaded(i18n.intl.getLocale(), ["checkout"]);
+   * ```
+   */
+  isLoaded(
+    this: void,
+    locale: LocaleOfI18n<TI18n>,
+    namespaces: readonly NamespaceOf<TI18n>[],
+  ): boolean;
+  /**
    * Records a namespace this request rendered. `<IntlProvider namespaceSet={set}>` calls it for each
    * `useTranslations(namespace)`, loaded or not, so the page sends what it rendered with.
    *
@@ -1162,24 +1197,33 @@ export function createNamespaceSet<TI18n extends NamespacePreloader>(
   const recorder = new Recorder(i18n, split);
   const { recorded } = recorder;
   const dehydrate = (): DehydratedNamespaces => recorder.dehydrate();
+  /** Locales whose `preload` through this set resolved (read only without split namespaces). */
+  const resolved = new Set<string>();
+  const isLoaded = (locale: string, namespaces: readonly string[]): boolean => {
+    if (!i18n.isLocale(locale)) return false;
+    // Not split: whole locales load, and only a preload this set saw resolve is known to have
+    // (`recorded` also holds what a render recorded, loaded or not).
+    if (split === undefined) return resolved.has(locale);
+    let ready = split.modules.baseReady(locale);
+    for (let index = 0; ready && index < namespaces.length; index++) {
+      ready = split.modules.isComplete(locale, namespaces[index] ?? "");
+    }
+    return ready;
+  };
   return {
     preload: (locale, namespaces) => {
       // Already loaded (the usual warm request): nothing to load, and no promise.
-      if (split !== undefined && i18n.isLocale(locale) && split.modules.baseReady(locale)) {
-        let ready = true;
-        for (let index = 0; ready && index < namespaces.length; index++) {
-          ready = split.modules.isComplete(locale, namespaces[index] ?? "");
-        }
-        if (ready) {
-          recorder.record(locale, namespaces);
-          return undefined;
-        }
+      if (split !== undefined && isLoaded(locale, namespaces)) {
+        recorder.record(locale, namespaces);
+        return undefined;
       }
       return i18n.preload(locale, { namespaces }).then(() => {
+        if (split === undefined) resolved.add(locale);
         recorder.record(locale, namespaces);
         return undefined;
       });
     },
+    isLoaded,
     record: (locale, namespace) => {
       if (isName(namespace)) recorder.record(locale, [namespace]);
     },

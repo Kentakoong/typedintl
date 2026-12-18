@@ -2,10 +2,16 @@ import { describe, expectTypeOf, it } from "vitest";
 import { catalogFromGlob, lazyMessages, type IntlInstance } from "../../src/core/index.js";
 import { defineI18n } from "../../src/providers/react/index.js";
 import {
+  namespaceChunks,
+  namespacePreloadLinks as chunkLinks,
+} from "../../src/split/chunks/index.js";
+import {
   createNamespaceSet,
   type DehydratedNamespaces,
   hydrateNamespaces,
   type NamespaceOf,
+  type NamespacePreloadLink,
+  namespacePreloadLinks,
   splitCatalog,
   type SplitCatalog,
   splitNamespaces,
@@ -57,7 +63,20 @@ describe("split namespaces", () => {
     void request.preload("en", ["auth"]);
     // @ts-expect-error -- not a locale
     void request.preload("fr", ["common"]);
+    expectTypeOf(request.isLoaded("en", ["pages.auth", "common"])).toEqualTypeOf<boolean>();
+    // @ts-expect-error -- not a namespace of the catalog
+    request.isLoaded("en", ["auth"]);
+    // @ts-expect-error -- not a locale
+    request.isLoaded("fr", ["common"]);
     expectTypeOf(request.dehydrate()).toEqualTypeOf<DehydratedNamespaces>();
+    expectTypeOf(namespacePreloadLinks(namespaceChunks, request)).toEqualTypeOf<
+      NamespacePreloadLink[]
+    >();
+    expectTypeOf(namespacePreloadLinks(namespaceChunks, request.dehydrate())).toEqualTypeOf<
+      NamespacePreloadLink[]
+    >();
+    expectTypeOf(chunkLinks(request)).toEqualTypeOf<NamespacePreloadLink[]>();
+    expectTypeOf(chunkLinks(request.dehydrate())).toEqualTypeOf<NamespacePreloadLink[]>();
     expectTypeOf<NamespaceOf<typeof i18n>>().toEqualTypeOf<
       "pages" | "pages.home" | "pages.auth" | "common"
     >();

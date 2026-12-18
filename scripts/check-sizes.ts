@@ -307,7 +307,23 @@ const BUDGETS: readonly SizeBudget[] = [
     // fallbacks once a request, with one mark per module: a warm request allocates less than
     // before. About 1% headroom.
     // 0.2.1, +~250 B: `t()` hands the syntax a context that reports an argument the call did not pass as `missing-params` (`onMissing`); `onRenderLoad`, and the mounted-namespace count that `localeSwitch` reads. Measured 10351 B + 1%.
+    // 0.3.0, +~16 B: `NamespaceSet.isLoaded` (the warm `preload` check, also on its own).
     maxGzipBytes: 10460,
+  },
+  {
+    // A server renders the hints: browser bundles import the stub below instead. With the
+    // development warning for names the chunk map does not know. Measured 692 B + 1%.
+    name: "@typedintl/core/split (namespacePreloadLinks)",
+    entry: "packages/typedintl/dist/split/index.js",
+    exports: ["namespacePreloadLinks"],
+    maxGzipBytes: 699,
+  },
+  {
+    // What a browser bundle gets for an isomorphic `head` that renders the hints: a stub
+    // (117 B raw; gzip's framing makes it 122 B).
+    name: "@typedintl/core/split/chunks",
+    entry: "packages/typedintl/dist/split/chunks/index.js",
+    maxGzipBytes: 124,
   },
   {
     name: "@typedintl/core/providers/next/proxy",
@@ -572,8 +588,14 @@ const README_ROWS: readonly ReadmeRow[] = [
   {
     path: "@typedintl/core/split",
     what: () =>
-      "`splitNamespaces`, `splitCatalog`, `createNamespaceSet`, `hydrateNamespaces`: load only the namespaces a page renders, with SSR hydration",
+      "`splitNamespaces`, `splitCatalog`, `createNamespaceSet`, `hydrateNamespaces`, `namespacePreloadLinks`: load only the namespaces a page renders, with SSR hydration and preload hints",
     gzip: (size) => `${size("@typedintl/core/split")} with \`defineI18n\``,
+  },
+  {
+    path: "@typedintl/core/split/chunks",
+    what: () =>
+      "`namespacePreloadLinks(namespaces)` bound to the chunks the Vite plugin recorded, for the server's `<head>`; a stub that returns no links in the browser",
+    gzip: (size) => size("@typedintl/core/split/chunks"),
   },
   {
     path: "@typedintl/core/providers/next/proxy",
