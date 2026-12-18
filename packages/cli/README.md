@@ -26,6 +26,7 @@ The binary is named `typedintl`.
 typedintl check [--workspace] [options]
 typedintl compile [--out <file>] [--check] [--allow-dynamic] [options]
 typedintl migrate --from <i18next|next-intl|json> (--out <dir> | --in-place | --dry-run) [options]
+typedintl migrate --to namespaces [--workspace] [--dry-run] [--config <file>]
 typedintl export --format <json|po|xliff> --in <file> [--source <file>] [--locale <loc>] [--out <file>]
 typedintl import --format <json|po|xliff> --in <file> [--out <file>] [--flat] [--include-fuzzy] [--source-fallback]
 typedintl gen errors --lang <ts|json|go|py> --registry <file> [--out <file>] [--public] [--check]
@@ -56,6 +57,7 @@ Run `typedintl <command> --help` for every flag. `--allow-outside-root` lets a c
 typedintl check --format github --fail-on-warnings
 typedintl compile --check
 typedintl migrate --from i18next --to icu --in locales --out locales-icu --dry-run
+typedintl migrate --to namespaces --workspace --dry-run
 typedintl export --format po --locale fr --in locales/fr.json --source locales/en.json --out fr.po
 typedintl import --format po --in fr.po --out locales/fr.json
 typedintl check --cwd apps/web --format sarif --path-prefix apps/web
@@ -78,6 +80,17 @@ typedintl contract diff base/errors.registry.json errors.registry.json --require
 - a package nested in another (`apps/web/admin` in `apps/web`) is checked only on its own, and a catalog several packages load (a shared `packages/i18n`) has its findings reported once, its keys reported unused only when no package that loads it uses them.
 
 Packages are checked one at a time and share one scanner thread pool, so the run costs about the same time as checking each package in turn and peaks at about one package's memory. Use `checkWorkspace()` for the same check from code.
+
+### Moving to namespace values
+
+`typedintl migrate --to namespaces` edits an app split by namespace (string namespaces, `lazyMessages`, `glob` loaders, `mount`, `@typedintl/core/split`) so that it type-checks on namespace values with no edit by hand:
+
+- each default-locale catalog module becomes `export default defineMessages({ … })` (a named export becomes the default, and its importers follow; a JSON one becomes a `.ts` module, and the config gets its `{ pattern }`), and every other locale `export default { … } satisfies LocaleShape<typeof en>`;
+- every namespace string becomes the import of its module, the rest of the path the second argument: `useTranslations("checkout.payment")` → `useTranslations(checkout, "payment")`, likewise `t.scope`, `loadNamespace`, `getTranslations`, the `translationHooks`, `namespaces.preload` and `createNamespaceSet` lists and `formErrors` type arguments. A parent of several modules is resolved by the keys its translator reads, and so is a translator over the whole catalog (`const { t } = i18n.forLocale(locale)`);
+- `defineI18n` loses `messages` and `load`, `bindErrors(registry)` gets `{ namespace: errors }`, the config loses `catalogTypes`, `lazy`, `mount` and `namespaces`, barrels and the catalog-types declaration go once nothing imports them, and catalog grouping goes from the Vite config (`manualChunks`, `codeSplitting.groups`) when nothing else is in it;
+- `--workspace` converts every package with a config, and a package whose catalogs an app mounts is converted under its own config; the app imports them by package name when the package exports them, else by relative path.
+
+What it cannot tell (keys of several modules, a dynamic namespace, a translator passed on, a bundler rule that groups more than catalogs) it leaves as it is and lists as `file:line: why`. An app that keeps a whole catalog (`defineI18n({ messages })` with whole-locale loaders) is left as it is. `--dry-run` prints the diff and writes nothing; a second run changes nothing.
 
 ### Exit codes
 
