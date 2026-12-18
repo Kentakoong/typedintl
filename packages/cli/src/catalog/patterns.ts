@@ -186,3 +186,40 @@ export function unheldNamespaces(
   }
   return problems;
 }
+
+const byCodeUnit = (left: string, right: string): number =>
+  left < right ? -1 : Number(left > right);
+
+/** Namespaces in tree order: a parent before its children, siblings by code unit. */
+function byNamespace(left: string, right: string): number {
+  const lefts = left === "" ? [] : left.split(".");
+  const rights = right === "" ? [] : right.split(".");
+  for (let at = 0; at < Math.min(lefts.length, rights.length); at++) {
+    const order = byCodeUnit(lefts[at] ?? "", rights[at] ?? "");
+    if (order !== 0) return order;
+  }
+  return lefts.length - rights.length;
+}
+
+/** What places a catalog module in the merge. */
+export interface MergeKey {
+  /** Position of its `catalogs` entry in the config (0 for globs and per-locale maps). */
+  readonly entry: number;
+  readonly namespace: string;
+  /** Its path, relative to the root. */
+  readonly path: string;
+}
+
+/**
+ * The order catalog modules merge in, later keys winning, alike in `typedintl check`, the Vite
+ * plugin's indexes and their `Catalog` type: config order (a later `catalogs` entry wins), then
+ * within an entry a namespace before its children (the more specific module wins), then by path.
+ *
+ * @param left - A module.
+ * @param right - Another.
+ * @returns A sort comparison.
+ */
+export const compareMergeOrder = (left: MergeKey, right: MergeKey): number =>
+  left.entry - right.entry ||
+  byNamespace(left.namespace, right.namespace) ||
+  byCodeUnit(left.path, right.path);

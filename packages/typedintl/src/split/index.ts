@@ -90,14 +90,26 @@ function deepFreeze(value: unknown): void {
   const proto: unknown = Object.getPrototypeOf(value);
   if (!Array.isArray(value) && proto !== Object.prototype && proto !== null) return;
   frozen.add(value);
-  for (const key of Object.keys(value)) deepFreeze(Reflect.get(value, key));
+  for (const key of Object.keys(value)) deepFreeze(readable(value, key));
   if (Reflect.get(value, Symbol.toStringTag) !== "Module") Object.freeze(value);
+}
+
+/**
+ * `object[key]`, or `undefined` when reading it throws: an export of a module still in a cyclic
+ * import's temporal dead zone, or a getter that throws. What cannot be read is not frozen.
+ */
+function readable(object: object, key: string): unknown {
+  try {
+    return Reflect.get(object, key);
+  } catch {
+    return undefined;
+  }
 }
 
 /** Deep-freezes what a loaded module exports; the module object itself is not frozen. */
 function freezeExports(module: unknown): unknown {
   if (typeof module === "object" && module !== null) {
-    for (const key of Object.keys(module)) deepFreeze(Reflect.get(module, key));
+    for (const key of Object.keys(module)) deepFreeze(readable(module, key));
   }
   return module;
 }

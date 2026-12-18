@@ -34,6 +34,8 @@ export interface GlobOptions {
  * export named like the namespace, else its default export, else the module itself.
  * Default-locale modules that `messages` already holds are skipped; leave them out of the glob
  * too (`"!./locales/en/**"`) so the bundler does not report ineffective dynamic imports.
+ * A `catalogs` entry's `namespaces` is not read here: every module the glob matched loads (narrow
+ * the glob itself, or use the Vite plugin's `virtual:typedintl/catalogs`, which applies it).
  *
  * @param modules - `import.meta.glob(...)` result (lazy or `{ eager: true }`).
  * @param options - Pattern and lazy namespaces overriding the config.

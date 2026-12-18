@@ -194,3 +194,33 @@ describe("merge order", () => {
     expect(loaded.t("common.cancel")).toBe("Cancel");
   });
 });
+
+describe("freeze: exports that cannot be read", () => {
+  it("skips an export whose read throws (a binding still in a cyclic import's dead zone)", async () => {
+    const catalog = { title: "Home", hello: "Hi {name}" };
+    const nested = { inner: {} };
+    // A namespace object as a cycle leaves it: one export not initialized yet.
+    const parts = {
+      [Symbol.toStringTag]: "Module",
+      ready: nested,
+      get pending(): never {
+        throw new ReferenceError("Cannot access 'pending' before initialization");
+      },
+    };
+    const index = splitCatalogByNamespace(
+      "en",
+      [["pages.home", () => Promise.resolve({ default: catalog, parts })]],
+      { freeze: true },
+    );
+    const i18n = defineI18n({
+      locales: ["en"],
+      messages: lazyMessages<Contract>(),
+      load: splitNamespaces({ en: () => Promise.resolve({ default: index }) }),
+    });
+    const en = await i18n.preload("en", { namespaces: ["pages.home"] });
+    expect(en.t("pages.home.title")).toBe("Home");
+    expect(Object.isFrozen(catalog)).toBe(true);
+    expect(Object.isFrozen(nested.inner)).toBe(true);
+    expect(Object.isFrozen(parts)).toBe(false);
+  });
+});

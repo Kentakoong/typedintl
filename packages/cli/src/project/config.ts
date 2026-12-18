@@ -26,15 +26,19 @@ const CatalogPatternSchema = zod.string().check(
   }),
 );
 
-/** `{ pattern, mount }`: a pattern whose namespaces go under the dotted `mount` prefix. */
-const CatalogMountSchema = zod.object({
+/**
+ * `{ pattern, mount, namespaces }`: a pattern whose namespaces go under the dotted `mount` prefix.
+ * Strict: a misspelt key (`namespace:`) would otherwise be dropped and every namespace load.
+ */
+const CatalogMountSchema = zod.strictObject({
   pattern: zod.string().check(
     zod.refine((pattern) => pattern.includes(LOCALE_TOKEN), {
       message: "a catalogs mount pattern needs {locale}",
     }),
   ),
   mount: zod.optional(zod.string()),
-  namespaces: zod.optional(zod.array(zod.string().check(zod.minLength(1)))),
+  // At least one: an empty list would select nothing (leave it out for every namespace).
+  namespaces: zod.optional(zod.array(zod.string().check(zod.minLength(1))).check(zod.minLength(1))),
 });
 
 const CatalogsSchema = zod.union([

@@ -321,11 +321,12 @@ const BUDGETS: readonly SizeBudget[] = [
   },
   {
     // What each per-locale index of `virtual:typedintl/catalogs` imports: no glob path matching,
-    // with the deep-freeze of loaded modules. Measured 452 B + 1%.
+    // with the deep-freeze of loaded modules (each export read guarded, for cyclic imports).
+    // Measured 447 B + 1%.
     name: "@typedintl/core/split (splitCatalogByNamespace)",
     entry: "packages/typedintl/dist/split/index.js",
     exports: ["splitCatalogByNamespace"],
-    maxGzipBytes: 440,
+    maxGzipBytes: 452,
   },
   {
     // A server renders the hints: browser bundles import the stub below instead. With the

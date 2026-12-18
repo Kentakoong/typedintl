@@ -101,11 +101,13 @@ export interface CatalogMount {
    * Only these namespaces of the pattern's files (dotted, with the `mount` prefix), for a shared
    * package's catalogs of which the app reads a few: the CLI checks and types, and the Vite
    * plugin's `virtual:typedintl/catalogs` loads, only the files holding their keys (their own,
-   * their parents' and their children's). A listed namespace no file holds is an error.
+   * their parents' and their children's). A listed namespace no file holds is an error, and so is
+   * an empty list (leave it out for every namespace). The runtime `glob()` does not read it: a
+   * glob loads every module the bundler's glob matched.
    *
    * @default every namespace
    */
-  readonly namespaces?: readonly string[] | undefined;
+  readonly namespaces?: readonly [string, ...string[]] | undefined;
 }
 
 /** Bundler glob result wrapped by `glob()`; `defineI18n` splits it into locales and namespaces. */

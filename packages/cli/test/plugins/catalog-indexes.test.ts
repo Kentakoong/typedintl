@@ -251,7 +251,9 @@ describe("catalogDeclaration", () => {
       ].join("\n"),
     );
     expect(text).not.toContain("Part0");
-    expect(text).toContain("// JSON catalogs: the app's tsconfig needs `resolveJsonModule`.");
+    expect(text).toContain(
+      "// JSON catalogs: the app's tsconfig needs `resolveJsonModule`, and a `module` that takes",
+    );
     expect(text).not.toContain("allowJs");
     expect(text).toContain(
       '    readonly "de": () => Promise<{ readonly default: SplitCatalog }>;\n  };',

@@ -39,6 +39,16 @@ describe("defineConfig", () => {
     // @ts-expect-error -- at least one locale
     defineConfig({ locales: [] });
   });
+
+  it("a catalogs entry's namespaces: at least one", () => {
+    const pattern = "locales/{namespace}/{locale}.ts";
+    defineConfig({
+      locales: ["en"],
+      catalogs: [{ pattern, mount: "ui", namespaces: ["ui.forms"] }],
+    });
+    // @ts-expect-error -- an empty list would select nothing
+    defineConfig({ locales: ["en"], catalogs: [{ pattern, namespaces: [] }] });
+  });
 });
 
 describe("defineI18n (core)", () => {

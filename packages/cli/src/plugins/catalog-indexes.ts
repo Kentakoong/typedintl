@@ -1,5 +1,10 @@
 import path from "node:path";
-import { isSelected, matchCatalogEntry, unheldNamespaces } from "../catalog/patterns.js";
+import {
+  compareMergeOrder,
+  isSelected,
+  matchCatalogEntry,
+  unheldNamespaces,
+} from "../catalog/patterns.js";
 import { catalogGlobs } from "../precompile/transform.js";
 import type { CliConfig } from "../project/config.js";
 import { createDiskSourceProvider } from "../project/source-provider.js";
@@ -43,26 +48,9 @@ export class CatalogIndexError extends Error {
 const byCodeUnit = (left: string, right: string): number =>
   left < right ? -1 : Number(left > right);
 
-/** Namespaces in tree order: a parent before its children, siblings by code unit. */
-function byNamespace(left: string, right: string): number {
-  const lefts = left === "" ? [] : left.split(".");
-  const rights = right === "" ? [] : right.split(".");
-  for (let at = 0; at < Math.min(lefts.length, rights.length); at++) {
-    const order = byCodeUnit(lefts[at] ?? "", rights[at] ?? "");
-    if (order !== 0) return order;
-  }
-  return lefts.length - rights.length;
-}
-
-/**
- * The order modules merge in, at runtime and in the `Catalog` type, later keys winning: config
- * order (a later `catalogs` entry wins), then within an entry a namespace before its children
- * (the more specific module wins), then by path.
- */
+/** {@link compareMergeOrder} of two catalog modules. */
 const byMergeOrder = (left: CatalogModule, right: CatalogModule): number =>
-  left.entry - right.entry ||
-  byNamespace(left.namespace, right.namespace) ||
-  byCodeUnit(left.rel, right.rel);
+  compareMergeOrder({ ...left, path: left.rel }, { ...right, path: right.rel });
 
 /** Characters a bundler reads as a query or a hash in a module id. */
 const ID_META_RE = /[?#]/u;
@@ -345,7 +333,11 @@ export function catalogDeclaration(
   }
   const notes: string[] = [];
   if (source.some((module) => JSON_EXT_RE.test(module.file))) {
-    notes.push("// JSON catalogs: the app's tsconfig needs `resolveJsonModule`.");
+    notes.push(
+      "// JSON catalogs: the app's tsconfig needs `resolveJsonModule`, and a `module` that takes",
+      '// import attributes (`with { type: "json" }`): esnext, node18, node20, nodenext or preserve.',
+      "// TypeScript 5 reports TS2823 on these imports under es2015-es2022 (TypeScript 7 accepts them).",
+    );
   }
   if (source.some((module) => JS_EXT_RE.test(module.file))) {
     notes.push(

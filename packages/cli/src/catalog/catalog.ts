@@ -30,6 +30,7 @@ import {
 import { parseModule } from "./parse-module.js";
 import {
   type CompiledCatalogPattern,
+  compareMergeOrder,
   isSelected,
   matchCatalogEntry,
   matchCatalogFile,
@@ -896,10 +897,76 @@ async function listPatternFiles(
   });
   const problems = unheldNamespaces(patterns, matches);
   if (problems.length > 0) throw new Error(problems.join("\n"));
-  // An entry's `namespaces` select its files: the app's catalog is the selected ones.
+  // An entry's `namespaces` select its files: the app's catalog is the selected ones, merged in
+  // the order the Vite plugin's indexes merge them (a later entry, a child namespace wins).
   return matches
     .filter((match) => isSelected(patterns[match.entry], match.namespace))
+    .toSorted((left, right) =>
+      compareMergeOrder({ ...left, path: left.file }, { ...right, path: right.file }),
+    )
     .map(({ file, locale, namespace }) => ({ file, locale, namespace }));
+}
+
+/** A catalog file of the config, with the locale and namespace it holds. */
+interface ListedCatalogFile {
+  readonly file: string;
+  readonly locale: string;
+  readonly namespace: string;
+}
+
+/** {@link compareMergeOrder} of two files of one `catalogs` entry (globs, per-locale maps). */
+const inMergeOrder = (left: ListedCatalogFile, right: ListedCatalogFile): number =>
+  compareMergeOrder(
+    { entry: 0, namespace: left.namespace, path: left.file },
+    { entry: 0, namespace: right.namespace, path: right.file },
+  );
+
+/**
+ * The catalog files of the config, named, in the order they merge (as the Vite plugin's indexes
+ * merge them: a later entry, a child namespace wins). Declared locales are the project's: a
+ * mounted catalog that ships more (a shared package with twelve locales in an app that serves
+ * two) adds none.
+ */
+async function catalogFilesInMergeOrder(
+  sources: SourceProvider,
+  config: CliConfig,
+): Promise<ListedCatalogFile[]> {
+  const declared = config.locales === undefined ? undefined : new Set(config.locales);
+  const isDeclared = (it: ListedCatalogFile): boolean =>
+    declared === undefined || declared.has(it.locale);
+  if (config.catalogPatterns !== undefined && Array.isArray(config.catalogs)) {
+    const files = await listPatternFiles(sources, config, config.catalogPatterns);
+    return files.filter((it) => isDeclared(it));
+  }
+  if (Array.isArray(config.catalogs)) {
+    const patterns = config.catalogs;
+    const files = await sources.listFiles(patterns, config.exclude);
+    return files
+      .map((file) => {
+        const { locale, namespace } = inferLocaleAndNamespace(file, patterns, config.locales);
+        return { file, locale, namespace };
+      })
+      .filter((it) => isDeclared(it))
+      .toSorted(inMergeOrder);
+  }
+  const perLocale = await Promise.all(
+    Object.entries(config.catalogs).map(async ([locale, patternOrList]) => {
+      const patterns = Array.isArray(patternOrList) ? patternOrList : [patternOrList];
+      const files = await sources.listFiles(patterns, config.exclude);
+      return files
+        .map((file) => {
+          const { namespace } = inferLocaleAndNamespace(file, patterns, [locale]);
+          // A locale's only file, named like the locale, holds the whole locale.
+          return {
+            file,
+            locale,
+            namespace: files.length === 1 && namespace === locale ? "" : namespace,
+          };
+        })
+        .toSorted(inMergeOrder);
+    }),
+  );
+  return perLocale.flat();
 }
 
 /** Infer `{ locale, namespace }` from a catalog file path and glob patterns. */
@@ -1060,45 +1127,11 @@ export async function loadCatalogs(
     };
   };
 
-  // Declared locales are the project's locales: a mounted catalog that ships more (a shared
-  // package with twelve locales in an app that serves two) adds none.
-  const declared = config.locales === undefined ? undefined : new Set(config.locales);
-  const isDeclared = (locale: string): boolean => declared === undefined || declared.has(locale);
-
-  let merges: (() => void)[];
-  if (config.catalogPatterns !== undefined && Array.isArray(config.catalogs)) {
-    const files = await listPatternFiles(sources, config, config.catalogPatterns);
-    merges = await Promise.all(
-      files
-        .filter((it) => isDeclared(it.locale))
-        .map((it) => loadFile(it.file, it.locale, it.namespace)),
-    );
-  } else if (Array.isArray(config.catalogs)) {
-    const patterns = config.catalogs;
-    const files = await sources.listFiles(patterns, config.exclude);
-    merges = await Promise.all(
-      files.flatMap((file) => {
-        const { locale, namespace } = inferLocaleAndNamespace(file, patterns, config.locales);
-        return isDeclared(locale) ? [loadFile(file, locale, namespace)] : [];
-      }),
-    );
-  } else {
-    const perLocale = await Promise.all(
-      Object.entries(config.catalogs).map(async ([locale, patternOrList]) => {
-        const patterns = Array.isArray(patternOrList) ? patternOrList : [patternOrList];
-        const files = await sources.listFiles(patterns, config.exclude);
-        return Promise.all(
-          files.map((file) => {
-            const { namespace } = inferLocaleAndNamespace(file, patterns, [locale]);
-            const catalogNamespace = files.length === 1 && namespace === locale ? "" : namespace;
-            return loadFile(file, locale, catalogNamespace);
-          }),
-        );
-      }),
-    );
-    merges = perLocale.flat();
-  }
+  const listed = await catalogFilesInMergeOrder(sources, config);
+  const merges = await Promise.all(listed.map((it) => loadFile(it.file, it.locale, it.namespace)));
   for (const merge of merges) merge();
+  // Merge order decides which value wins; a locale's files stay in path order for reports.
+  for (const catalog of map.values()) catalog.files.sort();
 
   if (config.locales) {
     for (const loc of config.locales) {
