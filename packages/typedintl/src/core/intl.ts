@@ -498,7 +498,6 @@ interface Loader {
 
 interface LoaderDeps {
   readonly load: CatalogLoader | undefined;
-  readonly locales: Readonly<Record<string, unknown>>;
   readonly catalogs: Map<string, Catalog>;
   readonly chainFor: (locale: string) => readonly string[];
   readonly notify: () => void;
@@ -525,24 +524,18 @@ export interface IntlInternals {
     | undefined;
 }
 
-const createLoader = ({
-  load,
-  locales,
-  catalogs,
-  chainFor,
-  notify,
-  internals,
-}: LoaderDeps): Loader => {
-  /** Requests in flight, by `locale\0namespace`; each leaves once it settles. */
+const createLoader = ({ load, catalogs, chainFor, notify, internals }: LoaderDeps): Loader => {
+  /** Requests in flight, by locale for the base or `locale\0namespace`; each leaves once it settles. */
   const inflight = new Map<string, Promise<void>>();
-  /** Requests that loaded (the base catalog's namespace is `""`), so none loads twice. */
-  const done = new Set<string>();
+  // Capture eager bases before any namespace can add a partial catalog.
+  const done = new Set(load ? catalogs.keys() : undefined);
   /** A load merged data that no subscriber has been told about yet. */
   let changed = false;
-  const baseReady = (locale: string): boolean =>
-    own(locales, locale) !== undefined || done.has(`${locale}\0`);
 
-  internals?.reader?.((locale, path) => getVal(catalogs.get(locale), path), baseReady);
+  internals?.reader?.(
+    (locale, path) => getVal(catalogs.get(locale), path),
+    (locale) => done.has(locale),
+  );
   const loadOne = (
     loader: CatalogLoader,
     locale: string,
@@ -573,8 +566,8 @@ const createLoader = ({
       const requests: Promise<void>[] = [];
       for (const candidate of chainFor(locale)) {
         // The requested locale's namespace always loads (once); a fallback's only when it lacks it.
-        const key = `${candidate}\0${namespace}`;
-        if (namespace ? done.has(key) : baseReady(candidate)) continue;
+        const key = namespace ? `${candidate}\0${namespace}` : candidate;
+        if (done.has(key)) continue;
         if (
           candidate !== locale &&
           (internals?.loadsFallback?.(locale, candidate) === false ||
@@ -599,7 +592,7 @@ const createLoader = ({
     },
     // A fallback that loads on demand keeps this `false` until it loaded: `setLocale` then goes
     // through `loadChain`, which skips it.
-    chainReady: (locale) => !load || chainFor(locale).every((candidate) => baseReady(candidate)),
+    chainReady: (locale) => !load || chainFor(locale).every((candidate) => done.has(candidate)),
   };
 };
 
@@ -756,7 +749,6 @@ export function createIntlWith<
   const chainFor = createChainResolver(locales, fallbackLocale, defaultLocale);
   const { loadChain, chainReady } = createLoader({
     load,
-    locales,
     catalogs,
     chainFor,
     notify,

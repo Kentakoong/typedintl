@@ -3,18 +3,36 @@ import { createNamespaceSet } from "../../src/split/index.js";
 import {
   eagerApp,
   eagerRequest,
+  NAMESPACES,
+  splitApp,
   renderedKeys,
   routeNamespaces,
   splitRequestSync,
   warmSplitApp,
 } from "../fixtures/split-request.js";
-import { bytesPerCall } from "../helpers/allocation.js";
+import { allocatedBytes, bytesPerCall } from "../helpers/allocation.js";
 
 const TIMEOUT = 120_000;
 
 const log = (line: string): void => {
   if (process.env["TYPEDINTL_SCALE_LOG"] !== undefined) process.stdout.write(`[scale] ${line}\n`);
 };
+
+// Each probe asks about a different path, before its cover has been cached.
+// Copying all 500 module names would cost at least 2 KB per lookup just for the array.
+it("a first readiness check does not copy the catalog index", async () => {
+  const set = createNamespaceSet(splitApp());
+  await set.preload("en", []);
+  const names = NAMESPACES.map((name) => [name]);
+  let at = 0;
+  let pending = 0;
+  const bytes = allocatedBytes(() => {
+    if (!set.isLoaded("en", names[at++] ?? [])) pending++;
+  }, names.length);
+  expect(pending).toBe(names.length);
+  log(`cold namespace lookup: ${(bytes / names.length).toFixed(1)} B/call`);
+  expect(bytes / names.length).toBeLessThan(1500);
+});
 
 // A warm server request on a 500-namespace split catalog (see the fixture), against the eager
 // app rendering the same keys. Before: every name went into a growing `Set`, then a copy (+4.8 KB
