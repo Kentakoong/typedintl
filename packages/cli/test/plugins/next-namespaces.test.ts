@@ -148,13 +148,19 @@ describe("rewriteNamespaceImports (App Router route segments)", () => {
       return (await rewrite(path.join(root, "src/app/page.mjs"))) ?? "";
     };
     // `precompile: "client"`: the server compilation keeps the parser, its browser does not.
-    expect(await wrapped({ precompile: false, clientPrecompiled: true })).toContain(
-      `export default __typedintl_withRouteWords(Page, [__typedintl_words0], "client");`,
+    const parsing = await wrapped({ precompile: false, clientPrecompiled: true });
+    expect(parsing).toContain(
+      `import { parseICU as __typedintl_parseICU } from "@typedintl/core/syntax/icu";`,
+    );
+    expect(parsing).toContain(
+      "export default __typedintl_withRouteWords(Page, [__typedintl_words0], __typedintl_parseICU);",
     );
     // `precompile: false`: the browser parses too.
-    expect(await wrapped({ precompile: false, clientPrecompiled: false })).toContain(
+    const parsingInBrowser = await wrapped({ precompile: false, clientPrecompiled: false });
+    expect(parsingInBrowser).toContain(
       "export default __typedintl_withRouteWords(Page, [__typedintl_words0], false);",
     );
+    expect(parsingInBrowser).not.toContain("parseICU");
   });
 
   it("leaves a segment alone when no Client Component imports a namespace, or it is one", async () => {

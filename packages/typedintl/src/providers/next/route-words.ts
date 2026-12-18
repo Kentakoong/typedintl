@@ -24,7 +24,10 @@ export function collectCompiled(
   return out;
 }
 
-/** The server's ICU parser, when it has one and the browser does not (`precompile: "client"`). */
+/** The server's ICU parser (`parseICU`), when it has one and the browser does not. */
+export type RouteParser = (template: string) => { readonly ir: IRMessage };
+
+/** A message's IR, by {@link RouteParser}. */
 type Parse = (template: string) => IRMessage;
 
 /** `parse(template)`, or `undefined` when the message does not parse. */
@@ -71,20 +74,11 @@ function localeOfParams(params: unknown, states: readonly HandleState[]): string
 
 /**
  * How the browser formats a route's words: `false` with the ICU parser, `true` from precompiled
- * ICU only (the server's registry has it), `"client"` from precompiled ICU only while the server
- * kept the parser (`precompile: "client"`), which compiles what the registry lacks.
+ * ICU only (the server's registry has it), or the server's `parseICU` when only the browser is
+ * precompiled (`precompile: "client"`): it compiles what the registry lacks. `withTypedintl` passes
+ * the parser the server compilation already bundles, so this module never imports one.
  */
-export type RouteCompiled = boolean | "client";
-
-let icuParser: Promise<Parse> | undefined;
-
-/** The ICU parser, loaded once, on a server that has it (see {@link RouteCompiled}). */
-function serverParser(): Promise<Parse> {
-  icuParser ??= import("../../syntax/icu/parser.js").then(
-    (parser) => (template: string) => parser.parseICU(template).ir,
-  );
-  return icuParser;
-}
+export type RouteCompiled = boolean | RouteParser;
 
 interface RouteWordsProps {
   readonly params: unknown;
@@ -111,7 +105,8 @@ async function RouteWords({
   const icu: Record<string, IRMessage> = {};
   // Only a server compilation of `precompile: "client"` keeps the parser: there it compiles what
   // the registry lacks. Elsewhere the parser stays out of the server's code.
-  const parse = compiled === "client" ? await serverParser() : undefined;
+  const parse: Parse | undefined =
+    typeof compiled === "function" ? (template) => compiled(template).ir : undefined;
   await Promise.all(
     states.map(async (state) => {
       const load = state.loaders?.[locale];

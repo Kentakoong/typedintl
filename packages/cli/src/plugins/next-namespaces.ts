@@ -389,6 +389,9 @@ async function wrapRouteSegment(
     [
       ";",
       `import { withRouteWords as __typedintl_withRouteWords } from "@typedintl/core/providers/next";`,
+      ...(routeCompiled(options) === ROUTE_PARSER
+        ? [`import { parseICU as ${ROUTE_PARSER} } from "@typedintl/core/syntax/icu";`]
+        : []),
       ...imports,
       `export default __typedintl_withRouteWords(${named ?? ROUTE_BINDING}, [${list}], ${routeCompiled(options)});`,
       "",
@@ -397,14 +400,18 @@ async function wrapRouteSegment(
   return true;
 }
 
+/** The binding of the server's `parseICU`, passed to `withRouteWords` (see {@link routeCompiled}). */
+const ROUTE_PARSER = "__typedintl_parseICU";
+
 /**
  * How the browser formats the route's words (`withRouteWords`' third argument): `true` from the
- * precompiled ICU the server's registry holds, `"client"` from ICU the server parses (only the
- * browser is precompiled), `false` with its own parser.
+ * precompiled ICU the server's registry holds, the server's `parseICU` when only the browser is
+ * precompiled (the server compilation keeps the parser, so importing it adds nothing), `false`
+ * with the browser's own parser.
  */
 function routeCompiled(options: RewriteOptions): string {
   if (options.setup.precompile) return "true";
-  return options.clientPrecompiled === true ? '"client"' : "false";
+  return options.clientPrecompiled === true ? ROUTE_PARSER : "false";
 }
 
 /** A relative import specifier of `file` from a module in `dir` (POSIX, `./` first). */

@@ -82,7 +82,7 @@ describe("withRouteWords (server)", () => {
       de: { hi: "Hallo {name}", n: "{n, plural, one {# Artikel} other {# Artikel}}" },
     });
     const broken = modules.namespace("broken", { en: { x: "{" }, de: { x: "{" } });
-    const Wrapped = withRouteWords(() => null, [icu, broken], "client");
+    const Wrapped = withRouteWords(() => null, [icu, broken], parseICU);
     const words = await routeWords(Wrapped({ params: Promise.resolve({ locale: "de" }) }));
     // A message the server cannot parse is left to the browser's own load, as before.
     expect(words?.props["words"]).toEqual({
