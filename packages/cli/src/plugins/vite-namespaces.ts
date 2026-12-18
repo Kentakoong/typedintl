@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import path from "node:path";
 import { MagicString } from "magic-string";
 import { parseSync } from "oxc-parser";
-import type { Plugin } from "vite";
+import type { Plugin, ViteDevServer } from "vite";
 import { cleanModuleId } from "../precompile/transform.js";
 import { escapeControls } from "../terminal-text.js";
 import {
@@ -33,24 +33,45 @@ const isExternalModule = (info: object | null): boolean =>
   info !== null && Reflect.get(info, "isExternal") === true;
 
 /**
+ * A file added or removed while serving: the catalog listing is read again, and when the file is
+ * (or was) a catalog module, every namespace definition is built again and the page reloads, as
+ * its loaders changed.
+ */
+async function relist(index: NamespaceIndex, server: ViteDevServer, file: string): Promise<void> {
+  const before = await index.moduleAt(file);
+  index.reset();
+  const after = await index.moduleAt(file);
+  if (before === undefined && after === undefined) return;
+  for (const module of server.moduleGraph.idToModuleMap.values()) {
+    if (module.id?.startsWith(DEFINE_PREFIX) === true) server.moduleGraph.invalidateModule(module);
+  }
+  server.ws.send({ type: "full-reload" });
+}
+
+/**
  * Resolves each import of a default-locale catalog module (from code that is not a catalog) to a
  * namespace handle built in memory: the module's id and a loader per locale. Nothing is written.
  */
 export function namespacesPlugin(index: NamespaceIndex): Plugin {
-  const changed = (): void => {
-    index.reset();
-  };
+  let serving = false;
   return {
     name: "typedintl:namespaces",
     enforce: "pre",
+
+    configResolved(config) {
+      serving = config.command === "serve";
+    },
 
     async buildStart() {
       for (const problem of (await index.load()).problems) this.warn(escapeControls(problem));
     },
 
     configureServer(server) {
-      server.watcher.on("add", changed);
-      server.watcher.on("unlink", changed);
+      const listed = (file: string): void => {
+        void relist(index, server, path.resolve(file));
+      };
+      server.watcher.on("add", listed);
+      server.watcher.on("unlink", listed);
       server.watcher.on("change", (file) => {
         index.changed(path.resolve(file));
       });
@@ -89,7 +110,11 @@ export function namespacesPlugin(index: NamespaceIndex): Plugin {
           );
         }
         this.addWatchFile(file);
-        return defineCode(files);
+        // An edited locale file updates this module: defined again, its namespace reloads in
+        // place where it had loaded (no page reload, no state lost).
+        return serving
+          ? `${defineCode(files)}\nif (import.meta.hot) import.meta.hot.accept();`
+          : defineCode(files);
       },
     },
   };
