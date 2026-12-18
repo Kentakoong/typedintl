@@ -1,6 +1,7 @@
 import type { ErrorBinding, ErrorClient, ErrorClientIntl } from "../errors/client-types.js";
 import type { CheckErrorCatalog } from "../errors/messages.js";
 import type { ErrorRegistry } from "../errors/registry/types.js";
+import type { NamespaceRuntimeOptions } from "../namespace/runtime.js";
 import type { ParseICUParams } from "../syntax/icu/types.js";
 import type { ResolvedSource, SourceSetup } from "./glob.js";
 import type { LoadErrorHandler } from "./persist.js";
@@ -17,7 +18,6 @@ import type {
   ScopePaths,
   SyntaxAdapter,
 } from "./types.js";
-import type { NamespaceRuntimeOptions } from "../namespace/runtime.js";
 
 /** Built-in message syntaxes a config can name. */
 export type SyntaxName = "icu" | "simple" | "i18next";
@@ -334,14 +334,14 @@ export type ErrorsNamespaceRequirement<TConfig, TErrors> = [TErrors] extends [ne
   : NamespaceOf<TErrors> extends Namespace
     ? unknown
     : [ConfigNamespace<TConfig>] extends [never]
-    ? unknown
-    : ConfigNamespace<TConfig> extends NamespaceOf<TErrors>
       ? unknown
-      : {
-          readonly [
-            TKey in `[typedintl] config.errors.namespace is "${ConfigNamespace<TConfig>}": pass bindErrors(registry, { namespace: "${ConfigNamespace<TConfig>}" })`
-          ]: true;
-        };
+      : ConfigNamespace<TConfig> extends NamespaceOf<TErrors>
+        ? unknown
+        : {
+            readonly [
+              TKey in `[typedintl] config.errors.namespace is "${ConfigNamespace<TConfig>}": pass bindErrors(registry, { namespace: "${ConfigNamespace<TConfig>}" })`
+            ]: true;
+          };
 
 /**
  * `unknown` when there is no `errors` binding or the default catalog's errors section is

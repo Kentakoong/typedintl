@@ -1,5 +1,4 @@
 import { isFn, isObj } from "@typedintl/shared";
-import { detectLocaleDetails } from "../../server/detect.js";
 import {
   type DehydratedNamespaces,
   hydrateNamespaces,
@@ -7,6 +6,7 @@ import {
   type NamespacePreloader,
   type StreamedNamespaces,
 } from "../../namespace/hydrate.js";
+import { detectLocaleDetails } from "../../server/detect.js";
 
 /**
  * Request header {@link localeFunctionMiddleware} sends with every server function call from the
@@ -396,6 +396,12 @@ export interface RouteChunksRouter {
     | undefined;
 }
 
+/** The `href` of a manifest preload: the entry itself when it is a string, else its field. */
+function hrefOf(preload: unknown): unknown {
+  if (typeof preload === "string") return preload;
+  return isObj(preload) ? Reflect.get(preload, "href") : undefined;
+}
+
 /**
  * The chunks Start preloads for the matched routes (the server's manifest): pass them to
  * `namespacePreloadLinks(namespaces, { code, locale })` of `@typedintl/core/namespace/chunks` so
@@ -422,7 +428,7 @@ export function routeChunks(router: RouteChunksRouter): string[] {
   const out: string[] = [];
   for (const match of router.state.matches) {
     for (const preload of routes[match.routeId]?.preloads ?? []) {
-      const href: unknown = typeof preload === "string" ? preload : Reflect.get(Object(preload), "href");
+      const href = hrefOf(preload);
       if (typeof href === "string") out.push(href);
     }
   }

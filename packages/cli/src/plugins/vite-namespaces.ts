@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import path from "node:path";
-import MagicString from "magic-string";
+import { MagicString } from "magic-string";
 import { parseSync } from "oxc-parser";
 import type { Plugin } from "vite";
 import { cleanModuleId } from "../precompile/transform.js";
@@ -37,6 +37,9 @@ const isExternalModule = (info: object | null): boolean =>
  * namespace handle built in memory: the module's id and a loader per locale. Nothing is written.
  */
 export function namespacesPlugin(index: NamespaceIndex): Plugin {
+  const changed = (): void => {
+    index.reset();
+  };
   return {
     name: "typedintl:namespaces",
     enforce: "pre",
@@ -46,9 +49,6 @@ export function namespacesPlugin(index: NamespaceIndex): Plugin {
     },
 
     configureServer(server) {
-      const changed = (): void => {
-        index.reset();
-      };
       server.watcher.on("add", changed);
       server.watcher.on("unlink", changed);
       server.watcher.on("change", (file) => {
@@ -113,6 +113,7 @@ async function reachedNamespaces(
     const id = queue.pop() ?? "";
     // A module transforming now waits on its own walk: loading it here would never settle.
     if (busy.has(id)) continue;
+    // oxlint-disable-next-line no-await-in-loop -- The walk loads one module at a time, so a cycle cannot load twice.
     const info = await context.load({ id, resolveDependencies: true });
     for (const imported of info.importedIds) {
       if (imported.startsWith(USE_PREFIX)) {
@@ -166,8 +167,10 @@ export function hoistPlugin(host: NamespaceHost): Plugin {
               entry.moduleRequest.start + 1,
               entry.moduleRequest.end - 1,
             );
+            // oxlint-disable-next-line no-await-in-loop -- Handle names are numbered in import order.
             const resolved = await this.resolve(specifier, id);
             if (resolved === null || resolved.external === true) continue;
+            // oxlint-disable-next-line no-await-in-loop -- Each walk may share modules with the one before.
             const files = await reachedNamespaces(this, resolved.id, busy);
             if (files.length === 0) continue;
             const names = files.map((file) => {
@@ -300,9 +303,12 @@ export function groupingPlugin(index: NamespaceIndex): Plugin {
           return null;
         }
         const user = theirs;
-        const manualChunks: ManualChunks = (id, meta) =>
-          group(id, meta.getModuleInfo) ??
-          (typeof user === "function" ? Reflect.apply(user, undefined, [id, meta]) : undefined);
+        const manualChunks: ManualChunks = (id, meta) => {
+          const ours = group(id, meta.getModuleInfo);
+          if (typeof ours === "string" || typeof user !== "function") return ours;
+          const theirChunk: unknown = Reflect.apply(user, undefined, [id, meta]);
+          return typeof theirChunk === "string" ? theirChunk : undefined;
+        };
         // Rollup's option (Vite 6 and 7), and an app's own on Rolldown, where it is deprecated.
         return { ...options, ["manualChunks" as string]: manualChunks };
       }

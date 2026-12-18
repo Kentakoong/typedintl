@@ -25,11 +25,7 @@ export interface NamespaceSet<TLocale extends string = string> {
    * @param namespaces - Namespaces (imports of their default-locale catalog modules).
    * @returns `undefined` when they had all loaded, else a promise that resolves once they have.
    */
-  preload(
-    this: void,
-    locale: TLocale,
-    namespaces: readonly Namespace[],
-  ): Promise<void> | undefined;
+  preload(this: void, locale: TLocale, namespaces: readonly Namespace[]): Promise<void> | undefined;
   /**
    * Whether the locale has every one of the namespaces already, whoever loaded them. Starts no load
    * and records nothing.

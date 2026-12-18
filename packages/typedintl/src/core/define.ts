@@ -1,4 +1,5 @@
 import { isFn } from "@typedintl/shared";
+import { type NamespaceRuntimeOptions, namespaceSource } from "../namespace/runtime.js";
 import type {
   CatalogSource,
   DefineI18nOptions,
@@ -17,7 +18,6 @@ import type {
 import { ERROR_BINDING } from "./error-binding.js";
 import { type ResolvedSource, resolveSource } from "./glob.js";
 import { createIntlWith } from "./intl.js";
-import { type NamespaceRuntimeOptions, namespaceSource } from "../namespace/runtime.js";
 import { createReady } from "./persist.js";
 import { simpleSyntax } from "./syntax.js";
 import type { CatalogLoader, CatalogObject, IntlInstance, SyntaxAdapter } from "./types.js";
@@ -182,15 +182,18 @@ export function lazyMessages<TCatalog extends CatalogObject>(): TCatalog {
 
 const isLazyMessages = (messages: object): boolean => Object.hasOwn(messages, LAZY_MESSAGES);
 
-/** Resolve locales, default and catalogs from `config`, inline options and the `load` source. */
-function resolveSetup(options: {
+/** The options `resolveSetup` reads. */
+interface SetupOptions {
   readonly config?: I18nConfig | undefined;
   readonly locales?: readonly string[] | undefined;
   readonly defaultLocale?: string | undefined;
   readonly messages?: CatalogObject | undefined;
   readonly load?: unknown;
   readonly namespaces?: NamespaceRuntimeOptions | undefined;
-}): Setup {
+}
+
+/** Resolve locales, default and catalogs from `config`, inline options and the `load` source. */
+function resolveSetup(options: SetupOptions): Setup {
   const { config } = options;
   const declared = config?.locales ?? options.locales;
   const defaultLocale = config?.defaultLocale ?? options.defaultLocale ?? declared?.[0] ?? "en";
@@ -206,12 +209,21 @@ function resolveSetup(options: {
       create: source.create,
     };
   }
+  return resolveMessagesSetup(options, declared, defaultLocale);
+}
+
+/** The setup for a `messages` and/or `load` source, as opposed to namespace modules. */
+function resolveMessagesSetup(
+  options: SetupOptions,
+  declared: readonly string[] | undefined,
+  defaultLocale: string,
+): Setup {
   const messages = options.messages ?? lazyMessages<CatalogObject>();
   const lazyDefault = isLazyMessages(messages);
   const source = resolveSource(options.load, {
-    catalogs: config?.catalogs,
+    catalogs: options.config?.catalogs,
     locales: declared,
-    lazy: config?.lazy ?? [],
+    lazy: options.config?.lazy ?? [],
     bundled: lazyDefault ? undefined : { locale: defaultLocale, catalog: messages },
   });
   warnUndeclared(source.locales, declared);

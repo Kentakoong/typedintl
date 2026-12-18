@@ -117,10 +117,7 @@ function compilePattern(entry: CatalogPattern): CompiledPattern | undefined {
     pattern.slice(start),
     namespaceFirst ? "(?<namespace>.+)" : "(?<namespace>[^/.]+)",
   );
-  return [
-    new RegExp(`(?:^|/)(?<folders>${optional}${required})${tail}$`, "u"),
-    namespaceFirst,
-  ];
+  return [new RegExp(`(?:^|/)(?<folders>${optional}${required})${tail}$`, "u"), namespaceFirst];
 }
 
 /** One catalog module: its locale, namespace (`""` for a whole-locale module) and getter. */
@@ -327,9 +324,7 @@ const isPatternEntry = (entry: unknown): entry is CatalogPatternEntry =>
   isObj(entry) && typeof entry["pattern"] === "string";
 
 /** The pattern forms of config `catalogs` (a pattern, or a list of `{ pattern }`). */
-function configuredPattern(
-  catalogs: unknown,
-): string | readonly CatalogPatternEntry[] | undefined {
+function configuredPattern(catalogs: unknown): string | readonly CatalogPatternEntry[] | undefined {
   if (typeof catalogs === "string") return catalogs;
   return Array.isArray(catalogs) &&
     catalogs.length > 0 &&

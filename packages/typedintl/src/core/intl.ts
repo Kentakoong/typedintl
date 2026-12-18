@@ -1,4 +1,12 @@
-import { DEFAULT_CACHE_SIZE, isObj, isSafeKey, isSafeTree, mergeObj, own } from "@typedintl/shared";
+import {
+  DEFAULT_CACHE_SIZE,
+  isFn,
+  isObj,
+  isSafeKey,
+  isSafeTree,
+  mergeObj,
+  own,
+} from "@typedintl/shared";
 import { keyOf } from "./helpers.js";
 import { handleState } from "./namespace.js";
 import { simpleSyntax } from "./syntax.js";
@@ -674,7 +682,10 @@ function createView<TLocale extends string>(
       if (typeof namespace === "string") return loading;
       const { t } = pin(locale) ?? instance;
       // An erased view scopes by key (its id).
-      return loading.then((): unknown => Reflect.apply(t.scope, t, [key]));
+      const scope: unknown = Reflect.get(t, "scope");
+      return loading.then((): unknown =>
+        isFn(scope) ? Reflect.apply(scope, t, [key]) : undefined,
+      );
     }) as View<TLocale>["loadNamespace"],
     has,
     getSnapshot: deps.getSnapshot,
@@ -700,6 +711,42 @@ function createViewCache<TLocale extends string>(
     cached(views, `${pinned ?? ""}\0${zone ?? ""}`, () => createView(shared, pinned, zone));
   const shared: ViewDeps<TLocale> = { ...deps, viewOf };
   return viewOf;
+}
+
+/** The loaded catalogs by locale. A Map, not a plain object: keys like `__proto__` must not hit the prototype. */
+function catalogMap(locales: Record<string, object | undefined>): Map<string, Catalog> {
+  const catalogs = new Map<string, Catalog>();
+  for (const locale of Object.keys(locales)) {
+    const entry: unknown = locales[locale];
+    if (isObj(entry)) catalogs.set(locale, entry);
+  }
+  return catalogs;
+}
+
+/**
+ * A namespace imported without the bundler plugin carries its default-locale words: they join the
+ * default locale's catalog the first time it is read (no load, no notification: nothing rendered
+ * read it before).
+ */
+function createNamespaceKeyOf(
+  catalogs: Map<string, Catalog>,
+  defaultLocale: string,
+): NamespaceKeyOf {
+  return (namespace) => {
+    if (typeof namespace === "string") return namespace;
+    const state = handleState(namespace);
+    if (state === undefined) {
+      throw new TypeError(
+        "[typedintl] Expected a namespace (an import of a catalog module) or a name",
+      );
+    }
+    const { id, words } = state;
+    const base = catalogs.get(defaultLocale);
+    if (words !== undefined && !isObj(base?.[id])) {
+      catalogs.set(defaultLocale, mergeAtPath(base, [id], 0, words));
+    }
+    return id;
+  };
 }
 
 /**
@@ -763,12 +810,7 @@ export function createIntlWith<
 
   let activeLocale: TLocale =
     options.locale !== undefined && isKnown(options.locale) ? options.locale : defaultLocale;
-  // A Map, not a plain object: locale keys like `constructor` / `__proto__` must not hit the prototype.
-  const catalogs = new Map<string, Catalog>();
-  for (const locale of Object.keys(locales)) {
-    const entry: unknown = locales[locale];
-    if (isObj(entry)) catalogs.set(locale, entry);
-  }
+  const catalogs = catalogMap(locales);
   let snapshot = 0;
   const listeners = new Set<(locale: TLocale) => void>();
   const notify = (): void => {
@@ -807,22 +849,7 @@ export function createIntlWith<
     return loadChain(locale).then(activate);
   };
 
-  // A namespace imported without the bundler plugin carries its default-locale words: they join the
-  // default locale's catalog the first time it is read (no load, no notification: nothing rendered
-  // read it before).
-  const keyOfNamespace: NamespaceKeyOf = (namespace) => {
-    if (typeof namespace === "string") return namespace;
-    const state = handleState(namespace);
-    if (state === undefined) {
-      throw new TypeError("[typedintl] Expected a namespace (an import of a catalog module) or a name");
-    }
-    const { id, words } = state;
-    const base = catalogs.get(defaultLocale);
-    if (words !== undefined && !isObj(base?.[id])) {
-      catalogs.set(defaultLocale, mergeAtPath(base, [id], 0, words));
-    }
-    return id;
-  };
+  const keyOfNamespace = createNamespaceKeyOf(catalogs, defaultLocale);
 
   const viewOf = createViewCache<TLocale>({
     keyOfNamespace,

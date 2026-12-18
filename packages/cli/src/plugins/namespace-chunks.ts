@@ -56,41 +56,9 @@ export function collectNamespaceChunks(
   options: CollectOptions,
 ): NamespaceChunks {
   const sorted = bundle.toSorted((left, right) => byCodeUnit(left.fileName, right.fileName));
-  const chunks = new Map(sorted.map((chunk) => [chunk.fileName, chunk]));
-  /** `roots` and everything they import statically. */
-  const closure = (roots: Iterable<string>): Set<string> => {
-    const out = new Set<string>();
-    const visit = (name: string): void => {
-      const chunk = chunks.get(name);
-      if (chunk === undefined || out.has(name)) return;
-      out.add(name);
-      for (const imported of chunk.imports) visit(imported);
-    };
-    for (const root of roots) visit(root);
-    return out;
-  };
+  const closure = closureOf(new Map(sorted.map((chunk) => [chunk.fileName, chunk])));
   const initial = closure(sorted.filter((chunk) => chunk.isEntry).map((chunk) => chunk.fileName));
-
-  /** Locale → id → chunks holding its module; chunk → ids its own modules use. */
-  const owners = new Map<string, Map<string, Set<string>>>();
-  const uses = new Map<string, Set<string>>();
-  for (const chunk of sorted) {
-    for (const moduleId of chunk.moduleIds) {
-      const used = options.usedBy(moduleId);
-      if (used !== undefined) {
-        let ids = uses.get(chunk.fileName);
-        if (ids === undefined) uses.set(chunk.fileName, (ids = new Set()));
-        ids.add(used);
-      }
-      const module = options.catalogOf(moduleId);
-      if (module === undefined) continue;
-      let byId = owners.get(module.locale);
-      if (byId === undefined) owners.set(module.locale, (byId = new Map<string, Set<string>>()));
-      let held = byId.get(module.id);
-      if (held === undefined) byId.set(module.id, (held = new Set<string>()));
-      held.add(chunk.fileName);
-    }
-  }
+  const { owners, uses } = indexModules(sorted, options);
 
   const files: string[] = [];
   const indexes = new Map<string, number>();
@@ -114,8 +82,71 @@ export function collectNamespaceChunks(
     }
     locales[locale] = out;
   }
-  // What each code chunk adds to the entry's namespaces: the entry's are the server's to record
-  // (a file-routed app's entry holds every route's loader, so they would be every page's).
+  const code = codeNamespaces(sorted, { closure, uses, initial, catalogOf: options.catalogOf });
+  // Nothing to hint at all: the empty map (a server then renders no hints).
+  return files.length === 0
+    ? { base: options.base, files, locales: {} }
+    : { base: options.base, files, locales, code };
+}
+
+/** A function from some chunks to them and everything they import statically. */
+function closureOf(
+  chunks: ReadonlyMap<string, BuiltChunk>,
+): (roots: Iterable<string>) => Set<string> {
+  return (roots) => {
+    const out = new Set<string>();
+    const visit = (name: string): void => {
+      const chunk = chunks.get(name);
+      if (chunk === undefined || out.has(name)) return;
+      out.add(name);
+      for (const imported of chunk.imports) visit(imported);
+    };
+    for (const root of roots) visit(root);
+    return out;
+  };
+}
+
+/** Locale → id → chunks holding its module; chunk → ids its own modules use. */
+function indexModules(
+  sorted: readonly BuiltChunk[],
+  options: CollectOptions,
+): { owners: Map<string, Map<string, Set<string>>>; uses: Map<string, Set<string>> } {
+  const owners = new Map<string, Map<string, Set<string>>>();
+  const uses = new Map<string, Set<string>>();
+  for (const chunk of sorted) {
+    for (const moduleId of chunk.moduleIds) {
+      const used = options.usedBy(moduleId);
+      if (used !== undefined) {
+        let ids = uses.get(chunk.fileName);
+        if (ids === undefined) uses.set(chunk.fileName, (ids = new Set()));
+        ids.add(used);
+      }
+      const module = options.catalogOf(moduleId);
+      if (module === undefined) continue;
+      let byId = owners.get(module.locale);
+      if (byId === undefined) owners.set(module.locale, (byId = new Map<string, Set<string>>()));
+      let held = byId.get(module.id);
+      if (held === undefined) byId.set(module.id, (held = new Set<string>()));
+      held.add(chunk.fileName);
+    }
+  }
+  return { owners, uses };
+}
+
+/**
+ * What each code chunk adds to the entry's namespaces: the entry's are the server's to record (a
+ * file-routed app's entry holds every route's loader, so they would be every page's).
+ */
+function codeNamespaces(
+  sorted: readonly BuiltChunk[],
+  context: {
+    readonly closure: (roots: Iterable<string>) => Set<string>;
+    readonly uses: ReadonlyMap<string, ReadonlySet<string>>;
+    readonly initial: ReadonlySet<string>;
+    readonly catalogOf: CollectOptions["catalogOf"];
+  },
+): Record<string, string[]> {
+  const { closure, uses, initial, catalogOf } = context;
   const usedFrom = (roots: Iterable<string>): Set<string> => {
     const ids = new Set<string>();
     for (const name of closure(roots)) for (const id of uses.get(name) ?? []) ids.add(id);
@@ -124,14 +155,11 @@ export function collectNamespaceChunks(
   const entryUses = usedFrom(initial);
   const code: Record<string, string[]> = {};
   for (const chunk of sorted) {
-    if (chunk.moduleIds.every((moduleId) => options.catalogOf(moduleId) !== undefined)) continue;
+    if (chunk.moduleIds.every((moduleId) => catalogOf(moduleId) !== undefined)) continue;
     const ids = [...usedFrom([chunk.fileName])].filter((id) => !entryUses.has(id));
     if (ids.length > 0) code[chunk.fileName] = ids.toSorted(byCodeUnit);
   }
-  // Nothing to hint at all: the empty map (a server then renders no hints).
-  return files.length === 0
-    ? { base: options.base, files, locales: {} }
-    : { base: options.base, files, locales, code };
+  return code;
 }
 
 /** A base every page resolves alike: a root-relative path or a full URL (never `./` or `""`). */

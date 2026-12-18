@@ -19,6 +19,7 @@ import type {
   ErrorBinding,
   ErrorClient,
   ErrorClientIntl,
+  ErrorNamespace,
   FormErrorPayload,
   Presentation,
   ResponseLike,
@@ -30,7 +31,6 @@ import { ProblemError } from "./problem-error.js";
 import { formatArgs, isTransportCode, type CodeDef, type ErrorRegistry } from "./registry/index.js";
 import { isMarkedDecoded } from "./trust.js";
 import { guarded } from "./utils.js";
-import type { Namespace } from "../core/types.js";
 
 /** Same well-known symbol as `core/intl.ts`: the key a namespace value reads under. */
 const NAMESPACE_KEY = Symbol.for("typedintl.namespaceKey");
@@ -335,7 +335,7 @@ export function createErrorClient<TRegistry extends ErrorRegistry, TIntl extends
  */
 export function bindErrors<
   TRegistry extends ErrorRegistry,
-  const TNamespace extends string | Namespace = "errors",
+  const TNamespace extends ErrorNamespace = "errors",
 >(
   registry: TRegistry,
   options: CreateErrorClientOptions<TRegistry> & {

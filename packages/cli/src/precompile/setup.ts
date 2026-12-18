@@ -4,7 +4,6 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { DEFAULT_CONFIG_PATHS, loadCliConfig, type CliConfig } from "../project/config.js";
 import { findWorkspaceRoot } from "../project/project-path.js";
-import { findWorkspacePackages } from "../project/workspace-packages.js";
 import {
   compileGlobs,
   createDiskSourceProvider,
@@ -12,6 +11,7 @@ import {
   realDirOf,
   realPathOf,
 } from "../project/source-provider.js";
+import { findWorkspacePackages } from "../project/workspace-packages.js";
 import { escapeControls } from "../terminal-text.js";
 import {
   bundledCompiler,
@@ -119,6 +119,7 @@ async function loadWorkspaceProjects(
     const projectRoot = realDirOf(path.resolve(workspaceRoot, dir));
     if (projectRoot === root) continue;
     try {
+      // oxlint-disable-next-line no-await-in-loop -- Projects load in workspace order, so their warnings do too.
       const config = await loadCliConfig(createDiskSourceProvider(projectRoot));
       projects.push({
         root: projectRoot,

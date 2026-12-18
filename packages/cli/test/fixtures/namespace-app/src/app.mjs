@@ -5,4 +5,6 @@ import greet from "./locales/en/greet.mjs";
 const i18n = defineI18n({ locales: ["en", "de"] });
 const tDe = await i18n.intl.loadNamespace(greet, "de");
 const tEn = await i18n.intl.loadNamespace(greet, "en");
-console.log(JSON.stringify({ de: tDe("hello", { name: "Ada" }), en: tEn("hello", { name: "Ada" }) }));
+console.log(
+  JSON.stringify({ de: tDe("hello", { name: "Ada" }), en: tEn("hello", { name: "Ada" }) }),
+);

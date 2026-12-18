@@ -175,9 +175,7 @@ describe("typedintl gen errors", () => {
         io,
       ),
     ).toBe(2);
-    expect(stderr.join("\n")).toContain(
-      'Unknown generator. Expected: "typedintl gen errors".',
-    );
+    expect(stderr.join("\n")).toContain('Unknown generator. Expected: "typedintl gen errors".');
     expect(await runCli(["gen", "--help"], io)).toBe(0);
   });
 

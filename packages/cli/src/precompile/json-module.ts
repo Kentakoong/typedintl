@@ -204,7 +204,10 @@ function definesMessages(stmt: Statement, wrappers: Set<string>): boolean {
 }
 
 /** The argument of `defineMessages(arg)` (a local wrapper name), else `undefined`. */
-function wrappedWords(expression: Expression, wrappers: ReadonlySet<string>): Expression | undefined {
+function wrappedWords(
+  expression: Expression,
+  wrappers: ReadonlySet<string>,
+): Expression | undefined {
   if (expression.type !== "CallExpression" || expression.arguments.length !== 1) return undefined;
   const { callee } = expression;
   const [argument] = expression.arguments;
@@ -230,15 +233,15 @@ function moduleConsts(
     }
     return true;
   };
+  const addExported = (stmt: Extract<Statement, { type: "ExportNamedDeclaration" }>): boolean =>
+    stmt.source === null && stmt.declaration !== null && addDeclaration(stmt.declaration);
   /** Local names of `defineMessages` imported from typedintl: an identity at runtime. */
   const wrappers = new Set<string>();
   for (const stmt of program.body) {
     if (typed && (isTypeOnly(stmt) || isLocalExportList(stmt))) continue;
     if (typed && definesMessages(stmt, wrappers)) continue;
     if (stmt.type === "ExportNamedDeclaration") {
-      if (stmt.source !== null || stmt.declaration === null || !addDeclaration(stmt.declaration)) {
-        return undefined;
-      }
+      if (!addExported(stmt)) return undefined;
     } else if (stmt.type === "ExportDefaultDeclaration") {
       const { declaration } = stmt;
       if (root !== undefined || !isExpression(declaration)) return undefined;
