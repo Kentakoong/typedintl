@@ -593,7 +593,14 @@ async function main(): Promise<void> {
       ...packageSpecifiers(typesDir, "@typedintl/core"),
       ...packageSpecifiers(typesDir, "@typedintl/cli"),
     ];
-    if (!typesOnly) checkRequire(typesDir, specifiers);
+    // `node --import @typedintl/cli/register` hooks: a side effect with top-level await (it reads
+    // the config before the app's first import), never `require()`d and with no exports.
+    if (!typesOnly) {
+      checkRequire(
+        typesDir,
+        specifiers.filter((specifier) => specifier !== "@typedintl/cli/register"),
+      );
+    }
     const tscVersion = checkTypes(typesDir, specifiers);
     console.log(
       typesOnly
