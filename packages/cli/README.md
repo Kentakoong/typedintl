@@ -174,6 +174,33 @@ const config: NextConfig = { reactStrictMode: true };
 export default withTypedintl(config, { root: import.meta.dirname });
 ```
 
+### Namespaces with Next.js
+
+`withTypedintl` resolves namespaces as the Vite plugin does: an import of a default-locale catalog module whose default export is `defineMessages({ ... })` (from `@typedintl/core`), from code that is not a catalog, becomes the namespace, built in memory as `defineNamespace(id, { en: () => import("./en/checkout.ts"), de: () => import("../de/checkout.ts") })`. A loader resolves each import with the bundler's own resolver (aliases included) and marks it (`?typedintl-ns`); the modules the mark names are built by the loader, never written. Every locale's words are a chunk of their own, loaded when a render needs them.
+
+```tsx nocheck
+// src/i18n/index.ts: no `messages`, each namespace is its catalog module
+export const i18n = defineI18n({ config, syntax: icuSyntax });
+export const { getTranslations, useTranslations, IntlProvider } = createNextIntl(i18n, options);
+
+// app/[locale]/checkout/page.tsx (Server Component)
+import checkout from "@/i18n/locales/en/checkout";
+const t = await getTranslations(checkout); // or getTranslations(checkout, "summary")
+
+// components/checkout-form.tsx ("use client")
+const t = useTranslations(checkout); // suspends until the words of the provider's locale loaded
+```
+
+Webpack (`next build --webpack`) and Turbopack with Next 16 (its `query` and `content` rule conditions). With Next 15, Turbopack has no rule conditions: the import stays the module itself, so a namespace carries the default locale only. Not done for Next.js (the Vite plugin does them): hoisting a namespace's load beside the `import()` that loads its reader, grouping a page's words in one chunk per locale, and the server's list of namespaces a page used (the client loads each namespace it renders, suspending during hydration until its words arrived). A namespace module added while `next dev` runs is picked up after a restart.
+
+### Node servers
+
+`node --import @typedintl/cli/register server.js` registers module hooks (`module.registerHooks`, Node.js 22.15 or later) that do the same for a server run without a bundler: the config of the working directory (or `TYPEDINTL_ROOT`) is loaded and its catalogs, and those of the workspace's other projects, listed once at startup. Then `await i18n.forLocale(locale).loadNamespace(checkout)` loads German as it does English. Without the hook the import is the module itself, which carries the default locale only.
+
+```json
+{ "scripts": { "start": "node --import @typedintl/cli/register src/server.ts" } }
+```
+
 ## Configuration
 
 The CLI and the plugins read the first of `typedintl.config.ts`, `typedintl.config.mts`, `typedintl.config.json` and `.typedintlrc.json` in the project root (or `--config <file>`). A TypeScript config is the one your app imports too, through `defineConfig` from `@typedintl/core/config`:
