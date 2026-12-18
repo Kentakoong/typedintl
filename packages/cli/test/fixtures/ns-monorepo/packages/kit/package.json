@@ -1,0 +1,9 @@
+{
+  "name": "@acme/kit",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./locales/*": "./locales/*.ts",
+    "./field": "./src/email-field.tsx"
+  }
+}

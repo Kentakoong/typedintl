@@ -14,5 +14,8 @@
     { "path": "../typedintl/tsconfig.test.json" },
     { "path": "." }
   ],
-  "include": ["test/**/*"]
+  "include": ["test/**/*"],
+  // A monorepo written in 0.3 APIs for the namespaces codemod: its tests type-check the migrated
+  // copy with its own tsconfig.
+  "exclude": ["test/fixtures/ns-monorepo/**"]
 }
