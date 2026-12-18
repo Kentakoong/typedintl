@@ -244,3 +244,35 @@ describe("catalog module constants", () => {
     ]);
   });
 });
+
+describe("merge order", () => {
+  it("a later catalogs entry and a child namespace win, whatever their paths' order", async () => {
+    // `th`: the child's path (`forms/fields/th.ts`) sorts before its parent's (`forms/th.ts`), and
+    // the override package's path sorts before the shared one's.
+    const sources = createMemorySourceProvider({
+      "shared/forms/th.ts": 'export default { title: "Form", fields: { title: "Parent" } };\n',
+      "shared/forms/fields/th.ts": 'export default { title: "Child" };\n',
+      "a-overrides/forms/th.ts": 'export default { title: "Override" };\n',
+    });
+    const { catalogs, duplicates } = await loadCatalogs(
+      sources,
+      parseCliConfig({
+        locales: ["th"],
+        catalogs: [
+          { pattern: "shared/{namespace}/{locale}.ts", mount: "ui" },
+          { pattern: "a-overrides/{namespace}/{locale}.ts", mount: "ui" },
+        ],
+      }),
+    );
+    const th = catalogs.get("th");
+    expect(th?.leaves.get("ui.forms.fields.title")?.value).toBe("Child");
+    expect(th?.leaves.get("ui.forms.title")?.value).toBe("Override");
+    // Each overlap is still reported, the earlier module as `previous`.
+    expect(
+      duplicates.map((duplicate) => [duplicate.key, duplicate.previous.file, duplicate.file]),
+    ).toEqual([
+      ["ui.forms.fields.title", "shared/forms/th.ts", "shared/forms/fields/th.ts"],
+      ["ui.forms.title", "shared/forms/th.ts", "a-overrides/forms/th.ts"],
+    ]);
+  });
+});

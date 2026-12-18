@@ -77,6 +77,14 @@ export interface TypedintlConfig extends I18nConfig {
   readonly workers?: boolean | number | undefined;
   /** Output path of `typedintl compile`. */
   readonly compileOut?: string | undefined;
+  /**
+   * Where the declaration of `virtual:typedintl/catalogs` goes (relative to the config's root),
+   * written by the `typedintl()` Vite plugin on every build and dev start and by `typedintl gen
+   * catalog-types` (`--check` in CI): the index loaders keyed by `locales`, and `Catalog`, the
+   * `defaultLocale`'s catalog files at their namespaces, for `lazyMessages<Catalog>()`. Keep it in
+   * a folder the app's `tsconfig.json` includes.
+   */
+  readonly catalogTypes?: string | undefined;
   /** Per-rule severity overrides, keyed by rule ID. */
   readonly rules?: Readonly<Partial<Record<CheckRuleId, RuleSeverity>>> | undefined;
   /**

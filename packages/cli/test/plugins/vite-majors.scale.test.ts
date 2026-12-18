@@ -34,4 +34,21 @@ describe.skipIf(!existsSync(typedintlDist))("typedintl() on older Vite majors", 
     },
     60_000,
   );
+
+  it.each(["vite6", "vite7"] as const)(
+    "works on %s: the generated per-locale indexes, in the client and the server build",
+    async (vite) => {
+      const root = fixtureCopy();
+      const entry = "virtual-entry";
+      const client = await buildFixture(root, { mode: "client", vite, entry });
+      const server = await buildServer(root, { vite, entry });
+      expect([...client.warnings, ...server.warnings]).toEqual([]);
+      const { namespaceChunks: chunks } = await exportsOf(server);
+      for (const locale of ["de", "en"]) {
+        expect(Object.keys(chunks.locales[locale] ?? {})).toEqual(["", "common", "pages.checkout"]);
+      }
+      expectRealChunks(client, chunks);
+    },
+    60_000,
+  );
 });

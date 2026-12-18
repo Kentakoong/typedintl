@@ -47,10 +47,13 @@ export async function loadVite(name: ViteName): Promise<ViteLike> {
 
 export interface BuildOptions {
   readonly mode: "client" | "ssr";
-  readonly entry?: "entry" | "glob-entry";
+  /** A file of `src/`, without its extension. */
+  readonly entry?: string;
   readonly base?: string;
   readonly vite?: ViteName;
   readonly plugin?: TypedintlPluginOptions;
+  /** `build.rollupOptions.output` (chunk groups). */
+  readonly output?: Readonly<Record<string, unknown>>;
 }
 
 export interface BuildRun {
@@ -84,6 +87,7 @@ export async function buildFixture(root: string, options: BuildOptions): Promise
       outDir,
       emptyOutDir: true,
       minify: false,
+      ...(options.output === undefined ? {} : { rollupOptions: { output: options.output } }),
       ...(mode === "ssr"
         ? { ssr: file }
         : { lib: { entry: file, formats: ["es"], fileName: entry } }),

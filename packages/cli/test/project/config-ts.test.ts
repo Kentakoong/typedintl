@@ -275,6 +275,21 @@ describe("catalogs pattern", () => {
     expect(result.diagnostics.map((diagnostic) => diagnostic.rule)).toEqual([]);
   });
 
+  it("a catalogs entry: an empty namespaces list and an unknown key are errors", () => {
+    const pattern = "locales/{namespace}/{locale}.ts";
+    expect(() => parseCliConfig({ catalogs: [{ pattern, namespaces: [] }] })).toThrow(
+      /"too_small"[\s\S]*"namespaces"/u,
+    );
+    // A misspelt `namespaces` would otherwise be dropped, and every namespace load.
+    expect(() => parseCliConfig({ catalogs: [{ pattern, namespace: ["forms"] }] })).toThrow(
+      /"unrecognized_keys"[\s\S]*"namespace"/u,
+    );
+    expect(
+      parseCliConfig({ catalogs: [{ pattern, namespaces: ["forms"] }] }).catalogPatterns?.[0]
+        ?.namespaces,
+    ).toEqual(["forms"]);
+  });
+
   it("keeps glob lists and per-locale maps unchanged", () => {
     expect(parseCliConfig({ catalogs: ["a/**/*.json"] }).catalogs).toEqual(["a/**/*.json"]);
     expect(parseCliConfig({ catalogs: { en: "en.json" } }).catalogs).toEqual({ en: "en.json" });

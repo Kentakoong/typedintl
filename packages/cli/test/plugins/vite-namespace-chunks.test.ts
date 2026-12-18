@@ -235,6 +235,34 @@ describe("collectNamespaceChunks", () => {
     expect(locales["en"]?.[""]).toBeUndefined();
   });
 
+  it("an index that imports a chunk shared across locales: a generated one's id names its locale", () => {
+    // An app's chunk groups put one namespace of every locale in one chunk.
+    const shared = chunk("assets/locale-static.js", [
+      "src/locales/en/static.ts",
+      "src/locales/th/static.ts",
+    ]);
+    const id = "\0virtual:typedintl/catalogs/typedintl-catalogs-th";
+    const generated = {
+      ...chunk("assets/typedintl-catalogs-th.js", []),
+      moduleIds: [id],
+      dynamicImports: ["assets/locale-static.js"],
+    };
+    const handWritten = chunk("assets/catalogs-th.js", ["src/catalogs/th.ts"], {
+      dynamicImports: ["assets/locale-static.js", "assets/home-th.js"],
+    });
+    for (const [index, module] of [
+      [generated, id],
+      [handWritten, path.join(root, "src/catalogs/th.ts")],
+    ] as const) {
+      const { files, locales } = collectNamespaceChunks([...bundle, shared, index], setup, {
+        base: "/",
+        indexModules: new Set([module]),
+      });
+      expect((locales["th"]?.[""] ?? []).map((at) => files[at])).toEqual([index.fileName]);
+      expect(locales["en"]?.[""]).toBeUndefined();
+    }
+  });
+
   it("namespace modules in the entry need no hint", () => {
     const eager = [chunk("assets/main.js", ["src/locales/en/home.ts"], { isEntry: true })];
     expect(collectNamespaceChunks(eager, setup, { base: "/" })).toEqual(EMPTY);

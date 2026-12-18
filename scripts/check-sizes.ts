@@ -1,5 +1,5 @@
-import { existsSync } from "node:fs";
-import { resolve } from "node:path";
+import { existsSync, readdirSync, statSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { gzipSync } from "node:zlib";
 import { build } from "esbuild";
 import { replaceBlock, replaceInline, syncReadmes } from "./readme-blocks.js";
@@ -292,7 +292,13 @@ const BUDGETS: readonly SizeBudget[] = [
   {
     name: "@typedintl/core/split",
     entry: "packages/typedintl/dist/split/index.js",
-    exports: ["createNamespaceSet", "hydrateNamespaces", "splitCatalog", "splitNamespaces"],
+    exports: [
+      "createNamespaceSet",
+      "hydrateNamespaces",
+      "splitCatalog",
+      "splitCatalogByNamespace",
+      "splitNamespaces",
+    ],
     // Every export, with the `defineI18n` it plugs into: the namespace loader (its index, module
     // and ancestor-subtree tracking, ~1.2 KB over `glob()`), render-time loads (retry hold-off,
     // one report per change, locale switches that carry loaded namespaces: ~0.5 KB),
@@ -308,7 +314,19 @@ const BUDGETS: readonly SizeBudget[] = [
     // before. About 1% headroom.
     // 0.2.1, +~250 B: `t()` hands the syntax a context that reports an argument the call did not pass as `missing-params` (`onMissing`); `onRenderLoad`, and the mounted-namespace count that `localeSwitch` reads. Measured 10351 B + 1%.
     // 0.3.0, +~16 B: `NamespaceSet.isLoaded` (the warm `preload` check, also on its own).
-    maxGzipBytes: 10460,
+    // +~150 B: the split catalogs' `freeze` (a deep-freeze of each module's exports as it loads)
+    // and `splitCatalogByNamespace`, the per-locale indexes the Vite plugin generates. Measured
+    // 10540 B + 1%.
+    maxGzipBytes: 10645,
+  },
+  {
+    // What each per-locale index of `virtual:typedintl/catalogs` imports: no glob path matching,
+    // with the deep-freeze of loaded modules (each export read guarded, for cyclic imports).
+    // Measured 447 B + 1%.
+    name: "@typedintl/core/split (splitCatalogByNamespace)",
+    entry: "packages/typedintl/dist/split/index.js",
+    exports: ["splitCatalogByNamespace"],
+    maxGzipBytes: 452,
   },
   {
     // A server renders the hints: browser bundles import the stub below instead. With the
@@ -726,7 +744,41 @@ async function measureBudget(item: SizeBudget): Promise<Measured> {
   };
 }
 
+/** Newest (`newest`) or oldest modification time of the files under `dir` matching `keep`. */
+function mtimeOf(dir: string, keep: (file: string) => boolean, newest: boolean): number {
+  let found = newest ? 0 : Infinity;
+  for (const entry of readdirSync(dir, { recursive: true, withFileTypes: true })) {
+    if (!entry.isFile() || !keep(entry.name)) continue;
+    const time = statSync(join(entry.parentPath, entry.name)).mtimeMs;
+    found = newest ? Math.max(found, time) : Math.min(found, time);
+  }
+  return found;
+}
+
+/**
+ * The packages whose `dist` is measured (`@typedintl/core` bundles `@typedintl/shared`), and
+ * whether a source file is newer than that `dist`. Measuring a stale build (another branch's, or
+ * one from before an edit) writes tables CI cannot reproduce: build first.
+ */
+function staleBuilds(): string[] {
+  return ["packages/typedintl", "packages/shared"].filter((pkg) => {
+    const dist = resolve(pkg, "dist");
+    if (!existsSync(dist)) return true;
+    const built = mtimeOf(dist, (file) => file.endsWith(".js"), false);
+    const edited = mtimeOf(resolve(pkg, "src"), () => true, true);
+    return edited > built;
+  });
+}
+
 async function main(): Promise<void> {
+  const outdated = staleBuilds();
+  if (outdated.length > 0) {
+    console.error(
+      `The build of ${outdated.join(", ")} is older than its sources: run \`pnpm build\` before \`pnpm check:sizes\`.`,
+    );
+    process.exitCode = 1;
+    return;
+  }
   console.log(
     "Subpath".padEnd(40) +
       "Minified".padStart(12) +

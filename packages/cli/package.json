@@ -25,6 +25,7 @@
   },
   "files": [
     "dist",
+    "vite-client.d.ts",
     "!dist/**/*.map",
     "CHANGELOG.md"
   ],
@@ -41,6 +42,9 @@
       "types": "./dist/vite.d.ts",
       "import": "./dist/vite.js",
       "default": "./dist/vite.js"
+    },
+    "./vite/client": {
+      "types": "./vite-client.d.ts"
     },
     "./next": {
       "types": "./dist/next.d.ts",
