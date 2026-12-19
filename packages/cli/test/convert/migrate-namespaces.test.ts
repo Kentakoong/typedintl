@@ -130,7 +130,8 @@ describe("migrate --to namespaces on a monorepo", () => {
 
   it("drops the config keys and mount entries 0.4 removed", async () => {
     const config = await read(root, "apps/web/typedintl.config.ts");
-    expect(config).toContain(
+    // A Windows checkout has CRLF line ends, which the codemod keeps.
+    expect(config.replaceAll("\r\n", "\n")).toContain(
       'catalogs: [\n    { pattern: "src/locales/{namespace}/{locale}.ts" },\n  ],',
     );
     expect(config).not.toMatch(/mount|namespaces|catalogTypes|packages\/kit/u);
