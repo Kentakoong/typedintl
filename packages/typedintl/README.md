@@ -159,6 +159,10 @@ In tests, `createTranslationMock({ namespace: checkout })`, `t.scope(checkout, "
 A test that changes the mocked locale while it runs reads it in a getter:
 
 ```ts
+import { createUseLocaleMock } from "@typedintl/core/testing";
+import { vi } from "vitest";
+
+type Locale = "en" | "th";
 const state = vi.hoisted((): { locale: Locale } => ({ locale: "en" }));
 
 vi.mock(import("@typedintl/core/providers/react"), async (importOriginal) => ({
