@@ -14,22 +14,22 @@
 <line x1="196" y1="90" x2="196" y2="194" stroke="#383835" stroke-width="1"/>
 <rect x="0" y="95" width="3" height="16" rx="1.5" fill="#3987e5"/>
 <text x="10" y="107" font-size="12.5" font-weight="600" fill="#f0efec">typedintl · one typed catalog · TS 7</text>
-<path d="M196,96h62.396019900497514v14h-62.396019900497514z" fill="#3987e5"/>
-<path d="M260.3960199004975,96h21.73731343283582a4,4 0 0 1 4,4v6a4,4 0 0 1 -4,4h-21.73731343283582z" fill="#1c5cab"/>
-<text x="292.1333333333333" y="107" font-size="12" font-weight="600" fill="#c3c2b7">0.75 s + 0.32 s</text>
+<path d="M196,96h63.919699499165276v14h-63.919699499165276z" fill="#3987e5"/>
+<path d="M261.9196994991653,96h19.630550918196995a4,4 0 0 1 4,4v6a4,4 0 0 1 -4,4h-19.630550918196995z" fill="#1c5cab"/>
+<text x="291.5502504173623" y="107" font-size="12" font-weight="600" fill="#c3c2b7">0.77 s + 0.29 s</text>
 <rect x="0" y="121" width="3" height="16" rx="1.5" fill="#3987e5"/>
 <text x="10" y="133" font-size="12.5" font-weight="600" fill="#f0efec">typedintl · namespace modules · TS 7</text>
-<path d="M196,122h83.07960199004975v14h-83.07960199004975z" fill="#3987e5"/>
-<path d="M281.07960199004975,122h18.121890547263682a4,4 0 0 1 4,4v6a4,4 0 0 1 -4,4h-18.121890547263682z" fill="#1c5cab"/>
-<text x="309.2014925373134" y="133" font-size="12" font-weight="600" fill="#c3c2b7">1.00 s + 0.28 s</text>
+<path d="M196,122h84.91068447412353v14h-84.91068447412353z" fill="#3987e5"/>
+<path d="M282.9106844741235,122h15.144574290484151a4,4 0 0 1 4,4v6a4,4 0 0 1 -4,4h-15.144574290484151z" fill="#1c5cab"/>
+<text x="308.0552587646077" y="133" font-size="12" font-weight="600" fill="#c3c2b7">1.01 s + 0.24 s</text>
 <rect x="0" y="147" width="3" height="16" rx="1.5" fill="#3987e5"/>
 <text x="10" y="159" font-size="12.5" font-weight="600" fill="#f0efec">typedintl · one typed catalog · TS 5.9</text>
-<path d="M196,148h345.40796019900495v14h-345.40796019900495z" fill="#3987e5"/>
-<path d="M543.407960199005,148h105.98507462686567a4,4 0 0 1 4,4v6a4,4 0 0 1 -4,4h-105.98507462686567z" fill="#1c5cab"/>
-<text x="659.3930348258706" y="159" font-size="12" font-weight="600" fill="#c3c2b7">4.12 s + 1.32 s</text>
+<path d="M196,148h348.56761268781304v14h-348.56761268781304z" fill="#3987e5"/>
+<path d="M546.567612687813,148h106.72621035058431a4,4 0 0 1 4,4v6a4,4 0 0 1 -4,4h-106.72621035058431z" fill="#1c5cab"/>
+<text x="663.2938230383974" y="159" font-size="12" font-weight="600" fill="#c3c2b7">4.13 s + 1.32 s</text>
 <rect x="0" y="173" width="3" height="16" rx="1.5" fill="#3987e5"/>
 <text x="10" y="185" font-size="12.5" font-weight="600" fill="#f0efec">typedintl · namespace modules · TS 5.9</text>
-<path d="M196,174h395.8557213930348v14h-395.8557213930348z" fill="#3987e5"/>
-<path d="M593.8557213930349,174h105.14427860696517a4,4 0 0 1 4,4v6a4,4 0 0 1 -4,4h-105.14427860696517z" fill="#1c5cab"/>
-<text x="709" y="185" font-size="12" font-weight="600" fill="#c3c2b7">4.72 s + 1.31 s</text>
+<path d="M196,174h390.0417362270451v14h-390.0417362270451z" fill="#3987e5"/>
+<path d="M588.041736227045,174h110.95826377295492a4,4 0 0 1 4,4v6a4,4 0 0 1 -4,4h-110.95826377295492z" fill="#1c5cab"/>
+<text x="709" y="185" font-size="12" font-weight="600" fill="#c3c2b7">4.62 s + 1.37 s</text>
 </svg>
