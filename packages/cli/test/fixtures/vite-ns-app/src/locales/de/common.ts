@@ -1,7 +1,7 @@
-import { type TranslationOf, defineMessages } from "@typedintl/core";
+import type { TranslationOf } from "@typedintl/core";
 import type common from "#locales/common";
 
-export default defineMessages({
+export default {
   appName: "Eckladen",
   hello: "Hallo {name}",
-}) satisfies TranslationOf<typeof common>;
+} satisfies TranslationOf<typeof common>;

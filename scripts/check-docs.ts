@@ -283,7 +283,12 @@ function checkSnippets(): number {
 const RETIRED_FORMS: readonly [RegExp, string][] = [
   [
     /satisfies LocaleShape</u,
-    "a language file is `defineMessages({ ... }) satisfies TranslationOf<typeof ns>`",
+    "another language's file is `{ ... } satisfies TranslationOf<typeof ns>`",
+  ],
+  // `defineMessages(...) satisfies TranslationOf<...>`: only the main language calls it.
+  [
+    /\)\s*satisfies TranslationOf</u,
+    "another language's file is plain words: `{ ... } satisfies TranslationOf<typeof ns>`",
   ],
   // A path ending in a language (`./locales/checkout/en`), not a namespace name.
   [

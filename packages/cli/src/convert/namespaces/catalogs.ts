@@ -9,6 +9,9 @@ import type {
   VariableDeclarator,
 } from "oxc-parser";
 import {
+  type DefineCall,
+  defineCallOf,
+  type LanguageFileShape,
   languageFileShape,
   languageFileSource,
   namespaceBinding,
@@ -26,9 +29,9 @@ export type CatalogResult =
   | { readonly kind: "problem"; readonly message: string };
 
 /**
- * A language file's role: the main language (the config's default locale) is plain, every other
- * one is checked against it, `satisfies TranslationOf<typeof ns>` with `import type ns from
- * "<specifier>"`.
+ * A language file's role: the main language (the config's default locale) defines the namespace,
+ * every other one is plain words checked against it, `satisfies TranslationOf<typeof ns>` with
+ * `import type ns from "<specifier>"`.
  */
 export interface LanguageRole {
   readonly main: boolean;
@@ -120,10 +123,11 @@ const isConstType = (node: Node): boolean =>
   node.typeName.type === "Identifier" &&
   node.typeName.name === "const";
 
+/** A check the words drop when their file becomes the main language's: 0.3's or another language's. */
 const isLocaleShape = (node: Node | null | undefined): boolean =>
   node?.type === "TSTypeReference" &&
   node.typeName.type === "Identifier" &&
-  node.typeName.name === "LocaleShape";
+  (node.typeName.name === "LocaleShape" || node.typeName.name === "TranslationOf");
 
 /** Whether `name` is read anywhere in the module outside `statement`. */
 function readElsewhere(program: Program, statement: Node, name: string): boolean {
@@ -192,12 +196,7 @@ function firstImportLine(code: string, program: Program): number | undefined {
 const coreNames = (main: boolean) => [
   {
     specifier: CORE,
-    names: main
-      ? [{ name: "defineMessages", type: false }]
-      : [
-          { name: "defineMessages", type: false },
-          { name: "TranslationOf", type: true },
-        ],
+    names: [main ? { name: "defineMessages", type: false } : { name: "TranslationOf", type: true }],
   },
 ];
 
@@ -212,51 +211,188 @@ function defaultImport(program: Program, binding: string): ImportDeclaration | u
 }
 
 /**
+ * Another language's file that is checked already: unchanged when the check names its namespace,
+ * else the check's type import is pointed at it.
+ */
+function pointCheck(
+  edit: MagicString,
+  program: Program,
+  checked: NonNullable<LanguageFileShape["checkedAgainst"]>,
+  role: LanguageRole,
+): CatalogResult | undefined {
+  if (checked.specifier === role.specifier) return undefined;
+  const found = defaultImport(program, checked.binding);
+  if (found === undefined) {
+    return {
+      kind: "problem",
+      message: `its check names ${checked.binding}, which no default import binds`,
+    };
+  }
+  edit.overwrite(found.source.start, found.source.end, JSON.stringify(role.specifier));
+  return undefined;
+}
+
+/**
  * A language file that default-exports `defineMessages(…)` already, given the form of its role:
- * the main language's check goes (it is circular), another language's is added or pointed at its
- * namespace. This is how a change of the default locale swaps the two forms.
+ * the main language's check goes (it is circular); another language's words lose the call and
+ * gain the check, or have it pointed at their namespace. This is how a change of the default
+ * locale swaps the two forms.
  */
 function reshape(code: string, program: Program, role: LanguageRole): CatalogResult {
-  const checked = languageFileShape(program).checkedAgainst;
   const statement = program.body.find((entry) => entry.type === "ExportDefaultDeclaration");
   const declaration = statement?.declaration;
-  if (declaration === undefined || !isExpression(declaration)) return { kind: "unchanged" };
+  const call = defineCallOf(program);
+  if (declaration === undefined || !isExpression(declaration) || call === undefined) {
+    return { kind: "unchanged" };
+  }
   let exported = declaration;
   while (exported.type === "ParenthesizedExpression") exported = exported.expression;
+  const file = { code, program, exported };
+  return role.main ? uncheckMain(file) : plainOther(file, call, declaration, role);
+}
+
+/** A language file being reshaped: its source, and its default export (parentheses off). */
+interface Reshaped {
+  readonly code: string;
+  readonly program: Program;
+  readonly exported: Expression;
+}
+
+/** The main language's `defineMessages(…)`: a check on the export goes (it is circular). */
+function uncheckMain({ code, program, exported }: Reshaped): CatalogResult {
+  const checked = languageFileShape(program).checkedAgainst;
+  if (checked === undefined || exported.type !== "TSSatisfiesExpression") {
+    return { kind: "unchanged" };
+  }
   const edit = new MagicString(code);
-  if (role.main) {
-    if (checked === undefined || exported.type !== "TSSatisfiesExpression") {
-      return { kind: "unchanged" };
-    }
-    const range = [exported.expression.end, exported.end] as const;
-    edit.remove(range[0], range[1]);
-    removeImports(edit, code, program, unreadAfter(program, [range]));
-    return { kind: "changed", content: edit.toString() };
+  const range = [exported.expression.end, exported.end] as const;
+  edit.remove(range[0], range[1]);
+  removeImports(edit, code, program, unreadAfter(program, [range]));
+  return { kind: "changed", content: edit.toString() };
+}
+
+/** Another language's `defineMessages(…)`: the words, plain, checked against its namespace. */
+function plainOther(
+  file: Reshaped,
+  call: DefineCall,
+  declaration: Expression,
+  role: LanguageRole,
+): CatalogResult {
+  const { code, program, exported } = file;
+  const checked = languageFileShape(program).checkedAgainst;
+  const edit = new MagicString(code);
+  // `defineMessages(` and `)` go.
+  const removed: [number, number][] = [
+    [call.start, call.argument.start],
+    [call.argument.end, call.end],
+  ];
+  for (const [from, to] of removed) edit.remove(from, to);
+  const unused = unreadAfter(program, removed);
+  removeImports(edit, code, program, unused);
+  const binding = checked?.binding ?? typeBinding(role.namespace, declaredNames(program));
+  const check = ` satisfies TranslationOf<typeof ${binding}>`;
+  if (call.start >= declaration.start && call.end <= declaration.end) {
+    if (checked === undefined) edit.appendLeft(exported.end, check);
+  } else if (moveCheckOnto(edit, file, call)) {
+    // Plain words keep their literal types only where the check is written on them: a check on
+    // the export of the const, or in a statement of its own, moves onto the const's words.
+    edit.appendLeft(call.argument.end, check);
   }
   if (checked !== undefined) {
-    if (checked.specifier === role.specifier) return { kind: "unchanged" };
-    const found = defaultImport(program, checked.binding);
-    if (found === undefined) {
-      return {
-        kind: "problem",
-        message: `its check names ${checked.binding}, which no default import binds`,
-      };
-    }
-    edit.overwrite(found.source.start, found.source.end, JSON.stringify(role.specifier));
-    return { kind: "changed", content: edit.toString() };
+    const problem = pointCheck(edit, program, checked, role);
+    return problem ?? { kind: "changed", content: edit.toString() };
   }
-  const binding = typeBinding(role.namespace, declaredNames(program));
-  edit.appendLeft(exported.end, ` satisfies TranslationOf<typeof ${binding}>`);
-  addImports(edit, program, {
+  addImports(edit, withoutUnused(program, unused), {
     defaults: [{ specifier: role.specifier, defaultName: binding, typeOnly: true }],
     named: coreNames(false),
+    at: firstImportLine(code, program),
   });
   return { kind: "changed", content: edit.toString() };
 }
 
 /**
- * Convert a language file to the form its role gives it: `export default defineMessages({ … })`,
- * other languages than the main one `satisfies TranslationOf<typeof ns>`. A 0.3 module (a default
+ * A language file whose default export names a `const` of `defineMessages(…)`: removes a check on
+ * the export or in a statement of its own. Returns whether the const's words need the check (they
+ * do not when the const already carries it).
+ */
+function moveCheckOnto(edit: MagicString, file: Reshaped, call: DefineCall): boolean {
+  const { code, program, exported } = file;
+  if (exported.type === "TSSatisfiesExpression") {
+    edit.remove(exported.expression.end, exported.end);
+  }
+  const name = unwrapName(exported);
+  for (const stmt of program.body) {
+    if (
+      stmt.type === "ExpressionStatement" &&
+      stmt.expression.type === "TSSatisfiesExpression" &&
+      unwrapName(stmt.expression.expression) === name
+    ) {
+      edit.remove(stmt.start, stmt.end + (code[stmt.end] === "\n" ? 1 : 0));
+    }
+  }
+  return !checkedConst(program, call);
+}
+
+/** Whether the `const` that holds `call` carries a check (`const w = defineMessages(…) satisfies …`). */
+function checkedConst(program: Program, call: DefineCall): boolean {
+  return program.body.some((stmt) => {
+    const decl = stmt.type === "ExportNamedDeclaration" ? stmt.declaration : stmt;
+    if (decl?.type !== "VariableDeclaration") return false;
+    return decl.declarations.some((item) => {
+      let init = item.init;
+      while (init?.type === "ParenthesizedExpression") init = init.expression;
+      return (
+        init?.type === "TSSatisfiesExpression" && init.start <= call.start && call.end <= init.end
+      );
+    });
+  });
+}
+
+/** The identifier an expression is, through parentheses and type assertions. */
+function unwrapName(expr: Expression): string | undefined {
+  let node = expr;
+  while (
+    node.type === "ParenthesizedExpression" ||
+    node.type === "TSSatisfiesExpression" ||
+    node.type === "TSAsExpression"
+  ) {
+    node = node.expression;
+  }
+  return node.type === "Identifier" ? node.name : undefined;
+}
+
+/** The names a type binding may not take: the module's, but for an export's own that goes. */
+function namesTaken(
+  program: Program,
+  found: NonNullable<ReturnType<typeof findExport>>,
+): Set<string> {
+  const taken = declaredNames(program);
+  if (
+    found.kind === "named" &&
+    !readElsewhere(program, found.statement, found.declarator.id.name)
+  ) {
+    taken.delete(found.declarator.id.name);
+  }
+  return taken;
+}
+
+/** Another language's plain words, checked already: the check's import pointed at its namespace. */
+function repointed(
+  code: string,
+  program: Program,
+  checked: NonNullable<LanguageFileShape["checkedAgainst"]>,
+  role: LanguageRole,
+): CatalogResult {
+  const edit = new MagicString(code);
+  const problem = pointCheck(edit, program, checked, role);
+  if (problem !== undefined) return problem;
+  return edit.hasChanged() ? { kind: "changed", content: edit.toString() } : { kind: "unchanged" };
+}
+
+/**
+ * Convert a language file to the form its role gives it: the main language's
+ * `export default defineMessages({ … })`, every other one's plain words
+ * `export default { … } satisfies TranslationOf<typeof ns>`. A 0.3 module (a default
  * or named export, `as const`, `satisfies LocaleShape<…>`) keeps its words, comments and key
  * order; what only the old export's types read is no longer imported.
  *
@@ -268,7 +404,11 @@ function reshape(code: string, program: Program, role: LanguageRole): CatalogRes
 export function convertLanguageFile(file: string, code: string, role: LanguageRole): CatalogResult {
   const { program, ok } = parse(file, code);
   if (!ok) return { kind: "problem", message: "it does not parse; left as it is" };
-  if (languageFileShape(program).defines) return reshape(code, program, role);
+  const shape = languageFileShape(program);
+  if (shape.defines) return reshape(code, program, role);
+  if (!role.main && shape.checkedAgainst !== undefined) {
+    return repointed(code, program, shape.checkedAgainst, role);
+  }
   const found = findExport(program, role.namespace);
   if (found === undefined) {
     return {
@@ -280,14 +420,7 @@ export function convertLanguageFile(file: string, code: string, role: LanguageRo
   const inner = strip(found.value);
   const words = code.slice(inner.start, inner.end);
   // The export's own name goes with it (`export const common = …`): the binding may take it.
-  const taken = declaredNames(program);
-  if (
-    found.kind === "named" &&
-    !readElsewhere(program, found.statement, found.declarator.id.name)
-  ) {
-    taken.delete(found.declarator.id.name);
-  }
-  const binding = role.main ? undefined : typeBinding(role.namespace, taken);
+  const binding = role.main ? undefined : typeBinding(role.namespace, namesTaken(program, found));
   const check = binding === undefined ? "" : ` satisfies TranslationOf<typeof ${binding}>`;
   let exportName: string | undefined;
   let replaced: [number, number][] = [
@@ -311,7 +444,7 @@ export function convertLanguageFile(file: string, code: string, role: LanguageRo
     edit.overwrite(
       found.statement.start,
       found.statement.end,
-      `export default defineMessages(${words})${check};`,
+      `export default ${role.main ? `defineMessages(${words})` : `${words}${check}`};`,
     );
   }
   const unused = unreadAfter(program, replaced);

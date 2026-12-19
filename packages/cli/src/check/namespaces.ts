@@ -681,15 +681,35 @@ async function indirectNamespace(
     : `\`${arg.expression}\` (imported from "${arg.source}") is a catalog module but not a namespace: its default export must be defineMessages({ … }) from @typedintl/core.`;
 }
 
-/** Whether any namespace argument resolves to a namespace handle. */
+/**
+ * Whether any namespace argument resolves to a namespace: a handle, or another language's file of
+ * a namespace whose main language's file is one (an import that resolves to the wrong file).
+ */
 async function importsHandles(
   resolver: NamespaceResolver,
   resolved: ReadonlyMap<string, ResolvedCatalog | undefined>,
 ): Promise<boolean> {
-  const checks = [...resolved.values()].map((found) =>
-    found === undefined ? Promise.resolve(false) : resolver.isHandle(found),
-  );
+  const checks = [...resolved.values()].map(async (found) => {
+    if (found === undefined) return false;
+    if (await resolver.isHandle(found)) return true;
+    const main = await resolver.mainOf(found);
+    return main !== undefined && main.file !== found.file && resolver.isHandle(main);
+  });
   return (await Promise.all(checks)).some(Boolean);
+}
+
+/**
+ * `language-file-form`: default-locale modules that mention `defineMessages` unread (a project
+ * without own handles), and, when a file of any locale defines a namespace, every language file's
+ * form (also when the default locale changed and its own files define none yet: the files to swap).
+ */
+async function formFindings(input: LinkInput, ownHandles: boolean): Promise<NamespaceFinding[]> {
+  const { config, loaded, sources } = input;
+  const findings = ownHandles ? [] : await undetectedNamespaces(sources, config, loaded);
+  if (loaded.modules.some((module) => loaded.handles.has(module.file))) {
+    findings.push(...(await languageFileForms(sources, config, loaded)));
+  }
+  return findings;
 }
 
 /**
@@ -714,11 +734,7 @@ export async function linkNamespaces(input: LinkInput): Promise<NamespaceLink> {
   const namespaceMode = ownHandles.length > 0 || (await importsHandles(resolver, resolved));
   const rewrite = keyRewriter(resolved);
   const rewritten = scans.map((scan) => rewriteScan(scan, rewrite, namespaceMode));
-  const findings: NamespaceFinding[] = [];
-
-  if (ownHandles.length === 0) {
-    findings.push(...(await undetectedNamespaces(input.sources, config, loaded)));
-  }
+  const findings: NamespaceFinding[] = await formFindings(input, ownHandles.length > 0);
   if (!namespaceMode) {
     // As before namespaces: an imported value that is no catalog is a namespace not checked.
     for (const scan of scans) {
@@ -733,7 +749,6 @@ export async function linkNamespaces(input: LinkInput): Promise<NamespaceLink> {
   if (ownHandles.length > 0) {
     const entry = await ownLocaleImports(resolver, config);
     if (entry !== undefined) findings.push(entry);
-    findings.push(...(await languageFileForms(input.sources, config, loaded)));
   }
 
   for (const scan of scans) {

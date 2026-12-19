@@ -1,3 +1,4 @@
+import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import {
@@ -11,6 +12,8 @@ import {
 } from "./namespaces-harness.js";
 
 afterAll(removeCopies);
+
+const lines = (...text: string[]): string => `${text.join("\n")}\n`;
 
 /** Migrate a copy of `fixture`, then prove it: types, `typedintl check`, and a no-op second run. */
 async function migrated(fixture: string, ...args: string[]) {
@@ -52,10 +55,10 @@ describe("migrate --to namespaces on #93 default-locale imports", () => {
     );
     expect(await read(root, "src/locales/checkout/th.ts")).toBe(
       [
-        'import { defineMessages, type TranslationOf } from "@typedintl/core";',
+        'import type { TranslationOf } from "@typedintl/core";',
         'import type checkout from "#locales/checkout";',
         "",
-        'export default defineMessages({ title: "ชำระเงิน", pay: "จ่าย {amount, number}" }) satisfies TranslationOf<typeof checkout>;',
+        'export default { title: "ชำระเงิน", pay: "จ่าย {amount, number}" } satisfies TranslationOf<typeof checkout>;',
         "",
       ].join("\n"),
     );
@@ -136,13 +139,13 @@ describe("migrate --to namespaces on a workspace", () => {
     );
     expect(await read(root, "packages/ui/locales/button/th.ts")).toBe(
       [
-        'import { defineMessages, type TranslationOf } from "@typedintl/core";',
+        'import type { TranslationOf } from "@typedintl/core";',
         'import type button from "#locales/button";',
         "",
-        "export default defineMessages({",
+        "export default {",
         '  save: "บันทึก",',
         '  cancel: "ยกเลิก",',
-        "}) satisfies TranslationOf<typeof button>;",
+        "} satisfies TranslationOf<typeof button>;",
         "",
       ].join("\n"),
     );
@@ -176,12 +179,62 @@ describe("migrate --to namespaces after the default locale changed", () => {
     );
     expect(await read(root, "src/locales/checkout/en.ts")).toBe(
       [
+        'import type { TranslationOf } from "@typedintl/core";',
+        'import type checkout from "#locales/checkout";',
+        "",
+        'export default { title: "Checkout", pay: "Pay {amount, number}" } satisfies TranslationOf<typeof checkout>;',
+        "",
+      ].join("\n"),
+    );
+    await expectSettled(root);
+  }, 120_000);
+
+  it("swaps files written in the form before 0.4's release, where every language called defineMessages", async () => {
+    const root = await copyFixture("convert-locale-swap");
+    await writeFile(
+      path.join(root, "src/locales/checkout/th.ts"),
+      lines(
         'import { defineMessages, type TranslationOf } from "@typedintl/core";',
         'import type checkout from "#locales/checkout";',
         "",
-        'export default defineMessages({ title: "Checkout", pay: "Pay {amount, number}" }) satisfies TranslationOf<typeof checkout>;',
+        'export default defineMessages({ title: "ชำระเงิน", pay: "จ่าย {amount, number}" }) satisfies TranslationOf<typeof checkout>;',
+      ),
+    );
+    const first = await migrate(root);
+    expect(first.stderr).toBe("");
+    expect(await read(root, "src/locales/checkout/th.ts")).toBe(
+      lines(
+        'import { defineMessages } from "@typedintl/core";',
         "",
-      ].join("\n"),
+        'export default defineMessages({ title: "ชำระเงิน", pay: "จ่าย {amount, number}" });',
+      ),
+    );
+    expect(await read(root, "src/locales/checkout/en.ts")).toBe(
+      lines(
+        'import type { TranslationOf } from "@typedintl/core";',
+        'import type checkout from "#locales/checkout";',
+        "",
+        'export default { title: "Checkout", pay: "Pay {amount, number}" } satisfies TranslationOf<typeof checkout>;',
+      ),
+    );
+    await expectSettled(root);
+  }, 120_000);
+
+  it("drops defineMessages from another language checked in the form before 0.4's release", async () => {
+    const root = await copyFixture("convert-locale-swap");
+    // The default locale stays th: en.ts is another language, written as every one was. Plain
+    // words keep their literal types only under a check written on them: it moves onto the const.
+    await writeFile(
+      path.join(root, "src/locales/checkout/th.ts"),
+      'import { defineMessages } from "@typedintl/core";\n\nexport default defineMessages({ title: "ชำระเงิน", pay: "จ่าย {amount, number}" });\n',
+    );
+    await writeFile(
+      path.join(root, "src/locales/checkout/en.ts"),
+      'import { type TranslationOf, defineMessages } from "@typedintl/core";\nimport type checkout from "#locales/checkout";\n\nconst words = defineMessages({ title: "Checkout", pay: "Pay {amount, number}" });\nexport default words satisfies TranslationOf<typeof checkout>;\n',
+    );
+    expect((await migrate(root)).stderr).toBe("");
+    expect(await read(root, "src/locales/checkout/en.ts")).toBe(
+      'import type { TranslationOf } from "@typedintl/core";\nimport type checkout from "#locales/checkout";\n\nconst words = { title: "Checkout", pay: "Pay {amount, number}" } satisfies TranslationOf<typeof checkout>;\nexport default words;\n',
     );
     await expectSettled(root);
   }, 120_000);

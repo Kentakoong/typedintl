@@ -1,4 +1,4 @@
-import { type TranslationOf, defineMessages } from "@typedintl/core";
+import type { TranslationOf } from "@typedintl/core";
 import type account from "#locales/account";
 
-export default defineMessages({ title: "Dein Konto" }) satisfies TranslationOf<typeof account>;
+export default { title: "Dein Konto" } satisfies TranslationOf<typeof account>;

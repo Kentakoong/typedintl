@@ -53,7 +53,7 @@ function catalogFiles(workspace: Workspace): Set<string> {
  * `"exports": { "./locales/*": … }` when another package imports its namespaces), every namespace
  * string and every import of a default-locale file becomes the import of `#locales/<namespace>`
  * (`<package>/locales/<namespace>` from another package), the main language's files default-export
- * `defineMessages({ … })` and the others' `… satisfies TranslationOf<typeof ns>` (JSON catalogs
+ * `defineMessages({ … })` and the others plain `{ … } satisfies TranslationOf<typeof ns>` (JSON catalogs
  * become such modules), `defineI18n` loses `messages` and `load`, and the config keys, barrels and
  * bundler grouping 0.4 removed go. What it cannot tell is reported, not guessed. A second run
  * changes nothing; after a change of the default locale it swaps the two forms.

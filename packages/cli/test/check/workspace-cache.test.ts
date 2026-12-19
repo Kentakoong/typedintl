@@ -22,9 +22,9 @@ const namespaceModule = (words: Record<string, string>): string =>
 /** Another language's file of the namespace `#locales/<namespace>` names. */
 const translation = (namespace: string, words: string): string =>
   [
-    'import { type TranslationOf, defineMessages } from "@typedintl/core";',
+    'import type { TranslationOf } from "@typedintl/core";',
     `import type ${namespace} from "#locales/${namespace}";`,
-    `export default defineMessages(${words}) satisfies TranslationOf<typeof ${namespace}>;`,
+    `export default ${words} satisfies TranslationOf<typeof ${namespace}>;`,
     "",
   ].join("\n");
 

@@ -38,22 +38,22 @@ const WORKSPACE: Tree = {
     "});",
   ],
   "apps/web/src/locales/home/de-CH.ts": [
-    'import { type TranslationOf, defineMessages } from "@typedintl/core";',
+    'import type { TranslationOf } from "@typedintl/core";',
     'import type home from "#locales/home";',
     "",
-    "export default defineMessages({",
+    "export default {",
     '  title: "Registriere dich",',
     '  intro: "Erstelle ein Konto in {minutes, number} Minuten",',
-    "}) satisfies TranslationOf<typeof home>;",
+    "} satisfies TranslationOf<typeof home>;",
   ],
   "apps/web/src/locales/home/de.ts": [
-    'import { type TranslationOf, defineMessages } from "@typedintl/core";',
+    'import type { TranslationOf } from "@typedintl/core";',
     'import type home from "#locales/home";',
     "",
-    "export default defineMessages({",
+    "export default {",
     '  title: "Registrieren",',
     '  intro: "Erstelle ein Konto in {minutes, number} Minuten",',
-    "}) satisfies TranslationOf<typeof home>;",
+    "} satisfies TranslationOf<typeof home>;",
   ],
   "apps/web/src/locales/home/en.ts": [
     'import { defineMessages } from "@typedintl/core";',
@@ -84,10 +84,10 @@ const WORKSPACE: Tree = {
   ],
   "package.json": ["{", '  "name": "check-ns-workspace",', '  "private": true', "}"],
   "packages/ui/locales/button/de.ts": [
-    'import { type TranslationOf, defineMessages } from "@typedintl/core";',
+    'import type { TranslationOf } from "@typedintl/core";',
     'import type button from "#locales/button";',
     "",
-    'export default defineMessages({ ok: "OK", cancel: "Abbrechen" }) satisfies TranslationOf<typeof button>;',
+    'export default { ok: "OK", cancel: "Abbrechen" } satisfies TranslationOf<typeof button>;',
   ],
   "packages/ui/locales/button/en.ts": [
     'import { defineMessages } from "@typedintl/core";',
@@ -156,16 +156,16 @@ const MISTAKES: Tree = {
     'export default defineMessages({ title: "ชำระเงิน" });',
   ],
   "src/locales/legal/en.ts": [
-    'import { type TranslationOf, defineMessages } from "@typedintl/core";',
+    'import { defineMessages, type TranslationOf } from "@typedintl/core";',
     'import type legal from "#locales/legal";',
     "",
     'export default defineMessages({ terms: "Terms" }) satisfies TranslationOf<typeof legal>;',
   ],
   "src/locales/legal/th.ts": [
-    'import { type TranslationOf, defineMessages } from "@typedintl/core";',
+    'import type { TranslationOf } from "@typedintl/core";',
     'import type checkout from "#locales/checkout";',
     "",
-    'export default defineMessages({ terms: "ข้อกำหนด" }) satisfies TranslationOf<typeof checkout>;',
+    'export default { terms: "ข้อกำหนด" } satisfies TranslationOf<typeof checkout>;',
   ],
   "typedintl.config.json": [
     "{",
@@ -231,6 +231,7 @@ describe("an app that breaks the form rules, on disk", () => {
     // `#locales/legal` still resolves (as the missing entry would map it), so its keys are checked.
     expect(summary(result.diagnostics)).toEqual([
       "language-file-form:src/locales/checkout/th.ts:3",
+      "language-file-form:src/locales/checkout/th.ts:3",
       "language-file-form:src/locales/legal/en.ts:4",
       "language-file-form:src/locales/legal/th.ts:4",
       "language-file-import:src/app.ts:1",
@@ -239,6 +240,7 @@ describe("an app that breaks the form rules, on disk", () => {
     ]);
     expect(result.diagnostics.map((d) => d.message)).toEqual(
       expect.arrayContaining([
+        "src/locales/checkout/th.ts calls defineMessages, which only the main language's file does: it default-exports its words as a plain object.",
         'src/locales/checkout/th.ts lacks `satisfies TranslationOf<typeof ns>` with `import type ns from "#locales/checkout"`.',
         "src/locales/legal/en.ts (the main language, en) is the main language, which the others are checked against: it carries no `satisfies TranslationOf` (checking it against itself is circular).",
         'src/locales/legal/th.ts is checked against "#locales/checkout", not its namespace "#locales/legal".',

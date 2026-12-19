@@ -79,7 +79,7 @@ export const i18n = createReactI18n(
 export const { IntlProvider, useTranslations } = i18n;
 ```
 
-For large apps, a namespace can be its catalog module, so a page loads only the words it renders. The default locale's module wraps its words in `defineMessages` (no `as const`), every other locale's module wraps them the same way and checks itself with `satisfies TranslationOf<typeof checkout>`, code imports the namespace by a name with no language (`#locales/checkout`, one `imports` entry in `package.json`), and `load: namespaces()` from `@typedintl/core/namespace` turns the namespace runtime on (an app with a whole catalog does not bundle it):
+For large apps, a namespace can be its catalog module, so a page loads only the words it renders. The default locale's module wraps its words in `defineMessages` (no `as const`), every other locale's module default-exports its words as a plain object checked with `satisfies TranslationOf<typeof checkout>` (same keys, same placeholders and tags), code imports the namespace by a name with no language (`#locales/checkout`, one `imports` entry in `package.json`), and `load: namespaces()` from `@typedintl/core/namespace` turns the namespace runtime on (an app with a whole catalog does not bundle it):
 
 ```json
 { "imports": { "#locales/*": "./src/locales/en/*.ts" } }
@@ -91,12 +91,12 @@ import { defineMessages } from "@typedintl/core";
 export default defineMessages({ title: "Checkout", payment: { title: "Pay by card" } });
 
 // src/locales/de/checkout.ts
-import { defineMessages, type TranslationOf } from "@typedintl/core";
+import type { TranslationOf } from "@typedintl/core";
 import type checkout from "#locales/checkout";
-export default defineMessages({
+export default {
   title: "Kasse",
   payment: { title: "Mit Karte zahlen" },
-}) satisfies TranslationOf<typeof checkout>;
+} satisfies TranslationOf<typeof checkout>;
 
 // i18n.ts
 import { namespaces } from "@typedintl/core/namespace";

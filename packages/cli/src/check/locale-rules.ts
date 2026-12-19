@@ -2,7 +2,11 @@ import path from "node:path";
 import { parseSync, type Program } from "oxc-parser";
 import type { ListedCatalogFile, LoadedCatalogs } from "../catalog/catalog.js";
 import { buildLineStarts, offsetToLineCol } from "../catalog/json-source-map.js";
-import { languageFileProblems, languageFileShape } from "../catalog/namespace-module.js";
+import {
+  type FormProblem,
+  languageFileProblems,
+  languageFileShape,
+} from "../catalog/namespace-module.js";
 import type { CliConfig } from "../project/config.js";
 import {
   entryTarget,
@@ -260,8 +264,11 @@ const listed = (names: readonly string[]): string =>
     ? (names[0] ?? "")
     : `${names.slice(0, -1).join(", ")} and ${names.at(-1) ?? ""}`;
 
-const CIRCULAR = "is the main language";
-const LACKS = "lacks ";
+/** The problems a swap of the default locale explains, by role (see {@link swapFinding}). */
+const SWAP_EXPLAINS: Record<"main" | "other", ReadonlySet<FormProblem["kind"]>> = {
+  main: new Set(["define-missing", "check-circular"]),
+  other: new Set(["define-extra", "check-missing"]),
+};
 
 /** A form finding at `at` (an offset) in `file`. */
 function formFinding(file: LanguageFile, at: number, message: string): NamespaceFinding {
@@ -273,8 +280,9 @@ function formFinding(file: LanguageFile, at: number, message: string): Namespace
 }
 
 /**
- * The default locale changed: its file still checks itself, and the old main one (or more) checks
- * nothing. One finding names the files to swap; `undefined` when that is not the case.
+ * The default locale changed: its file is still checked against the namespace, and the old main
+ * one (or more) still calls `defineMessages` unchecked. One finding names the files to swap;
+ * `undefined` when that is not the case.
  */
 function swapFinding(
   namespace: string,
@@ -292,8 +300,8 @@ function swapFinding(
   if (unchecked.length === 0) return undefined;
   const names = shortNames(files.map((file) => file.module.file));
   const nameOf = (file: LanguageFile): string => names.get(file.module.file) ?? file.module.file;
-  const verb = unchecked.length === 1 ? "adds" : "add";
-  const message = `Namespace "${namespace}": the default locale is ${defaultLocale}: ${nameOf(main)} drops its "satisfies TranslationOf", ${listed(unchecked.map((file) => nameOf(file)))} ${verb} it ("typedintl migrate --to namespaces" swaps them).`;
+  const verb = unchecked.length === 1 ? "becomes" : "become";
+  const message = `Namespace "${namespace}": the default locale is ${defaultLocale}: ${nameOf(main)} becomes defineMessages({ ... }) with no "satisfies TranslationOf", ${listed(unchecked.map((file) => nameOf(file)))} ${verb} plain words with one ("typedintl migrate --to namespaces" swaps them).`;
   return {
     finding: formFinding(main, mainShape.at, message),
     swapped: new Set([main, ...unchecked]),
@@ -310,12 +318,13 @@ function namespaceForms(
   const main = files.find((file) => file.module.locale === defaultLocale);
   const swap = main === undefined ? undefined : swapFinding(namespace, files, main, defaultLocale);
   const findings: NamespaceFinding[] = swap === undefined ? [] : [swap.finding];
-  const skipped = (file: LanguageFile, message: string): boolean =>
-    swap?.swapped.has(file) === true && message.startsWith(file === main ? CIRCULAR : LACKS);
+  const skipped = (file: LanguageFile, problem: FormProblem): boolean =>
+    swap?.swapped.has(file) === true &&
+    SWAP_EXPLAINS[file === main ? "main" : "other"].has(problem.kind);
   for (const file of files) {
     const isMain = file === main;
     for (const problem of languageFileProblems(file.program, { main: isMain, specifier })) {
-      if (skipped(file, problem.message)) continue;
+      if (skipped(file, problem)) continue;
       const role = isMain ? ` (the main language, ${defaultLocale})` : "";
       findings.push(
         formFinding(file, problem.at, `${file.module.file}${role} ${problem.message}.`),

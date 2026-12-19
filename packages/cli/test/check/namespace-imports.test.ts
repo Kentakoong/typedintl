@@ -29,10 +29,10 @@ const main = (words: string): string =>
 /** Another language's file, checked against the namespace `specifier` names. */
 const other = (binding: string, specifier: string, words: string): string =>
   [
-    'import { type TranslationOf, defineMessages } from "@typedintl/core";',
+    'import type { TranslationOf } from "@typedintl/core";',
     `import type ${binding} from "${specifier}";`,
     "",
-    `export default defineMessages(${words}) satisfies TranslationOf<typeof ${binding}>;`,
+    `export default ${words} satisfies TranslationOf<typeof ${binding}>;`,
     "",
   ].join("\n");
 

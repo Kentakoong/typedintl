@@ -15,7 +15,7 @@ A small shop on Next.js 16 (App Router) with type-safe i18n. Guide: [Integrating
 - `src/app/sitemap.ts` returns `getSitemapEntries(...)` as `MetadataRoute.Sitemap`: `/sitemap.xml` with `hreflang` alternates.
 - ICU plurals and rich text in Server and Client Components, a route handler with `runWithLocale`.
 - Components of [`../shared-ui`](../shared-ui), a workspace package with namespaces of its own (`transpilePackages` in `next.config.ts`): `OrderSummary` and `AddressFields` are Client Components, and the home page (a Server Component) reads the package's `order` namespace as `@typedintl-examples/shared-ui/locales/order`, through the package's `exports`.
-- Catalogs: `src/i18n/locales/<locale>/<namespace>.ts`. The English module is `export default defineMessages({ ... })`, which types keys and ICU parameters; one file per namespace (`common` shared, `home`, `checkout`, `product` per feature); `de` is `export default defineMessages({ ... }) satisfies TranslationOf<typeof checkout>`; `checkout.payment.card.errors.expired` shows nesting.
+- Catalogs: `src/i18n/locales/<locale>/<namespace>.ts`. The English module is `export default defineMessages({ ... })`, which types keys and ICU parameters; one file per namespace (`common` shared, `home`, `checkout`, `product` per feature); `de` is plain words, `export default { ... } satisfies TranslationOf<typeof checkout>`; `checkout.payment.card.errors.expired` shows nesting.
 
 ## Files
 

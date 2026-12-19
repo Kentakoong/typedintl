@@ -1,4 +1,4 @@
-import { type TranslationOf, defineMessages } from "@typedintl/core";
+import type { TranslationOf } from "@typedintl/core";
 import type greet from "#locales/greet";
 
-export default defineMessages({ hello: "สวัสดี {name}" }) satisfies TranslationOf<typeof greet>;
+export default { hello: "สวัสดี {name}" } satisfies TranslationOf<typeof greet>;

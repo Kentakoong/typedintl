@@ -107,8 +107,31 @@ export function removeImports(
       continue;
     }
     removeSpecifiers(edit, code, declaration, unused);
+    typesAlone(edit, declaration, unused);
   }
   return removed;
+}
+
+/**
+ * Types alone are left of a declaration: `import { type A }` would keep a bare import of the module
+ * (under `verbatimModuleSyntax`), so it becomes `import type { A }`.
+ */
+function typesAlone(
+  edit: MagicString,
+  declaration: ImportDeclaration,
+  unused: ReadonlySet<string>,
+): void {
+  if (declaration.importKind === "type") return;
+  const kept = declaration.specifiers.filter((specifier) => !unused.has(specifier.local.name));
+  const types = kept.filter(
+    (specifier) => specifier.type === "ImportSpecifier" && specifier.importKind === "type",
+  );
+  if (kept.length === 0 || types.length !== kept.length) return;
+  edit.appendLeft(declaration.start + "import".length, " type");
+  for (const specifier of types) {
+    if (specifier.type === "ImportSpecifier")
+      edit.remove(specifier.start, specifier.imported.start);
+  }
 }
 
 /** Remove some named specifiers of a declaration that keeps others. */

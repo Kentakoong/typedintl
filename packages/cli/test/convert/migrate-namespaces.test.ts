@@ -103,13 +103,13 @@ describe("migrate --to namespaces on a monorepo", () => {
     );
     expect((await read(root, "apps/web/src/locales/common/th.ts")).replaceAll("\r\n", "\n")).toBe(
       [
-        'import { defineMessages, type TranslationOf } from "@typedintl/core";',
+        'import type { TranslationOf } from "@typedintl/core";',
         'import type common from "#locales/common";',
         "",
-        "export default defineMessages({",
+        "export default {",
         '  appName: "ร้าน",',
         '  nav: { home: "หน้าแรก", checkout: "ชำระเงิน" },',
-        "}) satisfies TranslationOf<typeof common>;",
+        "} satisfies TranslationOf<typeof common>;",
         "",
       ].join("\n"),
     );
@@ -121,10 +121,10 @@ describe("migrate --to namespaces on a monorepo", () => {
       "export default defineMessages(errorMessages(",
     );
     expect(await read(root, "apps/web/src/locales/errors/th.ts")).toContain(
-      "export default defineMessages(errorMessages(",
+      "export default errorMessages(",
     );
     expect(await read(root, "apps/web/src/locales/errors/th.ts")).toContain(
-      "})) satisfies TranslationOf<typeof errors>;",
+      "}) satisfies TranslationOf<typeof errors>;",
     );
   });
 
@@ -228,7 +228,7 @@ describe("migrate --to namespaces --workspace", () => {
     expect(await shop("src/home.tsx")).toContain("const tCart = useTranslations(cart);");
     expect(await shop("src/signup.ts")).toContain('formErrors(home, "form")');
     expect(await shop("src/locales/de/cart.ts")).toContain(
-      "}) satisfies TranslationOf<typeof cart>;",
+      "} satisfies TranslationOf<typeof cart>;",
     );
     expect(await shop("src/locales/de/home.ts")).toContain(
       'import type home from "#locales/home";',

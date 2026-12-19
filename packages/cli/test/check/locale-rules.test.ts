@@ -27,10 +27,10 @@ const main = (words: string): string =>
 
 const other = (specifier: string, words: string): string =>
   [
-    'import { type TranslationOf, defineMessages } from "@typedintl/core";',
+    'import type { TranslationOf } from "@typedintl/core";',
     `import type ns from "${specifier}";`,
     "",
-    `export default defineMessages(${words}) satisfies TranslationOf<typeof ns>;`,
+    `export default ${words} satisfies TranslationOf<typeof ns>;`,
     "",
   ].join("\n");
 
@@ -319,20 +319,45 @@ describe("language-file-form", () => {
     const result = await findings(
       app({ "src/locales/checkout/en.ts": other("#locales/checkout", `{ title: "Checkout" }`) }),
     );
-    expect(result.map((d) => at(d))).toEqual(["language-file-form:src/locales/checkout/en.ts:4:1"]);
-    expect(result[0]?.message).toBe(
+    expect(result.map((d) => at(d))).toEqual([
+      "language-file-form:src/locales/checkout/en.ts:4:1",
+      "language-file-form:src/locales/checkout/en.ts:4:1",
+    ]);
+    expect(result.map((d) => d.message)).toEqual([
+      "src/locales/checkout/en.ts (the main language, en) does not default-export defineMessages({ ... }) from @typedintl/core.",
       "src/locales/checkout/en.ts (the main language, en) is the main language, which the others are checked against: it carries no `satisfies TranslationOf` (checking it against itself is circular).",
-    );
+    ]);
   });
 
-  it("reports another language without its check", async () => {
+  it("reports another language that calls defineMessages, unchecked", async () => {
     const result = await findings(
       app({ "src/locales/checkout/th.ts": main(`{ title: "ชำระเงิน" }`) }),
     );
-    expect(result.map((d) => at(d))).toEqual(["language-file-form:src/locales/checkout/th.ts:3:1"]);
-    expect(result[0]?.message).toBe(
+    expect(result.map((d) => at(d))).toEqual([
+      "language-file-form:src/locales/checkout/th.ts:3:1",
+      "language-file-form:src/locales/checkout/th.ts:3:1",
+    ]);
+    expect(result.map((d) => d.message)).toEqual([
+      "src/locales/checkout/th.ts calls defineMessages, which only the main language's file does: it default-exports its words as a plain object.",
       'src/locales/checkout/th.ts lacks `satisfies TranslationOf<typeof ns>` with `import type ns from "#locales/checkout"`.',
+    ]);
+  });
+
+  it("reports another language that calls defineMessages, checked (the form before 0.4's release)", async () => {
+    const result = await findings(
+      app({
+        "src/locales/checkout/th.ts": [
+          'import { defineMessages, type TranslationOf } from "@typedintl/core";',
+          'import type ns from "#locales/checkout";',
+          "",
+          'export default defineMessages({ title: "ชำระเงิน" }) satisfies TranslationOf<typeof ns>;',
+          "",
+        ].join("\n"),
+      }),
     );
+    expect(result.map((d) => d.message)).toEqual([
+      "src/locales/checkout/th.ts calls defineMessages, which only the main language's file does: it default-exports its words as a plain object.",
+    ]);
   });
 
   it("reports a language checked against another namespace", async () => {
@@ -344,18 +369,17 @@ describe("language-file-form", () => {
     ]);
   });
 
-  it("reports a language file that does not default-export defineMessages", async () => {
+  it("reports another language's plain words without their check", async () => {
     const result = await findings(
       app({ "src/locales/checkout/th.ts": 'export default { title: "ชำระเงิน" };\n' }),
     );
     expect(result.map((d) => d.message)).toEqual([
-      "src/locales/checkout/th.ts does not default-export defineMessages({ ... }) from @typedintl/core.",
       'src/locales/checkout/th.ts lacks `satisfies TranslationOf<typeof ns>` with `import type ns from "#locales/checkout"`.',
     ]);
   });
 
   it("names the files to swap once per namespace when the default locale changed", async () => {
-    // The default locale moved from en to th: th.ts still checks itself, en.ts checks nothing.
+    // The default locale moved from en to th: th.ts is still checked plain words, en.ts the handle.
     const files = app({
       "package.json": JSON.stringify({
         name: "@acme/app",
@@ -368,8 +392,8 @@ describe("language-file-form", () => {
     });
     const result = await findings(files, { ...CONFIG, defaultLocale: "th" });
     expect(result.map((d) => `${at(d)} ${d.message}`)).toEqual([
-      'language-file-form:src/locales/checkout/th.ts:4:1 Namespace "checkout": the default locale is th: th.ts drops its "satisfies TranslationOf", en.ts adds it ("typedintl migrate --to namespaces" swaps them).',
-      'language-file-form:src/locales/pages/home/th.ts:4:1 Namespace "pages.home": the default locale is th: th.ts drops its "satisfies TranslationOf", en.ts adds it ("typedintl migrate --to namespaces" swaps them).',
+      'language-file-form:src/locales/checkout/th.ts:4:1 Namespace "checkout": the default locale is th: th.ts becomes defineMessages({ ... }) with no "satisfies TranslationOf", en.ts becomes plain words with one ("typedintl migrate --to namespaces" swaps them).',
+      'language-file-form:src/locales/pages/home/th.ts:4:1 Namespace "pages.home": the default locale is th: th.ts becomes defineMessages({ ... }) with no "satisfies TranslationOf", en.ts becomes plain words with one ("typedintl migrate --to namespaces" swaps them).',
     ]);
   });
 
@@ -393,7 +417,7 @@ describe("language-file-form", () => {
       },
     );
     expect(result.map((d) => d.message)).toEqual([
-      'Namespace "checkout": the default locale is de: de/checkout.ts drops its "satisfies TranslationOf", en/checkout.ts adds it ("typedintl migrate --to namespaces" swaps them).',
+      'Namespace "checkout": the default locale is de: de/checkout.ts becomes defineMessages({ ... }) with no "satisfies TranslationOf", en/checkout.ts becomes plain words with one ("typedintl migrate --to namespaces" swaps them).',
     ]);
   });
 });

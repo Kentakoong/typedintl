@@ -23,7 +23,7 @@ const problemsOf = (code: string, main: boolean): string[] => {
 const CHECKED = { binding: "checkout", specifier: "#locales/checkout" };
 
 const IMPORTS = [
-  'import { defineMessages, type TranslationOf } from "@typedintl/core";',
+  'import type { TranslationOf } from "@typedintl/core";',
   'import type checkout from "#locales/checkout";',
 ].join("\n");
 
@@ -46,22 +46,27 @@ describe("languageFileShape", () => {
     ],
     [
       "a check on the export",
-      `${IMPORTS}\nexport default defineMessages({ a: "A" }) satisfies TranslationOf<typeof checkout>;`,
-      { defines: true, checkedAgainst: CHECKED },
+      `${IMPORTS}\nexport default { a: "A" } satisfies TranslationOf<typeof checkout>;`,
+      { defines: false, checkedAgainst: CHECKED },
     ],
     [
       "a check on the const",
-      `${IMPORTS}\nconst words = defineMessages({ a: "A" }) satisfies TranslationOf<typeof checkout>;\nexport default words;`,
-      { defines: true, checkedAgainst: CHECKED },
+      `${IMPORTS}\nconst words = { a: "A" } satisfies TranslationOf<typeof checkout>;\nexport default words;`,
+      { defines: false, checkedAgainst: CHECKED },
     ],
     [
       "a check on the exported name",
-      `${IMPORTS}\nconst words = defineMessages({ a: "A" });\nexport default words satisfies TranslationOf<typeof checkout>;`,
-      { defines: true, checkedAgainst: CHECKED },
+      `${IMPORTS}\nconst words = { a: "A" };\nexport default words satisfies TranslationOf<typeof checkout>;`,
+      { defines: false, checkedAgainst: CHECKED },
     ],
     [
       "a check in its own statement",
-      `${IMPORTS}\nconst words = defineMessages({ a: "A" });\nwords satisfies TranslationOf<typeof checkout>;\nexport default words;`,
+      `${IMPORTS}\nconst words = { a: "A" };\nwords satisfies TranslationOf<typeof checkout>;\nexport default words;`,
+      { defines: false, checkedAgainst: CHECKED },
+    ],
+    [
+      "a call with a check (the form before 0.4's release)",
+      'import { defineMessages, type TranslationOf } from "@typedintl/core";\nimport type checkout from "#locales/checkout";\nexport default defineMessages({ a: "A" }) satisfies TranslationOf<typeof checkout>;',
       { defines: true, checkedAgainst: CHECKED },
     ],
     [
@@ -80,7 +85,7 @@ describe("languageFileShape", () => {
 });
 
 describe("languageFileProblems through a const", () => {
-  it("accepts a const handle in the main language and a checked const in another", () => {
+  it("accepts a const handle in the main language and checked plain words in another", () => {
     expect(
       problemsOf(
         'import { defineMessages } from "@typedintl/core";\nconst words = defineMessages({ a: "A" });\nexport default words;',
@@ -89,19 +94,20 @@ describe("languageFileProblems through a const", () => {
     ).toEqual([]);
     expect(
       problemsOf(
-        `${IMPORTS}\nconst words = defineMessages({ a: "A" }) satisfies TranslationOf<typeof checkout>;\nexport default words;`,
+        `${IMPORTS}\nconst words = { a: "A" } satisfies TranslationOf<typeof checkout>;\nexport default words;`,
         false,
       ),
     ).toEqual([]);
   });
 
-  it("reports a check on the main language's const, and a const another language leaves unchecked", () => {
+  it("reports a check on the main language's const, and a handle in another language", () => {
     expect(
       problemsOf(
-        `${IMPORTS}\nconst words = defineMessages({ a: "A" }) satisfies TranslationOf<typeof checkout>;\nexport default words;`,
+        `${IMPORTS}\nconst words = { a: "A" } satisfies TranslationOf<typeof checkout>;\nexport default words;`,
         true,
       ),
     ).toEqual([
+      "does not default-export defineMessages({ ... }) from @typedintl/core",
       "is the main language, which the others are checked against: it carries no `satisfies TranslationOf` (checking it against itself is circular)",
     ]);
     expect(
@@ -110,7 +116,16 @@ describe("languageFileProblems through a const", () => {
         false,
       ),
     ).toEqual([
+      "calls defineMessages, which only the main language's file does: it default-exports its words as a plain object",
       'lacks `satisfies TranslationOf<typeof ns>` with `import type ns from "#locales/checkout"`',
+    ]);
+    expect(
+      problemsOf(
+        'import { defineMessages, type TranslationOf } from "@typedintl/core";\nimport type checkout from "#locales/checkout";\nexport default defineMessages({ a: "A" }) satisfies TranslationOf<typeof checkout>;',
+        false,
+      ),
+    ).toEqual([
+      "calls defineMessages, which only the main language's file does: it default-exports its words as a plain object",
     ]);
   });
 });

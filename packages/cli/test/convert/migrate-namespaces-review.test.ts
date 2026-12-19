@@ -122,11 +122,9 @@ describe("migrate --to namespaces review nits", () => {
   it("keeps a byte-order mark first when it adds imports to a file that had none", async () => {
     const { root } = await migrated("convert-nits");
     const thai = await readRaw(root, "src/locales/common/th.ts");
-    expect(
-      thai.startsWith(
-        '\uFEFFimport { defineMessages, type TranslationOf } from "@typedintl/core";',
-      ),
-    ).toBe(true);
+    expect(thai.startsWith('\uFEFFimport type { TranslationOf } from "@typedintl/core";')).toBe(
+      true,
+    );
     expect(thai.indexOf("\uFEFF", 1)).toBe(-1);
   });
 

@@ -3,8 +3,9 @@ import { parseSync, type Expression, type Program, type Statement } from "oxc-pa
 /**
  * A namespace's language files, read as code. The main language (the config's default locale)
  * default-exports `defineMessages({ ... })`, and code imports a namespace through the package's
- * `imports` entry (`#locales/checkout`), which resolves to that file. Every other language checks
- * its words against the main language's, in one statement:
+ * `imports` entry (`#locales/checkout`), which resolves to that file. Every other language
+ * default-exports its words as a plain object, checked against the main language's in the same
+ * statement:
  *
  * ```ts
  * // locales/checkout/en.ts (the main language)
@@ -13,10 +14,10 @@ import { parseSync, type Expression, type Program, type Statement } from "oxc-pa
  * export default defineMessages({ title: "Checkout" });
  *
  * // locales/checkout/th.ts
- * import { defineMessages, type TranslationOf } from "@typedintl/core";
+ * import type { TranslationOf } from "@typedintl/core";
  * import type checkout from "#locales/checkout";
  *
- * export default defineMessages({ title: "ชำระเงิน" }) satisfies TranslationOf<typeof checkout>;
+ * export default { title: "ชำระเงิน" } satisfies TranslationOf<typeof checkout>;
  * ```
  */
 
@@ -179,8 +180,8 @@ const RESERVED: ReadonlySet<string> = new Set(
 );
 
 /**
- * A language file in the form its role gives it: the main language's plain, every other one
- * checked against it.
+ * A language file in the form its role gives it: the main language's `defineMessages({ ... })`,
+ * every other one plain words checked against it.
  *
  * @param input - The words (an object literal's source), and for a language other than the main
  *   one, the namespace's type binding and specifier (`#locales/checkout`).
@@ -200,16 +201,27 @@ export function languageFileSource(input: {
     ].join("\n");
   }
   return [
-    `import { ${DEFINE_MESSAGES}, type ${TRANSLATION_OF} } from "${CORE}";`,
+    `import type { ${TRANSLATION_OF} } from "${CORE}";`,
     `import type ${of.binding} from ${JSON.stringify(of.specifier)};`,
     "",
-    `export default ${DEFINE_MESSAGES}(${words}) satisfies ${TRANSLATION_OF}<typeof ${of.binding}>;`,
+    `export default ${words} satisfies ${TRANSLATION_OF}<typeof ${of.binding}>;`,
     "",
   ].join("\n");
 }
 
-/** A way a language file departs from the shared form. */
+/** A way a language file departs from the form of its role. */
 export interface FormProblem {
+  /**
+   * What is wrong: the main language lacks `defineMessages` (`define-missing`) or checks itself
+   * (`check-circular`); another language calls `defineMessages` (`define-extra`), lacks its check
+   * (`check-missing`) or checks against another namespace (`check-wrong`).
+   */
+  readonly kind:
+    | "define-missing"
+    | "check-circular"
+    | "define-extra"
+    | "check-missing"
+    | "check-wrong";
   /** Offset in the source. */
   readonly at: number;
   readonly message: string;
@@ -336,6 +348,41 @@ export function languageFileShape(program: Program): LanguageFileShape {
   };
 }
 
+/** Where a `defineMessages(<argument>)` call is, and its argument. */
+export interface DefineCall {
+  readonly start: number;
+  readonly end: number;
+  readonly argument: { readonly start: number; readonly end: number };
+}
+
+/**
+ * The `defineMessages(…)` call a language file default-exports: in the export, or in the
+ * top-level `const` the export names.
+ *
+ * @param program - The parsed file.
+ * @returns The call, or `undefined` when the file defines no namespace.
+ */
+export function defineCallOf(program: Program): DefineCall | undefined {
+  const exported = writtenDefaultExport(program);
+  if (exported === undefined) return undefined;
+  let value = unwrap(exported.expr);
+  if (value.type === "Identifier") {
+    const init = topLevelConsts(program).get(value.name);
+    if (init === undefined) return undefined;
+    value = unwrap(init);
+  }
+  if (value.type !== "CallExpression" || !isDefineCall(value, defineMessagesNames(program))) {
+    return undefined;
+  }
+  const [argument] = value.arguments;
+  if (argument === undefined) return undefined;
+  return {
+    start: value.start,
+    end: value.end,
+    argument: { start: argument.start, end: argument.end },
+  };
+}
+
 /** Local names `TranslationOf` is imported as from `@typedintl/core`. */
 function translationOfNames(program: Program): Set<string> {
   const names = new Set<string>();
@@ -364,8 +411,8 @@ function typeImportOf(program: Program, binding: string): string | undefined {
 /**
  * How a language file departs from the form its role gives it (empty when it has it). The main
  * language default-exports `defineMessages({ ... })` with no check (checking it against itself
- * is circular); every other language default-exports
- * `defineMessages({ ... }) satisfies TranslationOf<typeof ns>`, `ns` a type import of `specifier`.
+ * is circular); every other language default-exports its words as a plain object,
+ * `{ ... } satisfies TranslationOf<typeof ns>`, `ns` a type import of `specifier`.
  *
  * @param program - The parsed file.
  * @param role - Whether it is the main language, and the namespace's specifier.
@@ -376,31 +423,44 @@ export function languageFileProblems(
   role: { readonly main: boolean; readonly specifier: string },
 ): FormProblem[] {
   const shape = languageFileShape(program);
+  const { at } = shape;
   const problems: FormProblem[] = [];
-  if (!shape.defines) {
-    problems.push({
-      at: shape.at,
-      message: "does not default-export defineMessages({ ... }) from @typedintl/core",
-    });
-  }
   if (role.main) {
+    if (!shape.defines) {
+      problems.push({
+        kind: "define-missing",
+        at,
+        message: "does not default-export defineMessages({ ... }) from @typedintl/core",
+      });
+    }
     if (shape.checkedAgainst !== undefined) {
       problems.push({
-        at: shape.at,
+        kind: "check-circular",
+        at,
         message:
           "is the main language, which the others are checked against: it carries no `satisfies TranslationOf` (checking it against itself is circular)",
       });
     }
     return problems;
   }
+  if (shape.defines) {
+    problems.push({
+      kind: "define-extra",
+      at,
+      message:
+        "calls defineMessages, which only the main language's file does: it default-exports its words as a plain object",
+    });
+  }
   if (shape.checkedAgainst === undefined) {
     problems.push({
-      at: shape.at,
+      kind: "check-missing",
+      at,
       message: `lacks \`satisfies TranslationOf<typeof ns>\` with \`import type ns from "${role.specifier}"\``,
     });
   } else if (shape.checkedAgainst.specifier !== role.specifier) {
     problems.push({
-      at: shape.at,
+      kind: "check-wrong",
+      at,
       message: `is checked against ${JSON.stringify(shape.checkedAgainst.specifier ?? shape.checkedAgainst.binding)}, not its namespace "${role.specifier}"`,
     });
   }

@@ -6,6 +6,7 @@ import {
   defineMessages,
   type LocaleShape,
   type Namespace,
+  type TranslationOf,
   type WordsOf,
 } from "../../src/core/index.js";
 import {
@@ -79,6 +80,54 @@ describe("namespace handles", () => {
       payment: "Zahlung",
     };
     void [missing, extra, nested];
+  });
+});
+
+describe("TranslationOf: another language's plain words", () => {
+  const shop = defineMessages({
+    title: "Shop",
+    total: "Total: {amount, number}",
+    terms: "Read the <link>terms</link>",
+    cart: { items: "{count, plural, one {# item} other {# items}}" },
+  });
+
+  it("accepts plain words with the same keys, placeholders and tags", () => {
+    const words = {
+      title: "Laden",
+      total: "Summe: {amount, number}",
+      terms: "Lies die <link>Bedingungen</link>",
+      cart: { items: "{count, plural, one {# Artikel} other {# Artikel}}" },
+    } satisfies TranslationOf<typeof shop>;
+    expectTypeOf(words.title).toEqualTypeOf<string>();
+  });
+
+  it("rejects a missing key, a renamed placeholder and a dropped tag", () => {
+    void ({
+      title: "Laden",
+      total: "Summe: {amount, number}",
+      terms: "Lies die <link>Bedingungen</link>",
+      // @ts-expect-error -- `cart.items` is missing
+      cart: {},
+    } satisfies TranslationOf<typeof shop>);
+    void ({
+      title: "Laden",
+      // @ts-expect-error -- `{amount}` renamed to `{sum}`
+      total: "Summe: {sum, number}",
+      terms: "Lies die <link>Bedingungen</link>",
+      cart: { items: "{count, plural, one {# Artikel} other {# Artikel}}" },
+    } satisfies TranslationOf<typeof shop>);
+    void ({
+      title: "Laden",
+      total: "Summe: {amount, number}",
+      // @ts-expect-error -- the `<link>` tag is dropped
+      terms: "Lies die Bedingungen",
+      cart: { items: "{count, plural, one {# Artikel} other {# Artikel}}" },
+    } satisfies TranslationOf<typeof shop>);
+  });
+
+  it("is plain words, not a namespace", () => {
+    // @ts-expect-error -- a handle made by defineMessages is not another language's words
+    void (defineMessages({ title: "Laden" }) satisfies TranslationOf<typeof shop>);
   });
 });
 

@@ -26,9 +26,9 @@ const handle = (words: string): string =>
 /** Another language of the namespace `#locales/<namespace>` names, checked against it. */
 const plain = (namespace: string, words: string): string =>
   [
-    'import { type TranslationOf, defineMessages } from "@typedintl/core";',
+    'import type { TranslationOf } from "@typedintl/core";',
     `import type ns from "#locales/${namespace}";`,
-    `export default defineMessages(${words}) satisfies TranslationOf<typeof ns>;`,
+    `export default ${words} satisfies TranslationOf<typeof ns>;`,
     "",
   ].join("\n");
 

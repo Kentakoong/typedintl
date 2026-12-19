@@ -149,7 +149,7 @@
       "key": "packages/i18n:common.k2",
       "file": "packages/i18n/locales/common/fr.ts",
       "line": 3,
-      "column": 80,
+      "column": 65,
       "message": "Incomplete CLDR cardinal plural categories for \"packages/i18n:common.k2\" (count) in \"fr\": missing 'many'."
     },
     {
@@ -159,7 +159,7 @@
       "key": "packages/i18n:common.k3",
       "file": "packages/i18n/locales/common/fr.ts",
       "line": 3,
-      "column": 135,
+      "column": 120,
       "message": "Invalid ICU syntax in \"packages/i18n:common.k3\" (fr): EXPECT_ARGUMENT_CLOSING_BRACE (at 1:1)"
     },
     {
@@ -169,7 +169,7 @@
       "key": "packages/i18n:common.k6",
       "file": "packages/i18n/locales/common/fr.ts",
       "line": 3,
-      "column": 237,
+      "column": 222,
       "message": "Incomplete CLDR cardinal plural categories for \"packages/i18n:common.k6\" (count) in \"fr\": missing 'many'."
     },
     {
@@ -179,7 +179,7 @@
       "key": "packages/i18n:common.k10",
       "file": "packages/i18n/locales/common/fr.ts",
       "line": 3,
-      "column": 411,
+      "column": 396,
       "message": "Incomplete CLDR cardinal plural categories for \"packages/i18n:common.k10\" (count) in \"fr\": missing 'one', 'many'."
     },
     {
@@ -189,7 +189,7 @@
       "key": "packages/i18n:common.k14",
       "file": "packages/i18n/locales/common/fr.ts",
       "line": 3,
-      "column": 576,
+      "column": 561,
       "message": "Incomplete CLDR cardinal plural categories for \"packages/i18n:common.k14\" (count) in \"fr\": missing 'many'."
     },
     {
@@ -199,7 +199,7 @@
       "key": "packages/i18n:common.k18",
       "file": "packages/i18n/locales/common/fr.ts",
       "line": 3,
-      "column": 757,
+      "column": 742,
       "message": "Incomplete CLDR cardinal plural categories for \"packages/i18n:common.k18\" (count) in \"fr\": missing 'many'."
     },
     {
@@ -209,7 +209,7 @@
       "key": "packages/i18n:common.k22",
       "file": "packages/i18n/locales/common/fr.ts",
       "line": 3,
-      "column": 938,
+      "column": 923,
       "message": "Incomplete CLDR cardinal plural categories for \"packages/i18n:common.k22\" (count) in \"fr\": missing 'many'."
     },
     {
@@ -219,7 +219,7 @@
       "key": "packages/i18n:common.k26",
       "file": "packages/i18n/locales/common/fr.ts",
       "line": 3,
-      "column": 1119,
+      "column": 1104,
       "message": "Incomplete CLDR cardinal plural categories for \"packages/i18n:common.k26\" (count) in \"fr\": missing 'many'."
     },
     {
@@ -229,7 +229,7 @@
       "key": "packages/i18n:common.k30",
       "file": "packages/i18n/locales/common/fr.ts",
       "line": 3,
-      "column": 1300,
+      "column": 1285,
       "message": "Incomplete CLDR cardinal plural categories for \"packages/i18n:common.k30\" (count) in \"fr\": missing 'many'."
     },
     {
@@ -239,7 +239,7 @@
       "key": "packages/i18n:common.k34",
       "file": "packages/i18n/locales/common/fr.ts",
       "line": 3,
-      "column": 1481,
+      "column": 1466,
       "message": "Incomplete CLDR cardinal plural categories for \"packages/i18n:common.k34\" (count) in \"fr\": missing 'many'."
     },
     {
@@ -249,7 +249,7 @@
       "key": "packages/i18n:common.k38",
       "file": "packages/i18n/locales/common/fr.ts",
       "line": 3,
-      "column": 1662,
+      "column": 1647,
       "message": "Incomplete CLDR cardinal plural categories for \"packages/i18n:common.k38\" (count) in \"fr\": missing 'many'."
     },
     {
@@ -259,7 +259,7 @@
       "key": "packages/i18n:common.k1",
       "file": "packages/i18n/locales/common/fr.ts",
       "line": 3,
-      "column": 59,
+      "column": 44,
       "message": "Placeholder/tag mismatch in \"packages/i18n:common.k1\" (fr vs en): placeholder missing 'name', placeholder unexpected 'nom'."
     },
     {

@@ -130,7 +130,7 @@ namespace, to pass as messages. Two inputs that map to the same output file are 
 values (0.4). Each project's package.json gets "imports": {"#locales/*": ...} (the catalogs
 pattern at the default locale), and a package whose namespaces another imports gets
 "exports": {"./locales/*": ...}. The default locale's language files default-export
-defineMessages({ ... }), the others defineMessages({ ... }) satisfies TranslationOf<typeof ns>
+defineMessages({ ... }), the others { ... } satisfies TranslationOf<typeof ns>
 (JSON catalogs become .ts files; the forms swap when the default locale changed).
 useTranslations("a.b") becomes useTranslations(a, "b") with import a from "#locales/a" (t.scope
 of the root translator, loadNamespace, getTranslations, preload lists, the config's

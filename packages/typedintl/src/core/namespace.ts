@@ -87,14 +87,14 @@ function makeHandle(state: HandleState): Namespace<never> {
 }
 
 /**
- * Declare a language file of a namespace: `export default defineMessages({ ... })` in each of its
- * catalog modules. Code imports the namespace by a name with no language (`#locales/checkout`,
+ * Declare a namespace: `export default defineMessages({ ... })` in its main language's file (the
+ * config's default locale). Code imports the namespace by a name with no language (`#locales/checkout`,
  * one `imports` entry in `package.json` pointing at the main language's file), and the import is
  * the namespace, passed by value: `useTranslations(checkout)` types `t` from the main language's
  * words, which cannot be read off it (`checkout.title` is a type error), because under the
  * `typedintl()` plugin the import is a handle that loads the words of the active locale. Without
  * the plugin (a test, a script) the handle carries the main language's words. Every other language
- * file has the same form and checks itself against the main one with
+ * file default-exports its words as a plain object checked against the main one with
  * `satisfies TranslationOf<typeof checkout>`: same keys, same placeholders and tags. No `as const`
  * is needed.
  *
@@ -107,12 +107,12 @@ function makeHandle(state: HandleState): Namespace<never> {
  * export default defineMessages({ title: "Checkout", total: "Total: {amount, number}" });
  *
  * // locales/checkout/de.ts
- * import { type TranslationOf, defineMessages } from "@typedintl/core";
+ * import type { TranslationOf } from "@typedintl/core";
  * import type checkout from "#locales/checkout";
- * export default defineMessages({
+ * export default {
  *   title: "Kasse",
  *   total: "Summe: {amount, number}",
- * }) satisfies TranslationOf<typeof checkout>;
+ * } satisfies TranslationOf<typeof checkout>;
  *
  * // checkout.tsx
  * import checkout from "#locales/checkout";

@@ -11,8 +11,8 @@ const SPECIFIER_RE = /(?:from|import)\s*\(?\s*["']([^"']+)["']/gu;
 
 /**
  * Convert a namespace's language files to the form of their role: the main language's (the
- * config's default locale) `export default defineMessages({ … })`, every other one's
- * `… satisfies TranslationOf<typeof ns>` with `import type ns from "#locales/<namespace>"`. A
+ * config's default locale) `export default defineMessages({ … })`, every other one's plain
+ * `{ … } satisfies TranslationOf<typeof ns>` with `import type ns from "#locales/<namespace>"`. A
  * JSON file becomes a `.ts` module with the same words (the JSON goes once nothing imports it).
  *
  * @param module - The namespace.

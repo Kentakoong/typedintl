@@ -74,7 +74,7 @@ function writeApp(): string {
         `src/locales/${locale}/${nameOf(index)}.ts`,
         locale === "en"
           ? `import { defineMessages } from "@typedintl/core";\n\nexport default defineMessages(${words});\n`
-          : `import { defineMessages, type TranslationOf } from "@typedintl/core";\nimport type source from "#locales/${nameOf(index)}";\n\nexport default defineMessages(${words}) satisfies TranslationOf<typeof source>;\n`,
+          : `import type { TranslationOf } from "@typedintl/core";\nimport type source from "#locales/${nameOf(index)}";\n\nexport default ${words} satisfies TranslationOf<typeof source>;\n`,
       );
     }
   }

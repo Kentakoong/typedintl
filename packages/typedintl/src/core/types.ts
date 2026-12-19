@@ -385,18 +385,18 @@ type TranslationShape<T> = T extends VariableList
         : never;
 
 /**
- * What every language file of a namespace satisfies, the main language's included: the same keys
- * as the main language, each message with the same placeholders and tags.
+ * What every language file of a namespace other than the main language's satisfies: plain words
+ * with the main language's keys, each message with the same placeholders and tags.
  *
  * @example
  * ```ts
+ * import type { TranslationOf } from "@typedintl/core";
  * import type checkout from "#locales/pages/checkout";
- * const words = defineMessages({ title: "Kassa", pay: "Betala {amount}" });
- * words satisfies TranslationOf<typeof checkout>;
- * export default words;
+ *
+ * export default { title: "Kassa", pay: "Betala {amount}" } satisfies TranslationOf<typeof checkout>;
  * ```
  */
-export type TranslationOf<TNamespace> = Namespace<TranslationShape<WordsOf<TNamespace>>>;
+export type TranslationOf<TNamespace> = TranslationShape<WordsOf<TNamespace>>;
 
 /** Selector result pointing at a message (or array); carries its path and value type. */
 export interface SelectorLeaf<TPath extends string = string, TVal = string> {
