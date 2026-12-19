@@ -5,6 +5,7 @@ import {
   localeSpecifier,
 } from "../../project/locale-imports.js";
 import { relativeSpecifier, type ExtensionStyle } from "./names.js";
+import { closesNamespace } from "./open-paths.js";
 import type { NamespaceModule, Project } from "./project.js";
 import type { SpecifierResolver } from "./resolve.js";
 import type { Finding } from "./source-file.js";
@@ -106,13 +107,14 @@ export function createLocator(input: LocatorInput): Locator {
     const name = owner.manifest?.name;
     // The package the importing file is in decides, not the project whose include listed it.
     const depends = dependsOn(input.resolver, fromPackage, name);
-    if (viaImports && depends && name !== undefined) {
+    const closed = closedPath(input, home, module);
+    if (viaImports && depends && name !== undefined && closed === undefined) {
       input.exported.add(owner);
       return exportedLocaleSpecifier(name, module.namespace);
     }
     report(
       fromPackage ?? importer?.root ?? from,
-      `imports namespaces of ${owner.root} by relative path: ${whyRelative(name, depends)}`,
+      `imports namespaces of ${owner.root} by relative path: ${whyRelative(name, depends, closed)}`,
     );
     return relative();
   };
@@ -128,6 +130,22 @@ function dependsOn(
   return resolver.packageAt(dir)?.dependencies.has(name) === true;
 }
 
+/** The subpath of a namespace its package closes to others (`"./locales/secret": null`). */
+function closedPath(
+  { resolver }: LocatorInput,
+  home: LocaleHome | undefined,
+  { namespace, target }: NamespaceModule,
+): string | undefined {
+  const dir = home?.packageDir;
+  const info = dir === undefined ? undefined : resolver.packageAt(dir);
+  if (dir === undefined || info?.name === undefined) return undefined;
+  const subpath = exportedLocaleSpecifier(".", namespace);
+  const file = `./${path.relative(dir, target).replaceAll("\\", "/")}`;
+  const named = resolver.resolve(target, exportedLocaleSpecifier(info.name, namespace));
+  const isOpen = named.kind === "file";
+  return closesNamespace(info.exports, subpath, file, isOpen) ? subpath : undefined;
+}
+
 /** Why a package imports its own namespace by relative path. */
 function whyNotImports(home: LocaleHome, namespace: string): string {
   if (home.problem !== undefined)
@@ -136,8 +154,13 @@ function whyNotImports(home: LocaleHome, namespace: string): string {
 }
 
 /** Why a package imports another's namespaces by relative path. */
-function whyRelative(name: string | undefined, depends: boolean): string {
+function whyRelative(
+  name: string | undefined,
+  depends: boolean,
+  closed: string | undefined,
+): string {
   if (name === undefined) return "that package has no name";
+  if (depends && closed !== undefined) return `its "exports" closes "${closed}" with null`;
   return depends
     ? "its namespaces have no package imports entry"
     : `the project does not depend on ${name}`;

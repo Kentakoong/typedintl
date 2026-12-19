@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { readdirSync } from "node:fs";
-import { rm, writeFile } from "node:fs/promises";
+import { mkdir, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { isObj } from "@typedintl/shared";
 import { build as esbuild } from "esbuild";
@@ -140,6 +140,112 @@ describe("migrate --to namespaces and the paths into a shared package", () => {
     });
     const second = await migrate(root, "--workspace");
     expect(second.stdout).toMatch(/^0 files changed/u);
+  }, 120_000);
+});
+
+const inFolder = (file: string, code: string) => ({ [`packages/kit/src/locales/${file}`]: code });
+const kitLines = (output: Parameters<typeof findingLines>[0]): string[] =>
+  findingLines(output).filter((line) => line.startsWith("packages/kit/package.json"));
+
+/** The fixture with a second namespace in the kit, `secret`, and the kit's `exports`. */
+async function kitWith(
+  exports: Readonly<Record<string, unknown>>,
+  files: Readonly<Record<string, string>> = {},
+): Promise<string> {
+  const root = await copyFixture("convert-shared-exports", LINKS);
+  const manifest: unknown = JSON.parse(await read(root, "packages/kit/package.json"));
+  await mkdir(path.join(root, "packages/kit/src/locales/secret"));
+  const written = {
+    "packages/kit/package.json": JSON.stringify({
+      ...(isObj(manifest) ? manifest : {}),
+      exports,
+    }),
+    ...inFolder("secret/en.ts", 'export default { key: "Key" } as const;\n'),
+    ...inFolder("secret/th.ts", 'export default { key: "กุญแจ" } as const;\n'),
+    ...files,
+  };
+  await Promise.all(
+    Object.entries(written).map(([file, code]) => writeFile(path.join(root, file), code)),
+  );
+  return root;
+}
+
+describe("migrate --to namespaces and a package that closes paths with null", () => {
+  const NAME = "@acme/kit";
+  const OPEN = { ".": "./src/index.ts", "./*.ts": "./src/*.ts", "./*": "./src/*.ts" };
+  const UNLISTED = { ".": "./src/index.ts", "./locales/*/en": "./src/locales/*/en.ts" };
+
+  const SECRET = ["", "/en", "/th", "/en.ts", "/th.ts"].map(
+    (end) => `${NAME}/locales/secret${end}`,
+  );
+  const STAYS =
+    'packages/kit/package.json: its "exports" closes "./locales/secret" with null, and it stays closed: no other package can import that namespace until the entry goes';
+
+  it.each([
+    ["the namespace", { ...OPEN, "./locales/secret": null }],
+    ["its folder", { ...OPEN, "./locales/secret/*": null }],
+    ["both", { ...OPEN, "./locales/secret": null, "./locales/secret/*": null }],
+    ["its folder, nothing else opening it", { ...UNLISTED, "./locales/secret/*": null }],
+    ["a pattern shorter than ./locales/*", { ...OPEN, "./*/secret": null, "./*/secret/en": null }],
+    ["every condition", { ...OPEN, "./locales/secret": { types: null, default: null } }],
+  ])(
+    "%s: it stays closed, and is listed",
+    async (_name, exports) => {
+      const root = await kitWith(exports);
+      const before = await nodeResolves(root, SECRET);
+      expect(before).not.toContain(`${NAME}/locales/secret`);
+
+      expect(kitLines(await migrate(root, "--workspace"))).toEqual([STAYS]);
+      expect(await nodeResolves(root, SECRET)).toEqual(before);
+      expect(await exportsOf(root, "packages/kit")).toMatchObject(exports);
+      expect(await nodeResolves(root, [`${NAME}/locales/labels`])).toHaveLength(1);
+      expect((await migrate(root, "--workspace")).stdout).toMatch(/^0 files changed/u);
+    },
+    120_000,
+  );
+
+  it("every namespace but one: only that one is imported by name", async () => {
+    const exports = {
+      ...OPEN,
+      "./locales/*": null,
+      "./locales/labels": "./src/locales/labels/en.ts",
+    };
+    const root = await kitWith(exports);
+    expect(kitLines(await migrate(root, "--workspace"))).toEqual([STAYS]);
+    expect(await exportsOf(root, "packages/kit")).toEqual(exports);
+    expect(await read(root, "apps/web/src/home.ts")).toContain(`from "${NAME}/locales/labels"`);
+    expect(await nodeResolves(root, SECRET)).toEqual([]);
+  }, 120_000);
+
+  it.each([
+    ["itself", { ...OPEN, "./locales/*": null }],
+    ["with its folder", { ...UNLISTED, "./locales/labels/*": null }],
+  ])(
+    "a closed namespace another package imports keeps a path that resolves: %s",
+    async (_name, exports) => {
+      const root = await kitWith(exports);
+      const lines = findingLines(await migrate(root, "--workspace"));
+      expect(lines.filter((line) => line.includes("closes"))).toEqual([
+        expect.stringMatching(
+          /^apps\/web: .* by relative path: its "exports" closes "\.\/locales\/labels" with null$/u,
+        ),
+      ]);
+      expect(await exportsOf(root, "packages/kit")).toEqual(exports);
+      expect(await read(root, "apps/web/src/home.ts")).toContain(
+        'from "../../../packages/kit/src/locales/labels/en"',
+      );
+    },
+    120_000,
+  );
+
+  it("a path that named a file beside a closed folder still names one", async () => {
+    const root = await kitWith(
+      { ...OPEN, "./locales/secret/*": null },
+      inFolder("secret.ts", "export const open = 1;\n"),
+    );
+    expect(await nodeResolves(root, SECRET)).toEqual([`${NAME}/locales/secret`]);
+    expect(kitLines(await migrate(root, "--workspace"))).toEqual([]);
+    expect(await nodeResolves(root, SECRET)).toEqual([`${NAME}/locales/secret`]);
   }, 120_000);
 });
 

@@ -39,11 +39,43 @@ function fileOf(map: ExportsMap, subpath: string, files: ReadonlySet<string>): s
   return undefined;
 }
 
+/**
+ * Whether `map` closes `subpath` on purpose: its entry is `null` under every condition. `"./*": null`
+ * closes nothing by name: it is what a package without the entry has.
+ */
+function isClosed(map: unknown, subpath: string): boolean {
+  if (!isSubpathMap(map)) return false;
+  const found = bestKey(Object.keys(map), subpath);
+  return found !== undefined && found.key !== "./*" && leaves(map[found.key], "").length === 0;
+}
+
 /** The ways to write a file's path: whole, without its extension, as its folder's index. */
 function written(file: string): string[] {
   const bare = file.replace(EXTENSION_RE, "");
   return [file, bare, bare.replace(INDEX_RE, "")];
 }
+
+/** The subpaths under `./locales/` a file in a `locales` folder has by its place. */
+function placesOf(file: string): string[] {
+  const at = file.indexOf(LOCALES.slice(1));
+  return at === -1 ? [] : written(`.${file.slice(at)}`);
+}
+
+/**
+ * Whether a package keeps a namespace to itself: it closes its subpath, or the folder its file is in
+ * while nothing else opens the subpath.
+ *
+ * @param map - The package's `exports`.
+ * @param subpath - The namespace's (`./locales/secret`).
+ * @param file - Its file, as a target (`./src/locales/secret/en.ts`).
+ * @param isOpen - Whether the subpath names a file through `map`.
+ */
+export const closesNamespace = (
+  map: unknown,
+  subpath: string,
+  file: string,
+  isOpen: boolean,
+): boolean => !isOpen && [subpath, ...placesOf(file)].some((name) => isClosed(map, name));
 
 /** The subpaths under `./locales/` that `map` opens, with the file each names. */
 function openLocales(map: ExportsMap, files: ReadonlySet<string>): Map<string, string> {
@@ -117,26 +149,35 @@ function familyOf(
   return undefined;
 }
 
+/** What joins a package's `exports`, and the subpaths of the namespaces that stay closed. */
+interface LocaleExports {
+  readonly entries: Readonly<Record<string, unknown>>;
+  readonly closed: readonly string[];
+}
+
 /**
- * The entries that keep open what `"./locales/*"` would close when it joins a package's `exports`:
- * the paths under `locales/` that named a file through another entry (or, without `exports`, as
- * they are), and no longer would. A few patterns where they do, else one entry per path.
+ * `"./locales/*"` for a package's `exports`, with the entries that keep open what it would close: the
+ * paths under `locales/` that named a file through another entry (or, without `exports`, as they
+ * are), and no longer would. A few patterns where they do, else one entry per path. What the package
+ * closes with `null` stays closed, a namespace of a closed folder too.
  *
  * @param before - The map as it was ({@link EVERY_PATH} for a package without `exports`).
  * @param target - What `"./locales/*"` maps to now.
  * @param files - The package's files, as targets (`./src/field.ts`).
  * @param locales - The package's languages.
- * @returns The entries to add.
+ * @returns The entries to add, and the namespaces' subpaths that stay closed.
  */
-export function keptOpen(
+export function localeExports(
   before: ExportsMap,
   target: string,
   files: ReadonlySet<string>,
   locales: readonly string[],
-): Record<string, unknown> {
+): LocaleExports {
   const open = openLocales(before, files);
-  const added: Record<string, unknown> = {};
-  const now = (): ExportsMap => ({ ...before, [LOCALE_EXPORTS_KEY]: target, ...added });
+  const added: Record<string, unknown> = isClosed(before, LOCALE_EXPORTS_KEY)
+    ? {}
+    : { [LOCALE_EXPORTS_KEY]: target };
+  const now = (): ExportsMap => ({ ...before, ...added });
   // A path that names a file either way is a namespace's name now.
   const lost = [...open].filter(([subpath]) => fileOf(now(), subpath, files) === undefined);
   for (const [subpath, file] of lost) {
@@ -150,13 +191,23 @@ export function keptOpen(
     const star = matchPattern(target, file);
     return star === undefined ? [] : [[`${LOCALES}${star}`, file] as const];
   });
+  const closed = named.flatMap(([subpath, file]) =>
+    closesNamespace(before, subpath, file, open.has(subpath)) ? [subpath] : [],
+  );
   for (const [subpath, file] of named) {
-    if (fileOf(now(), subpath, files) !== file) added[subpath] = file;
+    if (closed.includes(subpath) || fileOf(now(), subpath, files) === file) continue;
+    added[subpath] = file;
   }
   for (const [subpath, file] of lost) {
     if (fileOf(now(), subpath, files) !== file) added[subpath] = valueOf(before, subpath, file);
   }
-  return added;
+  const shut = [...files]
+    .flatMap((file) => placesOf(file))
+    .filter((name) => isClosed(before, name));
+  for (const subpath of new Set([...closed, ...shut])) {
+    if (fileOf(now(), subpath, files) !== undefined) added[subpath] = null;
+  }
+  return { entries: added, closed };
 }
 
 /**

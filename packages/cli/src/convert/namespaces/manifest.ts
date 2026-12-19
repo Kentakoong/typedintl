@@ -9,7 +9,7 @@ import {
 import { createDiskSourceProvider } from "../../project/source-provider.js";
 import { importedSpecifiers } from "./imports.js";
 import { JsonEdit } from "./json-edit.js";
-import { EVERY_PATH, isSubpathMap, keptOpen, rootEntry } from "./open-paths.js";
+import { EVERY_PATH, isSubpathMap, localeExports, rootEntry } from "./open-paths.js";
 import type { RunState } from "./plan.js";
 import type { Project } from "./project.js";
 import type { LocaleHome } from "./specifiers.js";
@@ -73,7 +73,8 @@ function writeImports(
 /**
  * Set `"./locales/*"` in `exports`, for a package whose namespaces another package imports. Every
  * path that resolved still does: a package that had `exports` is only added to, with an entry for
- * what `"./locales/*"` would hide, and one without stays open (`"./*"`), which is reported.
+ * what `"./locales/*"` would hide, and one without stays open (`"./*"`), which is reported. So is a
+ * namespace whose path it closes with `null`, which stays closed.
  */
 function writeExports(
   { json, root, file, state }: Manifest,
@@ -92,8 +93,7 @@ function writeExports(
     }, files);
     json.set(root, "exports", {
       ...(entry === undefined ? {} : { ".": entry }),
-      [LOCALE_EXPORTS_KEY]: target,
-      ...keptOpen(EVERY_PATH, target, files, languages),
+      ...localeExports(EVERY_PATH, target, files, languages).entries,
       ...Object.fromEntries(imported()),
       ...EVERY_PATH,
     });
@@ -111,11 +111,15 @@ function writeExports(
   }
   const current = value[LOCALE_EXPORTS_KEY];
   if (entryTarget(current) === target) return;
-  json.set(exports.value, LOCALE_EXPORTS_KEY, target);
-  for (const [key, kept] of Object.entries(keptOpen(value, target, files, languages))) {
-    json.set(exports.value, key, kept);
+  const { entries, closed } = localeExports(value, target, files, languages);
+  for (const [key, entry] of Object.entries(entries)) json.set(exports.value, key, entry);
+  for (const subpath of closed) {
+    state.findings.push({
+      file,
+      message: `its "exports" closes "${subpath}" with null, and it stays closed: no other package can import that namespace until the entry goes`,
+    });
   }
-  if (current !== undefined) {
+  if (current !== undefined && LOCALE_EXPORTS_KEY in entries) {
     state.findings.push({
       file,
       message: `"exports" "${LOCALE_EXPORTS_KEY}" mapped to ${JSON.stringify(current)}: it maps to "${target}" now, so other packages import its namespaces by name (<package>/locales/<namespace>)`,
