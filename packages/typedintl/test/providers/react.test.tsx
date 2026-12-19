@@ -962,6 +962,38 @@ describe("namespaces in React", () => {
     });
   });
 
+  it("a loaded namespace under a deferred value keeps rendering in act with fake timers", async () => {
+    const { createRoot } = await import("react-dom/client");
+    const { home, i18n } = namespaceApp();
+    await i18n.preload("en", { namespaces: [home] });
+    vi.useFakeTimers();
+    function Count({ n }: { readonly n: number }): React.ReactNode {
+      const t = i18n.useTranslations(home);
+      const deferred = React.useDeferredValue(n);
+      return createElement("p", null, `${t("title")} ${n}:${deferred}`);
+    }
+    const page = (n: number) => createElement(i18n.IntlProvider, null, createElement(Count, { n }));
+    const root = createRoot(asRootContainer(dom.container));
+    try {
+      React.act(() => {
+        root.render(page(0));
+      });
+      // The clock moves between steps, as a test's does: React's next render yields at once.
+      for (let n = 1; n <= 5; n += 1) {
+        vi.advanceTimersByTime(50);
+        React.act(() => {
+          root.render(page(n));
+        });
+      }
+      expect(dom.container.textContent).toBe("Home 5:5");
+    } finally {
+      React.act(() => {
+        root.unmount();
+      });
+      vi.useRealTimers();
+    }
+  });
+
   it("onRenderLoad can fail a render that loads a namespace nothing preloaded", async () => {
     const { createRoot } = await import("react-dom/client");
     const seen: string[] = [];

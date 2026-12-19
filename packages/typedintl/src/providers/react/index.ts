@@ -199,20 +199,15 @@ function use(promise: object): unknown {
 }
 
 /**
- * A thenable React reads as settled by its `status`: `use()` returns at once (never calling
- * `then`). Not awaited anywhere.
- */
-// oxlint-disable-next-line unicorn/no-thenable -- React's `use()` takes a thenable
-const SETTLED = { status: "fulfilled", value: undefined, then: (): void => undefined };
-
-/**
- * Wait for `loading` (a promise while the namespace loads), calling `use()` on every render of
- * React 19 whether it waits or not: React's development build reports a render that suspended
- * with `use()` and then finished without calling it ("conditional use of use()").
+ * Wait for `loading` (a promise while the namespace loads). A loaded namespace passes nothing to
+ * `use()`: under `act`, React treats a render that passes any thenable to `use()` as one that
+ * waits, even a settled one, and a render that time slicing cut short (a transition or a deferred
+ * value, with a test's fake clock moved on) then never finishes. React's development check for a
+ * component that suspended with `use()` and finished without it does not fire here: the tests in
+ * `react-use.test.tsx` render each way a namespace loads and fail on any React warning.
  */
 function useNamespaceWait(loading: unknown): void {
   if (isThenable(loading)) use(loading);
-  else if ("use" in React) use(SETTLED);
 }
 
 /**
