@@ -73,6 +73,28 @@ describe("createUseLocaleMock", () => {
     expectTypeOf(other).toBeFunction();
   });
 
+  it("is assignable from a getter, and is refused there with locales the bound hook lacks", () => {
+    const state: { locale: "en" | "th" } = { locale: "en" };
+    const free: { readonly useLocale: typeof useLocale } = {
+      get useLocale() {
+        return createUseLocaleMock<"en" | "th">(state.locale);
+      },
+    };
+    const bound: Pick<App, "useLocale"> = {
+      get useLocale() {
+        return createUseLocaleMock<"en" | "th">(state.locale);
+      },
+    };
+    const french = {
+      get useLocale() {
+        return createUseLocaleMock<"fr">("fr");
+      },
+    };
+    expectTypeOf(free.useLocale).toBeFunction();
+    expectTypeOf(bound.useLocale).toBeFunction();
+    expectTypeOf(french).not.toExtend<Pick<App, "useLocale">>();
+  });
+
   it("keeps its locales typed when called directly", () => {
     const mock = createUseLocaleMock<"en" | "th">("en", (locale) => {
       expectTypeOf(locale).toEqualTypeOf<"en" | "th">();

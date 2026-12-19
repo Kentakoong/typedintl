@@ -526,6 +526,18 @@ type MockedLocale<TLocale extends string> = string extends TLocale ? RegisteredL
  *   useLocale: createUseLocaleMock("en"),
  * }));
  * ```
+ * @example A locale the test changes while it runs: a getter, as a wrapper function does not fit the
+ * unbound hook's type parameter. Each read is a new mock.
+ * ```ts
+ * const state = vi.hoisted((): { locale: Locale } => ({ locale: "en" }));
+ * vi.mock(import("@typedintl/core/providers/react"), async (importOriginal) => ({
+ *   ...(await importOriginal()),
+ *   get useLocale() {
+ *     return createUseLocaleMock<Locale>(state.locale);
+ *   },
+ * }));
+ * // In a test: state.locale = "th", then render again.
+ * ```
  */
 export function createUseLocaleMock<TLocale extends string = RegisteredLocale>(
   locale: NoInfer<MockedLocale<TLocale>>,

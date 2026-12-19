@@ -36,6 +36,26 @@ vi.mock(import("@typedintl/core/providers/next"), async (orig) => ({
   useTranslations: createUseTranslationsMock({ values: "echo" }),
 }));
 
+// A locale a test changes while it runs: a getter, which answers a mock of the current one.
+const state: { locale: "en" | "th" } = { locale: "en" };
+vi.mock(import("@typedintl/core/providers/react"), async (orig) => ({
+  ...(await orig()),
+  get useLocale() {
+    return createUseLocaleMock<"en" | "th">(state.locale);
+  },
+}));
+vi.mock(import("./app-i18n.js"), async (orig) => ({
+  ...(await orig()),
+  get useLocale() {
+    return createUseLocaleMock<"en" | "th">(state.locale);
+  },
+}));
+// A bound hook has no type parameter: a function that calls the mock fits it too.
+vi.mock(import("./app-i18n.js"), async (orig) => ({
+  ...(await orig()),
+  useLocale: () => createUseLocaleMock<"en" | "th">(state.locale)(),
+}));
+
 // An app module's hooks bound by createReactIntl, React's defineI18n and createNextIntl.
 vi.mock(import("./app-i18n.js"), async (orig) => ({
   ...(await orig()),

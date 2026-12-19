@@ -156,6 +156,23 @@ In development, typedintl also warns once per message about:
 
 In tests, `createTranslationMock({ namespace: checkout })`, `t.scope(checkout, "payment.card")` on a mock, and `createUseTranslationsMock()` with `useTranslations(checkout)` or `useTranslations(checkout, "payment.card")` accept namespace imports. The mock echoes keys relative to the namespace, or relative to the subtree when one is given (`useTranslations(checkout, "payment.card")("expired")` reads `expired`), and looks fixture `messages` up by that same path; a string scope, `t.scope("payment")`, keeps its prefix. With `{ intl }` it answers with the real messages. `createUseLocaleMock("en")` stands in for `useLocale`. Two limits of the types: where nothing names the locales (the unbound hook, or a mock stored first), an app that does not augment `Register` writes `createUseLocaleMock<Locale>("en")` to have the locale checked, and on TypeScript 5.9 and earlier `createUseTranslationsMock` in a `vi.mock` factory needs its type argument (`createUseTranslationsMock<typeof useTranslations>()`) or `{ intl }`. `createTypedTranslationMock<typeof checkout>()` is typed by the namespace's words. `echoNamespaces()` from `@typedintl/core/testing` is a `namespaces()` source whose messages are their own dotted paths, for a real `defineI18n` instance that renders keys. `formErrors(checkout, "payment.errors")` from `@typedintl/core/forms` encodes error codes relative to that subtree, for the translator `useTranslations(checkout, "payment.errors")` returns.
 
+A test that changes the mocked locale while it runs reads it in a getter:
+
+```ts
+const state = vi.hoisted((): { locale: Locale } => ({ locale: "en" }));
+
+vi.mock(import("@typedintl/core/providers/react"), async (importOriginal) => ({
+  ...(await importOriginal()),
+  get useLocale() {
+    return createUseLocaleMock<Locale>(state.locale);
+  },
+}));
+
+// In a test: state.locale = "th", then render again.
+```
+
+A wrapper function (`useLocale: () => createUseLocaleMock<Locale>(state.locale)()`) fits a bound hook (`createReactIntl`, `defineI18n`) only: the unbound `useLocale<TLocale>()` has a type parameter, and a function with one signature does not fit it.
+
 ## Subpath exports
 
 Sizes are minified plus gzip, measured by `pnpm check:sizes` on the built output and enforced as budgets in CI; the table is generated from those measurements. A dash means the entry adds no runtime code to an app bundle (a build-time helper or a JSON Schema).
