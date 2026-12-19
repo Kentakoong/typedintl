@@ -334,9 +334,10 @@ export async function watchApp(
     if (failed !== undefined) throw failed;
   };
   let builds = 0;
-  let last = "";
+  let last: string | undefined;
   return async (edit) => {
-    if (edit !== undefined) ended.length = 0;
+    if (edit === undefined) last = undefined;
+    else ended.length = 0;
     edit?.();
     let now: string;
     do {
@@ -344,7 +345,7 @@ export async function watchApp(
       await end();
       now = JSON.stringify([...filesOf(outDir)]);
       // The same output: not the edit's build, but one a late file event of an earlier write started.
-    } while (edit !== undefined && now === last);
+    } while (now === last);
     last = now;
     // A folder of its own: Node.js runs a module of one path once.
     builds += 1;
