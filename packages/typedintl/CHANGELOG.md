@@ -1,5 +1,20 @@
 # @typedintl/core
 
+## 0.4.1
+
+### Patch Changes
+
+- d10b322: `bundledWords(ns)` from `@typedintl/core/namespace` reads a namespace's words in every language, synchronously and with no i18n instance: for an error page outside the provider, a chunk that failed to load, or a `missing` callback. The namespace's main-language file opts in with `defineMessages({ ... }, { bundled: true })`; the Vite plugin, `withTypedintl` and the Node register hook then build every language's words into the code that imports it, in one copy, with no words chunk, preload or payload of its own, and it counts as loaded in every locale. Every importer ships every language, so keep such namespaces small. The words are frozen, and a language file with no words in its default export throws, naming the namespace and the language, rather than show the main language. In an import cycle (a language file that imports a module that reads the namespace) the error says so.
+
+  `typedintl check` counts `bundledWords(ns)` as a use of the whole namespace, and reports `defineMessages` options that are not a literal `{ bundled: true }`. `typedintl migrate --to namespaces` turns a record of language files imported by path (`{ en, th }`) into it, without the type written on the record, and lists a file that reads them another way, left as it was.
+
+- d10b322: The "started loading during render" warning is for the browser only. A server render has nothing to start a namespace ahead, so waiting for its words there is the normal way, and the warning fired for correct code. A custom `onRenderLoad` still hears both.
+- d10b322: `createUseLocaleMock` fits the hook it stands in for, `useLocale<TLocale>()` of `@typedintl/core/providers/react` and `/next` included, so it goes into a typed `vi.mock(import("@typedintl/core/providers/react"), …)` factory with no cast. Before, only a bound hook took it. A bound hook's locales are still read from the place the mock goes, `onChange` included, and a mock of other locales is refused there. Elsewhere its locale is checked against the registered locales; an app that augments no `Register` names its own, `createUseLocaleMock<Locale>("en")`.
+
+  A test that changes the mocked locale while it runs reads it in a getter, `get useLocale() { return createUseLocaleMock<Locale>(state.locale); }`, which the README now shows. A wrapper function, `useLocale: () => createUseLocaleMock<Locale>(state.locale)()`, fits a bound hook, as in 0.4.0; it does not fit the unbound one, as it did not in 0.4.0 either.
+
+- d10b322: The translation mocks read keys relative to what a call names, as the README says: `useTranslations(checkout, "payment.card")("expired")` and `t.scope(checkout, "payment.card")("expired")` echo `expired`, where they echoed `payment.card.expired`. Fixture `messages` and `has` follow the same path, so a fixture for that call is keyed `expired`. A test that mocked `useTranslations("pages.checkout.payment")` passes unedited once `typedintl migrate --to namespaces` has turned it into `useTranslations(checkout, "payment")`. String scopes (`t.scope("form")`) keep their prefix.
+
 ## 0.4.0
 
 ### Minor Changes
