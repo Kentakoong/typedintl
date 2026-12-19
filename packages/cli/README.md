@@ -70,7 +70,7 @@ typedintl contract diff base/errors.registry.json errors.registry.json --require
 `typedintl check --workspace` reads the packages from `pnpm-workspace.yaml` (or the root `package.json` `workspaces`) and checks each package that has a typedintl config, using that package's own config. The result is the same as running `typedintl check --cwd <package>` in every package, combined into one report:
 
 - file paths are relative to the workspace root, so `github` and `sarif` annotations land on the right files;
-- `--format json` adds a `packages` list with each package's counts, which add up to the total: a finding counts once, for the package whose file it is in, at that package's severity (for the first package that reports it, when that one has the rule off);
+- `--format json` adds a `packages` list with each package's counts, which add up to the total: a finding counts once, for the package whose file it is in, at that package's severity (when that one has no config or has the rule off, for the strictest package that reports it: the highest severity, then `failOnWarnings`);
 - the run fails when a finding in the report is an error, or a warning of a package with `failOnWarnings`, or when a package matches no source files (unless `--allow-empty`);
 - flags such as `--fail-on-warnings` and `--default-locale` apply to every package; `--config` is refused;
 - the workspace root is not a package: a config there is not checked by `--workspace` (run `typedintl check` at the root for it);

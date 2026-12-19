@@ -335,6 +335,17 @@ const sharingConfig = (extra: Readonly<Record<string, unknown>> | undefined): st
 const wordsModule = (messages: Readonly<Record<string, string>>): string =>
   `import { defineMessages } from "@typedintl/core";\nexport default defineMessages(${JSON.stringify(messages, null, 2)});\n`;
 
+/** `files` in a directory of their own. */
+function onDisk(files: Readonly<Record<string, string>>): string {
+  const root = mkdtempSync(path.join(tmpdir(), "typedintl-merge-"));
+  for (const [file, content] of Object.entries(files)) {
+    const target = path.join(root, file);
+    mkdirSync(path.dirname(target), { recursive: true });
+    writeFileSync(target, content);
+  }
+  return root;
+}
+
 /** A workspace on disk: `shared` owns the `card` namespace, and `app` imports it. */
 function sharingWorkspace(options: {
   readonly card: Readonly<Record<string, string>>;
@@ -342,7 +353,6 @@ function sharingWorkspace(options: {
   readonly shared: Readonly<Record<string, unknown>>;
   readonly app?: Readonly<Record<string, unknown>>;
 }): string {
-  const root = mkdtempSync(path.join(tmpdir(), "typedintl-merge-"));
   const files: Record<string, string> = {
     "package.json": "{}",
     "pnpm-workspace.yaml": "packages: [app, shared]\n",
@@ -372,12 +382,7 @@ function sharingWorkspace(options: {
       "",
     ].join("\n"),
   };
-  for (const [file, content] of Object.entries(files)) {
-    const target = path.join(root, file);
-    mkdirSync(path.dirname(target), { recursive: true });
-    writeFileSync(target, content);
-  }
-  return root;
+  return onDisk(files);
 }
 
 /** What `typedintl check --workspace` exits with, and the errors and warnings it printed. */
@@ -471,6 +476,100 @@ describe("typedintl check --workspace counts the findings it reports", () => {
       }
     } finally {
       rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
+
+const inTwoLocales = (catalogs: string, extra: Readonly<Record<string, unknown>>): string =>
+  JSON.stringify({
+    locales: ["en", "th"],
+    defaultLocale: "en",
+    include: ["src/**/*.ts"],
+    catalogs,
+    ...extra,
+  });
+
+const missing = (severity: string, failOnWarnings = false) => ({
+  rules: { "missing-key": severity },
+  failOnWarnings,
+});
+
+/** Two apps that load `shared`'s catalog, whose `card.title` has no Thai; `shared` has `owner`. */
+function sharedCatalogApps(
+  apps: Readonly<Record<"a" | "b", Readonly<Record<string, unknown>>>>,
+  owner: Readonly<Record<string, unknown>> | undefined,
+): Record<string, string> {
+  const files: Record<string, string> = {
+    "package.json": "{}",
+    "pnpm-workspace.yaml": "packages: [a, b, shared]\n",
+    "shared/package.json": "{}",
+    "shared/src/index.ts": "export {};\n",
+    "shared/locales/en/card.json": '{ "title": "Title" }',
+    "shared/locales/th/card.json": "{}",
+  };
+  if (owner !== undefined) {
+    files["shared/.typedintlrc.json"] = inTwoLocales("locales/{locale}/{namespace}.json", owner);
+  }
+  for (const [name, extra] of Object.entries(apps)) {
+    files[`${name}/package.json`] = "{}";
+    files[`${name}/.typedintlrc.json`] = inTwoLocales(
+      "../shared/locales/{locale}/{namespace}.json",
+      extra,
+    );
+    files[`${name}/src/a.ts`] =
+      'import { t } from "@typedintl/core";\nexport const a = t("card.title");\n';
+  }
+  return files;
+}
+
+describe("typedintl check --workspace on a finding its file's own package does not report", () => {
+  const OFF = { rules: { "missing-key": "off", "unused-key": "off" } };
+
+  describe.each([
+    ["has no config", undefined],
+    ["has the rule off", OFF],
+  ] as const)("the owner %s", (_name, owner) => {
+    it.each([
+      ["an error beats a warning", missing("warning"), missing("error"), 1],
+      ["failOnWarnings beats none", missing("warning"), missing("warning", true), 1],
+      ["an error beats failOnWarnings", missing("warning", true), missing("error"), 1],
+      ["warnings alone pass", missing("warning"), missing("warning"), 0],
+    ] as const)("%s, whichever package is first", async (_rule, weak, strict, code) => {
+      for (const apps of [
+        { a: weak, b: strict },
+        { a: strict, b: weak },
+      ]) {
+        const root = onDisk(sharedCatalogApps(apps, owner));
+        try {
+          // oxlint-disable-next-line no-await-in-loop -- One check at a time.
+          const printed = await checkIn(root, "json");
+          const isError = strict.rules["missing-key"] === "error";
+          expect(printed).toEqual({ code, errors: Number(isError), warnings: Number(!isError) });
+          // oxlint-disable-next-line no-await-in-loop -- As above.
+          const result = await checkWorkspace(createDiskSourceProvider(root));
+          const failed = result.packages.filter(({ passed }) => !passed).map(({ dir }) => dir);
+          expect(failed).toEqual(code === 0 ? [] : [apps.a === strict ? "a" : "b"]);
+        } finally {
+          rmSync(root, { recursive: true, force: true });
+        }
+      }
+    });
+  });
+
+  it("the owner's severity wins when it reports the finding, above or below the others'", async () => {
+    for (const [own, other, code] of [
+      ["warning", "error", 0],
+      ["error", "warning", 1],
+    ] as const) {
+      const root = onDisk(
+        sharedCatalogApps({ a: missing(other), b: missing(other) }, missing(own)),
+      );
+      try {
+        // oxlint-disable-next-line no-await-in-loop -- One check at a time.
+        expect((await checkIn(root, "json")).code).toBe(code);
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
     }
   });
 });

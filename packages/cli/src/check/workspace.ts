@@ -107,6 +107,7 @@ interface PackageFindings {
   readonly dir: string;
   readonly diagnostics: readonly Diagnostic[];
   readonly catalogFiles: ReadonlySet<string>;
+  readonly failOnWarnings: boolean;
 }
 
 const positionKey = (diagnostic: Diagnostic): string =>
@@ -137,6 +138,19 @@ interface MergedFinding {
   readonly dir: string;
 }
 
+/** A {@link MergedFinding} among the packages that report it: the one with the highest rank. */
+interface RankedFinding extends MergedFinding {
+  readonly rank: number;
+}
+
+const SEVERITY_RANK: Readonly<Record<Diagnostic["severity"], number>> = {
+  info: 0,
+  warning: 2,
+  error: 4,
+};
+/** Above every severity: what a file's own package reports. */
+const OWNER_RANK = 8;
+
 /** The package a file is in: the deepest of `dirs` that holds it. */
 const packageOf = (dirs: readonly string[], file: string | undefined): string | undefined =>
   dirs
@@ -147,7 +161,9 @@ const packageOf = (dirs: readonly string[], file: string | undefined): string | 
  * The packages' findings as one list: a shared catalog's findings once, and its keys (and
  * namespace modules) unused only when no other package that loads the catalog uses them. A finding
  * several packages report is written as the first one does, and counts for the package its file is in,
- * at that package's severity; where that package does not report it (its rule is off), for the first.
+ * at that package's severity. Where that package does not report it (no config, or its rule is off),
+ * it counts for the strictest that does: the highest severity, then `failOnWarnings`. So the order of
+ * the packages never decides whether the run passes.
  */
 function mergeFindings(findings: readonly PackageFindings[]): MergedFinding[] {
   const dirs = findings.map(({ dir }) => dir);
@@ -168,17 +184,21 @@ function mergeFindings(findings: readonly PackageFindings[]): MergedFinding[] {
         unusedAt[otherIndex]?.has(`${diagnostic.rule}\0${positionKey(diagnostic)}`) !== true,
     );
   // In the order first reported.
-  const merged = new Map<string, MergedFinding>();
-  for (const [index, { dir, diagnostics }] of findings.entries()) {
+  const merged = new Map<string, RankedFinding>();
+  for (const [index, { dir, diagnostics, failOnWarnings }] of findings.entries()) {
     for (const diagnostic of diagnostics) {
       if (UNUSED_RULES.has(diagnostic.rule) && usedElsewhere(index, diagnostic)) continue;
       const key = findingKey(diagnostic);
       const known = merged.get(key);
-      if (known === undefined) merged.set(key, { diagnostic, dir });
-      // As first written (a key under its package's name), with the owner's severity.
-      else if (known.dir !== dir && packageOf(dirs, diagnostic.file) === dir) {
-        const { severity } = diagnostic;
-        merged.set(key, { diagnostic: { ...known.diagnostic, severity }, dir });
+      const { severity } = diagnostic;
+      const rank =
+        SEVERITY_RANK[severity] +
+        Number(failOnWarnings) +
+        (packageOf(dirs, diagnostic.file) === dir ? OWNER_RANK : 0);
+      if (known === undefined) merged.set(key, { diagnostic, dir, rank });
+      // As first written (a key under its package's name), with the severity that counts.
+      else if (rank > known.rank) {
+        merged.set(key, { diagnostic: { ...known.diagnostic, severity }, dir, rank });
       }
     }
   }
@@ -303,8 +323,10 @@ export async function checkWorkspace(
         cache,
       );
       /* oxlint-enable eslint/no-await-in-loop */
+      const failOnWarnings = config.failOnWarnings === true;
       findings.push({
         dir,
+        failOnWarnings,
         diagnostics: rebase(dir, configFile, result.diagnostics),
         catalogFiles: new Set([...catalogFiles].map((file) => fromRoot(dir, file))),
       });
@@ -312,7 +334,7 @@ export async function checkWorkspace(
         dir,
         configFile,
         stats: result.stats,
-        failOnWarnings: config.failOnWarnings === true,
+        failOnWarnings,
       });
     }
   } finally {
