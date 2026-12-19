@@ -48,6 +48,70 @@ describe("scoped translators", () => {
   });
 });
 
+describe("scoped keys", () => {
+  it("read a catalog again after a load changes it in place", async () => {
+    const words: Record<string, Record<string, unknown>> = {
+      a: { x: "X1", b: { y: "Y1" } },
+      "a.b": { y: "Y2" },
+    };
+    const base: Record<string, unknown> = {};
+    const intl = createIntl({
+      defaultLocale: "en",
+      locales: { en: base },
+      load: (_locale, namespace) => Promise.resolve(words[namespace ?? ""] ?? {}),
+    });
+    const scoped = intl.t.scope("a");
+    const call = (key: string): unknown => Reflect.apply(scoped, undefined, [key]);
+    // A miss is memoized too, and forgotten by the load.
+    expect(call("x")).toBe("a.x");
+    await intl.loadNamespace("a");
+    expect(call("x")).toBe("X1");
+    expect(call("b.y")).toBe("Y1");
+    // Merges into the stored locale catalog (the same object) under `a.b`.
+    await intl.loadNamespace("a.b");
+    expect(call("b.y")).toBe("Y2");
+    expect(call("x")).toBe("X1");
+  });
+
+  it("follow locale switches across more locales than an entry remembers", async () => {
+    const intl = createIntl({
+      defaultLocale: "en",
+      locales: {
+        en: { ns: { hi: "Hi", only: "Only en" } },
+        th: { ns: { hi: "สวัสดี" } },
+        de: { ns: { hi: "Hallo" } },
+      },
+    });
+    const scoped = intl.t.scope("ns");
+    const seen: unknown[] = [];
+    for (let round = 0; round < 2; round++) {
+      for (const locale of ["en", "th", "de"] as const) {
+        // oxlint-disable-next-line no-await-in-loop -- one locale after another, in order
+        await intl.setLocale(locale);
+        seen.push(scoped("hi"), scoped("only"));
+      }
+    }
+    const once = ["Hi", "Only en", "สวัสดี", "Only en", "Hallo", "Only en"];
+    expect(seen).toEqual([...once, ...once]);
+  });
+
+  it("find what the joined key finds: a flat key at the root first", () => {
+    const intl = createIntl({
+      defaultLocale: "en",
+      locales: { en: { "ns.k": "Flat", ns: { k: "Nested", "d.e": "Dotted" } } },
+      missing: "empty",
+    });
+    const scoped = intl.t.scope("ns");
+    const call = (key: string): unknown => Reflect.apply(scoped, undefined, [key]);
+    const root = (key: string): unknown => Reflect.apply(intl.t, undefined, [key]);
+    for (const key of ["k", "d.e"]) {
+      expect(call(key)).toBe(root(`ns.${key}`));
+      expect(call(key)).toBe(root(`ns.${key}`));
+    }
+    expect(call("k")).toBe("Flat");
+  });
+});
+
 describe("t.has", () => {
   it("answers for keys relative to its namespace, through the fallback chain", async () => {
     const intl = createIntl({
@@ -91,16 +155,19 @@ describe("deep keys", () => {
     });
     const scoped = intl.t.scope("a.b.c");
     expect(intl.t("a.b.c.d.title")).toBe("Deep");
-    const firstWalk = probes.count;
-    expect(firstWalk).toBeGreaterThan(0);
+    expect(scoped("d.title")).toBe("Deep");
+    expect(scoped.has("d.title")).toBe(true);
+    const firstWalks = probes.count;
+    expect(firstWalks).toBeGreaterThan(0);
     for (let round = 0; round < 3; round++) {
       expect(intl.t("a.b.c.d.title")).toBe("Deep");
       expect(scoped("d.title")).toBe("Deep");
       expect(scoped.has("d.title")).toBe(true);
     }
-    expect(probes.count).toBe(firstWalk);
+    expect(probes.count).toBe(firstWalks);
     await intl.loadNamespace("a");
     expect(intl.t("a.b.c.d.title")).toBe("Loaded");
+    expect(scoped("d.title")).toBe("Loaded");
   });
 
   it("stay correct past the walk memo bound, misses included", () => {

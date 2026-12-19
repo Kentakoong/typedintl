@@ -21,20 +21,24 @@ import { rootFilesOf, writeSizeApp } from "../helpers/size-app.js";
 // hands each over as a namespace object, built by a helper of Rolldown's runtime that lives in a
 // chunk of its own unless the build copies it into the words chunk, and every import of that chunk
 // then preloads the runtime too, from a table of the URLs in the entry (`__vite__mapDeps`, ~760
-// bytes). `ENTRY_CEILING` keeps the whole at or under 0.3.1's.
+// bytes). `ENTRY_CEILING` keeps the whole at or under 0.3.1's, plus the one runtime feature 0.3.1
+// did not pay for: the memo that lets a namespace's `t` find a message with one lookup.
 
 const TIMEOUT = 300_000;
 
 /** 0.3.1's numbers (see above). */
 const V031 = { rootFiles: 1, tablesGzip: 3190 };
 /**
- * The entry's gzip size may reach 0.3.1's on each Vite major, and no more (measured now: 13393 on
- * Vite 8, 13858 on Vite 6, 13626 on Vite 7).
+ * The entry's gzip size may reach 0.3.1's on each Vite major plus the scoped-key memo (a namespace's
+ * `t` at a whole catalog's speed per call: ~+140 B on Vite 8, ~+120 on Vite 6, ~+145 on Vite 7),
+ * and no more. Measured now: 13524 to 13547 on Vite 8, 14021 to 14028 on Vite 6, 13773 to 13788 on
+ * Vite 7 (13395, 13902 and 13637 without the memo); the same build varies by up to ~25 B, so each
+ * ceiling keeps ~25 B over the largest reading.
  */
 const ENTRY_CEILING: Readonly<Record<ViteName, number>> = {
-  vite: 13_429,
-  vite6: 13_936,
-  vite7: 13_729,
+  vite: 13_429 + 145,
+  vite6: 13_936 + 120,
+  vite7: 13_729 + 85,
 };
 
 const created: string[] = [];
@@ -117,7 +121,7 @@ describe("the namespace runtime's cost to a page (20 namespaces, 12 locales)", (
   );
 
   it.each(["vite", "vite6", "vite7"] as const)(
-    "%s: the entry stays at or under 0.3.1's",
+    "%s: the entry stays at or under 0.3.1's, plus the scoped-key memo",
     async (vite) => {
       const { entry } = await measure(vite);
       expect(gzip(entry)).toBeLessThanOrEqual(ENTRY_CEILING[vite]);

@@ -107,6 +107,42 @@ const getVal = (root: Catalog | undefined, key: string): unknown => {
   return cached(memo, key, walk);
 };
 
+/** Bumped by every change to a stored catalog ({@link mergeAtPath}): {@link scopedValue} reads again. */
+let revision = 0;
+/**
+ * A scoped translator's key (`t.scope(namespace)`, `loadNamespace(namespace)`): the joined key, the
+ * {@link revision} its values were found at, then the last two catalogs it was read in, each
+ * followed by its value there (the active locale and a fallback). With it, `t("title")` on a
+ * namespace costs one lookup, as on a whole catalog: finding the joined key through the walk memo
+ * on every call made it ~2x slower.
+ */
+interface ScopedKey {
+  readonly key: string;
+  rev: number;
+  r0: unknown;
+  v0: unknown;
+  r1: unknown;
+  v1: unknown;
+}
+/** The key a scoped translator joined last: the lookup reads through it when it looks up that key. */
+let scoped: ScopedKey | undefined;
+const scopedValue = (entry: ScopedKey, root: Catalog): unknown => {
+  if (entry.rev !== revision) {
+    entry.rev = revision;
+    entry.r0 = entry.r1 = 0;
+  }
+  if (entry.r0 === root) return entry.v0;
+  if (entry.r1 === root) return entry.v1;
+  // `getVal` without its walk memo (the entry is the memo): a joined key always has a dot.
+  walkRoot = root;
+  const value = own(root, entry.key) ?? walk(entry.key);
+  entry.r1 = entry.r0;
+  entry.v1 = entry.v0;
+  entry.r0 = root;
+  entry.v0 = value;
+  return value;
+};
+
 /** The catalog {@link hasCandidate} reads, set before each `resolveKey` call (no closure per call). */
 let probeRoot: Catalog | undefined;
 const hasCandidate = (candidate: string): boolean => getVal(probeRoot, candidate) != null;
@@ -141,6 +177,7 @@ function mergeAtPath(
   index: number,
   data: Catalog,
 ): Catalog {
+  revision++;
   const segment = path[index];
   if (segment === undefined) {
     if (base !== undefined) return mergeObj(base, data);
@@ -271,7 +308,9 @@ const createEngine = (deps: EngineDeps): Engine => {
       if (report) reportMissing(key, { reason: "format-error", error });
       return undefined;
     }
-    return getVal(catalog, resolvedKey);
+    return scoped?.key === resolvedKey
+      ? scopedValue(scoped, catalog)
+      : getVal(catalog, resolvedKey);
   };
 
   const findIn: Engine["findIn"] = (locale, key, params, expect) => {
@@ -428,16 +467,25 @@ const createT = <TSyntaxId extends string>(
   rootScope?: (namespace: unknown, subtree?: string) => TranslationFn<unknown, TSyntaxId>,
 ): TranslationFn<unknown, TSyntaxId> => {
   const { hasKey, keyOfNamespace } = lookups;
-  // A scoped key is joined once and reused: a fresh `prefix + key` on every call would defeat V8's
-  // `split` cache and re-walk every segment of a deep namespace. Scoped translators hold only
-  // `engine` and a prefix, so one per namespace is reused too (servers scope on every request).
-  // The memos are created on first use: most translators never scope or match, the root never
-  // joins.
-  let joined: Map<string, string> | undefined;
+  // A scoped key is joined once and reused (see `ScopedKey`): a fresh `prefix + key` on every call
+  // would defeat V8's `split` cache and re-walk every segment of a deep namespace. Scoped
+  // translators hold only `engine` and a prefix, so one per namespace is reused too (servers scope
+  // on every request). The memos are created on first use: most translators never scope or match,
+  // the root never joins.
+  let joined: Map<string, ScopedKey> | undefined;
   let scopes: Map<string, TranslationFn<unknown, TSyntaxId>> | undefined;
-  const join = (key: string): string => prefix + key;
+  // Every field set here, so entries share one shape and hold their fields in the object (~72 B).
+  const join = (key: string): ScopedKey => ({
+    key: prefix + key,
+    rev: -1,
+    r0: 0,
+    v0: 0,
+    r1: 0,
+    v1: 0,
+  });
   const keyFor = prefix
-    ? (arg: unknown): string => cached((joined ??= new Map<string, string>()), keyOf(arg), join)
+    ? (arg: unknown): string =>
+        (scoped = cached((joined ??= new Map<string, ScopedKey>()), keyOf(arg), join)).key
     : keyOf;
   const scope = (namespace: unknown, subtree?: string): TranslationFn<unknown, TSyntaxId> => {
     // A name is relative to this translator's scope; a namespace is not: its words are at its id,
