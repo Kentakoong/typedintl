@@ -177,6 +177,8 @@ vi.mock(import("@typedintl/core/providers/react"), async (importOriginal) => ({
 
 A wrapper function (`useLocale: () => createUseLocaleMock<Locale>(state.locale)()`) fits a bound hook (`createReactIntl`, `defineI18n`) only: the unbound `useLocale<TLocale>()` has a type parameter, and a function with one signature does not fit it.
 
+A test that renders the real instance through `act` (Testing Library's `render`) with fake timers should load its words the way the app does: `await i18n.preload("en", { namespaces: [checkout] })` before it renders, for every namespace a route or a lazy chunk would have loaded. The plugin starts a lazy chunk's words beside its `import()` in builds and in the browser, not under Vitest, so the test names them; the development warning "started loading during render" lists any it missed. A namespace that loads while a component renders suspends it, and two things follow under fake timers. The load reads real files, so the fake clock runs on while the screen shows the Suspense fallback. Then `useTranslations` keeps passing that load's settled promise to React's `use()`, and under `act` React treats any promise passed to `use()` as one still waiting: a render that time slicing cut short (a transition or `useDeferredValue`, with the fake clock moved on) never finishes, and the screen stops updating. Browsers are not affected.
+
 ## Subpath exports
 
 Sizes are minified plus gzip, measured by `pnpm check:sizes` on the built output and enforced as budgets in CI; the table is generated from those measurements. A dash means the entry adds no runtime code to an app bundle (a build-time helper or a JSON Schema).
