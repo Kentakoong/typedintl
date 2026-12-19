@@ -170,8 +170,16 @@ describe.skipIf(!existsSync(bin))("typedintl.config.ts under plain Node (built C
         "src/i18n/locales/de/errors.ts",
         'export const errors = { auth: { locked: { message: "Gesperrt." } } };\n',
       );
-      const run = (args: readonly string[]) =>
-        spawnSync(process.execPath, [bin, "check", "--cwd", dir, ...args], { encoding: "utf8" });
+      // A process that could not start (a loaded runner can fail to spawn one) is started once more;
+      // a second failure fails the test with its error rather than as a missing stderr.
+      const run = (args: readonly string[]) => {
+        const once = () =>
+          spawnSync(process.execPath, [bin, "check", "--cwd", dir, ...args], { encoding: "utf8" });
+        const first = once();
+        const result = first.error === undefined ? first : once();
+        if (result.error !== undefined) throw result.error;
+        return result;
+      };
       expect(run(["--format", "json"]).status).toBe(0);
       await disk.writeFile("enum.ts", "enum Mode { A }\nexport default { mode: Mode.A };\n");
       expect(run(["--config", "enum.ts"]).stderr).toMatch(/erasable TypeScript only/u);
