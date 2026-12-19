@@ -265,6 +265,7 @@ function filesOf(outDir: string): Map<string, string> {
 /** What the tests use of the watcher `vite build --watch` returns. */
 interface BuildWatcher {
   on(event: "event", listener: (event: WatchEvent) => void): unknown;
+  on(event: "change", listener: (file: string) => void): unknown;
   close(): Promise<void>;
 }
 
@@ -284,14 +285,30 @@ export async function closeWatchers(): Promise<void> {
   await Promise.all(watchers.splice(0).map((watcher) => watcher.close()));
 }
 
+/** How long an edit may go unreported before it is made again. */
+const EDIT_AGAIN_MS = 1000;
+
+/** A call of {@link watchApp}'s result that waits for its build. */
+interface Waiting {
+  /** Whether its build is the next to start, has started, or (`edit`) its edit is not reported. */
+  at: "edit" | "start" | "end";
+  readonly file: string | undefined;
+  readonly resolve: (built: AppBuild) => void;
+  readonly reject: (error: Error) => void;
+}
+
 /**
- * `vite build --watch` of the client entry of `root`. Each call of the result runs `edit` (none for
- * the first build), which must change the output, and resolves to the files of the build it starts.
+ * `vite build --watch` of the client entry of `root`. The result gives the first build, and then,
+ * for each `edit` of `file`, the first build that starts after the watcher reported that file.
+ *
+ * A build ends before its watcher has surely attached to the files (it does not say when), and an
+ * edit made in between is never reported. So `edit` runs again until the watcher reports `file`:
+ * it must be safe to repeat. A removed file has no second removal to report: edit that file first.
  */
 export async function watchApp(
   root: string,
   options: Pick<AppBuildOptions, "name" | "vite" | "entry">,
-): Promise<(edit?: () => void) => Promise<AppBuild>> {
+): Promise<(edit?: () => void, file?: string) => Promise<AppBuild>> {
   const vite = await loadVite(options.vite ?? "vite");
   const outDir = path.join(root, `.out-${options.name}`);
   created.push(outDir);
@@ -315,44 +332,47 @@ export async function watchApp(
   });
   if (!isWatcher(watcher)) throw new TypeError("no watcher");
   watchers.push(watcher);
-  // Builds that ended and no call took yet, and the call that waits for one.
-  const ended: (Error | undefined)[] = [];
-  let taken: ((failed: Error | undefined) => void) | undefined;
-  watcher.on("event", ({ code, error, result }) => {
-    void result?.close();
-    if (code !== "END" && code !== "ERROR") return;
-    const failed = code === "ERROR" ? new Error("The build failed", { cause: error }) : undefined;
-    if (taken === undefined) ended.push(failed);
-    else taken(failed);
-    taken = undefined;
-  });
-  const end = async (): Promise<void> => {
-    const failed = await new Promise<Error | undefined>((resolve) => {
-      if (ended.length > 0) resolve(ended.shift());
-      else taken = resolve;
-    });
-    if (failed !== undefined) throw failed;
-  };
   let builds = 0;
-  let last: string | undefined;
-  return async (edit) => {
-    if (edit === undefined) last = undefined;
-    else ended.length = 0;
-    edit?.();
-    let now: string;
-    do {
-      // oxlint-disable-next-line no-await-in-loop -- One build after the other.
-      await end();
-      now = JSON.stringify([...filesOf(outDir)]);
-      // The same output: not the edit's build, but one a late file event of an earlier write started.
-    } while (now === last);
-    last = now;
+  const built = (): AppBuild => {
     // A folder of its own: Node.js runs a module of one path once.
     builds += 1;
-    const built = `${outDir}-${builds}`;
-    created.push(built);
-    cpSync(outDir, built, { recursive: true });
-    return { outDir: built, files: filesOf(built), warnings: [] };
+    const dir = `${outDir}-${builds}`;
+    created.push(dir);
+    cpSync(outDir, dir, { recursive: true });
+    return { outDir: dir, files: filesOf(dir), warnings: [] };
+  };
+  let waiting: Waiting | undefined;
+  const build = (at: Waiting["at"], file?: string): Promise<AppBuild> =>
+    new Promise((resolve, reject) => {
+      waiting = { at, file, resolve, reject };
+    });
+  watcher.on("change", (file) => {
+    if (waiting?.at === "edit" && path.resolve(file) === waiting.file) waiting.at = "start";
+  });
+  watcher.on("event", ({ code, error, result }) => {
+    void result?.close();
+    if (code === "START" && waiting?.at === "start") waiting.at = "end";
+    if ((code !== "END" && code !== "ERROR") || waiting?.at !== "end") return;
+    const { resolve, reject } = waiting;
+    waiting = undefined;
+    if (code === "ERROR") reject(new Error("The build failed", { cause: error }));
+    // Copied here: the next build, which empties the folder, starts after this listener.
+    else resolve(built());
+  });
+  // The first build may have started already.
+  const first = build("end");
+  return async (edit, file) => {
+    if (edit === undefined || file === undefined) return first;
+    const run = build("edit", path.resolve(file));
+    edit();
+    const again = setInterval(() => {
+      if (waiting?.at === "edit") edit();
+    }, EDIT_AGAIN_MS);
+    try {
+      return await run;
+    } finally {
+      clearInterval(again);
+    }
   };
 }
 

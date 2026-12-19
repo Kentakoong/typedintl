@@ -237,7 +237,7 @@ describe.skipIf(!existsSync(coreDist)).each(MAJORS)("%s: build --watch", (vite) 
       const next = await watchApp(root, { name: "watch", vite, entry: "src/app.mjs" });
       for (const [at, bundled] of kinds.entries()) {
         // oxlint-disable-next-line no-await-in-loop -- One edit after the other.
-        const run = await next(at === 0 ? undefined : write(bundled));
+        const run = await next(at === 0 ? undefined : write(bundled), file);
         const words = filesWith(run, "Trautes Heim");
         expect(words).toHaveLength(1);
         expect(words[0] === "app.js").toBe(bundled);
@@ -259,16 +259,21 @@ describe.skipIf(!existsSync(coreDist)).each(MAJORS)("%s: build --watch", (vite) 
       const file = path.join(root, "src/locales/de/fatal.ts");
       const words = readFileSync(file, "utf8");
       expect(filesWith(await next(), "Etwas ist kaputt")).toEqual(["app.js"]);
+      // The watcher has the file once it reports an edit of it: a removal before is never reported.
+      const same = await next(() => {
+        writeFileSync(file, words);
+      }, file);
+      expect(filesWith(same, "Etwas ist kaputt")).toEqual(["app.js"]);
       const without = await next(() => {
-        rmSync(file);
-      });
+        rmSync(file, { force: true });
+      }, file);
       expect(filesWith(without, "Etwas ist kaputt")).toEqual([]);
+      // Nothing watches a file that no module imports: the next edit finds it.
+      const main = path.join(root, "src/locales/en/fatal.ts");
       const again = await next(() => {
         writeFileSync(file, words);
-        // Nothing watches a file that no module imports: the next edit finds it.
-        const main = path.join(root, "src/locales/en/fatal.ts");
         writeFileSync(main, `${readFileSync(main, "utf8")}\n`);
-      });
+      }, main);
       expect(filesWith(again, "Etwas ist kaputt")).toEqual(["app.js"]);
     },
     TIMEOUT,
