@@ -177,6 +177,35 @@ describe("TranslationOf: another language's plain words", () => {
     } satisfies TranslationOf<typeof page>);
   });
 
+  it("accepts a placeholder written with spaces inside its braces, as ICU does", () => {
+    const page = defineMessages({
+      spaced: "Hi { name }",
+      plain: "Hello {name}",
+      nested: "Hi {{ name }}",
+      count: "{ count, plural, other {# items} }",
+    });
+    const fine = {
+      spaced: "Hej { name }",
+      plain: "Hallo { name }",
+      nested: "Hallo {{ name }}",
+      count: "{ count , plural, other {# Artikel} }",
+    } satisfies TranslationOf<typeof page>;
+    void fine;
+    void ({
+      spaced: "Hej {name}",
+      plain: "Hallo {name}",
+      nested: "Hallo {{name}}",
+      count: "{count, plural, other {# Artikel}}",
+    } satisfies TranslationOf<typeof page>);
+    void ({
+      // @ts-expect-error -- `{ name }` renamed to `{ nameX }`
+      spaced: "Hej { nameX }",
+      plain: "Hallo {name}",
+      nested: "Hallo {{name}}",
+      count: "{count, plural, other {# Artikel}}",
+    } satisfies TranslationOf<typeof page>);
+  });
+
   it("leaves to `typedintl check` what only parsing the translation finds", () => {
     const page = defineMessages({ greet: "Hello {name}" });
     // An extra placeholder, an escaped one and one only inside a branch: `icu-parity` reports them.

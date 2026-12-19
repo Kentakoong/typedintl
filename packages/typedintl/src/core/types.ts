@@ -368,11 +368,12 @@ type TranslatedPart<TPart extends string> = TPart extends `<${infer TTag}/`
   ? `${string}<${TTag}${"/>" | " />"}${string}`
   : TPart extends `<${infer TTag}`
     ? `${string}<${TTag}>${string}</${TTag}>${string}`
-    : `${string}{${TPart}${"}" | ","}${string}`;
+    : // ICU allows a space after `{` and before `}` or `,` (`{ name }`, `{ count , plural, ...}`).
+      `${string}{${"" | " "}${TPart}${"}" | "," | " "}${string}`;
 
 /**
  * What a translation of message `S` must contain: each of its placeholders, whole (`{name}` or
- * `{name, ...`), and each of its tags with its end (`<link>...</link>`, `<br/>`). Only the main
+ * `{name, ...`, a space allowed after `{` and before `}` or `,`), and each of its tags with its end (`<link>...</link>`, `<br/>`). Only the main
  * language's message is parsed; a translation is matched against it, so what only parsing the
  * translation finds (an extra placeholder, an escaped `'{name}'`, one only inside a branch) is left
  * to `typedintl check` (`icu-parity`).
