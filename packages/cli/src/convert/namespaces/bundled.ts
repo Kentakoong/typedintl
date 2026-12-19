@@ -118,8 +118,10 @@ const within = (node: Node, name: string): boolean => {
 };
 
 /**
- * The code a record's call replaces, outwards from it: the parentheses, `as const`, and a type that
- * reads the imports (`satisfies Record<Locale, typeof en>`); and the declaration's type, when it does.
+ * The code a record's call replaces, outwards from it: the parentheses, `as const`, a cast that reads
+ * the imports, and any `satisfies`; and the declaration's type. Those two say what the literal held
+ * (`Record<"en" | "th", { title: string }>`), which the language files' own checks say now, and an
+ * app that augments no `Register` has no locales for the call to hold them with.
  */
 function replacedBy(
   node: ObjectExpression,
@@ -134,7 +136,11 @@ function replacedBy(
     }
     if (parent.type === "TSAsExpression" || parent.type === "TSSatisfiesExpression") {
       const type = parent.typeAnnotation;
-      if (within(type, "const") || names.some((name) => within(type, name))) {
+      if (
+        parent.type === "TSSatisfiesExpression" ||
+        within(type, "const") ||
+        names.some((name) => within(type, name))
+      ) {
         outer = parent;
         continue;
       }
@@ -145,10 +151,7 @@ function replacedBy(
         : undefined;
     return {
       record: [outer.start, outer.end],
-      annotation:
-        annotation != null && names.some((name) => within(annotation, name))
-          ? [annotation.start, annotation.end]
-          : undefined,
+      annotation: annotation == null ? undefined : [annotation.start, annotation.end],
     };
   }
   return { record: [outer.start, outer.end], annotation: undefined };

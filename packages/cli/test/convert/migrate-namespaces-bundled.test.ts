@@ -37,6 +37,9 @@ describe("migrate --to namespaces on records of every language's words", () => {
     expect(page).toContain('import { bundledWords } from "@typedintl/core/namespace";');
     expect(page).not.toContain("fatal/th");
     expect(await read(root, "src/global-error.ts")).toContain("bundledWords(en)[locale].retry");
+    const typed = await read(root, "src/checked.ts");
+    expect(typed).toContain("const copy = bundledWords(en);");
+    expect(typed).toContain("const typed = bundledWords(en);");
     expect(await typeCheck(root)).toBe("");
     const checked = await check(root);
     expect(checked.stdout).toMatch(/: 0 error\(s\)/u);
