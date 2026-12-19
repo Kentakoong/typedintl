@@ -187,6 +187,10 @@ export interface AppBuildOptions {
   /** More `build.rollupOptions.output` (an app's own `manualChunks`). */
   readonly output?: Readonly<Record<string, unknown>> | undefined;
   readonly plugin?: TypedintlPluginOptions | undefined;
+  /** `build.target` (Vite's default when unset). */
+  readonly target?: string | undefined;
+  /** `build.sourcemap`. */
+  readonly sourcemap?: boolean | undefined;
 }
 
 export interface AppBuild {
@@ -236,6 +240,8 @@ export async function buildApp(
       emptyOutDir: true,
       minify: false,
       modulePreload: false,
+      ...(options.target === undefined ? {} : { target: options.target }),
+      sourcemap: options.sourcemap ?? false,
       ...modeOf(options, entry),
       // Rollup resolves a relative input from the working directory, not from `root`.
       rollupOptions: { ...(options.lib === true ? {} : { input: entry }), output },

@@ -521,6 +521,9 @@ importers:
       '@typedintl/shared':
         specifier: workspace:*
         version: link:../shared
+      acorn:
+        specifier: ^8.19.0
+        version: 8.19.0
       jsdom:
         specifier: ^31.2.0
         version: 31.2.0(@noble/hashes@2.5.0)

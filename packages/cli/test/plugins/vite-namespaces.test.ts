@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { parse } from "acorn";
 import { build, createServer, normalizePath, type ViteDevServer } from "vite";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { CHUNKS_FILE, isNamespaceChunks } from "../../src/plugins/namespace-chunks.js";
@@ -149,6 +150,59 @@ describe.skipIf(!existsSync(coreDist))("typedintl() namespaces (vite.build)", ()
       expect(filesMatching(run, /^assets\/shared-util-[\w-]+\.js$/u)).toHaveLength(1);
       expect(filesMatching(run, wordsChunkRe("de"))).toHaveLength(3);
       expect(filesMatching(run, wordsChunkRe("en"))).toHaveLength(3);
+    },
+    TIMEOUT,
+  );
+
+  it(
+    "writes grouped words chunks an ES2015 parser reads, each with its own source map comment",
+    async () => {
+      // Both routes use both route namespaces: one words chunk per locale holds the two.
+      const root = fixtureCopy("vite-ns-app");
+      for (const [page, other] of [
+        ["account", "checkout"],
+        ["checkout", "account"],
+      ] as const) {
+        const file = path.join(root, `src/routes/${page}.ts`);
+        writeFileSync(
+          file,
+          `import other from "#locales/${other}";\n${readFileSync(file, "utf8")}\nexport { other };\n`,
+        );
+      }
+      const run = await buildApp(root, { name: "es2015", target: "es2015", sourcemap: true });
+      // The formatters' BigInt literals stay as they are (the core itself needs ES2020).
+      expect(run.warnings.filter((warning) => !warning.includes("Big integer literals"))).toEqual(
+        [],
+      );
+      const grouped = filesMatching(run, wordsChunkRe("de")).filter((file) =>
+        (run.files.get(file) ?? "").includes(GERMAN.account),
+      );
+      expect(grouped).toHaveLength(1);
+      expect(run.files.get(grouped[0] ?? "")).toContain(GERMAN.checkout);
+      const unparsed = filesMatching(run, /typedintl-/u).filter((file) => {
+        try {
+          parse(run.files.get(file) ?? "", { ecmaVersion: 2015, sourceType: "module" });
+          return false;
+        } catch {
+          return true;
+        }
+      });
+      expect(unparsed).toEqual([]);
+      // Each file names its own source map, once, and the map is there.
+      const maps = [...run.files].map(([file, code]) => [
+        file,
+        code.match(/sourceMappingURL=\S+/gu),
+        existsSync(path.join(run.outDir, `${file}.map`)),
+      ]);
+      expect(maps).toEqual(
+        [...run.files.keys()].map((file) => [
+          file,
+          [`sourceMappingURL=${path.basename(file)}.map`],
+          true,
+        ]),
+      );
+      const render = await renderer(run, "main.js", "renderPage");
+      await expect(render("de", "account")).resolves.toBe("Hallo Ada | Dein Konto | Abmelden");
     },
     TIMEOUT,
   );

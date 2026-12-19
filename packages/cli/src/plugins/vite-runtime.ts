@@ -8,13 +8,16 @@ import { WORDS_QUERY } from "./namespace-index.js";
 // grouped words chunk's URL (`__vite__mapDeps`) in the chunk that defines the namespaces, the
 // entry's, which costs about as much as the loaders themselves. Rolldown has no option to keep the
 // helper in each chunk that uses it, so the build does it: each words chunk gets its own copy of
-// the runtime chunk (a few hundred bytes, evaluated on first use) and no longer imports it, so a
-// words import has nothing to preload and the runtime chunk, once nothing imports it, is dropped.
-// Rollup (Vite 6 and 7) writes namespace objects inline, and has no runtime chunk.
+// the runtime chunk (a few hundred bytes, evaluated once, on first use) and no longer imports it, so
+// a words import has nothing to preload and the runtime chunk, once nothing imports it, is dropped.
+// The code added around the copy is ES5, as Rolldown has already lowered the chunks to
+// `build.target`. Rollup (Vite 6 and 7) writes namespace objects inline, and has no runtime chunk.
 
 /** Rolldown's runtime module (`RUNTIME_MODULE_ID`). */
 const RUNTIME_MODULE_ID = "\0rolldown/runtime.js";
 const SOURCE_MAP_COMMENT_RE = /\n\/\/# sourceMappingURL=[^\n]*\n?$/u;
+/** Any source map comment line: the runtime's names its own map, which is dropped with it. */
+const SOURCE_MAP_LINE_RE = /^\/\/[#@] sourceMappingURL=[^\n]*$/gmu;
 
 /** What this reads and changes of an output chunk. */
 interface Chunk {
@@ -57,7 +60,8 @@ const bodyOf = (code: string): readonly ModuleStatement[] | undefined => {
  * The runtime chunk's code as an expression evaluating to its exports by name, or `undefined` when
  * it is not only declarations and one `export { ... }`.
  */
-function runtimeFactory(code: string): string | undefined {
+function runtimeFactory(chunkCode: string): string | undefined {
+  const code = chunkCode.replaceAll(SOURCE_MAP_LINE_RE, "");
   const body = bodyOf(code);
   if (body === undefined) return undefined;
   const exports = body.filter((statement) => statement.type.startsWith("Export"));
@@ -74,7 +78,7 @@ function runtimeFactory(code: string): string | undefined {
   }
   const before = code.slice(0, statement.start);
   const after = code.slice(statement.end);
-  return `(()=>{${before}return{${names.join(",")}}${after}\n})()`;
+  return `(function(){${before}return{${names.join(",")}}${after}\n})()`;
 }
 
 /** The file a relative import of `from` names, in the bundle's terms. */
@@ -113,12 +117,21 @@ export function inlineRuntimeIntoWords(bundle: Bundle): void {
   }
 }
 
+/** A name for the `index`th runtime's getter that `code` does not use. */
+function freeName(code: string, index: number): string {
+  let name = `__typedintlRuntime${index}`;
+  while (code.includes(name)) name = `_${name}`;
+  return name;
+}
+
 /** Replaces `file`'s imports of runtime chunks with local copies. */
 function inlineInto(fileName: string, file: Chunk, runtimes: ReadonlyMap<string, string>): void {
   const body = bodyOf(file.code);
   if (body === undefined) return;
   let code = file.code;
   const copies: string[] = [];
+  /** The function that evaluates each runtime's copy once, by runtime chunk. */
+  const getters = new Map<string, string>();
   const inlined = new Set<string>();
   for (const statement of body) {
     if (statement.type !== "ImportDeclaration" || statement.source == null) continue;
@@ -126,12 +139,20 @@ function inlineInto(fileName: string, file: Chunk, runtimes: ReadonlyMap<string,
     const factory = runtimes.get(target);
     if (factory === undefined) continue;
     const functions: string[] = [];
+    let getter = getters.get(target);
+    if (getter === undefined) {
+      getter = freeName(code, getters.size);
+      getters.set(target, getter);
+      functions.push(
+        `var ${getter}$;function ${getter}(){return ${getter}$||(${getter}$=${factory})}`,
+      );
+    }
     for (const specifier of statement.specifiers ?? []) {
       const imported = specifier.imported?.name;
       if (specifier.type !== "ImportSpecifier" || imported === undefined) return;
-      const local = specifier.local.name;
       // Hoisted, so the chunk's code may call it before this point; the copy runs on first call.
-      functions.push(`function ${local}(...a){return(${local}.$??=${factory}).${imported}(...a)}`);
+      const local = specifier.local.name;
+      functions.push(`function ${local}(){return ${getter}().${imported}.apply(this,arguments)}`);
     }
     copies.push(...functions);
     code = `${code.slice(0, statement.start)}${" ".repeat(statement.end - statement.start)}${code.slice(statement.end)}`;
