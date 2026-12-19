@@ -128,8 +128,12 @@ export function bundledWords<TWords>(
   const bundled = state && (registry().byId.get(state.id)?.bundled ?? state.bundled);
   if (bundled === undefined) {
     throw new TypeError(
-      `[typedintl] bundledWords(): "${state?.id}" was not compiled with every locale's words ` +
-        "(its file needs defineMessages(words, { bundled: true }), and the import the plugin)",
+      // `undefined` when a language file of the namespace imports the caller, through others or not.
+      `[typedintl] bundledWords(): ${
+        state
+          ? `"${state.id}" was not compiled with every locale's words (its file needs defineMessages(words, { bundled: true }), and the import the plugin)`
+          : "got no namespace (an import cycle?)"
+      }`,
     );
   }
   let record = records.get(bundled);

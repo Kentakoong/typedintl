@@ -139,6 +139,29 @@ describe.skipIf(!existsSync(coreDist)).each(MAJORS)("%s: a bundled namespace", (
   );
 
   it(
+    "a language file that imports a reader of its own namespace: an error that says why",
+    async () => {
+      // Where the output keeps the module's `const`, the engine throws before typedintl can.
+      const said = /import cycle|before initialization/u;
+      const root = fixtureCopy("ns-bundled");
+      writeFileSync(
+        path.join(root, "src/brand.mjs"),
+        'import { bundledWords } from "@typedintl/core/namespace";\nimport fatal from "#locales/fatal";\nexport const brand = bundledWords(fatal).en.title;\n',
+      );
+      const german = path.join(root, "src/locales/de/fatal.ts");
+      writeFileSync(
+        german,
+        `import { brand } from "../../brand.mjs";\n${readFileSync(german, "utf8").replace('"Etwas ist kaputt"', "brand")}`,
+      );
+      const run = await buildApp(root, { name: "client", vite, entry: "src/app.mjs" });
+      await expect(runBuilt(run, "app.js", "bundledApp")).rejects.toThrow(said);
+      const server = await serveApp(vite, root);
+      await expect(server.ssrLoadModule("/src/app.mjs")).rejects.toThrow(said);
+    },
+    TIMEOUT,
+  );
+
+  it(
     "dev: an edited file of any language updates what imports it, and is served",
     async () => {
       const root = fixtureCopy("ns-bundled");

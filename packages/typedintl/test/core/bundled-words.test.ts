@@ -115,6 +115,14 @@ describe("bundledWords(namespace)", () => {
     expect(t("gone" as "title")).toBe("(ไม่มีคำ)");
   });
 
+  it("names the import cycle that leaves the namespace undefined", () => {
+    const early: unknown = undefined;
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- What a bundle gives a module its own import is waiting for
+    expect(() => bundledWords(early as BundledNamespace)).toThrow(
+      /no namespace \(an import cycle/u,
+    );
+  });
+
   it("throws when the namespace was not compiled, never answering with the main language alone", () => {
     const uncompiled = defineMessages({ title: "Title" }, { bundled: true });
     expect(() => bundledWords(uncompiled)).toThrow(TypeError);
