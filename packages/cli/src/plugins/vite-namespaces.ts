@@ -281,14 +281,13 @@ function devWalkContext(environment: DevEnvironmentLike): WalkContext {
  * The namespaces each module reaches through static imports (not through `import()`), for one
  * build. A module's imports are read once (`imports`); a module whose own hoisting transform is
  * running cannot be loaded meanwhile (its load waits on that transform, which may wait on this
- * walk), so its imports are those of its code as that transform received it (`busy`): the same
- * edges whichever transform runs first, so the same build hoists the same namespaces.
+ * walk), so its imports are those of its code as that transform received it (`busy`, kept by the
+ * plugin across walkers): the same edges whichever transform runs first, so the same build hoists
+ * the same namespaces.
  */
-function createWalker(): {
-  readonly busy: Map<string, Promise<readonly string[]>>;
+function createWalker(busy: ReadonlyMap<string, Promise<readonly string[]>>): {
   readonly reached: (context: WalkContext, root: string) => Promise<string[]>;
 } {
-  const busy = new Map<string, Promise<readonly string[]>>();
   const imports = new Map<string, readonly string[]>();
   /** Walks that finished (one still running may be waiting on the transform asking). */
   const byRoot = new Map<string, string[]>();
@@ -321,7 +320,6 @@ function createWalker(): {
     return [...found].toSorted();
   };
   return {
-    busy,
     reached: async (context, root) => {
       const known = byRoot.get(root);
       if (known !== undefined) return known;
@@ -372,7 +370,13 @@ async function staticImportsOf(
  * README), the same in a build and in dev.
  */
 export function hoistPlugin(host: NamespaceHost): Plugin {
-  let walker = createWalker();
+  /**
+   * The static imports of each module whose transform is running, for the walks that reach it (the
+   * server would wait for that transform). The plugin's, not a walker's: a transform that started
+   * before a file change is still running after it, and a walk after the change may reach it.
+   */
+  const busy = new Map<string, Promise<readonly string[]>>();
+  let walker = createWalker(busy);
   let serving = false;
   let testing = false;
   /** The modules whose code hoists (dev): served again after a change, their graph may differ. */
@@ -388,12 +392,12 @@ export function hoistPlugin(host: NamespaceHost): Plugin {
     },
 
     buildStart() {
-      walker = createWalker();
+      walker = createWalker(busy);
     },
 
     watchChange() {
       if (!serving) return;
-      walker = createWalker();
+      walker = createWalker(busy);
       invalidateHoisting(this, hoisting);
     },
 
@@ -411,8 +415,9 @@ export function hoistPlugin(host: NamespaceHost): Plugin {
           return quote === '"' || quote === "'";
         });
         if (requests.length === 0) return null;
-        const { busy, reached } = walker;
-        busy.set(id, staticImportsOf(this, id, result.module));
+        const { reached } = walker;
+        const own = staticImportsOf(this, id, result.module);
+        busy.set(id, own);
         try {
           const output = new MagicString(code);
           const handles = new Map<string, string>();
@@ -450,7 +455,8 @@ export function hoistPlugin(host: NamespaceHost): Plugin {
           );
           return { code: output.toString(), map: output.generateMap({ hires: "boundary" }) };
         } finally {
-          busy.delete(id);
+          // A transform of the same module that started since (after a change) keeps its own.
+          if (busy.get(id) === own) busy.delete(id);
         }
       },
     },
