@@ -114,6 +114,7 @@
     "examples",
     "benchmarks",
     "packages/cli/test/fixtures/ns-monorepo",
-    "packages/cli/test/fixtures/convert-*"
+    "packages/cli/test/fixtures/convert-*",
+    "packages/cli/test/fixtures/vite-ns-workspace"
   ]
 }
