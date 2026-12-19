@@ -60,6 +60,20 @@ describe("bundledWords(namespace)", () => {
     }
   });
 
+  it("freezes the arrays of a language file too, and what is in them", () => {
+    vi.stubEnv("NODE_ENV", "production");
+    try {
+      const steps = [{ title: "Pay" }, ["Wait"]];
+      const modules = { en: { default: { steps } }, th: { default: {} } };
+      const words: unknown = bundledWords(defineBundled("arrays", ["en", "th"], modules));
+      expect(words).toEqual({ en: { steps }, th: { steps } });
+      expect(() => steps.push({ title: "x" })).toThrow(TypeError);
+      expect(steps.map((step) => Object.isFrozen(step))).toEqual([true, true]);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("throws for a language file with no words, naming it, rather than show the main language", () => {
     const en = { default: { title: "Title" } };
     for (const th of [{ default: undefined }, { th: { title: "ชื่อ" } }]) {
