@@ -52,6 +52,8 @@ const ALIAS_HEAD_RE = /^\W/u;
 /** `@scope/name…`: a scoped package, not an `@/…` alias. */
 const SCOPED_PACKAGE_RE = /^@[^/]+\//u;
 const DOT_RE = /\./gu;
+/** A folder above the checked project (`..`, `../..`). */
+const ONLY_UP_RE = /^\.\.(?:\/\.\.)*$/u;
 
 const stemOf = (file: string): string => file.replace(MODULE_EXT_RE, "");
 
@@ -348,14 +350,18 @@ export class NamespaceResolver {
     return found;
   }
 
-  /** The nearest `package.json` at or above the directory of `file`, inside the project. */
+  /**
+   * The nearest `package.json` at or above the directory of `file`, up to the project's root; for a
+   * file outside the project (`include: ["../../packages/ui/src/**"]`), up to the folder that holds
+   * both (`../..`).
+   */
   async nearestManifest(file: string): Promise<{ dir: string; manifest: Manifest } | undefined> {
     let dir = path.posix.dirname(file);
     for (;;) {
       // oxlint-disable-next-line eslint/no-await-in-loop -- one directory after another, cached
       const manifest = await this.manifestAt(dir);
       if (manifest.text !== undefined) return { dir, manifest };
-      if (dir === "." || dir === "/" || dir.startsWith("..")) return undefined;
+      if (dir === "." || dir === "/" || ONLY_UP_RE.test(dir)) return undefined;
       dir = path.posix.dirname(dir);
     }
   }
@@ -411,6 +417,8 @@ export class NamespaceResolver {
    */
   private async throughImports(from: string, spec: string): Promise<ResolvedCatalog | undefined> {
     const nearest = await this.nearestManifest(from);
+    // A file outside the project without a package.json of its own: `#` means nothing there.
+    if (nearest === undefined && from.startsWith("../")) return undefined;
     const dir = nearest?.dir ?? ".";
     const target =
       importTarget(nearest?.manifest.imports, spec) ?? this.conventionalImport(nearest, spec);
