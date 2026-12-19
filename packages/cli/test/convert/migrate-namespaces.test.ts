@@ -257,6 +257,8 @@ async function app(files: Record<string, string>): Promise<string> {
     await writeFile(path.join(root, file), content);
   };
   await write("package.json", '{ "name": "small", "private": true }\n');
+  // Its own workspace: the repository around the copy is not one of its packages.
+  await write("pnpm-workspace.yaml", "packages: []\n");
   await write(
     "typedintl.config.json",
     JSON.stringify({
