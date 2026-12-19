@@ -127,6 +127,14 @@ export function namespacesPlugin(
       for (const problem of (await index.load()).problems) this.warn(escapeControls(problem));
     },
 
+    // `vite build --watch`: what was read of the file is read again, and the listing with it (a
+    // file that is gone, or one written since). A dev server's own watcher does this below.
+    watchChange(file) {
+      if (serving) return;
+      index.changed(path.resolve(cleanModuleId(file)));
+      index.reset();
+    },
+
     configureServer(server) {
       const listed = (file: string): void => {
         void relist(index, server, path.resolve(file));
@@ -178,6 +186,7 @@ export function namespacesPlugin(
           );
         }
         this.addWatchFile(file);
+        await index.used(file, files.id);
         // Each locale's words under a URL of their own (see WORDS_QUERY): for the default
         // locale that file is also the namespace, and the words modules import nothing (see
         // vite-words.ts).
@@ -388,6 +397,17 @@ async function staticImportsOf(
 }
 
 /**
+ * `vite build --watch` on Rollup keeps an unchanged module as it was transformed: what its
+ * `import()`s start depends on other modules, so it is hoisted again. First, as the CommonJS plugin
+ * answers for every module; `null` leaves the others to it.
+ */
+const hoistAgain = {
+  order: "pre",
+  handler: ({ code, id }: { readonly code: string; readonly id: string }): true | null =>
+    DYNAMIC_IMPORT_RE.test(code) && !NODE_MODULES_RE.test(id) && !id.startsWith("\0") ? true : null,
+} as const;
+
+/**
  * Hoists namespaces across `import()`: each dynamic import with a literal specifier starts loading,
  * in the browser's locale, the namespaces of the module graph it imports, so the words request
  * leaves with the chunk request instead of after it ran. Computed from the module graph (in a
@@ -431,6 +451,9 @@ export function hoistPlugin(host: NamespaceHost, index: Pick<NamespaceIndex, "is
       walker = createWalker(busy);
       invalidateHoisting(this, hoisting);
     },
+
+    // oxlint-disable-next-line typescript/no-deprecated -- Vite 6 and 7 call it; Rolldown keeps no module between builds
+    shouldTransformCachedModule: hoistAgain,
 
     transform: {
       filter: { code: DYNAMIC_IMPORT_RE, id: { exclude: [NODE_MODULES_RE, /^\0/u] } },

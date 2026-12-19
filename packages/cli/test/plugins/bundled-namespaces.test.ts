@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import type { ViteDevServer } from "vite";
@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   buildApp,
   closeServers,
+  closeWatchers,
   coreDist,
   filesMatching,
   filesWith,
@@ -15,6 +16,7 @@ import {
   runBuilt,
   serveApp,
   type ViteName,
+  watchApp,
   wordsChunkRe,
 } from "../helpers/namespace-build.js";
 
@@ -28,6 +30,7 @@ const TIMEOUT = 180_000;
 const register = path.join(import.meta.dirname, "../../dist/register.js");
 
 afterEach(closeServers, 120_000);
+afterEach(closeWatchers, 120_000);
 
 const SHOWN = {
   en: {
@@ -189,6 +192,61 @@ describe.skipIf(!existsSync(coreDist)).each(MAJORS)("%s: a bundled namespace", (
         // oxlint-disable-next-line no-await-in-loop -- As above.
         await expect(shownBy(app["show"])).resolves.toEqual(SHOWN);
       }
+    },
+    TIMEOUT,
+  );
+});
+
+describe.skipIf(!existsSync(coreDist)).each(MAJORS)("%s: build --watch", (vite) => {
+  it.each([
+    ["lazy, bundled, lazy", [false, true, false]],
+    ["bundled, lazy, bundled", [true, false, true]],
+  ] as const)(
+    "writing and removing the option rebuilds the namespace as the other kind: %s",
+    async (_name, kinds) => {
+      const root = fixtureCopy("ns-bundled");
+      const file = path.join(root, "src/locales/en/home.ts");
+      const lazy = readFileSync(file, "utf8");
+      const write = (bundled: boolean) => (): void => {
+        writeFileSync(file, bundled ? lazy.replace(" });", " }, { bundled: true });") : lazy);
+      };
+      write(kinds[0])();
+      const next = await watchApp(root, { name: "watch", vite, entry: "src/app.mjs" });
+      for (const [at, bundled] of kinds.entries()) {
+        // oxlint-disable-next-line no-await-in-loop -- One edit after the other.
+        const run = await next(at === 0 ? undefined : write(bundled));
+        const words = filesWith(run, "Trautes Heim");
+        expect(words).toHaveLength(1);
+        expect(words[0] === "app.js").toBe(bundled);
+        expect(wordsChunkRe("de").test(words[0] ?? "")).toBe(!bundled);
+        // The route starts the namespace where it loads, and hints its chunk.
+        expect(run.files.get("app.js")?.includes("preloadNamespaces([")).toBe(!bundled);
+        // oxlint-disable-next-line no-await-in-loop -- As above.
+        await expect(shownBy(await runBuilt(run, "app.js", "bundledApp"))).resolves.toEqual(SHOWN);
+      }
+    },
+    TIMEOUT,
+  );
+
+  it(
+    "removing a locale's file, and writing it again, rebuilds without and with its words",
+    async () => {
+      const root = fixtureCopy("ns-bundled");
+      const next = await watchApp(root, { name: "watch", vite, entry: "src/app.mjs" });
+      const file = path.join(root, "src/locales/de/fatal.ts");
+      const words = readFileSync(file, "utf8");
+      expect(filesWith(await next(), "Etwas ist kaputt")).toEqual(["app.js"]);
+      const without = await next(() => {
+        rmSync(file);
+      });
+      expect(filesWith(without, "Etwas ist kaputt")).toEqual([]);
+      const again = await next(() => {
+        writeFileSync(file, words);
+        // Nothing watches a file that no module imports: the next edit finds it.
+        const main = path.join(root, "src/locales/en/fatal.ts");
+        writeFileSync(main, `${readFileSync(main, "utf8")}\n`);
+      });
+      expect(filesWith(again, "Etwas ist kaputt")).toEqual(["app.js"]);
     },
     TIMEOUT,
   );

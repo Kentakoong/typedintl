@@ -275,10 +275,18 @@ export class NamespaceIndex {
     if (found === undefined || found.module.locale !== found.defaultLocale) return undefined;
     if (!(await this.isNamespace(file))) return undefined;
     if (indexed.byFile.has(fileKey(importer))) return undefined;
-    const files = indexed.byId.get(found.id);
-    if (await this.isBundled(file)) this.resolved.delete(found.id);
-    else if (files !== undefined) this.resolved.add(found.id);
-    return files;
+    await this.used(file, found.id);
+    return indexed.byId.get(found.id);
+  }
+
+  /**
+   * Notes that code imports the namespace `id` of `file`, as the kind it is now: see
+   * {@link resolved}. A rebuild of Rollup resolves no import of an unchanged module again, so its
+   * definition, which is loaded each time, says it too.
+   */
+  async used(file: string, id: string): Promise<void> {
+    if (await this.isBundled(file)) this.resolved.delete(id);
+    else this.resolved.add(id);
   }
 
   /**
