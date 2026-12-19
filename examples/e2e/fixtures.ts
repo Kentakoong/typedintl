@@ -1,6 +1,6 @@
 // Fixtures and helpers shared by the examples' browser tests. They assert what a visitor sees, what
 // the console says and which scripts load, never file names: they hold for any catalog layout.
-import { mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, readdirSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { type Page, type TestInfo, test as base, expect } from "@playwright/test";
 
@@ -220,12 +220,27 @@ export function sourceHolding(text: string, dirs: readonly string[] = ["src"]): 
   return found[0] ?? "";
 }
 
+/**
+ * Writes `text` to `file` with a modification time at least a second past the file's last one.
+ * A file watcher (chokidar, under Vite and Next) drops a change whose modification time equals
+ * the previous one once the file was read since; on a file system with coarse timestamps an edit
+ * and its undo a moment later would share one, and the undo would never reach the page.
+ */
+function writeLater(file: string, text: string): void {
+  const last = statSync(file).mtimeMs / 1000;
+  writeFileSync(file, text);
+  const now = Date.now() / 1000;
+  utimesSync(file, now, Math.max(now, Math.floor(last) + 1));
+}
+
 /** Replaces `from` with `to` in `file`; the result puts the file back. */
 export function editFile(file: string, from: string, to: string): () => void {
   const before = readFileSync(file, "utf8");
   if (!before.includes(from)) throw new Error(`${file} does not hold ${JSON.stringify(from)}`);
-  writeFileSync(file, before.replace(from, to));
-  return () => writeFileSync(file, before);
+  writeLater(file, before.replace(from, to));
+  return () => {
+    writeLater(file, before);
+  };
 }
 
 /**
