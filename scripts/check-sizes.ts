@@ -59,7 +59,7 @@ const BUDGETS: readonly SizeBudget[] = [
     // 0.2.1, +~30 B: `t()` hands the syntax a context that reports an argument the call did not pass as `missing-params` (`onMissing`). Measured 3847 B + 1%.
     // 0.4.0, +~310 B: namespace values in every instance: `t.scope(checkout)`, `loadNamespace(checkout)` and the words a `defineMessages` handle carries (merged into the default locale on first use). Measured 4164 B + 1%.
     // 0.4.0 review, +~55 B: a namespace scoped from a scoped translator scopes from the root (its words are at its id). Measured 4222 B + 1%.
-    maxGzipBytes: 4265,
+    maxGzipBytes: 4310,
   },
   {
     name: "typedintl (defineI18n)",
@@ -201,7 +201,7 @@ const BUDGETS: readonly SizeBudget[] = [
     // 0.2.1, +~20 B: `t()` hands the syntax a context that reports an argument the call did not pass as `missing-params` (`onMissing`). Measured 3923 B + 1%.
     // 0.4.0, +~320 B: namespace values in every instance: `t.scope(checkout)`, `loadNamespace(checkout)` and the words a `defineMessages` handle carries (merged into the default locale on first use). Measured 4246 B + 1%.
     // 0.4.0 review, +~55 B: a namespace scoped from a scoped translator scopes from the root (its words are at its id). Measured 4302 B + 1%.
-    maxGzipBytes: 4345,
+    maxGzipBytes: 4390,
   },
   {
     name: "@typedintl/core/syntax/i18next",
@@ -444,7 +444,7 @@ const BUDGETS: readonly SizeBudget[] = [
     // +~150 B: the review fixes counted at `typedintl (createIntl)`.
     // 0.2.0 combined (#77 + #78 + #79): measured 7080 B, ~1% headroom.
     // 0.4.0, +~380 B: namespace values in every instance: `t.scope(checkout)`, `loadNamespace(checkout)` and the words a `defineMessages` handle carries (merged into the default locale on first use). Measured 7474 B + 1%.
-    maxGzipBytes: 7550,
+    maxGzipBytes: 7620,
   },
   {
     // `createIntl` from the ICU entry defaults to its `icuSyntax`: no simple syntax (~0.6 KB less).
@@ -455,7 +455,7 @@ const BUDGETS: readonly SizeBudget[] = [
     // 0.2.0 combined (#77 + #78 + #79): measured 6451 B, ~1% headroom.
     // 0.2.1, +~20 B: `t()` hands the syntax a context that reports an argument the call did not pass as `missing-params` (`onMissing`). Measured 6535 B + 1%.
     // 0.4.0, +~300 B: namespace values in every instance: `t.scope(checkout)`, `loadNamespace(checkout)` and the words a `defineMessages` handle carries (merged into the default locale on first use). Measured 6842 B + 1%.
-    maxGzipBytes: 6920,
+    maxGzipBytes: 6990,
     forbidInputs: [
       "node_modules/@formatjs/icu-messageformat-parser/",
       "node_modules/@formatjs/icu-skeleton-parser/",

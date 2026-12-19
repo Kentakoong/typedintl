@@ -79,9 +79,9 @@ const step = (node: unknown, segment: string): unknown => {
 };
 
 /**
- * Dotted keys walked per catalog (`null` for a miss). typedintl never mutates a stored catalog (a
- * load replaces the root, see {@link mergeAtPath}), so a root's walks stay valid for its lifetime;
- * an app that mutates a catalog after handing it over gets stale walks.
+ * Dotted keys walked per catalog (`null` for a miss). A load that changes a stored catalog in place
+ * forgets its walks (see {@link mergeAtPath}); an app that mutates a catalog after handing it over
+ * gets stale walks.
  */
 const walks = new WeakMap<object, Map<string, unknown>>();
 /** The catalog {@link walk} reads: set right before each call, so no closure per lookup. */
@@ -121,14 +121,19 @@ function getDescriptorParams(arg: unknown): Params {
   return isObj(params) ? params : undefined;
 }
 
+/** The objects {@link mergeAtPath} made: only the stored catalogs hold them. */
+const madeHere = new WeakSet<object>();
+
 /**
- * Copy-on-write merge of `data` at `path`. Only the ancestors on the path are shallow-copied and
- * only `data` (plus any existing subtree at the path) is sanitized, so loading N namespaces costs
- * O(N) instead of re-cloning the whole accumulated catalog on every load. Into an empty slot, data
- * with only safe keys is stored as it is, like the catalogs given to `createIntl` (copying an
- * 8k-key locale took ~1 ms); a catalog the build verified (`trustedCatalog`) is stored
- * without the key scan in production (development still scans it, and throws when a trusted
- * catalog was changed to hold an unsafe key). Nothing here mutates a stored catalog.
+ * Merge of `data` at `path`. The ancestors on the path that this function made are updated in
+ * place (their walks forgotten); any other ancestor (a catalog given to `createIntl`) is copied
+ * once, and the copy is updated by later loads. So a load costs its path and `data`, and loading N
+ * namespaces costs O(N): copying the locale's top level on every load made 4000 loads take ~1 s.
+ * Only `data` (plus any existing subtree at the path) is sanitized. Into an empty slot, data with
+ * only safe keys is stored as it is, like the catalogs given to `createIntl` (copying an 8k-key
+ * locale took ~1 ms); a catalog the build verified (`trustedCatalog`) is stored without the key
+ * scan in production (development still scans it, and throws when a trusted catalog was changed
+ * to hold an unsafe key). A catalog or namespace an app handed over is never changed.
  */
 function mergeAtPath(
   base: Catalog | undefined,
@@ -154,10 +159,11 @@ function mergeAtPath(
   }
   if (!isSafeKey(segment)) return base ?? {};
   const child = own(base, segment);
-  return {
-    ...base,
-    [segment]: mergeAtPath(isObj(child) ? child : undefined, path, index + 1, data),
-  };
+  let node = base;
+  if (node === undefined || !madeHere.has(node)) madeHere.add((node = { ...base }));
+  walks.delete(node);
+  node[segment] = mergeAtPath(isObj(child) ? child : undefined, path, index + 1, data);
+  return node;
 }
 
 function resolveMissing(behavior: MissingBehavior, event: MissingTranslationEvent): string {

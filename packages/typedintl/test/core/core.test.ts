@@ -488,6 +488,8 @@ describe("core runtime contract", () => {
         ),
     });
     await intl.loadNamespace("checkout.cart");
+    // A miss read before its namespace loads is not remembered past the load.
+    expect(invokeFn(intl.t, "extra.other")).toBe("extra.other");
     await intl.loadNamespace("extra");
     expect(invokeFn(intl.t, "checkout.cart.total")).toBe("Total");
     expect(invokeFn(intl.t, "checkout.existing")).toBe("Kept");

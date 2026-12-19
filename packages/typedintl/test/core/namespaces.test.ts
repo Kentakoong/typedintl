@@ -794,6 +794,22 @@ describe("namespace sets: isLoaded", () => {
   });
 });
 
+/** The fastest of three hydrations of `count` namespaces, in milliseconds. */
+async function hydration(count: number): Promise<number> {
+  let best = Number.POSITIVE_INFINITY;
+  for (let run = 0; run < 3; run++) {
+    const modules = namespaceModules();
+    const names = Array.from({ length: count }, (_, index) => `n${index}`);
+    for (const name of names) modules.namespace(name, { en: { title: name } });
+    const i18n = defineI18n({ load: namespaces(), locales: ["en"] });
+    const started = performance.now();
+    // oxlint-disable-next-line no-await-in-loop -- Runs are timed one after another.
+    await hydrateNamespaces(i18n, { en: names.map((name) => modules.id(name)) });
+    best = Math.min(best, performance.now() - started);
+  }
+  return best;
+}
+
 describe("namespace runtime: budgets", () => {
   it("hydration loads at most 4096 namespaces", async () => {
     const modules = namespaceModules();
@@ -803,7 +819,14 @@ describe("namespace runtime: budgets", () => {
     await hydrateNamespaces(i18n, { en: names.map((name) => modules.id(name)) });
     expect(modules.calls).toHaveLength(4096);
     expect(modules.calls).not.toContain("n4096/en");
-    // Each load copies the locale's top level (one key per namespace), so 4096 loads take ~1 s
-    // on an idle machine: the default 5 s is not enough beside a loaded test run.
-  }, 30_000);
+  });
+
+  it("loading namespaces costs time linear in their number", async () => {
+    await hydration(200);
+    const small = await hydration(1000);
+    const large = await hydration(4000);
+    // 4x the namespaces: ~4x the time when linear, ~16x when each load copies what came before.
+    // The floor keeps timer noise on small numbers from failing a linear run.
+    expect(large).toBeLessThanOrEqual(Math.max(5 * small, 100));
+  });
 });
