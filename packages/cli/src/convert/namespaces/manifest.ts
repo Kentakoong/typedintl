@@ -7,7 +7,7 @@ import {
   LOCALE_IMPORTS_KEY,
   localeImportsProblem,
 } from "../../project/locale-imports.js";
-import { SPECIFIER_RE } from "./imports.js";
+import { importedSpecifiers } from "./imports.js";
 import { JsonEdit } from "./json-edit.js";
 import type { RunState } from "./plan.js";
 import type { Project } from "./project.js";
@@ -144,8 +144,7 @@ function deepImports(
   for (const from of files) {
     const code = state.plan.final(from);
     if (code === undefined || !code.includes(prefix)) continue;
-    for (const match of code.matchAll(SPECIFIER_RE)) {
-      const specifier = match[1] ?? "";
+    for (const { specifier } of importedSpecifiers(from, code)) {
       if (!specifier.startsWith(prefix)) continue;
       const found = state.resolver.resolve(from, specifier);
       const subpath = specifier.slice(prefix.length);

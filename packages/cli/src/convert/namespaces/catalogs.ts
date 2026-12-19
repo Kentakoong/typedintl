@@ -9,7 +9,7 @@ import type {
   VariableDeclarator,
 } from "oxc-parser";
 import {
-  coreNamesOf,
+  importedAs,
   type DefineCall,
   defineCallOf,
   type LanguageFileShape,
@@ -138,11 +138,11 @@ const LOCALE_SHAPE = "LocaleShape";
 
 /** The names a module calls 0.3's check by. */
 const oldCheckNames = (program: Program): Set<string> =>
-  coreNamesOf(program, LOCALE_SHAPE).add(LOCALE_SHAPE);
+  importedAs(program, LOCALE_SHAPE).add(LOCALE_SHAPE);
 
 /** The names of the checks the words drop before they get their role's: 0.3's, or another language's. */
 const checkNames = (program: Program): Set<string> =>
-  new Set([...oldCheckNames(program), "TranslationOf", ...coreNamesOf(program, "TranslationOf")]);
+  new Set([...oldCheckNames(program), "TranslationOf", ...importedAs(program, "TranslationOf")]);
 
 /** A `[start, end)` range of the source. */
 type Range = readonly [number, number];

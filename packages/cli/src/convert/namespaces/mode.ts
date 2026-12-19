@@ -2,6 +2,7 @@ import path from "node:path";
 import type { CallExpression, Node, Program } from "oxc-parser";
 import { createDiskSourceProvider } from "../../project/source-provider.js";
 import { calleeName, keyName, parse, walk } from "./ast.js";
+import { importedSpecifiers } from "./imports.js";
 import { inOrder, type Plan } from "./plan.js";
 import type { NamespaceModule, Project } from "./project.js";
 
@@ -46,7 +47,20 @@ export type Mode = "app" | "library" | "whole";
 export type SetupKind = "split" | "whole" | "ready";
 
 const DEFINE_I18N_RE = /\bdefineI18n\s*\(/u;
-const SPLIT_RE = /virtual:typedintl\/catalogs|@typedintl\/core\/split/u;
+const VIRTUAL_CATALOGS_RE = /^virtual:typedintl\/catalogs(?:\/|$)/u;
+const SPLIT_ENTRY = "@typedintl/core/split";
+
+/**
+ * Whether a module imports the virtual catalog module of 0.3's split setup (`"virtual"`), or that or
+ * the split entry (`"any"`).
+ */
+export function importsSplit(file: string, code: string, which: "virtual" | "any"): boolean {
+  if (!code.includes("virtual:typedintl/catalogs") && !code.includes(SPLIT_ENTRY)) return false;
+  return importedSpecifiers(file, code).some(
+    ({ specifier }) =>
+      VIRTUAL_CATALOGS_RE.test(specifier) || (which === "any" && specifier === SPLIT_ENTRY),
+  );
+}
 
 /** Whether `node` is `namespaces(…)`, the 0.4 `load` of an app whose namespaces are modules. */
 export const isNamespacesCall = (node: Node): boolean =>
@@ -168,7 +182,7 @@ export async function modeOf(
   const kinds: SetupKind[] = [];
   await inOrder(sources, async (file) => {
     const code = await plan.read(file);
-    if (SPLIT_RE.test(code)) split = true;
+    if (importsSplit(file, code, "any")) split = true;
     kinds.push(...setupKinds(file, code));
   });
   if (kinds.length === 0) return "library";

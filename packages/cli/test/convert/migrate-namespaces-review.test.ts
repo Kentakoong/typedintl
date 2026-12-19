@@ -72,6 +72,44 @@ describe("migrate --to namespaces review findings", () => {
     await expectSettled(root, findings);
   }, 120_000);
 
+  it("reads imports from the code, not from comments and strings", async () => {
+    const root = await copyFixture("convert-alias-cleanup");
+    // Both would keep the Thai barrel, and the string would be reported.
+    await writeFile(
+      path.join(root, "src/bundled.ts"),
+      [
+        '// Once: import * as th from "~locales/th";',
+        '/** @example import th from "./locales/th/index"; */',
+        'export const snippet = `import th from "~locales/th";`;',
+        "export const inWords = 'copied from \"~locales/th\"';",
+        "",
+      ].join("\n"),
+    );
+    const first = await migrate(root);
+    expect(findingLines(first)).toEqual([]);
+    expect(await exists(root, "src/locales/th/index.ts")).toBe(false);
+    await expectSettled(root);
+  }, 120_000);
+
+  it("keeps a whole catalog whose code only mentions the split loader", async () => {
+    const root = await copyFixture("convert-alias-cleanup");
+    await writeFile(
+      path.join(root, "src/i18n.ts"),
+      [
+        'import { defineI18n } from "@typedintl/core/syntax/icu";',
+        'import config from "../typedintl.config";',
+        'import * as en from "./locales/en";',
+        "",
+        '// Not split: `load: splitNamespaces(catalogs)` from "@typedintl/core/split" needs a bundler.',
+        "export const i18n = defineI18n({ config, messages: en });",
+        "",
+      ].join("\n"),
+    );
+    const first = await migrate(root);
+    expect(first.stdout).toMatch(/^0 files changed/u);
+    expect(findingLines(first).join("\n")).toContain("keeps a whole catalog");
+  }, 120_000);
+
   it("#5: rewrites scope() of the root translator only, a scoped one's takes a subtree", async () => {
     const { root, findings } = await migrated("convert-scoped-scope");
     expect(findings).toEqual([]);

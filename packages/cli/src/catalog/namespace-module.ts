@@ -390,13 +390,13 @@ export function defineCallOf(program: Program): DefineCall | undefined {
 }
 
 /** Local names `TranslationOf` is imported as from `@typedintl/core`. */
-const translationOfNames = (program: Program): Set<string> => coreNamesOf(program, TRANSLATION_OF);
+const translationOfNames = (program: Program): Set<string> => importedAs(program, TRANSLATION_OF);
 
-/** Local names `name` is imported as from `@typedintl/core`. */
-export function coreNamesOf(program: Program, name: string): Set<string> {
+/** Local names `name` is imported as from `from` (`@typedintl/core`). */
+export function importedAs(program: Program, name: string, from: string = CORE): Set<string> {
   const names = new Set<string>();
   for (const stmt of program.body) {
-    if (stmt.type !== "ImportDeclaration" || stmt.source.value !== CORE) continue;
+    if (stmt.type !== "ImportDeclaration" || stmt.source.value !== from) continue;
     for (const spec of stmt.specifiers) {
       if (importedName(spec) === name) names.add(spec.local.name);
     }

@@ -1,13 +1,13 @@
 import { existsSync } from "node:fs";
 import path from "node:path";
 import { convertLanguageFile, jsonLanguageFile, type LanguageRole } from "./catalogs.js";
+import { importedSpecifiers } from "./imports.js";
 import { extensionStyle } from "./names.js";
 import { inOrder, type RunState } from "./plan.js";
 import { type NamespaceModule, targetOf } from "./project.js";
 import type { Locator } from "./specifiers.js";
 
 const JSON_EXT_RE = /\.json$/u;
-const SPECIFIER_RE = /(?:from|import)\s*\(?\s*["']([^"']+)["']/gu;
 
 /**
  * Convert a namespace's language files to the form of their role: the main language's (the
@@ -32,7 +32,7 @@ export async function convertModule(
   await inOrder(files, async ([locale, file]) => {
     const code = await plan.read(file);
     const target = targetOf(file);
-    const style = extensionStyle([...code.matchAll(SPECIFIER_RE)].map((match) => match[1] ?? ""));
+    const style = extensionStyle(importedSpecifiers(file, code).map((entry) => entry.specifier));
     const main = locale === owner.defaultLocale;
     const role: LanguageRole = {
       main,

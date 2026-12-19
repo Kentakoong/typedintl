@@ -2,6 +2,7 @@ import type { ArrayExpression, CallExpression, Node, ObjectPropertyKind } from "
 import { translatorOrigin, type StaticName } from "./arguments.js";
 import { calleeName, keyName, staticString, walk } from "./ast.js";
 import { removeListItem } from "./edit.js";
+import { importsOf } from "./imports.js";
 import { deeperByKeys, moduleByKeys, scopeWholeTranslator } from "./keys.js";
 import { setupKind } from "./mode.js";
 import type { NamespaceModule } from "./project.js";
@@ -558,7 +559,9 @@ function namespaceSetType(source: SourceFile, node: Node): void {
 export function rewriteCalls(source: SourceFile): void {
   const { setup } = source.context;
   const { hooks } = source;
-  const usesSplitSet = source.code.includes("@typedintl/core/split");
+  const usesSplitSet = importsOf(source.program).some(
+    (declaration) => declaration.source.value === "@typedintl/core/split",
+  );
   walk(source.program, (node, parents) => {
     if (usesSplitSet) namespaceSetType(source, node);
     tElement(source, node);

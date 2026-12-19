@@ -4,7 +4,7 @@ import { BUNDLER_CONFIGS, editBundlerConfig } from "./bundler.js";
 import { catalogIndexes, importedFiles, reportWholeIndexes, shownList } from "./catalog-index.js";
 import { rewriteBarrel } from "./cleanup.js";
 import { editJsonConfig, editModuleConfig } from "./config-file.js";
-import type { Mode } from "./mode.js";
+import { importsSplit, type Mode } from "./mode.js";
 import { inOrder, type RunState } from "./plan.js";
 import type { NamespaceModule, Project } from "./project.js";
 import type { Workspace } from "./workspace.js";
@@ -192,8 +192,7 @@ export async function deleteLeftovers(
   const declaration = path.resolve(project.root, project.catalogTypes);
   if ((await plan.read(declaration).catch(() => undefined)) === undefined) return;
   const stillRead = files.some(
-    (file) =>
-      file !== declaration && plan.final(file)?.includes("virtual:typedintl/catalogs") === true,
+    (file) => file !== declaration && importsSplit(file, plan.final(file) ?? "", "virtual"),
   );
   if (!stillRead) plan.set(declaration, null);
 }

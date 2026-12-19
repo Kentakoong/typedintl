@@ -1,11 +1,12 @@
 import path from "node:path";
 import type { Node } from "oxc-parser";
+import { importedAs } from "../../catalog/namespace-module.js";
 import { lineOf, parse, walk } from "./ast.js";
-import { importsOf, SPECIFIER_RE } from "./imports.js";
+import { importedSpecifiers, importsOf } from "./imports.js";
 import type { RunState } from "./plan.js";
 import type { SpecifierResolver } from "./resolve.js";
 
-const SPLIT_CATALOG_RE = /\bsplitCatalog\b/u;
+const SPLIT_ENTRY = "@typedintl/core/split";
 const DATA_STATEMENTS = new Set([
   "ImportDeclaration",
   "ExportNamedDeclaration",
@@ -22,7 +23,6 @@ const CODE_NODES = new Set([
   "JSXElement",
   "JSXFragment",
 ]);
-const SPLIT_ENTRY_RE = /["']@typedintl\/core\/split["']/u;
 
 /** A module that put catalogs together, which namespace modules replace. */
 export type CatalogIndex =
@@ -50,8 +50,8 @@ export function catalogIndexOf(
   resolver: SpecifierResolver,
   targets: ReadonlySet<string>,
 ): CatalogIndex | undefined {
-  if (SPLIT_ENTRY_RE.test(code) && SPLIT_CATALOG_RE.test(code)) return { kind: "split" };
   const { program, ok } = parse(file, code);
+  if (importedAs(program, "splitCatalog", SPLIT_ENTRY).size > 0) return { kind: "split" };
   // A module of data only (imports, declarations, exports), not a component spreading words.
   if (!ok || !program.body.every((statement) => DATA_STATEMENTS.has(statement.type))) {
     return undefined;
@@ -113,16 +113,15 @@ export function importedFiles(
   for (const file of files) {
     const code = state.plan.final(file);
     if (code === undefined) continue;
-    for (const match of code.matchAll(SPECIFIER_RE)) {
-      const specifier = match[1] ?? "";
+    for (const { specifier, start } of importedSpecifiers(file, code)) {
       const found = state.resolver.resolve(file, specifier);
       if (found.kind === "file") {
         imported.add(found.file);
         const sites = importers.get(found.file) ?? [];
-        sites.push({ file, line: lineOf(code, match.index) });
+        sites.push({ file, line: lineOf(code, start) });
         importers.set(found.file, sites);
       } else if (found.kind === "unresolved" && !specifier.startsWith(".")) {
-        unresolved.push({ file, line: lineOf(code, match.index), specifier });
+        unresolved.push({ file, line: lineOf(code, start), specifier });
       }
     }
   }
