@@ -364,27 +364,51 @@ function namesIn(dir: string): string[] {
   }
 }
 
+/** The App Router's locale segment, whose layouts render again when the locale changes. */
+const LOCALE_SEGMENT = "[locale]";
+
 /**
- * The layouts and templates the App Router renders around the segment `file`: in its directory
- * (those that hold it) and in each one above, up to `app/`.
+ * The layouts and templates the App Router renders around the segment `file` that render again
+ * whenever its locale changes: in its directory (those that hold it) and in each one above, up to
+ * the `[locale]` segment's directory. One above it (a root layout) does not render on a locale
+ * switch in the browser, and without a `[locale]` segment there is none.
  */
 function enclosingSegments(root: string, file: string): string[] {
   const relative = path.relative(root, file).replaceAll("\\", "/");
-  const app = /^(?:src\/)?app(?=\/)/u.exec(relative)?.[0];
   const own = SEGMENT_FILE_RE.exec(path.basename(file))?.[1];
-  if (app === undefined || own === undefined) return [];
-  const top = path.join(root, app);
+  const dirs = relative.split("/").slice(0, -1);
+  const locale = dirs.indexOf(LOCALE_SEGMENT);
+  if (!/^(?:src\/)?app\//u.test(relative) || own === undefined || locale === -1) return [];
   const found: string[] = [];
-  let depth = SEGMENT_DEPTH[own] ?? 0;
-  for (let dir = path.dirname(file); ; dir = path.dirname(dir), depth = 2) {
+  for (let at = dirs.length; at > locale; at--) {
+    const dir = path.join(root, ...dirs.slice(0, at));
+    // In the segment's own directory, only what holds it; above, every layout and template.
+    const depth = at === dirs.length ? (SEGMENT_DEPTH[own] ?? 0) : 2;
     for (const name of namesIn(dir)) {
       const kind = SEGMENT_FILE_RE.exec(name)?.[1];
       if ((kind === "layout" || kind === "template") && (SEGMENT_DEPTH[kind] ?? 0) < depth) {
         found.push(path.join(dir, name));
       }
     }
-    if (dir === top || path.dirname(dir) === dir) return found;
   }
+  return found;
+}
+
+/**
+ * The default export `withRouteWords` wraps: an `export default` declaration (one given as
+ * `export { x as default }` is left as it is), in the module's AST.
+ */
+function wrappableExport(
+  file: string,
+  source: string,
+):
+  | Extract<
+      ReturnType<typeof parseSync>["program"]["body"][number],
+      { type: "ExportDefaultDeclaration" }
+    >
+  | undefined {
+  const { program } = parseSync(path.basename(file), source);
+  return program.body.find((node) => node.type === "ExportDefaultDeclaration");
 }
 
 /**
@@ -408,10 +432,8 @@ async function enclosingNamespaces(
       continue;
     }
     const segment = { ...options, file, source };
-    // A Client Component segment is not wrapped: it sends nothing.
-    if (!isRouteSegment(segment) || !/\bexport\s+(?:\{[^}]*\bas\s+)?default\b/u.test(source)) {
-      continue;
-    }
+    // A segment that is not wrapped (a Client Component, `export { x as default }`) sends nothing.
+    if (!isRouteSegment(segment) || wrappableExport(file, source) === undefined) continue;
     // oxlint-disable-next-line no-await-in-loop -- A few segments, each walk reading the last's cache.
     for (const found of await clientNamespaces(segment, names)) sent.add(found);
   }
@@ -436,8 +458,7 @@ async function wrapRouteSegment(
   output: MagicString,
 ): Promise<boolean> {
   const { file, source } = options;
-  const { program } = parseSync(path.basename(file), source);
-  const declaration = program.body.find((node) => node.type === "ExportDefaultDeclaration");
+  const declaration = wrappableExport(file, source);
   if (declaration === undefined) return false;
   const enclosing = await enclosingNamespaces(options, names);
   const files = (await clientNamespaces(options, names)).filter((found) => !enclosing.has(found));

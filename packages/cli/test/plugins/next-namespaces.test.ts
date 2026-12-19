@@ -163,39 +163,72 @@ describe("rewriteNamespaceImports (App Router route segments)", () => {
     expect(parsingInBrowser).not.toContain("parseICU");
   });
 
-  it("leaves out the namespaces a layout or template above the segment sends", async () => {
+  it("leaves out the namespaces a layout or template at or below `[locale]` sends", async () => {
     const { root, rewrite } = await project();
-    // `title` through a Client Component of its own; `greet` through `Form`, as the layout.
+    // `title` through a Client Component of its own; `greet` through `Form`.
     write(root, {
       ...app,
       "src/heading.mjs": `"use client";\nimport title from "./locales/en/title.mjs";\nexport const Heading = () => title;\n`,
-      "src/app/layout.mjs": `import { Form } from "../form.mjs";\nexport default ({ children }) => [Form(), children];\n`,
-      "src/app/[locale]/template.mjs": `import { Heading } from "../../heading.mjs";\nexport default ({ children }) => [Heading(), children];\n`,
-      "src/app/[locale]/page.mjs": `import { Section } from "../../section.mjs";\nimport { Heading } from "../../heading.mjs";\nexport default function Page() { return [Section(), Heading()]; }\n`,
-      "src/app/[locale]/shop/page.mjs": `import { Section } from "../../../section.mjs";\nexport default function Page() { return Section(); }\n`,
+      "src/app/[locale]/layout.mjs": `import { Form } from "../../form.mjs";\nexport default ({ children }) => [Form(), children];\n`,
+      "src/app/[locale]/shop/template.mjs": `import { Heading } from "../../../heading.mjs";\nexport default ({ children }) => [Heading(), children];\n`,
+      "src/app/[locale]/shop/page.mjs": `import { Section } from "../../../section.mjs";\nimport { Heading } from "../../../heading.mjs";\nexport default function Page() { return [Section(), Heading()]; }\n`,
+      "src/app/[locale]/cart/page.mjs": `import { Section } from "../../../section.mjs";\nexport default function Page() { return Section(); }\n`,
     });
-    // The layout sends `greet`, the template `title`: the page under both sends neither.
-    expect(await rewrite(path.join(root, "src/app/[locale]/template.mjs"))).toContain(
-      `import __typedintl_words0 from "../../locales/en/title.mjs${USE_QUERY}";`,
-    );
-    expect((await rewrite(path.join(root, "src/app/[locale]/page.mjs"))) ?? "").not.toContain(
-      "withRouteWords",
+    // The `[locale]` layout sends `greet`, the shop's template `title`: the shop page neither.
+    expect(await rewrite(path.join(root, "src/app/[locale]/shop/template.mjs"))).toContain(
+      `import __typedintl_words0 from "../../../locales/en/title.mjs${USE_QUERY}";`,
     );
     expect((await rewrite(path.join(root, "src/app/[locale]/shop/page.mjs"))) ?? "").not.toContain(
       "withRouteWords",
     );
+    expect((await rewrite(path.join(root, "src/app/[locale]/cart/page.mjs"))) ?? "").not.toContain(
+      "withRouteWords",
+    );
     // A layout's own words: its template, rendered inside it, does not take them away.
-    expect(await rewrite(path.join(root, "src/app/layout.mjs"))).toContain("withRouteWords");
+    expect(await rewrite(path.join(root, "src/app/[locale]/layout.mjs"))).toContain(
+      "withRouteWords",
+    );
+  });
+
+  it("still sends what a layout above `[locale]` sends: a locale switch does not render it", async () => {
+    const { root, rewrite } = await project();
+    write(root, {
+      ...app,
+      "src/app/layout.mjs": `import { Form } from "../form.mjs";\nexport default ({ children }) => [Form(), children];\n`,
+      "src/app/[locale]/page.mjs": `import { Section } from "../../section.mjs";\nexport default function Page() { return Section(); }\n`,
+      "src/app/plain/page.mjs": `import { Section } from "../../section.mjs";\nexport default function Page() { return Section(); }\n`,
+    });
+    for (const page of ["src/app/[locale]/page.mjs", "src/app/plain/page.mjs"]) {
+      // oxlint-disable-next-line no-await-in-loop -- two pages
+      expect(await rewrite(path.join(root, page))).toContain(
+        "export default __typedintl_withRouteWords(Page, [__typedintl_words0], true);",
+      );
+    }
+  });
+
+  it("still sends what a layout that wraps nothing imports (`export { x as default }`)", async () => {
+    const { root, rewrite } = await project();
+    write(root, {
+      ...app,
+      "src/app/[locale]/layout.mjs": `import { Form } from "../../form.mjs";\nconst Layout = ({ children }) => [Form(), children];\nexport { Layout as default };\n`,
+      "src/app/[locale]/page.mjs": `import { Section } from "../../section.mjs";\nexport default function Page() { return Section(); }\n`,
+    });
+    expect((await rewrite(path.join(root, "src/app/[locale]/layout.mjs"))) ?? "").not.toContain(
+      "withRouteWords",
+    );
+    expect(await rewrite(path.join(root, "src/app/[locale]/page.mjs"))).toContain(
+      "export default __typedintl_withRouteWords(Page, [__typedintl_words0], true);",
+    );
   });
 
   it("still sends what a Client Component layout above it imports (that layout sends nothing)", async () => {
     const { root, rewrite } = await project();
     write(root, {
       ...app,
-      "src/app/layout.mjs": `"use client";\nimport { Form } from "../form.mjs";\nexport default ({ children }) => [Form(), children];\n`,
-      "src/app/page.mjs": `import { Section } from "../section.mjs";\nexport default function Page() { return Section(); }\n`,
+      "src/app/[locale]/layout.mjs": `"use client";\nimport { Form } from "../../form.mjs";\nexport default ({ children }) => [Form(), children];\n`,
+      "src/app/[locale]/page.mjs": `import { Section } from "../../section.mjs";\nexport default function Page() { return Section(); }\n`,
     });
-    expect(await rewrite(path.join(root, "src/app/page.mjs"))).toContain(
+    expect(await rewrite(path.join(root, "src/app/[locale]/page.mjs"))).toContain(
       "export default __typedintl_withRouteWords(Page, [__typedintl_words0], true);",
     );
   });
