@@ -64,8 +64,8 @@ describe("withRouteWords (server)", () => {
 
   it("sends nothing of a bundled namespace: its words are in the component's chunk", async () => {
     const fatal = defineBundled("route/fatal", ["en", "de"], {
-      en: { title: "Broken" },
-      de: { title: "Kaputt" },
+      en: { default: { title: "Broken" } },
+      de: { default: { title: "Kaputt" } },
     });
     const modules = namespaceModules();
     const cart = modules.namespace("cart", { en: { empty: "Empty" }, de: { empty: "Leer" } });

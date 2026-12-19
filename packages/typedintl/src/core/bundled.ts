@@ -1,7 +1,7 @@
 import { isObj, mergeObj, parentLocales } from "@typedintl/shared";
 import {
   type BundledWords,
-  freezeWords,
+  deepFreeze,
   handleState,
   type HandleState,
   makeHandle,
@@ -45,37 +45,37 @@ function join(
  * @param id - The namespace's id.
  * @param locales - Every locale of the app and of the namespace's project, the main language first.
  * @param modules - Each locale's catalog module, for the locales that have one.
- * @param revision - As for `defineNamespace`.
  * @returns The namespace.
  */
 export function defineBundled(
   id: string,
   locales: readonly string[],
   modules: Readonly<Record<string, unknown>>,
-  revision?: string,
 ): BundledNamespace<never> {
-  const { byId } = registry();
-  const known = byId.get(id);
-  const isKnown = revision !== undefined && known?.revision === revision;
   const words: Record<string, CatalogObject> = {};
-  for (const locale of isKnown ? [] : Object.keys(modules)) {
-    const found = wordsOfModule(modules[locale]);
+  for (const [locale, module] of Object.entries(modules)) {
+    // The default export alone: a file without one is a mistake, not a file of other words.
+    const found = isObj(module) ? wordsOfModule({ default: module["default"] }) : undefined;
+    if (!isObj(found)) {
+      throw new TypeError(
+        `[typedintl] "${id}" has no words in ${locale}: the default export of its file is not an object`,
+      );
+    }
     // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- A catalog module's words
-    if (isObj(found)) words[locale] = freezeWords(found) as CatalogObject;
+    words[locale] = found as CatalogObject;
   }
-  const state: HandleState = isKnown
-    ? known
-    : {
-        id,
-        loaders: undefined,
-        words: words[locales[0] ?? ""] ?? {},
-        bundled: { locales, words },
-        join: (...store) => {
-          join(id, ...store);
-        },
-        revision,
-      };
-  byId.set(id, state);
+  // Defined anew each time it evaluates, unlike a namespace that loads: its words are here, and may
+  // differ with the same files (a module one of them imports changed).
+  const state: HandleState = {
+    id,
+    loaders: undefined,
+    words: words[locales[0] ?? ""] ?? {},
+    bundled: { locales, words },
+    join: (...store) => {
+      join(id, ...store);
+    },
+  };
+  registry().byId.set(id, state);
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- The marker exists only in the type system
   return makeHandle(state) as BundledNamespace<never>;
 }
@@ -93,9 +93,12 @@ function recordOf({ locales, words }: BundledWords): Readonly<Record<string, obj
       const own = words[candidate];
       if (own !== undefined && own !== merged) merged = mergeObj({ ...merged }, own);
     }
-    record[locale] = freezeWords(merged);
+    record[locale] = merged;
   }
-  return Object.freeze(record);
+  // In production too, unlike loaded words: plain data handed out, which every request of a server
+  // and every translator of the namespace reads.
+  deepFreeze(record, 0);
+  return record;
 }
 
 /**

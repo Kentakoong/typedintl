@@ -48,6 +48,27 @@ describe("bundledWords(namespace)", () => {
     expect(Object.isFrozen(words["th"])).toBe(true);
   });
 
+  it("freezes the words, deeply, in production too: every request of a server reads them", () => {
+    vi.stubEnv("NODE_ENV", "production");
+    try {
+      const { handle } = bundled({ en: { deep: { a: "A" } }, th: { deep: { a: "ก" } } });
+      const words = bundledWords(handle);
+      expect(() => Object.assign(words["th"]?.deep ?? {}, { a: "x" })).toThrow(TypeError);
+      expect(() => Object.assign(words, { th: {} })).toThrow(TypeError);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("throws for a language file with no words, naming it, rather than show the main language", () => {
+    const en = { default: { title: "Title" } };
+    for (const th of [{ default: undefined }, { th: { title: "ชื่อ" } }]) {
+      expect(() => defineBundled("shop:fatal", ["en", "th"], { en, th })).toThrow(
+        /"shop:fatal" has no words in th\b.*default export/u,
+      );
+    }
+  });
+
   it("gives a locale without a file its parents' words, then the main language's", () => {
     const { handle } = bundled(
       {

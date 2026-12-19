@@ -371,10 +371,17 @@ export const fileKey = (file: string): string =>
  * file changes (so a second definition of the same files is not taken for a hot update).
  *
  * @param files - The namespace.
+ * @param imported - The modules those files read words from, in an order that does not change.
  * @returns The revision.
  */
-export async function namespaceRevision(files: NamespaceFiles): Promise<string> {
-  const entries = [...files.locales].toSorted(([left], [right]) => (left < right ? -1 : 1));
+export async function namespaceRevision(
+  files: NamespaceFiles,
+  imported: readonly string[] = [],
+): Promise<string> {
+  const entries = [
+    ...[...files.locales].toSorted(([left], [right]) => (left < right ? -1 : 1)),
+    ...imported.map((file) => ["", file] as const),
+  ];
   const contents = await Promise.all(entries.map(([, file]) => readFile(file).catch(() => "")));
   const hash = createHash("sha256");
   for (const [at, [locale]] of entries.entries()) {
@@ -432,19 +439,17 @@ export function bundledCode(
   files: NamespaceFiles,
   options: {
     readonly specifierOf: (file: string) => string;
-    readonly revision?: string | undefined;
     /** A module whose `bundled` export registers what the words modules hand over (Vite). */
     readonly loaded?: string | undefined;
   },
 ): string {
-  const { specifierOf, revision, loaded } = options;
+  const { specifierOf, loaded } = options;
   const entries = [...files.locales];
   const modules = `{ ${entries.map(([locale], at) => `${JSON.stringify(locale)}: __typedintl_words${at}`).join(", ")} }`;
   const args = [
     JSON.stringify(files.id),
     JSON.stringify(files.known),
     loaded === undefined ? modules : `/*#__PURE__*/ __typedintl_loaded(${modules})`,
-    ...(revision === undefined ? [] : [JSON.stringify(revision)]),
   ];
   return [
     ...(loaded === undefined

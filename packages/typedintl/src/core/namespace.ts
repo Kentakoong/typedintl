@@ -279,7 +279,12 @@ export function freezeWords<TValue>(value: TValue): TValue {
   return value;
 }
 
-function deepFreeze(value: unknown, depth: number): void {
+/**
+ * Freezes an object and every object in it.
+ *
+ * @internal
+ */
+export function deepFreeze(value: unknown, depth: number): void {
   if (isObj(value) && !Object.isFrozen(value) && depth <= 64) {
     Object.freeze(value);
     for (const key of Object.keys(value)) deepFreeze(value[key], depth + 1);
