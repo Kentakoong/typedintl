@@ -20,7 +20,7 @@ const problemsOf = (code: string, main: boolean): string[] => {
   );
 };
 
-const CHECKED = { binding: "checkout", specifier: "#locales/checkout" };
+const CHECKED = { binding: "checkout", specifier: "#locales/checkout", typeOnly: true };
 
 const IMPORTS = [
   'import type { TranslationOf } from "@typedintl/core";',
@@ -81,6 +81,21 @@ describe("languageFileShape", () => {
     ],
   ])("reads %s", (_, code, expected) => {
     expect(shapeOf(code)).toEqual(expected);
+  });
+});
+
+describe("languageFileProblems: the namespace another language is checked against", () => {
+  it("is imported as a type: a value import pulls the main language's words in", () => {
+    const words = 'export default { a: "A" } satisfies TranslationOf<typeof checkout>;';
+    const core = 'import type { TranslationOf } from "@typedintl/core";';
+    expect(
+      problemsOf(`${core}\nimport checkout from "#locales/checkout";\n${words}`, false),
+    ).toEqual([
+      "imports checkout as a value: write `import type checkout from \"#locales/checkout\"` (a value import puts the main language's words and the runtime into this language's words)",
+    ]);
+    expect(
+      problemsOf(`${core}\nimport type checkout from "#locales/checkout";\n${words}`, false),
+    ).toEqual([]);
   });
 });
 

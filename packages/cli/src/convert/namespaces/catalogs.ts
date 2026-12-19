@@ -211,8 +211,9 @@ function defaultImport(program: Program, binding: string): ImportDeclaration | u
 }
 
 /**
- * Another language's file that is checked already: unchanged when the check names its namespace,
- * else the check's type import is pointed at it.
+ * Another language's file that is checked already: unchanged when the check names its namespace
+ * through a type import, else the check's import is pointed at it and made a type import (a value
+ * import would put the main language's words into this language's).
  */
 function pointCheck(
   edit: MagicString,
@@ -220,7 +221,7 @@ function pointCheck(
   checked: NonNullable<LanguageFileShape["checkedAgainst"]>,
   role: LanguageRole,
 ): CatalogResult | undefined {
-  if (checked.specifier === role.specifier) return undefined;
+  if (checked.specifier === role.specifier && checked.typeOnly) return undefined;
   const found = defaultImport(program, checked.binding);
   if (found === undefined) {
     return {
@@ -228,7 +229,18 @@ function pointCheck(
       message: `its check names ${checked.binding}, which no default import binds`,
     };
   }
-  edit.overwrite(found.source.start, found.source.end, JSON.stringify(role.specifier));
+  if (checked.specifier !== role.specifier) {
+    edit.overwrite(found.source.start, found.source.end, JSON.stringify(role.specifier));
+  }
+  if (!checked.typeOnly) {
+    if (found.specifiers.length > 1) {
+      return {
+        kind: "problem",
+        message: `it imports ${checked.binding} as a value beside other names; import it alone, as a type`,
+      };
+    }
+    edit.appendLeft(found.start + "import".length, " type");
+  }
   return undefined;
 }
 

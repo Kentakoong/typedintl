@@ -201,7 +201,7 @@ const RULE_DESCRIPTIONS: Readonly<Record<CheckRuleId, string>> = {
   "language-file-import":
     "A source file imports a language file by its path (./locales/en/checkout, @acme/ui/locales/en/button) instead of the namespace's name (#locales/checkout, @acme/ui/locales/button).",
   "language-file-form":
-    "A language file departs from its role's form: the main language default-exports defineMessages({ ... }) with no check, every other one default-exports plain words with satisfies TranslationOf<typeof ns> against its own namespace; or a default-locale catalog module mentions defineMessages but is not read as a namespace.",
+    "A language file departs from its role's form: the main language default-exports defineMessages({ ... }) with no check, every other one default-exports plain words with satisfies TranslationOf<typeof ns> against its own namespace, imported as a type; or a default-locale catalog module mentions defineMessages but is not read as a namespace.",
   "duplicate-key":
     "A catalog defines the same key twice (a duplicate JSON key, a dotted key next to the nested one, or two files for one namespace); one message is lost.",
   "icu-syntax": "A message is not valid ICU MessageFormat.",

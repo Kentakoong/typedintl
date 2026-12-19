@@ -19,6 +19,7 @@ import {
   isRender,
   type Render,
   runBuilt,
+  staticImportsOf,
   wordsChunkRe,
 } from "../helpers/namespace-build.js";
 
@@ -203,6 +204,33 @@ describe.skipIf(!existsSync(coreDist))("typedintl() namespaces (vite.build)", ()
       );
       const render = await renderer(run, "main.js", "renderPage");
       await expect(render("de", "account")).resolves.toBe("Hallo Ada | Dein Konto | Abmelden");
+    },
+    TIMEOUT,
+  );
+
+  it(
+    "keeps a words chunk clean when another language imports its namespace as a value",
+    async () => {
+      // `typedintl check` reports the value import (`language-file-form`); a build that has it,
+      // with imports kept as written, still hands over the words alone.
+      const root = fixtureCopy("vite-ns-app");
+      writeFileSync(
+        path.join(root, "tsconfig.json"),
+        JSON.stringify({ compilerOptions: { verbatimModuleSyntax: true } }),
+      );
+      const file = path.join(root, "src/locales/de/checkout.ts");
+      writeFileSync(
+        file,
+        readFileSync(file, "utf8").replace("import type checkout", "import checkout"),
+      );
+      const run = await buildApp(root, { name: "value-import" });
+      expect(run.warnings).toEqual([]);
+      expect(wordsChunkProblems(run)).toEqual([]);
+      const german = onlyFileWith(run, GERMAN.checkout);
+      expect(staticImportsOf(run.files.get(german) ?? "")).toEqual([]);
+      expect(run.files.get(german)).not.toContain("Pay {amount, number} now");
+      const render = await renderer(run, "main.js", "renderPage");
+      await expect(render("de", "checkout")).resolves.toContain(GERMAN.checkout);
     },
     TIMEOUT,
   );

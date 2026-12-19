@@ -238,6 +238,24 @@ describe("migrate --to namespaces after the default locale changed", () => {
     );
     await expectSettled(root);
   }, 120_000);
+
+  it("makes another language's import of its namespace a type import", async () => {
+    const root = await copyFixture("convert-locale-swap");
+    // A value import would put the main language's words into this language's words chunk.
+    await writeFile(
+      path.join(root, "src/locales/checkout/th.ts"),
+      'import { defineMessages } from "@typedintl/core";\n\nexport default defineMessages({ title: "ชำระเงิน", pay: "จ่าย {amount, number}" });\n',
+    );
+    await writeFile(
+      path.join(root, "src/locales/checkout/en.ts"),
+      'import type { TranslationOf } from "@typedintl/core";\nimport checkout from "#locales/checkout";\n\nexport default { title: "Checkout", pay: "Pay {amount, number}" } satisfies TranslationOf<typeof checkout>;\n',
+    );
+    expect((await migrate(root)).stderr).toBe("");
+    expect(await read(root, "src/locales/checkout/en.ts")).toBe(
+      'import type { TranslationOf } from "@typedintl/core";\nimport type checkout from "#locales/checkout";\n\nexport default { title: "Checkout", pay: "Pay {amount, number}" } satisfies TranslationOf<typeof checkout>;\n',
+    );
+    await expectSettled(root);
+  }, 120_000);
 });
 
 describe("migrate --to namespaces on JSON catalogs", () => {

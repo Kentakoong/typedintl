@@ -214,14 +214,16 @@ export interface FormProblem {
   /**
    * What is wrong: the main language lacks `defineMessages` (`define-missing`) or checks itself
    * (`check-circular`); another language calls `defineMessages` (`define-extra`), lacks its check
-   * (`check-missing`) or checks against another namespace (`check-wrong`).
+   * (`check-missing`), checks against another namespace (`check-wrong`) or imports it as a value
+   * (`check-value-import`).
    */
   readonly kind:
     | "define-missing"
     | "check-circular"
     | "define-extra"
     | "check-missing"
-    | "check-wrong";
+    | "check-wrong"
+    | "check-value-import";
   /** Offset in the source. */
   readonly at: number;
   readonly message: string;
@@ -236,9 +238,16 @@ const importedName = (spec: ImportDeclaration["specifiers"][number]): string | u
 export interface LanguageFileShape {
   /** It default-exports `defineMessages({ ... })` from `@typedintl/core`. */
   readonly defines: boolean;
-  /** The `TranslationOf<typeof x>` its export satisfies, if any: the type binding and its import. */
+  /**
+   * The `TranslationOf<typeof x>` its export satisfies, if any: the type binding, its import, and
+   * whether that import is a type import (`import type x from ...`).
+   */
   readonly checkedAgainst:
-    | { readonly binding: string; readonly specifier: string | undefined }
+    | {
+        readonly binding: string;
+        readonly specifier: string | undefined;
+        readonly typeOnly: boolean;
+      }
     | undefined;
   /** Where its default export starts (0 without one). */
   readonly at: number;
@@ -294,7 +303,8 @@ function checkOf(
   const [argument] = type.typeArguments?.params ?? [];
   if (argument?.type !== "TSTypeQuery" || argument.exprName.type !== "Identifier") return undefined;
   const binding = argument.exprName.name;
-  return { binding, specifier: typeImportOf(program, binding) };
+  const found = defaultImportOf(program, binding);
+  return { binding, specifier: found?.specifier, typeOnly: found?.typeOnly ?? false };
 }
 
 /** `name satisfies TranslationOf<typeof x>;` written as a statement of its own. */
@@ -395,13 +405,16 @@ function translationOfNames(program: Program): Set<string> {
   return names;
 }
 
-/** The specifier a default import named `binding` comes from. */
-function typeImportOf(program: Program, binding: string): string | undefined {
+/** The specifier a default import named `binding` comes from, and whether it imports a type. */
+function defaultImportOf(
+  program: Program,
+  binding: string,
+): { readonly specifier: string; readonly typeOnly: boolean } | undefined {
   for (const stmt of program.body) {
     if (stmt.type !== "ImportDeclaration") continue;
     for (const spec of stmt.specifiers) {
       if (spec.type === "ImportDefaultSpecifier" && spec.local.name === binding) {
-        return stmt.source.value;
+        return { specifier: stmt.source.value, typeOnly: stmt.importKind === "type" };
       }
     }
   }
@@ -457,7 +470,16 @@ export function languageFileProblems(
       at,
       message: `lacks \`satisfies TranslationOf<typeof ns>\` with \`import type ns from "${role.specifier}"\``,
     });
-  } else if (shape.checkedAgainst.specifier !== role.specifier) {
+  } else if (shape.checkedAgainst.specifier === role.specifier) {
+    if (!shape.checkedAgainst.typeOnly) {
+      const { binding } = shape.checkedAgainst;
+      problems.push({
+        kind: "check-value-import",
+        at,
+        message: `imports ${binding} as a value: write \`import type ${binding} from "${role.specifier}"\` (a value import puts the main language's words and the runtime into this language's words)`,
+      });
+    }
+  } else {
     problems.push({
       kind: "check-wrong",
       at,
