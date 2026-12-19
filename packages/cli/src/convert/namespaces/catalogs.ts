@@ -18,8 +18,17 @@ import {
   namespaceBinding,
   topLevelConsts,
 } from "../../catalog/namespace-module.js";
-import { parse, walk } from "./ast.js";
+import { parse } from "./ast.js";
 import { addImports, importedNames, importsOf, referencedNames, removeImports } from "./imports.js";
+import {
+  isConstType,
+  isTypeNamed,
+  oldCheckLine,
+  oldCheckNames,
+  oldChecks,
+  oldChecksOf,
+  type Range,
+} from "./old-checks.js";
 
 const CORE = "@typedintl/core";
 const IDENTIFIER_KEY_RE = /^(\s*)"([A-Za-z_$][\w$]*)":/gmu;
@@ -123,51 +132,9 @@ function strip(expr: Expression, checks: ReadonlySet<string>): Expression {
   }
 }
 
-const isConstType = (node: Node): boolean =>
-  node.type === "TSTypeReference" &&
-  node.typeName.type === "Identifier" &&
-  node.typeName.name === "const";
-
-/** Whether a type is a reference to one of `names` (`LocaleShape<…>`). */
-const isTypeNamed = (node: Node, names: ReadonlySet<string>): boolean =>
-  node.type === "TSTypeReference" &&
-  node.typeName.type === "Identifier" &&
-  names.has(node.typeName.name);
-
-const LOCALE_SHAPE = "LocaleShape";
-
-/** The names a module calls 0.3's check by. */
-const oldCheckNames = (program: Program): Set<string> =>
-  importedAs(program, LOCALE_SHAPE).add(LOCALE_SHAPE);
-
 /** The names of the checks the words drop before they get their role's: 0.3's, or another language's. */
 const checkNames = (program: Program): Set<string> =>
   new Set([...oldCheckNames(program), "TranslationOf", ...importedAs(program, "TranslationOf")]);
-
-/** A `[start, end)` range of the source. */
-type Range = readonly [number, number];
-
-/**
- * 0.3's checks inside `expr`, as the ranges to remove: ` satisfies LocaleShape<…>`, with the
- * `as const` it was written after (the new check needs none).
- */
-function oldChecks(program: Program, expr: Expression): Range[] {
-  const names = oldCheckNames(program);
-  const ranges: Range[] = [];
-  walk(expr, (node) => {
-    if (node.type !== "TSSatisfiesExpression" || !isTypeNamed(node.typeAnnotation, names)) {
-      return undefined;
-    }
-    const { expression } = node;
-    const words =
-      expression.type === "TSAsExpression" && isConstType(expression.typeAnnotation)
-        ? expression.expression
-        : expression;
-    ranges.push([words.end, node.end]);
-    return undefined;
-  });
-  return ranges;
-}
 
 /** The source of `expr` without `ranges`. */
 function textWithout(code: string, expr: Node, ranges: readonly Range[]): string {
@@ -467,9 +434,13 @@ function repointed(
   // 0.3's check left beside the new one goes, with the imports only it read.
   const exported = findExport(program, role.namespace)?.value;
   const value = exported === undefined ? undefined : wordsOf(program, exported);
-  const old = [exported, value].flatMap((expr) =>
-    expr === undefined ? [] : oldChecks(program, expr),
-  );
+  const name = exported === undefined ? undefined : unwrapName(exported);
+  const old = [
+    ...[exported, value === exported ? undefined : value].flatMap((expr) =>
+      expr === undefined ? [] : oldChecks(program, expr),
+    ),
+    ...(name === undefined ? [] : oldChecksOf(code, program, name)),
+  ];
   if (old.length > 0) {
     for (const [start, end] of old) edit.remove(start, end);
     removeImports(edit, code, program, unreadAfter(program, old));
@@ -501,10 +472,12 @@ function checkConst(file: HeldWords): CatalogResult {
   const edit = new MagicString(code);
   const inner = strip(held, checks);
   const name = strip(exported, checks);
+  const constName = unwrapName(exported);
   const removed = [
     ...around(held, inner),
     ...around(exported, name),
     ...oldChecks(program, inner),
+    ...(constName === undefined ? [] : oldChecksOf(code, program, constName)),
   ].filter(([start, end]) => start < end);
   for (const [start, end] of removed) edit.remove(start, end);
   const binding = typeBinding(role.namespace, declaredNames(program));
@@ -548,6 +521,13 @@ export function convertLanguageFile(file: string, code: string, role: LanguageRo
   }
   return convertExport(code, program, role, found);
 }
+
+/** The line of a check of 0.3 that converting `file` left in it (it is not on the words), if any. */
+export const oldCheckLeft = (
+  file: string,
+  code: string,
+  result: CatalogResult,
+): number | undefined => oldCheckLine(file, result.kind === "changed" ? result.content : code);
 
 /** The module's words, held by its export `found`, in the form of its role. */
 function convertExport(

@@ -212,8 +212,10 @@ describe("migrate --to namespaces review findings", () => {
 
   it("replaces 0.3's check in every language file, and drops the import only it read", async () => {
     const { root, findings } = await migrated("convert-old-checks");
-    // The file's own exported type, not the check.
     expect(findings).toEqual([
+      // A check of one part of the words: whose check it is takes a reader.
+      "src/locales/parts/th.ts:5: still names LocaleShape, 0.3's check of a language file: `satisfies TranslationOf<…>` checks the words now, so remove it by hand",
+      // The file's own exported type, not the check.
       'src/locales/common/th.ts:6: uses en, the main-language file of "common" as plain words, and it is a namespace now: type its words with WordsOf<typeof en>',
     ]);
     const th = (namespace: string): Promise<string> => read(root, `src/locales/${namespace}/th.ts`);
@@ -250,7 +252,15 @@ describe("migrate --to namespaces review findings", () => {
       // oxlint-disable-next-line no-await-in-loop -- one file after another
       expect(await th(namespace)).not.toContain("./en.js");
     }
-    await expectSettled(root);
+    // The const's type, a statement of its own, and the type through a namespace import.
+    for (const namespace of ["typed", "stated", "qualified"]) {
+      // oxlint-disable-next-line no-await-in-loop -- one file after another
+      const code = await th(namespace);
+      expect(code).not.toMatch(/LocaleShape|as const|en\.js|core\b(?!")/u);
+      expect(code).toContain(`{ title: "ชื่อ" } satisfies TranslationOf<typeof ${namespace}>;`);
+    }
+    // What is left by hand is listed until it is gone.
+    await expectSettled(root, findings.slice(0, 1));
   }, 120_000);
 
   it("reports every preload(locale) that names no namespaces: it loads nothing any more", async () => {

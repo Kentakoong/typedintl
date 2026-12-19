@@ -2,7 +2,12 @@ import { existsSync } from "node:fs";
 import path from "node:path";
 import { namespaceKind } from "../../catalog/namespace-module.js";
 import { withBundledOption } from "./bundled.js";
-import { convertLanguageFile, jsonLanguageFile, type LanguageRole } from "./catalogs.js";
+import {
+  convertLanguageFile,
+  jsonLanguageFile,
+  type LanguageRole,
+  oldCheckLeft,
+} from "./catalogs.js";
 import { importedSpecifiers } from "./imports.js";
 import { extensionStyle } from "./names.js";
 import { inOrder, type RunState } from "./plan.js";
@@ -10,6 +15,8 @@ import { type NamespaceModule, targetOf } from "./project.js";
 import type { Locator } from "./specifiers.js";
 
 const JSON_EXT_RE = /\.json$/u;
+const OLD_CHECK =
+  "still names LocaleShape, 0.3's check of a language file: `satisfies TranslationOf<…>` checks the words now, so remove it by hand";
 
 /**
  * Convert a namespace's language files to the form of their role: the main language's (the
@@ -61,6 +68,10 @@ export async function convertModule(
     }
     const result = convertLanguageFile(file, code, role);
     if (result.kind === "problem") state.findings.push({ file, message: result.message });
+    else if (!main) {
+      const line = oldCheckLeft(file, code, result);
+      if (line !== undefined) state.findings.push({ file, line, message: OLD_CHECK });
+    }
     if (main && bundled) {
       const content = result.kind === "changed" ? result.content : code;
       plan.set(file, withBundledOption(file, content) ?? content);
