@@ -147,6 +147,46 @@ describe("migrate --to namespaces review findings", () => {
     await expectSettled(root);
   }, 120_000);
 
+  it("reports every preload(locale) that names no namespaces: it loads nothing any more", async () => {
+    const root = await copyFixture("convert-deepest-module");
+    await writeFile(
+      path.join(root, "src/preload.ts"),
+      [
+        'import { preload as preloadModule } from "react-dom";',
+        'import { i18n as app } from "./i18n";',
+        "",
+        "declare const router: { preload(to: string): void };",
+        "declare const server: { i18n: typeof app };",
+        "",
+        "export async function start(tag: string, locale: typeof app.defaultLocale) {",
+        "  await app.preload(locale);",
+        "  await app.preload(app.resolveLocale(tag));",
+        '  await app.preload("en", {});',
+        "  await server.i18n.preload(locale);",
+        '  await app.preload(locale, { namespaces: ["pages.home"] });',
+        '  preloadModule("/chart.js", { as: "script" });',
+        '  router.preload("/about");',
+        "}",
+        "",
+      ].join("\n"),
+    );
+    const first = await migrate(root);
+    const findings = findingLines(first).filter((line) => line.startsWith("src/preload.ts"));
+    const message = (call: string): string =>
+      `${call} loaded the whole locale, and loads nothing under load: namespaces(): pass the namespaces the code after it reads, { namespaces: [<its import>] }`;
+    expect(withoutLine(findings)).toEqual([
+      `src/preload.ts: ${message("app.preload(locale)")}`,
+      `src/preload.ts: ${message("app.preload(app.resolveLocale(tag))")}`,
+      `src/preload.ts: ${message('app.preload("en", {})')}`,
+      `src/preload.ts: ${message("server.i18n.preload(locale)")}`,
+    ]);
+    expect(first.stdout).toMatch(/\b4 left to review/u);
+    expect(await read(root, "src/preload.ts")).toContain("{ namespaces: [home] }");
+    const second = await migrate(root);
+    expect(second.stdout).toMatch(/^0 files changed/u);
+    expect(findingLines(second)).toHaveLength(4);
+  }, 120_000);
+
   it("reports msg() and <T id> keys of the whole catalog: no namespace form exists", async () => {
     const { root, findings } = await migrated("convert-msg-t");
     expect(findings).toEqual([

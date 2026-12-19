@@ -132,7 +132,8 @@ export function setupKind(program: Program, call: CallExpression): SetupKind | u
 }
 
 /** What each typedintl `defineI18n({ … })` of a module is. */
-function setupKinds(file: string, code: string): SetupKind[] {
+export function setupKinds(file: string, code: string): SetupKind[] {
+  if (!DEFINE_I18N_RE.test(code)) return [];
   const { program } = parse(file, code);
   const kinds: SetupKind[] = [];
   walk(program, (node) => {
@@ -168,7 +169,7 @@ export async function modeOf(
   await inOrder(sources, async (file) => {
     const code = await plan.read(file);
     if (SPLIT_RE.test(code)) split = true;
-    if (DEFINE_I18N_RE.test(code)) kinds.push(...setupKinds(file, code));
+    kinds.push(...setupKinds(file, code));
   });
   if (kinds.length === 0) return "library";
   // A whole catalog written for a test beside the app's setup does not make the app whole.

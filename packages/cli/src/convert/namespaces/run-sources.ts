@@ -2,7 +2,7 @@ import { hookAliases } from "./arguments.js";
 import { parse } from "./ast.js";
 import { rewriteCalls } from "./calls.js";
 import { cleanup } from "./cleanup.js";
-import type { Mode } from "./mode.js";
+import { setupKinds, type Mode } from "./mode.js";
 import { inOrder, type RunState } from "./plan.js";
 import type { NamespaceModule, Project } from "./project.js";
 import { SourceFile, type SourceContext } from "./source-file.js";
@@ -55,6 +55,15 @@ function dependencyNames(
   });
 }
 
+/** The project's files that call typedintl's `defineI18n`. */
+async function setupFilesOf(step: SourcesStep, state: RunState): Promise<Set<string>> {
+  const files = new Set<string>();
+  await inOrder(step.sources, async (file) => {
+    if (setupKinds(file, await state.plan.read(file)).length > 0) files.add(file);
+  });
+  return files;
+}
+
 /**
  * Rewrite a project's source files: every namespace string to the import of its module (and,
  * for an app, its setup), every import of a namespace's default-locale file to its name
@@ -75,6 +84,7 @@ export async function rewriteSources(step: SourcesStep, state: RunState): Promis
     resolver: state.resolver,
     exportNames: state.exportNames,
     findings: state.findings,
+    setupFiles: await setupFilesOf(step, state),
     dependencyNames: dependencyNames(project, workspace),
   };
   const modules = new Set<NamespaceModule>();

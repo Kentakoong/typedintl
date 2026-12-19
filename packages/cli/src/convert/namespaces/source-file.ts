@@ -1,7 +1,7 @@
 import { MagicString } from "magic-string";
 import type { ImportDeclaration, Node, Program } from "oxc-parser";
 import { ArgumentReader, hookAliases } from "./arguments.js";
-import { lineOf } from "./ast.js";
+import { lineOf, walk } from "./ast.js";
 import {
   addImports,
   importedNames,
@@ -10,6 +10,7 @@ import {
   type ImportRequest,
   type NamedRequest,
 } from "./imports.js";
+import { setupKind } from "./mode.js";
 import { bindingName, extensionStyle, type ExtensionStyle } from "./names.js";
 import type { NamespaceModule, Project } from "./project.js";
 import type { SpecifierResolver } from "./resolve.js";
@@ -44,6 +45,8 @@ export interface SourceContext {
   /** Default-locale catalog file → the named export that became its default export. */
   readonly exportNames: ReadonlyMap<string, string>;
   readonly findings: Finding[];
+  /** The project's files that call typedintl's `defineI18n`. */
+  readonly setupFiles: ReadonlySet<string>;
   /**
    * The namespaces of the workspace packages the project depends on, by their own names: a name
    * the project's config no longer mounts (a run stopped halfway) is found by its end there.
@@ -180,6 +183,41 @@ export class SourceFile {
       }),
     );
     return this.targets.get(declaration);
+  }
+
+  /**
+   * What a name of the file is bound to: the app's i18n (`defineI18n(…)` here, or an import of a
+   * file that calls it), an import of another package (`react-dom`), or not known.
+   */
+  originOf(name: string): "i18n" | "other" | undefined {
+    for (const declaration of importsOf(this.program)) {
+      if (!declaration.specifiers.some((specifier) => specifier.local.name === name)) continue;
+      const target = this.importTarget(declaration);
+      if (target !== undefined) return this.context.setupFiles.has(target) ? "i18n" : undefined;
+      const specifier = declaration.source.value;
+      const found = this.context.resolver.resolve(this.file, specifier);
+      return found.kind === "external" && !specifier.startsWith("@typedintl/")
+        ? "other"
+        : undefined;
+    }
+    for (const statement of this.program.body) {
+      const declared =
+        statement.type === "ExportNamedDeclaration" ? statement.declaration : statement;
+      if (declared?.type !== "VariableDeclaration") continue;
+      for (const { id, init } of declared.declarations) {
+        if (id.type !== "Identifier" || id.name !== name || init == null) continue;
+        // `createReactI18n(defineI18n({ … }))` too.
+        let defined = false;
+        walk(init, (node) => {
+          if (node.type === "CallExpression" && setupKind(this.program, node) !== undefined) {
+            defined = true;
+          }
+          return !defined;
+        });
+        if (defined) return "i18n";
+      }
+    }
+    return undefined;
   }
 
   /** Whether `node` is the binding of a namespace's default import (`common` of `import common from …`). */
