@@ -70,7 +70,7 @@ function isDefineCall(expr: Expression, names: ReadonlySet<string>): boolean {
 }
 
 /** `const <name> = <init>` at the top level of the module, by name. */
-function topLevelConsts(program: Program): Map<string, Expression> {
+export function topLevelConsts(program: Program): Map<string, Expression> {
   const consts = new Map<string, Expression>();
   for (const stmt of program.body) {
     const decl = stmt.type === "ExportNamedDeclaration" ? stmt.declaration : stmt;
@@ -362,7 +362,7 @@ export function languageFileShape(program: Program): LanguageFileShape {
 export interface DefineCall {
   readonly start: number;
   readonly end: number;
-  readonly argument: { readonly start: number; readonly end: number };
+  readonly argument: Expression;
 }
 
 /**
@@ -385,21 +385,20 @@ export function defineCallOf(program: Program): DefineCall | undefined {
     return undefined;
   }
   const [argument] = value.arguments;
-  if (argument === undefined) return undefined;
-  return {
-    start: value.start,
-    end: value.end,
-    argument: { start: argument.start, end: argument.end },
-  };
+  if (argument === undefined || argument.type === "SpreadElement") return undefined;
+  return { start: value.start, end: value.end, argument };
 }
 
 /** Local names `TranslationOf` is imported as from `@typedintl/core`. */
-function translationOfNames(program: Program): Set<string> {
+const translationOfNames = (program: Program): Set<string> => coreNamesOf(program, TRANSLATION_OF);
+
+/** Local names `name` is imported as from `@typedintl/core`. */
+export function coreNamesOf(program: Program, name: string): Set<string> {
   const names = new Set<string>();
   for (const stmt of program.body) {
     if (stmt.type !== "ImportDeclaration" || stmt.source.value !== CORE) continue;
     for (const spec of stmt.specifiers) {
-      if (importedName(spec) === TRANSLATION_OF) names.add(spec.local.name);
+      if (importedName(spec) === name) names.add(spec.local.name);
     }
   }
   return names;

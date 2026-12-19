@@ -107,6 +107,46 @@ describe("migrate --to namespaces review findings", () => {
     await expectSettled(root, findings);
   }, 120_000);
 
+  it("replaces 0.3's check in every language file, and drops the import only it read", async () => {
+    const { root, findings } = await migrated("convert-old-checks");
+    expect(findings).toEqual([]);
+    const th = (namespace: string): Promise<string> => read(root, `src/locales/${namespace}/th.ts`);
+    expect(await th("checkout")).toBe(
+      [
+        'import type { TranslationOf } from "@typedintl/core";',
+        'import type checkout from "#locales/checkout";',
+        "",
+        "// Words of the checkout.",
+        "export default {",
+        '  title: "ชำระเงิน",',
+        '  items: "{count} ชิ้น",',
+        "} satisfies TranslationOf<typeof checkout>;",
+        "",
+      ].join("\n"),
+    );
+    // `en` is read by something else: its import stays, the check goes.
+    const common = await th("common");
+    expect(common).toContain('import type en from "./en.js";');
+    expect(common).toContain("export type Source = typeof en;");
+    expect(common).toContain("} satisfies TranslationOf<typeof common>;");
+    // The words in a const, defineMessages() with the old check in it, and both checks together
+    // (what an earlier migrate left).
+    expect(await th("pages")).toContain(
+      '  home: "หน้าแรก",\n} satisfies TranslationOf<typeof pages>;\n\nexport default th;',
+    );
+    expect(await th("trusted")).toContain("} satisfies TranslationOf<typeof trusted>;");
+    expect(await th("payment")).toContain("} satisfies TranslationOf<typeof payment>;");
+    for (const namespace of ["checkout", "common", "pages", "payment", "trusted"]) {
+      // oxlint-disable-next-line no-await-in-loop -- one file after another
+      expect(await th(namespace)).not.toMatch(/LocaleShape|as const/u);
+    }
+    for (const namespace of ["checkout", "pages", "payment", "trusted"]) {
+      // oxlint-disable-next-line no-await-in-loop -- one file after another
+      expect(await th(namespace)).not.toContain("./en.js");
+    }
+    await expectSettled(root);
+  }, 120_000);
+
   it("reports msg() and <T id> keys of the whole catalog: no namespace form exists", async () => {
     const { root, findings } = await migrated("convert-msg-t");
     expect(findings).toEqual([
