@@ -62,14 +62,24 @@ function compiledInto(
   );
 }
 
-/** The first value of a route's `params` that is a locale the namespaces have words for. */
-function localeOfParams(params: unknown, states: readonly HandleState[]): string | undefined {
-  if (!isObj(params)) return undefined;
-  return Object.values(params).find(
-    (value): value is string =>
-      typeof value === "string" &&
-      states.some((state) => state.loaders !== undefined && Object.hasOwn(state.loaders, value)),
-  );
+/** Whether the namespaces have words in `locale`. */
+const hasWords = (states: readonly HandleState[], locale: unknown): locale is string =>
+  typeof locale === "string" &&
+  states.some((state) => state.loaders !== undefined && Object.hasOwn(state.loaders, locale));
+
+/**
+ * The request's locale, else the route's `locale` param (the App Router's `[locale]` segment), when
+ * the namespaces have words in it. Another param is never read: `/search/de` searches for "de".
+ */
+function routeLocale(
+  params: unknown,
+  states: readonly HandleState[],
+  requestLocale: () => string | undefined,
+): string | undefined {
+  const fromRequest = requestLocale();
+  if (hasWords(states, fromRequest)) return fromRequest;
+  const fromParams: unknown = isObj(params) ? params["locale"] : undefined;
+  return hasWords(states, fromParams) ? fromParams : undefined;
 }
 
 /**
@@ -88,8 +98,8 @@ interface RouteWordsProps {
 }
 
 /**
- * The words of a route segment's namespaces in the request's locale (the route's `[locale]`
- * param, else the request scope's), for {@link NamespaceWords} to hand to the browser's runtime.
+ * The words of a route segment's namespaces in the request's locale (the request scope's, else
+ * the route's `[locale]` param), for {@link NamespaceWords} to hand to the browser's runtime.
  */
 async function RouteWords({
   params,
@@ -99,7 +109,7 @@ async function RouteWords({
 }: RouteWordsProps): Promise<ReactNode> {
   const states = namespaces.flatMap((namespace) => handleState(namespace) ?? []);
   if (states.length === 0) return null;
-  const locale = localeOfParams(await params, states) ?? requestLocale();
+  const locale = routeLocale(await params, states, requestLocale);
   if (locale === undefined) return null;
   const words: Record<string, object> = {};
   const icu: Record<string, IRMessage> = {};

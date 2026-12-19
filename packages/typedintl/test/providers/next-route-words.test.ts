@@ -4,6 +4,7 @@ import { namespaces } from "../../src/namespace/index.js";
 import { withRouteWords } from "../../src/providers/next/server.js";
 import { NamespaceWords, type NamespaceWordsProps } from "../../src/providers/next/words.js";
 import { defineI18n } from "../../src/providers/react/index.js";
+import { runWithLocale } from "../../src/server/context.js";
 import { parseICU } from "../../src/syntax/icu/parser.js";
 import { asRootContainer, installMockDom } from "../helpers/mock-dom.js";
 import { namespaceModules } from "../helpers/namespaces.js";
@@ -73,6 +74,19 @@ describe("withRouteWords (server)", () => {
     // No locale in the params or the request: nothing to send.
     const none = await routeWords(Wrapped({ params: Promise.resolve({ slug: "fr" }) }));
     expect(none).toBeNull();
+  });
+
+  it("takes the request's locale, then the `locale` param, never another param's value", async () => {
+    const modules = namespaceModules();
+    const cart = modules.namespace("cart", { en: { empty: "Empty" }, de: { empty: "Leer" } });
+    const Wrapped = withRouteWords(() => null, [cart], false);
+    const localeOf = async (params: object): Promise<unknown> =>
+      (await routeWords(Wrapped({ params: Promise.resolve(params) })))?.props["locale"];
+    // `/search/de`: a query that is also a locale is not the route's locale.
+    await expect(localeOf({ q: "de" })).resolves.toBeUndefined();
+    await expect(localeOf({ q: "de", locale: "en" })).resolves.toBe("en");
+    await expect(runWithLocale("en", () => localeOf({ q: "de" }))).resolves.toBe("en");
+    await expect(runWithLocale("en", () => localeOf({ locale: "de" }))).resolves.toBe("en");
   });
 
   it('with the parser on the server only (precompile: "client"), sends the ICU it parsed', async () => {
