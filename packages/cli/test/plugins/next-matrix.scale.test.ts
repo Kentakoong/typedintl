@@ -65,6 +65,38 @@ function appCopy(): string {
   return web;
 }
 
+/** Edits a file of `root`. */
+function edit(root: string, file: string, from: string, to: string): void {
+  const code = readFileSync(path.join(root, file), "utf8");
+  if (!code.includes(from)) throw new Error(`${file} has no ${from}`);
+  writeFileSync(path.join(root, file), code.replace(from, to));
+}
+
+/**
+ * The app with ICU messages (so they are precompiled), and main-language files that read another
+ * module's value inline: strings the build cannot see.
+ */
+function icuCopy(): string {
+  const web = appCopy();
+  edit(web, "src/i18n.js", '"@typedintl/core"', '"@typedintl/core/syntax/icu"');
+  for (const root of [web, path.join(web, "../../packages/kit")]) {
+    edit(root, "typedintl.config.ts", "defineConfig({", 'defineConfig({\n  syntax: "icu",');
+  }
+  writeFileSync(
+    path.join(web, "src/copy.ts"),
+    `export const BROKE = "${PAGES.en.bundledServer}";\nexport const EMPTY = "${PAGES.en.cart}";\n`,
+  );
+  for (const [file, name] of [
+    ["src/locales/en/fatal.ts", "BROKE"],
+    ["src/locales/en/cart.ts", "EMPTY"],
+  ] as const) {
+    const words = name === "BROKE" ? PAGES.en.bundledServer : PAGES.en.cart;
+    edit(web, file, `"${words}"`, name);
+    edit(web, file, "import ", `import { ${name} } from "../../copy";\nimport `);
+  }
+  return web;
+}
+
 /** The text of the element with `id` in a page's HTML (streamed Suspense content included). */
 function textOf(html: string, id: string): string | undefined {
   return new RegExp(String.raw`id="${id}">([^<]*)<`, "u").exec(html)?.[1];
@@ -100,18 +132,41 @@ function expectRouteWords(payload: string, locale: keyof typeof PAGES): void {
 const filesUnder = (dir: string): string[] =>
   readdirSync(dir, { recursive: true, encoding: "utf8" }).map((file) => file.replaceAll("\\", "/"));
 
+/** Runs `next build` in `web`. */
+function nextBuild(web: string, bundler: (typeof BUNDLERS)[number]): void {
+  const result = spawnSync(
+    process.execPath,
+    [nextBin ?? "", "build", bundler === "webpack" ? "--webpack" : "--turbopack"],
+    { cwd: web, env, encoding: "utf8", timeout: TIMEOUT },
+  );
+  if (result.status !== 0)
+    throw new Error(`next build failed:\n${result.stdout}\n${result.stderr}`);
+}
+
 describe.skipIf(!built).each(BUNDLERS)("next build (%s)", (bundler) => {
+  it.each([
+    ["reads another module's words", "root:"],
+    ["keeps the parser in an excluded module", 'exclude: ["src/i18n.js"], root:'],
+  ])(
+    "ICU messages: %s",
+    (_name, options) => {
+      const web = icuCopy();
+      edit(web, "next.config.mjs", "root:", options);
+      nextBuild(web, bundler);
+      const app = path.join(web, ".next/server/app");
+      expect(filesUnder(app)).toEqual(expect.arrayContaining(["de.html", "en.html"]));
+      for (const locale of ["de", "en"] as const) {
+        expectPage(readFileSync(path.join(app, `${locale}.html`), "utf8"), locale);
+      }
+    },
+    TIMEOUT,
+  );
+
   it(
     "prerenders each locale's page with its words, and the browser loads them per locale",
     () => {
       const web = appCopy();
-      const result = spawnSync(
-        process.execPath,
-        [nextBin ?? "", "build", ...(bundler === "webpack" ? ["--webpack"] : ["--turbopack"])],
-        { cwd: web, env, encoding: "utf8", timeout: TIMEOUT },
-      );
-      if (result.status !== 0)
-        throw new Error(`next build failed:\n${result.stdout}\n${result.stderr}`);
+      nextBuild(web, bundler);
       const app = path.join(web, ".next/server/app");
       for (const locale of ["de", "en"] as const) {
         expectPage(readFileSync(path.join(app, `${locale}.html`), "utf8"), locale);
@@ -226,6 +281,21 @@ describe.skipIf(!built).each(BUNDLERS)("next dev (%s)", (bundler) => {
         const payload = await fetch(`${url}/${locale}`, { headers: { RSC: "1" } });
         // oxlint-disable-next-line no-await-in-loop -- The payload's body, before the next page.
         expectRouteWords(await payload.text(), locale);
+      }
+    },
+    TIMEOUT,
+  );
+
+  it(
+    "serves ICU language files that read another module's words",
+    async () => {
+      const url = await startDev(icuCopy(), bundler);
+      for (const locale of ["en", "de"] as const) {
+        // oxlint-disable-next-line no-await-in-loop -- One page after the other.
+        const response = await fetch(`${url}/${locale}`);
+        expect(response.status).toBe(200);
+        // oxlint-disable-next-line no-await-in-loop -- The page's body, before the next one.
+        expectPage(await response.text(), locale);
       }
     },
     TIMEOUT,

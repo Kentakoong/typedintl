@@ -529,17 +529,13 @@ interface FallbackInput {
   readonly version: number;
 }
 
-function appendFallback(output: MagicString, input: FallbackInput): void {
+function appendFallback(output: MagicString, code: string, input: FallbackInput): void {
   const { extraction } = input;
   const values = [...extraction.exportedLocals];
   const { defaultExport } = extraction;
   if (defaultExport !== undefined) {
-    output.overwrite(
-      defaultExport.start,
-      defaultExport.expressionStart,
-      "const __typedintl_default = ",
-    );
-    values.push("__typedintl_default");
+    bindDefault(output, code, defaultExport);
+    values.push(DEFAULT_BINDING);
   }
   const reexports = extraction.reexports.map(
     (reexport, i) =>
@@ -551,8 +547,7 @@ function appendFallback(output: MagicString, input: FallbackInput): void {
       REGISTER_IMPORT +
       reexports.join("") +
       `${RUNTIME_COLLECT}\n` +
-      `__typedintl_registerCompiled(__typedintl_compileValues([${values.join(", ")}], ${serializeMessages(input.messages)}), ${input.version});\n` +
-      (defaultExport === undefined ? "" : "export { __typedintl_default as default };\n"),
+      `__typedintl_registerCompiled(__typedintl_compileValues([${values.join(", ")}], ${serializeMessages(input.messages)}), ${input.version});\n`,
   );
 }
 
@@ -794,7 +789,12 @@ function fallbackResult(
     `[typedintl] ${label} cannot be precompiled statically: ${shown}. This catalog module keeps the ICU parser and parses the messages the build could not see when it loads (correct, but larger). Use string literals, top-level constants, composeCatalogs/errorMessages, or imports from other catalog modules; otherwise messages missing from the registry make t() report "ICU template is not precompiled".`,
   );
   const parserImport = options.parserImport ?? defaultParserImport(options.root ?? process.cwd());
-  appendFallback(output, { extraction, parserImport, messages, version: compiler.version });
+  appendFallback(output, options.code, {
+    extraction,
+    parserImport,
+    messages,
+    version: compiler.version,
+  });
   return toResult(output, file);
 }
 

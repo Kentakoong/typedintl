@@ -515,7 +515,7 @@ function routeCompiled(options: RewriteOptions): string {
 }
 
 /** A relative import specifier of `file` from a module in `dir` (POSIX, `./` first). */
-function relativeSpecifier(dir: string, file: string): string {
+export function relativeSpecifier(dir: string, file: string): string {
   const relative = path.relative(dir, file).replaceAll("\\", "/");
   return relative.startsWith("../") ? relative : `./${relative}`;
 }

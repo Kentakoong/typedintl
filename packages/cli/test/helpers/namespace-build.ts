@@ -104,6 +104,8 @@ afterAll(closeServers, 120_000);
 export interface ServeOptions {
   /** Hot updates on (a noop socket): a language file edit then sends an update. */
   readonly hmr?: boolean | undefined;
+  /** The typedintl plugin's options. */
+  readonly plugin?: TypedintlPluginOptions | undefined;
   /** More plugins after typedintl's. */
   readonly plugins?: readonly PluginOption[] | undefined;
 }
@@ -135,7 +137,7 @@ export async function serveApp(
       watch: null,
       ...(options.hmr === true ? {} : { hmr: false }),
     },
-    plugins: [typedintl(), ...(options.plugins ?? [])],
+    plugins: [typedintl(options.plugin), ...(options.plugins ?? [])],
   });
   servers.push(server);
   return server;

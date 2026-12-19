@@ -1,4 +1,5 @@
 import { statSync } from "node:fs";
+import path from "node:path";
 import { keepsParserImporter, redirectParserImports } from "../precompile/redirect.js";
 import {
   loadBuildSetup,
@@ -16,6 +17,7 @@ import { NamespaceIndex } from "./namespace-index.js";
 import {
   type ImportResolver,
   namespaceModuleCode,
+  relativeSpecifier,
   rewriteNamespaceImports,
 } from "./next-namespaces.js";
 
@@ -111,6 +113,13 @@ function indexFor(setup: Promise<BuildSetup>): NamespaceIndex {
   return index;
 }
 
+/**
+ * The real parser module as `file` imports it: by relative path, since Turbopack reads an import
+ * that starts with `/` as one from the server's root.
+ */
+const parserFrom = (file: string, parser: string): string =>
+  relativeSpecifier(path.dirname(file), parser);
+
 async function transformFor(
   context: TypedintlLoaderContext,
   options: TypedintlLoaderOptions,
@@ -142,7 +151,7 @@ async function transformFor(
   if (options.mode === "redirect") {
     if (setup.parserImport === undefined) return null;
     if (!keepsParserImporter(file, setup.root, options.exclude ?? [])) return null;
-    return redirectParserImports(source, file, setup.parserImport);
+    return redirectParserImports(source, file, parserFrom(file, setup.parserImport));
   }
   if (options.mode === "json") {
     const result = transformJsonCatalog({
@@ -158,6 +167,8 @@ async function transformFor(
   return transformCatalogModule({
     // A workspace package's catalog is named and checked by its own config.
     ...projectOf(setup, file),
+    parserImport:
+      setup.parserImport === undefined ? undefined : parserFrom(file, setup.parserImport),
     code: source,
     id,
     register: options.register,

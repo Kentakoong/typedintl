@@ -194,6 +194,59 @@ describe.skipIf(!existsSync(coreDist)).each(MAJORS)("%s: a bundled namespace", (
   );
 });
 
+/**
+ * The app with main-language files that read another module's value inline (a product name, a shared
+ * label), one bundled and one that loads: the build cannot see those strings.
+ */
+function withImportedValues(): string {
+  const root = fixtureCopy("ns-bundled");
+  const files = {
+    "src/copy.ts": `export const BROKE = "Something broke";\nexport const HOME = "Home sweet home";\n`,
+    "src/locales/en/fatal.ts": `import { defineMessages } from "@typedintl/core";
+import { BROKE } from "../../copy.ts";
+
+export default defineMessages(
+  { title: BROKE, retry: "Try again, {name}", fallback: "(no words)" },
+  { bundled: true },
+);
+`,
+    "src/locales/en/home.ts": `import { defineMessages } from "@typedintl/core";
+import { HOME } from "../../copy.ts";
+
+export default defineMessages({ title: HOME });
+`,
+  };
+  for (const [file, code] of Object.entries(files)) writeFileSync(path.join(root, file), code);
+  return root;
+}
+
+describe.skipIf(!existsSync(coreDist)).each(MAJORS)("%s: words another module holds", (vite) => {
+  it.each([true, "client", false] as const)(
+    "precompile %s: the builds and the dev server show them",
+    async (precompile) => {
+      const root = withImportedValues();
+      const plugin = { precompile };
+      const client = await buildApp(root, { name: "client", vite, entry: "src/app.mjs", plugin });
+      await expect(shownBy(await runBuilt(client, "app.js", "bundledApp"))).resolves.toEqual(SHOWN);
+      const server = await buildApp(root, {
+        name: "ssr",
+        vite,
+        ssr: true,
+        entry: "src/server.mjs",
+        plugin,
+      });
+      await expect(shownBy(await runBuilt(server, "server.js", "bundledApp"))).resolves.toEqual(
+        SHOWN,
+      );
+      const dev = await serveApp(vite, withImportedValues(), { plugin });
+      const app: Record<string, unknown> = await dev.ssrLoadModule("/src/app.mjs");
+      await expect(shownBy(app["show"])).resolves.toEqual(SHOWN);
+      expect(await definitionOf(dev, "fatal")).toContain("defineBundled(");
+    },
+    TIMEOUT,
+  );
+});
+
 /** The module id a `/@id/` URL names. */
 const idOf = (url: string | undefined): string => (url ?? "").replace("/@id/__x00__", "\0");
 
@@ -231,16 +284,22 @@ function reloaded(server: ViteDevServer): Promise<void> {
 }
 
 /** Runs the app under plain Node.js, with the register hook or without. */
-const runNode = (hook: boolean) =>
+const runNode = (hook: boolean, cwd = fixtureCopy("ns-bundled")) =>
   spawnSync(
     process.execPath,
     [...(hook ? ["--import", pathToFileURL(register).href] : []), "src/node.mjs", "de", "th", "en"],
-    { cwd: fixtureCopy("ns-bundled"), encoding: "utf8", timeout: 30_000 },
+    { cwd, encoding: "utf8", timeout: 30_000 },
   );
 
 describe.skipIf(!existsSync(register))("node: a bundled namespace", () => {
   it("with the hook: every language's words", () => {
     const { stdout, stderr } = runNode(true);
+    expect(stderr).toBe("");
+    expect(JSON.parse(stdout)).toEqual(SHOWN);
+  }, 40_000);
+
+  it("with the hook: words another module holds", () => {
+    const { stdout, stderr } = runNode(true, withImportedValues());
     expect(stderr).toBe("");
     expect(JSON.parse(stdout)).toEqual(SHOWN);
   }, 40_000);
