@@ -489,13 +489,22 @@ export function createUseTranslationsMock(
 }
 
 /**
- * The stand-in {@link createUseLocaleMock} returns: `[locale, setLocale]` typed by `TLocale` when
- * called directly, and generic like `useLocale<TLocale>()` itself, so it fits the unbound hook of
- * `@typedintl/core/providers/react` (and `/next`) as well as an app's bound one.
+ * The stand-in {@link createUseLocaleMock} returns: `[locale, setLocale]` typed by `TLocale`. It has
+ * two signatures so that it fits the unbound `useLocale<TLocale>()` of
+ * `@typedintl/core/providers/react` (and `/next`), whose caller names any locale type: TypeScript
+ * compares a type of several signatures with a generic one whatever its type parameter is. A bound
+ * hook names its locales, so a mock of other ones does not fit it.
  */
 export interface UseLocaleMock<TLocale extends string> {
-  <TAs extends string = TLocale>(): readonly [TAs, (locale: TAs) => Promise<void>];
+  (): readonly [TLocale, (locale: TLocale) => Promise<void>];
+  (this: void): readonly [TLocale, (locale: TLocale) => Promise<void>];
 }
+
+/**
+ * The locales a mock takes: those of the bound hook it goes in or of its type argument. An unbound
+ * hook says `string` there, which is the registered ones.
+ */
+type MockedLocale<TLocale extends string> = string extends TLocale ? RegisteredLocale : TLocale;
 
 /**
  * A stand-in for an app's `useLocale` hook: the `[locale, setLocale]` tuple. `setLocale` resolves at
@@ -503,8 +512,9 @@ export interface UseLocaleMock<TLocale extends string> {
  * hook's does. It fits the unbound `useLocale<TLocale>()` as well as a bound hook (`createReactIntl`,
  * `defineI18n`, `createNextIntl`).
  *
- * `locale` and `onChange` are typed by the registered locales. An app that augments no `Register`
- * names its own: `createUseLocaleMock<Locale>("en")`.
+ * `locale` and `onChange` are typed by the locales of the bound hook it goes in, else by the
+ * registered ones. An app that augments no `Register` names its own where nothing says them (a mock
+ * stored first, or for the unbound hook): `createUseLocaleMock<Locale>("en")`.
  *
  * @param locale - The locale the hook answers.
  * @param onChange - Called with each locale the component asks for.
@@ -518,7 +528,17 @@ export interface UseLocaleMock<TLocale extends string> {
  * ```
  */
 export function createUseLocaleMock<TLocale extends string = RegisteredLocale>(
-  locale: NoInfer<TLocale>,
+  locale: NoInfer<MockedLocale<TLocale>>,
+  onChange?: (locale: MockedLocale<TLocale>) => void,
+): UseLocaleMock<MockedLocale<TLocale>>;
+// For an unbound hook named by an annotation: TypeScript reads `TLocale` above as that hook's own
+// type parameter, which no locale is assignable to, and takes this one.
+export function createUseLocaleMock(
+  locale: RegisteredLocale,
+  onChange?: (locale: RegisteredLocale) => void,
+): UseLocaleMock<RegisteredLocale>;
+export function createUseLocaleMock<TLocale extends string>(
+  locale: TLocale,
   onChange?: (locale: TLocale) => void,
 ): UseLocaleMock<TLocale> {
   const setLocale = (next: TLocale): Promise<void> => {
@@ -526,16 +546,5 @@ export function createUseLocaleMock<TLocale extends string = RegisteredLocale>(
     return Promise.resolve();
   };
   const tuple = [locale, setLocale] as const;
-  return asGenericHook<TLocale>(() => tuple);
-}
-
-/**
- * The one type assertion of the `useLocale` mock: the hook it stands in for lets its caller name any
- * locale type, so the mock's signature must too, while its tuple holds the mock's own locale.
- */
-function asGenericHook<TLocale extends string>(
-  hook: () => readonly [TLocale, (locale: TLocale) => Promise<void>],
-): UseLocaleMock<TLocale> {
-  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- see JSDoc above: the caller names the locale type, as on `useLocale<TLocale>()`
-  return hook as UseLocaleMock<TLocale>;
+  return () => tuple;
 }

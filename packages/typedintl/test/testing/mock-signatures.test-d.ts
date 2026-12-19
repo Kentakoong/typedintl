@@ -28,6 +28,8 @@ type Catalog = typeof catalog;
 type App = ReactIntl<Catalog, "en" | "th">;
 type Next = NextIntlInstance<Catalog, "en" | "th">;
 
+const ask = (locale: "en" | "th"): string => locale;
+
 describe("createUseLocaleMock", () => {
   it("is assignable to the generic useLocale of React and Next", () => {
     expectTypeOf(createUseLocaleMock("en")).toExtend<typeof useLocale>();
@@ -48,6 +50,27 @@ describe("createUseLocaleMock", () => {
     expectTypeOf(bound()).toEqualTypeOf<
       readonly ["en" | "th", (locale: "en" | "th") => Promise<void>]
     >();
+  });
+
+  it("reads the locales of the bound hook it goes in, with no type argument", () => {
+    const bound: App["useLocale"] = createUseLocaleMock("th", (locale) => {
+      ask(locale);
+    });
+    const next: Pick<Next, "useLocale"> = {
+      useLocale: createUseLocaleMock("en", (locale) => {
+        expectTypeOf(locale).toEqualTypeOf<"en" | "th">();
+      }),
+    };
+    expectTypeOf(bound).toBeFunction();
+    expectTypeOf(next).toBeObject();
+  });
+
+  it("refuses locales the bound hook lacks", () => {
+    expectTypeOf(createUseLocaleMock<"fr">("fr")).not.toExtend<App["useLocale"]>();
+    expectTypeOf(createUseLocaleMock<"en" | "th" | "de">("de")).not.toExtend<App["useLocale"]>();
+    // @ts-expect-error A locale the hook lacks, with no type argument.
+    const other: App["useLocale"] = createUseLocaleMock("fr");
+    expectTypeOf(other).toBeFunction();
   });
 
   it("keeps its locales typed when called directly", () => {

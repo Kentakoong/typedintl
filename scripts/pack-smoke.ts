@@ -547,6 +547,12 @@ function checkTypes(typesDir: string, specifiers: readonly string[]): string {
       `import { createUseLocaleMock } from "@typedintl/core/testing";`,
       `import type { useLocale } from "@typedintl/core/providers/react";`,
       `export const mock: typeof useLocale = createUseLocaleMock("en");`,
+      // And a bound hook's, whose locales it reads, with no type argument.
+      `type BoundLocale = () => readonly ["en" | "th", (locale: "en" | "th") => Promise<void>];`,
+      `const ask = (locale: "en" | "th"): string => locale;`,
+      `export const bound: BoundLocale = createUseLocaleMock("en", (locale) => { ask(locale); });`,
+      "// @ts-expect-error -- a locale the hook lacks",
+      `export const other: BoundLocale = createUseLocaleMock<"fr">("fr");`,
       // A bundled namespace's words, in every language.
       `import { bundledWords } from "@typedintl/core/namespace";`,
       `const fatal = m0.defineMessages({ title: "Broken" }, { bundled: true });`,

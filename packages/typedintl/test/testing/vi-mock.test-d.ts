@@ -53,13 +53,14 @@ vi.mock(import("./app-i18n.js"), async (orig) => {
     ...original,
     react: {
       ...original.react,
-      useLocale: createUseLocaleMock("en"),
-      // Below the module's own exports TS has no context to read the hook from: name the catalog.
+      // Below the module's own exports TS has no context to read the hook from: name the locales
+      // and the catalog.
+      useLocale: createUseLocaleMock<"en" | "th">("en"),
       useTranslations: createUseTranslationsMock<typeof en, "simple", ReactNode>(),
     },
     next: {
       ...original.next,
-      useLocale: createUseLocaleMock("th"),
+      useLocale: createUseLocaleMock<"en" | "th">("th"),
       useTranslations: createUseTranslationsMock({ intl }),
     },
     // A typed translator in place of an instance's `t`.
