@@ -134,8 +134,12 @@ async function transformFor(
     const addDependency = (dependency: string): void => {
       context.addDependency?.(dependency);
     };
+    const resolver = context.getResolve?.({ dependencyType: "esm" });
     if (options.mode === "namespace") {
-      const code = await namespaceModuleCode(index, file, context.resourceQuery, addDependency);
+      const code = await namespaceModuleCode(index, file, context.resourceQuery, {
+        addDependency,
+        resolver,
+      });
       return code === null ? null : { code, map: undefined };
     }
     return rewriteNamespaceImports({
@@ -143,7 +147,7 @@ async function transformFor(
       setup,
       file,
       source,
-      resolver: context.getResolve?.({ dependencyType: "esm" }),
+      resolver,
       addDependency,
       clientPrecompiled: options.clientPrecompiled,
     });

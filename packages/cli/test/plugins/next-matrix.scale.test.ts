@@ -325,6 +325,30 @@ describe.skipIf(!built).each(BUNDLERS)("next dev (%s)", (bundler) => {
   );
 
   it(
+    "renders the words again when a module that a language file imports changes",
+    async () => {
+      const web = icuCopy();
+      const url = await startDev(web, bundler);
+      const page = async (): Promise<string> => (await fetch(`${url}/en`)).text();
+      expectPage(await page(), "en");
+      edit(web, "src/copy.ts", PAGES.en.bundledServer, "All broken");
+      edit(web, "src/copy.ts", PAGES.en.cart, "Nothing in here");
+      const shown = async () => {
+        const html = await page();
+        return ["bundled-server", "bundled", "cart"].map((id) => textOf(html, id));
+      };
+      await expect
+        .poll(shown, { timeout: 60_000, interval: 1000 })
+        .toEqual([
+          "All broken",
+          `${PAGES.de.bundledServer} | All broken | Try again, Ada`,
+          "Nothing in here",
+        ]);
+    },
+    TIMEOUT,
+  );
+
+  it(
     "sends a namespace a Client Component starts to import with the route, once the edit rebuilds",
     async () => {
       const web = appCopy();

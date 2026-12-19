@@ -303,6 +303,34 @@ describe.skipIf(!existsSync(coreDist)).each(MAJORS)("%s: words another module ho
     },
     TIMEOUT,
   );
+
+  it(
+    "dev: an edit of that module shows",
+    async () => {
+      const root = withImportedValues();
+      const server = await serveApp(vite, root, { hmr: true });
+      const before: Record<string, unknown> = await server.ssrLoadModule("/src/app.mjs");
+      await expect(shownBy(before["show"])).resolves.toEqual(SHOWN);
+      const file = path.join(root, "src/copy.ts");
+      writeFileSync(
+        file,
+        readFileSync(file, "utf8")
+          .replace(SHOWN.en.copy, "All broken")
+          .replace("Home sweet home", "My home"),
+      );
+      server.watcher.emit("change", file);
+      const shown = async (): Promise<unknown> => {
+        const app: Record<string, unknown> = await server.ssrLoadModule("/src/app.mjs");
+        return (await shownBy(app["show"]))["en"];
+      };
+      await expect.poll(shown, { timeout: 20_000, interval: 200 }).toEqual({
+        ...SHOWN.en,
+        copy: "All broken",
+        route: "My home | Try again, {name}",
+      });
+    },
+    TIMEOUT,
+  );
 });
 
 /** The module id a `/@id/` URL names. */

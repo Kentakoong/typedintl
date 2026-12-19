@@ -7,6 +7,7 @@ import { isCatalogModule } from "../precompile/transform.js";
 import {
   DEFINE_QUERY,
   USE_QUERY,
+  type NamespaceFiles,
   type NamespaceIndex,
   bundledCode,
   defineCode,
@@ -520,6 +521,28 @@ export function relativeSpecifier(dir: string, file: string): string {
   return relative.startsWith("../") ? relative : `./${relative}`;
 }
 
+/** The runtime's own modules: what a main-language file imports `defineMessages` from. */
+const RUNTIME_RE = /^@typedintl\//u;
+
+/**
+ * The app's modules the words of `files` are made of besides those files: what they import, and
+ * what that imports (a product name, a shared label), sorted.
+ */
+async function importedByWords(
+  files: NamespaceFiles,
+  resolver: ImportResolver | undefined,
+): Promise<string[]> {
+  const own = new Set(files.locales.values());
+  const seen = new Set(own);
+  for (const file of seen) {
+    if (seen.size >= MAX_WALK) break;
+    const specifiers = readModule(file)?.specifiers.filter((name) => !RUNTIME_RE.test(name)) ?? [];
+    // oxlint-disable-next-line no-await-in-loop -- One module's imports at a time, as they are read.
+    for (const { target } of await codeImports(resolver, file, specifiers)) seen.add(target);
+  }
+  return [...seen].filter((file) => !own.has(file)).toSorted();
+}
+
 /**
  * The module a `?typedintl-ns` or `?typedintl-def` request of a catalog file names, or `null` for
  * any other request.
@@ -527,14 +550,15 @@ export function relativeSpecifier(dir: string, file: string): string {
  * @param index - The namespace index.
  * @param file - The catalog file (absolute).
  * @param query - The request's query.
- * @param addDependency - Rebuilds the definition when a catalog file of the namespace changes.
+ * @param bundler - `addDependency` rebuilds the definition when a file its words are made of
+ *   changes; `resolver` resolves what the catalog files import.
  * @returns The module's code.
  */
 export async function namespaceModuleCode(
   index: NamespaceIndex,
   file: string,
   query: string | undefined,
-  addDependency: (file: string) => void,
+  { addDependency, resolver }: Pick<RewriteOptions, "addDependency" | "resolver">,
 ): Promise<string | null> {
   if (query === USE_QUERY) return startCode(`./${path.basename(file)}${DEFINE_QUERY}`);
   if (query !== DEFINE_QUERY) return null;
@@ -546,10 +570,11 @@ export async function namespaceModuleCode(
   for (const locale of files.locales.values()) addDependency(locale);
   const dir = path.dirname(file);
   const specifierOf = (locale: string): string => relativeSpecifier(dir, locale);
-  const revision = await namespaceRevision(files);
   // The option may have been written or removed since (a dev server).
   refresh(index, file);
-  return (await index.isBundled(file))
-    ? bundledCode(files, { specifierOf, revision })
-    : defineCode(files, specifierOf, revision);
+  if (await index.isBundled(file)) return bundledCode(files, { specifierOf });
+  // Words loaded before one of these changed are stale: it is in the revision, as the files are.
+  const imported = await importedByWords(files, resolver);
+  for (const module of imported) addDependency(module);
+  return defineCode(files, specifierOf, await namespaceRevision(files, imported));
 }
