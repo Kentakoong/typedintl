@@ -1,0 +1,114 @@
+import { createIntl, type IntlInstance } from "@typedintl/core";
+import { type namespaces } from "@typedintl/core/namespace";
+import type { NextIntlInstance } from "@typedintl/core/providers/next";
+import {
+  type useLocale as nextUseLocale,
+  type useTranslations as nextUseTranslations,
+} from "@typedintl/core/providers/next";
+import {
+  type ReactIntl,
+  type ReactTranslationFn,
+  type useLocale,
+  type useTranslations,
+} from "@typedintl/core/providers/react";
+import {
+  createTestIntl,
+  createTypedTranslationMock,
+  createUseLocaleMock,
+  createUseTranslationsMock,
+  echoNamespaces,
+  type UseLocaleMock,
+} from "@typedintl/core/testing";
+// Each stand-in of `@typedintl/core/testing` against the type of the real export it replaces.
+import type { ReactNode } from "react";
+import { describe, expectTypeOf, it } from "vitest";
+
+const catalog = { pages: { home: { title: "Home", greeting: "Hello {name}" } } } as const;
+type Catalog = typeof catalog;
+type App = ReactIntl<Catalog, "en" | "th">;
+type Next = NextIntlInstance<Catalog, "en" | "th">;
+
+describe("createUseLocaleMock", () => {
+  it("is assignable to the generic useLocale of React and Next", () => {
+    expectTypeOf(createUseLocaleMock("en")).toExtend<typeof useLocale>();
+    expectTypeOf(createUseLocaleMock<"en" | "th">("en")).toExtend<typeof useLocale>();
+    expectTypeOf(createUseLocaleMock<"en" | "th">("en")).toExtend<typeof nextUseLocale>();
+    const free: typeof useLocale = createUseLocaleMock("en");
+    const fromNext: typeof nextUseLocale = createUseLocaleMock("en");
+    expectTypeOf(free<"en" | "th">()[0]).toEqualTypeOf<"en" | "th">();
+    expectTypeOf(fromNext).toBeFunction();
+  });
+
+  it("is assignable to the bound useLocale, typed by its locales", () => {
+    expectTypeOf(createUseLocaleMock<"en" | "th">("en")).toExtend<App["useLocale"]>();
+    expectTypeOf(createUseLocaleMock<"en" | "th">("en")).toExtend<Next["useLocale"]>();
+    const bound: App["useLocale"] = createUseLocaleMock<"en" | "th">("th", (locale) => {
+      expectTypeOf(locale).toEqualTypeOf<"en" | "th">();
+    });
+    expectTypeOf(bound()).toEqualTypeOf<
+      readonly ["en" | "th", (locale: "en" | "th") => Promise<void>]
+    >();
+  });
+
+  it("keeps its locales typed when called directly", () => {
+    const mock = createUseLocaleMock<"en" | "th">("en", (locale) => {
+      expectTypeOf(locale).toEqualTypeOf<"en" | "th">();
+    });
+    expectTypeOf(mock).toEqualTypeOf<UseLocaleMock<"en" | "th">>();
+    expectTypeOf(mock()).toEqualTypeOf<
+      readonly ["en" | "th", (locale: "en" | "th") => Promise<void>]
+    >();
+    // @ts-expect-error A locale outside the mock's.
+    createUseLocaleMock<"en" | "th">("xx");
+    // @ts-expect-error The setter takes the mock's locales only.
+    void mock()[1]("xx");
+    expectTypeOf(createUseLocaleMock("en")()[0]).toBeString();
+  });
+});
+
+describe("createUseTranslationsMock", () => {
+  const intl = createIntl({ defaultLocale: "en", locales: { en: catalog } });
+
+  it("is assignable to the generic useTranslations of React and Next", () => {
+    const free: typeof useTranslations = createUseTranslationsMock({ values: "echo" });
+    const fromNext: typeof nextUseTranslations = createUseTranslationsMock();
+    const real: typeof useTranslations = createUseTranslationsMock({ intl });
+    expectTypeOf(free).toBeFunction();
+    expectTypeOf(fromNext).toBeFunction();
+    expectTypeOf(real).toBeFunction();
+    expectTypeOf(createUseTranslationsMock<Catalog, "simple", ReactNode>()).toExtend<
+      App["useTranslations"]
+    >();
+    expectTypeOf(createUseTranslationsMock({ intl })).toExtend<App["useTranslations"]>();
+  });
+
+  it("is assignable to the bound useTranslations", () => {
+    const bound: App["useTranslations"] = createUseTranslationsMock();
+    const next: Next["useTranslations"] = createUseTranslationsMock({ intl });
+    expectTypeOf(bound("pages.home")).toEqualTypeOf<ReactTranslationFn<Catalog["pages"]["home"]>>();
+    expectTypeOf(next).toBeFunction();
+  });
+});
+
+describe("createTypedTranslationMock", () => {
+  it("is assignable to the translators it stands in for", () => {
+    const intl = createIntl({ defaultLocale: "en", locales: { en: catalog } });
+    const pages = intl.t.scope("pages");
+    expectTypeOf(createTypedTranslationMock<Catalog>()).toExtend<
+      IntlInstance<Catalog, "en">["t"]
+    >();
+    expectTypeOf(createTypedTranslationMock<Catalog["pages"]>({ namespace: "pages" })).toExtend<
+      typeof pages
+    >();
+    expectTypeOf(
+      createTypedTranslationMock<Catalog["pages"]["home"], "simple", ReactNode>(),
+    ).toExtend<ReactTranslationFn<Catalog["pages"]["home"]>>();
+  });
+});
+
+describe("createTestIntl and echoNamespaces", () => {
+  it("are assignable to createIntl and namespaces", () => {
+    expectTypeOf(createTestIntl).toExtend<typeof createIntl>();
+    expectTypeOf(echoNamespaces).toExtend<typeof namespaces>();
+  });
+});
