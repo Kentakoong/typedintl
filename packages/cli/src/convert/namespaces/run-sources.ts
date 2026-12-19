@@ -1,5 +1,6 @@
 import { hookAliases } from "./arguments.js";
 import { parse } from "./ast.js";
+import { bundleRecords, localeFiles } from "./bundled.js";
 import { rewriteCalls } from "./calls.js";
 import { cleanup } from "./cleanup.js";
 import { setupKinds, type Mode } from "./mode.js";
@@ -91,6 +92,7 @@ export async function rewriteSources(step: SourcesStep, state: RunState): Promis
   for (const names of workspace.names.values())
     for (const module of names.values()) modules.add(module);
   const cleanupContext = { ...context, movedJson: state.movedJson, modules: [...modules] };
+  const files = localeFiles(modules);
   await inOrder(step.sources, async (file) => {
     const before = await plan.read(file);
     const { program, ok } = parse(file, before);
@@ -99,6 +101,7 @@ export async function rewriteSources(step: SourcesStep, state: RunState): Promis
       return;
     }
     const source = new SourceFile(file, before, program, context);
+    if (!(await bundleRecords(source, files, plan))) return;
     rewriteCalls(source);
     const after = source.changed ? source.finish() : before;
     const cleaned = cleanup(file, before, after, cleanupContext);

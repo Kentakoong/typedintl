@@ -302,18 +302,14 @@ export interface ImportedSpecifier {
 
 /** The node that holds the specifier of `node`, when it imports a module. */
 function specifierNode(node: Node): Node | null | undefined {
-  switch (node.type) {
-    case "ImportDeclaration":
-    case "ExportAllDeclaration":
-    case "ExportNamedDeclaration":
-    case "ImportExpression":
-    case "TSImportType":
-      return node.source;
-    case "TSExternalModuleReference":
-      return node.expression;
-    default:
-      return undefined;
-  }
+  if (node.type === "TSExternalModuleReference") return node.expression;
+  return node.type === "ImportDeclaration" ||
+    node.type === "ExportAllDeclaration" ||
+    node.type === "ExportNamedDeclaration" ||
+    node.type === "ImportExpression" ||
+    node.type === "TSImportType"
+    ? node.source
+    : undefined;
 }
 
 /**

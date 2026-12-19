@@ -1,0 +1,8 @@
+{
+  "name": "@fixture/ns-bundled",
+  "private": true,
+  "type": "module",
+  "imports": {
+    "#locales/*": "./src/locales/en/*.ts"
+  }
+}

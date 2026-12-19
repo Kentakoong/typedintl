@@ -1560,6 +1560,11 @@ function recordNamespaceArguments(
       pushNamespaceArgument(state, arg0);
     } else if (name === "bindErrors") {
       pushNamespaceArgument(state, namespaceProperty(arg1));
+    } else if (name === "bundledWords") {
+      pushNamespaceArgument(state, arg0);
+      // It hands over every word as data: all of them are used.
+      const namespace = namespaceOf(arg0, state);
+      if (namespace !== undefined) state.dynamicPrefixes.add(`${namespace}.`);
     }
     return;
   }

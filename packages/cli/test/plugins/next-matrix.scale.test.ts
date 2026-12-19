@@ -42,12 +42,16 @@ const PAGES = {
     forms: "E-Mail-Adresse",
     field: "Gib deine E-Mail-Adresse ein",
     cart: "Dein Warenkorb ist leer",
+    bundledServer: "Etwas ist kaputt",
+    bundled: "Etwas ist kaputt | Something broke | Versuche es noch einmal, Ada",
   },
   en: {
     home: "Sign up",
     forms: "Email address",
     field: "Enter your email",
     cart: "Your cart is empty",
+    bundledServer: "Something broke",
+    bundled: "Etwas ist kaputt | Something broke | Try again, Ada",
   },
 };
 const HANDLES = "apps/web:home de,en | packages/kit:forms de,en";
@@ -74,6 +78,8 @@ function expectPage(html: string, locale: keyof typeof PAGES): void {
     forms: textOf(html, "forms"),
     field: textOf(html, "field"),
     cart: textOf(html, "cart"),
+    bundledServer: textOf(html, "bundled-server"),
+    bundled: textOf(html, "bundled"),
     handles: textOf(html, "handles"),
     cartHandle: textOf(html, "cart-handle"),
   }).toEqual({ ...words, handles: HANDLES, cartHandle: CART_HANDLE });
@@ -122,6 +128,16 @@ describe.skipIf(!built).each(BUNDLERS)("next build (%s)", (bundler) => {
       const words = chunks.filter(({ code }) => code.includes(PAGES.de.cart));
       expect(words).toHaveLength(1);
       expect(defining.map(({ file }) => file)).not.toContain(words[0]?.file);
+      // The bundled namespace: every language's words in one chunk, the component's, and not in
+      // the route's payload.
+      const bundled = chunks.filter(({ code }) => code.includes(PAGES.de.bundledServer));
+      expect(bundled).toHaveLength(1);
+      expect(bundled[0]?.code).toContain(PAGES.en.bundledServer);
+      expect(bundled[0]?.code).toContain("apps/web:fatal");
+      for (const locale of ["de", "en"] as const) {
+        const payload = readFileSync(path.join(app, `${locale}.rsc`), "utf8");
+        expect(routeWordIds(payload)).toEqual(["apps/web:cart"]);
+      }
     },
     TIMEOUT,
   );
@@ -211,6 +227,29 @@ describe.skipIf(!built).each(BUNDLERS)("next dev (%s)", (bundler) => {
         // oxlint-disable-next-line no-await-in-loop -- The payload's body, before the next page.
         expectRouteWords(await payload.text(), locale);
       }
+    },
+    TIMEOUT,
+  );
+
+  it(
+    "renders an edited language of a bundled namespace, on the server and in the component",
+    async () => {
+      const web = appCopy();
+      const url = await startDev(web, bundler);
+      const page = async (): Promise<string> => (await fetch(`${url}/de`)).text();
+      expectPage(await page(), "de");
+      const file = path.join(web, "src/locales/de/fatal.ts");
+      writeFileSync(
+        file,
+        readFileSync(file, "utf8").replace(PAGES.de.bundledServer, "Alles kaputt"),
+      );
+      const shown = async () => {
+        const html = await page();
+        return [textOf(html, "bundled-server"), textOf(html, "bundled")];
+      };
+      await expect
+        .poll(shown, { timeout: 120_000, interval: 1000 })
+        .toEqual(["Alles kaputt", "Alles kaputt | Something broke | Versuche es noch einmal, Ada"]);
     },
     TIMEOUT,
   );

@@ -8,6 +8,7 @@ import {
   DEFINE_QUERY,
   USE_QUERY,
   type NamespaceIndex,
+  bundledCode,
   defineCode,
   fileKey,
   namespaceRevision,
@@ -302,6 +303,10 @@ async function codeImports(
   );
 }
 
+/** Whether an import is of a namespace a page sends: a bundled one's words are in its chunk. */
+const isSent = async (index: NamespaceIndex, target: string, file: string): Promise<boolean> =>
+  (await index.namespaceOf(target, file)) !== undefined && !(await index.isBundled(target));
+
 /**
  * The default-locale catalog modules of the namespaces a route segment's Client Components import:
  * the modules its static imports reach, from the first `"use client"` module on (a Server
@@ -336,7 +341,7 @@ async function clientNamespaces(
         client &&
         names.has(lastSegment(specifier)) &&
         // oxlint-disable-next-line no-await-in-loop -- As above.
-        (await index.namespaceOf(target, file)) !== undefined
+        (await isSent(index, target, file))
       ) {
         found.add(target);
       }
@@ -540,9 +545,11 @@ export async function namespaceModuleCode(
   }
   for (const locale of files.locales.values()) addDependency(locale);
   const dir = path.dirname(file);
-  return defineCode(
-    files,
-    (locale) => relativeSpecifier(dir, locale),
-    await namespaceRevision(files),
-  );
+  const specifierOf = (locale: string): string => relativeSpecifier(dir, locale);
+  const revision = await namespaceRevision(files);
+  // The option may have been written or removed since (a dev server).
+  refresh(index, file);
+  return (await index.isBundled(file))
+    ? bundledCode(files, { specifierOf, revision })
+    : defineCode(files, specifierOf, revision);
 }

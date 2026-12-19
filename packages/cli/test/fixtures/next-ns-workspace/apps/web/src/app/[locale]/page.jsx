@@ -2,6 +2,8 @@
 /* oxlint-disable typescript/no-unsafe-argument -- Plain JavaScript that no tsconfig types: its imports resolve as the app runs. */
 import { emailFieldWords } from "@fixture/kit/email-field";
 import forms from "@fixture/kit/locales/forms";
+import { bundledWords } from "@typedintl/core/namespace";
+import fatal from "#locales/fatal";
 import home from "#locales/home";
 import { Cart } from "../../components/cart.jsx";
 import { describeNamespace, i18n } from "../../i18n.js";
@@ -30,6 +32,7 @@ export default async function Page({ params }) {
       <h1 id="home">{tHome("title")}</h1>
       <p id="forms">{tForms("email.label")}</p>
       <p id="field">{tField("email.required")}</p>
+      <p id="bundled-server">{bundledWords(fatal)[locale].title}</p>
       <p id="handles">{`${describeNamespace(home)} | ${describeNamespace(forms)}`}</p>
       <Cart locale={locale} />
     </main>

@@ -48,6 +48,10 @@ async function expectSettled(root: string, findings: readonly string[] = []): Pr
   expect(withoutLine(findingLines(second))).toEqual(withoutLine(findings));
 }
 
+/** The finding of a `preload(locale)` call that names no namespaces. */
+const wholePreload = (call: string): string =>
+  `${call} loaded the whole locale, and loads nothing under load: namespaces(): pass the namespaces the code after it reads, { namespaces: [<its import>] }`;
+
 describe("migrate --to namespaces review findings", () => {
   it("#3: makes a type-only import of a namespace a value import before reading it as a value", async () => {
     const { root, findings } = await migrated("convert-type-only-import");
@@ -243,13 +247,11 @@ describe("migrate --to namespaces review findings", () => {
     );
     const first = await migrate(root);
     const findings = findingLines(first).filter((line) => line.startsWith("src/preload.ts"));
-    const message = (call: string): string =>
-      `${call} loaded the whole locale, and loads nothing under load: namespaces(): pass the namespaces the code after it reads, { namespaces: [<its import>] }`;
     expect(withoutLine(findings)).toEqual([
-      `src/preload.ts: ${message("app.preload(locale)")}`,
-      `src/preload.ts: ${message("app.preload(app.resolveLocale(tag))")}`,
-      `src/preload.ts: ${message('app.preload("en", {})')}`,
-      `src/preload.ts: ${message("server.i18n.preload(locale)")}`,
+      `src/preload.ts: ${wholePreload("app.preload(locale)")}`,
+      `src/preload.ts: ${wholePreload("app.preload(app.resolveLocale(tag))")}`,
+      `src/preload.ts: ${wholePreload('app.preload("en", {})')}`,
+      `src/preload.ts: ${wholePreload("server.i18n.preload(locale)")}`,
     ]);
     expect(first.stdout).toMatch(/\b4 left to review/u);
     expect(await read(root, "src/preload.ts")).toContain("{ namespaces: [home] }");

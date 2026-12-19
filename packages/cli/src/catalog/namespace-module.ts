@@ -1,4 +1,10 @@
-import { parseSync, type Expression, type Program, type Statement } from "oxc-parser";
+import {
+  parseSync,
+  type Argument,
+  type Expression,
+  type Program,
+  type Statement,
+} from "oxc-parser";
 
 /**
  * A namespace's language files, read as code. The main language (the config's default locale)
@@ -57,10 +63,10 @@ function defineMessagesNames(program: Program): Set<string> {
   return names;
 }
 
-/** Whether `expr` is a call of `defineMessages` (by one of `names`) with one plain argument. */
+/** Whether `expr` is a call of `defineMessages` (by one of `names`) with its words, and options or not. */
 function isDefineCall(expr: Expression, names: ReadonlySet<string>): boolean {
   const node = unwrap(expr);
-  if (node.type !== "CallExpression" || node.arguments.length !== 1) return false;
+  if (node.type !== "CallExpression" || ![1, 2].includes(node.arguments.length)) return false;
   const callee = unwrap(node.callee);
   return (
     callee.type === "Identifier" &&
@@ -146,13 +152,8 @@ const MENTIONS_RE = /defineMessages/u;
  * @param file - Its file name (the parser reads TypeScript and JSX from the extension).
  * @returns `true` for a namespace module.
  */
-export function isNamespaceSource(code: string, file = "module.ts"): boolean {
-  if (!MENTIONS_RE.test(code)) return false;
-  const name = MODULE_EXT_RE.test(file) ? file : `${file}.ts`;
-  const parsed = parseSync(name, code, { lang: name.endsWith("x") ? "tsx" : "ts" });
-  if (parsed.errors.length > 0) return false;
-  return isNamespaceProgram(parsed.program);
-}
+export const isNamespaceSource = (code: string, file?: string): boolean =>
+  namespaceKind(code, file) !== undefined;
 
 /** The binding a language file gives its namespace's type: the namespace's last segment. */
 export function namespaceBinding(namespace: string): string {
@@ -213,13 +214,15 @@ export function languageFileSource(input: {
 export interface FormProblem {
   /**
    * What is wrong: the main language lacks `defineMessages` (`define-missing`) or checks itself
-   * (`check-circular`); another language calls `defineMessages` (`define-extra`), lacks its check
+   * (`check-circular`) or gives `defineMessages` options that cannot be read (`options-unread`);
+   * another language calls `defineMessages` (`define-extra`), lacks its check
    * (`check-missing`), checks against another namespace (`check-wrong`) or imports it as a value
    * (`check-value-import`).
    */
   readonly kind:
     | "define-missing"
     | "check-circular"
+    | "options-unread"
     | "define-extra"
     | "check-missing"
     | "check-wrong"
@@ -363,6 +366,8 @@ export interface DefineCall {
   readonly start: number;
   readonly end: number;
   readonly argument: Expression;
+  /** Its options (`{ bundled: true }`), as written. */
+  readonly options: Argument | undefined;
 }
 
 /**
@@ -384,9 +389,46 @@ export function defineCallOf(program: Program): DefineCall | undefined {
   if (value.type !== "CallExpression" || !isDefineCall(value, defineMessagesNames(program))) {
     return undefined;
   }
-  const [argument] = value.arguments;
+  const [argument, options] = value.arguments;
   if (argument === undefined || argument.type === "SpreadElement") return undefined;
-  return { start: value.start, end: value.end, argument };
+  return { start: value.start, end: value.end, argument, options };
+}
+
+/**
+ * Whether `options` is the literal `{ bundled: true }`, the one form the plugins and the check read:
+ * anything else (a variable, `false`, another key) is not known before the code runs.
+ */
+export function isBundledOption(options: Argument): boolean {
+  if (options.type !== "ObjectExpression" || options.properties.length !== 1) return false;
+  const [property] = options.properties;
+  return (
+    property?.type === "Property" &&
+    !property.computed &&
+    ((property.key.type === "Identifier" && property.key.name === "bundled") ||
+      (property.key.type === "Literal" && property.key.value === "bundled")) &&
+    property.value.type === "Literal" &&
+    property.value.value === true
+  );
+}
+
+/** What a catalog module's source makes it: a namespace, one that is bundled, or neither. */
+export type NamespaceKind = "namespace" | "bundled" | undefined;
+
+/**
+ * {@link isNamespaceProgram} on a module's source, with whether the namespace is bundled
+ * (`defineMessages({ ... }, { bundled: true })`).
+ *
+ * @param code - The module's source.
+ * @param file - Its file name.
+ * @returns Its kind.
+ */
+export function namespaceKind(code: string, file = "module.ts"): NamespaceKind {
+  if (!MENTIONS_RE.test(code)) return undefined;
+  const name = MODULE_EXT_RE.test(file) ? file : `${file}.ts`;
+  const parsed = parseSync(name, code, { lang: name.endsWith("x") ? "tsx" : "ts" });
+  if (parsed.errors.length > 0 || !isNamespaceProgram(parsed.program)) return undefined;
+  const options = defineCallOf(parsed.program)?.options;
+  return options !== undefined && isBundledOption(options) ? "bundled" : "namespace";
 }
 
 /** Local names `TranslationOf` is imported as from `@typedintl/core`. */
@@ -451,6 +493,15 @@ export function languageFileProblems(
         at,
         message:
           "is the main language, which the others are checked against: it carries no `satisfies TranslationOf` (checking it against itself is circular)",
+      });
+    }
+    const options = defineCallOf(program)?.options;
+    if (options !== undefined && !isBundledOption(options)) {
+      problems.push({
+        kind: "options-unread",
+        at: options.start,
+        message:
+          "gives defineMessages options that cannot be read from the source: write them as `{ bundled: true }`, or leave them out (anything else is read as a namespace that loads)",
       });
     }
     return problems;

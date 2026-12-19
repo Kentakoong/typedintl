@@ -1,0 +1,185 @@
+import { createElement, Suspense } from "react";
+import { renderToString } from "react-dom/server";
+import { describe, expect, it, vi } from "vitest";
+import {
+  type BundledNamespace,
+  type CatalogObject,
+  defaultWords,
+  defineI18n,
+  defineMessages,
+} from "../../src/core/index.js";
+import {
+  bundledWords,
+  createNamespaceSet,
+  defineBundled,
+  namespaces,
+  preloadNamespaces,
+} from "../../src/namespace/index.js";
+import { defineI18n as defineReactI18n, IntlProvider } from "../../src/providers/react/index.js";
+import { ensure, flush, inBrowser, namespaceModules } from "../helpers/namespaces.js";
+
+let apps = 0;
+/** A bundled namespace as the plugins define it: `en` the main language, each locale's module here. */
+function bundled<const TEn extends CatalogObject>(
+  files: { readonly en: TEn } & Readonly<Record<string, CatalogObject>>,
+  locales: readonly string[] = ["en", "th"],
+  id = `bundled${(apps += 1)}`,
+): { readonly id: string; readonly handle: BundledNamespace<TEn> } {
+  const modules: Record<string, unknown> = {};
+  for (const [locale, words] of Object.entries(files)) {
+    modules[locale] = {
+      default: locale === "en" ? defineMessages(words, { bundled: true }) : words,
+      [Symbol.toStringTag]: "Module",
+    };
+  }
+  return { id, handle: defineBundled(id, locales, modules) };
+}
+
+const EN = { title: "Something broke", retry: "Try again, {name}" } as const;
+const TH = { title: "มีบางอย่างผิดพลาด", retry: "ลองใหม่ {name}" } as const;
+
+describe("bundledWords(namespace)", () => {
+  it("reads every locale's words with no i18n instance, as data that is the same each time", () => {
+    const { handle } = bundled({ en: EN, th: TH });
+    const words = bundledWords(handle);
+    expect(words).toEqual({ en: EN, th: TH });
+    expect(bundledWords(handle)).toBe(words);
+    expect(Object.isFrozen(words)).toBe(true);
+    expect(Object.isFrozen(words["th"])).toBe(true);
+  });
+
+  it("gives a locale without a file its parents' words, then the main language's", () => {
+    const { handle } = bundled(
+      {
+        en: { title: "Title", deep: { a: "A", b: "B" } },
+        de: { title: "Titel", deep: { a: "A (de)", b: "B (de)" } },
+        "de-CH": { deep: { b: "B (ch)" } },
+      },
+      ["en", "de", "de-CH", "de-AT", "fr"],
+    );
+    expect(bundledWords(handle)).toEqual({
+      en: { title: "Title", deep: { a: "A", b: "B" } },
+      de: { title: "Titel", deep: { a: "A (de)", b: "B (de)" } },
+      "de-CH": { title: "Titel", deep: { a: "A (de)", b: "B (ch)" } },
+      "de-AT": { title: "Titel", deep: { a: "A (de)", b: "B (de)" } },
+      fr: { title: "Title", deep: { a: "A", b: "B" } },
+    });
+  });
+
+  it("answers a `missing` callback written before its instance exists", async () => {
+    const { handle } = bundled({ en: { fallback: "(no words)" }, th: { fallback: "(ไม่มีคำ)" } });
+    const modules = namespaceModules();
+    const home = modules.namespace("home", { en: { title: "Home" }, th: { title: "หน้าแรก" } });
+    const i18n = defineI18n({
+      load: namespaces(),
+      locales: ["en", "th"],
+      missing: (event) => bundledWords(handle)[event.locale]?.fallback ?? "",
+    });
+    const t = await i18n.forLocale("th").loadNamespace(home);
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- A key the catalog lacks
+    expect(t("gone" as "title")).toBe("(ไม่มีคำ)");
+  });
+
+  it("throws when the namespace was not compiled, never answering with the main language alone", () => {
+    const uncompiled = defineMessages({ title: "Title" }, { bundled: true });
+    expect(() => bundledWords(uncompiled)).toThrow(TypeError);
+    expect(() => bundledWords(uncompiled)).toThrow("was not compiled with every locale's words");
+    const lazy = namespaceModules().namespace("lazy", { en: { title: "Title" } });
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- A namespace that loads, as plain JavaScript may pass
+    expect(() => bundledWords(lazy as BundledNamespace)).toThrow("defineMessages(words, { bundled");
+    const lookalike: unknown = {};
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- A value outside the types
+    expect(() => bundledWords(lookalike as BundledNamespace)).toThrow(TypeError);
+  });
+});
+
+describe("a bundled namespace counts as loaded", () => {
+  it("translates, loads and preloads at once in every locale, with no load and no warning", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const onRenderLoad = vi.fn<() => void>();
+    const { handle, id } = bundled({ en: EN, th: TH }, ["en", "th", "fr"]);
+    const i18n = inBrowser(() =>
+      defineI18n({ load: namespaces({ onRenderLoad }), locales: ["en", "th", "fr"] }),
+    );
+    const th = i18n.forLocale("th");
+    expect(th.t.scope(handle)("title")).toBe(TH.title);
+    expect(th.t.scope(handle)("retry", { name: "Ada" })).toBe("ลองใหม่ Ada");
+    expect(i18n.forLocale("fr").t.scope(handle)("title")).toBe(EN.title);
+    expect(ensure(th, id)).toBeUndefined();
+    expect((await th.loadNamespace(handle))("title")).toBe(TH.title);
+    // The same settled promise each time, for `use()`, in a locale without a file too.
+    const fr = i18n.forLocale("fr");
+    const notified = vi.fn<() => void>();
+    i18n.intl.subscribe(notified);
+    await fr.loadNamespace(handle);
+    expect(notified).not.toHaveBeenCalled();
+    await i18n.preload("th", { namespaces: [handle] });
+    expect(defaultWords(handle)).toEqual(EN);
+    expect(i18n.forLocale("en").t.scope(handle)("title")).toBe(EN.title);
+    expect(onRenderLoad).not.toHaveBeenCalled();
+    expect(warn).not.toHaveBeenCalled();
+    warn.mockRestore();
+  });
+
+  it("renders in another locale without suspending", () => {
+    const { handle } = bundled({ en: EN, th: TH });
+    const i18n = defineReactI18n({
+      load: namespaces(),
+      locales: ["en", "th"],
+    });
+    const Title = () => createElement("p", null, i18n.useTranslations(handle)("title"));
+    const html = renderToString(
+      createElement(
+        IntlProvider,
+        { intl: i18n.forLocale("th") },
+        createElement(Suspense, { fallback: "loading" }, createElement(Title)),
+      ),
+    );
+    expect(html).toContain(TH.title);
+    expect(html).not.toContain("loading");
+  });
+
+  it("is in no set, hint or payload a server sends; its neighbours are", async () => {
+    const modules = namespaceModules();
+    const home = modules.namespace("home", { en: { title: "Home" }, th: { title: "หน้าแรก" } });
+    const { handle, id } = bundled({ en: EN, th: TH });
+    const i18n = defineI18n({ load: namespaces(), locales: ["en", "th"] });
+    const set = createNamespaceSet(i18n);
+    await set.preload("th", [home, handle]);
+    // What a render of it records.
+    set.record("th", id);
+    expect(set.dehydrate()).toEqual({ th: [modules.id("home")] });
+    expect(JSON.stringify(set.dehydrate())).not.toContain(id);
+
+    // What a hoisted import starts.
+    const before = modules.calls.length;
+    preloadNamespaces([handle]);
+    await flush();
+    expect(modules.calls).toHaveLength(before);
+  });
+
+  it("an edited file (a dev server defines it again) is read at once, by words and translators", () => {
+    const { handle, id } = bundled({ en: EN, th: TH });
+    const i18n = inBrowser(() => defineI18n({ load: namespaces(), locales: ["en", "th"] }));
+    const { t } = i18n.forLocale("th");
+    expect(t.scope(handle)("title")).toBe(TH.title);
+    const edited = bundled({ en: EN, th: { ...TH, title: "แก้แล้ว" } }, ["en", "th"], id);
+    expect(bundledWords(edited.handle)["th"]?.title).toBe("แก้แล้ว");
+    // A module the server did not run again reads the new words too.
+    expect(bundledWords(handle)["th"]?.title).toBe("แก้แล้ว");
+    expect(i18n.forLocale("th").t.scope(edited.handle)("title")).toBe("แก้แล้ว");
+  });
+
+  it("the option written or removed while serving takes effect", async () => {
+    const modules = namespaceModules();
+    const files = { en: { title: "Home" }, th: { title: "หน้าแรก" } } as const;
+    const lazy = modules.namespace("home", files);
+    const i18n = inBrowser(() => defineI18n({ load: namespaces(), locales: ["en", "th"] }));
+    const { handle } = bundled(files, ["en", "th"], modules.id("home"));
+    expect(i18n.forLocale("th").t.scope(handle)("title")).toBe("หน้าแรก");
+    expect(modules.calls).toEqual([]);
+    const again = modules.namespace("home", { en: files.en, th: { title: "อีกครั้ง" } });
+    expect((await i18n.forLocale("th").loadNamespace(again))("title")).toBe("อีกครั้ง");
+    expect((await i18n.forLocale("th").loadNamespace(lazy))("title")).toBe("อีกครั้ง");
+  });
+});

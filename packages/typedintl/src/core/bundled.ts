@@ -1,0 +1,136 @@
+import { isObj, mergeObj, parentLocales } from "@typedintl/shared";
+import {
+  type BundledWords,
+  freezeWords,
+  handleState,
+  type HandleState,
+  makeHandle,
+  registry,
+  wordsOfModule,
+} from "./namespace.js";
+import type {
+  BundledNamespace,
+  CatalogObject,
+  LocaleShape,
+  Namespace,
+  RegisteredLocale,
+} from "./types.js";
+
+/** The definitions each instance's catalogs hold the words of, by id. */
+const joined = new WeakMap<object, Map<string, HandleState>>();
+
+/** Puts a bundled namespace's words into an instance, as if every locale had loaded them. */
+function join(id: string, ...[catalogs, done, locales]: Parameters<BundledWords["join"]>): void {
+  // The current definition: a module a dev server has not run again holds the one before.
+  const state = registry().byId.get(id);
+  if (state?.bundled === undefined) return;
+  let held = joined.get(catalogs);
+  if (held === undefined) joined.set(catalogs, (held = new Map<string, HandleState>()));
+  if (held.get(id) === state) return;
+  held.set(id, state);
+  for (const [locale, words] of Object.entries(state.bundled.words)) {
+    catalogs.set(locale, { ...catalogs.get(locale), [id]: words });
+  }
+  // A locale without a file has nothing to wait for either: its fallbacks' words are here.
+  for (const locale of Object.keys(locales)) done.add(`${locale}\0${id}`);
+}
+
+/**
+ * The namespace the `typedintl()` plugins put in place of an import of a catalog module that
+ * default-exports `defineMessages({ ... }, { bundled: true })`. Not written by hand.
+ *
+ * @param id - The namespace's id.
+ * @param locales - Every locale of the app and of the namespace's project, the main language first.
+ * @param modules - Each locale's catalog module, for the locales that have one.
+ * @param revision - As for `defineNamespace`.
+ * @returns The namespace.
+ */
+export function defineBundled(
+  id: string,
+  locales: readonly string[],
+  modules: Readonly<Record<string, unknown>>,
+  revision?: string,
+): BundledNamespace<never> {
+  const { byId } = registry();
+  const known = byId.get(id);
+  const isKnown = revision !== undefined && known?.revision === revision;
+  const words: Record<string, CatalogObject> = {};
+  for (const locale of isKnown ? [] : Object.keys(modules)) {
+    const found = wordsOfModule(modules[locale]);
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- A catalog module's words
+    if (isObj(found)) words[locale] = freezeWords(found) as CatalogObject;
+  }
+  const state: HandleState = isKnown
+    ? known
+    : {
+        id,
+        loaders: undefined,
+        words: words[locales[0] ?? ""] ?? {},
+        bundled: {
+          locales,
+          words,
+          join: (...store) => {
+            join(id, ...store);
+          },
+        },
+        revision,
+      };
+  byId.set(id, state);
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- The marker exists only in the type system
+  return makeHandle(state) as BundledNamespace<never>;
+}
+
+const records = new WeakMap<object, Readonly<Record<string, object>>>();
+
+/** Every locale's words: the main language's, under its parents' (furthest first), under its own. */
+function recordOf({ locales, words }: BundledWords): Readonly<Record<string, object>> {
+  const main: object = words[locales[0] ?? ""] ?? {};
+  const record: Record<string, object> = {};
+  for (const locale of locales) {
+    const chain = [locale, ...parentLocales(locale, (parent) => Object.hasOwn(words, parent))];
+    let merged = main;
+    for (const candidate of chain.toReversed()) {
+      const own = words[candidate];
+      if (own !== undefined && own !== merged) merged = mergeObj({ ...merged }, own);
+    }
+    record[locale] = freezeWords(merged);
+  }
+  return Object.freeze(record);
+}
+
+/**
+ * The words of a bundled namespace (`defineMessages({ ... }, { bundled: true })`) in every locale, as
+ * plain data, synchronously: for what renders when nothing can load (an error page outside the
+ * provider, a chunk that failed) and for a `missing` callback. No i18n instance is needed, so it
+ * works at the top of a module and in the options `defineI18n` is given. Messages are as written,
+ * placeholders included. A locale without a file of its own has its parents' words (`de` for
+ * `de-CH`), then the main language's; so has a key a regional file leaves out.
+ *
+ * The bundler plugin (Node's `--import @typedintl/cli/register`) puts the words there. Without it
+ * the import holds the main language's words only, and this throws rather than answer with those.
+ *
+ * @param namespace - A bundled namespace (the import of its main-language module).
+ * @returns Its words by locale.
+ * @example
+ * ```ts
+ * import fatal from "#locales/fatal"; // defineMessages({ ... }, { bundled: true })
+ * const copy = bundledWords(fatal);
+ * document.body.textContent = copy[locale].title;
+ * ```
+ */
+export function bundledWords<TWords>(
+  namespace: BundledNamespace<TWords>,
+): Readonly<Record<RegisteredLocale, LocaleShape<TWords>>> {
+  const state = handleState(namespace satisfies Namespace);
+  const bundled = state && (registry().byId.get(state.id)?.bundled ?? state.bundled);
+  if (bundled === undefined) {
+    throw new TypeError(
+      `[typedintl] bundledWords(): "${state?.id}" was not compiled with every locale's words ` +
+        "(its file needs defineMessages(words, { bundled: true }), and the import the plugin)",
+    );
+  }
+  let record = records.get(bundled);
+  if (record === undefined) records.set(bundled, (record = recordOf(bundled)));
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- The words `TranslationOf` checked, by locale
+  return record as Readonly<Record<RegisteredLocale, LocaleShape<TWords>>>;
+}

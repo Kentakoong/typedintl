@@ -1,5 +1,26 @@
 import { isFn, isObj } from "@typedintl/shared";
-import type { CatalogObject, Namespace } from "./types.js";
+import type { BundledNamespace, CatalogObject, Namespace } from "./types.js";
+
+/**
+ * The words of a bundled namespace (`./bundled.ts`), in every locale.
+ *
+ * @internal
+ */
+export interface BundledWords {
+  /** Every locale of the app and of the namespace's project, the main language first. */
+  readonly locales: readonly string[];
+  /** The words of each locale that has a file. */
+  readonly words: Readonly<Record<string, CatalogObject>>;
+  /**
+   * Puts the words into an instance, as loaded (once): its catalogs, its loads that are done
+   * (`locale\0namespace`), and its locales. Positional, since every app ships the call.
+   */
+  readonly join: (
+    catalogs: Map<string, Readonly<Record<string, unknown>>>,
+    done: Set<string>,
+    locales: object,
+  ) => void;
+}
 
 /**
  * A namespace handle's state, under {@link HANDLE} (`Symbol.for`: the same in every bundle copy).
@@ -13,6 +34,8 @@ export interface HandleState {
   id: string;
   readonly loaders: Readonly<Record<string, () => Promise<unknown>>> | undefined;
   readonly words: CatalogObject | undefined;
+  /** Every locale's words, when the plugin bundled them with the code that imports the namespace. */
+  readonly bundled?: BundledWords | undefined;
   /** What the plugin built the loaders from (a hash of the catalog files), when it says. */
   readonly revision?: string | undefined;
 }
@@ -79,7 +102,8 @@ export function handleState(value: unknown): HandleState | undefined {
 
 const KIND = "typedintl/namespace";
 
-function makeHandle(state: HandleState): Namespace<never> {
+/** @internal */
+export function makeHandle(state: HandleState): Namespace<never> {
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- The words type exists only in the type system
   return Object.freeze(
     Object.defineProperty({ kind: KIND }, HANDLE, { value: state }),
@@ -98,7 +122,13 @@ function makeHandle(state: HandleState): Namespace<never> {
  * `satisfies TranslationOf<typeof checkout>`: same keys, same placeholders and tags. No `as const`
  * is needed.
  *
+ * `defineMessages({ ... }, { bundled: true })` builds every locale's words into the code that imports
+ * the namespace, for words that must be there when nothing could load: an error page, a `missing`
+ * callback. `bundledWords(ns)` (`@typedintl/core/namespace`) reads them as plain data. Each importer
+ * ships every locale, so keep such a namespace small.
+ *
  * @param words - The messages, as they would be written in a catalog.
+ * @param options - `{ bundled: true }`, written as it is (the plugins read it from the source).
  * @returns The namespace.
  * @example
  * ```ts
@@ -121,7 +151,12 @@ function makeHandle(state: HandleState): Namespace<never> {
  */
 export function defineMessages<const TWords extends CatalogObject>(
   words: TWords,
-): Namespace<TWords> {
+): Namespace<TWords>;
+export function defineMessages<const TWords extends CatalogObject>(
+  words: TWords,
+  options: { readonly bundled: true },
+): BundledNamespace<TWords>;
+export function defineMessages(words: CatalogObject): Namespace {
   if (!isObj(words))
     throw new TypeError("[typedintl] defineMessages() takes an object of messages");
   anonymous++;

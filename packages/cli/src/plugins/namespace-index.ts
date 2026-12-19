@@ -1,7 +1,11 @@
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
-import { isNamespaceSource as isNamespaceModuleSource } from "../catalog/namespace-module.js";
+import {
+  isNamespaceSource as isNamespaceModuleSource,
+  namespaceKind,
+  type NamespaceKind,
+} from "../catalog/namespace-module.js";
 import type { BuildSetup } from "../precompile/setup.js";
 import { cleanModuleId } from "../precompile/transform.js";
 import { type CatalogModule, listCatalogModules } from "./catalog-modules.js";
@@ -79,6 +83,8 @@ export interface NamespaceHost {
 export interface NamespaceFiles {
   readonly id: string;
   readonly locales: ReadonlyMap<string, string>;
+  /** Every locale its words are read in: its project's and the app's, the main language first. */
+  readonly known: readonly string[];
 }
 
 /**
@@ -111,11 +117,11 @@ export function namespaceId(
 export const isNamespaceSource = (code: string, file?: string): boolean =>
   isNamespaceModuleSource(code, file);
 
-async function isNamespaceModule(file: string): Promise<boolean> {
+async function kindOf(file: string): Promise<NamespaceKind> {
   try {
-    return isNamespaceSource(await readFile(file, "utf8"), file);
+    return namespaceKind(await readFile(file, "utf8"), file);
   } catch {
-    return false;
+    return undefined;
   }
 }
 
@@ -156,7 +162,10 @@ export class NamespaceIndex {
   load(): Promise<Indexed> {
     this.listing ??= this.host.ready().then(async (setup) => {
       const byFile = new Map<string, IndexedModule>();
-      const byId = new Map<string, { id: string; locales: Map<string, string> }>();
+      const byId = new Map<
+        string,
+        { id: string; locales: Map<string, string>; known: readonly string[] }
+      >();
       const problems: string[] = [];
       const projects: Project[] = [setup, ...setup.projects];
       const listed = await Promise.allSettled(
@@ -182,10 +191,21 @@ export class NamespaceIndex {
           byFile.set(file, { module: { ...module, file }, id, defaultLocale });
           let entry = byId.get(id);
           if (entry === undefined) {
-            entry = { id, locales: new Map() };
+            entry = {
+              id,
+              locales: new Map(),
+              known: [
+                ...new Set([
+                  ...(defaultLocale === undefined ? [] : [defaultLocale]),
+                  ...(project.config.locales ?? []),
+                  ...(setup.config.locales ?? []),
+                ]),
+              ],
+            };
             byId.set(id, entry);
           }
           entry.locales.set(module.locale, file);
+          if (!entry.known.includes(module.locale)) entry.known = [...entry.known, module.locale];
         }
       }
       const indexed = { byFile, byId, problems };
@@ -201,17 +221,36 @@ export class NamespaceIndex {
   }
 
   /** Files read for {@link isNamespace}, until they change. */
-  private readonly namespaceFiles = new Map<string, Promise<boolean>>();
+  private readonly namespaceFiles = new Map<string, Promise<NamespaceKind>>();
 
-  /** Whether `file` (a default-locale catalog module) default-exports `defineMessages(...)`. */
-  isNamespace(file: string): Promise<boolean> {
+  /** What `file` (a default-locale catalog module) is. */
+  private kindAt(file: string): Promise<NamespaceKind> {
     const key = fileKey(file);
     let found = this.namespaceFiles.get(key);
     if (found === undefined) {
-      found = isNamespaceModule(file);
+      found = kindOf(file);
       this.namespaceFiles.set(key, found);
     }
     return found;
+  }
+
+  /** Whether `file` (a default-locale catalog module) default-exports `defineMessages(...)`. */
+  async isNamespace(file: string): Promise<boolean> {
+    return (await this.kindAt(file)) !== undefined;
+  }
+
+  /**
+   * Whether `file` (a default-locale catalog module) default-exports
+   * `defineMessages({ ... }, { bundled: true })`: its words are in the code that imports it, so
+   * nothing loads, preloads or sends them.
+   */
+  async isBundled(file: string): Promise<boolean> {
+    return (await this.kindAt(file)) === "bundled";
+  }
+
+  /** What was read of `file`, if it was. */
+  known(file: string): Promise<NamespaceKind> | undefined {
+    return this.namespaceFiles.get(fileKey(file));
   }
 
   /** Forgets what was read of `file` (it changed). */
@@ -237,13 +276,15 @@ export class NamespaceIndex {
     if (!(await this.isNamespace(file))) return undefined;
     if (indexed.byFile.has(fileKey(importer))) return undefined;
     const files = indexed.byId.get(found.id);
-    if (files !== undefined) this.resolved.add(found.id);
+    if (await this.isBundled(file)) this.resolved.delete(found.id);
+    else if (files !== undefined) this.resolved.add(found.id);
     return files;
   }
 
   /**
-   * Ids of the namespaces an import resolved to. The chunk map and the words grouping name only
-   * these: a whole catalog (no `defineMessages`) is a catalog module, not a namespace.
+   * Ids of the namespaces an import resolved to, whose words load. The chunk map and the words
+   * grouping name only these: a whole catalog (no `defineMessages`) is a catalog module, not a
+   * namespace, and a bundled namespace's words are code.
    */
   private readonly resolved = new Set<string>();
 
@@ -302,7 +343,8 @@ export class NamespaceIndex {
   /** The id of the namespace a module uses: the module an import of its catalog resolved to. */
   usedBy = (moduleId: string): string | undefined => {
     const file = fileOfUseModule(moduleId);
-    return file === undefined ? undefined : this.indexed?.byFile.get(fileKey(file))?.id;
+    const id = file === undefined ? undefined : this.indexed?.byFile.get(fileKey(file))?.id;
+    return id !== undefined && this.resolved.has(id) ? id : undefined;
   };
 }
 
@@ -367,6 +409,45 @@ export function defineCode(
     `export default /*#__PURE__*/ defineNamespace(${JSON.stringify(files.id)}, ${open}`,
     loaders,
     `${tail};`,
+  ].join("\n");
+}
+
+/**
+ * The definition module of a bundled namespace: `defineBundled(id, locales, { locale: words })`, each
+ * locale's words imported statically.
+ *
+ * @param files - The namespace.
+ * @param options - As for {@link defineCode}.
+ * @returns The module's code.
+ */
+export function bundledCode(
+  files: NamespaceFiles,
+  options: {
+    readonly specifierOf: (file: string) => string;
+    readonly revision?: string | undefined;
+    /** A module whose `bundled` export registers what the words modules hand over (Vite). */
+    readonly loaded?: string | undefined;
+  },
+): string {
+  const { specifierOf, revision, loaded } = options;
+  const entries = [...files.locales];
+  const modules = `{ ${entries.map(([locale], at) => `${JSON.stringify(locale)}: __typedintl_words${at}`).join(", ")} }`;
+  const args = [
+    JSON.stringify(files.id),
+    JSON.stringify(files.known),
+    loaded === undefined ? modules : `/*#__PURE__*/ __typedintl_loaded(${modules})`,
+    ...(revision === undefined ? [] : [JSON.stringify(revision)]),
+  ];
+  return [
+    ...(loaded === undefined
+      ? []
+      : [`import { bundled as __typedintl_loaded } from ${JSON.stringify(loaded)};`]),
+    `import { defineBundled } from ${JSON.stringify(NAMESPACE_SPECIFIER)};`,
+    ...entries.map(
+      ([, file], at) =>
+        `import * as __typedintl_words${at} from ${JSON.stringify(specifierOf(file))};`,
+    ),
+    `export default /*#__PURE__*/ defineBundled(${args.join(", ")});`,
   ].join("\n");
 }
 

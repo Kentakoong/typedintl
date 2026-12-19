@@ -49,6 +49,10 @@ function loaderCode(id: string): string {
       : []),
     "  return module;",
     "};",
+    "export const bundled = (modules) => {",
+    "  for (const locale of Object.keys(modules)) loaded(modules[locale]);",
+    "  return modules;",
+    "};",
     "export default (loaders) => {",
     "  const out = {};",
     "  for (const locale of Object.keys(loaders)) out[locale] = () => loaders[locale]().then(loaded);",
@@ -136,9 +140,10 @@ function rewriteStatements(
   const collected: Collected = { trust: [], register: [] };
   const define = local("define");
   const unwrap = (node: unknown): void => {
-    if (!isCallOf(node, define) || node.arguments.length !== 1) return;
+    if (!isCallOf(node, define)) return;
+    // Its options are read from the source (see `namespaceKind`).
     const [words] = node.arguments;
-    if (words === undefined) return;
+    if (words === undefined || node.arguments.length > 2) return;
     output.remove(node.start, words.start);
     output.remove(words.end, node.end);
   };

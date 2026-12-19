@@ -489,16 +489,18 @@ interface HeldWords {
   readonly exported: Expression;
 }
 
+/** The ranges of `outer` around `kept`. */
+const around = (outer: Node, kept: Node): Range[] => [
+  [outer.start, kept.start],
+  [kept.end, outer.end],
+];
+
 /** Another language's words in a `const`: the old checks go, the new one is written on the words. */
 function checkConst(file: HeldWords): CatalogResult {
   const { code, program, role, checks, held, exported } = file;
   const edit = new MagicString(code);
   const inner = strip(held, checks);
   const name = strip(exported, checks);
-  const around = (outer: Node, kept: Node): Range[] => [
-    [outer.start, kept.start],
-    [kept.end, outer.end],
-  ];
   const removed = [
     ...around(held, inner),
     ...around(exported, name),
@@ -544,6 +546,16 @@ export function convertLanguageFile(file: string, code: string, role: LanguageRo
       message: "no default export or `export const` holds its words; left as it is",
     };
   }
+  return convertExport(code, program, role, found);
+}
+
+/** The module's words, held by its export `found`, in the form of its role. */
+function convertExport(
+  code: string,
+  program: Program,
+  role: LanguageRole,
+  found: FoundExport,
+): CatalogResult {
   const edit = new MagicString(code);
   const checks = checkNames(program);
   const inner = strip(found.value, checks);

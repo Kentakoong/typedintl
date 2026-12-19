@@ -1,6 +1,6 @@
 import React, { createElement, Suspense } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { namespaces } from "../../src/namespace/index.js";
+import { defineBundled, namespaces } from "../../src/namespace/index.js";
 import { withRouteWords } from "../../src/providers/next/server.js";
 import { NamespaceWords, type NamespaceWordsProps } from "../../src/providers/next/words.js";
 import { defineI18n } from "../../src/providers/react/index.js";
@@ -60,6 +60,20 @@ describe("withRouteWords (server)", () => {
     expect(modules.calls).toEqual(["cart/de"]);
     const [, segment] = childrenOf(node);
     expect(segment.props).toEqual({ params });
+  });
+
+  it("sends nothing of a bundled namespace: its words are in the component's chunk", async () => {
+    const fatal = defineBundled("route/fatal", ["en", "de"], {
+      en: { title: "Broken" },
+      de: { title: "Kaputt" },
+    });
+    const modules = namespaceModules();
+    const cart = modules.namespace("cart", { en: { empty: "Empty" }, de: { empty: "Leer" } });
+    const params = Promise.resolve({ locale: "de" });
+    const alone = withRouteWords(() => null, [fatal], false);
+    await expect(routeWords(alone({ params }))).resolves.toBeNull();
+    const both = await routeWords(withRouteWords(() => null, [fatal, cart], false)({ params }));
+    expect(both?.props["words"]).toEqual({ [modules.id("cart")]: { empty: "Leer" } });
   });
 
   it("leaves out words the browser could not format without a parser, and a locale it lacks", async () => {

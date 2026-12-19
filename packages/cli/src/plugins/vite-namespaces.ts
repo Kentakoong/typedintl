@@ -10,6 +10,7 @@ import {
   NAMESPACE_SPECIFIER,
   USE_PREFIX,
   WORDS_QUERY,
+  bundledCode,
   defineCode,
   fileOfUseModule,
   moduleIdOfUse,
@@ -89,6 +90,22 @@ async function relist(index: NamespaceIndex, server: ViteDevServer, file: string
 }
 
 /**
+ * A file edited while serving: what was read of it is forgotten. When `{ bundled: true }` was written
+ * or removed, the namespace becomes another kind of module, so the page reloads.
+ */
+async function edited(index: NamespaceIndex, server: ViteDevServer, file: string): Promise<void> {
+  const before = index.known(file);
+  index.changed(file);
+  if (before === undefined) return;
+  const [was, is] = await Promise.all([before, index.isBundled(file)]);
+  if ((was === "bundled") === is) return;
+  for (const module of server.moduleGraph.idToModuleMap.values()) {
+    if (module.id?.startsWith(DEFINE_PREFIX) === true) server.moduleGraph.invalidateModule(module);
+  }
+  server.ws.send({ type: "full-reload" });
+}
+
+/**
  * Resolves each import of a default-locale catalog module (from code that is not a catalog) to a
  * namespace handle built in memory: the module's id and a loader per locale. Nothing is written.
  */
@@ -117,7 +134,7 @@ export function namespacesPlugin(
       server.watcher.on("add", listed);
       server.watcher.on("unlink", listed);
       server.watcher.on("change", (file) => {
-        index.changed(path.resolve(file));
+        void edited(index, server, path.resolve(file));
       });
     },
 
@@ -164,18 +181,32 @@ export function namespacesPlugin(
         // Each locale's words under a URL of their own (see WORDS_QUERY): for the default
         // locale that file is also the namespace, and the words modules import nothing (see
         // vite-words.ts).
-        const code = defineCode(
-          files,
-          (locale) => `${locale}${WORDS_QUERY}`,
-          undefined,
-          (await registers(this.environment, file)) ? COMPILED_WORDS_LOADER_ID : WORDS_LOADER_ID,
-        );
+        const loaded = (await registers(this.environment, file))
+          ? COMPILED_WORDS_LOADER_ID
+          : WORDS_LOADER_ID;
+        // An edited file of a bundled namespace updates the modules that import it, like code: one
+        // may have read the words (`bundledWords`) as it evaluated.
+        if (await index.isBundled(file))
+          return bundledCode(files, { specifierOf: wordsOf, loaded });
+        const code = defineCode(files, wordsOf, undefined, loaded);
         // An edited locale file updates this module: defined again, its namespace reloads in
         // place where it had loaded (no page reload, no state lost).
         return serving ? `${code}\nif (import.meta.hot) import.meta.hot.accept();` : code;
       },
     },
   };
+}
+
+/** A locale's words under a URL of their own. */
+const wordsOf = (file: string): string => `${file}${WORDS_QUERY}`;
+
+/** `files` without those of bundled namespaces, whose words are in the code already. */
+async function withoutBundled(
+  files: readonly string[],
+  index: Pick<NamespaceIndex, "isBundled">,
+): Promise<string[]> {
+  const bundled = await Promise.all(files.map((file) => index.isBundled(file)));
+  return files.filter((_, at) => bundled[at] !== true);
 }
 
 /**
@@ -369,7 +400,7 @@ async function staticImportsOf(
  * `import __typedintl_nsN from "\0typedintl-def:<file>"` per namespace: a stable shape (see the
  * README), the same in a build and in dev.
  */
-export function hoistPlugin(host: NamespaceHost): Plugin {
+export function hoistPlugin(host: NamespaceHost, index: Pick<NamespaceIndex, "isBundled">): Plugin {
   /**
    * The static imports of each module whose transform is running, for the walks that reach it (the
    * server would wait for that transform). The plugin's, not a walker's: a transform that started
@@ -431,7 +462,7 @@ export function hoistPlugin(host: NamespaceHost): Plugin {
             const resolved = await this.resolve(specifier, id);
             if (resolved === null || resolved.external === true) continue;
             // oxlint-disable-next-line no-await-in-loop -- Each walk may share modules with the one before.
-            const files = await reached(context, resolved.id);
+            const files = await withoutBundled(await reached(context, resolved.id), index);
             if (files.length === 0) continue;
             const names = files.map((file) => {
               let name = handles.get(file);

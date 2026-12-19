@@ -855,7 +855,7 @@ function visitDefaultExport(
   const callee = call.type === "CallExpression" ? unwrapExpression(call.callee) : undefined;
   if (
     call.type === "CallExpression" &&
-    call.arguments.length === 1 &&
+    call.arguments.length <= 2 &&
     callee?.type === "Identifier" &&
     callee.name === "defineMessages" &&
     arg !== undefined &&

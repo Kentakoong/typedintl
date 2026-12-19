@@ -434,7 +434,7 @@ export function typedintl(options: TypedintlPluginOptions = {}): Plugin[] {
     namespacesPlugin(index, registers),
     wordsPlugin(registers),
     relatedPlugin(index),
-    hoistPlugin(namespaceHost),
+    hoistPlugin(namespaceHost, index),
     groupingPlugin(index),
     chunksPlugin({ options, namespaces: () => index.load().then(() => index) }),
   ];

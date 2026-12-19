@@ -41,6 +41,18 @@ export interface Namespace<TWords = unknown> {
   readonly [NAMESPACE_WORDS]: TWords;
 }
 
+declare const NAMESPACE_BUNDLED: unique symbol;
+
+/**
+ * A {@link Namespace} whose words are part of the code that imports it, in every locale: the default
+ * export of `defineMessages({ ... }, { bundled: true })`. It never loads, so every API that takes a
+ * namespace takes it, and `bundledWords(ns)` (`@typedintl/core/namespace`) reads its words.
+ */
+export interface BundledNamespace<TWords = unknown> extends Namespace<TWords> {
+  /** Type-only, never set: tells it from a namespace that loads. */
+  readonly [NAMESPACE_BUNDLED]: true;
+}
+
 /** The default-locale words of a {@link Namespace}. */
 export type WordsOf<TNamespace> = TNamespace extends Namespace<infer TWords> ? TWords : never;
 

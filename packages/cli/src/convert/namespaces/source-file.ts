@@ -1,5 +1,6 @@
 import { MagicString } from "magic-string";
 import type { ImportDeclaration, Node, Program } from "oxc-parser";
+import { topLevelConsts } from "../../catalog/namespace-module.js";
 import { ArgumentReader, hookAliases } from "./arguments.js";
 import { lineOf, walk } from "./ast.js";
 import {
@@ -166,6 +167,11 @@ export class SourceFile {
     return this.context.names.keys();
   }
 
+  /** The specifier the file imports a namespace by (`#locales/checkout`). */
+  specifierOf(module: NamespaceModule): string {
+    return this.context.specifier(this.file, module, this.style);
+  }
+
   /** What a namespace string names in this project. */
   resolve(name: string): Resolution {
     const found = resolveName(this.context.names, name);
@@ -200,24 +206,17 @@ export class SourceFile {
         ? "other"
         : undefined;
     }
-    for (const statement of this.program.body) {
-      const declared =
-        statement.type === "ExportNamedDeclaration" ? statement.declaration : statement;
-      if (declared?.type !== "VariableDeclaration") continue;
-      for (const { id, init } of declared.declarations) {
-        if (id.type !== "Identifier" || id.name !== name || init == null) continue;
-        // `createReactI18n(defineI18n({ … }))` too.
-        let defined = false;
-        walk(init, (node) => {
-          if (node.type === "CallExpression" && setupKind(this.program, node) !== undefined) {
-            defined = true;
-          }
-          return !defined;
-        });
-        if (defined) return "i18n";
+    const init = topLevelConsts(this.program).get(name);
+    if (init === undefined) return undefined;
+    // `createReactI18n(defineI18n({ … }))` too.
+    let defined = false;
+    walk(init, (node) => {
+      if (node.type === "CallExpression" && setupKind(this.program, node) !== undefined) {
+        defined = true;
       }
-    }
-    return undefined;
+      return !defined;
+    });
+    return defined ? "i18n" : undefined;
   }
 
   /** Whether `node` is the binding of a namespace's default import (`common` of `import common from …`). */
@@ -320,7 +319,7 @@ export class SourceFile {
       if (binding.existing !== undefined) continue;
       const { module } = binding;
       defaults.push({
-        specifier: this.context.specifier(this.file, module, this.style),
+        specifier: this.specifierOf(module),
         defaultName: binding.name,
         typeOnly: !binding.value,
       });

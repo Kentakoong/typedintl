@@ -1,7 +1,7 @@
 import { createIntl, type IntlInstance } from "@typedintl/core";
 import { type namespaces } from "@typedintl/core/namespace";
-import type { NextIntlInstance } from "@typedintl/core/providers/next";
 import {
+  type NextIntlInstance,
   type useLocale as nextUseLocale,
   type useTranslations as nextUseTranslations,
 } from "@typedintl/core/providers/next";

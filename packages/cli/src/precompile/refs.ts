@@ -269,7 +269,7 @@ function defaultExpression(stmt: Statement): Expression | undefined {
 /** The argument of `defineMessages(<argument>)`, or `undefined` for any other expression. */
 export function definedMessages(expr: Expression): Expression | undefined {
   const node = unwrap(expr);
-  if (node.type !== "CallExpression" || node.optional || node.arguments.length !== 1) {
+  if (node.type !== "CallExpression" || node.optional || node.arguments.length > 2) {
     return undefined;
   }
   const callee = unwrap(node.callee);

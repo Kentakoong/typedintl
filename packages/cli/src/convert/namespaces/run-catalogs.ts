@@ -1,5 +1,7 @@
 import { existsSync } from "node:fs";
 import path from "node:path";
+import { namespaceKind } from "../../catalog/namespace-module.js";
+import { withBundledOption } from "./bundled.js";
 import { convertLanguageFile, jsonLanguageFile, type LanguageRole } from "./catalogs.js";
 import { importedSpecifiers } from "./imports.js";
 import { extensionStyle } from "./names.js";
@@ -29,6 +31,12 @@ export async function convertModule(
   if (!module.files.has(owner.defaultLocale) || module.namespace === "") return;
   const isMain = (locale: string): number => Number(locale === owner.defaultLocale);
   const files = [...module.files].toSorted(([left], [right]) => isMain(right) - isMain(left));
+  // A bundled namespace stays one when its main language changes: the option moves with the role.
+  const sources = await Promise.all(files.map(([, file]) => plan.read(file)));
+  const bundled = files.some(
+    ([, file], at) =>
+      !JSON_EXT_RE.test(file) && namespaceKind(sources[at] ?? "", file) === "bundled",
+  );
   await inOrder(files, async ([locale, file]) => {
     const code = await plan.read(file);
     const target = targetOf(file);
@@ -53,8 +61,11 @@ export async function convertModule(
     }
     const result = convertLanguageFile(file, code, role);
     if (result.kind === "problem") state.findings.push({ file, message: result.message });
+    if (main && bundled) {
+      const content = result.kind === "changed" ? result.content : code;
+      plan.set(file, withBundledOption(file, content) ?? content);
+    } else if (result.kind === "changed") plan.set(file, result.content);
     if (result.kind !== "changed") return;
-    plan.set(file, result.content);
     if (result.exportName !== undefined) state.exportNames.set(file, result.exportName);
   });
 }
