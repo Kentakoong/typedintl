@@ -20,7 +20,10 @@ import type {
 const joined = new WeakMap<object, Map<string, HandleState>>();
 
 /** Puts a bundled namespace's words into an instance, as if every locale had loaded them. */
-function join(id: string, ...[catalogs, done, locales]: Parameters<BundledWords["join"]>): void {
+function join(
+  id: string,
+  ...[catalogs, done, locales]: Parameters<NonNullable<HandleState["join"]>>
+): void {
   // The current definition: a module a dev server has not run again holds the one before.
   const state = registry().byId.get(id);
   if (state?.bundled === undefined) return;
@@ -66,12 +69,9 @@ export function defineBundled(
         id,
         loaders: undefined,
         words: words[locales[0] ?? ""] ?? {},
-        bundled: {
-          locales,
-          words,
-          join: (...store) => {
-            join(id, ...store);
-          },
+        bundled: { locales, words },
+        join: (...store) => {
+          join(id, ...store);
         },
         revision,
       };

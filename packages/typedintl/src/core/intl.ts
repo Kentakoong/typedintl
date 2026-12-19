@@ -813,8 +813,8 @@ function createNamespaceKeyOf(
         "[typedintl] Expected a namespace (an import of a catalog module) or a name",
       );
     }
-    const { id, words } = state;
-    state.bundled?.join(catalogs, done, locales);
+    const { id, words, join } = state;
+    join?.(catalogs, done, locales);
     const base = catalogs.get(defaultLocale);
     if (words !== undefined && !isObj(base?.[id])) {
       catalogs.set(defaultLocale, mergeAtPath(base, [id], 0, words));

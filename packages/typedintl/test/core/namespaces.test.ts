@@ -736,7 +736,7 @@ describe("namespace sets: isLoaded", () => {
     const only = modules.namespace("only", { en: { title: "Only" } });
     const i18n = inBrowser(() => defineI18n({ load: namespaces(), locales: ["en", "th"] }));
     const th = i18n.forLocale("th");
-    const pending = ensure(th, modules.id("only"));
+    const pending = inBrowser(() => ensure(th, modules.id("only")));
     expect(pending).toBeInstanceOf(Promise);
     await pending;
     expect(ensure(th, modules.id("only"))).toBeUndefined();

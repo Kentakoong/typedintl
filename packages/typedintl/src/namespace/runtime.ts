@@ -191,8 +191,19 @@ function rememberNeeds(
 /** Whether a namespace is defined, and loads (a bundled one is in the code). */
 const isLoadable = (name: string): boolean => {
   const state = stateOf(name);
-  return state !== undefined && state.bundled === undefined;
+  return state !== undefined && state.join === undefined;
 };
+
+/**
+ * Forgets an edited namespace in every locale, on a dev server: one that was bundled before the edit
+ * counted as loaded in all of them, with no load to tell which.
+ */
+function forgetBundled(linked: Instance | undefined, id: string): void {
+  // Inline (a helper call is not folded) so production bundles drop the loop.
+  if (typeof process !== "undefined" && process.env.NODE_ENV !== "production") {
+    for (const locale of Object.keys(linked?.locales ?? {})) linked?.forget(locale, id);
+  }
+}
 
 /** Whether namespace `id` has a module for `locale` that has not loaded yet. */
 function isUnloaded(loaded: ReadonlySet<string>, locale: string, id: string): boolean {
@@ -410,10 +421,10 @@ function createModules(
         if (!names.delete(id)) continue;
         locales.push(locale);
         loaded.delete(`${locale}\0${id}`);
+        instance()?.forget(locale, id);
         needs.get(locale)?.delete(id);
       }
-      // In every locale: a namespace that was bundled before the edit had them all, loading none.
-      for (const locale of Object.keys(instance()?.locales ?? {})) instance()?.forget(locale, id);
+      forgetBundled(instance(), id);
       settled.clear();
       return locales;
     },
@@ -447,8 +458,10 @@ interface Hooks {
 }
 
 function warnRenderLoad(locale: string, namespace: string): void {
+  // A server render has nothing to start a namespace ahead (no chunk request to join, no page that
+  // carried the words): waiting for the load is its normal way, so only a browser is warned.
   // Inline (a helper call is not folded) so production bundles drop the message.
-  if (typeof process !== "undefined" && process.env.NODE_ENV !== "production") {
+  if (typeof process !== "undefined" && process.env.NODE_ENV !== "production" && isBrowser()) {
     warnOnce(
       `[typedintl] Namespace "${namespace}" (${locale}) started loading during render: nothing ` +
         "imported it ahead (the module that renders with it, or an import() the plugin saw)",
@@ -882,10 +895,7 @@ export function namespaceSource(
   const instance = (): Instance | undefined => linked;
   const policy = fallbackPolicy(options.preloadFallbacks === true);
   const modules = createModules(instance, () => defaultLocale, policy);
-  // A server render has nothing to start a namespace ahead (no chunk request to join, no page that
-  // carried the words): waiting for the load is its normal way, so only a browser is warned.
-  const onRenderLoad = options.onRenderLoad ?? (isBrowser() ? warnRenderLoad : () => undefined);
-  const hooks = createHooks(modules, instance, onRenderLoad);
+  const hooks = createHooks(modules, instance, options.onRenderLoad ?? warnRenderLoad);
   const mounted = createMounted();
   const catalogs: Record<string, Record<string, unknown>> = {};
   for (const locale of locales) catalogs[locale] = {};

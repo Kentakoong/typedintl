@@ -21,8 +21,9 @@ import { rootFilesOf, writeSizeApp } from "../helpers/size-app.js";
 // hands each over as a namespace object, built by a helper of Rolldown's runtime that lives in a
 // chunk of its own unless the build copies it into the words chunk, and every import of that chunk
 // then preloads the runtime too, from a table of the URLs in the entry (`__vite__mapDeps`, ~760
-// bytes). `ENTRY_CEILING` keeps the whole at or under 0.3.1's, plus the one runtime feature 0.3.1
-// did not pay for: the memo that lets a namespace's `t` find a message with one lookup.
+// bytes). `ENTRY_CEILING` keeps the whole at or under 0.3.1's, plus the runtime features 0.3.1
+// did not pay for: the memo that lets a namespace's `t` find a message with one lookup, and bundled
+// namespaces.
 
 const TIMEOUT = 300_000;
 
@@ -34,11 +35,16 @@ const V031 = { rootFiles: 1, tablesGzip: 3190 };
  * and no more. Measured now: 13524 to 13547 on Vite 8, 14021 to 14028 on Vite 6, 13773 to 13788 on
  * Vite 7 (13395, 13902 and 13637 without the memo); the same build varies by up to ~25 B, so each
  * ceiling keeps ~25 B over the largest reading.
+ *
+ * 0.4.1: plus what every app carries for bundled namespaces (`defineMessages(words, { bundled: true })`),
+ * the call that joins their words to an instance and the check that nothing waits for them: +43 B on
+ * Vite 8, +53 on Vite 6 and +45 on Vite 7, the same app built with both cores. Measured now: 13577 to
+ * 13593, 14083 to 14121 and 13828 to 13847. The rest of their code ships only with an app that has one.
  */
 const ENTRY_CEILING: Readonly<Record<ViteName, number>> = {
-  vite: 13_429 + 145,
-  vite6: 13_936 + 120,
-  vite7: 13_729 + 85,
+  vite: 13_429 + 145 + 45,
+  vite6: 13_936 + 120 + 80,
+  vite7: 13_729 + 85 + 50,
 };
 
 const created: string[] = [];

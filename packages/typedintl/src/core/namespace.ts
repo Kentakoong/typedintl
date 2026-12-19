@@ -11,15 +11,6 @@ export interface BundledWords {
   readonly locales: readonly string[];
   /** The words of each locale that has a file. */
   readonly words: Readonly<Record<string, CatalogObject>>;
-  /**
-   * Puts the words into an instance, as loaded (once): its catalogs, its loads that are done
-   * (`locale\0namespace`), and its locales. Positional, since every app ships the call.
-   */
-  readonly join: (
-    catalogs: Map<string, Readonly<Record<string, unknown>>>,
-    done: Set<string>,
-    locales: object,
-  ) => void;
 }
 
 /**
@@ -36,6 +27,17 @@ export interface HandleState {
   readonly words: CatalogObject | undefined;
   /** Every locale's words, when the plugin bundled them with the code that imports the namespace. */
   readonly bundled?: BundledWords | undefined;
+  /**
+   * Puts the bundled words into an instance, as loaded (once): its catalogs, its loads that are done
+   * (`locale\0namespace`), and its locales. Positional, since every app ships the call.
+   */
+  readonly join?:
+    | ((
+        catalogs: Map<string, Readonly<Record<string, unknown>>>,
+        done: Set<string>,
+        locales: object,
+      ) => void)
+    | undefined;
   /** What the plugin built the loaders from (a hash of the catalog files), when it says. */
   readonly revision?: string | undefined;
 }
