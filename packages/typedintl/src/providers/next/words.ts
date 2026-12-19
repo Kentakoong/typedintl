@@ -34,8 +34,10 @@ export function NamespaceWords({ locale, words, icu }: NamespaceWordsProps): nul
   const found: unknown = Reflect.get(globalThis, SEEDED);
   const store = found instanceof Map ? found : new Map<string, unknown>();
   if (store !== found) Object.defineProperty(globalThis, SEEDED, { value: store });
-  // Bounded: a page sends the namespaces its modules import, once per id and locale.
-  if (store.size >= 4096) store.clear();
+  // Bounded with no limit of its own: only the server's route words write here, keyed by a
+  // namespace the app defines and a locale it has words in, so there are at most as many entries
+  // as namespaces times locales. A limit that cleared the store would drop words a render in
+  // flight has not taken yet, and its components would load them again.
   for (const id of Object.keys(words)) store.set(`${locale}\0${id}`, words[id]);
   return null;
 }

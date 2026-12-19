@@ -114,6 +114,19 @@ describe("withRouteWords (server)", () => {
   });
 });
 
+describe("NamespaceWords (the store a realm's requests share)", () => {
+  it("keeps the words a render has not taken yet, however many namespaces and locales", () => {
+    NamespaceWords({ locale: "de", words: { "app:pending": { title: "Kasse" } } });
+    // Other requests' words, more than any fixed bound: an app's namespaces in all its locales.
+    for (let index = 0; index < 5000; index++) {
+      NamespaceWords({ locale: `l${index % 50}`, words: { [`app:n${index}`]: { title: "x" } } });
+    }
+    const store: unknown = Reflect.get(globalThis, Symbol.for("typedintl.seeded"));
+    expect(store instanceof Map && store.get("de\0app:pending")).toEqual({ title: "Kasse" });
+    if (store instanceof Map) store.clear();
+  });
+});
+
 describe("NamespaceWords (browser)", () => {
   let dom: ReturnType<typeof installMockDom>;
   beforeEach(() => {
