@@ -196,6 +196,7 @@ export function reportWholeIndexes(
   for (const [file, index] of indexes) {
     if (index.kind !== "whole" || unread.includes(file)) continue;
     const [first = "words"] = index.names;
+    state.listed.add(file);
     state.findings.push({
       file,
       line: index.line,

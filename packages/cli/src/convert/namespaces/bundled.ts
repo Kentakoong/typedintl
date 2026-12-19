@@ -233,7 +233,11 @@ export async function bundleRecords(
         `imports language files by path${mixes ? " and was left as it is" : ""}: ${ADVICE}`,
       );
     }
-    if (mixes) return false;
+    if (mixes) {
+      for (const [, { module }] of rest)
+        source.context.listed.add(`${source.file}\0${module.target}`);
+      return false;
+    }
   }
   for (const [module, code] of main) if (code !== undefined) plan.set(module.target, code);
   for (const { module, record, annotation } of records) {

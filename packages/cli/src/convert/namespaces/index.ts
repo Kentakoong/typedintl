@@ -1,16 +1,15 @@
 import { writeManifests } from "./manifest.js";
 import { includedFiles, modeOf, ownedSources, type Mode } from "./mode.js";
 import { outsideImports } from "./outside.js";
-import { apply, createState, inOrder, type FileChange } from "./plan.js";
+import { apply, createState, inOrder, type FileChange, type Finding } from "./plan.js";
 import { type NamespaceModule, type Project, targetOf } from "./project.js";
 import { convertModule } from "./run-catalogs.js";
 import { deleteLeftovers, editConfigs } from "./run-configs.js";
+import { reportLeft } from "./run-left.js";
 import { rewriteSources } from "./run-sources.js";
-import type { Finding } from "./source-file.js";
 import { loadWorkspace, type Workspace } from "./workspace.js";
 
-export type { Finding } from "./source-file.js";
-export type { FileChange } from "./plan.js";
+export type { FileChange, Finding } from "./plan.js";
 export { lineDiff } from "./diff.js";
 
 /** Options for {@link migrateToNamespaces}. */
@@ -108,6 +107,8 @@ export async function migrateToNamespaces(
   );
   const targets = new Set(modules.keys());
   await inOrder(converting, ([project]) => deleteLeftovers(project, files, state, targets));
+  const rewritten = converting.flatMap(([, entry]) => entry.sources);
+  await reportLeft([...modules.values()], rewritten, state);
   // The same thing said of the same line once.
   const seen = new Set<string>();
   const unique = findings.filter((finding) => {

@@ -3,6 +3,7 @@ import { readdirSync } from "node:fs";
 import { rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { isObj } from "@typedintl/shared";
+import { build as esbuild } from "esbuild";
 import { afterAll, describe, expect, it } from "vitest";
 import {
   copyFixture,
@@ -140,4 +141,69 @@ describe("migrate --to namespaces and the paths into a shared package", () => {
     const second = await migrate(root, "--workspace");
     expect(second.stdout).toMatch(/^0 files changed/u);
   }, 120_000);
+});
+
+const ADVICE = (name: string): string =>
+  `read its words with defaultWords(${name}), or every language's with bundledWords(${name}) (its main-language file then has defineMessages(words, { bundled: true }))`;
+
+describe("migrate --to namespaces and a service with no typedintl config", () => {
+  const SERVICE = "services/billing/src/receipt.ts";
+
+  /** What Node prints for the service, or for `file`. */
+  const run = (root: string, file = SERVICE): string => {
+    const { stdout, stderr } = spawnSync(process.execPath, [file], { cwd: root, encoding: "utf8" });
+    expect(stderr).toBe("");
+    return stdout;
+  };
+
+  /** The service edited as the findings say. */
+  async function follow(root: string): Promise<void> {
+    const code = (await read(root, SERVICE))
+      .replace("labels.save, thai", "defaultWords(labels).save, thai")
+      .replace("wordsOf(forms)", "wordsOf(defaultWords(forms))")
+      .replace("import labels", 'import { defaultWords } from "@typedintl/core";\nimport labels');
+    await writeFile(path.join(root, SERVICE), code);
+  }
+
+  it("finds its imports, lists each use of the words, and it runs in Node once they are followed", async () => {
+    const root = await copyFixture("convert-shared-exports", LINKS);
+    const before = run(root);
+    const code = await read(root, SERVICE);
+    const first = await migrate(root, "--workspace");
+    // Nothing of it is rewritten, and every path it imports still resolves.
+    expect(await read(root, SERVICE)).toBe(code);
+    expect(findingLines(first).filter((line) => line.startsWith("services/"))).toEqual([
+      `${SERVICE}:8: uses labels, the main-language file of "labels" as plain words, and it is a namespace now: ${ADVICE("labels")}`,
+      `${SERVICE}:8: uses forms, the main-language file of "forms" as plain words, and it is a namespace now: ${ADVICE("forms")}`,
+    ]);
+    await follow(root);
+    expect(run(root)).toBe(before);
+  }, 120_000);
+
+  it.each([
+    ["every package external", "external"],
+    ["the workspace's packages bundled", "bundle"],
+  ] as const)(
+    "defaultWords() reads the words in a plain esbuild bundle: %s",
+    async (_name, packages) => {
+      const root = await copyFixture("convert-shared-exports", LINKS);
+      const before = run(root);
+      await migrate(root, "--workspace");
+      await follow(root);
+      const out = "services/billing/out.mjs";
+      await esbuild({
+        entryPoints: [path.join(root, SERVICE)],
+        outfile: path.join(root, out),
+        bundle: true,
+        platform: "node",
+        format: "esm",
+        // Not this repository's tsconfig, whose `paths` name typedintl's sources.
+        tsconfigRaw: "{}",
+        ...(packages === "external" ? { packages } : { external: ["@typedintl/core"] }),
+      });
+      expect(await read(root, out)).toContain('from "@typedintl/core"');
+      expect(run(root, out)).toBe(before);
+    },
+    120_000,
+  );
 });

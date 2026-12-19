@@ -85,9 +85,11 @@ export async function rewriteSources(step: SourcesStep, state: RunState): Promis
     resolver: state.resolver,
     exportNames: state.exportNames,
     findings: state.findings,
+    listed: state.listed,
     setupFiles: await setupFilesOf(step, state),
     dependencyNames: dependencyNames(project, workspace),
   };
+  for (const hook of context.hooks) state.hooks.add(hook);
   const modules = new Set<NamespaceModule>();
   for (const names of workspace.names.values())
     for (const module of names.values()) modules.add(module);

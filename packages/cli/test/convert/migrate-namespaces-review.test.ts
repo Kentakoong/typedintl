@@ -55,7 +55,10 @@ const wholePreload = (call: string): string =>
 describe("migrate --to namespaces review findings", () => {
   it("#3: makes a type-only import of a namespace a value import before reading it as a value", async () => {
     const { root, findings } = await migrated("convert-type-only-import");
-    expect(findings).toEqual([]);
+    // An exported type of the words is the namespace's now.
+    expect(findings).toEqual([
+      'src/title.ts:4: uses checkout, the main-language file of "checkout" as plain words, and it is a namespace now: type its words with WordsOf<typeof checkout>',
+    ]);
     const title = await read(root, "src/title.ts");
     expect(title).toContain('import checkout from "#locales/checkout";');
     expect(title).not.toContain("import type checkout");
@@ -209,7 +212,10 @@ describe("migrate --to namespaces review findings", () => {
 
   it("replaces 0.3's check in every language file, and drops the import only it read", async () => {
     const { root, findings } = await migrated("convert-old-checks");
-    expect(findings).toEqual([]);
+    // The file's own exported type, not the check.
+    expect(findings).toEqual([
+      'src/locales/common/th.ts:6: uses en, the main-language file of "common" as plain words, and it is a namespace now: type its words with WordsOf<typeof en>',
+    ]);
     const th = (namespace: string): Promise<string> => read(root, `src/locales/${namespace}/th.ts`);
     expect(await th("checkout")).toBe(
       [
@@ -370,8 +376,11 @@ describe("migrate --to namespaces review nits", () => {
 
   it("leaves code that type-checks and a second run with nothing new", async () => {
     const { root, findings } = await migrated("convert-nits");
-    // The key that names a namespace below its parent, and nothing else.
-    expect(findings).toHaveLength(1);
-    await expectSettled(root, findings);
+    // The key that names a namespace below its parent, the type that was the words', and no more.
+    expect(findings).toEqual([
+      expect.stringContaining("home.ts:"),
+      expect.stringContaining("type its words with WordsOf<typeof common>"),
+    ]);
+    await expectSettled(root, findings.slice(0, 1));
   }, 120_000);
 });

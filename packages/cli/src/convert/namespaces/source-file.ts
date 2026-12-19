@@ -46,6 +46,8 @@ export interface SourceContext {
   /** Default-locale catalog file → the named export that became its default export. */
   readonly exportNames: ReadonlyMap<string, string>;
   readonly findings: Finding[];
+  /** `<file>\0<main-language file>`: uses of a namespace's words reported already. */
+  readonly listed: Set<string>;
   /** The project's files that call typedintl's `defineI18n`. */
   readonly setupFiles: ReadonlySet<string>;
   /**

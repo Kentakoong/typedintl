@@ -303,7 +303,8 @@ export function rememberDefaultWords(state: HandleState, words: object): void {
  * frozen.
  *
  * Synchronous when the words are in memory: a handle carries them when no bundler plugin compiled
- * its import (Node scripts, tests, Vitest without the plugin), and under the plugins (or Node's
+ * its import (a Node script or service, as source or bundled by esbuild and the like with no typedintl
+ * plugin; tests, Vitest without the plugin), and under the plugins (or Node's
  * `--import @typedintl/cli/register`), whose handles carry loaders only, once the default locale's
  * module of the namespace loaded in any instance of the realm. Load it first where it may not
  * have: `await i18n.preload(i18n.defaultLocale, { namespaces: [checkout] })` (at startup for an

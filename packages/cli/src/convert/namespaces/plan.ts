@@ -7,6 +7,8 @@ import type { Finding } from "./source-file.js";
 import { createLocator, localeHome, type LocaleHome, type Locator } from "./specifiers.js";
 import type { Workspace } from "./workspace.js";
 
+export type { Finding } from "./source-file.js";
+
 /** One file the migration changes. */
 export interface FileChange {
   /** Absolute path. */
@@ -150,6 +152,13 @@ export interface RunState {
   readonly resolver: SpecifierResolver;
   /** The imports of the workspace's files the run does not rewrite. */
   outside: readonly OutsideImport[];
+  /**
+   * Files whose uses of namespaces' words a step reported already, and `<file>\0<main-language
+   * file>` for those of one namespace.
+   */
+  readonly listed: Set<string>;
+  /** Every name the projects' code calls a translation hook by. */
+  readonly hooks: Set<string>;
   /** How a file imports a namespace. */
   readonly locate: Locator;
 }
@@ -171,6 +180,8 @@ export function createState({ root, packages, projects }: Workspace): RunState {
     homes,
     resolver,
     outside: [],
+    listed: new Set(),
+    hooks: new Set(),
     locate: createLocator({ homes, resolver, findings, exported }),
   };
 }
