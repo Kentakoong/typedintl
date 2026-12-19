@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
@@ -89,6 +90,38 @@ describe("migrate --to namespaces review findings", () => {
     expect(findingLines(first)).toEqual([]);
     expect(await exists(root, "src/locales/th/index.ts")).toBe(false);
     await expectSettled(root);
+  }, 120_000);
+
+  it("neither edits nor reads a file git ignores", async () => {
+    const root = await copyFixture("convert-deepest-module");
+    const built = 'export const built = () => i18n.intl.t.scope("pages.home");\n';
+    const files = [".vendor-out/chunk.ts", "src/generated/routes.gen.ts", "lib-out/a.js"];
+    for (const file of files) {
+      // oxlint-disable-next-line no-await-in-loop -- a few files, in order
+      await mkdir(path.dirname(path.join(root, file)), { recursive: true });
+      // oxlint-disable-next-line no-await-in-loop -- a few files, in order
+      await writeFile(path.join(root, file), built);
+    }
+    // It reads a barrel nothing else does, and a setup no one wrote.
+    await writeFile(
+      path.join(root, "lib-out/setup.ts"),
+      'import { defineI18n } from "@typedintl/core";\nimport x from "~app/pages";\nexport const i18n = defineI18n({ messages: {} });\n',
+    );
+    await writeFile(
+      path.join(root, ".gitignore"),
+      ".vendor-out/\n*.gen.ts\nlib-out\n!lib-out/a.js\n",
+    );
+    // Tracked, whatever the patterns say.
+    await writeFile(path.join(root, "src/kept.gen.ts"), `import { i18n } from "./i18n";\n${built}`);
+    execFileSync("git", ["init", "--quiet"], { cwd: root });
+    execFileSync("git", ["add", "--force", "src/kept.gen.ts"], { cwd: root });
+    const first = await migrate(root);
+    expect(findingLines(first).filter((line) => /out\/|routes\.gen/u.test(line))).toEqual([]);
+    for (const file of files) {
+      // oxlint-disable-next-line no-await-in-loop -- a few files, in order
+      expect(await read(root, file)).toBe(built);
+    }
+    expect(await read(root, "src/kept.gen.ts")).toContain("scope(home)");
   }, 120_000);
 
   it("keeps a whole catalog whose code only mentions the split loader", async () => {

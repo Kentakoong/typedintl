@@ -162,6 +162,10 @@ const SKIP_DIRS = new Set([
   ".docusaurus",
   ".parcel-cache",
   ".cache",
+  ".tanstack",
+  ".nitro",
+  ".vinxi",
+  ".wrangler",
   ".yarn",
   ".pnpm-store",
 ]);

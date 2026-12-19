@@ -547,6 +547,7 @@ describe("disk source provider listing", () => {
         "src/a.ts",
         "src/nested/b.ts",
         ".next/c.ts",
+        ".tanstack/tmp/h.ts",
         "src/build/d.ts",
         "src/node_modules/f.ts",
         "build/g.ts",

@@ -2,6 +2,7 @@ import path from "node:path";
 import type { CallExpression, Node, Program } from "oxc-parser";
 import { createDiskSourceProvider } from "../../project/source-provider.js";
 import { calleeName, keyName, parse, walk } from "./ast.js";
+import { gitIgnored } from "./git.js";
 import { importedSpecifiers } from "./imports.js";
 import { inOrder, type Plan } from "./plan.js";
 import type { NamespaceModule, Project } from "./project.js";
@@ -82,8 +83,8 @@ const NOT_SOURCES = [
 
 /**
  * A project's source files: its `include`, and the script files below its root its config leaves
- * out (tests the check skips still name namespaces), without the files in `skip` (catalogs) and
- * those of packages nested in it.
+ * out (tests the check skips still name namespaces), without the files in `skip` (catalogs), those
+ * git ignores (generated code, build output) and those of packages nested in it.
  *
  * @param project - The project.
  * @param skip - Absolute files to leave out.
@@ -105,7 +106,8 @@ export async function sourcesOf(
     const absolute = path.join(project.root, file);
     if (!inNested(absolute) && path.basename(file) !== "typedintl.config.ts") files.add(absolute);
   }
-  return [...files].filter((file) => !skip.has(file));
+  const ignored = await gitIgnored(project.root);
+  return [...files].filter((file) => !skip.has(file) && !ignored(file));
 }
 
 /** Whether `name` is bound in `program` to an import from typedintl (`@typedintl/…`). */
