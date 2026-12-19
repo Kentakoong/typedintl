@@ -69,7 +69,7 @@ test("an edited language file is served after the watcher restarts", async ({ re
       )
       .toBe("Servus, Ada!");
   } finally {
-    restore();
+    await restore();
   }
   await expect
     .poll(

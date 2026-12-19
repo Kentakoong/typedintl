@@ -1,6 +1,6 @@
 // Fixtures and helpers shared by the examples' browser tests. They assert what a visitor sees, what
 // the console says and which scripts load, never file names: they hold for any catalog layout.
-import { mkdirSync, readFileSync, readdirSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { type Page, type TestInfo, test as base, expect } from "@playwright/test";
 
@@ -221,25 +221,21 @@ export function sourceHolding(text: string, dirs: readonly string[] = ["src"]): 
 }
 
 /**
- * Writes `text` to `file` with a modification time at least a second past the file's last one.
- * A file watcher (chokidar, under Vite and Next) drops a change whose modification time equals
- * the previous one once the file was read since; on a file system with coarse timestamps an edit
- * and its undo a moment later would share one, and the undo would never reach the page.
+ * A file watcher (chokidar, under Vite) reports one change of a file per 50 ms and drops the rest:
+ * an undo written sooner after the edit than that would never reach the server.
  */
-function writeLater(file: string, text: string): void {
-  const last = statSync(file).mtimeMs / 1000;
-  writeFileSync(file, text);
-  const now = Date.now() / 1000;
-  utimesSync(file, now, Math.max(now, Math.floor(last) + 1));
-}
+const WATCHER_QUIET_MS = 200;
 
-/** Replaces `from` with `to` in `file`; the result puts the file back. */
-export function editFile(file: string, from: string, to: string): () => void {
+/** Replaces `from` with `to` in `file`; the result puts the file back, once the watcher can see it. */
+export function editFile(file: string, from: string, to: string): () => Promise<void> {
   const before = readFileSync(file, "utf8");
   if (!before.includes(from)) throw new Error(`${file} does not hold ${JSON.stringify(from)}`);
-  writeLater(file, before.replace(from, to));
-  return () => {
-    writeLater(file, before);
+  writeFileSync(file, before.replace(from, to));
+  const edited = Date.now();
+  return async () => {
+    const wait = edited + WATCHER_QUIET_MS - Date.now();
+    if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
+    writeFileSync(file, before);
   };
 }
 
@@ -260,7 +256,7 @@ export async function expectHotUpdate(
     await expect(page.getByText(edit.to, { exact: false }).first()).toBeVisible();
     expect(await page.evaluate(() => Reflect.get(globalThis, "__e2eNoReload"))).toBe(true);
   } finally {
-    restore();
+    await restore();
   }
   await expect(page.getByText(edit.from, { exact: false }).first()).toBeVisible();
 }
