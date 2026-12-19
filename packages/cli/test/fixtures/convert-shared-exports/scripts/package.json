@@ -1,0 +1,9 @@
+{
+  "name": "@acme/scripts",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@acme/kit": "workspace:*",
+    "@acme/text": "workspace:*"
+  }
+}

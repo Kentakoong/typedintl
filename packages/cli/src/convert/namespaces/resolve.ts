@@ -6,7 +6,7 @@ import { keyName } from "./ast.js";
 import { JsonEdit } from "./json-edit.js";
 
 // `.d.ts` last: a declaration-only module (generated API types) is a file the import names too.
-const RESOLVE_EXTENSIONS = [
+export const RESOLVE_EXTENSIONS = [
   ".ts",
   ".tsx",
   ".mts",
@@ -80,7 +80,7 @@ function readJsonc(file: string): Record<string, unknown> | undefined {
 }
 
 /** `key` (with at most one `*`) matched against `spec`: what `*` stands for, or `undefined`. */
-function matchPattern(key: string, spec: string): string | undefined {
+export function matchPattern(key: string, spec: string): string | undefined {
   const star = key.indexOf("*");
   if (star === -1) return key === spec ? "" : undefined;
   const lead = key.slice(0, star);
@@ -90,21 +90,28 @@ function matchPattern(key: string, spec: string): string | undefined {
   return spec.slice(lead.length, spec.length - tail.length);
 }
 
-/** The best key of a pattern map for `spec`: exact first, then the `*` key with the longest lead. */
-function bestKey(keys: readonly string[], spec: string): { key: string; star: string } | undefined {
+/**
+ * The best key of a pattern map for `spec`: exact first, then the `*` key with the longest lead, and
+ * of two with the same lead the longer one (`./locales/*.ts` over `./locales/*`), as Node picks.
+ */
+export function bestKey(
+  keys: readonly string[],
+  spec: string,
+): { key: string; star: string } | undefined {
   if (keys.includes(spec)) return { key: spec, star: "" };
   let best: { key: string; star: string } | undefined;
   for (const key of keys) {
     const star = matchPattern(key, spec);
     if (star === undefined || !key.includes("*")) continue;
-    if (best !== undefined && best.key.indexOf("*") >= key.indexOf("*")) continue;
+    const longer = best === undefined ? 1 : key.indexOf("*") - best.key.indexOf("*");
+    if (longer < 0 || (longer === 0 && key.length <= (best?.key.length ?? 0))) continue;
     best = { key, star };
   }
   return best;
 }
 
 /** Every path an `exports`/`imports` value may point at, conditions in their written order. */
-function leaves(value: unknown, star: string): string[] {
+export function leaves(value: unknown, star: string): string[] {
   if (typeof value === "string") return [value.replaceAll("*", star)];
   if (Array.isArray(value)) return value.flatMap((item) => leaves(item, star));
   if (isObj(value)) return Object.values(value).flatMap((item) => leaves(item, star));

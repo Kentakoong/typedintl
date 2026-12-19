@@ -1,0 +1,143 @@
+import { spawnSync } from "node:child_process";
+import { readdirSync } from "node:fs";
+import { rm, writeFile } from "node:fs/promises";
+import path from "node:path";
+import { isObj } from "@typedintl/shared";
+import { afterAll, describe, expect, it } from "vitest";
+import {
+  copyFixture,
+  findingLines,
+  migrate,
+  read,
+  removeCopies,
+  typeCheck,
+} from "./namespaces-harness.js";
+
+// A package whose namespaces another package imports gets an `exports` entry for them. Whatever
+// resolved before, in Node or in TypeScript, with an extension or without, resolves after.
+
+afterAll(removeCopies);
+
+const LINKS = ["apps/web", "scripts", "services/billing"].flatMap((from) => [
+  [from, "@acme/text", "packages/text"] as const,
+  [from, "@acme/kit", "packages/kit"] as const,
+]);
+const EXTENSION_RE = /\.[cm]?[jt]s$/u;
+const INDEX_RE = /\/index$/u;
+
+/** Every way to write a path into a package: its files, without extensions, its folders. */
+function specifiers(root: string, name: string, dir: string): string[] {
+  const files = readdirSync(path.join(root, dir), { recursive: true, encoding: "utf8" })
+    .map((file) => file.replaceAll("\\", "/"))
+    .filter((file) => EXTENSION_RE.test(file) && !file.endsWith(".config.ts"));
+  // `src/` is what the kit's exports hide: `@acme/kit/ui/field`.
+  const paths = files.flatMap((file) => [file, file.replace(/^src\//u, "")]);
+  const written = paths.flatMap((file) => {
+    const bare = file.replace(EXTENSION_RE, "");
+    return [file, bare, bare.replace(INDEX_RE, "")];
+  });
+  return [name, ...new Set(written.map((subpath) => `${name}/${subpath}`))];
+}
+
+/** Those of `names` that Node imports. */
+async function nodeResolves(root: string, names: readonly string[]): Promise<string[]> {
+  const file = path.join(root, "scripts/probe.mjs");
+  await writeFile(
+    file,
+    `const open = [];
+for (const name of ${JSON.stringify(names)}) await import(name).then(() => open.push(name), () => {});
+console.log(JSON.stringify(open));\n`,
+  );
+  const { stdout, stderr } = spawnSync(process.execPath, [file], { encoding: "utf8" });
+  await rm(file);
+  if (stdout === "") throw new Error(stderr);
+  const open: unknown = JSON.parse(stdout);
+  return names.filter((name) => Array.isArray(open) && open.includes(name));
+}
+
+/** Those of `names` that TypeScript resolves (`moduleResolution` `bundler`). */
+async function typesResolve(root: string, names: readonly string[]): Promise<string[]> {
+  const config = path.join(root, "scripts/tsconfig.json");
+  const file = path.join(root, "scripts/probe.ts");
+  const options: unknown = JSON.parse(await read(root, "apps/web/tsconfig.json"));
+  await writeFile(
+    config,
+    JSON.stringify({ ...(isObj(options) ? options : {}), include: undefined, files: ["probe.ts"] }),
+  );
+  await writeFile(
+    file,
+    names
+      .map(
+        (name, at) =>
+          `import type * as m${at} from "${name}";\nexport type M${at} = typeof m${at};\n`,
+      )
+      .join(""),
+  );
+  const output = await typeCheck(path.join(root, "scripts"));
+  await Promise.all([rm(file), rm(config)]);
+  return names.filter((name) => !output.includes(`'${name}'`));
+}
+
+const exportsOf = async (root: string, dir: string): Promise<Record<string, unknown>> => {
+  const manifest: unknown = JSON.parse(await read(root, `${dir}/package.json`));
+  const exports = isObj(manifest) ? manifest["exports"] : undefined;
+  if (!isObj(exports)) throw new Error(`${dir} has no exports`);
+  return exports;
+};
+
+describe("migrate --to namespaces and the paths into a shared package", () => {
+  it.each([
+    ["without exports", "@acme/text", "packages/text", "src/string/icuArguments"],
+    ["with exports", "@acme/kit", "packages/kit", "locales/labels/th"],
+  ])(
+    "a package %s: what resolved before, in Node and in TypeScript, still does",
+    async (_name, name, dir, sample) => {
+      const root = await copyFixture("convert-shared-exports", LINKS);
+      const names = specifiers(root, name, dir);
+      const node = await nodeResolves(root, names);
+      const types = await typesResolve(root, names);
+      expect(node).toContain(`${name}/${sample}.ts`);
+      expect(types).toEqual(expect.arrayContaining([`${name}/${sample}`, `${name}/${sample}.ts`]));
+
+      await migrate(root, "--workspace");
+      expect(await nodeResolves(root, names)).toEqual(expect.arrayContaining(node));
+      expect(await typesResolve(root, names)).toEqual(expect.arrayContaining(types));
+      const namespace = `${name}/locales/${dir.endsWith("kit") ? "labels" : "forms"}`;
+      expect(await nodeResolves(root, [namespace])).toEqual([namespace]);
+      expect(await typesResolve(root, [namespace])).toEqual([namespace]);
+    },
+    180_000,
+  );
+
+  it("keeps a package that had no exports open, and says so", async () => {
+    const root = await copyFixture("convert-shared-exports", LINKS);
+    const before = findingLines(await migrate(root, "--workspace"));
+    expect(await exportsOf(root, "packages/text")).toMatchObject({
+      ".": { types: "./src/legacy.ts", default: "./lib/legacy.cjs" },
+      "./locales/*": "./locales/*/en.ts",
+      // What a script outside every project imports without its file's name.
+      "./src/button": "./src/button/index.ts",
+    });
+    expect(before.filter((line) => line.includes("exports"))).toEqual([
+      'packages/text/package.json: had no "exports": it has one now, for its namespaces ("./locales/*"), and "./*" keeps every other path into it open',
+    ]);
+    const script = spawnSync(process.execPath, ["scripts/audit.ts"], {
+      cwd: root,
+      encoding: "utf8",
+    });
+    expect(script.stderr).toBe("");
+    expect(script.stdout).toBe("1 จำเป็น บันทึก\n");
+  }, 120_000);
+
+  it("only adds to the exports a package has, and changes nothing on a second run", async () => {
+    const root = await copyFixture("convert-shared-exports", LINKS);
+    const before = await exportsOf(root, "packages/kit");
+    await migrate(root, "--workspace");
+    expect(await exportsOf(root, "packages/kit")).toMatchObject({
+      ...before,
+      "./locales/*": "./src/locales/*/en.ts",
+    });
+    const second = await migrate(root, "--workspace");
+    expect(second.stdout).toMatch(/^0 files changed/u);
+  }, 120_000);
+});

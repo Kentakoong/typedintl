@@ -38,7 +38,7 @@ export const importsOf = (program: Program): ImportDeclaration[] =>
   program.body.filter((statement) => statement.type === "ImportDeclaration");
 
 /** Whether an identifier names a property (`a.b`, `{ b: 1 }`, `A.B` in a type), not a binding. */
-function isPropertyName(node: Node, parent: Node | undefined): boolean {
+export function isPropertyName(node: Node, parent: Node | undefined): boolean {
   if (parent?.type === "MemberExpression") return parent.property === node && !parent.computed;
   if (parent?.type === "TSQualifiedName") return parent.right === node;
   if (parent?.type === "Property")
@@ -303,6 +303,16 @@ export interface ImportedSpecifier {
 /** The node that holds the specifier of `node`, when it imports a module. */
 function specifierNode(node: Node): Node | null | undefined {
   if (node.type === "TSExternalModuleReference") return node.expression;
+  if (node.type === "CallExpression") {
+    const { callee } = node;
+    const required =
+      callee.type === "MemberExpression" && !callee.computed && callee.property.name === "resolve"
+        ? callee.object
+        : callee;
+    return required.type === "Identifier" && required.name === "require"
+      ? node.arguments[0]
+      : undefined;
+  }
   return node.type === "ImportDeclaration" ||
     node.type === "ExportAllDeclaration" ||
     node.type === "ExportNamedDeclaration" ||
@@ -313,8 +323,8 @@ function specifierNode(node: Node): Node | null | undefined {
 }
 
 /**
- * The modules a file imports: its import and re-export declarations, `import("x")` of a literal, and
- * `import("x")` types. Code in a comment or a string imports nothing. A file that is no script (a
+ * The modules a file imports: its import and re-export declarations, `import("x")` and `require("x")`
+ * of a literal, and `import("x")` types. Code in a comment or a string imports nothing. A file that is no script (a
  * `.vue` component) or does not parse is read as text, which may name more than it imports.
  *
  * @param file - The file, for the dialect.
@@ -322,7 +332,7 @@ function specifierNode(node: Node): Node | null | undefined {
  * @returns The specifiers, in source order.
  */
 export function importedSpecifiers(file: string, code: string): ImportedSpecifier[] {
-  if (file.endsWith(".json") || !(code.includes("import") || code.includes("from"))) return [];
+  if (file.endsWith(".json") || !/\b(?:import|from|require)\b/u.test(code)) return [];
   const { program, ok } = SCRIPT_RE.test(file)
     ? parse(file, code)
     : { program: undefined, ok: false };

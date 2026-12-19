@@ -90,13 +90,14 @@ describe("migrate --to namespaces on a workspace", () => {
   it("imports a package's namespaces by its name and exports them", async () => {
     const root = await copyFixture("convert-workspace", [["apps/web", "@acme/ui", "packages/ui"]]);
     const first = await migrate(root, "--workspace");
-    // `@acme/ui` had no `exports`: the codemod adds one, which closes every other path into it.
+    // `@acme/ui` had no `exports`: the codemod adds one, and every other path into it stays open.
     expect(first.stderr).toContain(
-      'packages/ui/package.json: had no "exports": it has "." and "./locales/*" now, which is all another package can import of it',
+      'packages/ui/package.json: had no "exports": it has one now, for its namespaces ("./locales/*"), and "./*" keeps every other path into it open',
     );
     expect(first.stderr.split("\n")).toHaveLength(1);
     // Only the members it writes change: the indent and the key order stay.
-    expect(await read(root, "packages/ui/package.json")).toBe(
+    const manifest = await read(root, "packages/ui/package.json");
+    expect(manifest.replaceAll(/\[\s+("[^\]]*")\s+\]/gu, "[…]")).toBe(
       [
         "{",
         '  "name": "@acme/ui",',
@@ -109,7 +110,11 @@ describe("migrate --to namespaces on a workspace", () => {
         "  },",
         '  "exports": {',
         '    ".": "./src/index.ts",',
-        '    "./locales/*": "./locales/*/en.ts"',
+        '    "./locales/*": "./locales/*/en.ts",',
+        '    "./locales/*.ts": "./locales/*.ts",',
+        '    "./locales/*/en": "./locales/*/en.ts",',
+        '    "./locales/*/th": "./locales/*/th.ts",',
+        '    "./*": […]',
         "  }",
         "}",
         "",
