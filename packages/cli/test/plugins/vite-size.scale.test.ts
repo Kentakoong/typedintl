@@ -7,12 +7,12 @@ import { fixtures, loadVite, type ViteName } from "../helpers/namespace-build.js
 
 // What the namespace runtime costs a page, against 0.3.1's split runtime (`splitNamespaces` with
 // `import.meta.glob`): an app of 20 namespaces in 12 locales, 6 lazy routes that share some, and an
-// entry that uses two. Measured with Vite 8 on 0.3.1 built from its tag, the same app written for
-// that API (`lazyMessages`, `i18n.preload`, plain locale objects):
+// entry that uses two. Measured on 0.3.1 built from its tag, the same app written for that API
+// (`lazyMessages`, `i18n.preload`, plain locale objects), built the way `build` builds this one:
 //
 // - the entry's static closure, the files a first load needs before anything runs: 1 (the entry);
-// - the entry's gzip size: 13437 bytes, of which its namespace loader map is 3190 (the entry without
-//   that map: 10247).
+// - the entry's gzip size: 13429 bytes on Vite 8, 13936 on Vite 6, 13729 on Vite 7; on Vite 8 its
+//   namespace loader map is 3190 of them.
 //
 // The plugin must not add root files (each namespace's handle, or a runtime chunk the words split
 // off, was one), nor make the loader tables cost more than 0.3.1's map, nor give a words import
@@ -28,9 +28,16 @@ const ROUTES = 6;
 const TIMEOUT = 300_000;
 
 /** 0.3.1's numbers (see above). */
-const V031 = { rootFiles: 1, entryGzip: 13_437, tablesGzip: 3190 };
-/** The entry's gzip size now (13400 when measured), with ~0.3% room: at most 0.3.1's. */
-const ENTRY_CEILING = V031.entryGzip;
+const V031 = { rootFiles: 1, tablesGzip: 3190 };
+/**
+ * The entry's gzip size may reach 0.3.1's on each Vite major, and no more (measured now: 13393 on
+ * Vite 8, 13858 on Vite 6, 13626 on Vite 7).
+ */
+const ENTRY_CEILING: Readonly<Record<ViteName, number>> = {
+  vite: 13_429,
+  vite6: 13_936,
+  vite7: 13_729,
+};
 
 const created: string[] = [];
 afterAll(() => {
@@ -176,8 +183,17 @@ describe("the namespace runtime's cost to a page (20 namespaces, 12 locales)", (
     TIMEOUT,
   );
 
+  it.each(["vite", "vite6", "vite7"] as const)(
+    "%s: the entry stays at or under 0.3.1's",
+    async (vite) => {
+      const { entry } = await measure(vite);
+      expect(gzip(entry)).toBeLessThanOrEqual(ENTRY_CEILING[vite]);
+    },
+    TIMEOUT,
+  );
+
   it(
-    "vite: the loader tables cost no more than 0.3.1's map, and the entry stays under its ceiling",
+    "vite: the loader tables cost no more than 0.3.1's map",
     async () => {
       const { entry } = await measure("vite");
       const tables = gzip(entry) - gzip(withoutTables(entry));
@@ -185,7 +201,6 @@ describe("the namespace runtime's cost to a page (20 namespaces, 12 locales)", (
       expect(/:n\d\d[`"]/u.test(withoutTables(entry))).toBe(false);
       expect(tables).toBeGreaterThan(0);
       expect(tables).toBeLessThanOrEqual(V031.tablesGzip);
-      expect(gzip(entry)).toBeLessThanOrEqual(ENTRY_CEILING);
     },
     TIMEOUT,
   );
