@@ -104,6 +104,8 @@ afterAll(closeServers, 120_000);
 export interface ServeOptions {
   /** Hot updates on (a noop socket): a language file edit then sends an update. */
   readonly hmr?: boolean | undefined;
+  /** The typedintl plugin's options. */
+  readonly plugin?: TypedintlPluginOptions | undefined;
   /** More plugins after typedintl's. */
   readonly plugins?: readonly PluginOption[] | undefined;
 }
@@ -135,7 +137,7 @@ export async function serveApp(
       watch: null,
       ...(options.hmr === true ? {} : { hmr: false }),
     },
-    plugins: [typedintl(), ...(options.plugins ?? [])],
+    plugins: [typedintl(options.plugin), ...(options.plugins ?? [])],
   });
   servers.push(server);
   return server;
@@ -247,12 +249,111 @@ export async function buildApp(
       rollupOptions: { ...(options.lib === true ? {} : { input: entry }), output },
     },
   });
+  return { outDir, files: filesOf(outDir), warnings };
+}
+
+/** The scripts of a build, by their path in `outDir`. */
+function filesOf(outDir: string): Map<string, string> {
   const files = new Map<string, string>();
   for (const name of readdirSync(outDir, { recursive: true, encoding: "utf8" })) {
     if (!name.endsWith(".js")) continue;
     files.set(name.replaceAll("\\", "/"), readFileSync(path.join(outDir, name), "utf8"));
   }
-  return { outDir, files, warnings };
+  return files;
+}
+
+/** What the tests use of the watcher `vite build --watch` returns. */
+interface BuildWatcher {
+  on(event: "event", listener: (event: WatchEvent) => void): unknown;
+  close(): Promise<void>;
+}
+
+interface WatchEvent {
+  readonly code: string;
+  readonly error?: unknown;
+  readonly result?: { close(): Promise<void> } | null;
+}
+
+const isWatcher = (value: unknown): value is BuildWatcher =>
+  typeof value === "object" && value !== null && "on" in value && "close" in value;
+
+const watchers: BuildWatcher[] = [];
+
+/** Closes the watchers `watchApp` started. */
+export async function closeWatchers(): Promise<void> {
+  await Promise.all(watchers.splice(0).map((watcher) => watcher.close()));
+}
+
+/**
+ * `vite build --watch` of the client entry of `root`. Each call of the result runs `edit` (none for
+ * the first build), which must change the output, and resolves to the files of the build it starts.
+ */
+export async function watchApp(
+  root: string,
+  options: Pick<AppBuildOptions, "name" | "vite" | "entry">,
+): Promise<(edit?: () => void) => Promise<AppBuild>> {
+  const vite = await loadVite(options.vite ?? "vite");
+  const outDir = path.join(root, `.out-${options.name}`);
+  created.push(outDir);
+  const watcher = await vite.build({
+    root,
+    base: "/",
+    configFile: false,
+    logLevel: "silent",
+    plugins: [typedintl({ precompile: true })],
+    build: {
+      outDir,
+      emptyOutDir: true,
+      minify: false,
+      modulePreload: false,
+      watch: {},
+      rollupOptions: {
+        input: path.join(root, options.entry ?? "src/main.ts"),
+        output: { entryFileNames: "[name].js" },
+      },
+    },
+  });
+  if (!isWatcher(watcher)) throw new TypeError("no watcher");
+  watchers.push(watcher);
+  // Builds that ended and no call took yet, and the call that waits for one.
+  const ended: (Error | undefined)[] = [];
+  let taken: ((failed: Error | undefined) => void) | undefined;
+  watcher.on("event", ({ code, error, result }) => {
+    void result?.close();
+    if (code !== "END" && code !== "ERROR") return;
+    const failed = code === "ERROR" ? new Error("The build failed", { cause: error }) : undefined;
+    if (taken === undefined) ended.push(failed);
+    else taken(failed);
+    taken = undefined;
+  });
+  const end = async (): Promise<void> => {
+    const failed = await new Promise<Error | undefined>((resolve) => {
+      if (ended.length > 0) resolve(ended.shift());
+      else taken = resolve;
+    });
+    if (failed !== undefined) throw failed;
+  };
+  let builds = 0;
+  let last: string | undefined;
+  return async (edit) => {
+    if (edit === undefined) last = undefined;
+    else ended.length = 0;
+    edit?.();
+    let now: string;
+    do {
+      // oxlint-disable-next-line no-await-in-loop -- One build after the other.
+      await end();
+      now = JSON.stringify([...filesOf(outDir)]);
+      // The same output: not the edit's build, but one a late file event of an earlier write started.
+    } while (now === last);
+    last = now;
+    // A folder of its own: Node.js runs a module of one path once.
+    builds += 1;
+    const built = `${outDir}-${builds}`;
+    created.push(built);
+    cpSync(outDir, built, { recursive: true });
+    return { outDir: built, files: filesOf(built), warnings: [] };
+  };
 }
 
 /** The files of a build whose path matches `re`. */

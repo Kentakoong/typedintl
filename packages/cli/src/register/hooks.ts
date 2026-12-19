@@ -6,6 +6,7 @@ import {
   type NamespaceFiles,
   NamespaceIndex,
   USE_QUERY,
+  bundledCode,
   defineCode,
   fileKey,
   startCode,
@@ -56,6 +57,8 @@ const NODE_MODULES_RE = /[\\/]node_modules[\\/]/u;
 const plainFile = (url: string | undefined): string | undefined =>
   url?.startsWith("file:") === true && !url.includes("?") ? fileURLToPath(url) : undefined;
 
+const urlOf = (file: string): string => pathToFileURL(file).href;
+
 /**
  * The hooks for the project at `root`: its config is loaded and its catalogs (and those of the
  * workspace's other projects) listed now, so the hooks themselves never wait.
@@ -74,10 +77,16 @@ export async function createNamespaceHooks(root: string): Promise<NamespaceHooks
   );
   const namespaces = new Map<string, NamespaceFiles>();
   const read = await Promise.all(defaults.map(({ module }) => index.isNamespace(module.file)));
+  const bundled = new Set<NamespaceFiles>();
   for (const [at, { module, id }] of defaults.entries()) {
     const files = indexed.byId.get(id);
-    if (read[at] === true && files !== undefined) namespaces.set(module.file, files);
+    if (read[at] !== true || files === undefined) continue;
+    namespaces.set(module.file, files);
+    // oxlint-disable-next-line no-await-in-loop -- Read already, above.
+    if (await index.isBundled(module.file)) bundled.add(files);
   }
+  const definition = (files: NamespaceFiles): string =>
+    bundled.has(files) ? bundledCode(files, { specifierOf: urlOf }) : defineCode(files, urlOf);
 
   return {
     resolve(specifier, context, nextResolve) {
@@ -100,7 +109,7 @@ export async function createNamespaceHooks(root: string): Promise<NamespaceHooks
       const source =
         parsed.search === USE_QUERY
           ? startCode(`./${path.basename(file)}${DEFINE_QUERY}`)
-          : defineCode(files, (locale) => pathToFileURL(locale).href);
+          : definition(files);
       return { format: "module", source, shortCircuit: true };
     },
   };

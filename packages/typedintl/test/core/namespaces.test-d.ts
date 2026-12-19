@@ -1,6 +1,7 @@
 import { describe, expectTypeOf, it } from "vitest";
 import { defineConfig } from "../../src/config/index.js";
 import {
+  type BundledNamespace,
   defaultWords,
   defineI18n,
   defineMessages,
@@ -14,6 +15,7 @@ import {
   namespacePreloadLinks as chunkLinks,
 } from "../../src/namespace/chunks/index.js";
 import {
+  bundledWords,
   createNamespaceSet,
   hydrateNamespaces,
   type NamespacePreloadLink,
@@ -283,6 +285,32 @@ describe("translators over a namespace", () => {
     expectTypeOf(chunkLinks(set.dehydrate(), { code: [], locale: "de" })).toEqualTypeOf<
       NamespacePreloadLink[]
     >();
+  });
+});
+
+describe("bundled namespaces", () => {
+  const fatal = defineMessages({ title: "Broken", list: ["a", "b"] }, { bundled: true });
+
+  it("is a namespace of the same words, everywhere one is taken", () => {
+    expectTypeOf(fatal).toEqualTypeOf<
+      BundledNamespace<{ readonly title: "Broken"; readonly list: readonly ["a", "b"] }>
+    >();
+    expectTypeOf(fatal).toExtend<Namespace<WordsOf<typeof fatal>>>();
+    expectTypeOf(i18n.intl.t.scope(fatal)("title")).toExtend<string>();
+    const words = { title: "พัง", list: ["ก", "ข"] } satisfies TranslationOf<typeof fatal>;
+    expectTypeOf(words.title).toEqualTypeOf<string>();
+  });
+
+  it("bundledWords types any language's words, and takes only a bundled namespace", () => {
+    const words = bundledWords(fatal);
+    expectTypeOf<(typeof words)[string]["title"]>().toEqualTypeOf<string>();
+    expectTypeOf<(typeof words)[string]["list"]>().toEqualTypeOf<readonly [string, string]>();
+    // @ts-expect-error -- it loads: its words in every language are not in the code
+    bundledWords(checkout);
+    // @ts-expect-error -- as it is written: a plugin reads it from the source
+    defineMessages({ title: "x" }, { bundled: false });
+    // @ts-expect-error -- as above
+    defineMessages({ title: "x" }, { bundled: true, eager: true });
   });
 });
 

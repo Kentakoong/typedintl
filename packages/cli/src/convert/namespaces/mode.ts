@@ -2,6 +2,8 @@ import path from "node:path";
 import type { CallExpression, Node, Program } from "oxc-parser";
 import { createDiskSourceProvider } from "../../project/source-provider.js";
 import { calleeName, keyName, parse, walk } from "./ast.js";
+import { gitIgnored } from "./git.js";
+import { importedSpecifiers } from "./imports.js";
 import { inOrder, type Plan } from "./plan.js";
 import type { NamespaceModule, Project } from "./project.js";
 
@@ -46,7 +48,20 @@ export type Mode = "app" | "library" | "whole";
 export type SetupKind = "split" | "whole" | "ready";
 
 const DEFINE_I18N_RE = /\bdefineI18n\s*\(/u;
-const SPLIT_RE = /virtual:typedintl\/catalogs|@typedintl\/core\/split/u;
+const VIRTUAL_CATALOGS_RE = /^virtual:typedintl\/catalogs(?:\/|$)/u;
+const SPLIT_ENTRY = "@typedintl/core/split";
+
+/**
+ * Whether a module imports the virtual catalog module of 0.3's split setup (`"virtual"`), or that or
+ * the split entry (`"any"`).
+ */
+export function importsSplit(file: string, code: string, which: "virtual" | "any"): boolean {
+  if (!code.includes("virtual:typedintl/catalogs") && !code.includes(SPLIT_ENTRY)) return false;
+  return importedSpecifiers(file, code).some(
+    ({ specifier }) =>
+      VIRTUAL_CATALOGS_RE.test(specifier) || (which === "any" && specifier === SPLIT_ENTRY),
+  );
+}
 
 /** Whether `node` is `namespaces(…)`, the 0.4 `load` of an app whose namespaces are modules. */
 export const isNamespacesCall = (node: Node): boolean =>
@@ -66,10 +81,17 @@ const NOT_SOURCES = [
   "**/*.d.ts",
 ];
 
+/** The files a project's `include` lists (absolute). */
+export async function includedFiles(project: Project): Promise<string[]> {
+  const { include, exclude } = project.config;
+  const files = await createDiskSourceProvider(project.root).listFiles(include, exclude);
+  return files.map((file) => path.join(project.root, file));
+}
+
 /**
  * A project's source files: its `include`, and the script files below its root its config leaves
- * out (tests the check skips still name namespaces), without the files in `skip` (catalogs) and
- * those of packages nested in it.
+ * out (tests the check skips still name namespaces), without the files in `skip` (catalogs), those
+ * git ignores (generated code, build output) and those of packages nested in it.
  *
  * @param project - The project.
  * @param skip - Absolute files to leave out.
@@ -82,16 +104,17 @@ export async function sourcesOf(
   nested: readonly string[] = [],
 ): Promise<string[]> {
   const sources = createDiskSourceProvider(project.root);
-  const included = await sources.listFiles(project.config.include, project.config.exclude);
+  const included = await includedFiles(project);
   const others = await sources.listFiles([SCRIPT_GLOB], NOT_SOURCES);
   const inNested = (file: string): boolean =>
     nested.some((dir) => file.startsWith(`${dir}${path.sep}`));
-  const files = new Set(included.map((file) => path.join(project.root, file)));
+  const files = new Set(included);
   for (const file of others) {
     const absolute = path.join(project.root, file);
     if (!inNested(absolute) && path.basename(file) !== "typedintl.config.ts") files.add(absolute);
   }
-  return [...files].filter((file) => !skip.has(file));
+  const ignored = await gitIgnored(project.root);
+  return [...files].filter((file) => !skip.has(file) && !ignored(file));
 }
 
 /** Whether `name` is bound in `program` to an import from typedintl (`@typedintl/…`). */
@@ -132,7 +155,8 @@ export function setupKind(program: Program, call: CallExpression): SetupKind | u
 }
 
 /** What each typedintl `defineI18n({ … })` of a module is. */
-function setupKinds(file: string, code: string): SetupKind[] {
+export function setupKinds(file: string, code: string): SetupKind[] {
+  if (!DEFINE_I18N_RE.test(code)) return [];
   const { program } = parse(file, code);
   const kinds: SetupKind[] = [];
   walk(program, (node) => {
@@ -167,8 +191,8 @@ export async function modeOf(
   const kinds: SetupKind[] = [];
   await inOrder(sources, async (file) => {
     const code = await plan.read(file);
-    if (SPLIT_RE.test(code)) split = true;
-    if (DEFINE_I18N_RE.test(code)) kinds.push(...setupKinds(file, code));
+    if (importsSplit(file, code, "any")) split = true;
+    kinds.push(...setupKinds(file, code));
   });
   if (kinds.length === 0) return "library";
   // A whole catalog written for a test beside the app's setup does not make the app whole.

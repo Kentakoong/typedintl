@@ -576,6 +576,8 @@ export const createChainResolver = (
 
 /** Lazy loading of base catalogs and namespaces, for a locale and its whole fallback chain. */
 interface Loader {
+  /** Loads that are done, by locale for the base or `locale\0namespace`. */
+  readonly done: Set<string>;
   /**
    * Loads `namespace` (the base catalog when empty) of `locale` and of every locale of its fallback
    * chain that does not hold it yet, in parallel. Requests are deduplicated.
@@ -658,6 +660,7 @@ const createLoader = ({ load, catalogs, chainFor, notify, internals }: LoaderDep
   };
 
   return {
+    done,
     loadChain: (locale, namespace = "") => {
       if (!load) return RESOLVED;
       const requests: Promise<void>[] = [];
@@ -794,10 +797,12 @@ function catalogMap(locales: Record<string, object | undefined>): Map<string, Ca
 /**
  * A namespace imported without the bundler plugin carries its default-locale words: they join the
  * default locale's catalog the first time it is read (no load, no notification: nothing rendered
- * read it before).
+ * read it before). A bundled one joins every locale's.
  */
 function createNamespaceKeyOf(
   catalogs: Map<string, Catalog>,
+  done: Set<string>,
+  locales: object,
   defaultLocale: string,
 ): NamespaceKeyOf {
   return (namespace) => {
@@ -808,7 +813,8 @@ function createNamespaceKeyOf(
         "[typedintl] Expected a namespace (an import of a catalog module) or a name",
       );
     }
-    const { id, words } = state;
+    const { id, words, join } = state;
+    join?.(catalogs, done, locales);
     const base = catalogs.get(defaultLocale);
     if (words !== undefined && !isObj(base?.[id])) {
       catalogs.set(defaultLocale, mergeAtPath(base, [id], 0, words));
@@ -888,7 +894,7 @@ export function createIntlWith<
 
   let switchSeq = 0;
   const chainFor = createChainResolver(locales, fallbackLocale, defaultLocale);
-  const { loadChain, chainReady } = createLoader({
+  const { loadChain, chainReady, done } = createLoader({
     load,
     catalogs,
     chainFor,
@@ -917,7 +923,7 @@ export function createIntlWith<
     return loadChain(locale).then(activate);
   };
 
-  const keyOfNamespace = createNamespaceKeyOf(catalogs, defaultLocale);
+  const keyOfNamespace = createNamespaceKeyOf(catalogs, done, locales, defaultLocale);
 
   const viewOf = createViewCache<TLocale>({
     keyOfNamespace,

@@ -2,6 +2,7 @@ import type { ArrayExpression, CallExpression, Node, ObjectPropertyKind } from "
 import { translatorOrigin, type StaticName } from "./arguments.js";
 import { calleeName, keyName, staticString, walk } from "./ast.js";
 import { removeListItem } from "./edit.js";
+import { importsOf } from "./imports.js";
 import { deeperByKeys, moduleByKeys, scopeWholeTranslator } from "./keys.js";
 import { setupKind } from "./mode.js";
 import type { NamespaceModule } from "./project.js";
@@ -245,16 +246,44 @@ function preloadCall(source: SourceFile, call: CallExpression, parents: readonly
     namespaceList(source, list, parents);
     return;
   }
-  if (list?.type !== "ObjectExpression") return;
-  for (const property of list.properties) {
-    if (
-      property.type === "Property" &&
-      keyName(property.key) === "namespaces" &&
-      property.value.type === "ArrayExpression"
-    ) {
-      namespaceList(source, property.value, parents);
+  if (list !== undefined && list.type !== "ObjectExpression") return;
+  let named = false;
+  for (const property of list?.properties ?? []) {
+    // `...options` may name them.
+    if (property.type !== "Property") named = true;
+    else if (keyName(property.key) === "namespaces") {
+      named = true;
+      if (property.value.type === "ArrayExpression") namespaceList(source, property.value, parents);
     }
   }
+  if (!named) wholePreload(source, call);
+}
+
+const I18N_TEXT_RE = /i18n|intl|locale|lang/iu;
+
+/**
+ * `i18n.preload(locale)`: the whole locale with whole catalogs and 0.3's split loader, and nothing
+ * under `namespaces()`. Only the app knows which namespaces it was for: reported. A `preload` of
+ * something else (`react-dom`'s, a router's, an image's) is not.
+ */
+function wholePreload(source: SourceFile, call: CallExpression): void {
+  const [locale] = call.arguments;
+  if (!source.context.setup || calleeName(call.callee) !== "preload" || locale === undefined)
+    return;
+  let receiver: Node = call.callee;
+  while (receiver.type === "MemberExpression") receiver = receiver.object;
+  const from = receiver.type === "Identifier" ? source.originOf(receiver.name) : undefined;
+  if (from === "other") return;
+  const text = staticString(locale);
+  const isLocale =
+    text === undefined
+      ? I18N_TEXT_RE.test(`${source.text(call.callee)} ${source.text(locale)}`)
+      : (source.context.project.config.locales ?? []).includes(text);
+  if (from !== "i18n" && !isLocale) return;
+  source.report(
+    call,
+    `${source.text(call)} loaded the whole locale, and loads nothing under load: namespaces(): pass the namespaces the code after it reads, { namespaces: [<its import>] }`,
+  );
 }
 
 /** `createNamespaceSet(i18n, { preload: [...] })` and other option lists of namespaces. */
@@ -530,7 +559,9 @@ function namespaceSetType(source: SourceFile, node: Node): void {
 export function rewriteCalls(source: SourceFile): void {
   const { setup } = source.context;
   const { hooks } = source;
-  const usesSplitSet = source.code.includes("@typedintl/core/split");
+  const usesSplitSet = importsOf(source.program).some(
+    (declaration) => declaration.source.value === "@typedintl/core/split",
+  );
   walk(source.program, (node, parents) => {
     if (usesSplitSet) namespaceSetType(source, node);
     tElement(source, node);

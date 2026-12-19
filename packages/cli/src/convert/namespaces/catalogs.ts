@@ -9,15 +9,26 @@ import type {
   VariableDeclarator,
 } from "oxc-parser";
 import {
+  importedAs,
   type DefineCall,
   defineCallOf,
   type LanguageFileShape,
   languageFileShape,
   languageFileSource,
   namespaceBinding,
+  topLevelConsts,
 } from "../../catalog/namespace-module.js";
 import { parse } from "./ast.js";
 import { addImports, importedNames, importsOf, referencedNames, removeImports } from "./imports.js";
+import {
+  isConstType,
+  isTypeNamed,
+  oldCheckLine,
+  oldCheckNames,
+  oldChecks,
+  oldChecksOf,
+  type Range,
+} from "./old-checks.js";
 
 const CORE = "@typedintl/core";
 const IDENTIFIER_KEY_RE = /^(\s*)"([A-Za-z_$][\w$]*)":/gmu;
@@ -102,13 +113,16 @@ function findExport(program: Program, namespace: string): FoundExport | undefine
   );
 }
 
-/** `expr` without `as const`, `satisfies LocaleShape<…>` and parentheses (other wrappers stay). */
-function strip(expr: Expression): Expression {
+/** `expr` without `as const`, its checks (by one of `checks`) and parentheses (other wrappers stay). */
+function strip(expr: Expression, checks: ReadonlySet<string>): Expression {
   let current = expr;
   for (;;) {
     if (current.type === "TSAsExpression" && isConstType(current.typeAnnotation)) {
       current = current.expression;
-    } else if (current.type === "TSSatisfiesExpression" && isLocaleShape(current.typeAnnotation)) {
+    } else if (
+      current.type === "TSSatisfiesExpression" &&
+      isTypeNamed(current.typeAnnotation, checks)
+    ) {
       current = current.expression;
     } else if (current.type === "ParenthesizedExpression") {
       current = current.expression;
@@ -118,16 +132,20 @@ function strip(expr: Expression): Expression {
   }
 }
 
-const isConstType = (node: Node): boolean =>
-  node.type === "TSTypeReference" &&
-  node.typeName.type === "Identifier" &&
-  node.typeName.name === "const";
+/** The names of the checks the words drop before they get their role's: 0.3's, or another language's. */
+const checkNames = (program: Program): Set<string> =>
+  new Set([...oldCheckNames(program), "TranslationOf", ...importedAs(program, "TranslationOf")]);
 
-/** A check the words drop when their file becomes the main language's: 0.3's or another language's. */
-const isLocaleShape = (node: Node | null | undefined): boolean =>
-  node?.type === "TSTypeReference" &&
-  node.typeName.type === "Identifier" &&
-  (node.typeName.name === "LocaleShape" || node.typeName.name === "TranslationOf");
+/** The source of `expr` without `ranges`. */
+function textWithout(code: string, expr: Node, ranges: readonly Range[]): string {
+  let text = "";
+  let at = expr.start;
+  for (const [start, end] of ranges.toSorted(([left], [right]) => left - right)) {
+    text += code.slice(at, Math.max(at, start));
+    at = Math.max(at, end);
+  }
+  return text + code.slice(at, expr.end);
+}
 
 /** Whether `name` is read anywhere in the module outside `statement`. */
 function readElsewhere(program: Program, statement: Node, name: string): boolean {
@@ -168,12 +186,20 @@ function typeBinding(namespace: string, taken: ReadonlySet<string>): string {
  * declaration losing all its bindings is no place to add to or anchor on.
  */
 function withoutUnused(program: Program, unused: ReadonlySet<string>): Program {
-  const body = program.body.filter(
-    (statement) =>
-      statement.type !== "ImportDeclaration" ||
-      statement.specifiers.length === 0 ||
-      statement.specifiers.some((specifier) => !unused.has(specifier.local.name)),
-  );
+  const body = program.body.flatMap((statement) => {
+    if (statement.type !== "ImportDeclaration" || statement.specifiers.length === 0) {
+      return [statement];
+    }
+    const kept = statement.specifiers.filter((specifier) => !unused.has(specifier.local.name));
+    if (kept.length === 0) return [];
+    // Types alone are left of it: `removeImports` made it an `import type`.
+    const types =
+      kept.length < statement.specifiers.length &&
+      kept.every(
+        (specifier) => specifier.type === "ImportSpecifier" && specifier.importKind === "type",
+      );
+    return [types ? { ...statement, importKind: "type" as const } : statement];
+  });
   return { ...program, body };
 }
 
@@ -294,9 +320,10 @@ function plainOther(
   const checked = languageFileShape(program).checkedAgainst;
   const edit = new MagicString(code);
   // `defineMessages(` and `)` go.
-  const removed: [number, number][] = [
+  const removed: Range[] = [
     [call.start, call.argument.start],
     [call.argument.end, call.end],
+    ...oldChecks(program, call.argument),
   ];
   for (const [from, to] of removed) edit.remove(from, to);
   const unused = unreadAfter(program, removed);
@@ -388,6 +415,12 @@ function namesTaken(
   return taken;
 }
 
+/** The expression that holds the words of `expr`: the top-level `const` it names, else itself. */
+function wordsOf(program: Program, expr: Expression): Expression {
+  const name = unwrapName(expr);
+  return (name === undefined ? undefined : topLevelConsts(program).get(name)) ?? expr;
+}
+
 /** Another language's plain words, checked already: the check's import pointed at its namespace. */
 function repointed(
   code: string,
@@ -398,7 +431,65 @@ function repointed(
   const edit = new MagicString(code);
   const problem = pointCheck(edit, program, checked, role);
   if (problem !== undefined) return problem;
+  // 0.3's check left beside the new one goes, with the imports only it read.
+  const exported = findExport(program, role.namespace)?.value;
+  const value = exported === undefined ? undefined : wordsOf(program, exported);
+  const name = exported === undefined ? undefined : unwrapName(exported);
+  const old = [
+    ...[exported, value === exported ? undefined : value].flatMap((expr) =>
+      expr === undefined ? [] : oldChecks(program, expr),
+    ),
+    ...(name === undefined ? [] : oldChecksOf(code, program, name)),
+  ];
+  if (old.length > 0) {
+    for (const [start, end] of old) edit.remove(start, end);
+    removeImports(edit, code, program, unreadAfter(program, old));
+  }
   return edit.hasChanged() ? { kind: "changed", content: edit.toString() } : { kind: "unchanged" };
+}
+
+/** A language file whose default export names the `const` of its words. */
+interface HeldWords {
+  readonly code: string;
+  readonly program: Program;
+  readonly role: LanguageRole;
+  readonly checks: ReadonlySet<string>;
+  /** The const's value. */
+  readonly held: Expression;
+  /** The default export. */
+  readonly exported: Expression;
+}
+
+/** The ranges of `outer` around `kept`. */
+const around = (outer: Node, kept: Node): Range[] => [
+  [outer.start, kept.start],
+  [kept.end, outer.end],
+];
+
+/** Another language's words in a `const`: the old checks go, the new one is written on the words. */
+function checkConst(file: HeldWords): CatalogResult {
+  const { code, program, role, checks, held, exported } = file;
+  const edit = new MagicString(code);
+  const inner = strip(held, checks);
+  const name = strip(exported, checks);
+  const constName = unwrapName(exported);
+  const removed = [
+    ...around(held, inner),
+    ...around(exported, name),
+    ...oldChecks(program, inner),
+    ...(constName === undefined ? [] : oldChecksOf(code, program, constName)),
+  ].filter(([start, end]) => start < end);
+  for (const [start, end] of removed) edit.remove(start, end);
+  const binding = typeBinding(role.namespace, declaredNames(program));
+  edit.appendLeft(inner.end, ` satisfies TranslationOf<typeof ${binding}>`);
+  const unused = unreadAfter(program, removed);
+  removeImports(edit, code, program, unused);
+  addImports(edit, withoutUnused(program, unused), {
+    defaults: [{ specifier: role.specifier, defaultName: binding, typeOnly: true }],
+    named: coreNames(false),
+    at: firstImportLine(code, program),
+  });
+  return { kind: "changed", content: edit.toString() };
 }
 
 /**
@@ -428,16 +519,41 @@ export function convertLanguageFile(file: string, code: string, role: LanguageRo
       message: "no default export or `export const` holds its words; left as it is",
     };
   }
+  return convertExport(code, program, role, found);
+}
+
+/** The line of a check of 0.3 that converting `file` left in it (it is not on the words), if any. */
+export const oldCheckLeft = (
+  file: string,
+  code: string,
+  result: CatalogResult,
+): number | undefined => oldCheckLine(file, result.kind === "changed" ? result.content : code);
+
+/** The module's words, held by its export `found`, in the form of its role. */
+function convertExport(
+  code: string,
+  program: Program,
+  role: LanguageRole,
+  found: FoundExport,
+): CatalogResult {
   const edit = new MagicString(code);
-  const inner = strip(found.value);
-  const words = code.slice(inner.start, inner.end);
+  const checks = checkNames(program);
+  const inner = strip(found.value, checks);
+  // `const th = { … }; export default th;`: the check goes on the words, where they keep their
+  // literal types.
+  const held = role.main ? inner : wordsOf(program, inner);
+  if (held !== inner)
+    return checkConst({ code, program, role, checks, held, exported: found.value });
+  const old = oldChecks(program, inner);
+  const words = textWithout(code, inner, old);
   // The export's own name goes with it (`export const common = …`): the binding may take it.
   const binding = role.main ? undefined : typeBinding(role.namespace, namesTaken(program, found));
   const check = binding === undefined ? "" : ` satisfies TranslationOf<typeof ${binding}>`;
   let exportName: string | undefined;
-  let replaced: [number, number][] = [
+  let replaced: Range[] = [
     [found.statement.start, inner.start],
     [inner.end, found.statement.end],
+    ...old,
   ];
   if (found.kind === "named" && readElsewhere(program, found.statement, found.declarator.id.name)) {
     if (!role.main) {

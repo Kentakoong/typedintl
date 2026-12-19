@@ -1,10 +1,16 @@
 import path from "node:path";
 import { createDiskSourceProvider } from "../../project/source-provider.js";
 import { BUNDLER_CONFIGS, editBundlerConfig } from "./bundler.js";
-import { catalogIndexes, importedFiles, reportWholeIndexes, shownList } from "./catalog-index.js";
+import {
+  catalogIndexes,
+  importedFiles,
+  mayBeImported,
+  reportWholeIndexes,
+  shownList,
+} from "./catalog-index.js";
 import { rewriteBarrel } from "./cleanup.js";
 import { editJsonConfig, editModuleConfig } from "./config-file.js";
-import type { Mode } from "./mode.js";
+import { importsSplit, type Mode } from "./mode.js";
 import { inOrder, type RunState } from "./plan.js";
 import type { NamespaceModule, Project } from "./project.js";
 import type { Workspace } from "./workspace.js";
@@ -158,7 +164,9 @@ export async function deleteLeftovers(
     (file) => !path.relative(project.root, file).startsWith(".."),
   );
   const barrelFiles = barrels.map((barrel) => path.join(project.root, barrel));
-  const unread = [...barrelFiles, ...json, ...indexes.keys()].filter((file) => !imported.has(file));
+  const unread = [...barrelFiles, ...json, ...indexes.keys()].filter(
+    (file) => !imported.has(file) && !mayBeImported(file, project.root, state),
+  );
   reportWholeIndexes({ root: project.root, indexes, unread, importers }, state);
   const own = unresolved.filter(
     (entry) => !path.relative(project.root, entry.file).startsWith(".."),
@@ -192,8 +200,7 @@ export async function deleteLeftovers(
   const declaration = path.resolve(project.root, project.catalogTypes);
   if ((await plan.read(declaration).catch(() => undefined)) === undefined) return;
   const stillRead = files.some(
-    (file) =>
-      file !== declaration && plan.final(file)?.includes("virtual:typedintl/catalogs") === true,
+    (file) => file !== declaration && importsSplit(file, plan.final(file) ?? "", "virtual"),
   );
   if (!stillRead) plan.set(declaration, null);
 }

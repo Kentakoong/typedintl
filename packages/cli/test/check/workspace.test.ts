@@ -323,3 +323,253 @@ describe("workspace edge cases", () => {
     );
   });
 });
+
+const sharingConfig = (extra: Readonly<Record<string, unknown>> | undefined): string =>
+  JSON.stringify({
+    locales: ["en"],
+    defaultLocale: "en",
+    include: ["src/**/*.ts"],
+    catalogs: "locales/{namespace}/{locale}.ts",
+    ...extra,
+  });
+const wordsModule = (messages: Readonly<Record<string, string>>): string =>
+  `import { defineMessages } from "@typedintl/core";\nexport default defineMessages(${JSON.stringify(messages, null, 2)});\n`;
+
+/** `files` in a directory of their own. */
+function onDisk(files: Readonly<Record<string, string>>): string {
+  const root = mkdtempSync(path.join(tmpdir(), "typedintl-merge-"));
+  for (const [file, content] of Object.entries(files)) {
+    const target = path.join(root, file);
+    mkdirSync(path.dirname(target), { recursive: true });
+    writeFileSync(target, content);
+  }
+  return root;
+}
+
+/** A workspace on disk: `shared` owns the `card` namespace, and `app` imports it. */
+function sharingWorkspace(options: {
+  readonly card: Readonly<Record<string, string>>;
+  readonly reads: readonly string[];
+  readonly shared: Readonly<Record<string, unknown>>;
+  readonly app?: Readonly<Record<string, unknown>>;
+}): string {
+  const files: Record<string, string> = {
+    "package.json": "{}",
+    "pnpm-workspace.yaml": "packages: [app, shared]\n",
+    "shared/package.json": JSON.stringify({
+      name: "@x/shared",
+      imports: { "#locales/*": "./locales/*/en.ts" },
+      exports: { "./locales/*": "./locales/*/en.ts" },
+    }),
+    "shared/.typedintlrc.json": sharingConfig(options.shared),
+    "shared/locales/card/en.ts": wordsModule(options.card),
+    "shared/src/index.ts": "export const version = 1;\n",
+    "app/package.json": JSON.stringify({
+      name: "@x/app",
+      dependencies: { "@x/shared": "workspace:*" },
+      imports: { "#locales/*": "./locales/*/en.ts" },
+    }),
+    "app/.typedintlrc.json": sharingConfig(options.app),
+    "app/locales/own/en.ts": wordsModule({ hello: "Hello" }),
+    "app/src/page.ts": [
+      'import { useTranslations } from "@typedintl/core/providers/react";',
+      'import own from "#locales/own";',
+      'import card from "@x/shared/locales/card";',
+      "export function page() {",
+      "  const t = useTranslations(card);",
+      `  return [useTranslations(own)("hello"), ${options.reads.map((key) => `t("${key}")`).join(", ")}];`,
+      "}",
+      "",
+    ].join("\n"),
+  };
+  return onDisk(files);
+}
+
+/** What `typedintl check --workspace` exits with, and the errors and warnings it printed. */
+async function checkIn(
+  root: string,
+  format: "pretty" | "json" | "github" | "sarif",
+): Promise<{ readonly code: number; readonly errors: number; readonly warnings: number }> {
+  const out: string[] = [];
+  const code = await runCli(["check", "--workspace", "--cwd", root, "--format", format], {
+    stdout: (message) => {
+      out.push(message);
+    },
+    stderr: () => undefined,
+  });
+  const text = out.join("\n");
+  const occurrences = (pattern: RegExp): number => [...text.matchAll(pattern)].length;
+  const printed = (pattern: RegExp): number => Number(pattern.exec(text)?.[1]);
+  const counts = {
+    pretty: () => [printed(/(\d+) error\(s\)/u), printed(/(\d+) warning\(s\)/u)],
+    json: () => [printed(/^ {2}"errors": (\d+)/mu), printed(/^ {2}"warnings": (\d+)/mu)],
+    github: () => [occurrences(/^::error /gmu), occurrences(/^::warning /gmu)],
+    sarif: () => [occurrences(/"level": "error"/gu), occurrences(/"level": "warning"/gu)],
+  }[format]();
+  return { code, errors: counts[0] ?? Number.NaN, warnings: counts[1] ?? Number.NaN };
+}
+
+describe("typedintl check --workspace counts the findings it reports", () => {
+  const card = { title: "Title", note: "Note" };
+  const cases = [
+    {
+      name: "a key only another package uses fails nothing",
+      card: { title: "Title" },
+      shared: { rules: { "unused-key": "error" } },
+      expected: { code: 0, errors: 0, warnings: 0 },
+      owner: { passed: true, errors: 0, warnings: 0 },
+    },
+    {
+      name: "a key nobody uses fails, as its package's error",
+      card,
+      shared: { rules: { "unused-key": "error" } },
+      expected: { code: 1, errors: 1, warnings: 0 },
+      owner: { passed: false, errors: 1, warnings: 0 },
+    },
+    {
+      name: "a warning that stays fails a package with failOnWarnings",
+      card,
+      shared: { rules: { "unused-key": "warning" }, failOnWarnings: true },
+      expected: { code: 1, errors: 0, warnings: 1 },
+      owner: { passed: false, errors: 0, warnings: 1 },
+    },
+    {
+      name: "a dropped warning fails no package with failOnWarnings",
+      card: { title: "Title" },
+      shared: { rules: { "unused-key": "warning" }, failOnWarnings: true },
+      expected: { code: 0, errors: 0, warnings: 0 },
+      owner: { passed: true, errors: 0, warnings: 0 },
+    },
+    {
+      // `app` is checked first and reports the key as a warning: the owner's error counts.
+      name: "the package that owns a finding decides its severity",
+      card,
+      shared: { rules: { "unused-key": "error" } },
+      app: { rules: { "unused-key": "warning" } },
+      expected: { code: 1, errors: 1, warnings: 0 },
+      owner: { passed: false, errors: 1, warnings: 0 },
+    },
+    {
+      name: "a warning of a package without failOnWarnings fails no other package that has it",
+      card,
+      shared: { rules: { "unused-key": "warning" } },
+      app: { rules: { "unused-key": "warning" }, failOnWarnings: true },
+      expected: { code: 0, errors: 0, warnings: 1 },
+      owner: { passed: true, errors: 0, warnings: 1 },
+    },
+  ] as const;
+
+  it.each(cases)("$name", async ({ expected, owner, ...options }) => {
+    const root = sharingWorkspace({ ...options, reads: ["title"] });
+    try {
+      for (const format of ["pretty", "json", "github", "sarif"] as const) {
+        // oxlint-disable-next-line no-await-in-loop -- One check at a time.
+        expect({ format, ...(await checkIn(root, format)) }).toEqual({ format, ...expected });
+      }
+      const result = await checkWorkspace(createDiskSourceProvider(root));
+      expect(result.passed).toBe(expected.code === 0);
+      expect(result.packages.map(({ dir }) => dir)).toEqual(["app", "shared"]);
+      expect(result.packages[0]).toMatchObject({ passed: true, errors: 0, warnings: 0 });
+      expect(result.packages[1]).toMatchObject(owner);
+      for (const count of ["errors", "warnings", "infos"] as const) {
+        expect(result.packages.reduce((sum, item) => sum + item[count], 0)).toBe(result[count]);
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
+
+const inTwoLocales = (catalogs: string, extra: Readonly<Record<string, unknown>>): string =>
+  JSON.stringify({
+    locales: ["en", "th"],
+    defaultLocale: "en",
+    include: ["src/**/*.ts"],
+    catalogs,
+    ...extra,
+  });
+
+const missing = (severity: string, failOnWarnings = false) => ({
+  rules: { "missing-key": severity },
+  failOnWarnings,
+});
+
+/** Two apps that load `shared`'s catalog, whose `card.title` has no Thai; `shared` has `owner`. */
+function sharedCatalogApps(
+  apps: Readonly<Record<"a" | "b", Readonly<Record<string, unknown>>>>,
+  owner: Readonly<Record<string, unknown>> | undefined,
+): Record<string, string> {
+  const files: Record<string, string> = {
+    "package.json": "{}",
+    "pnpm-workspace.yaml": "packages: [a, b, shared]\n",
+    "shared/package.json": "{}",
+    "shared/src/index.ts": "export {};\n",
+    "shared/locales/en/card.json": '{ "title": "Title" }',
+    "shared/locales/th/card.json": "{}",
+  };
+  if (owner !== undefined) {
+    files["shared/.typedintlrc.json"] = inTwoLocales("locales/{locale}/{namespace}.json", owner);
+  }
+  for (const [name, extra] of Object.entries(apps)) {
+    files[`${name}/package.json`] = "{}";
+    files[`${name}/.typedintlrc.json`] = inTwoLocales(
+      "../shared/locales/{locale}/{namespace}.json",
+      extra,
+    );
+    files[`${name}/src/a.ts`] =
+      'import { t } from "@typedintl/core";\nexport const a = t("card.title");\n';
+  }
+  return files;
+}
+
+describe("typedintl check --workspace on a finding its file's own package does not report", () => {
+  const OFF = { rules: { "missing-key": "off", "unused-key": "off" } };
+
+  describe.each([
+    ["has no config", undefined],
+    ["has the rule off", OFF],
+  ] as const)("the owner %s", (_name, owner) => {
+    it.each([
+      ["an error beats a warning", missing("warning"), missing("error"), 1],
+      ["failOnWarnings beats none", missing("warning"), missing("warning", true), 1],
+      ["an error beats failOnWarnings", missing("warning", true), missing("error"), 1],
+      ["warnings alone pass", missing("warning"), missing("warning"), 0],
+    ] as const)("%s, whichever package is first", async (_rule, weak, strict, code) => {
+      for (const apps of [
+        { a: weak, b: strict },
+        { a: strict, b: weak },
+      ]) {
+        const root = onDisk(sharedCatalogApps(apps, owner));
+        try {
+          // oxlint-disable-next-line no-await-in-loop -- One check at a time.
+          const printed = await checkIn(root, "json");
+          const isError = strict.rules["missing-key"] === "error";
+          expect(printed).toEqual({ code, errors: Number(isError), warnings: Number(!isError) });
+          // oxlint-disable-next-line no-await-in-loop -- As above.
+          const result = await checkWorkspace(createDiskSourceProvider(root));
+          const failed = result.packages.filter(({ passed }) => !passed).map(({ dir }) => dir);
+          expect(failed).toEqual(code === 0 ? [] : [apps.a === strict ? "a" : "b"]);
+        } finally {
+          rmSync(root, { recursive: true, force: true });
+        }
+      }
+    });
+  });
+
+  it("the owner's severity wins when it reports the finding, above or below the others'", async () => {
+    for (const [own, other, code] of [
+      ["warning", "error", 0],
+      ["error", "warning", 1],
+    ] as const) {
+      const root = onDisk(
+        sharedCatalogApps({ a: missing(other), b: missing(other) }, missing(own)),
+      );
+      try {
+        // oxlint-disable-next-line no-await-in-loop -- One check at a time.
+        expect((await checkIn(root, "json")).code).toBe(code);
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    }
+  });
+});

@@ -1,0 +1,5 @@
+{
+  "name": "@fixture/mocked-tests",
+  "private": true,
+  "type": "module"
+}

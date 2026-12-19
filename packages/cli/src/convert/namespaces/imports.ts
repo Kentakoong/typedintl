@@ -2,7 +2,7 @@ import { statSync } from "node:fs";
 import path from "node:path";
 import type { MagicString } from "magic-string";
 import type { ImportDeclaration, Node, Program } from "oxc-parser";
-import { walk } from "./ast.js";
+import { parse, staticString, walk } from "./ast.js";
 import { removeListItem } from "./edit.js";
 
 const RESOLVE_EXTENSIONS = [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs", ".json"];
@@ -38,7 +38,7 @@ export const importsOf = (program: Program): ImportDeclaration[] =>
   program.body.filter((statement) => statement.type === "ImportDeclaration");
 
 /** Whether an identifier names a property (`a.b`, `{ b: 1 }`, `A.B` in a type), not a binding. */
-function isPropertyName(node: Node, parent: Node | undefined): boolean {
+export function isPropertyName(node: Node, parent: Node | undefined): boolean {
   if (parent?.type === "MemberExpression") return parent.property === node && !parent.computed;
   if (parent?.type === "TSQualifiedName") return parent.right === node;
   if (parent?.type === "Property")
@@ -291,5 +291,62 @@ export function addImports(
   else edit.appendLeft(anchor.end, `\n${lines.join("\n")}`);
 }
 
-/** A module specifier in source text (`from "x"`, `import("x")`): the run's quick scan of imports. */
-export const SPECIFIER_RE = /(?:from|import)\s*\(?\s*["']([^"'\s,()]+)["']/gu;
+const SCRIPT_RE = /\.[cm]?[jt]sx?$/u;
+const SPECIFIER_RE = /(?:from|import)\s*\(?\s*["']([^"'\s,()]+)["']/gu;
+
+/** A module specifier a file imports, and where. */
+export interface ImportedSpecifier {
+  readonly specifier: string;
+  readonly start: number;
+}
+
+/** The node that holds the specifier of `node`, when it imports a module. */
+function specifierNode(node: Node): Node | null | undefined {
+  if (node.type === "TSExternalModuleReference") return node.expression;
+  if (node.type === "CallExpression") {
+    const { callee } = node;
+    const required =
+      callee.type === "MemberExpression" && !callee.computed && callee.property.name === "resolve"
+        ? callee.object
+        : callee;
+    return required.type === "Identifier" && required.name === "require"
+      ? node.arguments[0]
+      : undefined;
+  }
+  return node.type === "ImportDeclaration" ||
+    node.type === "ExportAllDeclaration" ||
+    node.type === "ExportNamedDeclaration" ||
+    node.type === "ImportExpression" ||
+    node.type === "TSImportType"
+    ? node.source
+    : undefined;
+}
+
+/**
+ * The modules a file imports: its import and re-export declarations, `import("x")` and `require("x")`
+ * of a literal, and `import("x")` types. Code in a comment or a string imports nothing. A file that is no script (a
+ * `.vue` component) or does not parse is read as text, which may name more than it imports.
+ *
+ * @param file - The file, for the dialect.
+ * @param code - Its source.
+ * @returns The specifiers, in source order.
+ */
+export function importedSpecifiers(file: string, code: string): ImportedSpecifier[] {
+  if (file.endsWith(".json") || !/\b(?:import|from|require)\b/u.test(code)) return [];
+  const { program, ok } = SCRIPT_RE.test(file)
+    ? parse(file, code)
+    : { program: undefined, ok: false };
+  if (program === undefined || !ok) {
+    return [...code.matchAll(SPECIFIER_RE)].map((match) => ({
+      specifier: match[1] ?? "",
+      start: match.index,
+    }));
+  }
+  const found: ImportedSpecifier[] = [];
+  walk(program, (node) => {
+    const specifier = staticString(specifierNode(node));
+    if (specifier !== undefined) found.push({ specifier, start: node.start });
+    return undefined;
+  });
+  return found;
+}

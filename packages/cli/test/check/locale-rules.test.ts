@@ -378,6 +378,32 @@ describe("language-file-form", () => {
     ]);
   });
 
+  it("reads `{ bundled: true }` on the main language only, and reports options it cannot read", async () => {
+    const written = (call: string): string =>
+      main(`{ title: "Checkout" }`).replace(/defineMessages\((.*)\);/u, call);
+    const en = "src/locales/checkout/en.ts";
+    expect(
+      await findings(app({ [en]: written("defineMessages($1, { bundled: true });") })),
+    ).toEqual([]);
+    for (const options of [
+      "{ bundled: false }",
+      "{ bundled: flag }",
+      "options",
+      "{ ...options }",
+    ]) {
+      // oxlint-disable-next-line no-await-in-loop -- one app after the other
+      const result = await findings(app({ [en]: written(`defineMessages($1, ${options});`) }));
+      expect(result.map((d) => d.message)).toEqual([
+        `${en} (the main language, en) gives defineMessages options that cannot be read from the source: write them as \`{ bundled: true }\`, or leave them out (anything else is read as a namespace that loads).`,
+      ]);
+    }
+    const th = "src/locales/checkout/th.ts";
+    const extra = await findings(app({ [th]: main(`{ title: "ชำระเงิน" }, { bundled: true }`) }));
+    expect(extra.map((d) => d.message)).toContain(
+      `${th} calls defineMessages, which only the main language's file does: it default-exports its words as a plain object.`,
+    );
+  });
+
   it("names the files to swap once per namespace when the default locale changed", async () => {
     // The default locale moved from en to th: th.ts is still checked plain words, en.ts the handle.
     const files = app({

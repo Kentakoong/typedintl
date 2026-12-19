@@ -43,7 +43,8 @@ export interface NamespaceRuntimeOptions {
    * started loading it: the render suspends while it loads. Throw to fail that render instead (in
    * development and tests).
    *
-   * @default a console warning (once per namespace) in development, nothing in production
+   * @default a console warning (once per namespace) in the browser in development, nothing on a
+   *   server (nothing there can start a load ahead) or in production
    */
   readonly onRenderLoad?: ((locale: string, namespace: string) => void) | undefined;
   /**
@@ -133,7 +134,10 @@ export interface Modules {
    * lacks words another locale that loaded the namespace has. Empty when nothing shows a need.
    */
   readonly deferredFallbacks: (locale: string, namespace: string) => readonly string[];
-  /** `false` for a name no defined namespace has. */
+  /**
+   * `false` for a name no defined namespace has, and for a bundled namespace: it is in the code, so
+   * there is nothing to wait for and nothing to send with a page.
+   */
   readonly known: (name: string) => boolean;
   /** The namespaces loaded for `locale`. */
   readonly loadedPaths: (locale: string) => readonly string[];
@@ -184,18 +188,31 @@ function rememberNeeds(
   if (byName.size < MAX_PATHS) byName.set(namespace, fallbacks);
 }
 
+/** Whether a namespace is defined, and loads (a bundled one is in the code). */
+const isLoadable = (name: string): boolean => {
+  const state = stateOf(name);
+  return state !== undefined && state.join === undefined;
+};
+
+/**
+ * Forgets an edited namespace in every locale, on a dev server: one that was bundled before the edit
+ * counted as loaded in all of them, with no load to tell which.
+ */
+function forgetBundled(linked: Instance | undefined, id: string): void {
+  // Inline (a helper call is not folded) so production bundles drop the loop.
+  if (typeof process !== "undefined" && process.env.NODE_ENV !== "production") {
+    for (const locale of Object.keys(linked?.locales ?? {})) linked?.forget(locale, id);
+  }
+}
+
 /** Whether namespace `id` has a module for `locale` that has not loaded yet. */
-function isUnloaded(
-  loaded: ReadonlySet<string>,
-  locale: string,
-  id: string,
-  defaultLocale: string,
-): boolean {
+function isUnloaded(loaded: ReadonlySet<string>, locale: string, id: string): boolean {
   const state = stateOf(id);
+  // Words the handle carries are in the instance: nothing of it loads.
   return (
-    state !== undefined &&
+    state?.loaders !== undefined &&
     !loaded.has(`${locale}\0${id}`) &&
-    hasSource(state, locale, defaultLocale)
+    Object.hasOwn(state.loaders, locale)
   );
 }
 
@@ -267,7 +284,8 @@ function createStateReader(
   let warned = false;
   /** Whether `locale` renders the default words of a namespace that has no module per locale. */
   const carriedOnly = (state: HandleState | undefined, locale: string): state is HandleState => {
-    if (warned || state === undefined || state.loaders !== undefined) return false;
+    if (warned || state === undefined || (state.loaders ?? state.bundled) !== undefined)
+      return false;
     const linked = instance();
     return (
       locale !== defaultLocale() && linked !== undefined && Object.keys(linked.locales).length > 1
@@ -360,8 +378,7 @@ function createModules(
     addTo(paths, locale, namespace, MAX_PATHS);
     return words;
   };
-  const unloadedIn = (locale: string, id: string): boolean =>
-    isUnloaded(loaded, locale, id, defaultLocale());
+  const unloadedIn = (locale: string, id: string): boolean => isUnloaded(loaded, locale, id);
   /** Misses whose namespaces were complete, by locale: a page's misses repeat every render. */
   const settled = new Map<string, Set<string>>();
   const needs = new Map<string, Map<string, readonly string[]>>();
@@ -396,7 +413,7 @@ function createModules(
     },
     deferredFallbacks: (locale, namespace) =>
       deferredFallbacks({ instance, loaded, paths, unloadedIn }, locale, namespace),
-    known: (name) => stateOf(name) !== undefined,
+    known: isLoadable,
     loadedPaths: (locale) => [...(paths.get(locale) ?? [])],
     drop: (id) => {
       const locales: string[] = [];
@@ -407,6 +424,7 @@ function createModules(
         instance()?.forget(locale, id);
         needs.get(locale)?.delete(id);
       }
+      forgetBundled(instance(), id);
       settled.clear();
       return locales;
     },
@@ -440,8 +458,10 @@ interface Hooks {
 }
 
 function warnRenderLoad(locale: string, namespace: string): void {
+  // A server render has nothing to start a namespace ahead (no chunk request to join, no page that
+  // carried the words): waiting for the load is its normal way, so only a browser is warned.
   // Inline (a helper call is not folded) so production bundles drop the message.
-  if (typeof process !== "undefined" && process.env.NODE_ENV !== "production") {
+  if (typeof process !== "undefined" && process.env.NODE_ENV !== "production" && isBrowser()) {
     warnOnce(
       `[typedintl] Namespace "${namespace}" (${locale}) started loading during render: nothing ` +
         "imported it ahead (the module that renders with it, or an import() the plugin saw)",

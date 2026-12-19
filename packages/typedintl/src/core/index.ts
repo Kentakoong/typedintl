@@ -47,6 +47,7 @@ export type {
   ListPaths,
   LocaleShape,
   TranslationOf,
+  BundledNamespace,
   Namespace,
   WordsOf,
   LocalizedString,

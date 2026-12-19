@@ -208,7 +208,7 @@ function wrappedWords(
   expression: Expression,
   wrappers: ReadonlySet<string>,
 ): Expression | undefined {
-  if (expression.type !== "CallExpression" || expression.arguments.length !== 1) return undefined;
+  if (expression.type !== "CallExpression" || expression.arguments.length > 2) return undefined;
   const { callee } = expression;
   const [argument] = expression.arguments;
   if (callee.type !== "Identifier" || !wrappers.has(callee.name)) return undefined;

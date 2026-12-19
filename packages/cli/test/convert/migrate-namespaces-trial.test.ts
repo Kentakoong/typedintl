@@ -74,12 +74,12 @@ describe("migrate --to namespaces on a workspace like the trial's", () => {
     expect(JSON.parse(await read(root, "packages/kit/package.json"))).toMatchObject({
       exports: {
         "./locales/*": "./locales/*/en.ts",
-        "./locales/forms/th": "./locales/forms/th.ts",
+        "./locales/*/th": "./locales/*/th.ts",
         "./src/field": "./src/field.ts",
       },
     });
     expect(findingLines(first)).toContain(
-      '../../packages/kit/package.json: had no "exports": it has "./locales/*" and the 2 other path(s) the workspace imports now, which is all another package can import of it',
+      '../../packages/kit/package.json: had no "exports": it has one now, for its namespaces ("./locales/*"), and "./*" keeps every other path into it open',
     );
   }, 120_000);
 

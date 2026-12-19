@@ -133,7 +133,6 @@ describe("namespace runtime: loading", () => {
   });
 
   it("the render hook resolves once the namespace and its fallbacks loaded", async () => {
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
     const { calls, home, i18n, id } = app();
     const th = i18n.forLocale("th");
     const pending = ensure(th, id("home"));
@@ -143,7 +142,19 @@ describe("namespace runtime: loading", () => {
     expect(calls.toSorted()).toEqual(["home/en", "home/th"]);
     expect(ensure(th, id("home"))).toBeUndefined();
     expect(th.t.scope(home)("title")).toBe("หน้าแรก");
-    expect(warn).toHaveBeenCalledWith(expect.stringContaining("started loading during render"));
+  });
+
+  it("warns of a render-time load in the browser only: a server has nothing to start it ahead", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const server = app();
+    await ensure(server.i18n.forLocale("th"), server.id("home"));
+    expect(warn).not.toHaveBeenCalled();
+    vi.stubGlobal("window", globalThis);
+    const browser = app();
+    await ensure(browser.i18n.forLocale("th"), browser.id("home"));
+    expect(warn).toHaveBeenCalledExactlyOnceWith(
+      expect.stringContaining("started loading during render"),
+    );
   });
 
   it("onRenderLoad hears each render-time load once, in place of the warning", async () => {
@@ -725,7 +736,7 @@ describe("namespace sets: isLoaded", () => {
     const only = modules.namespace("only", { en: { title: "Only" } });
     const i18n = inBrowser(() => defineI18n({ load: namespaces(), locales: ["en", "th"] }));
     const th = i18n.forLocale("th");
-    const pending = ensure(th, modules.id("only"));
+    const pending = inBrowser(() => ensure(th, modules.id("only")));
     expect(pending).toBeInstanceOf(Promise);
     await pending;
     expect(ensure(th, modules.id("only"))).toBeUndefined();

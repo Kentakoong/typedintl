@@ -25,13 +25,17 @@ export interface WorkspacePackageResult {
   readonly dir: string;
   /** Config file the package was checked with, relative to the workspace root. */
   readonly configFile: string;
-  /** `false` when the package has errors (or warnings, with `failOnWarnings`). */
+  /** `false` when the package has errors (or warnings, with its `failOnWarnings`). */
   readonly passed: boolean;
-  /** The package's `error` diagnostics. */
+  /**
+   * The workspace's `error` diagnostics that are the package's: each finding counts once, for the
+   * package whose file it is in, when that package reports it too. A finding the workspace drops (a
+   * shared key another package uses) counts for none.
+   */
   readonly errors: number;
-  /** The package's `warning` diagnostics. */
+  /** The workspace's `warning` diagnostics that are the package's, counted as `errors` are. */
   readonly warnings: number;
-  /** The package's `info` diagnostics. */
+  /** The workspace's `info` diagnostics that are the package's, counted as `errors` are. */
   readonly infos: number;
   /** What the package's check scanned. */
   readonly stats: CheckResult["stats"];
@@ -100,8 +104,10 @@ async function configFileOf(sources: SourceProvider, dir: string): Promise<strin
 
 /** One package's rebased findings and the catalog files it loaded (workspace-relative). */
 interface PackageFindings {
+  readonly dir: string;
   readonly diagnostics: readonly Diagnostic[];
   readonly catalogFiles: ReadonlySet<string>;
+  readonly failOnWarnings: boolean;
 }
 
 const positionKey = (diagnostic: Diagnostic): string =>
@@ -126,11 +132,41 @@ const findingKey = (diagnostic: Diagnostic): string =>
  */
 const UNUSED_RULES: ReadonlySet<string> = new Set(["unused-key", "unused-namespace"]);
 
+/** A finding of the workspace, and the package it counts for. */
+interface MergedFinding {
+  readonly diagnostic: Diagnostic;
+  readonly dir: string;
+}
+
+/** A {@link MergedFinding} among the packages that report it: the one with the highest rank. */
+interface RankedFinding extends MergedFinding {
+  readonly rank: number;
+}
+
+const SEVERITY_RANK: Readonly<Record<Diagnostic["severity"], number>> = {
+  info: 0,
+  warning: 2,
+  error: 4,
+};
+/** Above every severity: what a file's own package reports. */
+const OWNER_RANK = 8;
+
+/** The package a file is in: the deepest of `dirs` that holds it. */
+const packageOf = (dirs: readonly string[], file: string | undefined): string | undefined =>
+  dirs
+    .filter((dir) => dir === "." || file?.startsWith(`${dir}/`) === true)
+    .toSorted((left, right) => right.length - left.length)[0];
+
 /**
  * The packages' findings as one list: a shared catalog's findings once, and its keys (and
- * namespace modules) unused only when no other package that loads the catalog uses them.
+ * namespace modules) unused only when no other package that loads the catalog uses them. A finding
+ * several packages report is written as the first one does, and counts for the package its file is in,
+ * at that package's severity. Where that package does not report it (no config, or its rule is off),
+ * it counts for the strictest that does: the highest severity, then `failOnWarnings`. So the order of
+ * the packages never decides whether the run passes.
  */
-function mergeFindings(findings: readonly PackageFindings[]): Diagnostic[] {
+function mergeFindings(findings: readonly PackageFindings[]): MergedFinding[] {
+  const dirs = findings.map(({ dir }) => dir);
   const unusedAt = findings.map(
     (pkg) =>
       new Set(
@@ -147,35 +183,66 @@ function mergeFindings(findings: readonly PackageFindings[]): Diagnostic[] {
         other.catalogFiles.has(diagnostic.file) &&
         unusedAt[otherIndex]?.has(`${diagnostic.rule}\0${positionKey(diagnostic)}`) !== true,
     );
-  const seen = new Set<string>();
-  const out: Diagnostic[] = [];
-  for (const [index, pkg] of findings.entries()) {
-    for (const diagnostic of pkg.diagnostics) {
+  // In the order first reported.
+  const merged = new Map<string, RankedFinding>();
+  for (const [index, { dir, diagnostics, failOnWarnings }] of findings.entries()) {
+    for (const diagnostic of diagnostics) {
       if (UNUSED_RULES.has(diagnostic.rule) && usedElsewhere(index, diagnostic)) continue;
       const key = findingKey(diagnostic);
-      if (seen.has(key)) continue;
-      seen.add(key);
-      // One push per diagnostic: spreading them as arguments overflows past ~125k.
-      out.push(diagnostic);
+      const known = merged.get(key);
+      const { severity } = diagnostic;
+      const rank =
+        SEVERITY_RANK[severity] +
+        Number(failOnWarnings) +
+        (packageOf(dirs, diagnostic.file) === dir ? OWNER_RANK : 0);
+      if (known === undefined) merged.set(key, { diagnostic, dir, rank });
+      // As first written (a key under its package's name), with the severity that counts.
+      else if (rank > known.rank) {
+        merged.set(key, { diagnostic: { ...known.diagnostic, severity }, dir, rank });
+      }
     }
   }
-  return out;
+  return [...merged.values()];
 }
 
-/** Every package's results folded into one {@link CheckResult}. */
+/** How many of `findings` are of each severity. */
+function countsOf(
+  findings: readonly MergedFinding[],
+): Pick<CheckResult, "errors" | "warnings" | "infos"> {
+  const count = (severity: Diagnostic["severity"]): number =>
+    findings.reduce(
+      (total, { diagnostic }) => total + (diagnostic.severity === severity ? 1 : 0),
+      0,
+    );
+  return { errors: count("error"), warnings: count("warning"), infos: count("info") };
+}
+
+/** A checked package, before the workspace's findings are counted. */
+interface CheckedPackage extends Pick<WorkspacePackageResult, "dir" | "configFile" | "stats"> {
+  readonly failOnWarnings: boolean;
+}
+
+/**
+ * Every package's results folded into one {@link CheckResult}. What passes and every count are of
+ * the merged findings, the ones reported: a package's own check does not know what another uses.
+ */
 function combine(
-  diagnostics: Diagnostic[],
-  packages: readonly WorkspacePackageResult[],
+  findings: readonly MergedFinding[],
+  checked: readonly CheckedPackage[],
 ): WorkspaceCheckResult {
+  const byPackage = Map.groupBy(findings, ({ dir }) => dir);
+  const packages = checked.map(
+    ({ dir, configFile, stats, failOnWarnings }): WorkspacePackageResult => {
+      const counts = countsOf(byPackage.get(dir) ?? []);
+      const passed = counts.errors === 0 && (!failOnWarnings || counts.warnings === 0);
+      return { dir, configFile, passed, ...counts, stats };
+    },
+  );
   const sum = (pick: (result: WorkspacePackageResult) => number): number =>
     packages.reduce((total, result) => total + pick(result), 0);
-  const count = (severity: Diagnostic["severity"]): number =>
-    diagnostics.reduce((total, item) => total + (item.severity === severity ? 1 : 0), 0);
   return {
-    diagnostics,
-    errors: count("error"),
-    warnings: count("warning"),
-    infos: count("info"),
+    diagnostics: findings.map(({ diagnostic }) => diagnostic),
+    ...countsOf(findings),
     passed: packages.every((result) => result.passed),
     stats: {
       filesScanned: sum((result) => result.stats.filesScanned),
@@ -230,7 +297,7 @@ export async function checkWorkspace(
     },
     icu: new Map(),
   };
-  const packages: WorkspacePackageResult[] = [];
+  const packages: CheckedPackage[] = [];
   const findings: PackageFindings[] = [];
   try {
     for (const dir of dirs) {
@@ -256,12 +323,19 @@ export async function checkWorkspace(
         cache,
       );
       /* oxlint-enable eslint/no-await-in-loop */
+      const failOnWarnings = config.failOnWarnings === true;
       findings.push({
+        dir,
+        failOnWarnings,
         diagnostics: rebase(dir, configFile, result.diagnostics),
         catalogFiles: new Set([...catalogFiles].map((file) => fromRoot(dir, file))),
       });
-      const { passed, errors, warnings, infos, stats } = result;
-      packages.push({ dir, configFile, passed, errors, warnings, infos, stats });
+      packages.push({
+        dir,
+        configFile,
+        stats: result.stats,
+        failOnWarnings,
+      });
     }
   } finally {
     await pool.close();

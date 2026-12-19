@@ -1,9 +1,13 @@
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
+import type { OutsideImport } from "./outside.js";
 import type { Project } from "./project.js";
-import type { SpecifierResolver } from "./resolve.js";
+import { SpecifierResolver } from "./resolve.js";
 import type { Finding } from "./source-file.js";
 import { createLocator, localeHome, type LocaleHome, type Locator } from "./specifiers.js";
+import type { Workspace } from "./workspace.js";
+
+export type { Finding } from "./source-file.js";
 
 /** One file the migration changes. */
 export interface FileChange {
@@ -146,12 +150,22 @@ export interface RunState {
   /** Where each project's namespaces are imported from. */
   readonly homes: ReadonlyMap<Project, LocaleHome>;
   readonly resolver: SpecifierResolver;
+  /** The imports of the workspace's files the run does not rewrite. */
+  outside: readonly OutsideImport[];
+  /**
+   * Files whose uses of namespaces' words a step reported already, and `<file>\0<main-language
+   * file>` for those of one namespace.
+   */
+  readonly listed: Set<string>;
+  /** Every name the projects' code calls a translation hook by. */
+  readonly hooks: Set<string>;
   /** How a file imports a namespace. */
   readonly locate: Locator;
 }
 
-/** A fresh state for a run over `projects`. */
-export function createState(projects: readonly Project[], resolver: SpecifierResolver): RunState {
+/** A fresh state for a run over a workspace. */
+export function createState({ root, packages, projects }: Workspace): RunState {
+  const resolver = new SpecifierResolver(root, packages);
   const findings: Finding[] = [];
   const exported = new Set<Project>();
   const homes = new Map(projects.map((project) => [project, localeHome(project, resolver)]));
@@ -165,6 +179,9 @@ export function createState(projects: readonly Project[], resolver: SpecifierRes
     exported,
     homes,
     resolver,
+    outside: [],
+    listed: new Set(),
+    hooks: new Set(),
     locate: createLocator({ homes, resolver, findings, exported }),
   };
 }

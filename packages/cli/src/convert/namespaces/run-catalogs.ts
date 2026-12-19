@@ -1,13 +1,22 @@
 import { existsSync } from "node:fs";
 import path from "node:path";
-import { convertLanguageFile, jsonLanguageFile, type LanguageRole } from "./catalogs.js";
+import { namespaceKind } from "../../catalog/namespace-module.js";
+import { withBundledOption } from "./bundled.js";
+import {
+  convertLanguageFile,
+  jsonLanguageFile,
+  type LanguageRole,
+  oldCheckLeft,
+} from "./catalogs.js";
+import { importedSpecifiers } from "./imports.js";
 import { extensionStyle } from "./names.js";
 import { inOrder, type RunState } from "./plan.js";
 import { type NamespaceModule, targetOf } from "./project.js";
 import type { Locator } from "./specifiers.js";
 
 const JSON_EXT_RE = /\.json$/u;
-const SPECIFIER_RE = /(?:from|import)\s*\(?\s*["']([^"']+)["']/gu;
+const OLD_CHECK =
+  "still names LocaleShape, 0.3's check of a language file: `satisfies TranslationOf<…>` checks the words now, so remove it by hand";
 
 /**
  * Convert a namespace's language files to the form of their role: the main language's (the
@@ -29,10 +38,16 @@ export async function convertModule(
   if (!module.files.has(owner.defaultLocale) || module.namespace === "") return;
   const isMain = (locale: string): number => Number(locale === owner.defaultLocale);
   const files = [...module.files].toSorted(([left], [right]) => isMain(right) - isMain(left));
+  // A bundled namespace stays one when its main language changes: the option moves with the role.
+  const sources = await Promise.all(files.map(([, file]) => plan.read(file)));
+  const bundled = files.some(
+    ([, file], at) =>
+      !JSON_EXT_RE.test(file) && namespaceKind(sources[at] ?? "", file) === "bundled",
+  );
   await inOrder(files, async ([locale, file]) => {
     const code = await plan.read(file);
     const target = targetOf(file);
-    const style = extensionStyle([...code.matchAll(SPECIFIER_RE)].map((match) => match[1] ?? ""));
+    const style = extensionStyle(importedSpecifiers(file, code).map((entry) => entry.specifier));
     const main = locale === owner.defaultLocale;
     const role: LanguageRole = {
       main,
@@ -53,8 +68,15 @@ export async function convertModule(
     }
     const result = convertLanguageFile(file, code, role);
     if (result.kind === "problem") state.findings.push({ file, message: result.message });
+    else if (!main) {
+      const line = oldCheckLeft(file, code, result);
+      if (line !== undefined) state.findings.push({ file, line, message: OLD_CHECK });
+    }
+    if (main && bundled) {
+      const content = result.kind === "changed" ? result.content : code;
+      plan.set(file, withBundledOption(file, content) ?? content);
+    } else if (result.kind === "changed") plan.set(file, result.content);
     if (result.kind !== "changed") return;
-    plan.set(file, result.content);
     if (result.exportName !== undefined) state.exportNames.set(file, result.exportName);
   });
 }

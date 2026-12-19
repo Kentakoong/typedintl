@@ -149,6 +149,20 @@ describe.skipIf(!built)("Vitest with the plugin in its config", () => {
     TIMEOUT,
   );
 
+  it.each(["node", "jsdom"] as const)(
+    "%s environment: a bundled namespace has every language's words, read as a module evaluates",
+    async (environment) => {
+      const outcome = await runTwice(fixtureCopy("ns-bundled"), environment);
+      expect(outcome.errors).toEqual([]);
+      expect(outcome.tests).toEqual(
+        coldAndWarm([
+          "test/bundled.spec.mjs > reads every language's words of a bundled namespace: passed",
+        ]),
+      );
+    },
+    TIMEOUT,
+  );
+
   it(
     "vitest related: an edit to any locale's file of a namespace runs the tests that use it",
     async () => {

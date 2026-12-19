@@ -1,0 +1,5 @@
+{
+  "name": "@fixture/bundled",
+  "private": true,
+  "type": "module"
+}

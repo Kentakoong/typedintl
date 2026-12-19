@@ -1,5 +1,4 @@
 import path from "node:path";
-import { isObj } from "@typedintl/shared";
 import type { ObjectExpression } from "oxc-parser";
 import {
   entryTarget,
@@ -7,13 +6,13 @@ import {
   LOCALE_IMPORTS_KEY,
   localeImportsProblem,
 } from "../../project/locale-imports.js";
-import { SPECIFIER_RE } from "./imports.js";
+import { createDiskSourceProvider } from "../../project/source-provider.js";
+import { importedSpecifiers } from "./imports.js";
 import { JsonEdit } from "./json-edit.js";
+import { EVERY_PATH, isSubpathMap, localeExports, rootEntry } from "./open-paths.js";
 import type { RunState } from "./plan.js";
 import type { Project } from "./project.js";
 import type { LocaleHome } from "./specifiers.js";
-
-const DOT_SLASH_RE = /^\.\//u;
 
 /** A path segment naming the `from` locale (a folder, or a file name) as `to`. */
 function segmentWithLocale(segment: string, from: string, to: string): string {
@@ -35,9 +34,6 @@ interface Manifest {
   readonly file: string;
   readonly state: RunState;
 }
-
-/** `main` as an `exports` target (`./dist/index.js`). */
-const asTarget = (file: string): string => (DOT_SLASH_RE.test(file) ? file : `./${file}`);
 
 /** Set `"#locales/*"` in `imports`; report a value it replaces that was not another locale's. */
 function writeImports(
@@ -75,45 +71,55 @@ function writeImports(
 }
 
 /**
- * Set `"./locales/*"` in `exports`, for a package whose namespaces another package imports. A
- * package without `exports` gets one, which closes every other path into it: reported.
+ * Set `"./locales/*"` in `exports`, for a package whose namespaces another package imports. Every
+ * path that resolved still does: a package that had `exports` is only added to, with an entry for
+ * what `"./locales/*"` would hide, and one without stays open (`"./*"`), which is reported. So is a
+ * namespace whose path it closes with `null`, which stays closed.
  */
 function writeExports(
   { json, root, file, state }: Manifest,
-  target: string,
-  deep: ReadonlyMap<string, string>,
+  home: LocaleHome & { readonly target: string },
+  files: ReadonlySet<string>,
+  imported: () => ReadonlyMap<string, string>,
 ): void {
+  const { target } = home;
+  const { defaultLocale, locales = [] } = home.project.config;
+  const languages = [...new Set([defaultLocale, ...locales])];
   const exports = json.member(root, "exports");
   if (exports === undefined) {
-    const main = json.member(root, "module") ?? json.member(root, "main");
-    const entry = main === undefined ? undefined : json.valueOf(main.value);
-    // `exports` closes every other path into the package: the ones the workspace imports stay open.
-    const value = {
-      ...(typeof entry === "string" ? { ".": asTarget(entry) } : {}),
-      [LOCALE_EXPORTS_KEY]: target,
-      ...Object.fromEntries(deep),
-    };
-    json.set(root, "exports", value);
-    const named = [".", LOCALE_EXPORTS_KEY].filter((key) => key in value).map((key) => `"${key}"`);
-    const others =
-      deep.size === 0 ? "" : ` and the ${deep.size} other path(s) the workspace imports`;
+    const entry = rootEntry((name) => {
+      const member = json.member(root, name);
+      return member === undefined ? undefined : json.valueOf(member.value);
+    }, files);
+    json.set(root, "exports", {
+      ...(entry === undefined ? {} : { ".": entry }),
+      ...localeExports(EVERY_PATH, target, files, languages).entries,
+      ...Object.fromEntries(imported()),
+      ...EVERY_PATH,
+    });
     state.findings.push({
       file,
-      message: `had no "exports": it has ${named.join(" and ")}${others} now, which is all another package can import of it`,
+      message: `had no "exports": it has one now, for its namespaces ("${LOCALE_EXPORTS_KEY}"), and "./*" keeps every other path into it open`,
     });
     return;
   }
   const value = json.valueOf(exports.value);
-  const subpaths = isObj(value) && Object.keys(value).some((key) => key.startsWith("."));
-  if (exports.value.type !== "ObjectExpression" || !subpaths) {
+  if (exports.value.type !== "ObjectExpression" || !isSubpathMap(value)) {
     // `"exports": "./index.js"` or conditions only: the same entry as ".".
     json.replace(exports.value, { ".": value, [LOCALE_EXPORTS_KEY]: target });
     return;
   }
-  const current = isObj(value) ? value[LOCALE_EXPORTS_KEY] : undefined;
+  const current = value[LOCALE_EXPORTS_KEY];
   if (entryTarget(current) === target) return;
-  json.set(exports.value, LOCALE_EXPORTS_KEY, target);
-  if (current !== undefined) {
+  const { entries, closed } = localeExports(value, target, files, languages);
+  for (const [key, entry] of Object.entries(entries)) json.set(exports.value, key, entry);
+  for (const subpath of closed) {
+    state.findings.push({
+      file,
+      message: `its "exports" closes "${subpath}" with null, and it stays closed: no other package can import that namespace until the entry goes`,
+    });
+  }
+  if (current !== undefined && LOCALE_EXPORTS_KEY in entries) {
     state.findings.push({
       file,
       message: `"exports" "${LOCALE_EXPORTS_KEY}" mapped to ${JSON.stringify(current)}: it maps to "${target}" now, so other packages import its namespaces by name (<package>/locales/<namespace>)`,
@@ -121,41 +127,57 @@ function writeExports(
   }
 }
 
+/** A package's files, as `exports` targets, as the run leaves them (a build's output included). */
+async function filesOf(packageDir: string, state: RunState): Promise<Set<string>> {
+  const listed = await createDiskSourceProvider(packageDir).listFiles(
+    ["**/*"],
+    ["**/node_modules/**"],
+  );
+  const files = new Set(listed.map((file) => `./${file}`));
+  for (const [file, content] of state.plan.after) {
+    const relative = path.relative(packageDir, file).replaceAll("\\", "/");
+    if (relative.startsWith("../") || path.isAbsolute(relative)) continue;
+    if (content === null) files.delete(`./${relative}`);
+    else files.add(`./${relative}`);
+  }
+  return files;
+}
+
 /**
- * The paths into a package without `exports` that the workspace's files import by its name
- * (`@acme/kit/src/field`, `@acme/kit/locales/forms/th`), each with the file it is: what `exports`
- * must keep open. Its namespaces (`<package>/locales/forms`) are `"./locales/*"`'s.
+ * The paths into a package without `exports` that a file of the workspace imports by its name
+ * without naming a file (`@acme/kit/src/field`, `@acme/kit/src/button` for a folder), each with the
+ * file it is. `"./*"` opens the files; Node and some bundlers look no further for the others.
+ *
+ * @param packageDir - The package.
+ * @param state - The run.
+ * @param sources - The run's files; the imports of the workspace's other files are known.
  */
-function deepImports(
+function importedPaths(
   packageDir: string,
-  target: string,
-  files: readonly string[],
   state: RunState,
+  sources: readonly string[],
 ): Map<string, string> {
-  // What `"./locales/*"` maps a subpath to (`locales/forms` → `locales/forms/en.ts`).
-  const viaLocales = (subpath: string): string | undefined =>
-    subpath.startsWith("locales/")
-      ? path.join(packageDir, target.replace("*", subpath.slice("locales/".length)))
-      : undefined;
-  const name = state.resolver.packageAt(packageDir)?.name;
-  const deep = new Map<string, string>();
-  if (name === undefined) return deep;
+  const { resolver, plan } = state;
+  const name = resolver.packageAt(packageDir)?.name;
+  if (name === undefined) return new Map();
   const prefix = `${name}/`;
-  for (const from of files) {
-    const code = state.plan.final(from);
-    if (code === undefined || !code.includes(prefix)) continue;
-    for (const match of code.matchAll(SPECIFIER_RE)) {
-      const specifier = match[1] ?? "";
-      if (!specifier.startsWith(prefix)) continue;
-      const found = state.resolver.resolve(from, specifier);
-      const subpath = specifier.slice(prefix.length);
-      // A namespace, which `"./locales/*"` serves; a language file by its path needs its own.
-      if (found.kind !== "file" || viaLocales(subpath) === found.file) continue;
-      const relative = path.relative(packageDir, found.file).replaceAll("\\", "/");
-      deep.set(`./${subpath}`, `./${relative}`);
+  const found = new Map<string, string>();
+  const add = (specifier: string, target: string | undefined): void => {
+    if (target === undefined || !specifier.startsWith(prefix)) return;
+    const subpath = `./${specifier.slice(prefix.length)}`;
+    const file = `./${path.relative(packageDir, target).replaceAll("\\", "/")}`;
+    if (subpath !== file) found.set(subpath, file);
+  };
+  for (const { specifier, target } of state.outside) add(specifier, target);
+  for (const from of sources) {
+    const code = plan.final(from);
+    if (code?.includes(prefix) !== true) continue;
+    for (const { specifier } of importedSpecifiers(from, code)) {
+      const resolved = resolver.resolve(from, specifier);
+      add(specifier, resolved.kind === "file" ? resolved.file : undefined);
     }
   }
-  return new Map([...deep].toSorted(([left], [right]) => left.localeCompare(right)));
+  return new Map([...found].toSorted(([left], [right]) => left.localeCompare(right)));
 }
 
 /**
@@ -199,7 +221,12 @@ export async function writeManifests(
     const manifest = { json, root, file, state };
     writeImports(manifest, { ...home, target });
     if (state.exported.has(project)) {
-      writeExports(manifest, target, deepImports(home.packageDir, target, files, state));
+      const packageDir = home.packageDir;
+      // oxlint-disable-next-line no-await-in-loop -- as above
+      const own = await filesOf(packageDir, state);
+      writeExports(manifest, { ...home, target }, own, () =>
+        importedPaths(packageDir, state, files),
+      );
     }
     if (json.changed) state.plan.set(file, json.toString());
     const after = JsonEdit.of(json.toString());

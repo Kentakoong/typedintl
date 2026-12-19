@@ -225,6 +225,53 @@ describe("a workspace in the shared form, on disk", () => {
   });
 });
 
+describe("an app whose include pulls in another project's files, on disk", () => {
+  // The app has a `button` of its own: `#locales/button` in the package's file is the package's.
+  const tree: Tree = {
+    ...WORKSPACE,
+    "apps/web/typedintl.config.json": [
+      "{",
+      '  "locales": ["en", "de", "de-CH"],',
+      '  "syntax": "icu",',
+      '  "catalogs": "src/locales/{namespace}/{locale}.ts",',
+      '  "include": ["src/**/*.ts", "../../packages/ui/src/**/*.ts"]',
+      "}",
+    ],
+    "packages/ui/src/nested/label.ts": [
+      'import { useTranslations } from "@typedintl/react";',
+      'import button from "#locales/button";',
+      "",
+      'export const okLabel = (): string => useTranslations(button)("ok");',
+    ],
+  };
+
+  it("resolves #locales/… through the importing file's nearest package.json", async () => {
+    write("included", tree);
+    const result = await checkDir("included/apps/web");
+    expect(result.diagnostics).toEqual([]);
+  });
+
+  it("does not take the app's namespace of the same name for the package's", async () => {
+    write("included-same", {
+      ...tree,
+      "apps/web/src/locales/button/en.ts": [
+        'import { defineMessages } from "@typedintl/core";',
+        "",
+        'export default defineMessages({ own: "Own" });',
+      ],
+      "apps/web/src/own.ts": [
+        'import button from "#locales/button";',
+        "",
+        'export const own = (): string => useTranslations(button)("own");',
+      ],
+    });
+    const result = await checkDir("included-same/apps/web");
+    expect(summary(result.diagnostics).filter((line) => !line.startsWith("missing-key"))).toEqual(
+      [],
+    );
+  });
+});
+
 describe("an app that breaks the form rules, on disk", () => {
   it("reports each rule", async () => {
     const result = await checkDir("mistakes");

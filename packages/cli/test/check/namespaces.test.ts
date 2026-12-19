@@ -91,6 +91,24 @@ describe("namespaces passed by value", () => {
     ]);
   });
 
+  it("counts bundledWords(ns) as a use of the whole namespace", async () => {
+    const sources = createMemorySourceProvider(
+      catalogs({
+        "src/error-page.ts": [
+          'import checkout from "#locales/checkout";',
+          "export const copy = bundledWords(checkout);",
+          "",
+        ].join("\n"),
+      }),
+    );
+    const result = await checkProject(sources, CONFIG);
+    expect(summary(result.diagnostics)).toEqual([
+      "unused-key:errors.required",
+      "unused-key:errors.short",
+      "unused-namespace:src/locales/en/errors.ts:1",
+    ]);
+  });
+
   it("follows subtrees, t.scope, loadNamespace, getTranslations and preload", async () => {
     const sources = createMemorySourceProvider(
       catalogs({

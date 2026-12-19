@@ -1,8 +1,9 @@
 import { hookAliases } from "./arguments.js";
 import { parse } from "./ast.js";
+import { bundleRecords, localeFiles } from "./bundled.js";
 import { rewriteCalls } from "./calls.js";
 import { cleanup } from "./cleanup.js";
-import type { Mode } from "./mode.js";
+import { setupKinds, type Mode } from "./mode.js";
 import { inOrder, type RunState } from "./plan.js";
 import type { NamespaceModule, Project } from "./project.js";
 import { SourceFile, type SourceContext } from "./source-file.js";
@@ -55,6 +56,15 @@ function dependencyNames(
   });
 }
 
+/** The project's files that call typedintl's `defineI18n`. */
+async function setupFilesOf(step: SourcesStep, state: RunState): Promise<Set<string>> {
+  const files = new Set<string>();
+  await inOrder(step.sources, async (file) => {
+    if (setupKinds(file, await state.plan.read(file)).length > 0) files.add(file);
+  });
+  return files;
+}
+
 /**
  * Rewrite a project's source files: every namespace string to the import of its module (and,
  * for an app, its setup), every import of a namespace's default-locale file to its name
@@ -75,12 +85,16 @@ export async function rewriteSources(step: SourcesStep, state: RunState): Promis
     resolver: state.resolver,
     exportNames: state.exportNames,
     findings: state.findings,
+    listed: state.listed,
+    setupFiles: await setupFilesOf(step, state),
     dependencyNames: dependencyNames(project, workspace),
   };
+  for (const hook of context.hooks) state.hooks.add(hook);
   const modules = new Set<NamespaceModule>();
   for (const names of workspace.names.values())
     for (const module of names.values()) modules.add(module);
   const cleanupContext = { ...context, movedJson: state.movedJson, modules: [...modules] };
+  const files = localeFiles(modules);
   await inOrder(step.sources, async (file) => {
     const before = await plan.read(file);
     const { program, ok } = parse(file, before);
@@ -89,6 +103,7 @@ export async function rewriteSources(step: SourcesStep, state: RunState): Promis
       return;
     }
     const source = new SourceFile(file, before, program, context);
+    if (!(await bundleRecords(source, files, plan))) return;
     rewriteCalls(source);
     const after = source.changed ? source.finish() : before;
     const cleaned = cleanup(file, before, after, cleanupContext);

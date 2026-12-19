@@ -12,6 +12,7 @@ import { simpleSyntax } from "../core/syntax.js";
 import type {
   LookupPath,
   Namespace,
+  RegisteredLocale,
   ScopePaths,
   SyntaxAdapter,
   TranslationFn,
@@ -73,9 +74,10 @@ export interface TranslationMock {
   (key: string, values?: TranslationMockPlainValues): string;
   (input: unknown, values?: TranslationMockValues): string | readonly unknown[];
   /**
-   * A mock for `t.scope(namespace)`: its keys are prefixed with `namespace`; one per namespace. A
-   * namespace import scopes to that namespace's root (keys are relative to it), or with `subtree`
-   * below it (keys are prefixed with `subtree`), as `t.scope(namespace, subtree)` reads them.
+   * A mock for `t.scope(namespace)`, one per namespace. Under a string its keys are prefixed with
+   * that string. Under a namespace import they are relative to what the call names: the namespace,
+   * or its `subtree` (`t.scope(checkout, "payment")("card")` echoes `card`). Fixture `messages` are
+   * looked up by the same path.
    */
   scope(namespace: string | Namespace, subtree?: string): TranslationMock;
   /** A mock for `t.list(key)`: the key's one message, as a list of one. */
@@ -139,7 +141,10 @@ interface MockSetup {
   readonly handles: HandleScopes;
 }
 
-/** Mocks of namespace imports, by namespace and subtree (`""` for none): one each, as `t.scope`. */
+/**
+ * Mocks of namespace imports, by namespace and subtree (`""` for none): one each, as `t.scope`. The
+ * keys of each are relative to what the call names, so none has a prefix.
+ */
 type HandleScopes = WeakMap<object, Map<string, TranslationMock>>;
 
 /** The mock of a namespace import (`handle`) below `subtree`, made once per setup. */
@@ -155,7 +160,7 @@ function mockOfHandle(
   }
   const key = subtree ?? "";
   let mock = bySubtree.get(key);
-  if (mock === undefined) bySubtree.set(key, (mock = mockAt(setup, key ? `${key}.` : "")));
+  if (mock === undefined) bySubtree.set(key, (mock = mockAt(setup, "")));
   return mock;
 }
 
@@ -394,7 +399,8 @@ function scoped(t: ScopedTranslator, namespace: unknown, subtree: string | undef
  * A stand-in for an app's bound `useTranslations` hook, typed by its catalog: a
  * `vi.mock(import("./i18n"), …)` factory that returns it is checked against the real hook, and so
  * is every call a test makes. A call echoes keys relative to the hook's namespace, as
- * {@link createTranslationMock} with that `namespace` does. Each namespace gets one mock for the
+ * {@link createTranslationMock} with that `namespace` does, or to its subtree when the hook names
+ * one: `useTranslations(checkout, "payment")("card")` echoes `card`. Each namespace gets one mock for the
  * life of the hook, so `t` keeps its identity between renders as the real hook's does.
  *
  * Where the place it goes names the hook (a `vi.mock` factory's `useTranslations`, an annotated
@@ -402,7 +408,7 @@ function scoped(t: ScopedTranslator, namespace: unknown, subtree: string | undef
  * overloads nor compares two hook types, which costs thousands of instantiations a factory. A hook
  * that is not a translations hook still fails, at the constraint.
  *
- * @param options - Fixture `messages` (keyed by path relative to each call's namespace) and how
+ * @param options - Fixture `messages` (keyed by path relative to each call's namespace, or its subtree) and how
  *   values are written; a `namespace` here is ignored, since each call names its own. A real
  *   `intl` instance takes the form below, typed by its catalog.
  * @returns The mocked hook.
@@ -483,24 +489,70 @@ export function createUseTranslationsMock(
 }
 
 /**
- * A stand-in for an app's bound `useLocale` hook: the `[locale, setLocale]` tuple, typed by the
- * app's locales. `setLocale` resolves at once and calls `onChange` when given.
+ * The stand-in {@link createUseLocaleMock} returns: `[locale, setLocale]` typed by `TLocale`. It has
+ * two signatures so that it fits the unbound `useLocale<TLocale>()` of
+ * `@typedintl/core/providers/react` (and `/next`), whose caller names any locale type: TypeScript
+ * compares a type of several signatures with a generic one whatever its type parameter is. A bound
+ * hook names its locales, so a mock of other ones does not fit it.
+ */
+export interface UseLocaleMock<TLocale extends string> {
+  (): readonly [TLocale, (locale: TLocale) => Promise<void>];
+  (this: void): readonly [TLocale, (locale: TLocale) => Promise<void>];
+}
+
+/**
+ * The locales a mock takes: those of the bound hook it goes in or of its type argument. An unbound
+ * hook says `string` there, which is the registered ones.
+ */
+type MockedLocale<TLocale extends string> = string extends TLocale ? RegisteredLocale : TLocale;
+
+/**
+ * A stand-in for an app's `useLocale` hook: the `[locale, setLocale]` tuple. `setLocale` resolves at
+ * once and calls `onChange` when given; the tuple keeps its identity between calls, as the real
+ * hook's does. It fits the unbound `useLocale<TLocale>()` as well as a bound hook (`createReactIntl`,
+ * `defineI18n`, `createNextIntl`).
+ *
+ * `locale` and `onChange` are typed by the locales of the bound hook it goes in, else by the
+ * registered ones. An app that augments no `Register` names its own where nothing says them (a mock
+ * stored first, or for the unbound hook): `createUseLocaleMock<Locale>("en")`.
  *
  * @param locale - The locale the hook answers.
  * @param onChange - Called with each locale the component asks for.
  * @returns The mocked hook.
  * @example
  * ```ts
- * vi.mock(import("@/i18n/adapter"), async (importOriginal) => ({
+ * vi.mock(import("@typedintl/core/providers/react"), async (importOriginal) => ({
  *   ...(await importOriginal()),
- *   useLocale: createUseLocaleMock<Locale>("en"),
+ *   useLocale: createUseLocaleMock("en"),
  * }));
  * ```
+ * @example A locale the test changes while it runs: a getter, as a wrapper function does not fit the
+ * unbound hook's type parameter. Each read is a new mock.
+ * ```ts
+ * const state = vi.hoisted((): { locale: Locale } => ({ locale: "en" }));
+ * vi.mock(import("@typedintl/core/providers/react"), async (importOriginal) => ({
+ *   ...(await importOriginal()),
+ *   get useLocale() {
+ *     return createUseLocaleMock<Locale>(state.locale);
+ *   },
+ * }));
+ * // In a test: state.locale = "th", then render again.
+ * ```
  */
+export function createUseLocaleMock<TLocale extends string = RegisteredLocale>(
+  locale: NoInfer<MockedLocale<TLocale>>,
+  onChange?: (locale: MockedLocale<TLocale>) => void,
+): UseLocaleMock<MockedLocale<TLocale>>;
+// For an unbound hook named by an annotation: TypeScript reads `TLocale` above as that hook's own
+// type parameter, which no locale is assignable to, and takes this one.
+export function createUseLocaleMock(
+  locale: RegisteredLocale,
+  onChange?: (locale: RegisteredLocale) => void,
+): UseLocaleMock<RegisteredLocale>;
 export function createUseLocaleMock<TLocale extends string>(
-  locale: NoInfer<TLocale>,
+  locale: TLocale,
   onChange?: (locale: TLocale) => void,
-): () => readonly [TLocale, (locale: TLocale) => Promise<void>] {
+): UseLocaleMock<TLocale> {
   const setLocale = (next: TLocale): Promise<void> => {
     onChange?.(next);
     return Promise.resolve();

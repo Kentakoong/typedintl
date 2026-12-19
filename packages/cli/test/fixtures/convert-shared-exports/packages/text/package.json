@@ -1,0 +1,7 @@
+{
+  "name": "@acme/text",
+  "private": true,
+  "type": "module",
+  "main": "lib/legacy.cjs",
+  "types": "src/legacy.ts"
+}

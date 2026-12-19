@@ -45,7 +45,7 @@ function hookOf(hook: unknown): (context: unknown, ...args: unknown[]) => unknow
 function devServer(onTransform: (id: string, change: () => void) => void): {
   readonly request: (url: string) => Promise<Served | null>;
 } {
-  const plugin = hoistPlugin({ ready: () => setup });
+  const plugin = hoistPlugin({ ready: () => setup }, { isBundled: () => Promise.resolve(false) });
   const running = new Map<string, Promise<Served | null>>();
   const context = {
     environment: {
