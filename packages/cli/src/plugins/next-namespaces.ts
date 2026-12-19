@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import { MagicString } from "magic-string";
 import { parseSync } from "oxc-parser";
@@ -345,6 +345,79 @@ async function clientNamespaces(
   return [...found].toSorted();
 }
 
+/** A route segment's file name, and its kind. */
+const SEGMENT_FILE_RE = /^(layout|template|page|default)\.[cm]?[jt]sx?$/u;
+/** How deep each kind renders in its directory: a layout holds its template, which holds the page. */
+const SEGMENT_DEPTH: Readonly<Record<string, number>> = {
+  layout: 0,
+  template: 1,
+  page: 2,
+  default: 2,
+};
+
+/** The names in `dir`, none when it cannot be read. */
+function namesIn(dir: string): string[] {
+  try {
+    return readdirSync(dir);
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * The layouts and templates the App Router renders around the segment `file`: in its directory
+ * (those that hold it) and in each one above, up to `app/`.
+ */
+function enclosingSegments(root: string, file: string): string[] {
+  const relative = path.relative(root, file).replaceAll("\\", "/");
+  const app = /^(?:src\/)?app(?=\/)/u.exec(relative)?.[0];
+  const own = SEGMENT_FILE_RE.exec(path.basename(file))?.[1];
+  if (app === undefined || own === undefined) return [];
+  const top = path.join(root, app);
+  const found: string[] = [];
+  let depth = SEGMENT_DEPTH[own] ?? 0;
+  for (let dir = path.dirname(file); ; dir = path.dirname(dir), depth = 2) {
+    for (const name of namesIn(dir)) {
+      const kind = SEGMENT_FILE_RE.exec(name)?.[1];
+      if ((kind === "layout" || kind === "template") && (SEGMENT_DEPTH[kind] ?? 0) < depth) {
+        found.push(path.join(dir, name));
+      }
+    }
+    if (dir === top || path.dirname(dir) === dir) return found;
+  }
+}
+
+/**
+ * The namespaces the layouts and templates around a route segment send (see
+ * {@link enclosingSegments}). Whenever the segment renders in a locale the browser has no words
+ * in yet, they render too, in the same request: the locale is a param of theirs, or a refresh
+ * renders every segment. And they render first, so their words are seeded before the segment's
+ * Client Components hydrate.
+ */
+async function enclosingNamespaces(
+  options: RewriteOptions,
+  names: ReadonlySet<string>,
+): Promise<Set<string>> {
+  const sent = new Set<string>();
+  for (const file of enclosingSegments(options.setup.root, options.file)) {
+    options.addDependency(file);
+    let source: string;
+    try {
+      source = readFileSync(file, "utf8");
+    } catch {
+      continue;
+    }
+    const segment = { ...options, file, source };
+    // A Client Component segment is not wrapped: it sends nothing.
+    if (!isRouteSegment(segment) || !/\bexport\s+(?:\{[^}]*\bas\s+)?default\b/u.test(source)) {
+      continue;
+    }
+    // oxlint-disable-next-line no-await-in-loop -- A few segments, each walk reading the last's cache.
+    for (const found of await clientNamespaces(segment, names)) sent.add(found);
+  }
+  return sent;
+}
+
 /** The binding the wrapped segment's own default export takes, when it has no name. */
 const ROUTE_BINDING = "__typedintl_segment";
 
@@ -366,7 +439,8 @@ async function wrapRouteSegment(
   const { program } = parseSync(path.basename(file), source);
   const declaration = program.body.find((node) => node.type === "ExportDefaultDeclaration");
   if (declaration === undefined) return false;
-  const files = await clientNamespaces(options, names);
+  const enclosing = await enclosingNamespaces(options, names);
+  const files = (await clientNamespaces(options, names)).filter((found) => !enclosing.has(found));
   if (files.length === 0) return false;
   const inner = declaration.declaration;
   const named =
