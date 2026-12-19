@@ -83,14 +83,47 @@ export const readRaw = (root: string, file: string): Promise<string> =>
 export const exists = async (root: string, file: string): Promise<boolean> =>
   (await stat(path.join(root, file)).catch(() => undefined)) !== undefined;
 
-/** `tsc --noEmit` on a migrated project: the proof that no hand edit is left (`""`: clean). */
-export function typeCheck(dir: string): Promise<string> {
-  const args = [tsc, "-p", dir, "--noEmit", "--pretty", "false"];
+/** Errors of a process that could not start: the runner was short of memory or processes. */
+const NOT_STARTED = new Set(["ENOMEM", "EAGAIN"]);
+/** How often, and how long apart, a check that could not start is started again. */
+const STARTS = 4;
+const START_DELAY_MS = 1500;
+
+const notStarted = (error: unknown): boolean =>
+  error instanceof Error && NOT_STARTED.has(String(Reflect.get(error, "code")));
+
+/** One `tsc` run, or the error that kept it from starting. */
+function runTsc(args: readonly string[]): Promise<{ readonly output: string } | Error> {
   return new Promise((resolve) => {
-    execFile(process.execPath, args, { timeout: 120_000 }, (error, stdout) => {
-      resolve(error === null ? "" : stdout || error.message);
-    });
+    try {
+      execFile(process.execPath, args, { timeout: 120_000 }, (error, stdout) => {
+        if (error !== null && notStarted(error)) resolve(error);
+        else resolve({ output: error === null ? "" : stdout || error.message });
+      });
+    } catch (error) {
+      if (!notStarted(error)) throw error;
+      resolve(error instanceof Error ? error : new Error(String(error)));
+    }
   });
+}
+
+/**
+ * `tsc --noEmit` on a migrated project: the proof that no hand edit is left (`""`: clean). A
+ * check that could not start (a loaded CI runner fails to spawn one now and then: `spawn ENOMEM`)
+ * is started again a little later; its result is never retried.
+ */
+export async function typeCheck(dir: string): Promise<string> {
+  const args = [tsc, "-p", dir, "--noEmit", "--pretty", "false"];
+  for (let start = 1; ; start++) {
+    // oxlint-disable-next-line no-await-in-loop -- One start at a time, after the last failed.
+    const result = await runTsc(args);
+    if (!(result instanceof Error)) return result.output;
+    if (start === STARTS) throw result;
+    // oxlint-disable-next-line no-await-in-loop -- The runner's memory frees up between starts.
+    await new Promise((resolve) => {
+      setTimeout(resolve, START_DELAY_MS * start);
+    });
+  }
 }
 
 /** The findings lines a run printed, without the error prefix, paths from its `--cwd`. */
