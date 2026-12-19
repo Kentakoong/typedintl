@@ -286,7 +286,7 @@ export async function closeWatchers(): Promise<void> {
 
 /**
  * `vite build --watch` of the client entry of `root`. Each call of the result runs `edit` (none for
- * the first build) and resolves to the files of the build it starts.
+ * the first build), which must change the output, and resolves to the files of the build it starts.
  */
 export async function watchApp(
   root: string,
@@ -326,14 +326,26 @@ export async function watchApp(
     else taken(failed);
     taken = undefined;
   });
-  let builds = 0;
-  return async (edit) => {
-    edit?.();
+  const end = async (): Promise<void> => {
     const failed = await new Promise<Error | undefined>((resolve) => {
       if (ended.length > 0) resolve(ended.shift());
       else taken = resolve;
     });
     if (failed !== undefined) throw failed;
+  };
+  let builds = 0;
+  let last = "";
+  return async (edit) => {
+    if (edit !== undefined) ended.length = 0;
+    edit?.();
+    let now: string;
+    do {
+      // oxlint-disable-next-line no-await-in-loop -- One build after the other.
+      await end();
+      now = JSON.stringify([...filesOf(outDir)]);
+      // The same output: not the edit's build, but one a late file event of an earlier write started.
+    } while (edit !== undefined && now === last);
+    last = now;
     // A folder of its own: Node.js runs a module of one path once.
     builds += 1;
     const built = `${outDir}-${builds}`;
