@@ -543,6 +543,16 @@ function checkTypes(typesDir: string, specifiers: readonly string[]): string {
       `export const dropped = { total: "Summe: {amount}", cart: { items: "{count} Artikel" },`,
       "  // @ts-expect-error -- the `<link>` tag is dropped",
       `  terms: "Lies die AGB" } satisfies m0.TranslationOf<typeof shop>;`,
+      // A hook's mock fits its generic signature with no cast.
+      `import { createUseLocaleMock } from "@typedintl/core/testing";`,
+      `import type { useLocale } from "@typedintl/core/providers/react";`,
+      `export const mock: typeof useLocale = createUseLocaleMock("en");`,
+      // A bundled namespace's words, in every language.
+      `import { bundledWords } from "@typedintl/core/namespace";`,
+      `const fatal = m0.defineMessages({ title: "Broken" }, { bundled: true });`,
+      `export const title: string | undefined = bundledWords(fatal)["de"]?.title;`,
+      "// @ts-expect-error -- a namespace that loads",
+      `bundledWords(shop);`,
       "",
     ].join("\n"),
   );
