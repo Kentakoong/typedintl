@@ -96,7 +96,7 @@ describe("migrate --to namespaces review findings", () => {
     await expectSettled(root);
   }, 120_000);
 
-  it("neither edits nor reads a file git ignores", async () => {
+  it("neither edits nor reports a file git ignores", async () => {
     const root = await copyFixture("convert-deepest-module");
     const built = 'export const built = () => i18n.intl.t.scope("pages.home");\n';
     const files = [".vendor-out/chunk.ts", "src/generated/routes.gen.ts", "lib-out/a.js"];
@@ -127,6 +127,31 @@ describe("migrate --to namespaces review findings", () => {
     }
     expect(await read(root, "src/kept.gen.ts")).toContain("scope(home)");
   }, 120_000);
+
+  it.each([
+    ["a relative path", "../locales/th", undefined],
+    [
+      "an alias it cannot follow",
+      "~locales/th",
+      'src/locales/th/index.ts: left in place: a file git ignores imports "~locales/th", which may be it',
+    ],
+  ])(
+    "keeps a file only an ignored file imports, by %s",
+    async (_name, specifier, finding) => {
+      const root = await copyFixture("convert-alias-cleanup");
+      const generated = `import * as th from "${specifier}";\nexport const routes = [th];\n`;
+      await mkdir(path.join(root, "src/generated"));
+      await writeFile(path.join(root, "src/generated/routes.ts"), generated);
+      await writeFile(path.join(root, ".gitignore"), "src/generated/\n");
+      execFileSync("git", ["init", "--quiet"], { cwd: root });
+      const first = await migrate(root);
+      expect(await exists(root, "src/locales/th/index.ts")).toBe(true);
+      expect(await read(root, "src/generated/routes.ts")).toBe(generated);
+      expect(findingLines(first)).toEqual(finding === undefined ? [] : [finding]);
+      await expectSettled(root, findingLines(first));
+    },
+    120_000,
+  );
 
   it("keeps a whole catalog whose code only mentions the split loader", async () => {
     const root = await copyFixture("convert-alias-cleanup");

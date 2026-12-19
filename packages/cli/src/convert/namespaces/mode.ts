@@ -81,6 +81,13 @@ const NOT_SOURCES = [
   "**/*.d.ts",
 ];
 
+/** The files a project's `include` lists (absolute). */
+export async function includedFiles(project: Project): Promise<string[]> {
+  const { include, exclude } = project.config;
+  const files = await createDiskSourceProvider(project.root).listFiles(include, exclude);
+  return files.map((file) => path.join(project.root, file));
+}
+
 /**
  * A project's source files: its `include`, and the script files below its root its config leaves
  * out (tests the check skips still name namespaces), without the files in `skip` (catalogs), those
@@ -97,11 +104,11 @@ export async function sourcesOf(
   nested: readonly string[] = [],
 ): Promise<string[]> {
   const sources = createDiskSourceProvider(project.root);
-  const included = await sources.listFiles(project.config.include, project.config.exclude);
+  const included = await includedFiles(project);
   const others = await sources.listFiles([SCRIPT_GLOB], NOT_SOURCES);
   const inNested = (file: string): boolean =>
     nested.some((dir) => file.startsWith(`${dir}${path.sep}`));
-  const files = new Set(included.map((file) => path.join(project.root, file)));
+  const files = new Set(included);
   for (const file of others) {
     const absolute = path.join(project.root, file);
     if (!inNested(absolute) && path.basename(file) !== "typedintl.config.ts") files.add(absolute);

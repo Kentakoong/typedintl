@@ -144,7 +144,7 @@ export class SpecifierResolver {
    * @param packages - Workspace package directories.
    */
   constructor(
-    private readonly root: string,
+    readonly root: string,
     packages: readonly string[],
   ) {
     for (const dir of packages) {

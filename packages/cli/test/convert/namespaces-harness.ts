@@ -1,5 +1,15 @@
 import { execFile } from "node:child_process";
-import { cp, mkdir, mkdtemp, readFile, rm, stat, symlink } from "node:fs/promises";
+import {
+  cp,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  rm,
+  stat,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import path from "node:path";
 import { runCli } from "../../src/cli.js";
 
@@ -32,6 +42,14 @@ export async function copyFixture(
   const root = await mkdtemp(path.join(scratch, `${name}-`));
   dirs.push(root);
   await cp(path.join(fixtures, name), root, { recursive: true });
+  // Its own workspace: the repository around the copies is not one of the fixture's packages.
+  const names = await readdir(root);
+  const manifest = names.includes("package.json")
+    ? await readFile(path.join(root, "package.json"), "utf8")
+    : "";
+  if (!names.includes("pnpm-workspace.yaml") && !manifest.includes('"workspaces"')) {
+    await writeFile(path.join(root, "pnpm-workspace.yaml"), "packages: []\n");
+  }
   for (const [from, packageName, to] of links) {
     const link = path.join(root, from, "node_modules", packageName);
     // oxlint-disable-next-line no-await-in-loop -- a few links, in order

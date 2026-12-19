@@ -5,7 +5,7 @@ const MAX_LIST_BYTES = 256 * 1024 * 1024;
 
 /**
  * Whether git ignores a file below `root`: build output and generated files an app keeps out of its
- * repository (`.tanstack/`, `*.gen.ts`), which a codemod neither edits nor reads. A file git tracks
+ * repository (`.tanstack/`, `*.gen.ts`), which a codemod neither edits nor reports. A file git tracks
  * is not ignored, whatever a pattern says. Nothing is ignored where git cannot tell: outside a
  * repository, without git, or when the repository ignores `root` itself.
  *

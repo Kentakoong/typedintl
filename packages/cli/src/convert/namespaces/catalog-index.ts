@@ -3,6 +3,7 @@ import type { Node } from "oxc-parser";
 import { importedAs } from "../../catalog/namespace-module.js";
 import { lineOf, parse, walk } from "./ast.js";
 import { importedSpecifiers, importsOf } from "./imports.js";
+import { mayName } from "./outside.js";
 import type { RunState } from "./plan.js";
 import type { SpecifierResolver } from "./resolve.js";
 
@@ -125,7 +126,35 @@ export function importedFiles(
       }
     }
   }
+  // What a file the run does not rewrite imports stays: a script, a service, a generated file.
+  for (const { target, file, line, ignored } of state.outside) {
+    if (target === undefined) continue;
+    imported.add(target);
+    if (!ignored) importers.set(target, [...(importers.get(target) ?? []), { file, line }]);
+  }
   return { imported, unresolved, importers };
+}
+
+/**
+ * Whether a file of its package the run does not rewrite may import `file`, by an alias that cannot
+ * be followed: it stays, and the import is reported.
+ */
+export function mayBeImported(file: string, root: string, state: RunState): boolean {
+  const { resolver, outside, findings } = state;
+  const home = resolver.packageDirOf(path.dirname(file));
+  const maybe = outside.find(
+    (entry) =>
+      entry.target === undefined &&
+      mayName(entry.specifier, file) &&
+      resolver.packageDirOf(path.dirname(entry.file)) === home,
+  );
+  if (maybe === undefined) return false;
+  const importer = maybe.ignored ? "a file git ignores" : shownList(root, [maybe.file]);
+  findings.push({
+    file,
+    message: `left in place: ${importer} imports "${maybe.specifier}", which may be it`,
+  });
+  return true;
 }
 
 export const shownList = (root: string, files: readonly string[]): string =>
