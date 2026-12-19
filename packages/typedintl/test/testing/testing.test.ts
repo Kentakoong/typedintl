@@ -290,25 +290,33 @@ describe("mocks over namespaces (imports of catalog modules)", () => {
     payment: { card: { label: "Card number", expired: "Expired {days} days ago" } },
   });
 
-  it("createUseTranslationsMock echoes keys relative to a namespace, or below its subtree", () => {
+  it("createUseTranslationsMock echoes keys relative to what the call names: a namespace, or its subtree", () => {
     const useTranslations = createUseTranslationsMock({ values: "echo" });
     const t = useTranslations(checkout);
     expect(t("title")).toBe("title");
     expect(useTranslations(checkout)).toBe(t);
     const card = useTranslations(checkout, "payment.card");
-    expect(card("expired", { days: 2 })).toBe("payment.card.expired(days=2)");
+    expect(card("expired", { days: 2 })).toBe("expired(days=2)");
     expect(useTranslations(checkout, "payment.card")).toBe(card);
-    expect(t.scope(checkout, "payment")("card.label")).toBe("payment.card.label");
+    expect(useTranslations(checkout, "payment")).not.toBe(card);
+    expect(t.scope(checkout, "payment")("card.label")).toBe("card.label");
     expect(t.scope(checkout)("title")).toBe("title");
+    expect(createTranslationMock().scope(checkout, "payment.card")("label")).toBe("label");
+    // A string scope of a translator still reads from that translator's root.
+    expect(t.scope("payment")("card.label")).toBe("payment.card.label");
+    expect(useTranslations(checkout, "payment").scope("card")("label")).toBe("card.label");
   });
 
-  it("fixture messages are keyed by path in the namespace", () => {
+  it("fixture messages are keyed by path relative to what the call names, in that form alone", () => {
     const useTranslations = createUseTranslationsMock({
-      messages: { "payment.card.expired": "Expired {days} days ago" },
+      messages: { expired: "Expired {days} days ago", "payment.card.label": "Card number" },
     });
-    expect(useTranslations(checkout, "payment.card")("expired", { days: 3 })).toBe(
-      "Expired 3 days ago",
-    );
+    const card = useTranslations(checkout, "payment.card");
+    expect(card("expired", { days: 3 })).toBe("Expired 3 days ago");
+    expect(card.has("expired")).toBe(true);
+    expect(card("label")).toBe("label");
+    expect(card.has("label")).toBe(false);
+    expect(useTranslations(checkout)("payment.card.label")).toBe("Card number");
     expect(createTranslationMock({ namespace: checkout })("title")).toBe("title");
   });
 
@@ -324,7 +332,7 @@ describe("mocks over namespaces (imports of catalog modules)", () => {
   it("createTypedTranslationMock is typed by a namespace", () => {
     const t = createTypedTranslationMock<typeof checkout>({ values: "echo" });
     expect(t("payment.card.label")).toBe("payment.card.label");
-    expect(t.scope(checkout, "payment.card")("label")).toBe("payment.card.label");
+    expect(t.scope(checkout, "payment.card")("label")).toBe("label");
   });
 });
 

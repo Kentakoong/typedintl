@@ -74,9 +74,10 @@ export interface TranslationMock {
   (key: string, values?: TranslationMockPlainValues): string;
   (input: unknown, values?: TranslationMockValues): string | readonly unknown[];
   /**
-   * A mock for `t.scope(namespace)`: its keys are prefixed with `namespace`; one per namespace. A
-   * namespace import scopes to that namespace's root (keys are relative to it), or with `subtree`
-   * below it (keys are prefixed with `subtree`), as `t.scope(namespace, subtree)` reads them.
+   * A mock for `t.scope(namespace)`, one per namespace. Under a string its keys are prefixed with
+   * that string. Under a namespace import they are relative to what the call names: the namespace,
+   * or its `subtree` (`t.scope(checkout, "payment")("card")` echoes `card`). Fixture `messages` are
+   * looked up by the same path.
    */
   scope(namespace: string | Namespace, subtree?: string): TranslationMock;
   /** A mock for `t.list(key)`: the key's one message, as a list of one. */
@@ -140,7 +141,10 @@ interface MockSetup {
   readonly handles: HandleScopes;
 }
 
-/** Mocks of namespace imports, by namespace and subtree (`""` for none): one each, as `t.scope`. */
+/**
+ * Mocks of namespace imports, by namespace and subtree (`""` for none): one each, as `t.scope`. The
+ * keys of each are relative to what the call names, so none has a prefix.
+ */
 type HandleScopes = WeakMap<object, Map<string, TranslationMock>>;
 
 /** The mock of a namespace import (`handle`) below `subtree`, made once per setup. */
@@ -156,7 +160,7 @@ function mockOfHandle(
   }
   const key = subtree ?? "";
   let mock = bySubtree.get(key);
-  if (mock === undefined) bySubtree.set(key, (mock = mockAt(setup, key ? `${key}.` : "")));
+  if (mock === undefined) bySubtree.set(key, (mock = mockAt(setup, "")));
   return mock;
 }
 
@@ -395,7 +399,8 @@ function scoped(t: ScopedTranslator, namespace: unknown, subtree: string | undef
  * A stand-in for an app's bound `useTranslations` hook, typed by its catalog: a
  * `vi.mock(import("./i18n"), …)` factory that returns it is checked against the real hook, and so
  * is every call a test makes. A call echoes keys relative to the hook's namespace, as
- * {@link createTranslationMock} with that `namespace` does. Each namespace gets one mock for the
+ * {@link createTranslationMock} with that `namespace` does, or to its subtree when the hook names
+ * one: `useTranslations(checkout, "payment")("card")` echoes `card`. Each namespace gets one mock for the
  * life of the hook, so `t` keeps its identity between renders as the real hook's does.
  *
  * Where the place it goes names the hook (a `vi.mock` factory's `useTranslations`, an annotated
@@ -403,7 +408,7 @@ function scoped(t: ScopedTranslator, namespace: unknown, subtree: string | undef
  * overloads nor compares two hook types, which costs thousands of instantiations a factory. A hook
  * that is not a translations hook still fails, at the constraint.
  *
- * @param options - Fixture `messages` (keyed by path relative to each call's namespace) and how
+ * @param options - Fixture `messages` (keyed by path relative to each call's namespace, or its subtree) and how
  *   values are written; a `namespace` here is ignored, since each call names its own. A real
  *   `intl` instance takes the form below, typed by its catalog.
  * @returns The mocked hook.
