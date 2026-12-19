@@ -1,5 +1,36 @@
 # @typedintl/cli
 
+## 0.4.1
+
+### Patch Changes
+
+- d10b322: `bundledWords(ns)` from `@typedintl/core/namespace` reads a namespace's words in every language, synchronously and with no i18n instance: for an error page outside the provider, a chunk that failed to load, or a `missing` callback. The namespace's main-language file opts in with `defineMessages({ ... }, { bundled: true })`; the Vite plugin, `withTypedintl` and the Node register hook then build every language's words into the code that imports it, in one copy, with no words chunk, preload or payload of its own, and it counts as loaded in every locale. Every importer ships every language, so keep such namespaces small. The words are frozen, and a language file with no words in its default export throws, naming the namespace and the language, rather than show the main language. In an import cycle (a language file that imports a module that reads the namespace) the error says so.
+
+  `typedintl check` counts `bundledWords(ns)` as a use of the whole namespace, and reports `defineMessages` options that are not a literal `{ bundled: true }`. `typedintl migrate --to namespaces` turns a record of language files imported by path (`{ en, th }`) into it, without the type written on the record, and lists a file that reads them another way, left as it was.
+
+- d10b322: `typedintl check` resolves `#locales/…` in a file of another workspace project (pulled in by `include: ["../../packages/ui/src/**"]`) through that file's nearest `package.json`. It reported such an import as `indirect-namespace`, or took the app's own namespace of the same name for it.
+- d10b322: `typedintl check --workspace` passes or fails by the findings it reports. It exited 1 with "0 error(s)" when a package's only error was a shared key that another package uses: the finding was dropped from the report, and the package still counted as failed. `passed` and the counts, for the workspace and for each entry of `packages`, now come from the merged findings, with each package's own `failOnWarnings`. Each finding counts once, for the package whose file it is in, so the packages' counts add up to the total.
+
+  When several packages report one finding of a shared file, the severity of the package that owns the file now wins, whether it is the higher or the lower one. In 0.4.0 every package's own severity counted, so an app with the rule at `error` failed the run on a file whose own package has it at `warning`; set the rule where the file is to decide for everyone. When the owning package does not report the finding (it has no typedintl config, or has the rule off), the strictest package that does decides: the highest severity, then `failOnWarnings`. The order of the packages never changes the result.
+
+- d10b322: The Vite plugin and `withTypedintl` build a main-language file that reads another module's value inside `defineMessages()` (`defineMessages({ title: BRAND })`, with `{ bundled: true }` or without). With ICU messages precompiled, the module they emitted had a syntax error and the build failed. On Turbopack such a file, and a module matched by `exclude`, now import the ICU parser by a path Turbopack resolves.
+- d10b322: `typedintl migrate --to namespaces` skips the files git ignores (build output such as `.tanstack/`, generated code): it no longer edits them, reports them or lets them decide how the app moves. It still reads what they import, as it does in every other file of the workspace, and keeps a barrel, an index or a JSON catalog one of them imports. A language file the config lists is converted even when git ignores it. `check` and `extract` never walk `.tanstack`, `.nitro`, `.vinxi` and `.wrangler` folders, as they skip `.next` and `.output`.
+- d10b322: `typedintl migrate --to namespaces` lists what reads a main-language file as plain words (`expect(words()).toEqual(en)`, `en.title`, through a barrel, `typeof en`), by file and line. The file's default export is a namespace after the run, so such code stopped having the words with no error. Each barrel line that re-exports such a file is listed as well, in every form (`export … from`, `export * as`, an import exported by name or as the default). It looks in every script of the workspace, in packages with no typedintl config too (a service, a Node script), which it never edits, and keeps the files they import. `require("…")` counts as an import.
+
+  A JSON catalog that stays next to the `.ts` file with its words, because something still imports it, is listed with what imports it, on every run until it is gone.
+
+- d10b322: `typedintl migrate --to namespaces` replaces 0.3's check (`as const satisfies LocaleShape<typeof en>`) wherever a language file writes it on its words: on a `const` the file exports, as that `const`'s type or in a statement of its own, inside `defineMessages()`, under another name of `LocaleShape` or through `import * as`, and next to a `satisfies TranslationOf<…>` an earlier run wrote. The `en` import only the old check read goes with it. A check of a part of the words (`LocaleShape<typeof en>["cart"]`) is listed by file and line, as any other use of `LocaleShape` left in a language file is.
+- d10b322: `typedintl migrate --to namespaces` keeps open every path into a package it gives a `"./locales/*"` export. A package with no `exports` got a closed map, so `import "@acme/ui/src/string/parse.ts"` in a Node script failed with `ERR_PACKAGE_PATH_NOT_EXPORTED`; it now has `"./*"` as well, and its `types` in `"."`. In a package with `exports`, the new entry hid language files an existing pattern opened (`@acme/ui/locales/checkout/en`); they keep their own entries, and no entry it had goes. What the package closes with `null` (`"./locales/secret": null`, `"./locales/secret/*": null`) stays closed and is listed; a package that imports such a namespace keeps a relative path.
+- d10b322: `typedintl migrate --to namespaces` reads what a file imports from its parsed code. A `from "x"` in a comment or a string no longer counts as an import, which kept unused barrels, reported aliases nothing imports, or moved an app that only mentions the split loader.
+- d10b322: `typedintl migrate --to namespaces` lists every `preload(locale)` call that names no namespaces under "left to review": it loaded the whole locale before, and loads nothing under `load: namespaces()`.
+- d10b322: `next dev` shows new words when a module that a language file imports changes (a product name, a shared label). The namespace kept the words it had loaded until a language file itself was edited or the server started again.
+- d10b322: `vite build --watch` rebuilds a namespace as the other kind when `{ bundled: true }` is written or removed, and when a language file is removed (which failed the build). A language file written back on its own starts no rebuild: the next edit of a watched file picks it up. On Vite 6 and 7 a rebuild also computes again what each `import()` preloads.
+- Updated dependencies [d10b322]
+- Updated dependencies [d10b322]
+- Updated dependencies [d10b322]
+- Updated dependencies [d10b322]
+  - @typedintl/core@0.4.1
+
 ## 0.4.0
 
 ### Minor Changes
