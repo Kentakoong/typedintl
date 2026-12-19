@@ -432,8 +432,8 @@
       "dir": "apps/a",
       "configFile": "apps/a/typedintl.config.json",
       "passed": false,
-      "errors": 16,
-      "warnings": 12,
+      "errors": 14,
+      "warnings": 1,
       "infos": 0,
       "stats": {
         "filesScanned": 80,
@@ -450,8 +450,8 @@
       "dir": "apps/b",
       "configFile": "apps/b/typedintl.config.json",
       "passed": false,
-      "errors": 9,
-      "warnings": 14,
+      "errors": 2,
+      "warnings": 1,
       "infos": 0,
       "stats": {
         "filesScanned": 10,
@@ -468,8 +468,8 @@
       "dir": "apps/c",
       "configFile": "apps/c/typedintl.config.json",
       "passed": false,
-      "errors": 12,
-      "warnings": 2,
+      "errors": 8,
+      "warnings": 1,
       "infos": 0,
       "stats": {
         "filesScanned": 70,
@@ -486,7 +486,7 @@
       "configFile": "packages/i18n/typedintl.config.json",
       "passed": false,
       "errors": 7,
-      "warnings": 66,
+      "warnings": 11,
       "infos": 0,
       "stats": {
         "filesScanned": 0,

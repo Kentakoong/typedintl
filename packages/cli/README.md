@@ -70,8 +70,8 @@ typedintl contract diff base/errors.registry.json errors.registry.json --require
 `typedintl check --workspace` reads the packages from `pnpm-workspace.yaml` (or the root `package.json` `workspaces`) and checks each package that has a typedintl config, using that package's own config. The result is the same as running `typedintl check --cwd <package>` in every package, combined into one report:
 
 - file paths are relative to the workspace root, so `github` and `sarif` annotations land on the right files;
-- `--format json` adds a `packages` list with each package's counts;
-- the run fails when any package fails, or when a package matches no source files (unless `--allow-empty`);
+- `--format json` adds a `packages` list with each package's counts, which add up to the total: a finding counts once, for the package whose file it is in, at that package's severity (for the first package that reports it, when that one has the rule off);
+- the run fails when a finding in the report is an error, or a warning of a package with `failOnWarnings`, or when a package matches no source files (unless `--allow-empty`);
 - flags such as `--fail-on-warnings` and `--default-locale` apply to every package; `--config` is refused;
 - the workspace root is not a package: a config there is not checked by `--workspace` (run `typedintl check` at the root for it);
 - a package nested in another (`apps/web/admin` in `apps/web`) is checked only on its own, and a namespace several packages import (from a shared `packages/i18n`) has its findings reported once, its keys reported unused only when no package that imports it uses them, and its module reported as `unused-namespace` only when no package imports it.
