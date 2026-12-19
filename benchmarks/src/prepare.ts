@@ -31,6 +31,9 @@ import {
   type CatalogSet,
   catalogFile,
   GEN,
+  namespaceFile,
+  SCENARIO_NAMESPACE,
+  scaleNamespaceOf,
   type ParaglideTarget,
   paraglideDir,
   ROOT,
@@ -142,6 +145,39 @@ export function typedintlPrecompiledModule(catalog: unknown): string {
   const literal = withPayload(packCompiled(entries.map((e) => e.template)).source);
   const refs = withPayload(packCompiled(entries).source);
   return gzipSync(refs).length < gzipSync(literal).length ? refs : literal;
+}
+
+// --- typedintl namespace modules ----------------------------------------------------------------
+
+/**
+ * A namespace's modules as a namespace app writes them: the default locale's default-exports
+ * `defineMessages({ ... })`, every other locale's a plain object.
+ */
+function writeNamespaceModules(set: CatalogSet, namespace: string, words: Record<Locale, Catalog>) {
+  for (const locale of LOCALES) {
+    writeFile(
+      namespaceFile(set, namespace, locale),
+      locale === "en"
+        ? `import { defineMessages } from "@typedintl/core";\nexport default defineMessages(${JSON.stringify(words[locale], null, 1)});\n`
+        : moduleOf(words[locale]),
+    );
+  }
+}
+
+function writeNamespaceCatalogs(set: CatalogSet, sources: Sources): void {
+  if (set === "min" || set === "scenario") {
+    writeNamespaceModules(set, SCENARIO_NAMESPACE, sources.icu);
+    return;
+  }
+  const split: Record<string, Record<Locale, Catalog>> = {};
+  for (const locale of LOCALES) {
+    for (const [key, value] of Object.entries(sources.icu[locale])) {
+      const [namespace, item] = scaleNamespaceOf(key);
+      ((split[namespace] ??= { en: {}, de: {} })[locale] as Catalog)[item] = value;
+    }
+  }
+  for (const [namespace, words] of Object.entries(split))
+    writeNamespaceModules(set, namespace, words);
 }
 
 // --- per-library writers ------------------------------------------------------------------------
@@ -281,6 +317,7 @@ export async function prepareCatalogs(): Promise<void> {
   ];
   for (const [set, sources] of sets) {
     writePlainCatalogs(set, sources);
+    writeNamespaceCatalogs(set, sources);
     writeFormatjsAst(set, sources);
     writeLingui(set, sources);
     await writeParaglide(set, sources, "node");

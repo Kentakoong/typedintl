@@ -3,9 +3,12 @@ import { join } from "node:path";
 import { replaceBlock, syncReadmes } from "../../scripts/readme-blocks.ts";
 import { ADAPTERS } from "./adapters/index.ts";
 import { writeCharts } from "./charts.ts";
+import type { FirstLoadResults } from "./firstload.ts";
+import type { HydrationResults } from "./hydration.ts";
 import { ROOT } from "./paths.ts";
 import { SCENARIO_LABELS, SCENARIOS, type ScenarioId } from "./scenarios.ts";
 import { TYPED_LABELS, TYPED_NOTES, UNTYPED_NOTES } from "./typecheck.ts";
+import type { TypecostResults } from "./typecost.ts";
 
 interface Cell {
   status: string;
@@ -39,6 +42,9 @@ export interface Results {
   sizes: Record<string, { runtime: Size; full: Size }>;
   memory: Record<string, { afterLoad: number; afterFormat: number }>;
   typecheck: Record<string, { keys10: number; keys2000: number; delta: number }>;
+  typecost?: TypecostResults | undefined;
+  firstload?: FirstLoadResults | undefined;
+  hydration?: HydrationResults | undefined;
 }
 
 const SHORT: Record<ScenarioId, string> = {
@@ -231,6 +237,86 @@ function typecheckTable(r: Results): string[] {
   ];
 }
 
+const int = (n: number): string => Math.round(n).toLocaleString("en-US");
+const seconds = (msValue: number): string => `${(msValue / 1000).toFixed(2)} s`;
+
+const FORM_LABELS: Record<keyof TypecostResults["cells"], string> = {
+  namespaces: "namespace modules (`defineMessages` + `TranslationOf`)",
+  catalog: 'one typed catalog (`as const` + `LocaleShape`, `t.scope("ns")`)',
+};
+
+function typecostTable(r: Results): string[] {
+  const c = r.typecost;
+  if (c === undefined) return [];
+  const { shape } = c;
+  const rows: string[] = [];
+  for (const version of ["7", "5.9"] as const) {
+    const base = c.cells.catalog[version];
+    for (const form of ["namespaces", "catalog"] as const) {
+      const cell = c.cells[form][version];
+      if (cell === undefined) continue;
+      const change = base === undefined ? 0 : (cell.checkMs / base.checkMs - 1) * 100;
+      const vs =
+        base === undefined || form === "catalog"
+          ? "—"
+          : `${change >= 0 ? "+" : ""}${change.toFixed(0)}%`;
+      rows.push(
+        `| ${FORM_LABELS[form]} | ${version} | ${seconds(cell.checkMs)} | ${seconds(cell.totalMs)} | ${(cell.memoryKiB / 1024).toFixed(0)} MiB | ${int(cell.instantiations)} | ${vs} |`,
+      );
+    }
+  }
+  return [
+    "### Type cost of namespaced catalogs (`tsc --noEmit`; lower is better)",
+    "",
+    `${int(shape.namespaces)} namespaces × ${int(shape.keys)} keys × ${shape.locales} locales (${int(shape.files)} files), the same words in both forms, three typed calls per namespace. Median of 3 runs; check time, total time and memory are \`--extendedDiagnostics\` figures. The last column compares check time with the catalog form on the same TypeScript.`,
+    "",
+    "| Form | TypeScript | check | total | memory | instantiations | check vs catalog |",
+    "| --- | --- | ---: | ---: | ---: | ---: | ---: |",
+    ...rows,
+    "",
+  ];
+}
+
+function firstLoadTable(r: Results): string[] {
+  const f = r.firstload;
+  if (f === undefined) return [];
+  return [
+    "### App bundle and first load (Vite 8; lower is better)",
+    "",
+    `A production client build, with the \`typedintl()\` plugin, of an app of ${f.app.namespaces} namespaces in ${f.app.locales} locales and ${f.app.routes} lazy routes; its entry uses two namespaces. Root files are the files a first load needs before anything runs (the entry and its static imports). gzip at zlib's default level.`,
+    "",
+    "| Root entry (min) | Root entry (gzip) | Root files | JS files in the build |",
+    "| ---: | ---: | ---: | ---: |",
+    `| ${int(f.entry.minified)} B | ${int(f.entry.gzip)} B | ${f.rootFiles} | ${f.chunks} |`,
+    "",
+  ];
+}
+
+function hydrationTable(r: Results): string[] {
+  const h = r.hydration;
+  if (h === undefined) return [];
+  const entries = Object.entries(h).sort(([a], [b]) => Number(a) - Number(b));
+  const first = entries[0];
+  const last = entries.at(-1);
+  const growth =
+    first !== undefined && last !== undefined && first !== last
+      ? ` ${int(Number(last[0]))} against ${int(Number(first[0]))} namespaces: ${(last[1].best / first[1].best).toFixed(1)}× the time for ${(Number(last[0]) / Number(first[0])).toFixed(0)}× the namespaces.`
+      : "";
+  return [
+    "### Namespace hydration (lower is better)",
+    "",
+    `\`hydrateNamespaces(i18n, { en: ids })\` with every namespace module already in memory: the runtime's own cost of loading that many namespaces. Fastest and median of 5 fresh processes.${growth}`,
+    "",
+    "| Namespaces | fastest | median | per namespace |",
+    "| ---: | ---: | ---: | ---: |",
+    ...entries.map(
+      ([count, cell]) =>
+        `| ${int(Number(count))} | ${cell.best.toFixed(1)} ms | ${cell.median.toFixed(1)} ms | ${((cell.best / Number(count)) * 1000).toFixed(1)} µs |`,
+    ),
+    "",
+  ];
+}
+
 function metaBlock(r: Results): string[] {
   const m = r.meta;
   const versions = Object.entries(m.versions)
@@ -253,6 +339,9 @@ export function renderResults(r: Results, charts: readonly string[] = []): strin
     ...sizeTable(r),
     ...memoryTable(r),
     ...typecheckTable(r),
+    ...typecostTable(r),
+    ...firstLoadTable(r),
+    ...hydrationTable(r),
   ].join("\n");
 }
 
@@ -265,6 +354,7 @@ function renderComparison(r: Results): string {
     "| --- | ---: | ---: | ---: | ---: |",
   ];
   for (const id of [
+    "typedintl-namespaces",
     "typedintl-simple",
     "typedintl-icu",
     "typedintl-icu-precompiled",

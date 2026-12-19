@@ -250,6 +250,9 @@ importers:
       '@lingui/core':
         specifier: 6.12.0
         version: 6.12.0(@babel/core@7.29.17(supports-color@7.2.0))
+      '@typedintl/cli':
+        specifier: workspace:*
+        version: link:../packages/cli
       '@typedintl/core':
         specifier: workspace:*
         version: link:../packages/typedintl
@@ -286,9 +289,15 @@ importers:
       typescript:
         specifier: 7.0.2
         version: 7.0.2
+      typescript-5.9:
+        specifier: npm:typescript@5.9.3
+        version: typescript@5.9.3
       use-intl:
         specifier: 4.15.2
         version: 4.15.2(@types/react@19.3.3)(react@19.3.1)
+      vite:
+        specifier: 8.4.1
+        version: 8.4.1(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1)
 
   examples/api-contract:
     dependencies:
@@ -3886,6 +3895,11 @@ packages:
     peerDependencies:
       typescript: '>=3.5.1'
 
+  typescript@5.9.3:
+    resolution: {integrity: sha512-jl1vZzPDinLr9eUt3J/t7V6FgNEw9QjvBPdysz9KfQDD41fQrC2Y4vKQdiaUpFT4bXlb1RHhLpp8wtm6M5TgSw==}
+    engines: {node: '>=14.17'}
+    hasBin: true
+
   typescript@7.0.2:
     resolution: {integrity: sha512-8FYau96o3NKOhbjKi/qNvG/W5jhzxkbdm5sj9AbZ/5T5sWqn3hJgLfGx27sRKZWTvyzCP8dLRBTf5tBTSRVUNA==}
     engines: {node: '>=16.20.0'}
@@ -6925,6 +6939,8 @@ snapshots:
   typesafe-i18n@5.27.1(typescript@7.0.2):
     dependencies:
       typescript: 7.0.2
+
+  typescript@5.9.3: {}
 
   typescript@7.0.2:
     optionalDependencies:

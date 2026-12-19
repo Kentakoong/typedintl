@@ -1,5 +1,6 @@
 /** Every library row, in report order. Each one is bundled into its own worker process. */
 export const ADAPTERS = [
+  "typedintl-namespaces",
   "typedintl-simple",
   "typedintl-icu",
   "typedintl-icu-precompiled",

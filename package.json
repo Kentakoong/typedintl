@@ -14,7 +14,7 @@
     "test:scale": "vitest run --config vitest.scale.config.ts",
     "test:types": "vitest run --typecheck.only",
     "bench": "vitest bench --run --dir packages",
-    "bench:compare": "pnpm --filter \"@typedintl/core...\" build && pnpm --filter @typedintl/benchmarks compare",
+    "bench:compare": "pnpm --filter \"@typedintl/cli...\" build && pnpm --filter @typedintl/benchmarks compare",
     "check:benchmarks": "pnpm --filter @typedintl/benchmarks report --check",
     "check:docs": "tsx scripts/check-docs.ts",
     "check:sizes": "tsx scripts/check-sizes.ts",

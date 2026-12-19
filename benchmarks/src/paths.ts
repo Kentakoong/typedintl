@@ -37,6 +37,23 @@ export function catalogFile(lib: string, set: CatalogSet, locale: string): strin
   return join(GEN, "catalogs", lib, `${set}.${locale}.mjs`);
 }
 
+/** The namespace the scenario and size catalogs are, and the scale catalogs' namespaces. */
+export const SCENARIO_NAMESPACE = "main";
+
+/** `s3_k7` is key `k7` of namespace `s3`: the scale catalogs split by section. */
+export function scaleNamespaceOf(key: string): [namespace: string, item: string] {
+  const [namespace = "", item = ""] = key.split("_");
+  return [namespace, item];
+}
+
+/**
+ * Path of a generated namespace module (`typedintl-namespaces`): one namespace per file and locale,
+ * the default locale's exporting `defineMessages(...)`, as a namespace app writes them.
+ */
+export function namespaceFile(set: CatalogSet, namespace: string, locale: string): string {
+  return join(GEN, "catalogs", "typedintl-namespaces", set, `${namespace}.${locale}.mjs`);
+}
+
 /** Dynamically import a generated module (kept out of the worker bundles on purpose). */
 export async function importGenerated<T>(file: string): Promise<T> {
   return (await import(pathToFileURL(file).href)) as T;

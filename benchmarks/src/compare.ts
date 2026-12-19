@@ -4,7 +4,9 @@
  * type-checking cost. Writes `results/latest.json` and the tables in `README.md`.
  *
  * Environment: BENCH_ROUNDS (default 5), BENCH_MIN_CPU_MS (default 300 per sample run),
- * BENCH_ONLY (comma-separated library ids), BENCH_SKIP (any of runtime,size,memory,typecheck).
+ * BENCH_ONLY (comma-separated library ids and/or stage names: only those run),
+ * BENCH_SKIP (comma-separated stage names). Stages: runtime, size, memory, typecheck (the library
+ * comparison), typecost, firstload, hydration (typedintl's namespace benches).
  */
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, realpathSync } from "node:fs";
@@ -35,10 +37,36 @@ const env = (name: string, fallback: number): number => {
 const ROUNDS = env("BENCH_ROUNDS", 5);
 const MEMORY_RUNS = 3;
 const TSC_RUNS = 3;
-const skip = new Set((process.env["BENCH_SKIP"] ?? "").split(",").filter(Boolean));
-const only = (process.env["BENCH_ONLY"] ?? "").split(",").filter(Boolean);
+export const STAGES = [
+  "runtime",
+  "size",
+  "memory",
+  "typecheck",
+  "typecost",
+  "firstload",
+  "hydration",
+] as const;
+type Stage = (typeof STAGES)[number];
+const list = (name: string): string[] =>
+  (process.env[name] ?? "")
+    .split(",")
+    .map((item) => item.trim())
+    .filter(Boolean);
+const skip = new Set(list("BENCH_SKIP"));
+const only = list("BENCH_ONLY");
+for (const item of [...skip, ...only]) {
+  if (!STAGES.includes(item as Stage) && !ADAPTERS.includes(item as AdapterId)) {
+    throw new Error(`unknown stage or library "${item}" (stages: ${STAGES.join(", ")})`);
+  }
+}
+const onlyStages = only.filter((item) => STAGES.includes(item as Stage));
+const onlyLibs = only.filter((item) => ADAPTERS.includes(item as AdapterId));
+const runs = (stage: Stage): boolean =>
+  !skip.has(stage) && (onlyStages.length === 0 || onlyStages.includes(stage));
 const LIBS: readonly AdapterId[] =
-  only.length > 0 ? ADAPTERS.filter((id) => only.includes(id)) : ADAPTERS;
+  onlyLibs.length > 0 ? ADAPTERS.filter((id) => onlyLibs.includes(id)) : ADAPTERS;
+/** Stages that need every library's catalogs, workers and output check. */
+const LIBRARY_STAGES: readonly Stage[] = ["runtime", "size", "memory", "typecheck"];
 
 const log = (line: string): void => {
   process.stderr.write(`[bench] ${line}\n`);
@@ -71,6 +99,7 @@ const rotate = <T>(list: readonly T[], by: number): T[] =>
 /** Every package whose version is recorded (libraries, then the measuring tools). */
 const PACKAGES = [
   "@typedintl/core",
+  "@typedintl/cli",
   "i18next",
   "i18next-icu",
   "intl-messageformat",
@@ -86,6 +115,8 @@ const PACKAGES = [
   "esbuild",
   "mitata",
   "typescript",
+  "typescript-5.9",
+  "vite",
 ];
 
 function packageVersion(name: string): string {
@@ -269,24 +300,34 @@ async function main(): Promise<void> {
     ? JSON.parse(readFileSync(latest, "utf8"))
     : undefined;
 
-  log("preparing catalogs (Lingui, Paraglide, formatjs, typedintl compilers)");
-  await prepareCatalogs();
-  await bundleWorkers();
+  const libraries = LIBRARY_STAGES.some(runs);
+  if (libraries) {
+    log("preparing catalogs (Lingui, Paraglide, formatjs, typedintl compilers)");
+    await prepareCatalogs();
+    await bundleWorkers();
+  }
   const meta = machine();
   const versions = Object.fromEntries(PACKAGES.map((name) => [name, packageVersion(name)]));
 
-  log("correctness check");
-  const checks = correctness();
+  if (libraries) log("correctness check");
+  const checks = libraries ? correctness() : {};
   const results = {
     meta: { ...meta, versions },
     adapters: await adapterMeta(),
     correctness: checks,
-    runtime: skip.has("runtime") ? {} : runtime(checks),
-    sizes: skip.has("size") ? {} : await measureSizes(),
-    memory: skip.has("memory") ? {} : memory(),
-    typecheck: skip.has("typecheck") ? {} : await typecheck(),
+    runtime: runs("runtime") ? runtime(checks) : {},
+    sizes: runs("size") ? await measureSizes() : {},
+    memory: runs("memory") ? memory() : {},
+    typecheck: runs("typecheck") ? await typecheck() : {},
+    typecost: runs("typecost") ? (await import("./typecost.ts")).measureTypecost(log) : undefined,
+    firstload: runs("firstload")
+      ? await (await import("./firstload.ts")).measureFirstLoad()
+      : undefined,
+    hydration: runs("hydration")
+      ? await (await import("./hydration.ts")).measureHydration(log)
+      : undefined,
   };
-  log("sizes, memory and typecheck done");
+  log("stages done");
   const finished = {
     ...results,
     meta: {

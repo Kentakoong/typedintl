@@ -11,6 +11,7 @@ import { type ScaleMessage, scaleMessages } from "./messages.ts";
 import { GEN, ROOT, writeFile } from "./paths.ts";
 
 export const TYPED_LIBS = [
+  "typedintl-namespaces",
   "typedintl-simple",
   "typedintl-messages",
   "typedintl-icu",
@@ -23,6 +24,8 @@ export const TYPED_LIBS = [
 export type TypedLib = (typeof TYPED_LIBS)[number];
 
 export const TYPED_NOTES: Record<TypedLib, string> = {
+  "typedintl-namespaces":
+    "one namespace module per 50 keys (`defineMessages` + `#locales/*` imports); `t` from `loadNamespace(namespace)`, ICU params and types inferred",
   "typedintl-simple": "`as const` catalog; keys and `{param}` names inferred",
   "typedintl-messages": "same catalog through `messagesOf(t)`: `m.section.key(params)`",
   "typedintl-icu": "`as const` catalog + `icuSyntax`; ICU params and types inferred",
@@ -100,10 +103,55 @@ const catalogTs = (value: unknown): string =>
 interface Project {
   files: Record<string, string>;
   compilerOptions?: Record<string, unknown>;
+  /** Files of the project, relative to it (default: the top level's `*.ts`). */
+  include?: string[];
+}
+
+/**
+ * The form 0.4 recommends: a namespace is its main-language module (`s3_k7` is `k7` of namespace
+ * `s3`, 50 keys each), imported by a name with no language through `package.json` `imports`, and
+ * `t` comes from the handle.
+ */
+function namespaceProject(messages: readonly ScaleMessage[]): Project {
+  const byNamespace = new Map<string, Record<string, string>>();
+  for (const m of messages) {
+    const [namespace, item] = split(m.key);
+    let words = byNamespace.get(namespace);
+    if (words === undefined) byNamespace.set(namespace, (words = {}));
+    words[item] = icuText(m);
+  }
+  const names = [...byNamespace.keys()];
+  const files: Record<string, string> = {
+    "package.json": JSON.stringify({
+      type: "module",
+      imports: { "#locales/*": "./locales/en/*.ts" },
+    }),
+  };
+  for (const [namespace, words] of byNamespace) {
+    files[`locales/en/${namespace}.ts`] =
+      `import { defineMessages } from "@typedintl/core";\nexport default defineMessages(${JSON.stringify(words, null, 1)});\n`;
+  }
+  const t = (key: string): string => `t${split(key)[0].slice(1)}`;
+  files["usage.ts"] = [
+    `import { defineI18n } from "@typedintl/core";`,
+    `import { namespaces } from "@typedintl/core/namespace";`,
+    `import { icuSyntax } from "@typedintl/core/syntax/icu";`,
+    ...names.map((name) => `import ${name} from "#locales/${name}";`),
+    `const i18n = defineI18n({ locales: ["en"], syntax: icuSyntax, load: namespaces() });`,
+    ...names.map((name) => `const t${name.slice(1)} = await i18n.intl.loadNamespace(${name});`),
+    ...messages.map((m) => {
+      const item = split(m.key)[1];
+      return `${t(m.key)}("${item}"${m.kind === "text" ? "" : m.kind === "interp" ? `, ${P}` : ", { count: 3 }"});`;
+    }),
+    "",
+  ].join("\n");
+  return { files, include: ["**/*.ts"] };
 }
 
 function project(lib: TypedLib, messages: readonly ScaleMessage[]): Project {
   switch (lib) {
+    case "typedintl-namespaces":
+      return namespaceProject(messages);
     case "typedintl-simple":
       return {
         files: {
@@ -193,7 +241,7 @@ export async function writeTypecheckProjects(
     for (const lib of TYPED_LIBS) {
       const dir = projectDir(lib, keys);
       rmSync(dir, { recursive: true, force: true });
-      const { files, compilerOptions } = project(lib, messages);
+      const { files, compilerOptions, include = ["*.ts"] } = project(lib, messages);
       for (const [name, contents] of Object.entries(files)) writeFile(join(dir, name), contents);
       if (lib === "paraglide") await compileParaglide(join(dir, "paraglide"), messages);
       writeFile(
@@ -211,7 +259,7 @@ export async function writeTypecheckProjects(
             lib: ["ES2022", "DOM"],
             ...compilerOptions,
           },
-          include: ["*.ts"],
+          include,
         }),
       );
     }
@@ -237,6 +285,7 @@ export function runTsc(dir: string): number {
 }
 
 const BAD_CALL: Record<TypedLib, string> = {
+  "typedintl-namespaces": `t0("nope")`,
   "typedintl-simple": `t("nope.missing")`,
   "typedintl-messages": `m.nope.missing()`,
   "typedintl-icu": `t("nope.missing")`,
@@ -252,6 +301,7 @@ const BAD_CALL: Record<TypedLib, string> = {
  * libraries whose row says params are typed; `undefined` where only keys are.
  */
 const BAD_PARAMS: Record<TypedLib, string | undefined> = {
+  "typedintl-namespaces": `t0("k1", { firstName: "Ada" })`,
   "typedintl-simple": `t("s0.k1", { firstName: "Ada" })`,
   "typedintl-messages": `m.s0.k1({ firstName: "Ada" })`,
   "typedintl-icu": `t("s0.k1", { firstName: "Ada" })`,

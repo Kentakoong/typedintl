@@ -115,17 +115,18 @@ Sizes are minified plus gzip, measured by `pnpm check:sizes` on the built output
 
 <!-- comparison:start -->
 
-Measured on 2026-12-18 at `2222c4e` with Node v24.22.0 (5 rounds). Compare rows within this run. A dash means the benchmark has no result for that cell.
+Measured on 2026-12-19 at `614e7ba` with Node v24.22.2 (5 rounds). Compare rows within this run. A dash means the benchmark has no result for that cell.
 
 | Library                           | Plural calls/s | Interpolation calls/s | Runtime gzip | Extra tsc time, 2,000 keys |
 | --------------------------------- | -------------: | --------------------: | -----------: | -------------------------: |
-| typedintl (simple syntax)         |          8.19M |                 6.53M |       4.3 kB |                     142 ms |
-| typedintl (ICU, runtime parser)   |          8.48M |                 10.5M |      15.4 kB |                     232 ms |
-| typedintl (ICU, precompiled)      |          8.03M |                 9.94M |       7.6 kB |                          — |
-| i18next                           |           642K |                  986K |      16.6 kB |                     643 ms |
-| use-intl (next-intl core)         |          1.05M |                 2.65M |      14.8 kB |                     584 ms |
-| Paraglide JS (compiled functions) |          2.07M |                 35.5M |       4.6 kB |                      99 ms |
-| typesafe-i18n                     |          4.02M |                 8.36M |       1.3 kB |                      79 ms |
+| typedintl (namespace modules)     |          2.69M |                 2.75M |      21.4 kB |                     644 ms |
+| typedintl (simple syntax)         |          3.22M |                 2.36M |       4.7 kB |                     395 ms |
+| typedintl (ICU, runtime parser)   |          2.98M |                 3.26M |      15.8 kB |                     693 ms |
+| typedintl (ICU, precompiled)      |          2.91M |                 3.17M |       8.0 kB |                          — |
+| i18next                           |           205K |                  323K |      16.6 kB |                    1825 ms |
+| use-intl (next-intl core)         |           403K |                 1.00M |      14.8 kB |                    1373 ms |
+| Paraglide JS (compiled functions) |           758K |                 13.0M |       4.6 kB |                     221 ms |
+| typesafe-i18n                     |          1.39M |                 2.89M |       1.3 kB |                     206 ms |
 
 <!-- comparison:end -->
 
