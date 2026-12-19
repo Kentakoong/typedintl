@@ -4,13 +4,22 @@ import path from "node:path";
 import { namespaceKind } from "../../catalog/namespace-module.js";
 import { lineOf } from "./ast.js";
 import { importedFiles, shownList } from "./catalog-index.js";
-import { type DataUse, dataUses, importsName, type Named, reexportedMains } from "./data-uses.js";
+import {
+  type DataUse,
+  dataUses,
+  importsName,
+  mainsOf,
+  type Named,
+  type Reexport,
+  reexportsOf,
+} from "./data-uses.js";
 import type { OutsideImport } from "./outside.js";
 import { inOrder, type RunState } from "./plan.js";
 import { type NamespaceModule, targetOf } from "./project.js";
 
 const MODULE_EXT_RE = /\.[^./\\]+$/u;
-const REEXPORT_RE = /\bexport\b[^;]*\bfrom\b/u;
+const EXPORT_RE = /\bexport\b/u;
+const FROM_RE = /\bfrom\s*["']([^"'\n]+)["']/gu;
 
 /** What to write instead. */
 function adviceFor({ name = "ns", type }: DataUse): string {
@@ -41,45 +50,92 @@ function convertedMains(
   );
 }
 
+/** What the specifiers of a file name, of the files the run converted and their barrels. */
+type NamedBy = (reading: Reading) => (specifier: string) => Named | undefined;
+
+/**
+ * The files that re-export main-language files, each with its statements that do. `barrels` gets the
+ * names each gives them: a barrel of barrels is known once those are, so until a pass finds no more.
+ */
+function barrelsAmong(
+  readings: readonly Reading[],
+  barrels: Map<string, Map<string, Named>>,
+  namedBy: NamedBy,
+): Map<Reading, Reexport[]> {
+  // Few files import a main-language file: only those are parsed.
+  const candidates = readings
+    .filter(({ code }) => EXPORT_RE.test(code))
+    .map((reading) => ({
+      reading,
+      specifiers: [...reading.code.matchAll(FROM_RE)].map(([, specifier = ""]) => specifier),
+    }));
+  const found = new Map<Reading, Reexport[]>();
+  for (let count = 0, known = -1; known !== count;) {
+    known = count;
+    count = 0;
+    for (const { reading, specifiers } of candidates) {
+      const named = namedBy(reading);
+      if (!specifiers.some((specifier) => named(specifier) !== undefined)) continue;
+      const reexports = reexportsOf(reading.file, reading.code, named);
+      if (reexports.length === 0) continue;
+      const exports = barrels.get(reading.file) ?? new Map<string, Named>();
+      for (const { names } of reexports) for (const entry of names) exports.set(...entry);
+      barrels.set(reading.file, exports);
+      found.set(reading, reexports);
+      count += exports.size;
+    }
+  }
+  return found;
+}
+
 /**
  * Report what still reads a main-language file as plain words: the run made its default export a
  * namespace, so `expect(read()).toEqual(en)` or `en.title` no longer has the words, and nothing fails
- * until it runs. Barrels are followed. Only a file this run converted is asked about: after that, an
- * import of it is a namespace someone wrote.
+ * until it runs. A barrel is listed, and followed. Only a file this run converted is asked about:
+ * after that, an import of it is a namespace someone wrote.
  */
 function reportPlainWords(
   readings: readonly Reading[],
   converted: ReadonlyMap<string, NamespaceModule>,
   { findings, hooks, listed }: RunState,
 ): void {
-  const barrels = new Map<string, Map<string, string>>();
-  const namedBy =
-    ({ target }: Reading) =>
-    (specifier: string): Named | undefined => {
+  const barrels = new Map<string, Map<string, Named>>();
+  const namedBy: NamedBy =
+    ({ target }) =>
+    (specifier) => {
       const file = target(specifier) ?? "";
       if (converted.has(file)) return { kind: "main", target: file };
       const exports = barrels.get(file);
       return exports === undefined ? undefined : { kind: "barrel", exports };
     };
-  const reexporting = readings.filter(({ code }) => REEXPORT_RE.test(code));
-  // A barrel of barrels: until a pass finds no more.
-  for (let known = -1; known !== barrels.size;) {
-    known = barrels.size;
-    for (const reading of reexporting) {
-      const exports = reexportedMains(reading.file, reading.code, namedBy(reading));
-      if (exports.size > 0) barrels.set(reading.file, exports);
-    }
-  }
+  const nameOf = (target: string): string => `"${converted.get(target)?.namespace ?? ""}"`;
+  const reexporting = barrelsAmong(readings, barrels, namedBy);
   for (const reading of readings) {
     const { file, code } = reading;
     if (listed.has(file)) continue;
+    const isListed = (target: string): boolean => listed.has(`${file}\0${target}`);
+    for (const { at, names } of reexporting.get(reading) ?? []) {
+      const mains = [...mainsOf(names)]
+        .filter((target) => !isListed(target))
+        .map((target) => nameOf(target));
+      if (mains.length === 0) continue;
+      const [what, them] =
+        mains.length === 1
+          ? [`file of ${mains.join("")}, and it is`, "it"]
+          : [`files of ${mains.toSorted().join(", ")}, and each is`, "them"];
+      findings.push({
+        file,
+        line: lineOf(code, at),
+        message: `re-exports the main-language ${what} a namespace now: check every file that imports ${them} from here, which may read plain words`,
+      });
+    }
     for (const use of dataUses(file, code, hooks, namedBy(reading))) {
-      if (listed.has(`${file}\0${use.target}`)) continue;
+      if (isListed(use.target)) continue;
       const what = use.name === undefined ? "imports" : `uses ${use.name},`;
       findings.push({
         file,
         line: lineOf(code, use.at),
-        message: `${what} the main-language file of "${converted.get(use.target)?.namespace ?? ""}" as plain words, and it is a namespace now: ${adviceFor(use)}`,
+        message: `${what} the main-language file of ${nameOf(use.target)} as plain words, and it is a namespace now: ${adviceFor(use)}`,
       });
     }
   }
@@ -162,9 +218,13 @@ export async function reportLeft(
   for (const file of plan.before.keys()) {
     const code = plan.final(file);
     if (code === undefined || converted.has(file) || file.endsWith(".json")) continue;
+    const targets = new Map<string, string | undefined>();
     const target = (specifier: string): string | undefined => {
+      if (targets.has(specifier)) return targets.get(specifier);
       const found = resolver.resolve(file, specifier);
-      return found.kind === "file" ? found.file : undefined;
+      const named = found.kind === "file" ? found.file : undefined;
+      targets.set(specifier, named);
+      return named;
     };
     readings.push({ file, code, target });
   }

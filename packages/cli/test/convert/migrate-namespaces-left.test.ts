@@ -29,6 +29,9 @@ const value = (name: string): string =>
 const type = (name: string): string =>
   `the main-language file of "checkout" as plain words, and it is a namespace now: type its words with WordsOf<typeof ${name}>`;
 
+const PASSES_ON =
+  're-exports the main-language file of "checkout", and it is a namespace now: check every file that imports it from here, which may read plain words';
+
 describe("migrate --to namespaces lists what reads a main-language file as plain words", () => {
   it.each([
     ["a test's expectation", `import en from "${MAIN}";\nexpect(readWords()).toEqual(en);\n`, "en"],
@@ -85,9 +88,99 @@ describe("migrate --to namespaces lists what reads a main-language file as plain
         'import * as all from "../src/all";\nimport { checkout as words } from "../src/words";\nconsole.log(all.checkout.title, Object.keys(all), words);\n',
     });
     expect(findingLines(await migrate(root))).toEqual([
+      `src/all.ts:1: ${PASSES_ON}`,
+      `src/words.ts:1: ${PASSES_ON}`,
       `tools/a.mjs:3: uses all.checkout, ${value("all.checkout")}`,
       `tools/a.mjs:3: uses words, ${value("words")}`,
     ]);
+  }, 60_000);
+
+  it.each([
+    [
+      "export * as",
+      `export * as whole from "${MAIN}";`,
+      "{ whole }",
+      "whole.default.title",
+      "whole",
+    ],
+    ["import, export", `import en from "${MAIN}";\nexport { en };`, "{ en }", "en.title", "en"],
+    [
+      "import, export under another name",
+      `import en from "${MAIN}";\nexport { en as words };`,
+      "{ words }",
+      "words.title",
+      "words",
+    ],
+    [
+      "import, export through a const",
+      `import en from "${MAIN}";\nconst words = en;\nexport { words };`,
+      "{ words }",
+      "words.title",
+      "words",
+    ],
+    [
+      "import, export default",
+      `import en from "${MAIN}";\nexport default en;`,
+      "words",
+      "words.title",
+      "words",
+    ],
+    ["export default from", `export { default } from "${MAIN}";`, "en", "en.title", "en"],
+    [
+      "import * as, export",
+      `import * as en from "${MAIN}";\nexport { en };`,
+      "{ en }",
+      "en.default.title",
+      "en",
+    ],
+  ])(
+    "a barrel: %s",
+    async (_name, barrel, names, read, name) => {
+      const root = await appWith({
+        "src/words.ts": `${barrel}\n`,
+        // A barrel of it, under a name of its own: the words are two members away.
+        "src/all.ts": 'import * as all from "./words";\nexport { all };\n',
+        "src/whole.ts": 'export * as whole from "./all";\n',
+        "src/read.ts": `import ${names} from "./words";\nexport const title = ${read};\n`,
+        "src/same.ts": `const en = 1;\nexport { en };\nexport { en as other } from "./title";\n`,
+        "src/title.ts": "export const en = 1;\n",
+      });
+      expect(findingLines(await migrate(root))).toEqual([
+        `src/all.ts:2: ${PASSES_ON}`,
+        `src/read.ts:2: uses ${name}, ${value(name)}`,
+        `src/whole.ts:1: ${PASSES_ON}`,
+        `src/words.ts:${barrel.split("\n").length}: ${PASSES_ON}`,
+      ]);
+      expect(findingLines(await migrate(root))).toEqual([]);
+    },
+    60_000,
+  );
+
+  it("barrels of barrels that import each other, with the names they give", async () => {
+    const root = await appWith({
+      "src/a.ts": `export * as b from "./b";\nexport { default as checkout } from "${MAIN}";\n`,
+      "src/b.ts": 'export * as a from "./a";\n',
+      "src/read.ts":
+        'import { b } from "./a";\nexport const title = b.a.checkout.title;\nexport const other = b.a.missing;\n',
+    });
+    expect(findingLines(await migrate(root))).toEqual([
+      `src/a.ts:1: ${PASSES_ON}`,
+      `src/a.ts:2: ${PASSES_ON}`,
+      `src/b.ts:1: ${PASSES_ON}`,
+      `src/read.ts:2: uses b.a.checkout, ${value("b.a.checkout")}`,
+    ]);
+  }, 60_000);
+
+  it("a barrel of several, on one line", async () => {
+    const root = await appWith({
+      "src/locales/notice/en.ts": 'export default { title: "Notice" } as const;\n',
+      "src/locales/notice/th.ts": 'export default { title: "ประกาศ" } as const;\n',
+      "src/words.ts": `export { default as a } from "${MAIN}";\nexport { default as b } from "./locales/notice/en";\n`,
+      "src/all.ts": 'export * from "./words";\n',
+    });
+    expect(findingLines(await migrate(root))[0]).toBe(
+      `src/all.ts:1: ${PASSES_ON.replace('file of "checkout", and it is a namespace', 'files of "checkout", "notice", and each is a namespace').replace("imports it", "imports them")}`,
+    );
   }, 60_000);
 
   it("not where a namespace goes, nor a name of its own", async () => {

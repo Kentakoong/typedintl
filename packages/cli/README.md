@@ -91,7 +91,7 @@ Packages are checked one at a time and share one scanner thread pool, so the run
 
 Files it does not rewrite are read too: every script of the workspace, its package with a typedintl config or without (a service, a script Node runs). What one imports is never deleted. Listed under "left to review", by file and line, are:
 
-- each place a main-language file is read as plain words (`expect(words()).toEqual(en)`, `en.title`, through a barrel or a `const`, `typeof en`, `import("./locales/checkout/en")`): its default export is a namespace now, and nothing fails until the code runs. Read the words with `defaultWords(checkout)` from `@typedintl/core`, every language's with `bundledWords(checkout)`, their type with `WordsOf<typeof checkout>`. This is listed by the run that converts the file, not by a later one;
+- each place a main-language file is read as plain words (`expect(words()).toEqual(en)`, `en.title`, through a barrel or a `const`, `typeof en`, `import("./locales/checkout/en")`): its default export is a namespace now, and nothing fails until the code runs. Read the words with `defaultWords(checkout)` from `@typedintl/core`, every language's with `bundledWords(checkout)`, their type with `WordsOf<typeof checkout>`. A barrel that re-exports one, in any form (`export { default as checkout } from`, `export * as`, an import exported again), is listed too, with what reads the words through it. This is listed by the run that converts the file, not by a later one;
 - an import of a name that is the file's default export now, or of a path that names another file;
 - a JSON catalog left next to the `.ts` file that has its words, because something still imports it. This is listed on every run until the JSON is gone.
 

@@ -52,6 +52,13 @@ async function expectSettled(root: string, findings: readonly string[] = []): Pr
 const wholePreload = (call: string): string =>
   `${call} loaded the whole locale, and loads nothing under load: namespaces(): pass the namespaces the code after it reads, { namespaces: [<its import>] }`;
 
+/** The barrel of `convert-alias-cleanup` that stays: its importer reads names only. */
+const KEPT_BARREL =
+  'src/locales/en/index.ts:1: re-exports the main-language file of "common", and it is a namespace now: check every file that imports it from here, which may read plain words';
+/** A later run, which converts nothing, does not list it. */
+const withoutBarrel = (findings: readonly string[]): string[] =>
+  findings.filter((line) => line !== KEPT_BARREL);
+
 describe("migrate --to namespaces review findings", () => {
   it("#3: makes a type-only import of a namespace a value import before reading it as a value", async () => {
     const { root, findings } = await migrated("convert-type-only-import");
@@ -74,10 +81,11 @@ describe("migrate --to namespaces review findings", () => {
     expect(await exists(root, "src/locales/th/index.ts")).toBe(true);
     expect(findings).toEqual([
       'src/bundled.ts:2: imports "~locales/th", which the codemod cannot resolve: it may import src/locales/th/index.ts, so they were left in place',
+      KEPT_BARREL,
     ]);
-    expect(first.stdout).toMatch(/1 left to review/u);
+    expect(first.stdout).toMatch(/2 left to review/u);
     expect(await read(root, "src/greet.ts")).toContain('import common from "#locales/common";');
-    await expectSettled(root, findings);
+    await expectSettled(root, withoutBarrel(findings));
   }, 120_000);
 
   it("reads imports from the code, not from comments and strings", async () => {
@@ -94,7 +102,7 @@ describe("migrate --to namespaces review findings", () => {
       ].join("\n"),
     );
     const first = await migrate(root);
-    expect(findingLines(first)).toEqual([]);
+    expect(findingLines(first)).toEqual([KEPT_BARREL]);
     expect(await exists(root, "src/locales/th/index.ts")).toBe(false);
     await expectSettled(root);
   }, 120_000);
@@ -150,8 +158,10 @@ describe("migrate --to namespaces review findings", () => {
       const first = await migrate(root);
       expect(await exists(root, "src/locales/th/index.ts")).toBe(true);
       expect(await read(root, "src/generated/routes.ts")).toBe(generated);
-      expect(findingLines(first)).toEqual(finding === undefined ? [] : [finding]);
-      await expectSettled(root, findingLines(first));
+      expect(findingLines(first)).toEqual(
+        finding === undefined ? [KEPT_BARREL] : [finding, KEPT_BARREL],
+      );
+      await expectSettled(root, withoutBarrel(findingLines(first)));
     },
     120_000,
   );

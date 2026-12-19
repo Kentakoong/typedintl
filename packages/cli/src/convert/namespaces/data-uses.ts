@@ -105,14 +105,14 @@ export interface DataUse {
 /** What a specifier names: a main-language file, or a barrel of some. */
 export type Named =
   | { readonly kind: "main"; readonly target: string }
-  /** Export name → the main-language file it re-exports. */
-  | { readonly kind: "barrel"; readonly exports: ReadonlyMap<string, string> };
+  /** Export name → what it re-exports. Barrels may name each other. */
+  | { readonly kind: "barrel"; readonly exports: ReadonlyMap<string, Named> };
 
 /** A local name, and what it is bound to. */
 type Bound = readonly [string, Named];
 
 /** What the name at `parents` reads of `named`, unless it goes where a namespace does. */
-function useOf(
+function readOf(
   name: string,
   named: Named,
   parents: readonly Node[],
@@ -127,9 +127,10 @@ function useOf(
   const isRead = parent?.type === "MemberExpression";
   const isNamed = isRead && (!parent.computed || parent.property.type === "Literal");
   const member = isNamed ? keyName(parent.property) : undefined;
-  const target = named.exports.get(member ?? "");
-  if (target === undefined || isNamespaceUse(parents.slice(0, -1), hooks)) return undefined;
-  return { name: `${name}.${member}`, type: false, target };
+  const found = named.exports.get(member ?? "");
+  return found === undefined
+    ? undefined
+    : readOf(`${name}.${member}`, found, parents.slice(0, -1), hooks);
 }
 
 /** The name a `const` at the top of the module gives `node`, its value: an alias of it. */
@@ -142,6 +143,16 @@ function aliasOf(node: Node, parents: readonly Node[]): string | undefined {
   return id.type === "Identifier" && id.typeAnnotation == null ? id.name : undefined;
 }
 
+/**
+ * Whether a name is a property's, what a `const` declares, or a re-export (`export { en }`,
+ * `export default en`), which is read where it is imported.
+ */
+const readsNothing = (node: Node, parent: Node | undefined): boolean =>
+  isPropertyName(node, parent) ||
+  parent?.type === "ExportSpecifier" ||
+  parent?.type === "ExportDefaultDeclaration" ||
+  (parent?.type === "VariableDeclarator" && parent.id === node);
+
 /** The uses of a bound name that are no namespace use; a `const` that only renames it is followed. */
 function usesOf(program: Program, [name, named]: Bound, hooks: ReadonlySet<string>): DataUse[] {
   const uses: DataUse[] = [];
@@ -150,10 +161,9 @@ function usesOf(program: Program, [name, named]: Bound, hooks: ReadonlySet<strin
     if (node.type === "ImportDeclaration") return false;
     if (node.type !== "Identifier" || node.name !== name) return undefined;
     const parent = parents.at(-1);
-    if (parent?.type === "VariableDeclarator" && parent.id === node) return undefined;
-    if (isPropertyName(node, parent) || isShadowed(parents, name)) return undefined;
+    if (readsNothing(node, parent) || isShadowed(parents, name)) return undefined;
     const alias = aliasOf(node, parents);
-    const use = alias === undefined ? useOf(name, named, parents, hooks) : undefined;
+    const use = alias === undefined ? readOf(name, named, parents, hooks) : undefined;
     if (alias !== undefined && alias !== name) aliases.push(alias);
     if (use !== undefined) uses.push({ at: node.start, ...use });
     return undefined;
@@ -169,8 +179,8 @@ function boundBy(declaration: ImportDeclaration, named: Named): Bound[] {
     const imported =
       specifier.type === "ImportDefaultSpecifier" ? "default" : keyName(specifier.imported);
     if (named.kind === "main") return imported === "default" ? [[local, named]] : [];
-    const target = named.exports.get(imported ?? "");
-    return target === undefined ? [] : [[local, { kind: "main", target }]];
+    const found = named.exports.get(imported ?? "");
+    return found === undefined ? [] : [[local, found]];
   });
 }
 
@@ -209,38 +219,93 @@ export function dataUses(
   });
 }
 
+/** A statement that re-exports main-language files, or barrels of some. */
+export interface Reexport {
+  readonly at: number;
+  /** Export name → what it is. */
+  readonly names: ReadonlyMap<string, Named>;
+}
+
+/** The names at the top of a module bound to a main-language file or a barrel, a `const` too. */
+function topNames(
+  program: Program,
+  namedBy: (specifier: string) => Named | undefined,
+): Map<string, Named> {
+  const bound = new Map<string, Named>();
+  for (const statement of program.body) {
+    if (statement.type === "ImportDeclaration") {
+      const named = namedBy(statement.source.value);
+      if (named === undefined) continue;
+      for (const [local, what] of boundBy(statement, named)) bound.set(local, what);
+    } else if (statement.type === "VariableDeclaration") {
+      for (const { id, init } of statement.declarations) {
+        const what = init?.type === "Identifier" ? bound.get(init.name) : undefined;
+        if (what !== undefined && id.type === "Identifier") bound.set(id.name, what);
+      }
+    }
+  }
+  return bound;
+}
+
 /**
- * The main-language files a module re-exports, by the name it gives each.
+ * The statements of a module that re-export main-language files, in every form: `export … from`, or
+ * an import exported by name or as the default.
  *
  * @param file - The module.
  * @param code - Its source.
  * @param namedBy - What a specifier of it names.
- * @returns Export name → file; empty for a module that re-exports none.
+ * @returns Each with the names it gives them; none for a module that does not parse.
  */
-export function reexportedMains(
+export function reexportsOf(
   file: string,
   code: string,
   namedBy: (specifier: string) => Named | undefined,
-): Map<string, string> {
-  const found = new Map<string, string>();
-  for (const statement of parse(file, code).program.body) {
-    const isAll = statement.type === "ExportAllDeclaration";
-    if (!isAll && statement.type !== "ExportNamedDeclaration") continue;
-    const named = statement.source == null ? undefined : namedBy(statement.source.value);
-    if (named === undefined) continue;
-    const exports = named.kind === "main" ? new Map([["default", named.target]]) : named.exports;
-    if (isAll) {
-      if (statement.exported != null) continue;
-      for (const [name, target] of exports) if (name !== "default") found.set(name, target);
-      continue;
+): Reexport[] {
+  const { program, ok } = parse(file, code);
+  if (!ok) return [];
+  const local = topNames(program, namedBy);
+  /** What a statement exports, by name: of the module it names, or of this one. */
+  const namesOf = (
+    statement: Program["body"][number],
+  ): (readonly [string, Named | undefined])[] => {
+    if (statement.type === "ExportDefaultDeclaration") {
+      const { declaration } = statement;
+      return declaration.type === "Identifier" ? [["default", local.get(declaration.name)]] : [];
     }
-    for (const { local, exported } of statement.specifiers) {
-      const target = exports.get(keyName(local) ?? "");
-      const name = keyName(exported);
-      if (target !== undefined && name !== undefined) found.set(name, target);
+    const isAll = statement.type === "ExportAllDeclaration";
+    if (!isAll && statement.type !== "ExportNamedDeclaration") return [];
+    const from = statement.source == null ? undefined : namedBy(statement.source.value);
+    if (isAll && statement.exported != null) return [[keyName(statement.exported) ?? "", from]];
+    const exports =
+      from?.kind === "main" ? new Map<string, Named>([["default", from]]) : from?.exports;
+    if (isAll) return [...(exports ?? [])].filter(([name]) => name !== "default");
+    const source = statement.source == null ? local : exports;
+    return statement.specifiers.map((specifier) => [
+      keyName(specifier.exported) ?? "",
+      source?.get(keyName(specifier.local) ?? ""),
+    ]);
+  };
+  return program.body.flatMap((statement) => {
+    const names = new Map<string, Named>();
+    for (const [name, named] of namesOf(statement)) if (named !== undefined) names.set(name, named);
+    return names.size === 0 ? [] : [{ at: statement.start, names }];
+  });
+}
+
+/** The main-language files behind some names, through barrels that may name each other. */
+export function mainsOf(names: ReadonlyMap<string, Named>): Set<string> {
+  const mains = new Set<string>();
+  const seen = new Set<ReadonlyMap<string, Named>>();
+  const queue = [names];
+  for (const exports of queue) {
+    if (seen.has(exports)) continue;
+    seen.add(exports);
+    for (const named of exports.values()) {
+      if (named.kind === "main") mains.add(named.target);
+      else queue.push(named.exports);
     }
   }
-  return found;
+  return mains;
 }
 
 /**
