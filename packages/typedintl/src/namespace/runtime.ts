@@ -43,7 +43,8 @@ export interface NamespaceRuntimeOptions {
    * started loading it: the render suspends while it loads. Throw to fail that render instead (in
    * development and tests).
    *
-   * @default a console warning (once per namespace) in development, nothing in production
+   * @default a console warning (once per namespace) in the browser in development, nothing on a
+   *   server (nothing there can start a load ahead) or in production
    */
   readonly onRenderLoad?: ((locale: string, namespace: string) => void) | undefined;
   /**
@@ -875,7 +876,10 @@ export function namespaceSource(
   const instance = (): Instance | undefined => linked;
   const policy = fallbackPolicy(options.preloadFallbacks === true);
   const modules = createModules(instance, () => defaultLocale, policy);
-  const hooks = createHooks(modules, instance, options.onRenderLoad ?? warnRenderLoad);
+  // A server render has nothing to start a namespace ahead (no chunk request to join, no page that
+  // carried the words): waiting for the load is its normal way, so only a browser is warned.
+  const onRenderLoad = options.onRenderLoad ?? (isBrowser() ? warnRenderLoad : () => undefined);
+  const hooks = createHooks(modules, instance, onRenderLoad);
   const mounted = createMounted();
   const catalogs: Record<string, Record<string, unknown>> = {};
   for (const locale of locales) catalogs[locale] = {};
