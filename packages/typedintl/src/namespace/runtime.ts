@@ -1,12 +1,14 @@
-import { DEFAULT_CACHE_SIZE, isFn, isObj, own } from "@typedintl/shared";
+import { DEFAULT_CACHE_SIZE, isFn, isObj, isParentLocale, own } from "@typedintl/shared";
 import type { NamespacesSource } from "../core/define-types.js";
 import type { ResolvedSource } from "../core/glob.js";
 import { createChainResolver, createIntlWith } from "../core/intl.js";
 import {
+  freezeWords,
   type HandleState,
   handleState,
   type NamespaceWatcher,
   registry,
+  rememberDefaultWords,
   wordsOfModule,
 } from "../core/namespace.js";
 import type {
@@ -30,7 +32,7 @@ export interface NamespaceRuntimeOptions {
    * By default the browser loads a fallback's words only when the page needs them: the server sends
    * the ones it rendered with (`createNamespaceSet()` records the fallback of every namespace whose
    * locale module lacks keys of the fallback's), and a `t()` that falls through to an unloaded one
-   * loads it and renders again. Catalogs checked complete (`satisfies LocaleShape<typeof en>`,
+   * loads it and renders again. Catalogs checked complete (`satisfies TranslationOf<typeof ns>`,
    * `typedintl check`) then never download the fallback. The server always loads the fallbacks.
    *
    * @default false
@@ -61,8 +63,6 @@ const warnOnce = (message: string): void => {
     console.warn(message);
   }
 };
-const isDev = (): boolean =>
-  typeof process !== "undefined" && process.env.NODE_ENV !== "production";
 
 /** What the runtime needs from the instance, once `create` built it. */
 interface Instance {
@@ -81,7 +81,7 @@ interface FallbackPolicy {
 }
 
 /** `fr` for `fr-CA`: a regional locale is sparse on purpose, so its parents load with it. */
-const isParent = (locale: string, candidate: string): boolean => locale.startsWith(`${candidate}-`);
+const isParent = isParentLocale;
 
 /** Whether `trees` (a locale and the fallbacks before one) hold every message of `value`. */
 function holds(trees: readonly unknown[], value: unknown, depth = 0): boolean {
@@ -142,6 +142,15 @@ export interface Modules {
 }
 
 const stateOf = (id: string): HandleState | undefined => registry().byId.get(id);
+
+/**
+ * Words a page carried for its namespaces (Next.js: a route's RSC payload), by `locale\0id`, until
+ * a load takes them (`Symbol.for`: written by the Next.js provider, a bundle of its own).
+ */
+const seeded = (): Map<string, unknown> | undefined => {
+  const found: unknown = Reflect.get(globalThis, Symbol.for("typedintl.seeded"));
+  return found instanceof Map ? found : undefined;
+};
 
 /** Whether `locale` has words of its own to load for the namespace (a module, or the carried ones). */
 function hasSource(state: HandleState, locale: string, defaultLocale: string): boolean {
@@ -213,15 +222,36 @@ function fallbackNamespaces(
   return out;
 }
 
-/** The words of a namespace at `locale`: its module's, or the handle's own for the default locale. */
+/**
+ * The words of a namespace at `locale`: its module's, or the handle's own for the default locale.
+ * Frozen: every instance of the realm (each request of a server) reads the same objects.
+ */
 async function wordsFor(
   state: HandleState,
   locale: string,
   defaultLocale: string,
 ): Promise<unknown> {
-  if (state.loaders === undefined) return locale === defaultLocale ? state.words : undefined;
+  if (state.loaders === undefined) {
+    return locale === defaultLocale ? freezeWords(state.words) : undefined;
+  }
   const loader = state.loaders[locale];
-  return loader === undefined ? undefined : wordsOfModule(await loader());
+  return loader === undefined ? undefined : freezeWords(wordsOfModule(await loader()));
+}
+
+/** The words the page carried for the namespace in `locale` (taken once), else its module's. */
+function carriedOr(state: HandleState, locale: string, defaultLocale: string): Promise<unknown> {
+  const store = seeded();
+  const key = `${locale}\0${state.id}`;
+  const carried = store?.get(key);
+  if (carried === undefined) return wordsFor(state, locale, defaultLocale);
+  store?.delete(key);
+  return Promise.resolve(freezeWords(carried));
+}
+
+/** Forgets the words the page carried for namespace `id`: as stale as the loaded ones. */
+function dropCarried(id: string): void {
+  const store = seeded();
+  for (const key of store?.keys() ?? []) if (key.endsWith(`\0${id}`)) store?.delete(key);
 }
 
 /**
@@ -245,7 +275,7 @@ function createStateReader(
   };
   return (id, locale) => {
     const state = stateOf(id);
-    // Inline (not `isDev()`) so production bundles drop the message.
+    // Inline (a helper call is not folded) so production bundles drop the message.
     if (
       typeof process !== "undefined" &&
       process.env.NODE_ENV !== "production" &&
@@ -323,8 +353,9 @@ function createModules(
     if (namespace === undefined) return {};
     const state = stateIn(namespace, locale);
     if (state === undefined) return undefined;
-    const words = await wordsFor(state, locale, defaultLocale());
+    const words = await carriedOr(state, locale, defaultLocale());
     if (!isObj(words)) return undefined;
+    if (locale === defaultLocale()) rememberDefaultWords(state, words);
     loaded.add(`${locale}\0${namespace}`);
     addTo(paths, locale, namespace, MAX_PATHS);
     return words;
@@ -387,10 +418,19 @@ const RETRY_MS = 1000;
 
 /** Render-time loads: `useTranslations` suspensions and `t()` misses of unloaded namespaces. */
 interface Hooks {
-  /** A promise while `namespace` still has to load for `locale`, else `undefined`. */
+  /**
+   * A promise while `namespace` still has to load for `locale`; once it loaded, the promise of that
+   * load (fulfilled, for a render that suspended on it and replays), else `undefined`.
+   */
   readonly ensure: (locale: string, namespace: string) => Promise<void> | undefined;
   /** Starts (or joins) the load of `namespace` in `locale`. */
   readonly request: (locale: string, namespace: string) => Promise<void>;
+  /**
+   * Starts (or joins) what a render of `namespace` in `locale` waits for: the load of the locale
+   * whose module serves it (its first fallback with one, for a locale that has none), so a load
+   * started ahead (`import()`, the page's list) is the one the render joins.
+   */
+  readonly start: (locale: string, namespace: string) => Promise<void>;
   readonly onMissing: (
     report: (event: MissingTranslationEvent) => void,
   ) => (event: MissingTranslationEvent) => void;
@@ -400,10 +440,30 @@ interface Hooks {
 }
 
 function warnRenderLoad(locale: string, namespace: string): void {
-  if (isDev()) {
+  // Inline (a helper call is not folded) so production bundles drop the message.
+  if (typeof process !== "undefined" && process.env.NODE_ENV !== "production") {
     warnOnce(
       `[typedintl] Namespace "${namespace}" (${locale}) started loading during render: nothing ` +
         "imported it ahead (the module that renders with it, or an import() the plugin saw)",
+    );
+  }
+}
+
+/**
+ * A miss that loads its namespace, said once per message in development. In its own locale: a read
+ * before the load (code outside React, or a `t.scope(other)` no hook waited for), which renders the
+ * key until it ends. In a fallback (the browser defers them): one key the locale lacks downloads
+ * the fallback's whole namespace.
+ */
+function warnMissLoad(event: MissingTranslationEvent, locale: string, namespace: string): void {
+  // Inline (a helper call is not folded) so production bundles drop the messages.
+  if (typeof process !== "undefined" && process.env.NODE_ENV !== "production") {
+    warnOnce(
+      locale === event.locale
+        ? `[typedintl] "${event.key}" was read before namespace "${namespace}" (${locale}) ` +
+            "loaded; outside React, await loadWithWords, i18n.preload or intl.loadNamespace first"
+        : `[typedintl] "${event.locale}" lacks "${event.key}": it loads namespace ` +
+            `"${namespace}" in "${locale}" (translate it, or set preloadFallbacks)`,
     );
   }
 }
@@ -414,6 +474,11 @@ function createHooks(
   onRenderLoad: (locale: string, namespace: string) => void,
 ): Hooks {
   const ensuring = new Map<string, Promise<void>>();
+  /**
+   * The last load of each key once it finished, marked fulfilled as React reads a promise: a render
+   * that suspended on it and replays (a load that ends within a tick) is handed the same promise.
+   */
+  const settled = new Map<string, Promise<void>>();
   const failedAt = new Map<string, number>();
   /** Snapshot at the last `not-loaded` report, by `locale\0namespace`: one report per change. */
   const reported = new Map<string, number>();
@@ -427,9 +492,11 @@ function createHooks(
     let pending = ensuring.get(key);
     const intl = instance()?.intl;
     if (pending === undefined && intl !== undefined) {
-      pending = intl.loadNamespace(namespace, locale).then(
+      const loading: Promise<void> = intl.loadNamespace(namespace, locale).then(
         () => {
           ensuring.delete(key);
+          if (settled.size >= MAX_PATHS) settled.clear();
+          settled.set(key, Object.assign(loading, { status: "fulfilled" }));
           return undefined;
         },
         (error: unknown) => {
@@ -437,6 +504,7 @@ function createHooks(
           throw error;
         },
       );
+      pending = loading;
       if (ensuring.size >= MAX_PATHS) {
         ensuring.clear();
         failedAt.clear();
@@ -450,16 +518,21 @@ function createHooks(
       event.reason === undefined ? modules.unloadedNamespace(event.locale, event.key) : undefined;
     if (unloaded === undefined) return undefined;
     const [locale, namespace] = unloaded;
+    warnMissLoad(event, locale, namespace);
     request(locale, namespace).catch(() => undefined);
     return namespace;
   };
   return {
     request,
+    start: (locale, namespace) => request(modules.sourceOf(locale, namespace), namespace),
     ensure: (locale, namespace) => {
       // A name no module defined has nothing to wait for (a string scope, read as a plain key).
-      if (!modules.known(namespace) || modules.isComplete(locale, namespace)) return undefined;
+      if (!modules.known(namespace)) return undefined;
       const source = modules.sourceOf(locale, namespace);
-      if (!ensuring.has(`${source}\0${namespace}`)) onRenderLoad(locale, namespace);
+      const key = `${source}\0${namespace}`;
+      if (modules.isComplete(locale, namespace)) return settled.get(key);
+      // Words the page carried load with no request: nothing loads during the render.
+      if (!ensuring.has(key) && seeded()?.has(key) !== true) onRenderLoad(locale, namespace);
       return request(source, namespace);
     },
     onMissing: (report) => (event) => {
@@ -509,7 +582,8 @@ function createMounted(): {
 
 /**
  * Hooks shared with `useTranslations` (`Symbol.for`: the same in every bundle copy).
- * `view[ENSURE](namespace)` is a promise while the namespace still loads for the view's locale.
+ * `view[ENSURE](namespace)` is a promise while the namespace still loads for the view's locale
+ * (once loaded, the fulfilled promise of its last load, if any).
  */
 const ENSURE = Symbol.for("typedintl.ensure");
 /** `view[RETAIN](namespace)` marks a namespace a mounted `useTranslations` reads. */
@@ -519,6 +593,8 @@ const RETAIN = Symbol.for("typedintl.retain");
  * defined ones (resolving once they loaded) and each other one as soon as its module defines it.
  */
 export const EXPECT = Symbol.for("typedintl.expect");
+/** `view[PREPARE](locale)`: start what a switch to `locale` loads (see `LocaleSwitch.prepare`). */
+const PREPARE = Symbol.for("typedintl.prepareLocale");
 const DERIVED = [Symbol.for("typedintl.pinLocale"), Symbol.for("typedintl.withTimeZone")];
 
 const isView = (value: unknown): value is ErasedIntl => isObj(value) && isFn(value["getLocale"]);
@@ -528,6 +604,7 @@ interface ViewHooks {
   readonly ensure: Hooks["ensure"];
   readonly retain: (namespace: string) => () => void;
   readonly setLocale: (locale: string) => Promise<void>;
+  readonly prepare: (locale: string) => void;
   readonly preloadNamespaces: (locale: string, namespaces: readonly unknown[]) => Promise<void>;
   readonly expect: (locale: string, ids: readonly unknown[]) => Promise<void>;
 }
@@ -553,6 +630,7 @@ function wrapViews(hooks: ViewHooks): (view: ErasedIntl) => ErasedIntl {
     };
     descriptors[RETAIN] = { value: hooks.retain };
     descriptors[EXPECT] = { value: hooks.expect };
+    descriptors[PREPARE] = { value: hooks.prepare };
     descriptors["setLocale"] = { ...descriptors["setLocale"], value: hooks.setLocale };
     descriptors["preloadLocale"] = {
       ...descriptors["preloadLocale"],
@@ -585,7 +663,7 @@ const isBrowser = (): boolean => typeof window !== "undefined";
  * not download the default's words first.
  */
 function createStarter(
-  request: Hooks["request"],
+  hooks: Pick<Hooks, "start">,
   drop: Modules["drop"],
   getLocale: () => string,
 ): NamespaceWatcher & {
@@ -594,39 +672,49 @@ function createStarter(
 } {
   let locale: string | undefined;
   const queued = new Set<string>();
+  /** Resolves once the page's locale is known (made when a load queues for it), and its resolve. */
+  let known: Promise<string> | undefined;
+  let settleKnown: ((locale: string) => void) | undefined;
   /** Expected by the page but not defined yet: id → locales. */
   const expected = new Map<string, Set<string>>();
-  const start = (id: string): void => {
+  const start = (id: string): Promise<void> => {
     if (locale === undefined) {
       if (queued.size < MAX_PATHS) queued.add(id);
-      return;
+      known ??= new Promise<string>((resolve) => {
+        settleKnown = resolve;
+      });
+      return known.then((settled) => hooks.start(settled, id));
     }
-    request(locale, id).catch(() => undefined);
+    const loading = hooks.start(locale, id);
+    loading.catch(() => undefined);
+    return loading;
   };
   return {
     define: (state) => {
       const locales = expected.get(state.id);
       if (locales === undefined) return;
       expected.delete(state.id);
-      for (const target of locales) request(target, state.id).catch(() => undefined);
+      for (const target of locales) hooks.start(target, state.id).catch(() => undefined);
     },
-    preload: (state) => {
-      if (isBrowser()) start(state.id);
-    },
+    preload: (state) => (isBrowser() ? start(state.id) : undefined),
     replace: (state) => {
-      for (const target of drop(state.id)) request(target, state.id).catch(() => undefined);
+      dropCarried(state.id);
+      for (const target of drop(state.id)) hooks.start(target, state.id).catch(() => undefined);
     },
     settle: (next) => {
       if (locale === next) return;
       locale = next;
-      for (const id of queued) request(next, id).catch(() => undefined);
+      for (const id of queued) hooks.start(next, id).catch(() => undefined);
       queued.clear();
+      settleKnown?.(next);
+      settleKnown = undefined;
+      known = undefined;
     },
     expect: (target, ids) => {
       const loads: Promise<void>[] = [];
       for (const id of ids) {
         if (registry().byId.has(id)) {
-          loads.push(request(target, id));
+          loads.push(hooks.start(target, id));
           continue;
         }
         let locales = expected.get(id);
@@ -656,11 +744,12 @@ function watchWeakly(target: NamespaceWatcher): void {
   const ref = new WeakRef(target);
   const watchers = registry().watchers;
   const forward =
-    (pick: (live: NamespaceWatcher) => (state: HandleState) => void) =>
-    (state: HandleState): void => {
+    <TResult>(pick: (live: NamespaceWatcher) => (state: HandleState) => TResult) =>
+    (state: HandleState): TResult | undefined => {
       const live = ref.deref();
-      if (live === undefined) watchers.delete(watcher);
-      else pick(live)(state);
+      if (live !== undefined) return pick(live)(state);
+      watchers.delete(watcher);
+      return undefined;
     };
   const watcher: NamespaceWatcher = {
     define: forward((live) => live.define),
@@ -689,10 +778,23 @@ const noForget: Instance["forget"] = () => undefined;
 interface LocaleSwitchDeps {
   readonly base: Instance["intl"];
   readonly starter: ReturnType<typeof createStarter>;
+  readonly hooks: Pick<Hooks, "request" | "start">;
   readonly modules: Modules;
   readonly mounted: ReturnType<typeof createMounted>;
   readonly options: NamespaceRuntimeOptions;
   readonly isKnown: (locale: string) => boolean;
+}
+
+/** An instance's locale switch: `setLocale`, and `prepare`, which starts its loads alone. */
+interface LocaleSwitch {
+  readonly setLocale: (locale: string) => Promise<void>;
+  /**
+   * Starts loading what a switch to `locale` loads, without switching: `<IntlProvider locale>`
+   * calls it when it renders in a new locale (a link to another locale's URL), so the render joins
+   * those loads instead of starting them. Once per locale until the instance switches; nothing on
+   * a server, whose instance serves every request.
+   */
+  readonly prepare: (locale: string) => void;
 }
 
 /**
@@ -702,33 +804,49 @@ interface LocaleSwitchDeps {
 function createLocaleSwitch({
   base,
   starter,
+  hooks,
   modules,
   mounted,
   options,
   isKnown,
-}: LocaleSwitchDeps): (locale: string) => Promise<void> {
+}: LocaleSwitchDeps): LocaleSwitch {
   let switches = 0;
-  return async (locale) => {
-    const id = ++switches;
-    const current = base.getLocale();
-    if (locale !== current && isKnown(locale)) {
-      starter.settle(locale);
-      const names = options.localeSwitch === "loaded" ? undefined : mounted.namespaces();
-      await Promise.allSettled(
-        (names ?? modules.loadedPaths(current)).map(async (name) => {
-          await base.loadNamespace(name, modules.sourceOf(locale, name));
-          // The browser defers fallbacks to a miss; a switch loads those the locale's words
-          // need now, so the first render in it shows no key.
-          const fallbacks =
-            modules.fallbacksFor(locale, name) ?? modules.deferredFallbacks(locale, name);
-          await Promise.all(fallbacks.map((fallback) => base.loadNamespace(name, fallback)));
-        }),
-      );
-      if (id !== switches) return undefined;
-    }
-    await base.setLocale(locale);
-    if (id === switches) starter.settle(base.getLocale());
-    return undefined;
+  /** The locale `prepare` started last, until a switch. */
+  let prepared: string | undefined;
+  // Through the render hooks' loads (`start`): a render in `locale` meanwhile joins them.
+  const loadFor = (locale: string, current: string): Promise<unknown> => {
+    const names = options.localeSwitch === "loaded" ? undefined : mounted.namespaces();
+    return Promise.allSettled(
+      (names ?? modules.loadedPaths(current)).map(async (name) => {
+        await hooks.start(locale, name);
+        // The browser defers fallbacks to a miss; a switch loads those the locale's words
+        // need now, so the first render in it shows no key.
+        const fallbacks =
+          modules.fallbacksFor(locale, name) ?? modules.deferredFallbacks(locale, name);
+        await Promise.all(fallbacks.map((fallback) => hooks.request(fallback, name)));
+      }),
+    );
+  };
+  return {
+    setLocale: async (locale) => {
+      const id = ++switches;
+      prepared = undefined;
+      const current = base.getLocale();
+      if (locale !== current && isKnown(locale)) {
+        starter.settle(locale);
+        await loadFor(locale, current);
+        if (id !== switches) return undefined;
+      }
+      await base.setLocale(locale);
+      if (id === switches) starter.settle(base.getLocale());
+      return undefined;
+    },
+    prepare: (locale) => {
+      const current = base.getLocale();
+      if (!isBrowser() || locale === prepared || locale === current || !isKnown(locale)) return;
+      prepared = locale;
+      loadFor(locale, current).catch(() => undefined);
+    },
   };
 }
 
@@ -743,7 +861,8 @@ function fallbackPolicy(preload: boolean): FallbackPolicy {
 
 /**
  * The `load` source of an app whose namespaces are its catalog modules (`defineI18n` without
- * `messages`): each namespace's words load per locale through its handle.
+ * `messages`): each namespace's words load per locale through its handle. No base catalog loads:
+ * every locale is ready, and namespaces load on demand.
  *
  * @internal
  */
@@ -758,7 +877,6 @@ export function namespaceSource(
   const modules = createModules(instance, () => defaultLocale, policy);
   const hooks = createHooks(modules, instance, options.onRenderLoad ?? warnRenderLoad);
   const mounted = createMounted();
-  // No base catalog to load: every locale is ready, and namespaces load on demand.
   const catalogs: Record<string, Record<string, unknown>> = {};
   for (const locale of locales) catalogs[locale] = {};
   return {
@@ -784,22 +902,23 @@ export function namespaceSource(
           },
         },
       );
-      const starter = createStarter(hooks.request, modules.drop, base.getLocale);
-      const setLocale = createLocaleSwitch({
-        base,
-        starter,
-        modules,
-        mounted,
-        options,
-        isKnown: (locale) => Object.hasOwn(intlOptions.locales, locale),
-      });
+      const starter = createStarter(hooks, modules.drop, base.getLocale);
       const intl = wrapViews({
+        // `setLocale`, and `prepare` (a render in a new locale starts its loads).
+        ...createLocaleSwitch({
+          base,
+          starter,
+          hooks,
+          modules,
+          mounted,
+          options,
+          isKnown: (locale) => Object.hasOwn(intlOptions.locales, locale),
+        }),
         ensure: (locale, namespace) => {
           starter.settle(locale);
           return hooks.ensure(locale, namespace);
         },
         retain: mounted.retain,
-        setLocale,
         preloadNamespaces: async (locale, names) => {
           await Promise.all(keysOf(base, names).map((name) => base.loadNamespace(name, locale)));
         },

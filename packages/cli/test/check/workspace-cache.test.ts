@@ -19,6 +19,18 @@ const SHARED_COMMON_EN = "packages/i18n/locales/common/en.ts";
 const namespaceModule = (words: Record<string, string>): string =>
   `import { defineMessages } from "@typedintl/core";\nexport default defineMessages(${JSON.stringify(words)});\n`;
 
+/** Another language's file of the namespace `#locales/<namespace>` names. */
+const translation = (namespace: string, words: string): string =>
+  [
+    'import type { TranslationOf } from "@typedintl/core";',
+    `import type ${namespace} from "#locales/${namespace}";`,
+    `export default ${words} satisfies TranslationOf<typeof ${namespace}>;`,
+    "",
+  ].join("\n");
+
+/** The `package.json` entries that name a package's namespaces (`#locales/page`). */
+const LOCALE_IMPORTS = { "#locales/*": "./locales/*/en.ts" };
+
 /** Shared messages: plain, params, plurals and selects, with gaps and mistakes in some locales. */
 function sharedCommon(locale: string): Record<string, string> {
   const out: Record<string, string> = {};
@@ -48,7 +60,7 @@ function sharedNav(locale: string): string {
   const words = `{\n${entries.join("\n")}\n  nested: { deep: { leaf: "Leaf ${locale}" } },\n}`;
   return locale === "en"
     ? `import { defineMessages } from "@typedintl/core";\nexport default defineMessages(${words});\n`
-    : `export default ${words};\n`;
+    : translation("nav", words);
 }
 
 /** Call arguments matching each kind of shared message (`k<i>` is kind `i % 4`). */
@@ -60,7 +72,7 @@ const COMMON_PARAMS = ["", ', { name: "n" }', ", { count: 2 }", ', { gender: "x"
  */
 function writeApp(write: (file: string, content: string) => void, dir: string, files: number) {
   const locales = dir.endsWith("c") ? ["en", "th"] : LOCALES; // the shared package ships more
-  write(`${dir}/package.json`, JSON.stringify({ name: dir }));
+  write(`${dir}/package.json`, JSON.stringify({ name: dir, imports: LOCALE_IMPORTS }));
   write(
     `${dir}/typedintl.config.json`,
     JSON.stringify({
@@ -75,16 +87,16 @@ function writeApp(write: (file: string, content: string) => void, dir: string, f
     const words = { title: `Title ${locale}`, greet: `Hi {name} ${locale}`, spare: "x" };
     write(
       `${dir}/locales/page/${locale}.ts`,
-      locale === "en" ? namespaceModule(words) : `export default ${JSON.stringify(words)};\n`,
+      locale === "en" ? namespaceModule(words) : translation("page", JSON.stringify(words)),
     );
   }
   for (let index = 0; index < files; index++) {
     write(
       `${dir}/src/f${index % 7}/file${index}.ts`,
       [
-        `import page from "../../locales/page/en";`,
-        `import common from "i18n/locales/common/en";`,
-        `import nav from "i18n/locales/nav/en";`,
+        `import page from "#locales/page";`,
+        `import common from "i18n/locales/common";`,
+        `import nav from "i18n/locales/nav";`,
         `const t = useTranslations(page);`,
         `const tCommon = useTranslations(common);`,
         `const tNav = useTranslations(nav);`,
@@ -109,25 +121,32 @@ function writeWorkspace(root: string): void {
   };
   write("package.json", JSON.stringify({ name: "ws", private: true }));
   write("pnpm-workspace.yaml", 'packages:\n  - "apps/*"\n  - "packages/*"\n');
-  write("packages/i18n/package.json", JSON.stringify({ name: "i18n" }));
+  write(
+    "packages/i18n/package.json",
+    JSON.stringify({
+      name: "i18n",
+      imports: LOCALE_IMPORTS,
+      exports: { "./locales/*": "./locales/*/en.ts" },
+    }),
+  );
   write(
     "packages/i18n/typedintl.config.json",
     JSON.stringify({
       defaultLocale: "en",
       locales: LOCALES,
       syntax: "icu",
-      catalogs: [
-        { pattern: "locales/{namespace}/{locale}.json" },
-        { pattern: "locales/{namespace}/{locale}.ts" },
-      ],
+      catalogs: "locales/{namespace}/{locale}.ts",
       rules: { "no-files": "off" },
     }),
   );
   for (const locale of LOCALES) {
-    // The default locale is a namespace module; the other locales stay JSON.
+    // The default locale is the namespace module; the others are checked against it.
     if (locale === "en") write(SHARED_COMMON_EN, namespaceModule(sharedCommon(locale)));
     else {
-      write(`packages/i18n/locales/common/${locale}.json`, JSON.stringify(sharedCommon(locale)));
+      write(
+        `packages/i18n/locales/common/${locale}.ts`,
+        translation("common", JSON.stringify(sharedCommon(locale))),
+      );
     }
     write(`packages/i18n/locales/nav/${locale}.ts`, sharedNav(locale));
   }

@@ -531,6 +531,18 @@ function checkTypes(typesDir: string, specifiers: readonly string[]): string {
       `export const text: string = intl.t("hi", { name: "Smoke" });`,
       "// @ts-expect-error -- `name` is required",
       `intl.t("hi");`,
+      // Another language's plain words, checked against the main language's namespace.
+      `const shop = m0.defineMessages({ total: "Total: {amount}", terms: "Read the <link>terms</link>", cart: { items: "{count} items" } });`,
+      `export const de = { total: "Summe: {amount}", terms: "Lies die <link>AGB</link>", cart: { items: "{count} Artikel" } } satisfies m0.TranslationOf<typeof shop>;`,
+      `export const missing = { total: "Summe: {amount}", terms: "Lies die <link>AGB</link>",`,
+      "  // @ts-expect-error -- `cart.items` is missing",
+      `  cart: {} } satisfies m0.TranslationOf<typeof shop>;`,
+      `export const renamed = { terms: "Lies die <link>AGB</link>", cart: { items: "{count} Artikel" },`,
+      "  // @ts-expect-error -- `{amount}` renamed",
+      `  total: "Summe: {sum}" } satisfies m0.TranslationOf<typeof shop>;`,
+      `export const dropped = { total: "Summe: {amount}", cart: { items: "{count} Artikel" },`,
+      "  // @ts-expect-error -- the `<link>` tag is dropped",
+      `  terms: "Lies die AGB" } satisfies m0.TranslationOf<typeof shop>;`,
       "",
     ].join("\n"),
   );

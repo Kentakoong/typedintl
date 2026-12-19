@@ -8,7 +8,6 @@ import type {
   Program,
   VariableDeclarator,
 } from "oxc-parser";
-import { compareCodeUnits } from "../compare.js";
 import { moduleRefs, refAccessor } from "../precompile/refs.js";
 import type { CliConfig } from "../project/config.js";
 import type { SourceProvider } from "../types.js";
@@ -17,6 +16,7 @@ import {
   type CatalogDuplicateKey,
   type MutableLocaleCatalog,
 } from "./flatten.js";
+import { isNamespaceSource } from "./namespace-module.js";
 
 /** Re-exported for the checker, which reads duplicates and positions with the loaded catalogs. */
 export type { CatalogDuplicateKey, CatalogPosition } from "./flatten.js";
@@ -1115,20 +1115,17 @@ function parseCatalogFile(
   return root;
 }
 
-const DEFINE_MESSAGES_RE = /\bexport\s+default\s+defineMessages\s*\(/u;
-const DEFINE_MESSAGES_IMPORT_RE =
-  /\bimport\s*\{[^}]*\bdefineMessages\b[^}]*\}\s*from\s*["']@typedintl\/core/u;
-
 /**
  * Whether a default-locale catalog module is a namespace (a handle): its default export is
- * `defineMessages({ ... })` imported from `@typedintl/core`. A catalog without it (an app with a
- * whole catalog, a JSON file) is plain data.
+ * `defineMessages({ ... })` imported from `@typedintl/core` (read from its syntax). A catalog
+ * without it (an app with a whole catalog, a JSON file) is plain data.
  *
  * @param code - The module's source.
+ * @param file - Its file name.
  * @returns `true` for a namespace module.
  */
-export const isNamespaceModuleSource = (code: string): boolean =>
-  DEFINE_MESSAGES_RE.test(code) && DEFINE_MESSAGES_IMPORT_RE.test(code);
+export const isNamespaceModuleSource = (code: string, file?: string): boolean =>
+  isNamespaceSource(code, file);
 
 /** What loading catalog files builds up. */
 interface CatalogAccumulator {
@@ -1156,7 +1153,7 @@ async function mergeCatalogFiles(
   // output must not depend on which read finishes first).
   const loadFile = async (file: string, locale: string, namespace: string): Promise<() => void> => {
     const content = await sources.readFile(file);
-    if (!file.endsWith(".json") && isNamespaceModuleSource(content)) acc.handles.add(file);
+    if (!file.endsWith(".json") && isNamespaceModuleSource(content, file)) acc.handles.add(file);
     let root: ParsedValueNode;
     try {
       root = parseCatalogFile(sources, file, content, parseCache);
@@ -1182,8 +1179,11 @@ async function mergeCatalogFiles(
 /** The catalogs {@link loadCatalogs} built, by the map it returned: {@link loadMoreCatalogs} extends them. */
 const mutableCatalogs = new WeakMap<object, Map<string, MutableLocaleCatalog>>();
 
-const byFile = (left: CatalogLoadError, right: CatalogLoadError): number =>
-  compareCodeUnits(left.file, right.file);
+/** By file, in UTF-16 code unit order (never the host locale's, as `localeCompare` would). */
+const byFile = (left: CatalogLoadError, right: CatalogLoadError): number => {
+  if (left.file === right.file) return 0;
+  return left.file < right.file ? -1 : 1;
+};
 
 /** Load and flatten all translation catalogs discovered by `SourceProvider`. */
 export async function loadCatalogs(

@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import typedintlLoader, {
   type TypedintlLoaderContext,
   type TypedintlLoaderOptions,
@@ -233,6 +233,15 @@ describe("withTypedintl", () => {
       false,
     ]);
     expect(server.module.rules[0]?.test(deHome)).toBe(true);
+    // The server's importer loader parses a route's words for the precompiled browser.
+    const importerOf = (rules: readonly unknown[]): unknown =>
+      rules.find((rule) => get(rule, "use", 0, "options", "mode") === "importer");
+    expect(get(importerOf(server.module.rules), "use", 0, "options", "clientPrecompiled")).toBe(
+      true,
+    );
+    expect(
+      get(importerOf(client.module.rules), "use", 0, "options", "clientPrecompiled"),
+    ).toBeUndefined();
   });
 
   it('precompile: "client": Turbopack scopes its rules and alias to the browser', async () => {
@@ -533,6 +542,39 @@ describe("withTypedintl: JSON catalogs, exclude and Next 15", () => {
     expect(get(rules, "./src/locales/*/*.ts", "condition")).toBeUndefined();
     expect(get(rules, "./src/json/*.json", "as")).toBe("*.js");
     expect(get(rules, "./src/admin/**", "loaders", 0, "options", "mode")).toBe("redirect");
+  });
+
+  it("Turbopack 15 warns an app with namespace modules that every locale renders the default one", async () => {
+    write(
+      "next15ns/node_modules/next/package.json",
+      JSON.stringify({ name: "next", version: "15.5.29" }),
+    );
+    write(
+      "next15ns/typedintl.config.json",
+      JSON.stringify({ syntax: "icu", catalogs: ["src/locales/*/*.ts"] }),
+    );
+    write(
+      "next15ns/src/locales/en/home.ts",
+      'import { defineMessages } from "@typedintl/core";\nexport default defineMessages({ title: "Home" });\n',
+    );
+    write("next15ns/src/locales/de/home.ts", 'export default { title: "Start" };\n');
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const warnings = async (turbopack: string | undefined): Promise<string[]> => {
+      warn.mockClear();
+      vi.stubEnv("TURBOPACK", turbopack);
+      await withTypedintl({}, { root: path.join(tmp, "next15ns") })("phase-production-build", ctx);
+      vi.unstubAllEnvs();
+      return warn.mock.calls.map((call) => String(call[0]));
+    };
+    try {
+      expect(await warnings("1")).toEqual([
+        expect.stringMatching(/^\[typedintl\] Turbopack on Next\.js 15 .*default locale/u),
+      ]);
+      // webpack (Next sets TURBOPACK for Turbopack only): nothing to say.
+      expect(await warnings(undefined)).toEqual([]);
+    } finally {
+      warn.mockRestore();
+    }
   });
 });
 

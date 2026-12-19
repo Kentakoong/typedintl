@@ -1,5 +1,5 @@
-import type { LocaleShape } from "@typedintl/core";
-import type en from "../en/signup";
+import type { TranslationOf } from "@typedintl/core";
+import type signup from "#locales/signup";
 
 export default {
   title: "Konto erstellen",
@@ -8,4 +8,4 @@ export default {
   email: "E-Mail",
   password: "Passwort",
   hint: 'Probiere taken@example.com für einen API-Validierungsfehler oder das Passwort "server-error".',
-} satisfies LocaleShape<typeof en>;
+} satisfies TranslationOf<typeof signup>;

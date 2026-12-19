@@ -299,6 +299,132 @@ type PlainLocaleShape<T> = T extends VariableList
           : ObjectShape<T, OptionalPluralKeys<T>>
         : never;
 
+type TrimSpaces<S extends string> = S extends ` ${infer TRest}`
+  ? TrimSpaces<TRest>
+  : S extends `${infer TRest} `
+    ? TrimSpaces<TRest>
+    : S;
+
+/** The argument name a `{` opens (`count` of `{count, plural, ...}`), if it is a name. */
+type ArgumentName<TAfter extends string> = TAfter extends `${infer TInside}}${string}`
+  ? (
+      TInside extends `${infer TName},${string}` ? TrimSpaces<TName> : TrimSpaces<TInside>
+    ) extends infer TName extends string
+    ? TName extends "" | `${string}${" " | "#" | "{" | "'" | "<"}${string}`
+      ? never
+      : TName
+    : never
+  : never;
+
+/**
+ * The top-level placeholders of a message, whatever its syntax: `{name}`, ICU's `{name, type, ...}`
+ * and i18next's `{{name}}`. Text inside a plural or select branch is not a placeholder.
+ */
+type MessagePlaceholders<
+  S extends string,
+  TDepth extends readonly unknown[] = [],
+  TFound extends string = never,
+> = S extends `${infer TBefore}{${infer TAfter}`
+  ? TBefore extends `${string}}${infer TClosed}`
+    ? MessagePlaceholders<
+        `${TClosed}{${TAfter}`,
+        TDepth extends readonly [unknown, ...infer TOuter] ? TOuter : [],
+        TFound
+      >
+    : TDepth extends readonly []
+      ? TAfter extends `{${infer TInner}`
+        ? MessagePlaceholders<TInner, [1, 1], TFound | ArgumentName<TInner>>
+        : MessagePlaceholders<TAfter, [1], TFound | ArgumentName<TAfter>>
+      : MessagePlaceholders<TAfter, [...TDepth, 1], TFound>
+  : TFound;
+
+/**
+ * The tags of a message: `link` for `<link>...</link>`, `br/` for a self-closing `<br/>` or
+ * `<br />`. A closing tag is not one.
+ */
+type MessageTags<
+  S extends string,
+  TFound extends string = never,
+> = S extends `${string}<${infer TAfter}`
+  ? TAfter extends `${infer TInside}>${string}`
+    ? MessageTags<
+        TAfter,
+        | TFound
+        | (TInside extends `${infer TName}/`
+            ? TrimSpaces<TName> extends infer TSelf extends string
+              ? TSelf extends "" | `${string}${" " | "/" | "<" | "{"}${string}`
+                ? never
+                : `${TSelf}/`
+              : never
+            : TInside extends "" | `${string}${" " | "/" | "<" | "{"}${string}`
+              ? never
+              : TInside)
+      >
+    : MessageTags<TAfter, TFound>
+  : TFound;
+
+/** What a translation must contain for one placeholder or tag of the main language's message. */
+type TranslatedPart<TPart extends string> = TPart extends `<${infer TTag}/`
+  ? `${string}<${TTag}${"/>" | " />"}${string}`
+  : TPart extends `<${infer TTag}`
+    ? `${string}<${TTag}>${string}</${TTag}>${string}`
+    : // ICU allows a space after `{` and before `}` or `,` (`{ name }`, `{ count , plural, ...}`).
+      `${string}{${"" | " "}${TPart}${"}" | "," | " "}${string}`;
+
+/**
+ * What a translation of message `S` must contain: each of its placeholders, whole (`{name}` or
+ * `{name, ...`, a space allowed after `{` and before `}` or `,`), and each of its tags with its end (`<link>...</link>`, `<br/>`). Only the main
+ * language's message is parsed; a translation is matched against it, so what only parsing the
+ * translation finds (an extra placeholder, an escaped `'{name}'`, one only inside a branch) is left
+ * to `typedintl check` (`icu-parity`).
+ */
+type TranslatedMessage<S extends string> = string extends S
+  ? string
+  : S extends `${string}${"{" | "<"}${string}`
+    ? [MessagePlaceholders<S> | `<${MessageTags<S>}`] extends [infer TParts extends string]
+      ? [TParts] extends [never]
+        ? string
+        : // Each part's forms stay one union: the parts are intersected, not their forms.
+          UnionToIntersection<
+              TParts extends string ? { readonly part: TranslatedPart<TParts> } : never
+            > extends { readonly part: infer TMessage }
+          ? TMessage
+          : string
+      : string
+    : string;
+
+type TranslationShape<T> = T extends VariableList
+  ? readonly string[]
+  : T extends string
+    ? TranslatedMessage<T>
+    : T extends readonly unknown[]
+      ? number extends T["length"]
+        ? readonly TranslationShape<T[number]>[]
+        : { readonly [K in keyof T]: TranslationShape<T[K]> }
+      : T extends object
+        ? [Extract<keyof T, `${string}_other`>] extends [never]
+          ? { readonly [K in keyof T]: TranslationShape<T[K]> }
+          : { readonly [K in Exclude<keyof T, OptionalPluralKeys<T>>]: TranslationShape<T[K]> } & {
+              readonly [K in OptionalPluralKeys<T>]?: TranslationShape<T[K]>;
+            }
+        : never;
+
+/**
+ * What every language file of a namespace other than the main language's satisfies: plain words
+ * with the main language's keys, each message with each placeholder of the main language's by its
+ * whole name and each tag with its end. The first gate, as you type: `typedintl check`
+ * (`icu-parity`) also finds what only parsing the translation shows, such as an extra placeholder.
+ *
+ * @example
+ * ```ts
+ * import type { TranslationOf } from "@typedintl/core";
+ * import type checkout from "#locales/pages/checkout";
+ *
+ * export default { title: "Kassa", pay: "Betala {amount}" } satisfies TranslationOf<typeof checkout>;
+ * ```
+ */
+export type TranslationOf<TNamespace> = TranslationShape<WordsOf<TNamespace>>;
+
 /** Selector result pointing at a message (or array); carries its path and value type. */
 export interface SelectorLeaf<TPath extends string = string, TVal = string> {
   readonly [SELECTOR_PATH]: TPath;

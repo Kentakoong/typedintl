@@ -1,0 +1,214 @@
+import { execFileSync } from "node:child_process";
+import {
+  expect,
+  expectHotUpdate,
+  hydrated,
+  modeOf,
+  sourceHolding,
+  test,
+  watchWaterfall,
+} from "../../e2e/fixtures";
+
+// Words only one locale's words chunks hold.
+const EN = ["Welcome back", "Go to checkout", "Your order", "Card number"];
+const DE_CHECKOUT = "Kartennummer";
+
+/** Asks the built server, freshly imported, for /de/checkout, and prints the HTML. */
+const COLD_REQUEST = `
+import { pathToFileURL } from "node:url";
+const { default: server } = await import(pathToFileURL("dist/server/server.js").href);
+const response = await server.fetch(new Request("http://localhost/de/checkout"));
+process.stdout.write(await response.text(), () => process.exit(0));
+`;
+
+test("the server renders the page's words, and the browser hydrates them", async ({
+  page,
+  request,
+}) => {
+  const html = await (await request.get("/de/checkout")).text();
+  expect(html).toContain('lang="de"');
+  for (const words of ["Kasse", DE_CHECKOUT, "Lieferadresse", "Zur Kasse"]) {
+    expect(html).toContain(words);
+  }
+  expect(html).not.toContain("Card number");
+
+  // No hydration warning (the console watch fails the test on one), and the page is interactive.
+  await page.goto("/de");
+  await hydrated(page);
+  await expect(page.getByRole("heading", { name: "Willkommen zurück, Ada" })).toBeVisible();
+  await expect(page.getByTestId("order-status")).toHaveText("Wartet auf Zahlung");
+  await page.getByRole("button", { name: "Nachricht hinzufügen" }).click();
+  await expect(page.getByText("2 neue Nachrichten")).toBeVisible();
+  await expect(page.getByTestId("order-items")).toHaveText("2 Artikel");
+  await page.getByRole("button", { name: "Nächster Schritt" }).click();
+  await expect(page.getByTestId("order-status")).toHaveText("Unterwegs");
+});
+
+test("plural, select and rich text in English, and a switch to German that keeps the route", async ({
+  page,
+}) => {
+  await page.goto("/en");
+  await hydrated(page);
+  await expect(page.getByRole("heading", { name: "Welcome back, Ada" })).toBeVisible();
+  await expect(page.getByText("1 new message")).toBeVisible();
+  await expect(page.getByTestId("order-items")).toHaveText("1 item");
+  await expect(page.getByTestId("order-status")).toHaveText("Waiting for payment");
+  await expect(page.getByRole("link", { name: "terms of service" })).toBeVisible();
+  await expect(page.getByRole("link", { name: "Contact support" })).toBeVisible();
+  await page.getByRole("button", { name: "Clear" }).click();
+  await expect(page.getByText("No new messages")).toBeVisible();
+  await expect(page.getByTestId("order-items")).toHaveText("No items");
+
+  await page.getByRole("link", { name: "Go to checkout" }).click();
+  await expect(page.getByRole("heading", { name: "Checkout" })).toBeVisible();
+  await page.getByRole("link", { name: "Deutsch" }).click();
+  await expect(page).toHaveURL(/\/de\/checkout$/u);
+  await expect(page.getByRole("heading", { name: "Kasse", exact: true })).toBeVisible();
+  await expect(page.getByText(DE_CHECKOUT, { exact: true })).toBeVisible();
+  await expect(page.getByRole("group", { name: "Lieferadresse" })).toBeVisible();
+  await expect(page.locator("html")).toHaveAttribute("lang", "de");
+  await expect(page).toHaveTitle("Kasse");
+});
+
+test("a German page loads only German words", async ({ page, scripts }) => {
+  await page.goto("/de/checkout");
+  await hydrated(page);
+  await expect(page.getByText(DE_CHECKOUT, { exact: true })).toBeVisible();
+  await expect(page.getByRole("group", { name: "Lieferadresse" })).toBeVisible();
+  await page.waitForLoadState("networkidle");
+  expect(await scripts.holding(DE_CHECKOUT)).not.toHaveLength(0);
+  for (const words of EN) {
+    expect(await scripts.holding(words), `no script holds "${words}"`).toHaveLength(0);
+  }
+});
+
+test("a client navigation loads the route's words beside its code", async ({ page, scripts }) => {
+  await page.goto("/de");
+  await hydrated(page);
+  await expect(page.getByRole("heading", { name: "Willkommen zurück, Ada" })).toBeVisible();
+  await page.waitForLoadState("networkidle");
+  expect(await scripts.holding(DE_CHECKOUT), "the home page has no checkout words").toHaveLength(0);
+  const seen = await watchWaterfall(page, {
+    isRoute: (body) =>
+      body.includes("payment.card.label") &&
+      !body.includes(DE_CHECKOUT) &&
+      !body.includes("Card number"),
+    isWords: (body) => body.includes(DE_CHECKOUT),
+  });
+  await page.getByRole("link", { name: "Zur Kasse" }).click();
+  await expect(page.getByRole("heading", { name: "Kasse", exact: true })).toBeVisible();
+  await expect(page.getByText(DE_CHECKOUT, { exact: true })).toBeVisible();
+  expect(seen()).toEqual({
+    routeRequested: true,
+    wordsRequested: true,
+    wordsBeforeRouteCode: true,
+  });
+  for (const words of EN) {
+    expect(await scripts.holding(words), `no script holds "${words}"`).toHaveLength(0);
+  }
+});
+
+test("a server function loads a namespace in the page's locale", async ({ page }) => {
+  await page.goto("/de/checkout");
+  await hydrated(page);
+  await page.getByRole("button", { name: "Lagerbestand prüfen" }).click();
+  await expect(page.getByRole("status")).toHaveText("Nur noch 2 Kartenleser übrig.");
+  await page.goto("/en/checkout");
+  await hydrated(page);
+  await page.getByRole("button", { name: "Check stock" }).click();
+  await expect(page.getByRole("status")).toHaveText("Only 2 card readers left.");
+});
+
+test("form errors of the shared package's nested namespace follow the locale", async ({ page }) => {
+  await page.goto("/en/checkout");
+  await hydrated(page);
+  const street = page.getByLabel("Street");
+  await street.focus();
+  await street.blur();
+  await expect(page.getByTestId("address-error")).toHaveText("Street is required.");
+  await page.getByRole("link", { name: "Deutsch" }).click();
+  await expect(page.getByTestId("address-error")).toHaveText("Straße fehlt noch.");
+});
+
+test("a cold server's first page hints the page's words chunks, in its locale only", async ({
+  page,
+  request,
+  scripts,
+}, info) => {
+  test.skip(modeOf(info) !== "build", "preload hints come from the client build's chunk map");
+  // The built server in a process of its own: the request below is the first it ever answers.
+  const html = execFileSync(process.execPath, ["--input-type=module", "-e", COLD_REQUEST], {
+    encoding: "utf8",
+  });
+  const head = html.slice(0, html.indexOf("</head>"));
+  const hrefs = [...head.matchAll(/<link rel="modulepreload" href="([^"]+)"/gu)].map(
+    (match) => match[1] ?? "",
+  );
+  const hinted = await Promise.all(hrefs.map(async (href) => (await request.get(href)).text()));
+  expect(
+    hinted.some((code) => code.includes(DE_CHECKOUT)),
+    "the checkout's words",
+  ).toBe(true);
+  expect(
+    hinted.some((code) => code.includes("Sprache")),
+    "the layout's words",
+  ).toBe(true);
+  expect(
+    hinted.some((code) => code.includes("Lieferadresse")),
+    "the shared package's",
+  ).toBe(true);
+  for (const words of EN) {
+    expect(
+      hinted.some((code) => code.includes(words)),
+      `no hint holds "${words}"`,
+    ).toBe(false);
+  }
+
+  // The browser fetches each of them with the page, and nothing English.
+  await page.goto("/de/checkout");
+  await hydrated(page);
+  const loaded = (await scripts.all()).map((script) => new URL(script.url).pathname);
+  for (const href of hrefs) expect(loaded).toContain(new URL(href, "http://x").pathname);
+  for (const words of EN) {
+    expect(await scripts.holding(words), `no script holds "${words}"`).toHaveLength(0);
+  }
+});
+
+test.describe("hot module replacement", () => {
+  test.beforeEach(({}, info) => {
+    test.skip(modeOf(info) !== "dev", "HMR exists in dev only");
+  });
+
+  test("an edited English language file shows without a reload", async ({ page }) => {
+    await page.goto("/en");
+    await hydrated(page);
+    await expect(page.getByText("Your store at a glance.")).toBeVisible();
+    await expectHotUpdate(page, {
+      file: sourceHolding("Your store at a glance."),
+      from: "Your store at a glance.",
+      to: "Your store, hot off the editor.",
+    });
+  });
+
+  test("an edited German language file shows without a reload", async ({ page }) => {
+    await page.goto("/de");
+    await hydrated(page);
+    await expect(page.getByText("Dein Shop auf einen Blick.")).toBeVisible();
+    await expectHotUpdate(page, {
+      file: sourceHolding("Dein Shop auf einen Blick."),
+      from: "Dein Shop auf einen Blick.",
+      to: "Dein Shop, frisch aus dem Editor.",
+    });
+  });
+
+  test("an edited language file of the shared package shows without a reload", async ({ page }) => {
+    await page.goto("/de/checkout");
+    await hydrated(page);
+    await expect(page.getByRole("group", { name: "Lieferadresse" })).toBeVisible();
+    await expectHotUpdate(page, {
+      file: sourceHolding('legend: "Lieferadresse"', ["../shared-ui/src"]),
+      from: "Lieferadresse",
+      to: "Wohin damit",
+    });
+  });
+});

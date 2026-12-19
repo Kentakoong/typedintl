@@ -107,8 +107,31 @@ export function removeImports(
       continue;
     }
     removeSpecifiers(edit, code, declaration, unused);
+    typesAlone(edit, declaration, unused);
   }
   return removed;
+}
+
+/**
+ * Types alone are left of a declaration: `import { type A }` would keep a bare import of the module
+ * (under `verbatimModuleSyntax`), so it becomes `import type { A }`.
+ */
+function typesAlone(
+  edit: MagicString,
+  declaration: ImportDeclaration,
+  unused: ReadonlySet<string>,
+): void {
+  if (declaration.importKind === "type") return;
+  const kept = declaration.specifiers.filter((specifier) => !unused.has(specifier.local.name));
+  const types = kept.filter(
+    (specifier) => specifier.type === "ImportSpecifier" && specifier.importKind === "type",
+  );
+  if (kept.length === 0 || types.length !== kept.length) return;
+  edit.appendLeft(declaration.start + "import".length, " type");
+  for (const specifier of types) {
+    if (specifier.type === "ImportSpecifier")
+      edit.remove(specifier.start, specifier.imported.start);
+  }
 }
 
 /** Remove some named specifiers of a declaration that keeps others. */
@@ -223,15 +246,19 @@ export interface NamedRequest {
  *
  * @param edit - The file's edits.
  * @param program - The module.
- * @param defaults - Default imports to add.
- * @param named - Named imports to add.
+ * @param requests - The imports to add: `defaults` and `named` ones, and `at`, where they go when
+ *   the module keeps no import (where its removed imports were).
  */
 export function addImports(
   edit: MagicString,
   program: Program,
-  defaults: readonly ImportRequest[],
-  named: readonly NamedRequest[],
+  requests: {
+    readonly defaults: readonly ImportRequest[];
+    readonly named: readonly NamedRequest[];
+    readonly at?: number | undefined;
+  },
 ): void {
+  const { defaults, named, at } = requests;
   const lines: string[] = [];
   for (const wanted of named) {
     const have = namedImportsFrom(program, wanted.specifier);
@@ -257,6 +284,12 @@ export function addImports(
     program.body.findLast(
       (statement) => statement.type === "ExpressionStatement" && statement.directive != null,
     );
-  if (anchor === undefined) edit.prepend(`${lines.join("\n")}\n\n`);
+  // A byte-order mark stays the file's first character.
+  const top = edit.original.startsWith("\uFEFF") ? 1 : 0;
+  if (anchor === undefined && at !== undefined) edit.appendLeft(at, `${lines.join("\n")}\n`);
+  else if (anchor === undefined) edit.prependLeft(top, `${lines.join("\n")}\n\n`);
   else edit.appendLeft(anchor.end, `\n${lines.join("\n")}`);
 }
+
+/** A module specifier in source text (`from "x"`, `import("x")`): the run's quick scan of imports. */
+export const SPECIFIER_RE = /(?:from|import)\s*\(?\s*["']([^"'\s,()]+)["']/gu;

@@ -1,4 +1,4 @@
-import { existsSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import { MagicString } from "magic-string";
 import { parseSync } from "oxc-parser";
@@ -30,7 +30,10 @@ export type ImportResolver = (
 ) => void;
 
 const QUERY_RE = /[?#]/u;
+/** A query or a hash in a specifier: a leading `#` names a package import (`#locales/checkout`). */
+const SPECIFIER_QUERY_RE = /\?|(?<!^)#/u;
 const CODE_EXT_RE = /\.[cm]?[jt]sx?$/u;
+const NODE_MODULES_RE = /[\\/]node_modules[\\/]/u;
 const MODULE_EXTENSIONS = [".ts", ".tsx", ".mts", ".js", ".jsx", ".mjs"];
 
 /** The last segment of a specifier, without a code extension: what {@link NamespaceIndex.specifierNames} lists. */
@@ -71,8 +74,11 @@ interface Request {
   readonly end: number;
 }
 
-/** The module requests of `source` (imports, re-exports, `import()` of a string literal). */
-function requestsOf(file: string, source: string): Request[] {
+/**
+ * The module requests of `source` (imports, re-exports and, unless `dynamic` is `false`, `import()`
+ * of a string literal).
+ */
+function requestsOf(file: string, source: string, dynamic = true): Request[] {
   const { module } = parseSync(path.basename(file), source);
   const requests: Request[] = [];
   for (const entry of module.staticImports) {
@@ -84,7 +90,7 @@ function requestsOf(file: string, source: string): Request[] {
     for (const one of entry.entries)
       if (one.moduleRequest !== null) requests.push(one.moduleRequest);
   }
-  for (const entry of module.dynamicImports) {
+  for (const entry of dynamic ? module.dynamicImports : []) {
     const quote = source[entry.moduleRequest.start];
     const last = source[entry.moduleRequest.end - 1];
     if ((quote === '"' || quote === "'") && last === quote) requests.push(entry.moduleRequest);
@@ -119,7 +125,7 @@ function refresh(index: NamespaceIndex, file: string): void {
 /** What {@link rewriteNamespaceImports} needs. */
 export interface RewriteOptions {
   readonly index: NamespaceIndex;
-  readonly setup: Pick<BuildSetup, "config" | "root" | "workspaceRoot">;
+  readonly setup: Pick<BuildSetup, "config" | "root" | "workspaceRoot" | "precompile">;
   /** The importing module (absolute). */
   readonly file: string;
   readonly source: string;
@@ -127,11 +133,18 @@ export interface RewriteOptions {
   readonly resolver: ImportResolver | undefined;
   /** Rebuilds the importer when a catalog file it imports changes. */
   readonly addDependency: (file: string) => void;
+  /**
+   * Whether the browser compilation precompiles ICU when this one does not: a server compilation of
+   * `precompile: "client"`, which keeps the parser and so compiles a route's words for the browser.
+   */
+  readonly clientPrecompiled?: boolean | undefined;
 }
 
 /**
  * Appends `?typedintl-ns` to each import of a namespace module (a default-locale catalog module
- * that default-exports `defineMessages(...)`) in a module that is not a catalog.
+ * that default-exports `defineMessages(...)`) in a module that is not a catalog. A route segment of
+ * the App Router (see {@link isRouteSegment}) whose Client Components import namespaces also
+ * sends their words with its RSC payload (see {@link wrapRouteSegment}).
  *
  * @param options - See {@link RewriteOptions}.
  * @returns The new source and its map, or `null` when nothing changed.
@@ -139,15 +152,34 @@ export interface RewriteOptions {
 export async function rewriteNamespaceImports(
   options: RewriteOptions,
 ): Promise<{ readonly code: string; readonly map: object } | null> {
+  const { index, file, source } = options;
+  const names = await index.specifierNames();
+  if (names.size === 0) return null;
+  const output = new MagicString(source);
+  const marked = [...names].some((name) => source.includes(name))
+    ? await markNamespaceImports(options, names, output)
+    : false;
+  const wrapped = isRouteSegment(options) && (await wrapRouteSegment(options, names, output));
+  if (!marked && !wrapped) return null;
+  return {
+    code: output.toString(),
+    map: output.generateMap({ hires: "boundary", source: file, includeContent: true }),
+  };
+}
+
+/** Marks each import of a namespace module in `output`; `true` when one was marked. */
+async function markNamespaceImports(
+  options: RewriteOptions,
+  names: ReadonlySet<string>,
+  output: MagicString,
+): Promise<boolean> {
   const { index, setup, file, source } = options;
-  const names = await options.index.specifierNames();
-  if (names.size === 0 || ![...names].some((name) => source.includes(name))) return null;
   const dir = path.dirname(file);
   const candidates = requestsOf(file, source).filter((request) => {
     const specifier = source.slice(request.start + 1, request.end - 1);
-    return !QUERY_RE.test(specifier) && names.has(lastSegment(specifier));
+    return !SPECIFIER_QUERY_RE.test(specifier) && names.has(lastSegment(specifier));
   });
-  if (candidates.length === 0) return null;
+  if (candidates.length === 0) return false;
   const resolved = await Promise.all(
     candidates.map((request) =>
       resolveWith(options.resolver, dir, source.slice(request.start + 1, request.end - 1)),
@@ -170,20 +202,311 @@ export async function rewriteNamespaceImports(
       // Read again if the file changed since another module asked.
       refresh(index, target);
       options.addDependency(target);
-      return (await index.namespaceOf(target, file)) === undefined ? undefined : request;
+      return (await index.namespaceOf(target, file)) === undefined
+        ? undefined
+        : { start: request.start, end: request.end, target };
     }),
   );
-  let output: MagicString | undefined;
+  let changed = false;
   for (const request of marked) {
     if (request === undefined) continue;
-    output ??= new MagicString(source);
-    output.appendLeft(request.end - 1, USE_QUERY);
+    changed = true;
+    const specifier = source.slice(request.start + 1, request.end - 1);
+    if (specifier.startsWith(".")) output.appendLeft(request.end - 1, USE_QUERY);
+    else {
+      // A package import (`#locales/checkout`) or export (`@acme/kit/locales/forms`): the file it
+      // resolved to, so no bundler has to map a specifier that carries a query.
+      output.overwrite(
+        request.start + 1,
+        request.end - 1,
+        `${relativeSpecifier(dir, request.target)}${USE_QUERY}`,
+      );
+    }
   }
-  if (output === undefined) return null;
-  return {
-    code: output.toString(),
-    map: output.generateMap({ hires: "boundary", source: file, includeContent: true }),
-  };
+  return changed;
+}
+
+/** A route segment file of the App Router, relative to the project: `app/` or `src/app/`. */
+const ROUTE_SEGMENT_RE =
+  /^(?:src\/)?app\/(?:[^/]+\/)*(?:page|layout|template|default)\.[cm]?[jt]sx?$/u;
+/** A `"use client"` or `"use server"` directive opening a module (after comments). */
+const DIRECTIVE_RE = /^(?:\s|\/\/[^\n]*\n|\/\*[\s\S]*?\*\/)*(["'])use (client|server)\1/u;
+
+const directiveOf = (source: string): string | undefined => DIRECTIVE_RE.exec(source)?.[2];
+
+/** Whether the module is a route segment (page, layout, template, default) the server renders. */
+function isRouteSegment(options: RewriteOptions): boolean {
+  const relative = path.relative(options.setup.root, options.file).replaceAll("\\", "/");
+  return ROUTE_SEGMENT_RE.test(relative) && directiveOf(options.source) === undefined;
+}
+
+/** Most modules one route segment's walk reads. */
+const MAX_WALK = 2000;
+
+/** A module's static import specifiers and its directive, if any. */
+interface ModuleImports {
+  readonly specifiers: readonly string[];
+  readonly directive?: string | undefined;
+}
+
+/** The specifiers of `source`'s static imports. */
+const specifiersOf = (file: string, source: string): string[] =>
+  requestsOf(file, source, false).map((request) =>
+    source.slice(request.start + 1, request.end - 1),
+  );
+
+/** {@link ModuleImports} as last read, by file (with its stat). */
+const walked = new Map<string, ModuleImports & { readonly stat: string }>();
+
+/** The static imports of `file` and its directive, read once per change. */
+function readModule(file: string): ModuleImports | undefined {
+  const stat = statOf(file);
+  if (stat === "") return undefined;
+  const cached = walked.get(file);
+  if (cached?.stat === stat) return cached;
+  let source: string;
+  try {
+    source = readFileSync(file, "utf8");
+  } catch {
+    return undefined;
+  }
+  const directive = directiveOf(source);
+  const entry = { stat, specifiers: specifiersOf(file, source), directive };
+  // Bounded: an app's modules, as many as one walk reads.
+  if (walked.size >= MAX_WALK * 4) walked.clear();
+  walked.set(file, entry);
+  return entry;
+}
+
+/** The app's own code modules (not `node_modules`) `file`'s imports resolve to, by specifier. */
+async function codeImports(
+  resolver: RewriteOptions["resolver"],
+  file: string,
+  specifiers: readonly string[],
+): Promise<{ readonly specifier: string; readonly target: string }[]> {
+  const dir = path.dirname(file);
+  const targets = await Promise.all(
+    specifiers
+      .filter((specifier) => !SPECIFIER_QUERY_RE.test(specifier))
+      .map(async (specifier) => ({
+        specifier,
+        target: await resolveWith(resolver, dir, specifier),
+      })),
+  );
+  return targets.filter(
+    (found): found is { specifier: string; target: string } =>
+      found.target !== undefined &&
+      !QUERY_RE.test(found.target) &&
+      CODE_EXT_RE.test(found.target) &&
+      !NODE_MODULES_RE.test(found.target),
+  );
+}
+
+/**
+ * The default-locale catalog modules of the namespaces a route segment's Client Components import:
+ * the modules its static imports reach, from the first `"use client"` module on (a Server
+ * Component's namespaces render on the server). `node_modules` and `import()` are not followed.
+ */
+async function clientNamespaces(
+  options: RewriteOptions,
+  names: ReadonlySet<string>,
+): Promise<string[]> {
+  const { index, file: root, source } = options;
+  const found = new Set<string>();
+  const seen = new Set<string>();
+  const queue: [file: string, client: boolean][] = [[root, false]];
+  for (let next = queue.shift(); next !== undefined; next = queue.shift()) {
+    const [file, inClient] = next;
+    const key = `${inClient ? "c" : "s"}${file}`;
+    if (seen.has(key) || seen.size >= MAX_WALK) continue;
+    seen.add(key);
+    const read = file === root ? { specifiers: specifiersOf(file, source) } : readModule(file);
+    if (read === undefined || read.directive === "server") continue;
+    if (file !== root) options.addDependency(file);
+    const client = inClient || read.directive === "client";
+    // oxlint-disable-next-line no-await-in-loop -- One module's imports at a time, as they are read.
+    for (const { specifier, target } of await codeImports(
+      options.resolver,
+      file,
+      read.specifiers,
+    )) {
+      // oxlint-disable-next-line no-await-in-loop -- The index is loaded once; a lookup each.
+      if ((await index.moduleAt(target)) === undefined) queue.push([target, client]);
+      else if (
+        client &&
+        names.has(lastSegment(specifier)) &&
+        // oxlint-disable-next-line no-await-in-loop -- As above.
+        (await index.namespaceOf(target, file)) !== undefined
+      ) {
+        found.add(target);
+      }
+    }
+  }
+  return [...found].toSorted();
+}
+
+/** A route segment's file name, and its kind. */
+const SEGMENT_FILE_RE = /^(layout|template|page|default)\.[cm]?[jt]sx?$/u;
+/** How deep each kind renders in its directory: a layout holds its template, which holds the page. */
+const SEGMENT_DEPTH: Readonly<Record<string, number>> = {
+  layout: 0,
+  template: 1,
+  page: 2,
+  default: 2,
+};
+
+/** The names in `dir`, none when it cannot be read. */
+function namesIn(dir: string): string[] {
+  try {
+    return readdirSync(dir);
+  } catch {
+    return [];
+  }
+}
+
+/** The App Router's locale segment, whose layouts render again when the locale changes. */
+const LOCALE_SEGMENT = "[locale]";
+
+/**
+ * The layouts and templates the App Router renders around the segment `file` that render again
+ * whenever its locale changes: in its directory (those that hold it) and in each one above, up to
+ * the `[locale]` segment's directory. One above it (a root layout) does not render on a locale
+ * switch in the browser, and without a `[locale]` segment there is none.
+ */
+function enclosingSegments(root: string, file: string): string[] {
+  const relative = path.relative(root, file).replaceAll("\\", "/");
+  const own = SEGMENT_FILE_RE.exec(path.basename(file))?.[1];
+  const dirs = relative.split("/").slice(0, -1);
+  const locale = dirs.indexOf(LOCALE_SEGMENT);
+  if (!/^(?:src\/)?app\//u.test(relative) || own === undefined || locale === -1) return [];
+  const found: string[] = [];
+  for (let at = dirs.length; at > locale; at--) {
+    const dir = path.join(root, ...dirs.slice(0, at));
+    // In the segment's own directory, only what holds it; above, every layout and template.
+    const depth = at === dirs.length ? (SEGMENT_DEPTH[own] ?? 0) : 2;
+    for (const name of namesIn(dir)) {
+      const kind = SEGMENT_FILE_RE.exec(name)?.[1];
+      if ((kind === "layout" || kind === "template") && (SEGMENT_DEPTH[kind] ?? 0) < depth) {
+        found.push(path.join(dir, name));
+      }
+    }
+  }
+  return found;
+}
+
+/**
+ * The default export `withRouteWords` wraps: an `export default` declaration (one given as
+ * `export { x as default }` is left as it is), in the module's AST.
+ */
+function wrappableExport(
+  file: string,
+  source: string,
+):
+  | Extract<
+      ReturnType<typeof parseSync>["program"]["body"][number],
+      { type: "ExportDefaultDeclaration" }
+    >
+  | undefined {
+  const { program } = parseSync(path.basename(file), source);
+  return program.body.find((node) => node.type === "ExportDefaultDeclaration");
+}
+
+/**
+ * The namespaces the layouts and templates around a route segment send (see
+ * {@link enclosingSegments}). Whenever the segment renders in a locale the browser has no words
+ * in yet, they render too, in the same request: the locale is a param of theirs, or a refresh
+ * renders every segment. And they render first, so their words are seeded before the segment's
+ * Client Components hydrate.
+ */
+async function enclosingNamespaces(
+  options: RewriteOptions,
+  names: ReadonlySet<string>,
+): Promise<Set<string>> {
+  const sent = new Set<string>();
+  for (const file of enclosingSegments(options.setup.root, options.file)) {
+    options.addDependency(file);
+    let source: string;
+    try {
+      source = readFileSync(file, "utf8");
+    } catch {
+      continue;
+    }
+    const segment = { ...options, file, source };
+    // A segment that is not wrapped (a Client Component, `export { x as default }`) sends nothing.
+    if (!isRouteSegment(segment) || wrappableExport(file, source) === undefined) continue;
+    // oxlint-disable-next-line no-await-in-loop -- A few segments, each walk reading the last's cache.
+    for (const found of await clientNamespaces(segment, names)) sent.add(found);
+  }
+  return sent;
+}
+
+/** The binding the wrapped segment's own default export takes, when it has no name. */
+const ROUTE_BINDING = "__typedintl_segment";
+
+/**
+ * Wraps a route segment's default export with `withRouteWords` (`@typedintl/core/providers/next`)
+ * when its Client Components import namespaces: the segment renders their words, in the request's
+ * locale, into its RSC payload, so the browser has them before hydration and on a client
+ * navigation, beside the route's code instead of after it. A default export given as `export {
+ * x as default }` is left as it is.
+ *
+ * @returns `true` when the segment was wrapped.
+ */
+async function wrapRouteSegment(
+  options: RewriteOptions,
+  names: ReadonlySet<string>,
+  output: MagicString,
+): Promise<boolean> {
+  const { file, source } = options;
+  const declaration = wrappableExport(file, source);
+  if (declaration === undefined) return false;
+  const enclosing = await enclosingNamespaces(options, names);
+  const files = (await clientNamespaces(options, names)).filter((found) => !enclosing.has(found));
+  if (files.length === 0) return false;
+  const inner = declaration.declaration;
+  const named =
+    (inner.type === "FunctionDeclaration" || inner.type === "ClassDeclaration") && inner.id !== null
+      ? inner.id.name
+      : undefined;
+  // `export default function Page() {}` keeps its declaration (hoisted); anything else is bound.
+  output.overwrite(
+    declaration.start,
+    inner.start,
+    named === undefined ? `const ${ROUTE_BINDING} = ` : "",
+  );
+  const dir = path.dirname(file);
+  const imports = files.map(
+    (target, at) =>
+      `import __typedintl_words${at} from ${JSON.stringify(`${relativeSpecifier(dir, target)}${USE_QUERY}`)};`,
+  );
+  const list = files.map((_, at) => `__typedintl_words${at}`).join(", ");
+  output.append(
+    [
+      ";",
+      `import { withRouteWords as __typedintl_withRouteWords } from "@typedintl/core/providers/next";`,
+      ...(routeCompiled(options) === ROUTE_PARSER
+        ? [`import { parseICU as ${ROUTE_PARSER} } from "@typedintl/core/syntax/icu";`]
+        : []),
+      ...imports,
+      `export default __typedintl_withRouteWords(${named ?? ROUTE_BINDING}, [${list}], ${routeCompiled(options)});`,
+      "",
+    ].join("\n"),
+  );
+  return true;
+}
+
+/** The binding of the server's `parseICU`, passed to `withRouteWords` (see {@link routeCompiled}). */
+const ROUTE_PARSER = "__typedintl_parseICU";
+
+/**
+ * How the browser formats the route's words (`withRouteWords`' third argument): `true` from the
+ * precompiled ICU the server's registry holds, the server's `parseICU` when only the browser is
+ * precompiled (the server compilation keeps the parser, so importing it adds nothing), `false`
+ * with the browser's own parser.
+ */
+function routeCompiled(options: RewriteOptions): string {
+  if (options.setup.precompile) return "true";
+  return options.clientPrecompiled === true ? ROUTE_PARSER : "false";
 }
 
 /** A relative import specifier of `file` from a module in `dir` (POSIX, `./` first). */

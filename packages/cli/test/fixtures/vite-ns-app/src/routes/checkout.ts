@@ -1,5 +1,5 @@
+import checkout from "#locales/checkout";
 import { i18n } from "../i18n";
-import checkout from "../locales/en/checkout";
 import { join } from "../util";
 
 /** The checkout page's words, in the active locale. */

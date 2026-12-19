@@ -1,20 +1,39 @@
-import { isArr, isObj } from "@typedintl/shared";
 import { MagicString } from "magic-string";
-import type { ArrayExpression, Expression, Node, ObjectExpression, Program } from "oxc-parser";
-import { keyName, parse, unwrap } from "./ast.js";
+import type { Expression, Node, ObjectExpression, Program } from "oxc-parser";
+import { keyName, parse, staticString, unwrap } from "./ast.js";
 import { removeListItem } from "./edit.js";
+import { JsonEdit } from "./json-edit.js";
 import { REMOVED_CONFIG_KEYS } from "./project.js";
 
 /** What to change in a project's config. */
 export interface ConfigChanges {
   /** Positions of `catalogs` entries to drop (another package's catalogs, imported now). */
   readonly dropEntries: ReadonlySet<number>;
-  /** `{ pattern }` entries to add (default-locale JSON catalogs that became `.ts`). */
-  readonly addPatterns: readonly string[];
+  /** Catalog patterns to rename (a JSON pattern whose files became `.ts` modules). */
+  readonly renamePatterns: ReadonlyMap<string, string>;
+  /** `ignoreUnused` patterns to rename (a mounted name's keys are its package's ids now). */
+  readonly renameIgnored?: ReadonlyMap<string, string> | undefined;
+}
+
+/** The `ignoreUnused` strings of a config object whose text `changes` renames. */
+function renamedIgnores(
+  object: ObjectExpression,
+  changes: ConfigChanges,
+): { readonly node: Node; readonly text: string }[] {
+  const renames = changes.renameIgnored;
+  if (renames === undefined || renames.size === 0) return [];
+  const property = object.properties.find(
+    (entry) => entry.type === "Property" && keyName(entry.key) === "ignoreUnused",
+  );
+  if (property?.type !== "Property" || property.value.type !== "ArrayExpression") return [];
+  return property.value.elements.flatMap((element) => {
+    const text = element === null ? undefined : staticString(element);
+    const next = text === undefined ? undefined : renames.get(text);
+    return element === null || next === undefined ? [] : [{ node: element, text: next }];
+  });
 }
 
 const ENTRY_KEYS = new Set(["mount", "namespaces"]);
-const INDENT_RE = /^[ \t]*/u;
 
 /** The object literal a config module default-exports, if it is one. */
 function exportedObject(program: Program): ObjectExpression | undefined {
@@ -54,93 +73,70 @@ function constInit(program: Program, name: string): Expression | undefined {
   return undefined;
 }
 
-/** The non-computed property `name` of an object literal, with its position. */
+/** The non-computed property `name` of an object literal. */
 function propertyOf(object: ObjectExpression, name: string) {
-  const index = object.properties.findIndex(
-    (property) =>
-      property.type === "Property" && !property.computed && keyName(property.key) === name,
-  );
-  const property = object.properties[index];
-  return property?.type === "Property" ? { property, index } : undefined;
+  for (const property of object.properties) {
+    if (property.type === "Property" && !property.computed && keyName(property.key) === name) {
+      return property;
+    }
+  }
+  return undefined;
 }
 
-/** Remove the properties of `object` named in `names`. */
-function removeProperties(
-  edit: MagicString,
-  code: string,
-  object: ObjectExpression,
-  names: ReadonlySet<string>,
-): void {
+/** Positions of the properties of `object` named in `names`. */
+function positionsOf(object: ObjectExpression, names: ReadonlySet<string>): Set<number> {
+  const found = new Set<number>();
   for (const [index, property] of object.properties.entries()) {
     if (property.type !== "Property" || property.computed) continue;
     const name = keyName(property.key);
-    if (name !== undefined && names.has(name)) removeListItem(edit, code, object.properties, index);
+    if (name !== undefined && names.has(name)) found.add(index);
   }
+  return found;
 }
 
-/** The `catalogs` entries as written, `{ pattern }` objects, one per line when the list is. */
-function addEntries(
-  edit: MagicString,
-  list: ArrayExpression,
-  kept: readonly (Node | null)[],
-  patterns: readonly string[],
-): void {
-  const code = edit.original;
-  const last = kept.at(-1);
-  const entries = patterns.map((pattern) => `{ pattern: ${JSON.stringify(pattern)} }`);
-  if (last == null) {
-    edit.overwrite(list.start, list.end, `[${entries.join(", ")}]`);
-    return;
-  }
-  const lineStart = code.lastIndexOf("\n", last.start - 1) + 1;
-  const multiline = code.slice(list.start, list.end).includes("\n");
-  const indent = INDENT_RE.exec(code.slice(lineStart))?.[0] ?? "";
-  const separator = multiline ? `,\n${indent}` : ", ";
-  edit.appendLeft(last.end, `${separator}${entries.join(separator)}`);
+/** A pattern string of `catalogs` (`"a/{locale}.json"`, `{ pattern: "…" }`), with its node. */
+function patternNode(entry: Node | null): Node | undefined {
+  if (entry == null) return undefined;
+  if (staticString(entry) !== undefined) return entry;
+  if (entry.type !== "ObjectExpression") return undefined;
+  const property = propertyOf(entry, "pattern");
+  return property !== undefined && staticString(property.value) !== undefined
+    ? property.value
+    : undefined;
 }
 
-/** Edit `catalogs`: drop entries, strip `mount`/`namespaces`, add patterns. */
-function editCatalogs(
-  edit: MagicString,
-  code: string,
-  object: ObjectExpression,
+/** The `catalogs` value (an array, or one pattern), with its patterns to rename. */
+function catalogsOf(object: ObjectExpression) {
+  const property = propertyOf(object, "catalogs");
+  const value = property === undefined ? undefined : unwrap(property.value);
+  if (value === undefined) return undefined;
+  const entries = value.type === "ArrayExpression" ? value.elements : [value];
+  return { value, entries };
+}
+
+/** Rename the patterns `changes` names, in their quotes. */
+function renamePatterns(
+  entries: readonly (Node | null)[],
   changes: ConfigChanges,
-): string | undefined {
-  const found = propertyOf(object, "catalogs");
-  const value = found === undefined ? undefined : unwrap(found.property.value);
-  if (value?.type === "ArrayExpression") {
-    for (const [index, element] of value.elements.entries()) {
-      if (element?.type !== "ObjectExpression") continue;
-      if (changes.dropEntries.has(index)) {
-        removeListItem(
-          edit,
-          code,
-          value.elements.filter((entry) => entry !== null),
-          index,
-        );
-      } else {
-        removeProperties(edit, code, element, ENTRY_KEYS);
-      }
-    }
-    const kept = value.elements.filter(
-      (element, index) => element !== null && !changes.dropEntries.has(index),
-    );
-    if (changes.addPatterns.length > 0) addEntries(edit, value, kept, changes.addPatterns);
-    return undefined;
+  rename: (node: Node, text: string) => void,
+): void {
+  for (const entry of entries) {
+    const node = patternNode(entry);
+    const text = node === undefined ? undefined : staticString(node);
+    const next = text === undefined ? undefined : changes.renamePatterns.get(text);
+    if (node !== undefined && next !== undefined) rename(node, next);
   }
-  if (changes.addPatterns.length === 0) return undefined;
-  if (value?.type === "Literal" && typeof value.value === "string") {
-    const entries = [value.value, ...changes.addPatterns].map(
-      (pattern) => `{ pattern: ${JSON.stringify(pattern)} }`,
-    );
-    edit.overwrite(value.start, value.end, `[${entries.join(", ")}]`);
-    return undefined;
-  }
-  return `add ${changes.addPatterns.map((pattern) => `{ pattern: "${pattern}" }`).join(", ")} to its catalogs`;
+}
+
+/** A string literal as written again, in the same quote. */
+function quotedLike(code: string, node: Node, text: string): string {
+  const quote = code[node.start] === "'" ? "'" : '"';
+  return quote === '"' ? JSON.stringify(text) : `'${text.replaceAll("'", "\\'")}'`;
 }
 
 /**
- * Edit a TypeScript or JavaScript config: the keys 0.4 removed go, and `catalogs` changes.
+ * Edit a TypeScript or JavaScript config: the keys 0.4 removed go, `catalogs` entries of other
+ * packages go, `mount`/`namespaces` go from the rest, and JSON patterns become `.ts`.
  *
  * @param file - The config file.
  * @param code - Its source.
@@ -161,13 +157,45 @@ export function editModuleConfig(
     };
   }
   const edit = new MagicString(code);
-  removeProperties(edit, code, object, new Set(REMOVED_CONFIG_KEYS));
-  const problem = editCatalogs(edit, code, object, changes);
-  return { content: edit.toString(), problem };
+  for (const index of positionsOf(object, new Set(REMOVED_CONFIG_KEYS))) {
+    removeListItem(edit, code, object.properties, index);
+  }
+  const catalogs = catalogsOf(object);
+  if (catalogs !== undefined) {
+    const { value, entries } = catalogs;
+    const list = entries.filter((entry) => entry !== null);
+    for (const [index, entry] of entries.entries()) {
+      if (value.type !== "ArrayExpression") break;
+      if (changes.dropEntries.has(index)) {
+        removeListItem(
+          edit,
+          code,
+          list,
+          list.findIndex((item) => item === entry),
+        );
+      } else if (entry?.type === "ObjectExpression") {
+        for (const at of positionsOf(entry, ENTRY_KEYS)) {
+          removeListItem(edit, code, entry.properties, at);
+        }
+      }
+    }
+    renamePatterns(
+      entries.filter((_, index) => !changes.dropEntries.has(index)),
+      changes,
+      (node, text) => {
+        edit.overwrite(node.start, node.end, quotedLike(code, node, text));
+      },
+    );
+  }
+  for (const { node, text } of renamedIgnores(object, changes)) {
+    edit.overwrite(node.start, node.end, quotedLike(code, node, text));
+  }
+  return { content: edit.toString() };
 }
 
 /**
- * Edit a JSON config: the keys 0.4 removed go, and `catalogs` changes.
+ * Edit a JSON config in place, as {@link editModuleConfig} does a module: only the members that
+ * change are touched, the rest of the file (indent, key order, line endings) stays as written.
  *
  * @param code - The file's text.
  * @param changes - What to change in `catalogs`.
@@ -177,25 +205,29 @@ export function editJsonConfig(
   code: string,
   changes: ConfigChanges,
 ): { readonly content: string; readonly problem?: string | undefined } {
-  const parsed: unknown = JSON.parse(code.startsWith("\uFEFF") ? code.slice(1) : code);
-  if (!isObj(parsed)) return { content: code };
-  const config: Record<string, unknown> = { ...parsed };
-  for (const key of REMOVED_CONFIG_KEYS) delete config[key];
-  const catalogs = config["catalogs"];
-  let problem: string | undefined;
-  if (isArr(catalogs)) {
-    config["catalogs"] = [
-      ...catalogs
-        .filter((_, index) => !changes.dropEntries.has(index))
-        .map((entry) => (isObj(entry) ? { pattern: entry["pattern"] } : entry)),
-      ...changes.addPatterns.map((pattern) => ({ pattern })),
-    ];
-  } else if (typeof catalogs === "string" && changes.addPatterns.length > 0) {
-    config["catalogs"] = [catalogs, ...changes.addPatterns].map((pattern) => ({ pattern }));
-  } else if (changes.addPatterns.length > 0) {
-    problem = `add ${changes.addPatterns.map((pattern) => `{ "pattern": "${pattern}" }`).join(", ")} to its catalogs`;
+  const json = JsonEdit.of(code);
+  const object = json.root;
+  if (object === undefined) return { content: code, problem: "it is not a JSON object" };
+  json.removeItems(object.properties, positionsOf(object, new Set(REMOVED_CONFIG_KEYS)));
+  const catalogs = catalogsOf(object);
+  if (catalogs !== undefined) {
+    const { value, entries } = catalogs;
+    if (value.type === "ArrayExpression") {
+      const list = entries.filter((entry) => entry !== null);
+      json.removeItems(list, changes.dropEntries);
+      for (const [index, entry] of list.entries()) {
+        if (changes.dropEntries.has(index) || entry.type !== "ObjectExpression") continue;
+        json.removeItems(entry.properties, positionsOf(entry, ENTRY_KEYS));
+      }
+    }
+    renamePatterns(
+      entries.filter((_, index) => !changes.dropEntries.has(index)),
+      changes,
+      (node, text) => {
+        json.replace(node, text);
+      },
+    );
   }
-  if (JSON.stringify(config) === JSON.stringify(parsed)) return { content: code, problem };
-  const indent = /\n([ \t]+)"/u.exec(code)?.[1] ?? "  ";
-  return { content: `${JSON.stringify(config, null, indent)}\n`, problem };
+  for (const { node, text } of renamedIgnores(object, changes)) json.replace(node, text);
+  return { content: json.changed ? json.toString() : code };
 }

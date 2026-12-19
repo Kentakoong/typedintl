@@ -16,6 +16,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import type { Plugin, ResolvedConfig } from "vite";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import { typedintl, type TypedintlPluginOptions } from "../../src/plugins/vite.js";
+import { fixtureCopy } from "../helpers/namespace-build.js";
 
 const fixture = fileURLToPath(new URL("../fixtures/vite-app/", import.meta.url));
 const jsonFixture = fileURLToPath(new URL("../fixtures/vite-json-app/", import.meta.url));
@@ -321,8 +322,9 @@ describe.skipIf(!existsSync(typedintlDist))("typedintl() resolveId", () => {
 });
 
 describe("typedintl() dev server", () => {
-  it("restarts when a custom configPath changes", async () => {
-    const [main] = typedintl({ root: fixture, configPath: "typedintl.config.json" });
+  it("restarts when a custom configPath's content changes", async () => {
+    const root = fixtureCopy("vite-app");
+    const [main] = typedintl({ root, configPath: "typedintl.config.json" });
     const listeners = new Map<string, (file: string) => void>();
     const watcher = {
       add: vi.fn<(file: string) => void>(),
@@ -337,10 +339,13 @@ describe("typedintl() dev server", () => {
       config: { logger: { warn: vi.fn<(message: string) => void>() } },
     };
     await callHook(main, "configureServer", server);
-    const configFile = path.join(fixture, "typedintl.config.json");
+    const configFile = path.join(root, "typedintl.config.json");
     expect(watcher.add).toHaveBeenCalledWith(configFile);
-    listeners.get("change")?.(path.join(fixture, "src/entry.ts"));
+    listeners.get("change")?.(path.join(root, "src/entry.ts"));
+    // A change event without an edit (a save, a watcher replaying a recent write) is no change.
+    listeners.get("change")?.(configFile);
     expect(restart).not.toHaveBeenCalled();
+    writeFileSync(configFile, `${readFileSync(configFile, "utf8").trimEnd()}\n\n`);
     listeners.get("change")?.(configFile);
     expect(restart).toHaveBeenCalledTimes(1);
   });

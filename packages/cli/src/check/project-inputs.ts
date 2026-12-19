@@ -1,8 +1,10 @@
+import { parentLocales } from "@typedintl/shared";
 import {
   listCatalogFiles,
   loadCatalogs,
   loadMoreCatalogs,
   type CatalogParseCache,
+  type ListedCatalogFile,
   type LoadedCatalogs,
 } from "../catalog/catalog.js";
 import type { CliConfig } from "../project/config.js";
@@ -31,6 +33,12 @@ export interface InputOptions {
    * found from the root of a disk provider (none for an in-memory one).
    */
   readonly workspace?: CheckWorkspace | undefined;
+  /**
+   * Whether the run checks every project of the workspace (`checkWorkspace` without `packages`).
+   * Only then is another project's key reported unused: the merge keeps it when no project that
+   * imports its namespace reads it. A check of fewer projects cannot see every reader.
+   */
+  readonly wholeWorkspace?: boolean | undefined;
 }
 
 /** Single-file components the scanner cannot parse (it reads JavaScript and TypeScript). */
@@ -83,6 +91,68 @@ export interface ProjectInputs {
   readonly scans: readonly FileScanResult[];
   /** What the namespace rules found. */
   readonly namespaceFindings: readonly NamespaceFinding[];
+  /** The project's catalog modules and the other projects' ones it imports (under their prefix). */
+  readonly catalogIndex: CatalogIndex;
+}
+
+/** The catalog modules a check reads, by file and by namespace and locale, and the locales' parents. */
+export interface CatalogIndex {
+  /** The namespace a catalog file holds. */
+  readonly namespaceOf: (file: string) => string | undefined;
+  /** The file of `namespace` in `locale`. */
+  readonly fileOf: (namespace: string, locale: string) => string | undefined;
+  /**
+   * The BCP 47 parents of `locale` among the catalogs' locales, nearest first, the default locale
+   * left out: a regional locale is sparse, its parents fill in (as at run time).
+   */
+  readonly parentsOf: (locale: string) => readonly string[];
+  /**
+   * Whether the namespace of a catalog file is compared in `locale`: another project's namespace
+   * only in that project's own locales, the project's own in all of its.
+   */
+  readonly compares: (file: string, locale: string) => boolean;
+  /**
+   * The prefix of the namespace a catalog file holds when it is another project's
+   * (`packages/ui:button`), for `packages/ui:button.ok`; `undefined` for the project's own.
+   */
+  readonly foreignNamespaceOf: (file: string) => string | undefined;
+  /** Whether unused-key may report another project's keys (the run checks every project). */
+  readonly reportsForeignUnused: boolean;
+}
+
+const moduleKey = (namespace: string, locale: string): string => `${namespace}\0${locale}`;
+
+function indexCatalogs(input: {
+  readonly modules: readonly ListedCatalogFile[];
+  readonly locales: ReadonlySet<string>;
+  readonly defaultLocale: string;
+  readonly foreignLocales: ReadonlyMap<string, ReadonlySet<string>>;
+  readonly reportsForeignUnused: boolean;
+}): CatalogIndex {
+  const { modules, locales, defaultLocale, foreignLocales, reportsForeignUnused } = input;
+  const namespaces = new Map<string, string>();
+  const files = new Map<string, string>();
+  for (const module of modules) {
+    namespaces.set(module.file, module.namespace);
+    const at = moduleKey(module.namespace, module.locale);
+    if (!files.has(at)) files.set(at, module.file);
+  }
+  return {
+    namespaceOf: (file) => namespaces.get(file),
+    fileOf: (namespace, locale) => files.get(moduleKey(namespace, locale)),
+    parentsOf: (locale) =>
+      parentLocales(locale, (parent) => parent !== defaultLocale && locales.has(parent)),
+    compares: (file, locale) => {
+      const namespace = namespaces.get(file);
+      const own = namespace === undefined ? undefined : foreignLocales.get(namespace);
+      return own === undefined || own.has(locale);
+    },
+    foreignNamespaceOf: (file) => {
+      const namespace = namespaces.get(file);
+      return namespace !== undefined && foreignLocales.has(namespace) ? namespace : undefined;
+    },
+    reportsForeignUnused,
+  };
 }
 
 /**
@@ -125,13 +195,21 @@ export async function loadProjectInputs(
     workspace: options.workspace ?? diskWorkspace(sources),
   });
   const foreign = link.foreign.map((file) => file.file);
+  const merged = await loadMoreCatalogs(sources, loaded.value, link.foreign, parseCache);
   return {
     unsupported,
-    loaded: await loadMoreCatalogs(sources, loaded.value, link.foreign, parseCache),
+    loaded: merged,
     catalogFiles,
     readCatalogFiles: foreign.length === 0 ? catalogFiles : new Set([...catalogFiles, ...foreign]),
     codeFiles,
     scans: link.scans,
     namespaceFindings: link.findings,
+    catalogIndex: indexCatalogs({
+      modules: [...loaded.value.modules, ...link.foreign],
+      locales: new Set(merged.catalogs.keys()),
+      defaultLocale: config.defaultLocale,
+      foreignLocales: link.foreignLocales,
+      reportsForeignUnused: options.wholeWorkspace === true,
+    }),
   };
 }

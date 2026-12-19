@@ -1,17 +1,18 @@
 import { MagicString } from "magic-string";
-import type { Node, Program } from "oxc-parser";
+import type { ImportDeclaration, Node, Program } from "oxc-parser";
+import { ArgumentReader, hookAliases } from "./arguments.js";
 import { lineOf } from "./ast.js";
 import {
   addImports,
   importedNames,
   importsOf,
   referencedNames,
-  resolveRelative,
   type ImportRequest,
   type NamedRequest,
 } from "./imports.js";
 import { bindingName, extensionStyle, type ExtensionStyle } from "./names.js";
 import type { NamespaceModule, Project } from "./project.js";
+import type { SpecifierResolver } from "./resolve.js";
 
 /** Something the codemod left for a person: where, and why. */
 export interface Finding {
@@ -38,9 +39,35 @@ export interface SourceContext {
   readonly setup: boolean;
   /** The import specifier of a module from a file of the project. */
   readonly specifier: (from: string, module: NamespaceModule, style: ExtensionStyle) => string;
+  /** Resolves the file's import specifiers (aliases and package imports included). */
+  readonly resolver: SpecifierResolver;
   /** Default-locale catalog file → the named export that became its default export. */
   readonly exportNames: ReadonlyMap<string, string>;
   readonly findings: Finding[];
+  /**
+   * The namespaces of the workspace packages the project depends on, by their own names: a name
+   * the project's config no longer mounts (a run stopped halfway) is found by its end there.
+   */
+  readonly dependencyNames?: readonly ReadonlyMap<string, NamespaceModule>[] | undefined;
+}
+
+/**
+ * A mounted name (`kit.forms`) found by its end (`forms`) among the namespaces of the packages a
+ * project depends on, when exactly one of them holds it.
+ */
+function resolveByEnd(
+  packages: readonly ReadonlyMap<string, NamespaceModule>[],
+  name: string,
+): Resolution {
+  const segments = name.split(".");
+  for (let start = 1; start < segments.length; start++) {
+    const end = segments.slice(start).join(".");
+    const found = packages
+      .map((names) => resolveName(names, end))
+      .filter((entry) => entry.kind === "module");
+    if (found.length === 1 && found[0] !== undefined) return found[0];
+  }
+  return { kind: "none" };
 }
 
 /**
@@ -69,16 +96,40 @@ export function resolveName(names: ReadonlyMap<string, NamespaceModule>, name: s
     : { kind: "module", module: whole, remainder: name };
 }
 
+/** Whether a module's files include `file` (its default locale's, as it was or became). */
+export const isModuleFile = (module: NamespaceModule, file: string): boolean =>
+  file === module.target || file === module.files.get(module.owner.defaultLocale);
+
+type ImportSpecifierNode = ImportDeclaration["specifiers"][number];
+
+/** An import of the file that binds a namespace already. */
+interface ExistingImport {
+  readonly declaration: ImportDeclaration;
+  readonly specifier: ImportSpecifierNode;
+  /** It imports a type only (`import type x`, `import { type x }`). */
+  typeOnly: boolean;
+}
+
+/** A namespace's binding in the file. */
+interface Binding {
+  readonly name: string;
+  value: boolean;
+  readonly existing: ExistingImport | undefined;
+  readonly module: NamespaceModule;
+}
+
 /** One source file being rewritten: its edits, and the imports the rewrites need. */
 export class SourceFile {
   readonly edit: MagicString;
+  /** Reads the file's namespace arguments. */
+  readonly arguments: ArgumentReader;
+  /** The project's translation hooks and the names this file calls them by. */
+  readonly hooks: ReadonlySet<string>;
   private readonly taken: Set<string>;
-  private readonly bindings = new Map<
-    string,
-    { name: string; value: boolean; existing: boolean }
-  >();
+  private readonly bindings = new Map<string, Binding>();
   private readonly named = new Map<string, Map<string, boolean>>();
   private readonly style: ExtensionStyle;
+  private targets: Map<ImportDeclaration, string | undefined> | undefined;
 
   constructor(
     readonly file: string,
@@ -87,6 +138,8 @@ export class SourceFile {
     readonly context: SourceContext,
   ) {
     this.edit = new MagicString(code);
+    this.arguments = new ArgumentReader(program);
+    this.hooks = new Set([...context.hooks, ...hookAliases(program, context.hooks)]);
     this.taken = new Set([...referencedNames(program), ...importedNames(program)]);
     this.style = extensionStyle(importsOf(program).map((entry) => entry.source.value));
   }
@@ -105,14 +158,58 @@ export class SourceFile {
     return this.code.slice(node.start, node.end);
   }
 
+  /** The dotted names of the namespaces the project's code may name. */
+  names(): IterableIterator<string> {
+    return this.context.names.keys();
+  }
+
   /** What a namespace string names in this project. */
   resolve(name: string): Resolution {
-    return resolveName(this.context.names, name);
+    const found = resolveName(this.context.names, name);
+    const packages = this.context.dependencyNames;
+    if (found.kind !== "none" || packages === undefined) return found;
+    return resolveByEnd(packages, name);
+  }
+
+  /** The file each import declaration of the file names (`undefined`: none of the run's). */
+  importTarget(declaration: ImportDeclaration): string | undefined {
+    this.targets ??= new Map(
+      importsOf(this.program).map((entry) => {
+        const found = this.context.resolver.resolve(this.file, entry.source.value);
+        return [entry, found.kind === "file" ? found.file : undefined];
+      }),
+    );
+    return this.targets.get(declaration);
+  }
+
+  /** Whether `node` is the binding of a namespace's default import (`common` of `import common from …`). */
+  isNamespaceImport(node: Node): boolean {
+    if (node.type !== "Identifier") return false;
+    const name = (node as { name: string }).name;
+    return importsOf(this.program).some(
+      (declaration) =>
+        declaration.specifiers.some(
+          (specifier) =>
+            specifier.type === "ImportDefaultSpecifier" && specifier.local.name === name,
+        ) && this.moduleOf(declaration) !== undefined,
+    );
+  }
+
+  /** The namespace an import declaration of the file names, if it names one. */
+  moduleOf(declaration: ImportDeclaration): NamespaceModule | undefined {
+    const file = this.importTarget(declaration);
+    if (file === undefined) return undefined;
+    const modules = [this.context.names, ...(this.context.dependencyNames ?? [])];
+    for (const names of modules) {
+      for (const module of names.values()) if (isModuleFile(module, file)) return module;
+    }
+    return undefined;
   }
 
   /**
    * The binding of a namespace's import in this file: an import the file has (a default import, or
-   * the named export that becomes the default), else a new default import.
+   * the named export that becomes the default), else a new default import. A type-only import read
+   * as a value becomes a value import.
    *
    * @param module - The namespace.
    * @param use - Whether the binding is read as a value or only in types.
@@ -121,14 +218,31 @@ export class SourceFile {
   bind(module: NamespaceModule, use: "value" | "type"): string {
     let binding = this.bindings.get(module.target);
     if (binding === undefined) {
-      const existing = this.existingBinding(module);
-      const name = existing ?? bindingName(module.namespace, this.taken);
+      const existing = this.existingImport(module);
+      const name = existing?.specifier.local.name ?? bindingName(module.namespace, this.taken);
       this.taken.add(name);
-      binding = { name, value: false, existing: existing !== undefined };
+      binding = { name, value: false, existing, module };
       this.bindings.set(module.target, binding);
     }
-    if (use === "value") binding.value = true;
+    if (use === "value") {
+      binding.value = true;
+      if (binding.existing?.typeOnly === true) this.makeValueImport(binding.existing);
+    }
     return binding.name;
+  }
+
+  /** `import type x from …` → `import x from …`; `{ type x }` → `{ x }`. */
+  private makeValueImport(existing: ExistingImport): void {
+    const { declaration, specifier } = existing;
+    existing.typeOnly = false;
+    if (specifier.type === "ImportSpecifier" && specifier.importKind === "type") {
+      this.edit.remove(specifier.start, specifier.imported.start);
+      return;
+    }
+    const keyword = /^import\s+type\s+/u.exec(this.code.slice(declaration.start));
+    if (keyword !== null) {
+      this.edit.overwrite(declaration.start, declaration.start + keyword[0].length, "import ");
+    }
   }
 
   /** Import `name` from the module `specifier` by name (a type, or a value). */
@@ -141,26 +255,21 @@ export class SourceFile {
     names.set(name, (names.get(name) ?? true) && type);
   }
 
-  private existingBinding(module: NamespaceModule): string | undefined {
+  private existingImport(module: NamespaceModule): ExistingImport | undefined {
     const exportName = this.context.exportNames.get(module.target);
     for (const declaration of importsOf(this.program)) {
-      const source = declaration.source.value;
-      const resolved = resolveRelative(this.file, source);
-      const same =
-        resolved === module.target ||
-        resolved === module.files.get(module.owner.defaultLocale) ||
-        source === this.context.specifier(this.file, module, this.style);
-      if (!same) continue;
+      if (this.moduleOf(declaration) !== module) continue;
       for (const specifier of declaration.specifiers) {
-        if (specifier.type === "ImportDefaultSpecifier") return specifier.local.name;
-        if (
+        const named =
           specifier.type === "ImportSpecifier" &&
           exportName !== undefined &&
           specifier.imported.type === "Identifier" &&
-          specifier.imported.name === exportName
-        ) {
-          return specifier.local.name;
-        }
+          specifier.imported.name === exportName;
+        if (specifier.type !== "ImportDefaultSpecifier" && !named) continue;
+        const typeOnly =
+          declaration.importKind === "type" ||
+          (specifier.type === "ImportSpecifier" && specifier.importKind === "type");
+        return { declaration, specifier, typeOnly };
       }
     }
     return undefined;
@@ -169,10 +278,9 @@ export class SourceFile {
   /** The source with every edit and the imports they need. */
   finish(): string {
     const defaults: ImportRequest[] = [];
-    for (const [target, binding] of this.bindings) {
-      if (binding.existing) continue;
-      const module = [...this.context.names.values()].find((entry) => entry.target === target);
-      if (module === undefined) continue;
+    for (const binding of this.bindings.values()) {
+      if (binding.existing !== undefined) continue;
+      const { module } = binding;
       defaults.push({
         specifier: this.context.specifier(this.file, module, this.style),
         defaultName: binding.name,
@@ -183,7 +291,7 @@ export class SourceFile {
       specifier,
       names: [...names].map(([name, type]) => ({ name, type })),
     }));
-    addImports(this.edit, this.program, defaults, named);
+    addImports(this.edit, this.program, { defaults, named });
     return this.edit.toString();
   }
 

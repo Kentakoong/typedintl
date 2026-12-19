@@ -1,88 +1,144 @@
 import path from "node:path";
-import { isObj } from "@typedintl/shared";
+import {
+  exportedLocaleSpecifier,
+  localeImportsTarget,
+  localeSpecifier,
+} from "../../project/locale-imports.js";
 import { relativeSpecifier, type ExtensionStyle } from "./names.js";
 import type { NamespaceModule, Project } from "./project.js";
+import type { SpecifierResolver } from "./resolve.js";
+import type { Finding } from "./source-file.js";
 
-const CONDITIONS = ["types", "import", "default", "node", "require"] as const;
-const SOURCE_EXT_RE = /\.(?:[cm]?[jt]sx?|json)$/u;
+const JSON_EXT_RE = /\.json$/u;
 
-/** The file an `exports` target names: a string, or the first condition that names one. */
-function targetOf(value: unknown): string | undefined {
-  if (typeof value === "string") return value;
-  if (!isObj(value)) return undefined;
-  for (const condition of CONDITIONS) {
-    const found = targetOf(value[condition]);
-    if (found !== undefined) return found;
-  }
-  return undefined;
-}
-
-/** `./x` subpath of `exports` that resolves to `file` (`./locales/forms/en.ts`), if one does. */
-function matchTarget(key: string, target: string, file: string): string | undefined {
-  if (!target.includes("*")) return target === file ? key : undefined;
-  const [before = "", after = ""] = target.split("*");
-  for (const candidate of [file, file.replace(SOURCE_EXT_RE, "")]) {
-    if (!candidate.startsWith(before) || !candidate.endsWith(after)) continue;
-    const middle = candidate.slice(before.length, candidate.length - after.length);
-    if (middle.length > 0) return key.replace("*", middle);
-  }
-  return undefined;
+/** Where a project's namespaces are imported from: its package and the `#locales/*` target. */
+export interface LocaleHome {
+  readonly project: Project;
+  /** The directory of the `package.json` that holds the entry. */
+  readonly packageDir: string | undefined;
+  /** The entry's target (`./src/locales/*\/en.ts`), or why the project cannot have one. */
+  readonly target: string | undefined;
+  readonly problem: string | undefined;
 }
 
 /**
- * The subpath of a package's `exports` that resolves to `file`.
+ * The `#locales/*` target of a project as the migration leaves it: a JSON catalogs pattern is a
+ * TypeScript one by then.
  *
- * @param exports - The `exports` field.
- * @param file - The file, relative to the package root (`./locales/forms/en.ts`).
- * @returns The subpath (`./locales/forms/en`), or `undefined`.
+ * @param project - The project.
+ * @param resolver - Finds its package.
+ * @returns Where its namespaces are imported from.
  */
-export function exportSubpath(exports: unknown, file: string): string | undefined {
-  if (typeof exports === "string") return exports === file ? "." : undefined;
-  if (!isObj(exports)) return undefined;
-  const entries = Object.entries(exports).filter(([key]) => key.startsWith("."));
-  if (entries.length === 0) {
-    const target = targetOf(exports);
-    return target === file ? "." : undefined;
+export function localeHome(project: Project, resolver: SpecifierResolver): LocaleHome {
+  const packageDir = resolver.packageDirOf(project.root);
+  if (packageDir === undefined) {
+    return {
+      project,
+      packageDir,
+      target: undefined,
+      problem: "no package.json holds the project, so it has no package imports",
+    };
   }
-  for (const [key, value] of entries) {
-    const target = targetOf(value);
-    if (target === undefined) continue;
-    const subpath = matchTarget(key, target, file);
-    if (subpath !== undefined) return subpath;
-  }
-  return undefined;
+  const patterns = project.config.catalogPatterns?.map((entry) => ({
+    ...entry,
+    pattern: entry.pattern.replace(JSON_EXT_RE, ".ts"),
+  }));
+  const found = localeImportsTarget(
+    { catalogPatterns: patterns, defaultLocale: project.defaultLocale },
+    project.root,
+    packageDir,
+  );
+  return { project, packageDir, target: found.target, problem: found.problem };
 }
 
-const isInside = (root: string, file: string): boolean => {
-  const relative = path.relative(root, file);
-  return relative !== "" && !relative.startsWith("..") && !path.isAbsolute(relative);
-};
+/** The file `#locales/<namespace>` names under a home's target. */
+export const fileFor = (home: LocaleHome, namespace: string): string | undefined =>
+  home.packageDir === undefined || home.target === undefined
+    ? undefined
+    : path.resolve(home.packageDir, home.target.replace("*", namespace.replaceAll(".", "/")));
+
+/** What the locator needs of the run. */
+export interface LocatorInput {
+  readonly homes: ReadonlyMap<Project, LocaleHome>;
+  readonly resolver: SpecifierResolver;
+  readonly findings: Finding[];
+  /** Receives the packages whose namespaces another package imports. */
+  readonly exported: Set<Project>;
+}
+
+/** How a file imports a namespace module. */
+export type Locator = (
+  from: string,
+  module: NamespaceModule,
+  style: ExtensionStyle,
+  importer?: Project,
+) => string;
 
 /**
- * How a project's files import a namespace: a relative path inside the namespace's own package,
- * else the package's name and an `exports` subpath when the project depends on it, else a
- * relative path (with a note).
+ * How a file imports a namespace: `#locales/<namespace>` inside the package that owns it,
+ * `<package>/locales/<namespace>` from another package that depends on it. Where neither works
+ * (no single catalogs pattern, a package that is no dependency) the import stays a relative path
+ * and the reason is reported once.
  *
- * @param project - The importing project.
- * @param onRelative - Called once per package imported by a relative path from outside it.
- * @returns The specifier function.
+ * @param input - The run's homes and findings.
+ * @returns The locator.
  */
-export function specifierFor(
-  project: Project,
-  onRelative: (owner: Project) => void,
-): (from: string, module: NamespaceModule, style: ExtensionStyle) => string {
-  return (from, module, style) => {
+export function createLocator(input: LocatorInput): Locator {
+  const reported = new Set<string>();
+  const report = (file: string, message: string): void => {
+    const key = `${file}\0${message}`;
+    if (reported.has(key)) return;
+    reported.add(key);
+    input.findings.push({ file, message });
+  };
+  return (from, module, style, importer) => {
     const owner = module.owner;
-    if (owner.root === project.root || isInside(owner.root, from)) {
-      return relativeSpecifier(from, module.target, style);
+    const home = input.homes.get(owner);
+    const viaImports =
+      home?.target !== undefined && fileFor(home, module.namespace) === module.target;
+    const fromPackage = input.resolver.packageDirOf(path.dirname(from));
+    const relative = (): string => relativeSpecifier(from, module.target, style);
+    if (home !== undefined && fromPackage === home.packageDir) {
+      if (viaImports) return localeSpecifier(module.namespace);
+      report(owner.configFile ?? owner.root, whyNotImports(home, module.namespace));
+      return relative();
     }
     const name = owner.manifest?.name;
-    if (name !== undefined && project.manifest?.dependencies.has(name) === true) {
-      const file = `./${path.relative(owner.root, module.target).replaceAll("\\", "/")}`;
-      const subpath = exportSubpath(owner.manifest?.exports, file);
-      if (subpath !== undefined) return subpath === "." ? name : `${name}${subpath.slice(1)}`;
+    // The package the importing file is in decides, not the project whose include listed it.
+    const depends = dependsOn(input.resolver, fromPackage, name);
+    if (viaImports && depends && name !== undefined) {
+      input.exported.add(owner);
+      return exportedLocaleSpecifier(name, module.namespace);
     }
-    onRelative(owner);
-    return relativeSpecifier(from, module.target, style);
+    report(
+      fromPackage ?? importer?.root ?? from,
+      `imports namespaces of ${owner.root} by relative path: ${whyRelative(name, depends)}`,
+    );
+    return relative();
   };
+}
+
+/** Whether the package at `dir` lists `name` among its dependencies (of any kind). */
+function dependsOn(
+  resolver: SpecifierResolver,
+  dir: string | undefined,
+  name: string | undefined,
+): boolean {
+  if (dir === undefined || name === undefined) return false;
+  return resolver.packageAt(dir)?.dependencies.has(name) === true;
+}
+
+/** Why a package imports its own namespace by relative path. */
+function whyNotImports(home: LocaleHome, namespace: string): string {
+  if (home.problem !== undefined)
+    return `${home.problem}: its namespaces are imported by relative path`;
+  return `namespace "${namespace}" is not where "#locales/*" maps it: it is imported by relative path`;
+}
+
+/** Why a package imports another's namespaces by relative path. */
+function whyRelative(name: string | undefined, depends: boolean): string {
+  if (name === undefined) return "that package has no name";
+  return depends
+    ? "its namespaces have no package imports entry"
+    : `the project does not depend on ${name}`;
 }

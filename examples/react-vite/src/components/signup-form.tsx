@@ -8,9 +8,9 @@ import {
 import { useState } from "react";
 import { useForm } from "react-hook-form";
 import * as z from "zod";
+import signup from "#locales/signup";
 import { signUp } from "../api";
 import { useErrorClient, useTranslations } from "../i18n";
-import signup from "../i18n/locales/en/signup";
 
 // Zod issues become registry codes (`validation.min_length { min: 8 }`), encoded in the message
 // and translated when rendered, so a locale switch re-translates errors already on screen.

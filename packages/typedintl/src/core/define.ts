@@ -26,6 +26,9 @@ import type { CatalogLoader, CatalogObject, IntlInstance, SyntaxAdapter } from "
 // oxlint-disable-next-line typescript/no-generated-empty-object-type -- No keys on purpose: string scopes are not typed
 type NoCatalog = Record<never, never>;
 
+/** Instances whose `preload` without namespaces was reported (development). */
+const warnedEmptyPreload = new WeakSet<object>();
+
 /** `intl.preloadLocale`; the namespace runtime's also takes the namespaces to load with the locale. */
 type PreloadLocale = (locale: string, namespaces?: readonly unknown[]) => Promise<void>;
 
@@ -83,20 +86,21 @@ function checkErrorsNamespace(
   errors: ErrorBindingLike | undefined,
   config: I18nConfig | undefined,
 ): ErrorBindingLike | undefined {
-  const configured = config?.errors?.namespace;
-  const bound = errors?.namespace ?? "errors";
-  if (
-    typeof bound === "string" &&
-    typeof process !== "undefined" &&
-    process.env.NODE_ENV !== "production" &&
-    errors !== undefined &&
-    configured !== undefined &&
-    configured !== bound
-  ) {
-    throw new Error(
-      `[typedintl] config.errors.namespace is "${configured}" but bindErrors reads "${bound}": ` +
-        `pass bindErrors(registry, { namespace: "${configured}" })`,
-    );
+  // Inline, with the reads inside, so production bundles drop the check.
+  if (typeof process !== "undefined" && process.env.NODE_ENV !== "production") {
+    const configured = config?.errors?.namespace;
+    const bound = errors?.namespace ?? "errors";
+    if (
+      typeof bound === "string" &&
+      errors !== undefined &&
+      configured !== undefined &&
+      configured !== bound
+    ) {
+      throw new Error(
+        `[typedintl] config.errors.namespace is "${configured}" but bindErrors reads "${bound}": ` +
+          `pass bindErrors(registry, { namespace: "${configured}" })`,
+      );
+    }
   }
   return errors;
 }
@@ -146,16 +150,15 @@ function warnUndeclared(
   loadLocales: readonly string[],
   declared: readonly string[] | undefined,
 ): void {
-  const undeclared = loadLocales.filter((locale) => declared?.includes(locale) === false);
-  if (
-    typeof process !== "undefined" &&
-    process.env.NODE_ENV !== "production" &&
-    undeclared.length > 0
-  ) {
-    console.warn(
-      `[typedintl] load has "${undeclared.join('", "')}" but config.locales does not: ` +
-        "add it to locales or remove it from load (it is ignored)",
-    );
+  // Inline, with the filter inside, so production bundles drop it all.
+  if (typeof process !== "undefined" && process.env.NODE_ENV !== "production") {
+    const undeclared = loadLocales.filter((locale) => declared?.includes(locale) === false);
+    if (undeclared.length > 0) {
+      console.warn(
+        `[typedintl] load has "${undeclared.join('", "')}" but config.locales does not: ` +
+          "add it to locales or remove it from load (it is ignored)",
+      );
+    }
   }
 }
 
@@ -279,6 +282,17 @@ function createPinning({ intl, isLocale, loaded, defaultLocale, binding }: Pinni
     return view;
   };
   const preload: ReturnType<typeof createPinning>["preload"] = async (locale, options) => {
+    // Inline so production bundles drop the message. Under `namespaces()` (its hooks on `intl`).
+    if (
+      typeof process !== "undefined" &&
+      process.env.NODE_ENV !== "production" &&
+      options?.namespaces === undefined &&
+      Symbol.for("typedintl.ensure") in intl &&
+      !warnedEmptyPreload.has(intl)
+    ) {
+      warnedEmptyPreload.add(intl);
+      console.warn(`[typedintl] i18n.preload("${locale}") names no namespaces: it loads none`);
+    }
     // The namespace runtime (`namespaces()`) loads `namespaces` with the locale.
     const preloadLocale: PreloadLocale = intl.preloadLocale;
     await preloadLocale(locale, options?.namespaces);

@@ -69,13 +69,25 @@ describe("migrate --to namespaces on a monorepo", () => {
     first = await migrate(path.join(root, "apps/web"));
   }, 60_000);
 
-  it("reports nothing left to review", () => {
+  it("reports only that the shared package's exports subpath changed", () => {
     expect(first.code).toBe(0);
-    expect(first.stderr).toBe("");
-    expect(first.stdout).toMatch(/^\d+ files changed \(1 created, 2 deleted\), 0 left to review/u);
+    expect(first.stderr).toBe(
+      '[typedintl] ../../packages/kit/package.json: "exports" "./locales/*" mapped to "./locales/*.ts": it maps to "./locales/*/en.ts" now, so other packages import its namespaces by name (<package>/locales/<namespace>)',
+    );
+    expect(first.stdout).toMatch(/^\d+ files changed \(0 created, 1 deleted\), 1 left to review/u);
   });
 
-  it("wraps default-locale modules in defineMessages and shapes the other locales", async () => {
+  it("writes the #locales/* imports entry of each package, and the shared package's exports", async () => {
+    expect(JSON.parse(await read(root, "apps/web/package.json"))).toMatchObject({
+      imports: { "#locales/*": "./src/locales/*/en.ts" },
+    });
+    expect(JSON.parse(await read(root, "packages/kit/package.json"))).toMatchObject({
+      imports: { "#locales/*": "./locales/*/en.ts" },
+      exports: { "./locales/*": "./locales/*/en.ts", "./field": "./src/email-field.tsx" },
+    });
+  });
+
+  it("wraps the main language's modules in defineMessages and checks the other languages", async () => {
     // The fixture is checked out with \r\n on Windows, and the codemod keeps it.
     expect((await read(root, "apps/web/src/locales/common/en.ts")).replaceAll("\r\n", "\n")).toBe(
       [
@@ -91,43 +103,43 @@ describe("migrate --to namespaces on a monorepo", () => {
     );
     expect((await read(root, "apps/web/src/locales/common/th.ts")).replaceAll("\r\n", "\n")).toBe(
       [
-        'import type { LocaleShape } from "@typedintl/core";',
-        'import type en from "./en";',
+        'import type { TranslationOf } from "@typedintl/core";',
+        'import type common from "#locales/common";',
         "",
         "export default {",
         '  appName: "ร้าน",',
         '  nav: { home: "หน้าแรก", checkout: "ชำระเงิน" },',
-        "} satisfies LocaleShape<typeof en>;",
+        "} satisfies TranslationOf<typeof common>;",
         "",
       ].join("\n"),
     );
     // Index-based shapes (`Catalog["checkout"]`) and calls (`errorMessages`) alike.
-    expect(await read(root, "apps/web/src/locales/checkout/th.ts")).toContain(
-      'import type en from "./en";',
-    );
-    expect(await read(root, "apps/web/src/locales/checkout/th.ts")).not.toContain("virtual:");
+    const checkout = await read(root, "apps/web/src/locales/checkout/th.ts");
+    expect(checkout).toContain('import type checkout from "#locales/checkout";');
+    expect(checkout).not.toMatch(/virtual:|LocaleShape/u);
     expect(await read(root, "apps/web/src/locales/errors/en.ts")).toContain(
       "export default defineMessages(errorMessages(",
     );
     expect(await read(root, "apps/web/src/locales/errors/th.ts")).toContain(
       "export default errorMessages(",
     );
+    expect(await read(root, "apps/web/src/locales/errors/th.ts")).toContain(
+      "}) satisfies TranslationOf<typeof errors>;",
+    );
   });
 
-  it("turns a JSON default locale into a .ts module and lists it in the config", async () => {
-    expect(await exists(root, "apps/web/src/legacy/en/settings.json")).toBe(false);
-    expect(await read(root, "apps/web/src/legacy/en/settings.ts")).toContain(
-      'export default defineMessages({\n  title: "Settings",',
-    );
-    expect(await exists(root, "apps/web/src/legacy/th/settings.json")).toBe(true);
+  it("drops the config keys and mount entries 0.4 removed", async () => {
     const config = await read(root, "apps/web/typedintl.config.ts");
-    expect(config).toContain('{ pattern: "src/legacy/{locale}/{namespace}.ts" }');
+    // A Windows checkout has CRLF line ends, which the codemod keeps.
+    expect(config.replaceAll("\r\n", "\n")).toContain(
+      'catalogs: [\n    { pattern: "src/locales/{namespace}/{locale}.ts" },\n  ],',
+    );
     expect(config).not.toMatch(/mount|namespaces|catalogTypes|packages\/kit/u);
   });
 
   it("rewrites every namespace string to the import of its module", async () => {
     expect(await read(root, "apps/web/src/components/payment.tsx")).toContain(
-      'import checkout from "../locales/checkout/en";',
+      'import checkout from "#locales/checkout";',
     );
     expect(await read(root, "apps/web/src/components/payment.tsx")).toContain(
       'useTranslations(checkout, "payment")',
@@ -143,7 +155,7 @@ describe("migrate --to namespaces on a monorepo", () => {
 
   it("resolves a parent of several modules by the keys its translator reads", async () => {
     const page = await read(root, "apps/web/src/components/home-page.tsx");
-    expect(page).toContain('import pagesHome from "../locales/pages/home/en";');
+    expect(page).toContain('import pagesHome from "#locales/pages/home";');
     expect(page).toContain("useTranslations(pagesHome)");
     expect(page).toContain('t("title")');
     expect(page).toContain("t(`${part}`)");
@@ -159,13 +171,13 @@ describe("migrate --to namespaces on a monorepo", () => {
 
   it("imports a shared package's namespace by its package name and converts the package", async () => {
     expect(await read(root, "apps/web/src/components/kit-banner.tsx")).toContain(
-      'import forms from "@acme/kit/locales/forms/en";',
+      'import forms from "@acme/kit/locales/forms";',
     );
     expect(await read(root, "packages/kit/locales/forms/en.ts")).toContain(
       "export default defineMessages({",
     );
     expect(await read(root, "packages/kit/src/email-field.tsx")).toContain(
-      'import forms from "../locales/forms/en";',
+      'import forms from "#locales/forms";',
     );
     expect(await read(root, "packages/kit/src/email-field.tsx")).toContain(
       'useTranslations(forms, "email")',
@@ -177,13 +189,13 @@ describe("migrate --to namespaces on a monorepo", () => {
     expect(setup).not.toMatch(/messages|splitNamespaces|lazyMessages|virtual:/u);
     expect(setup).toContain("load: namespaces(),");
     expect(setup).toContain('import { namespaces } from "@typedintl/core/namespace";');
-    expect(setup).toContain('import errors from "./locales/errors/en";');
+    expect(setup).toContain('import errors from "#locales/errors";');
     expect(setup).toContain("bindErrors(registry, { namespace: errors })");
     const router = await read(root, "apps/web/src/router.ts");
     expect(router).toContain('from "@typedintl/core/namespace"');
     expect(router).toContain("NamespaceSet<LocaleOf<typeof i18n>>");
     const forms = await read(root, "apps/web/src/forms/signup.ts");
-    expect(forms).toContain('formErrors<LookupPath<WordsOf<typeof checkout>, "payment.card">>()');
+    expect(forms).toContain('formErrors(checkout, "payment.card")');
     expect(forms).toContain("formErrors(common)");
     expect(await exists(root, "apps/web/src/typedintl-catalogs.d.ts")).toBe(false);
   });
@@ -201,7 +213,7 @@ describe("migrate --to namespaces on a monorepo", () => {
 
   it("changes nothing on a second run", async () => {
     const second = await migrate(path.join(root, "apps/web"));
-    expect(second.stdout).toMatch(/^0 files changed/u);
+    expect(second.stdout).toMatch(/^0 files changed \(0 created, 0 deleted\), 0 left to review$/u);
     expect(second.stderr).toBe("");
   });
 });
@@ -210,14 +222,20 @@ describe("migrate --to namespaces --workspace", () => {
   it("converts every package with a config: barrels, named exports, glob loading", async () => {
     const root = await copyFixture();
     const result = await migrate(root, "--workspace");
-    expect(result.stderr).toBe("");
+    expect(result.stderr).toContain('"exports" "./locales/*" mapped to "./locales/*.ts"');
     const shop = (file: string) => read(root, `apps/shop/${file}`);
     expect(await shop("src/i18n.ts")).not.toMatch(/messages|glob|locales\/en/u);
     expect(await shop("src/home.tsx")).toContain("const tCart = useTranslations(cart);");
-    expect(await shop("src/signup.ts")).toContain(
-      'formErrors<LookupPath<WordsOf<typeof home>, "form">>()',
+    expect(await shop("src/signup.ts")).toContain('formErrors(home, "form")');
+    expect(await shop("src/locales/de/cart.ts")).toContain(
+      "} satisfies TranslationOf<typeof cart>;",
     );
-    expect(await shop("src/locales/de/cart.ts")).toContain("satisfies LocaleShape<typeof en>;");
+    expect(await shop("src/locales/de/home.ts")).toContain(
+      'import type home from "#locales/home";',
+    );
+    expect(JSON.parse(await shop("package.json"))).toMatchObject({
+      imports: { "#locales/*": "./src/locales/en/*.ts" },
+    });
     expect(await exists(root, "apps/shop/src/locales/en/index.ts")).toBe(false);
     expect(await exists(root, "apps/shop/src/locales/de/index.ts")).toBe(false);
     expect(await shop("typedintl.config.ts")).not.toContain("lazy");
@@ -290,7 +308,10 @@ describe("migrate --to namespaces reports instead of guessing", () => {
   it("writes nothing with --dry-run and prints the changes", async () => {
     const root = await app({});
     const result = await migrate(root, "--dry-run");
-    expect(result.stdout).toContain("[dry-run] 3 files to change");
+    expect(result.stdout).toContain("[dry-run] 4 files to change");
+    expect(result.stdout).toContain(
+      '+ { "name": "small", "private": true, "imports": { "#locales/*": "./src/locales/*/en.ts" } }',
+    );
     expect(result.stdout).toContain("M src/locales/pages/home/en.ts");
     expect(result.stdout).toContain('+ export default defineMessages({ title: "Home" });');
     expect(await read(root, "src/locales/pages/home/en.ts")).toBe(
@@ -339,12 +360,12 @@ describe("migrate --to namespaces reports instead of guessing", () => {
     expect(written.replaceAll("\r\n", "")).not.toContain("\n");
   });
 
-  it("reports an option it cannot carry, and options that are not an object literal", async () => {
+  it("reports an option it cannot carry, and passes options given by name on", async () => {
     const unknown = await migrate(await app(setup(", { preloadFallbacks: true, extra: 1 }")));
     expect(unknown.stderr).toContain('option "extra" has no namespaces() equivalent');
     const opaque = await app(setup(", options"));
     const result = await migrate(opaque);
-    expect(result.stderr).toContain("not an object literal");
-    expect(await read(opaque, "src/i18n.ts")).toContain("load: namespaces()");
+    expect(result.stderr).toBe("");
+    expect(await read(opaque, "src/i18n.ts")).toContain("load: namespaces(options)");
   });
 });

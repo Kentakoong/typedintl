@@ -1,0 +1,8 @@
+{
+  "name": "@fixture/node-ns-app",
+  "private": true,
+  "type": "module",
+  "imports": {
+    "#locales/*": "./src/locales/en/*.ts"
+  }
+}

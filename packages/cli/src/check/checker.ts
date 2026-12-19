@@ -24,7 +24,12 @@ import {
   type IcuArgUsage,
 } from "./error-rules.js";
 import { coveredByExactCases, localePluralCategories } from "./plural-categories.js";
-import { loadProjectInputs, type InputOptions, type NamespaceFinding } from "./project-inputs.js";
+import {
+  loadProjectInputs,
+  type CatalogIndex,
+  type InputOptions,
+  type NamespaceFinding,
+} from "./project-inputs.js";
 import type { DynamicKeyFinding, ExtractedKeyRef, FileScanResult } from "./scanner.js";
 
 const SIMPLE_PLACEHOLDER_RE = /\{\s*([a-zA-Z0-9_]+)\s*\}/gu;
@@ -214,6 +219,8 @@ interface CheckContext {
   readonly emit: Emit;
   /** ICU outcomes by template text, so a message repeated across keys or locales parses once. */
   readonly icuCache: Map<string, IcuOutcome>;
+  /** The catalog modules by file and by namespace and locale, and the locales' parents. */
+  readonly modules: CatalogIndex;
 }
 
 interface MessageSite {
@@ -227,6 +234,48 @@ const positionOf = (leaf: CatalogLeaf): { file: string; line: number; column: nu
   line: leaf.line,
   column: leaf.column,
 });
+
+/** `segment` of a path with the locale `from` (`en`, or `en.json` as a name) as `to`. */
+function swapLocale(segment: string, from: string, to: string): string {
+  if (segment === from) return to;
+  return segment.startsWith(`${from}.`) ? `${to}${segment.slice(from.length)}` : segment;
+}
+
+/** `file` with its locale segment as `to`'s. */
+const swapLocaleSegment = (file: string, from: string, to: string): string =>
+  file
+    .split("/")
+    .map((segment) => swapLocale(segment, from, to))
+    .join("/");
+
+/**
+ * Where a key the default locale has and `locale` lacks is reported: the locale's file of the
+ * key's namespace, or the file it would have when it has none (`noFile`), so `overrides` for the
+ * locale's files apply.
+ */
+function missingKeyAt(
+  ctx: CheckContext,
+  locale: string,
+  targetFiles: readonly string[],
+  baseLeaf: CatalogLeaf,
+): { file: string; noFile?: string } {
+  const namespace = ctx.modules.namespaceOf(baseLeaf.file);
+  const file = namespace === undefined ? targetFiles[0] : ctx.modules.fileOf(namespace, locale);
+  if (file !== undefined) return { file };
+  return {
+    file: swapLocaleSegment(baseLeaf.file, ctx.config.defaultLocale, locale),
+    noFile: namespace !== undefined && namespace.length > 0 ? `namespace "${namespace}"` : "it",
+  };
+}
+
+/** `, and in its parent locale "de"`: the parents that lack a key too. */
+function parentsNote(parents: readonly string[]): string {
+  if (parents.length === 0) return "";
+  const quoted = parents.map((parent) => `"${parent}"`);
+  return parents.length === 1
+    ? `, and in its parent locale ${quoted.join("")}`
+    : `, and in its parent locales ${quoted.slice(0, -1).join(", ")} and ${quoted.at(-1) ?? ""}`;
+}
 
 const quoteList = (items: readonly string[]): string => items.map((item) => `'${item}'`).join(", ");
 
@@ -249,10 +298,10 @@ interface UsageInfo {
 
 const PATTERN_SPECIAL_RE = /[.+?^${}()|[\]\\]/gu;
 
-/** `a.*.b` as a regular expression: `*` stands for anything a template computes. */
+/** `a.*.b` as a regular expression: `*` stands for one key segment a template computes. */
 const patternRegExp = (pattern: string): RegExp =>
   new RegExp(
-    `^${pattern.replaceAll(PATTERN_SPECIAL_RE, String.raw`\$&`).replaceAll("*", ".*")}$`,
+    `^${pattern.replaceAll(PATTERN_SPECIAL_RE, String.raw`\$&`).replaceAll("*", "[^.]*")}$`,
     "u",
   );
 
@@ -262,6 +311,11 @@ function recordReference(
   syntax: CliConfig["syntax"],
 ): void {
   usage.allRefs.push(ref);
+  markUsed(usage, ref, syntax);
+}
+
+/** Mark the keys a reference uses. */
+function markUsed(usage: UsageInfo, ref: ExtractedKeyRef, syntax: CliConfig["syntax"]): void {
   if (ref.kind !== "key") {
     usage.usedContainers.add(ref.key);
     // A view node may be a message as well as a section.
@@ -369,16 +423,25 @@ function checkCrossLocaleKeys(ctx: CheckContext, baseCatalog: LocaleCatalog): vo
     if (locale === config.defaultLocale) continue;
     const target = ctx.catalogs.get(locale);
     if (!target) continue;
-    const targetFile = target.files[0];
 
+    // A regional locale is sparse: what its parents have, it has (as at run time).
+    const parents = ctx.modules.parentsOf(locale).flatMap((parent) => {
+      const catalog = ctx.catalogs.get(parent);
+      return catalog === undefined ? [] : [{ parent, catalog }];
+    });
     for (const [key, baseLeaf] of baseCatalog.leaves) {
       if (target.leaves.has(key)) continue;
+      if (parents.some(({ catalog }) => catalog.leaves.has(key))) continue;
+      // Another project's namespace has that project's locales.
+      if (!ctx.modules.compares(baseLeaf.file, locale)) continue;
+      const { file, noFile } = missingKeyAt(ctx, locale, target.files, baseLeaf);
+      const absent = noFile === undefined ? "" : ` There is no "${locale}" file for ${noFile}.`;
+      const inParents = parentsNote(parents.map(({ parent }) => parent));
       emit("missing-key", "error", {
         locale,
         key,
-        file: targetFile ?? baseLeaf.file,
-        ...(targetFile === undefined ? { line: baseLeaf.line, column: baseLeaf.column } : {}),
-        message: `Missing key "${key}" in locale "${locale}" (present in "${config.defaultLocale}").`,
+        file,
+        message: `Missing key "${key}" in locale "${locale}" (present in "${config.defaultLocale}")${inParents}.${absent}`,
       });
     }
 
@@ -447,6 +510,15 @@ function checkUnusedKeys(ctx: CheckContext, baseCatalog: LocaleCatalog, usage: U
     }
     if (patterns.some((pattern) => pattern.test(key))) continue;
     if (isKeyIgnoredAsUnused(key, config.ignoreUnused, ignoreGlobs)) continue;
+    const foreign = ctx.modules.foreignNamespaceOf(leaf.file);
+    if (foreign !== undefined) {
+      // Another project's key: other projects may read it, so only a run of all of them decides.
+      if (!ctx.modules.reportsForeignUnused) continue;
+      // `ignoreUnused` may name it as its project does (`button.ok` for `packages/ui:button.ok`).
+      const colon = foreign.indexOf(":");
+      const local = key.slice((colon === -1 ? foreign.length : colon) + 1);
+      if (isKeyIgnoredAsUnused(local, config.ignoreUnused, ignoreGlobs)) continue;
+    }
 
     ctx.emit("unused-key", "warning", {
       locale: config.defaultLocale,
@@ -1003,7 +1075,14 @@ export async function checkProjectCached(
   reportInvalidCatalogs(emit, loaded.errors);
   reportDuplicateKeys(emit, loaded.duplicates);
   const locales = Array.from(catalogs.keys()).toSorted();
-  const ctx: CheckContext = { config, catalogs, locales, emit, icuCache: cache.icu };
+  const ctx: CheckContext = {
+    config,
+    catalogs,
+    locales,
+    emit,
+    icuCache: cache.icu,
+    modules: inputs.catalogIndex,
+  };
 
   reportUnsupportedSources(emit, unsupported);
   reportNoFiles(emit, config, codeFiles);

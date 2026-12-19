@@ -1,8 +1,9 @@
 "use client";
 
+import { AddressFields } from "@typedintl-examples/shared-ui/address-fields";
 import { useState } from "react";
+import checkout from "#locales/checkout";
 import { useTranslations } from "../i18n";
-import checkout from "../i18n/locales/en/checkout";
 
 export function CheckoutForm() {
   const t = useTranslations(checkout);
@@ -27,6 +28,8 @@ export function CheckoutForm() {
       <p role="alert">
         {expiredDays === null ? "" : t("payment.card.errors.expired", { days: expiredDays })}
       </p>
+      {/* The shared package's nested namespace (`forms.address`). */}
+      <AddressFields />
       <button type="submit">{t("payment.card.submit")}</button>
       {missing ? <p>{t("payment.card.errors.required")}</p> : null}
     </form>

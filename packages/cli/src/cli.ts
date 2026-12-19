@@ -127,13 +127,21 @@ namespace, and --to ts also writes locales/index.ts, the default locale's catalo
 namespace, to pass as messages. Two inputs that map to the same output file are an error.
 
 --to namespaces edits the app's source once, in place, from string namespaces (0.3) to namespace
-values (0.4): each default-locale catalog module default-exports defineMessages({ ... }), other
-locales satisfy LocaleShape<typeof en>, useTranslations("a.b") becomes useTranslations(a, "b")
-with the import of the catalog module (t.scope, loadNamespace, getTranslations, preload lists,
-formErrors type arguments and the config's translationHooks alike), defineI18n loses messages
-and load, and removed config keys, barrels and word grouping in the bundler config go. The
-packages whose catalogs the app mounts are converted under their own config. What it cannot
-resolve is reported and left as it is. A second run changes nothing.
+values (0.4). Each project's package.json gets "imports": {"#locales/*": ...} (the catalogs
+pattern at the default locale), and a package whose namespaces another imports gets
+"exports": {"./locales/*": ...}. The default locale's language files default-export
+defineMessages({ ... }), the others { ... } satisfies TranslationOf<typeof ns>
+(JSON catalogs become .ts files; the forms swap when the default locale changed).
+useTranslations("a.b") becomes useTranslations(a, "b") with import a from "#locales/a" (t.scope
+of the root translator, loadNamespace, getTranslations, preload lists, the config's
+translationHooks and their aliases alike; formErrors<...>() becomes formErrors(a, "b")), and
+imports of default-locale files follow. Every script file below a project is converted once, tests
+its config excludes too. defineI18n loses messages and load (its options go to namespaces()), and
+removed config keys, barrels, splitCatalog indexes and word grouping in the bundler config go;
+ignoreUnused ids of a mounted package become package-qualified. namespacePreloadLinks in a route's
+head() gets the page's route ids. The packages whose catalogs the app mounts are converted under
+their own config. What it cannot resolve (dynamic namespaces, msg() and <T id> keys, unresolved aliases) is
+reported as file:line and left as it is. A second run changes nothing.
 
   -c, --config <file>       Config file (--to namespaces)
   -w, --workspace           Every workspace package with a typedintl config (--to namespaces)

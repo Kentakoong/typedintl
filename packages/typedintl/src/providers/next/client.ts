@@ -546,3 +546,18 @@ export const createNextClientIntl = createNextIntl;
  * implementation under the `react-server` condition).
  */
 export const createNextServerIntl = createNextIntl;
+
+/**
+ * The server entry's `withRouteWords`, which `withTypedintl` wraps App Router segments (Server
+ * Components) with to send their Client Components' words: outside the `react-server` graph a
+ * segment renders as it is.
+ *
+ * @param Route - The segment's component.
+ * @returns `Route`.
+ * @internal
+ */
+export function withRouteWords<TProps extends object>(
+  Route: (props: TProps) => ReactNode | Promise<ReactNode>,
+): (props: TProps) => ReactNode | Promise<ReactNode> {
+  return Route;
+}

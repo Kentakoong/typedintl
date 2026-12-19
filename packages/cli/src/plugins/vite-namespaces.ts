@@ -2,18 +2,23 @@ import { createHash } from "node:crypto";
 import path from "node:path";
 import { MagicString } from "magic-string";
 import { parseSync } from "oxc-parser";
-import type { Plugin, ViteDevServer } from "vite";
+import type { Environment, Plugin, ViteDevServer } from "vite";
 import { cleanModuleId } from "../precompile/transform.js";
 import { escapeControls } from "../terminal-text.js";
 import {
   DEFINE_PREFIX,
   NAMESPACE_SPECIFIER,
   USE_PREFIX,
+  WORDS_QUERY,
   defineCode,
+  fileOfUseModule,
+  moduleIdOfUse,
   startCode,
   type NamespaceHost,
   type NamespaceIndex,
 } from "./namespace-index.js";
+import { inlineRuntimeIntoWords } from "./vite-runtime.js";
+import { COMPILED_WORDS_LOADER_ID, WORDS_LOADER_ID, WORDS_LOADER_RE } from "./vite-words.js";
 
 export {
   DEFINE_PREFIX,
@@ -23,12 +28,47 @@ export {
   type NamespaceHost,
 } from "./namespace-index.js";
 export { chunksPlugin } from "./vite-chunks.js";
+export { wordsPlugin } from "./vite-words.js";
+export { WORDS_QUERY } from "./namespace-index.js";
 
 const NODE_MODULES_RE = /[\\/]node_modules[\\/]/u;
 const VIRTUAL_RE = /^\0typedintl-(?:ns|def):/u;
 const DYNAMIC_IMPORT_RE = /\bimport\s*\(/u;
 
+/** A property of an object, or `undefined` for anything else. */
+const propertyOf = (value: unknown, key: string): unknown =>
+  typeof value === "object" && value !== null ? Reflect.get(value, key) : undefined;
+
+/** What the dev hoisting invalidates of a module graph after a change. */
+interface InvalidatingGraph {
+  getModuleById: (id: string) => object | undefined;
+  invalidateModule: (module: object) => void;
+}
+
+const isInvalidatingGraph = (graph: unknown): graph is InvalidatingGraph =>
+  typeof propertyOf(graph, "getModuleById") === "function" &&
+  typeof propertyOf(graph, "invalidateModule") === "function";
+
+/**
+ * After a file change while serving: the hoisting importers are served again (their graph may
+ * now reach other namespaces).
+ */
+function invalidateHoisting(context: unknown, hoisting: ReadonlySet<string>): void {
+  const graph = propertyOf(propertyOf(context, "environment"), "moduleGraph");
+  if (!isInvalidatingGraph(graph)) return;
+  for (const id of hoisting) {
+    const module = graph.getModuleById(id);
+    if (module !== undefined) graph.invalidateModule(module);
+  }
+}
+
+const HTML_RE = /\.html?$/u;
+
+/** Marks an id that names a catalog file itself, never its namespace (see relatedPlugin). */
+const WATCH_QUERY = "?typedintl-watch";
+
 /** Rollup's `isExternal` (Rolldown's module info has none: its ids are absolute anyway). */
+
 const isExternalModule = (info: object | null): boolean =>
   info !== null && Reflect.get(info, "isExternal") === true;
 
@@ -52,7 +92,11 @@ async function relist(index: NamespaceIndex, server: ViteDevServer, file: string
  * Resolves each import of a default-locale catalog module (from code that is not a catalog) to a
  * namespace handle built in memory: the module's id and a loader per locale. Nothing is written.
  */
-export function namespacesPlugin(index: NamespaceIndex): Plugin {
+export function namespacesPlugin(
+  index: NamespaceIndex,
+  registers: (environment: Pick<Environment, "config">, file: string) => Promise<boolean> = () =>
+    Promise.resolve(false),
+): Plugin {
   let serving = false;
   return {
     name: "typedintl:namespaces",
@@ -80,26 +124,33 @@ export function namespacesPlugin(index: NamespaceIndex): Plugin {
     resolveId: {
       filter: { id: { exclude: [/^\0(?!typedintl-)/u, /^node:/u] } },
       async handler(source, importer, options) {
-        if (VIRTUAL_RE.test(source)) return source;
+        if (VIRTUAL_RE.test(source) || WORDS_LOADER_RE.test(source)) return source;
+        // A dependency on the file itself (see relatedPlugin), not on its namespace.
+        if (source.endsWith(WATCH_QUERY)) return source.slice(0, -WATCH_QUERY.length);
         if (importer === undefined || VIRTUAL_RE.test(importer)) return null;
         if (NODE_MODULES_RE.test(importer)) return null;
-        // Only a catalog import is answered: everything else resolves as if this hook were not
-        // here (Vite decides SSR externals in its own resolution).
+        // A page's own import, or a server asked for a module with no importer (Vite then names
+        // `<root>/index.html`): a URL or file, never a component's import of its words.
+        if (HTML_RE.test(cleanModuleId(importer))) return null;
+        // Only an import that can name a namespace is resolved here: every other one resolves once,
+        // as if this hook were not here (Vite decides SSR externals in its own resolution).
+        if (!(await index.candidateNames()).has(specifierTail(source))) return null;
         const resolved = await this.resolve(source, importer, { ...options, skipSelf: true });
-        if (resolved?.external !== false) return null;
+        // Under `vite dev` a resolution carries no `external` field: only a set one (`true`,
+        // "absolute", "relative") is external.
+        if (resolved === null || Boolean(resolved.external)) return null;
         const file = resolved.id;
         if (cleanModuleId(file) !== file) return null;
         if ((await index.namespaceOf(file, cleanModuleId(importer))) === undefined) return null;
-        return `${USE_PREFIX}${file}`;
+        return moduleIdOfUse(file, cleanModuleId(importer));
       },
     },
 
     load: {
       filter: { id: VIRTUAL_RE },
       async handler(id) {
-        if (id.startsWith(USE_PREFIX)) {
-          return startCode(`${DEFINE_PREFIX}${id.slice(USE_PREFIX.length)}`);
-        }
+        const used = fileOfUseModule(id);
+        if (used !== undefined) return startCode(`${DEFINE_PREFIX}${used}`);
         if (!id.startsWith(DEFINE_PREFIX)) return null;
         const file = id.slice(DEFINE_PREFIX.length);
         const found = await index.moduleAt(file);
@@ -110,41 +161,133 @@ export function namespacesPlugin(index: NamespaceIndex): Plugin {
           );
         }
         this.addWatchFile(file);
+        // Each locale's words under a URL of their own (see WORDS_QUERY): for the default
+        // locale that file is also the namespace, and the words modules import nothing (see
+        // vite-words.ts).
+        const code = defineCode(
+          files,
+          (locale) => `${locale}${WORDS_QUERY}`,
+          undefined,
+          (await registers(this.environment, file)) ? COMPILED_WORDS_LOADER_ID : WORDS_LOADER_ID,
+        );
         // An edited locale file updates this module: defined again, its namespace reloads in
         // place where it had loaded (no page reload, no state lost).
-        return serving
-          ? `${defineCode(files)}\nif (import.meta.hot) import.meta.hot.accept();`
-          : defineCode(files);
+        return serving ? `${code}\nif (import.meta.hot) import.meta.hot.accept();` : code;
       },
     },
   };
 }
 
+/**
+ * The last path segment of an import specifier, without its query or extension: what
+ * {@link NamespaceIndex.candidateNames} holds of a namespace's specifiers.
+ */
+export function specifierTail(source: string): string {
+  const bare = source.replace(/[?].*$/su, "");
+  const last = bare.slice(bare.lastIndexOf("/") + 1);
+  return last.replace(/\.[cm]?[jt]sx?$/u, "");
+}
+
 /** What the hoisting walk needs of a transform's context. */
 interface WalkContext {
-  load: (options: { id: string; resolveDependencies: true }) => Promise<{
-    readonly importedIds: readonly string[];
-  }>;
-  getModuleInfo: (id: string) => object | null;
+  /** The ids a module imports (`import` and `export ... from`, not `import()`), resolved. */
+  readonly importsOf: (id: string) => Promise<readonly string[]>;
+  /** Whether an id is an external (SSR's bare `react`, `node:` built-ins): never loaded. */
+  readonly external: (id: string) => boolean;
 }
 
 /** Whether the walk follows an import: a module of the app (not an external or a dependency). */
 const walkable = (context: WalkContext, id: string): boolean =>
-  // Externals (SSR's bare `react`, `node:` built-ins) are ids, not files: never load them.
-  path.isAbsolute(id) && !isExternalModule(context.getModuleInfo(id)) && !NODE_MODULES_RE.test(id);
+  path.isAbsolute(id) && !NODE_MODULES_RE.test(id) && !context.external(id);
+
+/** A build's walk: Rolldown (or Rollup) loads each module and resolves its imports. */
+function buildWalkContext(context: {
+  load: (options: { id: string; resolveDependencies: true }) => Promise<{
+    readonly importedIds: readonly string[];
+  }>;
+  getModuleInfo: (id: string) => object | null;
+}): WalkContext {
+  return {
+    importsOf: async (id) => (await context.load({ id, resolveDependencies: true })).importedIds,
+    external: (id) => isExternalModule(context.getModuleInfo(id)),
+  };
+}
+
+/**
+ * A served import's URL as the module graph keeps it: Vite writes an id that is not a URL (a
+ * virtual module's `\0...`, a bare id) as `/@id/...`, with `\0` as `__x00__`.
+ */
+const unwrapUrl = (url: string): string =>
+  url.startsWith("/@id/") ? url.slice("/@id/".length).replace(/^__x00__/u, "\0") : url;
+
+/** What the dev walk needs of the client environment. */
+interface DevEnvironmentLike {
+  readonly config: { readonly root: string };
+  readonly transformRequest: (url: string) => Promise<{ readonly code: string } | null>;
+  readonly moduleGraph: {
+    getModuleById: (id: string) => { readonly url: string } | undefined;
+    getModuleByUrl: (url: string) => Promise<{ readonly id: string | null } | undefined>;
+  };
+}
+
+const isDevEnvironment = (environment: unknown): environment is DevEnvironmentLike =>
+  typeof propertyOf(environment, "transformRequest") === "function" &&
+  typeof propertyOf(environment, "moduleGraph") === "object";
+
+/**
+ * The walk of a dev server's browser environment, or `undefined` while serving anything else: the
+ * server's code awaits each import, and Vitest (`testing`) runs the code it is given.
+ */
+function devWalkContextOf(
+  environment: Pick<Environment, "config">,
+  testing: boolean,
+): WalkContext | undefined {
+  if (testing || environment.config.consumer !== "client") return undefined;
+  return isDevEnvironment(environment) ? devWalkContext(environment) : undefined;
+}
+
+/**
+ * A dev server's walk: each module as the server serves it (transformed once, and cached for the
+ * browser's request), its imports read from that code and mapped back to ids by the module graph.
+ */
+function devWalkContext(environment: DevEnvironmentLike): WalkContext {
+  const urlOf = (id: string): string => {
+    const known = environment.moduleGraph.getModuleById(id)?.url;
+    if (known !== undefined) return known;
+    const relative = path.posix.relative(environment.config.root, id);
+    return relative.startsWith("../") || path.isAbsolute(relative) ? `/@fs${id}` : `/${relative}`;
+  };
+  return {
+    importsOf: async (id) => {
+      const served = await environment.transformRequest(urlOf(id));
+      if (served === null) return [];
+      const { module } = parseSync(`${cleanModuleId(id)}.js`, served.code, { lang: "js" });
+      const urls = new Set(module.staticImports.map((entry) => entry.moduleRequest.value));
+      for (const statement of module.staticExports) {
+        for (const entry of statement.entries) {
+          if (entry.moduleRequest !== null) urls.add(entry.moduleRequest.value);
+        }
+      }
+      const found = await Promise.all(
+        [...urls].map((url) => environment.moduleGraph.getModuleByUrl(unwrapUrl(url))),
+      );
+      return found.flatMap((node) => (node?.id == null ? [] : [node.id]));
+    },
+    external: () => false,
+  };
+}
 
 /**
  * The namespaces each module reaches through static imports (not through `import()`), for one
  * build. A module's imports are read once (`imports`); a module whose own hoisting transform is
  * running cannot be loaded meanwhile (its load waits on that transform, which may wait on this
- * walk), so its imports are those of its code as that transform received it (`busy`): the same
- * edges whichever transform runs first, so the same build hoists the same namespaces.
+ * walk), so its imports are those of its code as that transform received it (`busy`, kept by the
+ * plugin across walkers): the same edges whichever transform runs first, so the same build hoists
+ * the same namespaces.
  */
-function createWalker(): {
-  readonly busy: Map<string, Promise<readonly string[]>>;
+function createWalker(busy: ReadonlyMap<string, Promise<readonly string[]>>): {
   readonly reached: (context: WalkContext, root: string) => Promise<string[]>;
 } {
-  const busy = new Map<string, Promise<readonly string[]>>();
   const imports = new Map<string, readonly string[]>();
   /** Walks that finished (one still running may be waiting on the transform asking). */
   const byRoot = new Map<string, string[]>();
@@ -153,7 +296,7 @@ function createWalker(): {
     if (known !== undefined) return known;
     const running = busy.get(id);
     if (running !== undefined) return running;
-    const { importedIds } = await context.load({ id, resolveDependencies: true });
+    const importedIds = await context.importsOf(id);
     imports.set(id, importedIds);
     return importedIds;
   };
@@ -165,8 +308,9 @@ function createWalker(): {
       const id = queue.pop() ?? "";
       // oxlint-disable-next-line no-await-in-loop -- One module at a time, so a cycle cannot load twice.
       for (const imported of await importsOf(context, id)) {
-        if (imported.startsWith(USE_PREFIX)) {
-          found.add(imported.slice(USE_PREFIX.length));
+        const used = fileOfUseModule(imported);
+        if (used !== undefined) {
+          found.add(used);
         } else if (!seen.has(imported) && walkable(context, imported)) {
           seen.add(imported);
           queue.push(imported);
@@ -176,7 +320,6 @@ function createWalker(): {
     return [...found].toSorted();
   };
   return {
-    busy,
     reached: async (context, root) => {
       const known = byRoot.get(root);
       if (known !== undefined) return known;
@@ -214,25 +357,57 @@ async function staticImportsOf(
 }
 
 /**
- * Hoists namespaces across `import()` (builds only): each dynamic import with a literal specifier
- * starts loading, in the browser's locale, the namespaces of the module graph it imports, so the
- * words request leaves with the chunk request instead of after it ran. Computed from the module
- * graph on every build; nothing is stored.
+ * Hoists namespaces across `import()`: each dynamic import with a literal specifier starts loading,
+ * in the browser's locale, the namespaces of the module graph it imports, so the words request
+ * leaves with the chunk request instead of after it ran. Computed from the module graph (in a
+ * build, of every build; in the dev server's browser code, of the modules as served, again after
+ * each file change); nothing is stored. The server's code is not hoisted while serving: it awaits
+ * each import, and Vitest runs the code it is given.
+ *
+ * Each hoisted import becomes `(__typedintl_preload([__typedintl_ns0, ...]), import("x"))`, with
+ * `import { preloadNamespaces as __typedintl_preload } from "@typedintl/core/namespace"` and one
+ * `import __typedintl_nsN from "\0typedintl-def:<file>"` per namespace: a stable shape (see the
+ * README), the same in a build and in dev.
  */
 export function hoistPlugin(host: NamespaceHost): Plugin {
-  let walker = createWalker();
+  /**
+   * The static imports of each module whose transform is running, for the walks that reach it (the
+   * server would wait for that transform). The plugin's, not a walker's: a transform that started
+   * before a file change is still running after it, and a walk after the change may reach it.
+   */
+  const busy = new Map<string, Promise<readonly string[]>>();
+  let walker = createWalker(busy);
+  let serving = false;
+  let testing = false;
+  /** The modules whose code hoists (dev): served again after a change, their graph may differ. */
+  const hoisting = new Set<string>();
   return {
     name: "typedintl:hoist-namespaces",
     enforce: "post",
-    apply: "build",
+
+    configResolved(config) {
+      serving = config.command === "serve";
+      // Vitest's own server (a dev server made in a test is not one).
+      testing = config.mode === "test";
+    },
 
     buildStart() {
-      walker = createWalker();
+      walker = createWalker(busy);
+    },
+
+    watchChange() {
+      if (!serving) return;
+      walker = createWalker(busy);
+      invalidateHoisting(this, hoisting);
     },
 
     transform: {
       filter: { code: DYNAMIC_IMPORT_RE, id: { exclude: [NODE_MODULES_RE, /^\0/u] } },
       async handler(code, id) {
+        const context = serving
+          ? devWalkContextOf(this.environment, testing)
+          : buildWalkContext(this);
+        if (context === undefined) return null;
         await host.ready();
         const result = parseSync(`${cleanModuleId(id)}.js`, code, { lang: "js" });
         const requests = result.module.dynamicImports.filter((entry) => {
@@ -240,8 +415,9 @@ export function hoistPlugin(host: NamespaceHost): Plugin {
           return quote === '"' || quote === "'";
         });
         if (requests.length === 0) return null;
-        const { busy, reached } = walker;
-        busy.set(id, staticImportsOf(this, id, result.module));
+        const { reached } = walker;
+        const own = staticImportsOf(this, id, result.module);
+        busy.set(id, own);
         try {
           const output = new MagicString(code);
           const handles = new Map<string, string>();
@@ -255,7 +431,7 @@ export function hoistPlugin(host: NamespaceHost): Plugin {
             const resolved = await this.resolve(specifier, id);
             if (resolved === null || resolved.external === true) continue;
             // oxlint-disable-next-line no-await-in-loop -- Each walk may share modules with the one before.
-            const files = await reached(this, resolved.id);
+            const files = await reached(context, resolved.id);
             if (files.length === 0) continue;
             const names = files.map((file) => {
               let name = handles.get(file);
@@ -270,6 +446,7 @@ export function hoistPlugin(host: NamespaceHost): Plugin {
             hoisted = true;
           }
           if (!hoisted) return null;
+          if (serving) hoisting.add(id);
           const imports = [...handles].map(
             ([file, name]) => `import ${name} from ${JSON.stringify(`${DEFINE_PREFIX}${file}`)};\n`,
           );
@@ -278,7 +455,8 @@ export function hoistPlugin(host: NamespaceHost): Plugin {
           );
           return { code: output.toString(), map: output.generateMap({ hires: "boundary" }) };
         } finally {
-          busy.delete(id);
+          // A transform of the same module that started since (after a change) keeps its own.
+          if (busy.get(id) === own) busy.delete(id);
         }
       },
     },
@@ -324,7 +502,9 @@ function entryPointsOf(
  * The chunk group of a catalog module: one chunk per locale for the namespaces used by the same
  * set of entry points (`typedintl-<locale>-<hash>`), so a page's words arrive in one request per
  * locale without configuration. `null` for any other module. For one module graph (one output):
- * the entry points of each namespace definition are read once, for all of its locales.
+ * the entry points of each namespace definition are read once, for all of its locales. The hash
+ * is short (6 hex digits): every loader in the entry names its chunk, so each digit costs the entry
+ * bytes, and two sets of entry points that share one only share a chunk.
  */
 export function createWordsGrouping(
   index: Pick<NamespaceIndex, "catalogOf">,
@@ -349,7 +529,7 @@ export function createWordsGrouping(
     const hash = createHash("sha256")
       .update([...points].toSorted().join("\n"))
       .digest("hex")
-      .slice(0, 8);
+      .slice(0, 6);
     return `typedintl-${module.locale}-${hash}`;
   };
 }
@@ -440,6 +620,64 @@ export function groupingPlugin(index: NamespaceIndex): Plugin {
           ],
         },
       };
+    },
+
+    // Rolldown: grouped words chunks get their own copy of its runtime (see vite-runtime.ts).
+    generateBundle(_options, bundle) {
+      if (!strict && this.meta.rolldownVersion !== undefined) inlineRuntimeIntoWords(bundle);
+    },
+  };
+}
+
+/**
+ * Under Vitest, the files of every locale of each namespace a module imports are its dependencies
+ * (`addWatchFile`): a namespace module resolves to a module built in memory, which Vitest's module
+ * graph walk does not enter, so `vitest related <locale file>` and its watch mode would not find
+ * the tests that use those words. Not while serving an app: the dev server updates a namespace in
+ * place on an edit, which an importer's dependency on the file would turn into its own update.
+ */
+export function relatedPlugin(index: NamespaceIndex): Plugin {
+  let testing = false;
+  return {
+    name: "typedintl:related",
+    enforce: "post",
+    apply: "serve",
+
+    configResolved(config) {
+      testing = config.mode === "test";
+    },
+
+    transform: {
+      filter: { id: { exclude: [NODE_MODULES_RE, /^\0/u] } },
+      async handler(code, id) {
+        if (!testing) return null;
+        const names = await index.candidateNames();
+        if (names.size === 0) return null;
+        const { module, errors } = parseSync(`${cleanModuleId(id)}.js`, code, { lang: "js" });
+        if (errors.length > 0) return null;
+        const specifiers = new Set(module.staticImports.map((entry) => entry.moduleRequest.value));
+        for (const statement of module.staticExports) {
+          for (const entry of statement.entries) {
+            if (entry.moduleRequest !== null) specifiers.add(entry.moduleRequest.value);
+          }
+        }
+        const indexed = await index.load();
+        for (const specifier of specifiers) {
+          if (!names.has(specifierTail(specifier))) continue;
+          // oxlint-disable-next-line no-await-in-loop -- Few imports name a namespace.
+          const resolved = await this.resolve(specifier, id);
+          const used = resolved === null ? undefined : fileOfUseModule(resolved.id);
+          if (used === undefined) continue;
+          // oxlint-disable-next-line no-await-in-loop -- As above.
+          const found = await index.moduleAt(used);
+          const files = found === undefined ? undefined : indexed.byId.get(found.id);
+          // The default locale's file is the namespace module itself: marked, it resolves to the
+          // file (see namespacesPlugin), not to the namespace.
+          for (const file of files?.locales.values() ?? [])
+            this.addWatchFile(`${file}${WATCH_QUERY}`);
+        }
+        return null;
+      },
     },
   };
 }

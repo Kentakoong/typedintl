@@ -9,7 +9,9 @@
   "exclude": [
     "packages/typedintl/test/fixtures/register/**",
     "packages/typedintl/test/fixtures/register-syntax/**",
-    // A 0.3 app the codemod migrates: it type-checks after the migration, not before.
-    "packages/cli/test/fixtures/ns-monorepo/**"
+    // 0.3 apps the codemod migrates: they type-check after the migration, not before.
+    "packages/cli/test/fixtures/ns-monorepo/**",
+    "packages/cli/test/fixtures/convert-*/**",
+    "packages/cli/test/fixtures/vite-ns-workspace/**"
   ]
 }

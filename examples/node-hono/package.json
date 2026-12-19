@@ -2,11 +2,14 @@
   "name": "@typedintl-examples/node-hono",
   "private": true,
   "type": "module",
+  "imports": {
+    "#locales/*": "./src/locales/en/*.ts"
+  },
   "scripts": {
     "dev": "node --import @typedintl/cli/register --watch src/server.ts",
     "start": "node --import @typedintl/cli/register src/server.ts",
     "build": "tsc --noEmit",
-    "test": "node --import @typedintl/cli/register --test test/*.test.ts",
+    "test": "node --import @typedintl/cli/register --test test/*.test.ts && playwright test",
     "typecheck": "tsc --noEmit",
     "i18n:check": "typedintl check --render-errors",
     "check": "pnpm typecheck && pnpm i18n:check"
@@ -19,6 +22,7 @@
     "zod": "^4.6.7"
   },
   "devDependencies": {
+    "@playwright/test": "^1.66.0",
     "@typedintl/cli": "workspace:*",
     "@types/node": "^26.6.11",
     "typescript": "^7.0.2"

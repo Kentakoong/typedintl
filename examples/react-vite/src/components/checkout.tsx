@@ -1,10 +1,12 @@
+import { AddressFields } from "@typedintl-examples/shared-ui/address-fields";
 import { useState } from "react";
+import checkout from "#locales/checkout";
 import { useTranslations } from "../i18n";
-import checkout from "../i18n/locales/en/checkout";
 
 /**
  * Loaded with `React.lazy`. Its words come with it: the plugin sees that this module imports the
- * `checkout` namespace and starts loading it beside the `import()` of this chunk.
+ * `checkout` namespace and starts loading it beside the `import()` of this chunk. The same holds
+ * for the nested `forms.address` namespace of `AddressFields`, from the shared workspace package.
  */
 export default function Checkout() {
   const t = useTranslations(checkout);
@@ -24,6 +26,7 @@ export default function Checkout() {
           ? t("payment.card.errors.required")
           : t("payment.card.errors.expired", { days: 3 })}
       </p>
+      <AddressFields />
       <button type="button">{t("payment.card.submit")}</button>
     </section>
   );

@@ -1,10 +1,12 @@
 import { describe, expectTypeOf, it } from "vitest";
 import { defineConfig } from "../../src/config/index.js";
 import {
+  defaultWords,
   defineI18n,
   defineMessages,
   type LocaleShape,
   type Namespace,
+  type TranslationOf,
   type WordsOf,
 } from "../../src/core/index.js";
 import {
@@ -81,6 +83,143 @@ describe("namespace handles", () => {
   });
 });
 
+describe("TranslationOf: another language's plain words", () => {
+  const shop = defineMessages({
+    title: "Shop",
+    total: "Total: {amount, number}",
+    terms: "Read the <link>terms</link>",
+    cart: { items: "{count, plural, one {# item} other {# items}}" },
+  });
+
+  it("accepts plain words with the same keys, placeholders and tags", () => {
+    const words = {
+      title: "Laden",
+      total: "Summe: {amount, number}",
+      terms: "Lies die <link>Bedingungen</link>",
+      cart: { items: "{count, plural, one {# Artikel} other {# Artikel}}" },
+    } satisfies TranslationOf<typeof shop>;
+    expectTypeOf(words.title).toEqualTypeOf<string>();
+  });
+
+  it("rejects a missing key, a renamed placeholder and a dropped tag", () => {
+    void ({
+      title: "Laden",
+      total: "Summe: {amount, number}",
+      terms: "Lies die <link>Bedingungen</link>",
+      // @ts-expect-error -- `cart.items` is missing
+      cart: {},
+    } satisfies TranslationOf<typeof shop>);
+    void ({
+      title: "Laden",
+      // @ts-expect-error -- `{amount}` renamed to `{sum}`
+      total: "Summe: {sum, number}",
+      terms: "Lies die <link>Bedingungen</link>",
+      cart: { items: "{count, plural, one {# Artikel} other {# Artikel}}" },
+    } satisfies TranslationOf<typeof shop>);
+    void ({
+      title: "Laden",
+      total: "Summe: {amount, number}",
+      // @ts-expect-error -- the `<link>` tag is dropped
+      terms: "Lies die Bedingungen",
+      cart: { items: "{count, plural, one {# Artikel} other {# Artikel}}" },
+    } satisfies TranslationOf<typeof shop>);
+  });
+
+  it("matches a placeholder or tag by its whole name, and a tag with its end", () => {
+    const page = defineMessages({
+      greet: "Hello {name}",
+      terms: "Read <link>the terms</link>",
+      line: "One<br/>two",
+      items: "{count, plural, one {# item} other {# items}}",
+    });
+    const fine = {
+      greet: "Hallo {{name}}",
+      terms: "Lies <link>die Bedingungen</link>",
+      line: "Eins<br />zwei",
+      // A plural in the main language may be a plain argument in another.
+      items: "{count} Artikel",
+    } satisfies TranslationOf<typeof page>;
+    void fine;
+    void ({
+      // @ts-expect-error -- `{name}` renamed to `{nameX}`
+      greet: "Hallo {nameX}",
+      terms: "Lies <link>die Bedingungen</link>",
+      line: "Eins<br/>zwei",
+      items: "{count, plural, other {# Artikel}}",
+    } satisfies TranslationOf<typeof page>);
+    void ({
+      greet: "Hallo {name}",
+      // @ts-expect-error -- `<link>` renamed to `<linkx>`
+      terms: "Lies <linkx>die Bedingungen</linkx>",
+      line: "Eins<br/>zwei",
+      items: "{count, plural, other {# Artikel}}",
+    } satisfies TranslationOf<typeof page>);
+    void ({
+      greet: "Hallo {name}",
+      // @ts-expect-error -- the closing `</link>` is dropped
+      terms: "Lies <link>die Bedingungen",
+      line: "Eins<br/>zwei",
+      items: "{count, plural, other {# Artikel}}",
+    } satisfies TranslationOf<typeof page>);
+    void ({
+      greet: "Hallo {name}",
+      terms: "Lies <link>die Bedingungen</link>",
+      // @ts-expect-error -- `<br/>` written as a tag that opens
+      line: "Eins<br>zwei",
+      items: "{count, plural, other {# Artikel}}",
+    } satisfies TranslationOf<typeof page>);
+    void ({
+      greet: "Hallo {name}",
+      terms: "Lies <link>die Bedingungen</link>",
+      line: "Eins<br/>zwei",
+      // @ts-expect-error -- `{count}` renamed to `{counter}`
+      items: "{counter, plural, other {# Artikel}}",
+    } satisfies TranslationOf<typeof page>);
+  });
+
+  it("accepts a placeholder written with spaces inside its braces, as ICU does", () => {
+    const page = defineMessages({
+      spaced: "Hi { name }",
+      plain: "Hello {name}",
+      nested: "Hi {{ name }}",
+      count: "{ count, plural, other {# items} }",
+    });
+    const fine = {
+      spaced: "Hej { name }",
+      plain: "Hallo { name }",
+      nested: "Hallo {{ name }}",
+      count: "{ count , plural, other {# Artikel} }",
+    } satisfies TranslationOf<typeof page>;
+    void fine;
+    void ({
+      spaced: "Hej {name}",
+      plain: "Hallo {name}",
+      nested: "Hallo {{name}}",
+      count: "{count, plural, other {# Artikel}}",
+    } satisfies TranslationOf<typeof page>);
+    void ({
+      // @ts-expect-error -- `{ name }` renamed to `{ nameX }`
+      spaced: "Hej { nameX }",
+      plain: "Hallo {name}",
+      nested: "Hallo {{name}}",
+      count: "{count, plural, other {# Artikel}}",
+    } satisfies TranslationOf<typeof page>);
+  });
+
+  it("leaves to `typedintl check` what only parsing the translation finds", () => {
+    const page = defineMessages({ greet: "Hello {name}" });
+    // An extra placeholder, an escaped one and one only inside a branch: `icu-parity` reports them.
+    void ({ greet: "Hallo {name} {surprise}" } satisfies TranslationOf<typeof page>);
+    void ({ greet: "Hallo '{name}'" } satisfies TranslationOf<typeof page>);
+    void ({ greet: "{x, select, other {{name}}}" } satisfies TranslationOf<typeof page>);
+  });
+
+  it("is plain words, not a namespace", () => {
+    // @ts-expect-error -- a handle made by defineMessages is not another language's words
+    void (defineMessages({ title: "Laden" }) satisfies TranslationOf<typeof shop>);
+  });
+});
+
 const i18n = defineI18n({ load: namespaces(), locales: ["en", "de"] });
 
 describe("translators over a namespace", () => {
@@ -144,5 +283,14 @@ describe("translators over a namespace", () => {
     expectTypeOf(chunkLinks(set.dehydrate(), { code: [], locale: "de" })).toEqualTypeOf<
       NamespacePreloadLink[]
     >();
+  });
+});
+
+describe("defaultWords(namespace)", () => {
+  it("types the namespace's default-locale words, and takes only a namespace", () => {
+    expectTypeOf(defaultWords(checkout)).toEqualTypeOf<CheckoutWords>();
+    expectTypeOf(defaultWords(checkout).payment.card.label).toEqualTypeOf<"Card number">();
+    // @ts-expect-error -- words, not a namespace
+    defaultWords({ title: "Checkout" });
   });
 });

@@ -95,6 +95,7 @@ const FONT = `system-ui, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif
 
 /** Short row names for charts (the tables keep the full labels). */
 const SHORT: Record<string, string> = {
+  "typedintl-namespaces": "typedintl · namespaces",
   "typedintl-simple": "typedintl · simple",
   "typedintl-messages": "typedintl · messagesOf",
   "typedintl-icu": "typedintl · ICU",
@@ -421,6 +422,38 @@ function charts(r: Results): [string, (theme: Theme) => string][] {
         ),
     ]);
   }
+  const typecost = r.typecost;
+  if (typecost !== undefined) {
+    const forms = { namespaces: "namespace modules", catalog: "one typed catalog" } as const;
+    const rows = (["namespaces", "catalog"] as const).flatMap((form) =>
+      (["7", "5.9"] as const).flatMap((version) => {
+        const cell = typecost.cells[form][version];
+        return cell === undefined
+          ? []
+          : [
+              {
+                id: `typedintl · ${forms[form]} · TS ${version}`,
+                value: cell.checkMs,
+                extra: Math.max(0, cell.totalMs - cell.checkMs),
+              },
+            ];
+      }),
+    );
+    out.push([
+      "typecost",
+      (theme) =>
+        barChart(
+          {
+            title: "Type cost of namespaced catalogs (lower is better)",
+            subtitle: `tsc on ${typecost.shape.namespaces} namespaces × ${typecost.shape.keys} keys × ${typecost.shape.locales} locales, TypeScript 7 and 5.9.`,
+            rows,
+            format: (n) => `${(n / 1000).toFixed(2)} s`,
+            segments: ["check", "rest of the total"],
+          },
+          theme,
+        ),
+    ]);
+  }
   return out;
 }
 
@@ -453,4 +486,6 @@ const ALT: Record<string, string> = {
   bundle: "Bundle size of each library and of 200 messages in 2 locales, gzip, as horizontal bars",
   memory: "Retained memory after formatting 10,000 messages, as horizontal bars",
   typecheck: "Extra tsc time for a 2,000-key typed catalog, as horizontal bars",
+  typecost:
+    "tsc check and total time for namespace modules and one typed catalog, on TypeScript 7 and 5.9, as horizontal bars",
 };

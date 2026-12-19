@@ -1,0 +1,4 @@
+{
+  "hello": "Hello {name}",
+  "nav": { "home": "Home" }
+}

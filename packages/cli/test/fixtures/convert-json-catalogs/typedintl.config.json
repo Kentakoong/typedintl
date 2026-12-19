@@ -1,0 +1,6 @@
+{
+  "locales": ["en", "th"],
+  "catalogs": "src/locales/{locale}/{namespace}.json",
+  "catalogTypes": "src/catalogs.d.ts",
+  "include": ["src/**/*.ts"]
+}

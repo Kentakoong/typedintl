@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
+import { isNamespaceSource as isNamespaceModuleSource } from "../catalog/namespace-module.js";
 import type { BuildSetup } from "../precompile/setup.js";
 import { cleanModuleId } from "../precompile/transform.js";
 import { type CatalogModule, listCatalogModules } from "./catalog-modules.js";
@@ -16,12 +17,51 @@ import { type CatalogModule, listCatalogModules } from "./catalog-modules.js";
 
 /** Vite's id of the module a catalog import resolves to: the namespace, marked as used. */
 export const USE_PREFIX = "\0typedintl-ns:";
+/**
+ * The suffix of a USE module's id naming the module that imports it: each importer gets a USE
+ * module of its own, so a bundler keeps it in the importer's chunk. Shared by two lazy chunks, it
+ * would be a chunk of its own (a few bytes, and one more request for each page).
+ */
+const FROM_SEPARATOR = "?typedintl-from=";
+
+/**
+ * Vite's id of the module an import of `file` from `importer` resolves to.
+ *
+ * @param file - The namespace's default-locale catalog module.
+ * @param importer - The importing module's id.
+ * @returns The USE module's id.
+ */
+export const moduleIdOfUse = (file: string, importer: string): string =>
+  `${USE_PREFIX}${file}${FROM_SEPARATOR}${createHash("sha256").update(importer).digest("hex").slice(0, 8)}`;
+
+/**
+ * The catalog file of a USE module's id (see {@link moduleIdOfUse}), or `undefined` for another id.
+ *
+ * @param id - A module id.
+ * @returns The file.
+ */
+export function fileOfUseModule(id: string): string | undefined {
+  if (!id.startsWith(USE_PREFIX)) return undefined;
+  const rest = id.slice(USE_PREFIX.length);
+  const at = rest.lastIndexOf(FROM_SEPARATOR);
+  return at === -1 ? rest : rest.slice(0, at);
+}
+
 /** Vite's id of the namespace's definition: its id and a loader per locale. */
 export const DEFINE_PREFIX = "\0typedintl-def:";
 /** The query naming the USE module of a catalog file (webpack, Turbopack, Node). */
 export const USE_QUERY = "?typedintl-ns";
 /** The query naming the DEF module of a catalog file (webpack, Turbopack, Node). */
 export const DEFINE_QUERY = "?typedintl-def";
+/**
+ * The query on the definition's import of each locale's words (Vite). The default locale's file is
+ * also the namespace module an app imports: under the same URL, a server that resolves it again
+ * with no importer of its own (Vitest's module runner, a dev server asked for the URL) would answer
+ * the namespace, and the default locale would load the handle instead of its words. Every
+ * locale's words carry it, so the words modules can be rewritten to import nothing (see
+ * vite-words.ts).
+ */
+export const WORDS_QUERY = "?typedintl-words";
 /** Matches a request or URL carrying either query. */
 export const NAMESPACE_QUERY_RE = /[?&]typedintl-(?:ns|def)(?:&|$)/u;
 
@@ -59,24 +99,21 @@ export function namespaceId(
   return (project === "" ? name : `${project}:${name}`).replaceAll(DOT_RE, "~");
 }
 
-const DEFINE_MESSAGES_RE = /\bexport\s+default\s+defineMessages\s*\(/u;
-const DEFINE_MESSAGES_IMPORT_RE =
-  /\bimport\s*\{[^}]*\bdefineMessages\b[^}]*\}\s*from\s*["']@typedintl\/core/u;
-
 /**
  * Whether a default-locale catalog module's source makes it a namespace: its default export is
- * `defineMessages({ ... })` from `@typedintl/core`. A catalog without it (an app with a whole
- * catalog, a JSON file) resolves as it always did.
+ * `defineMessages({ ... })` from `@typedintl/core` (read from its syntax). A catalog without it (an
+ * app with a whole catalog, a JSON file) resolves as it always did.
  *
  * @param code - The module's source.
+ * @param file - Its file name.
  * @returns `true` for a namespace module.
  */
-export const isNamespaceSource = (code: string): boolean =>
-  DEFINE_MESSAGES_RE.test(code) && DEFINE_MESSAGES_IMPORT_RE.test(code);
+export const isNamespaceSource = (code: string, file?: string): boolean =>
+  isNamespaceModuleSource(code, file);
 
 async function isNamespaceModule(file: string): Promise<boolean> {
   try {
-    return isNamespaceSource(await readFile(file, "utf8"));
+    return isNamespaceSource(await readFile(file, "utf8"), file);
   } catch {
     return false;
   }
@@ -210,6 +247,28 @@ export class NamespaceIndex {
    */
   private readonly resolved = new Set<string>();
 
+  /** {@link candidateNames}, per listing. */
+  private candidates: { readonly of: Indexed; readonly names: ReadonlySet<string> } | undefined;
+
+  /**
+   * Every last segment an import of a default-locale catalog module can end with: its file name
+   * without the extension, its folder's name, and its namespace's last segment. Read from the
+   * listing alone (no file is read), so a resolver skips every other import before resolving it.
+   */
+  async candidateNames(): Promise<ReadonlySet<string>> {
+    const indexed = await this.load();
+    if (this.candidates?.of === indexed) return this.candidates.names;
+    const names = new Set<string>();
+    for (const { module, defaultLocale } of indexed.byFile.values()) {
+      if (module.locale !== defaultLocale) continue;
+      names.add(path.basename(module.file).replace(/\.[^.]+$/u, ""));
+      names.add(path.basename(path.dirname(module.file)));
+      names.add(module.namespace.split(".").at(-1) ?? module.namespace);
+    }
+    this.candidates = { of: indexed, names };
+    return names;
+  }
+
   /**
    * The last segment an import specifier of each namespace module ends with (its file name without
    * the extension, or its folder's name for an `index` file): a cheap filter before resolving.
@@ -220,11 +279,14 @@ export class NamespaceIndex {
       .filter(({ module, defaultLocale }) => module.locale === defaultLocale)
       .map(({ module }) => module.file);
     const namespaces = await Promise.all(modules.map((file) => this.isNamespace(file)));
+    const found = await Promise.all(modules.map((file) => this.moduleAt(file)));
     const names = new Set<string>();
     for (const [at, file] of modules.entries()) {
       if (namespaces[at] !== true) continue;
       const base = path.basename(file).replace(/\.[^.]+$/u, "");
       names.add(base === "index" ? path.basename(path.dirname(file)) : base);
+      const namespace = found[at]?.module.namespace;
+      if (namespace !== undefined) names.add(namespace.split(".").at(-1) ?? namespace);
     }
     return names;
   }
@@ -238,10 +300,10 @@ export class NamespaceIndex {
   };
 
   /** The id of the namespace a module uses: the module an import of its catalog resolved to. */
-  usedBy = (moduleId: string): string | undefined =>
-    moduleId.startsWith(USE_PREFIX)
-      ? this.indexed?.byFile.get(fileKey(moduleId.slice(USE_PREFIX.length)))?.id
-      : undefined;
+  usedBy = (moduleId: string): string | undefined => {
+    const file = fileOfUseModule(moduleId);
+    return file === undefined ? undefined : this.indexed?.byFile.get(fileKey(file))?.id;
+  };
 }
 
 /**
@@ -279,12 +341,15 @@ export async function namespaceRevision(files: NamespaceFiles): Promise<string> 
  * @param files - The namespace.
  * @param specifierOf - The import specifier of a catalog file, as the module will be resolved.
  * @param revision - See {@link namespaceRevision}; Vite leaves it out.
+ * @param loaded - A module whose default export wraps the loaders (Vite: each loaded words module
+ *   then registers what it hands over).
  * @returns The module's code.
  */
 export function defineCode(
   files: NamespaceFiles,
   specifierOf: (file: string) => string = (file) => file,
   revision?: string,
+  loaded?: string,
 ): string {
   const loaders = [...files.locales]
     .map(
@@ -292,10 +357,14 @@ export function defineCode(
         `  ${JSON.stringify(locale)}: () => import(${JSON.stringify(specifierOf(file))}),`,
     )
     .join("\n");
-  const tail = revision === undefined ? "})" : `}, ${JSON.stringify(revision)})`;
+  // The loaders, through `loaded` when given: one call for the table, not one per locale.
+  const open = loaded === undefined ? "{" : "/*#__PURE__*/ __typedintl_loaded({";
+  const close = loaded === undefined ? "}" : "})";
+  const tail = revision === undefined ? `${close})` : `${close}, ${JSON.stringify(revision)})`;
   return [
+    ...(loaded === undefined ? [] : [`import __typedintl_loaded from ${JSON.stringify(loaded)};`]),
     `import { defineNamespace } from ${JSON.stringify(NAMESPACE_SPECIFIER)};`,
-    `export default /*#__PURE__*/ defineNamespace(${JSON.stringify(files.id)}, {`,
+    `export default /*#__PURE__*/ defineNamespace(${JSON.stringify(files.id)}, ${open}`,
     loaders,
     `${tail};`,
   ].join("\n");

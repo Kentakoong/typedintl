@@ -1,8 +1,8 @@
 "use client";
 
 import { useState } from "react";
+import home from "#locales/home";
 import { useTranslations } from "../i18n";
-import home from "../i18n/locales/en/home";
 
 /** A Client Component: `useTranslations(home)` is typed by the `home` namespace's words. */
 export function Inbox() {

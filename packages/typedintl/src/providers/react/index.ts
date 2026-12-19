@@ -186,7 +186,7 @@ const isThenable = (value: unknown): value is PromiseLike<unknown> =>
   (isObj(value) || isFn(value)) && isFn(Reflect.get(value, "then"));
 
 /** React 19 `use(promise)`; React 18 has none, and a promise could not suspend there. */
-function use(promise: PromiseLike<unknown>): unknown {
+function use(promise: object): unknown {
   const candidate: unknown = "use" in React ? React.use : undefined;
   if (!isFn(candidate)) {
     // Also thrown for a namespace that has not loaded (`useTranslations(namespace)`).
@@ -196,6 +196,23 @@ function use(promise: PromiseLike<unknown>): unknown {
     );
   }
   return candidate(promise);
+}
+
+/**
+ * A thenable React reads as settled by its `status`: `use()` returns at once (never calling
+ * `then`). Not awaited anywhere.
+ */
+// oxlint-disable-next-line unicorn/no-thenable -- React's `use()` takes a thenable
+const SETTLED = { status: "fulfilled", value: undefined, then: (): void => undefined };
+
+/**
+ * Wait for `loading` (a promise while the namespace loads), calling `use()` on every render of
+ * React 19 whether it waits or not: React's development build reports a render that suspended
+ * with `use()` and then finished without calling it ("conditional use of use()").
+ */
+function useNamespaceWait(loading: unknown): void {
+  if (isThenable(loading)) use(loading);
+  else if ("use" in React) use(SETTLED);
 }
 
 /**
@@ -232,6 +249,17 @@ const WITH_TIME_ZONE = Symbol.for("typedintl.withTimeZone");
 const withTimeZone = (intl: ErasedIntl, timeZone: string | undefined): ErasedIntl => {
   const zone: unknown = timeZone === undefined ? undefined : Reflect.get(intl, WITH_TIME_ZONE);
   return isFn(zone) ? retypeAtBoundary<ErasedIntl>(zone(timeZone)) : intl;
+};
+
+/**
+ * Same well-known symbol as `namespace/runtime.ts`: `intl[PREPARE_LOCALE](locale)` starts loading
+ * what a switch to `locale` loads, without switching.
+ */
+const PREPARE_LOCALE = Symbol.for("typedintl.prepareLocale");
+
+const prepareLocale = (intl: object, locale: string | undefined): void => {
+  const prepare: unknown = Reflect.get(intl, PREPARE_LOCALE);
+  if (isFn(prepare) && locale !== undefined) prepare(locale);
 };
 
 /** `intl`'s sibling instance fixed to `locale` (sharing its catalogs), or `undefined`. */
@@ -274,6 +302,9 @@ export function IntlProvider<
     wanted !== undefined && wanted !== active && wanted !== synced
       ? pinLocale(intl, wanted)
       : undefined;
+  // A new locale (a link to another locale's URL) renders before the switch after mount: start
+  // its words now (namespaces), so the subtree's render joins those loads.
+  if (pinned !== undefined) prepareLocale(intl, wanted);
   useEffect(() => {
     if (wanted !== undefined && wanted !== intl.getLocale()) {
       reportRejection(intl.setLocale(wanted));
@@ -416,7 +447,7 @@ export function useTranslations(
   // now if no route preloaded it.
   const ensure: unknown = namespace && Reflect.get(intl, ENSURE_NAMESPACE);
   const loading: unknown = pending ?? (isFn(ensure) ? ensure(namespace) : 0);
-  if (isThenable(loading)) use(loading);
+  useNamespaceWait(loading);
   // Rendered with it: the request's set sends it with the page (loaded now or earlier).
   if (namespace) namespaceSet?.record(intl.getLocale(), namespace);
   // `snapshot` is a deliberate extra dependency: `intl.t` itself is stable, but its output

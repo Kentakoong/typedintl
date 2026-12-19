@@ -1,0 +1,199 @@
+import { mkdir, writeFile } from "node:fs/promises";
+import path from "node:path";
+import { afterAll, describe, expect, it } from "vitest";
+import {
+  check,
+  copyFixture,
+  exists,
+  findingLines,
+  migrate,
+  read,
+  readRaw,
+  removeCopies,
+  typeCheck,
+} from "./namespaces-harness.js";
+
+afterAll(removeCopies);
+
+const LINE_RE = /:\d+:/u;
+
+/** Finding lines without their line numbers. */
+const withoutLine = (lines: readonly string[]): string[] =>
+  lines.map((line) => line.replace(LINE_RE, ":"));
+
+/** A migrated copy of `fixture`, with what the first run printed. */
+async function migrated(fixture: string) {
+  const root = await copyFixture(fixture);
+  const first = await migrate(root);
+  return { root, first, findings: findingLines(first) };
+}
+
+/**
+ * The proof a migrated copy needs no hand edit: types, `typedintl check` (errors only where the
+ * codemod reported it left code as it was), a second run with nothing new.
+ */
+async function expectSettled(root: string, findings: readonly string[] = []): Promise<void> {
+  expect(await typeCheck(root)).toBe("");
+  const checked = await check(root);
+  const reported = new Set(findings.map((line) => line.split(":")[0]));
+  const errors = checked.stdout
+    .split("\n")
+    .filter((line) => line.startsWith("ERROR"))
+    .map((line) => line.replace(/^ERROR\s+/u, "").split(":")[0]);
+  expect(errors.filter((file) => !reported.has(file))).toEqual([]);
+  const second = await migrate(root);
+  expect(second.stdout).toMatch(/^0 files changed/u);
+  // What it reported the first time, and nothing new (lines move by the imports it added).
+  expect(withoutLine(findingLines(second))).toEqual(withoutLine(findings));
+}
+
+describe("migrate --to namespaces review findings", () => {
+  it("#3: makes a type-only import of a namespace a value import before reading it as a value", async () => {
+    const { root, findings } = await migrated("convert-type-only-import");
+    expect(findings).toEqual([]);
+    const title = await read(root, "src/title.ts");
+    expect(title).toContain('import checkout from "#locales/checkout";');
+    expect(title).not.toContain("import type checkout");
+    expect(title).toContain("i18n.intl.t.scope(checkout)");
+    await expectSettled(root);
+  }, 120_000);
+
+  it("#4: keeps a barrel an alias still imports, and reports an alias it cannot follow", async () => {
+    const { root, first, findings } = await migrated("convert-alias-cleanup");
+    // Read through the tsconfig path `@/*`: kept.
+    expect(await exists(root, "src/locales/en/index.ts")).toBe(true);
+    // Maybe read through `~locales/th`, a bundler alias: kept, and the import reported.
+    expect(await exists(root, "src/locales/th/index.ts")).toBe(true);
+    expect(findings).toEqual([
+      'src/bundled.ts:2: imports "~locales/th", which the codemod cannot resolve: it may import src/locales/th/index.ts, so they were left in place',
+    ]);
+    expect(first.stdout).toMatch(/1 left to review/u);
+    expect(await read(root, "src/greet.ts")).toContain('import common from "#locales/common";');
+    await expectSettled(root, findings);
+  }, 120_000);
+
+  it("#5: rewrites scope() of the root translator only, a scoped one's takes a subtree", async () => {
+    const { root, findings } = await migrated("convert-scoped-scope");
+    expect(findings).toEqual([]);
+    const code = await read(root, "src/payment.ts");
+    expect(code).toContain("const t = i18n.intl.t.scope(checkout);");
+    expect(code).toContain('const card = t.scope("payment");');
+    // `payment` is taken by the variable: the import gets another name.
+    expect(code).toContain('import paymentMessages from "#locales/payment";');
+    expect(code).toContain("const payment = i18n.intl.t.scope(paymentMessages);");
+    await expectSettled(root);
+  }, 120_000);
+
+  it("#6: converts what it can read and reports the rest, never dropping it silently", async () => {
+    const { root, findings } = await migrated("convert-silent-drops");
+    const hooks = await read(root, "src/hooks.ts");
+    expect(hooks).toContain("react.useTranslations(checkoutMessages)");
+    expect(hooks).toContain('useT(checkoutMessages, "payment")');
+    expect(hooks).toContain("useWords(commonMessages)");
+    expect(await read(root, "src/preload.ts")).toContain(
+      'namespaces.preload("en", [checkout, common])',
+    );
+    const left = await read(root, "src/left/dynamic.ts");
+    expect(left).toContain('useTranslations("checkout.payment", ready)');
+    // A partly static list: what it reads is rewritten, the rest reported.
+    expect(left).toContain('preload("en", [common, `pages.${name}`])');
+    expect(findings).toEqual([
+      "src/left/dynamic.ts:6: useTranslations(): it takes more than the namespace (ready), which a namespace's import does not: left as it is",
+      "src/left/dynamic.ts:7: useTranslations(): its namespace is a template literal with ${…}: pass the namespace's import",
+      "src/left/dynamic.ts:8: useTranslations(): its namespace is name, a string parameter: pass the namespace's import",
+      "src/left/dynamic.ts:9: useTranslations(): its namespace is a conditional (a namespace is one import, so call it once per branch): pass the namespace's import",
+      "src/left/dynamic.ts:14: a namespace list entry is a template literal with ${…}: pass the namespace's import",
+    ]);
+    await expectSettled(root, findings);
+  }, 120_000);
+
+  it("reports msg() and <T id> keys of the whole catalog: no namespace form exists", async () => {
+    const { root, findings } = await migrated("convert-msg-t");
+    expect(findings).toEqual([
+      'src/labels.ts:3: msg("checkout.title") names a key of the whole catalog, which namespaces replace, and msg() has no namespace form: translate "title" with a translator of the namespace "checkout" (useTranslations(<its import>)) instead',
+      'src/view.tsx:3: <T id="checkout.title"> reads the whole catalog, which namespaces replace, and <T> has no namespace form: render t("title") of a translator of the namespace "checkout" instead',
+    ]);
+    expect(await read(root, "src/labels.ts")).toContain('msg("checkout.title")');
+    await expectSettled(root, findings);
+  }, 120_000);
+});
+
+describe("migrate --to namespaces review nits", () => {
+  it("keeps a byte-order mark first when it adds imports to a file that had none", async () => {
+    const { root } = await migrated("convert-nits");
+    const thai = await readRaw(root, "src/locales/common/th.ts");
+    expect(thai.startsWith('\uFEFFimport type { TranslationOf } from "@typedintl/core";')).toBe(
+      true,
+    );
+    expect(thai.indexOf("\uFEFF", 1)).toBe(-1);
+  });
+
+  it("reuses a namespace's alias import, pointed at #locales/*", async () => {
+    const { root } = await migrated("convert-nits");
+    const greet = await readRaw(root, "src/greet.ts");
+    expect(greet.startsWith('\uFEFFimport common from "#locales/common";')).toBe(true);
+    expect(greet.match(/from "#locales\/common"/gu)).toHaveLength(1);
+    expect(greet).toContain("i18n.intl.t.scope(common)");
+  });
+
+  it("reports a key that is a namespace below the parent instead of breaking it", async () => {
+    const { root, findings } = await migrated("convert-nits");
+    expect(await read(root, "src/home.ts")).toContain('const t = useTranslations("pages");');
+    expect(findings).toContain(
+      'src/home.ts:5: "pages" holds no words itself (the namespaces are below it), and its keys reach (a key it cannot tell): left as it is',
+    );
+  });
+
+  it("leaves a file's other lines as they are: \\r\\n for the lines it writes, \\n where it had them", async () => {
+    const root = await copyFixture("convert-nits");
+    const template = "const banner = `line one\nline two`;\n";
+    const lines = [
+      'import { i18n } from "./i18n";',
+      "",
+      template.trimEnd(),
+      'export const hello = (): string => i18n.intl.t.scope("common")("hello") + banner;',
+      "",
+    ];
+    const file = path.join(root, "src/banner.ts");
+    await mkdir(path.dirname(file), { recursive: true });
+    // `\r\n` everywhere but inside the template literal.
+    await writeFile(file, lines.join("\r\n"));
+    await migrate(root);
+    const after = await readRaw(root, "src/banner.ts");
+    expect(after).toContain("`line one\nline two`");
+    expect(after).toContain(
+      'import { i18n } from "./i18n";\r\nimport common from "#locales/common";\r\n',
+    );
+    expect(after.replace("line one\n", "").replaceAll("\r\n", "")).not.toContain("\n");
+  });
+
+  it("edits a JSON config in place: only the removed key goes", async () => {
+    const root = await copyFixture("convert-json-catalogs");
+    const config = [
+      "{",
+      '\t"include": ["src/**/*.ts"],',
+      '\t"catalogTypes": "src/catalogs.d.ts",',
+      '\t"locales": ["en", "th"],',
+      '\t"catalogs": "src/locales/{locale}/{namespace}.json"',
+      "}",
+    ].join("\r\n");
+    await writeFile(path.join(root, "typedintl.config.json"), config);
+    await migrate(root);
+    expect(await readRaw(root, "typedintl.config.json")).toBe(
+      [
+        "{",
+        '\t"include": ["src/**/*.ts"],',
+        '\t"locales": ["en", "th"],',
+        '\t"catalogs": "src/locales/{locale}/{namespace}.ts"',
+        "}",
+      ].join("\r\n"),
+    );
+  });
+
+  it("leaves code that type-checks and a second run with nothing new", async () => {
+    const { root, findings } = await migrated("convert-nits");
+    // The key that names a namespace below its parent, and nothing else.
+    expect(findings).toHaveLength(1);
+    await expectSettled(root, findings);
+  }, 120_000);
+});

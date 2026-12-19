@@ -1,6 +1,6 @@
 import { Link } from "@tanstack/react-router";
+import common from "#locales/common";
 import { i18n, useLocale, useTranslations } from "../i18n";
-import common from "../i18n/locales/en/common";
 
 const ONE_YEAR = 31_536_000;
 

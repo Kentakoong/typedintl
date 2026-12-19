@@ -84,10 +84,16 @@ export function inBrowser<T>(make: () => T): T {
 const ENSURE = Symbol.for("typedintl.ensure");
 const RETAIN = Symbol.for("typedintl.retain");
 
-/** `view[ENSURE](id)`: the promise a render suspends on, or `undefined` once loaded. */
+/**
+ * `view[ENSURE](id)`: the promise a render suspends on, or `undefined` once loaded (when the hook
+ * hands back the fulfilled promise of the last load, which a replayed render reads at once).
+ */
 export function ensure(view: object, id: string): unknown {
   const hook: unknown = Reflect.get(view, ENSURE);
-  return typeof hook === "function" ? Reflect.apply(hook, undefined, [id]) : "no hook";
+  if (typeof hook !== "function") return "no hook";
+  const found: unknown = Reflect.apply(hook, undefined, [id]);
+  const fulfilled = found instanceof Promise && Reflect.get(found, "status") === "fulfilled";
+  return fulfilled ? undefined : found;
 }
 
 /** `intl[RETAIN](id)`: marks a namespace a mounted `useTranslations` reads; returns its release. */

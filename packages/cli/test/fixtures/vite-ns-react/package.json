@@ -1,0 +1,8 @@
+{
+  "name": "@fixture/vite-ns-react",
+  "private": true,
+  "type": "module",
+  "imports": {
+    "#locales/*": "./src/locales/en/*.ts"
+  }
+}

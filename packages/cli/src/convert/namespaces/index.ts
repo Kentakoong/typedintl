@@ -1,6 +1,8 @@
-import { modeOf, sourcesOf, type Mode } from "./mode.js";
+import { writeManifests } from "./manifest.js";
+import { modeOf, ownedSources, type Mode } from "./mode.js";
 import { apply, createState, inOrder, type FileChange } from "./plan.js";
-import type { NamespaceModule, Project } from "./project.js";
+import { type NamespaceModule, type Project, targetOf } from "./project.js";
+import { SpecifierResolver } from "./resolve.js";
 import { convertModule } from "./run-catalogs.js";
 import { deleteLeftovers, editConfigs } from "./run-configs.js";
 import { rewriteSources } from "./run-sources.js";
@@ -38,7 +40,7 @@ function catalogFiles(workspace: Workspace): Set<string> {
   const files = new Set<string>();
   for (const names of workspace.names.values()) {
     for (const module of names.values()) {
-      for (const file of module.files.values()) files.add(file);
+      for (const file of module.files.values()) files.add(file).add(targetOf(file));
       files.add(module.target);
     }
   }
@@ -46,11 +48,15 @@ function catalogFiles(workspace: Workspace): Set<string> {
 }
 
 /**
- * Move an app (and the workspace packages whose catalogs it mounts) from string namespaces to
- * namespace values: each default-locale catalog module default-exports `defineMessages({ … })`,
- * other locales `satisfies LocaleShape<typeof en>`, every namespace string becomes the import of
- * its module (a subtree its second argument), `defineI18n` loses `messages` and `load`, and the
- * config, barrels and bundler grouping 0.4 removed go. What it cannot tell is reported, not guessed.
+ * Move an app (and the workspace packages whose catalogs it mounts) to namespaces imported by
+ * name: each package's `package.json` gets `"imports": { "#locales/*": … }` from its config (and
+ * `"exports": { "./locales/*": … }` when another package imports its namespaces), every namespace
+ * string and every import of a default-locale file becomes the import of `#locales/<namespace>`
+ * (`<package>/locales/<namespace>` from another package), the main language's files default-export
+ * `defineMessages({ … })` and the others plain `{ … } satisfies TranslationOf<typeof ns>` (JSON catalogs
+ * become such modules), `defineI18n` loses `messages` and `load`, and the config keys, barrels and
+ * bundler grouping 0.4 removed go. What it cannot tell is reported, not guessed. A second run
+ * changes nothing; after a change of the default locale it swaps the two forms.
  *
  * @param options - Where, and whether to write.
  * @returns The changes (written unless `dryRun`) and the findings.
@@ -58,13 +64,17 @@ function catalogFiles(workspace: Workspace): Set<string> {
 export async function migrateToNamespaces(
   options: NamespaceMigrateOptions,
 ): Promise<NamespaceMigrateResult> {
-  const state = createState();
+  const loadFindings: Finding[] = [];
+  const workspace = await loadWorkspace(options, loadFindings);
+  const resolver = new SpecifierResolver(workspace.root, workspace.packages);
+  const state = createState(workspace.projects, resolver);
   const { plan, findings } = state;
-  const workspace = await loadWorkspace(options, findings);
+  findings.push(...loadFindings);
   const skip = catalogFiles(workspace);
   const projects = new Map<Project, { mode: Mode; sources: string[] }>();
+  const owned = await ownedSources(workspace.projects, workspace.packages, skip);
   await inOrder(workspace.projects, async (project) => {
-    const sources = await sourcesOf(project, skip);
+    const sources = owned.get(project) ?? [];
     const mode = await modeOf(project, sources, plan, workspace.names.get(project) ?? new Map());
     projects.set(project, { mode, sources });
     if (mode === "whole") findings.push({ file: project.root, message: WHOLE_CATALOG });
@@ -79,14 +89,31 @@ export async function migrateToNamespaces(
       }
     }
   }
-  await inOrder(modules.values(), (module) => convertModule(module, state));
+  await inOrder(modules.values(), (module) => convertModule(module, state, state.locate));
   await inOrder(converting, async ([project, { mode, sources }]) => {
     await rewriteSources({ project, mode, sources, workspace }, state);
     await editConfigs(project, mode, workspace, state);
   });
+  const owners = new Set([...modules.values()].map((module) => module.owner));
   const sources = [...projects.values()].flatMap((entry) => entry.sources);
   const files = [...new Set([...sources, ...skip, ...plan.after.keys()])];
-  await inOrder(converting, ([project]) => deleteLeftovers(project, files, state));
+  await writeManifests(
+    converting.map(([project]) => project),
+    (project) => owners.has(project),
+    state,
+    files,
+  );
+  const targets = new Set(modules.keys());
+  await inOrder(converting, ([project]) => deleteLeftovers(project, files, state, targets));
+  // The same thing said of the same line once.
+  const seen = new Set<string>();
+  const unique = findings.filter((finding) => {
+    const key = `${finding.file}\0${finding.line ?? ""}\0${finding.message}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+  findings.splice(0, findings.length, ...unique);
   const changes = plan.changes();
   if (options.dryRun !== true) await apply(changes);
   return { changes, findings };

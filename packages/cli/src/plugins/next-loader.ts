@@ -1,6 +1,11 @@
 import { statSync } from "node:fs";
 import { keepsParserImporter, redirectParserImports } from "../precompile/redirect.js";
-import { loadBuildSetup, resolveConfigFile, type BuildSetup } from "../precompile/setup.js";
+import {
+  loadBuildSetup,
+  projectOf,
+  resolveConfigFile,
+  type BuildSetup,
+} from "../precompile/setup.js";
 import {
   jsonToModule,
   transformCatalogModule,
@@ -32,6 +37,11 @@ export interface TypedintlLoaderOptions {
   readonly mode?: "catalog" | "json" | "redirect" | "importer" | "namespace" | undefined;
   /** The plugin's `exclude` globs (for `"redirect"`, which also redirects `node_modules`). */
   readonly exclude?: readonly string[] | undefined;
+  /**
+   * For `"importer"` in a server compilation of `precompile: "client"`: the browser is precompiled
+   * though this compilation is not, so a route segment's words are parsed on the server.
+   */
+  readonly clientPrecompiled?: boolean | undefined;
 }
 
 /** The part of the webpack loader context this loader uses (webpack 5 and Turbopack). */
@@ -126,6 +136,7 @@ async function transformFor(
       source,
       resolver: context.getResolve?.({ dependencyType: "esm" }),
       addDependency,
+      clientPrecompiled: options.clientPrecompiled,
     });
   }
   if (options.mode === "redirect") {
@@ -134,13 +145,19 @@ async function transformFor(
     return redirectParserImports(source, file, setup.parserImport);
   }
   if (options.mode === "json") {
-    const result = transformJsonCatalog({ ...setup, json: source, id, register: options.register });
+    const result = transformJsonCatalog({
+      ...projectOf(setup, file),
+      json: source,
+      id,
+      register: options.register,
+    });
     // The rule declared the output JavaScript: a JSON file that is not a catalog still becomes one,
     // holding its parsed value as data. A file that is not JSON fails the module.
     return result ?? jsonToModule(source, file);
   }
   return transformCatalogModule({
-    ...setup,
+    // A workspace package's catalog is named and checked by its own config.
+    ...projectOf(setup, file),
     code: source,
     id,
     register: options.register,

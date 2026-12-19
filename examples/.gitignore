@@ -1,0 +1,3 @@
+# Playwright output of the browser tests
+test-results/
+playwright-report/

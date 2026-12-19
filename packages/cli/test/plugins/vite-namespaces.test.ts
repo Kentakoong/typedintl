@@ -1,7 +1,8 @@
-import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { createServer, normalizePath, type ViteDevServer } from "vite";
+import { parse } from "acorn";
+import { build, createServer, normalizePath, type ViteDevServer } from "vite";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { CHUNKS_FILE, isNamespaceChunks } from "../../src/plugins/namespace-chunks.js";
 import { namespaceId } from "../../src/plugins/namespace-index.js";
@@ -18,6 +19,7 @@ import {
   isRender,
   type Render,
   runBuilt,
+  staticImportsOf,
   wordsChunkRe,
 } from "../helpers/namespace-build.js";
 
@@ -54,7 +56,7 @@ function onlyFileWith(run: AppBuild, text: string): string {
 }
 
 /** The group hash of a words chunk's file name. */
-const groupOf = (file: string): string => /typedintl-\w+-([\da-f]{8})-/u.exec(file)?.[1] ?? "";
+const groupOf = (file: string): string => /typedintl-\w+-([\da-f]{6})-/u.exec(file)?.[1] ?? "";
 
 /** The built renderer an app put on `globalThis[name]`. */
 async function renderer(run: AppBuild, entry: string, name: string): Promise<Render> {
@@ -149,6 +151,86 @@ describe.skipIf(!existsSync(coreDist))("typedintl() namespaces (vite.build)", ()
       expect(filesMatching(run, /^assets\/shared-util-[\w-]+\.js$/u)).toHaveLength(1);
       expect(filesMatching(run, wordsChunkRe("de"))).toHaveLength(3);
       expect(filesMatching(run, wordsChunkRe("en"))).toHaveLength(3);
+    },
+    TIMEOUT,
+  );
+
+  it(
+    "writes grouped words chunks an ES2015 parser reads, each with its own source map comment",
+    async () => {
+      // Both routes use both route namespaces: one words chunk per locale holds the two.
+      const root = fixtureCopy("vite-ns-app");
+      for (const [page, other] of [
+        ["account", "checkout"],
+        ["checkout", "account"],
+      ] as const) {
+        const file = path.join(root, `src/routes/${page}.ts`);
+        writeFileSync(
+          file,
+          `import other from "#locales/${other}";\n${readFileSync(file, "utf8")}\nexport { other };\n`,
+        );
+      }
+      const run = await buildApp(root, { name: "es2015", target: "es2015", sourcemap: true });
+      // The formatters' BigInt literals stay as they are (the core itself needs ES2020).
+      expect(run.warnings.filter((warning) => !warning.includes("Big integer literals"))).toEqual(
+        [],
+      );
+      const grouped = filesMatching(run, wordsChunkRe("de")).filter((file) =>
+        (run.files.get(file) ?? "").includes(GERMAN.account),
+      );
+      expect(grouped).toHaveLength(1);
+      expect(run.files.get(grouped[0] ?? "")).toContain(GERMAN.checkout);
+      const unparsed = filesMatching(run, /typedintl-/u).filter((file) => {
+        try {
+          parse(run.files.get(file) ?? "", { ecmaVersion: 2015, sourceType: "module" });
+          return false;
+        } catch {
+          return true;
+        }
+      });
+      expect(unparsed).toEqual([]);
+      // Each file names its own source map, once, and the map is there.
+      const maps = [...run.files].map(([file, code]) => [
+        file,
+        code.match(/sourceMappingURL=\S+/gu),
+        existsSync(path.join(run.outDir, `${file}.map`)),
+      ]);
+      expect(maps).toEqual(
+        [...run.files.keys()].map((file) => [
+          file,
+          [`sourceMappingURL=${path.basename(file)}.map`],
+          true,
+        ]),
+      );
+      const render = await renderer(run, "main.js", "renderPage");
+      await expect(render("de", "account")).resolves.toBe("Hallo Ada | Dein Konto | Abmelden");
+    },
+    TIMEOUT,
+  );
+
+  it(
+    "keeps a words chunk clean when another language imports its namespace as a value",
+    async () => {
+      // `typedintl check` reports the value import (`language-file-form`); a build that has it,
+      // with imports kept as written, still hands over the words alone.
+      const root = fixtureCopy("vite-ns-app");
+      writeFileSync(
+        path.join(root, "tsconfig.json"),
+        JSON.stringify({ compilerOptions: { verbatimModuleSyntax: true } }),
+      );
+      const file = path.join(root, "src/locales/de/checkout.ts");
+      writeFileSync(
+        file,
+        readFileSync(file, "utf8").replace("import type checkout", "import checkout"),
+      );
+      const run = await buildApp(root, { name: "value-import" });
+      expect(run.warnings).toEqual([]);
+      expect(wordsChunkProblems(run)).toEqual([]);
+      const german = onlyFileWith(run, GERMAN.checkout);
+      expect(staticImportsOf(run.files.get(german) ?? "")).toEqual([]);
+      expect(run.files.get(german)).not.toContain("Pay {amount, number} now");
+      const render = await renderer(run, "main.js", "renderPage");
+      await expect(render("de", "checkout")).resolves.toContain(GERMAN.checkout);
     },
     TIMEOUT,
   );
@@ -312,6 +394,11 @@ describe.skipIf(!existsSync(coreDist))("typedintl() workspace namespaces (vite.b
   it(
     "makes a sibling package's catalog a namespace named by its package path",
     async () => {
+      // The app depends on the kit (a workspace link): it imports the kit's namespaces through
+      // the kit's `exports`, and the kit's own code through its `imports`.
+      const link = path.join(workspace, "apps/web/node_modules/@fixture/kit");
+      mkdirSync(path.dirname(link), { recursive: true });
+      if (!existsSync(link)) symlinkSync(path.join(workspace, "packages/kit"), link, "junction");
       const run = await buildApp(path.join(workspace, "apps/web"), { name: "web" }, workspace);
       expect(run.warnings).toEqual([]);
       const map = chunkMapOf(run);
@@ -324,8 +411,59 @@ describe.skipIf(!existsSync(coreDist))("typedintl() workspace namespaces (vite.b
       const kitWords = onlyFileWith(run, "E-Mail-Adresse");
       expect(kitWords).toMatch(wordsChunkRe("de"));
       const render = await renderer(run, "main.js", "renderSignup");
-      await expect(render("de")).resolves.toBe("Registrieren | E-Mail-Adresse");
-      await expect(render("en")).resolves.toBe("Sign up | Email address");
+      await expect(render("de")).resolves.toBe(
+        "Registrieren | E-Mail-Adresse | Gib deine E-Mail-Adresse ein",
+      );
+      await expect(render("en")).resolves.toBe("Sign up | Email address | Enter your email");
+    },
+    TIMEOUT,
+  );
+});
+
+describe("the hoisted importer's shape", () => {
+  // Documented in the README (Hoisting): tools that read the output may rely on it. A plugin after
+  // ours sees the importer's code exactly as the hoisting left it.
+  it(
+    "is a preload of the namespaces' definitions, then the import() itself, in a build",
+    async () => {
+      const root = fixtureCopy("vite-ns-app");
+      const seen = new Map<string, string>();
+      await build({
+        root,
+        configFile: false,
+        logLevel: "silent",
+        plugins: [
+          typedintl(),
+          {
+            name: "observer",
+            enforce: "post",
+            transform(code, id) {
+              seen.set(id, code);
+            },
+          },
+        ],
+        build: {
+          write: false,
+          minify: false,
+          rolldownOptions: { input: path.join(root, "src/main.ts") },
+        },
+      });
+      const main = seen.get(normalizePath(path.join(root, "src/main.ts"))) ?? "";
+      const define = (namespace: string): string =>
+        JSON.stringify(
+          `\0typedintl-def:${normalizePath(path.join(root, `src/locales/en/${namespace}.ts`))}`,
+        );
+      expect(main.split("\n").slice(0, 3)).toEqual([
+        'import { preloadNamespaces as __typedintl_preload } from "@typedintl/core/namespace";',
+        `import __typedintl_ns0 from ${define("checkout")};`,
+        `import __typedintl_ns1 from ${define("account")};`,
+      ]);
+      expect(main).toContain(
+        'checkout: () => (__typedintl_preload([__typedintl_ns0]), import("./routes/checkout")),',
+      );
+      expect(main).toContain(
+        'account: () => (__typedintl_preload([__typedintl_ns1]), import("./routes/account"))',
+      );
     },
     TIMEOUT,
   );
@@ -362,9 +500,54 @@ describe("typedintl() namespaces (dev server)", () => {
     const definition = await server.transformRequest(defineId("checkout"));
     expect(definition?.code).toContain(`defineNamespace(${JSON.stringify(idOf(root, "checkout"))}`);
     expect(definition?.code).toContain("import.meta.hot.accept()");
-    // No import() is hoisted while serving.
-    const main = await server.transformRequest("/src/main.ts");
-    expect(main?.code).not.toContain("preloadNamespaces");
+  });
+
+  it("hoists each import() in the client, as a build does, and not in SSR", async () => {
+    // The same importer shape as a build (see the README): the route's namespaces start loading
+    // with the route's code, so the page does not wait for its code to run first.
+    const main = (await server.transformRequest("/src/main.ts"))?.code ?? "";
+    expect(main).toMatch(
+      /\(__typedintl_preload\(\[__typedintl_ns0\]\), import\("\/src\/routes\/checkout\.ts"\)\)/u,
+    );
+    expect(main).toMatch(
+      /\(__typedintl_preload\(\[__typedintl_ns1\]\), import\("\/src\/routes\/account\.ts"\)\)/u,
+    );
+    expect(main).toContain(
+      `import __typedintl_ns0 from "/@id/__x00__${defineId("checkout").slice(1)}"`,
+    );
+    expect(main).toContain(
+      `import __typedintl_ns1 from "/@id/__x00__${defineId("account").slice(1)}"`,
+    );
+    expect(main).toMatch(/import \{ preloadNamespaces as __typedintl_preload \} from "[^"]+"/u);
+    // The server awaits each route: nothing to hoist there.
+    const ssr = await server.environments.ssr.transformRequest("/src/main.ts");
+    expect(ssr?.code).not.toContain("__typedintl_preload");
+  });
+
+  it("hoists the namespace a route starts using, after the edit (no restart)", async () => {
+    const before = (await server.transformRequest("/src/main.ts"))?.code ?? "";
+    expect(before).not.toContain(defineId("common").slice(1));
+    const file = normalizePath(path.join(root, "src/routes/account.ts"));
+    const original = readFileSync(file, "utf8");
+    // What the dev server does on a change (Vite's watcher): the plugins hear of it, and the
+    // file's modules are invalidated.
+    const changed = async (): Promise<void> => {
+      const { client } = server.environments;
+      await client.pluginContainer.watchChange(file, { event: "update" });
+      client.moduleGraph.onFileChange(file);
+    };
+    writeFileSync(file, `import "#locales/common";\n${original}`);
+    try {
+      await changed();
+      const after = (await server.transformRequest("/src/main.ts"))?.code ?? "";
+      expect(after).toMatch(
+        /\(__typedintl_preload\(\[__typedintl_ns1, __typedintl_ns2\]\), import\("\/src\/routes\/account\.ts"\)\)/u,
+      );
+      expect(after).toContain(defineId("common").slice(1));
+    } finally {
+      writeFileSync(file, original);
+      await changed();
+    }
   });
 
   it("defines the namespaces again and reloads the page when a catalog file is added", async () => {

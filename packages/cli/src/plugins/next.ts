@@ -6,12 +6,12 @@ import {
   loadBuildSetup,
   type BuildSetup,
   type TypedintlBuildOptions,
+  isWorkspaceCatalogModule,
 } from "../precompile/setup.js";
 import {
   ICU_SPECIFIER,
   PRECOMPILED_SPECIFIER,
   catalogGlobs,
-  isCatalogModule,
   isPrecompileTarget,
 } from "../precompile/transform.js";
 import { compileGlobs, expandBraces, normalizePosixPath } from "../project/source-provider.js";
@@ -77,9 +77,18 @@ type TurbopackCondition =
   | { readonly content: RegExp }
   | { readonly query: RegExp }
   | { readonly not: TurbopackCondition }
-  | { readonly all: readonly TurbopackCondition[] };
+  | { readonly all: readonly TurbopackCondition[] }
+  | { readonly any: readonly TurbopackCondition[] };
 
 const LEADING_RELATIVE_RE = /^(?:\.\.?\/)+/u;
+/**
+ * An App Router route segment (page, layout, template, default): the importer loader sends the
+ * words of its Client Components' namespaces with it, whatever it imports itself. Flag-free, like
+ * `pathPattern`; the loader checks that the segment is in the project's `app` or `src/app`.
+ */
+const ROUTE_SEGMENT_PATH =
+  // oxlint-disable-next-line eslint/require-unicode-regexp -- passed to Turbopack
+  /[\\/]app[\\/](?:[^\\/]+[\\/])*(?:page|layout|template|default)\.[cm]?[jt]sx?$/;
 const NODE_MODULES_RE = /[\\/]node_modules[\\/]/u;
 const REGEX_META_RE = /[$()*+.?[\\\]^{|}]/gu;
 // Flag-free on purpose, like `pathPattern`: Turbopack hands patterns to its Rust regex engine.
@@ -214,7 +223,7 @@ function conditionRules(
             { path: TURBOPACK_CODE_PATH },
             { not: catalogs },
             { not: marked },
-            { content: importers },
+            { any: [{ content: importers }, { path: ROUTE_SEGMENT_PATH }] },
           ),
           loaders: [loaders.importer],
         },
@@ -287,13 +296,27 @@ function globRules(globs: readonly string[], setup: BuildSetup, loaders: Loaders
   return rules;
 }
 
+/**
+ * The catalog globs of the app and of the workspace's other projects (packages it imports words
+ * from), each relative to the app's root.
+ */
+function workspaceCatalogGlobs(setup: BuildSetup): string[] {
+  return [
+    ...catalogGlobs(setup.config),
+    ...setup.projects.flatMap((project) => {
+      const prefix = path.relative(setup.root, project.root).replaceAll("\\", "/");
+      return catalogGlobs(project.config).map((glob) => `${prefix}/${glob.replace(/^\.\//u, "")}`);
+    }),
+  ];
+}
+
 function turbopackConfig(
   turbopack: TurbopackLike,
   setup: BuildSetup,
   loaders: NextLoaders,
   namespaceNames: ReadonlySet<string>,
 ): TurbopackLike {
-  const globs = catalogGlobs(setup.config);
+  const globs = workspaceCatalogGlobs(setup);
   const major = nextMajor(setup.root);
   const rules: Record<string, unknown> = { ...turbopack.rules };
   // Next 15 has no rule conditions: every compilation is precompiled there, and namespace modules
@@ -321,8 +344,7 @@ function turbopackConfig(
  * app's code, and the namespace loader builds the modules the marks name.
  */
 function namespaceWebpackRules(setup: BuildSetup, loaders: Loaders): object[] {
-  const { config, root, workspaceRoot } = setup;
-  const isCatalog = (file: string): boolean => isCatalogModule(file, config, root, workspaceRoot);
+  const isCatalog = (file: string): boolean => isWorkspaceCatalogModule(setup, file);
   return [
     {
       test: isCatalog,
@@ -346,11 +368,13 @@ function addWebpackRules(
   loaders: Loaders,
   namespaces: boolean,
 ): void {
-  const { config, root, workspaceRoot } = setup;
+  const { root } = setup;
   out.module ??= {};
   out.module.rules ??= [];
   out.module.rules.push({
-    test: (file: string) => !file.endsWith(".json") && isPrecompileTarget(file, setup),
+    test: (file: string) =>
+      !file.endsWith(".json") &&
+      [setup, ...setup.projects].some((project) => isPrecompileTarget(file, project)),
     // A marked import of a namespace module is the namespace, not the words.
     ...(namespaces && { resourceQuery: { not: [NAMESPACE_QUERY_RE] } }),
     enforce: "pre",
@@ -358,8 +382,7 @@ function addWebpackRules(
   });
   if (loaders.json !== undefined) {
     out.module.rules.push({
-      test: (file: string) =>
-        file.endsWith(".json") && isCatalogModule(file, config, root, workspaceRoot),
+      test: (file: string) => file.endsWith(".json") && isWorkspaceCatalogModule(setup, file),
       type: "javascript/auto",
       use: [loaders.json],
     });
@@ -372,6 +395,25 @@ function addWebpackRules(
     });
   }
   if (namespaces) out.module.rules.push(...namespaceWebpackRules(setup, loaders));
+}
+
+/**
+ * The warning for an app with namespace modules built by Turbopack on Next.js 15, which has no
+ * rule conditions: a namespace import stays the default-locale module, so every locale renders
+ * that locale's words (a build says nothing else; `next dev` warns per namespace).
+ *
+ * @param state - Next.js's major version (`undefined`: unknown), whether Turbopack runs (Next sets
+ *   `TURBOPACK`), and how many namespace modules the app has.
+ * @returns The warning, or `undefined`.
+ */
+function next15TurbopackWarning(state: {
+  readonly major: number | undefined;
+  readonly turbopack: boolean;
+  readonly namespaces: number;
+}): string | undefined {
+  if (state.major === undefined || state.major >= 16 || !state.turbopack) return undefined;
+  if (state.namespaces === 0) return undefined;
+  return `[typedintl] Turbopack on Next.js ${String(state.major)} cannot load namespaces per locale (it has no rule conditions): every locale renders the default locale's words. Use Next.js 16, or webpack (\`next dev\` and \`next build\` without \`--turbopack\`).`;
 }
 
 /** Whether a webpack compilation is one of Next's server compilations (`context.isServer`). */
@@ -404,7 +446,12 @@ function webpackFor(
   return webpack;
 }
 
-function loadersOf(setup: BuildSetup, options: TypedintlBuildOptions, register: boolean): Loaders {
+function loadersOf(
+  setup: BuildSetup,
+  options: TypedintlBuildOptions,
+  register: boolean,
+  clientPrecompiled = false,
+): Loaders {
   const loader = loaderPath();
   const base: TypedintlLoaderOptions = {
     root: setup.root,
@@ -418,7 +465,10 @@ function loadersOf(setup: BuildSetup, options: TypedintlBuildOptions, register: 
     redirect: register
       ? { loader, options: { ...base, mode: "redirect", exclude: setup.exclude } }
       : undefined,
-    importer: { loader, options: { ...base, mode: "importer" } },
+    importer: {
+      loader,
+      options: { ...base, mode: "importer", ...(clientPrecompiled ? { clientPrecompiled } : {}) },
+    },
     namespace: { loader, options: { ...base, mode: "namespace" } },
   };
 }
@@ -426,7 +476,7 @@ function loadersOf(setup: BuildSetup, options: TypedintlBuildOptions, register: 
 function loadersFor(setup: BuildSetup, options: TypedintlBuildOptions): NextLoaders {
   const client = loadersOf(setup, options, setup.precompile);
   const clientOnly = setup.precompile && options.precompile === "client";
-  return { client, server: clientOnly ? loadersOf(setup, options, false) : undefined };
+  return { client, server: clientOnly ? loadersOf(setup, options, false, true) : undefined };
 }
 
 /**
@@ -485,6 +535,12 @@ export function withTypedintl<Config extends object>(
     for (const problem of (await index.load()).problems) console.warn(escapeControls(problem));
     // Only an app with namespace modules gets their rules: a whole-catalog app is left as it was.
     const names = await index.specifierNames();
+    const warning = next15TurbopackWarning({
+      major: nextMajor(setup.root),
+      turbopack: process.env["TURBOPACK"] !== undefined && process.env["TURBOPACK"] !== "",
+      namespaces: names.size,
+    });
+    if (warning !== undefined) console.warn(warning);
     return {
       ...base,
       webpack: webpackFor(like.webpack, setup, loaders, names.size > 0),

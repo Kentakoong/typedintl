@@ -1,34 +1,45 @@
-import path from "node:path";
 import { MagicString } from "magic-string";
 import type {
   ExportDefaultDeclaration,
   ExportNamedDeclaration,
   Expression,
+  ImportDeclaration,
   Node,
   Program,
   VariableDeclarator,
 } from "oxc-parser";
-import { parse } from "./ast.js";
 import {
-  addImports,
-  importsOf,
-  referencedNames,
-  removeImports,
-  resolveRelative,
-} from "./imports.js";
-import { extensionStyle, relativeSpecifier } from "./names.js";
-import type { NamespaceModule } from "./project.js";
+  type DefineCall,
+  defineCallOf,
+  type LanguageFileShape,
+  languageFileShape,
+  languageFileSource,
+  namespaceBinding,
+} from "../../catalog/namespace-module.js";
+import { parse } from "./ast.js";
+import { addImports, importedNames, importsOf, referencedNames, removeImports } from "./imports.js";
 
 const CORE = "@typedintl/core";
 const IDENTIFIER_KEY_RE = /^(\s*)"([A-Za-z_$][\w$]*)":/gmu;
-const NON_IDENTIFIER_RE = /[^\w$]/gu;
-const LEADING_DIGIT_RE = /^\d/u;
 
 /** What converting one catalog file gave. */
 export type CatalogResult =
   | { readonly kind: "unchanged" }
   | { readonly kind: "changed"; readonly content: string; readonly exportName?: string | undefined }
   | { readonly kind: "problem"; readonly message: string };
+
+/**
+ * A language file's role: the main language (the config's default locale) defines the namespace,
+ * every other one is plain words checked against it, `satisfies TranslationOf<typeof ns>` with
+ * `import type ns from "<specifier>"`.
+ */
+export interface LanguageRole {
+  readonly main: boolean;
+  /** The dotted namespace (names the type binding). */
+  readonly namespace: string;
+  /** The specifier another language imports the namespace's type by (`#locales/checkout`). */
+  readonly specifier: string;
+}
 
 /** The catalog's export: a default export, or the named `const` export the runtime read. */
 type FoundExport =
@@ -68,6 +79,9 @@ function namedConstExports(program: Program): Extract<FoundExport, { kind: "name
   return found;
 }
 
+const isExpression = (node: Node): node is Expression =>
+  !node.type.endsWith("Declaration") && node.type !== "TSInterfaceDeclaration";
+
 /**
  * The export a catalog module holds its words in, as the 0.3 runtime read it: the default export,
  * else the export named like its namespace, else its only `const` export.
@@ -76,8 +90,7 @@ function findExport(program: Program, namespace: string): FoundExport | undefine
   for (const statement of program.body) {
     if (statement.type !== "ExportDefaultDeclaration") continue;
     const value = statement.declaration;
-    if (value.type.endsWith("Declaration") || value.type === "TSInterfaceDeclaration")
-      return undefined;
+    if (!isExpression(value)) return undefined;
     return { kind: "default", statement, value };
   }
   const named = namedConstExports(program);
@@ -89,20 +102,18 @@ function findExport(program: Program, namespace: string): FoundExport | undefine
   );
 }
 
-/** `expr` without `as const` and `satisfies LocaleShape<…>` around it (other wrappers stay). */
-function strip(expr: Expression): { readonly inner: Expression; readonly hadShape: boolean } {
+/** `expr` without `as const`, `satisfies LocaleShape<…>` and parentheses (other wrappers stay). */
+function strip(expr: Expression): Expression {
   let current = expr;
-  let hadShape = false;
   for (;;) {
     if (current.type === "TSAsExpression" && isConstType(current.typeAnnotation)) {
       current = current.expression;
     } else if (current.type === "TSSatisfiesExpression" && isLocaleShape(current.typeAnnotation)) {
-      hadShape = true;
       current = current.expression;
     } else if (current.type === "ParenthesizedExpression") {
       current = current.expression;
     } else {
-      return { inner: current, hadShape };
+      return current;
     }
   }
 }
@@ -112,208 +123,20 @@ const isConstType = (node: Node): boolean =>
   node.typeName.type === "Identifier" &&
   node.typeName.name === "const";
 
+/** A check the words drop when their file becomes the main language's: 0.3's or another language's. */
 const isLocaleShape = (node: Node | null | undefined): boolean =>
   node?.type === "TSTypeReference" &&
   node.typeName.type === "Identifier" &&
-  node.typeName.name === "LocaleShape";
+  (node.typeName.name === "LocaleShape" || node.typeName.name === "TranslationOf");
 
 /** Whether `name` is read anywhere in the module outside `statement`. */
 function readElsewhere(program: Program, statement: Node, name: string): boolean {
   return referencedNames(program, [[statement.start, statement.end]]).has(name);
 }
 
-/** Whether the module already default-exports `defineMessages(…)` imported from the core. */
-function isDefined(program: Program): boolean {
-  const imported = importsOf(program).some(
-    (declaration) =>
-      declaration.source.value === CORE &&
-      declaration.specifiers.some(
-        (specifier) =>
-          specifier.type === "ImportSpecifier" && specifier.local.name === "defineMessages",
-      ),
-  );
-  const found = program.body.find((statement) => statement.type === "ExportDefaultDeclaration");
-  const value = found?.declaration;
-  return (
-    imported &&
-    value?.type === "CallExpression" &&
-    value.callee.type === "Identifier" &&
-    value.callee.name === "defineMessages"
-  );
-}
-
-/**
- * Convert a default-locale catalog module to a namespace: its words exported as
- * `export default defineMessages({ … })`, without `as const`.
- *
- * @param file - The module (absolute).
- * @param code - Its source.
- * @param namespace - Its dotted namespace.
- * @returns The new source, and the named export it replaced (importers then import the default).
- */
-export function convertDefaultModule(file: string, code: string, namespace: string): CatalogResult {
-  const { program, ok } = parse(file, code);
-  if (!ok) return { kind: "problem", message: "it does not parse; left as it is" };
-  if (isDefined(program)) return { kind: "unchanged" };
-  const found = findExport(program, namespace);
-  if (found === undefined) {
-    return {
-      kind: "problem",
-      message: "no default export or `export const` holds its words; left as it is",
-    };
-  }
-  const edit = new MagicString(code);
-  const { inner } = strip(found.value);
-  const words = code.slice(inner.start, inner.end);
-  let exportName: string | undefined;
-  if (found.kind === "default") {
-    edit.overwrite(found.value.start, found.value.end, `defineMessages(${words})`);
-  } else {
-    exportName = found.declarator.id.name;
-    if (readElsewhere(program, found.statement, exportName)) {
-      edit.remove(found.statement.start, found.declarator.start);
-      edit.prependLeft(found.statement.start, "const ");
-      edit.append(`\nexport default defineMessages(${exportName});\n`);
-    } else {
-      edit.overwrite(
-        found.statement.start,
-        found.statement.end,
-        `export default defineMessages(${words});`,
-      );
-    }
-  }
-  addImports(
-    edit,
-    program,
-    [],
-    [{ specifier: CORE, names: [{ name: "defineMessages", type: false }] }],
-  );
-  return { kind: "changed", content: edit.toString(), exportName };
-}
-
-/** A TypeScript object literal for JSON words: as `JSON.stringify` prints it, keys unquoted. */
-export function objectLiteral(value: unknown): string {
-  return JSON.stringify(value, null, 2).replaceAll(IDENTIFIER_KEY_RE, "$1$2:");
-}
-
-/**
- * The `.ts` module a default-locale JSON catalog becomes: the same words in `defineMessages`.
- *
- * @param json - The JSON catalog's text.
- * @returns The module's source.
- */
-export function jsonModule(json: string): string {
-  const value: unknown = JSON.parse(json.startsWith("\uFEFF") ? json.slice(1) : json);
-  return `import { defineMessages } from "${CORE}";\n\nexport default defineMessages(${objectLiteral(value)});\n`;
-}
-
-/** An identifier for the default locale's import in another locale's file (`en`, `zhHant`). */
-function localeBinding(locale: string, taken: ReadonlySet<string>): string {
-  let base = camelName(locale.toLowerCase()).replaceAll(NON_IDENTIFIER_RE, "");
-  if (base.length === 0 || LEADING_DIGIT_RE.test(base)) base = `locale${base}`;
-  if (!taken.has(base)) return base;
-  for (let suffix = 2; ; suffix++) {
-    if (!taken.has(`${base}${suffix}`)) return `${base}${suffix}`;
-  }
-}
-
-/** The default import of `target` in the module, if it has one. */
-function defaultImportOf(file: string, program: Program, target: string): string | undefined {
-  for (const declaration of importsOf(program)) {
-    if (resolveRelative(file, declaration.source.value) !== target) continue;
-    const specifier = declaration.specifiers.find(
-      (entry) => entry.type === "ImportDefaultSpecifier",
-    );
-    if (specifier !== undefined) return specifier.local.name;
-  }
-  return undefined;
-}
-
-/** Whether another locale's module is converted already: `export default … satisfies LocaleShape<typeof en>`. */
-function isShaped(file: string, program: Program, target: string): boolean {
-  const statement = program.body.find((entry) => entry.type === "ExportDefaultDeclaration");
-  const value = statement?.declaration;
-  if (value === undefined || namedConstExports(program).length > 0) return false;
-  if (value.type === "CallExpression") return true;
-  if (value.type !== "TSSatisfiesExpression" || !isLocaleShape(value.typeAnnotation)) return false;
-  return defaultImportOf(file, program, target) !== undefined;
-}
-
-/**
- * Convert another locale's catalog module: `export default { … } satisfies LocaleShape<typeof en>`,
- * with `import type en from "<the default-locale module>"`. A value that is not an object literal
- * (`errorMessages(…)(…)`) is exported as it is.
- *
- * @param file - The module (absolute).
- * @param code - Its source.
- * @param module - Its namespace.
- * @returns The new source.
- */
-export function convertLocaleModule(
-  file: string,
-  code: string,
-  module: NamespaceModule,
-): CatalogResult {
-  const { program, ok } = parse(file, code);
-  if (!ok) return { kind: "problem", message: "it does not parse; left as it is" };
-  if (isShaped(file, program, module.target)) return { kind: "unchanged" };
-  const found = findExport(program, module.namespace);
-  if (found === undefined) {
-    return { kind: "problem", message: "no default export or `export const` holds its words" };
-  }
-  if (found.kind === "named" && readElsewhere(program, found.statement, found.declarator.id.name)) {
-    return { kind: "problem", message: `${found.declarator.id.name} is read in the module itself` };
-  }
-  const { inner, hadShape } = strip(found.value);
-  const annotated =
-    found.kind === "named" && isLocaleShape(found.declarator.id.typeAnnotation?.typeAnnotation);
-  const shaped = inner.type === "ObjectExpression" || hadShape || annotated;
-  // What the old export's types read goes with them; what its value reads stays.
-  const kept = referencedNames(program, [
-    [found.statement.start, inner.start],
-    [inner.end, found.statement.end],
-  ]);
-  // LocaleShape stays imported when the new export reads it too.
-  if (shaped) kept.add("LocaleShape");
-  const unused = new Set([...importedNamesOf(program)].filter((name) => !kept.has(name)));
-  const taken = new Set([...kept, ...declaredNames(program)]);
-  const edit = new MagicString(code);
-  removeImports(edit, code, program, unused);
-  const words = code.slice(inner.start, inner.end);
-  const defaultName = shaped ? localeBinding(module.owner.defaultLocale, taken) : undefined;
-  edit.overwrite(
-    found.statement.start,
-    found.statement.end,
-    defaultName === undefined
-      ? `export default ${words};`
-      : `export default ${words} satisfies LocaleShape<typeof ${defaultName}>;`,
-  );
-  if (defaultName !== undefined) {
-    const specifiers = importsOf(program).map((declaration) => declaration.source.value);
-    const specifier = relativeSpecifier(file, module.target, extensionStyle(specifiers));
-    const remaining = withoutUnused(program, unused);
-    addImports(
-      edit,
-      remaining,
-      [{ specifier, defaultName, typeOnly: true }],
-      [{ specifier: CORE, names: [{ name: "LocaleShape", type: true }] }],
-    );
-  }
-  return { kind: "changed", content: edit.toString() };
-}
-
-/** Local names of the module's imports. */
-function importedNamesOf(program: Program): Set<string> {
-  const names = new Set<string>();
-  for (const declaration of importsOf(program)) {
-    for (const specifier of declaration.specifiers) names.add(specifier.local.name);
-  }
-  return names;
-}
-
-/** Names the module declares at its top level (not imports). */
+/** Names the module declares at its top level (imports included). */
 function declaredNames(program: Program): Set<string> {
-  const names = new Set<string>();
+  const names = importedNames(program);
   for (const statement of program.body) {
     const declaration =
       statement.type === "ExportNamedDeclaration" ? statement.declaration : statement;
@@ -331,6 +154,15 @@ function declaredNames(program: Program): Set<string> {
   return names;
 }
 
+/** The type binding of the namespace in a language file: its last segment, free in the file. */
+function typeBinding(namespace: string, taken: ReadonlySet<string>): string {
+  const base = namespaceBinding(namespace);
+  if (!taken.has(base)) return base;
+  for (let suffix = 2; ; suffix++) {
+    if (!taken.has(`${base}${suffix}`)) return `${base}${suffix}`;
+  }
+}
+
 /**
  * The program as {@link addImports} should see it once the imports in `unused` are gone: a
  * declaration losing all its bindings is no place to add to or anchor on.
@@ -345,6 +177,323 @@ function withoutUnused(program: Program, unused: ReadonlySet<string>): Program {
   return { ...program, body };
 }
 
-/** The `.ts` path a JSON default-locale module moves to, relative to `root`. */
-export const relativeTarget = (root: string, file: string): string =>
-  path.relative(root, file).replaceAll("\\", "/");
+/** The imports read before an edit and not after it (the edit replaced the `skip` ranges). */
+function unreadAfter(program: Program, skip: readonly (readonly [number, number])[]): Set<string> {
+  const before = referencedNames(program);
+  const after = referencedNames(program, skip);
+  return new Set(
+    [...importedNames(program)].filter((name) => before.has(name) && !after.has(name)),
+  );
+}
+
+/** The start of the line of the module's first import, if it has one. */
+function firstImportLine(code: string, program: Program): number | undefined {
+  const first = importsOf(program)[0];
+  return first === undefined ? undefined : code.lastIndexOf("\n", first.start - 1) + 1;
+}
+
+/** The core imports a language file in a role needs. */
+const coreNames = (main: boolean) => [
+  {
+    specifier: CORE,
+    names: [main ? { name: "defineMessages", type: false } : { name: "TranslationOf", type: true }],
+  },
+];
+
+/** The declaration that imports `binding` by default. */
+function defaultImport(program: Program, binding: string): ImportDeclaration | undefined {
+  return importsOf(program).find((declaration) =>
+    declaration.specifiers.some(
+      (specifier) =>
+        specifier.type === "ImportDefaultSpecifier" && specifier.local.name === binding,
+    ),
+  );
+}
+
+/**
+ * Another language's file that is checked already: unchanged when the check names its namespace
+ * through a type import, else the check's import is pointed at it and made a type import (a value
+ * import would put the main language's words into this language's).
+ */
+function pointCheck(
+  edit: MagicString,
+  program: Program,
+  checked: NonNullable<LanguageFileShape["checkedAgainst"]>,
+  role: LanguageRole,
+): CatalogResult | undefined {
+  if (checked.specifier === role.specifier && checked.typeOnly) return undefined;
+  const found = defaultImport(program, checked.binding);
+  if (found === undefined) {
+    return {
+      kind: "problem",
+      message: `its check names ${checked.binding}, which no default import binds`,
+    };
+  }
+  if (checked.specifier !== role.specifier) {
+    edit.overwrite(found.source.start, found.source.end, JSON.stringify(role.specifier));
+  }
+  if (!checked.typeOnly) {
+    if (found.specifiers.length > 1) {
+      return {
+        kind: "problem",
+        message: `it imports ${checked.binding} as a value beside other names; import it alone, as a type`,
+      };
+    }
+    edit.appendLeft(found.start + "import".length, " type");
+  }
+  return undefined;
+}
+
+/**
+ * A language file that default-exports `defineMessages(…)` already, given the form of its role:
+ * the main language's check goes (it is circular); another language's words lose the call and
+ * gain the check, or have it pointed at their namespace. This is how a change of the default
+ * locale swaps the two forms.
+ */
+function reshape(code: string, program: Program, role: LanguageRole): CatalogResult {
+  const statement = program.body.find((entry) => entry.type === "ExportDefaultDeclaration");
+  const declaration = statement?.declaration;
+  const call = defineCallOf(program);
+  if (declaration === undefined || !isExpression(declaration) || call === undefined) {
+    return { kind: "unchanged" };
+  }
+  let exported = declaration;
+  while (exported.type === "ParenthesizedExpression") exported = exported.expression;
+  const file = { code, program, exported };
+  return role.main ? uncheckMain(file) : plainOther(file, call, declaration, role);
+}
+
+/** A language file being reshaped: its source, and its default export (parentheses off). */
+interface Reshaped {
+  readonly code: string;
+  readonly program: Program;
+  readonly exported: Expression;
+}
+
+/** The main language's `defineMessages(…)`: a check on the export goes (it is circular). */
+function uncheckMain({ code, program, exported }: Reshaped): CatalogResult {
+  const checked = languageFileShape(program).checkedAgainst;
+  if (checked === undefined || exported.type !== "TSSatisfiesExpression") {
+    return { kind: "unchanged" };
+  }
+  const edit = new MagicString(code);
+  const range = [exported.expression.end, exported.end] as const;
+  edit.remove(range[0], range[1]);
+  removeImports(edit, code, program, unreadAfter(program, [range]));
+  return { kind: "changed", content: edit.toString() };
+}
+
+/** Another language's `defineMessages(…)`: the words, plain, checked against its namespace. */
+function plainOther(
+  file: Reshaped,
+  call: DefineCall,
+  declaration: Expression,
+  role: LanguageRole,
+): CatalogResult {
+  const { code, program, exported } = file;
+  const checked = languageFileShape(program).checkedAgainst;
+  const edit = new MagicString(code);
+  // `defineMessages(` and `)` go.
+  const removed: [number, number][] = [
+    [call.start, call.argument.start],
+    [call.argument.end, call.end],
+  ];
+  for (const [from, to] of removed) edit.remove(from, to);
+  const unused = unreadAfter(program, removed);
+  removeImports(edit, code, program, unused);
+  const binding = checked?.binding ?? typeBinding(role.namespace, declaredNames(program));
+  const check = ` satisfies TranslationOf<typeof ${binding}>`;
+  if (call.start >= declaration.start && call.end <= declaration.end) {
+    if (checked === undefined) edit.appendLeft(exported.end, check);
+  } else if (moveCheckOnto(edit, file, call)) {
+    // Plain words keep their literal types only where the check is written on them: a check on
+    // the export of the const, or in a statement of its own, moves onto the const's words.
+    edit.appendLeft(call.argument.end, check);
+  }
+  if (checked !== undefined) {
+    const problem = pointCheck(edit, program, checked, role);
+    return problem ?? { kind: "changed", content: edit.toString() };
+  }
+  addImports(edit, withoutUnused(program, unused), {
+    defaults: [{ specifier: role.specifier, defaultName: binding, typeOnly: true }],
+    named: coreNames(false),
+    at: firstImportLine(code, program),
+  });
+  return { kind: "changed", content: edit.toString() };
+}
+
+/**
+ * A language file whose default export names a `const` of `defineMessages(…)`: removes a check on
+ * the export or in a statement of its own. Returns whether the const's words need the check (they
+ * do not when the const already carries it).
+ */
+function moveCheckOnto(edit: MagicString, file: Reshaped, call: DefineCall): boolean {
+  const { code, program, exported } = file;
+  if (exported.type === "TSSatisfiesExpression") {
+    edit.remove(exported.expression.end, exported.end);
+  }
+  const name = unwrapName(exported);
+  for (const stmt of program.body) {
+    if (
+      stmt.type === "ExpressionStatement" &&
+      stmt.expression.type === "TSSatisfiesExpression" &&
+      unwrapName(stmt.expression.expression) === name
+    ) {
+      edit.remove(stmt.start, stmt.end + (code[stmt.end] === "\n" ? 1 : 0));
+    }
+  }
+  return !checkedConst(program, call);
+}
+
+/** Whether the `const` that holds `call` carries a check (`const w = defineMessages(…) satisfies …`). */
+function checkedConst(program: Program, call: DefineCall): boolean {
+  return program.body.some((stmt) => {
+    const decl = stmt.type === "ExportNamedDeclaration" ? stmt.declaration : stmt;
+    if (decl?.type !== "VariableDeclaration") return false;
+    return decl.declarations.some((item) => {
+      let init = item.init;
+      while (init?.type === "ParenthesizedExpression") init = init.expression;
+      return (
+        init?.type === "TSSatisfiesExpression" && init.start <= call.start && call.end <= init.end
+      );
+    });
+  });
+}
+
+/** The identifier an expression is, through parentheses and type assertions. */
+function unwrapName(expr: Expression): string | undefined {
+  let node = expr;
+  while (
+    node.type === "ParenthesizedExpression" ||
+    node.type === "TSSatisfiesExpression" ||
+    node.type === "TSAsExpression"
+  ) {
+    node = node.expression;
+  }
+  return node.type === "Identifier" ? node.name : undefined;
+}
+
+/** The names a type binding may not take: the module's, but for an export's own that goes. */
+function namesTaken(
+  program: Program,
+  found: NonNullable<ReturnType<typeof findExport>>,
+): Set<string> {
+  const taken = declaredNames(program);
+  if (
+    found.kind === "named" &&
+    !readElsewhere(program, found.statement, found.declarator.id.name)
+  ) {
+    taken.delete(found.declarator.id.name);
+  }
+  return taken;
+}
+
+/** Another language's plain words, checked already: the check's import pointed at its namespace. */
+function repointed(
+  code: string,
+  program: Program,
+  checked: NonNullable<LanguageFileShape["checkedAgainst"]>,
+  role: LanguageRole,
+): CatalogResult {
+  const edit = new MagicString(code);
+  const problem = pointCheck(edit, program, checked, role);
+  if (problem !== undefined) return problem;
+  return edit.hasChanged() ? { kind: "changed", content: edit.toString() } : { kind: "unchanged" };
+}
+
+/**
+ * Convert a language file to the form its role gives it: the main language's
+ * `export default defineMessages({ … })`, every other one's plain words
+ * `export default { … } satisfies TranslationOf<typeof ns>`. A 0.3 module (a default
+ * or named export, `as const`, `satisfies LocaleShape<…>`) keeps its words, comments and key
+ * order; what only the old export's types read is no longer imported.
+ *
+ * @param file - The file (absolute).
+ * @param code - Its source.
+ * @param role - Its role.
+ * @returns The new source, and the named export it replaced (importers then import the default).
+ */
+export function convertLanguageFile(file: string, code: string, role: LanguageRole): CatalogResult {
+  const { program, ok } = parse(file, code);
+  if (!ok) return { kind: "problem", message: "it does not parse; left as it is" };
+  const shape = languageFileShape(program);
+  if (shape.defines) return reshape(code, program, role);
+  if (!role.main && shape.checkedAgainst !== undefined) {
+    return repointed(code, program, shape.checkedAgainst, role);
+  }
+  const found = findExport(program, role.namespace);
+  if (found === undefined) {
+    return {
+      kind: "problem",
+      message: "no default export or `export const` holds its words; left as it is",
+    };
+  }
+  const edit = new MagicString(code);
+  const inner = strip(found.value);
+  const words = code.slice(inner.start, inner.end);
+  // The export's own name goes with it (`export const common = …`): the binding may take it.
+  const binding = role.main ? undefined : typeBinding(role.namespace, namesTaken(program, found));
+  const check = binding === undefined ? "" : ` satisfies TranslationOf<typeof ${binding}>`;
+  let exportName: string | undefined;
+  let replaced: [number, number][] = [
+    [found.statement.start, inner.start],
+    [inner.end, found.statement.end],
+  ];
+  if (found.kind === "named" && readElsewhere(program, found.statement, found.declarator.id.name)) {
+    if (!role.main) {
+      return {
+        kind: "problem",
+        message: `${found.declarator.id.name} is read in the module itself`,
+      };
+    }
+    exportName = found.declarator.id.name;
+    edit.remove(found.statement.start, found.declarator.start);
+    edit.prependLeft(found.statement.start, "const ");
+    edit.append(`\nexport default defineMessages(${exportName});\n`);
+    replaced = [];
+  } else {
+    if (found.kind === "named") exportName = found.declarator.id.name;
+    edit.overwrite(
+      found.statement.start,
+      found.statement.end,
+      `export default ${role.main ? `defineMessages(${words})` : `${words}${check}`};`,
+    );
+  }
+  const unused = unreadAfter(program, replaced);
+  removeImports(edit, code, program, unused);
+  addImports(edit, withoutUnused(program, unused), {
+    defaults:
+      binding === undefined
+        ? []
+        : [{ specifier: role.specifier, defaultName: binding, typeOnly: true }],
+    named: coreNames(role.main),
+    at: firstImportLine(code, program),
+  });
+  return {
+    kind: "changed",
+    content: edit.toString(),
+    exportName,
+  };
+}
+
+/** A TypeScript object literal for JSON words: as `JSON.stringify` prints it, keys unquoted. */
+export function objectLiteral(value: unknown): string {
+  return JSON.stringify(value, null, 2).replaceAll(IDENTIFIER_KEY_RE, "$1$2:");
+}
+
+/**
+ * The `.ts` language file a JSON catalog becomes: the same words, in the form of its role.
+ *
+ * @param json - The JSON catalog's text.
+ * @param role - Its role.
+ * @returns The module's source.
+ */
+export function jsonLanguageFile(json: string, role: LanguageRole): string {
+  const value: unknown = JSON.parse(json.startsWith("\uFEFF") ? json.slice(1) : json);
+  return languageFileSource({
+    words: objectLiteral(value),
+    translationOf: role.main
+      ? undefined
+      : { binding: namespaceBinding(role.namespace), specifier: role.specifier },
+  });
+}

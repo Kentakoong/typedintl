@@ -2,21 +2,27 @@
   "name": "@typedintl-examples/nextjs-app-router",
   "private": true,
   "type": "module",
+  "imports": {
+    "#locales/*": "./src/i18n/locales/en/*.ts"
+  },
   "scripts": {
     "dev": "next dev",
     "build": "next build --webpack && node scripts/assert-no-icu-parser.mjs && next build && node scripts/assert-no-icu-parser.mjs",
     "start": "next start",
     "typecheck": "tsc --noEmit",
     "i18n:check": "typedintl check",
-    "check": "pnpm typecheck && pnpm i18n:check"
+    "check": "pnpm typecheck && pnpm i18n:check",
+    "test": "playwright test && E2E_MODES=dev-webpack playwright test && E2E_MODES=build-webpack playwright test"
   },
   "dependencies": {
+    "@typedintl-examples/shared-ui": "workspace:*",
     "@typedintl/core": "workspace:*",
     "next": "^16.5.1",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"
   },
   "devDependencies": {
+    "@playwright/test": "^1.66.0",
     "@typedintl/cli": "workspace:*",
     "@types/node": "^26.6.11",
     "@types/react": "^19.3.3",

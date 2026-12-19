@@ -34,6 +34,16 @@ describe("useTranslations over a namespace", () => {
     t("title");
   });
 
+  it("useTranslations(namespace).scope(namespace, subtree) types the part below it", () => {
+    const card = i18n.useTranslations(checkout).scope(checkout, "payment.card");
+    expectTypeOf(card).toBeCallableWith("label");
+    expectTypeOf(card).toBeCallableWith("expired", { days: 1 });
+    // @ts-expect-error -- a key of the whole namespace, not below `payment.card`
+    card("title");
+    // @ts-expect-error -- not a path of the namespace
+    i18n.useTranslations(checkout).scope(checkout, "nope");
+  });
+
   it("useTranslations(namespace, subtree) types the part below it", () => {
     const card = i18n.useTranslations(checkout, "payment.card");
     expectTypeOf(card).toBeCallableWith("label");
@@ -78,6 +88,20 @@ describe("forms and errors over a namespace", () => {
     sameError("total", { amount: 1 });
     // @ts-expect-error -- `total` needs `amount`
     sameError("total");
+  });
+
+  it("formErrors(namespace, subtree) encodes the codes below the subtree", () => {
+    const error = formErrors(checkout, "payment.card");
+    error("label");
+    error("expired", { days: 2 });
+    // @ts-expect-error -- `expired` needs `days`
+    error("expired");
+    // @ts-expect-error -- a key of the namespace, not below `payment.card`
+    error("title");
+    // @ts-expect-error -- not a path of the namespace
+    formErrors(checkout, "nope");
+    // @ts-expect-error -- a message, not a group
+    formErrors(checkout, "title");
   });
 
   it("bindErrors with a namespace checks its words against the registry", () => {

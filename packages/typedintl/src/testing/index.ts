@@ -9,8 +9,15 @@
 import { isFn, isObj, own, str } from "@typedintl/shared";
 import { keyOf } from "../core/helpers.js";
 import { simpleSyntax } from "../core/syntax.js";
-import type { LookupPath, ScopePaths, SyntaxAdapter, TranslationFn } from "../core/types.js";
+import type {
+  LookupPath,
+  Namespace,
+  ScopePaths,
+  SyntaxAdapter,
+  TranslationFn,
+} from "../core/types.js";
 
+export { echoNamespaces } from "./echo.js";
 export { createTestIntl, type TestIntlOptions } from "./intl.js";
 
 /** Options for {@link createTranslationMock}. */
@@ -18,11 +25,12 @@ export interface TranslationMockOptions {
   /** Fixture messages keyed by path relative to the translator's namespace; other keys echo their path. */
   readonly messages?: Readonly<Record<string, string>> | undefined;
   /**
-   * Namespace of the translator under test (`useTranslations(namespace)`). Keys are relative to it,
-   * as on the real scoped translator, and never stripped of it: `t("auth.title")` in the `auth`
-   * namespace reads `auth.auth.title` there, so the mock echoes `auth.title`.
+   * Namespace of the translator under test (`useTranslations(namespace)`): a name, or the import of
+   * a catalog module. Keys are relative to it, as on the real scoped translator, and never stripped
+   * of it: `t("auth.title")` in the `auth` namespace reads `auth.auth.title` there, so the mock
+   * echoes `auth.title`.
    */
-  readonly namespace?: string | undefined;
+  readonly namespace?: string | Namespace | undefined;
   /**
    * How a key with no fixture message writes the values it was given: `"fill"` (the default) returns
    * the path as it is, as `t` returns a missing key; `"echo"` writes them after the key,
@@ -64,8 +72,12 @@ export interface TranslationMock {
    */
   (key: string, values?: TranslationMockPlainValues): string;
   (input: unknown, values?: TranslationMockValues): string | readonly unknown[];
-  /** A mock for `t.scope(namespace)`: its keys are prefixed with `namespace`; one per namespace. */
-  scope(namespace: string): TranslationMock;
+  /**
+   * A mock for `t.scope(namespace)`: its keys are prefixed with `namespace`; one per namespace. A
+   * namespace import scopes to that namespace's root (keys are relative to it), or with `subtree`
+   * below it (keys are prefixed with `subtree`), as `t.scope(namespace, subtree)` reads them.
+   */
+  scope(namespace: string | Namespace, subtree?: string): TranslationMock;
   /** A mock for `t.list(key)`: the key's one message, as a list of one. */
   list(input: unknown, values?: TranslationMockValues): readonly (string | readonly unknown[])[];
   /**
@@ -123,6 +135,28 @@ interface MockSetup {
   readonly echo: boolean;
   readonly syntax: SyntaxAdapter;
   readonly locale: string;
+  /** Mocks of namespace imports: a namespace scopes from its own root, whoever asks. */
+  readonly handles: HandleScopes;
+}
+
+/** Mocks of namespace imports, by namespace and subtree (`""` for none): one each, as `t.scope`. */
+type HandleScopes = WeakMap<object, Map<string, TranslationMock>>;
+
+/** The mock of a namespace import (`handle`) below `subtree`, made once per setup. */
+function mockOfHandle(
+  setup: MockSetup,
+  scopes: HandleScopes,
+  handle: object,
+  subtree: string | undefined,
+): TranslationMock {
+  let bySubtree = scopes.get(handle);
+  if (bySubtree === undefined) {
+    scopes.set(handle, (bySubtree = new Map<string, TranslationMock>()));
+  }
+  const key = subtree ?? "";
+  let mock = bySubtree.get(key);
+  if (mock === undefined) bySubtree.set(key, (mock = mockAt(setup, key ? `${key}.` : "")));
+  return mock;
 }
 
 function mockAt(setup: MockSetup, prefix: string): TranslationMock {
@@ -150,7 +184,8 @@ function mockAt(setup: MockSetup, prefix: string): TranslationMock {
     }
   }
   return Object.assign(translate, {
-    scope: (scope: string) => {
+    scope: (scope: string | Namespace, subtree?: string) => {
+      if (typeof scope !== "string") return mockOfHandle(setup, setup.handles, scope, subtree);
       let child = scopes.get(scope);
       if (child === undefined) scopes.set(scope, (child = mockAt(setup, `${prefix}${scope}.`)));
       return child;
@@ -205,6 +240,7 @@ export function createTranslationMock(options: TranslationMockOptions = {}): Tra
       echo: options.values === "echo",
       syntax: options.syntax ?? simpleSyntax,
       locale: options.locale ?? "en",
+      handles: new WeakMap(),
     },
     "",
   );
@@ -236,10 +272,17 @@ export function createTypedTranslationMock<
   TCatalog,
   TSyntaxId extends string = "simple",
   TRich = never,
->(options: TranslationMockOptions = {}): TranslationFn<TCatalog, TSyntaxId, TRich> {
+>(options: TranslationMockOptions = {}): TranslationFn<WordsOrCatalog<TCatalog>, TSyntaxId, TRich> {
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- The mock implements every member of TranslationFn at runtime (call, list, map, match, scope, has); TCatalog only types the keys a test may pass
-  return createTranslationMock(options) as unknown as TranslationFn<TCatalog, TSyntaxId, TRich>;
+  return createTranslationMock(options) as unknown as TranslationFn<
+    WordsOrCatalog<TCatalog>,
+    TSyntaxId,
+    TRich
+  >;
 }
+
+/** A namespace's words (`typeof checkout`), or the catalog itself. */
+export type WordsOrCatalog<TCatalog> = TCatalog extends Namespace<infer TWords> ? TWords : TCatalog;
 
 /**
  * Formats `key` with `values` through a typed translator by its runtime string, as `t(key, values)`
@@ -274,6 +317,11 @@ export interface TranslationsHookMock<
   TSyntaxId extends string = "simple",
   TRich = never,
 > {
+  <TWords>(namespace: Namespace<TWords>): TranslationFn<TWords, TSyntaxId, TRich>;
+  <TWords, const TSubtree extends ScopePaths<TWords>>(
+    namespace: Namespace<TWords>,
+    subtree: TSubtree,
+  ): TranslationFn<LookupPath<TWords, TSubtree>, TSyntaxId, TRich>;
   (): TranslationFn<TCatalog, TSyntaxId, TRich>;
   <TScope extends ScopePaths<TCatalog>>(
     namespace: TScope,
@@ -292,6 +340,11 @@ export interface TranslationsHookMock<
  * arguments, wherever it goes; called directly, its translator is a plain one (`never`).
  */
 export interface IntlTranslationsHookMock<TCatalog, TSyntaxId extends string = "simple"> {
+  <TWords, TRich = never>(namespace: Namespace<TWords>): TranslationFn<TWords, TSyntaxId, TRich>;
+  <TWords, const TSubtree extends ScopePaths<TWords>, TRich = never>(
+    namespace: Namespace<TWords>,
+    subtree: TSubtree,
+  ): TranslationFn<LookupPath<TWords, TSubtree>, TSyntaxId, TRich>;
   <TRich = never>(): TranslationFn<TCatalog, TSyntaxId, TRich>;
   <TScope extends ScopePaths<TCatalog>, TRich = never>(
     namespace: TScope,
@@ -325,11 +378,16 @@ export interface TranslationsHookMockOptions<
   readonly intl?: { readonly t: TranslationFn<TCatalog, TSyntaxId> } | undefined;
 }
 
-/** The real translator of `namespace` (`t.scope(namespace)`), or `t` itself for none. */
-function scoped(t: { readonly scope: (namespace: never) => unknown }, namespace: string): unknown {
-  if (namespace.length === 0) return t;
-  // A namespace arrives as a runtime string here; the hook's overloads typed it at the call site.
-  return Reflect.apply(t.scope, t, [namespace]);
+/** A translator, real or mock, as {@link scoped} scopes it. */
+interface ScopedTranslator {
+  readonly scope: (namespace: never) => unknown;
+}
+
+/** The real translator of `namespace` (`t.scope(namespace, subtree)`), or `t` itself for none. */
+function scoped(t: ScopedTranslator, namespace: unknown, subtree: string | undefined): unknown {
+  if (namespace === "") return t;
+  // A namespace arrives untyped here; the hook's overloads typed it at the call site.
+  return Reflect.apply(t.scope, t, subtree === undefined ? [namespace] : [namespace, subtree]);
 }
 
 /**
@@ -402,14 +460,22 @@ export function createUseTranslationsMock(
 ): unknown {
   const byNamespace = new Map<string, unknown>();
   const real = options.intl?.t;
-  const hook = (scope?: unknown): unknown => {
+  // Echoes of every namespace import share one root mock: each scopes from its own root.
+  let root: ScopedTranslator | undefined;
+  const hook = (scope?: unknown, subtreeOrPromise?: unknown): unknown => {
+    // A namespace import (an object, where a name is a string): `t.scope` keeps one translator each.
+    if (isObj(scope) || isFn(scope)) {
+      const subtree = typeof subtreeOrPromise === "string" ? subtreeOrPromise : undefined;
+      root ??= real ?? createTranslationMock({ ...options, namespace: undefined });
+      return scoped(root, scope, subtree);
+    }
     const namespace = typeof scope === "string" ? scope : "";
     const cached = byNamespace.get(namespace);
     if (cached !== undefined) return cached;
     const mock =
       real === undefined
         ? createTranslationMock({ ...options, namespace })
-        : scoped(real, namespace);
+        : scoped(real, namespace, undefined);
     byNamespace.set(namespace, mock);
     return mock;
   };

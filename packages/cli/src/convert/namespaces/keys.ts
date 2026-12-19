@@ -123,8 +123,10 @@ function moduleOfKey(source: SourceFile, name: string, read: KeyRead): Namespace
   if (known === "") return undefined;
   const found = source.resolve(known);
   if (found.kind !== "module" || !found.module.namespace.startsWith(under(name))) return undefined;
+  // A key that is the namespace itself (`t("home")` over `pages`) reads no message of it.
   if (
     found.module.namespace === "" ||
+    (read.whole && found.remainder === "") ||
     (!read.whole && found.module.namespace.length > known.length)
   ) {
     return undefined;
@@ -191,6 +193,32 @@ export function moduleByKeys(
   if (typeof found === "object") return found;
   source.report(call, `${where}, and ${found ?? "it reads no key"}: left as it is`);
   return undefined;
+}
+
+/**
+ * For a translator of a namespace with namespaces below it (`useTranslations("pages")` where
+ * `pages.home` is a namespace too): the namespace below that every key it reads is in, with each
+ * key rewritten relative to it; `undefined` when it reads the namespace's own words (or cannot
+ * tell), nothing reported.
+ *
+ * @param source - The file.
+ * @param call - The call that names the namespace.
+ * @param parents - The call's ancestors.
+ * @param name - The namespace's dotted name.
+ * @returns The namespace below, if every read is in it.
+ */
+export function deeperByKeys(
+  source: SourceFile,
+  call: CallExpression,
+  parents: readonly Node[],
+  name: string,
+): NamespaceModule | undefined {
+  const prefix = `${name}.`;
+  if (![...source.names()].some((entry) => entry.startsWith(prefix))) return undefined;
+  const variable = translatorVariable(call, parents);
+  if (variable?.scope === undefined) return undefined;
+  const found = moduleOfReads(source, variable.scope, variable.id, name);
+  return typeof found === "object" ? found : undefined;
 }
 
 /** A translator over the whole catalog: the variable it is read through, and how to scope it. */

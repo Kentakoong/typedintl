@@ -9,6 +9,9 @@
 //    fence with `nocheck` in its info string (```ts nocheck) or a `<!-- skip-check -->` line
 //    right above it. Pass --wiki <checkout> to include wiki pages. Fences sharing group="name"
 //    on a page compile together, so a walkthrough can introduce files one step at a time.
+// 3. No README (examples' included) shows a retired catalog form: a language file checked with
+//    `satisfies LocaleShape<...>`, or code importing a language file by its path instead of its
+//    `#locales/...` name.
 import { execFileSync } from "node:child_process";
 import {
   cpSync,
@@ -205,6 +208,32 @@ const EXAMPLES: Readonly<Record<string, string>> = {
   "Integrating-with-TanStack-Start.md": "tanstack-start",
 };
 
+/**
+ * A sample's namespaces are imported by name (`#locales/checkout`), through the `imports` entry of
+ * its package.json: an example's own, or the one its language files imply.
+ */
+function writeImportsEntries(examples: ReadonlyMap<string, string>): void {
+  for (const entry of readdirSync(OUT_DIR, { withFileTypes: true })) {
+    if (!entry.isDirectory() || entry.name === "node_modules") continue;
+    const dir = join(OUT_DIR, entry.name);
+    const example = examples.get(dir);
+    let imports: unknown;
+    if (example !== undefined) {
+      const manifest: unknown = JSON.parse(
+        readFileSync(resolve(ROOT, "examples", example, "package.json"), "utf8"),
+      );
+      imports =
+        typeof manifest === "object" && manifest !== null
+          ? Reflect.get(manifest, "imports")
+          : undefined;
+    } else if (existsSync(join(dir, "src/locales/en"))) {
+      imports = { "#locales/*": "./src/locales/en/*.ts" };
+    }
+    if (imports !== undefined)
+      writeFileSync(join(dir, "package.json"), JSON.stringify({ imports }));
+  }
+}
+
 function checkSnippets(): number {
   rmSync(OUT_DIR, { recursive: true, force: true });
   const fences = snippetSources().flatMap((readme) => fencesOf(readme));
@@ -236,6 +265,7 @@ function checkSnippets(): number {
       force: false,
     });
   }
+  writeImportsEntries(examples);
   for (const [name, target] of Object.entries(LINKED_PACKAGES)) {
     const link = join(OUT_DIR, "node_modules", name);
     mkdirSync(dirname(link), { recursive: true });
@@ -250,7 +280,51 @@ function checkSnippets(): number {
   return fences.length;
 }
 
+const RETIRED_FORMS: readonly [RegExp, string][] = [
+  [
+    /satisfies LocaleShape</u,
+    "another language's file is `{ ... } satisfies TranslationOf<typeof ns>`",
+  ],
+  // `defineMessages(...) satisfies TranslationOf<...>`: only the main language calls it.
+  [
+    /\)\s*satisfies TranslationOf</u,
+    "another language's file is plain words: `{ ... } satisfies TranslationOf<typeof ns>`",
+  ],
+  // A path ending in a language (`./locales/checkout/en`), not a namespace name.
+  [
+    /from ["'][^"'#\0]*\/locales\/[^"']*\/[a-z]{2,3}(?:-[A-Za-z]{2,4})?(?:\.[cm]?tsx?)?["']/u,
+    "code imports a namespace by its `#locales/...` name",
+  ],
+];
+
+function checkRetiredForms(): string[] {
+  const readmes = [
+    ...SNIPPET_READMES,
+    ...readdirSync(resolve(ROOT, "examples"), { withFileTypes: true })
+      .filter(
+        (entry) =>
+          entry.isDirectory() && existsSync(resolve(ROOT, "examples", entry.name, "README.md")),
+      )
+      .map((entry) => `examples/${entry.name}/README.md`),
+  ];
+  const problems: string[] = [];
+  for (const readme of readmes) {
+    readFileSync(resolve(ROOT, readme), "utf8")
+      .split("\n")
+      .forEach((line, index) => {
+        for (const [pattern, fix] of RETIRED_FORMS)
+          if (pattern.test(line)) problems.push(`${readme}:${index + 1}: retired form (${fix})`);
+      });
+  }
+  return problems;
+}
+
 const write = process.argv.includes("--write");
+const retired = checkRetiredForms();
+if (retired.length > 0) {
+  console.error(`[typedintl] check-docs: ${retired.join("\n")}`);
+  process.exitCode = 1;
+}
 const stale = syncRuleList(write);
 if (stale.length > 0 && !write) {
   console.error(

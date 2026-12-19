@@ -38,7 +38,9 @@ jobs:
         run: echo "minimum=$(node -p "require('./packages/typedintl/package.json').engines.node.replace(/^>=\\s*/, '')")" >> "$GITHUB_OUTPUT"
 
   verify:
-    runs-on: *linux
+    # The test run under coverage spawns tsc, Vite and Node next to its workers: the medium
+    # machine (7 GB) failed to spawn them (spawn ENOMEM), so the large one (15 GB), as scale.
+    runs-on: &large ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || fromJSON(format('["codebuild-typedintl-runner-{0}-{1}","instance-size:large"]', github.run_id, github.run_attempt)) }}
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -66,7 +68,7 @@ jobs:
     # CPU-time growth ratios and heap bounds rather than wall-clock thresholds, so a loaded runner
     # does not make them flaky. The worker pool tests run the built CLI, hence `pnpm build` first.
     # The peak-RSS tests spawn Node next to the vitest process: the large CodeBuild machine (15 GB).
-    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || fromJSON(format('["codebuild-typedintl-runner-{0}-{1}","instance-size:large"]', github.run_id, github.run_attempt)) }}
+    runs-on: *large
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -158,10 +160,11 @@ jobs:
 
   examples:
     # The example apps (Next.js, TanStack Start, Vite, Hono) use the built workspace packages the
-    # way a consumer would: typecheck, `typedintl check` (and `compile --check`), their own tests
-    # (node-hono), then build.
-    runs-on: *linux
-    timeout-minutes: 20
+    # way a consumer would: typecheck, `typedintl check` (and `compile --check`), their tests
+    # (Playwright in Chromium, against each dev server and each built app), then build. Next.js
+    # builds next to Chromium failed to spawn on the medium machine (spawn ENOMEM): the large one.
+    runs-on: *large
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -174,6 +177,7 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
+      - run: pnpm exec playwright install --with-deps chromium
       - run: pnpm examples:check
       - run: pnpm examples:test
       - run: pnpm examples:build

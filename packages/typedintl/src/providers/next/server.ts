@@ -1,4 +1,4 @@
-import { isArr, isFn, isObj, isSafeKey } from "@typedintl/shared";
+import { isFn } from "@typedintl/shared";
 import * as React from "react";
 import type { ReactNode } from "react";
 import { createIntl, type SyntaxAdapter } from "../../core/index.js";
@@ -10,7 +10,6 @@ import {
   type PathnameEntry,
 } from "../../seo/index.js";
 import { getRequestLocale } from "../../server/context.js";
-import { getCompiled } from "../../syntax/icu/registry.js";
 import type {
   IntlContext as ClientIntlContext,
   IntlProvider as ClientIntlProvider,
@@ -21,6 +20,7 @@ import type {
   useTranslations as ClientUseTranslations,
 } from "../react/index.js";
 import { retypeAtBoundary, type ErasedIntl } from "../react/internal.js";
+import { collectCompiled, routeWordsFor, type WithRouteWords } from "./route-words.js";
 import {
   createCatalogCache,
   createErrorClients,
@@ -325,17 +325,6 @@ const createIntlFor = (
     ? createRequestIntlFor(config, catalogsFor, localeFor)
     : async (requested) => pinnedView(namespaceIntl, await localeFor(requested));
 
-/** Precompiled ICU messages (from the realm-global registry) for every message under `node`. */
-function collectCompiled(node: unknown, out: Record<string, unknown>): Record<string, unknown> {
-  if (typeof node === "string") {
-    const ir = isSafeKey(node) && !Object.hasOwn(out, node) ? getCompiled(node) : undefined;
-    if (ir !== undefined) out[node] = ir;
-  } else if (isObj(node) || isArr(node)) {
-    for (const value of Object.values(node)) collectCompiled(value, out);
-  }
-  return out;
-}
-
 /**
  * Create the Next.js integration for **React Server Components** (the `react-server`
  * export condition).
@@ -498,3 +487,13 @@ export const createNextServerIntl = createNextIntl;
  * in either graph and resolves to the implementation for the graph it runs in.
  */
 export const createNextClientIntl = createNextIntl;
+
+/**
+ * A route segment (page, layout) that also sends the words of the namespaces its Client Components
+ * import, in the request's locale, with its RSC payload: the browser renders them before hydration
+ * and on a client navigation alike, instead of loading them once the route's code ran.
+ * `withTypedintl` wraps each segment's default export with it; not written by hand.
+ *
+ * @internal
+ */
+export const withRouteWords: WithRouteWords = routeWordsFor(getCurrentRequestLocale);

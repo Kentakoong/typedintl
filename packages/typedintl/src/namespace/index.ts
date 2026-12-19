@@ -1,4 +1,9 @@
-export { defineNamespace, preloadNamespaces, startNamespace } from "../core/namespace.js";
+export {
+  defineNamespace,
+  loadWithWords,
+  preloadNamespaces,
+  startNamespace,
+} from "../core/namespace.js";
 export type { Namespace, WordsOf } from "../core/types.js";
 export {
   type DehydratedNamespaces,

@@ -1,5 +1,7 @@
 import { apiErrors } from "@typedintl-examples/api-contract";
+import type { TranslationOf } from "@typedintl/core";
 import { errorMessages } from "@typedintl/core/errors";
+import type errors from "#locales/errors";
 
 // Checked against the contract like the English catalog: a missing or stale code, an undeclared
 // {param} or a wrong placeholder type is a compile error naming the key.
@@ -52,4 +54,4 @@ export default errorMessages(
     network: "Du scheinst offline zu sein.",
   },
   support: "Fehler-ID: {id}",
-});
+}) satisfies TranslationOf<typeof errors>;

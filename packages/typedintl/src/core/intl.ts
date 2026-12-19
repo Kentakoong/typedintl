@@ -6,6 +6,7 @@ import {
   isSafeTree,
   mergeObj,
   own,
+  parentLocales,
 } from "@typedintl/shared";
 import { keyOf } from "./helpers.js";
 import { handleState } from "./namespace.js";
@@ -78,9 +79,9 @@ const step = (node: unknown, segment: string): unknown => {
 };
 
 /**
- * Dotted keys walked per catalog (`null` for a miss). typedintl never mutates a stored catalog (a
- * load replaces the root, see {@link mergeAtPath}), so a root's walks stay valid for its lifetime;
- * an app that mutates a catalog after handing it over gets stale walks.
+ * Dotted keys walked per catalog (`null` for a miss). A load that changes a stored catalog in place
+ * forgets its walks (see {@link mergeAtPath}); an app that mutates a catalog after handing it over
+ * gets stale walks.
  */
 const walks = new WeakMap<object, Map<string, unknown>>();
 /** The catalog {@link walk} reads: set right before each call, so no closure per lookup. */
@@ -106,6 +107,42 @@ const getVal = (root: Catalog | undefined, key: string): unknown => {
   return cached(memo, key, walk);
 };
 
+/** Bumped by every change to a stored catalog ({@link mergeAtPath}): {@link scopedValue} reads again. */
+let revision = 0;
+/**
+ * A scoped translator's key (`t.scope(namespace)`, `loadNamespace(namespace)`): the joined key, the
+ * {@link revision} its values were found at, then the last two catalogs it was read in, each
+ * followed by its value there (the active locale and a fallback). With it, `t("title")` on a
+ * namespace costs one lookup, as on a whole catalog: finding the joined key through the walk memo
+ * on every call made it ~2x slower.
+ */
+interface ScopedKey {
+  readonly key: string;
+  rev: number;
+  r0: unknown;
+  v0: unknown;
+  r1: unknown;
+  v1: unknown;
+}
+/** The key a scoped translator joined last: the lookup reads through it when it looks up that key. */
+let scoped: ScopedKey | undefined;
+const scopedValue = (entry: ScopedKey, root: Catalog): unknown => {
+  if (entry.rev !== revision) {
+    entry.rev = revision;
+    entry.r0 = entry.r1 = 0;
+  }
+  if (entry.r0 === root) return entry.v0;
+  if (entry.r1 === root) return entry.v1;
+  // `getVal` without its walk memo (the entry is the memo): a joined key always has a dot.
+  walkRoot = root;
+  const value = own(root, entry.key) ?? walk(entry.key);
+  entry.r1 = entry.r0;
+  entry.v1 = entry.v0;
+  entry.r0 = root;
+  entry.v0 = value;
+  return value;
+};
+
 /** The catalog {@link hasCandidate} reads, set before each `resolveKey` call (no closure per call). */
 let probeRoot: Catalog | undefined;
 const hasCandidate = (candidate: string): boolean => getVal(probeRoot, candidate) != null;
@@ -120,14 +157,19 @@ function getDescriptorParams(arg: unknown): Params {
   return isObj(params) ? params : undefined;
 }
 
+/** The objects {@link mergeAtPath} made: only the stored catalogs hold them. */
+const madeHere = new WeakSet<object>();
+
 /**
- * Copy-on-write merge of `data` at `path`. Only the ancestors on the path are shallow-copied and
- * only `data` (plus any existing subtree at the path) is sanitized, so loading N namespaces costs
- * O(N) instead of re-cloning the whole accumulated catalog on every load. Into an empty slot, data
- * with only safe keys is stored as it is, like the catalogs given to `createIntl` (copying an
- * 8k-key locale took ~1 ms); a catalog the build verified (`trustedCatalog`) is stored
- * without the key scan in production (development still scans it, and throws when a trusted
- * catalog was changed to hold an unsafe key). Nothing here mutates a stored catalog.
+ * Merge of `data` at `path`. The ancestors on the path that this function made are updated in
+ * place (their walks forgotten); any other ancestor (a catalog given to `createIntl`) is copied
+ * once, and the copy is updated by later loads. So a load costs its path and `data`, and loading N
+ * namespaces costs O(N): copying the locale's top level on every load made 4000 loads take ~1 s.
+ * Only `data` (plus any existing subtree at the path) is sanitized. Into an empty slot, data with
+ * only safe keys is stored as it is, like the catalogs given to `createIntl` (copying an 8k-key
+ * locale took ~1 ms); a catalog the build verified (`trustedCatalog`) is stored without the key
+ * scan in production (development still scans it, and throws when a trusted catalog was changed
+ * to hold an unsafe key). A catalog or namespace an app handed over is never changed.
  */
 function mergeAtPath(
   base: Catalog | undefined,
@@ -135,6 +177,7 @@ function mergeAtPath(
   index: number,
   data: Catalog,
 ): Catalog {
+  revision++;
   const segment = path[index];
   if (segment === undefined) {
     if (base !== undefined) return mergeObj(base, data);
@@ -153,10 +196,11 @@ function mergeAtPath(
   }
   if (!isSafeKey(segment)) return base ?? {};
   const child = own(base, segment);
-  return {
-    ...base,
-    [segment]: mergeAtPath(isObj(child) ? child : undefined, path, index + 1, data),
-  };
+  let node = base;
+  if (node === undefined || !madeHere.has(node)) madeHere.add((node = { ...base }));
+  walks.delete(node);
+  node[segment] = mergeAtPath(isObj(child) ? child : undefined, path, index + 1, data);
+  return node;
 }
 
 function resolveMissing(behavior: MissingBehavior, event: MissingTranslationEvent): string {
@@ -264,7 +308,9 @@ const createEngine = (deps: EngineDeps): Engine => {
       if (report) reportMissing(key, { reason: "format-error", error });
       return undefined;
     }
-    return getVal(catalog, resolvedKey);
+    return scoped?.key === resolvedKey
+      ? scopedValue(scoped, catalog)
+      : getVal(catalog, resolvedKey);
   };
 
   const findIn: Engine["findIn"] = (locale, key, params, expect) => {
@@ -421,16 +467,25 @@ const createT = <TSyntaxId extends string>(
   rootScope?: (namespace: unknown, subtree?: string) => TranslationFn<unknown, TSyntaxId>,
 ): TranslationFn<unknown, TSyntaxId> => {
   const { hasKey, keyOfNamespace } = lookups;
-  // A scoped key is joined once and reused: a fresh `prefix + key` on every call would defeat V8's
-  // `split` cache and re-walk every segment of a deep namespace. Scoped translators hold only
-  // `engine` and a prefix, so one per namespace is reused too (servers scope on every request).
-  // The memos are created on first use: most translators never scope or match, the root never
-  // joins.
-  let joined: Map<string, string> | undefined;
+  // A scoped key is joined once and reused (see `ScopedKey`): a fresh `prefix + key` on every call
+  // would defeat V8's `split` cache and re-walk every segment of a deep namespace. Scoped
+  // translators hold only `engine` and a prefix, so one per namespace is reused too (servers scope
+  // on every request). The memos are created on first use: most translators never scope or match,
+  // the root never joins.
+  let joined: Map<string, ScopedKey> | undefined;
   let scopes: Map<string, TranslationFn<unknown, TSyntaxId>> | undefined;
-  const join = (key: string): string => prefix + key;
+  // Every field set here, so entries share one shape and hold their fields in the object (~72 B).
+  const join = (key: string): ScopedKey => ({
+    key: prefix + key,
+    rev: -1,
+    r0: 0,
+    v0: 0,
+    r1: 0,
+    v1: 0,
+  });
   const keyFor = prefix
-    ? (arg: unknown): string => cached((joined ??= new Map<string, string>()), keyOf(arg), join)
+    ? (arg: unknown): string =>
+        (scoped = cached((joined ??= new Map<string, ScopedKey>()), keyOf(arg), join)).key
     : keyOf;
   const scope = (namespace: unknown, subtree?: string): TranslationFn<unknown, TSyntaxId> => {
     // A name is relative to this translator's scope; a namespace is not: its words are at its id,
@@ -509,11 +564,10 @@ export const createChainResolver = (
 ): ((locale: string) => readonly string[]) => {
   const chains = new Map<string, readonly string[]>();
   const build = (locale: string): readonly string[] => {
-    const list = new Set([locale]);
-    for (let at = locale.lastIndexOf("-"); at > 0; at = locale.lastIndexOf("-", at - 1)) {
-      const parent = locale.slice(0, at);
-      if (Object.hasOwn(locales, parent)) list.add(parent);
-    }
+    const list = new Set([
+      locale,
+      ...parentLocales(locale, (parent) => Object.hasOwn(locales, parent)),
+    ]);
     if (fallbackLocale !== undefined) list.add(fallbackLocale);
     return [...list.add(defaultLocale)];
   };

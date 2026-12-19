@@ -1,6 +1,6 @@
 import { Link, useParams } from "@tanstack/react-router";
+import common from "#locales/common";
 import { i18n, useTranslations } from "../i18n";
-import common from "../i18n/locales/en/common";
 
 export function Nav() {
   const t = useTranslations(common);

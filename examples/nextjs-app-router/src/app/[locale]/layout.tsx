@@ -1,9 +1,9 @@
 import { getLocaleInfo } from "@typedintl/core/seo";
 import { notFound } from "next/navigation";
 import type { ReactNode } from "react";
+import common from "#locales/common";
 import { LocaleSwitcher } from "../../components/locale-switcher";
 import { Link, getMessages, getTranslations, routes, setRequestLocale } from "../../i18n";
-import common from "../../i18n/locales/en/common";
 import { Providers } from "./providers";
 
 // Pre-render every locale at build time. Combined with `setRequestLocale` below, pages

@@ -23,8 +23,20 @@ const CONFIG: CliConfigInput = {
 const handle = (words: string): string =>
   `import { defineMessages } from "@typedintl/core";\nexport default defineMessages(${words});\n`;
 
-/** Another locale of a namespace: a plain object. */
-const plain = (words: string): string => `export default ${words};\n`;
+/** Another language of the namespace `#locales/<namespace>` names, checked against it. */
+const plain = (namespace: string, words: string): string =>
+  [
+    'import type { TranslationOf } from "@typedintl/core";',
+    `import type ns from "#locales/${namespace}";`,
+    `export default ${words} satisfies TranslationOf<typeof ns>;`,
+    "",
+  ].join("\n");
+
+/** The package's `imports` entry for locale-first catalogs under `src/locales`. */
+const MANIFEST = JSON.stringify({
+  name: "app",
+  imports: { "#locales/*": "./src/locales/en/*.ts" },
+});
 
 const CHECKOUT_EN = `{
   title: "Checkout",
@@ -40,10 +52,11 @@ const CHECKOUT_TH = `{
 }`;
 
 const catalogs = (extra: Record<string, string> = {}): Record<string, string> => ({
+  "package.json": MANIFEST,
   "src/locales/en/checkout.ts": handle(CHECKOUT_EN),
-  "src/locales/th/checkout.ts": plain(CHECKOUT_TH),
+  "src/locales/th/checkout.ts": plain("checkout", CHECKOUT_TH),
   "src/locales/en/errors.ts": handle(`{ required: "Required", short: "At least {min}" }`),
-  "src/locales/th/errors.ts": plain(`{ required: "จำเป็น", short: "อย่างน้อย {min}" }`),
+  "src/locales/th/errors.ts": plain("errors", `{ required: "จำเป็น", short: "อย่างน้อย {min}" }`),
   ...extra,
 });
 
@@ -55,8 +68,8 @@ describe("namespaces passed by value", () => {
     const sources = createMemorySourceProvider(
       catalogs({
         "src/App.tsx": [
-          'import checkout from "./locales/en/checkout";',
-          'import errors from "./locales/en/errors";',
+          'import checkout from "#locales/checkout";',
+          'import errors from "#locales/errors";',
           "export function App({ id }: { id: string }) {",
           "  const t = useTranslations(checkout);",
           "  const e = formErrors(errors);",
@@ -82,7 +95,7 @@ describe("namespaces passed by value", () => {
     const sources = createMemorySourceProvider(
       catalogs({
         "src/server.ts": [
-          'import checkout from "./locales/en/checkout";',
+          'import checkout from "#locales/checkout";',
           "export async function load(intl: Intl) {",
           '  const cart = useTranslations(checkout, "steps.cart");',
           '  cart("title");',
@@ -118,8 +131,8 @@ describe("namespaces passed by value", () => {
         "src/locales/index.ts": 'export { default as checkout } from "./en/checkout";\n',
         "src/App.tsx": [
           'import { checkout as fromBarrel } from "./locales";',
-          'import checkout from "./locales/en/checkout";',
-          'import errors from "./locales/en/errors";',
+          'import checkout from "#locales/checkout";',
+          'import errors from "#locales/errors";',
           'import thai from "./locales/th/checkout";',
           'import api from "./api";',
           "export function App({ admin }: { admin: boolean }) {",
@@ -156,16 +169,21 @@ describe("namespaces passed by value", () => {
     expect(indirect[4]?.message).toContain('"./api") is not a catalog module');
     // Not reported twice as a namespace that is not static.
     expect(result.diagnostics.some((d) => d.rule === "dynamic-key")).toBe(false);
+    // The barrel and the th import name language files by their paths.
+    expect(summary(result.diagnostics.filter((d) => d.rule === "language-file-import"))).toEqual([
+      "language-file-import:src/App.tsx:4",
+      "language-file-import:src/locales/index.ts:1",
+    ]);
   });
 
   it("reports words read off a namespace import and modules nothing imports", async () => {
     const sources = createMemorySourceProvider(
       catalogs({
         "src/locales/en/legal.ts": handle(`{ terms: "Terms" }`),
-        "src/locales/th/legal.ts": plain(`{ terms: "ข้อกำหนด" }`),
+        "src/locales/th/legal.ts": plain("legal", `{ terms: "ข้อกำหนด" }`),
         "src/App.tsx": [
-          'import checkout from "./locales/en/checkout";',
-          'import errors from "./locales/en/errors";',
+          'import checkout from "#locales/checkout";',
+          'import errors from "#locales/errors";',
           'import i18n from "./i18n";',
           "export const title = checkout.title;",
           'export const other = errors["required"];',
@@ -202,7 +220,15 @@ describe("namespaces passed by value", () => {
       }),
     );
     const result = await checkProject(sources, { ...CONFIG, rules: { "unused-key": "off" } });
-    expect(summary(result.diagnostics)).toEqual(["undefined-key:checkout.nope"]);
+    // Resolved, and reported for naming the language files by their paths.
+    expect(summary(result.diagnostics)).toEqual([
+      "language-file-import:src/App.tsx:1",
+      "language-file-import:src/App.tsx:2",
+      "undefined-key:checkout.nope",
+    ]);
+    expect(result.diagnostics[0]?.message).toBe(
+      '"@/locales/en/checkout.js" imports the main language\'s file (en) of namespace "checkout" by its path: import "#locales/checkout" instead, a name that holds no language (the active language\'s words are loaded for it).',
+    );
   });
 
   it("leaves projects without namespace modules as they were", async () => {
@@ -239,7 +265,8 @@ function workspace(): Record<string, string> {
     "pnpm-workspace.yaml": 'packages:\n  - "apps/*"\n  - "packages/*"\n',
     "packages/ui/package.json": JSON.stringify({
       name: "@acme/ui",
-      exports: { "./locales/*": { types: "./types/*.d.ts", default: "./locales/*.ts" } },
+      imports: { "#locales/*": "./locales/*/en.ts" },
+      exports: { "./locales/*": { types: "./types/*.d.ts", default: "./locales/*/en.ts" } },
     }),
     "packages/ui/typedintl.config.json": JSON.stringify({
       defaultLocale: "en",
@@ -248,14 +275,17 @@ function workspace(): Record<string, string> {
       rules: { "no-files": "off" },
     }),
     "packages/ui/locales/button/en.ts": handle(`{ ok: "OK", cancel: "Cancel" }`),
-    "packages/ui/locales/button/th.ts": plain(`{ ok: "ตกลง", cancel: "ยกเลิก" }`),
-    "packages/ui/locales/button/de.ts": plain(`{ ok: "OK" }`),
-    "packages/ui/locales/button/ja.ts": plain(`{ ok: "OK" }`),
+    "packages/ui/locales/button/th.ts": plain("button", `{ ok: "ตกลง", cancel: "ยกเลิก" }`),
+    "packages/ui/locales/button/de.ts": plain("button", `{ ok: "OK" }`),
+    "packages/ui/locales/button/ja.ts": plain("button", `{ ok: "OK" }`),
     "packages/ui/locales/dialog/en.ts": handle(`{ close: "Close" }`),
-    "packages/ui/locales/dialog/th.ts": plain(`{ close: "ปิด" }`),
+    "packages/ui/locales/dialog/th.ts": plain("dialog", `{ close: "ปิด" }`),
     "packages/ui/locales/unused/en.ts": handle(`{ x: "X" }`),
-    "packages/ui/locales/unused/th.ts": plain(`{ x: "X" }`),
-    "apps/web/package.json": JSON.stringify({ name: "web" }),
+    "packages/ui/locales/unused/th.ts": plain("unused", `{ x: "X" }`),
+    "apps/web/package.json": JSON.stringify({
+      name: "web",
+      imports: { "#locales/*": "./locales/*/en.ts" },
+    }),
     "apps/web/typedintl.config.json": JSON.stringify({
       defaultLocale: "en",
       locales: ["en", "th"],
@@ -263,11 +293,11 @@ function workspace(): Record<string, string> {
       include: ["src/**/*.tsx"],
     }),
     "apps/web/locales/pages/index/en.ts": handle(`{ hero: "Welcome" }`),
-    "apps/web/locales/pages/index/th.ts": plain(`{ hero: "ยินดีต้อนรับ" }`),
+    "apps/web/locales/pages/index/th.ts": plain("pages/index", `{ hero: "ยินดีต้อนรับ" }`),
     "apps/web/src/App.tsx": [
-      'import home from "../locales/pages/index/en";',
-      'import button from "@acme/ui/locales/button/en";',
-      'import dialog from "../../../packages/ui/locales/dialog/en";',
+      'import home from "#locales/pages/index";',
+      'import button from "@acme/ui/locales/button";',
+      'import dialog from "@acme/ui/locales/dialog";',
       'export const a = useTranslations(home)("hero");',
       'export const b = useTranslations(button)("ok");',
       'export const c = useTranslations(button)("nope");',
@@ -306,7 +336,7 @@ describe("namespaces of another workspace package", () => {
   it("reports the keys a shared namespace has that no package uses", async () => {
     const files = workspace();
     files["apps/web/src/App.tsx"] = [
-      'import button from "@acme/ui/locales/button/en";',
+      'import button from "@acme/ui/locales/button";',
       'export const b = useTranslations(button)("ok");',
       "",
     ].join("\n");
@@ -392,7 +422,12 @@ describe("namespace-first catalogs with a shared package", () => {
     const rules = result.diagnostics.map(
       (diagnostic) => `${diagnostic.rule}:${diagnostic.key ?? ""}`,
     );
+    // The package's second, whole-locale pattern, its plain th file and the app's path import of
+    // a language file are not the namespace form.
     expect(rules.toSorted()).toEqual([
+      "language-file-form:",
+      "language-file-import:",
+      "locale-imports-entry:",
       "missing-key:pages.auth.extra",
       "undefined-key:packages/ui.nope",
       "undefined-key:pages.auth.nope",
@@ -429,6 +464,13 @@ describe("namespace-first catalogs with a shared package", () => {
     expect(web?.stats.locales).toEqual(["en", "th"]);
     expect(web?.stats.totalKeys).toBe(4);
     expect(ui?.stats.locales).toEqual(["de", "en", "ja", "th"]);
-    expect(result.diagnostics.map((diagnostic) => diagnostic.rule)).toEqual([]);
+    // Only the form rules (as above, with th, de and ja files): nothing about de and ja's words.
+    expect(result.diagnostics.map((diagnostic) => diagnostic.rule).toSorted()).toEqual([
+      "language-file-form",
+      "language-file-form",
+      "language-file-form",
+      "language-file-import",
+      "locale-imports-entry",
+    ]);
   });
 });

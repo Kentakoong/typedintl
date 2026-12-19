@@ -16,19 +16,32 @@ import { brotliCompressSync, constants, gzipSync } from "node:zlib";
 import { build } from "esbuild";
 import { ADAPTERS, type AdapterId } from "./adapters/index.ts";
 import { type Locale, scaleMessages } from "./messages.ts";
-import { type CatalogSet, catalogFile, GEN, paraglideDir, ROOT, writeFile } from "./paths.ts";
+import {
+  type CatalogSet,
+  catalogFile,
+  GEN,
+  namespaceFile,
+  paraglideDir,
+  ROOT,
+  SCENARIO_NAMESPACE,
+  scaleNamespaceOf,
+  writeFile,
+} from "./paths.ts";
 
 type Variant = "runtime" | "full";
 
 interface Spec {
   readonly imports: string;
   /** Instance setup; the catalogs are in scope as `en` (and `de`). */
-  readonly setup: (locales: readonly Locale[]) => string;
+  readonly setup: (locales: readonly Locale[], set: CatalogSet) => string;
   /** Expressions where `KEY` is the message key. */
   readonly text: string;
   readonly interp: string;
   readonly plural: string;
-  /** Generated catalogs to import (defaults to the adapter id); none for Paraglide. */
+  /**
+   * Generated catalogs to import (defaults to the adapter id); none for Paraglide and for
+   * namespace modules (their setup imports them).
+   */
   readonly catalogs?: string | false;
   readonly alias?: Record<string, string>;
 }
@@ -47,7 +60,43 @@ const i18nextSetup = (use: string) => (locales: readonly Locale[]) =>
 const formatjsSetup = (locales: readonly Locale[]): string =>
   `const cache = createIntlCache();\nconst intls = { ${both(locales, (l) => `${l}: createIntl({ locale: "${l}", messages: ${l} }, cache)`)} };\nconst intl = intls.en;`;
 
+/**
+ * What the `typedintl()` plugin makes of a namespace app: each import of a namespace is a handle,
+ * `defineNamespace(id, { locale: () => import(module) })`, and `t` comes from it
+ * (`await intl.loadNamespace(handle, locale)`). One bundle here (no code splitting), so every
+ * locale's words are in it, as the other entries import both catalogs. The 200 messages are 4
+ * namespaces (`s0_k7` is `k7` of `s0`).
+ */
+function namespaceSetup(locales: readonly Locale[], set: CatalogSet): string {
+  const names =
+    set === "min" || set === "scenario"
+      ? [SCENARIO_NAMESPACE]
+      : [...new Set(scaleMessages(200).map((m) => scaleNamespaceOf(m.key)[0]))];
+  const handles = names.map(
+    (name) =>
+      `${JSON.stringify(name)}: defineNamespace(${JSON.stringify(name)}, { ${both(locales, (l) => `${l}: () => import(${JSON.stringify(namespaceFile(set, name, l))})`)} })`,
+  );
+  return `const handles = { ${handles.join(", ")} };
+const i18n = defineI18n({ locales: ${JSON.stringify(locales)}, syntax: icuSyntax, load: namespaces() });
+const ts = {};
+for (const [name, ns] of Object.entries(handles)) {
+  ts[name] = await i18n.intl.loadNamespace(ns);
+${locales.includes("de") ? `  await i18n.intl.loadNamespace(ns, "de");\n` : ""}}
+const tr = (key, params) => {
+  const at = key.indexOf("_");
+  return at < 0 ? ts[${JSON.stringify(SCENARIO_NAMESPACE)}](key, params) : ts[key.slice(0, at)](key.slice(at + 1), params);
+};`;
+}
+
 const SPECS: Record<AdapterId, Spec> = {
+  "typedintl-namespaces": {
+    imports: `import { defineI18n } from "@typedintl/core";\nimport { defineNamespace, namespaces } from "@typedintl/core/namespace";\nimport { icuSyntax } from "@typedintl/core/syntax/icu";`,
+    setup: namespaceSetup,
+    text: `tr(KEY)`,
+    interp: `tr(KEY, P)`,
+    plural: `tr(KEY, { count: 3 })`,
+    catalogs: false,
+  },
   "typedintl-simple": {
     imports: `import { createIntl } from "@typedintl/core";\nimport { selectPlural } from "@typedintl/core/intl";`,
     setup: (locales) =>
@@ -160,7 +209,7 @@ function entrySource(id: AdapterId, variant: Variant): string {
       ? []
       : locales.map((l) => `import ${l} from ${JSON.stringify(catalogFile(catalogs, set, l))};`)),
   ];
-  const head = `${imports.join("\n")}\nconst P = { firstName: "Ada", lastName: "Lovelace" };\n${spec.setup(locales)}\n`;
+  const head = `${imports.join("\n")}\nconst P = { firstName: "Ada", lastName: "Lovelace" };\n${spec.setup(locales, set)}\n`;
   if (variant === "runtime") {
     return `${head}globalThis.__out = [${at(spec.text, `"simple"`)}, ${at(spec.plural, `"items"`)}, ${at(spec.interp, `"greeting"`)}];\n`;
   }

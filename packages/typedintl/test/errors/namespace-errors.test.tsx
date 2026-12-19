@@ -101,4 +101,17 @@ describe("formErrors(handle)", () => {
     const th = await i18n.intl.loadNamespace(signup, "th");
     expect(formatError(short, th)).toBe("อย่างน้อย 3 ตัว");
   });
+
+  it("formErrors(handle, subtree) encodes codes below it, for the translator of that subtree", async () => {
+    const modules = namespaceModules();
+    const payment = modules.namespace("payment", {
+      en: { billing: { required: "Enter {field}" }, title: "Payment" },
+      th: { billing: { required: "กรอก{field}" }, title: "ชำระเงิน" },
+    });
+    const i18n = defineI18n({ load: namespaces(), locales: ["en", "th"] });
+    const error = formErrors(payment, "billing");
+    const required = error("required", { field: "ZIP" });
+    await i18n.preload("th", { namespaces: [payment] });
+    expect(formatError(required, i18n.forLocale("th").t.scope(payment, "billing"))).toBe("กรอกZIP");
+  });
 });

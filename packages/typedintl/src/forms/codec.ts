@@ -7,6 +7,7 @@ import type {
   ParamsArgs,
   RegisteredCatalog,
   RegisteredSyntax,
+  ScopePaths,
 } from "../core/types.js";
 import type {
   CodeOf,
@@ -198,7 +199,34 @@ export function formErrors<
 export function formErrors<TWords, TSyntaxId extends string = RegisteredSyntax>(
   namespace: Namespace<TWords>,
 ): FormErrorEncoder<TWords, TSyntaxId>;
-export function formErrors(_namespace?: unknown): FormErrorEncoder<unknown, string> {
+/**
+ * An encoder of form errors typed by the part of a namespace below `subtree`: its codes are
+ * relative to it, as `useTranslations(namespace, subtree)` and `t.scope(namespace, subtree)` read
+ * them, so `formatError` with that translator renders what it encodes.
+ *
+ * @param namespace - The namespace.
+ * @param subtree - A dotted path of a group inside it, e.g. `"billing"`.
+ * @returns `(code, params?) => EncodedError`.
+ * @example
+ * ```ts
+ * import payment from "#locales/payment";
+ * const error = formErrors(payment, "billing");
+ * const schema = z.object({ zip: z.string().min(1, error("zip.required")) });
+ * formatError(issue, useTranslations(payment, "billing"));
+ * ```
+ */
+export function formErrors<
+  TWords,
+  const TSubtree extends ScopePaths<TWords>,
+  TSyntaxId extends string = RegisteredSyntax,
+>(
+  namespace: Namespace<TWords>,
+  subtree: TSubtree,
+): FormErrorEncoder<LookupPath<TWords, TSubtree>, TSyntaxId>;
+export function formErrors(
+  _namespace?: unknown,
+  _subtree?: string,
+): FormErrorEncoder<unknown, string> {
   return Object.assign(
     (code: string, ...params: readonly unknown[]) => encodeCode(code, params[0]),
     { raw: encodeCode, rendered: renderedError },

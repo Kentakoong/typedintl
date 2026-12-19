@@ -10,10 +10,10 @@ on:
         description: Runtime rounds (BENCH_ROUNDS)
         default: "5"
       only:
-        description: Comma-separated library ids (BENCH_ONLY, empty = all)
+        description: Comma-separated library ids and/or stages (BENCH_ONLY, empty = all)
         default: ""
       skip:
-        description: Any of runtime,size,memory,typecheck (BENCH_SKIP)
+        description: Any of runtime,size,memory,typecheck,typecost,firstload,hydration (BENCH_SKIP)
         default: ""
 
 permissions:
@@ -38,8 +38,9 @@ jobs:
           node-version-file: package.json
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      # `typedintl...` also builds its workspace dependency @typedintl/shared (a fresh checkout has no dist).
-      - run: pnpm --filter "@typedintl/core..." build
+      # `@typedintl/cli...` also builds its workspace dependencies @typedintl/core and @typedintl/shared
+      # (a fresh checkout has no dist); the firstload stage builds an app with the cli's Vite plugin.
+      - run: pnpm --filter "@typedintl/cli..." build
       - run: pnpm --filter @typedintl/benchmarks typecheck
       - run: pnpm bench:compare
         env:

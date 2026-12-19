@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="820" height="206" viewBox="0 0 820 206" role="img" aria-labelledby="t d" font-family='system-ui, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif'>
+<title id="t">Type cost of namespaced catalogs (lower is better)</title>
+<desc id="d">tsc on 564 namespaces × 140 keys × 12 locales, TypeScript 7 and 5.9. The tables in the README hold the same numbers.</desc>
+<text x="0" y="20" font-size="17" font-weight="600" fill="#0b0b0b">Type cost of namespaced catalogs (lower is better)</text>
+<text x="0" y="42" font-size="12.5" fill="#52514e">tsc on 564 namespaces × 140 keys × 12 locales, TypeScript 7 and 5.9.</text>
+<rect x="0" y="58" width="14" height="10" rx="2" fill="#52514e"/>
+<text x="20" y="67" font-size="12" fill="#52514e">check</text>
+<rect x="64" y="58" width="14" height="10" rx="2" fill="#d6d5ce"/>
+<text x="84" y="67" font-size="12" fill="#52514e">rest of the total</text>
+<line x1="322.75" y1="90" x2="322.75" y2="194" stroke="#e1e0d9" stroke-width="1"/>
+<line x1="449.5" y1="90" x2="449.5" y2="194" stroke="#e1e0d9" stroke-width="1"/>
+<line x1="576.25" y1="90" x2="576.25" y2="194" stroke="#e1e0d9" stroke-width="1"/>
+<line x1="703" y1="90" x2="703" y2="194" stroke="#e1e0d9" stroke-width="1"/>
+<line x1="196" y1="90" x2="196" y2="194" stroke="#c3c2b7" stroke-width="1"/>
+<rect x="0" y="95" width="3" height="16" rx="1.5" fill="#2a78d6"/>
+<text x="10" y="107" font-size="12.5" font-weight="600" fill="#0b0b0b">typedintl · one typed catalog · TS 7</text>
+<path d="M196,96h62.89809523809523v14h-62.89809523809523z" fill="#2a78d6"/>
+<path d="M260.8980952380952,96h16.084761904761905a4,4 0 0 1 4,4v6a4,4 0 0 1 -4,4h-16.084761904761905z" fill="#9ec5f4"/>
+<text x="286.98285714285714" y="107" font-size="12" font-weight="600" fill="#52514e">0.79 s + 0.26 s</text>
+<rect x="0" y="121" width="3" height="16" rx="1.5" fill="#2a78d6"/>
+<text x="10" y="133" font-size="12.5" font-weight="600" fill="#0b0b0b">typedintl · namespace modules · TS 7</text>
+<path d="M196,122h81.72952380952381v14h-81.72952380952381z" fill="#2a78d6"/>
+<path d="M279.7295238095238,122h20.59142857142857a4,4 0 0 1 4,4v6a4,4 0 0 1 -4,4h-20.59142857142857z" fill="#9ec5f4"/>
+<text x="310.3209523809524" y="133" font-size="12" font-weight="600" fill="#52514e">1.03 s + 0.32 s</text>
+<rect x="0" y="147" width="3" height="16" rx="1.5" fill="#2a78d6"/>
+<text x="10" y="159" font-size="12.5" font-weight="600" fill="#0b0b0b">typedintl · one typed catalog · TS 5.9</text>
+<path d="M196,148h337.8047619047619v14h-337.8047619047619z" fill="#2a78d6"/>
+<path d="M535.8047619047619,148h109.27619047619048a4,4 0 0 1 4,4v6a4,4 0 0 1 -4,4h-109.27619047619048z" fill="#9ec5f4"/>
+<text x="655.0809523809523" y="159" font-size="12" font-weight="600" fill="#52514e">4.21 s + 1.42 s</text>
+<rect x="0" y="173" width="3" height="16" rx="1.5" fill="#2a78d6"/>
+<text x="10" y="185" font-size="12.5" font-weight="600" fill="#0b0b0b">typedintl · namespace modules · TS 5.9</text>
+<path d="M196,174h391.72380952380956v14h-391.72380952380956z" fill="#2a78d6"/>
+<path d="M589.7238095238096,174h109.27619047619048a4,4 0 0 1 4,4v6a4,4 0 0 1 -4,4h-109.27619047619048z" fill="#9ec5f4"/>
+<text x="709" y="185" font-size="12" font-weight="600" fill="#52514e">4.88 s + 1.42 s</text>
+</svg>

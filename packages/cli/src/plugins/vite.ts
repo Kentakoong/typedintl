@@ -1,4 +1,4 @@
-import { realpathSync } from "node:fs";
+import { readFileSync, realpathSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import type { Environment, Plugin, ViteDevServer } from "vite";
@@ -9,6 +9,7 @@ import {
   typedintlPackageDir,
   type BuildSetup,
   type TypedintlBuildOptions,
+  projectOf,
 } from "../precompile/setup.js";
 import {
   CatalogTransformError,
@@ -30,6 +31,9 @@ import {
   hoistPlugin,
   NamespaceIndex,
   namespacesPlugin,
+  relatedPlugin,
+  WORDS_QUERY,
+  wordsPlugin,
 } from "./vite-namespaces.js";
 
 /** Options for {@link typedintl}. */
@@ -197,13 +201,32 @@ async function narrowFilters(state: PluginState): Promise<void> {
   state.filters.json.include = [json];
 }
 
-/** Restart when the config file changes, or a catalog the transforms cannot cover is added. */
+/** The text of a file, or `undefined` when it cannot be read (gone, or being replaced). */
+function textOf(file: string): string | undefined {
+  try {
+    return readFileSync(file, "utf8");
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Restart when the config file's content changes, or a catalog the transforms cannot cover is
+ * added. A change event alone is not enough: watchers report files written just before they
+ * started (macOS replays recent events) and saves without an edit, and a restart cuts off every
+ * request in flight.
+ */
 async function watchSetup(state: PluginState, server: ViteDevServer): Promise<void> {
   const loaded = await ready(state);
   const { configFile } = loaded;
+  let configText = configFile === undefined ? undefined : textOf(configFile);
   if (configFile !== undefined) server.watcher.add(configFile);
   server.watcher.on("change", (file) => {
-    if (configFile !== undefined && path.resolve(file) === configFile) void server.restart();
+    if (configFile === undefined || path.resolve(file) !== configFile) return;
+    const text = textOf(configFile);
+    if (text === configText) return;
+    configText = text;
+    void server.restart();
   });
   server.watcher.on("add", (file) => {
     if (!loaded.precompile || !isUncoveredCatalog(path.resolve(file), loaded)) return;
@@ -215,20 +238,6 @@ async function watchSetup(state: PluginState, server: ViteDevServer): Promise<vo
 }
 
 /** `error` with its message (which may hold file names and catalog text) terminal-safe. */
-/**
- * The project whose catalogs hold `id`, as the setup the transforms read: the app's, else another
- * project's config and root (with the app's compiler). The app's when none does.
- */
-function projectOf(setup: BuildSetup, id: string): BuildSetup {
-  if (isCatalogModule(id, setup.config, setup.root, setup.workspaceRoot)) return setup;
-  const project = setup.projects.find((candidate) =>
-    isCatalogModule(id, candidate.config, candidate.root, candidate.workspaceRoot),
-  );
-  return project === undefined
-    ? setup
-    : { ...setup, config: project.config, root: project.root, configFile: project.configFile };
-}
-
 function safeError(error: unknown): unknown {
   if (error instanceof Error) error.message = escapeControls(error.message);
   return error;
@@ -291,7 +300,9 @@ function mainPlugin(state: PluginState): Plugin {
 
     transform: {
       filter: { id: state.filters.modules },
-      async handler(code, id) {
+      async handler(code, rawId) {
+        // The default locale's words a namespace definition imports are the catalog module.
+        const id = withoutWordsQuery(rawId);
         const loaded = projectOf(await ready(state), id);
         try {
           return transformCatalogModule({
@@ -315,6 +326,10 @@ function mainPlugin(state: PluginState): Plugin {
     },
   };
 }
+
+/** A module id without {@link WORDS_QUERY} (`<file>?typedintl-words` names the file's words). */
+const withoutWordsQuery = (id: string): string =>
+  id.endsWith(WORDS_QUERY) ? id.slice(0, -WORDS_QUERY.length) : id;
 
 /** Appends the registration to JSON catalogs after Vite turned them into JavaScript. */
 function jsonPlugin(state: PluginState): Plugin {
@@ -407,11 +422,18 @@ export function typedintl(options: TypedintlPluginOptions = {}): Plugin[] {
     },
   };
   const namespaceHost = { ready: () => ready(state) };
+  /** Whether an environment's catalogs register compiled messages (see vite-words.ts). */
+  const registers = async (
+    environment: Pick<Environment, "config">,
+    file: string,
+  ): Promise<boolean> => precompilesIn(state, projectOf(await ready(state), file), environment);
   const index = new NamespaceIndex(namespaceHost);
   return [
     mainPlugin(state),
     jsonPlugin(state),
-    namespacesPlugin(index),
+    namespacesPlugin(index, registers),
+    wordsPlugin(registers),
+    relatedPlugin(index),
     hoistPlugin(namespaceHost),
     groupingPlugin(index),
     chunksPlugin({ options, namespaces: () => index.load().then(() => index) }),

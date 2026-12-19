@@ -2,16 +2,21 @@
   "name": "@typedintl-examples/react-vite",
   "private": true,
   "type": "module",
+  "imports": {
+    "#locales/*": "./src/i18n/locales/en/*.ts"
+  },
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build && node scripts/assert-no-icu-parser.mjs",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
     "i18n:check": "typedintl check --render-errors",
-    "check": "pnpm typecheck && pnpm i18n:check"
+    "check": "pnpm typecheck && pnpm i18n:check",
+    "test": "playwright test"
   },
   "dependencies": {
     "@typedintl-examples/api-contract": "workspace:*",
+    "@typedintl-examples/shared-ui": "workspace:*",
     "@typedintl/core": "workspace:*",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
@@ -19,6 +24,7 @@
     "zod": "^4.6.7"
   },
   "devDependencies": {
+    "@playwright/test": "^1.66.0",
     "@typedintl/cli": "workspace:*",
     "@types/node": "^26.6.11",
     "@types/react": "^19.3.3",

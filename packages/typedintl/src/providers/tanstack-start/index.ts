@@ -222,6 +222,12 @@ export function localeFunctionMiddleware(
   };
 }
 
+/**
+ * Same well-known symbol as `namespace/preload.ts`: `set[ROUTE_CHUNKS](routeIds)` gives the code
+ * chunks of the routes, read from the router the set was set up with.
+ */
+const ROUTE_CHUNKS = Symbol.for("typedintl.routeChunks");
+
 /** The key of the router's dehydrated state that carries the namespaces. */
 const STATE_KEY = "typedintlNamespaces";
 
@@ -235,6 +241,8 @@ export interface NamespaceHydrationRouter {
     dehydrate?(this: void): unknown;
     hydrate?(this: void, dehydrated: unknown): unknown;
   };
+  /** Start's manifest of each route's chunks (server only), for `namespacePreloadLinks`' `routes`. */
+  readonly ssr?: RouteChunksRouter["ssr"];
   /** Attached by Start for the request being rendered (server only). */
   readonly serverSsr?:
     | {
@@ -332,6 +340,11 @@ export function setupNamespaceHydration(
   } = options;
   const routerOptions = router.options;
   if (router.isServer) {
+    // `namespacePreloadLinks(set, { routes })` in a route's `head()`, which has no router: the set
+    // reads the routes' chunks from this router's manifest (Start attaches it later: read then).
+    Reflect.set(namespaces, ROUTE_CHUNKS, (routeIds: readonly string[]): string[] =>
+      chunksOfRoutes(router.ssr, routeIds),
+    );
     const own = routerOptions.dehydrate;
     routerOptions.dehydrate = async () => {
       const base: unknown = await own?.();
@@ -423,11 +436,19 @@ function hrefOf(preload: unknown): unknown {
  * ```
  */
 export function routeChunks(router: RouteChunksRouter): string[] {
-  const routes = router.ssr?.manifest?.routes;
+  return chunksOfRoutes(
+    router.ssr,
+    router.state.matches.map((match) => match.routeId),
+  );
+}
+
+/** The chunks a Start manifest preloads for `routeIds`; `[]` without a manifest. */
+function chunksOfRoutes(ssr: RouteChunksRouter["ssr"], routeIds: readonly string[]): string[] {
+  const routes = ssr?.manifest?.routes;
   if (routes === undefined) return [];
   const out: string[] = [];
-  for (const match of router.state.matches) {
-    for (const preload of routes[match.routeId]?.preloads ?? []) {
+  for (const routeId of routeIds) {
+    for (const preload of routes[routeId]?.preloads ?? []) {
       const href = hrefOf(preload);
       if (typeof href === "string") out.push(href);
     }

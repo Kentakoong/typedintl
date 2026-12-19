@@ -1,0 +1,5 @@
+{
+  // The workspace's own: Turbopack resolves with the nearest tsconfig.json, and the repository's
+  // maps @typedintl/core to its sources (an app resolves the package's build).
+  "compilerOptions": {}
+}

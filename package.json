@@ -14,7 +14,7 @@
     "test:scale": "vitest run --config vitest.scale.config.ts",
     "test:types": "vitest run --typecheck.only",
     "bench": "vitest bench --run --dir packages",
-    "bench:compare": "pnpm --filter \"@typedintl/core...\" build && pnpm --filter @typedintl/benchmarks compare",
+    "bench:compare": "pnpm --filter \"@typedintl/cli...\" build && pnpm --filter @typedintl/benchmarks compare",
     "check:benchmarks": "pnpm --filter @typedintl/benchmarks report --check",
     "check:docs": "tsx scripts/check-docs.ts",
     "check:sizes": "tsx scripts/check-sizes.ts",
@@ -26,10 +26,11 @@
     "version-packages": "changeset version",
     "examples:check": "pnpm -r --filter \"./examples/**\" check",
     "examples:build": "pnpm -r --filter \"./examples/**\" build",
-    "examples:test": "pnpm -r --filter \"./examples/**\" --if-present test"
+    "examples:test": "pnpm -r --workspace-concurrency=1 --filter \"./examples/**\" --if-present test"
   },
   "devDependencies": {
     "@changesets/cli": "^3.1.0",
+    "@playwright/test": "^1.66.0",
     "@tsconfig/node24": "^24.0.6",
     "@tsconfig/strictest": "^2.0.9",
     "@typedintl/shared": "workspace:*",

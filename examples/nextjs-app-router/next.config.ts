@@ -2,8 +2,8 @@ import { withTypedintl } from "@typedintl/cli/next";
 import type { NextConfig } from "next";
 
 const config: NextConfig = {
-  // typedintl is a workspace package here; consumers installing from npm do not need this.
-  transpilePackages: [],
+  // The shared workspace package ships TypeScript sources: Next compiles them like the app's.
+  transpilePackages: ["@typedintl-examples/shared-ui"],
 };
 
 // Precompiles each catalog's ICU messages at build time (webpack and Turbopack) and swaps

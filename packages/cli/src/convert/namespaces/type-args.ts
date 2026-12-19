@@ -1,15 +1,11 @@
 import type { CallExpression, Node } from "oxc-parser";
-import { importsOf, resolveRelative } from "./imports.js";
+import { importsOf } from "./imports.js";
 import type { NamespaceModule } from "./project.js";
 import type { SourceFile } from "./source-file.js";
-
-const CORE = "@typedintl/core";
 
 /** A dotted path into the catalog a type names, and the module it starts in when it is one. */
 interface TypePath {
   readonly path: string;
-  /** Already a namespace's words: nothing to do. */
-  readonly done?: boolean | undefined;
   readonly module?: NamespaceModule | undefined;
 }
 
@@ -26,11 +22,7 @@ function importedModule(source: SourceFile, root: string): NamespaceModule | und
   for (const declaration of importsOf(source.program)) {
     const local = declaration.specifiers.find((specifier) => specifier.local.name === root);
     if (local === undefined || local.type === "ImportNamespaceSpecifier") continue;
-    const file = resolveRelative(source.file, declaration.source.value);
-    if (file === undefined) return undefined;
-    return [...source.context.names.values()].find(
-      (module) => module.target === file || module.files.get(module.owner.defaultLocale) === file,
-    );
+    return source.moduleOf(declaration);
   }
   return undefined;
 }
@@ -44,21 +36,24 @@ function literalType(node: Node | undefined): string | undefined {
     : undefined;
 }
 
-/** `LookupPath<Catalog, "a.b">`, or `LookupPath<WordsOf<typeof checkout>, "payment">` (done). */
-function lookupPath(node: Node): TypePath | undefined {
+/** `x` of `WordsOf<x>`: the form the codemod wrote before `formErrors(namespace, subtree)`. */
+function wordsOfArgument(node: Node | undefined): Node | undefined {
+  if (node?.type !== "TSTypeReference" || node.typeName.type !== "Identifier") return undefined;
+  return node.typeName.name === "WordsOf" ? node.typeArguments?.params[0] : undefined;
+}
+
+/** `LookupPath<Catalog, "a.b">`, or `LookupPath<WordsOf<typeof checkout>, "payment">`. */
+function lookupPath(source: SourceFile, node: Node): TypePath | undefined {
   if (node.type !== "TSTypeReference" || node.typeName.type !== "Identifier") return undefined;
   if (node.typeName.name !== "LookupPath") return undefined;
   const [root, key] = node.typeArguments?.params ?? [];
-  // Written by the codemod already.
-  if (
-    root?.type === "TSTypeReference" &&
-    root.typeName.type === "Identifier" &&
-    root.typeName.name === "WordsOf"
-  ) {
-    return { path: "", done: true };
-  }
   const path = literalType(key);
-  return path === undefined ? undefined : { path };
+  if (path === undefined) return undefined;
+  const words = wordsOfArgument(root);
+  if (words === undefined) return { path };
+  const segments = words.type === "TSTypeQuery" ? querySegments(words.exprName) : undefined;
+  const module = segments?.length === 1 ? importedModule(source, segments[0] ?? "") : undefined;
+  return module === undefined ? undefined : { path, module };
 }
 
 /**
@@ -72,7 +67,7 @@ function typePath(source: SourceFile, node: Node): TypePath | undefined {
     const [root = "", ...rest] = segments;
     return { path: rest.join("."), module: importedModule(source, root) };
   }
-  if (node.type !== "TSIndexedAccessType") return lookupPath(node);
+  if (node.type !== "TSIndexedAccessType") return lookupPath(source, node);
   const key = literalType(node.indexType);
   if (key === undefined) return undefined;
   if (node.objectType.type !== "TSIndexedAccessType") return { path: key };
@@ -81,8 +76,8 @@ function typePath(source: SourceFile, node: Node): TypePath | undefined {
 }
 
 /**
- * `formErrors<typeof en.signup>()` → `formErrors(signup)`; a subtree keeps a type argument:
- * `formErrors<LookupPath<WordsOf<typeof checkout>, "payment">>()`.
+ * `formErrors<typeof en.signup>()` → `formErrors(signup)`, and a subtree as the second argument:
+ * `formErrors<LookupPath<Catalog, "checkout.payment">>()` → `formErrors(checkout, "payment")`.
  *
  * @param source - The file.
  * @param call - The `formErrors` call.
@@ -99,7 +94,6 @@ export function formErrorsCall(source: SourceFile, call: CallExpression): void {
     );
     return;
   }
-  if (named.done === true) return;
   let module = named.module;
   let remainder = named.path;
   if (module === undefined) {
@@ -110,16 +104,8 @@ export function formErrorsCall(source: SourceFile, call: CallExpression): void {
     }
     ({ module, remainder } = found);
   }
-  if (remainder === "") {
-    source.edit.overwrite(typeArguments.start, call.end, `(${source.bind(module, "value")})`);
-    return;
-  }
-  const binding = source.bind(module, "type");
-  source.need(CORE, "LookupPath", true);
-  source.need(CORE, "WordsOf", true);
-  source.edit.overwrite(
-    argument.start,
-    argument.end,
-    `LookupPath<WordsOf<typeof ${binding}>, ${JSON.stringify(remainder)}>`,
-  );
+  const binding = source.bind(module, "value");
+  // `formErrors(checkout, "payment")`: codes relative to the subtree.
+  const subtree = remainder === "" ? "" : `, ${JSON.stringify(remainder)}`;
+  source.edit.overwrite(typeArguments.start, call.end, `(${binding}${subtree})`);
 }
