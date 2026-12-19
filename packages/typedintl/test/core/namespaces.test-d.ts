@@ -125,6 +125,66 @@ describe("TranslationOf: another language's plain words", () => {
     } satisfies TranslationOf<typeof shop>);
   });
 
+  it("matches a placeholder or tag by its whole name, and a tag with its end", () => {
+    const page = defineMessages({
+      greet: "Hello {name}",
+      terms: "Read <link>the terms</link>",
+      line: "One<br/>two",
+      items: "{count, plural, one {# item} other {# items}}",
+    });
+    const fine = {
+      greet: "Hallo {{name}}",
+      terms: "Lies <link>die Bedingungen</link>",
+      line: "Eins<br />zwei",
+      // A plural in the main language may be a plain argument in another.
+      items: "{count} Artikel",
+    } satisfies TranslationOf<typeof page>;
+    void fine;
+    void ({
+      // @ts-expect-error -- `{name}` renamed to `{nameX}`
+      greet: "Hallo {nameX}",
+      terms: "Lies <link>die Bedingungen</link>",
+      line: "Eins<br/>zwei",
+      items: "{count, plural, other {# Artikel}}",
+    } satisfies TranslationOf<typeof page>);
+    void ({
+      greet: "Hallo {name}",
+      // @ts-expect-error -- `<link>` renamed to `<linkx>`
+      terms: "Lies <linkx>die Bedingungen</linkx>",
+      line: "Eins<br/>zwei",
+      items: "{count, plural, other {# Artikel}}",
+    } satisfies TranslationOf<typeof page>);
+    void ({
+      greet: "Hallo {name}",
+      // @ts-expect-error -- the closing `</link>` is dropped
+      terms: "Lies <link>die Bedingungen",
+      line: "Eins<br/>zwei",
+      items: "{count, plural, other {# Artikel}}",
+    } satisfies TranslationOf<typeof page>);
+    void ({
+      greet: "Hallo {name}",
+      terms: "Lies <link>die Bedingungen</link>",
+      // @ts-expect-error -- `<br/>` written as a tag that opens
+      line: "Eins<br>zwei",
+      items: "{count, plural, other {# Artikel}}",
+    } satisfies TranslationOf<typeof page>);
+    void ({
+      greet: "Hallo {name}",
+      terms: "Lies <link>die Bedingungen</link>",
+      line: "Eins<br/>zwei",
+      // @ts-expect-error -- `{count}` renamed to `{counter}`
+      items: "{counter, plural, other {# Artikel}}",
+    } satisfies TranslationOf<typeof page>);
+  });
+
+  it("leaves to `typedintl check` what only parsing the translation finds", () => {
+    const page = defineMessages({ greet: "Hello {name}" });
+    // An extra placeholder, an escaped one and one only inside a branch: `icu-parity` reports them.
+    void ({ greet: "Hallo {name} {surprise}" } satisfies TranslationOf<typeof page>);
+    void ({ greet: "Hallo '{name}'" } satisfies TranslationOf<typeof page>);
+    void ({ greet: "{x, select, other {{name}}}" } satisfies TranslationOf<typeof page>);
+  });
+
   it("is plain words, not a namespace", () => {
     // @ts-expect-error -- a handle made by defineMessages is not another language's words
     void (defineMessages({ title: "Laden" }) satisfies TranslationOf<typeof shop>);

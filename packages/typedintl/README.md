@@ -79,7 +79,7 @@ export const i18n = createReactI18n(
 export const { IntlProvider, useTranslations } = i18n;
 ```
 
-For large apps, a namespace can be its catalog module, so a page loads only the words it renders. The default locale's module wraps its words in `defineMessages` (no `as const`), every other locale's module default-exports its words as a plain object checked with `satisfies TranslationOf<typeof checkout>` (same keys, same placeholders and tags), code imports the namespace by a name with no language (`#locales/checkout`, one `imports` entry in `package.json`), and `load: namespaces()` from `@typedintl/core/namespace` turns the namespace runtime on (an app with a whole catalog does not bundle it):
+For large apps, a namespace can be its catalog module, so a page loads only the words it renders. The default locale's module wraps its words in `defineMessages` (no `as const`), every other locale's module default-exports its words as a plain object checked with `satisfies TranslationOf<typeof checkout>` (same keys; each placeholder and tag of the main language's message, by its whole name, a tag with its end; `typedintl check` also finds extra or escaped placeholders), code imports the namespace by a name with no language (`#locales/checkout`, one `imports` entry in `package.json`), and `load: namespaces()` from `@typedintl/core/namespace` turns the namespace runtime on (an app with a whole catalog does not bundle it):
 
 ```json
 { "imports": { "#locales/*": "./src/locales/en/*.ts" } }

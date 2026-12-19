@@ -338,21 +338,44 @@ type MessagePlaceholders<
       : MessagePlaceholders<TAfter, [...TDepth, 1], TFound>
   : TFound;
 
-/** The tags a message opens (`link` of `<link>...</link>`, `br` of `<br/>`). */
+/**
+ * The tags of a message: `link` for `<link>...</link>`, `br/` for a self-closing `<br/>` or
+ * `<br />`. A closing tag is not one.
+ */
 type MessageTags<
   S extends string,
   TFound extends string = never,
 > = S extends `${string}<${infer TAfter}`
-  ? TAfter extends `${infer TName}${">" | "/>"}${string}`
-    ? TName extends "" | `${string}${" " | "/" | "<" | "{"}${string}`
-      ? MessageTags<TAfter, TFound>
-      : MessageTags<TAfter, TFound | TName>
+  ? TAfter extends `${infer TInside}>${string}`
+    ? MessageTags<
+        TAfter,
+        | TFound
+        | (TInside extends `${infer TName}/`
+            ? TrimSpaces<TName> extends infer TSelf extends string
+              ? TSelf extends "" | `${string}${" " | "/" | "<" | "{"}${string}`
+                ? never
+                : `${TSelf}/`
+              : never
+            : TInside extends "" | `${string}${" " | "/" | "<" | "{"}${string}`
+              ? never
+              : TInside)
+      >
     : MessageTags<TAfter, TFound>
   : TFound;
 
+/** What a translation must contain for one placeholder or tag of the main language's message. */
+type TranslatedPart<TPart extends string> = TPart extends `<${infer TTag}/`
+  ? `${string}<${TTag}${"/>" | " />"}${string}`
+  : TPart extends `<${infer TTag}`
+    ? `${string}<${TTag}>${string}</${TTag}>${string}`
+    : `${string}{${TPart}${"}" | ","}${string}`;
+
 /**
- * What a translation of message `S` must contain: each of its placeholders (`{name`) and tags
- * (`<name`). Only the main language's message is parsed; a translation is matched against it.
+ * What a translation of message `S` must contain: each of its placeholders, whole (`{name}` or
+ * `{name, ...`), and each of its tags with its end (`<link>...</link>`, `<br/>`). Only the main
+ * language's message is parsed; a translation is matched against it, so what only parsing the
+ * translation finds (an extra placeholder, an escaped `'{name}'`, one only inside a branch) is left
+ * to `typedintl check` (`icu-parity`).
  */
 type TranslatedMessage<S extends string> = string extends S
   ? string
@@ -360,11 +383,12 @@ type TranslatedMessage<S extends string> = string extends S
     ? [MessagePlaceholders<S> | `<${MessageTags<S>}`] extends [infer TParts extends string]
       ? [TParts] extends [never]
         ? string
-        : UnionToIntersection<
-            TParts extends `<${infer TTag}`
-              ? `${string}<${TTag}${string}`
-              : `${string}{${TParts}${string}`
-          >
+        : // Each part's forms stay one union: the parts are intersected, not their forms.
+          UnionToIntersection<
+              TParts extends string ? { readonly part: TranslatedPart<TParts> } : never
+            > extends { readonly part: infer TMessage }
+          ? TMessage
+          : string
       : string
     : string;
 
@@ -386,7 +410,9 @@ type TranslationShape<T> = T extends VariableList
 
 /**
  * What every language file of a namespace other than the main language's satisfies: plain words
- * with the main language's keys, each message with the same placeholders and tags.
+ * with the main language's keys, each message with each placeholder of the main language's by its
+ * whole name and each tag with its end. The first gate, as you type: `typedintl check`
+ * (`icu-parity`) also finds what only parsing the translation shows, such as an extra placeholder.
  *
  * @example
  * ```ts
