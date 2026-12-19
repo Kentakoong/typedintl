@@ -1,7 +1,7 @@
-import { type TranslationOf, defineMessages } from "@typedintl/core";
+import type { TranslationOf } from "@typedintl/core";
 import type address from "#locales/forms/address";
 
-export default defineMessages({
+export default {
   legend: "Lieferadresse",
   street: "Straße",
   city: "Ort",
@@ -9,4 +9,4 @@ export default defineMessages({
     required: "{field} fehlt noch.",
     tooLong: "Höchstens {max, number} Zeichen.",
   },
-}) satisfies TranslationOf<typeof address>;
+} satisfies TranslationOf<typeof address>;

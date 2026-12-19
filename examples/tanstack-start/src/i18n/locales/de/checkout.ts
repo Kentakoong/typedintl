@@ -1,7 +1,7 @@
-import { defineMessages, type TranslationOf } from "@typedintl/core";
+import type { TranslationOf } from "@typedintl/core";
 import type checkout from "#locales/checkout";
 
-export default defineMessages({
+export default {
   stock: {
     check: "Lagerbestand prüfen",
     left: "Nur noch {count, plural, one {# Kartenleser} other {# Kartenleser}} übrig.",
@@ -22,4 +22,4 @@ export default defineMessages({
       },
     },
   },
-}) satisfies TranslationOf<typeof checkout>;
+} satisfies TranslationOf<typeof checkout>;

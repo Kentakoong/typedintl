@@ -1,7 +1,7 @@
-import { defineMessages, type TranslationOf } from "@typedintl/core";
+import type { TranslationOf } from "@typedintl/core";
 import type checkout from "#locales/checkout";
 
-export default defineMessages({
+export default {
   title: "Kasse",
   summary: {
     items: "{count, plural, one {# Artikel} other {# Artikel}} im Warenkorb",
@@ -18,4 +18,4 @@ export default defineMessages({
       },
     },
   },
-}) satisfies TranslationOf<typeof checkout>;
+} satisfies TranslationOf<typeof checkout>;
