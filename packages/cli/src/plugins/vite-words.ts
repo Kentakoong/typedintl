@@ -95,23 +95,25 @@ function roleOf(source: string, imported: string | undefined, compiled: boolean)
 type Program = ReturnType<typeof parseSync>["program"];
 
 /**
- * Removes the module's imports: each binding's role, or `null` when one is not a words module's.
+ * Removes the module's imports: each binding's role (`undefined` for one that is not a words
+ * module's, which the words must then not read, as TypeScript elides an import only types read),
+ * or `null` for a side-effect import.
  */
 function removeImports(
   program: Program,
   output: MagicString,
   compiled: boolean,
-): Map<string, Role> | null {
-  const locals = new Map<string, Role>();
+): Map<string, Role | undefined> | null {
+  const locals = new Map<string, Role | undefined>();
   for (const statement of program.body) {
     if (statement.type !== "ImportDeclaration") continue;
+    if (statement.specifiers.length === 0) return null;
     for (const specifier of statement.specifiers) {
-      if (specifier.type !== "ImportSpecifier") return null;
       const imported =
-        specifier.imported.type === "Identifier" ? specifier.imported.name : undefined;
-      const role = roleOf(statement.source.value, imported, compiled);
-      if (role === undefined) return null;
-      locals.set(specifier.local.name, role);
+        specifier.type === "ImportSpecifier" && specifier.imported.type === "Identifier"
+          ? specifier.imported.name
+          : undefined;
+      locals.set(specifier.local.name, roleOf(statement.source.value, imported, compiled));
     }
     output.remove(statement.start, statement.end);
   }
