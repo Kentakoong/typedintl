@@ -54,6 +54,15 @@ export const RULE_INPUTS: Readonly<Record<CheckRuleId, "source" | "catalog">> = 
   "error-title-has-params": "catalog",
   "error-action-parity": "catalog",
   "error-render-failed": "catalog",
+  untranslated: "catalog",
+  "hand-formatted-value": "catalog",
+  "cjk-latin-spacing": "catalog",
+  "key-case": "catalog",
+  "namespace-size": "catalog",
+  "space-joined-translations": "source",
+  "suppression-without-reason": "source",
+  "stale-suppression": "source",
+  "stale-config-entry": "source",
 };
 
 /** The rules that read the source files: a catalogs-only run has no sources for them. */

@@ -331,11 +331,11 @@ export function customRuleIdProblems(
         : `not in ${module}; declared: ${[...known].join(", ")}`;
   }
   const problems: string[] = [];
-  const unknownIn = (rules: Record<string, unknown> | undefined, path: string): void => {
+  const unknownIn = (rules: Record<string, unknown> | undefined, at: string): void => {
     for (const key of Object.keys(rules ?? {})) {
       if (isCustomRuleId(key) && !known.has(key)) {
         problems.push(
-          `${path}: unknown custom rule "${key}"${suggestion(key, [...known])}: ${where}`,
+          `${at}: unknown custom rule "${key}"${suggestion(key, [...known])}: ${where}`,
         );
       }
     }
@@ -672,7 +672,8 @@ async function readRawConfig(
   file: string,
   isBase = false,
 ): Promise<unknown> {
-  if (MODULE_CONFIG_RE.test(file)) return rulesFromRoot(await readConfigModule(sources, file), file);
+  if (MODULE_CONFIG_RE.test(file))
+    return rulesFromRoot(await readConfigModule(sources, file), file);
   // A base may sit above the project (a workspace root's), or be a symlink: the root check decides.
   const text =
     isBase && sources.root !== undefined
