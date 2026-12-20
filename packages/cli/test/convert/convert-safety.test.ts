@@ -1,4 +1,4 @@
-import { chmod, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -82,21 +82,6 @@ function makeIo(sources: SourceProvider) {
   return { run: (args: string[]) => runCli(args, io), stdout, stderr };
 }
 
-/** `sources` with every `writeFile` call recorded before it runs. */
-function recording(sources: SourceProvider): { sources: SourceProvider; writes: string[] } {
-  const writes: string[] = [];
-  return {
-    writes,
-    sources: {
-      ...sources,
-      writeFile: (file, content) => {
-        writes.push(file);
-        return sources.writeFile(file, content);
-      },
-    },
-  };
-}
-
 const dirs: string[] = [];
 afterEach(async () => {
   for (const dir of dirs.splice(0)) {
@@ -171,11 +156,12 @@ describe("every write is checked before the first one (C2)", () => {
       path.join(dir, "elsewhere/de.ts"),
       path.join(dir, "locales/checkout/payment/de.ts"),
     );
-    const { sources, writes } = recording(createDiskSourceProvider(dir, { onWarning: () => {} }));
+    const before = await filesBelow(dir);
+    const sources = createDiskSourceProvider(dir, { onWarning: () => {} });
     const { run, stderr } = makeIo(sources);
     expect(await run(["import", "-f", "json", "--in", "de.json", "-l", "de"])).toBe(2);
     expect(stderr.join("\n")).toContain("symlink");
-    expect(writes).toEqual([]);
+    expect(await filesBelow(dir)).toEqual(before);
     expect(await readFile(path.join(dir, "locales/checkout/de.ts"), "utf8")).toBe(
       files["locales/checkout/de.ts"],
     );
@@ -188,11 +174,107 @@ describe("every write is checked before the first one (C2)", () => {
       "elsewhere.ts": "// not a language file\n",
     });
     await symlink(path.join(dir, "elsewhere.ts"), path.join(dir, "locales/de/common.ts"));
-    const { sources, writes } = recording(createDiskSourceProvider(dir));
+    const before = await filesBelow(dir);
+    const sources = createDiskSourceProvider(dir);
     await expect(
       migrateCatalogs({ from: "json", inputPatterns: ["locales/**/*.json"], force: true }, sources),
     ).rejects.toThrow(/symlink/u);
-    expect(writes).toEqual([]);
+    expect(await filesBelow(dir)).toEqual(before);
+  });
+});
+
+/** Every file below `dir`, relative to it. */
+async function filesBelow(dir: string): Promise<string[]> {
+  const entries = await readdir(dir, { recursive: true, withFileTypes: true });
+  return entries
+    .filter((entry) => entry.isFile())
+    .map((entry) => path.relative(dir, path.join(entry.parentPath, entry.name)))
+    .toSorted();
+}
+
+describe("a write that fails changes nothing (N1)", () => {
+  it.skipIf(!unix)("import writes no new file when a directory is read-only", async () => {
+    const files = project({
+      "fr.json": JSON.stringify({
+        checkout: { title: "Caisse", payment: { card: "Carte {last4}" } },
+      }),
+    });
+    const dir = await onDisk(files);
+    const before = await filesBelow(dir);
+    const locked = path.join(dir, "locales/checkout");
+    await chmod(locked, 0o555);
+    try {
+      const { run } = makeIo(createDiskSourceProvider(dir));
+      expect(await run(["import", "-f", "json", "--in", "fr.json", "-l", "fr"])).toBe(2);
+    } finally {
+      await chmod(locked, 0o755);
+    }
+    expect(await filesBelow(dir)).toEqual(before);
+  });
+
+  it.skipIf(!unix)(
+    "import leaves every language file as it was when one directory is read-only",
+    async () => {
+      const files = project({
+        "de.json": JSON.stringify({
+          checkout: { title: "Kasse neu", payment: { card: "Karte neu {last4}" } },
+        }),
+      });
+      const dir = await onDisk(files);
+      const before = await filesBelow(dir);
+      const locked = path.join(dir, "locales/checkout/payment");
+      await chmod(locked, 0o555);
+      try {
+        const { run } = makeIo(createDiskSourceProvider(dir));
+        expect(await run(["import", "-f", "json", "--in", "de.json", "-l", "de"])).toBe(2);
+      } finally {
+        await chmod(locked, 0o755);
+      }
+      expect(await filesBelow(dir)).toEqual(before);
+      expect(await readFile(path.join(dir, "locales/checkout/de.ts"), "utf8")).toBe(
+        files["locales/checkout/de.ts"],
+      );
+    },
+  );
+
+  it.skipIf(!unix)("migrate writes no output when an output directory is read-only", async () => {
+    const dir = await onDisk({
+      "locales/en/common.json": JSON.stringify({ hi: "Hi" }),
+      "locales/de/common.json": JSON.stringify({ hi: "Hallo" }),
+    });
+    await mkdir(path.join(dir, "out/de"), { recursive: true });
+    const locked = path.join(dir, "out/de");
+    await chmod(locked, 0o555);
+    try {
+      await expect(
+        migrateCatalogs(
+          { from: "json", inputPatterns: ["locales/**/*.json"], outDir: "out" },
+          createDiskSourceProvider(dir),
+        ),
+      ).rejects.toThrow(/EACCES|permission/iu);
+    } finally {
+      await chmod(locked, 0o755);
+    }
+    expect(await filesBelow(path.join(dir, "out"))).toEqual([]);
+  });
+});
+
+describe("a JSON key both nested and dotted (N2)", () => {
+  it("is refused, naming the key", () => {
+    expect(() =>
+      importCatalog(JSON.stringify({ checkout: { title: "A" }, "checkout.title": "B" }), "json"),
+    ).toThrow(/"checkout\.title"/u);
+  });
+
+  it("import writes nothing", async () => {
+    const files = project({
+      "de.json": JSON.stringify({ checkout: { title: "Kasse A" }, "checkout.title": "Kasse B" }),
+    });
+    const memory = createMemorySourceProvider(files);
+    const { run, stderr } = makeIo(memory);
+    expect(await run(["import", "-f", "json", "--in", "de.json", "-l", "de"])).toBe(2);
+    expect(stderr.join("\n")).toContain("checkout.title");
+    expect(await memory.readFile("locales/checkout/de.ts")).toBe(files["locales/checkout/de.ts"]);
   });
 });
 

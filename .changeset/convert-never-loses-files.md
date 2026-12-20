@@ -5,8 +5,8 @@
 `import`, `export` and `migrate` never lose or corrupt a translation file.
 
 - A language file that cannot be read (no permission) is no longer taken for a missing one and replaced: `import` stops, and `migrate` leaves it as it is, with a warning.
-- `import` and `migrate` check every file they write (no symlink, inside the root) before they write the first one, so a refused file writes nothing.
-- An imported JSON number or boolean is refused, naming its key, and `null` counts as untranslated. `migrate` writes a number or a boolean as its text and leaves out `null`, with a note. Before, both wrote values that fail the type check.
+- `import` and `migrate` write their files as one change: each goes to a temporary file next to it, and they are renamed over their targets only once all are written. A file that is refused (a symlink, outside the root) or cannot be written (a read-only directory) writes nothing.
+- An imported JSON number or boolean is refused, naming its key, and so is a key written both dotted and nested (`"checkout.title"` beside `checkout: { title }`). `null` counts as untranslated. `migrate` writes a number or a boolean as its text and leaves out `null`, with a note. Before, both wrote values that fail the type check.
 - `import` gives the words the default locale's shape: an object keyed `0`, `1` stays an object and a list stays a list, so an unchanged PO or XLIFF round trip of either leaves the file as it is. A list translated in part is completed from the language file, or left out of a new one with a warning. Flat JSON keys (`"checkout.title"`) go where the default locale nests them.
 - In a locale other than the default, `import` leaves out keys the default locale lacks, with a warning: the file's `satisfies TranslationOf` would reject them.
 - `import --locale` refuses a locale the config does not declare. `migrate` fails when no JSON catalog matches. JSON with a byte order mark is read.

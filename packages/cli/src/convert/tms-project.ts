@@ -12,7 +12,7 @@ import {
 } from "../catalog/catalog.js";
 import { matchCatalogEntry } from "../catalog/patterns.js";
 import type { CliConfig } from "../project/config.js";
-import { checkProjectOutput } from "../project/project-path.js";
+import { writeAllFiles } from "../project/project-path.js";
 import type { SourceProvider } from "../types.js";
 import {
   languageFileWith,
@@ -244,7 +244,8 @@ function assertDeclared(config: CliConfig, locale: string): void {
  *   namespace's key lies where another namespace is, a new language file has no path (or would be
  *   JavaScript, which cannot carry its check), an existing one cannot be read or cannot take the
  *   words (it does not parse, its words are not an object literal, a changed key is not a literal),
- *   or a file cannot be written there (a symlink, outside the root); nothing is written then.
+ *   or a file cannot be written (a symlink, outside the root, a read-only directory); nothing is
+ *   written then.
  */
 export async function writeProjectWords(
   sources: SourceProvider,
@@ -291,15 +292,15 @@ export async function writeProjectWords(
     planned.push({ file, content: languageFileWith(sources, file, taken, role) });
   }
   const unplaced = mains.some((main) => main.namespace === "") ? [] : leafKeys(remaining);
-  // Every file is planned, and every write checked, before any is written: one that cannot take
-  // the words, or cannot be written, writes nothing.
+  // Every file is planned before any is written, and they are written as one change: one that
+  // cannot take the words, or cannot be written, writes nothing.
   const contents = await Promise.all(planned.map((entry) => entry.content));
   const written = planned.filter((_, at) => contents[at]?.changed === true);
-  await Promise.all(written.map((entry) => checkProjectOutput(sources, entry.file)));
-  await Promise.all(
-    planned.map(async (entry, at) => {
+  await writeAllFiles(
+    sources,
+    planned.flatMap((entry, at) => {
       const content = contents[at];
-      if (content?.changed === true) await sources.writeFile(entry.file, content.content);
+      return content?.changed === true ? [{ path: entry.file, content: content.content }] : [];
     }),
   );
   return {

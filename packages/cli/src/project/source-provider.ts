@@ -2,7 +2,7 @@ import { realpathSync } from "node:fs";
 import { readdir, readFile, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 import type { SourceProvider } from "../types.js";
-import { writeProjectFile } from "./project-path.js";
+import { writeProjectFile, writeProjectFiles } from "./project-path.js";
 
 const LEADING_DOT_SLASH_RE = /^\.\//u;
 const LEADING_SLASHES_RE = /^\/+/u;
@@ -144,6 +144,10 @@ export function createMemorySourceProvider(
     },
     writeFile(filePath, content) {
       files.set(normalizePosixPath(filePath), content);
+      return Promise.resolve();
+    },
+    writeFiles(written) {
+      for (const file of written) files.set(normalizePosixPath(file.path), file.content);
       return Promise.resolve();
     },
   };
@@ -618,6 +622,14 @@ export function createDiskSourceProvider(
       });
       clear();
       reported.clear();
+    },
+    async writeFiles(written) {
+      try {
+        await writeProjectFiles(root, written, { allowOutsideRoot: options.allowOutsideRoot });
+      } finally {
+        clear();
+        reported.clear();
+      }
     },
   };
 }

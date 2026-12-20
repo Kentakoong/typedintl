@@ -3,7 +3,7 @@ import { parseICU } from "@typedintl/core/syntax/icu";
 import { isArr, isObj } from "@typedintl/shared";
 import { type CompiledCatalogPattern, matchCatalogEntry } from "../catalog/patterns.js";
 import { localeSpecifier } from "../project/locale-imports.js";
-import { checkProjectOutput } from "../project/project-path.js";
+import { writeAllFiles } from "../project/project-path.js";
 import { isMissingFile, normalizePosixPath } from "../project/source-provider.js";
 import type { SourceProvider } from "../types.js";
 import { languageFile } from "./namespaces/catalogs.js";
@@ -848,8 +848,8 @@ function missingMains(
  * @returns The migrated files (also written unless `dryRun`).
  * @throws When no JSON catalog matches, two catalogs would be written to the same output file (in
  *   any case), an input is not valid JSON (the message names the file), or its path names no
- *   namespace, or a namespace that cannot name files, or an output cannot be written there (a
- *   symlink, outside the root); nothing is written then. A `.ts` output that exists (or cannot be
+ *   namespace, or a namespace that cannot name files, or an output cannot be written (a symlink,
+ *   outside the root, a read-only directory); nothing is written then. A `.ts` output that exists (or cannot be
  *   read) is skipped with a warning, unless `force`.
  * @example
  * ```ts
@@ -905,9 +905,11 @@ export async function migrateCatalogs(
     files = await withoutExisting(files, sources, warnings);
   }
   if (options.dryRun !== true) {
-    // Every write is checked before the first one: one that would be refused writes nothing.
-    await Promise.all(files.map((file) => checkProjectOutput(sources, file.targetPath)));
-    await Promise.all(files.map((file) => sources.writeFile(file.targetPath, file.content)));
+    // One change: an output that would be refused, or cannot be written, writes nothing.
+    await writeAllFiles(
+      sources,
+      files.map((file) => ({ path: file.targetPath, content: file.content })),
+    );
   }
   return { files, warnings, patterns: outputs };
 }

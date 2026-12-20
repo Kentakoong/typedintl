@@ -195,6 +195,11 @@ function jsonWords(node: unknown, key: string, untranslated: string[]): unknown 
     const out: Record<string, unknown> = {};
     for (const [name, item] of Object.entries(node)) {
       if (name === PROTO_KEY) continue;
+      if (nestedToo(node, name)) {
+        throw new Error(
+          `"${join(name)}" is in the imported JSON twice, as a dotted key and nested, so one would be lost: keep one of them.`,
+        );
+      }
       const words = jsonWords(item, join(name), untranslated);
       if (words !== undefined) out[name] = words;
     }
@@ -203,6 +208,17 @@ function jsonWords(node: unknown, key: string, untranslated: string[]): unknown 
   throw new Error(
     `"${key}" is a ${typeof node} (${JSON.stringify(node)}), not a message: write it as a string in the imported file.`,
   );
+}
+
+/** Whether the dotted key `name` of `node` (`"a.b"`) is also written nested there (`a: { b }`). */
+function nestedToo(node: Record<string, unknown>, name: string): boolean {
+  if (!name.includes(".")) return false;
+  let at: unknown = node;
+  for (const segment of name.split(".")) {
+    if (!isObj(at) || !Object.hasOwn(at, segment)) return false;
+    at = at[segment];
+  }
+  return true;
 }
 
 function sanitizeRecord(node: Record<string, string>): Record<string, unknown> {
