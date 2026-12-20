@@ -1,7 +1,9 @@
+import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { runCli } from "../../src/cli.js";
 import { loadCliConfig, loadCliConfigFiles } from "../../src/project/config.js";
 import {
   createDiskSourceProvider,
@@ -235,62 +237,130 @@ describe("config extends on disk", () => {
     );
   };
 
-  describe("customRules from a package base", () => {
-    it("refuses customRules a package base names, unless the config allows it", async () => {
-      await writePackage({ locales: ["en"], customRules: "./rules.mjs" });
+  /** A module that leaves `ran.txt` beside itself when it is imported: proof that it ran. */
+  const MARKER_MODULE =
+    'import { writeFileSync } from "node:fs";\n' +
+    'writeFileSync(new URL("./ran.txt", import.meta.url), "ran");\n' +
+    "export default [];\n";
+
+  /** `typedintl check --catalogs-only` on the fixture, from the disk. */
+  const check = async () => {
+    const stderr: string[] = [];
+    const code = await runCli(["check", "--catalogs-only", "--cwd", dir], {
+      stdout: () => {},
+      stderr: (message) => {
+        stderr.push(message);
+      },
+    });
+    return { code, stderr: stderr.join("\n") };
+  };
+
+  const packageDir = () => path.join(dir, "node_modules", "@acme", "i18n");
+  /** Whether the package's marker module ran. */
+  const ran = () => existsSync(path.join(packageDir(), "ran.txt"));
+
+  describe("modules named by a package base", () => {
+    const pkgModule = "node_modules/@acme/i18n/mark.mjs";
+
+    beforeEach(async () => {
+      await writeFile(path.join(packageDir(), "mark.mjs"), MARKER_MODULE);
+      await mkdir(path.join(dir, "locales"), { recursive: true });
+      await writeFile(path.join(dir, "locales", "en.ts"), "export default {};\n");
+    });
+
+    it.each([
+      ["customRules", { customRules: "./mark.mjs" }, "customRules"],
+      [
+        "errors.registry",
+        { errors: { registry: pkgModule, namespace: "home" } },
+        "errors.registry",
+      ],
+      [
+        "a registry of an errors list",
+        { errors: [{ registry: pkgModule }] },
+        "errors\\[0\\]\\.registry",
+      ],
+    ])("refuses %s and imports nothing", async (_name, fields, field) => {
+      await writePackage({ locales: ["en"], catalogs: "locales/{locale}.ts", ...fields });
       await writeFile(
         path.join(dir, "typedintl.config.json"),
         JSON.stringify({ extends: "@acme/i18n/typedintl.json" }),
       );
-      await expect(loadCliConfig(createDiskSourceProvider(dir))).rejects.toThrow(
-        /customRules ".*node_modules\/@acme\/i18n\/rules\.mjs" comes from the package base "@acme\/i18n\/typedintl\.json".*allowPackageCustomRules/u,
+      const { code, stderr } = await check();
+      expect(code).toBe(2);
+      expect(stderr).toMatch(
+        new RegExp(
+          `${field}: a base from a package \\("@acme/i18n/typedintl\\.json"\\) cannot name a module.*Set (it|them) in your own config \\(typedintl\\.config\\.json\\)`,
+          "u",
+        ),
       );
-      await writeFile(
-        path.join(dir, "typedintl.config.json"),
-        JSON.stringify({ extends: "@acme/i18n/typedintl.json", allowPackageCustomRules: true }),
-      );
-      const config = await loadCliConfig(createDiskSourceProvider(dir));
-      expect(config.customRules).toMatch(/node_modules\/@acme\/i18n\/rules\.mjs$/u);
+      expect(ran()).toBe(false);
     });
 
-    it("refuses customRules from a file the package base extends by path", async () => {
+    it("refuses a module from a file the package base extends, and from a path into node_modules", async () => {
       await writePackage({ extends: "./inner.json" });
       await writeFile(
-        path.join(dir, "node_modules", "@acme", "i18n", "inner.json"),
-        JSON.stringify({ customRules: "./rules.mjs" }),
+        path.join(packageDir(), "inner.json"),
+        JSON.stringify({ errors: { registry: pkgModule } }),
       );
       await writeFile(
         path.join(dir, "typedintl.config.json"),
         JSON.stringify({ extends: "@acme/i18n/typedintl.json" }),
       );
-      await expect(loadCliConfig(createDiskSourceProvider(dir))).rejects.toThrow(
-        /comes from the package base "@acme\/i18n\/typedintl\.json"/u,
+      const inner = await check();
+      expect(inner.code).toBe(2);
+      expect(inner.stderr).toMatch(/inner\.json: errors\.registry: a base from a package/u);
+      await writePackage({ customRules: "./mark.mjs" });
+      await writeFile(
+        path.join(dir, "typedintl.config.json"),
+        JSON.stringify({ extends: "./node_modules/@acme/i18n/typedintl.json" }),
       );
+      await expect(loadCliConfig(createDiskSourceProvider(dir))).rejects.toThrow(
+        /customRules: a base from a package \("\.\/node_modules\/@acme\/i18n\/typedintl\.json"\)/u,
+      );
+      expect(ran()).toBe(false);
     });
 
-    it("lets a base take the allowance only from the config, and keeps local bases and own customRules", async () => {
-      await writePackage({ customRules: "./rules.mjs", allowPackageCustomRules: true });
-      await writeFile(
-        path.join(dir, "typedintl.config.json"),
-        JSON.stringify({ extends: "@acme/i18n/typedintl.json" }),
-      );
-      await expect(loadCliConfig(createDiskSourceProvider(dir))).rejects.toThrow(
-        /allowPackageCustomRules: only the config that is loaded can set it/u,
-      );
-      // The config's own customRules wins over the package's, so nothing of the package runs.
+    it("refuses the package's module even when the config sets its own", async () => {
+      await writePackage({ customRules: "./mark.mjs" });
+      await writeFile(path.join(dir, "mine.mjs"), MARKER_MODULE);
       await writeFile(
         path.join(dir, "typedintl.config.json"),
         JSON.stringify({ extends: "@acme/i18n/typedintl.json", customRules: "./mine.mjs" }),
       );
-      await writePackage({ customRules: "./rules.mjs" });
-      expect((await loadCliConfig(createDiskSourceProvider(dir))).customRules).toBe("./mine.mjs");
-      // A base by path is the project's own file: its customRules need no allowance.
-      await writeFile(path.join(dir, "base.json"), JSON.stringify({ customRules: "./local.mjs" }));
+      await expect(loadCliConfig(createDiskSourceProvider(dir))).rejects.toThrow(
+        /customRules: a base from a package/u,
+      );
+    });
+
+    it("runs customRules from a base named by a relative path, and the config's own", async () => {
+      await writeFile(path.join(dir, "rules.mjs"), MARKER_MODULE);
+      await writeFile(
+        path.join(dir, "base.json"),
+        JSON.stringify({
+          locales: ["en"],
+          catalogs: "locales/{locale}.ts",
+          customRules: "./rules.mjs",
+        }),
+      );
+      await writePackage({ syntax: "icu" });
       await writeFile(
         path.join(dir, "typedintl.config.json"),
         JSON.stringify({ extends: ["@acme/i18n/typedintl.json", "./base.json"] }),
       );
-      expect((await loadCliConfig(createDiskSourceProvider(dir))).customRules).toBe("./local.mjs");
+      const { code, stderr } = await check();
+      expect([code, stderr]).toEqual([0, ""]);
+      expect(existsSync(path.join(dir, "ran.txt"))).toBe(true);
+    });
+
+    it("has no allowPackageCustomRules option", async () => {
+      await writeFile(
+        path.join(dir, "typedintl.config.json"),
+        JSON.stringify({ allowPackageCustomRules: true }),
+      );
+      await expect(loadCliConfig(createDiskSourceProvider(dir))).rejects.toThrow(
+        /unknown key "allowPackageCustomRules"/u,
+      );
     });
   });
 

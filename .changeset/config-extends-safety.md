@@ -5,4 +5,4 @@
 
 Configs that extend others are safer to combine. `extendConfig` and the CLI's `extends` drop keys named `__proto__`, `constructor` and `prototype`: before, a JSON config's `"__proto__": { "customRules": ... }` set fields that validation never saw.
 
-A base from a package (an `extends` that is no `./` or `../` path, and any file that base extends) can no longer set `customRules`, the module `typedintl check` imports and runs, unless the config being loaded sets the new `allowPackageCustomRules: true`. Only that config can set it, not a base. Extending a package's config then runs none of its code. Bases named by path are unchanged.
+A base from a package (an `extends` that is no `./` or `../` path, a path into `node_modules`, and any file such a base extends) can no longer name a module for typedintl to import: `customRules`, which `typedintl check` runs, and an `errors` registry, which `check` and `gen` import when it is a script. The CLI refuses such a base and says to set the field in your own config. Extending a package's JSON config then runs none of its code; a `.ts` or `.mjs` base is itself imported. Bases named by a relative path are unchanged.

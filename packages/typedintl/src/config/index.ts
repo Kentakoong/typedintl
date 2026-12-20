@@ -283,8 +283,10 @@ export interface TypedintlConfig extends I18nConfig {
    * (`"../../typedintl.base.json"`) or a package specifier (`"@acme/i18n/typedintl.json"`). Later
    * entries win over earlier ones, and this file wins over all. Fields are replaced, except `rules`
    * and `errors` (merged key by key), `overrides` (appended, so this file's win) and
-   * `requiredLocales` (united). The app's runtime never reads it: in a TypeScript config, combine
-   * the objects with `extendConfig` instead.
+   * `requiredLocales` (united). A base from a package (or a path into `node_modules`) cannot set
+   * `customRules` or an `errors` registry, the modules the CLI imports: set them in your own config.
+   * The app's runtime never reads it: in a TypeScript config, combine the objects with
+   * `extendConfig` instead.
    */
   readonly extends?: string | readonly string[] | undefined;
   /**
@@ -307,16 +309,11 @@ export interface TypedintlConfig extends I18nConfig {
   /**
    * The module of the project's own check rules (see {@link CustomCheckRule}), relative to this
    * config: `"./typedintl.rules.ts"`. Only the CLI loads it (ESM or CommonJS), so the rules never
-   * reach the app's bundle. A base from a package (an `extends` that is no `./` or `../` path)
-   * cannot set it unless this config sets `allowPackageCustomRules`.
+   * reach the app's bundle. A base from a package (an `extends` that is no `./` or `../` path, or
+   * one into `node_modules`) cannot set it: set it in your own config. Extending a package's JSON
+   * config then runs none of its code; a `.ts` or `.mjs` base is itself imported.
    */
   readonly customRules?: string | undefined;
-  /**
-   * Let a base from a package set `customRules`, a module `typedintl check` imports and runs. Off by
-   * default, so extending a package's config runs none of its code. Only the config that is loaded
-   * can set it, not a base.
-   */
-  readonly allowPackageCustomRules?: boolean | undefined;
   /**
    * Rule severities for the findings in some files: `files` are globs relative to the root (as
    * `include`), matched against the file a finding is in, a source or a catalog file. The last

@@ -55,6 +55,7 @@ A failed or half-finished run can be re-run from the Actions tab (`workflow_disp
 
 - Prereleases never go to `latest`. Start a prerelease series with `pnpm changeset pre enter <tag>` (for example `next` or `beta`), version and merge as usual, and leave it with `pnpm changeset pre exit`.
 - Tags are `@typedintl/core@<version>` and `@typedintl/cli@<version>`, created by the workflow only. The "Protect release tags" ruleset blocks deleting or moving them, and releases are immutable once published, so a bad release is fixed with a new version (and `npm deprecate` for the bad one), never by retagging.
+- `@typedintl/core` and `@typedintl/cli` are a changesets `fixed` group: a changeset for either releases both at the same version. The CLI imports `@typedintl/core/internal`, which may change in any release, so its peer dependency on core is that exact version (`workspace:*`, which `pnpm pack` writes as the version). Keep both.
 - `@typedintl/shared` is private and bundled into both packages; the benchmarks and examples are private and ignored by changesets.
 
 ### npm setup (once)
