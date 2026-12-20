@@ -46,7 +46,7 @@ function ruleDescriptions(): [string, string][] {
   const end = source.indexOf("\n};", start);
   if (start === -1 || end === -1) fail("RULE_DESCRIPTIONS not found in formatters.ts");
   const body = source.slice(source.indexOf("{", start) + 1, end);
-  const entries = [...body.matchAll(/"([a-z][a-z-]*)":\s*("(?:[^"\\]|\\.)*")/gu)].map(
+  const entries = [...body.matchAll(/^\s*"?([a-z][a-z-]*)"?:\s*("(?:[^"\\]|\\.)*")/gmu)].map(
     ([, id, text]): [string, string] => [id ?? "", String(JSON.parse(text ?? '""'))],
   );
 

@@ -21,6 +21,7 @@ import { isNamespaceSource } from "./namespace-module.js";
 /** Re-exported for the checker, which reads duplicates and positions with the loaded catalogs. */
 export type { CatalogDuplicateKey, CatalogPosition } from "./flatten.js";
 import {
+  type DuplicateObjectKey,
   parseJsonWithLocations,
   offsetToLineCol,
   buildLineStarts,
@@ -265,6 +266,9 @@ function evalObject(
   loc: { line: number; column: number },
 ): ParsedValueNode {
   const map = new Map<string, ParsedValueNode>();
+  // Keys written in this literal: one written twice loses a message (a spread may be overridden).
+  const written = new Map<string, { line: number; column: number }>();
+  let duplicates: DuplicateObjectKey[] | undefined;
   for (const prop of node.properties) {
     if (prop.type === "SpreadElement") {
       const spread = evalAstExpression(prop.argument, env);
@@ -283,9 +287,27 @@ function evalObject(
       continue;
     }
     const val = evalAstExpression(prop.value, env);
+    const position = offsetToLineCol(env.starts, unwrapExpression(prop.value).start);
+    const previous = written.get(key);
+    if (previous !== undefined) {
+      duplicates ??= [];
+      duplicates.push({
+        key,
+        previousLine: previous.line,
+        previousColumn: previous.column,
+        ...position,
+      });
+    }
+    written.set(key, position);
     if (val) map.set(key, val);
   }
-  return sized({ kind: "object", value: map, ...loc }, map.values());
+  const object: ParsedValueNode = {
+    kind: "object",
+    value: map,
+    ...loc,
+    ...(duplicates === undefined ? {} : { duplicates }),
+  };
+  return sized(object, map.values());
 }
 
 /** Library helpers that return their (curried) argument unchanged: `errorMessages(registry)({...})`. */

@@ -179,6 +179,24 @@ export default defineConfig({
 });
 ```
 
+A rule with options takes `[severity, options]`: `untranslated` (`allow`, `keys`, `minWords`), `cjk-latin-spacing` (`style`, `locales`, `allow`), `key-case` (`style`, `ignore`) and `namespace-size` (`max`). A misspelt option is an error.
+
+```ts
+// typedintl.config.ts
+import { defineConfig } from "@typedintl/core/config";
+
+export default defineConfig({
+  locales: ["en", "ja"],
+  rules: {
+    untranslated: ["warning", { allow: ["GitHub", "OK"], keys: ["legal.*"] }],
+    "cjk-latin-spacing": ["warning", { style: { ja: "words", zh: "space" } }],
+    "key-case": "warning",
+  },
+});
+```
+
+`// typedintl-ignore-next-line -- reason` silences the findings on the next line. Give the reason after `--`: a comment without one is reported (`suppression-without-reason`), and so is one that silences nothing (`stale-suppression`).
+
 See [Rules](https://github.com/Kentakoong/typedintl/wiki/CLI-Reference#rules) for what `check` reads and how each rule works.
 
 ### Keys built from variables
@@ -215,6 +233,30 @@ Unions, template literal types, `keyof typeof` a const object, indexed access, g
 
 `keyTypes: false` (or `--no-key-types`) turns the types off. `tsconfig` names a tsconfig other than the nearest `tsconfig.json`. When the types cannot be read (no `typescript` installed, a named tsconfig that does not exist), `check` says so once on stderr and resolves keys by their syntax alone.
 
+### Custom rules
+
+`customRules` in a TypeScript config adds your own message rules. `check` calls each rule with every message: its locale, key, namespace, text, ICU AST, arguments, the default locale's message and its position. Return nothing, a message, a list of them, or `{ message, severity }`. A rule's ID is `scope/name`; set it in `rules` and `overrides` like a built-in one. `allow` lists keys the rule skips, each with its reason; an entry that skips nothing is reported (`stale-config-entry`).
+
+```ts
+// typedintl.config.ts
+import { defineConfig } from "@typedintl/core/config";
+
+export default defineConfig({
+  locales: ["en", "de"],
+  customRules: [
+    {
+      id: "app/no-exclamation",
+      description: "UI text does not shout.",
+      severity: "warning",
+      allow: { "promo.banner": "marketing copy, signed off" },
+      check: ({ text }) => (text.includes("!") ? "drop the exclamation mark" : undefined),
+    },
+  ],
+});
+```
+
+A rule that throws is reported as an error finding on that message. A JSON config cannot hold custom rules.
+
 <details>
 <summary>All rules</summary>
 
@@ -243,10 +285,21 @@ Unions, template literal types, `keyof typeof` a const object, indexed access, g
 - `plural-parity`: The default locale's message uses plural (or selectordinal) on an argument and a translation prints it as a plain value, though its locale has plural forms.
 - `count-without-plural`: Off by default. A count (count, max, min, total, n, num, *Count) is printed as a plain number beside a word in a locale with plural forms, so the word cannot agree with it.
 - `empty-message`: A translation is empty or whitespace only, so it renders as blank text.
+- `untranslated`: A translation's text is the same as the default locale's, so readers of that locale see the default language. Warning; rule options allow texts (brand names, codes) and keys, and set the fewest words reported (2).
+- `hand-formatted-value`: A message writes a value by hand that a format argument should render for the locale: a range of two dates or times joined by a dash, a currency sign or code beside an amount, a unit abbreviation after a number, a literal date, time or grouped number. Warning.
+- `cjk-latin-spacing`: Japanese or Chinese text spaces Latin words, numbers or placeholders against the style set for its locale (space: one space beside each; words: beside a Latin word only; none: no space). Off by default.
+- `key-case`: A key segment is not in the configured case (camelCase by default); the namespace part of a key is not read. Off by default.
+- `namespace-size`: A namespace (or a catalog file, without namespaces) holds more messages than the configured maximum (300). Off by default.
+- `non-nfc`: A key or a locale code is not in Unicode NFC, so a lookup typed in the composed form misses it. Warning.
 - `duplicate-value`: Several default-locale keys share the same text.
 - `hardcoded-text`: User-visible text is written inline instead of through a catalog.
 - `hardcoded-zod-message`: A zod validation message is written inline instead of coming from a catalog.
 - `translator-escape`: A translator is passed on as a value, so the calls made through it are not checked.
+- `space-joined-translations`: Two translations are joined with a typed space (with +, in a template, by join or between JSX children), which is wrong in a locale written without spaces (ja, zh, th); reported only when the project has one. Warning.
+- `pure-catalog-module`: A catalog module holds more than data (a value import, a call, a spread, a computed key, a named constant, as const, a non-string value), or a catalog folder holds a file that is not a catalog. Off by default.
+- `suppression-without-reason`: A typedintl-ignore-next-line comment gives no reason (write it after the directive: // typedintl-ignore-next-line -- why). Warning.
+- `stale-suppression`: A typedintl-ignore-next-line comment silences no finding on its next line. Warning.
+- `stale-config-entry`: A config entry matches nothing: an ignoreUnused or dynamicPrefixes entry no default-locale key falls under, an untranslated key glob that matches no key, or a custom rule's allow entry that drops no finding. Warning.
 - `missing-param`: A call does not pass a param the message uses.
 - `unknown-param`: A call passes a param the message does not use.
 - `invalid-catalog`: A catalog file could not be parsed.
@@ -297,6 +350,20 @@ See [CI](https://github.com/Kentakoong/typedintl/wiki/CI) for a full workflow.
 ## Programmatic API
 
 The package exports the functions behind each command, such as `checkProject`, `checkWorkspace` and `compileProject`. The binary and the plugins are the supported interface. See [Programmatic use](https://github.com/Kentakoong/typedintl/wiki/CLI-Reference#programmatic-use).
+
+`loadCatalogs` reads a project's catalogs, or every package's in a workspace, as one message per key and locale, and `readIcu` reads an ICU message's AST, arguments, tags and visible text. Use them for your own reports and scripts:
+
+```ts
+import { loadCatalogs, readIcu } from "@typedintl/cli";
+
+const { messages } = await loadCatalogs({ workspace: true });
+for (const entry of messages) {
+  const { args } = readIcu(entry.message);
+  if (args.some((arg) => arg.kind === "date" && arg.style === undefined)) {
+    console.log(`${entry.file}:${entry.line} ${entry.key} (${entry.locale})`);
+  }
+}
+```
 
 ## Learn more
 

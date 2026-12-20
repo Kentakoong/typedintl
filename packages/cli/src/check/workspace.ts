@@ -16,7 +16,7 @@ import {
 import type { CheckResult, Diagnostic, SourceProvider } from "../types.js";
 import { checkProjectCached, type CheckCache, type CheckOptions } from "./checker.js";
 
-export { findWorkspacePackages, parseWorkspaceYaml };
+export { cleanGlob, findWorkspacePackages, parseWorkspaceYaml };
 import { createKeyTypeSession } from "./key-types.js";
 import { createScanPool } from "./scan-worker.js";
 
@@ -98,7 +98,7 @@ function rebase(dir: string, configFile: string, diagnostics: readonly Diagnosti
 }
 
 /** First config file present in `dir`, relative to the workspace root. */
-async function configFileOf(sources: SourceProvider, dir: string): Promise<string> {
+export async function configFileOf(sources: SourceProvider, dir: string): Promise<string> {
   const found = await sources.listFiles(configPaths(dir));
   return configPaths(dir).find((file) => found.includes(file)) ?? `${dir}/package.json`;
 }
@@ -379,7 +379,7 @@ function workspaceProjects(
  * `config` with the packages nested in `dir` excluded: each is checked on its own, so the outer
  * package does not scan (and report) its files again.
  */
-function withoutNested(
+export function withoutNested(
   config: CliConfigInput,
   dir: string,
   dirs: readonly string[],

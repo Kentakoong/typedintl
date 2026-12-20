@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { checkProject } from "../../src/check/checker.js";
 import { errorMessagesOf, sampleParam } from "../../src/check/render-errors.js";
 import { runCli } from "../../src/cli.js";
+import type { CliConfigInput } from "../../src/project/config.js";
 import { createMemorySourceProvider } from "../../src/project/source-provider.js";
 import type { Diagnostic } from "../../src/types.js";
 
@@ -58,7 +59,9 @@ const CONFIG = {
   catalogs: "locales/{locale}/{namespace}.ts",
   include: ["src/**/*.ts"],
   errors: { registry: "errors.registry.json" },
-};
+  // The German catalog reuses the English one.
+  rules: { untranslated: "off" },
+} satisfies CliConfigInput;
 
 function project(en: string, de = en) {
   return createMemorySourceProvider({

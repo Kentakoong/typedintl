@@ -153,6 +153,16 @@
       "message": "Incomplete CLDR cardinal plural categories for \"packages/i18n:common.k2\" (count) in \"fr\": missing 'many'."
     },
     {
+      "rule": "untranslated",
+      "severity": "warning",
+      "locale": "fr",
+      "key": "packages/i18n:common.k2",
+      "file": "packages/i18n/locales/common/fr.ts",
+      "line": 3,
+      "column": 65,
+      "message": "\"packages/i18n:common.k2\" in \"fr\" is the same as in \"en\" (\"item items 2\"): it reads in the default language. Translate it, or allow the text (a name or a code) in the rule's \"allow\" option."
+    },
+    {
       "rule": "icu-syntax",
       "severity": "error",
       "locale": "fr",
@@ -173,6 +183,26 @@
       "message": "Incomplete CLDR cardinal plural categories for \"packages/i18n:common.k6\" (count) in \"fr\": missing 'many'."
     },
     {
+      "rule": "untranslated",
+      "severity": "warning",
+      "locale": "fr",
+      "key": "packages/i18n:common.k6",
+      "file": "packages/i18n/locales/common/fr.ts",
+      "line": 3,
+      "column": 222,
+      "message": "\"packages/i18n:common.k6\" in \"fr\" is the same as in \"en\" (\"item items 6\"): it reads in the default language. Translate it, or allow the text (a name or a code) in the rule's \"allow\" option."
+    },
+    {
+      "rule": "untranslated",
+      "severity": "warning",
+      "locale": "fr",
+      "key": "packages/i18n:common.k7",
+      "file": "packages/i18n/locales/common/fr.ts",
+      "line": 3,
+      "column": 277,
+      "message": "\"packages/i18n:common.k7\" in \"fr\" is the same as in \"en\" (\"7 He She They\"): it reads in the default language. Translate it, or allow the text (a name or a code) in the rule's \"allow\" option."
+    },
+    {
       "rule": "plural-completeness",
       "severity": "warning",
       "locale": "fr",
@@ -181,6 +211,16 @@
       "line": 3,
       "column": 396,
       "message": "Incomplete CLDR cardinal plural categories for \"packages/i18n:common.k10\" (count) in \"fr\": missing 'one', 'many'."
+    },
+    {
+      "rule": "untranslated",
+      "severity": "warning",
+      "locale": "fr",
+      "key": "packages/i18n:common.k11",
+      "file": "packages/i18n/locales/common/fr.ts",
+      "line": 3,
+      "column": 437,
+      "message": "\"packages/i18n:common.k11\" in \"fr\" is the same as in \"en\" (\"11 He She They\"): it reads in the default language. Translate it, or allow the text (a name or a code) in the rule's \"allow\" option."
     },
     {
       "rule": "plural-completeness",
@@ -193,6 +233,26 @@
       "message": "Incomplete CLDR cardinal plural categories for \"packages/i18n:common.k14\" (count) in \"fr\": missing 'many'."
     },
     {
+      "rule": "untranslated",
+      "severity": "warning",
+      "locale": "fr",
+      "key": "packages/i18n:common.k14",
+      "file": "packages/i18n/locales/common/fr.ts",
+      "line": 3,
+      "column": 561,
+      "message": "\"packages/i18n:common.k14\" in \"fr\" is the same as in \"en\" (\"item items 14\"): it reads in the default language. Translate it, or allow the text (a name or a code) in the rule's \"allow\" option."
+    },
+    {
+      "rule": "untranslated",
+      "severity": "warning",
+      "locale": "fr",
+      "key": "packages/i18n:common.k15",
+      "file": "packages/i18n/locales/common/fr.ts",
+      "line": 3,
+      "column": 618,
+      "message": "\"packages/i18n:common.k15\" in \"fr\" is the same as in \"en\" (\"15 He She They\"): it reads in the default language. Translate it, or allow the text (a name or a code) in the rule's \"allow\" option."
+    },
+    {
       "rule": "plural-completeness",
       "severity": "warning",
       "locale": "fr",
@@ -201,6 +261,26 @@
       "line": 3,
       "column": 742,
       "message": "Incomplete CLDR cardinal plural categories for \"packages/i18n:common.k18\" (count) in \"fr\": missing 'many'."
+    },
+    {
+      "rule": "untranslated",
+      "severity": "warning",
+      "locale": "fr",
+      "key": "packages/i18n:common.k18",
+      "file": "packages/i18n/locales/common/fr.ts",
+      "line": 3,
+      "column": 742,
+      "message": "\"packages/i18n:common.k18\" in \"fr\" is the same as in \"en\" (\"item items 18\"): it reads in the default language. Translate it, or allow the text (a name or a code) in the rule's \"allow\" option."
+    },
+    {
+      "rule": "untranslated",
+      "severity": "warning",
+      "locale": "fr",
+      "key": "packages/i18n:common.k19",
+      "file": "packages/i18n/locales/common/fr.ts",
+      "line": 3,
+      "column": 799,
+      "message": "\"packages/i18n:common.k19\" in \"fr\" is the same as in \"en\" (\"19 He She They\"): it reads in the default language. Translate it, or allow the text (a name or a code) in the rule's \"allow\" option."
     },
     {
       "rule": "plural-completeness",
@@ -213,6 +293,26 @@
       "message": "Incomplete CLDR cardinal plural categories for \"packages/i18n:common.k22\" (count) in \"fr\": missing 'many'."
     },
     {
+      "rule": "untranslated",
+      "severity": "warning",
+      "locale": "fr",
+      "key": "packages/i18n:common.k22",
+      "file": "packages/i18n/locales/common/fr.ts",
+      "line": 3,
+      "column": 923,
+      "message": "\"packages/i18n:common.k22\" in \"fr\" is the same as in \"en\" (\"item items 22\"): it reads in the default language. Translate it, or allow the text (a name or a code) in the rule's \"allow\" option."
+    },
+    {
+      "rule": "untranslated",
+      "severity": "warning",
+      "locale": "fr",
+      "key": "packages/i18n:common.k23",
+      "file": "packages/i18n/locales/common/fr.ts",
+      "line": 3,
+      "column": 980,
+      "message": "\"packages/i18n:common.k23\" in \"fr\" is the same as in \"en\" (\"23 He She They\"): it reads in the default language. Translate it, or allow the text (a name or a code) in the rule's \"allow\" option."
+    },
+    {
       "rule": "plural-completeness",
       "severity": "warning",
       "locale": "fr",
@@ -221,6 +321,26 @@
       "line": 3,
       "column": 1104,
       "message": "Incomplete CLDR cardinal plural categories for \"packages/i18n:common.k26\" (count) in \"fr\": missing 'many'."
+    },
+    {
+      "rule": "untranslated",
+      "severity": "warning",
+      "locale": "fr",
+      "key": "packages/i18n:common.k26",
+      "file": "packages/i18n/locales/common/fr.ts",
+      "line": 3,
+      "column": 1104,
+      "message": "\"packages/i18n:common.k26\" in \"fr\" is the same as in \"en\" (\"item items 26\"): it reads in the default language. Translate it, or allow the text (a name or a code) in the rule's \"allow\" option."
+    },
+    {
+      "rule": "untranslated",
+      "severity": "warning",
+      "locale": "fr",
+      "key": "packages/i18n:common.k27",
+      "file": "packages/i18n/locales/common/fr.ts",
+      "line": 3,
+      "column": 1161,
+      "message": "\"packages/i18n:common.k27\" in \"fr\" is the same as in \"en\" (\"27 He She They\"): it reads in the default language. Translate it, or allow the text (a name or a code) in the rule's \"allow\" option."
     },
     {
       "rule": "plural-completeness",
@@ -233,6 +353,26 @@
       "message": "Incomplete CLDR cardinal plural categories for \"packages/i18n:common.k30\" (count) in \"fr\": missing 'many'."
     },
     {
+      "rule": "untranslated",
+      "severity": "warning",
+      "locale": "fr",
+      "key": "packages/i18n:common.k30",
+      "file": "packages/i18n/locales/common/fr.ts",
+      "line": 3,
+      "column": 1285,
+      "message": "\"packages/i18n:common.k30\" in \"fr\" is the same as in \"en\" (\"item items 30\"): it reads in the default language. Translate it, or allow the text (a name or a code) in the rule's \"allow\" option."
+    },
+    {
+      "rule": "untranslated",
+      "severity": "warning",
+      "locale": "fr",
+      "key": "packages/i18n:common.k31",
+      "file": "packages/i18n/locales/common/fr.ts",
+      "line": 3,
+      "column": 1342,
+      "message": "\"packages/i18n:common.k31\" in \"fr\" is the same as in \"en\" (\"31 He She They\"): it reads in the default language. Translate it, or allow the text (a name or a code) in the rule's \"allow\" option."
+    },
+    {
       "rule": "plural-completeness",
       "severity": "warning",
       "locale": "fr",
@@ -241,6 +381,26 @@
       "line": 3,
       "column": 1466,
       "message": "Incomplete CLDR cardinal plural categories for \"packages/i18n:common.k34\" (count) in \"fr\": missing 'many'."
+    },
+    {
+      "rule": "untranslated",
+      "severity": "warning",
+      "locale": "fr",
+      "key": "packages/i18n:common.k34",
+      "file": "packages/i18n/locales/common/fr.ts",
+      "line": 3,
+      "column": 1466,
+      "message": "\"packages/i18n:common.k34\" in \"fr\" is the same as in \"en\" (\"item items 34\"): it reads in the default language. Translate it, or allow the text (a name or a code) in the rule's \"allow\" option."
+    },
+    {
+      "rule": "untranslated",
+      "severity": "warning",
+      "locale": "fr",
+      "key": "packages/i18n:common.k35",
+      "file": "packages/i18n/locales/common/fr.ts",
+      "line": 3,
+      "column": 1523,
+      "message": "\"packages/i18n:common.k35\" in \"fr\" is the same as in \"en\" (\"35 He She They\"): it reads in the default language. Translate it, or allow the text (a name or a code) in the rule's \"allow\" option."
     },
     {
       "rule": "plural-completeness",
@@ -253,6 +413,26 @@
       "message": "Incomplete CLDR cardinal plural categories for \"packages/i18n:common.k38\" (count) in \"fr\": missing 'many'."
     },
     {
+      "rule": "untranslated",
+      "severity": "warning",
+      "locale": "fr",
+      "key": "packages/i18n:common.k38",
+      "file": "packages/i18n/locales/common/fr.ts",
+      "line": 3,
+      "column": 1647,
+      "message": "\"packages/i18n:common.k38\" in \"fr\" is the same as in \"en\" (\"item items 38\"): it reads in the default language. Translate it, or allow the text (a name or a code) in the rule's \"allow\" option."
+    },
+    {
+      "rule": "untranslated",
+      "severity": "warning",
+      "locale": "fr",
+      "key": "packages/i18n:common.k39",
+      "file": "packages/i18n/locales/common/fr.ts",
+      "line": 3,
+      "column": 1704,
+      "message": "\"packages/i18n:common.k39\" in \"fr\" is the same as in \"en\" (\"39 He She They\"): it reads in the default language. Translate it, or allow the text (a name or a code) in the rule's \"allow\" option."
+    },
+    {
       "rule": "plural-invalid-category",
       "severity": "warning",
       "locale": "th",
@@ -261,6 +441,26 @@
       "line": 3,
       "column": 69,
       "message": "Impossible cardinal plural category 'one' for \"packages/i18n:common.k2\" (count) in \"th\": the locale only has 'other', so this branch is never chosen. Use an exact `=N` branch for one number, or selectordinal for ranks."
+    },
+    {
+      "rule": "untranslated",
+      "severity": "warning",
+      "locale": "th",
+      "key": "packages/i18n:common.k2",
+      "file": "packages/i18n/locales/common/th.ts",
+      "line": 3,
+      "column": 69,
+      "message": "\"packages/i18n:common.k2\" in \"th\" is the same as in \"en\" (\"item items 2\"): it reads in the default language. Translate it, or allow the text (a name or a code) in the rule's \"allow\" option."
+    },
+    {
+      "rule": "untranslated",
+      "severity": "warning",
+      "locale": "th",
+      "key": "packages/i18n:common.k3",
+      "file": "packages/i18n/locales/common/th.ts",
+      "line": 3,
+      "column": 124,
+      "message": "\"packages/i18n:common.k3\" in \"th\" is the same as in \"en\" (\"3 He She They\"): it reads in the default language. Translate it, or allow the text (a name or a code) in the rule's \"allow\" option."
     },
     {
       "rule": "plural-invalid-category",
@@ -273,6 +473,26 @@
       "message": "Impossible cardinal plural category 'one' for \"packages/i18n:common.k6\" (count) in \"th\": the locale only has 'other', so this branch is never chosen. Use an exact `=N` branch for one number, or selectordinal for ranks."
     },
     {
+      "rule": "untranslated",
+      "severity": "warning",
+      "locale": "th",
+      "key": "packages/i18n:common.k6",
+      "file": "packages/i18n/locales/common/th.ts",
+      "line": 3,
+      "column": 209,
+      "message": "\"packages/i18n:common.k6\" in \"th\" is the same as in \"en\" (\"item items 6\"): it reads in the default language. Translate it, or allow the text (a name or a code) in the rule's \"allow\" option."
+    },
+    {
+      "rule": "untranslated",
+      "severity": "warning",
+      "locale": "th",
+      "key": "packages/i18n:common.k7",
+      "file": "packages/i18n/locales/common/th.ts",
+      "line": 3,
+      "column": 264,
+      "message": "\"packages/i18n:common.k7\" in \"th\" is the same as in \"en\" (\"7 He She They\"): it reads in the default language. Translate it, or allow the text (a name or a code) in the rule's \"allow\" option."
+    },
+    {
       "rule": "plural-invalid-category",
       "severity": "warning",
       "locale": "th",
@@ -281,6 +501,26 @@
       "line": 3,
       "column": 383,
       "message": "Impossible cardinal plural category 'one' for \"packages/i18n:common.k10\" (count) in \"th\": the locale only has 'other', so this branch is never chosen. Use an exact `=N` branch for one number, or selectordinal for ranks."
+    },
+    {
+      "rule": "untranslated",
+      "severity": "warning",
+      "locale": "th",
+      "key": "packages/i18n:common.k10",
+      "file": "packages/i18n/locales/common/th.ts",
+      "line": 3,
+      "column": 383,
+      "message": "\"packages/i18n:common.k10\" in \"th\" is the same as in \"en\" (\"item items 10\"): it reads in the default language. Translate it, or allow the text (a name or a code) in the rule's \"allow\" option."
+    },
+    {
+      "rule": "untranslated",
+      "severity": "warning",
+      "locale": "th",
+      "key": "packages/i18n:common.k11",
+      "file": "packages/i18n/locales/common/th.ts",
+      "line": 3,
+      "column": 440,
+      "message": "\"packages/i18n:common.k11\" in \"th\" is the same as in \"en\" (\"11 He She They\"): it reads in the default language. Translate it, or allow the text (a name or a code) in the rule's \"allow\" option."
     },
     {
       "rule": "plural-invalid-category",
@@ -293,6 +533,36 @@
       "message": "Impossible cardinal plural category 'one' for \"packages/i18n:common.k14\" (count) in \"th\": the locale only has 'other', so this branch is never chosen. Use an exact `=N` branch for one number, or selectordinal for ranks."
     },
     {
+      "rule": "untranslated",
+      "severity": "warning",
+      "locale": "th",
+      "key": "packages/i18n:common.k14",
+      "file": "packages/i18n/locales/common/th.ts",
+      "line": 3,
+      "column": 564,
+      "message": "\"packages/i18n:common.k14\" in \"th\" is the same as in \"en\" (\"item items 14\"): it reads in the default language. Translate it, or allow the text (a name or a code) in the rule's \"allow\" option."
+    },
+    {
+      "rule": "untranslated",
+      "severity": "warning",
+      "locale": "th",
+      "key": "packages/i18n:common.k15",
+      "file": "packages/i18n/locales/common/th.ts",
+      "line": 3,
+      "column": 621,
+      "message": "\"packages/i18n:common.k15\" in \"th\" is the same as in \"en\" (\"15 He She They\"): it reads in the default language. Translate it, or allow the text (a name or a code) in the rule's \"allow\" option."
+    },
+    {
+      "rule": "untranslated",
+      "severity": "warning",
+      "locale": "th",
+      "key": "packages/i18n:common.k19",
+      "file": "packages/i18n/locales/common/th.ts",
+      "line": 3,
+      "column": 745,
+      "message": "\"packages/i18n:common.k19\" in \"th\" is the same as in \"en\" (\"19 He She They\"): it reads in the default language. Translate it, or allow the text (a name or a code) in the rule's \"allow\" option."
+    },
+    {
       "rule": "plural-invalid-category",
       "severity": "warning",
       "locale": "th",
@@ -301,6 +571,26 @@
       "line": 3,
       "column": 869,
       "message": "Impossible cardinal plural category 'one' for \"packages/i18n:common.k22\" (count) in \"th\": the locale only has 'other', so this branch is never chosen. Use an exact `=N` branch for one number, or selectordinal for ranks."
+    },
+    {
+      "rule": "untranslated",
+      "severity": "warning",
+      "locale": "th",
+      "key": "packages/i18n:common.k22",
+      "file": "packages/i18n/locales/common/th.ts",
+      "line": 3,
+      "column": 869,
+      "message": "\"packages/i18n:common.k22\" in \"th\" is the same as in \"en\" (\"item items 22\"): it reads in the default language. Translate it, or allow the text (a name or a code) in the rule's \"allow\" option."
+    },
+    {
+      "rule": "untranslated",
+      "severity": "warning",
+      "locale": "th",
+      "key": "packages/i18n:common.k23",
+      "file": "packages/i18n/locales/common/th.ts",
+      "line": 3,
+      "column": 926,
+      "message": "\"packages/i18n:common.k23\" in \"th\" is the same as in \"en\" (\"23 He She They\"): it reads in the default language. Translate it, or allow the text (a name or a code) in the rule's \"allow\" option."
     },
     {
       "rule": "plural-invalid-category",
@@ -313,6 +603,26 @@
       "message": "Impossible cardinal plural category 'one' for \"packages/i18n:common.k26\" (count) in \"th\": the locale only has 'other', so this branch is never chosen. Use an exact `=N` branch for one number, or selectordinal for ranks."
     },
     {
+      "rule": "untranslated",
+      "severity": "warning",
+      "locale": "th",
+      "key": "packages/i18n:common.k26",
+      "file": "packages/i18n/locales/common/th.ts",
+      "line": 3,
+      "column": 1050,
+      "message": "\"packages/i18n:common.k26\" in \"th\" is the same as in \"en\" (\"item items 26\"): it reads in the default language. Translate it, or allow the text (a name or a code) in the rule's \"allow\" option."
+    },
+    {
+      "rule": "untranslated",
+      "severity": "warning",
+      "locale": "th",
+      "key": "packages/i18n:common.k27",
+      "file": "packages/i18n/locales/common/th.ts",
+      "line": 3,
+      "column": 1107,
+      "message": "\"packages/i18n:common.k27\" in \"th\" is the same as in \"en\" (\"27 He She They\"): it reads in the default language. Translate it, or allow the text (a name or a code) in the rule's \"allow\" option."
+    },
+    {
       "rule": "plural-invalid-category",
       "severity": "warning",
       "locale": "th",
@@ -321,6 +631,16 @@
       "line": 3,
       "column": 1231,
       "message": "Impossible cardinal plural category 'one' for \"packages/i18n:common.k30\" (count) in \"th\": the locale only has 'other', so this branch is never chosen. Use an exact `=N` branch for one number, or selectordinal for ranks."
+    },
+    {
+      "rule": "untranslated",
+      "severity": "warning",
+      "locale": "th",
+      "key": "packages/i18n:common.k30",
+      "file": "packages/i18n/locales/common/th.ts",
+      "line": 3,
+      "column": 1231,
+      "message": "\"packages/i18n:common.k30\" in \"th\" is the same as in \"en\" (\"item items 30\"): it reads in the default language. Translate it, or allow the text (a name or a code) in the rule's \"allow\" option."
     },
     {
       "rule": "plural-invalid-category",
@@ -333,6 +653,26 @@
       "message": "Impossible cardinal plural category 'one' for \"packages/i18n:common.k34\" (count) in \"th\": the locale only has 'other', so this branch is never chosen. Use an exact `=N` branch for one number, or selectordinal for ranks."
     },
     {
+      "rule": "untranslated",
+      "severity": "warning",
+      "locale": "th",
+      "key": "packages/i18n:common.k34",
+      "file": "packages/i18n/locales/common/th.ts",
+      "line": 3,
+      "column": 1347,
+      "message": "\"packages/i18n:common.k34\" in \"th\" is the same as in \"en\" (\"item items 34\"): it reads in the default language. Translate it, or allow the text (a name or a code) in the rule's \"allow\" option."
+    },
+    {
+      "rule": "untranslated",
+      "severity": "warning",
+      "locale": "th",
+      "key": "packages/i18n:common.k35",
+      "file": "packages/i18n/locales/common/th.ts",
+      "line": 3,
+      "column": 1404,
+      "message": "\"packages/i18n:common.k35\" in \"th\" is the same as in \"en\" (\"35 He She They\"): it reads in the default language. Translate it, or allow the text (a name or a code) in the rule's \"allow\" option."
+    },
+    {
       "rule": "plural-invalid-category",
       "severity": "warning",
       "locale": "th",
@@ -341,6 +681,26 @@
       "line": 3,
       "column": 1528,
       "message": "Impossible cardinal plural category 'one' for \"packages/i18n:common.k38\" (count) in \"th\": the locale only has 'other', so this branch is never chosen. Use an exact `=N` branch for one number, or selectordinal for ranks."
+    },
+    {
+      "rule": "untranslated",
+      "severity": "warning",
+      "locale": "th",
+      "key": "packages/i18n:common.k38",
+      "file": "packages/i18n/locales/common/th.ts",
+      "line": 3,
+      "column": 1528,
+      "message": "\"packages/i18n:common.k38\" in \"th\" is the same as in \"en\" (\"item items 38\"): it reads in the default language. Translate it, or allow the text (a name or a code) in the rule's \"allow\" option."
+    },
+    {
+      "rule": "untranslated",
+      "severity": "warning",
+      "locale": "th",
+      "key": "packages/i18n:common.k39",
+      "file": "packages/i18n/locales/common/th.ts",
+      "line": 3,
+      "column": 1585,
+      "message": "\"packages/i18n:common.k39\" in \"th\" is the same as in \"en\" (\"39 He She They\"): it reads in the default language. Translate it, or allow the text (a name or a code) in the rule's \"allow\" option."
     },
     {
       "rule": "icu-parity",
@@ -504,7 +864,7 @@
     }
   ],
   "errors": 31,
-  "warnings": 23,
+  "warnings": 59,
   "infos": 0,
   "passed": false,
   "stats": {
@@ -576,7 +936,7 @@
       "configFile": "packages/i18n/typedintl.config.json",
       "passed": false,
       "errors": 7,
-      "warnings": 20,
+      "warnings": 56,
       "infos": 0,
       "stats": {
         "filesScanned": 0,

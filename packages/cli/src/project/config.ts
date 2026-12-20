@@ -1,9 +1,11 @@
+import type { CheckMessage, CheckResultOf } from "@typedintl/core/config";
 import { isObj } from "@typedintl/shared";
 import * as zod from "zod/mini";
 import { compileCatalogPattern, type CompiledCatalogPattern } from "../catalog/patterns.js";
 import {
   CHECK_RULE_IDS,
   type CheckRuleId,
+  type CustomRuleId,
   type RuleSeverity,
   type SourceProvider,
 } from "../types.js";
@@ -45,8 +47,112 @@ const CatalogsSchema = zod.union([
   zod.record(zod.string(), zod.union([zod.string(), zod.array(zod.string())])),
 ]);
 
-/** Config `rules`: keyed by rule ID, so a typo (`"missing-keys"`) is an error. */
-const RulesSchema = zod.partialRecord(zod.enum(CHECK_RULE_IDS), RuleSeveritySchema);
+const StringListSchema = zod.array(zod.string());
+
+/** The options of the rules that take some, as the second item of `[severity, options]`. */
+const RULE_OPTION_SHAPES = {
+  untranslated: {
+    allow: zod.optional(StringListSchema),
+    keys: zod.optional(StringListSchema),
+    minWords: zod.optional(zod.number()),
+  },
+  "cjk-latin-spacing": {
+    style: zod.optional(
+      zod.union([
+        zod.enum(["space", "words", "none"]),
+        zod.record(zod.string(), zod.enum(["space", "words", "none"])),
+      ]),
+    ),
+    locales: zod.optional(StringListSchema),
+    allow: zod.optional(StringListSchema),
+  },
+  "key-case": {
+    style: zod.optional(zod.enum(["camelCase", "PascalCase", "snake_case", "kebab-case"])),
+    ignore: zod.optional(StringListSchema),
+  },
+  "namespace-size": { max: zod.optional(zod.number()) },
+} as const satisfies Partial<Record<CheckRuleId, zod.core.$ZodLooseShape>>;
+
+type RuleWithOptions = keyof typeof RULE_OPTION_SHAPES;
+
+const hasOptions = (rule: string): rule is RuleWithOptions =>
+  Object.hasOwn(RULE_OPTION_SHAPES, rule);
+
+/** A custom rule's ID: `scope/name`. */
+const isCustomRuleId = (rule: string): rule is CustomRuleId => rule.includes("/");
+
+const RuleKeySchema = zod.union([
+  zod.enum(CHECK_RULE_IDS),
+  zod.templateLiteral([zod.string(), "/", zod.string()]),
+]);
+
+/**
+ * Config `rules`: keyed by rule ID, so a typo (`"missing-keys"`) is an error. A rule with options
+ * takes `[severity, options]`, checked against that rule's options. A custom rule's `scope/name`
+ * takes a severity; whether such a rule exists is checked against `customRules`.
+ */
+const RulesSchema = zod
+  .partialRecord(
+    RuleKeySchema,
+    zod.union([
+      RuleSeveritySchema,
+      zod.tuple([RuleSeveritySchema, zod.record(zod.string(), zod.unknown())]),
+    ]),
+  )
+  .check(
+    zod.superRefine((rules, ctx) => {
+      for (const [rule, setting] of Object.entries(rules)) {
+        if (!Array.isArray(setting)) continue;
+        if (!hasOptions(rule)) {
+          ctx.addIssue({
+            code: "custom",
+            path: [rule],
+            input: setting,
+            message: `"${rule}" takes no options: set a severity`,
+          });
+          continue;
+        }
+        const options = RULE_OPTION_SHAPES[rule];
+        const parsed = zod.strictObject(options).safeParse(setting[1]);
+        for (const issue of parsed.error?.issues ?? []) {
+          ctx.addIssue({
+            code: "custom",
+            path: [rule, 1, ...issue.path],
+            input: setting,
+            message:
+              issue.code === "unrecognized_keys"
+                ? `unknown option${issue.keys.length > 1 ? "s" : ""} ${issue.keys.map((key) => `"${key}"${suggestion(key, Object.keys(options))}`).join(", ")}; valid options: ${Object.keys(options).join(", ")}`
+                : describeIssue(issue),
+          });
+        }
+      }
+    }),
+  );
+
+const isFunction = (value: unknown): value is (...args: never[]) => unknown =>
+  typeof value === "function";
+
+/** One `customRules` entry (a TypeScript config only: `check` is a function). */
+const CustomRuleSchema = zod.strictObject({
+  id: zod.custom<CustomRuleId>(
+    (id) =>
+      typeof id === "string" && isCustomRuleId(id) && !id.startsWith("/") && !id.endsWith("/"),
+    { message: 'expected a custom rule ID "scope/name"' },
+  ),
+  description: zod.optional(zod.string()),
+  severity: zod.optional(zod.enum(["info", "warning", "error"])),
+  locales: zod.optional(StringListSchema),
+  keys: zod.optional(StringListSchema),
+  allow: zod.optional(
+    zod.record(
+      zod.string(),
+      zod.string().check(zod.minLength(1, { message: "give the reason the key is allowed" })),
+    ),
+  ),
+  check: zod.custom<(message: CheckMessage) => CheckResultOf>(isFunction, {
+    message: "expected a function",
+  }),
+});
 
 /** One `overrides` entry: rule severities for the findings in `files` (globs relative to the root). */
 const OverrideSchema = zod.strictObject({
@@ -88,6 +194,7 @@ const configShape = {
   compileOut: zod.prefault(zod.string(), "src/i18n/icu.compiled.ts"),
   rules: zod.optional(RulesSchema),
   overrides: zod.prefault(zod.array(OverrideSchema), []),
+  customRules: zod.prefault(zod.array(CustomRuleSchema), []),
 };
 
 const errorsShape = {
@@ -177,7 +284,7 @@ const isStringList = (value: unknown): value is string[] =>
 export function parseCliConfig(input: unknown = {}): CliConfig {
   if (isObj(input) && Array.isArray(input["catalogPatterns"])) {
     const { catalogPatterns, ...rest } = input;
-    const parsed = CliConfigSchema.parse(rest);
+    const parsed = checkCustomRuleIds(CliConfigSchema.parse(rest));
     const catalogs = isStringList(parsed.catalogs) ? parsed.catalogs : [];
     return {
       ...parsed,
@@ -185,7 +292,52 @@ export function parseCliConfig(input: unknown = {}): CliConfig {
       catalogPatterns: catalogPatterns.filter((entry) => isCompiledPattern(entry)),
     };
   }
-  return expandCatalogs(CliConfigSchema.parse(input ?? {}));
+  return expandCatalogs(checkCustomRuleIds(CliConfigSchema.parse(input ?? {})));
+}
+
+/**
+ * Problems with custom rule IDs the schema cannot see: a `rules` (or `overrides`) entry for a
+ * `scope/name` no `customRules` entry declares, and an ID declared twice. Each is
+ * `<field path>: <problem>`.
+ */
+function customRuleIdProblems(config: ParsedCliConfig): string[] {
+  const declared = new Set<string>();
+  const problems: string[] = [];
+  for (const [index, rule] of config.customRules.entries()) {
+    if (declared.has(rule.id)) {
+      problems.push(`customRules.${index}.id: the custom rule "${rule.id}" is declared twice`);
+    }
+    declared.add(rule.id);
+  }
+  const where =
+    declared.size === 0
+      ? "no customRules entry declares it (custom rules are declared in a TypeScript config)"
+      : `no customRules entry declares it; declared: ${[...declared].join(", ")}`;
+  const unknownIn = (rules: Record<string, unknown> | undefined, path: string): void => {
+    for (const key of Object.keys(rules ?? {})) {
+      if (isCustomRuleId(key) && !declared.has(key)) {
+        problems.push(
+          `${path}: unknown custom rule "${key}"${suggestion(key, [...declared])}: ${where}`,
+        );
+      }
+    }
+  };
+  unknownIn(config.rules, "rules");
+  for (const [index, override] of config.overrides.entries()) {
+    unknownIn(override.rules, `overrides.${index}.rules`);
+  }
+  return problems;
+}
+
+/** `config`, or an error listing its {@link customRuleIdProblems}. */
+function checkCustomRuleIds<TConfig extends ParsedCliConfig>(
+  config: TConfig,
+  file?: string,
+): TConfig {
+  const problems = customRuleIdProblems(config);
+  if (problems.length === 0) return config;
+  const lead = file === undefined ? "Invalid config" : `Invalid config ${file}`;
+  throw new Error(problems.map((problem) => `${lead}: ${problem}`).join("\n"));
 }
 
 type SafeParseResult =
@@ -208,7 +360,7 @@ function toSafeResult(
 }
 
 /** Rules the `strict` preset turns into errors. */
-export const STRICT_RULES: ReadonlySet<CheckRuleId> = new Set([
+export const STRICT_RULES: ReadonlySet<string> = new Set<CheckRuleId>([
   "dynamic-key",
   "hardcoded-text",
   "hardcoded-zod-message",
@@ -240,20 +392,42 @@ function overrideMatches(override: CliConfig["overrides"][number], file: string)
  */
 export function getRuleSeverity(
   config: CliConfig,
-  rule: CheckRuleId,
+  rule: CheckRuleId | CustomRuleId,
   defaultSeverity: RuleSeverity,
   file?: string,
 ): RuleSeverity {
   if (file !== undefined) {
     for (const override of config.overrides.toReversed()) {
-      const severity = override.rules[rule];
+      const severity = severityOf(override.rules[rule]);
       if (severity !== undefined && overrideMatches(override, file)) return severity;
     }
   }
-  const configured = config.rules?.[rule];
+  const configured = severityOf(config.rules?.[rule]);
   if (configured !== undefined) return configured;
   if (config.strict && STRICT_RULES.has(rule)) return "error";
   return defaultSeverity;
+}
+
+/** The severity of a `rules` entry: itself, or the first item of `[severity, options]`. */
+const severityOf = (setting: RuleSeverity | readonly [RuleSeverity, unknown] | undefined) =>
+  typeof setting === "object" ? setting[0] : setting;
+
+/** Options of each rule that takes some (see `CheckRuleOptions` in `@typedintl/core/config`). */
+export type RuleOptionsOf<TRule extends RuleWithOptions> = zod.infer<
+  zod.ZodMiniObject<(typeof RULE_OPTION_SHAPES)[TRule]>
+>;
+
+/**
+ * The options a `rules` entry gives a rule (`[severity, options]`), else `{}`. Only `rules` gives
+ * options; an `overrides` entry sets the severity.
+ */
+export function getRuleOptions<TRule extends RuleWithOptions>(
+  config: CliConfig,
+  rule: TRule,
+): RuleOptionsOf<TRule> {
+  const setting = config.rules?.[rule];
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the schema gave this rule's entry these options
+  return (typeof setting === "object" ? setting[1] : {}) as RuleOptionsOf<TRule>;
 }
 
 /**
@@ -262,12 +436,12 @@ export function getRuleSeverity(
  */
 export function isRuleOff(
   config: CliConfig,
-  rule: CheckRuleId,
+  rule: CheckRuleId | CustomRuleId,
   defaultSeverity: RuleSeverity,
 ): boolean {
   return (
     getRuleSeverity(config, rule, defaultSeverity) === "off" &&
-    config.overrides.every((override) => (override.rules[rule] ?? "off") === "off")
+    config.overrides.every((override) => (severityOf(override.rules[rule]) ?? "off") === "off")
   );
 }
 
@@ -320,6 +494,7 @@ function suggestion(name: string, candidates: readonly string[]): string {
 /** The keys an object at `path` of the config may have. */
 function keysAt(path: readonly PropertyKey[]): readonly string[] {
   if (path.length === 0) return CONFIG_KEYS;
+  if (path[0] === "customRules") return Object.keys(CustomRuleSchema.shape);
   return Object.keys(path[0] === "overrides" ? OverrideSchema.shape : errorsShape);
 }
 
@@ -350,13 +525,29 @@ function describeIssue(issue: ConfigIssue): string {
   return issue.message;
 }
 
+/** A `rules` key that is no rule ID, as the unknown key of `rules` (zod reports the key itself). */
+function unknownRuleIssue(issue: ConfigIssue): ConfigIssue {
+  const key = issue.path.at(-1);
+  if (issue.code !== "invalid_key" || issue.path.at(-2) !== "rules" || typeof key !== "string") {
+    return issue;
+  }
+  return {
+    code: "unrecognized_keys",
+    keys: [key],
+    path: issue.path.slice(0, -1),
+    input: {},
+    message: issue.message,
+  };
+}
+
 /** Validate a parsed config, with errors naming the file and each invalid field. */
 function validateConfig(file: string, parsed: unknown, isModule = false): CliConfig {
   const result = isModule
     ? toSafeResult(ModuleConfigSchema.safeParse(parsed ?? {}))
     : safeParseCliConfig(parsed);
-  if (result.success) return result.data;
-  const lines = result.error.issues.map((issue) => {
+  if (result.success) return checkCustomRuleIds(result.data, file);
+  const lines = result.error.issues.map((raw) => {
+    const issue = unknownRuleIssue(raw);
     const fieldPath = issue.path.map(String).join(".");
     return `Invalid config ${file}: ${fieldPath.length > 0 ? fieldPath : "(root)"}: ${describeIssue(issue)}`;
   });

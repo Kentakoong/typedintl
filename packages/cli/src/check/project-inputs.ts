@@ -22,6 +22,7 @@ import {
 import type { FileScanResult } from "./scanner.js";
 
 export type { NamespaceFinding };
+export type { DynamicKeyFinding, ExtractedKeyRef, FileScanResult } from "./scanner.js";
 
 /** Runtime options of a check that reading its inputs uses. */
 export interface InputOptions {

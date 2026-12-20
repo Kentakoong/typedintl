@@ -248,3 +248,23 @@ describe("typedintl check --workspace with a shared catalog", () => {
     expect(k0Missing("apps/a")).toBe(false);
   });
 });
+
+describe("the namespace rules over a shared catalog", () => {
+  it("report a shared namespace once, from the package that owns it", async () => {
+    const result = await checkWorkspace(createDiskSourceProvider(root), {
+      configure: (config) => ({
+        ...config,
+        rules: {
+          ...config.rules,
+          "namespace-size": ["warning", { max: 1 }],
+          "key-case": "warning",
+        },
+      }),
+    });
+    const sizes = result.diagnostics.filter((d) => d.rule === "namespace-size");
+    expect(sizes.length).toBeGreaterThan(0);
+    const shared = sizes.filter((d) => d.file?.startsWith("packages/i18n/") === true);
+    expect(shared.filter((d) => d.message.includes('"packages/i18n:'))).toEqual([]);
+    expect(new Set(shared.map((d) => d.file)).size).toBe(shared.length);
+  });
+});

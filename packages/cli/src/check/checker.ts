@@ -16,7 +16,14 @@ import {
   type CliConfigInput,
 } from "../project/config.js";
 import { compileGlobs, matchesAnyGlob } from "../project/source-provider.js";
-import type { CheckResult, CheckRuleId, Diagnostic, SourceProvider } from "../types.js";
+import type {
+  CheckResult,
+  CheckRuleId,
+  CustomRuleId,
+  Diagnostic,
+  RuleSeverity,
+  SourceProvider,
+} from "../types.js";
 import {
   checkErrorMessages,
   loadErrorContract,
@@ -32,10 +39,19 @@ import {
 import {
   loadProjectInputs,
   type CatalogIndex,
+  type DynamicKeyFinding,
+  type ExtractedKeyRef,
+  type FileScanResult,
   type InputOptions,
   type NamespaceFinding,
 } from "./project-inputs.js";
-import type { DynamicKeyFinding, ExtractedKeyRef, FileScanResult } from "./scanner.js";
+import {
+  createTextRules,
+  reportCatalogPurity,
+  reportSpaceJoins,
+  reportSuppressions,
+  type TextRules,
+} from "./text-rules.js";
 
 const SIMPLE_PLACEHOLDER_RE = /\{\s*([a-zA-Z0-9_]+)\s*\}/gu;
 const I18NEXT_PLACEHOLDER_RE = /\{\{\s*(?:-\s*)?([a-zA-Z0-9_.-]+)\s*(?:,[^}]*)?\}\}/gu;
@@ -60,6 +76,8 @@ interface ParsedMessageMeta {
   readonly bareCounts?: readonly string[] | undefined;
   /** Arguments printed as a plain value next to a word (ICU messages only). */
   readonly besideWord?: ReadonlySet<string> | undefined;
+  /** The parsed message (ICU messages only). */
+  readonly parts?: readonly IRPart[] | undefined;
 }
 
 interface PluralNode {
@@ -213,8 +231,8 @@ function isKeyIgnoredAsUnused(
 }
 
 type Emit = (
-  rule: CheckRuleId,
-  defaultSeverity: "error" | "warning" | "info" | "off",
+  rule: CheckRuleId | CustomRuleId,
+  defaultSeverity: RuleSeverity,
   diagnostic: Omit<Diagnostic, "rule" | "severity">,
 ) => void;
 
@@ -232,6 +250,8 @@ interface CheckContext {
   readonly modules: CatalogIndex;
   /** TypeScript types were read for the keys built from variables. */
   readonly keyTypesRead: boolean;
+  /** The text rules and custom rules, unless all are off. */
+  readonly textRules?: TextRules | undefined;
 }
 
 interface MessageSite {
@@ -447,6 +467,8 @@ function collectUsage(ctx: CheckContext, scanResults: readonly FileScanResult[])
       });
     }
     reportZodAndEscapes(emit, scan);
+    reportSuppressions(emit, scan);
+    reportSpaceJoins(emit, [...(config.locales ?? []), ...ctx.locales], scan);
   }
   return usage;
 }
@@ -707,6 +729,7 @@ function checkIcuPlural(ctx: CheckContext, site: MessageSite, plural: PluralNode
  */
 function parseIcuOutcome(value: string, withCounts: boolean): IcuOutcome {
   if (!needsParse(value)) {
+    const parts: readonly IRPart[] = value.length === 0 ? [] : [{ type: "text", value }];
     return {
       meta: {
         params: new Set(),
@@ -714,6 +737,7 @@ function parseIcuOutcome(value: string, withCounts: boolean): IcuOutcome {
         tags: new Set(),
         pluralCases: [],
         besideWord: new Set(),
+        parts,
       },
     };
   }
@@ -736,6 +760,7 @@ function parseIcuOutcome(value: string, withCounts: boolean): IcuOutcome {
       pluralCases,
       bareCounts,
       besideWord: plainArgsBesideWord(parsed.ir.parts),
+      parts: parsed.ir.parts,
     },
   };
 }
@@ -850,9 +875,11 @@ function analyzeLocaleMessages(
     }
     if (syntax === "icu") {
       analyzeIcuLeaf(ctx, { locale, key, leaf }, localeMeta);
+      ctx.textRules?.message({ locale, key, leaf, parts: localeMeta.get(key)?.parts });
       continue;
     }
     localeMeta.set(key, extractSimpleOrI18nextMeta(leaf.value, syntax));
+    ctx.textRules?.message({ locale, key, leaf, parts: undefined });
     if (syntax === "i18next") trackI18nextPlural(i18nextPluralGroups, key, leaf);
   }
 
@@ -1267,6 +1294,9 @@ export async function checkProjectCached(
   const emit = createEmitter(config, diagnostics);
   reportInvalidCatalogs(emit, loaded.errors);
   reportDuplicateKeys(emit, loaded.duplicates);
+  const modules = inputs.catalogIndex;
+  const baseCatalog = catalogs.get(config.defaultLocale);
+  const textRules = createTextRules({ config, emit, modules, baseCatalog });
   const locales = Array.from(catalogs.keys()).toSorted();
   const ctx: CheckContext = {
     config,
@@ -1274,19 +1304,21 @@ export async function checkProjectCached(
     locales,
     emit,
     icuCache: cache.icu,
-    modules: inputs.catalogIndex,
+    modules,
     keyTypesRead: inputs.keyTypesRead,
+    textRules,
   };
 
   reportUnsupportedSources(emit, unsupported);
   reportNoFiles(emit, config, codeFiles);
   const usage = collectUsage(ctx, scans);
   reportNamespaceFindings(emit, inputs.namespaceFindings);
+  const ownCatalogs = { modules: loaded.modules, files: catalogFiles };
+  await reportCatalogPurity(emit, sources, config, ownCatalogs);
   const contract = await loadContract(sources, config, emit);
   // `message(problem)` looks error messages up by code: the error rules own that section.
   if (contract) usage.usedContainers.add(contract.namespace);
 
-  const baseCatalog = catalogs.get(config.defaultLocale);
   reportMissingCatalogs(ctx, catalogFiles, baseCatalog);
   if (baseCatalog) {
     checkCrossLocaleKeys(ctx, baseCatalog);
@@ -1301,6 +1333,7 @@ export async function checkProjectCached(
 
   const parsedByLocale = analyzeMessages(ctx);
   checkBareCounts(ctx, parsedByLocale);
+  textRules?.finish();
   const baseMeta = parsedByLocale.get(config.defaultLocale);
   if (baseCatalog && baseMeta) {
     checkParity(ctx, baseMeta, parsedByLocale);
@@ -1316,15 +1349,7 @@ export async function checkProjectCached(
     }
   }
 
-  let errors = 0;
-  let warnings = 0;
-  let infos = 0;
-  for (const diagnostic of diagnostics) {
-    if (diagnostic.severity === "error") errors++;
-    else if (diagnostic.severity === "warning") warnings++;
-    else infos++;
-  }
-
+  const { errors, warnings, infos } = countSeverities(diagnostics);
   const result: CheckResult = {
     diagnostics,
     errors,
@@ -1339,6 +1364,22 @@ export async function checkProjectCached(
     },
   };
   return { result, catalogFiles: inputs.readCatalogFiles };
+}
+
+function countSeverities(diagnostics: readonly Diagnostic[]): {
+  errors: number;
+  warnings: number;
+  infos: number;
+} {
+  let errors = 0;
+  let warnings = 0;
+  let infos = 0;
+  for (const diagnostic of diagnostics) {
+    if (diagnostic.severity === "error") errors++;
+    else if (diagnostic.severity === "warning") warnings++;
+    else infos++;
+  }
+  return { errors, warnings, infos };
 }
 
 function reportNamespaceFindings(emit: Emit, findings: readonly NamespaceFinding[]): void {
