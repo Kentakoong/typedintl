@@ -742,6 +742,8 @@ export interface IntlInternals {
    * (a hot-updated catalog module) and merges over what was loaded.
    */
   readonly forgetter?: ((forget: (locale: string, namespace: string) => void) => void) | undefined;
+  /** Told the locale of each switch as it is asked for, before any load (`ready()` stores a pick). */
+  readonly switching?: ((locale: string) => void) | undefined;
 }
 
 const createLoader = ({ load, catalogs, chainFor, notify, internals }: LoaderDeps): Loader => {
@@ -1053,6 +1055,7 @@ export function createIntlWith<
     isKnown(locale) ? loadChain(locale, namespace) : unknownLocale(locale);
 
   const setLocale = (locale: TLocale): Promise<void> => {
+    internals?.switching?.(locale);
     if (!isKnown(locale) || (!load && !catalogs.has(locale))) return unknownLocale(locale);
     const id = ++switchSeq;
     const activate = (): void => {

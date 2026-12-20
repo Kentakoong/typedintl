@@ -212,6 +212,7 @@ function outcomes(routes: Routes, path: string, random: Random): unknown[] {
     ...routes.locales.map((locale) =>
       outcome(() => routes.withLocale.unsafe(path, locale, params)),
     ),
+    ...routes.locales.map((locale) => outcome(() => routes.localizeHref(path, locale, params))),
   ];
 }
 

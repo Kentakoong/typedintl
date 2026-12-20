@@ -1,5 +1,6 @@
 import { isFn, isObj, isSafeKey, mergeObj, own } from "@typedintl/shared";
 import type { CatalogPatternEntry, GlobSource } from "./define-types.js";
+import type { IntlInternals } from "./intl.js";
 import { trustedCatalogs } from "./trust.js";
 import type { CatalogLoader, CreateIntlOptions, IntlInstance, SyntaxAdapter } from "./types.js";
 
@@ -276,7 +277,11 @@ export interface ResolvedSource {
   readonly load: CatalogLoader | undefined;
   /** Builds the instance in place of `createIntl` (the namespace runtime adds its hooks). */
   readonly create?:
-    | ((options: ErasedIntlOptions, syntax: SyntaxAdapter) => IntlInstance<object, string, string>)
+    | ((
+        options: ErasedIntlOptions,
+        syntax: SyntaxAdapter,
+        internals?: Pick<IntlInternals, "switching">,
+      ) => IntlInstance<object, string, string>)
     | undefined;
 }
 
