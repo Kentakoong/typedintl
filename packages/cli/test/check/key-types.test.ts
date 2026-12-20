@@ -418,6 +418,17 @@ const ASSERTED: Tree = {
     "  const t = useTranslations();",
     "  return t(`nav.${kind}`);",
     "}",
+    "",
+    'export function broad(kind: "home" | "gone"): string[] {',
+    "  const t = useTranslations();",
+    "  return [",
+    "    t(`nav.${kind}` as const),",
+    "    t(`nav.${kind}` as any),",
+    "    t(`nav.${kind}` as unknown as string),",
+    "    t(`nav.${kind}` as MessageKey as string),",
+    "    t(`nav.${kind}` as string as MessageKey),",
+    "  ];",
+    "}",
   ],
 };
 
@@ -971,6 +982,12 @@ describe.each(COMPILERS)(
         "info:dynamic-key::16",
         // Without an assertion the types still decide.
         "error:undefined-typed-key:nav.away:21",
+        // Only an assertion to the key type counts: not `as const`, `any`, `unknown` or `string`,
+        // and of a chain the outermost type decides (the last line is `as string as MessageKey`).
+        "error:undefined-typed-key:nav.gone:27",
+        "error:undefined-typed-key:nav.gone:28",
+        "error:undefined-typed-key:nav.gone:29",
+        "error:undefined-typed-key:nav.gone:30",
       ]);
       // The keys the types give and the catalog has are still read.
       expect(result.diagnostics.some((d) => d.rule === "unused-key" && d.key === "nav.home")).toBe(

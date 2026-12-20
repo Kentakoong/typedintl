@@ -13,7 +13,7 @@ A rule with options takes `[severity, options]` in `rules`; `overrides` set a se
 - `hand-formatted-value` (info): in the default locale, a range of two dates joined by a dash, a currency sign or common code beside an argument, a unit after a number, a literal date, time or grouped number.
 - `space-joined-translations` (info): two translations joined with a typed space (`t(a) + " " + t(b)`, a template, `join(" ")`, JSX), only in a project with a locale written without spaces, and not in test files.
 - `suppression-without-reason` and `stale-suppression` (info): write `// typedintl-ignore-next-line -- reason`; a comment that silences nothing, such as one above a key the types now resolve, is reported.
-- `stale-config-entry` (info): an `ignoreUnused`, `dynamicPrefixes` or `untranslated` key entry that matches nothing.
+- `stale-config-entry` (info): an `ignoreUnused`, `dynamicPrefixes` or `untranslated` `ignore` entry that matches nothing.
 - `cjk-latin-spacing`, `key-case` and `namespace-size` (off): spacing between CJK and Latin text per locale (`words` by default), key casing (i18next suffixes are no part of the key), and oversized namespaces.
 
 `@typedintl/core` adds the rule IDs and the custom-rule types (`CustomCheckRule`, `CheckMessage`, `CheckFinding`) to its config types. `ParamFreeKeyOf<typeof ns, "section">` gives the param-free keys under one section, relative to it.

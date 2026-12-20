@@ -525,6 +525,19 @@ describe("check --print-inputs", () => {
     }
   });
 
+  it("lists the workspace package a registry extends, by its package name", async () => {
+    const example = path.resolve(import.meta.dirname, "../../../../examples/react-vite");
+    const sources = createDiskSourceProvider(example, { allowOutsideRoot: true });
+    const lines = (await run(sources, ["check", "--print-inputs"])).stdout.split("\n");
+    expect(lines).toEqual(
+      expect.arrayContaining(["src/i18n/app-errors.ts", "../api-contract/src/errors.ts"]),
+    );
+    // An installed package is not an input.
+    expect(lines.some((line) => !line.startsWith("!") && line.includes("node_modules"))).toBe(
+      false,
+    );
+  });
+
   it("lists the tsconfig above the project, and the files it extends", async () => {
     const dir = await mkdtemp(path.join(tmpdir(), "typedintl-inputs-up-"));
     try {

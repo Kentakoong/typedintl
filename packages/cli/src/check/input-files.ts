@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { isObj } from "@typedintl/shared";
@@ -88,8 +88,8 @@ export function tsconfigChain(root: string, tsconfig: string | undefined): strin
   return [...seen];
 }
 
-/** The relative specifiers a module imports, re-exports, or `import()`s by a string. */
-function relativeImports(file: string): string[] {
+/** The specifiers a module imports, re-exports, or `import()`s by a string. */
+function importedSpecifiers(file: string): string[] {
   let code: string;
   try {
     code = readFileSync(file, "utf8");
@@ -99,7 +99,7 @@ function relativeImports(file: string): string[] {
   const found: string[] = [];
   const take = (source: unknown): void => {
     const value = isObj(source) ? source["value"] : undefined;
-    if (typeof value === "string" && value.startsWith(".")) found.push(value);
+    if (typeof value === "string" && !value.startsWith("node:")) found.push(value);
   };
   try {
     const { program } = parseSync(file, code);
@@ -123,8 +123,22 @@ function relativeImports(file: string): string[] {
   return found;
 }
 
-/** The file a relative import of the module at `from` stands for, if it exists. */
+/**
+ * The file a package import of the module at `from` stands for, when it is a workspace package's
+ * own file (its real path is outside `node_modules`); an installed package's files are not inputs.
+ */
+function resolvePackage(from: string, spec: string): string | undefined {
+  try {
+    const real = realpathSync(createRequire(from).resolve(spec));
+    return real.split(path.sep).includes("node_modules") ? undefined : real;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The file an import of the module at `from` stands for, if it exists. */
 function resolveImport(from: string, spec: string): string | undefined {
+  if (!spec.startsWith(".")) return path.isAbsolute(spec) ? undefined : resolvePackage(from, spec);
   const base = path.resolve(path.dirname(from), spec);
   const ext = path.extname(base);
   const swapped = (JS_TO_TS[ext] ?? []).map((suffix) => base.slice(0, -ext.length) + suffix);
@@ -138,8 +152,8 @@ function resolveImport(from: string, spec: string): string | undefined {
 }
 
 /**
- * A module and the files it imports by a relative path, to the end of the chain (a registry that
- * `extends` another, a custom-rules module's helpers).
+ * A module and the files it imports (by a relative path, or from a workspace package), to the end
+ * of the chain: a registry that `extends` another, a custom-rules module's helpers.
  *
  * @param file - The module, absolute.
  * @returns Absolute paths of the files that exist, `file` first when it does.
@@ -150,7 +164,7 @@ export function moduleChain(file: string): string[] {
     if (seen.has(current) || !existsSync(current)) return;
     seen.add(current);
     if (!MODULE_RE.test(current)) return;
-    for (const spec of relativeImports(current)) {
+    for (const spec of importedSpecifiers(current)) {
       const next = resolveImport(current, spec);
       if (next !== undefined) visit(next);
     }

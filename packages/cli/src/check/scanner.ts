@@ -506,16 +506,33 @@ function isCodeToken(text: string): boolean {
   );
 }
 
-/** Whether `expr` is asserted to a type at its top (`k as Key`, `<Key>k`, `k satisfies Key`). */
+/** Types that say nothing of which key the argument is: `as const`, `any`, `unknown`, `string`. */
+function isBroadType(type: TSType): boolean {
+  if (type.type === "TSTypeReference") {
+    return type.typeName.type === "Identifier" && type.typeName.name === "const";
+  }
+  return (
+    type.type === "TSAnyKeyword" ||
+    type.type === "TSUnknownKeyword" ||
+    type.type === "TSStringKeyword"
+  );
+}
+
+/**
+ * Whether `expr` is asserted to a key type at its top (`k as Key`, `<Key>k`, `k satisfies Key`).
+ * Only the outermost assertion counts: `k as string as Key` is one, `k as Key as string` is not,
+ * and neither is `as const`, `as any`, `as unknown` or `as string`.
+ */
 function isAsserted(expr: Expression | SpreadElement): boolean {
   let curr = expr;
   while (curr.type === "ParenthesizedExpression" || curr.type === "TSNonNullExpression") {
     curr = curr.expression;
   }
   return (
-    curr.type === "TSAsExpression" ||
-    curr.type === "TSSatisfiesExpression" ||
-    curr.type === "TSTypeAssertion"
+    (curr.type === "TSAsExpression" ||
+      curr.type === "TSSatisfiesExpression" ||
+      curr.type === "TSTypeAssertion") &&
+    !isBroadType(curr.typeAnnotation)
   );
 }
 

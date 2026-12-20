@@ -12,4 +12,4 @@
 - `--print-inputs` also lists what an error registry imports (its `extends` parents), what the `customRules` module imports, and the tsconfig files key types read with the ones they `extends` and `references`, a tsconfig above the project included. A path is no longer printed as `./typedintl.rules.ts`.
 - Behaviour change: `--print-inputs=nx` is removed; `--print-inputs=turbo` stays.
 - Behaviour change: the `untranslated` rule's `keys` option is now `ignore`, as in every other rule with a key list.
-- Behaviour change: `@typedintl/cli` no longer exports `scanSourceFiles`, and its `CheckOptions` no longer carries `keyTypeSession`, `scanned`, `pool` or `customRules`. Custom rules come from the `customRules` module of the config.
+- Behaviour change: `@typedintl/cli` no longer exports `scanSourceFiles`, and the internal run options are no longer part of `CheckOptions`. Custom rules come from the `customRules` module of the config.
