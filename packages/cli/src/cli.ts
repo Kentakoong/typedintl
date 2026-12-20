@@ -807,7 +807,7 @@ async function runMigrate(ctx: CommandContext): Promise<number> {
       ? [inputPath.endsWith(".json") ? inputPath : `${trimEndOf(inputPath, "/")}/**/*.json`]
       : undefined;
 
-  const { migrateCatalogs } = await import("./convert/migrate.js");
+  const { migrateCatalogs, namespaceCatalogs } = await import("./convert/migrate.js");
   const result = await migrateCatalogs(
     {
       from: values.from,
@@ -818,6 +818,8 @@ async function runMigrate(ctx: CommandContext): Promise<number> {
       dryRun: values["dry-run"],
       layout: values.layout,
       locales: config.locales,
+      // In a project of namespace modules, catalogs become language files like their siblings'.
+      namespaces: await namespaceCatalogs({ ...config, defaultLocale }, sources),
     },
     sources,
   );

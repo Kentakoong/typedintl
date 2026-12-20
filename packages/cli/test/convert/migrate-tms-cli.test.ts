@@ -405,3 +405,65 @@ describe("runCli UX", () => {
     expect(off.stderr).toEqual([]);
   });
 });
+
+const mainLanguageFile = (words: string): string =>
+  `import { defineMessages } from "@typedintl/core";\n\nexport default defineMessages(${words});\n`;
+
+/** A namespace-first app of namespace modules with one namespace still in JSON. */
+const namespaceProject = (): Record<string, string> => ({
+  "package.json": JSON.stringify({ name: "app", imports: { "#locales/*": "./locales/*/en.ts" } }),
+  "typedintl.config.json": JSON.stringify({
+    defaultLocale: "en",
+    locales: ["en", "th"],
+    catalogs: "locales/{namespace}/{locale}.ts",
+    include: ["src/**/*.tsx"],
+  }),
+  // A sibling namespace, converted before.
+  "locales/pages/auth/en.ts": mainLanguageFile(`{ title: "Sign in" }`),
+  "locales/pages/auth/th.ts": [
+    'import type { TranslationOf } from "@typedintl/core";',
+    'import type pagesAuth from "#locales/pages/auth";',
+    "",
+    'export default { title: "เข้าสู่ระบบ" } satisfies TranslationOf<typeof pagesAuth>;',
+    "",
+  ].join("\n"),
+  // The new namespace, in JSON.
+  "locales/pages/courses/en.json": JSON.stringify({ list: "Courses", count: "{n} courses" }),
+  "locales/pages/courses/th.json": JSON.stringify({ list: "คอร์ส", count: "{n} คอร์ส" }),
+  "src/App.tsx": [
+    'import auth from "#locales/pages/auth";',
+    'import courses from "#locales/pages/courses";',
+    'export const a = useTranslations(auth)("title");',
+    'export const b = useTranslations(courses)("list");',
+    'export const c = useTranslations(courses)("count", { n: 2 });',
+    "",
+  ].join("\n"),
+});
+
+describe("migrate --from json in a project of namespace modules", () => {
+  it.each([["locales"], ["locales/pages/courses"]])(
+    "writes only the namespace's language files, as its siblings are (--in %s)",
+    async (input) => {
+      const { io, stderr } = makeIo(namespaceProject());
+      const memory = io.createProvider();
+      expect(await runCli(["migrate", "--from", "json", "--in", input, "--in-place"], io)).toBe(0);
+      expect(stderr).toEqual([]);
+      // No aggregate index: nothing would import it.
+      const written = await memory.listFiles(["**/*.ts"]);
+      expect(written.toSorted()).toEqual([
+        "locales/pages/auth/en.ts",
+        "locales/pages/auth/th.ts",
+        "locales/pages/courses/en.ts",
+        "locales/pages/courses/th.ts",
+      ]);
+      expect(await memory.readFile("locales/pages/courses/en.ts")).toContain(
+        "export default defineMessages({",
+      );
+      const thai = await memory.readFile("locales/pages/courses/th.ts");
+      expect(thai).toContain('from "#locales/pages/courses";');
+      expect(thai).toMatch(/\} satisfies TranslationOf<typeof \w+>;/u);
+      // The JSON stays (migrate never deletes its inputs); the project checks clean.
+      expect(await runCli(["check"], io)).toBe(0);
+    },
+  );
+});
