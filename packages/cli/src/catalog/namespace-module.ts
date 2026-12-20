@@ -1,13 +1,7 @@
-import {
-  parseSync,
-  type Argument,
-  type Expression,
-  type Program,
-  type Statement,
-} from "oxc-parser";
-import { parseGateProblem } from "./parse-gate.js";
+import type { Argument, Expression, Program, Statement } from "oxc-parser";
+import { parseCatalogModule } from "./parse-gate.js";
 
-export { parseGateProblem } from "./parse-gate.js";
+export { parseCatalogModule } from "./parse-gate.js";
 import { buildLineStarts } from "./value-tree.js";
 
 /**
@@ -462,8 +456,7 @@ export type NamespaceKind = "namespace" | "bundled" | undefined;
 export function namespaceKind(code: string, file = "module.ts"): NamespaceKind {
   if (!MENTIONS_RE.test(code)) return undefined;
   const name = MODULE_EXT_RE.test(file) ? file : `${file}.ts`;
-  if (parseGateProblem(code, name) !== undefined) return undefined;
-  const parsed = parseSync(name, code, { lang: name.endsWith("x") ? "tsx" : "ts" });
+  const parsed = parseCatalogModule(name, code, { lang: name.endsWith("x") ? "tsx" : "ts" });
   if (parsed.errors.length > 0 || !isNamespaceProgram(parsed.program)) return undefined;
   const options = defineCallOf(parsed.program)?.options;
   return options !== undefined && isBundledOption(options) ? "bundled" : "namespace";

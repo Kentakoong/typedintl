@@ -11,4 +11,4 @@
 
 The new option `["error", { wordsOnly: true }]` also holds a file to type imports, `defineMessages` from `@typedintl/core` and its words written inline in the default export, all of them strings: no named `const`, spread, `as const`, other value import, number, boolean or `null`. The option's type is `LanguageFileFormOptions` in `@typedintl/core/config`.
 
-Behaviour change: a language file with any of these now gets a `language-file-form` error. A catalog module nested more than 1,000 brackets deep is now refused with a parse error naming the file, where a much deeper one crashed the process.
+Behaviour change: a language file with any of these now gets a `language-file-form` error.

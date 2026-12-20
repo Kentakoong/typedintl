@@ -16,12 +16,12 @@ import {
   type CatalogDuplicateKey,
   type MutableLocaleCatalog,
 } from "./flatten.js";
-import { isNamespaceSource, parseGateProblem } from "./namespace-module.js";
+import { isNamespaceSource, parseCatalogModule } from "./namespace-module.js";
 
 /** Re-exported for the checker, which reads duplicates and positions with the loaded catalogs. */
 export type { CatalogDuplicateKey, CatalogPosition } from "./flatten.js";
 export { placeholdersOf } from "./message-shape.js";
-import { parseModule } from "./parse-module.js";
+import { dialectOptions, parseModule } from "./parse-module.js";
 import {
   type CompiledCatalogPattern,
   compareMergeOrder,
@@ -549,11 +549,9 @@ class ModuleParseError extends SyntaxError {
 }
 
 function parseProgram(filePath: string, source: string, starts: readonly number[]): Program {
-  const refused = parseGateProblem(source, filePath);
-  if (refused !== undefined) {
-    throw new ModuleParseError(refused.reason, offsetToLineCol(starts, refused.at));
-  }
-  const parsed = parseModule(filePath, source);
+  const parsed = parseCatalogModule(filePath, source, dialectOptions(filePath), () =>
+    parseModule(filePath, source),
+  );
   const [firstError] = parsed.errors;
   if (firstError !== undefined) {
     const offset = firstError.labels[0]?.start;

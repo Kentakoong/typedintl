@@ -1,34 +1,49 @@
 /**
- * A gate in front of every parse of a catalog module. The parser recurses natively and crashes the
- * whole process (no exception to catch) on input nested a few thousand levels deep, with brackets
- * or without them: `!!!…`, `1+1+…`, `x.a.a…`, `1?1:1?…`, `new new …`, arrow, call and assignment
- * chains. A catalog needs none of that, so a source is refused before parsing when a bound on how
- * deep the parser could recurse passes {@link MAX_PARSE_DEPTH}. The proper fix is a depth limit in
- * the parser itself.
+ * A gate in front of every parse of a catalog module. `oxc-parser` recurses natively and crashes
+ * the whole process (a signal, no exception to catch) on input nested a few thousand levels deep,
+ * with brackets or without them: `!!!…`, `1+1+…`, `1?1:1?…`, labels, `if` chains, templates,
+ * generics. A worker thread's smaller stack crashes at about half the depth: templates at about
+ * 1,500 levels, objects 2,300, arrays 2,600, labels and `if` chains 2,700, arrows 2,900. The
+ * proper fix is a depth limit in the parser itself.
  *
- * The gate tokenizes exactly, without recursion: strings, templates with their `${}`, and comments.
- * Where exact reading needs grammar it fails closed instead: a `/` that opens no comment (a regex
- * or a division; a catalog holds neither), a string that does not end on its line, and, where the
- * dialect allows JSX, a `<` that may open an element. The bound is, summed over the open brackets,
- * 1 for each bracket plus the operator tokens since the last `,` or `;` inside it; `else` and `do`,
- * which nest statements across a `;`, count until their bracket closes.
+ * A source the gate is sure of parses in-process. It is sure when an exact, non-recursive reading
+ * of it, on plain ASCII only, keeps a whole-file score under {@link SURE_SCORE}: twice the deepest
+ * bracket nesting (a template's `${` counts as a bracket), plus every operator token in the file,
+ * with no resets anywhere. An operator token is a punctuator other than `,`, `;` and a key's `:`
+ * (a label's `:` counts 2), an operator or nesting keyword (`new`, `typeof`, `if`, `else`, ...), a
+ * bracket or a template right after a value (a call, an index, a tagged template). Since no count
+ * ever goes down, no arrangement of tokens can hide nesting from it. Under the cap, every known
+ * construct stays at a third or less of the depth that crashes a worker thread: templates reach
+ * 500 levels (1,500 crash), conditionals 1,000 (3,400), generics 500 (1,950), objects, arrays,
+ * labels, `if` chains and arrows 500 (2,300 and more).
+ *
+ * Every other source parses in a child process: one the gate cannot read exactly on ASCII alone
+ * (outside strings, templates and comments: a non-ASCII character but a leading BOM, `\`, `#`, an
+ * HTML-like comment, a `/` that opens no comment; a string that does not end on its line; JSX, or
+ * any `<` where the dialect reads JSX), or one past the score. A crash there becomes a clean
+ * parse error naming the file, and the child refuses a tree nested too deep for the code that
+ * walks it.
  */
+import { spawnSync } from "node:child_process";
+import { createRequire } from "node:module";
+import { parseSync, type ParseResult, type ParserOptions, type Program } from "oxc-parser";
 
-/** The deepest bound a catalog module may reach before it is refused. */
-export const MAX_PARSE_DEPTH = 1000;
+/** The score past which a source parses in a child process (see the module comment). */
+export const SURE_SCORE = 1000;
 
-/** Why a source is refused, and where. */
-export interface ParseGateProblem {
-  readonly reason: string;
-  /** Offset in the source. */
-  readonly at: number;
+/** How deep the tree a child parses may nest (objects and arrays) before it is refused. */
+const MAX_TREE_NESTING = 1000;
+
+/** What a gated parse gives: the program and the parse errors, as the callers read them. */
+export interface GatedParse {
+  readonly program: Program;
+  readonly errors: readonly {
+    readonly message: string;
+    readonly labels: readonly { readonly start: number }[];
+  }[];
 }
 
-/** Words that start a statement and can never continue an expression: they end the one before. */
-const STATEMENT_WORDS: ReadonlySet<string> = new Set(["const", "var", "export"]);
-/** Words that nest a statement in the one before, across its `;`. */
-const NESTING_WORDS: ReadonlySet<string> = new Set(["else", "do"]);
-/** Words that are operators: each may nest the parser one level deeper. */
+/** Words that may nest the parser one level deeper (operators and nesting statements). */
 const OPERATOR_WORDS: ReadonlySet<string> = new Set([
   "new",
   "typeof",
@@ -41,300 +56,342 @@ const OPERATOR_WORDS: ReadonlySet<string> = new Set([
   "instanceof",
   "as",
   "satisfies",
-  "keyof",
   "extends",
+  "keyof",
   "infer",
   "is",
   "asserts",
   "readonly",
   "unique",
-  "async",
-  "return",
-  "throw",
-  "case",
+  "import",
   "if",
   "for",
   "while",
   "with",
-  "switch",
-  "try",
-  "catch",
-  "finally",
-  "function",
-  "class",
-  "import",
+  "else",
+  "do",
+  "case",
+  "default",
+  "return",
+  "throw",
 ]);
-
+/**
+ * Tokens after which a word and `:` may be a label's, nesting the statement after it without a
+ * bracket. After `{` the bracket already counts, and after `,` it is an object's key.
+ */
+const BEFORE_LABEL: ReadonlySet<string> = new Set(["}", ";", ":", ")", "", "else", "do"]);
 /** Extensions the parser reads without JSX. */
 const NO_JSX_RE = /\.[cm]?ts$/iu;
+const BOM = 0xfe_ff;
+const LINE_SEPARATOR = 0x20_28;
+const PARAGRAPH_SEPARATOR = 0x20_29;
+const MATCHING: Readonly<Record<string, string>> = { ")": "(", "]": "[", "}": "{" };
 
-/** Character codes the gate reads. */
-const CODE = {
-  Tab: 9,
-  VerticalTab: 11,
-  FormFeed: 12,
-  LineFeed: 10,
-  CarriageReturn: 13,
-  Space: 32,
-  DoubleQuote: 34,
-  Dollar: 36,
-  SingleQuote: 39,
-  OpenParen: 40,
-  CloseParen: 41,
-  Star: 42,
-  Comma: 44,
-  Dot: 46,
-  Slash: 47,
-  Digit0: 48,
-  Digit9: 57,
-  Semicolon: 59,
-  Less: 60,
-  UpperA: 65,
-  UpperZ: 90,
-  OpenBracket: 91,
-  Backslash: 92,
-  CloseBracket: 93,
-  Underscore: 95,
-  Backtick: 96,
-  LowerA: 97,
-  LowerZ: 122,
-  OpenBrace: 123,
-  CloseBrace: 125,
-  NonAscii: 128,
-} as const;
+class Unsure extends Error {}
 
-/** One open bracket (the first is the file itself). */
-interface Level {
-  /** Operator tokens since the last `,` or `;`. */
-  ops: number;
-  /** `else` and `do` seen inside it. */
-  nested: number;
-  /** Whether it is a template's `${`, whose `}` resumes the template's text. */
-  readonly template: boolean;
-}
-
-/** The gate's reading of one source. */
+/** The exact ASCII reading of one source. */
 interface Scan {
   readonly source: string;
   readonly jsx: boolean;
-  readonly levels: Level[];
-  /** The bound: the open brackets, plus every level's `ops` and `nested`. */
-  bound: number;
-  /** Whether the last token was a value (an operand), not an operator or a bracket. */
-  afterValue: boolean;
+  /** Open brackets, innermost last; `$` for a template's `${`. */
+  readonly open: string[];
+  deepest: number;
+  operators: number;
+  /** The last two tokens (`w:` and the word for a word, `v` for another value, else the punctuator). */
+  last: string;
+  beforeLast: string;
 }
 
-class Refused extends Error {
-  readonly at: number;
-
-  constructor(reason: string, at: number) {
-    super(reason);
-    this.at = at;
-  }
-}
-
+/** Whether an ASCII code is a word character: a letter, a digit, `_` or `$`. */
 const isWordCode = (code: number): boolean =>
-  (code >= CODE.LowerA && code <= CODE.LowerZ) ||
-  (code >= CODE.UpperA && code <= CODE.UpperZ) ||
-  (code >= CODE.Digit0 && code <= CODE.Digit9) ||
-  code === CODE.Underscore ||
-  code === CODE.Dollar ||
-  code === CODE.Backslash ||
-  code >= CODE.NonAscii;
-
-/** The UTF-16 unit's code point at `index` (a surrogate's own), or -1 past the end. */
+  (code >= 97 && code <= 122) ||
+  (code >= 65 && code <= 90) ||
+  (code >= 48 && code <= 57) ||
+  code === 95 ||
+  code === 36;
+const isLineEnd = (code: number): boolean =>
+  code === 10 || code === 13 || code === LINE_SEPARATOR || code === PARAGRAPH_SEPARATOR;
 const codeAt = (source: string, index: number): number => source.codePointAt(index) ?? -1;
 
-const isDigit = (code: number): boolean => code >= CODE.Digit0 && code <= CODE.Digit9;
+function check(scan: Scan): void {
+  if (2 * scan.deepest + scan.operators > SURE_SCORE) throw new Unsure();
+}
 
-const isSpace = (code: number): boolean =>
-  code === CODE.Space ||
-  code === CODE.Tab ||
-  code === CODE.LineFeed ||
-  code === CODE.CarriageReturn ||
-  code === CODE.VerticalTab ||
-  code === CODE.FormFeed;
+function token(scan: Scan, kind: string): void {
+  scan.beforeLast = scan.last;
+  scan.last = kind;
+}
 
-const top = (scan: Scan): Level => scan.levels.at(-1) ?? { ops: 0, nested: 0, template: false };
+/** Whether the last token was a value: a bracket after it is a call or an index. */
+const afterValue = (scan: Scan): boolean =>
+  scan.last === "v" ||
+  scan.last === ")" ||
+  scan.last === "]" ||
+  scan.last === "}" ||
+  (scan.last.startsWith("w:") && !OPERATOR_WORDS.has(scan.last.slice(2)));
 
-function grow(scan: Scan, at: number): void {
-  scan.bound++;
-  if (scan.bound > MAX_PARSE_DEPTH) {
-    throw new Refused(
-      `nested more than ${MAX_PARSE_DEPTH} levels deep (brackets and operators), more than a catalog needs and more than is parsed safely`,
-      at,
-    );
+function operator(scan: Scan, count = 1): void {
+  scan.operators += count;
+  check(scan);
+}
+
+function openBracket(scan: Scan, bracket: string): void {
+  if (afterValue(scan)) operator(scan);
+  scan.open.push(bracket);
+  scan.deepest = Math.max(scan.deepest, scan.open.length);
+  check(scan);
+  token(scan, bracket);
+}
+
+/** Past a `'` or `"` string at `at`; a string that does not end on its line is unsure. */
+function skipString(source: string, at: number): number {
+  const quote = source[at] ?? "";
+  let index = at + 1;
+  for (;;) {
+    const end = source.indexOf(quote, index);
+    if (end === -1) throw new Unsure();
+    const text = source.slice(index, end);
+    if (text.includes("\n") || text.includes("\r")) throw new Unsure();
+    const escape = text.indexOf("\\");
+    if (escape === -1) return end + 1;
+    // Past the escaped character, and look again.
+    index += escape + 2;
   }
 }
 
-function addOp(scan: Scan, at: number): void {
-  top(scan).ops++;
-  grow(scan, at);
-}
-
-/** `,`, `;` or a statement word: what is pending at this level has ended. */
-function endExpression(scan: Scan): void {
-  const level = top(scan);
-  scan.bound -= level.ops;
-  level.ops = 0;
-}
-
-function open(scan: Scan, at: number, template: boolean): void {
-  addOp(scan, at);
-  scan.levels.push({ ops: 0, nested: 0, template });
-  grow(scan, at);
-}
-
-/** Closes the innermost bracket; `true` when it was a template's `${`. */
-function close(scan: Scan): boolean {
-  if (scan.levels.length <= 1) return false;
-  const level = scan.levels.pop();
-  if (level === undefined) return false;
-  scan.bound -= 1 + level.ops + level.nested;
-  return level.template;
-}
-
-/** Past a `'` or `"` string starting at `at`; refuses one that does not end on its line. */
-function skipString(scan: Scan, at: number): number {
-  const { source } = scan;
-  const quote = codeAt(source, at);
-  for (let index = at + 1; index < source.length; index++) {
-    const code = codeAt(source, index);
-    if (code === quote) return index + 1;
-    if (code === CODE.LineFeed || code === CODE.CarriageReturn) break;
-    if (code === CODE.Backslash) {
-      // A line continuation may be `\r\n`.
-      const next = codeAt(source, index + 1);
-      index += next === CODE.CarriageReturn && codeAt(source, index + 2) === CODE.LineFeed ? 2 : 1;
-    }
-  }
-  throw new Refused("has a string that does not end on its line", at);
-}
-
-/** Reads a template's text from `at`; past its closing backtick, or past the `{` of a `${`. */
+/** Reads a template's text from `at`: past its backtick, or past the `{` of a `${`. */
 function templateText(scan: Scan, at: number): number {
   const { source } = scan;
   for (let index = at; index < source.length; index++) {
-    const code = codeAt(source, index);
-    if (code === CODE.Backslash) {
+    const char = source[index];
+    if (char === "\\") {
       index++;
-    } else if (code === CODE.Backtick) {
+    } else if (char === "`") {
+      token(scan, "v");
       return index + 1;
-    } else if (code === CODE.Dollar && codeAt(source, index + 1) === CODE.OpenBrace) {
-      open(scan, index, true);
+    } else if (char === "$" && source[index + 1] === "{") {
+      scan.open.push("$");
+      scan.deepest = Math.max(scan.deepest, scan.open.length);
+      check(scan);
+      token(scan, "{");
       return index + 2;
     }
   }
-  throw new Refused("has a template that does not end", at);
+  throw new Unsure();
 }
 
-/** Past a comment starting at `at`, or refuses the `/` there: a regex or a division. */
-function skipSlash(source: string, at: number): number {
-  const next = codeAt(source, at + 1);
-  if (next === CODE.Slash) {
-    const end = source.indexOf("\n", at);
-    return end === -1 ? source.length : end;
+/** Past the comment at `at`; a `/` that opens none (a regex or a division) is unsure. */
+function skipComment(source: string, at: number): number {
+  const next = source[at + 1];
+  if (next === "/") {
+    let index = at + 2;
+    while (index < source.length && !isLineEnd(codeAt(source, index))) index++;
+    return index;
   }
-  if (next === CODE.Star) {
-    const end = source.indexOf("*/", at + 2);
-    if (end === -1) throw new Refused("has a comment that does not end", at);
-    return end + 2;
-  }
-  throw new Refused(
-    "has a `/` outside a string or comment (a regex or a division), which a catalog never holds",
-    at,
-  );
+  if (next !== "*") throw new Unsure();
+  const end = source.indexOf("*/", at + 2);
+  if (end === -1) throw new Unsure();
+  return end + 2;
 }
 
-/** Past a word or number starting at `at`, counting it as its kind of token. */
+/** Past the word or number at `at`. */
 function word(scan: Scan, at: number): number {
   const { source } = scan;
   let end = at + 1;
   while (end < source.length && isWordCode(codeAt(source, end))) end++;
   const text = source.slice(at, end);
-  if (STATEMENT_WORDS.has(text)) {
-    endExpression(scan);
-    scan.afterValue = false;
-  } else if (NESTING_WORDS.has(text)) {
-    top(scan).nested++;
-    grow(scan, at);
-    scan.afterValue = false;
-  } else if (OPERATOR_WORDS.has(text)) {
-    addOp(scan, at);
-    scan.afterValue = false;
-  } else {
-    scan.afterValue = true;
-  }
+  if (OPERATOR_WORDS.has(text)) operator(scan);
+  token(scan, `w:${text}`);
   return end;
 }
 
-/** Reads the punctuator at `at`; past it. */
-function punctuator(scan: Scan, code: number, at: number): number {
-  if (code === CODE.OpenParen || code === CODE.OpenBracket || code === CODE.OpenBrace) {
-    open(scan, at, false);
-    scan.afterValue = false;
-    return at + 1;
-  }
-  if (code === CODE.CloseParen || code === CODE.CloseBracket || code === CODE.CloseBrace) {
-    const resumes = close(scan);
-    // After a `}` a `<` may start a statement (an element), so it counts as no value.
-    scan.afterValue = code !== CODE.CloseBrace;
-    return resumes ? templateText(scan, at + 1) : at + 1;
-  }
-  if (code === CODE.Comma || code === CODE.Semicolon) {
-    endExpression(scan);
-  } else if (code === CODE.Less && scan.jsx && !scan.afterValue) {
-    throw new Refused("may hold JSX, which a catalog never holds", at);
-  } else {
-    addOp(scan, at);
-  }
-  scan.afterValue = false;
+/** Closes the innermost bracket; past it, or past the template text a `}` resumes. */
+function closeBracket(scan: Scan, char: string, at: number): number {
+  const innermost = scan.open.pop();
+  if (innermost === "$" && char === "}") return templateText(scan, at + 1);
+  if (innermost !== MATCHING[char]) throw new Unsure();
+  token(scan, char);
   return at + 1;
 }
 
-/** Reads the token at `at`; past it. */
-function token(scan: Scan, at: number): number {
-  const { source } = scan;
-  const code = codeAt(source, at);
-  if (isSpace(code)) return at + 1;
-  if (code === CODE.Slash) return skipSlash(source, at);
-  if (code === CODE.SingleQuote || code === CODE.DoubleQuote) {
-    scan.afterValue = true;
-    return skipString(scan, at);
+/** Past the punctuator at `at`. */
+function punctuator(scan: Scan, char: string, at: number): number {
+  if (char === "(" || char === "[" || char === "{") {
+    openBracket(scan, char);
+    return at + 1;
   }
-  if (code === CODE.Backtick) {
-    addOp(scan, at);
-    const end = templateText(scan, at + 1);
-    scan.afterValue = true;
-    return end;
+  if (char === ")" || char === "]" || char === "}") return closeBracket(scan, char, at);
+  if (unreadable(scan, char, at)) throw new Unsure();
+  if (char === ":") {
+    // `a: a: a: …` nests labels; a key's `:` (after `,`) does not count.
+    const label =
+      scan.last.startsWith("w:") && BEFORE_LABEL.has(scan.beforeLast.replace(/^w:/u, ""));
+    if (label) operator(scan, 2);
+  } else if (char !== "," && char !== ";") {
+    operator(scan);
   }
-  if (isWordCode(code)) return word(scan, at);
-  if (code === CODE.Dot && isDigit(codeAt(source, at + 1))) return word(scan, at);
-  return punctuator(scan, code, at);
+  token(scan, char);
+  return at + 1;
 }
 
 /**
- * Why `source` may not be parsed as a catalog module, if it may not: it could nest the parser too
- * deep, or holds what a catalog never does and the gate cannot read exactly (see the module
+ * Whether the punctuator at `at` starts what the gate cannot read exactly on ASCII alone: an
+ * escape, a private name or hashbang, an HTML-like comment, or JSX.
+ */
+function unreadable(scan: Scan, char: string, at: number): boolean {
+  const { source } = scan;
+  if (char === "#" || char === "\\") return true;
+  if (char === "<") return scan.jsx || source[at + 1] === "!";
+  return char === "-" && source.startsWith("->", at + 1);
+}
+
+/** Past the token at `at`. */
+function step(scan: Scan, at: number): number {
+  const { source } = scan;
+  const code = codeAt(source, at);
+  if (code > 127) {
+    if (code === BOM && at === 0) return 1;
+    throw new Unsure();
+  }
+  // Tab, line feed, vertical tab, form feed, carriage return and space.
+  if ((code >= 9 && code <= 13) || code === 32) return at + 1;
+  if (isWordCode(code)) return word(scan, at);
+  const char = source[at] ?? "";
+  if (char === "/") return skipComment(source, at);
+  if (char === "'" || char === '"' || char === "`") return literal(scan, char, at);
+  return punctuator(scan, char, at);
+}
+
+/** Past the string or template at `at`; after a value it is a tagged template, an operator. */
+function literal(scan: Scan, char: string, at: number): number {
+  if (afterValue(scan)) operator(scan);
+  if (char === "`") return templateText(scan, at + 1);
+  token(scan, "v");
+  return skipString(scan.source, at);
+}
+
+/**
+ * Whether the gate is sure `source` parses in-process without crashing it (see the module
  * comment).
  *
  * @param source - The module's source.
- * @param file - Its file name: whether the parser reads JSX in it.
- * @returns The problem, or `undefined` when the source may be parsed.
+ * @param jsx - Whether the parser reads JSX in it.
+ * @returns `true` when it may parse in-process.
  */
-export function parseGateProblem(source: string, file: string): ParseGateProblem | undefined {
+export function isSureToParse(source: string, jsx: boolean): boolean {
   const scan: Scan = {
     source,
-    jsx: !NO_JSX_RE.test(file),
-    levels: [{ ops: 0, nested: 0, template: false }],
-    bound: 0,
-    afterValue: false,
+    jsx,
+    open: [],
+    deepest: 0,
+    operators: 0,
+    last: "",
+    beforeLast: "",
   };
   try {
-    for (let at = 0; at < source.length;) at = token(scan, at);
+    for (let at = 0; at < source.length;) at = step(scan, at);
   } catch (error) {
-    if (error instanceof Refused) return { reason: error.message, at: error.at };
+    if (error instanceof Unsure) return false;
     throw error;
   }
-  return undefined;
+  return scan.open.length === 0;
+}
+
+/**
+ * The child's script: parse stdin as `argv[2]` with the options in `argv[3]`, refuse a tree nested
+ * past `argv[4]` (walked without recursion), and print the program and errors as JSON.
+ */
+const CHILD_SCRIPT = `
+const { parseSync } = require(process.argv[1]);
+const source = require("node:fs").readFileSync(0, "utf8");
+const result = parseSync(process.argv[2], source, JSON.parse(process.argv[3]));
+const errors = result.errors.map((e) => ({ message: e.message, labels: (e.labels || []).map((l) => ({ start: l.start })) }));
+const limit = Number(process.argv[4]);
+const stack = [[result.program, 0]];
+while (stack.length > 0) {
+  const [value, depth] = stack.pop();
+  if (depth > limit) { process.stdout.write(JSON.stringify({ deep: true })); process.exit(0); }
+  for (const key in value) {
+    const child = value[key];
+    if (child !== null && typeof child === "object") stack.push([child, depth + 1]);
+  }
+}
+process.stdout.write(JSON.stringify({ program: result.program, errors }, (_key, value) =>
+  typeof value === "bigint" ? { $bigint: value.toString() } : value));
+`;
+
+/** A parse that failed with `message` and no position. */
+function failed(message: string): GatedParse {
+  return { program: parseSync("empty.ts", "").program, errors: [{ message, labels: [] }] };
+}
+
+/** What a child prints: the parse, or `deep` for a tree nested too deep. */
+type ChildOutput = GatedParse | { readonly deep: true };
+
+const isChildOutput = (value: unknown): value is ChildOutput =>
+  typeof value === "object" &&
+  value !== null &&
+  (("program" in value && "errors" in value && Array.isArray(value.errors)) || "deep" in value);
+
+/** Turns the child's `{ $bigint }` back into the BigInt the parser gives in-process. */
+function reviveBigInt(_key: string, value: unknown): unknown {
+  if (typeof value !== "object" || value === null || !("$bigint" in value)) return value;
+  const digits: unknown = Reflect.get(value, "$bigint");
+  return typeof digits === "string" ? BigInt(digits) : value;
+}
+
+let oxcEntry: string | undefined;
+
+/** Parses `source` in a child process, so a crash of the parser stops only the child. */
+function parseInChild(file: string, source: string, options: ParserOptions): GatedParse {
+  oxcEntry ??= createRequire(import.meta.url).resolve("oxc-parser");
+  const child = spawnSync(
+    process.execPath,
+    ["-e", CHILD_SCRIPT, oxcEntry, file, JSON.stringify(options), String(MAX_TREE_NESTING)],
+    {
+      input: source,
+      encoding: "utf8",
+      maxBuffer: 1024 * 1024 * 1024,
+      timeout: 30_000,
+      env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" },
+    },
+  );
+  if (child.error !== undefined) {
+    return failed(`cannot be parsed in a separate process (${child.error.message})`);
+  }
+  if (child.status !== 0) {
+    const how = child.signal ?? `exit code ${String(child.status)}`;
+    return failed(`nested too deep to parse safely: the parser stopped on it (${how})`);
+  }
+  const output: unknown = JSON.parse(child.stdout, reviveBigInt);
+  if (!isChildOutput(output) || "deep" in output) {
+    return failed(
+      `nested too deep to parse safely: its tree nests past ${MAX_TREE_NESTING} levels`,
+    );
+  }
+  return { program: output.program, errors: output.errors };
+}
+
+/**
+ * Parse a catalog module behind the gate: in-process when the gate is sure that cannot crash, else
+ * in a child process.
+ *
+ * @param file - The file name (picks the dialect, and whether JSX is read).
+ * @param source - The module's source.
+ * @param options - The parser's options, as the in-process parse passes them.
+ * @param parse - The in-process parse, when it is not a plain `parseSync`.
+ * @returns The program and the parse errors; a crash or a tree nested too deep is an error with
+ *   no position.
+ */
+export function parseCatalogModule(
+  file: string,
+  source: string,
+  options: ParserOptions = {},
+  parse: () => ParseResult = () => parseSync(file, source, options),
+): GatedParse {
+  const jsx =
+    options.lang === undefined
+      ? !NO_JSX_RE.test(file)
+      : options.lang === "jsx" || options.lang === "tsx";
+  return isSureToParse(source, jsx) ? parse() : parseInChild(file, source, options);
 }

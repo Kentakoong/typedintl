@@ -1,5 +1,5 @@
 import path from "node:path";
-import { parseSync, type Program } from "oxc-parser";
+import type { Program } from "oxc-parser";
 import {
   programCatalog,
   type ListedCatalogFile,
@@ -10,7 +10,7 @@ import {
 } from "../catalog/catalog.js";
 import {
   type FormProblem,
-  parseGateProblem,
+  parseCatalogModule,
   languageFileProblems,
   languageFileShape,
   languageFileWordProblems,
@@ -314,9 +314,7 @@ async function readLanguageFile(
   } catch {
     return undefined;
   }
-  // Reading the catalogs reports a file the gate refuses.
-  if (parseGateProblem(code, module.file) !== undefined) return undefined;
-  const parsed = parseSync(module.file, code, {
+  const parsed = parseCatalogModule(module.file, code, {
     lang: module.file.endsWith("x") ? "tsx" : "ts",
   });
   return parsed.errors.length > 0 ? undefined : { module, program: parsed.program, code };
