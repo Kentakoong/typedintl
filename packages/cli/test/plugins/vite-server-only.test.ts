@@ -2,7 +2,7 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import type { Plugin } from "vite";
 import { describe, expect, it } from "vitest";
-import { buildApp, coreDist, fixtureCopy } from "../helpers/namespace-build.js";
+import { buildApp, coreDist, fixtureCopy, serveApp } from "../helpers/namespace-build.js";
 
 // A route imports a module whose server-only code the framework strips from the browser's code
 // (a server function), and which imports a server-only module (one the framework denies the
@@ -86,6 +86,37 @@ describe.skipIf(!existsSync(coreDist))("a route that calls a server function (vi
           entry,
         );
       expect(call).not.toBeNull();
+    },
+    TIMEOUT,
+  );
+});
+
+/** The `routeReads(...)` call a served route got: which namespaces its options wait for. */
+const readsOf = (code: string | undefined): string =>
+  /__typedintl_routeReads\(Route, \{[^}]*\}, \[[^\]]*\]\);/u.exec(code ?? "")?.[0] ?? "";
+
+describe.skipIf(!existsSync(coreDist))("a route that calls a server function (vite dev)", () => {
+  it(
+    "the browser's code is served with the same reads, and the server-only module is never loaded",
+    async () => {
+      const plain = fixtureCopy("vite-ns-routes");
+      const expected = await serveApp("vite", plain, {
+        plugins: [{ name: "test:stubs", config: () => ({ resolve: { alias: stubs(plain) } }) }],
+      });
+      const baseline = readsOf(
+        (await expected.environments.client.transformRequest("/src/routes/checkout.ts"))?.code,
+      );
+      expect(baseline).not.toBe("");
+
+      const root = withServerFunction();
+      const server = await serveApp("vite", root, {
+        plugins: [
+          { name: "test:stubs", config: () => ({ resolve: { alias: stubs(root) } }) },
+          serverOnlyFramework(),
+        ],
+      });
+      const served = await server.environments.client.transformRequest("/src/routes/checkout.ts");
+      expect(readsOf(served?.code)).toBe(baseline);
     },
     TIMEOUT,
   );
