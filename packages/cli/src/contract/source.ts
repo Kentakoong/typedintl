@@ -47,12 +47,13 @@ export interface RegistrySourceOptions {
    */
   readonly contractVersion?: string | undefined;
   /**
-   * Contract version of a converted code-list source that has none of its own, when
-   * {@link contractVersion} is not given: a source's own `contractVersion` wins. `contract check`
-   * passes the version a vendored copy was pulled at with `--contract-version`, so the source is
-   * read as that pull read it.
+   * The contract version a lock recorded for a converted code-list source (its
+   * `contractVersion`, given with `--contract-version` before), used when
+   * {@link contractVersion} is not given. Like the flag, it wins over the source's own
+   * `contractVersion`; a typedintl source ignores it. Precedence: `contractVersion` > this > the
+   * source's own > none (a derived version).
    */
-  readonly fallbackContractVersion?: string | undefined;
+  readonly lockedContractVersion?: string | undefined;
   /** `fetch` implementation. @default globalThis.fetch */
   readonly fetch?: typeof fetch | undefined;
   /** Largest accepted registry, in bytes. @default 10 MB */
@@ -88,7 +89,7 @@ export interface LoadedRegistrySource {
   readonly versioned: boolean;
   /**
    * The version a converted code list was given by {@link RegistrySourceOptions.contractVersion}
-   * or {@link RegistrySourceOptions.fallbackContractVersion}, when one was applied; `undefined`
+   * or {@link RegistrySourceOptions.lockedContractVersion}, when one was applied; `undefined`
    * when its version is its own `contractVersion`, or a placeholder.
    */
   readonly givenVersion?: string | undefined;
@@ -517,13 +518,8 @@ function convertSource(loaded: ReadSource, options: RegistrySourceOptions): Load
   let result: ReturnType<typeof importCodeListV3>;
   let givenVersion: string | undefined;
   try {
-    givenVersion = options.contractVersion;
+    givenVersion = options.contractVersion ?? options.lockedContractVersion;
     result = importCodeListV3(loaded.raw, { version: givenVersion });
-    const fallback = options.fallbackContractVersion;
-    if (!result.versioned && fallback !== undefined) {
-      givenVersion = fallback;
-      result = importCodeListV3(loaded.raw, { version: fallback });
-    }
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
     throw new Error(`Registry "${loaded.spec}" is not a code-list-v3 registry: ${reason}`, {

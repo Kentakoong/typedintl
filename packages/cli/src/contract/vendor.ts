@@ -48,9 +48,10 @@ export interface ContractLock {
   /** Registry `version`. */
   readonly version: string;
   /**
-   * The version a converted code list was pulled at with `--contract-version` (it has no
-   * `contractVersion` of its own). A pull without the flag, `--frozen` included, and `contract
-   * check` read the source at this version again; pull with `--contract-version` to change it.
+   * The version a converted code list was pulled at with `--contract-version`. A pull without the
+   * flag, `--frozen` included, and `contract check` read the source at this version again, over
+   * a `contractVersion` of the source's own, as the flag did. Pull with `--contract-version
+   * <semver>` to change it, or `--contract-version derived` to drop it.
    */
   readonly contractVersion?: string | undefined;
   /**
@@ -287,6 +288,8 @@ function resolveFrom(
 }
 
 const SHA256_PREFIX_RE = /^sha256:/iu;
+/** `--contract-version derived`: drop the lock's `contractVersion`. */
+const DERIVED = "derived";
 const SEMVER_RE = /^(\d+)\.(\d+)\.(\d+)(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/u;
 
 /** What a pull would vendor, as the pins compare it. */
@@ -636,15 +639,21 @@ async function loadForPull(
     readonly out: string;
   },
 ): Promise<LoadedRegistrySource> {
-  const { contractVersion, keepSource } = options;
+  const { keepSource } = options;
+  // `derived` drops the lock's version: the source's own, else a derived one.
+  const derived = options.contractVersion === DERIVED;
+  const contractVersion = derived ? undefined : options.contractVersion;
   if (contractVersion !== undefined && !SEMVER_RE.test(contractVersion)) {
-    throw new Error(`--contract-version "${contractVersion}" is not a semver version (1.2.0).`);
+    throw new Error(
+      `--contract-version "${contractVersion}" is not a semver version (1.2.0) or "derived".`,
+    );
   }
   const from = resolveFrom(options, files.previous, files.lockFile);
-  // A version given with --contract-version before is given again (a source's own wins).
+  // A version given with --contract-version before is given again, as the flag gave it.
   const loaded = await loadRegistrySource(sources, from, {
     ...options,
-    fallbackContractVersion: files.previous?.contractVersion,
+    contractVersion,
+    lockedContractVersion: derived ? undefined : files.previous?.contractVersion,
   });
   if (keepSource !== undefined && loaded.sourceText === undefined) {
     throw new Error(
@@ -816,7 +825,7 @@ async function checkAgainst(
   // gave it, else with a version derived as the pull derives it.
   const loaded = await loadRegistrySource(sources, against, {
     ...options,
-    fallbackContractVersion: compared.lock.contractVersion,
+    lockedContractVersion: compared.lock.contractVersion,
   });
   const source = withDerivedVersion(loaded, vendored, {
     lock: compared.lock,

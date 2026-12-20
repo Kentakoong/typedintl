@@ -411,6 +411,36 @@ describe("contract versions of code lists without contractVersion", () => {
     }
   });
 
+  it("the lock's contractVersion wins over the source's own, as the flag did", async () => {
+    const own = { ...codeList(), contractVersion: "5.0.0" };
+    const sources = createMemorySourceProvider({ [UPSTREAM]: text(own) });
+    const first = await pullContract(sources, { from: UPSTREAM, contractVersion: "2.3.0" });
+    expect(first.lock).toMatchObject({ version: "2.3.0", contractVersion: "2.3.0" });
+    const lockText = await sources.readFile("errors.registry.lock.json");
+    for (const options of [{ frozen: true }, {}]) {
+      // oxlint-disable-next-line no-await-in-loop -- One pull after the other.
+      const again = await pullContract(sources, options);
+      expect(again.issues).toEqual([]);
+      // oxlint-disable-next-line no-await-in-loop -- One pull after the other.
+      expect(await sources.readFile("errors.registry.lock.json")).toBe(lockText);
+    }
+    expect((await checkContract(sources)).findings).toEqual([]);
+    expect((await checkContract(sources, { against: UPSTREAM })).findings).toEqual([]);
+  });
+
+  it("--contract-version derived drops the lock's version", async () => {
+    const run = cli({ [UPSTREAM]: text(codeList()) });
+    await run.run("contract", "pull", "--from", UPSTREAM, "--contract-version", "2.3.0");
+    expect(await run.run("contract", "pull", "--contract-version", "derived")).toBe(0);
+    const lock = await run.lock();
+    expect(lock["contractVersion"]).toBeUndefined();
+    // Derived from the vendored 2.3.0, with no contract change: kept, and marked derived.
+    expect(lock["version"]).toBe("2.3.0");
+    const vendored = await run.vendored();
+    expect(obj(obj(vendored["extensions"])["x-code-list"])["versionDerived"]).toBe("2.3.0");
+    expect(await run.run("contract", "check")).toBe(0);
+  });
+
   it("pull derives the version from the changes since the vendored copy", async () => {
     const sources = createMemorySourceProvider({ [UPSTREAM]: text(codeList()) });
     const pull = async () => (await pullContract(sources, { from: UPSTREAM })).lock?.version;
