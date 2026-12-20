@@ -5,6 +5,7 @@ import {
   defineErrors,
   errorMessages,
   p,
+  type CheckErrorMessagePart,
   type ErrorCatalogIssues,
   type ExcessErrorKeys,
   type Presentation,
@@ -148,5 +149,72 @@ describe("review fixes", () => {
       }
     >;
     expectTypeOf<Ture>().toEqualTypeOf<'[typedintl] errors.generic.409.message selects on {unsavedWork} with case "ture", which is not true, false or other'>();
+  });
+});
+
+describe("select cases on context params in titles and actions", () => {
+  const themed = defineErrors({
+    name: "shop-api",
+    version: "1.0.0",
+    domains: ["cart"],
+    enums: { theme: ["dark", "light"] },
+    context: { unsavedWork: p.boolean(), theme: p.enum("theme") },
+    codes: { "cart.stale": { status: 409 } },
+  });
+  const generic = {
+    client: { message: "Check and try again." },
+    server: { message: "Something went wrong." },
+    network: { message: "Offline." },
+  } as const;
+
+  it("refuses a case the boolean or enum cannot take, as in messages and generic copy", () => {
+    type Bad = ErrorCatalogIssues<
+      typeof themed,
+      {
+        cart: {
+          stale: {
+            message: "Changed.";
+            title: "{unsavedWork, select, ture {Save first} other {Changed}}";
+            action: "{theme, select, dark {Dim} bogus {Bogus} other {Reload}}";
+          };
+        };
+        generic: typeof generic;
+        support: "{id}";
+      },
+      "icu"
+    >;
+    expectTypeOf<Bad>().toEqualTypeOf<
+      | '[typedintl] errors.cart.stale.title selects on {unsavedWork} with case "ture", which is not true, false or other'
+      | '[typedintl] errors.cart.stale.action selects on {theme} with case "bogus", which is not a value of enum "theme"'
+    >();
+    type Good = ErrorCatalogIssues<
+      typeof themed,
+      {
+        cart: {
+          stale: {
+            message: "Changed.";
+            title: "{unsavedWork, select, true {Save first} other {Changed}}";
+            action: "{theme, select, dark {Dim} light {Light} other {Reload}}";
+          };
+        };
+        generic: typeof generic;
+        support: "{id}";
+      },
+      "icu"
+    >;
+    expectTypeOf<Good>().toEqualTypeOf<never>();
+  });
+
+  it("checks generic copy in one part of a catalog spread over namespaces", () => {
+    type Part = CheckErrorMessagePart<
+      typeof themed,
+      {
+        generic: { 409: { message: "{unsavedWork, select, ture {Save first.} other {Reload.}}" } };
+      },
+      "icu"
+    >;
+    expectTypeOf<
+      keyof Part
+    >().toEqualTypeOf<'[typedintl] errors.generic.409.message selects on {unsavedWork} with case "ture", which is not true, false or other'>();
   });
 });

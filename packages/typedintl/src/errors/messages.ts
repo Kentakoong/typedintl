@@ -207,20 +207,59 @@ type MessageIssues<
         : `${Prefix}${TCode}.message must be a string`
     : never;
 
+/**
+ * The issues of message `TMessage` (at catalog path `TPath`) that uses only context params: a
+ * select case on a boolean or enum one that it cannot take, a context enum both printed and
+ * selected on. Printed enums (their labels) are collected apart. Each needs a select, so a message
+ * without one costs next to nothing.
+ */
+type ContextUseIssues<
+  TRegistry extends RegistryLike,
+  TPath extends string,
+  TMessage extends string,
+  TSyntax extends string,
+> = TMessage extends `${string}select${string}`
+  ? ContextSelectIssues<TRegistry, TPath, TMessage, TSyntax>
+  : never;
+
+type ContextSelectIssues<
+  TRegistry extends RegistryLike,
+  TPath extends string,
+  TMessage extends string,
+  TSyntax extends string,
+> = Exclude<
+  {
+    [TKey in ExpectedPlaceholderKeys<TMessage, TSyntax>]: EnumIssue<
+      TPath,
+      TKey,
+      ContextDefsOf<TRegistry>[TKey],
+      IcuValue<TSyntax, TMessage, TKey>,
+      TMessage,
+      TRegistry["enums"]
+    >;
+  }[ExpectedPlaceholderKeys<TMessage, TSyntax>],
+  PrintedMark<string>
+>;
+
+/** A title or action that uses a code param, or a context param as its type does not allow. */
 type ParamFreeIssue<
+  TRegistry extends RegistryLike,
   TCode extends string,
   TCatalog,
-  Part extends string,
+  TPart extends string,
   TSyntax extends string,
-  TContext extends string,
 > =
-  LookupPath<TCatalog, `${TCode}.${Part}`> extends infer TMessage
+  LookupPath<TCatalog, `${TCode}.${TPart}`> extends infer TMessage
     ? [TMessage] extends [never]
       ? never
       : TMessage extends string
-        ? [Exclude<ExpectedPlaceholderKeys<TMessage, TSyntax>, TContext>] extends [never]
+        ? [ExpectedPlaceholderKeys<TMessage, TSyntax>] extends [never]
           ? never
-          : `${Prefix}${TCode}.${Part} must be param-free (it also renders degraded problems)`
+          : [
+                Exclude<ExpectedPlaceholderKeys<TMessage, TSyntax>, ContextNameOf<TRegistry>>,
+              ] extends [never]
+            ? ContextUseIssues<TRegistry, `${TCode}.${TPart}`, TMessage, TSyntax>
+            : `${Prefix}${TCode}.${TPart} must be param-free (it also renders degraded problems)`
         : never
     : never;
 
@@ -232,8 +271,8 @@ type CodeIssues<
 > = {
   [TCode in CodeOf<TRegistry>]:
     | MessageIssues<TRegistry, TCode, TCatalog, TSyntax, TPart>
-    | ParamFreeIssue<TCode, TCatalog, "title", TSyntax, ContextNameOf<TRegistry>>
-    | ParamFreeIssue<TCode, TCatalog, "action", TSyntax, ContextNameOf<TRegistry>>;
+    | ParamFreeIssue<TRegistry, TCode, TCatalog, "title", TSyntax>
+    | ParamFreeIssue<TRegistry, TCode, TCatalog, "action", TSyntax>;
 }[CodeOf<TRegistry>];
 
 /**
@@ -358,28 +397,20 @@ type GenericIssue<
     ? [Exclude<ExpectedPlaceholderKeys<TMessage, TSyntax>, ContextNameOf<TRegistry>>] extends [
         never,
       ]
-      ? Exclude<
-          {
-            [TKey in ExpectedPlaceholderKeys<TMessage, TSyntax>]: EnumIssue<
-              TPath,
-              TKey,
-              ContextDefsOf<TRegistry>[TKey],
-              IcuValue<TSyntax, TMessage, TKey>,
-              TMessage,
-              TRegistry["enums"]
-            >;
-          }[ExpectedPlaceholderKeys<TMessage, TSyntax>],
-          PrintedMark<string>
-        >
+      ? ContextUseIssues<TRegistry, TPath, TMessage, TSyntax>
       : `${Prefix}${TPath} may only use context params (it stands in for any problem)`
     : never
   : never;
 
+/** Issues of the generic copy and support text a catalog section (or part of one) has. */
+type SharedIssues<TRegistry extends RegistryLike, TCatalog, TSyntax extends string> =
+  | GenericIssue<TRegistry, TCatalog, `generic.${GenericKeyOf<TCatalog>}.${GenericPart}`, TSyntax>
+  | SupportIssue<TCatalog, TSyntax, ContextNameOf<TRegistry>>;
+
 type SectionIssues<TRegistry extends RegistryLike, TCatalog, TSyntax extends string> =
   | SectionIssue<TCatalog, `generic.${GenericClass}.message`>
-  | GenericIssue<TRegistry, TCatalog, `generic.${GenericKeyOf<TCatalog>}.${GenericPart}`, TSyntax>
   | SectionIssue<TCatalog, "support">
-  | SupportIssue<TCatalog, TSyntax, ContextNameOf<TRegistry>>;
+  | SharedIssues<TRegistry, TCatalog, TSyntax>;
 
 /** Every problem of catalog section `TCatalog` against registry `TRegistry` under syntax `TSyntax`, as a union of messages. */
 export type ErrorCatalogIssues<
@@ -489,7 +520,8 @@ export type CheckErrorMessages<
 /**
  * What `errorMessages(registry, syntax, { part: true })` requires of one part of an errors catalog
  * spread over several namespaces: the messages it has fit their params, titles and actions take
- * none (context params aside), `support` uses only `{id}`, and no key is unknown to the registry.
+ * none (context params aside, used as their types allow), its generic copy uses only context
+ * params, `support` uses only `{id}`, and no key is unknown to the registry.
  * Completeness is checked where the parts meet (`defineI18n({ errors })`, `typedintl check`).
  */
 export type CheckErrorMessagePart<
@@ -498,7 +530,7 @@ export type CheckErrorMessagePart<
   TSyntax extends string = RegisteredSyntax,
 > = [
   | Exclude<CodeIssues<TRegistry, TCatalog, TSyntax, true>, PrintedMark<string>>
-  | SupportIssue<TCatalog, TSyntax, ContextNameOf<TRegistry>>
+  | SharedIssues<TRegistry, TCatalog, TSyntax>
   | ExcessIssues<TRegistry, TCatalog>,
 ] extends [never]
   ? unknown
@@ -506,7 +538,7 @@ export type CheckErrorMessagePart<
       readonly [
         TKey in
           | Exclude<CodeIssues<TRegistry, TCatalog, TSyntax, true>, PrintedMark<string>>
-          | SupportIssue<TCatalog, TSyntax, ContextNameOf<TRegistry>>
+          | SharedIssues<TRegistry, TCatalog, TSyntax>
           | ExcessIssues<TRegistry, TCatalog>
       ]: true;
     };

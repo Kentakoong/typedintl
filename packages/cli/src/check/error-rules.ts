@@ -457,10 +457,7 @@ function checkGenericParams(
   const catalog = ctx.catalogs.get(locale);
   for (const [key, leaf] of catalog?.leaves ?? []) {
     if (!isGenericKey(contract, key)) continue;
-    const at = { locale, key, file: leaf.file, line: leaf.line, column: leaf.column };
-    const args = (meta.get(key)?.args ?? []).filter((arg) => contract.context.has(arg.name));
-    // No code: only context params resolve.
-    checkArgTypes(ctx, contract, { code: "", at, args });
+    checkContextArgs(ctx, contract, { locale, key, leaf, meta });
     const used = [...(meta.get(key)?.params ?? [])].filter((name) => !contract.context.has(name));
     if (used.length === 0) continue;
     ctx.emit("error-title-has-params", "error", {
@@ -474,7 +471,31 @@ function checkGenericParams(
   }
 }
 
-/** Titles and actions render without code params (degraded problems have none): context params only. */
+/**
+ * The context params of a title, action or generic message, each as its type allows (a select on a
+ * boolean or enum takes only its values).
+ */
+function checkContextArgs(
+  ctx: ErrorRuleContext,
+  contract: ErrorContract,
+  message: {
+    readonly locale: string;
+    readonly key: string;
+    readonly leaf: { readonly file: string; readonly line: number; readonly column: number };
+    readonly meta: ReadonlyMap<string, MessageParams>;
+  },
+): void {
+  const { locale, key, leaf, meta } = message;
+  const at = { locale, key, file: leaf.file, line: leaf.line, column: leaf.column };
+  const args = (meta.get(key)?.args ?? []).filter((arg) => contract.context.has(arg.name));
+  // No code: only context params resolve.
+  checkArgTypes(ctx, contract, { code: "", at, args });
+}
+
+/**
+ * Titles and actions render without code params (degraded problems have none): context params
+ * only, each as its type allows.
+ */
 function checkTitleParams(
   ctx: ErrorRuleContext,
   contract: ErrorContract,
@@ -487,10 +508,12 @@ function checkTitleParams(
     for (const part of ["title", "action"]) {
       for (const key of keysOf(contract, `${code}.${part}`)) {
         const leaf = catalog?.leaves.get(key);
+        if (leaf === undefined) continue;
+        checkContextArgs(ctx, contract, { locale, key, leaf, meta });
         const used = [...(meta.get(key)?.params ?? [])].filter(
           (name) => !contract.context.has(name),
         );
-        if (leaf === undefined || used.length === 0) continue;
+        if (used.length === 0) continue;
         ctx.emit("error-title-has-params", "error", {
           locale,
           key,

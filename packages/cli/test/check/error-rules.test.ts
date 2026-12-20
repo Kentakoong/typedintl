@@ -479,4 +479,20 @@ describe("generic copy by status", () => {
       `"errors.generic.410.title" (en): {theme} is an enum param: a select over it takes the values of enum "theme" and other, not the case(s) bogus.`,
     ]);
   });
+  it("reports a select case a context param cannot take in a code's title or action", async () => {
+    const result = await checkProject(
+      createMemorySourceProvider({
+        "errors.registry.json": JSON.stringify(REG),
+        "locales/en/errors.ts": catalog({ generic: CLASSES }).replace(
+          'steps: { message: "Finish {steps}." },',
+          `steps: { message: "Finish {steps}.", title: "{unsavedWork, select, ture {Saved} other {Steps}}", action: "{theme, select, dark {Dim} light {Light} other {Open}}" },`,
+        ),
+        "src/app.ts": "export const app = 1;",
+      }),
+      { ...CONFIG, locales: ["en"] },
+    );
+    expect(errorRules(result.diagnostics).map((d) => d.message)).toEqual([
+      `"errors.template.steps.title" (en): {unsavedWork} is a boolean param: use a select over true, false and other, not the case(s) ture.`,
+    ]);
+  });
 });
