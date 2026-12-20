@@ -1,4 +1,4 @@
-import { isArr, isObj, isSafeKey, primitiveStr } from "@typedintl/shared";
+import { isArr, isObj, primitiveStr } from "@typedintl/shared";
 import { XMLBuilder, XMLParser } from "fast-xml-parser";
 import { unflattenMessages } from "../catalog/flatten.js";
 
@@ -27,7 +27,7 @@ export interface ExportCatalogOptions {
 export interface ImportCatalogResult {
   /** Locale read from the PO `Language` header or XLIFF `target-language`, when present. */
   readonly locale?: string | undefined;
-  /** Imported messages (nested unless `unflatten: false`); unsafe keys are dropped. */
+  /** Imported messages (nested unless `unflatten: false`); `__proto__` keys are dropped. */
   readonly messages: Record<string, unknown>;
   /** Entries left out of `messages` (dotted keys). */
   readonly skipped: {
@@ -162,21 +162,69 @@ function flattenForExchange(
   return out;
 }
 
-function sanitizeCatalog(node: unknown): unknown {
-  if (isArr(node)) return node.map((item) => sanitizeCatalog(item));
-  if (!isObj(node)) return node;
-  const out: Record<string, unknown> = {};
-  for (const k of Object.keys(node)) {
-    if (isSafeKey(k)) {
-      out[k] = sanitizeCatalog(node[k]);
-    }
+/**
+ * A key that would set an object's prototype when assigned. `constructor` and `prototype` are keys
+ * like any other: assigned to a plain object, they make own properties.
+ */
+const PROTO_KEY = "__proto__";
+
+/**
+ * The words of an imported JSON value: strings, lists and objects of them. `null` is an untranslated
+ * entry (some tools write it for one), left out and added to `untranslated`; a list that loses items
+ * so becomes an object keyed by index, as a partial PO import does. `__proto__` keys are dropped.
+ *
+ * @throws When a value is a number or a boolean: no message, and written as one it fails the type
+ *   check.
+ */
+function jsonWords(node: unknown, key: string, untranslated: string[]): unknown {
+  if (typeof node === "string") return node;
+  if (node === null) {
+    untranslated.push(key);
+    return undefined;
   }
-  return out;
+  const join = (name: string): string => (key === "" ? name : `${key}.${name}`);
+  if (isArr(node)) {
+    const entries = node.flatMap((item, at) => {
+      const words = jsonWords(item, join(String(at)), untranslated);
+      return words === undefined ? [] : [[String(at), words] as const];
+    });
+    const whole = entries.every(([name], at) => name === String(at));
+    return whole ? entries.map(([, words]) => words) : Object.fromEntries(entries);
+  }
+  if (isObj(node)) {
+    const out: Record<string, unknown> = {};
+    for (const [name, item] of Object.entries(node)) {
+      if (name === PROTO_KEY) continue;
+      if (nestedToo(node, name)) {
+        throw new Error(
+          `"${join(name)}" is in the imported JSON twice, as a dotted key and nested, so one would be lost: keep one of them.`,
+        );
+      }
+      const words = jsonWords(item, join(name), untranslated);
+      if (words !== undefined) out[name] = words;
+    }
+    return out;
+  }
+  throw new Error(
+    `"${key}" is a ${typeof node} (${JSON.stringify(node)}), not a message: write it as a string in the imported file.`,
+  );
 }
 
-function sanitizeRecord(node: unknown): Record<string, unknown> {
-  const clean = sanitizeCatalog(node);
-  return isObj(clean) ? clean : {};
+/** Whether the dotted key `name` of `node` (`"a.b"`) is also written nested there (`a: { b }`). */
+function nestedToo(node: Record<string, unknown>, name: string): boolean {
+  if (!name.includes(".")) return false;
+  let at: unknown = node;
+  for (const segment of name.split(".")) {
+    if (!isObj(at) || !Object.hasOwn(at, segment)) return false;
+    at = at[segment];
+  }
+  return true;
+}
+
+function sanitizeRecord(node: Record<string, string>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(node)) if (key !== PROTO_KEY) out[key] = value;
+  return out;
 }
 
 function escapePo(val: string): string {
@@ -328,7 +376,8 @@ export function exportCatalog(options: ExportCatalogOptions): string {
       },
     },
   });
-  return typeof xml === "string" ? xml : "";
+  // An XML parser reads a raw carriage return as a line feed: a character reference keeps it.
+  return typeof xml === "string" ? xml.replaceAll("\r", "&#13;") : "";
 }
 
 /**
@@ -644,9 +693,11 @@ export function importCatalog(
   const unflatten = options.unflatten ?? true;
 
   if (format === "json") {
+    const untranslated: string[] = [];
+    const words = jsonWords(parseJsonObject(content, "the imported JSON"), "", untranslated);
     return {
-      messages: sanitizeRecord(parseJsonObject(content, "the imported JSON")),
-      skipped: { untranslated: [], fuzzy: [], inline: [], plural: [] },
+      messages: isObj(words) ? words : {},
+      skipped: { untranslated, fuzzy: [], inline: [], plural: [] },
       fromSource: [],
     };
   }
@@ -679,13 +730,13 @@ function flatDottedKeys(flat: Record<string, string>): Record<string, string> {
 /**
  * Parse `raw` as JSON and require an object (a catalog).
  *
- * @param raw - File contents.
+ * @param raw - File contents (a leading byte order mark is ignored).
  * @param label - File name for the error message.
  * @returns The parsed object.
  * @throws When `raw` is not JSON or not an object.
  */
 export function parseJsonObject(raw: string, label: string): Record<string, unknown> {
-  const parsed: unknown = JSON.parse(raw);
+  const parsed: unknown = JSON.parse(raw.replace(/^\uFEFF/u, ""));
   if (!isObj(parsed)) {
     throw new Error(`Expected JSON object in ${label}`);
   }

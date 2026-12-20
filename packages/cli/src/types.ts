@@ -174,6 +174,13 @@ export interface SourceProvider {
    * @param content - New contents.
    */
   writeFile(path: string, content: string): Promise<void>;
+  /**
+   * Writes several UTF-8 files as one change: when one cannot be written, none is. Providers
+   * without it write one by one.
+   *
+   * @param files - Paths relative to the root, and their contents.
+   */
+  writeFiles?(files: readonly { readonly path: string; readonly content: string }[]): Promise<void>;
 }
 
 /** Options for {@link DiagnosticFormatter.render}. */

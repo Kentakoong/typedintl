@@ -8,6 +8,7 @@ import {
   readlink,
   realpath,
   rename,
+  rm,
   stat,
   unlink,
 } from "node:fs/promises";
@@ -182,6 +183,31 @@ export async function checkProjectOutput(sources: SourceProvider, file: string):
 }
 
 /**
+ * Write `files` through `sources` as one change: with {@link SourceProvider.writeFiles} when it has
+ * it (nothing changes unless every file is written), else each path checked first and the files
+ * written one by one.
+ *
+ * @param sources - Project file access.
+ * @param files - Paths relative to the project root, and their text.
+ * @throws When a path is refused or a write fails.
+ */
+export async function writeAllFiles(
+  sources: SourceProvider,
+  files: readonly { readonly path: string; readonly content: string }[],
+): Promise<void> {
+  if (files.length === 0) return;
+  if (sources.writeFiles !== undefined) {
+    await sources.writeFiles(files);
+    return;
+  }
+  await Promise.all(files.map((file) => checkProjectOutput(sources, file.path)));
+  for (const file of files) {
+    // oxlint-disable-next-line no-await-in-loop -- One at a time: a failure stops the rest.
+    await sources.writeFile(file.path, file.content);
+  }
+}
+
+/**
  * The one way the CLI writes a file: refuse existing symlinks (`lstat`) and paths that resolve
  * outside the workspace root (through symlinked parents too), create missing directories, write a
  * temporary file next to the target (`O_EXCL | O_NOFOLLOW`) and rename it over the target, so a
@@ -199,27 +225,96 @@ export async function writeProjectFile(
   content: string,
   options: WriteProjectFileOptions = {},
 ): Promise<void> {
+  await writeProjectFiles(root, [{ path: file, content }], options);
+}
+
+/** A file written next to its target, to be renamed over it. */
+interface StagedFile {
+  readonly temp: string;
+  readonly target: string;
+  /** The first directory created for it, removed when the write is undone. */
+  readonly created: string | undefined;
+}
+
+/** Write `content` to a temporary file next to `target` (`O_EXCL | O_NOFOLLOW`), keeping its mode. */
+async function stage(
+  root: string,
+  file: string,
+  content: string,
+  options: WriteProjectFileOptions,
+): Promise<StagedFile> {
   const target = await checkWrite(root, file, options);
   const dir = path.dirname(target);
-  await mkdir(dir, { recursive: true });
-  // Directories created (or swapped) since the first check must not lead outside either.
-  await checkWrite(root, file, options);
-  const existing = await stat(target).catch(() => undefined);
-  const temp = path.join(dir, `.${path.basename(target)}.${randomBytes(6).toString("hex")}.tmp`);
-  const flags =
-    constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (constants.O_NOFOLLOW ?? 0);
-  const handle = await open(temp, flags, 0o666);
+  const created = await mkdir(dir, { recursive: true });
   try {
+    // Directories created (or swapped) since the first check must not lead outside either.
+    await checkWrite(root, file, options);
+    const existing = await stat(target).catch(() => undefined);
+    const temp = path.join(dir, `.${path.basename(target)}.${randomBytes(6).toString("hex")}.tmp`);
+    const flags =
+      constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (constants.O_NOFOLLOW ?? 0);
+    const handle = await open(temp, flags, 0o666);
     try {
       await handle.writeFile(content, "utf8");
       if (existing !== undefined) await handle.chmod(existing.mode & 0o7777);
-    } finally {
+    } catch (error) {
       await handle.close();
+      await unlink(temp).catch(() => undefined);
+      throw error;
     }
-    await rename(temp, target);
+    await handle.close();
+    return { temp, target, created };
   } catch (error) {
-    await unlink(temp).catch(() => undefined);
+    if (created !== undefined) await rm(created, { recursive: true, force: true });
     throw error;
+  }
+}
+
+/**
+ * Write several files as one change: every path is checked ({@link checkProjectOutput}), then each
+ * file is written to a temporary file next to its target, and only when all of them are written
+ * are they renamed over their targets. When a check or a write fails (a read-only directory, a full
+ * disk), the temporary files and the directories made for them are removed and no target changes.
+ *
+ * @param root - Project root; relative paths resolve against it.
+ * @param files - Paths (relative to `root`, or absolute) and their UTF-8 text.
+ * @param options - `allowOutsideRoot` lifts the boundary check.
+ * @throws When a path is refused or a write fails; nothing was written then.
+ */
+export async function writeProjectFiles(
+  root: string,
+  files: readonly { readonly path: string; readonly content: string }[],
+  options: WriteProjectFileOptions = {},
+): Promise<void> {
+  await Promise.all(files.map((file) => checkWrite(root, file.path, options)));
+  const settled = await Promise.allSettled(
+    files.map((file) => stage(root, file.path, file.content, options)),
+  );
+  const staged = settled.flatMap((result) => (result.status === "fulfilled" ? [result.value] : []));
+  const failed = settled.find((result) => result.status === "rejected");
+  if (failed !== undefined) {
+    await undo(staged);
+    throw failed.reason;
+  }
+  for (const [at, file] of staged.entries()) {
+    try {
+      // oxlint-disable-next-line no-await-in-loop -- One rename at a time: a failure stops the rest.
+      await rename(file.temp, file.target);
+    } catch (error) {
+      // oxlint-disable-next-line no-await-in-loop -- Undone once, then the loop ends.
+      await undo(staged.slice(at));
+      throw error;
+    }
+  }
+}
+
+/** Remove staged files and the directories made for them. */
+async function undo(staged: readonly StagedFile[]): Promise<void> {
+  await Promise.all(staged.map((file) => unlink(file.temp).catch(() => undefined)));
+  for (const file of staged) {
+    if (file.created === undefined) continue;
+    // oxlint-disable-next-line no-await-in-loop -- Nested directories, removed one by one.
+    await rm(file.created, { recursive: true, force: true });
   }
 }
 

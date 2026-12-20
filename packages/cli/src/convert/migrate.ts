@@ -3,7 +3,8 @@ import { parseICU } from "@typedintl/core/syntax/icu";
 import { isArr, isObj } from "@typedintl/shared";
 import { type CompiledCatalogPattern, matchCatalogEntry } from "../catalog/patterns.js";
 import { localeSpecifier } from "../project/locale-imports.js";
-import { normalizePosixPath } from "../project/source-provider.js";
+import { writeAllFiles } from "../project/project-path.js";
+import { isMissingFile, normalizePosixPath } from "../project/source-provider.js";
 import type { SourceProvider } from "../types.js";
 import { languageFile } from "./namespaces/catalogs.js";
 
@@ -179,6 +180,42 @@ function convertI18nextMessage(value: string, ctx: ConvertContext): string {
     last = match.index + match[0].length;
   }
   return out + escapeIcuText(value.slice(last), ctx.inPlural === true);
+}
+
+/**
+ * `value` with every leaf a message: a number or a boolean becomes its text, `null` is left out of
+ * an object and is `""` in a list (its place keeps the other items'), each with a note. Written as
+ * they are, they would fail the type check of a language file.
+ */
+function wordsOf(
+  value: Record<string, unknown>,
+  key: string,
+  notes: MigrateNotes | undefined,
+): Record<string, unknown>;
+function wordsOf(value: unknown, key: string, notes: MigrateNotes | undefined): unknown;
+function wordsOf(value: unknown, key: string, notes: MigrateNotes | undefined): unknown {
+  if (typeof value === "number" || typeof value === "boolean") {
+    notes?.add(
+      `"${key}" is a ${typeof value} (${String(value)}): it was written as the text "${String(value)}".`,
+    );
+    return String(value);
+  }
+  if (isArr(value)) {
+    return value.map((item, at) => {
+      const itemKey = joinKey(key, String(at));
+      if (item !== null) return wordsOf(item, itemKey, notes);
+      notes?.add(`"${itemKey}" is null: it was written as "".`);
+      return "";
+    });
+  }
+  if (!isObj(value)) return value;
+  const out: Record<string, unknown> = {};
+  for (const [name, item] of Object.entries(value)) {
+    const itemKey = joinKey(key, name);
+    if (item === null) notes?.add(`"${itemKey}" is null: it was left out.`);
+    else out[name] = wordsOf(item, itemKey, notes);
+  }
+  return out;
 }
 
 function cloneJsonRecord(catalog: Record<string, unknown>): Record<string, unknown> {
@@ -444,8 +481,9 @@ export function migrateCatalogObject(
   notes?: Set<string>,
   locale?: string,
 ): Record<string, unknown> {
-  if (from === "json") return cloneJsonRecord(catalog);
-  const migrated = migrateObject(catalog, from, { notes, key: "", locale });
+  const words = wordsOf(catalog, "", notes);
+  if (from === "json") return cloneJsonRecord(words);
+  const migrated = migrateObject(words, from, { notes, key: "", locale });
   if (notes !== undefined) validateIcu(migrated, "", notes);
   return migrated;
 }
@@ -587,7 +625,8 @@ interface PlannedFile {
 /** `JSON.parse`, with the file named in the error. */
 function parseJsonFile(text: string, file: string): unknown {
   try {
-    return JSON.parse(text);
+    // A byte order mark some editors write is no part of the JSON.
+    return JSON.parse(text.replace(/^\uFEFF/u, ""));
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
     throw new SyntaxError(`${file} is not valid JSON: ${reason}`, { cause: error });
@@ -757,11 +796,12 @@ async function withoutExisting(
   sources: SourceProvider,
   warnings: string[],
 ): Promise<MigratedFile[]> {
+  // Only a missing file is not there: one that cannot be read (no permission) is kept too.
   const exists = await Promise.all(
     files.map((file) =>
       sources.readFile(file.targetPath).then(
         () => true,
-        () => false,
+        (error: unknown) => !isMissingFile(error),
       ),
     ),
   );
@@ -806,9 +846,11 @@ function missingMains(
  * @param options - Source/target formats, input globs, output directory and `dryRun`.
  * @param sources - Provider catalogs are read from and written to.
  * @returns The migrated files (also written unless `dryRun`).
- * @throws When two catalogs would be written to the same output file (in any case), an input is not
- *   valid JSON (the message names the file), or its path names no namespace, or a namespace that
- *   cannot name files. A `.ts` output that exists is skipped with a warning, unless `force`.
+ * @throws When no JSON catalog matches, two catalogs would be written to the same output file (in
+ *   any case), an input is not valid JSON (the message names the file), or its path names no
+ *   namespace, or a namespace that cannot name files, or an output cannot be written (a symlink,
+ *   outside the root, a read-only directory); nothing is written then. A `.ts` output that exists (or cannot be
+ *   read) is skipped with a warning, unless `force`.
  * @example
  * ```ts
  * const { files } = await migrateCatalogs(
@@ -827,6 +869,11 @@ export async function migrateCatalogs(
   const roots = patterns.map((pattern) => globRoot(pattern));
   const inputFiles = await sources.listFiles(patterns, ["**/node_modules/**", "**/dist/**"]);
   const jsonFiles = inputFiles.filter((filePath) => JSON_EXT_RE.test(filePath));
+  if (jsonFiles.length === 0) {
+    throw new Error(
+      `No JSON catalog matches ${patterns.join(", ")}: nothing to migrate. Point --in at the catalogs.`,
+    );
+  }
   const rawContents = await Promise.all(jsonFiles.map((filePath) => sources.readFile(filePath)));
 
   const warnings: string[] = [];
@@ -858,7 +905,11 @@ export async function migrateCatalogs(
     files = await withoutExisting(files, sources, warnings);
   }
   if (options.dryRun !== true) {
-    await Promise.all(files.map((file) => sources.writeFile(file.targetPath, file.content)));
+    // One change: an output that would be refused, or cannot be written, writes nothing.
+    await writeAllFiles(
+      sources,
+      files.map((file) => ({ path: file.targetPath, content: file.content })),
+    );
   }
   return { files, warnings, patterns: outputs };
 }

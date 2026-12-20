@@ -1,4 +1,4 @@
-import { isArr, isObj, isSafeKey } from "@typedintl/shared";
+import { isArr, isObj } from "@typedintl/shared";
 import type { CatalogLeaf } from "./catalog.js";
 import type { ParsedValueNode } from "./value-tree.js";
 
@@ -34,6 +34,12 @@ export interface CatalogDuplicateKey extends CatalogPosition {
   readonly key: string;
   /** The definition that was replaced. */
   readonly previous: CatalogPosition;
+  /**
+   * Set when the key lies where a deeper namespace of the locale is (the key `payment.title` of
+   * `checkout` beside the namespace `checkout.payment`): nothing is replaced, but an exchange file
+   * cannot tell their words apart. `previous` is then that namespace's file.
+   */
+  readonly namespace?: string | undefined;
 }
 
 /** Where a flattened catalog tree is written: the source file and the catalog being built. */
@@ -48,6 +54,12 @@ export interface FlattenContext {
    */
   readonly keys?: Map<string, string> | undefined;
 }
+
+/**
+ * The one key a nested catalog cannot hold: assigned, it sets the object's prototype. `constructor`
+ * and `prototype` make own properties like any other key.
+ */
+const isWordKey = (key: string): boolean => key !== "__proto__";
 
 const joinKey = (prefix: string, key: string): string =>
   prefix.length > 0 ? `${prefix}.${key}` : key;
@@ -183,7 +195,7 @@ function finalizeUnflatten(node: Record<string, unknown>): Record<string, unknow
   }
   const out: Record<string, unknown> = {};
   for (const k of keys) {
-    if (isSafeKey(k)) {
+    if (isWordKey(k)) {
       const child = node[k];
       out[k] = isObj(child) ? finalizeUnflatten(child) : child;
     }
@@ -243,7 +255,7 @@ function setPath(
  *
  * @param flat - Messages by dotted key.
  * @param splitKey - Splits a key into path segments. @default key.split(".")
- * @returns The nested catalog; unsafe keys (`__proto__`, …) are dropped.
+ * @returns The nested catalog; `__proto__` keys are dropped.
  * @throws When one key is a message and the parent of another (`a` and `a.b`).
  */
 export function unflattenMessages(
@@ -255,7 +267,7 @@ export function unflattenMessages(
   const leaves = new Map<string, string>();
   for (const [fullKey, value] of Object.entries(flat)) {
     const parts = splitKey(fullKey);
-    if (parts.length === 0 || parts.some((part) => !isSafeKey(part))) continue;
+    if (parts.length === 0 || parts.some((part) => !isWordKey(part))) continue;
     setPath(root, parts, value, leaves);
     leaves.set(parts.join("."), fullKey);
   }

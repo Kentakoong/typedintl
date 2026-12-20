@@ -2,7 +2,7 @@ import { realpathSync } from "node:fs";
 import { readdir, readFile, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 import type { SourceProvider } from "../types.js";
-import { writeProjectFile } from "./project-path.js";
+import { writeProjectFile, writeProjectFiles } from "./project-path.js";
 
 const LEADING_DOT_SLASH_RE = /^\.\//u;
 const LEADING_SLASHES_RE = /^\/+/u;
@@ -135,12 +135,19 @@ export function createMemorySourceProvider(
       const norm = normalizePosixPath(filePath);
       const content = files.get(norm);
       if (content === undefined) {
-        return Promise.reject(new Error(`Virtual file not found: ${filePath}`));
+        const missing = Object.assign(new Error(`Virtual file not found: ${filePath}`), {
+          code: "ENOENT",
+        });
+        return Promise.reject(missing);
       }
       return Promise.resolve(content);
     },
     writeFile(filePath, content) {
       files.set(normalizePosixPath(filePath), content);
+      return Promise.resolve();
+    },
+    writeFiles(written) {
+      for (const file of written) files.set(normalizePosixPath(file.path), file.content);
       return Promise.resolve();
     },
   };
@@ -276,6 +283,16 @@ function pruneMatchers(ignore: readonly string[]): readonly RegExp[] {
 
 const isInside = (parent: string, child: string): boolean =>
   child === parent || child.startsWith(`${parent}${path.sep}`);
+
+/**
+ * Whether a failed {@link SourceProvider.readFile} means the file does not exist (`ENOENT`). Any
+ * other failure (no permission, a directory) means it is there and could not be read: never take
+ * it for missing, or a write would replace it.
+ *
+ * @param error - What `readFile` rejected with.
+ * @returns `true` only for a missing file.
+ */
+export const isMissingFile = (error: unknown): boolean => errorCode(error) === "ENOENT";
 
 function errorCode(error: unknown): string | undefined {
   return error instanceof Error && "code" in error && typeof error.code === "string"
@@ -605,6 +622,14 @@ export function createDiskSourceProvider(
       });
       clear();
       reported.clear();
+    },
+    async writeFiles(written) {
+      try {
+        await writeProjectFiles(root, written, { allowOutsideRoot: options.allowOutsideRoot });
+      } finally {
+        clear();
+        reported.clear();
+      }
     },
   };
 }
