@@ -8,10 +8,14 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 
 const isList = (value: unknown): value is readonly unknown[] => Array.isArray(value);
 
+/** Keys a merge drops: `extends`, and those that reach the prototype (a JSON `__proto__` would act as config). */
+const DROPPED_KEY = /^(?:__proto__|constructor|prototype|extends)$/u;
+
 /**
  * Combine a base config and the config that extends it, as `extends` does: the child's fields
  * replace the base's, except `rules` and `errors` (merged key by key), `overrides` (the base's
- * first, so the child's win) and `requiredLocales` (united). Neither input is changed.
+ * first, so the child's win) and `requiredLocales` (united). Keys named `__proto__`, `constructor`
+ * or `prototype` are dropped. Neither input is changed.
  *
  * @param base - The config being extended.
  * @param child - The extending config.
@@ -21,9 +25,9 @@ export function mergeConfigs(
   base: Readonly<Record<string, unknown>>,
   child: Readonly<Record<string, unknown>>,
 ): Record<string, unknown> {
-  const merged: Record<string, unknown> = { ...base };
-  for (const [key, value] of Object.entries(child)) {
-    if (value === undefined) continue;
+  const merged: Record<string, unknown> = {};
+  for (const [key, value] of [...Object.entries(base), ...Object.entries(child)]) {
+    if (value === undefined || DROPPED_KEY.test(key)) continue;
     const before = merged[key];
     if (MERGED_MAPS.has(key) && isRecord(before) && isRecord(value)) {
       merged[key] = { ...before, ...value };
@@ -32,7 +36,6 @@ export function mergeConfigs(
       merged[key] = key === "overrides" ? joined : [...new Set(joined)];
     } else merged[key] = value;
   }
-  delete merged["extends"];
   return merged;
 }
 

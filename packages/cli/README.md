@@ -214,7 +214,7 @@ export default extendConfig(base, {
 });
 ```
 
-A JSON config, or a TypeScript one the CLI alone reads, names its bases with `"extends"`: a path relative to the file, or a package's file (`"@acme/i18n/typedintl.json"`). Later bases win over earlier ones, and the config over all of them. Values are replaced, except `rules` and `errors` (merged key by key), `overrides` (the base's first, so the config's win) and `requiredLocales` (united). Paths in a base (`catalogs`, `include`) are relative to the package that extends it, not to the base file. A base may sit anywhere inside the workspace; one outside it needs `--allow-outside-root`.
+A JSON config, or a TypeScript one the CLI alone reads, names its bases with `"extends"`: a path relative to the file, or a package's file (`"@acme/i18n/typedintl.json"`). Later bases win over earlier ones, and the config over all of them. Values are replaced, except `rules` and `errors` (merged key by key), `overrides` (the base's first, so the config's win) and `requiredLocales` (united). Paths in a base (`catalogs`, `include`) are relative to the package that extends it, not to the base file. A base may sit anywhere inside the workspace; one outside it needs `--allow-outside-root`. A base is not only data: its `customRules` is a module `check` imports and runs. A base from a package (a specifier that is no `./` or `../` path, and any file that package's base extends) therefore cannot set `customRules` unless the config being loaded sets `"allowPackageCustomRules": true`; only that config can set it, not a base. A base named by path is your own file and needs no such setting. Keys named `__proto__`, `constructor` or `prototype` are dropped when configs are combined.
 
 ```json
 { "extends": "../../typedintl.base.json", "locales": ["en", "de", "fr"] }
@@ -312,7 +312,7 @@ Unions, template literal types, `keyof typeof` a const object, indexed access, g
 
 ### Custom rules
 
-`customRules` names a module of your own message rules, relative to the config. Only the CLI imports it (an ES or CommonJS module, TypeScript through Node's type stripping), so the rules never reach your app's bundle, though the app imports the same config. `check` calls each rule with every message: its locale, key, namespace, text, arguments, the default locale's message and its position. `check` is synchronous: it returns nothing, a message, a list of them, or `{ message, severity }`. A rule's ID is `scope/name`; set it in `rules` and `overrides` like a built-in one. `locales` limits the locales it reads; to skip keys, test `key` in `check`.
+`customRules` names a module of your own message rules, relative to the config. Only the CLI imports it (an ES or CommonJS module, TypeScript through Node's type stripping), so the rules never reach your app's bundle, though the app imports the same config. `check` calls each rule with every message: its locale, key, namespace, text, arguments, the default locale's message and its position. `check` is synchronous: it returns nothing, a message, a list of them, or `{ message, severity }`. A rule's ID is `scope/name`; set it in `rules` and `overrides` like a built-in one. `locales` limits the locales it reads; to skip keys, test `key` in `check`. A base from a package sets `customRules` only when your config allows it (see [One base for every package](#one-base-for-every-package)).
 
 ```ts
 // typedintl.config.ts

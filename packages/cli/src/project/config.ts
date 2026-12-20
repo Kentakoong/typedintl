@@ -215,6 +215,8 @@ const configShape = {
   overrides: zod.prefault(zod.array(OverrideSchema), []),
   /** The module of the project's custom rules, relative to the root once loaded from a file. */
   customRules: zod.optional(zod.string().check(zod.minLength(1))),
+  /** Whether a base from a package may set `customRules` (read from the loaded config only). */
+  allowPackageCustomRules: zod.optional(zod.boolean()),
 };
 
 /** One error namespace, or a non-empty list read in order. */
@@ -753,9 +755,12 @@ function rulesFromRoot(raw: unknown, file: string): unknown {
   return dir === "." ? raw : { ...raw, customRules: path.posix.join(dir, rules) };
 }
 
+const isRelativeSpecifier = (specifier: string): boolean =>
+  specifier.startsWith("./") || specifier.startsWith("../");
+
 /** Where the config `file` finds its base `specifier`: a path relative to it, or a package's file. */
 function extendsTarget(sources: SourceProvider, file: string, specifier: string): string {
-  if (specifier.startsWith("./") || specifier.startsWith("../")) {
+  if (isRelativeSpecifier(specifier)) {
     return path.posix.normalize(path.posix.join(path.posix.dirname(file), specifier));
   }
   if (sources.root === undefined) {
@@ -783,22 +788,39 @@ function extendsOf(file: string, raw: unknown): readonly string[] {
   throw new Error(`Invalid config ${file}: extends: expected a path or a list of paths`);
 }
 
+/** A config merged over its bases, the files read, and the package base its `customRules` came from. */
+interface ResolvedConfig {
+  readonly raw: unknown;
+  readonly files: readonly string[];
+  readonly rulesFrom: string | undefined;
+}
+
 /** A raw config with the configs it extends merged under it, and every file that was read. */
 async function resolveExtends(
   sources: SourceProvider,
   file: string,
   raw: unknown,
-  trail: { readonly chain: readonly string[]; readonly touched: string[] },
-): Promise<{ readonly raw: unknown; readonly files: readonly string[] }> {
-  const { chain, touched } = trail;
+  trail: {
+    readonly chain: readonly string[];
+    readonly touched: string[];
+    /** The package specifier this file was reached through, if any. */
+    readonly fromPackage?: string | undefined;
+  },
+): Promise<ResolvedConfig> {
+  const { chain, touched, fromPackage } = trail;
   const specifiers = extendsOf(file, raw);
   if (specifiers.length === 0) {
-    return { raw: isObj(raw) && "extends" in raw ? mergeConfigs({}, raw) : raw, files: [file] };
+    return {
+      raw: isObj(raw) && "extends" in raw ? mergeConfigs({}, raw) : raw,
+      files: [file],
+      rulesFrom: setsRules(raw) ? fromPackage : undefined,
+    };
   }
   if (chain.length >= MAX_EXTENDS_DEPTH) {
     throw new Error(`Invalid config ${file}: extends: more than ${MAX_EXTENDS_DEPTH} levels deep`);
   }
   let merged: Record<string, unknown> = {};
+  let rulesFrom: string | undefined;
   const files: string[] = [];
   for (const specifier of specifiers) {
     const target = extendsTarget(sources, file, specifier);
@@ -809,16 +831,48 @@ async function resolveExtends(
     }
     touched.push(target);
     // oxlint-disable-next-line eslint/no-await-in-loop -- later bases win, so they merge in order
-    const base = await readRawConfig(sources, target, true);
+    const base = refuseBaseAllowance(target, await readRawConfig(sources, target, true));
     // oxlint-disable-next-line eslint/no-await-in-loop -- as above
     const resolved = await resolveExtends(sources, target, base, {
       chain: [...chain, file],
       touched,
+      fromPackage: fromPackage ?? (isRelativeSpecifier(specifier) ? undefined : specifier),
     });
+    // Later bases win, so the last one that sets customRules is where it comes from.
+    if (setsRules(resolved.raw)) rulesFrom = resolved.rulesFrom;
     merged = mergeConfigs(merged, isObj(resolved.raw) ? resolved.raw : {});
     files.push(...resolved.files);
   }
-  return { raw: mergeConfigs(merged, isObj(raw) ? raw : {}), files: [file, ...files] };
+  return {
+    raw: mergeConfigs(merged, isObj(raw) ? raw : {}),
+    files: [file, ...files],
+    rulesFrom: setsRules(raw) ? fromPackage : rulesFrom,
+  };
+}
+
+const setsRules = (raw: unknown): boolean => isObj(raw) && raw["customRules"] !== undefined;
+
+/** A base's raw config: code a package's base names runs only when the app allows it, never the base. */
+function refuseBaseAllowance(file: string, raw: unknown): unknown {
+  if (isObj(raw) && "allowPackageCustomRules" in raw) {
+    throw new Error(
+      `Invalid config ${file}: allowPackageCustomRules: only the config that is loaded can set it, not a base it extends.`,
+    );
+  }
+  return raw;
+}
+
+/** `raw` (the loaded config), unless its `customRules` came from a package base it did not allow. */
+function checkPackageRules(file: string, raw: unknown, resolved: ResolvedConfig): unknown {
+  const { rulesFrom } = resolved;
+  if (rulesFrom === undefined || (isObj(raw) && raw["allowPackageCustomRules"] === true)) {
+    return resolved.raw;
+  }
+  const rules = isObj(resolved.raw) ? String(resolved.raw["customRules"]) : "";
+  throw new Error(
+    `Invalid config ${file}: customRules "${rules}" comes from the package base "${rulesFrom}", and typedintl check would import and run it. ` +
+      `Set "allowPackageCustomRules": true in ${file} to run it, or set customRules there yourself.`,
+  );
 }
 
 /** A loaded config and the files it came from: itself first, then what it extends. */
@@ -846,10 +900,9 @@ async function loadConfigFile(sources: SourceProvider, file: string): Promise<Lo
   const touched = [file];
   try {
     const raw = await readRawConfig(sources, file);
-    const { raw: resolved, files } = await resolveExtends(sources, file, raw, {
-      chain: [],
-      touched,
-    });
+    const result = await resolveExtends(sources, file, raw, { chain: [], touched });
+    const { files } = result;
+    const resolved = checkPackageRules(file, raw, result);
     return {
       config: MODULE_CONFIG_RE.test(file)
         ? configFromModuleExport(file, resolved)
