@@ -6,9 +6,10 @@
 //
 // The job hydrates the server's HTML (`{ html, locale, page, state }`) and switches locales in a
 // fresh instance (`switchLocales`). Prints `{ hydrated, switched, loaded }` as JSON: `loaded` is
-// what the bundle's words chunks recorded as they evaluated, up to the end of hydration.
+// the words files the bundle fetched, up to the end of hydration.
 import { readFileSync } from "node:fs";
-import { pathToFileURL } from "node:url";
+import path from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 /**
  * @typedef {object} Client - What the bundle's entry hands over on globalThis.
@@ -41,6 +42,25 @@ for (const key of Object.getOwnPropertyNames(dom.window)) {
 }
 globalThis.window = dom.window;
 
+// The bundle fetches its words files from beside its chunks: `file:` URLs here, which Node's
+// `fetch` does not read. Answered from disk, as a web server would, and recorded.
+/** @type {string[]} */
+const fetched = [];
+const fetchOverHttp = globalThis.fetch;
+globalThis.fetch = (input, init) => {
+  const url = input instanceof Request ? input.url : String(input);
+  if (!url.startsWith("file:")) return fetchOverHttp(input, init);
+  const file = fileURLToPath(url);
+  fetched.push(path.relative(path.dirname(bundle), file).replaceAll("\\", "/"));
+  try {
+    return Promise.resolve(
+      new Response(readFileSync(file), { headers: { "content-type": "application/json" } }),
+    );
+  } catch {
+    return Promise.resolve(new Response("", { status: 404 }));
+  }
+};
+
 await import(pathToFileURL(bundle).href);
 const client = /** @type {Client} */ (Reflect.get(globalThis, "typedintlClient"));
 const hydrated = await client.hydratePage(
@@ -49,9 +69,7 @@ const hydrated = await client.hydratePage(
   job.page,
   job.state,
 );
-// What hydrating loaded: the words chunks the server recorded, before React ran.
-const loaded = [
-  .../** @type {Iterable<string>} */ (Reflect.get(globalThis, "__typedintlLoadedChunks") ?? []),
-];
+// What hydrating loaded: the words files the server recorded, before React ran.
+const loaded = [...fetched];
 const switched = await client.switchLocales(job.switchLocales);
 process.stdout.write(JSON.stringify({ hydrated, switched, loaded }));

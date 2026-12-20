@@ -41,6 +41,6 @@ function NamespaceLinks() {
   const { locale, namespaces } = Route.useRouteContext();
   const code = routeChunks(useRouter());
   return namespacePreloadLinks(namespaces, { code, locale }).map((link) => (
-    <link key={link.href} rel={link.rel} href={link.href} />
+    <link key={link.href} {...link} />
   ));
 }

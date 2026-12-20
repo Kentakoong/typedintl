@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import type { ViteDevServer } from "vite";
@@ -17,7 +17,7 @@ import {
   serveApp,
   type ViteName,
   workspaceCopy,
-  wordsChunkRe,
+  wordsFileRe,
 } from "../helpers/namespace-build.js";
 
 // The plugin in every mode an app runs it, on each Vite major: production builds for the browser
@@ -142,9 +142,9 @@ describe.skipIf(!existsSync(coreDist)).each(MAJORS)(
         const top = workspaceCopy();
         const run = await buildApp(path.join(top, "apps/web"), { name: "client", vite }, top);
         expect(run.warnings).toEqual([]);
-        // The kit's words are grouped like the app's: one chunk per locale, not the entry.
+        // The kit's words are grouped like the app's: one file per locale, not the entry.
         expect(filesWith(run, "E-Mail-Adresse")).toHaveLength(1);
-        expect(filesWith(run, "E-Mail-Adresse")[0]).toMatch(wordsChunkRe("de"));
+        expect(filesWith(run, "E-Mail-Adresse")[0]).toMatch(wordsFileRe("de"));
         await runEntry(run, "main.js");
         await expectSignup();
       },
@@ -206,20 +206,6 @@ describe.skipIf(!existsSync(coreDist)).each(MAJORS)(
  */
 const ownWarnings = (run: AppBuild): string[] =>
   run.warnings.filter((warning) => !/module level directive/iu.test(warning));
-
-/** Marks every words chunk of a build: evaluating one records its file on `globalThis`. */
-function markWordsChunks(run: AppBuild): void {
-  const words = ["de", "en", "th"].map((locale) => wordsChunkRe(locale));
-  // Not the runtime chunk Vite 6 and 7 split out (`typedintl-runtime-<hash>.js`).
-  for (const file of filesMatching(run, /typedintl-/u).filter((name) =>
-    words.some((re) => re.test(name)),
-  )) {
-    appendFileSync(
-      path.join(run.outDir, file),
-      `\n(globalThis.__typedintlLoadedChunks ??= []).push(${JSON.stringify(file)});\n`,
-    );
-  }
-}
 
 interface BrowserRun {
   readonly hydrated: { readonly errors: readonly string[]; readonly text: string };
@@ -317,10 +303,10 @@ describe.skipIf(!existsSync(coreDist)).each(MAJORS)(
             /\blazy\)?\((?:async )?\(\) => \(preloadNamespaces\(\[[^\]]+\]\), /u,
           );
         }
-        // Each locale's words of a page are one chunk of that locale; Thai has none for account.
-        expect(filesWith(client, "Dein Warenkorb")[0]).toMatch(wordsChunkRe("de"));
-        expect(filesWith(client, "ตะกร้าของคุณ")[0]).toMatch(wordsChunkRe("th"));
-        expect(filesMatching(client, wordsChunkRe("th"))).toHaveLength(2);
+        // Each locale's words of a page are one file of that locale; Thai has none for account.
+        expect(filesWith(client, "Dein Warenkorb")[0]).toMatch(wordsFileRe("de"));
+        expect(filesWith(client, "ตะกร้าของคุณ")[0]).toMatch(wordsFileRe("th"));
+        expect(filesMatching(client, wordsFileRe("th"))).toHaveLength(2);
 
         // The server: handles per locale, the page's HTML in German, and what it rendered with.
         const built = await runEntry(server, "entry-server.js");
@@ -344,7 +330,12 @@ describe.skipIf(!existsSync(coreDist)).each(MAJORS)(
         expect(
           Reflect.apply(links, undefined, [{}, { code: [`/${cartChunk}`], locale: "de" }]),
         ).toEqual([
-          { rel: "modulepreload", href: `/${filesWith(client, "Dein Warenkorb")[0] ?? "?"}` },
+          {
+            rel: "preload",
+            as: "fetch",
+            crossOrigin: "anonymous",
+            href: `/${filesWith(client, "Dein Warenkorb")[0] ?? "?"}`,
+          },
         ]);
         // With the entry's chunk (the app's root renders the shell): the shell's words too.
         expect(
@@ -352,13 +343,16 @@ describe.skipIf(!existsSync(coreDist)).each(MAJORS)(
             {},
             { code: ["/entry-client.js", `/${cartChunk}`], locale: "de" },
           ]),
-        ).toEqual([
-          { rel: "modulepreload", href: `/${filesWith(client, "Hallo")[0] ?? "?"}` },
-          { rel: "modulepreload", href: `/${filesWith(client, "Dein Warenkorb")[0] ?? "?"}` },
-        ]);
+        ).toEqual(
+          ["Hallo", "Dein Warenkorb"].map((text) => ({
+            rel: "preload",
+            as: "fetch",
+            crossOrigin: "anonymous",
+            href: `/${filesWith(client, text)[0] ?? "?"}`,
+          })),
+        );
 
         // The browser: loads what the server recorded, hydrates without a mismatch.
-        markWordsChunks(client);
         const browser = inBrowser(path.join(client.outDir, "entry-client.js"), {
           ...rendered,
           locale: "de",
@@ -369,7 +363,7 @@ describe.skipIf(!existsSync(coreDist)).each(MAJORS)(
         expect(browser.hydrated.text).toBe("Hallo AdaDein WarenkorbSumme 12");
         // Only German words loaded for it.
         expect(browser.loaded.length).toBeGreaterThan(0);
-        expect(browser.loaded.filter((file) => !wordsChunkRe("de").test(file))).toEqual([]);
+        expect(browser.loaded.filter((file) => !wordsFileRe("de").test(file))).toEqual([]);
         expect(browser.switched).toEqual([WORDS.de, WORDS.th, WORDS.en]);
       },
       TIMEOUT,

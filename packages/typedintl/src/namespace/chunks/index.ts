@@ -9,7 +9,7 @@ import type { NamespaceChunks, NamespacePreloadLink, NamespacePreloadOptions } f
 export const namespaceChunks: NamespaceChunks = { base: "/", files: [], locales: {} };
 
 /**
- * The `<link rel="modulepreload">` hints for the namespace chunks a page loads, for the server to
+ * The `<link>` hints for the words files (and words chunks) a page loads, for the server to
  * render in its `<head>`: the browser then requests them with the page, instead of after the
  * entry script ran and asked for them. Pass the request's namespace set once its routes preloaded,
  * or its `dehydrate()` output: the hints name exactly the chunks of those locales and namespaces,

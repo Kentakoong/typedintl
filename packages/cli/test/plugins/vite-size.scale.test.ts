@@ -21,31 +21,28 @@ import { rootFilesOf, writeSizeApp } from "../helpers/size-app.js";
 // hands each over as a namespace object, built by a helper of Rolldown's runtime that lives in a
 // chunk of its own unless the build copies it into the words chunk, and every import of that chunk
 // then preloads the runtime too, from a table of the URLs in the entry (`__vite__mapDeps`, ~760
-// bytes). `ENTRY_CEILING` keeps the whole at or under 0.3.1's, plus the runtime features 0.3.1
-// did not pay for: the memo that lets a namespace's `t` find a message with one lookup, and bundled
-// namespaces.
+// bytes). Words that are plain data are no chunks at all now (words files, fetched as JSON), so
+// the entry holds no table of them: `ENTRY_CEILING` keeps the whole about 2.2 KB under 0.3.1's.
 
 const TIMEOUT = 300_000;
 
 /** 0.3.1's numbers (see above). */
 const V031 = { rootFiles: 1, tablesGzip: 3190 };
 /**
- * The entry's gzip size may reach 0.3.1's on each Vite major plus the scoped-key memo (a namespace's
- * `t` at a whole catalog's speed per call: ~+140 B on Vite 8, ~+120 on Vite 6, ~+145 on Vite 7),
- * and no more. Measured now: 13524 to 13547 on Vite 8, 14021 to 14028 on Vite 6, 13773 to 13788 on
- * Vite 7 (13395, 13902 and 13637 without the memo); the same build varies by up to ~25 B, so each
- * ceiling keeps ~25 B over the largest reading.
- *
- * 0.4.1: plus what every app carries for bundled namespaces (`defineMessages(words, { bundled: true })`),
- * the call that joins their words to an instance and the check that nothing waits for them: +43 B on
- * Vite 8, +53 on Vite 6 and +45 on Vite 7, the same app built with both cores. Measured now: 13577 to
- * 13593, 14083 to 14121 and 13828 to 13847. The rest of their code ships only with an app that has one.
+ * The entry's gzip size on each Vite major. Up to 0.4.1 a definition held one `import()` per
+ * locale (13577 to 13593 B on Vite 8, 14083 to 14121 on Vite 6, 13828 to 13847 on Vite 7, the
+ * definitions 3190 B of it on 0.3.1). Words files: a definition is its id and one file name,
+ * and the loader that fetches a file is in the entry once. Measured now: 11175 to 11186 on Vite 8,
+ * 11666 on Vite 6, 11446 to 11447 on Vite 7; the same build varies by up to ~25 B, so each ceiling
+ * keeps ~30 B over the largest reading.
  */
 const ENTRY_CEILING: Readonly<Record<ViteName, number>> = {
-  vite: 13_429 + 145 + 45,
-  vite6: 13_936 + 120 + 80,
-  vite7: 13_729 + 85 + 50,
+  vite: 11_215,
+  vite6: 11_695,
+  vite7: 11_475,
 };
+/** The 20 definitions, gzipped in the entry: 282 to 292 B measured (0.3.1's map: 3190). */
+const TABLES_CEILING = 320;
 
 const created: string[] = [];
 afterAll(() => {
@@ -101,11 +98,14 @@ async function build(vite: ViteName): Promise<Measured> {
 const gzip = (code: string): number => gzipSync(code).length;
 
 /**
- * The entry without its namespace definitions (minified `defineNamespace("<id>:nNN", { ... })`, its
- * loaders wrapped or not).
+ * The entry without its namespace definitions (minified `files("<id>:nNN", "typedintl-*-<hash>")`:
+ * the id and the name of its group's words files).
  */
 const withoutTables = (entry: string): string =>
-  entry.replaceAll(/[\w$]+\((?:`[^`]*:n\d\d`|"[^"]*:n\d\d"),(?:[\w$]+\()?\{[^{}]*\}\)?\)/gu, "0");
+  entry.replaceAll(
+    /[\w$]+\((?:`[^`]*:n\d\d`|"[^"]*:n\d\d"),(?:`typedintl-\*-[\da-f]{8}`|"typedintl-\*-[\da-f]{8}")\)/gu,
+    "0",
+  );
 
 describe("the namespace runtime's cost to a page (20 namespaces, 12 locales)", () => {
   it.each(["vite", "vite6", "vite7"] as const)(
@@ -127,7 +127,7 @@ describe("the namespace runtime's cost to a page (20 namespaces, 12 locales)", (
   );
 
   it.each(["vite", "vite6", "vite7"] as const)(
-    "%s: the entry stays at or under 0.3.1's, plus the scoped-key memo",
+    "%s: the entry stays under its ceiling, well below 0.3.1's",
     async (vite) => {
       const { entry } = await measure(vite);
       expect(gzip(entry)).toBeLessThanOrEqual(ENTRY_CEILING[vite]);
@@ -136,14 +136,15 @@ describe("the namespace runtime's cost to a page (20 namespaces, 12 locales)", (
   );
 
   it(
-    "vite: the loader tables cost no more than 0.3.1's map",
+    "vite: the definitions cost a tenth of 0.3.1's loader map",
     async () => {
       const { entry } = await measure("vite");
       const tables = gzip(entry) - gzip(withoutTables(entry));
       // All 20 definitions were found and removed.
       expect(/:n\d\d[`"]/u.test(withoutTables(entry))).toBe(false);
       expect(tables).toBeGreaterThan(0);
-      expect(tables).toBeLessThanOrEqual(V031.tablesGzip);
+      expect(tables).toBeLessThanOrEqual(TABLES_CEILING);
+      expect(TABLES_CEILING).toBeLessThan(V031.tablesGzip / 9);
     },
     TIMEOUT,
   );

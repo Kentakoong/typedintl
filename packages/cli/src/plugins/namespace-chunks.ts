@@ -5,8 +5,22 @@ export type { NamespaceChunks } from "@typedintl/core/namespace";
 /** The specifier the server build resolves to the client build's namespace chunks. */
 export const CHUNKS_SPECIFIER = "@typedintl/core/namespace/chunks";
 
-/** Where the client build writes its namespace chunks, inside its output directory. */
-export const CHUNKS_FILE = ".vite/typedintl-namespace-chunks.json";
+/** Where a namespace's words files are: `<stem>.json`, the `*` of `stem` being each of `locales`. */
+export interface WordsEntry {
+  /** The files' path in the client build's output folder, with `*` for the locale and without `.json`. */
+  readonly stem: string;
+  readonly locales: readonly string[];
+}
+
+/**
+ * What a client build hands a server build: the chunk map, for the preload hints, and where each
+ * namespace's words files are, for a server that reads them (`serverWords: "client"`). Kept out
+ * of the client's output folder (in Vite's cache folder), so a deploy of that folder serves none.
+ */
+export interface ClientBuild {
+  readonly chunks: NamespaceChunks;
+  readonly words: Readonly<Record<string, WordsEntry>>;
+}
 
 /** What the collector reads of a bundle's output chunk. */
 export interface BuiltChunk {
@@ -41,6 +55,8 @@ export interface CollectOptions {
    * entry's own namespaces are told from the ones it reads for a page (see codeNamespaces).
    */
   readonly moduleInfo?: ((moduleId: string) => ModuleLinks | null) | undefined;
+  /** The namespaces whose words are files of the build, not modules of a chunk. */
+  readonly words?: Readonly<Record<string, WordsEntry>> | undefined;
 }
 
 /** What {@link CollectOptions.moduleInfo} gives of a module. */
@@ -84,15 +100,21 @@ export function collectNamespaceChunks(
     }
     return index;
   };
+  const inFiles = wordsFilesOf(options.words);
   const locales: Record<string, Record<string, number[]>> = {};
-  for (const locale of [...owners.keys()].toSorted(byCodeUnit)) {
+  for (const locale of [...new Set([...owners.keys(), ...inFiles.keys()])].toSorted(byCodeUnit)) {
     const byId = owners.get(locale) ?? new Map<string, Set<string>>();
+    const filed = inFiles.get(locale) ?? new Map<string, string>();
     const out: Record<string, number[]> = {};
-    for (const id of [...byId.keys()].toSorted(byCodeUnit)) {
+    for (const id of [...new Set([...byId.keys(), ...filed.keys()])].toSorted(byCodeUnit)) {
+      const file = filed.get(id);
       // A namespace the entry holds is listed with no files: known, and nothing to hint.
-      out[id] = [...closure(byId.get(id) ?? [])]
-        .filter((name) => !initial.has(name))
-        .map((name) => indexOf(name));
+      out[id] =
+        file === undefined
+          ? [...closure(byId.get(id) ?? [])]
+              .filter((name) => !initial.has(name))
+              .map((name) => indexOf(name))
+          : [indexOf(file)];
     }
     locales[locale] = out;
   }
@@ -109,6 +131,21 @@ export function collectNamespaceChunks(
   return files.length === 0
     ? { base: options.base, files, locales: {} }
     : { base: options.base, files, locales, code };
+}
+
+/** Locale → namespace id → its words file. */
+function wordsFilesOf(
+  words: Readonly<Record<string, WordsEntry>> | undefined,
+): Map<string, Map<string, string>> {
+  const out = new Map<string, Map<string, string>>();
+  for (const [id, entry] of Object.entries(words ?? {})) {
+    for (const locale of entry.locales) {
+      let byId = out.get(locale);
+      if (byId === undefined) out.set(locale, (byId = new Map<string, string>()));
+      byId.set(id, `${entry.stem.replace("*", locale)}.json`);
+    }
+  }
+  return out;
 }
 
 /** A function from some chunks to them and everything they import statically. */
@@ -258,7 +295,7 @@ const isIndexList = (value: unknown): boolean =>
   Array.isArray(value) && value.every((index) => typeof index === "number");
 
 /**
- * Whether `value` (the parsed {@link CHUNKS_FILE} of a client build) is a chunk map with an
+ * Whether `value` (the parsed chunk map of a client build) is a chunk map with an
  * absolute `base` (a relative one, from a file written by hand, would give wrong URLs).
  *
  * @param value - Parsed JSON.
@@ -281,5 +318,27 @@ export function isNamespaceChunks(value: unknown): value is NamespaceChunks {
     Object.values(locales).every(
       (modules) => isRecord(modules) && Object.values(modules).every((list) => isIndexList(list)),
     )
+  );
+}
+
+const isWordsEntry = (value: unknown): value is WordsEntry =>
+  isRecord(value) &&
+  typeof value["stem"] === "string" &&
+  Array.isArray(value["locales"]) &&
+  value["locales"].every((locale) => typeof locale === "string");
+
+/**
+ * Whether `value` (parsed JSON) is what a client build handed over (see {@link ClientBuild}).
+ *
+ * @param value - Parsed JSON.
+ * @returns `true` for a well-formed hand-over.
+ */
+export function isClientBuild(value: unknown): value is ClientBuild {
+  if (!isRecord(value)) return false;
+  const { chunks, words } = value;
+  return (
+    isNamespaceChunks(chunks) &&
+    isRecord(words) &&
+    Object.values(words).every((entry) => isWordsEntry(entry))
   );
 }

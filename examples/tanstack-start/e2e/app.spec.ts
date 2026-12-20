@@ -141,7 +141,7 @@ test("a cold server's first page hints the page's words chunks, in its locale on
     encoding: "utf8",
   });
   const head = html.slice(0, html.indexOf("</head>"));
-  const hrefs = [...head.matchAll(/<link rel="modulepreload" href="([^"]+)"/gu)].map(
+  const hrefs = [...head.matchAll(/<link rel="preload" as="fetch"[^>]* href="([^"]+)"/gu)].map(
     (match) => match[1] ?? "",
   );
   const hinted = await Promise.all(hrefs.map(async (href) => (await request.get(href)).text()));
