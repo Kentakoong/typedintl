@@ -4,7 +4,7 @@ Type-safe internationalization for TypeScript, React and Next.js. No code genera
 
 - **Typos fail the build.** TypeScript infers every key and every param from your messages, so a wrong key or a missing param fails `tsc`.
 - **No codegen.** No generated `.d.ts` files and no watch process.
-- **Small.** The core (`createIntl`) is <!-- size:core -->4.3 KB<!-- /size:core --> gzipped, and every feature is a separate import.
+- **Small.** The core (`createIntl`) is <!-- size:core -->4.5 KB<!-- /size:core --> gzipped, and every feature is a separate import.
 - **Pluggable syntax.** Simple `{name}` placeholders by default, or ICU MessageFormat, or i18next style.
 
 ## Install
@@ -64,6 +64,27 @@ i18n.intl.t("inbox", { count: 2 }); // "2 messages"
 ```
 
 The CLI's build plugins precompile ICU, so the parser stays out of the browser bundle. See [Message syntax](https://github.com/Kentakoong/typedintl/wiki/Message-Syntax).
+
+Text outside any instance, such as an error page, a Worker or an email, can still use plurals and quoting: `formatMessage` formats one catalog message in one locale, with values typed from the message. Pass `{ escape: true }` when the result becomes HTML. Tag renderers must return strings. It never throws: a message it cannot format comes back as it is.
+
+```ts
+// src/locales/en/errors.ts
+import { defineMessages } from "@typedintl/core";
+export default defineMessages({
+  fatal: "{count, plural, one {# error} other {# errors}} stopped {app}",
+});
+
+// fatal-page.ts
+import { defaultWords } from "@typedintl/core";
+import { formatMessage } from "@typedintl/core/syntax/icu";
+import errors from "#locales/errors";
+
+// Under the build plugins, load the words first: `await i18n.preload("en", { namespaces: [errors] })`.
+const words = defaultWords(errors);
+formatMessage(words.fatal, { count: 2, app: "Checkout" }, "en"); // "2 errors stopped Checkout"
+```
+
+Pass catalog text, not text written inline: the build plugins compile only catalog messages and leave the parser out, so an inline ICU message comes back unformatted (with a development warning). Without the plugins, as in a plain Node script, an inline message works too: `formatMessage("{n, plural, one {# file} other {# files}}", { n: 3 }, "en")`.
 
 ## React
 
@@ -209,6 +230,23 @@ The import is a handle, not the words: reading `checkout.title` is a type error.
 
 In development, typedintl warns when a message renders before its words load, when a missing key pulls in a fallback language, and when `i18n.preload(locale)` names no namespaces.
 
+## Missing translations
+
+`onMissing` hears every fallback, miss and format error. An error it throws never reaches `t()`: each distinct error is logged once (up to 10), and `t()` returns what it would have. `createMissingReporter` turns a sink into an `onMissing` that sends each distinct miss once an hour, at most 50 an hour, as a flat report of names (reason, key, locale, and the namespace, argument or error name when there is one), never argument values or error messages. Keys are sent as `t()` got them, so don't build keys from personal data. When the cap drops misses, one `{ reason: "dropped", count }` report says how many.
+
+```ts
+import { createMissingReporter, defineI18n } from "@typedintl/core";
+
+export const i18n = defineI18n({
+  messages: { hello: "Hello" },
+  onMissing: createMissingReporter({
+    sink: (report) => console.warn("missing translation", report),
+    dedupeMs: 60 * 60 * 1000,
+    max: 50,
+  }),
+});
+```
+
 ## Testing
 
 `@typedintl/core/testing` has what component tests need:
@@ -228,33 +266,33 @@ Sizes are minified and gzipped, measured on the built output, and enforced as bu
 
 | Import                                     | What it gives you                                                                                                                                                                                                                                                                                           | Gzip                           |
 | ------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------ |
-| `@typedintl/core`                          | `defineI18n` (7.3 KB with `glob`), `createIntl` (4.3 KB alone), `messagesOf`, `msg`, `composeCatalogs`, `simpleSyntax`, types                                                                                                                                                                               | 8.0 KB                         |
+| `@typedintl/core`                          | `defineI18n` (7.5 KB with `glob`), `createIntl` (4.5 KB alone), `messagesOf`, `msg`, `composeCatalogs`, `simpleSyntax`, `createMissingReporter` (0.5 KB), `escapingSyntax` (0.3 KB), types                                                                                                                  | 8.7 KB                         |
 | `@typedintl/core/config`                   | `defineConfig` for a `typedintl.config.ts` that the app and the CLI share                                                                                                                                                                                                                                   | 0.2 KB                         |
 | `@typedintl/core/intl`                     | Locale-bound formatters (numbers, dates, relative time, lists, collation, graphemes) and `selectPlural`                                                                                                                                                                                                     | 2.5 KB                         |
 | `@typedintl/core/server`                   | `detectLocale`, `createLocaleMiddleware`, `runWithLocale`, `Vary` and cookie helpers                                                                                                                                                                                                                        | 3.2 KB                         |
 | `@typedintl/core/server/hono`              | Hono `i18nMiddleware` and `problemHandler` (0.8 KB alone) for `createProblems` errors                                                                                                                                                                                                                       | 3.0 KB                         |
 | `@typedintl/core/seo`                      | `defineLocalizedRoutes`, `getSeoMetadata`, `getSitemapEntries`, `getLocaleInfo`                                                                                                                                                                                                                             | 3.7 KB                         |
-| `@typedintl/core/syntax/icu`               | `icuSyntax`, `createICUSyntax`, `parseICU`; `createIntl` and `defineI18n` defaulting to `icuSyntax`, without the simple syntax (`createIntl` precompiled: 7.0 KB, vs 7.6 KB from `@typedintl/core`)                                                                                                         | 11.6 KB                        |
+| `@typedintl/core/syntax/icu`               | `icuSyntax`, `createICUSyntax`, `parseICU`, `formatMessage` (one message, outside an instance); `createIntl` and `defineI18n` defaulting to `icuSyntax`, without the simple syntax (`createIntl` precompiled: 7.1 KB, vs 7.7 KB from `@typedintl/core`)                                                     | 11.6 KB                        |
 | `@typedintl/core/syntax/icu/runtime`       | `createICURuntimeSyntax` for messages precompiled by `typedintl compile` (no ICU parser)                                                                                                                                                                                                                    | 3.2 KB                         |
-| `@typedintl/core/syntax/icu/precompiled`   | What the Vite and Next.js plugins alias `@typedintl/core/syntax/icu` to: the same API, reading messages they precompiled (no ICU parser)                                                                                                                                                                    | 3.8 KB                         |
+| `@typedintl/core/syntax/icu/precompiled`   | What the Vite and Next.js plugins alias `@typedintl/core/syntax/icu` to: the same API, reading messages they precompiled (no ICU parser); `formatMessage` (3.9 KB with the adapter)                                                                                                                         | 3.8 KB                         |
 | `@typedintl/core/syntax/icu/build`         | `packCompiled` and `ICU_PACKED_VERSION` for build tools (build time only)                                                                                                                                                                                                                                   | –                              |
 | `@typedintl/core/syntax/i18next`           | `i18nextSyntax`, `createI18nextSyntax`                                                                                                                                                                                                                                                                      | 1.1 KB                         |
-| `@typedintl/core/providers/react`          | `createReactIntl`, `createReactI18n`, `IntlProvider`, `useTranslations`, `useLocale`, `T`, `useNow`; `defineI18n` (7.5 KB)                                                                                                                                                                                  | 1.5 KB                         |
-| `@typedintl/core/providers/next`           | `createNextIntl`, localized `Link` and navigation (server and client entries)                                                                                                                                                                                                                               | 10.2 KB client, 11.1 KB server |
+| `@typedintl/core/providers/react`          | `createReactIntl`, `createReactI18n`, `IntlProvider`, `useTranslations`, `useLocale`, `T`, `useNow`; `defineI18n` (7.7 KB)                                                                                                                                                                                  | 1.6 KB                         |
+| `@typedintl/core/providers/next`           | `createNextIntl`, localized `Link` and navigation (server and client entries)                                                                                                                                                                                                                               | 10.4 KB client, 11.2 KB server |
 | `@typedintl/core/providers/tanstack-start` | `localeMiddleware` and `localeFunctionMiddleware` for TanStack Start requests and server functions; `setupNamespaceHydration` and `routeChunks` for namespaces                                                                                                                                              | 4.9 KB                         |
-| `@typedintl/core/namespace`                | `namespaces()` (namespaces imported from their catalog modules, each loading per locale), `createNamespaceSet`, `hydrateNamespaces`, `namespacePreloadLinks`: SSR hydration and preload hints; `readWordsWith`, `wordsFromAssets`, `wordsFromDirectory`: a server that reads the client build's words files | 9.9 KB with `defineI18n`       |
+| `@typedintl/core/namespace`                | `namespaces()` (namespaces imported from their catalog modules, each loading per locale), `createNamespaceSet`, `hydrateNamespaces`, `namespacePreloadLinks`: SSR hydration and preload hints; `readWordsWith`, `wordsFromAssets`, `wordsFromDirectory`: a server that reads the client build's words files | 10.0 KB with `defineI18n`      |
 | `@typedintl/core/namespace/chunks`         | `namespacePreloadLinks(namespaces)` bound to the build's chunk map, for the server's `<head>`; a stub that returns no links in the browser                                                                                                                                                                  | 0.1 KB                         |
 | `@typedintl/core/providers/next/proxy`     | `createProxy`: locale detection and redirects for a Next.js `proxy.ts` (or `middleware.ts`)                                                                                                                                                                                                                 | 3.3 KB                         |
 | `@typedintl/core/errors`                   | Error contract: `defineErrors` (1.3 KB), `createProblems` (5.5 KB with the contract), `createErrorClient` (6.3 KB); `createErrorResolver` with one wire adapter (2.6 KB)                                                                                                                                    | 1.3 to 6.3 KB                  |
 | `@typedintl/core/forms`                    | Error maps and helpers for Zod, Valibot, TanStack Form, React Hook Form, Conform (core helpers)                                                                                                                                                                                                             | 2.2 KB                         |
-| `@typedintl/core/testing`                  | `createTranslationMock` / `createTypedTranslationMock` for component tests: echoes keys or fixture messages, renders tags, answers every translator member; `createTestIntl` (4.4 KB), an instance that records misses                                                                                      | 1.9 KB                         |
+| `@typedintl/core/testing`                  | `createTranslationMock` / `createTypedTranslationMock` for component tests: echoes keys or fixture messages, renders tags, answers every translator member; `createTestIntl` (4.6 KB), an instance that records misses                                                                                      | 1.9 KB                         |
 | `@typedintl/core/schema/*`                 | JSON Schema for error registry files (`errors-registry-1.json`), for editors                                                                                                                                                                                                                                | –                              |
 
 <!-- sizes:end -->
 
 ## Security
 
-- **Params are inserted as they are.** `t("greeting", { name })` does not escape `name`. React escapes what it renders. When you build HTML yourself, escape the params or the result.
+- **Params are inserted as they are.** `t("greeting", { name })` does not escape `name`. React escapes what it renders. Where messages become HTML strings (emails, PDFs), wrap the syntax: `syntax: escapingSyntax(simpleSyntax)` (or `escapingSyntax(icuSyntax)`), from `@typedintl/core`, escapes every string argument. `formatMessage` takes `{ escape: true }`.
 - **Don't call `setLocale` per request on a server.** One instance serves every request, so it would change the locale for all of them. Use `i18n.forLocale(locale)`, an instance per request, or `<IntlProvider locale>`.
 - **Don't pass request input as a namespace to a custom `load`.** Take namespace names from your code, not from a URL, header or body.
 

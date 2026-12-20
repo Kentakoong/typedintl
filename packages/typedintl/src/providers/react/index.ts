@@ -79,8 +79,49 @@ export interface IntlContextValue {
   readonly namespaceSet?: NamespaceRecorder | undefined;
 }
 
-/** React context holding the active intl instance. Prefer the hooks over reading it directly. */
-export const IntlContext = /*#__PURE__*/ createContext<IntlContextValue | null>(null);
+/** Where the realm keeps the context (`Symbol.for`: the same key in every copy of the package). */
+const CONTEXT_SLOT = Symbol.for("typedintl.intlContext");
+
+interface ContextSlot {
+  readonly context: React.Context<IntlContextValue | null>;
+  /** The copy of React that made it: a context works only with its own React. */
+  readonly react: unknown;
+  readonly version: string;
+}
+
+/**
+ * The realm's one context: two copies of `@typedintl/core` (a dependency that bundles its own, a
+ * second version in `node_modules`) share it, so hooks of one find the provider of the other. In
+ * development, two versions log a warning: their provider and hooks may not agree.
+ */
+function sharedContext(): React.Context<IntlContextValue | null> {
+  const realm: Record<symbol, ContextSlot | undefined> = globalThis;
+  const found = realm[CONTEXT_SLOT];
+  if (found?.react === createContext) {
+    // Read inside `try`, not behind `typeof process`: a Vite dev server replaces
+    // `process.env.NODE_ENV` in the browser, where there is no `process`. Production builds
+    // replace it too, and drop the warning.
+    try {
+      if (process.env.NODE_ENV !== "production" && found.version !== __TYPEDINTL_VERSION__) {
+        console.warn(
+          `[typedintl] Two versions of @typedintl/core are loaded (${found.version} and ${__TYPEDINTL_VERSION__}); they share one React context, but install one version so they agree.`,
+        );
+      }
+    } catch {
+      // No `process` and nothing replaced: no warning.
+    }
+    return found.context;
+  }
+  const context = createContext<IntlContextValue | null>(null);
+  realm[CONTEXT_SLOT] ??= { context, react: createContext, version: __TYPEDINTL_VERSION__ };
+  return context;
+}
+
+/**
+ * React context holding the active intl instance, one per realm (shared by every copy of
+ * `@typedintl/core` that uses the same React). Prefer the hooks over reading it directly.
+ */
+export const IntlContext: React.Context<IntlContextValue | null> = /*#__PURE__*/ sharedContext();
 
 /** Props for {@link IntlProvider}. */
 export interface IntlProviderProps<

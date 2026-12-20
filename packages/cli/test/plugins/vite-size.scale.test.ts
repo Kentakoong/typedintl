@@ -34,12 +34,14 @@ const V031 = { rootFiles: 1, tablesGzip: 3190 };
  * definitions 3190 B of it on 0.3.1). Words files: a definition is its id and one file name,
  * and the loader that fetches a file is in the entry once. Measured now: 11175 to 11186 on Vite 8,
  * 11666 on Vite 6, 11446 to 11447 on Vite 7; the same build varies by up to ~25 B, so each ceiling
- * keeps ~30 B over the largest reading.
+ * keeps ~30 B over the largest reading. 0.6.0, +~145 B: the runtime contains a throwing
+ * `onMissing` (logging each distinct error once) and leaves `then` out of `t.map` items. Measured
+ * 11321 to 11324 on Vite 8, 11810 on Vite 6, 11589 on Vite 7.
  */
 const ENTRY_CEILING: Readonly<Record<ViteName, number>> = {
-  vite: 11_215,
-  vite6: 11_695,
-  vite7: 11_475,
+  vite: 11_355,
+  vite6: 11_840,
+  vite7: 11_620,
 };
 /** The 20 definitions, gzipped in the entry: 282 to 292 B measured (0.3.1's map: 3190). */
 const TABLES_CEILING = 320;
