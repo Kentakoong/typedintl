@@ -1,6 +1,6 @@
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { hoistPlugin } from "../../src/plugins/vite-namespaces.js";
+import { hoistPlugin, vitestExternals } from "../../src/plugins/vite-hoist.js";
 import { loadBuildSetup } from "../../src/precompile/setup.js";
 import { fixtures } from "../helpers/namespace-build.js";
 
@@ -136,11 +136,17 @@ const RUNNER: Readonly<Record<string, string>> = {
   "/app/other.ts": `const __vite_ssr_import_0__ = await __vite_ssr_import__("/@id/__x00__typedintl-ns:/app/locales/en/other.ts?typedintl-from=/app/other.ts");\n`,
 };
 
-/** A Vitest run's environment over {@link RUNNER}: the hoisting transform of `id`'s code. */
+/**
+ * A Vitest run's environment over {@link RUNNER}: the hoisting transform of `id`'s code. A bare
+ * specifier resolves into `node_modules`; each URL the walk has the environment transform is
+ * pushed to `transformed`.
+ */
 async function hoistUnderVitest(
   consumer: "client" | "server",
   mode: string,
   code: string,
+  transformed: string[] = [],
+  project?: object,
 ): Promise<string | undefined> {
   const plugin = hoistPlugin({ ready: () => setup }, { isBundled: () => Promise.resolve(false) });
   const ids = new Map<string, string>();
@@ -152,6 +158,7 @@ async function hoistUnderVitest(
     environment: {
       config: { root: ROOT, base: "/", consumer },
       transformRequest: (url: string) => {
+        transformed.push(url);
         if (url === "/broken.ts") return Promise.reject(new Error("cannot resolve"));
         const source = RUNNER[path.posix.join(ROOT, url)];
         return Promise.resolve(source === undefined ? null : { code: source });
@@ -168,11 +175,16 @@ async function hoistUnderVitest(
     },
     resolve: (specifier: string, importer: string) =>
       Promise.resolve({
-        id: path.posix.join(path.posix.dirname(importer), specifier),
+        id: specifier.startsWith(".")
+          ? path.posix.join(path.posix.dirname(importer), specifier)
+          : `${ROOT}/node_modules/${specifier}/index.mjs`,
         external: false,
       }),
   };
   hookOf(plugin.configResolved)(context, { command: "serve", mode });
+  if (project !== undefined) {
+    hookOf(Reflect.get(plugin, "configureVitest"))(context, { project: { config: project } });
+  }
   const out: unknown = await hookOf(plugin.transform)(context, code, "/app/test.ts");
   const result: unknown = typeof out === "object" && out !== null ? Reflect.get(out, "code") : out;
   return typeof result === "string" ? result : undefined;
@@ -205,6 +217,49 @@ describe("hoisting under Vitest", () => {
     expect(code).not.toContain("cart.ts");
   });
 
+  // Vitest loads a dependency with Node, untransformed: a transform of it in Vitest's module graph
+  // would have Vitest answer the next request for it from that graph (after `vi.resetModules()`,
+  // a `vi.importActual` in a `vi.doMock` factory got an empty module). A dependency's imports are
+  // never namespaces, so its walk would start nothing anyway.
+  it("never has Vitest transform a dependency an import() names", async () => {
+    const transformed: string[] = [];
+    const code = await hoistUnderVitest(
+      "server",
+      "test",
+      'export const dep = () => import("dep");\nexport const load = () => import("./page.ts");\n',
+      transformed,
+    );
+    expect(transformed.filter((url) => url.includes("node_modules"))).toEqual([]);
+    expect(code).toContain('export const dep = () => import("dep");');
+    expect(code).toContain('(__typedintl_preload([__typedintl_ns0]), import("./page.ts"))');
+  });
+
+  it("never has Vitest transform an app file the project's config externalizes", async () => {
+    const transformed: string[] = [];
+    const code = await hoistUnderVitest(
+      "server",
+      "test",
+      'export const load = () => import("./page.ts");\n',
+      transformed,
+      { server: { deps: { external: [/[\\/]page\.ts$/u] } } },
+    );
+    expect(transformed).toEqual([]);
+    expect(code).toBeUndefined();
+  });
+
+  it("never has Vitest transform a module the project's config externalizes, past the first", async () => {
+    const transformed: string[] = [];
+    const code = await hoistUnderVitest(
+      "server",
+      "test",
+      'export const load = () => import("./page.ts");\n',
+      transformed,
+      { server: { deps: { external: [/[\\/]panel\.ts$/u] } } },
+    );
+    expect(transformed).toEqual(["/page.ts"]);
+    expect(code).toContain('(__typedintl_preload([__typedintl_ns0]), import("./page.ts"))');
+  });
+
   it("starts nothing for an import() whose module fails to load, and still transforms", async () => {
     const broken = 'export const load = () => import("./broken.ts");\n';
     await expect(hoistUnderVitest("client", "test", broken)).resolves.toBeUndefined();
@@ -217,5 +272,25 @@ describe("hoisting under Vitest", () => {
   it("takes `--mode test` outside Vitest (no VITEST) for no Vitest run", async () => {
     vi.stubEnv("VITEST", undefined);
     await expect(hoistUnderVitest("server", "test", test)).resolves.toBeUndefined();
+  });
+});
+
+describe("the modules a Vitest project loads untransformed", () => {
+  it("are its dependencies, its module directories' modules and its externals, minus its inlines", () => {
+    const external = vitestExternals({
+      deps: { moduleDirectories: ["/node_modules/", "/libs/"] },
+      server: { deps: { external: [/[\\/]vendor[\\/]/u], inline: [/[\\/]vendor[\\/]own/u] } },
+    });
+    expect(external("/app/node_modules/dep/index.mjs")).toBe(true);
+    expect(external("/app/libs/tool/index.mjs")).toBe(true);
+    expect(external("/app/vendor/clock.mjs")).toBe(true);
+    expect(external("/app/vendor/own.ts")).toBe(false);
+    expect(external("/app/src/page.ts")).toBe(false);
+  });
+
+  it("are only its dependencies with no such config", () => {
+    const external = vitestExternals({ deps: {}, server: { deps: {} } });
+    expect(external("/app/node_modules/dep/index.mjs")).toBe(true);
+    expect(external("/app/vendor/clock.mjs")).toBe(false);
   });
 });

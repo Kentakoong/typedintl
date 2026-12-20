@@ -79,6 +79,76 @@ interface WalkContext {
 const walkable = (context: WalkContext, id: string): boolean =>
   path.isAbsolute(id) && !NODE_MODULES_RE.test(id) && !context.external(id);
 
+/** Vitest's `server.deps.inline` and `server.deps.external`: module names, patterns, or all. */
+type DepsPatterns = true | readonly (string | RegExp)[] | undefined;
+
+/** A Vitest config's `server.deps.inline` or `server.deps.external`, as {@link DepsPatterns}. */
+function depsPatterns(value: unknown): DepsPatterns {
+  if (value === true) return true;
+  if (!Array.isArray(value)) return undefined;
+  return value.filter(
+    (entry): entry is string | RegExp => typeof entry === "string" || entry instanceof RegExp,
+  );
+}
+
+/** Whether `id` matches Vitest's patterns: a name matches inside a module directory. */
+function matchesDeps(id: string, directories: readonly string[], patterns: DepsPatterns): boolean {
+  if (patterns === undefined) return false;
+  if (patterns === true) return true;
+  return patterns.some((pattern) =>
+    typeof pattern === "string"
+      ? directories.some((directory) => id.includes(path.join(directory, pattern)))
+      : pattern.test(id),
+  );
+}
+
+/**
+ * Which modules a Vitest project loads with Node, untransformed, read from its resolved config: a
+ * dependency (`node_modules`), a module in another of its `deps.moduleDirectories`, or one its
+ * `server.deps.external` names, unless `server.deps.inline` names it. Vitest's own rules, minus the
+ * ones a walk never meets (built-ins, `data:` and network URLs).
+ */
+export function vitestExternals(config: unknown): (id: string) => boolean {
+  const deps = propertyOf(config, "deps");
+  const serverDeps = propertyOf(propertyOf(config, "server"), "deps");
+  const listed = propertyOf(deps, "moduleDirectories");
+  const directories = Array.isArray(listed)
+    ? listed.filter((entry): entry is string => typeof entry === "string")
+    : [];
+  if (directories.length === 0) directories.push("/node_modules/");
+  const inline = depsPatterns(propertyOf(serverDeps, "inline"));
+  const external = depsPatterns(propertyOf(serverDeps, "external"));
+  return (id) => {
+    if (NODE_MODULES_RE.test(id)) return true;
+    if (matchesDeps(id, directories, inline)) return false;
+    return (
+      matchesDeps(id, directories, external) ||
+      directories.some((directory) => id.includes(directory))
+    );
+  };
+}
+
+/**
+ * The modules a dev walk neither starts from nor enters: dependencies (as with no Vitest config),
+ * and under Vitest every module the project loads with Node (see {@link vitestExternals}), read
+ * from each project's resolved config by Vitest's plugin hook `configureVitest`. Its hooks are
+ * spread into the plugin: Vite's `Plugin` type does not name Vitest's hook.
+ */
+function unwalkedModules(): {
+  readonly has: (id: string) => boolean;
+  readonly hooks: { readonly configureVitest: (context: { readonly project: unknown }) => void };
+} {
+  let external = vitestExternals(undefined);
+  return {
+    has: (id) => external(id),
+    hooks: {
+      configureVitest: ({ project }) => {
+        external = vitestExternals(propertyOf(project, "config"));
+      },
+    },
+  };
+}
+
 /** A build's walk: Rolldown (or Rollup) loads each module and resolves its imports. */
 function buildWalkContext(context: {
   load: (options: { id: string; resolveDependencies: true }) => Promise<{
@@ -132,9 +202,10 @@ const isDevEnvironment = (environment: unknown): environment is DevEnvironmentLi
 function devWalkContextOf(
   environment: Pick<Environment, "config">,
   testing: boolean,
+  unwalked: (id: string) => boolean,
 ): WalkContext | undefined {
   if (!testing && environment.config.consumer !== "client") return undefined;
-  return isDevEnvironment(environment) ? devWalkContext(environment) : undefined;
+  return isDevEnvironment(environment) ? devWalkContext(environment, unwalked) : undefined;
 }
 
 /** What the module runner's code names a static import with (`import` is a call there). */
@@ -167,9 +238,15 @@ function servedImports(id: string, code: string): Set<string> {
 /**
  * A dev server's walk: each module as the server serves it (transformed once, and cached for the
  * browser's request, or for Vitest's module runner), its imports read from that code and mapped
- * back to ids by the module graph.
+ * back to ids by the module graph. Under Vitest, a module Vitest loads with Node (`unwalked`) is
+ * not walked: transformed by the walk, it would be in Vitest's module graph, which then answers the
+ * runner's next request for it (`vi.importActual` after `vi.resetModules()`) as cached: an empty
+ * module.
  */
-function devWalkContext(environment: DevEnvironmentLike): WalkContext {
+function devWalkContext(
+  environment: DevEnvironmentLike,
+  unwalked: (id: string) => boolean,
+): WalkContext {
   const { base } = environment.config;
   const urlOf = (id: string): string => {
     const known = environment.moduleGraph.getModuleById(id)?.url;
@@ -192,7 +269,7 @@ function devWalkContext(environment: DevEnvironmentLike): WalkContext {
       );
       return found.flatMap((node) => (node?.id == null ? [] : [node.id]));
     },
-    external: () => false,
+    external: unwalked,
   };
 }
 
@@ -220,6 +297,9 @@ function createWalker(busy: ReadonlyMap<string, Promise<readonly string[]>>): {
     return importedIds;
   };
   const walk = async (context: WalkContext, root: string): Promise<string[]> => {
+    // A dependency is not walked, nor an external, as past the first module: a dependency's
+    // imports are never namespaces (see namespacesPlugin).
+    if (NODE_MODULES_RE.test(root) || context.external(root)) return [];
     const found = new Set<string>();
     const seen = new Set<string>([root]);
     const queue = [root];
@@ -329,9 +409,12 @@ async function hoistedFiles(
 function routeWalkContext(
   context: Parameters<typeof buildWalkContext>[0] & { readonly environment: unknown },
   serving: boolean,
+  unwalked: (id: string) => boolean,
 ): WalkContext | undefined {
   if (!serving) return buildWalkContext(context);
-  return isDevEnvironment(context.environment) ? devWalkContext(context.environment) : undefined;
+  return isDevEnvironment(context.environment)
+    ? devWalkContext(context.environment, unwalked)
+    : undefined;
 }
 
 /**
@@ -346,6 +429,7 @@ function routeOf(
     readonly serving: boolean;
     readonly testing: boolean;
     readonly routeFiles: ReadonlySet<string> | undefined;
+    readonly unwalked: (id: string) => boolean;
   },
 ):
   | {
@@ -355,7 +439,7 @@ function routeOf(
     }
   | undefined {
   if (!ROUTE_RE.test(code)) return undefined;
-  const walk = routeWalkContext(context, state.serving);
+  const walk = routeWalkContext(context, state.serving, state.unwalked);
   if (walk === undefined) return undefined;
   const server = serverBundle(context, state.testing);
   const reactRouterRoute = state.routeFiles?.has(cleanModuleId(id));
@@ -406,7 +490,9 @@ export function hoistPlugin(host: NamespaceHost, index: Pick<NamespaceIndex, "is
    * their graph (a route's helpers included) may differ.
    */
   const hoisting = new Set<string>();
+  const { has: unwalked, hooks: vitestHooks } = unwalkedModules();
   return {
+    ...vitestHooks,
     name: "typedintl:hoist-namespaces",
     enforce: "post",
 
@@ -437,9 +523,9 @@ export function hoistPlugin(host: NamespaceHost, index: Pick<NamespaceIndex, "is
       filter: { code: TRANSFORM_RE, id: { exclude: [NODE_MODULES_RE, /^\0/u] } },
       async handler(code, id) {
         const hoistContext = serving
-          ? devWalkContextOf(this.environment, testing)
+          ? devWalkContextOf(this.environment, testing, unwalked)
           : buildWalkContext(this);
-        const found = routeOf(this, code, id, { serving, testing, routeFiles });
+        const found = routeOf(this, code, id, { serving, testing, routeFiles, unwalked });
         let parsed: ReturnType<typeof parseSync> | undefined;
         const parse = () => (parsed ??= parseSync(`${cleanModuleId(id)}.js`, code, { lang: "js" }));
         const requests =
