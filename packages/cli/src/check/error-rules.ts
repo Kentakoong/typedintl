@@ -373,7 +373,8 @@ function printedEnums(
       for (const key of keysOf(contract, `${code}.${part}`)) scan(key, undefined);
     }
   }
-  for (const rest of GENERIC_KEYS) for (const key of keysOf(contract, rest)) scan(key, undefined);
+  for (const key of meta.keys()) if (isGenericKey(contract, key)) scan(key, undefined);
+  for (const key of keysOf(contract, "support")) scan(key, undefined);
   return names;
 }
 
@@ -412,7 +413,18 @@ function checkMissing(
 }
 
 /** Catalog keys `message(problem)` and `present(problem)` fall back to. */
-const GENERIC_KEYS = ["generic.client", "generic.server", "generic.network", "support"];
+const GENERIC_KEYS = [
+  "generic.client.message",
+  "generic.server.message",
+  "generic.network.message",
+  "support",
+];
+
+/** Generic copy: a status class's, or a 4xx or 5xx status's (tried first), message or title. */
+const GENERIC_RE = /^generic\.(?:client|server|network|[45]\d\d)\.(?:message|title)$/u;
+
+/** Generic copy as a string under its key, the form before `{ message, title }`. */
+const GENERIC_STRING_RE = /^generic\.(?:client|server|network|[45]\d\d)$/u;
 
 function checkGeneric(ctx: ErrorRuleContext, contract: ErrorContract): void {
   for (const rest of GENERIC_KEYS) {
@@ -424,6 +436,37 @@ function checkGeneric(ctx: ErrorRuleContext, contract: ErrorContract): void {
   }
 }
 
+/** Whether catalog key `key` is generic copy in one of the contract's namespaces. */
+function isGenericKey(contract: ErrorContract, key: string): boolean {
+  return contract.namespaces.some((namespace) => {
+    const prefix = prefixOf(namespace);
+    return key.startsWith(prefix) && GENERIC_RE.test(key.slice(prefix.length));
+  });
+}
+
+/** Generic copy stands in for any problem, so it uses context params only. */
+function checkGenericParams(
+  ctx: ErrorRuleContext,
+  contract: ErrorContract,
+  locale: string,
+  meta: ReadonlyMap<string, MessageParams>,
+): void {
+  const catalog = ctx.catalogs.get(locale);
+  for (const [key, leaf] of catalog?.leaves ?? []) {
+    if (!isGenericKey(contract, key)) continue;
+    const used = [...(meta.get(key)?.params ?? [])].filter((name) => !contract.context.has(name));
+    if (used.length === 0) continue;
+    ctx.emit("error-title-has-params", "error", {
+      locale,
+      key,
+      file: leaf.file,
+      line: leaf.line,
+      column: leaf.column,
+      message: `"${key}" (${locale}) uses {${used.join("}, {")}}; generic copy stands in for any problem, so it uses context params only.`,
+    });
+  }
+}
+
 /** Titles and actions render without code params (degraded problems have none): context params only. */
 function checkTitleParams(
   ctx: ErrorRuleContext,
@@ -431,6 +474,7 @@ function checkTitleParams(
   locale: string,
   meta: ReadonlyMap<string, MessageParams>,
 ): void {
+  checkGenericParams(ctx, contract, locale, meta);
   const catalog = ctx.catalogs.get(locale);
   for (const code of contract.codes.keys()) {
     for (const part of ["title", "action"]) {
@@ -478,8 +522,12 @@ function checkActionParity(ctx: ErrorRuleContext, contract: ErrorContract): void
 
 /** Why `rest` (a key under an error namespace, without it) matches nothing in the registry, or `undefined`. */
 function orphanReason(contract: ErrorContract, key: string, rest: string): string | undefined {
-  if (rest === "support" || rest.startsWith("generic.") || rest.startsWith("enums.")) {
-    return undefined;
+  if (rest === "support" || rest.startsWith("enums.")) return undefined;
+  if (rest.startsWith("generic.")) {
+    if (GENERIC_RE.test(rest)) return undefined;
+    return GENERIC_STRING_RE.test(rest)
+      ? `"${key}" is generic copy in the 0.5 string form: move it to "${key}.message".`
+      : `"${key}" is not generic copy: write generic.<client, server, network or a 4xx/5xx status>.<message or title>.`;
   }
   const dot = rest.lastIndexOf(".");
   if (dot < 0) return `"${key}" is not a message, title or action of an error code.`;

@@ -102,7 +102,11 @@ export {
   type RegistryJson,
   type RegistryJsonOptions,
 } from "./registry/canonical.js";
-export type { ErrorParamFormatContext, ErrorParamFormatters } from "./registry/format.js";
+export type {
+  ErrorParamFormatContext,
+  ErrorParamFormatters,
+  ErrorParamText,
+} from "./registry/format.js";
 export {
   codeFromLegacyNumber,
   codeListField,

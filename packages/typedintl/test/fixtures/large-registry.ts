@@ -5207,6 +5207,10 @@ export const largeMessages = errorMessages(
     code29: { message: "Too big: {x}." },
   },
   enums: { unit: { a: "A", b: "B", c: "C" } },
-  generic: { client: "Client", server: "Server", network: "Network" },
+  generic: {
+    client: { message: "Client" },
+    server: { message: "Server" },
+    network: { message: "Network" },
+  },
   support: "Error ID: {id}",
 });

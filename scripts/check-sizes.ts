@@ -513,7 +513,9 @@ const BUDGETS: readonly SizeBudget[] = [
     // +~530 B: context params, error namespace lists and `messageKey` (see the client budget).
     // +~210 B: enum params a message only selects on, list counts and `formatters`.
     // +~225 B: the code-list extension readers `codeFromLegacyNumber` and `codeListField`. Measured 18498 B + 1%.
-    maxGzipBytes: 18683,
+    // +~540 B: generic copy by status with titles, context the message uses (see the client budget).
+    // +~130 B: a formatter's `null` hides only that param, unknown time zones, wider context probes.
+    maxGzipBytes: 19210,
   },
   {
     name: "typedintl/errors (code-list extensions)",
@@ -540,7 +542,12 @@ const BUDGETS: readonly SizeBudget[] = [
     // non-empty match wins) and `presentation.messageKey`.
     // +~230 B: an enum param a message only selects on keeps its wire value (told apart by two
     // probe renders), `{<list>Count}` and the `formatters` replacements.
-    maxGzipBytes: 7205,
+    // +~540 B: generic copy by status (`generic.<status>`) with titles, the support id for a
+    // message that falls back, `contextUsed` (probe renders per context param), the fallback for
+    // an unsent optional param or list count, a time zone function and `null` from a formatter.
+    // +~105 B: a formatter's `null` hides only that param, an unknown time zone is the viewer's,
+    // and `contextUsed` probes a number's `=0` case and the current value's select case.
+    maxGzipBytes: 7870,
   },
   {
     name: "typedintl/errors (contract)",
@@ -709,7 +716,9 @@ const BUDGETS: readonly SizeBudget[] = [
     exports: ["bindErrors", "createErrorClient", "errorMessages"],
     // +~470 B: context params, error namespace lists and `presentation.messageKey`.
     // +~220 B: enum selects, list counts and `formatters` (see the client budget).
-    maxGzipBytes: 7245,
+    // +~540 B: generic copy by status, `contextUsed` and the fallbacks (see the client budget).
+    // +~105 B: per-param `null` from a formatter, unknown time zones, wider probes (see client).
+    maxGzipBytes: 7910,
   },
 ];
 

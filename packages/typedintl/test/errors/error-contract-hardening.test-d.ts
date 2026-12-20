@@ -74,7 +74,7 @@ describe("errors.t is typed per code", () => {
     errors.t("credits.plan", { plan: "pro" });
     errors.t("errors.credits.plan.message", { plan: "pro" });
     errors.t("auth.rate_limited");
-    errors.t("errors.generic.server");
+    errors.t("errors.generic.server.message");
     // @ts-expect-error -- plan must be a string
     errors.t("credits.plan", { plan: 1 });
     // @ts-expect-error -- plan is required

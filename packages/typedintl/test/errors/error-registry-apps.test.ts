@@ -55,9 +55,9 @@ const messages = {
       cart: { step_missing: { message: "Finish the {step} step first." } },
       enums: { step: { about: "About", payment: "Payment" } },
       generic: {
-        client: "{productName} could not do that.",
-        server: "{productName} is having trouble.",
-        network: "You are offline.",
+        client: { message: "{productName} could not do that." },
+        server: { message: "{productName} is having trouble." },
+        network: { message: "You are offline." },
       },
       support: "Error ID for {productName}: {id}",
     },
@@ -200,9 +200,9 @@ describe("error client with context params, several namespaces and an action hin
     expect(errors.t("errors.cart.stale.message")).toContain("Acme changed");
     expect(errors.t.has("shared.cart.step_missing.message")).toBe(true);
     // A generic key of an error namespace gets the context params through `t` too.
-    expect(errors.t("shared.generic.client")).toBe("Acme could not do that.");
+    expect(errors.t("shared.generic.client.message")).toBe("Acme could not do that.");
     expect(errors.toFormErrors(errors.from({ status: 400, code: "cart.gone" })).code).toBe(
-      "shared.generic.client",
+      "shared.generic.client.message",
     );
   });
 
@@ -216,7 +216,7 @@ describe("error client with context params, several namespaces and an action hin
     });
     const generic = errors.from({ status: 500, code: "cart.gone" });
     expect(errors.present(generic)).toMatchObject({
-      messageKey: "generic.server",
+      messageKey: "generic.server.message",
       namespace: "shared",
       message: errors.message(generic),
     });
@@ -270,7 +270,7 @@ describe("error client with context params, several namespaces and an action hin
       throw new Error("boom");
     };
     expect(errors.message(stale)).toBe("Cart changed");
-    expect(errors.t("shared.generic.client")).toBe("");
+    expect(errors.t("shared.generic.client.message")).toBe("");
     expect(issues.at(-1)).toEqual({
       kind: "invalid-context",
       invalid: ["productName", "seatLimit", "launchedOn"],

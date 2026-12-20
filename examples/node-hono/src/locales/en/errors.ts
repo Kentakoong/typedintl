@@ -54,9 +54,9 @@ export default defineMessages(
     },
     enums: { length_unit: { characters: "characters", items: "items" } },
     generic: {
-      client: "That didn't work. Check and try again.",
-      server: "Something went wrong on our side.",
-      network: "You appear to be offline.",
+      client: { message: "That didn't work. Check and try again." },
+      server: { message: "Something went wrong on our side." },
+      network: { message: "You appear to be offline." },
     },
     support: "Error ID: {id}",
   }),

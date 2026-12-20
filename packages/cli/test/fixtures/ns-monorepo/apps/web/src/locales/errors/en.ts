@@ -6,6 +6,10 @@ export const errors = errorMessages(
   "icu",
 )({
   auth: { email_taken: { message: "{email} is already registered." } },
-  generic: { client: "Check and try again.", server: "Something went wrong.", network: "Offline." },
+  generic: {
+    client: { message: "Check and try again." },
+    server: { message: "Something went wrong." },
+    network: { message: "Offline." },
+  },
   support: "Error ID: {id}",
 });

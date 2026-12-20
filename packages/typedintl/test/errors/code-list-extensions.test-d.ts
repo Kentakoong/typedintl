@@ -3,6 +3,7 @@ import {
   codeFromLegacyNumber,
   codeListField,
   defineErrors,
+  p,
   type CodeListFieldName,
   type LegacyNumberCode,
 } from "../../src/errors/index.js";
@@ -67,5 +68,31 @@ describe("code-list extension types", () => {
     const registry: { readonly extensions?: unknown } = {};
     expectTypeOf(codeFromLegacyNumber(registry, 1)).toEqualTypeOf<string | undefined>();
     expectTypeOf(codeListField(registry, "a.b", "anything")).toEqualTypeOf<unknown>();
+  });
+});
+
+describe("a client registry that wraps one pulled registry", () => {
+  it("keeps the base's literal extensions, so the readers still infer codes", () => {
+    const clientErrors = defineErrors({
+      name: "errors",
+      version: "1.0.0",
+      domains: [],
+      extends: [apiErrors],
+      codes: {},
+      context: { productName: p.string() },
+    });
+    expectTypeOf(clientErrors.extensions).toEqualTypeOf<Api["extensions"]>();
+    expectTypeOf(codeFromLegacyNumber(clientErrors, 3000)).toEqualTypeOf<
+      "team.denied" | undefined
+    >();
+    const own = defineErrors({
+      name: "errors",
+      version: "1.0.0",
+      domains: [],
+      extends: [apiErrors],
+      codes: {},
+      extensions: { mine: true },
+    } as const);
+    expectTypeOf(own.extensions.mine).toEqualTypeOf<true>();
   });
 });

@@ -66,7 +66,7 @@ describe("errorClient.toFormErrors", () => {
       code: "errors.auth.email_taken.title",
     });
     expect(errors.toFormErrors(errors.from({ code: "nope.nope", status: 400 }))).toMatchObject({
-      code: "errors.generic.client",
+      code: "errors.generic.client.message",
     });
   });
 
@@ -166,12 +166,12 @@ describe("createZodV4ErrorMap({ registry }) and tiError(registry, …)", () => {
   it("errors.t passes other keys to intl.t and formats registry codes", () => {
     const intl = createErrorsIntl();
     const errors = createErrorClient(apiErrors, { intl });
-    expect(errors.t("errors.generic.server")).toBe("Something went wrong on our side.");
+    expect(errors.t("errors.generic.server.message")).toBe("Something went wrong on our side.");
     expect(errors.t("errors.credits.plan.message", { plan: "pro" })).toBe("Requires the Pro plan.");
     // Runtime-only keys and params go through `dynamic`; they are still decoded.
     expect(errors.t.dynamic("credits.plan", {})).toBe("That didn't work. Check and try again.");
     expect(errors.t.has("credits.plan")).toBe(true);
-    expect(errors.t.has("errors.generic.client")).toBe(true);
+    expect(errors.t.has("errors.generic.client.message")).toBe(true);
     expect(errors.t.has("nope")).toBe(false);
   });
 });

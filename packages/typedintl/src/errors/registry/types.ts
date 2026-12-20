@@ -165,7 +165,10 @@ export interface RegistryInput {
    * Context params: values the client fills in and a server never sends, such as a product name
    * the app may rename or a limit kept in one constant. Messages, titles, actions and generic
    * messages may use them; the error client's `context` option supplies their values. No code
-   * may declare a param of the same name, and none is optional.
+   * may declare a param of the same name, and none is optional. For a registry pulled from a
+   * server, declare them in a client registry that extends it (`defineErrors({ name, version,
+   * domains: [], extends: [apiErrors], codes: {}, context })`): they are not part of the contract
+   * hash, so it keeps the server's name, version and hash.
    */
   readonly context?: ContextRecord | undefined;
   /** Retired codes. */

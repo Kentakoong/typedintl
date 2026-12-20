@@ -31,7 +31,11 @@ const apiErrors = defineErrors({
   },
 });
 
-const generic = { client: "Check and try again.", server: "Server trouble.", network: "Offline." };
+const generic = {
+  client: { message: "Check and try again." },
+  server: { message: "Server trouble." },
+  network: { message: "Offline." },
+};
 
 const messages = {
   en: {

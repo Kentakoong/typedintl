@@ -1,0 +1,152 @@
+import { describe, expectTypeOf, it } from "vitest";
+import { createIntl } from "../../src/core/index.js";
+import {
+  createErrorClient,
+  defineErrors,
+  errorMessages,
+  p,
+  type ErrorCatalogIssues,
+  type ExcessErrorKeys,
+  type Presentation,
+} from "../../src/errors/index.js";
+import { icuSyntax } from "../../src/syntax/icu/index.js";
+
+const apiErrors = defineErrors({
+  name: "shop-api",
+  version: "1.0.0",
+  domains: ["cart"],
+  enums: { reason: ["expired", "used"] },
+  context: { unsavedWork: p.boolean() },
+  codes: {
+    "cart.stale": { status: 409, params: { reason: p.enum("reason"), count: p.integer() } },
+  },
+});
+type ApiErrors = typeof apiErrors;
+
+const base = {
+  cart: {
+    stale: { message: "{reason, select, expired {Expired.} other {Changed.}} {count}" },
+  },
+  generic: {
+    client: { title: "Request not processed", message: "Check and try again." },
+    server: { message: "Something went wrong." },
+    network: { message: "Offline." },
+    404: { title: "Not found", message: "Gone." },
+    409: {
+      message: "{unsavedWork, select, true {Save first.} other {Refresh the page.}}",
+    },
+  },
+  support: "{id}",
+} as const;
+
+type Issues<T> = ErrorCatalogIssues<ApiErrors, T, "icu">;
+
+describe("enum params in messages", () => {
+  it("refuse printing and selecting on one enum, however the braces are spaced", () => {
+    type Spaced = Issues<{
+      cart: { stale: { message: "{ reason } {reason, select, expired {E} other {O}} {count}" } };
+      generic: typeof base.generic;
+      support: "{id}";
+    }>;
+    expectTypeOf<Spaced>().toEqualTypeOf<
+      | "[typedintl] errors.cart.stale.message both prints {reason} and selects on it: a select on an enum param sees its wire value and printing it shows its label, so do one"
+      | "[typedintl] errors.enums.reason.expired label is missing"
+      | "[typedintl] errors.enums.reason.used label is missing"
+    >();
+  });
+
+  it("refuse a select case that is not a value of the enum", () => {
+    type Extra = Issues<{
+      cart: {
+        stale: { message: "{reason, select, expired {E} refund {R} other {O}} {count}" };
+      };
+      generic: typeof base.generic;
+      support: "{id}";
+    }>;
+    expectTypeOf<Extra>().toEqualTypeOf<'[typedintl] errors.cart.stale.message selects on {reason} with case "refund", which is not a value of enum "reason"'>();
+  });
+});
+
+describe("generic copy", () => {
+  it("takes a message and a title per status class or 4xx/5xx status", () => {
+    expectTypeOf<Issues<typeof base>>().toEqualTypeOf<never>();
+    errorMessages(apiErrors, icuSyntax)(base);
+  });
+
+  it("requires each class's message, and uses only context params", () => {
+    type NoNetwork = Issues<
+      Omit<typeof base, "generic"> & {
+        generic: { client: { message: "c" }; server: { message: "s" } };
+      }
+    >;
+    expectTypeOf<NoNetwork>().toEqualTypeOf<"[typedintl] errors.generic.network.message is missing">();
+    type CodeParam = Issues<
+      Omit<typeof base, "generic"> & {
+        generic: Omit<typeof base.generic, 404> & {
+          404: { title: "Gone {count}"; message: "Gone." };
+        };
+      }
+    >;
+    expectTypeOf<CodeParam>().toEqualTypeOf<"[typedintl] errors.generic.404.title may only use context params (it stands in for any problem)">();
+  });
+
+  it("refuses the old string form and keys that are no class or status", () => {
+    // @ts-expect-error -- generic.client is { message, title? }, not a string
+    errorMessages(apiErrors, icuSyntax)({ ...base, generic: { ...base.generic, client: "c" } });
+    const teapot = { ...base, generic: { ...base.generic, teapot: { message: "t" } } } as const;
+    // @ts-expect-error -- generic.teapot is no status class or status
+    errorMessages(apiErrors, icuSyntax)(teapot);
+  });
+});
+
+describe("client options and presentations", () => {
+  it("take a time zone function and formatters that hide a value with null", () => {
+    const intl = createIntl({
+      defaultLocale: "en",
+      locale: "en",
+      locales: { en: { errors: base } },
+      syntax: icuSyntax,
+    });
+    const errors = createErrorClient(apiErrors, {
+      intl,
+      timeZone: () => "Asia/Bangkok",
+      formatters: { datetime: () => null, date: () => undefined },
+      context: { unsavedWork: false },
+    });
+    expectTypeOf<ReturnType<typeof errors.present>>().toEqualTypeOf<Presentation<ApiErrors>>();
+    expectTypeOf<Presentation<ApiErrors>["contextUsed"]>().toEqualTypeOf<
+      readonly "unsavedWork"[] | undefined
+    >();
+  });
+});
+
+describe("review fixes", () => {
+  it("checks unquoted status keys like any other key", () => {
+    type Typo = ExcessErrorKeys<
+      ApiErrors,
+      Omit<typeof base, "generic"> & {
+        generic: typeof base.generic & { 410: { mesage: "typo" }; 399: { message: "x" } };
+      }
+    >;
+    expectTypeOf<Typo>().toEqualTypeOf<"generic.410.mesage" | "generic.399.message">();
+    type TooHigh = ExcessErrorKeys<
+      ApiErrors,
+      Omit<typeof base, "generic"> & { generic: typeof base.generic & { 600: { message: "x" } } }
+    >;
+    expectTypeOf<TooHigh>().toEqualTypeOf<"generic.600.message">();
+    const typo = { ...base, generic: { ...base.generic, 410: { mesage: "typo" } } } as const;
+    // @ts-expect-error -- generic.410.mesage is not in the contract
+    errorMessages(apiErrors, icuSyntax)(typo);
+  });
+
+  it("refuses a boolean select case other than true, false and other", () => {
+    type Ture = Issues<
+      Omit<typeof base, "generic"> & {
+        generic: Omit<typeof base.generic, 409> & {
+          409: { message: "{unsavedWork, select, ture {Save first.} other {Refresh.}}" };
+        };
+      }
+    >;
+    expectTypeOf<Ture>().toEqualTypeOf<'[typedintl] errors.generic.409.message selects on {unsavedWork} with case "ture", which is not true, false or other'>();
+  });
+});
