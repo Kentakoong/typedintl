@@ -178,7 +178,8 @@ const BUDGETS: readonly SizeBudget[] = [
     // +~249 B: files are known static extensions (images, fonts, audio and video, archives, `.html`, `.csv`, scripts), not any dot (~132 B for the list), a `preferred` that throws, rejects or answers a non-string falls back to detection and is logged (~85 B), and the cookie check refuses an unknown `sameSite` (~30 B). Measured 4671 B.
     // +168 B: more file extensions (documents, video, audio, archives, feeds) and the logged non-string `preferred`.
     // +119 B: routing reads escapes of unreserved characters decoded (`/%74h/x` is `/th/x`) and redirects an encoded locale segment to its plain spelling. Measured 4958 B + 1%.
-    maxGzipBytes: 5050,
+    // An encoded-spelling redirect is private, and an explicit pathname with a dot segment is resolved. Measured 5056 B + ~0.5%.
+    maxGzipBytes: 5080,
     allowImports: ["node:*"],
   },
   {
@@ -190,7 +191,8 @@ const BUDGETS: readonly SizeBudget[] = [
     // +~252 B: as `@typedintl/core/server` (static file extensions, the `preferred` fallback, the `sameSite` check). Measured 4463 B.
     // +167 B: as `@typedintl/core/server`: more file extensions and the logged non-string `preferred`.
     // +110 B: as `@typedintl/core/server`: escapes of unreserved characters read decoded. Measured 4740 B + 1%.
-    maxGzipBytes: 4835,
+    // An encoded-spelling redirect is private, and an explicit pathname with a dot segment is resolved. Measured 4839 B + ~0.5%.
+    maxGzipBytes: 4865,
     allowImports: ["node:*"],
   },
   {
@@ -408,7 +410,8 @@ const BUDGETS: readonly SizeBudget[] = [
     // +~231 B, nearly all in the lazy routing chunk the browser never loads: static file extensions (~135 B), the `preferred` fallback, now also for server function calls (~65 B), and the `sameSite` check (~30 B); server function calls are told by `handlerType` alone. Measured 6733 B.
     // +169 B: more file extensions (documents, video, audio, archives, feeds) and the logged non-string `preferred`.
     // +132 B, in the lazy routing chunk the browser never loads: escapes of unreserved characters read decoded. Measured 7034 B + 1%.
-    maxGzipBytes: 7105,
+    // In the lazy routing chunk too: an encoded-spelling redirect is private, and an explicit pathname with a dot segment is resolved. Measured 7155 B + ~0.5%.
+    maxGzipBytes: 7190,
     allowImports: ["node:*"],
   },
   {
@@ -470,7 +473,8 @@ const BUDGETS: readonly SizeBudget[] = [
     // +~122 B: a `preferred` that throws, rejects or answers a non-string falls back to detection and is logged (~90 B), and the cookie check refuses an unknown `sameSite` (~30 B). Measured 4046 B.
     // +71 B: a `preferred` that answers a non-string is logged (the answer check moved into one function).
     // +73 B: an encoded locale prefix and `ignoredPaths` are read with escapes of unreserved characters decoded. Measured 4190 B + 1%.
-    maxGzipBytes: 4305,
+    // An encoded-spelling redirect is private, and the rest after an encoded locale segment is decoded. Measured 4312 B + ~0.5%.
+    maxGzipBytes: 4335,
     allowImports: ["node:*"],
   },
   {

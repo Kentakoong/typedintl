@@ -126,6 +126,15 @@ const cacheOf = (path: string) =>
   resolveLocaleRoute(request(`http://x${path}`), config).redirect?.headers.get("Cache-Control");
 const at = (pathname: string) => resolveLocaleRoute(request("http://x/"), { ...config, pathname });
 
+const viaRequest = (path: string) => {
+  const { redirect, ...rest } = resolveLocaleRoute(request(`http://x${path}`), config);
+  return { ...rest, location: redirect?.headers.get("Location") };
+};
+const viaPathname = (path: string) => {
+  const { redirect, ...rest } = at(path);
+  return { ...rest, location: redirect?.headers.get("Location") };
+};
+
 describe("the redirect from an encoded spelling", () => {
   it("is private, so no shared cache stores a redirect for a spelling it may key apart", () => {
     expect(cacheOf("/%65n/x")).toBe("private");
@@ -140,6 +149,22 @@ describe("the redirect from an encoded spelling", () => {
     expect(at("/en/%2e%2e/admin")).toMatchObject({ locale: "en", pathname: "/admin" });
     expect(at("/en/../th/x")).toMatchObject({ locale: "th", pathname: "/x" });
     expect(at("en/x")).toMatchObject({ locale: "en", pathname: "/x" });
+    expect(at("/en\\..\\th/x")).toMatchObject({ locale: "th", pathname: "/x" });
+  });
+
+  it("reads a leading // in an explicit pathname as a path, as a request's URL is read", () => {
+    for (const path of ["//foo/admin", "//evil.com/api/x", "//th/x", "//evil.com/../api/x"]) {
+      expect(viaPathname(path)).toEqual(viaRequest(path));
+    }
+    expect(at("//evil.com/api/x")).toMatchObject({ ignored: false, pathname: "//evil.com/api/x" });
+  });
+
+  it("leaves an explicit pathname with no dot segment as written", () => {
+    expect(at("/th/เกี่ยวกับ").pathname).toBe("/เกี่ยวกับ");
+    expect(at("/th/a b").pathname).toBe("/a b");
+    expect(at("/th/a?b#c").pathname).toBe("/a?b#c");
+    expect(at("/th/a\\b").pathname).toBe("/a\\b");
+    expect(at("/th/a..b/.x/x.").pathname).toBe("/a..b/.x/x.");
   });
 });
 
