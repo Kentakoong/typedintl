@@ -2,13 +2,12 @@ import path from "node:path";
 import { inferLocaleAndNamespace } from "../catalog/catalog.js";
 import { compareMergeOrder, matchCatalogEntry, matchCatalogFile } from "../catalog/patterns.js";
 import type { BuildSetup } from "../precompile/setup.js";
-import { catalogGlobs, cleanModuleId, isCatalogModule } from "../precompile/transform.js";
+import { catalogGlobs } from "../precompile/transform.js";
 import type { CliConfig } from "../project/config.js";
 import {
   compileGlobs,
   createDiskSourceProvider,
   matchesAnyGlob,
-  realPathOf,
 } from "../project/source-provider.js";
 import type { SourceProvider } from "../types.js";
 
@@ -128,27 +127,8 @@ function namespaceUnder(file: string, locale: string, glob: string): string | un
 }
 
 /**
- * A function that names the catalog modules of a setup: the locale and dotted namespace of a
- * module id, as the config's `catalogs` name them (its globs are compiled once). `undefined` for
- * any other module; an {@link UnnamedCatalog} for a catalog whose namespace the path does not tell.
- *
- * @param setup - Config, root and workspace root.
- * @returns The naming function.
- */
-export function createCatalogNamer(
-  setup: Setup,
-): (id: string) => CatalogName | UnnamedCatalog | undefined {
-  const nameOf = createPathNamer(setup.config);
-  return (id) => {
-    if (!isCatalogModule(id, setup.config, setup.root, setup.workspaceRoot)) return undefined;
-    const real = realPathOf(cleanModuleId(id));
-    return nameOf(path.relative(setup.root, real).replaceAll("\\", "/"));
-  };
-}
-
-/**
  * A function that names a catalog file by its root-relative POSIX path, as the config's
- * `catalogs` name it, without checking that the file is a catalog (see {@link createCatalogNamer}).
+ * `catalogs` name it, without checking that the file is a catalog.
  *
  * @param config - The loaded config.
  * @returns The naming function.

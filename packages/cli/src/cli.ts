@@ -129,8 +129,8 @@ Options:
       --in-place            Write next to the inputs instead (--to icu rewrites them)
       --default-locale <l>  Default locale (default: config defaultLocale, else en)
       --layout <layout>     auto | locale-first | namespace-first (default: auto)
-      --force               Overwrite .ts language files that exist (default: skip them, with a
-                            warning)
+      --force               Overwrite outputs that exist (default: skip them, with a warning;
+                            --to icu --in-place still rewrites its inputs)
       --dry-run             Print planned changes without writing files
       --cwd <dir>           Project root (default: current directory)
   -h, --help                Print this help
@@ -184,7 +184,7 @@ the module (a spread of an import, a call) are left out, with a warning.
 
 Options:
       --in <file>           One catalog to export instead: a language file (.ts, .js) or JSON
-  -f, --format <format>     json | po | xliff (default: po)
+  -f, --format <format>     json | po | xliff (default: from the extension of --out, else po)
   -l, --locale <locale>     Locale to export (default: config defaultLocale, else en)
       --default-locale <l>  Source locale for XLIFF (default: config defaultLocale, else en)
       --source <file>       Source-language catalog (.ts, .js or JSON): reference strings, and its
@@ -210,11 +210,14 @@ import lacks, comments and formatting stay. A file it cannot merge into (a chang
 literal, a syntax error) stops the import before anything is written. A missing file is created
 where the config's catalogs pattern puts it, as \`{ ... } satisfies TranslationOf<typeof ns>\`.
 With --out <file.ts>, only that language file is written. Otherwise the words are printed as JSON,
-or written to --out <file.json>. Importing nothing is an error.
+or written to --out <file.json>. Importing nothing is an error. A file that names its language (PO
+"Language:", XLIFF target-language) must name the locale written into: --locale, or the locale of
+the --out language file.
 
 Options:
       --in <file>           File to import (required)
-  -f, --format <format>     json | po | xliff (default: po)
+  -f, --format <format>     json | po | xliff (default: from the extension of --in: .po, .xliff,
+                            .xlf or .json)
   -l, --locale <locale>     Write the language files of this locale
       --out <file>          A language file (.ts, .js) or a JSON file to write
       --flat                Keep dotted keys instead of unflattening to nested objects (JSON only)
@@ -417,6 +420,51 @@ function isGenErrorsLang(value: string | undefined): value is "ts" | "json" | "g
 
 function isTmsFormat(value: string | undefined): value is TmsFormat {
   return value === "json" || value === "po" || value === "xliff";
+}
+
+/** The exchange format a file's extension names: `.po`/`.pot`, `.xliff`/`.xlf` or `.json`. */
+function tmsFormatOf(file: string | undefined): TmsFormat | undefined {
+  const extension = /\.([^./\\]+)$/u.exec(file ?? "")?.[1]?.toLowerCase();
+  if (extension === "po" || extension === "pot") return "po";
+  if (extension === "xliff" || extension === "xlf") return "xliff";
+  return extension === "json" ? "json" : undefined;
+}
+
+/** Two locale tags name one locale: `pt_BR`, `pt-br` and `PT-BR` all do. */
+const sameLocale = (one: string, other: string): boolean =>
+  one.replaceAll("_", "-").toLowerCase() === other.replaceAll("_", "-").toLowerCase();
+
+/** The format `import` reads `file` as: `--format`, else its extension's; or the error to report. */
+function importFormatOf(
+  given: string | undefined,
+  file: string | undefined,
+): { readonly format: TmsFormat } | string {
+  if (given !== undefined && !isTmsFormat(given)) {
+    return 'Invalid --format. Expected: "json" | "po" | "xliff".';
+  }
+  if (file === undefined || file.length === 0) return "Missing required --in <file> argument.";
+  const format = given ?? tmsFormatOf(file);
+  return format === undefined
+    ? `Cannot tell the format of ${shown(file)} from its extension: pass --format "json" | "po" | "xliff".`
+    : { format };
+}
+
+/**
+ * The error for an imported file that names another language than where it goes: `target` is the
+ * locale given (`--locale`) or the language file written, named by `where`. Locale tags are the same
+ * when they differ only in case and `_` for `-`.
+ */
+function declaredMismatch(
+  declared: { readonly file: string; readonly locale: string } | undefined,
+  target: string | undefined,
+  where: string,
+): string | undefined {
+  if (declared === undefined || target === undefined || sameLocale(declared.locale, target)) {
+    return undefined;
+  }
+  return where === "--locale"
+    ? `${shown(declared.file)} translates into "${shown(declared.locale)}", not --locale "${shown(target)}".`
+    : `${shown(declared.file)} translates into "${shown(declared.locale)}", not "${shown(target)}", the locale of ${shown(where)}.`;
 }
 
 /** Turn raw `parseArgs` failures into a short, actionable message. */
@@ -1031,7 +1079,7 @@ async function runExport(ctx: CommandContext): Promise<number> {
     parseArgs({
       args: [...ctx.args],
       options: {
-        format: { type: "string", short: "f", default: "po" },
+        format: { type: "string", short: "f" },
         locale: { type: "string", short: "l" },
         "default-locale": { type: "string" },
         in: { type: "string" },
@@ -1044,7 +1092,9 @@ async function runExport(ctx: CommandContext): Promise<number> {
   );
   checkPositionals("export", positionals, 0);
 
-  if (!isTmsFormat(values.format)) {
+  // Without --format, the extension of --out names it; PO when it does not.
+  const format = values.format ?? tmsFormatOf(values.out) ?? "po";
+  if (!isTmsFormat(format)) {
     return ctx.fail('Invalid --format. Expected: "json" | "po" | "xliff".');
   }
 
@@ -1078,7 +1128,7 @@ async function runExport(ctx: CommandContext): Promise<number> {
     defaultLocale,
     messages,
     sourceMessages,
-    format: values.format,
+    format,
   });
   await emitOutput(ctx, sources, values.out, exported);
   return 0;
@@ -1089,7 +1139,7 @@ async function runImport(ctx: CommandContext): Promise<number> {
     parseArgs({
       args: [...ctx.args],
       options: {
-        format: { type: "string", short: "f", default: "po" },
+        format: { type: "string", short: "f" },
         in: { type: "string" },
         out: { type: "string" },
         locale: { type: "string", short: "l" },
@@ -1106,38 +1156,39 @@ async function runImport(ctx: CommandContext): Promise<number> {
   );
   checkPositionals("import", positionals, 0);
 
-  if (!isTmsFormat(values.format)) {
-    return ctx.fail('Invalid --format. Expected: "json" | "po" | "xliff".');
-  }
-  if (values.in === undefined || values.in.length === 0) {
-    return ctx.fail("Missing required --in <file> argument.");
-  }
+  const named = importFormatOf(values.format, values.in);
+  if (typeof named === "string") return ctx.fail(named);
+  const format = named.format;
+  // `importFormatOf` checked it, which the type does not know.
+  const file = values.in ?? "";
 
   const sources = ctx.getProvider(values.cwd);
-  const content = await sources.readFile(values.in);
+  const content = await sources.readFile(file);
   const { importCatalog } = await import("./convert/tms.js");
   const importOptions = {
     unflatten: !values.flat,
     includeFuzzy: values["include-fuzzy"],
     sourceFallback: values["source-fallback"],
   };
-  const imported = importCatalog(content, values.format, importOptions);
+  const imported = importCatalog(content, format, importOptions);
   const { out, locale } = values;
   const toModule = out !== undefined && CATALOG_MODULE_RE.test(out);
   const optionsError = importOptionsError(values, locale !== undefined || toModule);
   if (optionsError !== undefined) return ctx.fail(optionsError);
-  if (locale !== undefined && imported.locale !== undefined && imported.locale !== locale) {
-    return ctx.fail(
-      `${shown(values.in)} translates into "${shown(imported.locale)}", not --locale "${shown(locale)}".`,
-    );
-  }
+  const wrongLocale = declaredMismatch(
+    imported.locale === undefined ? undefined : { file, locale: imported.locale },
+    locale,
+    "--locale",
+  );
+  if (wrongLocale !== undefined) return ctx.fail(wrongLocale);
   // The namespace `--out <file.ts>` names, which the warnings below name keys with.
   let namespace: readonly string[] = [];
   if (locale !== undefined || toModule) {
-    const { format, base } = values;
+    const { base } = values;
     const written = await importIntoModules(ctx, sources, {
       out: toModule ? out : undefined,
       locale,
+      declared: imported.locale === undefined ? undefined : { file, locale: imported.locale },
       messages: imported.messages,
       atNamespace: (segments) => {
         namespace = segments;
@@ -1146,7 +1197,7 @@ async function runImport(ctx: CommandContext): Promise<number> {
         base === undefined
           ? undefined
           : {
-              file: values.in,
+              file,
               base,
               prune: values.prune,
               onConflict: conflictChoice(values["on-conflict"]),
@@ -1227,6 +1278,8 @@ async function importIntoModules(
   input: {
     readonly out: string | undefined;
     readonly locale: string | undefined;
+    /** The locale `--in` says it translates into (PO `Language:`, XLIFF `target-language`). */
+    readonly declared?: { readonly file: string; readonly locale: string } | undefined;
     readonly messages: Record<string, unknown>;
     readonly since: ImportSinceOptions | undefined;
     /** Told the namespace `out` names, whose keys are above the file's words. */
@@ -1251,6 +1304,8 @@ async function importIntoModules(
         `${shown(out)} is a file of "${shown(found.locale)}", not --locale "${shown(locale)}".`,
       );
     }
+    const mismatch = declaredMismatch(input.declared, found.locale, out);
+    if (mismatch !== undefined) return ctx.fail(mismatch);
     locale = found.locale;
     segments = found.namespace.split(".");
   }

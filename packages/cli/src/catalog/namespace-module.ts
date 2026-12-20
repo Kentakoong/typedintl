@@ -133,7 +133,7 @@ function defaultExportOf(program: Program): DefaultExport | undefined {
  * @param program - The parsed module.
  * @returns `true` for a namespace module.
  */
-export function isNamespaceProgram(program: Program): boolean {
+function isNamespaceProgram(program: Program): boolean {
   const names = defineMessagesNames(program);
   if (names.size === 0) return false;
   const exported = defaultExportOf(program);

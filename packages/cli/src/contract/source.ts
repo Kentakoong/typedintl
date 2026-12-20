@@ -433,7 +433,9 @@ async function httpsOrigin(
   if (!URL.canParse(candidate)) return undefined;
   const url = new URL(candidate);
   if (url.protocol !== "https:" && url.protocol !== "ssh:") return undefined;
-  const https = new URL(`https://${url.hostname}${url.pathname}`);
+  // An https port is the remote's own; an ssh one is not the port of its https side.
+  const host = url.protocol === "https:" ? url.host : url.hostname;
+  const https = new URL(`https://${host}${url.pathname}`);
   return https.pathname.length > 1 ? https.href : undefined;
 }
 

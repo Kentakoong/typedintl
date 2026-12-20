@@ -242,7 +242,7 @@ const wordsOf = (file: string): string => `${file}${WORDS_QUERY}`;
  * The last path segment of an import specifier, without its query or extension: what
  * {@link NamespaceIndex.candidateNames} holds of a namespace's specifiers.
  */
-export function specifierTail(source: string): string {
+function specifierTail(source: string): string {
   const bare = source.replace(/[?].*$/su, "");
   const last = bare.slice(bare.lastIndexOf("/") + 1);
   return last.replace(/\.[cm]?[jt]sx?$/u, "");
@@ -325,7 +325,7 @@ export function createWordsGrouping(
  * chunk, so unnamed they would land in the first words chunk, and every page (the entry included)
  * would load that chunk, and through it every locale's, to get the runtime.
  */
-export const RUNTIME_CHUNK = "typedintl-runtime";
+const RUNTIME_CHUNK = "typedintl-runtime";
 
 type ManualChunks = (
   id: string,

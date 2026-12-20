@@ -39,7 +39,7 @@ export const nameOf = (value: unknown): string | undefined => {
 };
 
 /** React Router's exports that run outside components before `meta`, wrapped to load first. */
-export const ROUTE_HANDLERS = ["loader", "clientLoader", "action", "clientAction"] as const;
+const ROUTE_HANDLERS = ["loader", "clientLoader", "action", "clientAction"] as const;
 export type RouteHandler = (typeof ROUTE_HANDLERS)[number];
 
 /**

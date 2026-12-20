@@ -143,7 +143,7 @@ function nestedWords(
  * @param entries - Language files of one locale, with their words.
  * @returns What to fix, or `undefined` when none overlap.
  */
-export function namespaceOverlap(
+function namespaceOverlap(
   entries: readonly {
     readonly file: string;
     readonly namespace: string;

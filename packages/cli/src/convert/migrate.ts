@@ -836,14 +836,19 @@ async function withoutExisting(
   files: readonly MigratedFile[],
   sources: SourceProvider,
   warnings: string[],
+  inPlace: boolean,
 ): Promise<MigratedFile[]> {
-  // Only a missing file is not there: one that cannot be read (no permission) is kept too.
+  // Only a missing file is not there: one that cannot be read (no permission) is kept too. An ICU
+  // JSON output that is its own input is rewritten only with --in-place: an `--out` directory that
+  // is the input's own is an output that exists like any other.
   const exists = await Promise.all(
     files.map((file) =>
-      sources.readFile(file.targetPath).then(
-        () => true,
-        (error: unknown) => !isMissingFile(error),
-      ),
+      inPlace && file.targetPath === file.sourcePath
+        ? Promise.resolve(false)
+        : sources.readFile(file.targetPath).then(
+            () => true,
+            (error: unknown) => !isMissingFile(error),
+          ),
     ),
   );
   for (const [at, file] of files.entries()) {
@@ -890,8 +895,9 @@ function missingMains(
  * @throws When no JSON catalog matches, two catalogs would be written to the same output file (in
  *   any case), an input is not valid JSON (the message names the file), or its path names no
  *   namespace, or a namespace that cannot name files, or an output cannot be written (a symlink,
- *   outside the root, a read-only directory); nothing is written then. A `.ts` output that exists (or cannot be
- *   read) is skipped with a warning, unless `force`.
+ *   outside the root, a read-only directory); nothing is written then. An output that exists (or
+ *   cannot be read) is skipped with a warning, unless `force`; an ICU JSON output that is its own
+ *   input (in place) is rewritten.
  * @example
  * ```ts
  * const { files } = await migrateCatalogs(
@@ -942,9 +948,8 @@ export async function migrateCatalogs(
     }));
   }
   assertNoCollisions(files);
-  if (targetFormat === "ts" && options.force !== true) {
-    files = await withoutExisting(files, sources, warnings);
-  }
+  if (options.force !== true)
+    files = await withoutExisting(files, sources, warnings, options.outDir === undefined);
   if (options.dryRun !== true) {
     // One change: an output that would be refused, or cannot be written, writes nothing.
     await writeAllFiles(

@@ -512,6 +512,35 @@ describe("migrate output paths", () => {
     await migrateCatalogs({ from: "json", force: true }, forced);
     expect(await forced.readFile("locales/en/common.ts")).toContain('a: "A"');
   });
+
+  it("leaves ICU JSON outputs that exist as they are, unless forced, but rewrites --in-place", async () => {
+    const edited = `${JSON.stringify({ a: "Edited" })}\n`;
+    const inputs = {
+      "locales/en/common.json": JSON.stringify({ a: "A {{n}}" }),
+      "out/en/common.json": edited,
+      "locales/en/nav.json": JSON.stringify({ home: "Home" }),
+    };
+    const sources = createMemorySourceProvider(inputs);
+    const result = await migrateCatalogs({ from: "i18next", to: "icu", outDir: "out" }, sources);
+    expect(result.files.map((file) => file.targetPath)).toEqual(["out/en/nav.json"]);
+    expect(result.warnings).toEqual([
+      "out/en/common.json exists: locales/en/common.json's words for it were not written (pass --force to overwrite it).",
+    ]);
+    expect(await sources.readFile("out/en/common.json")).toBe(edited);
+    const forced = createMemorySourceProvider(inputs);
+    await migrateCatalogs({ from: "i18next", to: "icu", outDir: "out", force: true }, forced);
+    expect(JSON.parse(await forced.readFile("out/en/common.json"))).toEqual({ a: "A {n}" });
+    // An --out directory that is the input's own is an output that exists: left as it is.
+    const same = createMemorySourceProvider(inputs);
+    const kept = await migrateCatalogs({ from: "i18next", to: "icu", outDir: "locales" }, same);
+    expect(kept.files).toEqual([]);
+    expect(kept.warnings[0]).toContain("locales/en/common.json exists");
+    expect(JSON.parse(await same.readFile("locales/en/common.json"))).toEqual({ a: "A {{n}}" });
+    // In place, each input is its own output: rewriting it is what was asked.
+    const inPlace = createMemorySourceProvider(inputs);
+    await migrateCatalogs({ from: "i18next", to: "icu" }, inPlace);
+    expect(JSON.parse(await inPlace.readFile("locales/en/common.json"))).toEqual({ a: "A {n}" });
+  });
 });
 
 describe("migrate CLI: explicit output mode", () => {

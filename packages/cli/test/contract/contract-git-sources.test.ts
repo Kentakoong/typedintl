@@ -219,6 +219,31 @@ describe("a local checkout as a source", () => {
     });
   });
 
+  it("keeps the port of an https origin in the recorded remote, and drops an ssh one", async () => {
+    for (const [origin, remote] of [
+      ["https://git.example.test:8443/acme/api.git", "https://git.example.test:8443/acme/api.git"],
+      ["ssh://git@git.example.test:2222/acme/api.git", "https://git.example.test/acme/api.git"],
+    ] as const) {
+      // oxlint-disable-next-line no-await-in-loop -- One checkout at a time.
+      const { dir, trusted: sources } = await project();
+      // oxlint-disable-next-line no-await-in-loop -- One checkout at a time.
+      const repo = await temp();
+      git(repo, "init", "--quiet", "-b", "main");
+      // oxlint-disable-next-line no-await-in-loop -- One checkout at a time.
+      await writeFile(path.join(repo, "errors.json"), FIRST);
+      git(repo, "add", ".");
+      git(repo, "commit", "--quiet", "-m", "only");
+      git(repo, "remote", "add", "origin", origin);
+      const relative = path.relative(dir, repo).replaceAll("\\", "/");
+      // oxlint-disable-next-line no-await-in-loop -- One checkout at a time.
+      await pullContract(sources, { from: `${relative}#main:errors.json` });
+      // oxlint-disable-next-line no-await-in-loop -- One checkout at a time.
+      expect(await lockOf(dir)).toMatchObject({
+        source: `git+${remote}#${git(repo, "rev-parse", "HEAD")}:errors.json`,
+      });
+    }
+  });
+
   it("refuses a missing file and a symlink", async () => {
     const { dir, trusted: sources } = await project();
     const relative = path.relative(dir, upstream).replaceAll("\\", "/");
