@@ -494,6 +494,11 @@ function field(value: unknown, name: string): unknown {
 const compilerProcess = (compiler: unknown): unknown =>
   field(field(field(compiler, "api"), "client"), "process");
 
+const wait = (ms: number): Promise<void> =>
+  new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
+
 const hasExited = (child: unknown): boolean =>
   field(child, "exitCode") !== null || field(child, "signalCode") !== null;
 
@@ -748,9 +753,7 @@ describe.each(COMPILERS)(
         expect(session.readers.size).toBe(0);
         expect(session.natives.size).toBe(0);
         // A request the run would still have sent, and its failure, come within a few turns.
-        await new Promise((resolve) => {
-          setTimeout(resolve, 200);
-        });
+        await wait(200);
         for (const compiler of compilers) {
           // oxlint-disable-next-line eslint/no-await-in-loop -- each compiler's process
           expect(hasExited(compilerProcess(await compiler))).toBe(true);
@@ -761,6 +764,52 @@ describe.each(COMPILERS)(
         process.off("unhandledRejection", onUnhandled);
       }
     });
+
+    it.runIf(name === "TypeScript 7")(
+      "writes nothing to the compiler once it is stopped, even a request it was sending",
+      async () => {
+        const session = createKeyTypeSession();
+        prepareKeyTypes(session, [
+          { root: path.join(root, "workspace-many/apps/docs"), enabled: true },
+        ]);
+        const [starting] = session.natives.values();
+        const compiler = await starting;
+        const api = field(compiler, "api");
+        const child = compilerProcess(compiler);
+        const stdin = field(child, "stdin");
+        const send = field(stdin, "write");
+        const update = field(api, "updateSnapshot");
+        if (
+          typeof send !== "function" ||
+          typeof update !== "function" ||
+          typeof stdin !== "object" ||
+          stdin === null ||
+          typeof api !== "object" ||
+          api === null
+        ) {
+          throw new TypeError("The compiler's API changed.");
+        }
+        // Each write that reaches the process after it was told to stop.
+        const late: unknown[] = [];
+        Reflect.set(stdin, "write", (...args: unknown[]): unknown => {
+          if (field(child, "killed") === true) late.push(args[0]);
+          const written: unknown = Reflect.apply(send, stdin, args);
+          return written;
+        });
+        // The run stops just as the snapshot request goes out, the API still writing it.
+        let closing: Promise<void> | undefined;
+        Reflect.set(api, "updateSnapshot", (...args: unknown[]): unknown => {
+          const request: unknown = Reflect.apply(update, api, args);
+          closing = session.close();
+          return request;
+        });
+        await wait(200);
+        await closing;
+        expect(closing).toBeDefined();
+        expect(late).toEqual([]);
+        expect(hasExited(child)).toBe(true);
+      },
+    );
 
     it.runIf(name === "TypeScript 7")(
       "finds the compiler's process and handshake where the API keeps them",
