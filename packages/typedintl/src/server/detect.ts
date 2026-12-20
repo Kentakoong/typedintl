@@ -210,12 +210,28 @@ function closestLocale(
   return best;
 }
 
+/**
+ * Reads a bare language in the script of an earlier tag of the same language: browsers add `zh`
+ * after `zh-TW` (`zh-TW,zh;q=0.9`), and that `zh` means Traditional Chinese, not the Simplified
+ * Chinese `zh` alone stands for. `zh-TW,zh` becomes `zh-TW,zh-Hant`; `en-GB,en` stays.
+ */
+const withEchoScripts = (requested: readonly string[]): string[] =>
+  requested.map((tag, at) => {
+    // Canonical tags: a bare language is lower case, and so is the language of a regional tag.
+    const regional = tag.includes("-")
+      ? undefined
+      : requested.slice(0, at).find((other) => other.startsWith(`${tag}-`));
+    const script = regional === undefined ? undefined : getLocaleInfo(regional).script;
+    return script === undefined || script === getLocaleInfo(tag).script ? tag : `${tag}-${script}`;
+  });
+
 /** Negotiate canonical requested tags (in preference order) against the index. */
 function negotiate(
-  requested: readonly string[],
+  preferred: readonly string[],
   entries: readonly LocaleIndexEntry[],
   defaultLocale: string,
 ): number {
+  const requested = withEchoScripts(preferred);
   // Skip languages with no supported locale before paying for `Intl.Locale#maximize`.
   const relevant = requested.filter((tag) => {
     const dashIdx = tag.indexOf("-");
@@ -252,7 +268,10 @@ function negotiateOne(
 /**
  * Negotiates preferred locale tags (best first, e.g. `navigator.languages`) against the supported
  * locales with the same rules as `Accept-Language` detection: exact match, truncation (`de-AT` →
- * `de`), then the closest same-language, same-script locale. Invalid tags are skipped.
+ * `de`), then the closest same-language, same-script locale. Invalid tags are skipped. A bare
+ * language after a regional tag of the same language reads in that tag's script, so `zh-TW, zh`
+ * (what browsers send) picks a Traditional Chinese locale (`zh-TW`, `zh-HK`, `zh-Hant`) or none,
+ * never a Simplified one.
  *
  * @param preferred - Preferred tags, best first.
  * @param locales - Supported locales.

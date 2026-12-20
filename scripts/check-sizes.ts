@@ -135,14 +135,14 @@ const BUDGETS: readonly SizeBudget[] = [
   {
     name: "@typedintl/core/server",
     entry: "packages/typedintl/dist/server/index.js",
-    maxGzipBytes: 3360,
+    maxGzipBytes: 3420,
     allowImports: ["node:*"],
   },
   {
     name: "@typedintl/core/server/hono",
     entry: "packages/typedintl/dist/server/hono/index.js",
     exports: ["i18nMiddleware"],
-    maxGzipBytes: 3110,
+    maxGzipBytes: 3180,
     allowImports: ["node:*"],
   },
   {
@@ -348,7 +348,7 @@ const BUDGETS: readonly SizeBudget[] = [
     // `reportError` with the locale and namespaces, and hydration goes on). Measured 4763 B + 1%.
     // 0.4.0, +~180 B: `routeChunks(router)` (the route chunks a page's hints come from). Measured 4941 B + 1%.
     // 0.4.0 review, +~45 B: the set reads the chunks of `namespacePreloadLinks`' `routes` from this router. Measured 4986 B, within the budget.
-    maxGzipBytes: 5000,
+    maxGzipBytes: 5110,
     allowImports: ["node:*"],
   },
   {
@@ -403,7 +403,7 @@ const BUDGETS: readonly SizeBudget[] = [
   {
     name: "@typedintl/core/providers/next/proxy",
     entry: "packages/typedintl/dist/providers/next/proxy.js",
-    maxGzipBytes: 3410,
+    maxGzipBytes: 3480,
     allowImports: ["node:*"],
   },
   {

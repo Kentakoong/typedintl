@@ -1,0 +1,5 @@
+---
+"@typedintl/core": patch
+---
+
+Locale negotiation no longer gives Simplified Chinese to a Traditional Chinese reader. Browsers send `zh-TW,zh;q=0.9`, and the bare `zh` they add matched a `zh-CN` locale. A bare language now reads in the script of an earlier tag of the same language, so `zh-TW, zh` (or `zh-HK, zh`, `zh-Hant, zh`) picks a Traditional Chinese locale (`zh-TW`, `zh-HK` or `zh-Hant`) when the app has one, and otherwise moves on to the next language or the default, never to `zh-CN`. The same goes for any language written in more than one script (`sr-Latn, sr` never picks Cyrillic `sr`). `matchLocale`, `detectLocale` (`Accept-Language`) and `ready()` (`navigator.languages`) agree on it, and the vectors they are tested against are plain JSON another service can run.

@@ -1,0 +1,131 @@
+{
+  "$comment": "Golden vectors for locale negotiation: the browser's languages (or Accept-Language, best first), the supported locales and the default, and the locale matchLocale picks (null for none). Plain data, so another service can run the same vectors.",
+  "vectors": [
+    {
+      "languages": ["zh-TW", "zh", "en"],
+      "locales": ["en", "th", "ja", "zh-CN", "ar"],
+      "defaultLocale": "en",
+      "expected": "en"
+    },
+    {
+      "languages": ["zh-TW", "zh"],
+      "locales": ["en", "zh-CN"],
+      "defaultLocale": "en",
+      "expected": null
+    },
+    {
+      "languages": ["zh-TW", "zh"],
+      "locales": ["en", "zh-CN", "zh-TW"],
+      "defaultLocale": "en",
+      "expected": "zh-TW"
+    },
+    {
+      "languages": ["zh-HK", "zh"],
+      "locales": ["en", "zh-CN", "zh-TW"],
+      "defaultLocale": "en",
+      "expected": "zh-TW"
+    },
+    {
+      "languages": ["zh-Hant", "zh"],
+      "locales": ["en", "zh-CN", "zh-TW"],
+      "defaultLocale": "en",
+      "expected": "zh-TW"
+    },
+    {
+      "languages": ["zh-TW", "zh"],
+      "locales": ["en", "zh-Hans", "zh-Hant"],
+      "defaultLocale": "en",
+      "expected": "zh-Hant"
+    },
+    {
+      "languages": ["zh-MO", "zh"],
+      "locales": ["en", "zh-CN", "zh-Hant"],
+      "defaultLocale": "en",
+      "expected": "zh-Hant"
+    },
+    {
+      "languages": ["zh-HK"],
+      "locales": ["en", "zh-TW"],
+      "defaultLocale": "en",
+      "expected": "zh-TW"
+    },
+    {
+      "languages": ["zh-TW"],
+      "locales": ["en", "zh-CN"],
+      "defaultLocale": "en",
+      "expected": null
+    },
+    {
+      "languages": ["zh-TW", "ja", "zh"],
+      "locales": ["en", "zh-CN"],
+      "defaultLocale": "en",
+      "expected": null
+    },
+    {
+      "languages": ["zh-TW", "en", "zh"],
+      "locales": ["zh-CN", "en"],
+      "defaultLocale": "zh-CN",
+      "expected": "en"
+    },
+    {
+      "languages": ["zh-CN", "zh"],
+      "locales": ["en", "zh-TW", "zh-CN"],
+      "defaultLocale": "en",
+      "expected": "zh-CN"
+    },
+    {
+      "languages": ["zh"],
+      "locales": ["en", "zh-CN", "zh-TW"],
+      "defaultLocale": "en",
+      "expected": "zh-CN"
+    },
+    {
+      "languages": ["zh", "zh-TW"],
+      "locales": ["en", "zh-CN", "zh-TW"],
+      "defaultLocale": "en",
+      "expected": "zh-CN"
+    },
+    {
+      "languages": ["zh-SG", "zh"],
+      "locales": ["en", "zh-CN"],
+      "defaultLocale": "en",
+      "expected": "zh-CN"
+    },
+    {
+      "languages": ["sr-Latn", "sr"],
+      "locales": ["sr", "en"],
+      "defaultLocale": "en",
+      "expected": null
+    },
+    {
+      "languages": ["sr-Latn-RS", "sr"],
+      "locales": ["sr", "sr-Latn", "en"],
+      "defaultLocale": "en",
+      "expected": "sr-Latn"
+    },
+    {
+      "languages": ["en-GB", "en"],
+      "locales": ["en-US", "fr"],
+      "defaultLocale": "fr",
+      "expected": "en-US"
+    },
+    {
+      "languages": ["pt-BR", "pt"],
+      "locales": ["pt-PT", "en"],
+      "defaultLocale": "en",
+      "expected": "pt-PT"
+    },
+    {
+      "languages": ["de-CH", "de", "en"],
+      "locales": ["en", "de"],
+      "defaultLocale": "en",
+      "expected": "de"
+    },
+    {
+      "languages": ["fr-CA", "fr", "en"],
+      "locales": ["en", "fr"],
+      "defaultLocale": "en",
+      "expected": "fr"
+    }
+  ]
+}

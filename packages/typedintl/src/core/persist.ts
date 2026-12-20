@@ -94,12 +94,21 @@ const lookup = (tag: string, same: readonly string[]): string | undefined => {
  * an exact match, then a truncated one (`de-CH` → `de`), then a later language's exact variant of
  * the same script, then the closest locale (same likely region, then `defaultLocale`, then
  * declaration order). Navigator tags are already canonical, so they are compared ignoring case.
+ * A bare language after a regional tag of the same language reads in that tag's script
+ * (`zh-TW, zh` is Traditional Chinese twice), as in `matchLocale`.
  */
 function matchBrowserLocale(
-  preferred: readonly string[],
+  languages: readonly string[],
   locales: readonly string[],
   defaultLocale: string,
 ): string | undefined {
+  const preferred = languages.map((tag, at) => {
+    const regional = tag.includes("-")
+      ? undefined
+      : languages.slice(0, at).find((other) => other.startsWith(`${tag}-`));
+    const script = regional === undefined ? undefined : likely(regional)?.script;
+    return script === undefined || script === likely(tag)?.script ? tag : `${tag}-${script}`;
+  });
   const infos = locales.map((locale) => likely(locale));
   for (const [index, tag] of preferred.entries()) {
     const want = likely(tag);
