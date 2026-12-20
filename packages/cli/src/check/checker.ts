@@ -50,6 +50,7 @@ import {
   type ExtractedKeyRef,
   type FileScanResult,
   type InputOptions,
+  type InputRunOptions,
   type NamespaceFinding,
   type UnreadKeyTypes,
 } from "./project-inputs.js";
@@ -556,7 +557,7 @@ function checkUndefinedKeys(
   allRefs: readonly ExtractedKeyRef[],
 ): void {
   for (const ref of allRefs) {
-    if (ref.silenced !== undefined) continue;
+    if (ref.silenced !== undefined || ref.asserted === true) continue;
     if (resolveUndefinedKey(ref, baseCatalog, ctx.config.syntax)) continue;
     const typed = ref.typed === true;
     ctx.emit(typed ? "undefined-typed-key" : "undefined-key", "error", {
@@ -1382,17 +1383,18 @@ export interface CheckOptions extends InputOptions {
    * needs `errors.registry`.
    */
   readonly renderErrors?: boolean | undefined;
+}
+
+/**
+ * {@link CheckOptions} and what only the CLI and the tests use (internal, not exported from the
+ * package).
+ */
+export interface CheckRunOptions extends CheckOptions, InputRunOptions {
   /**
    * Custom rules passed in code, used instead of the config's `customRules` module (which needs a
    * disk source).
    */
   readonly customRules?: TextRuleInput["customRules"] | undefined;
-}
-
-/**
- * {@link CheckOptions} and what only the CLI uses (internal, not exported from the package).
- */
-export interface CheckRunOptions extends CheckOptions {
   /**
    * Called once with every key the sources reference (`check --files` relates a source file to the
    * catalogs it reads). Workspace runs add `project`.

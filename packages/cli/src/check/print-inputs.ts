@@ -1,10 +1,11 @@
 import { existsSync } from "node:fs";
 import path from "node:path";
 import { isObj } from "@typedintl/shared";
-import { loadCliConfigFiles } from "../project/config.js";
+import { errorContractSettings, loadCliConfigFiles, type CliConfig } from "../project/config.js";
 import { diskWorkspace, findWorkspacePackages } from "../project/workspace-packages.js";
 import type { SourceProvider } from "../types.js";
 import { projectInputs } from "./cli-extras.js";
+import { moduleChain, tsconfigChain } from "./input-files.js";
 
 /** Dependency names a `package.json` lists. */
 async function dependencyNames(sources: SourceProvider): Promise<ReadonlySet<string>> {
@@ -35,6 +36,23 @@ async function packageName(sources: SourceProvider): Promise<string | undefined>
   } catch {
     return undefined;
   }
+}
+
+/**
+ * The files a project's check reads that its config does not list: what its registries import (an
+ * `extends` parent), what the `customRules` module imports, and the tsconfig files key types read
+ * with the ones they `extends` and `references`. Relative to the project; none for a project that
+ * is not on disk.
+ */
+function dependencyFiles(sources: SourceProvider, config: CliConfig): string[] {
+  const { root } = sources;
+  if (root === undefined) return [];
+  const modules = [
+    ...errorContractSettings(config.errors).map((entry) => entry.registry),
+    ...(config.customRules === undefined ? [] : [config.customRules]),
+  ].flatMap((file) => moduleChain(path.resolve(root, file)));
+  const configs = config.keyTypes ? tsconfigChain(root, config.tsconfig) : [];
+  return [...modules, ...configs].map((file) => path.relative(root, file).replaceAll("\\", "/"));
 }
 
 /** Options of {@link collectInputs}. */
@@ -85,11 +103,19 @@ export async function collectInputs(
     for (const packageDir of await findWorkspacePackages(sources)) {
       // oxlint-disable-next-line eslint/no-await-in-loop -- one package's config at a time
       const loaded = await loadCliConfigFiles(options.providerFor(packageDir));
-      add(projectInputs(loaded.config, loaded.files, packageDir));
+      const provider = options.providerFor(packageDir);
+      add(
+        projectInputs(
+          loaded.config,
+          loaded.files,
+          packageDir,
+          dependencyFiles(provider, loaded.config),
+        ),
+      );
     }
   } else {
     const loaded = await loadCliConfigFiles(sources, options.config);
-    add(projectInputs(loaded.config, loaded.files));
+    add(projectInputs(loaded.config, loaded.files, "", dependencyFiles(sources, loaded.config)));
     const view = await diskWorkspace(sources)?.();
     if (view !== undefined) {
       dir = view.dir;
@@ -103,7 +129,14 @@ export async function collectInputs(
         if (name === undefined || !wanted.has(name)) continue;
         // oxlint-disable-next-line eslint/no-await-in-loop -- loads one config each
         const theirs = await loadCliConfigFiles(project.sources);
-        add(projectInputs(theirs.config, theirs.files, path.posix.relative(view.dir, project.dir)));
+        add(
+          projectInputs(
+            theirs.config,
+            theirs.files,
+            path.posix.relative(view.dir, project.dir),
+            dependencyFiles(project.sources, theirs.config),
+          ),
+        );
       }
     }
   }
@@ -123,29 +156,21 @@ function workspaceRootFiles(sources: SourceProvider, dir: string): string[] {
   return up === "" ? files : [...files, at("package.json")];
 }
 
-/** How a task runner writes its `inputs`. */
-export type InputsFormat = "turbo" | "nx";
-
 /**
- * The inputs as the entries of a `turbo.json` task's `inputs` or an `nx.json` target's `inputs`:
- * a file outside the project is anchored at the workspace root (`$TURBO_ROOT$/`,
- * `{workspaceRoot}/`) and one inside at the project (`{projectRoot}/` for nx), so the array drops
- * straight into the file.
+ * The inputs as the entries of a `turbo.json` task's `inputs`: a file outside the project is
+ * anchored at the workspace root (`$TURBO_ROOT$/`), so the array drops straight into the file.
  *
  * @param inputs - What {@link collectInputs} returned.
- * @param format - The task runner.
  * @returns The entries.
  */
-export function inputsFor(inputs: CheckInputs, format: InputsFormat): string[] {
+export function inputsFor(inputs: CheckInputs): string[] {
   return inputs.globs.map((entry) => {
     const negated = entry.startsWith("!");
     const glob = negated ? entry.slice(1) : entry;
     const outside = glob === ".." || glob.startsWith("../");
     // Relative to the workspace root, where a glob leaves the project.
     const fromRoot = outside ? path.posix.normalize(path.posix.join(inputs.dir, glob)) : glob;
-    let anchored: string;
-    if (format === "turbo") anchored = outside ? `$TURBO_ROOT$/${fromRoot}` : glob;
-    else anchored = outside ? `{workspaceRoot}/${fromRoot}` : `{projectRoot}/${glob}`;
+    const anchored = outside ? `$TURBO_ROOT$/${fromRoot}` : glob;
     return negated ? `!${anchored}` : anchored;
   });
 }

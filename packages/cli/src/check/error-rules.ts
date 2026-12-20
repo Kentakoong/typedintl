@@ -87,10 +87,13 @@ function argMismatch(def: ParamJson, arg: IcuArgUsage): string | undefined {
     return `${param}: use ${name} or select, not ${usage}`;
   }
   if (type === "boolean") {
+    // Worded as the types word it: `{flag}` shows the user "true" or "false".
+    if (arg.kind !== "select") {
+      return `uses ${name} but boolean params arrive as "true" | "false": write {${arg.name}, select, true {…} false {…} other {…}}`;
+    }
     const extra = (arg.cases ?? []).filter((key) => !BOOLEAN_CASES.has(key));
-    if (arg.kind === "select" && extra.length === 0) return undefined;
-    const not = arg.kind === "select" ? `the case(s) ${extra.join(", ")}` : usage;
-    return `${param}: use a select over true, false and other, not ${not}`;
+    if (extra.length === 0) return undefined;
+    return `${param}: use a select over true, false and other, not the case(s) ${extra.join(", ")}`;
   }
   if (type === "enum") return enumMismatch(def, arg, { name, usage, param });
   if (arg.kind === "plain") return undefined;
@@ -653,7 +656,8 @@ function checkArgTypes(
     reported.add(reason);
     ctx.emit("error-param-type-mismatch", "error", {
       ...message.at,
-      message: `"${String(message.at.key)}" (${String(message.at.locale)}): ${reason}.`,
+      // A reason worded as the types word it (`uses {flag} but …`) follows the key as theirs does.
+      message: `"${String(message.at.key)}" (${String(message.at.locale)})${reason.startsWith("uses ") ? " " : ": "}${reason}.`,
     });
   };
   const printed = new Set<string>();

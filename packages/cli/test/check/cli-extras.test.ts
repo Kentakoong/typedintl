@@ -416,7 +416,7 @@ describe("check --print-inputs", () => {
     }
   });
 
-  it("prints the entries of a turbo or nx task's inputs", async () => {
+  it("prints the entries of a turbo task's inputs, and refuses another runner", async () => {
     const dir = await mkdtemp(path.join(tmpdir(), "typedintl-inputs-tr-"));
     try {
       await writeFile(path.join(dir, "package.json"), "{}");
@@ -461,19 +461,99 @@ describe("check --print-inputs", () => {
       expect(turbo.some((entry) => entry.startsWith("../") || entry.startsWith("!../"))).toBe(
         false,
       );
-      const nx = TaskInputs.parse(
-        JSON.parse((await run(sources, ["check", "--print-inputs=nx"])).stdout),
+      // `=nx` is gone: its `{projectRoot}` paths had no user.
+      const nx = await run(sources, ["check", "--print-inputs=nx"]);
+      expect(nx.code).toBe(2);
+      expect(nx.stderr).toContain("Expected: turbo.");
+      expect((await run(sources, ["check", "--print-inputs=bazel"])).code).toBe(2);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("lists the files a registry, the rules module and the tsconfig chain bring in", async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "typedintl-inputs-deps-"));
+    try {
+      await mkdir(path.join(dir, "apps", "web", "rules"), { recursive: true });
+      await mkdir(path.join(dir, "apps", "web", "errors"), { recursive: true });
+      await mkdir(path.join(dir, "apps", "web", "tsconfigs", "lib"), { recursive: true });
+      const web = (file: string): string => path.join(dir, "apps", "web", file);
+      await writeFile(path.join(dir, "package.json"), "{}");
+      await writeFile(path.join(dir, "pnpm-workspace.yaml"), 'packages:\n  - "apps/*"\n');
+      await writeFile(path.join(dir, "tsconfig.base.json"), "{}");
+      await writeFile(web("package.json"), "{}");
+      await writeFile(
+        web("typedintl.config.json"),
+        JSON.stringify({
+          catalogs: [],
+          customRules: "./rules/custom.mjs",
+          errors: { registry: "./errors/api.ts", namespace: "errors" },
+        }),
       );
-      // An nx.json target: `{ "targetDefaults": { "intl": { "inputs": [...] } } }`.
-      expect(nx).toEqual(
+      await writeFile(web("errors/shared.ts"), "export const shared = {};");
+      await writeFile(
+        web("errors/api.ts"),
+        'import { shared } from "./shared.js";\nexport const api = { extends: [shared] };',
+      );
+      await writeFile(web("rules/helper.mjs"), "export const helper = 1;");
+      await writeFile(
+        web("rules/custom.mjs"),
+        'import { helper } from "./helper.mjs";\nexport default [helper];',
+      );
+      await writeFile(
+        web("tsconfig.json"),
+        '{ // a comment\n "extends": "../../tsconfig.base.json", "references": [{ "path": "./tsconfigs/lib" }] }',
+      );
+      await writeFile(web("tsconfigs/lib/tsconfig.json"), '{ "extends": "../../tsconfig.json" }');
+      const sources = createDiskSourceProvider(web(""), { allowOutsideRoot: true });
+      const lines = (await run(sources, ["check", "--print-inputs"])).stdout.split("\n");
+      expect(lines).toEqual(
         expect.arrayContaining([
-          "{projectRoot}/.typedintlrc.json",
-          "{workspaceRoot}/packages/ui/locales/**/*.ts",
-          "{workspaceRoot}/pnpm-workspace.yaml",
+          "errors/api.ts",
+          "errors/shared.ts",
+          "rules/custom.mjs",
+          "rules/helper.mjs",
+          "tsconfig.json",
+          "tsconfigs/lib/tsconfig.json",
+          "../../tsconfig.base.json",
         ]),
       );
-      expect(nx.every((entry) => /^!?\{(?:projectRoot|workspaceRoot)\}\//u.test(entry))).toBe(true);
-      expect((await run(sources, ["check", "--print-inputs=bazel"])).code).toBe(2);
+      // The path is as written, never `./rules/custom.mjs`.
+      expect(lines.some((line) => line.startsWith("./"))).toBe(false);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("lists the workspace package a registry extends, by its package name", async () => {
+    const example = path.resolve(import.meta.dirname, "../../../../examples/react-vite");
+    const sources = createDiskSourceProvider(example, { allowOutsideRoot: true });
+    const lines = (await run(sources, ["check", "--print-inputs"])).stdout.split("\n");
+    expect(lines).toEqual(
+      expect.arrayContaining(["src/i18n/app-errors.ts", "../api-contract/src/errors.ts"]),
+    );
+    // An installed package is not an input.
+    expect(lines.some((line) => !line.startsWith("!") && line.includes("node_modules"))).toBe(
+      false,
+    );
+  });
+
+  it("lists the tsconfig above the project, and the files it extends", async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "typedintl-inputs-up-"));
+    try {
+      await mkdir(path.join(dir, "apps", "web"), { recursive: true });
+      await writeFile(path.join(dir, "tsconfig.json"), '{ "extends": "./base.json" }');
+      await writeFile(path.join(dir, "base.json"), "{}");
+      await writeFile(path.join(dir, "apps", "web", "package.json"), "{}");
+      await writeFile(
+        path.join(dir, "apps", "web", "typedintl.config.json"),
+        JSON.stringify({ catalogs: [] }),
+      );
+      const sources = createDiskSourceProvider(path.join(dir, "apps", "web"), {
+        allowOutsideRoot: true,
+      });
+      const lines = (await run(sources, ["check", "--print-inputs"])).stdout.split("\n");
+      expect(lines).toEqual(expect.arrayContaining(["../../tsconfig.json", "../../base.json"]));
     } finally {
       await rm(dir, { recursive: true, force: true });
     }

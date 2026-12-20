@@ -10,6 +10,7 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
+import { checkProjectCached, type CheckRunOptions } from "../../src/check/checker.js";
 import {
   checkProject,
   checkWorkspace,
@@ -17,7 +18,6 @@ import {
   createMemorySourceProvider,
   loadCliConfig,
   type CheckMessage,
-  type CheckOptions,
   type CheckResult,
   type CliConfigInput,
   type CustomCheckRule,
@@ -40,13 +40,13 @@ const catalogModule = (messages: unknown): string =>
 function run(
   catalogs: Catalogs,
   options: CliConfigInput = {},
-  checkOptions: CheckOptions = {},
+  checkOptions: CheckRunOptions = {},
 ): Promise<CheckResult> {
   const files: Record<string, string> = { "src/app.ts": "export {};" };
   for (const [locale, messages] of Object.entries(catalogs)) {
     files[`locales/${locale}.ts`] = catalogModule(messages);
   }
-  return checkProject(
+  return checkProjectCached(
     createMemorySourceProvider(files),
     {
       catalogs: "locales/{locale}.ts",
@@ -57,7 +57,8 @@ function run(
       rules: { "unused-key": "off", ...options.rules },
     },
     checkOptions,
-  );
+    { icu: new Map() },
+  ).then(({ result }) => result);
 }
 
 const of = (result: CheckResult, rule: string): Diagnostic[] =>
@@ -124,14 +125,14 @@ describe("untranslated", () => {
       rules: {
         untranslated: [
           "error",
-          { allow: ["Google Analytics"], keys: ["title", "gone.*"], minWords: 1 },
+          { allow: ["Google Analytics"], ignore: ["title", "gone.*"], minWords: 1 },
         ],
       },
     });
     expect(sites(result, "untranslated")).toEqual(["de:one", "ja:one"]);
     expect(of(result, "untranslated")[0]?.severity).toBe("error");
     expect(of(result, "stale-config-entry").map((d) => d.message)).toEqual([
-      'The "keys" entry "gone.*" of rule "untranslated" matches no key: remove it.',
+      'The "ignore" entry "gone.*" of rule "untranslated" matches no key: remove it.',
     ]);
   });
 
@@ -673,7 +674,7 @@ describe("custom rules", () => {
     check: ({ key, text }: CheckMessage) =>
       key !== "billing.poweredBy" && /\bStripe\b/u.test(text) ? "names a vendor" : undefined,
   } satisfies CustomCheckRule;
-  const withAllow = (allow: unknown): CheckOptions => ({
+  const withAllow = (allow: unknown): CheckRunOptions => ({
     customRules: [invalidRule({ ...vendor, allow })],
   });
   const catalogs = {
@@ -931,7 +932,7 @@ describe("custom rules", () => {
 
   it("rejects a misspelt rule option, options on a rule without any, a misspelt rule, and options in overrides", async () => {
     await expect(loadRules({ untranslated: ["warning", { alow: [] }] })).rejects.toThrow(
-      'unknown option "alow" (did you mean "allow"?); valid options: allow, keys, minWords',
+      'unknown option "alow" (did you mean "allow"?); valid options: allow, ignore, minWords',
     );
     await expect(loadRules({ "unused-key": ["warning", {}] })).rejects.toThrow(
       '"unused-key" takes no options: set a severity',

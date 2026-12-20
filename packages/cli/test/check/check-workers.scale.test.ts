@@ -1,3 +1,4 @@
+/* oxlint-disable import/max-dependencies -- the scanner is loaded from the build, beside the CLI */
 /**
  * The real `worker_threads` scan pool, from the built CLI (`pnpm build` first): from src the
  * worker bootstrap cannot load the TypeScript scanner and falls back to in-thread scanning.
@@ -10,6 +11,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { Worker } from "node:worker_threads";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { inSequence } from "../../../typedintl/test/helpers/complexity.js";
+import type * as ScanModule from "../../src/check/scan-worker.js";
 import type * as CliModule from "../../src/index.js";
 import { generateProject, generateWorkspace, readJsonObject } from "../helpers/project-gen.js";
 
@@ -20,6 +22,7 @@ const TIMEOUT = 180_000;
 
 let root = "";
 let cli: typeof CliModule;
+let scanSourceFiles: typeof ScanModule.scanSourceFiles;
 
 /** `typedintl check` in a child process; a hang (pool not shut down) hits the spawn timeout. */
 function runCheck(args: readonly string[]): {
@@ -77,10 +80,10 @@ const items = (count: number) =>
   }));
 
 const isCliModule = (value: unknown): value is typeof CliModule =>
-  typeof value === "object" &&
-  value !== null &&
-  "scanSourceFiles" in value &&
-  "checkProject" in value;
+  typeof value === "object" && value !== null && "checkProject" in value;
+
+const isScanModule = (value: unknown): value is typeof ScanModule =>
+  typeof value === "object" && value !== null && "scanSourceFiles" in value;
 
 beforeAll(async () => {
   if (!existsSync(BIN) || !existsSync(path.join(DIST, "index.js"))) {
@@ -89,6 +92,10 @@ beforeAll(async () => {
   const loaded: unknown = await import(pathToFileURL(path.join(DIST, "index.js")).href);
   if (!isCliModule(loaded)) throw new TypeError("packages/cli/dist/index.js is not the CLI module");
   cli = loaded;
+  const scan: unknown = await import(pathToFileURL(path.join(DIST, "scan-worker.js")).href);
+  if (!isScanModule(scan))
+    throw new TypeError("packages/cli/dist/scan-worker.js is not the scanner");
+  ({ scanSourceFiles } = scan);
   root = mkdtempSync(path.join(tmpdir(), "typedintl-workers-"));
   generateProject(root, {
     files: FILES,
@@ -152,7 +159,7 @@ describe("scan worker pool robustness", () => {
     const tracker = trackWorkers();
     const debug: string[] = [];
     try {
-      const results = await cli.scanSourceFiles(items(FILES), {
+      const results = await scanSourceFiles(items(FILES), {
         root,
         useWorkers: true,
         maxWorkers: 4,
@@ -173,11 +180,11 @@ describe("scan worker pool robustness", () => {
     "falls back to in-thread scanning when a worker dies, with identical results",
     { timeout: TIMEOUT },
     async () => {
-      const inThread = await cli.scanSourceFiles(items(FILES), { root });
+      const inThread = await scanSourceFiles(items(FILES), { root });
       const tracker = trackWorkers(true);
       const debug: string[] = [];
       try {
-        const results = await cli.scanSourceFiles(items(FILES), {
+        const results = await scanSourceFiles(items(FILES), {
           root,
           useWorkers: true,
           maxWorkers: 4,
@@ -260,8 +267,8 @@ describe("scan worker pool robustness", () => {
       );
       writeFileSync(path.join(root, "src/blob.ts"), binary);
       const list = [...items(FILES), { file: "src/huge.ts" }, { file: "src/blob.ts" }];
-      const inThread = await cli.scanSourceFiles(list, { root });
-      const pooled = await cli.scanSourceFiles(list, { root, useWorkers: true, maxWorkers: 4 });
+      const inThread = await scanSourceFiles(list, { root });
+      const pooled = await scanSourceFiles(list, { root, useWorkers: true, maxWorkers: 4 });
       expect(pooled).toEqual(inThread);
       expect(pooled.at(-2)?.references).toHaveLength(60_000);
       rmSync(path.join(root, "src/huge.ts"));

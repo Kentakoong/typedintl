@@ -1,3 +1,4 @@
+/* oxlint-disable import/max-dependencies -- the scanner is no longer in the package entry */
 import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -10,6 +11,7 @@ import {
   midpoint,
 } from "../../../typedintl/test/helpers/complexity.js";
 import { flattenMessages } from "../../src/catalog/flatten.js";
+import { scanSourceFiles } from "../../src/check/scan-worker.js";
 import { scanSourceFile } from "../../src/check/scanner.js";
 import {
   checkProject,
@@ -19,7 +21,6 @@ import {
   loadCliConfig,
   generateErrors,
   parseCliConfig,
-  scanSourceFiles,
   type CliConfig,
   type SourceProvider,
 } from "../../src/index.js";

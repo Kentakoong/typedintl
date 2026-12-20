@@ -345,6 +345,7 @@ export function projectInputs(
   config: CliConfig,
   configFiles: readonly string[],
   prefix = "",
+  more: readonly string[] = [],
 ): { readonly include: string[]; readonly exclude: string[] } {
   const catalogs = Array.isArray(config.catalogs)
     ? config.catalogs
@@ -359,12 +360,15 @@ export function projectInputs(
     ...(config.customRules === undefined ? [] : [config.customRules]),
     // Key types come from the compiler: its tsconfig files, and the declaration files it reads.
     ...(config.keyTypes ? [...tsconfigGlobs(config.tsconfig), DECLARATION_GLOB] : []),
+    // What those files read: a registry's parents, the rules module's imports, a tsconfig's bases.
+    ...more,
   ];
+  // `./typedintl.rules.ts` is `typedintl.rules.ts`.
   const at = (glob: string): string =>
-    prefix === "" ? glob : path.posix.normalize(path.posix.join(prefix, glob));
+    path.posix.normalize(prefix === "" ? glob : path.posix.join(prefix, glob));
   // A config file a package brought (`node_modules/@acme/i18n/typedintl.json`) is an input, so an
   // exclusion that would drop it (`**/node_modules/**`) is left out.
-  const kept = configFiles.filter((file) => file.split("/").includes("node_modules"));
+  const kept = [...configFiles, ...more].filter((file) => file.split("/").includes("node_modules"));
   const dropsKept = (glob: string): boolean =>
     kept.some((file) => {
       const plain = file.replace(/^(?:\.\.\/)+/u, "");

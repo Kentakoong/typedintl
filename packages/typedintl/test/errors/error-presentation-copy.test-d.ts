@@ -343,3 +343,68 @@ describe("select cases on context params in titles and actions", () => {
     >().toEqualTypeOf<'[typedintl] errors.generic.409.message selects on {unsavedWork} with case "ture", which is not true, false or other'>();
   });
 });
+
+describe("a boolean param printed as {flag}, as typedintl check reports it", () => {
+  const flagged = defineErrors({
+    name: "shop-api",
+    version: "1.0.0",
+    domains: ["cart"],
+    context: { unsavedWork: p.boolean() },
+    codes: { "cart.stale": { status: 409, params: { flag: p.boolean() } } },
+  });
+  const generic = {
+    client: { message: "Check and try again." },
+    server: { message: "Something went wrong." },
+    network: { message: "Offline." },
+  } as const;
+
+  it("refuses a plain {flag} for a code or context param in every slot under ICU", () => {
+    type Printed = ErrorCatalogIssues<
+      typeof flagged,
+      {
+        cart: {
+          stale: {
+            message: "Flag {flag}, unsaved {unsavedWork}";
+            title: "Unsaved: {unsavedWork}";
+          };
+        };
+        generic: typeof generic & { 409: { message: "Unsaved { unsavedWork }" } };
+        support: "{id} {unsavedWork}";
+      },
+      "icu"
+    >;
+    expectTypeOf<Printed>().toEqualTypeOf<
+      | '[typedintl] errors.cart.stale.message uses {flag} but boolean params arrive as "true" | "false": write {flag, select, true {…} false {…} other {…}}'
+      | '[typedintl] errors.cart.stale.message uses {unsavedWork} but boolean params arrive as "true" | "false": write {unsavedWork, select, true {…} false {…} other {…}}'
+      | '[typedintl] errors.cart.stale.title uses {unsavedWork} but boolean params arrive as "true" | "false": write {unsavedWork, select, true {…} false {…} other {…}}'
+      | '[typedintl] errors.generic.409.message uses {unsavedWork} but boolean params arrive as "true" | "false": write {unsavedWork, select, true {…} false {…} other {…}}'
+      | '[typedintl] errors.support uses {unsavedWork} but boolean params arrive as "true" | "false": write {unsavedWork, select, true {…} false {…} other {…}}'
+    >();
+  });
+
+  it("accepts a select, and a plain placeholder in a syntax without select", () => {
+    type Selected = ErrorCatalogIssues<
+      typeof flagged,
+      {
+        cart: {
+          stale: {
+            message: "{flag, select, true {Flagged} other {{unsavedWork, select, true {Save} other {Ok}}}}";
+          };
+        };
+        generic: typeof generic;
+        support: "{id}";
+      },
+      "icu"
+    >;
+    expectTypeOf<Selected>().toEqualTypeOf<never>();
+    type Simple = ErrorCatalogIssues<
+      typeof flagged,
+      {
+        cart: { stale: { message: "Flag {flag}"; title: "Unsaved {unsavedWork}" } };
+        generic: typeof generic;
+        support: "{id}";
+      }
+    >;
+    expectTypeOf<Simple>().toEqualTypeOf<never>();
+  });
+});

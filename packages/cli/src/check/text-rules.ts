@@ -326,7 +326,7 @@ class TextRuleRunner implements TextRules {
     this.#untranslated = on("untranslated", "info")
       ? getRuleOptions(config, "untranslated")
       : undefined;
-    const keys = this.#untranslated?.keys;
+    const keys = this.#untranslated?.ignore;
     this.#untranslatedKeys = keys === undefined ? undefined : keyPatterns(keys);
     this.#untranslatedAllow = new Set((this.#untranslated?.allow ?? []).map((text) => text.trim()));
     this.#spacing = on("cjk-latin-spacing", "off")
@@ -582,13 +582,13 @@ class TextRuleRunner implements TextRules {
   }
 
   /**
-   * Key globs of rule options that match no key: `untranslated` keys, `hand-formatted-value` and
+   * Key globs of rule options that match no key: `untranslated`, `hand-formatted-value` and
    * `cjk-latin-spacing` ignore.
    */
   #reportStaleRuleEntries(): void {
     const baseKeys = [...(this.#input.baseCatalog?.leaves.keys() ?? [])];
     const lists = [
-      ["keys", "untranslated", this.#untranslated?.keys, this.#untranslatedKeys],
+      ["ignore", "untranslated", this.#untranslated?.ignore, this.#untranslatedKeys],
       ["ignore", "hand-formatted-value", this.#handFormatted?.ignore, this.#handFormattedIgnore],
       ["ignore", "cjk-latin-spacing", this.#spacing?.ignore, this.#spacingIgnore],
     ] as const;

@@ -11,7 +11,6 @@ export {
   type WorkspaceCheckResult,
   type WorkspacePackageResult,
 } from "./check/workspace.js";
-export { scanSourceFiles, type ScanBatchOptions, type ScanItem } from "./check/scan-worker.js";
 export { formatDiagnostics } from "./check/formatters.js";
 export {
   readCatalogFile,

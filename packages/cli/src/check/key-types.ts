@@ -9,7 +9,7 @@
  * early ({@link prepareKeyTypes}), so the compiler opens the projects while the files are scanned,
  * and waits for it only to resolve the keys.
  */
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -788,6 +788,7 @@ function classicReader(ts: ClassicTs, configFile: string, shared: ClassicShared)
   };
   return {
     async shapes(files, catalogs) {
+      if (root === undefined) throw new Error(`${configFile} could not be read as a tsconfig`);
       const out = new Map<string, (readonly string[] | undefined)[]>();
       const groups = new Map<ClassicConfig, string[]>();
       for (const file of files.keys()) {
@@ -1443,9 +1444,17 @@ function notice(session: KeyTypeSession, onNotice: Debug, reason: string): void 
   );
 }
 
-/** The tsconfig of a project: the one its config names, else the nearest. */
-const configFileOf = (root: string, tsconfig: string | undefined): string | undefined =>
-  tsconfig === undefined ? findConfigFile(root) : path.resolve(root, tsconfig);
+/**
+ * The tsconfig of a project: the one its config names (a directory: its `tsconfig.json`, as `tsc
+ * -p` reads it), else the nearest.
+ */
+export function configFileOf(root: string, tsconfig: string | undefined): string | undefined {
+  if (tsconfig === undefined) return findConfigFile(root);
+  const file = path.resolve(root, tsconfig);
+  return statSync(file, { throwIfNoEntry: false })?.isDirectory() === true
+    ? path.join(file, "tsconfig.json")
+    : file;
+}
 
 /** A project whose keys built from variables may need its TypeScript types. */
 export interface KeyTypeProject {
@@ -1687,6 +1696,12 @@ async function readShapes(
     options.onDebug?.(
       `Key types: read ${queries.size} file(s) in ${Math.round(performance.now() - started)} ms.`,
     );
+    noticeOutside(
+      session,
+      options,
+      root,
+      [...queries.keys()].filter((file) => !shapes.has(file)),
+    );
     return { shapes };
   } catch (error) {
     const failure = `reading them failed: ${messageOf(error)}`;
@@ -1696,6 +1711,33 @@ async function readShapes(
     if (options.session === undefined) await session.close();
   }
 }
+
+/**
+ * Tell, once, of the files with keys built from variables that no project of the tsconfig has
+ * (its `include` leaves them out): TypeScript 7 reads only a project's files, so their keys were
+ * resolved by their syntax alone. A notice, not a finding: such a file fails no run.
+ */
+function noticeOutside(
+  session: KeyTypeSession,
+  options: KeyTypeOptions,
+  root: string,
+  files: readonly string[],
+): void {
+  if (files.length === 0) return;
+  const configFile = configFileOf(root, options.tsconfig);
+  const config = configFile === undefined ? "the tsconfig" : relativeTo(root, configFile);
+  const named = files.slice(0, 3).map((file) => relativeTo(root, file));
+  const more = files.length > named.length ? ` and ${files.length - named.length} more` : "";
+  const verb = files.length === 1 ? "is" : "are";
+  notice(
+    session,
+    options.onNotice,
+    `${named.join(", ")}${more} ${verb} not in ${config} or a project it references; add ${files.length === 1 ? "it" : "them"} to its "include"`,
+  );
+}
+
+const relativeTo = (root: string, file: string): string =>
+  path.relative(root, file).replaceAll("\\", "/") || ".";
 
 /** `scan` with its typed keys resolved by `found`, the shapes of `queries` in their order. */
 function resolveScan(

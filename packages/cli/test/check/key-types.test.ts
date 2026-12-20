@@ -11,7 +11,7 @@ import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { checkProject } from "../../src/check/checker.js";
 import { createKeyTypeSession, prepareKeyTypes } from "../../src/check/key-types.js";
-import { checkWorkspace } from "../../src/check/workspace.js";
+import { checkWorkspace, checkWorkspaceRun } from "../../src/check/workspace.js";
 import { loadCliConfig, type CliConfigInput } from "../../src/project/config.js";
 import { createDiskSourceProvider } from "../../src/project/source-provider.js";
 
@@ -386,6 +386,48 @@ const SUPPRESSED: Tree = {
     "    // typedintl-ignore-next-line -- nav.lost comes from the server",
     "    `nav.${kind}`,",
     "  );",
+    "}",
+  ],
+};
+
+/**
+ * A key built from variables and asserted to the key type (`as`, `<T>`, `satisfies`): the code
+ * says it is a key, so one the catalog lacks is no error, as in 0.5.0.
+ */
+const ASSERTED: Tree = {
+  "src/asserted.ts": [
+    'import { useTranslations } from "./i18n";',
+    'import type { MessageKey } from "./i18n";',
+    "",
+    'export function asserted(kind: "home" | "gone", key: "nav.home" | "nav.lost"): string[] {',
+    "  const t = useTranslations();",
+    "  return [",
+    "    t(`nav.${kind}` as MessageKey),",
+    "    t(<MessageKey>(`nav.${kind}`)),",
+    "    t(`nav.${kind}` satisfies MessageKey),",
+    "    t(key as MessageKey),",
+    "  ];",
+    "}",
+    "",
+    "export function untyped(name: string): string {",
+    "  const t = useTranslations();",
+    "  return t(`${name}` as MessageKey);",
+    "}",
+    "",
+    'export function plain(kind: "home" | "away"): string {',
+    "  const t = useTranslations();",
+    "  return t(`nav.${kind}`);",
+    "}",
+    "",
+    'export function broad(kind: "home" | "gone"): string[] {',
+    "  const t = useTranslations();",
+    "  return [",
+    "    t(`nav.${kind}` as const),",
+    "    t(`nav.${kind}` as any),",
+    "    t(`nav.${kind}` as unknown as string),",
+    "    t(`nav.${kind}` as MessageKey as string),",
+    "    t(`nav.${kind}` as string as MessageKey),",
+    "  ];",
     "}",
   ],
 };
@@ -820,6 +862,20 @@ describe.each(COMPILERS)(
       write("translator-params", project(PLAIN_TSCONFIG, TRANSLATOR_PARAMS));
       write("module-translators", project(PLAIN_TSCONFIG, MODULE_TRANSLATORS));
       write("suppressed", project(PLAIN_TSCONFIG, SUPPRESSED));
+      write("asserted", project(PLAIN_TSCONFIG, ASSERTED));
+      // A tsconfig whose `include` leaves out the file with the key.
+      write("outside", {
+        ...project(
+          {
+            "tsconfig.json": json({
+              compilerOptions: { ...BASE_OPTIONS, module: "esnext", moduleResolution: "bundler" },
+              include: ["other"],
+            }),
+            "other/index.ts": ["export {};"],
+          },
+          EXTRAS,
+        ),
+      });
     });
 
     afterAll(() => {
@@ -914,6 +970,31 @@ describe.each(COMPILERS)(
       expect(result.passed).toBe(true);
     });
 
+    it("accepts a key asserted to the key type, and still reports one that is not", async () => {
+      const { result } = await check("asserted");
+      const rules = new Set(["undefined-typed-key", "dynamic-key"]);
+      expect(
+        result.diagnostics
+          .filter((d) => rules.has(d.rule))
+          .map((d) => `${d.severity}:${d.rule}:${d.key ?? ""}:${d.line}`),
+      ).toEqual([
+        // A template with nothing but a variable in it is unread whatever its assertion.
+        "info:dynamic-key::16",
+        // Without an assertion the types still decide.
+        "error:undefined-typed-key:nav.away:21",
+        // Only an assertion to the key type counts: not `as const`, `any`, `unknown` or `string`,
+        // and of a chain the outermost type decides (the last line is `as string as MessageKey`).
+        "error:undefined-typed-key:nav.gone:27",
+        "error:undefined-typed-key:nav.gone:28",
+        "error:undefined-typed-key:nav.gone:29",
+        "error:undefined-typed-key:nav.gone:30",
+      ]);
+      // The keys the types give and the catalog has are still read.
+      expect(result.diagnostics.some((d) => d.rule === "unused-key" && d.key === "nav.home")).toBe(
+        false,
+      );
+    });
+
     it("reads a named tsconfig (`tsconfig`), and falls back when it is missing", async () => {
       const named = await check("vite", { tsconfig: "tsconfig.app.json" });
       expect(summary(named.result.diagnostics)).toEqual(TYPED);
@@ -925,6 +1006,32 @@ describe.each(COMPILERS)(
       // Said once, whatever the verbosity: the types the config asks for were not read.
       expect(missing.notices).toHaveLength(1);
       expect(missing.notices[0]).toContain("tsconfig.none.json");
+    });
+
+    it("reads a `tsconfig` that names a directory, as the tsconfig.json in it", async () => {
+      for (const tsconfig of [".", "./"]) {
+        // oxlint-disable-next-line eslint/no-await-in-loop -- one project, read in turn
+        const { result, notices } = await check("broken", { tsconfig });
+        expect(result.diagnostics.filter((d) => d.severity === "error")).toMatchObject([
+          { rule: "undefined-typed-key", key: "nav.missing", file: "src/broken.ts" },
+        ]);
+        expect(notices).toEqual([]);
+      }
+    });
+
+    it("says so when a file with a key built from variables is in no project of the tsconfig", async () => {
+      const { result, notices } = await check("outside");
+      const errors = result.diagnostics.filter((d) => d.severity === "error");
+      // TypeScript 7 reads only the files of a project: the key stays a prefix, and the run says
+      // why, once. The compiler API reads the file with the tsconfig's options.
+      const native = name === "TypeScript 7";
+      expect(errors).toMatchObject(
+        native ? [] : [{ rule: "undefined-typed-key", key: "nav.missing" }],
+      );
+      expect(notices).toHaveLength(native ? 1 : 0);
+      expect(notices.join("")).toContain(native ? "src/broken.ts is not in tsconfig.json" : "");
+      // A notice, not a finding: a file the tsconfig leaves out fails no run.
+      expect(result.diagnostics.some((d) => d.rule === "key-types-unread")).toBe(false);
     });
 
     it("fails under strict or failOnWarnings when the types the config asks for are not read", async () => {
@@ -1269,7 +1376,7 @@ describe.each(COMPILERS)(
         });
         const notices: string[] = [];
         try {
-          const result = await checkWorkspace(sources, {
+          const result = await checkWorkspaceRun(sources, {
             keyTypeSession: session,
             onNotice: (message) => {
               notices.push(message);

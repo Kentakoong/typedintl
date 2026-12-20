@@ -327,6 +327,26 @@ describe("zod-check-params", () => {
     ).toEqual([]);
   });
 
+  it("reads a schema's options, never a shape or value with a params field", () => {
+    expect(
+      scan(
+        [
+          "export const route = z.object({ params: z.object({ id: z.string() }), query: z.object({}) });",
+          "export const strict = z.strictObject({ params: z.record(z.string(), z.string()) });",
+          "z.looseObject({ params }); z.interface({ params: z.string() });",
+          'z.enum({ params: "params" }); z.nativeEnum({ params: 1 });',
+          "z.extend(base, { params: z.string() }); z.pick(base, { params: true });",
+          "z.partial(base, { params: true }); z.omit(base, { params: true });",
+        ].join("\n"),
+      ),
+    ).toEqual([]);
+    // The options after a shape are still read.
+    expect(scan("z.object({ params: z.string() }, { params: { a: 1 } });")).toEqual(["z.object:2"]);
+    expect(scanWith('import { object } from "zod/mini";\nobject({ params: object({}) });')).toEqual(
+      [],
+    );
+  });
+
   it("reads only calls on a zod schema, not a method of the same name on another object", () => {
     expect(
       scan(
