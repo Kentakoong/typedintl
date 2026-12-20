@@ -30,7 +30,7 @@ Usage:
   typedintl migrate --from <i18next|next-intl|json> (--out <dir> | --in-place | --dry-run) [options]
   typedintl migrate --to namespaces [--workspace] [--dry-run] [options]
   typedintl export [--format <json|po|xliff>] [--locale <loc>] [--in <file>] [--source <file>] [--out <file>]
-  typedintl import --in <file> [--format <json|po|xliff>] [--locale <loc>] [--out <file>] [--flat] [--include-fuzzy] [--source-fallback]
+  typedintl import --in <file> [--format <json|po|xliff>] [--locale <loc>] [--out <file>] [--flat] [--include-fuzzy] [--source-fallback] [--base <ref>[:<path>] [--prune] [--on-conflict <fail|ours|theirs>]]
   typedintl gen errors --lang <ts|json|go|py> --registry <file> [--out <file>] [--public] [--check]
   typedintl contract pull [--from <path|https URL|git+https URL>] [--from-format <auto|typedintl|code-list-v3>] [--gen <ts|json|go|py>:<file>] [--frozen] [--expect-sha256 <hex>]
   typedintl contract check [--against <path|URL>] [--from-format <auto|typedintl|code-list-v3>] [--format <pretty|json|github>] [--path-prefix <dir>]
@@ -241,6 +241,14 @@ Options:
       --include-fuzzy       Import PO "#, fuzzy" and XLIFF needs-review-* entries as translated
       --source-fallback     Fill untranslated entries with their source text (XLIFF <source>,
                             PO "#. source:" comment) instead of leaving them out
+      --base <ref>[:<path>] Import only the keys --in changed since this git revision, against the
+                            language files (a three-way comparison). <path> names the copy at the
+                            revision, from the repository root (needed for an --in outside it)
+      --prune               With --base, also remove the keys --in held at that revision and lacks
+      --on-conflict <how>   A key both the language files (edited, deleted or retyped) and --in
+                            changed since the revision: fail (default: stop, write nothing), ours
+                            (keep the language files' version) or theirs (take --in's). A list
+                            is one value
       --cwd <dir>           Project root (default: current directory)
   -h, --help                Print this help
 
@@ -1210,6 +1218,9 @@ async function runImport(ctx: CommandContext): Promise<number> {
         flat: { type: "boolean", default: false },
         "include-fuzzy": { type: "boolean", default: false },
         "source-fallback": { type: "boolean", default: false },
+        base: { type: "string" },
+        prune: { type: "boolean", default: false },
+        "on-conflict": { type: "string" },
         cwd: { type: "string" },
       },
       allowPositionals: true,
@@ -1227,36 +1238,106 @@ async function runImport(ctx: CommandContext): Promise<number> {
   const sources = ctx.getProvider(values.cwd);
   const content = await sources.readFile(values.in);
   const { importCatalog } = await import("./convert/tms.js");
-  const imported = importCatalog(content, values.format, {
+  const importOptions = {
     unflatten: !values.flat,
     includeFuzzy: values["include-fuzzy"],
     sourceFallback: values["source-fallback"],
-  });
+  };
+  const imported = importCatalog(content, values.format, importOptions);
   const { out, locale } = values;
   const toModule = out !== undefined && CATALOG_MODULE_RE.test(out);
-  if ((locale !== undefined || toModule) && values.flat) {
-    return ctx.fail("--flat writes JSON only: leave it out to write language files.");
-  }
+  const optionsError = importOptionsError(values, locale !== undefined || toModule);
+  if (optionsError !== undefined) return ctx.fail(optionsError);
   if (locale !== undefined && imported.locale !== undefined && imported.locale !== locale) {
     return ctx.fail(
       `${shown(values.in)} translates into "${shown(imported.locale)}", not --locale "${shown(locale)}".`,
     );
   }
+  // The namespace `--out <file.ts>` names, which the warnings below name keys with.
+  let namespace: readonly string[] = [];
   if (locale !== undefined || toModule) {
+    const { format, base } = values;
     const written = await importIntoModules(ctx, sources, {
       out: toModule ? out : undefined,
       locale,
       messages: imported.messages,
+      atNamespace: (segments) => {
+        namespace = segments;
+      },
+      since:
+        base === undefined
+          ? undefined
+          : {
+              file: values.in,
+              base,
+              prune: values.prune,
+              onConflict: conflictChoice(values["on-conflict"]),
+              read: (text) => importCatalog(text, format, importOptions),
+            },
     });
     if (written !== 0) return written;
   } else {
     await emitOutput(ctx, sources, out, `${JSON.stringify(imported.messages, null, 2)}\n`);
   }
-  reportImportGaps(ctx, imported);
+  reportImportGaps(ctx, imported, namespace);
   return 0;
 }
 
 const CATALOG_MODULE_RE = /\.(?:[cm]?ts|[cm]?js)$/u;
+
+/** What is wrong with `import`'s options together, when something is. */
+function importOptionsError(
+  values: {
+    readonly flat: boolean;
+    readonly base?: string | undefined;
+    readonly prune: boolean;
+    readonly "on-conflict"?: string | undefined;
+  },
+  toModules: boolean,
+): string | undefined {
+  const choice = values["on-conflict"];
+  if ((values.prune || choice !== undefined) && values.base === undefined) {
+    return `${values.prune ? "--prune" : "--on-conflict"} works only with --base <ref>: it compares --in with its copy at that revision.`;
+  }
+  if (choice !== undefined && !CONFLICT_CHOICES.has(choice)) {
+    return 'Invalid --on-conflict. Expected: "fail" | "ours" | "theirs".';
+  }
+  if (toModules && values.flat) {
+    return "--flat writes JSON only: leave it out to write language files.";
+  }
+  if (values.base !== undefined && !toModules) {
+    return "--base imports into language files: pass --locale, or --out <file.ts>.";
+  }
+  return undefined;
+}
+
+const CONFLICT_CHOICES: ReadonlySet<string> = new Set(["fail", "ours", "theirs"]);
+
+/** `--on-conflict`, checked by {@link importOptionsError}. @default "fail" */
+const conflictChoice = (value: string | undefined): "fail" | "ours" | "theirs" =>
+  value === "ours" || value === "theirs" ? value : "fail";
+
+/** `import --base`: what to compare, and how to resolve a key both sides changed. */
+interface ImportSinceOptions {
+  readonly file: string;
+  readonly base: string;
+  readonly prune: boolean;
+  readonly onConflict: "fail" | "ours" | "theirs";
+  readonly read: (text: string) => {
+    readonly messages: Record<string, unknown>;
+    readonly listed: readonly (readonly string[])[];
+  };
+}
+
+/** `count` and `noun`, plural but for one: "1 key", "2 keys". */
+const counted = (count: number, noun: string): string =>
+  `${count} ${noun}${count === 1 ? "" : "s"}`;
+
+/** `counted`, with the verb that agrees: "1 key is", "2 keys are" (or was/were). */
+function countedAre(count: number, noun: string, past = false): string {
+  const verbs = past ? (["was", "were"] as const) : (["is", "are"] as const);
+  return `${counted(count, noun)} ${count === 1 ? verbs[0] : verbs[1]}`;
+}
 
 /**
  * `import --locale` (every namespace's language file of the locale) or `import --out x.ts` (one
@@ -1269,12 +1350,15 @@ async function importIntoModules(
     readonly out: string | undefined;
     readonly locale: string | undefined;
     readonly messages: Record<string, unknown>;
+    readonly since: ImportSinceOptions | undefined;
+    /** Told the namespace `out` names, whose keys are above the file's words. */
+    readonly atNamespace?: ((segments: readonly string[]) => void) | undefined;
   },
 ): Promise<number> {
   const config = await loadConfig(sources);
   const { writeProjectWords } = await import("./convert/tms-project.js");
   let locale = input.locale;
-  let words = input.messages;
+  let segments: readonly string[] = [];
   if (input.out !== undefined) {
     const out = projectRelative(sources, input.out) ?? input.out;
     const { matchCatalogEntry } = await import("./catalog/patterns.js");
@@ -1290,14 +1374,111 @@ async function importIntoModules(
       );
     }
     locale = found.locale;
-    // The file's words, nested at its namespace, as `writeProjectWords` places them.
-    words = found.namespace
-      .split(".")
-      .reduceRight<Record<string, unknown>>((inner, segment) => ({ [segment]: inner }), words);
+    segments = found.namespace.split(".");
   }
   if (locale === undefined) return ctx.fail("Missing --locale.");
-  const written = await writeProjectWords(sources, config, locale, words);
-  return reportWritten(ctx, written);
+  // The file's words, nested at its namespace, as `writeProjectWords` places them.
+  const nest = (words: Record<string, unknown>): Record<string, unknown> =>
+    segments.reduceRight<Record<string, unknown>>(
+      (inner, segment) => ({ [segment]: inner }),
+      words,
+    );
+  const { since } = input;
+  input.atNamespace?.(segments);
+  if (since === undefined) {
+    const written = await writeProjectWords(sources, config, locale, {
+      words: nest(input.messages),
+    });
+    return reportWritten(ctx, written);
+  }
+  const { importSince } = await import("./convert/import-since.js");
+  const found = await importSince(sources, config, { ...since, locale, segments });
+  if (found.notice !== undefined) ctx.io.stderr(`${ERROR_PREFIX} notice: ${shown(found.notice)}`);
+  const conflicts = reportConflicts(ctx, since, found);
+  if (conflicts !== 0) return conflicts;
+  const written = await writeProjectWords(sources, config, locale, {
+    words: found.changed,
+    remove: found.remove,
+    removedObjects: found.removedObjects,
+  });
+  const kept =
+    since.onConflict === "ours"
+      ? found.conflicts.length + found.untranslatedLists.length
+      : found.refused.length;
+  return reportWritten(ctx, written, { options: since, kept });
+}
+
+/** `single` for one key, else `plural`. */
+const one = (keys: readonly string[], single: string, plural: string): string =>
+  keys.length === 1 ? single : plural;
+
+/**
+ * Keys the language files and `--in` both changed: an error by default, else a warning. Lists not
+ * taken under `theirs`, as `--in` holds them with untranslated items, are warned about too.
+ */
+function reportConflicts(
+  ctx: CommandContext,
+  since: ImportSinceOptions,
+  found: {
+    readonly conflicts: readonly string[];
+    readonly refused: readonly string[];
+    readonly untranslatedLists: readonly string[];
+  },
+): number {
+  const file = shown(since.file);
+  const { conflicts, refused, untranslatedLists: lists } = found;
+  if (refused.length > 0) {
+    ctx.io.stderr(
+      `${ERROR_PREFIX} warning: ${countedAre(refused.length, "list", true)} not taken from ${file}, as ${one(refused, "it has", "they have")} untranslated items and taking ${one(refused, "it", "them")} in part would lose items (${sample(refused)}). Translate every item, or edit the language files by hand.`,
+    );
+  }
+  const what = `${counted(conflicts.length, "key")} changed both in the language files (edited, deleted or written as another type) and in ${file} since "${shown(since.base)}" (${sample(conflicts)})`;
+  const listed = `${file} changed ${counted(lists.length, "list")} since "${shown(since.base)}" that ${one(lists, "has", "have")} untranslated items (${sample(lists)})`;
+  if (since.onConflict === "fail") {
+    const lines = [
+      ...(conflicts.length > 0
+        ? [
+            `${what}. Pass --on-conflict ours to keep the language files' text, or --on-conflict theirs to take ${file}'s.`,
+          ]
+        : []),
+      ...(lists.length > 0
+        ? [`${listed}: translate them, or pass --on-conflict theirs to import the rest.`]
+        : []),
+    ];
+    return lines.length === 0 ? 0 : ctx.fail(`${lines.join("\n")}\nNothing was written.`);
+  }
+  if (conflicts.length > 0) {
+    const kept =
+      since.onConflict === "ours"
+        ? "the language files' text was kept"
+        : `${file}'s text was taken`;
+    ctx.io.stderr(`${ERROR_PREFIX} warning: ${what}: ${kept}.`);
+  }
+  if (lists.length > 0) {
+    ctx.io.stderr(
+      `${ERROR_PREFIX} warning: ${listed}: the language files' ${one(lists, "list was", "lists were")} kept.`,
+    );
+  }
+  return 0;
+}
+
+/** What `--prune` left: namespaces to delete, keys the target added, keys other locales hold. */
+function reportPrune(ctx: CommandContext, written: Parameters<typeof reportWritten>[1]): void {
+  for (const { namespace, files } of written.removedNamespaces) {
+    ctx.io.stderr(
+      `${ERROR_PREFIX} warning: the branch removed the namespace "${shown(namespace)}": delete its language files (${files.map((file) => shown(file)).join(", ")}).`,
+    );
+  }
+  if (written.kept.length > 0) {
+    ctx.io.stderr(
+      `${ERROR_PREFIX} warning: ${countedAre(written.kept.length, "key", true)} kept below an object the branch removed, as the language files added or changed them since (${sample(written.kept)}). Remove them by hand if they go too.`,
+    );
+  }
+  if (written.elsewhere.length > 0) {
+    ctx.io.stderr(
+      `${ERROR_PREFIX} warning: ${counted(written.elsewhere.length, "key")} removed from the default locale ${written.elsewhere.length === 1 ? "is" : "are"} still in other locales (${sample(written.elsewhere)}): prune those locales too, or remove them by hand.`,
+    );
+  }
 }
 
 /** What `import` wrote into the language files; non-zero when nothing was imported. */
@@ -1309,34 +1490,74 @@ function reportWritten(
     readonly unplaced: readonly string[];
     readonly extra: readonly string[];
     readonly partial: readonly string[];
+    readonly removed: readonly string[];
+    readonly kept: readonly string[];
+    readonly removedNamespaces: readonly {
+      readonly namespace: string;
+      readonly files: readonly string[];
+    }[];
+    readonly elsewhere: readonly string[];
   },
+  since?: { readonly options: ImportSinceOptions; readonly kept: number },
 ): number {
   for (const file of written.files) ctx.io.stdout(`-> ${shown(file)}`);
-  if (written.extra.length > 0) {
-    ctx.io.stderr(
-      `${ERROR_PREFIX} warning: ${written.extra.length} keys are not in the default locale (${sample(written.extra)}): they were not written, as its language files define the keys. Add them there first.`,
-    );
+  if (written.removed.length > 0) {
+    ctx.io.stdout(`Removed ${counted(written.removed.length, "key")}: ${sample(written.removed)}.`);
   }
-  if (written.partial.length > 0) {
-    ctx.io.stderr(
-      `${ERROR_PREFIX} warning: ${written.partial.length} lists are translated only in part, and their language file holds no items to fill the rest (${sample(written.partial)}): they were not written. Translate every item.`,
-    );
-  }
-  if (written.placed === 0) {
-    return ctx.fail(
-      written.unplaced.length > 0
-        ? `Nothing was imported: none of the ${written.unplaced.length} keys is in a namespace of the project (${sample(written.unplaced)}).`
-        : "Nothing was imported: the file holds no translation.",
-    );
-  }
+  reportPrune(ctx, written);
+  reportLeftOut(ctx, written);
+  if (written.placed === 0 && written.removed.length === 0)
+    return nothingWritten(ctx, written, since);
   if (written.unplaced.length > 0) {
     ctx.io.stderr(
-      `${ERROR_PREFIX} warning: ${written.unplaced.length} keys are in no namespace of the project (${sample(written.unplaced)}): they were not written.`,
+      `${ERROR_PREFIX} warning: ${countedAre(written.unplaced.length, "key")} in no namespace of the project (${sample(written.unplaced)}): ${written.unplaced.length === 1 ? "it was" : "they were"} not written.`,
     );
   }
   if (written.files.length === 0) {
     ctx.io.stdout("The language files already hold these translations.");
   }
+  return 0;
+}
+
+/** Keys the import left out of the language files, though they are in a namespace. */
+function reportLeftOut(ctx: CommandContext, written: Parameters<typeof reportWritten>[1]): void {
+  if (written.extra.length > 0) {
+    ctx.io.stderr(
+      `${ERROR_PREFIX} warning: ${countedAre(written.extra.length, "key")} not in the default locale (${sample(written.extra)}): not written, as its language files define the keys. Add them there first.`,
+    );
+  }
+  if (written.partial.length > 0) {
+    ctx.io.stderr(
+      `${ERROR_PREFIX} warning: ${countedAre(written.partial.length, "list")} translated only in part, and their language file holds no items to fill the rest (${sample(written.partial)}): not written. Translate every item.`,
+    );
+  }
+}
+
+/**
+ * An import that wrote and removed nothing: an error when keys were left out (or there were none),
+ * "Nothing to do" for `--base` when the language files already hold the branch's changes.
+ */
+function nothingWritten(
+  ctx: CommandContext,
+  written: Parameters<typeof reportWritten>[1],
+  since: Parameters<typeof reportWritten>[2],
+): number {
+  if (written.unplaced.length > 0) {
+    return ctx.fail(
+      `Nothing was imported: ${written.unplaced.length === 1 ? "its one key is" : `all ${written.unplaced.length} keys are`} in no namespace of the project (${sample(written.unplaced)}).`,
+    );
+  }
+  if (written.extra.length > 0 || written.partial.length > 0) {
+    return ctx.fail("Nothing was imported: every key was left out (see the warnings above).");
+  }
+  if (since === undefined) return ctx.fail("Nothing was imported: the file holds no translation.");
+  const { file, base } = since.options;
+  const rest = `the language files already hold what ${shown(file)} changed since "${shown(base)}"`;
+  ctx.io.stdout(
+    since.kept > 0
+      ? `Nothing to do: kept the language files' text for ${counted(since.kept, "key")}, and ${rest}.`
+      : `Nothing to do: ${rest}.`,
+  );
   return 0;
 }
 
@@ -1356,8 +1577,15 @@ function reportImportGaps(
     };
     readonly fromSource: readonly string[];
   },
+  namespace: readonly string[] = [],
 ): void {
-  const { untranslated, fuzzy, inline, plural } = imported.skipped;
+  const named = (keys: readonly string[]): readonly string[] =>
+    namespace.length === 0 ? keys : keys.map((key) => [...namespace, key].join("."));
+  const untranslated = named(imported.skipped.untranslated);
+  const fuzzy = named(imported.skipped.fuzzy);
+  const inline = named(imported.skipped.inline);
+  const plural = named(imported.skipped.plural);
+  const fromSource = named(imported.fromSource);
   if (plural.length > 0) {
     ctx.io.stderr(
       `${ERROR_PREFIX} warning: skipped ${plural.length} PO plural entries (${sample(plural)}); a typedintl message holds its plural forms in one ICU string ({n, plural, ...}), so write those in the catalog.`,
@@ -1378,9 +1606,9 @@ function reportImportGaps(
       `${ERROR_PREFIX} warning: skipped ${fuzzy.length} fuzzy entries (${sample(fuzzy)}); pass --include-fuzzy to import them.`,
     );
   }
-  if (imported.fromSource.length > 0) {
+  if (fromSource.length > 0) {
     ctx.io.stderr(
-      `${ERROR_PREFIX} warning: filled ${imported.fromSource.length} entries with the source text (${sample(imported.fromSource)}).`,
+      `${ERROR_PREFIX} warning: filled ${fromSource.length} entries with the source text (${sample(fromSource)}).`,
     );
   }
 }

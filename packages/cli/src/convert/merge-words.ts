@@ -5,7 +5,7 @@
  */
 
 import { isObj } from "@typedintl/shared";
-import type { Expression, ObjectExpression } from "oxc-parser";
+import type { ArrayExpression, Expression, ObjectExpression } from "oxc-parser";
 
 const IDENTIFIER_RE = /^[A-Za-z_$][\w$]*$/u;
 const COMMENT_ONLY_RE = /^[ \t]*(?:\/\/[^\r\n]*)?$/u;
@@ -575,8 +575,12 @@ export function mergeWords(input: {
   const { code, file, object, consts } = input;
   const ctx: MergeContext = { code, file, style: styleOf(code, object), edits: [], consts };
   mergeObject(ctx, object, input.imported, { path: [], current: input.current });
-  // Last first; at one offset, the edit made first ends up first.
-  const ordered = ctx.edits
+  return applyEdits(code, ctx.edits);
+}
+
+/** `code` with `edits` made, last first; at one offset, the edit made first ends up first. */
+function applyEdits(code: string, edits: readonly Edit[]): string {
+  const ordered = edits
     .map((edit, at) => ({ edit, at }))
     .toSorted((left, right) => right.edit.start - left.edit.start || right.at - left.at);
   let out = code;
@@ -584,6 +588,275 @@ export function mergeWords(input: {
     out = `${out.slice(0, edit.start)}${edit.text}${out.slice(edit.end)}`;
   }
   return out;
+}
+
+/** The start of the line `at` is on. */
+const lineStartOf = (code: string, at: number): number => code.lastIndexOf("\n", at - 1) + 1;
+
+/**
+ * Where a removal that starts its own line at `start` begins: before the comment lines right above
+ * it (its own comment) and one blank line above those, never before `limit`.
+ */
+function withLeadingLines(code: string, start: number, limit: number): number {
+  let at = start;
+  let blank = false;
+  while (at - 1 > limit) {
+    const above = lineStartOf(code, at - 1);
+    if (above <= limit) break;
+    const text = code
+      .slice(above, at - 1)
+      .replace(/\r$/u, "")
+      .trim();
+    const comment = text.startsWith("//") || (text.startsWith("/*") && text.endsWith("*/"));
+    if (comment && !blank) at = above;
+    else if (text === "" && !blank) {
+      at = above;
+      blank = true;
+    } else break;
+  }
+  return at;
+}
+
+/** The lines from `start` to after `afterComma`, when nothing else (but a comment) is on them. */
+function ownLines(
+  code: string,
+  at: { readonly start: number; readonly afterComma: number; readonly close: number },
+): { readonly start: number; readonly end: number } | undefined {
+  const start = lineStartOf(code, at.start);
+  if (code.slice(start, at.start).trim() !== "") return undefined;
+  const newline = code.indexOf("\n", at.afterComma);
+  if (newline === -1 || newline >= at.close) return undefined;
+  const rest = code.slice(at.afterComma, newline).replace(/\r$/u, "");
+  return COMMENT_ONLY_RE.test(rest) ? { start, end: newline + 1 } : undefined;
+}
+
+/**
+ * The edit that deletes the lines `start` to `end`. When they held the last items, written without
+ * a trailing comma, `previous` (now the last) loses its comma too.
+ */
+function lineRemoval(
+  code: string,
+  lines: { readonly start: number; readonly end: number },
+  previous: { readonly end: number } | undefined,
+): Edit {
+  if (previous === undefined) return { start: lines.start, end: lines.end, text: "" };
+  const before = LEADING_COMMA_RE.exec(code.slice(previous.end, lines.start));
+  const kept = previous.end + (before?.[0].length ?? 0);
+  return { start: previous.end, end: lines.end, text: code.slice(kept, lines.start) };
+}
+
+/**
+ * The edit that deletes the properties `first` to `last` (a run of neighbours) from `object`: their
+ * lines (with their own comment) when they have lines of their own, with the comma.
+ */
+function runRemoval(code: string, object: Holder, first: number, last: number): Edit {
+  const properties = partsOf(object);
+  const at = (index: number): { start: number; end: number } | undefined =>
+    properties[index] ?? undefined;
+  const from = properties[first];
+  const to = properties[last];
+  if (!from || !to) throw new Error("No such property.");
+  const next = at(last + 1);
+  const previous = at(first - 1);
+  const close = object.end - 1;
+  const comma = LEADING_COMMA_RE.exec(code.slice(to.end, next?.start ?? close));
+  const afterComma = to.end + (comma?.[0].length ?? 0);
+  const lead = withBlockComments(code, from.start, previous?.end ?? object.start + 1);
+  const lines = ownLines(code, { start: lead, afterComma, close });
+  if (lines !== undefined) {
+    const start = withLeadingLines(code, lines.start, previous?.end ?? object.start);
+    const atEnd = next === undefined && comma === null;
+    return lineRemoval(code, { start, end: lines.end }, atEnd ? previous : undefined);
+  }
+  return inlineRemoval({ lead, end: to.end, afterComma, previous, next });
+}
+
+/** The edit that deletes properties written inline (beside others on their lines). */
+function inlineRemoval(at: {
+  readonly lead: number;
+  readonly end: number;
+  readonly afterComma: number;
+  readonly previous: { readonly end: number } | undefined;
+  readonly next: { readonly start: number } | undefined;
+}): Edit {
+  if (at.next !== undefined) return { start: at.lead, end: at.next.start, text: "" };
+  if (at.previous !== undefined) return { start: at.previous.end, end: at.end, text: "" };
+  return { start: at.lead, end: at.afterComma, text: "" };
+}
+
+/** A block comment, with the space after it, that ends a text. */
+const TRAILING_BLOCK_COMMENT_RE = /\/\*(?:(?!\*\/)[\s\S])*\*\/\s*$/u;
+
+/** Where a property at `start` begins with the block comments (`/* … *\/`) right before it. */
+function withBlockComments(code: string, start: number, limit: number): number {
+  let at = start;
+  for (;;) {
+    const found = TRAILING_BLOCK_COMMENT_RE.exec(code.slice(limit, at));
+    if (found === null) return at;
+    at = limit + found.index;
+  }
+}
+
+/** An object literal, or a list (whose items are removed by index). */
+type Holder = ObjectExpression | ArrayExpression;
+
+/** The properties of an object literal, or the items of a list (a hole as `null`). */
+function partsOf(container: Holder): readonly ({ start: number; end: number } | null)[] {
+  return container.type === "ObjectExpression" ? container.properties : container.elements;
+}
+
+/** Properties (or items) to remove from one object literal (or list), and where it is written. */
+interface Removals {
+  readonly indices: Set<number>;
+  readonly depth: number;
+  /** The property of the enclosing object that holds this one (none for the words object). */
+  readonly parent?: { readonly object: Holder; readonly index: number } | undefined;
+}
+
+function refuseRemoval(file: string, path: readonly string[], why: string): never {
+  throw new Error(
+    `Cannot remove "${path.join(".")}" from ${file}: ${why}. Remove it by hand, then import again.`,
+  );
+}
+
+/** Record the properties that write `path` (from `depth` on) below `object`; whether it was there. */
+/** Where `key` is written in `object` (each property naming it), or in a list (its item). */
+function indicesOf(file: string, at: FindAt): number[] {
+  const { object, path, depth } = at;
+  const key = path[depth];
+  if (object.type === "ArrayExpression") {
+    const index = Number(key);
+    const item = object.elements[index];
+    if (!INDEX_RE.test(String(key)) || item === undefined) return [];
+    if (item === null || item.type === "SpreadElement" || object.elements.includes(null)) {
+      refuseRemoval(
+        file,
+        path.slice(0, depth + 1),
+        "its list has holes or spreads, whose items cannot be told apart",
+      );
+    }
+    return [index];
+  }
+  const indices: number[] = [];
+  for (const [index, prop] of object.properties.entries()) {
+    if (propertyName(prop) === key) indices.push(index);
+  }
+  return indices;
+}
+
+/** Where {@link findRemoval} looks: an object or list, how it is held, and the path. */
+interface FindAt {
+  readonly object: Holder;
+  readonly parent?: Removals["parent"];
+  readonly path: readonly string[];
+  readonly depth: number;
+}
+
+/** The value `object` holds at its `index`th property (or item). */
+function partValue(object: Holder, index: number): Expression | undefined {
+  if (object.type === "ArrayExpression") {
+    const item = object.elements[index];
+    return item == null || item.type === "SpreadElement" ? undefined : unwrap(item);
+  }
+  const prop = object.properties[index];
+  return prop === undefined || prop.type === "SpreadElement" ? undefined : unwrap(prop.value);
+}
+
+function findRemoval(file: string, found: Map<Holder, Removals>, at: FindAt): boolean {
+  const { object, path, depth } = at;
+  const indices = indicesOf(file, at);
+  const lastIndex = indices.at(-1);
+  if (lastIndex === undefined) {
+    if (object.type === "ArrayExpression") return false;
+    const unknown = object.properties.some(
+      (prop) => prop.type === "SpreadElement" || propertyName(prop) === undefined,
+    );
+    if (unknown) {
+      refuseRemoval(
+        file,
+        path.slice(0, depth + 1),
+        "its object has a spread or a computed key that may give it, so removing the written keys would not remove it",
+      );
+    }
+    return false;
+  }
+  if (depth === path.length - 1) {
+    const entry = found.get(object) ?? { indices: new Set<number>(), depth, parent: at.parent };
+    for (const index of indices) entry.indices.add(index);
+    found.set(object, entry);
+    return true;
+  }
+  const value = partValue(object, lastIndex);
+  if (value?.type !== "ObjectExpression" && value?.type !== "ArrayExpression") {
+    const what = value === undefined ? "an expression" : writtenAs(value);
+    refuseRemoval(file, path.slice(0, depth + 1), `it is written as ${what}, not as an object`);
+  }
+  const parent = { object, index: lastIndex };
+  return findRemoval(file, found, { object: value, parent, path, depth: depth + 1 });
+}
+
+/** An object left with no property is removed whole (but the words object itself). */
+function collapse(found: Map<Holder, Removals>): void {
+  const depths = [...found.values()].map((entry) => entry.depth);
+  for (let depth = Math.max(0, ...depths); depth > 0; depth--) {
+    for (const [object, entry] of Array.from(found)) {
+      const { parent } = entry;
+      // A list emptied stays, as an empty list: only an object goes whole.
+      if (entry.depth !== depth || parent === undefined || object.type !== "ObjectExpression") {
+        continue;
+      }
+      if (entry.indices.size < partsOf(object).length) continue;
+      found.delete(object);
+      const above = found.get(parent.object) ?? {
+        indices: new Set<number>(),
+        depth: depth - 1,
+        parent: undefined,
+      };
+      above.indices.add(parent.index);
+      found.set(parent.object, above);
+    }
+  }
+}
+
+/** One edit per run of neighbouring properties removed from an object. */
+function removalEdits(code: string, found: Map<Holder, Removals>): Edit[] {
+  const edits: Edit[] = [];
+  for (const [object, entry] of found) {
+    const sorted = [...entry.indices].toSorted((left, right) => left - right);
+    let first = sorted[0];
+    for (const [at, index] of sorted.entries()) {
+      const next = sorted[at + 1];
+      if (first === undefined || next === index + 1) continue;
+      edits.push(runRemoval(code, object, first, index));
+      first = next;
+    }
+  }
+  return edits;
+}
+
+/**
+ * The language file `code` without the keys `paths` name in its words object `object` (each a path
+ * of keys below it). A key the file does not hold is skipped; an object left empty is removed
+ * whole. Neighbouring keys go in one edit, each with its own comment.
+ *
+ * @param input - The file (`code`, `file` for messages), its words object, the paths.
+ * @returns The new source, and the paths removed.
+ * @throws When a key is not written in its object as a key (a spread or a computed key may give
+ *   it), or a key on its path is written as something other than an object literal.
+ */
+export function removeWords(input: {
+  readonly code: string;
+  readonly file: string;
+  readonly object: ObjectExpression;
+  readonly paths: readonly (readonly string[])[];
+}): { readonly code: string; readonly removed: readonly (readonly string[])[] } {
+  const { code, file } = input;
+  const found = new Map<Holder, Removals>();
+  const removed = input.paths.filter((path) =>
+    findRemoval(file, found, { object: input.object, path, depth: 0 }),
+  );
+  collapse(found);
+  return { code: applyEdits(code, removalEdits(code, found)), removed };
 }
 
 /**

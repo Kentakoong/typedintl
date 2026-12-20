@@ -85,7 +85,7 @@ typedintl migrate --from i18next --in public/locales --out src/locales --dry-run
 typedintl migrate --to namespaces --workspace --dry-run
 ```
 
-`--from i18next`, `--from next-intl` and `--from json` write one namespace module per file in one run, even in a fresh project: `defineMessages` for the default locale, `satisfies TranslationOf<typeof ns>` for the others. They convert plurals, ordinals and `_male`/`_female` context keys to ICU. A whole-locale file (`en.json`) becomes one namespace per top-level object. `migrate` prints the `catalogs` pattern and the `"#locales/*"` import to set. A language file that exists is left as it is (`--force` overwrites it). `--to icu` writes ICU JSON instead. `--dry-run` previews the result. See [Migrating](https://github.com/Kentakoong/typedintl/wiki/Migrating-to-typedintl).
+`--from i18next`, `--from next-intl` and `--from json` write one namespace module per file in one run, even in a fresh project: `defineMessages` for the default locale, `satisfies TranslationOf<typeof ns>` for the others. They convert plurals, ordinals and `_male`/`_female` context keys to ICU, and note keys that look like other context variants (`greeting_formal` and `greeting_casual` beside `greeting`), which stay plain keys. A whole-locale file (`en.json`) becomes one namespace per top-level object. `migrate` prints the `catalogs` pattern and the `"#locales/*"` import to set. A language file that exists is left as it is (`--force` overwrites it). `--to icu` writes ICU JSON instead. `--dry-run` previews the result. See [Migrating](https://github.com/Kentakoong/typedintl/wiki/Migrating-to-typedintl).
 
 typedintl loads catalogs from TypeScript or JavaScript modules only. `check` reports each JSON catalog (a JSON file named for a locale where the `catalogs` globs look) with the command that converts it, and the build plugins fail on one. Other JSON, such as `tsconfig.json` or fixtures, is not a catalog. Once the language files are written and `check` passes, delete the JSON files.
 
@@ -111,6 +111,18 @@ typedintl import --format po --in fr.po --locale fr
 `export` reads the locale's namespace modules, every key below its namespace (`checkout.title`), with the default locale as the source. A locale with no files yet exports the source keys, untranslated. A value it cannot read without running the module, such as a spread of an import, is left out with a warning.
 
 `import` merges each namespace's words into its language file of that locale, key by key: it replaces the string literals of the keys that changed and adds the missing keys. Keys the file holds and the import lacks stay, and so do comments, quotes and formatting. The words take the default locale's shape, so lists stay lists and flat JSON keys nest where the default locale nests them. In another locale, keys the default locale lacks are left out with a warning. It refuses, and writes nothing, when a changed key is not a literal, a file does not parse or cannot be read, or a file cannot be written there. A new file goes where the `catalogs` pattern puts it. `--in` and `--out` take one language file or a JSON file instead.
+
+To port a branch's translation file into the language files, pass the revision the branch forked from with `--base`. The import compares three versions: the file now, its copy at that revision, and the language files. It imports only the keys the branch changed, so text the target changed since stays. A key both sides changed is a conflict, and the import stops and writes nothing. That includes a key the target deleted or rewrote as another type, from a message to an object or back. Pass `--on-conflict ours` to keep the language files' version, or `--on-conflict theirs` to take the branch's. A list is one value: the import takes it whole, or not at all. A list the branch holds with an untranslated item is never taken: it changes nothing when its translated items are as they were, and is a conflict otherwise, which `--on-conflict theirs` refuses with a warning. When `--in` itself was not at that revision, every key counts as added, and the import says so. A path given after the revision must name a file there.
+
+`--prune` also removes the keys the file held at that revision and lacks now, unless the target changed their text since then. A key the file still lists without a translation is not removed: a fuzzy or empty PO entry, an XLIFF unit to translate or review, or a JSON `null`. An object left empty goes too. Keys the target added below a removed object stay, with a warning. A namespace the branch removed is named, and you delete its files. A key removed from the default locale that other locales still hold is reported.
+
+To port one namespace from a branch checked out in another worktree, give the base copy's path from the repository root after the revision. The first `:` outside a reflog date `@{...}` splits the revision from the path:
+
+```bash
+typedintl import --format json \
+  --in ../app-feature/locales/en/editor.json --out locales/editor/en.ts \
+  --base "$(git merge-base main feature):locales/en/editor.json" --prune
+```
 
 ## Build plugins
 
