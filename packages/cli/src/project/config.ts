@@ -213,7 +213,6 @@ const configShape = {
   customRules: zod.optional(zod.string().check(zod.minLength(1))),
 };
 
-/** The catalog namespace of error messages, or several tried in order. */
 /** One error namespace, or a non-empty list read in order. */
 const ErrorNamespaceSchema = zod.union([
   zod.string(),
