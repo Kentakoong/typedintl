@@ -9,7 +9,8 @@ import { coreDist, fixtureCopy, workspaceCopy } from "../helpers/namespace-build
 // (browser transforms), each import of a namespace module must be a handle with a loader per
 // locale. The fixtures' own tests (`test/*.spec.ts`) check that; this file runs them
 // programmatically and reads their results. vite-ns-react's jsdom run also server-renders a lazy
-// page and hydrates it without a mismatch.
+// page and hydrates it without a mismatch, and renders a screen two `lazy()` layers deep under fake
+// timers with no namespace loading during render (each `import()` started its words).
 
 const cliDist = path.join(import.meta.dirname, "../../dist/vite.js");
 const TIMEOUT = 180_000;
@@ -120,6 +121,7 @@ describe.skipIf(!built)("Vitest with the plugin in its config", () => {
           "test/default-first.spec.ts > loads the default locale's words when it is the first locale to load: passed",
           "test/hydrate.spec.ts > hydration under Vitest (jsdom) > hydrates de cart without a mismatch: skipped",
           "test/hydrate.spec.ts > hydration under Vitest (jsdom) > hydrates th account without a mismatch: skipped",
+          "test/lazy.spec.ts > a lazy screen under Vitest (jsdom) > loads its words with its import(), two layers deep, under fake timers: skipped",
           "test/words.spec.ts > namespaces under Vitest > imports each namespace as a handle with a real id and a loader per locale: passed",
           "test/words.spec.ts > namespaces under Vitest > server-renders a lazy page in its locale and records its namespaces: passed",
           "test/words.spec.ts > namespaces under Vitest > switches locales in one instance, Thai falling back to English where it has no file: passed",
@@ -140,6 +142,7 @@ describe.skipIf(!built)("Vitest with the plugin in its config", () => {
           "test/default-first.spec.ts > loads the default locale's words when it is the first locale to load: passed",
           "test/hydrate.spec.ts > hydration under Vitest (jsdom) > hydrates de cart without a mismatch: passed",
           "test/hydrate.spec.ts > hydration under Vitest (jsdom) > hydrates th account without a mismatch: passed",
+          "test/lazy.spec.ts > a lazy screen under Vitest (jsdom) > loads its words with its import(), two layers deep, under fake timers: passed",
           "test/words.spec.ts > namespaces under Vitest > imports each namespace as a handle with a real id and a loader per locale: passed",
           "test/words.spec.ts > namespaces under Vitest > server-renders a lazy page in its locale and records its namespaces: passed",
           "test/words.spec.ts > namespaces under Vitest > switches locales in one instance, Thai falling back to English where it has no file: passed",

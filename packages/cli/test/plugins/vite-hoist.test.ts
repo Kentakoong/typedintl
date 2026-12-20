@@ -117,3 +117,96 @@ describe("hoisting in the dev server", () => {
     expect(served?.code).toContain('import("./b.ts")');
   });
 });
+
+// Under Vitest (mode "test"), the code a module runner is served has no `import` statements: each
+// became an awaited `__vite_ssr_import__("<url>")` call, and `import()` became
+// `__vite_ssr_dynamic_import__`. The walk reads those calls, in every environment of the run (jsdom
+// is Vitest's client environment, node its ssr one), so a test reaches screens through `import()`
+// with their words loading as in the browser.
+
+const CART = "/app/locales/en/cart.ts";
+const RUNNER: Readonly<Record<string, string>> = {
+  "/app/page.ts": [
+    `const __vite_ssr_import_0__ = await __vite_ssr_import__("/@id/__x00__typedintl-ns:${CART}?typedintl-from=/app/page.ts", {"importedNames":["default"]});`,
+    'const __vite_ssr_import_1__ = await __vite_ssr_import__("/panel.ts");',
+    'const later = () => __vite_ssr_dynamic_import__("/other.ts");',
+    'const text = "__vite_ssr_import__(\\"/fake.ts\\")";',
+  ].join("\n"),
+  "/app/panel.ts": "export const panel = 1;\n",
+  "/app/other.ts": `const __vite_ssr_import_0__ = await __vite_ssr_import__("/@id/__x00__typedintl-ns:/app/locales/en/other.ts?typedintl-from=/app/other.ts");\n`,
+};
+
+/** A Vitest run's environment over {@link RUNNER}: the hoisting transform of `id`'s code. */
+async function hoistUnderVitest(
+  consumer: "client" | "server",
+  mode: string,
+  code: string,
+): Promise<string | undefined> {
+  const plugin = hoistPlugin({ ready: () => setup }, { isBundled: () => Promise.resolve(false) });
+  const ids = new Map<string, string>();
+  const idOf = (url: string): string => {
+    if (url.startsWith("\0")) return url;
+    return path.posix.join(ROOT, url);
+  };
+  const context = {
+    environment: {
+      config: { root: ROOT, base: "/", consumer },
+      transformRequest: (url: string) => {
+        if (url === "/broken.ts") return Promise.reject(new Error("cannot resolve"));
+        const source = RUNNER[path.posix.join(ROOT, url)];
+        return Promise.resolve(source === undefined ? null : { code: source });
+      },
+      moduleGraph: {
+        getModuleById: (id: string) => ({ url: id.slice(ROOT.length) }),
+        getModuleByUrl: (url: string) => {
+          const id = idOf(url);
+          ids.set(url, id);
+          return Promise.resolve({ id });
+        },
+        invalidateModule: () => undefined,
+      },
+    },
+    resolve: (specifier: string, importer: string) =>
+      Promise.resolve({
+        id: path.posix.join(path.posix.dirname(importer), specifier),
+        external: false,
+      }),
+  };
+  hookOf(plugin.configResolved)(context, { command: "serve", mode });
+  const out: unknown = await hookOf(plugin.transform)(context, code, "/app/test.ts");
+  const result: unknown = typeof out === "object" && out !== null ? Reflect.get(out, "code") : out;
+  return typeof result === "string" ? result : undefined;
+}
+
+describe("hoisting under Vitest", () => {
+  const test = 'export const load = () => import("./page.ts");\n';
+
+  it.each(["client", "server"] as const)(
+    "%s environment: starts the namespaces a module runner's static imports reach, not its import()s",
+    async (consumer) => {
+      const code = await hoistUnderVitest(consumer, "test", test);
+      expect(code).toContain(`import __typedintl_ns0 from "\\u0000typedintl-def:${CART}";`);
+      expect(code).toContain('(__typedintl_preload([__typedintl_ns0]), import("./page.ts"))');
+      // Not the namespace of `other.ts`, which `page.ts` imports with `import()`.
+      expect(code).not.toContain("__typedintl_ns1");
+    },
+  );
+
+  it("leaves the import() that names a module to vi.mock as it is", async () => {
+    const mocked =
+      'vi.mock(import("./page.ts"), () => ({}));\nexport const load = () => import("./other.ts");\n';
+    const code = await hoistUnderVitest("client", "test", mocked);
+    expect(code).toContain('vi.mock(import("./page.ts"), () => ({}));');
+    expect(code).toContain('(__typedintl_preload([__typedintl_ns0]), import("./other.ts"))');
+    expect(code).not.toContain("cart.ts");
+  });
+
+  it("starts nothing for an import() whose module fails to load, and still transforms", async () => {
+    const broken = 'export const load = () => import("./broken.ts");\n';
+    await expect(hoistUnderVitest("client", "test", broken)).resolves.toBeUndefined();
+  });
+
+  it("leaves a dev server's own code (not under Vitest) as it is", async () => {
+    await expect(hoistUnderVitest("server", "development", test)).resolves.toBeUndefined();
+  });
+});
