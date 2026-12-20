@@ -101,6 +101,7 @@ describe("mergeResults", () => {
     const other = partial(["typecost"], "CPU 2", "x");
     other.meta["typedintlCommit"] = "0000000";
     expect(() => mergeResults([partials[0]!, other])).toThrow("differ in typedintlCommit");
-    expect(() => mergeResults([full])).toThrow("records no stage");
+    const unstaged: Results = { ...full, meta: { ...full.meta, stages: undefined } };
+    expect(() => mergeResults([unstaged])).toThrow("records no stage");
   });
 });
