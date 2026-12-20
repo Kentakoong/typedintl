@@ -21,6 +21,7 @@ export {
   formatDuration,
   formatNumberRange,
   joinRange,
+  rangeSeparator,
   type DurationOptions,
   type DurationParts,
   type DurationStyle,

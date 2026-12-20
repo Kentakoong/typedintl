@@ -155,6 +155,72 @@ export function joinRange(
   );
 }
 
+/** Two instants apart in every field a date format shows, year to minute. */
+const SAMPLE_START = 978310800000; // 2001-01-01T01:00Z
+const SAMPLE_END = 1012615260000; // 2002-02-02T02:01Z
+
+const marks = /*#__PURE__*/ new WeakMap<object, string>();
+
+/** The literal text shared by the parts of `run`. */
+const sharedText = (run: readonly RangePart[]): string =>
+  run.map(({ source, value }) => (source === "shared" ? value : "")).join("");
+
+/**
+ * The range mark a format writes between the ends of a range: the text its `formatRangeToParts`
+ * marks as shared between the two ends, without a word every end opens or closes with
+ * (Vietnamese `lúc`).
+ *
+ * @param format - An `Intl.NumberFormat` or `Intl.DateTimeFormat`, as the ends are written.
+ * @param separator - As {@link RangeOptions.separator}: written in place of the mark and the
+ * spaces around it, or a function of the mark.
+ * @returns The mark: `–`, Japanese `～`, Korean ` ~ `; or what `separator` makes of it.
+ */
+export function rangeSeparator(
+  format: Intl.NumberFormat | Intl.DateTimeFormat,
+  separator?: RangeOptions["separator"],
+): string {
+  let mark = marks.get(format);
+  if (mark === undefined) {
+    const parts: readonly RangePart[] =
+      format instanceof Intl.DateTimeFormat
+        ? format.formatRangeToParts(SAMPLE_START, SAMPLE_END)
+        : format.formatRangeToParts(0, 1);
+    const first = parts.findIndex(({ source }) => source === "startRange");
+    const last = parts.findIndex(({ source }) => source === "endRange");
+    const opening = sharedText(parts.slice(0, first));
+    const between = sharedText(parts.slice(first, last));
+    const closing = sharedText(
+      parts.slice(parts.findLastIndex(({ source }) => source === "endRange") + 1),
+    );
+    mark = between.slice(
+      between.startsWith(closing) ? closing.length : 0,
+      between.endsWith(opening) ? between.length - opening.length : undefined,
+    );
+    marks.set(format, mark);
+  }
+  return separator === undefined
+    ? mark
+    : mark
+        .replace(RANGE_MARK_RE, typeof separator === "string" ? () => separator : separator)
+        .replaceAll(/[\u00A0\u2009\u202F]/gu, " ");
+}
+
+const paddings = /*#__PURE__*/ new WeakMap<Intl.DateTimeFormat, boolean>();
+
+/**
+ * Whether the format's single time writes a two-digit hour: some languages' interval patterns
+ * drop the padding their single-time pattern has (`0:00-1:00` for `00:00`).
+ */
+function padsHours(format: Intl.DateTimeFormat): boolean {
+  let pads = paddings.get(format);
+  if (pads === undefined) {
+    pads =
+      format.formatToParts(SAMPLE_START).find(({ type }) => type === "hour")?.value.length === 2;
+    paddings.set(format, pads);
+  }
+  return pads;
+}
+
 /**
  * Format a range of plain dates as one phrase (`Jan 10 - 15, 2025`), collapsing the parts both
  * ends share. Plain dates are never shifted by a time zone.
@@ -206,15 +272,32 @@ export function formatDateRange(
   if (from.getTime() > to.getTime()) {
     throw new RangeError("[typedintl] formatDateRange: start is after end");
   }
-  const hasFormat = Object.keys(options).some((name) => !DATE_OVERRIDE_RE.test(name));
+  const base = Object.keys(options).some((name) => !DATE_OVERRIDE_RE.test(name))
+    ? options
+    : { dateStyle: "medium" as const, ...options };
   const format = getDateTimeFormat(locale, {
-    ...(hasFormat ? undefined : { dateStyle: "medium" }),
-    ...options,
+    ...base,
     timeZone: plain ? "UTC" : (options.timeZone ?? "UTC"),
   });
-  return separator === undefined
-    ? format.formatRange(from, to)
-    : separated(format.formatRangeToParts(from, to), separator);
+  const zoneName = (date: Date): string | undefined =>
+    format.formatToParts(date).find(({ type }) => type === "timeZoneName")?.value;
+  if (!plain && options.timeZoneName !== undefined && zoneName(from) !== zoneName(to)) {
+    // The offset changes between the ends (a daylight-saving change): one label would be wrong for
+    // one end, so each end carries its own.
+    return format.format(from) + rangeSeparator(format, separator) + format.format(to);
+  }
+  const parts = format.formatRangeToParts(from, to);
+  const pad =
+    parts.some(({ type, value }) => type === "hour" && value.length === 1) &&
+    padsHours(getDateTimeFormat(locale, { ...base, timeZone: "UTC" }));
+  return separated(
+    pad
+      ? parts.map((part) =>
+          part.type === "hour" ? { ...part, value: part.value.padStart(2, "0") } : part,
+        )
+      : parts,
+    separator,
+  );
 }
 
 /** Units of {@link DurationParts}, largest first, with the `Intl.NumberFormat` unit each is written in. */

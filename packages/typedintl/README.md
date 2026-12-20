@@ -303,7 +303,7 @@ Both defaults read `process.env.NODE_ENV`, so production must say it is producti
 
 ## Ranges and durations
 
-`@typedintl/core/intl` also has three standalone functions, so an app that does not write a range ships none of them. Each takes the locale first, like `createIntlFormatters`:
+`@typedintl/core/intl` also has standalone functions (`formatDateRange`, `formatNumberRange`, `formatDuration`, `joinRange`, `rangeSeparator`), so an app that does not write a range ships none of them. Each takes the locale first, like `createIntlFormatters`:
 
 ```ts
 import { formatDateRange, formatDuration, formatNumberRange } from "@typedintl/core/intl";
@@ -314,6 +314,8 @@ formatDuration("en-US", { hours: 2, minutes: 5 }, { style: "long" }); // "2 hour
 ```
 
 - `formatDateRange` takes two `YYYY-MM-DD` strings (never shifted by a time zone) or two instants (`Date` or epoch ms, read in `options.timeZone`, UTC by default). Mixing the two is a `RangeError`, as is a start after the end. `formatNumberRange` throws the same for a start above the end.
+- `formatDateRange` writes the hours of a time range with the padding the same options give a single time (Thai, Spanish and Japanese interval patterns drop it: `0:00–1:00` for `00:00`; English is left as `Intl` writes it). With `timeZoneName`, a range whose ends have different labels (a daylight-saving change) writes each end with its own label, joined by the range mark.
+- `rangeSeparator(format, separator?)` is the mark a format writes between a range's ends: `–`, Japanese `～`, Korean `~`, without a word every end opens or closes with (Vietnamese `lúc`). `format` is an `Intl.NumberFormat` or `Intl.DateTimeFormat`; `separator` is the option of `joinRange`. Use it to join two ends formatted apart.
 - `formatDuration` takes seconds (rounded to whole ones) or `{ years, months, weeks, days, hours, minutes, seconds, milliseconds }` of whole numbers, all of one sign (a `RangeError` otherwise, with or without a native `Intl.DurationFormat`). The sign is written on the first part (`-1 min, 30 sec`). A runtime without `Intl.DurationFormat` writes the same text, one `Intl.NumberFormat` unit per part, joined as a unit list.
 - A compact amount is `money(minor, "USD", { notation: "compact" })`.
 

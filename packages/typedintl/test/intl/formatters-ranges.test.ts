@@ -5,6 +5,7 @@ import {
   formatNumberRange,
   joinRange,
   joinSentences,
+  rangeSeparator,
   sentenceSeparator,
   type DurationOptions,
   type DurationParts,
@@ -292,5 +293,147 @@ describe("joinSentences", () => {
     expect(
       Object.fromEntries(Object.keys(separators).map((l) => [l, sentenceSeparator(l)])),
     ).toEqual(separators);
+  });
+});
+
+const HOUR_SAMPLE = Date.UTC(2001, 0, 1, 1, 0);
+const TIME = { hour: "2-digit", minute: "2-digit", hourCycle: "h23" } as const;
+
+/** The hour a locale's single-time pattern writes for one o'clock. */
+const singleHour = (locale: string, options: Intl.DateTimeFormatOptions): string =>
+  new Intl.DateTimeFormat(locale, { ...options, timeZone: "UTC" })
+    .formatToParts(HOUR_SAMPLE)
+    .find((part) => part.type === "hour")?.value ?? "";
+
+describe("formatDateRange hour padding", () => {
+  it.each(["th", "es", "ja", "en", "de", "ko", "vi", "fr"])(
+    "writes the hours of a time range as its single time does (%s)",
+    (locale) => {
+      const padded = singleHour(locale, TIME).length === 2;
+      const range = formatDateRange(
+        locale,
+        Date.UTC(2026, 0, 5, 0, 0),
+        Date.UTC(2026, 0, 5, 1, 0),
+        TIME,
+      );
+      const hours = [...range.matchAll(/\d+(?=[:時h])/gu)].map((match) => match[0]);
+      expect(hours.length).toBeGreaterThan(0);
+      expect(padded ? hours.every((hour) => hour.length === 2) : true).toBe(true);
+    },
+  );
+
+  it("pads Thai, Spanish and Japanese ranges where the single time is padded", () => {
+    for (const locale of ["th", "es", "ja"]) {
+      expect(singleHour(locale, TIME)).toBe("01");
+      const range = formatDateRange(
+        locale,
+        Date.UTC(2026, 0, 5, 0, 0),
+        Date.UTC(2026, 0, 5, 1, 0),
+        TIME,
+      );
+      expect(range).toMatch(/00\D+00/u);
+      expect(range).toMatch(/01\D+00/u);
+    }
+  });
+
+  it("pads the times of a date-time range", () => {
+    const options = { ...TIME, month: "short", day: "numeric" } as const;
+    const range = formatDateRange(
+      "th",
+      Date.UTC(2026, 0, 5, 0, 0),
+      Date.UTC(2026, 0, 6, 1, 0),
+      options,
+    );
+    expect(range).toMatch(/00:00/u);
+    expect(range).toMatch(/01:00/u);
+  });
+
+  it("leaves English, whose single time is not padded, as Intl writes it", () => {
+    const options = { hour: "numeric", minute: "2-digit" } as const;
+    const from = Date.UTC(2026, 0, 5, 1, 0);
+    const to = Date.UTC(2026, 0, 5, 3, 0);
+    expect(formatDateRange("en", from, to, options)).toBe(
+      new Intl.DateTimeFormat("en", { ...options, timeZone: "UTC" }).formatRange(from, to),
+    );
+  });
+
+  it("keeps a separator with the padding", () => {
+    const range = formatDateRange("th", Date.UTC(2026, 0, 5, 0, 0), Date.UTC(2026, 0, 5, 1, 0), {
+      ...TIME,
+      separator: "~",
+    });
+    expect(range).toMatch(/^00:00 ?~ ?01:00$|^00:00~01:00$/u);
+  });
+});
+
+const dates = (locale: string): Intl.DateTimeFormat =>
+  new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "short" });
+const numbers = (locale: string): Intl.NumberFormat => new Intl.NumberFormat(locale);
+
+describe("rangeSeparator", () => {
+  it("reads the mark each locale writes between a range's ends", () => {
+    expect(spaced(rangeSeparator(dates("en")))).toMatch(/^ [–-] $/u);
+    expect(rangeSeparator(dates("ja"))).toBe("～");
+    expect(spaced(rangeSeparator(dates("ko")))).toBe(" ~ ");
+    expect(rangeSeparator(numbers("ja"))).toBe("～");
+    expect(rangeSeparator(numbers("en"))).toBe("–");
+  });
+
+  it("leaves out the words every end opens or closes with", () => {
+    expect(rangeSeparator(dates("vi"))).not.toContain("lúc");
+    expect(rangeSeparator(dates("th")).trim()).toMatch(/^[-–]$/u);
+  });
+
+  it("takes the separator option of joinRange", () => {
+    for (const locale of ["en", "ja", "ko", "vi", "th"]) {
+      expect(rangeSeparator(dates(locale), "–")).toBe("–");
+      expect(rangeSeparator(numbers(locale), " to ")).toBe(" to ");
+    }
+    expect(rangeSeparator(dates("th"), (mark) => mark.replace("-", "–"))).toBe(
+      spaced(rangeSeparator(dates("th"))).replace("-", "–"),
+    );
+    expect(rangeSeparator(dates("ja"), (mark) => mark.replace("-", "–"))).toBe("～");
+  });
+
+  it("agrees with joinRange", () => {
+    for (const locale of ["en", "ja", "ko", "es"]) {
+      expect(joinRange(locale, "A", "B")).toBe(`A${rangeSeparator(numbers(locale))}B`);
+    }
+  });
+});
+
+describe("formatDateRange across a daylight-saving change", () => {
+  const options = {
+    hour: "numeric",
+    minute: "2-digit",
+    timeZone: "America/New_York",
+    timeZoneName: "short",
+  } as const;
+  const before = Date.UTC(2026, 2, 8, 6, 0);
+  const after = Date.UTC(2026, 2, 8, 8, 0);
+
+  it("labels each end with its own offset", () => {
+    const range = spaced(formatDateRange("en", before, after, options));
+    expect(range).toBe("1:00 AM EST – 4:00 AM EDT");
+  });
+
+  it("joins the ends with the locale's mark or the separator", () => {
+    expect(formatDateRange("en", before, after, { ...options, separator: " to " })).toBe(
+      "1:00 AM EST to 4:00 AM EDT",
+    );
+    const format = (value: number): string => new Intl.DateTimeFormat("ja", options).format(value);
+    expect(formatDateRange("ja", before, after, options)).toBe(
+      `${format(before)}～${format(after)}`,
+    );
+  });
+
+  it("keeps one label when the offset does not change", () => {
+    const text = formatDateRange(
+      "en",
+      Date.UTC(2026, 0, 8, 6, 0),
+      Date.UTC(2026, 0, 8, 8, 0),
+      options,
+    );
+    expect(text.match(/EST/gu)).toHaveLength(1);
   });
 });
