@@ -39,7 +39,9 @@ const V031 = { rootFiles: 1, tablesGzip: 3190 };
  * 11321 to 11324 on Vite 8, 11810 on Vite 6, 11589 on Vite 7. 0.6.0, +~110 B: the default
  * `missing` reads `NODE_ENV` at run time ("" in production), and `t.list()` items fall back along
  * the chain (the development param check leaves nothing). Measured on Linux 11439 on Vite 8, 11942
- * on Vite 6, 11716 on Vite 7.
+ * on Vite 6, 11716 on Vite 7. 0.6.0, +~335 B: `ready()` reads `zh-TW, zh` in Traditional Chinese,
+ * and writes the `persist` cookie's attributes after checking them at setup as the server does.
+ * Measured MEASURE.
  */
 const ENTRY_CEILING: Readonly<Record<ViteName, number>> = {
   vite: 11_470,
