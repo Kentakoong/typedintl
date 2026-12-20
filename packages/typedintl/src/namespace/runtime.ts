@@ -676,6 +676,9 @@ export const tracked = new WeakMap<
 
 const isBrowser = (): boolean => typeof window !== "undefined";
 
+/** Whether this runs under Vitest (it sets `VITEST` in its workers, jsdom ones included). */
+const underVitest = (): boolean => globalThis.process?.env["VITEST"] !== undefined;
+
 /**
  * Starts loads in the browser as namespaces are asked for ahead (`import()`) or expected by the
  * page (each as soon as its module defines it): in the page's locale once it is known (a locale
@@ -700,10 +703,11 @@ function createStarter(
   const start = (id: string, awaited: boolean): Promise<void> => {
     if (locale === undefined) {
       if (queued.size < MAX_PATHS) queued.add(id);
-      // A caller waiting for the words (`loadWithWords`) gets them in the active locale now: the
-      // page's may never be known (a test with no provider and no `setLocale`). Still queued, so
-      // the page's locale loads too once it is.
-      if (awaited) return hooks.start(getLocale(), id);
+      // Under Vitest, a caller waiting for the words (`loadWithWords`) gets them in the active
+      // locale now: a test with no provider and no `setLocale` never knows the page's. Still
+      // queued, so the page's locale loads too once it is. A browser waits for the page's locale
+      // (hydration sets it), so a visitor of another locale never downloads the default's first.
+      if (awaited && underVitest()) return hooks.start(getLocale(), id);
       known ??= new Promise<string>((resolve) => {
         settleKnown = resolve;
       });

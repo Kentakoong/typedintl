@@ -52,7 +52,8 @@ export interface NamespaceWatcher {
   /**
    * Code about to load (`import()`) asked for the namespace; load it in the active locale. Returns
    * the load it started or joined (once the page's locale is known), else `undefined`. `awaited`:
-   * a caller waits for it (`loadWithWords`), so it loads now even before the page's locale is known.
+   * a caller waits for it (`loadWithWords`): under Vitest it loads now, in the active locale, even
+   * before the page's locale is known.
    */
   readonly preload: (state: HandleState, awaited?: boolean) => Promise<void> | undefined;
   /** A namespace was defined again (hot update): drop what was loaded of it. */
@@ -239,9 +240,9 @@ let collecting: Promise<void>[] | undefined;
  * too, for code that reads them outside React right after (a route loader, a store, a command).
  * The `typedintl()` plugins start those namespaces' loads beside each `import()` they see (they
  * hoist `preloadNamespaces([...])` into it); this waits for the loads that `load` started. In the
- * browser only, in the page's locale, or the active one while the page's is not known yet (a test
- * that renders no provider and sets no locale: the default); on a server, or without the plugin,
- * it is the `import()` alone (load words there with `i18n.preload(locale, { namespaces })`).
+ * browser only, in the page's locale once it is known (under Vitest, in the active one until then:
+ * a test that renders no provider and sets no locale gets the default's); on a server, or without
+ * the plugin, it is the `import()` alone (load words there with `i18n.preload(locale, { namespaces })`).
  *
  * @param load - `() => import("./module")`, written as is so the plugin sees the `import()`.
  * @returns The module, once its namespaces loaded; rejects when one fails to load.

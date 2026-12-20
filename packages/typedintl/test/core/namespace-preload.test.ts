@@ -18,6 +18,7 @@ import { ensure, flush, inBrowser, namespaceModules } from "../helpers/namespace
 afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
   // Each test's instances only: `preloadNamespaces` reaches every instance of the realm.
   registry().watchers.clear();
 });
@@ -110,7 +111,7 @@ describe("loadWithWords", () => {
     expect(i18n.intl.t.scope(chart)("title")).toBe("แผนภูมิ");
   });
 
-  it("loads in the active locale when the page's is not known yet, never waiting for it", async () => {
+  it("under Vitest, loads in the active locale while the page's is not known, never waiting", async () => {
     // A test that renders no provider and never sets a locale: no page locale will be known.
     const { calls, chart, i18n } = browserApp();
     vi.stubGlobal("window", {});
@@ -123,6 +124,19 @@ describe("loadWithWords", () => {
     await i18n.intl.setLocale("th");
     await flush();
     expect(calls).toEqual(["chart/en", "chart/th"]);
+    expect(i18n.intl.t.scope(chart)("title")).toBe("แผนภูมิ");
+  });
+
+  it("waits for the page's locale outside Vitest (a real browser), loading no default words first", async () => {
+    const { calls, chart, i18n } = browserApp();
+    vi.stubGlobal("window", {});
+    vi.stubEnv("VITEST", undefined);
+    const module = loadWithWords(importChart(chart));
+    expect(await settles(module)).toBe(false);
+    expect(calls).toEqual([]);
+    await i18n.intl.setLocale("th");
+    await module;
+    expect(calls).toEqual(["chart/th"]);
     expect(i18n.intl.t.scope(chart)("title")).toBe("แผนภูมิ");
   });
 
