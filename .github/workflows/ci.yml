@@ -21,12 +21,8 @@ jobs:
     # Node versions come from package.json only: the oldest version the published
     # packages support (packages/typedintl engines.node) and the repo's dev version
     # (root engines.node, resolved by setup-node).
-    # Linux jobs run on the AWS CodeBuild project typedintl-runner (one fresh runner per job).
-    # Pull requests from forks stay on GitHub-hosted runners: they never get the AWS runner.
-    # Keep standard jobs off the large runner. With only the shared label, GitHub can
-    # assign another job to the runner launched for scale and leave scale queued forever.
-    # https://docs.aws.amazon.com/codebuild/latest/userguide/action-runner-troubleshoot-webhook.html
-    runs-on: &linux ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || fromJSON(format('["codebuild-typedintl-runner-{0}-{1}","typedintl-standard"]', github.run_id, github.run_attempt)) }}
+    # Linux jobs run on GitHub-hosted runners (ubuntu-latest: 4 CPUs, 16 GB for a public repo).
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     outputs:
       minimum: ${{ steps.read.outputs.minimum }}
@@ -38,9 +34,9 @@ jobs:
         run: echo "minimum=$(node -p "require('./packages/typedintl/package.json').engines.node.replace(/^>=\\s*/, '')")" >> "$GITHUB_OUTPUT"
 
   verify:
-    # The test run under coverage spawns tsc, Vite and Node next to its workers: the medium
-    # machine (7 GB) failed to spawn them (spawn ENOMEM), so the large one (15 GB), as scale.
-    runs-on: &large ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || fromJSON(format('["codebuild-typedintl-runner-{0}-{1}","instance-size:large"]', github.run_id, github.run_attempt)) }}
+    # The test run under coverage spawns tsc, Vite and Node next to its workers: it needs the
+    # hosted runner's 16 GB (a 7 GB machine failed to spawn them with ENOMEM).
+    runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -67,8 +63,8 @@ jobs:
     # Heavy scaling, memory, soak and multi-worker tests (`*.scale.test.ts`, vitest.scale.config.ts):
     # CPU-time growth ratios and heap bounds rather than wall-clock thresholds, so a loaded runner
     # does not make them flaky. The worker pool tests run the built CLI, hence `pnpm build` first.
-    # The peak-RSS tests spawn Node next to the vitest process: the large CodeBuild machine (15 GB).
-    runs-on: *large
+    # The peak-RSS tests spawn Node next to the vitest process: they need the hosted runner's 16 GB.
+    runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -90,7 +86,7 @@ jobs:
     # The dev toolchain needs the root engines.node; the published packages support an older
     # Node. Build with the dev Node, then run the built packages on the minimum supported one.
     needs: node-versions
-    runs-on: *linux
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -113,7 +109,7 @@ jobs:
     # The oldest TypeScript and React types the README promises: the packed packages' .d.ts
     # (skipLibCheck false, moduleResolution bundler and node16) with TypeScript 5.4 (the published
     # types use NoInfer), @types/react 18 and the @types/node of the minimum Node.
-    runs-on: *linux
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -162,8 +158,8 @@ jobs:
     # The example apps (Next.js, TanStack Start, Vite, Hono) use the built workspace packages the
     # way a consumer would: typecheck, `typedintl check` (and `compile --check`), their tests
     # (Playwright in Chromium, against each dev server and each built app), then build. Next.js
-    # builds next to Chromium failed to spawn on the medium machine (spawn ENOMEM): the large one.
-    runs-on: *large
+    # builds next to Chromium need the hosted runner's 16 GB (a 7 GB machine failed with ENOMEM).
+    runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -187,7 +183,7 @@ jobs:
     # createProblems (TYPEDINTL_REQUIRE_CODEGEN turns a missing toolchain into a failure), drift,
     # gofmt/vet/test of examples/go-api, and mypy --strict / ruff on generated Python. Toolchain
     # versions come from examples/go-api/go.mod and packages/cli/test/codegen/.python-version.
-    runs-on: *linux
+    runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
       TYPEDINTL_REQUIRE_CODEGEN: "1"
