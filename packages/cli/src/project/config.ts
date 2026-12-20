@@ -1,4 +1,4 @@
-import { readFile } from "node:fs/promises";
+import { readFile, realpath } from "node:fs/promises";
 import { createRequire } from "node:module";
 import path from "node:path";
 import type { CheckMessage, CheckResultOf } from "@typedintl/core/config";
@@ -822,12 +822,17 @@ async function resolveExtends(
       );
     }
     touched.push(target);
-    const fromPackageNow =
-      fromPackage ?? (isPackageBase(specifier, target) ? specifier : undefined);
+    // oxlint-disable-next-line eslint/no-await-in-loop -- later bases win, so they merge in order
+    const fromPackageNow = await packageOfBase(
+      sources,
+      { file, chain, fromPackage },
+      specifier,
+      target,
+    );
     const base = refusePackageModules(
       chain[0] ?? file,
       target,
-      // oxlint-disable-next-line eslint/no-await-in-loop -- later bases win, so they merge in order
+      // oxlint-disable-next-line eslint/no-await-in-loop -- as above
       await readRawConfig(sources, target, true),
       fromPackageNow,
     );
@@ -844,11 +849,59 @@ async function resolveExtends(
 }
 
 /**
- * Whether a base comes from a package: named by a package specifier, or by a path into
- * `node_modules`. Its files are not the project's own, so they may not name code to import.
+ * The package specifier a base is reached through (the one its parent was reached through, else
+ * its own when it names a package), or `undefined` for the project's own file. A module config is
+ * imported to be read, so one reached through a package is refused before it is read: only a
+ * module the loaded config names in its own `extends` may come from a package.
  */
-const isPackageBase = (specifier: string, target: string): boolean =>
-  !isRelativeSpecifier(specifier) || target.split("/").includes("node_modules");
+async function packageOfBase(
+  sources: SourceProvider,
+  parent: {
+    readonly file: string;
+    readonly chain: readonly string[];
+    readonly fromPackage: string | undefined;
+  },
+  specifier: string,
+  target: string,
+): Promise<string | undefined> {
+  const { file, chain, fromPackage } = parent;
+  const from =
+    fromPackage ?? ((await isPackageBase(sources, specifier, target)) ? specifier : undefined);
+  if (from !== undefined && chain.length > 0 && MODULE_CONFIG_RE.test(target)) {
+    throw new Error(
+      `Invalid config ${file}: extends "${specifier}": a base from a package ("${from}") cannot extend a TypeScript or JavaScript config, which typedintl would import. ` +
+        `Name it in the extends of your own config (${chain[0] ?? file}) instead.`,
+    );
+  }
+  return from;
+}
+
+const inNodeModules = (relative: string, separator: string): boolean =>
+  relative.split(separator).includes("node_modules");
+
+/**
+ * Whether a base comes from a package: named by a package specifier, or by a path into
+ * `node_modules`, also through a symlink (a path whose real location is in `node_modules`, below
+ * the project's real root). Its files are not the project's own, so they may not name code to import.
+ */
+async function isPackageBase(
+  sources: SourceProvider,
+  specifier: string,
+  target: string,
+): Promise<boolean> {
+  if (!isRelativeSpecifier(specifier) || inNodeModules(target, "/")) return true;
+  if (sources.root === undefined) return false;
+  const [realRoot, real] = await Promise.all([
+    realpath(sources.root).catch(() => undefined),
+    realpath(path.resolve(sources.root, target)).catch(() => undefined),
+  ]);
+  // A file that cannot be resolved is not read either: reading it reports the error.
+  return (
+    realRoot !== undefined &&
+    real !== undefined &&
+    inNodeModules(path.relative(realRoot, real), path.sep)
+  );
+}
 
 /**
  * The fields of a raw config that name a module the CLI imports: `customRules`, which `check` runs,

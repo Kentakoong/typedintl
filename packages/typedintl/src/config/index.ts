@@ -284,7 +284,8 @@ export interface TypedintlConfig extends I18nConfig {
    * entries win over earlier ones, and this file wins over all. Fields are replaced, except `rules`
    * and `errors` (merged key by key), `overrides` (appended, so this file's win) and
    * `requiredLocales` (united). A base from a package (or a path into `node_modules`) cannot set
-   * `customRules` or an `errors` registry, the modules the CLI imports: set them in your own config.
+   * `customRules` or an `errors` registry, the modules the CLI imports, nor extend a `.ts` or `.mjs`
+   * config, which is imported to be read: name them in your own config.
    * The app's runtime never reads it: in a TypeScript config, combine the objects with
    * `extendConfig` instead.
    */
@@ -311,7 +312,8 @@ export interface TypedintlConfig extends I18nConfig {
    * config: `"./typedintl.rules.ts"`. Only the CLI loads it (ESM or CommonJS), so the rules never
    * reach the app's bundle. A base from a package (an `extends` that is no `./` or `../` path, or
    * one into `node_modules`) cannot set it: set it in your own config. Extending a package's JSON
-   * config then runs none of its code; a `.ts` or `.mjs` base is itself imported.
+   * config then runs none of its code; a package's `.ts` or `.mjs` base runs only when this config
+   * names it in `extends`.
    */
   readonly customRules?: string | undefined;
   /**

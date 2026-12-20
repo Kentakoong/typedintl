@@ -321,6 +321,60 @@ describe("config extends on disk", () => {
       expect(ran()).toBe(false);
     });
 
+    it("refuses a script config a package base extends, at any depth, before importing it", async () => {
+      await writeFile(path.join(packageDir(), "mod.mjs"), MARKER_MODULE);
+      await writePackage({ extends: "./mod.mjs" });
+      await writeFile(
+        path.join(dir, "typedintl.config.json"),
+        JSON.stringify({ extends: "@acme/i18n/typedintl.json" }),
+      );
+      const direct = await check();
+      expect(direct.code).toBe(2);
+      expect(direct.stderr).toMatch(
+        /extends "\.\/mod\.mjs": a base from a package \("@acme\/i18n\/typedintl\.json"\) cannot extend a TypeScript or JavaScript config.*your own config \(typedintl\.config\.json\)/u,
+      );
+      await writePackage({ extends: "./inner.json" });
+      await writeFile(
+        path.join(packageDir(), "inner.json"),
+        JSON.stringify({ extends: "./mod.mjs" }),
+      );
+      await expect(loadCliConfig(createDiskSourceProvider(dir))).rejects.toThrow(
+        /inner\.json: extends "\.\/mod\.mjs": a base from a package/u,
+      );
+      expect(ran()).toBe(false);
+    });
+
+    it("loads a package's script config that the config names in its own extends", async () => {
+      await writeFile(
+        path.join(packageDir(), "package.json"),
+        JSON.stringify({ name: "@acme/i18n", exports: { "./typedintl.mjs": "./typedintl.mjs" } }),
+      );
+      await writeFile(
+        path.join(packageDir(), "typedintl.mjs"),
+        MARKER_MODULE.replace("export default [];", 'export default { syntax: "icu" };'),
+      );
+      await writeFile(
+        path.join(dir, "typedintl.config.json"),
+        JSON.stringify({ extends: "@acme/i18n/typedintl.mjs", syntax: "simple" }),
+      );
+      const config = await loadCliConfig(createDiskSourceProvider(dir));
+      expect(config.syntax).toBe("simple");
+      expect(ran()).toBe(true);
+    });
+
+    it("treats a symlink in the project that points into node_modules as a package base", async () => {
+      await writePackage({ customRules: "./mark.mjs" });
+      await symlink(path.join(packageDir(), "typedintl.json"), path.join(dir, "shared.json"));
+      await writeFile(
+        path.join(dir, "typedintl.config.json"),
+        JSON.stringify({ extends: "./shared.json" }),
+      );
+      await expect(loadCliConfig(createDiskSourceProvider(dir))).rejects.toThrow(
+        /shared\.json: customRules: a base from a package \("\.\/shared\.json"\)/u,
+      );
+      expect(ran()).toBe(false);
+    });
+
     it("refuses the package's module even when the config sets its own", async () => {
       await writePackage({ customRules: "./mark.mjs" });
       await writeFile(path.join(dir, "mine.mjs"), MARKER_MODULE);
