@@ -34,6 +34,19 @@ export interface CollectOptions {
   readonly catalogOf: (moduleId: string) => NamespaceModule | undefined;
   /** The id of the namespace a module id uses (the module an import of a catalog resolves to). */
   readonly usedBy: (moduleId: string) => string | undefined;
+  /**
+   * What the bundler knows of a module: the modules that import it, and those it imports with
+   * `import()`. With it, a namespace counts as used where the modules that import it are (the
+   * bundler may put the module an import of it resolves to in a chunk they share), and the
+   * entry's own namespaces are told from the ones it reads for a page (see codeNamespaces).
+   */
+  readonly moduleInfo?: ((moduleId: string) => ModuleLinks | null) | undefined;
+}
+
+/** What {@link CollectOptions.moduleInfo} gives of a module. */
+export interface ModuleLinks {
+  readonly importers: readonly string[];
+  readonly dynamicallyImportedIds: readonly string[];
 }
 
 const byCodeUnit = (left: string, right: string): number =>
@@ -43,7 +56,8 @@ const byCodeUnit = (left: string, right: string): number =>
  * Map each namespace of a client bundle, per locale, to the chunks a browser needs to run its
  * words module: the module's chunk and every chunk that one imports statically, without the
  * chunks an entry loads anyway. Also map each code chunk to the namespaces it and its static
- * imports use, so a page that preloads a route's chunks can hint their words.
+ * imports use, so a page that preloads a route's chunks can hint their words (see
+ * {@link codeNamespaces}).
  *
  * The output is deterministic: files, locales, ids and chunks are sorted.
  *
@@ -58,7 +72,7 @@ export function collectNamespaceChunks(
   const sorted = bundle.toSorted((left, right) => byCodeUnit(left.fileName, right.fileName));
   const closure = closureOf(new Map(sorted.map((chunk) => [chunk.fileName, chunk])));
   const initial = closure(sorted.filter((chunk) => chunk.isEntry).map((chunk) => chunk.fileName));
-  const { owners, uses } = indexModules(sorted, options);
+  const { owners, uses, readers, chunkOf } = indexModules(sorted, options);
 
   const files: string[] = [];
   const indexes = new Map<string, number>();
@@ -82,7 +96,15 @@ export function collectNamespaceChunks(
     }
     locales[locale] = out;
   }
-  const code = codeNamespaces(sorted, { closure, uses, initial, catalogOf: options.catalogOf });
+  const code = codeNamespaces(sorted, {
+    closure,
+    uses,
+    readers,
+    chunkOf,
+    initial,
+    catalogOf: options.catalogOf,
+    dynamicImportsOf: (moduleId) => options.moduleInfo?.(moduleId)?.dynamicallyImportedIds ?? [],
+  });
   // Nothing to hint at all: the empty map (a server then renders no hints).
   return files.length === 0
     ? { base: options.base, files, locales: {} }
@@ -106,20 +128,43 @@ function closureOf(
   };
 }
 
-/** Locale → id → chunks holding its module; chunk → ids its own modules use. */
-function indexModules(
-  sorted: readonly BuiltChunk[],
-  options: CollectOptions,
-): { owners: Map<string, Map<string, Set<string>>>; uses: Map<string, Set<string>> } {
+/** What {@link indexModules} finds of a bundle's modules. */
+interface ModuleIndex {
+  /** Locale → namespace id → the chunks holding its catalog module. */
+  readonly owners: Map<string, Map<string, Set<string>>>;
+  /** Chunk → the ids of the namespaces its modules import. */
+  readonly uses: Map<string, Set<string>>;
+  /** Namespace id → the modules that import it (without module info: its own module). */
+  readonly readers: Map<string, Set<string>>;
+  /** Module id → its chunk. */
+  readonly chunkOf: Map<string, string>;
+}
+
+function indexModules(sorted: readonly BuiltChunk[], options: CollectOptions): ModuleIndex {
   const owners = new Map<string, Map<string, Set<string>>>();
   const uses = new Map<string, Set<string>>();
+  const readers = new Map<string, Set<string>>();
+  const chunkOf = new Map<string, string>();
+  for (const chunk of sorted) {
+    for (const moduleId of chunk.moduleIds) chunkOf.set(moduleId, chunk.fileName);
+  }
+  const read = (reader: string, id: string): void => {
+    const name = chunkOf.get(reader);
+    if (name === undefined) return;
+    let ids = uses.get(name);
+    if (ids === undefined) uses.set(name, (ids = new Set()));
+    ids.add(id);
+    let modules = readers.get(id);
+    if (modules === undefined) readers.set(id, (modules = new Set()));
+    modules.add(reader);
+  };
   for (const chunk of sorted) {
     for (const moduleId of chunk.moduleIds) {
       const used = options.usedBy(moduleId);
       if (used !== undefined) {
-        let ids = uses.get(chunk.fileName);
-        if (ids === undefined) uses.set(chunk.fileName, (ids = new Set()));
-        ids.add(used);
+        // The modules that import it read it (the module itself, where the bundler said none).
+        const importers = options.moduleInfo?.(moduleId)?.importers ?? [];
+        for (const reader of importers.length > 0 ? importers : [moduleId]) read(reader, used);
       }
       const module = options.catalogOf(moduleId);
       if (module === undefined) continue;
@@ -130,33 +175,74 @@ function indexModules(
       held.add(chunk.fileName);
     }
   }
-  return { owners, uses };
+  return { owners, uses, readers, chunkOf };
 }
 
+/** A module's id without its query (`route.tsx?tsr-split=component` → `route.tsx`). */
+const fileOf = (moduleId: string): string => moduleId.replace(/[?#].*$/su, "");
+
 /**
- * What each code chunk adds to the entry's namespaces: the entry's are the server's to record (a
- * file-routed app's entry holds every route's loader, so they would be every page's).
+ * The namespaces of each code chunk, for a page that hints the words of the chunks it preloads.
+ *
+ * A lazy chunk lists the namespaces it and its static imports use, past the chunks the entry
+ * loads (a lazy chunk imports the entry's shared code, which would bring in all of the entry's).
+ *
+ * A chunk the entry loads lists the entry's own namespaces: those a module of the entry reads
+ * other than for a page, such as what the app's root renders. The entry of a file-routed app also
+ * holds each route's definition (its loader, its `head()`), which reads the page's namespace: a
+ * module that imports a page with `import()`, or that is another part of the same file as a
+ * module of the page (TanStack Start's split route files), reads a namespace that page uses for
+ * the page, and that page's chunk lists it. Listed by the entry, it would be every page's.
  */
 function codeNamespaces(
   sorted: readonly BuiltChunk[],
   context: {
     readonly closure: (roots: Iterable<string>) => Set<string>;
     readonly uses: ReadonlyMap<string, ReadonlySet<string>>;
+    readonly readers: ReadonlyMap<string, ReadonlySet<string>>;
+    readonly chunkOf: ReadonlyMap<string, string>;
     readonly initial: ReadonlySet<string>;
     readonly catalogOf: CollectOptions["catalogOf"];
+    readonly dynamicImportsOf: (moduleId: string) => readonly string[];
   },
 ): Record<string, string[]> {
-  const { closure, uses, initial, catalogOf } = context;
-  const usedFrom = (roots: Iterable<string>): Set<string> => {
+  const { closure, uses, readers, chunkOf, initial, catalogOf, dynamicImportsOf } = context;
+  const usedFrom = (names: Iterable<string>): Set<string> => {
     const ids = new Set<string>();
-    for (const name of closure(roots)) for (const id of uses.get(name) ?? []) ids.add(id);
+    for (const name of names) for (const id of uses.get(name) ?? []) ids.add(id);
     return ids;
   };
-  const entryUses = usedFrom(initial);
+  const lazyUses = new Map<string, Set<string>>();
+  const usedLazily = (name: string): Set<string> => {
+    let ids = lazyUses.get(name);
+    if (ids === undefined) {
+      ids = usedFrom([...closure([name])].filter((reached) => !initial.has(reached)));
+      lazyUses.set(name, ids);
+    }
+    return ids;
+  };
+  const isLazy = (moduleId: string): boolean => {
+    const name = chunkOf.get(moduleId);
+    return name !== undefined && !initial.has(name);
+  };
+  /** Whether a module of the entry reads `id` for a page (see above). */
+  const forPage = (reader: string, id: string, all: ReadonlySet<string>): boolean =>
+    dynamicImportsOf(reader).some((target) => {
+      const name = chunkOf.get(target);
+      return name !== undefined && !initial.has(name) && usedLazily(name).has(id);
+    }) || [...all].some((other) => isLazy(other) && fileOf(other) === fileOf(reader));
+  const own = new Set<string>();
+  for (const [id, all] of readers) {
+    for (const reader of all) {
+      if (!isLazy(reader) && chunkOf.has(reader) && !forPage(reader, id, all)) own.add(id);
+    }
+  }
   const code: Record<string, string[]> = {};
   for (const chunk of sorted) {
     if (chunk.moduleIds.every((moduleId) => catalogOf(moduleId) !== undefined)) continue;
-    const ids = [...usedFrom([chunk.fileName])].filter((id) => !entryUses.has(id));
+    const ids = initial.has(chunk.fileName)
+      ? [...usedFrom(closure([chunk.fileName]))].filter((id) => own.has(id))
+      : [...usedLazily(chunk.fileName)];
     if (ids.length > 0) code[chunk.fileName] = ids.toSorted(byCodeUnit);
   }
   return code;

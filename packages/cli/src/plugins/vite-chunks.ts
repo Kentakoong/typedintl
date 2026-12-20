@@ -130,7 +130,12 @@ export function chunksPlugin(state: ChunksHost): Plugin {
       const { catalogOf, usedBy } = await state.namespaces();
       let chunks = collectNamespaceChunks(
         Object.values(bundle).filter((file) => isBuiltChunk(file)),
-        { base: this.environment.config.base, catalogOf, usedBy },
+        {
+          base: this.environment.config.base,
+          catalogOf,
+          usedBy,
+          moduleInfo: (moduleId) => this.getModuleInfo(moduleId),
+        },
       );
       if (reason !== undefined) {
         // A wrong URL costs a request and hints nothing: no hints, and say why when there were some.
