@@ -375,7 +375,7 @@ Sizes are minified and gzipped, measured on the built output, and enforced as bu
 
 <!-- sizes:end -->
 
-`@typedintl/core/internal` is the runtime the CLI and the build plugins import. It is not public API, is exempt from semver and may change in any release: do not import it.
+`@typedintl/core/internal` is the runtime the CLI and the build plugins import. It is not part of the public API and may change in any release: do not import it.
 
 ## Security
 
