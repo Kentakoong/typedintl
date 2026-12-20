@@ -8,6 +8,7 @@ import { diffRegistries, type ChangeClass, type RegistryDiff } from "./diff.js";
 import { legacyNumberIssues } from "./import-registry.js";
 import {
   DERIVED_VERSION_HASH_BASE,
+  derivedVersionMark,
   fileHash,
   normalizeEol,
   registryHash,
@@ -50,7 +51,7 @@ export interface ContractLock {
    * {@link registryHash} of the vendored registry: the contract hash, of its wire contract only
    * (no titles, descriptions or extensions), as in the headers of generated files and as
    * `--expect-sha256` takes it. A version `contract pull` derived (marked
-   * `extensions["x-code-list"].versionDerived` in the vendored file) is hashed as `1.0.0`, so
+   * `extensions["x-code-list"].versionDerived: "<version>"` in the vendored file) is hashed as `1.0.0`, so
    * pulling the same source gives the same hash on every machine.
    */
   readonly sha256: string;
@@ -357,19 +358,49 @@ function bumpVersion(version: string, level: ChangeClass | "none"): string {
   return version;
 }
 
-/** `raw` at `version`, marked as derived in `extensions["x-code-list"]` (keys kept sorted). */
-function markedDerived(raw: Record<string, unknown>, version: string): Record<string, unknown> {
+/**
+ * `raw` at `version` with `extensions["x-code-list"].versionDerived` set to `mark` (keys kept
+ * sorted), or removed when `mark` is `undefined`.
+ */
+function withMark(
+  raw: Record<string, unknown>,
+  version: unknown,
+  mark: string | undefined,
+): Record<string, unknown> {
   const extensions = isObj(raw["extensions"]) ? raw["extensions"] : {};
-  const codeList = isObj(extensions["x-code-list"]) ? extensions["x-code-list"] : {};
+  const { versionDerived: _old, ...codeList } = isObj(extensions["x-code-list"])
+    ? extensions["x-code-list"]
+    : {};
   const marked = Object.fromEntries(
-    Object.entries({ ...codeList, versionDerived: true }).toSorted(([left], [right]) =>
-      left < right ? -1 : 1,
+    Object.entries(mark === undefined ? codeList : { ...codeList, versionDerived: mark }).toSorted(
+      ([left], [right]) => (left < right ? -1 : 1),
     ),
   );
   return { ...raw, version, extensions: { ...extensions, "x-code-list": marked } };
 }
 
+/** `raw` at `version`, marked as derived (see {@link isVersionDerived}). */
+const markedDerived = (raw: Record<string, unknown>, version: string): Record<string, unknown> =>
+  withMark(raw, version, version);
+
 const jsonText = (raw: unknown): string => `${JSON.stringify(raw, null, 2)}\n`;
+
+/**
+ * A source with a version of its own, without a derived-version mark it may carry (a copy that
+ * `contract pull` vendored elsewhere): the version is explicit here, and a version-only change
+ * must move the contract hash. Vendored as JSON then, not byte for byte; `onWarning` says so.
+ */
+function withoutMark(
+  loaded: LoadedRegistrySource,
+  onWarning: ((message: string) => void) | undefined,
+): LoadedRegistrySource {
+  if (!isObj(loaded.raw) || derivedVersionMark(loaded.raw) === undefined) return loaded;
+  const raw = withMark(loaded.raw, loaded.raw["version"], undefined);
+  onWarning?.(
+    `${loaded.spec} has its own version, so its extensions["x-code-list"].versionDerived mark is dropped.`,
+  );
+  return { ...loaded, raw, text: jsonText(raw) };
+}
 
 /**
  * How a source changed since a lock whose vendored file is gone: only the lock's hashes are left,
@@ -403,7 +434,8 @@ function withDerivedVersion(
     readonly onWarning: ((message: string) => void) | undefined;
   },
 ): LoadedRegistrySource {
-  if (loaded.versioned || !isObj(loaded.raw)) return loaded;
+  if (loaded.versioned) return withoutMark(loaded, context.onWarning);
+  if (!isObj(loaded.raw)) return loaded;
   const prior = isObj(previous) ? previous["version"] : undefined;
   const { lock } = context;
   let version = DERIVED_VERSION_HASH_BASE;
@@ -607,7 +639,7 @@ async function loadForPull(
       `--keep-source needs a source read as a file; ${loaded.spec} is a registry module.`,
     );
   }
-  if (loaded.versioned) return loaded;
+  if (loaded.versioned) return withoutMark(loaded, options.onWarning);
   return withDerivedVersion(loaded, await readVendored(sources, files.out), {
     lock: files.previous,
     out: files.out,

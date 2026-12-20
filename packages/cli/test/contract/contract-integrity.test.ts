@@ -216,6 +216,22 @@ describe("contract pull: hashes of the source and of the vendored file", () => {
   });
 });
 
+/** A one-code registry at `version` whose derived-version mark is `mark`. */
+const oneCode = (version: string, mark: unknown) => ({
+  name: "a",
+  version,
+  domains: ["a"],
+  codes: { "a.b": { status: 400 } },
+  extensions: { "x-code-list": { versionDerived: mark } },
+});
+
+/** {@link oneCode} at an explicit `version` that carries a mark naming it, as a file. */
+const marked = (version: string): string =>
+  text({
+    ...oneCode(version, version),
+    extensions: { "x-code-list": { schemaVersion: 3, versionDerived: version } },
+  });
+
 /** A project that pulled {@link codeList}, its output cleared. */
 async function pulled() {
   const run = cli({ [UPSTREAM]: text(codeList()) });
@@ -488,6 +504,35 @@ describe("contract versions of code lists without contractVersion", () => {
     const kept = createMemorySourceProvider({ [UPSTREAM]: text(codeList()) });
     await pullContract(kept, { from: UPSTREAM, contractVersion: "1.4.2" });
     expect((await pullContract(kept, {})).lock?.version).toBe("1.4.2");
+  });
+
+  it("honours the derived-version mark only on the version it was derived as", () => {
+    const derived = registryHash(oneCode("2.3.0", "2.3.0"));
+    expect(registryHash(oneCode("1.0.0", "1.0.0"))).toBe(derived);
+    // An explicit version: the mark names another version, or is not a version at all.
+    expect(registryHash(oneCode("7.0.0", "2.3.0"))).not.toBe(derived);
+    expect(registryHash(oneCode("2.3.0", true))).not.toBe(registryHash(oneCode("7.0.0", true)));
+  });
+
+  it("drops the mark from a source with its own version, so a version change moves sha256", async () => {
+    const warnings: string[] = [];
+    const sources = createMemorySourceProvider({ "typed.json": marked("2.3.0") });
+    const first = await pullContract(sources, {
+      from: "typed.json",
+      onWarning: (warning) => {
+        warnings.push(warning);
+      },
+    });
+    expect(warnings).toEqual([expect.stringContaining("typed.json has its own version")]);
+    const vendored = await sources.readFile("errors.registry.json");
+    expect(vendored).not.toContain("versionDerived");
+    expect(first.lock?.sha256).toBe(registryHash(JSON.parse(vendored)));
+    await sources.writeFile("typed.json", marked("7.0.0"));
+    const pinned = await pullContract(sources, { expectSha256: first.lock?.sha256 ?? "" });
+    expect(pinned.issues.map((issue) => issue.path)).toEqual(["sha256"]);
+    const moved = await pullContract(sources, {});
+    expect(moved.lock?.sha256).not.toBe(first.lock?.sha256);
+    expect((await checkContract(sources)).findings).toEqual([]);
   });
 
   it("diff --require-bump explains a code list without versions instead of passing or guessing", async () => {
