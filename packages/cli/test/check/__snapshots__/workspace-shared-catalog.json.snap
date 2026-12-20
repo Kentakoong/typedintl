@@ -253,6 +253,96 @@
       "message": "Incomplete CLDR cardinal plural categories for \"packages/i18n:common.k38\" (count) in \"fr\": missing 'many'."
     },
     {
+      "rule": "plural-invalid-category",
+      "severity": "warning",
+      "locale": "th",
+      "key": "packages/i18n:common.k2",
+      "file": "packages/i18n/locales/common/th.ts",
+      "line": 3,
+      "column": 69,
+      "message": "Impossible cardinal plural category 'one' for \"packages/i18n:common.k2\" (count) in \"th\": the locale only has 'other', so this branch is never chosen. Use an exact `=N` branch for one number, or selectordinal for ranks."
+    },
+    {
+      "rule": "plural-invalid-category",
+      "severity": "warning",
+      "locale": "th",
+      "key": "packages/i18n:common.k6",
+      "file": "packages/i18n/locales/common/th.ts",
+      "line": 3,
+      "column": 209,
+      "message": "Impossible cardinal plural category 'one' for \"packages/i18n:common.k6\" (count) in \"th\": the locale only has 'other', so this branch is never chosen. Use an exact `=N` branch for one number, or selectordinal for ranks."
+    },
+    {
+      "rule": "plural-invalid-category",
+      "severity": "warning",
+      "locale": "th",
+      "key": "packages/i18n:common.k10",
+      "file": "packages/i18n/locales/common/th.ts",
+      "line": 3,
+      "column": 383,
+      "message": "Impossible cardinal plural category 'one' for \"packages/i18n:common.k10\" (count) in \"th\": the locale only has 'other', so this branch is never chosen. Use an exact `=N` branch for one number, or selectordinal for ranks."
+    },
+    {
+      "rule": "plural-invalid-category",
+      "severity": "warning",
+      "locale": "th",
+      "key": "packages/i18n:common.k14",
+      "file": "packages/i18n/locales/common/th.ts",
+      "line": 3,
+      "column": 564,
+      "message": "Impossible cardinal plural category 'one' for \"packages/i18n:common.k14\" (count) in \"th\": the locale only has 'other', so this branch is never chosen. Use an exact `=N` branch for one number, or selectordinal for ranks."
+    },
+    {
+      "rule": "plural-invalid-category",
+      "severity": "warning",
+      "locale": "th",
+      "key": "packages/i18n:common.k22",
+      "file": "packages/i18n/locales/common/th.ts",
+      "line": 3,
+      "column": 869,
+      "message": "Impossible cardinal plural category 'one' for \"packages/i18n:common.k22\" (count) in \"th\": the locale only has 'other', so this branch is never chosen. Use an exact `=N` branch for one number, or selectordinal for ranks."
+    },
+    {
+      "rule": "plural-invalid-category",
+      "severity": "warning",
+      "locale": "th",
+      "key": "packages/i18n:common.k26",
+      "file": "packages/i18n/locales/common/th.ts",
+      "line": 3,
+      "column": 1050,
+      "message": "Impossible cardinal plural category 'one' for \"packages/i18n:common.k26\" (count) in \"th\": the locale only has 'other', so this branch is never chosen. Use an exact `=N` branch for one number, or selectordinal for ranks."
+    },
+    {
+      "rule": "plural-invalid-category",
+      "severity": "warning",
+      "locale": "th",
+      "key": "packages/i18n:common.k30",
+      "file": "packages/i18n/locales/common/th.ts",
+      "line": 3,
+      "column": 1231,
+      "message": "Impossible cardinal plural category 'one' for \"packages/i18n:common.k30\" (count) in \"th\": the locale only has 'other', so this branch is never chosen. Use an exact `=N` branch for one number, or selectordinal for ranks."
+    },
+    {
+      "rule": "plural-invalid-category",
+      "severity": "warning",
+      "locale": "th",
+      "key": "packages/i18n:common.k34",
+      "file": "packages/i18n/locales/common/th.ts",
+      "line": 3,
+      "column": 1347,
+      "message": "Impossible cardinal plural category 'one' for \"packages/i18n:common.k34\" (count) in \"th\": the locale only has 'other', so this branch is never chosen. Use an exact `=N` branch for one number, or selectordinal for ranks."
+    },
+    {
+      "rule": "plural-invalid-category",
+      "severity": "warning",
+      "locale": "th",
+      "key": "packages/i18n:common.k38",
+      "file": "packages/i18n/locales/common/th.ts",
+      "line": 3,
+      "column": 1528,
+      "message": "Impossible cardinal plural category 'one' for \"packages/i18n:common.k38\" (count) in \"th\": the locale only has 'other', so this branch is never chosen. Use an exact `=N` branch for one number, or selectordinal for ranks."
+    },
+    {
       "rule": "icu-parity",
       "severity": "error",
       "locale": "fr",
@@ -414,7 +504,7 @@
     }
   ],
   "errors": 31,
-  "warnings": 14,
+  "warnings": 23,
   "infos": 0,
   "passed": false,
   "stats": {
@@ -486,7 +576,7 @@
       "configFile": "packages/i18n/typedintl.config.json",
       "passed": false,
       "errors": 7,
-      "warnings": 11,
+      "warnings": 20,
       "infos": 0,
       "stats": {
         "filesScanned": 0,

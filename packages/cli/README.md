@@ -196,6 +196,10 @@ See [Rules](https://github.com/Kentakoong/typedintl/wiki/CLI-Reference#rules) fo
 - `icu-syntax`: A message is not valid ICU MessageFormat.
 - `icu-parity`: A translation's placeholders or tags differ from the default locale.
 - `plural-completeness`: A plural message lacks CLDR categories the locale uses.
+- `plural-invalid-category`: A plural uses a category the locale does not have (few in English), so that branch is never chosen.
+- `plural-parity`: The default locale's message uses plural (or selectordinal) on an argument and a translation prints it as a plain value, though its locale has plural forms.
+- `count-without-plural`: Off by default. A count (count, max, min, total, n, num, *Count) is printed as a plain number beside a word in a locale with plural forms, so the word cannot agree with it.
+- `empty-message`: A translation is empty or whitespace only, so it renders as blank text.
 - `duplicate-value`: Several default-locale keys share the same text.
 - `hardcoded-text`: User-visible text is written inline instead of through a catalog.
 - `hardcoded-zod-message`: A zod validation message is written inline instead of coming from a catalog.
@@ -218,6 +222,13 @@ See [Rules](https://github.com/Kentakoong/typedintl/wiki/CLI-Reference#rules) fo
 - `error-render-failed`: An error message failed to render with sample params (check --render-errors).
 
 <!-- cli-rules:end -->
+
+#### The plural and empty-message rules
+
+- `empty-message` (error): an empty or whitespace-only translation, in any locale and syntax.
+- `plural-invalid-category` (ICU only): an error where the locale has other categories (`zero` or `few` in English: the author meant a form that never shows, so use `=0`), a warning where it has only `other` (a harmless dead `one` in Japanese). An exact `=N` branch is always allowed. A locale code the runtime has no plural data for (`jp`, `cn`) is skipped.
+- `plural-parity` (ICU only, error): the default locale's message uses `plural` or `selectordinal` on an argument and a translation prints it as a plain `{count}` right next to a word (`{count} Artikel`). Not reported: a locale with only the `other` category (ja, zh, th, ko; for ordinals also ru, de, ar), a rephrase that drops the noun (`Элементов: {count}`), a dropped argument (that is `icu-parity`), and an unknown locale code.
+- `count-without-plural` (ICU only, **off by default**; enable with `rules: { "count-without-plural": "warning" }`): a heuristic. The argument is named `count`, `max`, `min`, `total`, `n`, `num` or ends in `Count` (`itemCount`, not `account`), is a plain `{arg}` or `{arg, number}` with no style, and a word follows it directly, in a locale with more than one plural category. Not reported: the word before a number (`Page {n}`), an argument inside a `plural` or `selectordinal` branch, an argument the message or the default locale's message already pluralises, units and qualifiers after it (`MB`, `USD`, `x`, `more`, `or less`, `found`, `done`, `failed`, `active`, `off`), and `{n} of {total}`. Expect some false positives even then.
 
 </details>
 

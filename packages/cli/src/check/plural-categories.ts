@@ -1,3 +1,5 @@
+import type { IRPart } from "@typedintl/core/syntax/icu";
+
 /**
  * CLDR plural categories a locale defines, and which of them stand for a finite set of whole
  * numbers (English `one` is exactly 1, Arabic `zero` exactly 0). An exact `=N` branch is chosen
@@ -18,6 +20,8 @@ export interface LocalePluralCategories {
    * is absent.
    */
   readonly exact: ReadonlyMap<string, readonly number[]>;
+  /** `false` when the locale tag is invalid, so `categories` is a stand-in, not CLDR's list. */
+  readonly known: boolean;
 }
 
 /** Whole numbers whose categories are collected; a hit at or above it means the set repeats. */
@@ -36,7 +40,7 @@ const FRACTION_BASES = 110;
 
 const cache = new Map<string, LocalePluralCategories>();
 
-const FALLBACK: LocalePluralCategories = { categories: ["other"], exact: new Map() };
+const FALLBACK: LocalePluralCategories = { categories: ["other"], exact: new Map(), known: false };
 
 function probe(rules: Intl.PluralRules): LocalePluralCategories {
   const categories = rules.resolvedOptions().pluralCategories;
@@ -56,7 +60,7 @@ function probe(rules: Intl.PluralRules): LocalePluralCategories {
   for (const [category, numbers] of hits) {
     if (!unbounded.has(category)) exact.set(category, numbers);
   }
-  return { categories, exact };
+  return { categories, exact, known: true };
 }
 
 /** The locale's plural categories for `type`, with their exact whole-number sets (cached). */
@@ -67,6 +71,10 @@ export function localePluralCategories(locale: string, type: PluralType): Locale
   let result: LocalePluralCategories;
   try {
     result = probe(new Intl.PluralRules(locale, { type }));
+    // A code the host has no data for (`jp`, `cn`) silently gets the host's own rules: not CLDR's.
+    if (Intl.PluralRules.supportedLocalesOf([locale]).length === 0) {
+      result = { ...result, known: false };
+    }
   } catch {
     result = FALLBACK;
   }
@@ -93,4 +101,133 @@ export function coveredByExactCases(
     if (below >= 0 && !cases.has(`=${below}`)) return false;
   }
   return true;
+}
+
+/* Plain arguments printed beside a word: the `count-without-plural` heuristic and `plural-parity`. */
+
+/** Argument names that, written as a plain number beside a noun, usually count something. */
+const COUNT_NAME_RE = /^(?:count|max|min|total|n|num)$|[a-z\d]Count$/u;
+
+/** A word right after the value: at most one space, then a letter. */
+const WORD_AFTER_RE = /^[ \u00A0]?(\p{L}[\p{L}\p{M}]*)/u;
+/** A word right before the value: a letter, then at most one space (a `:` or `,` ends the label). */
+const WORD_BEFORE_RE = /\p{L}[ \u00A0]?$/u;
+
+/**
+ * Words after a number that are no counted noun: units (`{size} MB`), and words that qualify the
+ * number or the list (`{n} more`, `{n} or less`, `{n} done`).
+ */
+const NOT_A_NOUN = new Set([
+  "mb",
+  "kb",
+  "gb",
+  "tb",
+  "px",
+  "ms",
+  "usd",
+  "eur",
+  "gbp",
+  "thb",
+  "jpy",
+  "x",
+  "th",
+  "st",
+  "nd",
+  "rd",
+  "more",
+  "less",
+  "fewer",
+  "or",
+  "of",
+  "and",
+  "to",
+  "found",
+  "done",
+  "failed",
+  "active",
+  "off",
+]);
+
+/** Parts that print a value, so a word between two of them is a joiner (`{n} of {total}`). */
+const isValuePart = (part: IRPart | undefined): boolean =>
+  part !== undefined &&
+  (part.type === "var" || part.type === "format" || part.type === "match" || part.type === "pound");
+
+interface WalkOptions {
+  /** Also a word right before the value counts as beside it. */
+  readonly before: boolean;
+  /** Read inside `plural` and `selectordinal` branches too. */
+  readonly inPlural: boolean;
+}
+
+function wordAfter(parts: readonly IRPart[], index: number): boolean {
+  const next = parts[index + 1];
+  if (next?.type !== "text") return false;
+  const word = WORD_AFTER_RE.exec(next.value);
+  if (word === null) return false;
+  if (NOT_A_NOUN.has((word[1] ?? "").toLowerCase())) return false;
+  // "{n} of {total}": a word with a value right behind it is a joiner, not a counted noun.
+  const rest = next.value.slice(word[0].length);
+  return !(/^[ \u00A0]*$/u.test(rest) && isValuePart(parts[index + 2]));
+}
+
+function wordBefore(parts: readonly IRPart[], index: number): boolean {
+  const prev = parts[index - 1];
+  return prev?.type === "text" && WORD_BEFORE_RE.test(prev.value);
+}
+
+function collectBesideWord(parts: readonly IRPart[], opts: WalkOptions, out: Set<string>): void {
+  parts.forEach((part, index) => {
+    if (part.type === "match") {
+      if (part.kind === "select" || opts.inPlural) {
+        for (const branch of Object.values(part.cases)) collectBesideWord(branch, opts, out);
+      }
+      return;
+    }
+    if (part.type === "tag") {
+      collectBesideWord(part.children, opts, out);
+      return;
+    }
+    const plainNumber =
+      part.type === "var" ||
+      (part.type === "format" && part.kind === "number" && (part.style ?? "") === "");
+    if (!plainNumber) return;
+    if (wordAfter(parts, index) || (opts.before && wordBefore(parts, index))) out.add(part.name);
+  });
+}
+
+function pluralNamesIn(parts: readonly IRPart[], out: Set<string>): void {
+  for (const part of parts) {
+    if (part.type === "match") {
+      if (part.kind !== "select") out.add(part.name);
+      for (const branch of Object.values(part.cases)) pluralNamesIn(branch, out);
+    } else if (part.type === "tag") pluralNamesIn(part.children, out);
+  }
+}
+
+/**
+ * Names of arguments a message prints as a plain value (`{count}`, `{n, number}`) directly next
+ * to a word, on either side (`{count} Artikel`, `Artikel {count}`), outside the units and
+ * qualifiers of `NOT_A_NOUN`. A word after a `:` or `,` is a label, not beside the value.
+ */
+export function plainArgsBesideWord(parts: readonly IRPart[]): ReadonlySet<string> {
+  const out = new Set<string>();
+  collectBesideWord(parts, { before: true, inPlural: true }, out);
+  return out;
+}
+
+/**
+ * Names of count-like arguments (`count`, `max`, `min`, `total`, `n`, `num`, `fooCount`) a
+ * message prints as a plain number with a word right after them (`{count} items`, `Up to {max}
+ * characters`). Not read: the word before a number (`Page {n}`), plural and selectordinal
+ * branches, and an argument that has a `plural` or `selectordinal` anywhere in the message.
+ */
+export function bareCountArgs(parts: readonly IRPart[]): readonly string[] {
+  const found = new Set<string>();
+  collectBesideWord(parts, { before: false, inPlural: false }, found);
+  const names = [...found].filter((name) => COUNT_NAME_RE.test(name));
+  if (names.length === 0) return [];
+  const plural = new Set<string>();
+  pluralNamesIn(parts, plural);
+  return names.filter((name) => !plural.has(name));
 }
