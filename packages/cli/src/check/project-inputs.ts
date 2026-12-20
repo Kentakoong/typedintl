@@ -125,6 +125,8 @@ export interface ProjectInputs {
   readonly catalogIndex: CatalogIndex;
   /** TypeScript types were read for the keys built from variables (or none needed them). */
   readonly keyTypesRead: boolean;
+  /** Why the types those keys needed were not read (see `TypedKeyResult.unread`). */
+  readonly keyTypesUnread?: string | undefined;
 }
 
 /** The catalog modules a check reads, by file and by namespace and locale, and the locales' parents. */
@@ -320,6 +322,7 @@ async function linkProjectInputs(
     codeFiles,
     scans: link.scans,
     keyTypesRead: typed.read,
+    ...(typed.unread === undefined ? {} : { keyTypesUnread: typed.unread }),
     namespaceFindings: link.findings,
     catalogIndex: indexCatalogs({
       modules: [...loaded.modules, ...link.foreign],

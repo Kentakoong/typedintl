@@ -14,6 +14,7 @@ import {
   type ObjectExpression,
   type ParamPattern,
   type ParseResult,
+  type Program,
   type TemplateElement,
   type TSType,
 } from "oxc-parser";
@@ -45,8 +46,9 @@ export interface ExtractedKeyRef {
   /** The key is one the TypeScript type of the argument allows, not one written in the call. */
   readonly typed?: true | undefined;
   /**
-   * The line of the call, when a `typedintl-ignore-next-line` comment is above it (typed keys
-   * only): the key is not reported as undefined, and the comment counts as used when it would be.
+   * The line a `typedintl-ignore-next-line` comment silences, when one is above the call or above
+   * its key (typed keys only): the key is not reported as undefined, and the comment counts as
+   * used when it would be.
    */
   readonly silenced?: number | undefined;
   /** File containing the reference. */
@@ -135,10 +137,10 @@ export interface DynamicKeyFinding {
   /** 1-based column of the call. */
   readonly column: number;
   /**
-   * On a `typedintl-ignore-next-line` line, for a key the types resolve later: the comment is
-   * used only if the key stays unresolved.
+   * The line a `typedintl-ignore-next-line` comment silences (the call's first line or its key's),
+   * for a key the types resolve later: the comment is used only if the key stays unresolved.
    */
-  readonly suppressed?: true | undefined;
+  readonly suppressed?: number | undefined;
 }
 
 /**
@@ -646,6 +648,8 @@ interface Bindings {
   readonly scopes: readonly Map<string, Binding>[];
   readonly translationFunctions: ReadonlySet<string>;
   readonly translationHooks: ReadonlySet<string>;
+  /** Every name the module declares at its top level (imports, `const`, functions, classes). */
+  readonly moduleNames: ReadonlySet<string>;
 }
 
 function lookupBinding(bindings: Bindings, name: string): Binding | undefined {
@@ -1162,13 +1166,29 @@ function translatorBinding(expr: Expression, bindings: Bindings): Binding | unde
 
 /**
  * The translator an object's `t` is: the hook's namespace when the object is a hook call (awaited
- * or not), `useTranslations("auth")` or `getTranslations({ namespace })`, else the root translator.
+ * or not), `useTranslations("auth")` or `getTranslations({ namespace })`; the root translator when
+ * the object is an import or a module-level binding (`intl.t`). Any other object (`props.t`,
+ * `this.t`, the result of a function that is no hook) holds a translator handed in, whose
+ * namespace is the caller's: its keys are not read by type.
  */
 function translatorOfObject(object: Expression, bindings: Bindings): Binding {
   let node = unwrapExpr(object);
   if (node.type === "AwaitExpression") node = unwrapExpr(node.argument);
   const base = node.type === "CallExpression" ? callBinding(node, bindings) : undefined;
-  return base?.kind === "translator" || base?.kind === "opaque" ? base : ROOT_TRANSLATOR;
+  if (base?.kind === "translator" || base?.kind === "opaque") return base;
+  return isModuleObject(node, bindings) ? ROOT_TRANSLATOR : PARAMETER_TRANSLATOR;
+}
+
+/** `intl` or `app.intl`, when its root name is the module's own (no inner scope hides it). */
+function isModuleObject(node: Expression, bindings: Bindings): boolean {
+  let root = node;
+  while (root.type === "MemberExpression" && !root.computed) root = unwrapExpr(root.object);
+  if (root.type !== "Identifier") return false;
+  const { scopes } = bindings;
+  for (let i = scopes.length - 1; i > 0; i--) {
+    if (scopes[i]?.has(root.name) === true) return false;
+  }
+  return scopes[0]?.has(root.name) === true || bindings.moduleNames.has(root.name);
 }
 
 /**
@@ -1397,6 +1417,7 @@ interface ScanState {
   readonly translationFunctions: ReadonlySet<string>;
   /** The configured hooks, and the names this file imports a hook as (`useTranslations as useT`). */
   readonly translationHooks: Set<string>;
+  readonly moduleNames: ReadonlySet<string>;
   /** The file mentions `messagesOf`: only then are member reads checked for views. */
   readonly usesMessagesOf: boolean;
   /** The file may build zod schemas (and is not a test): only then are calls checked for messages. */
@@ -1497,31 +1518,41 @@ function pushStaticLiterals(state: ScanState, expr: Expression): void {
 const MAX_EXPRESSION_LENGTH = 60;
 
 /**
- * A call whose key cannot be resolved; `undefined` on a `typedintl-ignore-next-line` line. With
- * `deferred` (a key the types may still resolve), such a line gives a `suppressed` finding and
- * the comment counts as used only if the key stays unresolved.
+ * A call whose key cannot be resolved; `undefined` on a `typedintl-ignore-next-line` line. A call
+ * over several lines is silenced by a comment above its first line or above its key's (`key`).
+ * With `deferred` (a key the types may still resolve), such a line gives a `suppressed` finding
+ * and the comment counts as used only if the key stays unresolved.
  */
 function dynamicKeyFinding(
   state: ScanState,
   node: Node,
   reason: DynamicKeyFinding["reason"],
-  deferred = false,
+  { deferred = false, key }: { readonly deferred?: boolean; readonly key?: Node | undefined } = {},
 ): DynamicKeyFinding | undefined {
   const loc = offsetToLineCol(state.starts, node.start);
-  const ignored = deferred ? state.ignoreLines.peek(loc.line) : state.ignoreLines.has(loc.line);
-  if (ignored && !deferred) return undefined;
+  const keyLine = key === undefined ? loc.line : offsetToLineCol(state.starts, key.start).line;
+  const silenced = [loc.line, keyLine].find((line) => state.ignoreLines.peek(line));
+  if (silenced !== undefined && !deferred) {
+    state.ignoreLines.has(silenced);
+    return undefined;
+  }
   const source = state.source.slice(node.start, node.end).replaceAll(MULTI_WS_RE, " ");
   const expression =
     source.length > MAX_EXPRESSION_LENGTH
       ? `${source.slice(0, MAX_EXPRESSION_LENGTH - 1)}…`
       : source;
   const finding = { reason, expression, file: state.file, line: loc.line, column: loc.column };
-  return ignored ? { ...finding, suppressed: true } : finding;
+  return silenced === undefined ? finding : { ...finding, suppressed: silenced };
 }
 
 /** Report a call whose key cannot be resolved (`typedintl-ignore-next-line` silences it). */
-function pushDynamicKey(state: ScanState, node: Node, reason: DynamicKeyFinding["reason"]): void {
-  const finding = dynamicKeyFinding(state, node, reason);
+function pushDynamicKey(
+  state: ScanState,
+  node: Node,
+  reason: DynamicKeyFinding["reason"],
+  key?: Node,
+): void {
+  const finding = dynamicKeyFinding(state, node, reason, { key });
   if (finding !== undefined) state.dynamicKeys.push(finding);
 }
 
@@ -1554,7 +1585,7 @@ function resolveKeyArg(
   );
   if (candidates.typed !== undefined && candidates.typed.length > 0) {
     const loc = offsetToLineCol(state.starts, ref.offset);
-    const finding = dynamicKeyFinding(state, call, "key", true);
+    const finding = dynamicKeyFinding(state, call, "key", { deferred: true, key: arg0 });
     for (const branch of candidates.typed) {
       state.typedKeys?.push({
         prefix,
@@ -1578,7 +1609,9 @@ function resolveKeyArg(
     state.dynamicPatterns.add(joinPrefix(prefix, pattern));
   }
   // Imported constants are followed for encoder codes only.
-  if (candidates.unresolved || candidates.imports.length > 0) pushDynamicKey(state, call, "key");
+  if (candidates.unresolved || candidates.imports.length > 0) {
+    pushDynamicKey(state, call, "key", arg0);
+  }
   return candidates.staticKeys
     .filter((key) => key.length > 0)
     .map((key) => joinPrefix(prefix, key));
@@ -2476,7 +2509,8 @@ function recordTranslatorEscape(
 
 /**
  * `const { t } = intl` / `const { t: translate } = useTranslation()`: the root translator, or the
- * hook's namespace for `const { t } = useTranslations("auth")`.
+ * hook's namespace for `const { t } = useTranslations("auth")`. From any other object
+ * (`const { t } = props`) it is a translator handed in (see {@link translatorOfObject}).
  */
 function bindDestructuredTranslators(
   state: ScanState,
@@ -2540,9 +2574,14 @@ const isTranslationHook = (state: ScanState, name: string): boolean =>
  */
 function shadowPattern(state: ScanState, pattern: PatternNode, scope = state.scopes.at(-1)): void {
   if (scope === undefined) return;
+  const inner = scope !== state.scopes[0];
   for (const name of patternNames(pattern)) {
     if (scope.has(name)) continue;
-    if (isTranslatorName(state, name) || lookupBinding(state, name) !== undefined) {
+    if (
+      isTranslatorName(state, name) ||
+      lookupBinding(state, name) !== undefined ||
+      (inner && state.moduleNames.has(name))
+    ) {
       scope.set(name, SHADOW);
     }
   }
@@ -3272,6 +3311,32 @@ function parseErrorsOf(
   return out;
 }
 
+/** The names `program` declares at its top level, exported or not (see {@link isModuleObject}). */
+function topLevelNames(program: Program): Set<string> {
+  const names = new Set<string>();
+  for (const statement of program.body) {
+    const node =
+      (statement.type === "ExportNamedDeclaration" ||
+        statement.type === "ExportDefaultDeclaration") &&
+      statement.declaration !== null
+        ? statement.declaration
+        : statement;
+    if (node.type === "VariableDeclaration") {
+      for (const declarator of node.declarations) {
+        for (const name of patternNames(declarator.id)) names.add(name);
+      }
+    } else if (
+      (node.type === "FunctionDeclaration" || node.type === "ClassDeclaration") &&
+      node.id !== null
+    ) {
+      names.add(node.id.name);
+    } else if (node.type === "ImportDeclaration") {
+      for (const spec of node.specifiers) names.add(spec.local.name);
+    }
+  }
+  return names;
+}
+
 /** Scan a single source file in one AST pass using `oxc-parser`. */
 export function scanSourceFile(
   file: string,
@@ -3303,6 +3368,7 @@ export function scanSourceFile(
     scopes: [new Map<string, Binding>()],
     translationFunctions: new Set(options.translationFunctions ?? []),
     translationHooks: new Set(options.translationHooks ?? []),
+    moduleNames: topLevelNames(parsed.program),
     usesMessagesOf: sourceText.includes(MESSAGES_OF),
     usesZod: !isTestFile(file) && ZOD_HINT_RE.test(sourceText),
     zodNames: new Set(["z"]),
@@ -3328,8 +3394,13 @@ export function scanSourceFile(
   };
 
   visit(state, parsed.program);
-  const { exports, encoderArguments } = finishEncoders(state);
+  return scanResultOf(state, parseErrorsOf(file, parsed.errors, starts));
+}
 
+/** What the scan of a file found, once its AST is walked. */
+function scanResultOf(state: ScanState, parseErrors: SourceParseError[]): FileScanResult {
+  const { file } = state;
+  const { exports, encoderArguments } = finishEncoders(state);
   return {
     file,
     references: state.references,
@@ -3343,7 +3414,7 @@ export function scanSourceFile(
     zodMessages: state.zodMessages,
     zodCheckParams: state.zodCheckParams,
     translatorEscapes: state.translatorEscapes,
-    parseErrors: parseErrorsOf(file, parsed.errors, starts),
+    parseErrors,
     exports,
     reExports: state.reExports,
     encoderCodes: state.encoderCodes,

@@ -149,6 +149,27 @@ describe("scanner: conditional, logical and const keys (CLI-06)", () => {
     ]);
   });
 
+  it("lets a comment above a multi-line call, or above its key, silence a dynamic key", () => {
+    const scan = scanSourceFile(
+      "src/App.tsx",
+      `
+        // typedintl-ignore-next-line -- above the call
+        t(
+          aboveCall,
+        );
+        t(
+          // typedintl-ignore-next-line -- above the key
+          aboveKey,
+        );
+        t(
+          reported,
+        );
+      `,
+    );
+    expect(scan.dynamicKeys.map((finding) => finding.expression)).toEqual(["t( reported, )"]);
+    expect(scan.suppressions?.map((comment) => comment.used)).toEqual([true, true]);
+  });
+
   it("catches undefined keys inside conditionals and marks both branches used", async () => {
     const result = await checkProject(
       createMemorySourceProvider({

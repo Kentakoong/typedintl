@@ -1259,6 +1259,17 @@ function reportNoFiles(emit: Emit, config: CliConfig, codeFiles: readonly string
   });
 }
 
+/**
+ * Types that keys built from variables needed and that could not be read: those keys were resolved
+ * by their syntax alone, so a key their types allow and the catalog lacks may have gone unreported.
+ */
+function reportUnreadKeyTypes(emit: Emit, reason: string | undefined): void {
+  if (reason === undefined) return;
+  emit("key-types-unread", "warning", {
+    message: `TypeScript types were not read (${reason}): keys built from variables were resolved by their syntax alone, so undefined-typed-key was not checked. Fix the cause, or set "keyTypes": false to check without types.`,
+  });
+}
+
 /** The `errors.registry` contracts that are configured and load. */
 async function loadContracts(
   sources: SourceProvider,
@@ -1410,6 +1421,7 @@ export async function checkProjectCached(
 
   reportUnsupportedSources(emit, unsupported);
   reportNoFiles(emit, config, codeFiles);
+  reportUnreadKeyTypes(emit, inputs.keyTypesUnread);
   const usage = collectUsage(ctx, scans, options.onReferences);
   reportNamespaceFindings(emit, inputs.namespaceFindings);
   const contracts = await loadContracts(sources, config, emit);

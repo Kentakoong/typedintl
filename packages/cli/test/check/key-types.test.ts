@@ -233,6 +233,66 @@ const TRANSLATOR_PARAMS: Tree = {
     'export function Actions({ t, kind }: { t: T; kind: "add" | "remove" }): string {',
     "  return t(`${kind}`);",
     "}",
+    "",
+    'export function Row(props: { t: T; kind: "add" | "remove" }): string {',
+    "  return props.t(props.kind);",
+    "}",
+    "",
+    'export function Item(props: { t: T; kind: "add" | "remove" }): string {',
+    "  const { t, kind } = props;",
+    "  return t(kind);",
+    "}",
+    "",
+    "export class Labels {",
+    "  readonly t: T;",
+    "  constructor(t: T) {",
+    "    this.t = t;",
+    "  }",
+    '  label(kind: "add" | "remove"): string {',
+    "    return this.t(kind);",
+    "  }",
+    "}",
+    "",
+    "declare function useScoped(): { t: T };",
+    "",
+    'export function Scoped(kind: "add" | "remove"): string {',
+    "  const { t } = useScoped();",
+    "  return t(kind);",
+    "}",
+  ],
+};
+
+/**
+ * The `t` of an imported object or of a module-level one is the app's root translator, so its keys
+ * are read by type: a key its types allow and the catalog lacks is an error.
+ */
+const MODULE_TRANSLATORS: Tree = {
+  "src/intl.ts": [
+    'import type { MessageKey } from "./i18n";',
+    "",
+    "export const intl = { t: (key: MessageKey): string => key };",
+  ],
+  "src/objects.ts": [
+    'import { intl } from "./intl";',
+    'import type { MessageKey } from "./i18n";',
+    "",
+    "const local = { t: (key: MessageKey): string => key };",
+    "",
+    'export function imported(kind: "home" | "missing"): string {',
+    "  // @ts-expect-error -- the bug `check` reports.",
+    "  return intl.t(`nav.${kind}`);",
+    "}",
+    "",
+    'export function moduleLevel(kind: "home" | "gone"): string {',
+    "  // @ts-expect-error -- the bug `check` reports.",
+    "  return local.t(`nav.${kind}`);",
+    "}",
+    "",
+    'export function destructured(kind: "about" | "lost"): string {',
+    "  const { t } = intl;",
+    "  // @ts-expect-error -- the bug `check` reports.",
+    "  return t(`nav.${kind}`);",
+    "}",
   ],
 };
 
@@ -253,6 +313,14 @@ const SUPPRESSED: Tree = {
     "  const t = useTranslations();",
     "  // typedintl-ignore-next-line -- every key now exists",
     "  return t(`nav.${kind}`);",
+    "}",
+    "",
+    'export function keyLine(kind: "home" | "lost"): string {',
+    "  const t = useTranslations();",
+    "  return t(",
+    "    // typedintl-ignore-next-line -- nav.lost comes from the server",
+    "    `nav.${kind}`,",
+    "  );",
     "}",
   ],
 };
@@ -558,6 +626,7 @@ describe.each(COMPILERS)(
       write("namespaces", NAMESPACES);
       write("namespace-bug", { ...NAMESPACES, ...NAMESPACE_BUG });
       write("translator-params", project(PLAIN_TSCONFIG, TRANSLATOR_PARAMS));
+      write("module-translators", project(PLAIN_TSCONFIG, MODULE_TRANSLATORS));
       write("suppressed", project(PLAIN_TSCONFIG, SUPPRESSED));
     });
 
@@ -614,12 +683,28 @@ describe.each(COMPILERS)(
       const untyped = await check("translator-params", { keyTypes: false });
       expect(summary(result.diagnostics)).toEqual(summary(untyped.result.diagnostics));
       expect(summary(result.diagnostics)).toContain("info:dynamic-key:");
+      // `props.t(…)`, `const { t } = props`, `this.t(…)` and `t` from a function that is no hook.
+      expect(result.diagnostics.filter((d) => d.rule === "dynamic-key")).toHaveLength(5);
+    });
+
+    it("reads keys by type through the `t` of an imported or module-level object", async () => {
+      const { result } = await check("module-translators");
+      expect(
+        result.diagnostics
+          .filter((d) => d.severity === "error")
+          .map((d) => `${d.rule}:${d.key}:${d.line}`),
+      ).toEqual([
+        "undefined-typed-key:nav.missing:8",
+        "undefined-typed-key:nav.gone:13",
+        "undefined-typed-key:nav.lost:19",
+      ]);
     });
 
     it("lets typedintl-ignore-next-line silence a key the types allow and the catalog lacks", async () => {
       const { result } = await check("suppressed");
       const rules = new Set(["undefined-typed-key", "stale-suppression"]);
-      // The first comment silences `nav.missing`; the second silences nothing, so it is stale.
+      // The first comment silences `nav.missing`, above the call; the third `nav.lost`, above the
+      // key of a call over several lines. The second silences nothing, so it is stale.
       expect(
         result.diagnostics
           .filter((d) => rules.has(d.rule))
@@ -633,10 +718,32 @@ describe.each(COMPILERS)(
       expect(summary(named.result.diagnostics)).toEqual(TYPED);
       expect(named.notices).toEqual([]);
       const missing = await check("vite", { tsconfig: "tsconfig.none.json" });
-      expect(summary(missing.result.diagnostics)).toEqual(UNTYPED);
+      expect(summary(missing.result.diagnostics)).toEqual(
+        [...UNTYPED, "warning:key-types-unread:"].toSorted(),
+      );
       // Said once, whatever the verbosity: the types the config asks for were not read.
       expect(missing.notices).toHaveLength(1);
       expect(missing.notices[0]).toContain("tsconfig.none.json");
+    });
+
+    it("fails under strict or failOnWarnings when the types the config asks for are not read", async () => {
+      const quiet = { rules: { "unused-key": "off" } } satisfies Partial<CliConfigInput>;
+      const unread = { ...quiet, tsconfig: "tsconfig.none.json" };
+      const plain = await check("broken", unread);
+      const unreadFindings = plain.result.diagnostics.filter((d) => d.rule === "key-types-unread");
+      expect(unreadFindings.map((d) => d.severity)).toEqual(["warning"]);
+      expect(unreadFindings[0]?.message).toContain("tsconfig.none.json");
+      expect(plain.result.passed).toBe(true);
+      // Without types `broken` has no error and no warning: only the unread types fail it.
+      const untyped = await check("broken", { ...quiet, keyTypes: false, failOnWarnings: true });
+      expect(untyped.result.passed).toBe(true);
+      const warned = await check("broken", { ...unread, failOnWarnings: true });
+      expect(warned.result.passed).toBe(false);
+      const strict = await check("broken", { ...unread, strict: true });
+      expect(strict.result.diagnostics.filter((d) => d.rule === "key-types-unread")).toMatchObject([
+        { severity: "error" },
+      ]);
+      expect(strict.result.passed).toBe(false);
     });
 
     it("resolves keys read through a namespace translator (useTranslations, getTranslations)", async () => {
@@ -866,6 +973,17 @@ describe.each(COMPILERS)(
           expect(result.packages).toHaveLength(2);
           expect(notices).toHaveLength(1);
           expect(notices[0]).toContain("the TypeScript compiler exited (SIGKILL)");
+          // Each package whose types were not read says so; under strict it fails the run.
+          expect(result.diagnostics.filter((d) => d.rule === "key-types-unread")).toHaveLength(2);
+          const strict = await checkWorkspace(
+            createDiskSourceProvider(path.join(root, "workspace")),
+            { configure: (config) => ({ ...config, strict: true }) },
+          );
+          expect(strict.passed).toBe(false);
+          expect(strict.diagnostics.filter((d) => d.rule === "key-types-unread")).toMatchObject([
+            { severity: "error", file: "apps/admin/typedintl.config.json" },
+            { severity: "error", file: "apps/web/typedintl.config.json" },
+          ]);
         } finally {
           Reflect.set(childProcess, "spawn", spawn);
           syncBuiltinESMExports();

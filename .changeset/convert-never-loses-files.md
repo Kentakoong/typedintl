@@ -12,5 +12,7 @@
 - `import --locale` refuses a locale the config does not declare. `migrate` fails when no JSON catalog matches. JSON with a byte order mark is read.
 - `constructor` and `prototype` are imported like any other key. Only `__proto__` is dropped.
 - `export` reads a catalog module whose default export is `export { words as default }`, and so does `check`. Before, it read another export or nothing.
-- A namespace's key that lies where a deeper namespace is (`payment` in `checkout` beside the namespace `checkout.payment`) makes `export` and `import` stop, since an exchange file cannot tell their words apart. `check` reports it as `duplicate-key`.
+- A namespace's key that lies where a deeper namespace is (`payment` in `checkout` beside the namespace `checkout.payment`) makes `export` and `import` stop, since an exchange file cannot tell their words apart. `check` reports it as `duplicate-key`, an error: the app merges both namespaces into one tree, so a key both define, or a message where the other has words, shows whichever loaded last.
 - XLIFF keeps a carriage return in a message, as `&#13;`.
+
+Behaviour change: `typedintl check` newly fails, with `duplicate-key`, on a namespace's key that lies where a deeper namespace of the same locale is. Move the key into that namespace, or rename it.

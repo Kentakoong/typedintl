@@ -197,6 +197,8 @@ const RULE_DESCRIPTIONS: Readonly<Record<CheckRuleId, string>> = {
     "A default-locale key is under a key built from variables (status.${status}) whose TypeScript types never give it. Without the types it counts as used, so this is not unused-key. Info by default.",
   "redundant-dynamic-prefix":
     "A dynamicPrefixes entry is no longer needed: every key under it is read from source without it, such as through a variable whose TypeScript type gives its keys. Info by default.",
+  "key-types-unread":
+    "The TypeScript types that keys built from variables need could not be read (a missing named tsconfig, a compiler that failed or exited), so those keys were resolved by their syntax alone. An error under strict.",
   "indirect-namespace":
     "A namespace argument (of useTranslations, getTranslations, t.scope, loadNamespace, formErrors, bindErrors or preload) is not the default import of a default-locale namespace module: a string, a re-export from a barrel, a variable or an expression. Projects with namespace modules only.",
   "unused-namespace":

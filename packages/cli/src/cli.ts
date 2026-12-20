@@ -57,8 +57,9 @@ Options:
       --cwd <dir>           Project root (default: current directory)
       --default-locale <l>  Override the default locale from config
       --fail-on-warnings    Exit 1 when warnings are reported
-      --strict              Report dynamic-key, hardcoded-text, hardcoded-zod-message and
-                            translator-escape as errors (config "rules" entries still win)
+      --strict              Report dynamic-key, key-types-unread, hardcoded-text,
+                            hardcoded-zod-message and translator-escape as errors (config
+                            "rules" entries still win)
       --no-workers          Scan files on the main thread
       --no-key-types        Do not read TypeScript types to resolve keys built from variables
       --allow-empty         Do not fail when no source files match the include patterns

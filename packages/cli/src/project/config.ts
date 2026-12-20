@@ -436,6 +436,7 @@ function toSafeResult(
 /** Rules the `strict` preset turns into errors. */
 export const STRICT_RULES: ReadonlySet<string> = new Set<CheckRuleId>([
   "dynamic-key",
+  "key-types-unread",
   "hardcoded-text",
   "hardcoded-zod-message",
   "translator-escape",

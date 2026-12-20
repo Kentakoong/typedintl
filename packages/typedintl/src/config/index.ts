@@ -16,6 +16,7 @@ export type CheckRuleId =
   | "dynamic-key"
   | "unused-dynamic-key"
   | "redundant-dynamic-prefix"
+  | "key-types-unread"
   | "indirect-namespace"
   | "unused-namespace"
   | "namespace-member-read"
@@ -274,8 +275,8 @@ export interface TypedintlConfig extends I18nConfig {
   /** Minimum length for `duplicate-value`. */
   readonly duplicateMinLength?: number | undefined;
   /**
-   * Strict preset: `dynamic-key`, `hardcoded-text`, `hardcoded-zod-message` and
-   * `translator-escape` become errors (`rules` entries still win). Also `typedintl check --strict`.
+   * Strict preset: `dynamic-key`, `key-types-unread`, `hardcoded-text`, `hardcoded-zod-message`
+   * and `translator-escape` become errors (`rules` entries still win). Also `typedintl check --strict`.
    */
   readonly strict?: boolean | undefined;
   /**
