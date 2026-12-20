@@ -10,11 +10,12 @@ import {
 } from "../catalog/catalog.js";
 import {
   type FormProblem,
+  parseGateProblem,
   languageFileProblems,
   languageFileShape,
   languageFileWordProblems,
 } from "../catalog/namespace-module.js";
-import { buildLineStarts, nestsTooDeep, offsetToLineCol } from "../catalog/value-tree.js";
+import { buildLineStarts, offsetToLineCol } from "../catalog/value-tree.js";
 import { getRuleOptions, type CliConfig } from "../project/config.js";
 import {
   entryTarget,
@@ -313,8 +314,8 @@ async function readLanguageFile(
   } catch {
     return undefined;
   }
-  // Reading the catalogs reports a file nested too deep to parse safely.
-  if (nestsTooDeep(code)) return undefined;
+  // Reading the catalogs reports a file the gate refuses.
+  if (parseGateProblem(code, module.file) !== undefined) return undefined;
   const parsed = parseSync(module.file, code, {
     lang: module.file.endsWith("x") ? "tsx" : "ts",
   });

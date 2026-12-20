@@ -586,7 +586,7 @@ describe("language-file-form: a language file holds words, nothing that runs", (
     expect(
       result.diagnostics.filter((d) => d.rule === "invalid-catalog").map((d) => d.message),
     ).toEqual([
-      `Cannot parse catalog ${th}: nested deeper than 1000 brackets, more than a catalog needs and more than is read safely. Its messages were skipped.`,
+      `Cannot parse catalog ${th}: nested more than 1000 levels deep (brackets and operators), more than a catalog needs and more than is parsed safely. Its messages were skipped.`,
     ]);
   });
 
