@@ -187,6 +187,15 @@ export interface WrittenWords {
   readonly partial: readonly string[];
   /** Keys removed from the language files (`remove`), dotted. */
   readonly removed: readonly string[];
+  /** Keys the target added below an object the branch removed: kept (dotted). */
+  readonly kept: readonly string[];
+  /** Namespaces the branch removed whole, with their language files, which are left to delete. */
+  readonly removedNamespaces: readonly {
+    readonly namespace: string;
+    readonly files: readonly string[];
+  }[];
+  /** Keys removed from the default locale that other locales still hold: `key (de, fr)`. */
+  readonly elsewhere: readonly string[];
 }
 
 /** What {@link writeProjectWords} writes. */
@@ -199,6 +208,11 @@ export interface ImportedWords {
    * file holds is skipped.
    */
   readonly remove?: readonly (readonly string[])[] | undefined;
+  /**
+   * Objects the branch removed whole (paths nested by namespace): a namespace among them is
+   * reported, not emptied, and keys the target added below one are kept and reported.
+   */
+  readonly removedObjects?: readonly (readonly string[])[] | undefined;
 }
 
 /** The words below the dotted `namespace`, taken out of `words` (`undefined` when none). */
@@ -285,6 +299,7 @@ export async function writeProjectWords(
     mains: mains.map((entry, at) => ({ entry, words: mainWords[at] })),
     remaining,
     remove: input.remove ?? [],
+    removedObjects: input.removedObjects ?? [],
   });
   const atRoot = mains.some((main) => main.namespace === "");
   const unplaced = [...(atRoot ? [] : leafKeys(remaining)), ...plan.unplacedRemovals];
@@ -305,8 +320,60 @@ export async function writeProjectWords(
     unplaced,
     extra: plan.extra,
     partial: contents.flatMap((content) => content.partial),
-    removed: contents.flatMap((content) => content.removed),
+    removed: contents.flatMap((content, at) =>
+      content.removed.map((path) => joinPath(plan.files[at]?.namespace ?? "", path)),
+    ),
+    kept: contents.flatMap((content) => content.kept),
+    removedNamespaces: plan.removedNamespaces,
+    elsewhere:
+      locale === config.defaultLocale
+        ? await stillElsewhere(
+            sources,
+            listed.filter((file) => file.locale !== locale),
+            plan.files.map((entry, at) => ({
+              namespace: entry.namespace,
+              removed: contents[at]?.removed ?? [],
+            })),
+          )
+        : [],
   };
+}
+
+const joinPath = (namespace: string, path: readonly string[]): string =>
+  [...(namespace === "" ? [] : [namespace]), ...path].join(".");
+
+/** The keys removed from the default locale that other locales' files still hold: `key (de)`. */
+async function stillElsewhere(
+  sources: SourceProvider,
+  otherLocales: readonly ListedCatalogFile[],
+  files: readonly {
+    readonly namespace: string;
+    readonly removed: readonly (readonly string[])[];
+  }[],
+): Promise<string[]> {
+  const found = new Map<string, string[]>();
+  await Promise.all(
+    files.map(async ({ namespace, removed }) => {
+      if (removed.length === 0) return;
+      const entry = { namespace };
+      const others = otherLocales.filter((file) => file.namespace === namespace);
+      const words = await Promise.all(others.map((file) => readCatalogWords(sources, file.file)));
+      for (const path of removed) {
+        const key = joinPath(entry.namespace, path);
+        for (const [index, other] of others.entries()) {
+          if (valueAt(words[index], path) === undefined) continue;
+          found.set(key, [...(found.get(key) ?? []), other.locale]);
+        }
+      }
+    }),
+  );
+  return [...found].map(([key, locales]) => `${key} (${locales.toSorted().join(", ")})`).toSorted();
+}
+
+function valueAt(words: unknown, path: readonly string[]): unknown {
+  let node = words;
+  for (const segment of path) node = isObj(node) ? node[segment] : undefined;
+  return node;
 }
 
 /** What {@link planFiles} works from. */
@@ -317,6 +384,44 @@ interface PlanInput {
   /** The imported words, in the default locale's shape; each namespace's are taken out. */
   readonly remaining: Record<string, unknown>;
   readonly remove: readonly (readonly string[])[];
+  readonly removedObjects: readonly (readonly string[])[];
+}
+
+/** The namespaces at or below an object the branch removed whole, with their files. */
+function removedNamespacesOf(
+  input: PlanInput,
+): { readonly namespace: string; readonly files: readonly string[] }[] {
+  return input.mains.flatMap(({ entry }) => {
+    if (entry.namespace === "") return [];
+    const segments = entry.namespace.split(".");
+    const gone = input.removedObjects.some(
+      (path) => path.length <= segments.length && path.every((key, at) => segments[at] === key),
+    );
+    if (!gone) return [];
+    const files = input.listed
+      .filter((file) => file.namespace === entry.namespace)
+      .map((file) => file.file)
+      .toSorted();
+    return [{ namespace: entry.namespace, files }];
+  });
+}
+
+/** `paths` by the namespace that holds each, relative to it; none for `gone` namespaces. */
+function byNamespace(
+  paths: readonly (readonly string[])[],
+  mains: PlanInput["mains"],
+  gone: ReadonlySet<string>,
+): { readonly held: Map<string, (readonly string[])[]>; readonly unheld: string[] } {
+  const held = new Map<string, (readonly string[])[]>();
+  const unheld: string[] = [];
+  for (const path of paths) {
+    const owner = ownerOf(path, mains);
+    if (owner === undefined) unheld.push(path.join("."));
+    else if (!gone.has(owner.namespace)) {
+      held.set(owner.namespace, [...(held.get(owner.namespace) ?? []), owner.rest]);
+    }
+  }
+  return { held, unheld };
 }
 
 /** The namespace of `mains` deepest above `path` (whose keys start with its own). */
@@ -343,24 +448,26 @@ function planFiles(
   locale: string,
   input: PlanInput,
 ): {
-  readonly files: readonly { readonly file: string; readonly content: Promise<PlannedFile> }[];
+  readonly files: readonly {
+    readonly file: string;
+    readonly namespace: string;
+    readonly content: Promise<PlannedFile>;
+  }[];
   readonly placed: number;
   readonly extra: string[];
   readonly unplacedRemovals: readonly string[];
+  readonly removedNamespaces: ReturnType<typeof removedNamespacesOf>;
 } {
   const isMain = locale === config.defaultLocale;
-  const removals = new Map<string, (readonly string[])[]>();
-  const unplacedRemovals: string[] = [];
-  for (const path of input.remove) {
-    const owner = ownerOf(path, input.mains);
-    if (owner === undefined) unplacedRemovals.push(path.join("."));
-    else removals.set(owner.namespace, [...(removals.get(owner.namespace) ?? []), owner.rest]);
-  }
+  const removedNamespaces = removedNamespacesOf(input);
+  const gone = new Set(removedNamespaces.map((entry) => entry.namespace));
+  const { held: removals, unheld: unplacedRemovals } = byNamespace(input.remove, input.mains, gone);
+  const { held: objects } = byNamespace(input.removedObjects, input.mains, gone);
   // Deepest first: a child namespace's words are not its parent's.
   const byDepth = input.mains.toSorted(
     (left, right) => depth(right.entry.namespace) - depth(left.entry.namespace),
   );
-  const files: { file: string; content: Promise<PlannedFile> }[] = [];
+  const files: { file: string; namespace: string; content: Promise<PlannedFile> }[] = [];
   const extra: string[] = [];
   let placed = 0;
   for (const { entry: main, words: own } of byDepth) {
@@ -379,9 +486,11 @@ function planFiles(
         `No language file of the namespace "${main.namespace}" in "${locale}", and the config's catalogs pattern names no single path for one: create ${main.file}'s counterpart first.`,
       );
     }
-    const role = { main: isMain, namespace: main.namespace, remove };
+    const removedObjects = objects.get(main.namespace) ?? [];
+    const role = { main: isMain, namespace: main.namespace, remove, removedObjects };
     const imported = isObj(taken) ? taken : {};
-    files.push({ file, content: languageFileWith(sources, file, imported, role) });
+    const content = languageFileWith(sources, file, imported, role);
+    files.push({ file, namespace: main.namespace, content });
   }
-  return { files, placed, extra, unplacedRemovals };
+  return { files, placed, extra, unplacedRemovals, removedNamespaces };
 }

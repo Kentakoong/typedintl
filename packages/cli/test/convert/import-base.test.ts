@@ -57,11 +57,14 @@ async function put(dir: string, file: string, content: string): Promise<void> {
  * A repository whose commit tagged `base` holds the branch's JSON as it forked, and whose working
  * tree holds the branch's JSON now (`branch`) beside the target's language files.
  */
-async function repository(branch: unknown): Promise<string> {
+async function repository(
+  branch: unknown,
+  options: { readonly base?: unknown; readonly files?: Record<string, string> } = {},
+): Promise<string> {
   const dir = await mkdtemp(path.join(tmpdir(), "typedintl-base-"));
   dirs.push(dir);
   git(dir, ["init", "-q"]);
-  await put(dir, "old/en.json", JSON.stringify(baseWords, null, 2));
+  await put(dir, "old/en.json", JSON.stringify(options.base ?? baseWords, null, 2));
   git(dir, ["add", "."]);
   git(dir, ["commit", "-q", "-m", "base"]);
   git(dir, ["tag", "base"]);
@@ -85,8 +88,15 @@ async function repository(branch: unknown): Promise<string> {
       preview: { title: "Preview", body: "Shown as it prints" },
     }),
   );
+  for (const [file, content] of Object.entries(options.files ?? {})) {
+    // oxlint-disable-next-line no-await-in-loop -- A few files.
+    await put(dir, file, content);
+  }
   return dir;
 }
+
+const read = (dir: string, file = "locales/editor/en.ts"): Promise<string> =>
+  readFile(path.join(dir, file), "utf8");
 
 function cli(dir: string) {
   const stdout: string[] = [];
@@ -143,12 +153,12 @@ describe("import --base: only what the branch changed", () => {
     );
   });
 
-  it("lets the branch's own edit win over the target's", async () => {
+  it("lets the branch's own edit win over the target's with --on-conflict theirs", async () => {
     const dir = await repository({
       editor: { ...baseWords.editor, pageScript: "{count, plural, other {{name} ×#}}" },
     });
     const { run } = cli(dir);
-    expect(await run([...importArgs, "--base", "base"])).toBe(0);
+    expect(await run([...importArgs, "--base", "base", "--on-conflict", "theirs"])).toBe(0);
     expect(await readFile(path.join(dir, "locales/editor/en.ts"), "utf8")).toContain(
       'pageScript: "{count, plural, other {{name} ×#}}"',
     );
@@ -165,11 +175,11 @@ describe("import --base: only what the branch changed", () => {
     expect(written).not.toContain("Shown as it prints");
   });
 
-  it("says when the branch changed nothing", async () => {
+  it("says when there is nothing to do", async () => {
     const dir = await repository(baseWords);
     const { run, stdout } = cli(dir);
     expect(await run([...importArgs, "--base", "base"])).toBe(0);
-    expect(stdout.join("\n")).toContain("changed nothing");
+    expect(stdout.join("\n")).toContain("Nothing to do");
   });
 
   it("refuses --prune without --base", async () => {
@@ -183,8 +193,321 @@ describe("import --base: only what the branch changed", () => {
     const dir = await repository(branchWords);
     const { run, stderr } = cli(dir);
     expect(await run([...importArgs, "--base", "no-such-ref"])).toBe(2);
-    expect(await run([...importArgs, "--base", "--output=x"])).toBe(2);
-    expect(stderr.join("\n")).toContain("no-such-ref");
+    expect(await run([...importArgs, "--base=--output=x"])).toBe(2);
+    const text = stderr.join("\n");
+    expect(text).toContain("no-such-ref");
+    expect(text).toContain("shallow");
+    expect(text).toContain('"--output=x"');
+  });
+});
+
+const TARGET_ROW = [
+  'import { defineMessages } from "@typedintl/core";',
+  "",
+  "export default defineMessages({",
+  '  save: "Save",',
+  "",
+  "  // Shown in the print dialog.",
+  '  preview: { title: "Preview", body: "Shown as it prints" },',
+  '  row: { a: "A", b: "B", c: "C" },',
+  "});",
+  "",
+].join("\n");
+
+describe("import --base --prune, review fixes", () => {
+  it("removes neighbouring keys on one line into source that parses", async () => {
+    const base = {
+      editor: { save: "Save", preview: baseWords.editor.preview, row: { a: "A", b: "B", c: "C" } },
+    };
+    const dir = await repository(
+      { editor: { save: "Save", preview: baseWords.editor.preview, row: { a: "A" } } },
+      { base, files: { "locales/editor/en.ts": TARGET_ROW } },
+    );
+    const { run } = cli(dir);
+    expect(await run([...importArgs, "--base", "base", "--prune"])).toBe(0);
+    expect(await read(dir)).toBe(
+      TARGET_ROW.replace('row: { a: "A", b: "B", c: "C" }', 'row: { a: "A" }'),
+    );
+  });
+
+  it("removes a key with its leading comment and the blank line before it", async () => {
+    const base = {
+      editor: { save: "Save", preview: baseWords.editor.preview, row: { a: "A", b: "B", c: "C" } },
+    };
+    const dir = await repository(
+      { editor: { save: "Save", row: { a: "A", b: "B", c: "C" } } },
+      { base, files: { "locales/editor/en.ts": TARGET_ROW } },
+    );
+    const { run } = cli(dir);
+    expect(await run([...importArgs, "--base", "base", "--prune"])).toBe(0);
+    expect(await read(dir)).toBe(
+      TARGET_ROW.replace(
+        '\n  // Shown in the print dialog.\n  preview: { title: "Preview", body: "Shown as it prints" },\n',
+        "\n",
+      ).replace('  save: "Save",\n\n', '  save: "Save",\n'),
+    );
+  });
+
+  it("keeps, and reports, keys the target added under an object the branch removed", async () => {
+    const dir = await repository(branchWords, {
+      files: {
+        "locales/editor/en.ts": main("editor", {
+          pageScript: PAGE_SCRIPT_TARGET,
+          save: "Save",
+          preview: { title: "Preview", body: "Shown as it prints", hint: "Ctrl+P" },
+        }),
+      },
+    });
+    const { run, stderr } = cli(dir);
+    expect(await run([...importArgs, "--base", "base", "--prune"])).toBe(0);
+    const written = await read(dir);
+    expect(written).toContain('hint: "Ctrl+P"');
+    expect(written).not.toContain("Shown as it prints");
+    expect(stderr.join("\n")).toContain("editor.preview.hint");
+  });
+
+  it("refuses a key the target and the branch both changed, writing nothing", async () => {
+    const dir = await repository(
+      { editor: { ...baseWords.editor, save: "Save now" } },
+      {
+        files: {
+          "locales/editor/en.ts": main("editor", { ...baseWords.editor, save: "Save it" }),
+        },
+      },
+    );
+    const before = await read(dir);
+    const { run, stderr } = cli(dir);
+    expect(await run([...importArgs, "--base", "base"])).toBe(2);
+    expect(stderr.join("\n")).toContain("editor.save");
+    expect(stderr.join("\n")).toContain("--on-conflict");
+    expect(await read(dir)).toBe(before);
+  });
+
+  it("keeps the target's text with --on-conflict ours, with a warning", async () => {
+    const dir = await repository(
+      { editor: { ...baseWords.editor, save: "Save now" } },
+      {
+        files: {
+          "locales/editor/en.ts": main("editor", { ...baseWords.editor, save: "Save it" }),
+        },
+      },
+    );
+    const { run, stderr } = cli(dir);
+    expect(await run([...importArgs, "--base", "base", "--on-conflict", "ours"])).toBe(0);
+    expect(await read(dir)).toContain('save: "Save it"');
+    expect(stderr.join("\n")).toContain("editor.save");
+  });
+
+  it("refuses to prune a key whose text the target changed", async () => {
+    const dir = await repository(branchWords, {
+      files: {
+        "locales/editor/en.ts": main("editor", {
+          ...baseWords.editor,
+          pageScript: PAGE_SCRIPT_TARGET,
+          preview: { title: "Preview", body: "Shown as it is printed" },
+        }),
+      },
+    });
+    const { run, stderr } = cli(dir);
+    expect(await run([...importArgs, "--base", "base", "--prune"])).toBe(2);
+    expect(stderr.join("\n")).toContain("editor.preview.body");
+  });
+
+  it("merges a list item by item: the target's item 0 and the branch's item 2", async () => {
+    const base = { editor: { ...baseWords.editor, steps: ["a", "b", "c"] } };
+    const dir = await repository(
+      { editor: { ...base.editor, steps: ["a", "b", "C"] } },
+      {
+        base,
+        files: {
+          "locales/editor/en.ts": main("editor", {
+            ...baseWords.editor,
+            pageScript: PAGE_SCRIPT_TARGET,
+            steps: ["A", "b", "c"],
+          }),
+        },
+      },
+    );
+    const { run } = cli(dir);
+    expect(await run([...importArgs, "--base", "base"])).toBe(0);
+    expect(await read(dir)).toContain('steps: [\n    "A",\n    "b",\n    "C"\n  ]');
+  });
+
+  it("shortens a list the branch shortened, keeping the target's edit to a kept item", async () => {
+    const base = { editor: { ...baseWords.editor, steps: ["a", "b", "c"] } };
+    const dir = await repository(
+      { editor: { ...base.editor, steps: ["a", "b"] } },
+      {
+        base,
+        files: {
+          "locales/editor/en.ts": main("editor", {
+            ...baseWords.editor,
+            pageScript: PAGE_SCRIPT_TARGET,
+            steps: ["A", "b", "c"],
+          }),
+        },
+      },
+    );
+    const { run } = cli(dir);
+    expect(await run([...importArgs, "--base", "base", "--prune"])).toBe(0);
+    expect(await read(dir)).toContain('steps: [\n    "A",\n    "b"\n  ]');
+  });
+
+  it("reads a file absent at the base revision as empty", async () => {
+    const dir = await repository(baseWords, {
+      files: { "old/new.json": JSON.stringify({ editor: { download: "Download" } }) },
+    });
+    const { run } = cli(dir);
+    expect(
+      await run(["import", "-f", "json", "--in", "old/new.json", "-l", "en", "--base", "base"]),
+    ).toBe(0);
+    expect(await read(dir)).toContain('download: "Download"');
+  });
+
+  it("reads the base copy at another path with --base <ref>:<path>, for --in outside the repository", async () => {
+    const dir = await repository(baseWords);
+    const elsewhere = await mkdtemp(path.join(tmpdir(), "typedintl-worktree-"));
+    dirs.push(elsewhere);
+    await put(elsewhere, "en.json", JSON.stringify(branchWords));
+    const { run, stderr } = cli(dir);
+    const input = path.join(elsewhere, "en.json");
+    const args = ["import", "-f", "json", "--in", input, "-l", "en", "--prune"];
+    expect(await run([...args, "--base", "base"])).toBe(2);
+    expect(stderr.join("\n")).toContain("--base <ref>:<path>");
+    expect(await run([...args, "--base", "base:old/en.json"])).toBe(0);
+    const written = await read(dir);
+    expect(written).toContain('download: "Download"');
+    expect(written).not.toContain("preview");
+  });
+
+  it("says there is nothing to do on a rerun after a prune", async () => {
+    const dir = await repository(branchWords);
+    const { run, stdout } = cli(dir);
+    expect(await run([...importArgs, "--base", "base", "--prune"])).toBe(0);
+    expect(await run([...importArgs, "--base", "base", "--prune"])).toBe(0);
+    expect(stdout.at(-1)).toContain("Nothing to do");
+  });
+
+  it("names a namespace the branch removed, and leaves its files to delete", async () => {
+    const legacy = main("legacy", { old: "Old" });
+    const dir = await repository(branchWords, {
+      base: { ...baseWords, legacy: { old: "Old" } },
+      files: { "locales/legacy/en.ts": legacy },
+    });
+    const { run, stderr } = cli(dir);
+    expect(await run([...importArgs, "--base", "base", "--prune"])).toBe(0);
+    const text = stderr.join("\n");
+    expect(text).toContain('namespace "legacy"');
+    expect(text).toContain("locales/legacy/en.ts");
+    expect(await read(dir, "locales/legacy/en.ts")).toBe(legacy);
+  });
+
+  it("warns when a pruned default-locale key is still in another locale", async () => {
+    const dir = await repository(branchWords, {
+      files: {
+        "locales/editor/de.ts": languageFile(
+          { preview: { title: "Vorschau" } },
+          { main: false, namespace: "editor", specifier: "#locales/editor" },
+        ),
+      },
+    });
+    const { run, stderr } = cli(dir);
+    expect(await run([...importArgs, "--base", "base", "--prune"])).toBe(0);
+    const text = stderr.join("\n");
+    expect(text).toContain("editor.preview.title");
+    expect(text).toContain("de");
+  });
+});
+
+const GERMAN = languageFile(
+  { save: "Speichern", preview: { title: "Vorschau", body: "So wird gedruckt" } },
+  { main: false, namespace: "editor", specifier: "#locales/editor" },
+);
+
+/** A PO file of German editor words: each entry `[key, translation, fuzzy?]`. */
+function po(entries: readonly (readonly [string, string, boolean?])[]): string {
+  const header = ['msgid ""', 'msgstr ""', '"Language: de\\n"', ""];
+  return [
+    ...header,
+    ...entries.flatMap(([key, text, fuzzy]) => [
+      ...(fuzzy === true ? ["#, fuzzy"] : []),
+      `msgid "${key}"`,
+      `msgstr "${text}"`,
+      "",
+    ]),
+  ].join("\n");
+}
+
+/** An XLIFF file of German editor words: each unit `[key, translation, state]`. */
+function xliff(units: readonly (readonly [string, string, string])[]): string {
+  const body = units
+    .map(
+      ([key, text, state]) =>
+        `      <trans-unit id="${key}"><source>${key}</source><target state="${state}">${text}</target></trans-unit>`,
+    )
+    .join("\n");
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<xliff version="1.2" xmlns="urn:oasis:names:tc:xliff:document:1.2">
+  <file original="messages" source-language="en" target-language="de" datatype="plaintext">
+    <body>
+${body}
+    </body>
+  </file>
+</xliff>`;
+}
+
+/** The project with German words, and `file` tagged "exchange" as `base`, then `branch`. */
+async function exchangeRepository(file: string, base: string, branch: string): Promise<string> {
+  const dir = await repository(baseWords, { files: { "locales/editor/de.ts": GERMAN } });
+  await put(dir, file, base);
+  git(dir, ["add", "-A"]);
+  git(dir, ["commit", "-q", "-m", "exchange"]);
+  git(dir, ["tag", "-f", "exchange"]);
+  await put(dir, file, branch);
+  return dir;
+}
+
+describe("import --base --prune keeps keys the file lists but does not translate", () => {
+  it("PO: a fuzzy entry and an empty msgstr are no removed keys", async () => {
+    const dir = await exchangeRepository(
+      "old/de.po",
+      po([
+        ["editor.save", "Speichern"],
+        ["editor.preview.title", "Vorschau"],
+        ["editor.preview.body", "So wird gedruckt"],
+      ]),
+      po([
+        ["editor.save", "Speichern"],
+        ["editor.preview.title", "Vorschau?", true],
+        ["editor.preview.body", ""],
+      ]),
+    );
+    const { run, stdout } = cli(dir);
+    const args = ["import", "-f", "po", "--in", "old/de.po", "-l", "de"];
+    expect(await run([...args, "--base", "exchange", "--prune"])).toBe(0);
+    expect(stdout.join("\n")).not.toContain("Removed");
+    expect(await read(dir, "locales/editor/de.ts")).toBe(GERMAN);
+  });
+
+  it("XLIFF: a needs-review unit and a new one are no removed keys", async () => {
+    const dir = await exchangeRepository(
+      "old/de.xlf",
+      xliff([
+        ["editor.save", "Speichern", "translated"],
+        ["editor.preview.title", "Vorschau", "translated"],
+        ["editor.preview.body", "So wird gedruckt", "translated"],
+      ]),
+      xliff([
+        ["editor.save", "Speichern", "translated"],
+        ["editor.preview.title", "Vorschau?", "needs-review-translation"],
+        ["editor.preview.body", "", "new"],
+      ]),
+    );
+    const { run, stdout } = cli(dir);
+    const args = ["import", "-f", "xliff", "--in", "old/de.xlf", "-l", "de"];
+    expect(await run([...args, "--base", "exchange", "--prune"])).toBe(0);
+    expect(stdout.join("\n")).not.toContain("Removed");
+    expect(await read(dir, "locales/editor/de.ts")).toBe(GERMAN);
   });
 });
 

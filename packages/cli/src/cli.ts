@@ -30,7 +30,7 @@ Usage:
   typedintl migrate --from <i18next|next-intl|json> (--out <dir> | --in-place | --dry-run) [options]
   typedintl migrate --to namespaces [--workspace] [--dry-run] [options]
   typedintl export [--format <json|po|xliff>] [--locale <loc>] [--in <file>] [--source <file>] [--out <file>]
-  typedintl import --in <file> [--format <json|po|xliff>] [--locale <loc>] [--out <file>] [--flat] [--include-fuzzy] [--source-fallback] [--base <ref> [--prune]]
+  typedintl import --in <file> [--format <json|po|xliff>] [--locale <loc>] [--out <file>] [--flat] [--include-fuzzy] [--source-fallback] [--base <ref>[:<path>] [--prune] [--on-conflict <fail|ours|theirs>]]
   typedintl gen errors --lang <ts|json|go|py> --registry <file> [--out <file>] [--public] [--check]
   typedintl contract pull [--from <path|https URL|git+https URL>] [--from-format <auto|typedintl|code-list-v3>] [--gen <ts|json|go|py>:<file>] [--frozen] [--expect-sha256 <hex>]
   typedintl contract check [--against <path|URL>] [--from-format <auto|typedintl|code-list-v3>] [--format <pretty|json|github>] [--path-prefix <dir>]
@@ -241,9 +241,13 @@ Options:
       --include-fuzzy       Import PO "#, fuzzy" and XLIFF needs-review-* entries as translated
       --source-fallback     Fill untranslated entries with their source text (XLIFF <source>,
                             PO "#. source:" comment) instead of leaving them out
-      --base <ref>          Import only the keys whose value --in changed since this git revision
-                            (a branch's own edits win; text the language files changed since stays)
-      --prune               With --base, remove the keys --in held at that revision and lacks now
+      --base <ref>[:<path>] Import only the keys --in changed since this git revision, against the
+                            language files (a three-way comparison). <path> names the copy at the
+                            revision, from the repository root (needed for an --in outside it)
+      --prune               With --base, also remove the keys --in held at that revision and lacks
+      --on-conflict <how>   A key both the language files and --in changed since the revision:
+                            fail (default: stop, write nothing), ours (keep the language files'
+                            text) or theirs (take --in's). A key whose type changed is refused
       --cwd <dir>           Project root (default: current directory)
   -h, --help                Print this help
 
@@ -1215,6 +1219,7 @@ async function runImport(ctx: CommandContext): Promise<number> {
         "source-fallback": { type: "boolean", default: false },
         base: { type: "string" },
         prune: { type: "boolean", default: false },
+        "on-conflict": { type: "string" },
         cwd: { type: "string" },
       },
       allowPositionals: true,
@@ -1248,19 +1253,21 @@ async function runImport(ctx: CommandContext): Promise<number> {
     );
   }
   if (locale !== undefined || toModule) {
-    const { format } = values;
-    const words = await wordsToImport(ctx, sources, {
-      file: values.in,
-      base: values.base,
-      prune: values.prune,
-      messages: imported.messages,
-      read: (text) => importCatalog(text, format, importOptions),
-    });
-    if (typeof words === "number") return words;
+    const { format, base } = values;
     const written = await importIntoModules(ctx, sources, {
       out: toModule ? out : undefined,
       locale,
-      ...words,
+      messages: imported.messages,
+      since:
+        base === undefined
+          ? undefined
+          : {
+              file: values.in,
+              base,
+              prune: values.prune,
+              onConflict: conflictChoice(values["on-conflict"]),
+              read: (text) => importCatalog(text, format, importOptions),
+            },
     });
     if (written !== 0) return written;
   } else {
@@ -1274,11 +1281,20 @@ const CATALOG_MODULE_RE = /\.(?:[cm]?ts|[cm]?js)$/u;
 
 /** What is wrong with `import`'s options together, when something is. */
 function importOptionsError(
-  values: { readonly flat: boolean; readonly base?: string | undefined; readonly prune: boolean },
+  values: {
+    readonly flat: boolean;
+    readonly base?: string | undefined;
+    readonly prune: boolean;
+    readonly "on-conflict"?: string | undefined;
+  },
   toModules: boolean,
 ): string | undefined {
-  if (values.prune && values.base === undefined) {
-    return "--prune works only with --base <ref>: it removes the keys the file held at that ref and --in lacks.";
+  const choice = values["on-conflict"];
+  if ((values.prune || choice !== undefined) && values.base === undefined) {
+    return `${values.prune ? "--prune" : "--on-conflict"} works only with --base <ref>: it compares --in with its copy at that revision.`;
+  }
+  if (choice !== undefined && !CONFLICT_CHOICES.has(choice)) {
+    return 'Invalid --on-conflict. Expected: "fail" | "ours" | "theirs".';
   }
   if (toModules && values.flat) {
     return "--flat writes JSON only: leave it out to write language files.";
@@ -1289,58 +1305,22 @@ function importOptionsError(
   return undefined;
 }
 
-/**
- * The words `import` writes into language files: all of them, or with `--base` those `file` changed
- * since that revision, and with `--prune` the keys it removed. A number is the exit code instead.
- */
-async function wordsToImport(
-  ctx: CommandContext,
-  sources: SourceProvider,
-  input: {
-    readonly file: string;
-    readonly base: string | undefined;
-    readonly prune: boolean;
-    readonly messages: Record<string, unknown>;
-    readonly read: (text: string) => { readonly messages: Record<string, unknown> };
-  },
-): Promise<
-  | { readonly messages: Record<string, unknown>; readonly remove: readonly (readonly string[])[] }
-  | number
-> {
-  const { base, file } = input;
-  if (base === undefined) return { messages: input.messages, remove: [] };
-  const since = await sinceBase(sources, file, base, input.read);
-  if (since === undefined)
-    return ctx.fail("--base needs the project on disk, in a git repository.");
-  const remove = input.prune ? since.removed : [];
-  if (Object.keys(since.changed).length === 0 && remove.length === 0) {
-    ctx.io.stdout(
-      `${shown(file)} changed nothing since "${shown(base)}": there is nothing to import.`,
-    );
-    return 0;
-  }
-  return { messages: since.changed, remove };
-}
+const CONFLICT_CHOICES: ReadonlySet<string> = new Set(["fail", "ours", "theirs"]);
 
-/**
- * What `file` changed since the git revision `base`: the words whose value differs (new ones too),
- * and the keys it removed. `undefined` for a project not on disk.
- */
-async function sinceBase(
-  sources: SourceProvider,
-  file: string,
-  base: string,
-  read: (text: string) => { readonly messages: Record<string, unknown> },
-): Promise<
-  | { readonly changed: Record<string, unknown>; readonly removed: readonly (readonly string[])[] }
-  | undefined
-> {
-  if (sources.root === undefined) return undefined;
-  const { changedWords, fileAtRef, removedKeys } = await import("./convert/base-words.js");
-  const relative = projectRelative(sources, file) ?? file;
-  const before = read(await fileAtRef(sources.root, base, relative)).messages;
-  const now = read(await sources.readFile(file)).messages;
-  return { changed: changedWords(now, before), removed: removedKeys(now, before) };
+/** `--on-conflict`, checked by {@link importOptionsError}. @default "fail" */
+const conflictChoice = (value: string | undefined): "fail" | "ours" | "theirs" =>
+  value === "ours" || value === "theirs" ? value : "fail";
+
+/** `import --base`: what to compare, and how to resolve a key both sides changed. */
+interface ImportSinceOptions {
+  readonly file: string;
+  readonly base: string;
+  readonly prune: boolean;
+  readonly onConflict: "fail" | "ours" | "theirs";
+  readonly read: (text: string) => {
+    readonly messages: Record<string, unknown>;
+    readonly skipped: Readonly<Record<string, readonly string[]>>;
+  };
 }
 
 /**
@@ -1354,14 +1334,13 @@ async function importIntoModules(
     readonly out: string | undefined;
     readonly locale: string | undefined;
     readonly messages: Record<string, unknown>;
-    readonly remove: readonly (readonly string[])[];
+    readonly since: ImportSinceOptions | undefined;
   },
 ): Promise<number> {
   const config = await loadConfig(sources);
   const { writeProjectWords } = await import("./convert/tms-project.js");
   let locale = input.locale;
-  let words = input.messages;
-  let remove = input.remove;
+  let segments: readonly string[] = [];
   if (input.out !== undefined) {
     const out = projectRelative(sources, input.out) ?? input.out;
     const { matchCatalogEntry } = await import("./catalog/patterns.js");
@@ -1377,17 +1356,72 @@ async function importIntoModules(
       );
     }
     locale = found.locale;
-    // The file's words, nested at its namespace, as `writeProjectWords` places them.
-    const segments = found.namespace.split(".");
-    words = segments.reduceRight<Record<string, unknown>>(
+    segments = found.namespace.split(".");
+  }
+  if (locale === undefined) return ctx.fail("Missing --locale.");
+  // The file's words, nested at its namespace, as `writeProjectWords` places them.
+  const nest = (words: Record<string, unknown>): Record<string, unknown> =>
+    segments.reduceRight<Record<string, unknown>>(
       (inner, segment) => ({ [segment]: inner }),
       words,
     );
-    remove = remove.map((keys) => [...segments, ...keys]);
+  const { since } = input;
+  if (since === undefined) {
+    const written = await writeProjectWords(sources, config, locale, {
+      words: nest(input.messages),
+    });
+    return reportWritten(ctx, written);
   }
-  if (locale === undefined) return ctx.fail("Missing --locale.");
-  const written = await writeProjectWords(sources, config, locale, { words, remove });
-  return reportWritten(ctx, written);
+  const { importSince } = await import("./convert/import-since.js");
+  const found = await importSince(sources, config, { ...since, locale, segments });
+  const conflicts = reportConflicts(ctx, since, found.conflicts);
+  if (conflicts !== 0) return conflicts;
+  const written = await writeProjectWords(sources, config, locale, {
+    words: found.changed,
+    remove: found.remove,
+    removedObjects: found.removedObjects,
+  });
+  return reportWritten(ctx, written, since);
+}
+
+/** Keys the language files and `--in` both changed: an error by default, else a warning. */
+function reportConflicts(
+  ctx: CommandContext,
+  since: ImportSinceOptions,
+  conflicts: readonly string[],
+): number {
+  if (conflicts.length === 0) return 0;
+  const what = `${conflicts.length} keys changed both in the language files and in ${shown(since.file)} since "${shown(since.base)}" (${sample(conflicts)})`;
+  if (since.onConflict === "fail") {
+    return ctx.fail(
+      `${what}. Nothing was written. Pass --on-conflict ours to keep the language files' text, or --on-conflict theirs to take ${shown(since.file)}'s.`,
+    );
+  }
+  const kept =
+    since.onConflict === "ours"
+      ? "the language files' text was kept"
+      : `${shown(since.file)}'s text was taken`;
+  ctx.io.stderr(`${ERROR_PREFIX} warning: ${what}: ${kept}.`);
+  return 0;
+}
+
+/** What `--prune` left: namespaces to delete, keys the target added, keys other locales hold. */
+function reportPrune(ctx: CommandContext, written: Parameters<typeof reportWritten>[1]): void {
+  for (const { namespace, files } of written.removedNamespaces) {
+    ctx.io.stderr(
+      `${ERROR_PREFIX} warning: the branch removed the namespace "${shown(namespace)}": delete its language files (${files.map((file) => shown(file)).join(", ")}).`,
+    );
+  }
+  if (written.kept.length > 0) {
+    ctx.io.stderr(
+      `${ERROR_PREFIX} warning: ${written.kept.length} keys were kept below an object the branch removed, as the language files added them since (${sample(written.kept)}). Remove them by hand if they go too.`,
+    );
+  }
+  if (written.elsewhere.length > 0) {
+    ctx.io.stderr(
+      `${ERROR_PREFIX} warning: ${written.elsewhere.length} keys removed from the default locale are still in other locales (${sample(written.elsewhere)}): prune those locales too, or remove them by hand.`,
+    );
+  }
 }
 
 /** What `import` wrote into the language files; non-zero when nothing was imported. */
@@ -1400,11 +1434,25 @@ function reportWritten(
     readonly extra: readonly string[];
     readonly partial: readonly string[];
     readonly removed: readonly string[];
+    readonly kept: readonly string[];
+    readonly removedNamespaces: readonly {
+      readonly namespace: string;
+      readonly files: readonly string[];
+    }[];
+    readonly elsewhere: readonly string[];
   },
+  since?: ImportSinceOptions,
 ): number {
   for (const file of written.files) ctx.io.stdout(`-> ${shown(file)}`);
   if (written.removed.length > 0) {
     ctx.io.stdout(`Removed ${written.removed.length} keys: ${sample(written.removed)}.`);
+  }
+  reportPrune(ctx, written);
+  if (since !== undefined && written.placed === 0 && written.removed.length === 0) {
+    ctx.io.stdout(
+      `Nothing to do: the language files already hold what ${shown(since.file)} changed since "${shown(since.base)}".`,
+    );
+    return 0;
   }
   if (written.extra.length > 0) {
     ctx.io.stderr(

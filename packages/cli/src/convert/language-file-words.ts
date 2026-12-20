@@ -39,8 +39,13 @@ export interface PlannedFile {
   readonly changed: boolean;
   /** Lists the import translates only in part and the file cannot complete: left out (dotted). */
   readonly partial: readonly string[];
-  /** Keys removed from the file (dotted, below the namespace's path). */
-  readonly removed: readonly string[];
+  /** Keys removed from the file, each as its path below the file's words. */
+  readonly removed: readonly (readonly string[])[];
+  /**
+   * Keys left below an object the branch removed: the target added them since the base (dotted,
+   * with the namespace).
+   */
+  readonly kept: readonly string[];
 }
 
 /** The file's source, or `undefined` when it does not exist. Any other read failure throws. */
@@ -101,6 +106,8 @@ export async function languageFileWith(
     readonly namespace: string;
     /** Keys to remove from an existing file, each a path below its words. */
     readonly remove?: readonly (readonly string[])[] | undefined;
+    /** Objects the branch removed whole, each a path below the words: what is left there is kept. */
+    readonly removedObjects?: readonly (readonly string[])[] | undefined;
   },
 ): Promise<PlannedFile> {
   const code = await readExisting(sources, file);
@@ -108,7 +115,7 @@ export async function languageFileWith(
   if (code === undefined) {
     const complete = completeLists(words, undefined, role.namespace, partial);
     if (!isObj(complete) || Object.keys(complete).length === 0) {
-      return { content: "", changed: false, partial, removed: [] };
+      return { content: "", changed: false, partial, removed: [], kept: [] };
     }
     if (!role.main && JS_EXT_RE.test(file)) {
       throw new Error(
@@ -120,7 +127,7 @@ export async function languageFileWith(
       namespace: role.namespace,
       specifier: localeSpecifier(role.namespace),
     });
-    return { content, changed: true, partial, removed: [] };
+    return { content, changed: true, partial, removed: [], kept: [] };
   }
   const parsed = parse(file, code);
   if (!parsed.ok) throw new Error(`${file} does not parse: fix it, then import again.`);
@@ -136,8 +143,35 @@ export async function languageFileWith(
   const imported = isObj(complete) ? complete : {};
   const merged = mergeWords({ code, file, object, consts, current, imported });
   const { content, removed } = withRemoved(file, merged, role.remove ?? []);
-  const dotted = removed.map((path) => joinKey(role.namespace, path.join(".")));
-  return { content, changed: content !== code, partial, removed: dotted };
+  if (content !== code && !parse(file, content).ok) {
+    throw new Error(
+      `${file} would not parse after the import, so nothing was written. Edit it by hand, and report the import.`,
+    );
+  }
+  const kept = keptBelow(file, content, role.namespace, role.removedObjects ?? []);
+  return { content, changed: content !== code, partial, removed, kept };
+}
+
+/** The keys `content` still holds below `objects` (removed by the branch): the target added them. */
+function keptBelow(
+  file: string,
+  content: string,
+  namespace: string,
+  objects: readonly (readonly string[])[],
+): string[] {
+  if (objects.length === 0) return [];
+  const after = plainValue(parseModuleCatalog(file, content));
+  return objects.flatMap((path) => {
+    const left = valueAt(after, path);
+    return left === undefined ? [] : leafKeys(left, joinKey(namespace, path.join(".")));
+  });
+}
+
+/** The value at `path` of `words`, if any. */
+function valueAt(words: unknown, path: readonly string[]): unknown {
+  let node = words;
+  for (const segment of path) node = isObj(node) ? node[segment] : undefined;
+  return node;
 }
 
 /** `code` without the keys `paths` name, removed after the import was merged in. */

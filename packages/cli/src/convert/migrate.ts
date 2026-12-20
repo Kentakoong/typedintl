@@ -283,7 +283,6 @@ function matchGroup(key: string, bases: ReadonlySet<string>): GroupMatch | undef
   return undefined;
 }
 
-/** Group i18next plural, ordinal and context keys; everything else stays a plain slot. */
 /** `<base>_<value>`: an i18next context variant when `<base>` is a message too. */
 const OTHER_CONTEXT_RE = /^(.+)_([A-Za-z][A-Za-z0-9]*)$/u;
 /** Suffixes that are no context value: plural categories and the forms converted on their own. */
@@ -313,6 +312,7 @@ function noteOtherContext(
   );
 }
 
+/** Group i18next plural, ordinal and context keys; everything else stays a plain slot. */
 function collectSlots(
   catalog: Record<string, unknown>,
   prefix: string,
