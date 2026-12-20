@@ -75,14 +75,35 @@ export const fileHash = (content: string): string => `sha256:${sha256(normalizeE
  */
 export const textSha256 = (text: string): string => sha256(text);
 
+/** The version a derived version is hashed as (see {@link isVersionDerived}). */
+export const DERIVED_VERSION_HASH_BASE = "1.0.0";
+
+/**
+ * Whether a registry's `version` was derived by `contract pull` (a code list without a contract
+ * version of its own): `extensions["x-code-list"].versionDerived` is `true`. Such a version
+ * depends on the vendored copy it replaced, so {@link registryHash} leaves it out.
+ *
+ * @param raw - A registry.
+ * @returns `true` when the version is derived.
+ */
+export function isVersionDerived(raw: unknown): boolean {
+  const extensions = isObj(raw) ? raw["extensions"] : undefined;
+  const codeList = isObj(extensions) ? extensions["x-code-list"] : undefined;
+  return isObj(codeList) && codeList["versionDerived"] === true;
+}
+
 /**
  * SHA-256 (hex) of a registry's canonical JSON (sorted keys, defaults filled in) without
  * documentation fields (`title`, `description`, domain `owner`, `extensions`): two registries hash
- * the same exactly when their wire contract is the same.
+ * the same exactly when their wire contract is the same. A derived version
+ * ({@link isVersionDerived}) is hashed as `1.0.0`, so the lock, the headers of generated files and
+ * `--expect-sha256` agree on one value that depends on the source alone.
  *
  * @param raw - A registry (raw JSON or a `defineErrors` registry).
  * @returns The hex digest.
  */
 export function registryHash(raw: unknown): string {
-  return sha256(JSON.stringify(hashProjection(raw)));
+  const hashed =
+    isVersionDerived(raw) && isObj(raw) ? { ...raw, version: DERIVED_VERSION_HASH_BASE } : raw;
+  return sha256(JSON.stringify(hashProjection(hashed)));
 }

@@ -6,7 +6,7 @@ import {
   formatContractCheck,
   formatContractDiff,
   type ContractFormat,
-} from "../../src/contract/vendor.js";
+} from "../../src/contract/format.js";
 import { createMemorySourceProvider } from "../../src/project/source-provider.js";
 import { escapeControls } from "../../src/terminal-text.js";
 import type { CheckResult, SourceProvider } from "../../src/types.js";

@@ -1648,8 +1648,8 @@ async function runContractDiff(
   }
   const { loadRegistrySource } = await import("./contract/source.js");
   const { diffRegistries } = await import("./contract/diff.js");
-  const { bumpMissing, formatContractDiff, loadedRegistryIssues } =
-    await import("./contract/vendor.js");
+  const { loadedRegistryIssues } = await import("./contract/vendor.js");
+  const { bumpMissing, formatContractDiff } = await import("./contract/format.js");
   const [old, next] = await Promise.all([
     loadRegistrySource(sources, before, values),
     loadRegistrySource(sources, after, values),
@@ -1744,7 +1744,8 @@ async function runContract(ctx: CommandContext): Promise<number> {
   if (action !== "check") {
     return ctx.fail('Unknown contract command. Expected: "pull" | "check" | "diff".');
   }
-  const { checkContract, formatContractCheck } = await import("./contract/vendor.js");
+  const { checkContract } = await import("./contract/vendor.js");
+  const { formatContractCheck } = await import("./contract/format.js");
   const { resolveReportPaths } = await import("./check/formatters.js");
   const result = await checkContract(sources, options);
   const { pathPrefix } = resolveReportPaths({

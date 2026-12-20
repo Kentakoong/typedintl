@@ -35,8 +35,11 @@ type CodeListOf<TRegistry> = TRegistry extends { readonly extensions?: infer TEx
   : never;
 type LegacyOf<TRegistry> = Defined<At<CodeListOf<TRegistry>, "legacyNumericCodes">>;
 type FieldsOf<TRegistry> = Defined<At<CodeListOf<TRegistry>, "fields">>;
-/** The per-code maps of `x-code-list` (`legacyNumericCodes`, `origin`, ...). */
-type MapsOf<TRegistry> = Omit<CodeListOf<TRegistry>, "fields" | "schemaVersion">;
+/**
+ * The per-code maps of `x-code-list` (`legacyNumericCodes`, `origin`, ...), without its
+ * registry-wide entries (`schemaVersion`, and `versionDerived`, which `contract pull` writes).
+ */
+type MapsOf<TRegistry> = Omit<CodeListOf<TRegistry>, "fields" | "schemaVersion" | "versionDerived">;
 type ItemOf<TList> = TList extends readonly (infer TItem)[] ? TItem : never;
 
 /**
