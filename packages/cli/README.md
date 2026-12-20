@@ -53,7 +53,7 @@ typedintl check --workspace            # every package of a pnpm or npm workspac
 ```
 
 - `check` fails when no source files match. Pass `--allow-empty` if that is expected.
-- `--fail-on-warnings` fails on warnings too. `--strict` reports four more rules as errors (see [Rules](#rules)).
+- `--fail-on-warnings` fails on warnings too. `--strict` reports five rules as errors (see [Rules](#rules)).
 - `--workspace` checks each package with its own config and prints one report. `checkWorkspace()` does the same from code.
 
 See [Monorepos](https://github.com/Kentakoong/typedintl/wiki/CLI-Reference#monorepos) and [CI](https://github.com/Kentakoong/typedintl/wiki/CI).

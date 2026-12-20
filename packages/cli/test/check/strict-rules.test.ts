@@ -160,7 +160,7 @@ describe("strict preset", () => {
     });
   });
 
-  it("strict turns the four rules into errors; rules entries still win", async () => {
+  it("strict turns its rules into errors; rules entries still win", async () => {
     const strict = await checkProject(project({}), { strict: true });
     expect(severities(strict.diagnostics)).toEqual({
       "dynamic-key": "error",
