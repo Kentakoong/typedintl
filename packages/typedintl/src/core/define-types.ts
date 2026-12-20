@@ -15,6 +15,7 @@ import type {
   MissingTranslationEvent,
   Namespace,
   ScopePaths,
+  StrictParams,
   SyntaxAdapter,
 } from "./types.js";
 
@@ -243,6 +244,8 @@ export interface DefineI18nOptions<
   readonly onMissing?: ((event: MissingTranslationEvent) => void) | undefined;
   /** See `CreateIntlOptions.missing`. */
   readonly missing?: MissingBehavior | undefined;
+  /** See `CreateIntlOptions.strictParams`: checks params outside production. */
+  readonly strictParams?: StrictParams | undefined;
   /** See `CreateIntlOptions.timeZone`: the IANA time zone of dates in messages. */
   readonly timeZone?: string | undefined;
 }

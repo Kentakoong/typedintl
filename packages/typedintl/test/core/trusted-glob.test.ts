@@ -143,8 +143,9 @@ describe("trusted module catalogs through glob sources", () => {
     expect(probe["polluted"]).toBeUndefined();
     expect(lookup(intl, "pages.evil.title")).toBe("Poisoned");
     expect(lookup(intl, "pages.evil.deep.ok")).toBe("OK");
-    expect(lookup(intl, "pages.evil.constructor")).toBe("pages.evil.constructor");
-    expect(lookup(intl, "pages.evil.deep.prototype")).toBe("pages.evil.deep.prototype");
+    // Refused keys are missing: production renders a miss as "" (the default `missing`).
+    expect(lookup(intl, "pages.evil.constructor")).toBe("");
+    expect(lookup(intl, "pages.evil.deep.prototype")).toBe("");
     expect(lookup(intl, "pages.home.title")).toBe("Home de");
     // The trusted modules were scanned with the rest.
     expect(de.listings()).toBeGreaterThan(0);
@@ -178,7 +179,8 @@ describe("trusted module catalogs through glob sources", () => {
         return ["constructor", "prototype", "common.ok"].map((key) => lookup(intl, key));
       }),
     );
-    expect(loaded).toStrictEqual(copies.map(() => ["constructor", "prototype", "OK de"]));
+    // Refused keys are missing: production renders a miss as "" (the default `missing`).
+    expect(loaded).toStrictEqual(copies.map(() => ["", "", "OK de"]));
     const probe: Record<string, unknown> = {};
     expect(probe["polluted"]).toBeUndefined();
   });

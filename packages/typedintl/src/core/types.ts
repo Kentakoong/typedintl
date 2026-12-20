@@ -208,6 +208,29 @@ export interface FormatContext {
 }
 
 /**
+ * What a message argument needs at run time, checked outside production (`strictParams`). Each
+ * kind accepts what the syntaxes render on purpose, so only values that render wrong are flagged:
+ * - `"text"`: a plain argument of the simple and i18next syntaxes (`{name}`, `{{name}}`): a string
+ *   or number (or bigint).
+ * - `"value"`: an ICU plain argument (`{name}`) or an i18next `datetime`: a string, number or
+ *   valid `Date`.
+ * - `"select"`: a `select` argument: a string, number or boolean (or bigint).
+ * - `"number"`: `plural`, `selectordinal` and `number` arguments: a number, a bigint or a numeric
+ *   string (`"3"`), not `NaN`.
+ * - `"date"`: `date` and `time` arguments: a valid `Date`, a number (epoch milliseconds, not
+ *   `NaN`), or a string `new Date()` reads.
+ * - `"tag"`: a rich-text tag: a renderer function.
+ */
+export type ParamKind = "text" | "value" | "select" | "number" | "date" | "tag";
+
+/**
+ * What `createIntl` does outside production when a call's params do not match what the message
+ * needs: `"warn"` reports it through `onMissing` and warns once per message, `"throw"` reports
+ * it and throws a `TypeError` (so tests fail), `false` checks nothing. Production never checks.
+ */
+export type StrictParams = "warn" | "throw" | false;
+
+/**
  * Pluggable message syntax used by `createIntl` (simple `{var}`, ICU, i18next, or your own).
  *
  * @example
@@ -250,6 +273,28 @@ export interface SyntaxAdapter<TId extends string = string> {
     locale: string,
     context?: FormatContext,
   ): string | readonly unknown[];
+  /**
+   * Development only: the arguments `template` uses, each with the kind of value it needs (see
+   * {@link ParamKind}). Outside production `createIntl` checks every call's params against it
+   * (`strictParams`). Add it only outside production, in a statement production builds drop with
+   * its code. Leave Deno out: its `process.env` throws without `--allow-env`.
+   *
+   * ```ts
+   * const adapter: SyntaxAdapter<"mine"> = { id: "mine", format };
+   * if (
+   *   typeof process === "object" &&
+   *   typeof Deno !== "object" &&
+   *   process.env.NODE_ENV !== "production"
+   * ) {
+   *   Object.assign(adapter, { paramKinds: (template: string) => ({ name: "text" }) });
+   * }
+   * ```
+   *
+   * @param template - Catalog message.
+   * @returns Argument name to kind; may throw for a template the adapter cannot read (it is then
+   * not checked, and `format` reports the problem).
+   */
+  readonly paramKinds?: ((template: string) => Readonly<Record<string, ParamKind>>) | undefined;
   /**
    * Optional structured formatting used by rich-text providers.
    *
@@ -745,14 +790,19 @@ export interface MissingTranslationEvent {
    * but its params were not supplied, or a message rendered without an argument it uses (`param`;
    * it renders with the syntax's fallback); `"not-loaded"` when the key's namespace
    * (a catalog module used as a handle) had not loaded yet: its load starts, and the message appears on the
-   * next render; absent for plain misses and fallbacks.
+   * next render; `"invalid-param"` (outside production only, see `strictParams`) when the call
+   * passed an argument of the wrong kind (`param`, `expected`): an object for a plain argument, a
+   * string for a plural count; absent for plain misses and fallbacks.
    */
-  readonly reason?: "format-error" | "missing-params" | "not-loaded" | undefined;
+  readonly reason?: "format-error" | "missing-params" | "not-loaded" | "invalid-param" | undefined;
   /**
    * The argument the call did not pass (with `reason: "missing-params"` from a syntax adapter's
-   * `reportMissingParam`).
+   * `reportMissingParam`, or from the development check), or passed with the wrong kind (with
+   * `reason: "invalid-param"`).
    */
   readonly param?: string | undefined;
+  /** What `param` needed (only with `reason: "invalid-param"`). */
+  readonly expected?: ParamKind | undefined;
   /** The namespace that had not loaded (only with `reason: "not-loaded"`). */
   readonly namespace?: string | undefined;
   /** The error the syntax adapter threw (only with `reason: "format-error"`). */
@@ -761,7 +811,9 @@ export interface MissingTranslationEvent {
 
 /**
  * What `t()` returns when no locale in the chain can produce a message: `"key"` returns the
- * requested key, `"empty"` returns `""`, a function returns its result.
+ * requested key, `"empty"` returns `""`, a function returns its result. The chain ends at
+ * `defaultLocale`, so this applies only when the main language lacks the message too (or has not
+ * loaded).
  */
 export type MissingBehavior = "key" | "empty" | ((event: MissingTranslationEvent) => string);
 
@@ -825,12 +877,28 @@ export interface CreateIntlOptions<
   readonly timeZone?: string | undefined;
   /**
    * Result of `t()` / `t.match()` when no locale can produce the message. `t.list()` returns `[]`
-   * and `t.map()` returns `{}` regardless. A function that throws answers the key (each
-   * distinct error is logged once, up to 10).
+   * and `t.map()` returns `{}` regardless. `onMissing` hears every miss whatever this is. A
+   * function that throws answers what the default would (`""` in production, the key elsewhere;
+   * each distinct error is logged once, up to 10).
    *
-   * @default "key"
+   * @default "key" outside production (the dotted key shows what is missing), `"empty"` in
+   * production (`process.env.NODE_ENV === "production"`): users never see a raw key. The chain
+   * ends at `defaultLocale`, so the main language's text is used first whenever it has the message.
    */
   readonly missing?: MissingBehavior | undefined;
+  /**
+   * Outside production, checks every call's params against what its message needs (see
+   * {@link ParamKind}): values from an API can be `undefined`, an object, or a string where a
+   * count belongs, whatever the types said. A bad value is reported through `onMissing`
+   * (`reason: "invalid-param"`, or `"missing-params"` for an absent one) and then, by this
+   * option, warned once per message or thrown. It runs where `process.env.NODE_ENV` is not
+   * `"production"` and `process` exists (Node, Vitest, server rendering, Next.js) or the Vite
+   * plugin's dev server serves the page; Deno runs as production. Production builds drop it
+   * entirely.
+   *
+   * @default "warn"
+   */
+  readonly strictParams?: StrictParams | undefined;
 }
 
 type HasRequiredKeys<T> = [T] extends [never]

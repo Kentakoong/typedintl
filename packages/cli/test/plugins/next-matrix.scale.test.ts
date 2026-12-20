@@ -55,6 +55,8 @@ const PAGES = {
   },
 };
 const HANDLES = "apps/web:home de,en | packages/kit:forms de,en";
+/** Text only the development param check holds (its warning). */
+const PARAM_CHECK = "The types cannot check values";
 const CART_HANDLE = "apps/web:cart de,en";
 
 /** A copy of the fixture whose app links the copy's kit package. */
@@ -180,6 +182,10 @@ describe.skipIf(!built).each(BUNDLERS)("next build (%s)", (bundler) => {
         .map((file) => ({ file, code: readFileSync(path.join(staticDir, file), "utf8") }));
       const defining = chunks.filter(({ code }) => code.includes('"apps/web:cart"'));
       expect(defining.length).toBeGreaterThan(0);
+      // No development param check reaches the browser.
+      expect(
+        chunks.filter(({ code }) => code.includes(PARAM_CHECK)).map(({ file }) => file),
+      ).toEqual([]);
       const words = chunks.filter(({ code }) => code.includes(PAGES.de.cart));
       expect(words).toHaveLength(1);
       expect(defining.map(({ file }) => file)).not.toContain(words[0]?.file);

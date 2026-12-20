@@ -1,5 +1,5 @@
-import { isFn, own, primitiveStr } from "@typedintl/shared";
-import type { MessagePart, SyntaxAdapter } from "./types.js";
+import { isFn, isSafeKey, own, primitiveStr } from "@typedintl/shared";
+import type { MessagePart, ParamKind, SyntaxAdapter } from "./types.js";
 
 /** The name of the placeholder `text[start - 1 .. end]`, spaces trimmed (`{ name }`) as the types do. */
 const paramName = (text: string, start: number, end: number): string => {
@@ -153,6 +153,36 @@ const renderTagParts = (
     },
   });
 
+const TAG_SCAN_RE = /<(?:([\w-]+)\s*\/|([\w-]+))>/gu;
+
+/**
+ * Development only (`SyntaxAdapter.paramKinds`): every `{name}` is text, every `<tag/>` and closed
+ * `<tag>…</tag>` needs its renderer. A `<tag>` never closed stays text, so it needs nothing.
+ */
+function simpleParamKinds(template: string): Record<string, ParamKind> {
+  const kinds: Record<string, ParamKind> = {};
+  // As the types read placeholders: from each `{` to the next `}`; one holding a `{` (`{{name}}`)
+  // or nothing names no param.
+  let start = template.indexOf("{");
+  while (start !== -1) {
+    const end = template.indexOf("}", start + 1);
+    if (end === -1) break;
+    const raw = template.slice(start + 1, end);
+    const name = raw.trim();
+    if (name.length > 0 && !raw.includes("{") && isSafeKey(name)) kinds[name] = "text";
+    start = template.indexOf("{", end + 1);
+  }
+  if (!template.includes("<")) return kinds;
+  for (const match of template.matchAll(TAG_SCAN_RE)) {
+    const [, selfClosing, open] = match;
+    const name = selfClosing ?? open ?? "";
+    const used =
+      selfClosing !== undefined || template.includes(`</${name}>`, (match.index ?? 0) + 1);
+    if (used && isSafeKey(name)) kinds[name] = "tag";
+  }
+  return kinds;
+}
+
 /**
  * Default syntax: `{name}` placeholders and `<tag>…</tag>` / `<tag/>` rich-text renderers.
  * Never throws; unknown placeholders and tags are left as text.
@@ -170,3 +200,13 @@ export const simpleSyntax: SyntaxAdapter<"simple"> = {
       : interpolate(template, params),
   formatToParts: (template, params) => renderTagParts(template, params),
 };
+// Development only, added after: production builds drop the statement whole (with
+// `simpleParamKinds`), and the object stays free of side effects, so a bundle that never uses the
+// simple syntax drops it too. The guard is the one of `createEngine` (core/intl.ts).
+if (
+  ((typeof process === "object" && typeof Deno !== "object") ||
+    typeof __TYPEDINTL_DEV__ === "boolean") &&
+  process.env.NODE_ENV !== "production"
+) {
+  Object.assign(simpleSyntax, { paramKinds: simpleParamKinds });
+}

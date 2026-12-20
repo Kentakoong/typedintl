@@ -344,7 +344,8 @@ export function defineErrors<const TRegistry extends RegistryInput>(
   // The dev check comes first and reads `process.env.NODE_ENV` literally, so bundlers fold it to
   // `false` in production builds and drop the validator.
   if (
-    typeof process !== "undefined" &&
+    typeof process === "object" &&
+    typeof Deno !== "object" &&
     process.env.NODE_ENV !== "production" &&
     options.validate !== false
   ) {

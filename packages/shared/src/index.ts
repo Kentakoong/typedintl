@@ -14,6 +14,7 @@ export {
   safeSet,
   str,
   toFiniteNumber,
+  UNCHECKED_PARAMS,
 } from "./object.js";
 export {
   formatPath,

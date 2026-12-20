@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createIntl, simpleSyntax, type SyntaxAdapter } from "../../src/core/index.js";
 import { i18nextSyntax } from "../../src/syntax/i18next/index.js";
 import { packCompiled } from "../../src/syntax/icu/build/index.js";
@@ -100,6 +100,9 @@ function fuzzThroughT(syntax: SyntaxAdapter, seed: number, count: number): numbe
   });
   const params = hostileParams();
   let returned = 0;
+  // The development param check runs on every garbage template too (its scanners are fuzzed);
+  // its warnings are expected and kept off the output.
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
   for (let index = 0; index < templates.length; index++) {
     const key = `m${index}`;
     const out: unknown = Reflect.apply(intl.t, undefined, [key, params]);
@@ -107,6 +110,7 @@ function fuzzThroughT(syntax: SyntaxAdapter, seed: number, count: number): numbe
     expect(Reflect.apply(intl.t, undefined, [key])).toBeDefined();
     returned++;
   }
+  warn.mockRestore();
   return returned;
 }
 

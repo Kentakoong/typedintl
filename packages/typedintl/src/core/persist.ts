@@ -126,7 +126,11 @@ export type LoadErrorHandler = (error: unknown, context: { readonly locale: stri
 
 const reportLoadError: LoadErrorHandler = (error, { locale }) => {
   // Inline (not a helper call) so production bundles drop the message.
-  if (typeof process !== "undefined" && process.env.NODE_ENV !== "production")
+  if (
+    typeof process === "object" &&
+    typeof Deno !== "object" &&
+    process.env.NODE_ENV !== "production"
+  )
     console.error(`[typedintl] Failed to load locale "${locale}":`, error);
 };
 

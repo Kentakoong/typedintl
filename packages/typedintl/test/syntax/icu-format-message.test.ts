@@ -8,6 +8,7 @@ const bold = (children: unknown): string => `<b>${String(children)}</b>`;
 
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.unstubAllEnvs();
 });
 
 describe("formatMessage", () => {
@@ -66,6 +67,17 @@ describe("formatMessage", () => {
   it("never throws: a malformed message comes back as it is", () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
     const broken: string = "{n, plural, one {";
+    expect(formatMessage(broken, { n: 1 }, "en")).toBe(broken);
+    expect(warn).toHaveBeenCalledTimes(1);
+  });
+
+  it("warns only outside production", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    vi.stubEnv("NODE_ENV", "production");
+    const broken: string = "{n, plural, one {";
+    expect(formatMessage(broken, { n: 1 }, "en")).toBe(broken);
+    expect(warn).not.toHaveBeenCalled();
+    vi.stubEnv("NODE_ENV", "development");
     expect(formatMessage(broken, { n: 1 }, "en")).toBe(broken);
     expect(warn).toHaveBeenCalledTimes(1);
   });

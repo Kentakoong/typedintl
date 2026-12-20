@@ -70,7 +70,11 @@ interface Recorded {
 }
 
 const warnAtCap = (): void => {
-  if (typeof process !== "undefined" && process.env.NODE_ENV !== "production") {
+  if (
+    typeof process === "object" &&
+    typeof Deno !== "object" &&
+    process.env.NODE_ENV !== "production"
+  ) {
     console.warn(
       `[typedintl] createNamespaceSet() recorded ${MAX_PATHS} namespaces: the rest are not ` +
         "sent with the page (create one set per request)",

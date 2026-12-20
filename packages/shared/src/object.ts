@@ -192,3 +192,12 @@ export function mergeObj(
 ): Record<string, unknown> {
   return mergeBelow(target, source, [source]);
 }
+
+/**
+ * Marks a params object whose values the caller checks itself (the error resolver renders an API's
+ * params and reports what is missing): `createIntl`'s development param check skips the call.
+ * `Symbol.for`, so it works across copies of the package.
+ */
+export const UNCHECKED_PARAMS: unique symbol = /* @__PURE__ */ Symbol.for(
+  "typedintl.uncheckedParams",
+);

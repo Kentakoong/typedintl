@@ -4,6 +4,7 @@ import type {
   IntlInstance,
   MissingBehavior,
   MissingTranslationEvent,
+  StrictParams,
   SyntaxAdapter,
 } from "../core/types.js";
 
@@ -35,6 +36,13 @@ export interface TestIntlOptions<
   readonly onMissing?: ((event: MissingTranslationEvent) => void) | undefined;
   /** See `CreateIntlOptions.missing`. */
   readonly missing?: MissingBehavior | undefined;
+  /**
+   * See `CreateIntlOptions.strictParams`. A test instance throws on a bad param, so the test
+   * fails; pass `"warn"` or `false` for a test that passes bad params on purpose.
+   *
+   * @default "throw"
+   */
+  readonly strictParams?: StrictParams | undefined;
 }
 
 /**
@@ -65,6 +73,7 @@ export function createTestIntl<
     ...options,
     defaultLocale: firstLocale,
     locales: defaultLocales,
+    strictParams: options.strictParams ?? "throw",
     onMissing: (e) => {
       missing.push(e);
       options.onMissing?.(e);

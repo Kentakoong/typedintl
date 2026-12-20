@@ -66,19 +66,19 @@ export function formatMessageWith(syntax: SyntaxAdapter): FormatMessage {
       // A renderer that returned something other than a string: its text, joined.
       return typeof out === "string" ? out : out.map((part) => primitiveStr(part) ?? "").join("");
     } catch (error) {
-      // Read inside `try`: a browser where no bundler replaced `process.env.NODE_ENV` has no
-      // `process`. Production builds replace it, and drop the warning.
-      try {
-        if (process.env.NODE_ENV !== "production") {
-          console.warn(
-            error instanceof Error && error.name === "ICUNotCompiledError"
-              ? `[typedintl] formatMessage: "${message}" is not a compiled catalog message (under the build plugins, pass a catalog's text)`
-              : `[typedintl] formatMessage could not format "${message}":`,
-            error,
-          );
-        }
-      } catch {
-        // No `process`: no warning.
+      // The guard of the development param check (`createFormats`, core/intl.ts): a Vite dev
+      // browser warns too, Deno never reads its environment, and production builds drop it.
+      if (
+        ((typeof process === "object" && typeof Deno !== "object") ||
+          typeof __TYPEDINTL_DEV__ === "boolean") &&
+        process.env.NODE_ENV !== "production"
+      ) {
+        console.warn(
+          error instanceof Error && error.name === "ICUNotCompiledError"
+            ? `[typedintl] formatMessage: "${message}" is not a compiled catalog message (under the build plugins, pass a catalog's text)`
+            : `[typedintl] formatMessage could not format "${message}":`,
+          error,
+        );
       }
       return message;
     }

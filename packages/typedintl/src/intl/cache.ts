@@ -83,7 +83,8 @@ function lookupIdentity(
   const last = keys.get(object);
   if (last?.ctor === ctor && last.locale === localeKey) {
     if (
-      typeof process !== "undefined" &&
+      typeof process === "object" &&
+      typeof Deno !== "object" &&
       process.env.NODE_ENV !== "production" &&
       !unchanged(last.snapshot, object)
     ) {
@@ -132,7 +133,8 @@ function getIntl<TOptions extends object | undefined, TInstance extends object>(
     const key: LastKey = { ctor: Ctor, locale: localeKey, id };
     keys.set(
       object,
-      typeof process !== "undefined" &&
+      typeof process === "object" &&
+        typeof Deno !== "object" &&
         process.env.NODE_ENV !== "production" &&
         options !== undefined
         ? { ...key, snapshot: Object.entries(options) }
