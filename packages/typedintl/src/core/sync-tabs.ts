@@ -49,11 +49,14 @@ export interface TabSync<TLocale extends string = string> {
    * tab does not switch.
    */
   readonly announce: (locale: TLocale) => void;
-  /** Stops announcing and following. */
+  /** Stops announcing and following; `announce()` does nothing after it. */
   readonly close: () => void;
 }
 
 const USER_INPUT = ["pointerdown", "keydown"] as const;
+
+/** This tab's id: sent with each announcement, so a tab's own handles do not follow each other. */
+const TAB = Math.random();
 
 /**
  * Applies a locale the user picks in one tab to the site's other tabs: each tab that calls it
@@ -63,7 +66,8 @@ const USER_INPUT = ["pointerdown", "keydown"] as const;
  * Only changes the user made are announced: none before the page's first click or key press, so the
  * locale `ready()` picks, or the one the page is hydrated in, never switches another tab (which may
  * show a URL in its own locale). A locale this tab switched to because another announced it is not
- * announced again. Where `BroadcastChannel` is missing (or outside the browser), it does nothing.
+ * announced again, and a second handle in the same tab does not follow the first. Where
+ * `BroadcastChannel` is missing (or outside the browser), it does nothing.
  *
  * An app that saves the locale to an account announces it itself (`announce: "manual"`, then
  * `announce(locale)` once it is saved) and switches its own way (`follow`).
@@ -92,9 +96,10 @@ export function syncTabs<TLocale extends string>(
   const known = (sent: unknown): TLocale | undefined =>
     i18n.locales.find((locale) => locale === sent);
   const channel = new BroadcastChannel(`typedintl:${options.name ?? "locale"}`);
+  let closed = false;
   const announce = (locale: TLocale): void => {
     // oxlint-disable-next-line unicorn/require-post-message-target-origin -- A BroadcastChannel has no target origin
-    if (known(locale) !== undefined) channel.postMessage(locale);
+    if (!closed && known(locale) !== undefined) channel.postMessage([locale, TAB]);
   };
   let interacted = false;
   const interact = (): void => {
@@ -127,7 +132,11 @@ export function syncTabs<TLocale extends string>(
     }
   };
   const onMessage = (event: MessageEvent<unknown>): void => {
-    const locale = known(event.data);
+    // `[locale, tab]`: another handle of this tab (a second `syncTabs` with the name) is not followed.
+    const sent: unknown = event.data;
+    const parts: readonly unknown[] = Array.isArray(sent) ? sent : [sent];
+    const [code, from] = parts;
+    const locale = from === TAB ? undefined : known(code);
     if (locale === undefined) return;
     if (custom === undefined) {
       if (locale !== current) void follow(locale, newest);
@@ -140,6 +149,7 @@ export function syncTabs<TLocale extends string>(
   return {
     announce,
     close: () => {
+      closed = true;
       newest = -1;
       unsubscribe();
       channel.removeEventListener("message", onMessage);

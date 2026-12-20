@@ -239,10 +239,35 @@ describe("watchMisses", () => {
     restore();
     loose("fourth");
     expect(gate.events.map((event) => event.key)).toEqual(["second", "fourth"]);
-    // Restoring out of order leaves the watcher in place alone.
     restore();
     stop();
     loose("fifth");
     expect(gate.events).toHaveLength(2);
+  });
+
+  it("puts back the newest watcher still in place, whatever the order of the restores", () => {
+    const intl = createIntl({
+      defaultLocale: "en",
+      locales: { en: { hi: "Hi" } },
+      onMissing: relayMisses,
+    });
+    const loose: (key: string) => unknown = intl.t;
+    const heard: string[] = [];
+    const watcher = (name: string) => (event: MissingTranslationEvent) => {
+      heard.push(`${name}:${event.key}`);
+    };
+    const stopA = watchMisses(watcher("a"));
+    const stopB = watchMisses(watcher("b"));
+    const stopC = watchMisses(watcher("c"));
+    // The middle one leaves first: the newest stays in place.
+    stopB();
+    loose("one");
+    // Then the newest: the oldest is back, not the one that left.
+    stopC();
+    loose("two");
+    stopC();
+    stopA();
+    loose("three");
+    expect(heard).toEqual(["c:one", "a:two"]);
   });
 });

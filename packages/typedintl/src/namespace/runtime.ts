@@ -359,29 +359,27 @@ function deferredFallbacks(
 }
 
 /**
- * Whether the words of `namespace` in `locale` can be read: imported (`loaded`) and merged into
- * the instance. Between the end of an import and the merge of its words, a read still gets the
- * fallback locale's, so the namespace is not complete yet.
+ * `Modules.isComplete`: whether a read of `namespace` in `locale` gets its words. A namespace's
+ * words can be read once they are imported (`loaded`) and merged into the instance: between the
+ * end of an import and the merge, a read still gets the fallback locale's. `merged` holds those
+ * found merged, so the catalog is read once per namespace and locale, not on every render.
  */
-const isMerged = (
-  loaded: ReadonlySet<string>,
-  linked: Instance | undefined,
-  locale: string,
-  namespace: string,
-): boolean =>
-  loaded.has(`${locale}\0${namespace}`) && linked?.read(locale, namespace) !== undefined;
-
-/** `Modules.isComplete` over what was imported (`loaded`) and the instance that merged it. */
 function createIsComplete(
-  loaded: ReadonlySet<string>,
+  sets: { readonly loaded: ReadonlySet<string>; readonly merged: Set<string> },
   instance: () => Instance | undefined,
   stateIn: (namespace: string, locale: string) => HandleState | undefined,
   sourceIn: (state: HandleState, locale: string) => string | undefined,
 ): Modules["isComplete"] {
-  const merged = (locale: string, namespace: string): boolean =>
-    isMerged(loaded, instance(), locale, namespace);
+  const { loaded, merged } = sets;
+  const readable = (locale: string, namespace: string): boolean => {
+    const key = `${locale}\0${namespace}`;
+    if (merged.has(key)) return true;
+    if (!loaded.has(key) || instance()?.read(locale, namespace) === undefined) return false;
+    merged.add(key);
+    return true;
+  };
   return (locale, namespace) => {
-    if (merged(locale, namespace)) return true;
+    if (readable(locale, namespace)) return true;
     const state = stateIn(namespace, locale);
     // Unknown (not defined yet) is not complete: its module may still evaluate (hydration).
     if (state === undefined) return false;
@@ -389,7 +387,7 @@ function createIsComplete(
     if (state.loaders === undefined) return true;
     // A locale without a module of it renders its fallback's words, which must have loaded.
     const source = sourceIn(state, locale);
-    return source === undefined || (source !== locale && merged(source, namespace));
+    return source === undefined || (source !== locale && readable(source, namespace));
   };
 }
 
@@ -405,7 +403,8 @@ function createModules(
   const sourceIn = (state: HandleState, locale: string): string | undefined =>
     sourceOfState(instance(), state, locale, defaultLocale());
   const stateIn = createStateReader(instance, defaultLocale);
-  const isComplete = createIsComplete(loaded, instance, stateIn, sourceIn);
+  const merged = new Set<string>();
+  const isComplete = createIsComplete({ loaded, merged }, instance, stateIn, sourceIn);
   const load: CatalogLoader = async (locale, namespace) => {
     if (namespace === undefined) return {};
     const state = stateIn(namespace, locale);
@@ -460,6 +459,7 @@ function createModules(
         if (!names.delete(id)) continue;
         locales.push(locale);
         loaded.delete(`${locale}\0${id}`);
+        merged.delete(`${locale}\0${id}`);
         instance()?.forget(locale, id);
         needs.get(locale)?.delete(id);
       }

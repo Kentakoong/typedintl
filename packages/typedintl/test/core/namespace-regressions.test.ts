@@ -311,6 +311,23 @@ describe("namespace runtime: locale switch", () => {
     },
   );
 
+  it("namespaces asked for in the tick their instance is built complete once merged", async () => {
+    const modules = namespaceModules();
+    const home = modules.namespace("home", { en: { title: "Home" }, th: { title: "TH-Home" } });
+    const early = modules.namespace("early", { en: { title: "Early" }, th: { title: "TH-Early" } });
+    const i18n = defineI18n({ load: namespaces(), locales: ["en", "th"] });
+    const set = createNamespaceSet(i18n);
+    // Both start before anything else runs: a preload, and what the page carried.
+    const preloading = i18n.preload("en", { namespaces: [home] });
+    const hydrating = hydrateNamespaces(i18n, { en: [modules.id("early")] });
+    expect(set.isLoaded("en", [home])).toBe(false);
+    await Promise.all([preloading, hydrating]);
+    expect(set.isLoaded("en", [home, early])).toBe(true);
+    expect(ensure(i18n.intl, modules.id("home"))).toBeUndefined();
+    expect(ensure(i18n.intl, modules.id("early"))).toBeUndefined();
+    expect(i18n.intl.t.scope(early)("title")).toBe("Early");
+  });
+
   it("the newest setLocale wins even when an older one's namespaces load slower", async () => {
     vi.useFakeTimers();
     const modules = namespaceModules();

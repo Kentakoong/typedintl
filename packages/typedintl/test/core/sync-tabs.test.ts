@@ -33,7 +33,8 @@ function listener(name = "locale") {
   const heard: unknown[] = [];
   let waiting: (() => void) | undefined;
   channel.addEventListener("message", (event: MessageEvent<unknown>) => {
-    heard.push(event.data);
+    const sent: unknown = event.data;
+    heard.push(Array.isArray(sent) ? sent[0] : sent);
     waiting?.();
   });
   const next = (): Promise<unknown> =>
@@ -50,6 +51,13 @@ function listener(name = "locale") {
       channel.close();
     },
   };
+}
+
+/** Runs `make` with `syncTabs` as another tab has it: its own copy of the module, its own tab id. */
+async function inAnotherTab<T>(make: (sync: typeof syncTabs) => T): Promise<T> {
+  vi.resetModules();
+  const copy = await import("../../src/tabs/index.js");
+  return make(copy.syncTabs);
 }
 
 /** Lets messages and loads in flight land. */
@@ -78,7 +86,7 @@ describe("syncTabs", () => {
     const second = tab();
     const ears = listener();
     const { close: closeFirst } = syncTabs(first);
-    const { close: closeSecond } = syncTabs(second);
+    const { close: closeSecond } = await inAnotherTab((sync) => sync(second));
     click();
     const followed = reaches(second, "th");
     const announced = ears.next();
@@ -166,7 +174,9 @@ describe("syncTabs", () => {
     const second = tab();
     const ears = listener("account");
     const saver = syncTabs(first, { name: "account", announce: "manual" });
-    const other = syncTabs(second, { name: "account", announce: "manual" });
+    const other = await inAnotherTab((sync) =>
+      sync(second, { name: "account", announce: "manual" }),
+    );
     click();
     // A switch the user made that the app did not save: nobody is told.
     await first.intl.setLocale("de");
@@ -186,6 +196,44 @@ describe("syncTabs", () => {
     saver.close();
     other.close();
     ears.close();
+  });
+
+  it("announce() after close() does nothing", () => {
+    const tabs = syncTabs(tab());
+    tabs.close();
+    expect(() => {
+      tabs.announce("th");
+      tabs.close();
+    }).not.toThrow();
+  });
+
+  it("two handles in one tab do not follow each other; another tab follows both", async () => {
+    const page1 = tab();
+    const page2 = tab();
+    const elsewhere = tab();
+    const followed: string[] = [];
+    const options = { name: "one-tab", announce: "manual" } as const;
+    const saver = syncTabs(page1, options);
+    const sameTab = syncTabs(page2, {
+      ...options,
+      follow: (locale) => {
+        followed.push(`same tab: ${locale}`);
+      },
+    });
+    const other = await inAnotherTab((sync) =>
+      sync(elsewhere, {
+        ...options,
+        follow: (locale) => {
+          followed.push(`other tab: ${locale}`);
+        },
+      }),
+    );
+    saver.announce("th");
+    await settle();
+    expect(followed).toEqual(["other tab: th"]);
+    saver.close();
+    sameTab.close();
+    other.close();
   });
 
   it("follow replaces the switch: one at a time, the newest announcement wins", async () => {
