@@ -11,6 +11,8 @@ export type {
   DefaultLocaleOf,
   DefineI18nOptions,
   ErrorBindingLike,
+  ErrorsConfig,
+  ErrorsConfigEntry,
   GlobSource,
   I18n,
   I18nBase,

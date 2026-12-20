@@ -135,6 +135,30 @@ function diffEnums(before: Json, after: Json, add: Add): void {
   }
 }
 
+/**
+ * Context params: one added is a minor change (catalogs may start using it), one removed or
+ * retyped a major one (messages that use it break), a description a patch.
+ */
+function diffContext(before: Json, after: Json, add: Add): void {
+  const old = obj(before["context"]);
+  const next = obj(after["context"]);
+  for (const [name, def] of Object.entries(next)) {
+    const path = `context.${name}`;
+    if (!Object.hasOwn(old, name)) {
+      add({ class: "minor", path, message: "added context param" });
+    } else if (!same(paramShape(old[name]), paramShape(def))) {
+      add({ class: "major", path, message: "context param type changed" });
+    } else if (!same(old[name], def)) {
+      add({ class: "patch", path, message: "description changed" });
+    }
+  }
+  for (const name of Object.keys(old)) {
+    if (!Object.hasOwn(next, name)) {
+      add({ class: "major", path: `context.${name}`, message: "removed context param" });
+    }
+  }
+}
+
 /** Retired entries by code. */
 function retiredMap(raw: unknown): Map<string, Json> {
   const out = new Map<string, Json>();
@@ -443,6 +467,7 @@ export function diffRegistries(before: unknown, after: unknown): RegistryDiff {
   diffSet("surfaces", { before: strings(old["surfaces"]), after: strings(next["surfaces"]) }, add);
   diffDomains(old, next, add);
   diffEnums(old, next, add);
+  diffContext(old, next, add);
   diffCodes(old, next, add);
   let level: ChangeClass | "none" = "none";
   for (const change of changes) if (RANK[change.class] > RANK[level]) level = change.class;

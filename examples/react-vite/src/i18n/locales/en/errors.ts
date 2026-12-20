@@ -1,15 +1,14 @@
-import { apiErrors } from "@typedintl-examples/api-contract";
 import { defineMessages } from "@typedintl/core";
 import { errorMessages } from "@typedintl/core/errors";
+import { appErrors } from "../../app-errors";
 
-// Every API error code of the contract, plus the generic copy, checked against the registry where
-// it is written: a missing code, an undeclared {param} or a wrong placeholder type is a compile
-// error naming the key. Every locale's errors catalog uses errorMessages the same way.
+// The copy of every API error code, checked against the registry where it is written: an undeclared
+// {param}, a wrong placeholder type or a code the contract lacks is a compile error naming the key.
+// It is one part (`part: true`) of the error messages: the generic copy, support text and enum
+// labels are the `errorWords` namespace, and `bindErrors` in ../index.ts checks that the two
+// together hold every code. Every locale's errors catalog uses errorMessages the same way.
 export default defineMessages(
-  errorMessages(
-    apiErrors,
-    "icu",
-  )({
+  errorMessages(appErrors, "icu", { part: true })({
     auth: {
       email_taken: { message: "{email} is already registered.", title: "Email already registered" },
     },
@@ -45,12 +44,5 @@ export default defineMessages(
       not_found: { message: "Not found." },
       body_too_large: { message: "The request is too large." },
     },
-    enums: { length_unit: { characters: "characters", items: "items" } },
-    generic: {
-      client: "That didn't work. Check and try again.",
-      server: "Something went wrong on our side.",
-      network: "You appear to be offline.",
-    },
-    support: "Error ID: {id}",
   }),
 );

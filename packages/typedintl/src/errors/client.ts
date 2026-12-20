@@ -1,4 +1,4 @@
-import { isFn, remapPath } from "@typedintl/shared";
+import { isFn, isObj, remapPath } from "@typedintl/shared";
 import type { ApiFieldErrorInput } from "../forms/types.js";
 import {
   codeDef,
@@ -15,11 +15,14 @@ import {
   type DecodeEnv,
 } from "./client-decode.js";
 import type {
+  ActionHint,
+  ActionHintInput,
   CreateErrorClientOptions,
   ErrorBinding,
   ErrorClient,
   ErrorClientIntl,
   ErrorNamespace,
+  ErrorNamespaces,
   FormErrorPayload,
   Presentation,
   ResponseLike,
@@ -28,7 +31,15 @@ import type {
 import { invokeTranslate } from "./internal.js";
 import type { CatalogHasErrorMessages } from "./messages.js";
 import { ProblemError } from "./problem-error.js";
-import { formatArgs, isTransportCode, type CodeDef, type ErrorRegistry } from "./registry/index.js";
+import {
+  formatArgs,
+  isTransportCode,
+  matchesParam,
+  type CodeDef,
+  type ErrorRegistry,
+  type FormatEnv,
+  type HasContext,
+} from "./registry/index.js";
 import { isMarkedDecoded } from "./trust.js";
 import { guarded } from "./utils.js";
 
@@ -39,8 +50,12 @@ const FALLBACK_MESSAGE = "Something went wrong.";
 
 interface Env extends DecodeEnv {
   readonly intl: ErrorClientIntl;
-  readonly prefix: string;
+  /** `<namespace>.` of every namespace holding error messages, in lookup order. */
+  readonly prefixes: readonly string[];
   readonly timeZone: string | undefined;
+  /** Raw context values (never throws; `undefined` when the option is missing or throws). */
+  readonly context: () => unknown;
+  readonly actionHint: (input: ActionHintInput) => ActionHint | undefined;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -53,8 +68,52 @@ function has(env: Env, key: string): boolean {
   return text.length > 0 && text !== key;
 }
 
+/** Full key of `path` in the first error namespace that has it. */
+function find(env: Env, path: string): string | undefined {
+  for (const prefix of env.prefixes) {
+    if (has(env, prefix + path)) return prefix + path;
+  }
+  return undefined;
+}
+
 function translate(env: Env, key: string, params?: Record<string, unknown>): string {
   return invokeTranslate(env.intl.t, key, params);
+}
+
+function formatEnv(env: Env, enumLabelOf: FormatEnv["enumLabel"]): FormatEnv {
+  return { locale: env.intl.getLocale(), timeZone: env.timeZone, enumLabel: enumLabelOf };
+}
+
+/**
+ * Context params as message arguments, formatted by their declared types; `undefined` when the
+ * registry has none. Only declared names are kept, and a value of the wrong type is left out.
+ */
+function contextArgs(env: Env): Record<string, unknown> | undefined {
+  const defs = env.registry.context;
+  if (defs === undefined) return undefined;
+  const raw = env.context();
+  const values = isObj(raw) ? raw : {};
+  const formatted = formatArgs(env.registry, { params: defs }, values, {
+    ...formatEnv(env, (enumName, value) => enumLabel(env, enumName, value) ?? ""),
+  });
+  const out: Record<string, unknown> = {};
+  for (const name of Object.keys(defs)) {
+    const value = values[name];
+    if (value !== undefined && defs[name] && matchesParam(env.registry, defs[name], value)) {
+      out[name] = formatted[name];
+    }
+  }
+  return out;
+}
+
+/** `params` with the context arguments on top (a server never sends a context param). */
+function withContext(
+  env: Env,
+  params: Record<string, unknown> | undefined,
+): Record<string, unknown> | undefined {
+  const context = contextArgs(env);
+  if (context === undefined) return params;
+  return params === undefined ? context : { ...params, ...context };
 }
 
 /**
@@ -62,9 +121,11 @@ function translate(env: Env, key: string, params?: Record<string, unknown>): str
  * `_other` covers has none (`undefined`): its raw wire text is never shown.
  */
 function enumLabel(env: Env, enumName: string, value: string): string | undefined {
-  const base = `${env.prefix}enums.${enumName}.`;
-  if (has(env, base + value)) return translate(env, base + value);
-  if (has(env, `${base}_other`)) return translate(env, `${base}_other`, { value });
+  const base = `enums.${enumName}.`;
+  const own = find(env, base + value);
+  if (own !== undefined) return translate(env, own);
+  const other = find(env, `${base}_other`);
+  if (other !== undefined) return translate(env, other, { value });
   return env.registry.enums[enumName]?.includes(value) === true ? value : undefined;
 }
 
@@ -75,16 +136,17 @@ function args(
   params: Readonly<Record<string, unknown>>,
 ): Record<string, unknown> | undefined {
   let unlabeled = false;
-  const out = formatArgs(env.registry, def, params, {
-    locale: env.intl.getLocale(),
-    timeZone: env.timeZone,
-    enumLabel: (enumName, value) => {
+  const out = formatArgs(
+    env.registry,
+    def,
+    params,
+    formatEnv(env, (enumName, value) => {
       const label = enumLabel(env, enumName, value);
       unlabeled ||= label === undefined;
       return label ?? "";
-    },
-  });
-  return unlabeled ? undefined : out;
+    }),
+  );
+  return unlabeled ? undefined : withContext(env, out);
 }
 
 /** `client` / `server` / `network` copy class of a problem. */
@@ -95,7 +157,10 @@ function genericClass(code: string | undefined, status: number | undefined): str
 }
 
 interface KeyRef {
+  /** Full catalog key. */
   readonly key: string;
+  /** The key without its namespace: `<code>.message`, `<code>.title`, `generic.<class>`. */
+  readonly path: string;
   readonly params?: Record<string, unknown> | undefined;
 }
 
@@ -106,33 +171,44 @@ interface Renderable {
   readonly status?: number | undefined;
 }
 
+/** A found key as a {@link KeyRef}. */
+function ref(env: Env, path: string, params?: Record<string, unknown>): KeyRef | undefined {
+  const key = find(env, path);
+  return key === undefined ? undefined : { key, path, params };
+}
+
 /** Catalog key and args that render `problem` (see the A5 rendering order). */
 function messageRef(env: Env, problem: Renderable): KeyRef | undefined {
   const { code, kind } = problem;
   const def = codeDef(env, code);
   if (kind === "known" && def && code !== undefined) {
-    const key = `${env.prefix}${code}.message`;
-    if (has(env, key)) {
+    const path = `${code}.message`;
+    const key = find(env, path);
+    if (key !== undefined) {
       // An unknown enum value without an `_other` label falls through to the title or generic copy.
       const params = args(env, def, problem.params);
-      if (params !== undefined) return { key, params };
+      if (params !== undefined) return { key, path, params };
     } else if (!isTransportCode(code)) {
-      env.report({ kind: "missing-message", code, key });
+      env.report({ kind: "missing-message", code, key: (env.prefixes[0] ?? "") + path });
     }
   }
   if (kind !== "unknown" && code !== undefined) {
-    const titleKey = `${env.prefix}${code}.title`;
-    if (has(env, titleKey)) return { key: titleKey };
+    const title = ref(env, `${code}.title`, contextArgs(env));
+    if (title !== undefined) return title;
   }
-  const genericKey = `${env.prefix}generic.${genericClass(code, problem.status ?? def?.status)}`;
-  return has(env, genericKey) ? { key: genericKey } : undefined;
+  return ref(env, `generic.${genericClass(code, problem.status ?? def?.status)}`, contextArgs(env));
+}
+
+/** The message of `problem` and the key it came from (none for the registry title or fallback). */
+function render(env: Env, problem: Renderable): { text: string; ref: KeyRef | undefined } {
+  const found = messageRef(env, problem);
+  const text = found ? translate(env, found.key, found.params) : "";
+  if (text.length > 0) return { text, ref: found };
+  return { text: codeDef(env, problem.code)?.title ?? FALLBACK_MESSAGE, ref: undefined };
 }
 
 function renderMessage(env: Env, problem: Renderable): string {
-  const ref = messageRef(env, problem);
-  const text = ref ? translate(env, ref.key, ref.params) : "";
-  if (text.length > 0) return text;
-  return codeDef(env, problem.code)?.title ?? FALLBACK_MESSAGE;
+  return render(env, problem).text;
 }
 
 function isResponse(value: unknown): value is Response {
@@ -158,23 +234,58 @@ function surfaceOf(problem: AnyProblem): string {
 
 function optionalText(env: Env, problem: AnyProblem, part: "title" | "action"): string | undefined {
   if (problem.kind === "unknown" || problem.code === undefined) return undefined;
-  const key = `${env.prefix}${problem.code}.${part}`;
-  return has(env, key) ? translate(env, key) : undefined;
+  const key = find(env, `${problem.code}.${part}`);
+  return key === undefined ? undefined : translate(env, key, contextArgs(env));
 }
 
-function present(
+/** Namespace of a full key that `find` returned (the matching prefix without its dot). */
+function namespaceOf(env: Env, key: string): string | undefined {
+  const prefix = env.prefixes.find((candidate) => key.startsWith(candidate));
+  return prefix === undefined ? undefined : prefix.slice(0, -1);
+}
+
+const nonEmpty = (value: unknown): value is string => typeof value === "string" && value !== "";
+
+/** A presentation before its surface is narrowed to the registry's. */
+type Shown = Omit<Presentation, "surface"> & { surface: string };
+
+/** `presentation` with the `actionHint` hook's hint, message and action (empty text is ignored). */
+function hinted(
   env: Env,
   problem: AnyProblem,
-): Omit<Presentation, "surface"> & { surface: string } {
-  const showSupport = needsSupport(problem.code, problem.kind, problem.status);
-  const supportText =
-    showSupport && problem.supportId !== undefined && has(env, `${env.prefix}support`)
-      ? translate(env, `${env.prefix}support`, { id: problem.supportId })
-      : undefined;
+  found: KeyRef | undefined,
+  presentation: Shown,
+): Shown {
+  const hint = env.actionHint({
+    problem,
+    messageKey: found?.path,
+    namespace: found === undefined ? undefined : namespaceOf(env, found.key),
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- The surface is the registry's; the erased internals type it as a string.
+    presentation: presentation as Presentation,
+    t: (key, values) => translate(env, key, withContext(env, { ...values })),
+  });
+  if (hint === undefined || typeof hint !== "object") return presentation;
   return {
+    ...presentation,
+    ...(nonEmpty(hint.hint) ? { hint: hint.hint } : {}),
+    ...(nonEmpty(hint.message) ? { message: hint.message } : {}),
+    ...(nonEmpty(hint.action) ? { action: hint.action } : {}),
+  };
+}
+
+function present(env: Env, problem: AnyProblem): Shown {
+  const showSupport = needsSupport(problem.code, problem.kind, problem.status);
+  const supportKey =
+    showSupport && problem.supportId !== undefined ? find(env, "support") : undefined;
+  const supportText =
+    supportKey === undefined || problem.supportId === undefined
+      ? undefined
+      : translate(env, supportKey, withContext(env, { id: problem.supportId }));
+  const message = render(env, renderable(problem));
+  return hinted(env, problem, message.ref, {
     surface: surfaceOf(problem),
     title: optionalText(env, problem, "title"),
-    message: renderMessage(env, renderable(problem)),
+    message: message.text,
     action: optionalText(env, problem, "action"),
     retryable: problem.retryable,
     retryAfterSeconds: problem.retryAfterSeconds,
@@ -185,7 +296,7 @@ function present(
       code: field.code ?? "",
       message: renderMessage(env, renderable(field)),
     })),
-  };
+  });
 }
 
 /** Form entry: registry code plus JSON params for known problems, a catalog key otherwise. */
@@ -198,7 +309,7 @@ function formEntry(
       ? { code: problem.code, params: { ...problem.params } }
       : { code: problem.code };
   }
-  return { code: messageRef(env, problem)?.key ?? `${env.prefix}generic.client` };
+  return { code: messageRef(env, problem)?.key ?? `${env.prefixes[0] ?? ""}generic.client` };
 }
 
 function toFormErrors(
@@ -230,9 +341,13 @@ function toFormErrors(
 /** Registry code named by `key`: the code itself or `<namespace>.<code>.message`. */
 function codeFromKey(env: Env, key: string): string | undefined {
   if (codeDef(env, key)) return key;
-  if (!key.startsWith(env.prefix) || !key.endsWith(".message")) return undefined;
-  const code = key.slice(env.prefix.length, -".message".length);
-  return codeDef(env, code) ? code : undefined;
+  if (!key.endsWith(".message")) return undefined;
+  for (const prefix of env.prefixes) {
+    if (!key.startsWith(prefix)) continue;
+    const code = key.slice(prefix.length, -".message".length);
+    if (codeDef(env, code)) return code;
+  }
+  return undefined;
 }
 
 /** The translator as the untyped implementation sees it. */
@@ -245,8 +360,12 @@ interface Translator {
 function createTranslator(env: Env): Translator {
   const translator = (key: string, params?: Readonly<Record<string, unknown>>): string => {
     const code = codeFromKey(env, key);
-    if (code === undefined)
-      return translate(env, key, params === undefined ? undefined : { ...params });
+    if (code === undefined) {
+      const own = params === undefined ? undefined : { ...params };
+      // Error-namespace keys (a generic message from `toFormErrors`) get the context params too.
+      const inErrors = env.prefixes.some((prefix) => prefix !== "" && key.startsWith(prefix));
+      return translate(env, key, inErrors ? withContext(env, own) : own);
+    }
     const decoded = decodeCode(env, code, params);
     return renderMessage(env, { kind: decoded.kind, code, params: decoded.params });
   };
@@ -256,6 +375,28 @@ function createTranslator(env: Env): Translator {
   });
 }
 
+/** `<name>.` of one error namespace: a name, or a namespace value read under its id. */
+function namespacePrefix(intl: ErrorClientIntl, named: ErrorNamespace): string {
+  // A namespace value reads under the key the instance stores it at (its id).
+  const keyOf: unknown = Reflect.get(intl, NAMESPACE_KEY);
+  const name =
+    typeof named === "string"
+      ? named
+      : String(isFn(keyOf) ? Reflect.apply(keyOf, intl, [named]) : "");
+  return name.length > 0 ? `${name}.` : "";
+}
+
+/** Prefixes of the `namespace` option, in lookup order (`errors.` when it is not set). */
+function namespacePrefixes(
+  intl: ErrorClientIntl,
+  namespace: ErrorNamespaces | undefined,
+): readonly string[] {
+  const list: readonly ErrorNamespace[] = Array.isArray(namespace)
+    ? namespace
+    : [namespace ?? "errors"];
+  return list.map((named) => namespacePrefix(intl, named));
+}
+
 /**
  * Create the client-side error decoder and renderer for a registry. `parse()` turns responses and
  * thrown errors into `known | degraded | unknown` problems with params checked by their declared
@@ -263,7 +404,8 @@ function createTranslator(env: Env): Translator {
  * so call sites need no per-code switch.
  *
  * @param registry - Registry from `defineErrors`.
- * @param options - `intl` plus optional adapters, namespace, time zone, support ids and `onIssue`.
+ * @param options - `intl` plus optional adapters, namespace(s), time zone, support ids, `onIssue`
+ *   and `actionHint`, and `context` (required when the registry declares context params).
  * @returns The error client.
  * @example
  * ```ts
@@ -272,29 +414,35 @@ function createTranslator(env: Env): Translator {
  * toast(errors.present(problem).message);
  * ```
  */
-export function createErrorClient<TRegistry extends ErrorRegistry, TIntl extends ErrorClientIntl>(
+export function createErrorClient<
+  TRegistry extends ErrorRegistry,
+  TIntl extends ErrorClientIntl,
+  const TNamespace extends ErrorNamespaces = "errors",
+>(
   registry: TRegistry,
   options: CreateErrorClientOptions<TRegistry> & {
-    readonly intl: TIntl & CatalogHasErrorMessages<TIntl, TRegistry>;
+    readonly namespace?: TNamespace | undefined;
+    // The typed catalog's `errors` section is checked; messages read from other namespaces are
+    // checked where the namespaces are bound (`defineI18n({ errors })`) and by `typedintl check`.
+    readonly intl: TIntl &
+      ([TNamespace] extends ["errors"] ? CatalogHasErrorMessages<TIntl, TRegistry> : unknown);
   },
 ): ErrorClient<TRegistry> {
-  const named = options.namespace ?? "errors";
-  // A namespace value reads under the key the instance stores it at (its id).
-  const keyOf: unknown = Reflect.get(options.intl, NAMESPACE_KEY);
-  const namespace =
-    typeof named === "string"
-      ? named
-      : String(isFn(keyOf) ? Reflect.apply(keyOf, options.intl, [named]) : "");
   const env: Env = {
     registry,
     intl: options.intl,
-    prefix: namespace.length > 0 ? `${namespace}.` : "",
+    prefixes: namespacePrefixes(options.intl, options.namespace),
     adapters: options.adapters ?? DEFAULT_ADAPTERS,
     timeZone: options.timeZone,
     // User callbacks never break decoding (a throwing `supportId` falls back to the default).
     // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Erase the registry generic for the untyped internals.
     supportId: guarded(options.supportId as Env["supportId"] | undefined),
     report: guarded(options.onIssue),
+    context: guarded(() => {
+      const { context } = options;
+      return isFn(context) ? context() : context;
+    }),
+    actionHint: guarded(options.actionHint as Env["actionHint"] | undefined),
   };
   const client = {
     registry,
@@ -325,7 +473,8 @@ export function createErrorClient<TRegistry extends ErrorRegistry, TIntl extends
  * `i18n.forLocale(locale).errors`) as clients bound to the instance.
  *
  * @param registry - Registry from `defineErrors`.
- * @param options - Error-client options (adapters, namespace, time zone, support ids, `onIssue`).
+ * @param options - Error-client options (adapters, namespace, time zone, support ids, `onIssue`,
+ *   `context`, `actionHint`); required when the registry declares context params.
  * @returns The binding.
  * @example
  * ```ts
@@ -335,16 +484,28 @@ export function createErrorClient<TRegistry extends ErrorRegistry, TIntl extends
  */
 export function bindErrors<
   TRegistry extends ErrorRegistry,
-  const TNamespace extends ErrorNamespace = "errors",
+  const TNamespace extends ErrorNamespaces = "errors",
 >(
   registry: TRegistry,
-  options: CreateErrorClientOptions<TRegistry> & {
-    readonly namespace?: TNamespace | undefined;
-  } = {},
+  ...[options]: HasContext<TRegistry> extends true
+    ? [
+        options: CreateErrorClientOptions<TRegistry> & {
+          readonly namespace?: TNamespace | undefined;
+        },
+      ]
+    : [
+        options?: CreateErrorClientOptions<TRegistry> & {
+          readonly namespace?: TNamespace | undefined;
+        },
+      ]
 ): ErrorBinding<TRegistry, TNamespace> {
   return {
     registry,
-    namespace: options.namespace,
-    create: (intl) => createErrorClient(registry, { ...options, intl }),
+    namespace: options?.namespace,
+    create: (intl) =>
+      createErrorClient<TRegistry, ErrorClientIntl, ErrorNamespaces>(registry, {
+        ...options,
+        intl,
+      }),
   };
 }

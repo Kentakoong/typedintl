@@ -213,9 +213,18 @@ const configShape = {
   customRules: zod.optional(zod.string().check(zod.minLength(1))),
 };
 
+/** The catalog namespace of error messages, or several tried in order. */
+const ErrorNamespaceSchema = zod.union([zod.string(), zod.array(zod.string())]);
+
 const errorsShape = {
   registry: zod.optional(zod.string()),
-  namespace: zod.prefault(zod.string(), "errors"),
+  namespace: zod.prefault(ErrorNamespaceSchema, "errors"),
+};
+
+/** One registry of a config that checks several: its `registry` is required. */
+const errorsEntryShape = {
+  registry: zod.string(),
+  namespace: zod.prefault(ErrorNamespaceSchema, "errors"),
 };
 
 /**
@@ -224,7 +233,9 @@ const errorsShape = {
  */
 export const CliConfigSchema = zod.strictObject({
   ...configShape,
-  errors: zod.optional(zod.strictObject(errorsShape)),
+  errors: zod.optional(
+    zod.union([zod.strictObject(errorsShape), zod.array(zod.strictObject(errorsEntryShape))]),
+  ),
 });
 
 /**
@@ -234,8 +245,46 @@ export const CliConfigSchema = zod.strictObject({
  */
 const ModuleConfigSchema = zod.object({
   ...configShape,
-  errors: zod.optional(zod.object(errorsShape)),
+  errors: zod.optional(
+    zod.union([zod.object(errorsShape), zod.array(zod.object(errorsEntryShape))]),
+  ),
 });
+
+/** One error registry the CLI checks, with the namespaces its messages are read from, in order. */
+export interface ErrorContractSettings {
+  /** Registry file, relative to the project root. */
+  readonly registry: string;
+  /** Catalog namespaces of its messages, in lookup order (at least one). */
+  readonly namespaces: readonly string[];
+}
+
+/** `namespace` (a name or a list) as a non-empty list. */
+const namespaceList = (namespace: string | readonly string[] | undefined): readonly string[] => {
+  const list = namespace === undefined ? [] : [namespace].flat();
+  return list.length > 0 ? list : ["errors"];
+};
+
+/**
+ * The error registries a config checks: `errors` as one `{ registry, namespace }` or a list of
+ * them, each with its namespaces as a list. Entries without a `registry` are left out.
+ *
+ * @param errors - The config's `errors` setting.
+ * @returns One entry per registry.
+ */
+export function errorContractSettings(
+  errors: CliConfigInput["errors"] | CliConfig["errors"],
+): readonly ErrorContractSettings[] {
+  const entries = [errors ?? []].flat();
+  return entries.flatMap(
+    (entry: {
+      registry?: string | undefined;
+      namespace?: string | readonly string[] | undefined;
+    }) =>
+      entry.registry === undefined
+        ? []
+        : [{ registry: entry.registry, namespaces: namespaceList(entry.namespace) }],
+  );
+}
 
 type ParsedCliConfig = zod.infer<typeof CliConfigSchema>;
 

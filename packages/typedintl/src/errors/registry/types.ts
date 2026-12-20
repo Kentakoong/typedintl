@@ -105,12 +105,19 @@ export interface RetiredCode {
 export type CodesRecord = Readonly<Record<string, CodeDef>>;
 /** Enums record of a registry: enum name to its values. */
 export type EnumsRecord = Readonly<Record<string, readonly string[]>>;
+/**
+ * Context params of a registry: values the client fills in and a server never sends (a product
+ * name the app may rename, a limit the app keeps in one constant). Every message, title, action
+ * and generic message may use them; their values come from the error client's `context` option.
+ */
+export type ContextRecord = Readonly<Record<string, ParamDef>>;
 
 /** A registry built by `defineErrors`: presets and transport codes are merged in. */
 export interface ErrorRegistry<
   TCodes extends CodesRecord = CodesRecord,
   TEnums extends EnumsRecord = EnumsRecord,
   TSurface extends string = string,
+  TContext extends ContextRecord = ContextRecord,
 > {
   /** Contract id, e.g. `"example-api"`. */
   readonly name: string;
@@ -126,6 +133,8 @@ export interface ErrorRegistry<
   readonly enums: TEnums;
   /** Every code, including presets and transport codes. */
   readonly codes: TCodes;
+  /** Context params (absent when there are none): filled in by the client, never sent by a server. */
+  readonly context?: TContext | undefined;
   /** Retired codes. */
   readonly retired: readonly RetiredCode[];
   /** Vendor fields, passed through and never interpreted. */
@@ -152,6 +161,13 @@ export interface RegistryInput {
   readonly extends?: readonly ErrorRegistry[] | undefined;
   /** The codes. */
   readonly codes: CodesRecord;
+  /**
+   * Context params: values the client fills in and a server never sends, such as a product name
+   * the app may rename or a limit kept in one constant. Messages, titles, actions and generic
+   * messages may use them; the error client's `context` option supplies their values. No code
+   * may declare a param of the same name, and none is optional.
+   */
+  readonly context?: ContextRecord | undefined;
   /** Retired codes. */
   readonly retired?: readonly RetiredCode[] | undefined;
   /** Vendor fields, passed through and never interpreted. */
@@ -164,6 +180,8 @@ export interface RegistryLike {
   readonly codes: CodesRecord;
   /** Enums record. */
   readonly enums: EnumsRecord;
+  /** Context params, when the registry has any. */
+  readonly context?: ContextRecord | undefined;
 }
 
 /** RFC 3339 UTC timestamp, the wire form of `datetime` params, e.g. `"2026-09-30T16:59:59Z"`. */
@@ -297,10 +315,35 @@ export type ParamsInputOf<R extends RegistryLike, C extends CodeOf<R>> = InputRe
   R["enums"]
 >;
 
-/** Message arguments of code `C`: required params only, formatted by type. */
-export type MessageArgsOf<R extends RegistryLike, C extends CodeOf<R>> = Prettify<{
-  readonly [K in RequiredKeys<ParamDefsOf<R, C>>]: MessageArg<ParamDefsOf<R, C>[K]>;
-}>;
+/** Context param definitions of a registry (an empty map when it has none). */
+export type ContextDefsOf<R extends RegistryLike> = R extends {
+  readonly context?: infer P extends ContextRecord | undefined;
+}
+  ? string extends keyof Exclude<P, undefined>
+    ? // oxlint-disable-next-line typescript/no-generated-empty-object-type -- A registry without context params has none.
+      Record<never, never>
+    : Exclude<P, undefined>
+  : // oxlint-disable-next-line typescript/no-generated-empty-object-type -- A registry without context params has none.
+    Record<never, never>;
+
+/** Names of a registry's context params. */
+export type ContextNameOf<R extends RegistryLike> = keyof ContextDefsOf<R> & string;
+
+/** `true` when a registry declares context params. */
+export type HasContext<R extends RegistryLike> = [ContextNameOf<R>] extends [never] ? false : true;
+
+/**
+ * Values of a registry's context params, as the error client's `context` option takes them (the
+ * same types a server passes for code params: `Date` or an RFC 3339 string for `datetime`, ...).
+ */
+export type ContextInputOf<R extends RegistryLike> = InputRecord<ContextDefsOf<R>, R["enums"]>;
+
+/** Message arguments of code `C`: required params only, formatted by type, plus context params. */
+export type MessageArgsOf<R extends RegistryLike, C extends CodeOf<R>> = Prettify<
+  {
+    readonly [K in RequiredKeys<ParamDefsOf<R, C>>]: MessageArg<ParamDefsOf<R, C>[K]>;
+  } & { readonly [K in ContextNameOf<R>]: MessageArg<ContextDefsOf<R>[K]> }
+>;
 
 /** `true` when code `C` has at least one required param. */
 export type HasRequiredParams<R extends RegistryLike, C extends CodeOf<R>> = [

@@ -137,8 +137,16 @@ function sortedSet(value: unknown): unknown {
   return value.toSorted(compareCodeUnits);
 }
 
-/** Enums with sorted values; the public projection keeps only those its codes reference. */
-function normalizeEnums(raw: unknown, isPublic: boolean, codes: Record<string, unknown>): unknown {
+/**
+ * Enums with sorted values; the public projection keeps only those its codes and context params
+ * reference.
+ */
+function normalizeEnums(
+  raw: unknown,
+  isPublic: boolean,
+  codes: Record<string, unknown>,
+  context: unknown,
+): unknown {
   if (!isObj(raw)) return raw;
   const used = new Set<string>();
   for (const def of Object.values(codes)) {
@@ -146,6 +154,7 @@ function normalizeEnums(raw: unknown, isPublic: boolean, codes: Record<string, u
       for (const param of Object.values(def["params"])) collectEnumRefs(param, used);
     }
   }
+  if (isObj(context)) for (const param of Object.values(context)) collectEnumRefs(param, used);
   const out = map<unknown>();
   for (const [name, values] of Object.entries(raw)) {
     if (!isPublic || used.has(name)) out[name] = sortedSet(values);
@@ -188,6 +197,12 @@ function normalizeCodes(raw: unknown, isPublic: boolean): Record<string, unknown
   return out;
 }
 
+/** Context params (descriptions stripped in the public projection); `undefined` when there are none. */
+function normalizeContext(raw: unknown, isPublic: boolean): unknown {
+  if (raw === undefined || (isObj(raw) && Object.keys(raw).length === 0)) return undefined;
+  return isPublic && isObj(raw) ? stripParams(raw) : raw;
+}
+
 /** Retired entries sorted by code; the public projection drops their `reason`. */
 function normalizeRetired(raw: unknown, isPublic: boolean): unknown[] {
   const list = Array.isArray(raw) ? raw.filter((entry) => isObj(entry)) : [];
@@ -200,7 +215,7 @@ function normalizeRetired(raw: unknown, isPublic: boolean): unknown[] {
  * Canonical JSON projection of a registry (`typedintl/errors-registry@1`): sorted keys, sets
  * sorted (`surfaces`, enum values, domains by id, retired by code; code-unit order, independent
  * of the host locale), defaults filled in (`origin`, `surface`, `retryable`, `safeDetails`,
- * `params`), domains as objects,
+ * `params`), domains as objects, context params only when there are any,
  * transport codes and domains included (as `defineErrors` merges them), `extends` already merged. Use it to serve
  * `/.well-known/errors.registry.json` or to share the contract with other languages; the CLI's
  * `gen errors --lang json` writes it.
@@ -220,8 +235,10 @@ export function toRegistryJson(registry: unknown, options: RegistryJsonOptions =
     typeBase: source["typeBase"],
     surfaces: sortedSet(source["surfaces"] ?? DEFAULT_SURFACES),
     domains: normalizeDomains(source["domains"], isPublic, codes),
-    enums: normalizeEnums(source["enums"] ?? {}, isPublic, codes),
+    enums: normalizeEnums(source["enums"] ?? {}, isPublic, codes, source["context"]),
     codes,
+    // Absent unless the registry has context params, so other registries hash as before.
+    context: normalizeContext(source["context"], isPublic),
     retired: normalizeRetired(source["retired"], isPublic),
     extensions: isPublic ? undefined : source["extensions"],
   };

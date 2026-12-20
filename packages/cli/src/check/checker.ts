@@ -10,6 +10,7 @@ import {
 } from "../catalog/catalog.js";
 import { needsParse } from "../catalog/icu-fast-path.js";
 import {
+  errorContractSettings,
   getRuleSeverity,
   isRuleOff,
   parseCliConfig,
@@ -401,6 +402,14 @@ function reportZodAndEscapes(emit: Emit, scan: FileScanResult): void {
       line: finding.line,
       column: finding.column,
       message: `Hardcoded validation message "${finding.text}" should come from a translation catalog: pass msg("key"), or a key your zod error map translates.`,
+    });
+  }
+  for (const finding of scan.zodCheckParams) {
+    emit("zod-check-params", "warning", {
+      file: finding.file,
+      line: finding.line,
+      column: finding.column,
+      message: `zod drops the params option of ${finding.check.startsWith("z.") ? finding.check : `.${finding.check}`}(), so its message never sees them. Pass the values in the message (msg("key", values), an encoder's values), or use .refine() / .superRefine(), which keep params.`,
     });
   }
   for (const finding of scan.translatorEscapes) {
@@ -1200,19 +1209,18 @@ function reportNoFiles(emit: Emit, config: CliConfig, codeFiles: readonly string
   });
 }
 
-/** The `errors.registry` contract, when configured. */
-function loadContract(
+/** The `errors.registry` contracts that are configured and load. */
+async function loadContracts(
   sources: SourceProvider,
   config: CliConfig,
   emit: Emit,
-): Promise<ErrorContract | undefined> {
-  const registry = config.errors?.registry;
-  if (registry === undefined) return Promise.resolve(undefined);
-  return loadErrorContract(
-    sources,
-    { registry, namespace: config.errors?.namespace ?? "errors" },
-    emit,
+): Promise<ErrorContract[]> {
+  const loaded = await Promise.all(
+    errorContractSettings(config.errors).map((settings) =>
+      loadErrorContract(sources, settings, emit),
+    ),
   );
+  return loaded.filter((contract) => contract !== undefined);
 }
 
 /** A key a source file reads: the file, relative to its project, and the full dotted key. */
@@ -1289,6 +1297,24 @@ export interface CachedCheck {
   readonly catalogFiles: ReadonlySet<string>;
 }
 
+/** The error rules of every registry, and with `render` each code rendered in every locale. */
+async function checkErrorContracts(
+  ctx: CheckContext,
+  contracts: readonly ErrorContract[],
+  parsedByLocale: Parameters<typeof checkErrorMessages>[2],
+  render: boolean,
+): Promise<void> {
+  if (contracts.length === 0) return;
+  const errorCtx = { ...ctx, defaultLocale: ctx.config.defaultLocale };
+  checkErrorMessages(errorCtx, contracts, parsedByLocale);
+  if (!render) return;
+  // Loaded on demand: rendering pulls in the runtime and every syntax adapter.
+  const { renderErrorMessages } = await import("./render-errors.js");
+  for (const contract of contracts) {
+    renderErrorMessages({ ctx: errorCtx, contract, syntax: ctx.config.syntax });
+  }
+}
+
 /** {@link checkProject}, reusing what `cache` holds from earlier checks of the same run. */
 export async function checkProjectCached(
   sources: SourceProvider,
@@ -1324,9 +1350,11 @@ export async function checkProjectCached(
   reportNoFiles(emit, config, codeFiles);
   const usage = collectUsage(ctx, scans, options.onReferences);
   reportNamespaceFindings(emit, inputs.namespaceFindings);
-  const contract = await loadContract(sources, config, emit);
-  // `message(problem)` looks error messages up by code: the error rules own that section.
-  if (contract) usage.usedContainers.add(contract.namespace);
+  const contracts = await loadContracts(sources, config, emit);
+  // `message(problem)` looks error messages up by code: the error rules own those sections.
+  for (const contract of contracts) {
+    for (const namespace of contract.namespaces) usage.usedContainers.add(namespace);
+  }
 
   reportMissingCatalogs(ctx, catalogFiles, baseCatalog);
   if (baseCatalog) {
@@ -1348,15 +1376,7 @@ export async function checkProjectCached(
     checkParity(ctx, baseMeta, parsedByLocale);
     checkCallParams(ctx, baseMeta, usage.allRefs);
   }
-  if (contract) {
-    const errorCtx = { ...ctx, defaultLocale: config.defaultLocale };
-    checkErrorMessages(errorCtx, contract, parsedByLocale);
-    if (options.renderErrors === true) {
-      // Loaded on demand: rendering pulls in the runtime and every syntax adapter.
-      const { renderErrorMessages } = await import("./render-errors.js");
-      renderErrorMessages({ ctx: errorCtx, contract, syntax: config.syntax });
-    }
-  }
+  await checkErrorContracts(ctx, contracts, parsedByLocale, options.renderErrors === true);
 
   const { errors, warnings, infos } = countSeverities(diagnostics);
   const result: CheckResult = {

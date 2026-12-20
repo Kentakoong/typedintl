@@ -732,6 +732,31 @@ function useBoundErrorClient(binding: ErrorBindingLike): unknown {
 }
 
 /**
+ * Wait until the error namespaces' messages loaded, keep them loaded while mounted and record them
+ * for the page, as `useTranslations(namespace)` does for one namespace.
+ */
+function useErrorNamespaces(values: readonly Namespace[]): void {
+  const { intl, namespaceSet } = useIntlContext();
+  // Re-render when a namespace loads or the locale changes.
+  useSyncExternalStore(intl.subscribe, intl.getSnapshot, intl.getSnapshot);
+  const keys = values.map((value) => namespaceKeyOf(intl, value)).filter(Boolean);
+  const joined = keys.join("\n");
+  const retain: unknown = Reflect.get(intl, RETAIN_NAMESPACE);
+  useEffect(() => {
+    if (!isFn(retain)) return undefined;
+    const releases: unknown[] = joined.split("\n").map((key) => retain(key));
+    return () => {
+      for (const release of releases) if (isFn(release)) release();
+    };
+  }, [retain, joined]);
+  // Every namespace starts loading now; the render waits for the first one still loading.
+  const ensure: unknown = Reflect.get(intl, ENSURE_NAMESPACE);
+  const loading = isFn(ensure) ? keys.map((key): unknown => ensure(key)) : [];
+  useNamespaceWait(loading.find((value) => isThenable(value)));
+  for (const key of keys) namespaceSet?.record(intl.getLocale(), key);
+}
+
+/**
  * Bind the React hooks and components to a `defineI18n` result: the same object plus
  * `IntlProvider`, `useTranslations`, `useLocale`, `useOnLocaleChange`, `T` and `useNow` (and
  * `useErrorClient` with an `errors` binding), as `defineI18n` from this entry returns. This is how an
@@ -757,17 +782,21 @@ export function createReactI18n<
   i18n: I18n<TCatalog, TLocale, TDefault, TSyntaxId, TRegistry>,
 ): ReactI18n<TCatalog, TLocale, TDefault, TSyntaxId, TRegistry> {
   const binding = errorBindingOf(i18n);
-  const messages = binding?.namespace;
+  const named = binding?.namespace;
+  // The namespace values among the error namespaces (names need no loading here).
+  const values = (Array.isArray(named) ? named : [named]).filter(
+    (entry): entry is Namespace => entry !== undefined && typeof entry !== "string",
+  );
   const errorHooks =
     binding === undefined
       ? {}
       : {
           useErrorClient:
-            messages === undefined || typeof messages === "string"
+            values.length === 0
               ? () => useBoundErrorClient(binding)
-              : // A namespace value: wait until its messages loaded (and record them for the page).
+              : // Namespace values: wait until their messages loaded (and record them for the page).
                 () => {
-                  useTranslations(messages);
+                  useErrorNamespaces(values);
                   return useBoundErrorClient(binding);
                 },
         };

@@ -449,7 +449,9 @@ async function loadConfig(sources: SourceProvider, configFile?: string): Promise
 }
 
 function warnWithoutRegistry(ctx: CommandContext, config: CliConfigInput): void {
-  if (config.errors?.registry === undefined) {
+  const { errors } = config;
+  const entries = [errors ?? []].flat();
+  if (!entries.some((entry) => entry.registry !== undefined)) {
     ctx.io.stderr(`${ERROR_PREFIX} warning: --render-errors needs errors.registry in the config.`);
   }
 }

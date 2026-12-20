@@ -8,6 +8,8 @@ import type {
 import type { TransportCodes } from "./registry/transport.js";
 import type {
   CodeOf,
+  ContextDefsOf,
+  ContextNameOf,
   ErrorRegistry,
   MessageArg,
   ParamDefsOf,
@@ -55,13 +57,18 @@ type ArgIssue<
   TKey extends string,
   TParams,
   TValue,
+  TContext,
 > = TKey extends keyof TParams
   ? TParams[TKey] extends { readonly optional: true }
     ? `${Prefix}${TCode}.message uses {${TKey}}: optional params cannot appear in messages`
     : [MessageArg<TParams[TKey]>] extends [TValue]
       ? never
       : TypeIssue<TCode, TKey, TParams[TKey]>
-  : `${Prefix}${TCode}.message uses {${TKey}}, which is not a param of ${TCode}`;
+  : TKey extends keyof TContext
+    ? [MessageArg<TContext[TKey]>] extends [TValue]
+      ? never
+      : TypeIssue<TCode, TKey, TContext[TKey]>
+    : `${Prefix}${TCode}.message uses {${TKey}}, which is not a param of ${TCode}`;
 
 type PlaceholderIssues<
   TRegistry extends RegistryLike,
@@ -73,7 +80,8 @@ type PlaceholderIssues<
     TCode,
     TKey,
     ParamDefsOf<TRegistry, TCode>,
-    IcuValue<TSyntax, TMessage, TKey>
+    IcuValue<TSyntax, TMessage, TKey>,
+    ContextDefsOf<TRegistry>
   >;
 }[ExpectedPlaceholderKeys<TMessage, TSyntax>];
 
@@ -82,33 +90,47 @@ type MessageIssues<
   TCode extends CodeOf<TRegistry>,
   TCatalog,
   TSyntax extends string,
+  TPart extends boolean = false,
 > =
   LookupPath<TCatalog, `${TCode}.message`> extends infer TMessage
     ? [TMessage] extends [never]
       ? TCode extends keyof TransportCodes
         ? never
-        : `${Prefix}${TCode}.message is missing (code ${TCode})`
+        : TPart extends true
+          ? never
+          : `${Prefix}${TCode}.message is missing (code ${TCode})`
       : TMessage extends string
         ? PlaceholderIssues<TRegistry, TCode, TMessage, TSyntax>
         : `${Prefix}${TCode}.message must be a string`
     : never;
 
-type ParamFreeIssue<TCode extends string, TCatalog, Part extends string, TSyntax extends string> =
+type ParamFreeIssue<
+  TCode extends string,
+  TCatalog,
+  Part extends string,
+  TSyntax extends string,
+  TContext extends string,
+> =
   LookupPath<TCatalog, `${TCode}.${Part}`> extends infer TMessage
     ? [TMessage] extends [never]
       ? never
       : TMessage extends string
-        ? [ExpectedPlaceholderKeys<TMessage, TSyntax>] extends [never]
+        ? [Exclude<ExpectedPlaceholderKeys<TMessage, TSyntax>, TContext>] extends [never]
           ? never
           : `${Prefix}${TCode}.${Part} must be param-free (it also renders degraded problems)`
         : never
     : never;
 
-type CodeIssues<TRegistry extends RegistryLike, TCatalog, TSyntax extends string> = {
+type CodeIssues<
+  TRegistry extends RegistryLike,
+  TCatalog,
+  TSyntax extends string,
+  TPart extends boolean = false,
+> = {
   [TCode in CodeOf<TRegistry>]:
-    | MessageIssues<TRegistry, TCode, TCatalog, TSyntax>
-    | ParamFreeIssue<TCode, TCatalog, "title", TSyntax>
-    | ParamFreeIssue<TCode, TCatalog, "action", TSyntax>;
+    | MessageIssues<TRegistry, TCode, TCatalog, TSyntax, TPart>
+    | ParamFreeIssue<TCode, TCatalog, "title", TSyntax, ContextNameOf<TRegistry>>
+    | ParamFreeIssue<TCode, TCatalog, "action", TSyntax, ContextNameOf<TRegistry>>;
 }[CodeOf<TRegistry>];
 
 type EnumIssues<TRegistry extends RegistryLike, TCatalog> = {
@@ -129,19 +151,19 @@ type SectionIssue<TCatalog, TKey extends string> = [LookupPath<TCatalog, TKey>] 
     ? never
     : `${Prefix}${TKey} must be a string`;
 
-type SupportIssue<TCatalog, TSyntax extends string> =
+type SupportIssue<TCatalog, TSyntax extends string, TContext extends string> =
   LookupPath<TCatalog, "support"> extends infer TMessage extends string
-    ? [Exclude<ExpectedPlaceholderKeys<TMessage, TSyntax>, "id">] extends [never]
+    ? [Exclude<ExpectedPlaceholderKeys<TMessage, TSyntax>, "id" | TContext>] extends [never]
       ? never
       : `${Prefix}support may only use {id}`
     : never;
 
-type SectionIssues<TCatalog, TSyntax extends string> =
+type SectionIssues<TCatalog, TSyntax extends string, TContext extends string> =
   | SectionIssue<TCatalog, "generic.client">
   | SectionIssue<TCatalog, "generic.server">
   | SectionIssue<TCatalog, "generic.network">
   | SectionIssue<TCatalog, "support">
-  | SupportIssue<TCatalog, TSyntax>;
+  | SupportIssue<TCatalog, TSyntax, TContext>;
 
 /** Every problem of catalog section `TCatalog` against registry `TRegistry` under syntax `TSyntax`, as a union of messages. */
 export type ErrorCatalogIssues<
@@ -151,7 +173,7 @@ export type ErrorCatalogIssues<
 > =
   | CodeIssues<TRegistry, TCatalog, TSyntax>
   | EnumIssues<TRegistry, TCatalog>
-  | SectionIssues<TCatalog, TSyntax>;
+  | SectionIssues<TCatalog, TSyntax, ContextNameOf<TRegistry>>;
 
 /**
  * Dotted paths of the leaves of `TCatalog`, e.g. `"auth.email_taken.message"`, built from the leaves
@@ -246,6 +268,41 @@ export type CheckErrorMessages<
       ]: true;
     };
 
+/**
+ * What `errorMessages(registry, syntax, { part: true })` requires of one part of an errors catalog
+ * spread over several namespaces: the messages it has fit their params, titles and actions take
+ * none (context params aside), `support` uses only `{id}`, and no key is unknown to the registry.
+ * Completeness is checked where the parts meet (`defineI18n({ errors })`, `typedintl check`).
+ */
+export type CheckErrorMessagePart<
+  TRegistry extends RegistryLike,
+  TCatalog,
+  TSyntax extends string = RegisteredSyntax,
+> = [
+  | CodeIssues<TRegistry, TCatalog, TSyntax, true>
+  | SupportIssue<TCatalog, TSyntax, ContextNameOf<TRegistry>>
+  | ExcessIssues<TRegistry, TCatalog>,
+] extends [never]
+  ? unknown
+  : {
+      readonly [
+        TKey in
+          | CodeIssues<TRegistry, TCatalog, TSyntax, true>
+          | SupportIssue<TCatalog, TSyntax, ContextNameOf<TRegistry>>
+          | ExcessIssues<TRegistry, TCatalog>
+      ]: true;
+    };
+
+/** Options for {@link errorMessages}. */
+export interface ErrorMessagesOptions<TPart extends boolean = boolean> {
+  /**
+   * `true` for one part of an errors catalog spread over several namespaces
+   * (`bindErrors(registry, { namespace: [errors, sharedErrors] })`): the part need not hold every
+   * code, enum label or generic message, but what it holds is checked as usual.
+   */
+  readonly part?: TPart | undefined;
+}
+
 /** `unknown` for a loaded syntax id; otherwise a `[typedintl] …` requirement naming the fix. */
 type LoadedSyntax<TSyntax extends string> = TSyntax extends SyntaxId
   ? unknown
@@ -259,7 +316,8 @@ type LoadedSyntax<TSyntax extends string> = TSyntax extends SyntaxId
  * Check one locale's errors catalog section against a registry, at definition time. Use it for
  * every locale, not only the default one: every code has a `message`; messages use only declared,
  * required params in a way their type allows (money, dates and other formatted types must be
- * plain `{x}`); `title` and `action` are param-free; enum labels, `generic.{client,server,network}`
+ * plain `{x}`); `title` and `action` use no params but the registry's context params; enum labels,
+ * `generic.{client,server,network}`
  * and `support` exist; and no key is unknown to the registry (stale codes, typos). `fields.*` is
  * free for field labels. Mistakes are readable type errors naming the exact key. Transport-code
  * messages are optional (they fall back to `generic`).
@@ -268,6 +326,8 @@ type LoadedSyntax<TSyntax extends string> = TSyntax extends SyntaxId
  * @param syntax - Message syntax adapter, or the id of a syntax whose module is imported (a
  *   string id of a syntax that is not loaded is a type error, since its placeholders could not be
  *   checked). Defaults to the registered syntax.
+ * @param options - `part: true` for one namespace of messages spread over several: what it holds
+ *   is checked, but not that it holds everything.
  * @returns An identity function that checks and returns the catalog section.
  * @example
  * ```ts
@@ -281,13 +341,19 @@ type LoadedSyntax<TSyntax extends string> = TSyntax extends SyntaxId
 export function errorMessages<
   TRegistry extends ErrorRegistry,
   TSyntax extends string = RegisteredSyntax,
+  TPart extends boolean = false,
 >(
   registry: TRegistry,
   syntax?: (TSyntax & LoadedSyntax<TSyntax>) | { readonly id: TSyntax },
+  options?: ErrorMessagesOptions<TPart>,
 ): <const TCatalog extends ErrorCatalogBase>(
-  messages: TCatalog & CheckErrorMessages<TRegistry, TCatalog, TSyntax>,
+  messages: TCatalog &
+    (TPart extends true
+      ? CheckErrorMessagePart<TRegistry, TCatalog, TSyntax>
+      : CheckErrorMessages<TRegistry, TCatalog, TSyntax>),
 ) => TCatalog {
   void registry;
   void syntax;
+  void options;
   return (messages) => messages;
 }

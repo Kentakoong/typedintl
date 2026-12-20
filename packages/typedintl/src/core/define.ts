@@ -85,6 +85,10 @@ function resolveSyntax(
   return adapter;
 }
 
+/** The names of `config.errors.namespace`, joined; `undefined` when not set. */
+const namespaceNames = (namespace: string | readonly string[] | undefined): string | undefined =>
+  namespace === undefined ? undefined : [namespace].flat().join(", ");
+
 /**
  * The `errors` binding, after checking in development that it reads the catalog section named by
  * `config.errors.namespace` (the one the CLI checks).
@@ -99,18 +103,27 @@ function checkErrorsNamespace(
     typeof Deno !== "object" &&
     process.env.NODE_ENV !== "production"
   ) {
-    const configured = config?.errors?.namespace;
+    const settings = config?.errors;
     const bound = errors?.namespace ?? "errors";
+    const boundNames: readonly unknown[] = Array.isArray(bound) ? bound : [bound];
+    // Namespace values are checked by their types; only a binding read by names is compared here.
     if (
-      typeof bound === "string" &&
       errors !== undefined &&
-      configured !== undefined &&
-      configured !== bound
+      settings !== undefined &&
+      boundNames.every((name) => typeof name === "string")
     ) {
-      throw new Error(
-        `[typedintl] config.errors.namespace is "${configured}" but bindErrors reads "${bound}": ` +
-          `pass bindErrors(registry, { namespace: "${configured}" })`,
-      );
+      const entries: readonly { readonly namespace?: string | readonly string[] | undefined }[] =
+        Array.isArray(settings) ? settings : [settings];
+      const configured = entries.map((entry) => namespaceNames(entry.namespace));
+      const boundName = boundNames.join(", ");
+      if (configured.every((name) => name !== undefined) && !configured.includes(boundName)) {
+        const first = entries[0]?.namespace;
+        const hint = Array.isArray(first) ? JSON.stringify(first) : `"${String(first)}"`;
+        throw new Error(
+          `[typedintl] config.errors.namespace is ${configured.map((name) => `"${name}"`).join(" or ")} but bindErrors reads "${boundName}": ` +
+            `pass bindErrors(registry, { namespace: ${hint} })`,
+        );
+      }
     }
   }
   return errors;

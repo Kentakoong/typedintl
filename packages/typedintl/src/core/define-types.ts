@@ -1,4 +1,9 @@
-import type { ErrorBinding, ErrorClient, ErrorClientIntl } from "../errors/client-types.js";
+import type {
+  ErrorBinding,
+  ErrorClient,
+  ErrorClientIntl,
+  ErrorNamespaces,
+} from "../errors/client-types.js";
 import type { CheckErrorCatalog } from "../errors/messages.js";
 import type { ErrorRegistry } from "../errors/registry/types.js";
 import type { ParseICUParams } from "../syntax/icu/types.js";
@@ -54,13 +59,28 @@ export interface I18nConfig {
   readonly lazy?: readonly string[] | undefined;
   /**
    * Error contract settings shared with the CLI. `namespace` is the catalog section holding error
-   * messages; `defineI18n` requires `bindErrors(registry, { namespace })` to name the same one.
+   * messages, or several tried in order; `defineI18n` requires `bindErrors(registry, { namespace })`
+   * to name the same. A list of `{ registry, namespace }` entries checks several registries (an
+   * app that talks to two APIs); `defineI18n` then accepts a binding that reads any entry's
+   * namespace.
    *
    * @default { namespace: "errors" }
    */
-  readonly errors?:
-    | { readonly registry?: string | undefined; readonly namespace?: string | undefined }
-    | undefined;
+  readonly errors?: ErrorsConfig | readonly ErrorsConfigEntry[] | undefined;
+}
+
+/** The error contract settings of a config (see {@link I18nConfig.errors}). */
+export interface ErrorsConfig {
+  /** Registry file the CLI checks the catalogs against (`.json`, or a module exporting a registry). */
+  readonly registry?: string | undefined;
+  /** Catalog namespace of the error messages, or several tried in order. @default "errors" */
+  readonly namespace?: string | readonly string[] | undefined;
+}
+
+/** One registry of a config that checks several. */
+export interface ErrorsConfigEntry extends ErrorsConfig {
+  /** Registry file. */
+  readonly registry: string;
 }
 
 /**
@@ -159,8 +179,8 @@ export type LoadKeys<TLoad> = [TLoad] extends [GlobSource]
 export interface ErrorBindingLike {
   /** The registry. */
   readonly registry: ErrorRegistry;
-  /** Catalog namespace of the error messages: a name, or a namespace value. */
-  readonly namespace?: string | Namespace | undefined;
+  /** Catalog namespace(s) of the error messages: names or namespace values. */
+  readonly namespace?: ErrorNamespaces | undefined;
   /**
    * Create the error client for an intl instance.
    *
@@ -326,7 +346,7 @@ export type SyntaxRequirement<TConfig, TSyntax> = TConfig extends {
 
 /** Registry of an `errors` binding (`never` without one). */
 export type RegistryOfBinding<TErrors> =
-  TErrors extends ErrorBinding<infer TRegistry, string | Namespace> ? TRegistry : never;
+  TErrors extends ErrorBinding<infer TRegistry, ErrorNamespaces> ? TRegistry : never;
 
 /**
  * Catalog namespace of an `errors` binding: its literal `namespace`, else `"errors"` (the runtime
@@ -334,18 +354,24 @@ export type RegistryOfBinding<TErrors> =
  * `ErrorBinding<ErrorRegistry>` (its `create` returns a registry-specific client).
  */
 export type NamespaceOf<TErrors> = TErrors extends {
-  readonly namespace?: infer TNamespace extends Namespace | undefined;
+  readonly namespace?: infer TNamespace extends readonly (string | Namespace)[] | undefined;
 }
   ? [Exclude<TNamespace, undefined>] extends [never]
     ? "errors"
     : Exclude<TNamespace, undefined>
   : TErrors extends {
-        readonly namespace?: infer TNamespace extends string | undefined;
+        readonly namespace?: infer TNamespace extends Namespace | undefined;
       }
-    ? string extends Exclude<TNamespace, undefined>
+    ? [Exclude<TNamespace, undefined>] extends [never]
       ? "errors"
       : Exclude<TNamespace, undefined>
-    : "errors";
+    : TErrors extends {
+          readonly namespace?: infer TNamespace extends string | undefined;
+        }
+      ? string extends Exclude<TNamespace, undefined>
+        ? "errors"
+        : Exclude<TNamespace, undefined>
+      : "errors";
 
 /** `config.errors.namespace` when it is a literal, else `never`. */
 type ConfigNamespace<TConfig> = TConfig extends {
@@ -364,7 +390,7 @@ type ConfigNamespace<TConfig> = TConfig extends {
  */
 export type ErrorsNamespaceRequirement<TConfig, TErrors> = [TErrors] extends [never]
   ? unknown
-  : NamespaceOf<TErrors> extends Namespace
+  : NamespaceOf<TErrors> extends Namespace | readonly unknown[]
     ? unknown
     : [ConfigNamespace<TConfig>] extends [never]
       ? unknown
@@ -385,13 +411,45 @@ export type ErrorsRequirement<TCatalog, TErrors, TSyntaxId extends string> = [TE
   never,
 ]
   ? unknown
-  : NamespaceOf<TErrors> extends Namespace<infer TWords>
-    ? CheckErrorCatalog<RegistryOfBinding<TErrors>, TWords, TSyntaxId>
-    : NamespaceOf<TErrors> extends infer TName extends string
-      ? [LookupPath<TCatalog, TName>] extends [never]
-        ? { readonly [TKey in `[typedintl] messages has no "${TName}" section`]: true }
-        : CheckErrorCatalog<RegistryOfBinding<TErrors>, LookupPath<TCatalog, TName>, TSyntaxId>
-      : unknown;
+  : NamespaceOf<TErrors> extends readonly unknown[]
+    ? ErrorSectionsRequirement<TCatalog, TErrors, NamespaceOf<TErrors>, TSyntaxId>
+    : NamespaceOf<TErrors> extends Namespace<infer TWords>
+      ? CheckErrorCatalog<RegistryOfBinding<TErrors>, TWords, TSyntaxId>
+      : NamespaceOf<TErrors> extends infer TName extends string
+        ? [LookupPath<TCatalog, TName>] extends [never]
+          ? { readonly [TKey in `[typedintl] messages has no "${TName}" section`]: true }
+          : CheckErrorCatalog<RegistryOfBinding<TErrors>, LookupPath<TCatalog, TName>, TSyntaxId>
+        : unknown;
+
+/** Words of one error namespace: a namespace value's, or the catalog's section of that name (`never` when absent). */
+type ErrorSection<TCatalog, TNamespace> =
+  TNamespace extends Namespace<infer TWords>
+    ? TWords
+    : TNamespace extends string
+      ? LookupPath<TCatalog, TNamespace>
+      : never;
+
+/** The words of several error namespaces as one section (the namespaces the catalog lacks left out). */
+type MergedSections<TCatalog, TNamespaces> = TNamespaces extends readonly [
+  infer THead,
+  ...infer TRest,
+]
+  ? ([ErrorSection<TCatalog, THead>] extends [never] ? unknown : ErrorSection<TCatalog, THead>) &
+      MergedSections<TCatalog, TRest>
+  : unknown;
+
+/** {@link ErrorsRequirement} for a binding that spreads its messages over several namespaces. */
+type ErrorSectionsRequirement<TCatalog, TErrors, TNamespaces, TSyntaxId extends string> =
+  // A list typed only as an array (not a tuple) cannot be read key by key: not checked.
+  TNamespaces extends readonly [unknown, ...unknown[]]
+    ? unknown extends MergedSections<TCatalog, TNamespaces>
+      ? { readonly [TKey in `[typedintl] messages has none of the error namespaces`]: true }
+      : CheckErrorCatalog<
+          RegistryOfBinding<TErrors>,
+          MergedSections<TCatalog, TNamespaces>,
+          TSyntaxId
+        >
+    : unknown;
 
 /** `{ errors: ErrorClient<TRegistry> }`, or `unknown` without a registry. */
 export type ErrorsPart<TRegistry> = [TRegistry] extends [never]

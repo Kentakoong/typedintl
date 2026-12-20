@@ -162,6 +162,7 @@ describe("namespaces passed by value", () => {
           "  useTranslations(api);",
           '  bindErrors(registry, { namespace: "errors" });',
           "  bindErrors(registry, { namespace: errors });",
+          '  bindErrors(registry, { namespace: [errors, "checkout"] });',
           '  namespaces.preload("en", [checkout, picked]);',
           '  return useTranslations(checkout)("title");',
           "}",
@@ -179,7 +180,8 @@ describe("namespaces passed by value", () => {
       "11:19",
       "12:19",
       "13:37",
-      "15:39",
+      "15:46",
+      "16:39",
     ]);
     expect(indirect.every((d) => d.severity === "error")).toBe(true);
     expect(indirect[0]?.message).toContain("`fromBarrel` is not a default import of a catalog");

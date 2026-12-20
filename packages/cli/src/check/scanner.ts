@@ -90,6 +90,18 @@ export interface HardcodedTextFinding {
   readonly column: number;
 }
 
+/** A zod built-in check given a `params` option, which zod drops (`.max(5, { params })`). */
+export interface ZodCheckParamsFinding {
+  /** The check, e.g. `max` or `z.email`. */
+  readonly check: string;
+  /** File containing the call. */
+  readonly file: string;
+  /** 1-based line of the `params` property. */
+  readonly line: number;
+  /** 1-based column of the `params` property. */
+  readonly column: number;
+}
+
 /** A translator from `useTranslations` / `getTranslations` passed on as a value. */
 export interface TranslatorEscapeFinding {
   /** The translator's local name. */
@@ -334,6 +346,8 @@ export interface FileScanResult {
   readonly hardcodedTexts: readonly HardcodedTextFinding[];
   /** Literal validation messages passed to zod (`.min(1, "Required")`). */
   readonly zodMessages: readonly HardcodedTextFinding[];
+  /** zod built-in checks given a `params` option, which zod drops. */
+  readonly zodCheckParams: readonly ZodCheckParamsFinding[];
   /** Translators passed on as values (arguments, props, return values, object or array items). */
   readonly translatorEscapes: readonly TranslatorEscapeFinding[];
   /** Syntax errors; when present, references in the file may be missing. */
@@ -1348,6 +1362,7 @@ interface ScanState {
   readonly typedKeys: TypedKeyRequest[] | undefined;
   readonly hardcodedTexts: HardcodedTextFinding[];
   readonly zodMessages: HardcodedTextFinding[];
+  readonly zodCheckParams: ZodCheckParamsFinding[];
   readonly translatorEscapes: TranslatorEscapeFinding[];
   readonly spaceJoins: SpaceJoinFinding[];
   /**
@@ -1781,6 +1796,16 @@ function recordHookNamespace(state: ScanState, arg0: Argument | undefined): void
   else pushNamespaceArgument(state, arg0);
 }
 
+/** `bindErrors(registry, { namespace })`: one namespace, or a list of them tried in order. */
+function recordErrorNamespaces(state: ScanState, namespace: Expression | undefined): void {
+  const value = namespace === undefined ? undefined : unwrapExpr(namespace);
+  if (value?.type !== "ArrayExpression") {
+    pushNamespaceArgument(state, namespace);
+    return;
+  }
+  for (const element of value.elements) pushNamespaceArgument(state, element);
+}
+
 /** The namespace arguments of a call (see {@link NamespaceArgument}). */
 function recordNamespaceArguments(
   state: ScanState,
@@ -1795,7 +1820,7 @@ function recordNamespaceArguments(
     } else if (NAMESPACE_FUNCTIONS.has(name)) {
       pushNamespaceArgument(state, arg0);
     } else if (name === "bindErrors") {
-      pushNamespaceArgument(state, namespaceProperty(arg1));
+      recordErrorNamespaces(state, namespaceProperty(arg1));
     } else if (name === "bundledWords") {
       pushNamespaceArgument(state, arg0);
       // It hands over every word as data: all of them are used.
@@ -2195,12 +2220,68 @@ function pushZodMessages(state: ScanState, arg: Argument | undefined, withString
   }
 }
 
+/**
+ * zod's built-in checks: chained (`.max(5, { params })`) they drop a `params` option, as do the
+ * `z.*` schemas and checks (`z.string({ params })`, `z.email({ params })`, `z.maxLength(5, {
+ * params })`). Only custom checks keep it: `.refine`, `.superRefine`, `.check`, `z.custom`,
+ * `ctx.addIssue`.
+ */
+const ZOD_CHECK_METHODS: ReadonlySet<string> = new Set([
+  ...[...ZOD_MESSAGE_METHODS].filter((method) => method !== "refine"),
+  "startsWith",
+  "endsWith",
+  "includes",
+  "lowercase",
+  "uppercase",
+  "step",
+  "size",
+]);
+/** `z.*` functions that keep `params`: custom checks. */
+const ZOD_PARAMS_KEEPERS: ReadonlySet<string> = new Set([
+  "custom",
+  "refine",
+  "superRefine",
+  "check",
+]);
+
+/** The `params` property of an object-literal argument, if any. */
+function paramsProperty(args: CallExpression["arguments"]): Node | undefined {
+  for (const arg of args) {
+    if (arg.type !== "ObjectExpression") continue;
+    for (const prop of arg.properties) {
+      if (prop.type === "Property" && !prop.computed && propertyName(prop) === "params") {
+        return prop;
+      }
+    }
+  }
+  return undefined;
+}
+
+/** A zod built-in check (or `z.*` schema) given `{ params }`, which zod drops. */
+function recordZodCheckParams(state: ScanState, call: CallExpression, method: string): void {
+  const callee = call.callee;
+  if (callee.type !== "MemberExpression") return;
+  const onZ = callee.object.type === "Identifier" && callee.object.name === "z";
+  if (onZ ? ZOD_PARAMS_KEEPERS.has(method) : !ZOD_CHECK_METHODS.has(method)) return;
+  const prop = paramsProperty(call.arguments);
+  if (prop === undefined) return;
+  const loc = offsetToLineCol(state.starts, prop.start);
+  if (state.ignoreLines.has(loc.line)) return;
+  state.zodCheckParams.push({
+    check: onZ ? `z.${method}` : method,
+    file: state.file,
+    line: loc.line,
+    column: loc.column,
+  });
+}
+
 /** `.min(1, "Required")`, `.refine(fn, { message: "…" })`, `ctx.addIssue({ message: "…" })`, `z.string({ error: "…" })`. */
 function recordZodMessage(state: ScanState, call: CallExpression): void {
   const callee = call.callee;
   if (callee.type !== "MemberExpression" || callee.computed) return;
   if (callee.property.type !== "Identifier") return;
   const method = callee.property.name;
+  recordZodCheckParams(state, call, method);
   if (method === "addIssue") pushZodMessages(state, call.arguments[0], false);
   else if (ZOD_MESSAGE_METHODS.has(method)) pushZodMessages(state, call.arguments.at(-1), true);
   else if (callee.object.type === "Identifier" && callee.object.name === "z") {
@@ -3115,6 +3196,7 @@ export function scanSourceFile(
     typedKeys: options.deferKeyTypes === true ? [] : undefined,
     hardcodedTexts: [],
     zodMessages: [],
+    zodCheckParams: [],
     translatorEscapes: [],
     spaceJoins: [],
     helperArguments: new WeakSet(),
@@ -3157,6 +3239,7 @@ export function scanSourceFile(
       : {}),
     hardcodedTexts: state.hardcodedTexts,
     zodMessages: state.zodMessages,
+    zodCheckParams: state.zodCheckParams,
     translatorEscapes: state.translatorEscapes,
     parseErrors: parseErrorsOf(file, parsed.errors, starts),
     exports,

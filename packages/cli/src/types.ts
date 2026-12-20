@@ -40,6 +40,7 @@ export const CHECK_RULE_IDS = [
   "duplicate-value",
   "hardcoded-text",
   "hardcoded-zod-message",
+  "zod-check-params",
   "translator-escape",
   "space-joined-translations",
   "suppression-without-reason",
