@@ -49,7 +49,9 @@ type TypeIssue<TCode extends string, TKey extends string, TDef> = TDef extends {
       ? `${Prefix}${TCode}.message uses {${TKey}} as a number but string params are text: write {${TKey}} or a select`
       : TType extends "boolean"
         ? `${Prefix}${TCode}.message uses {${TKey}} but boolean params arrive as "true" | "false": write {${TKey}, select, true {…} false {…} other {…}}`
-        : `${Prefix}${TCode}.message uses {${TKey}} as a number or date but ${TType} params are pre-formatted strings: write {${TKey}}`
+        : TType extends "enum"
+          ? `${Prefix}${TCode}.message uses {${TKey}} as a number or date but enum params are text: write {${TKey}} (its label) or a select over its values`
+          : `${Prefix}${TCode}.message uses {${TKey}} as a number or date but ${TType} params are pre-formatted strings: write {${TKey}}`
   : never;
 
 /**
@@ -109,7 +111,9 @@ type CaseIssue<
  * For an enum param a message (at catalog path `TWhere`) prints, or a list of enums, the mark of
  * its enum; for a select over an enum or a boolean, an issue per case that is not one of its
  * values, and for an enum it both prints (its label) and selects on (its wire value), also that
- * issue. A `select` alone takes no number (`TValue`, its ICU value type); a plain `{key}` does.
+ * issue. A `select` alone takes no number (`TValue`, its ICU value type); a plain `{key}` does, and
+ * a number or date format (`plural`, `selectordinal`, `number`, `date`) takes nothing else: on an
+ * enum or a boolean that is a type issue (a code's message reports it before, in `ParamIssue`).
  */
 type EnumIssue<
   TWhere extends string,
@@ -119,15 +123,20 @@ type EnumIssue<
   TMessage extends string,
   TEnums,
 > = TDef extends { readonly type: "enum"; readonly enum: infer TName extends string }
-  ? number extends TValue
-    ? PrintedMark<TName>
-    : | CaseIssue<TWhere, TKey, TValue, EnumValues<TEnums, TName>, `a value of enum "${TName}"`>
-      | (PrintsPlain<TMessage, TKey> extends true
-          ? | PrintedMark<TName>
-            | `${Prefix}${TWhere} both prints {${TKey}} and selects on it: a select on an enum param sees its wire value and printing it shows its label, so do one`
-          : never)
+  ? string extends TValue
+    ? number extends TValue
+      ? PrintedMark<TName>
+      : | CaseIssue<TWhere, TKey, TValue, EnumValues<TEnums, TName>, `a value of enum "${TName}"`>
+        | (PrintsPlain<TMessage, TKey> extends true
+            ? | PrintedMark<TName>
+              | `${Prefix}${TWhere} both prints {${TKey}} and selects on it: a select on an enum param sees its wire value and printing it shows its label, so do one`
+            : never)
+    : | PrintedMark<TName>
+      | `${Prefix}${TWhere} uses {${TKey}} as a number or date but enum params are text: write {${TKey}} (its label) or a select over its values`
   : TDef extends { readonly type: "boolean" }
-    ? CaseIssue<TWhere, TKey, TValue, "true" | "false", "true, false or other">
+    ? string extends TValue
+      ? CaseIssue<TWhere, TKey, TValue, "true" | "false", "true, false or other">
+      : `${Prefix}${TWhere} uses {${TKey}} but boolean params arrive as "true" | "false": write {${TKey}, select, true {…} false {…} other {…}}`
     : TDef extends { readonly type: "list"; readonly of: infer TOf }
       ? PrintedMark<LabelledEnum<TOf>>
       : never;
@@ -207,20 +216,60 @@ type MessageIssues<
         : `${Prefix}${TCode}.message must be a string`
     : never;
 
+/**
+ * The issues of message `TMessage` (at catalog path `TPath`) that uses only context params (and
+ * `{id}`): a boolean or enum one formatted as a number or date (`{flag, selectordinal, …}`), a
+ * select case it cannot take, a context enum both printed and selected on. Printed enums (their
+ * labels) are collected apart. Each needs a formatted argument (`{x, …}`), so a message without one
+ * costs next to nothing.
+ */
+type ContextUseIssues<
+  TRegistry extends RegistryLike,
+  TPath extends string,
+  TMessage extends string,
+  TSyntax extends string,
+> = TMessage extends `${string}{${string},${string}}${string}`
+  ? ContextSelectIssues<TRegistry, TPath, TMessage, TSyntax>
+  : never;
+
+type ContextSelectIssues<
+  TRegistry extends RegistryLike,
+  TPath extends string,
+  TMessage extends string,
+  TSyntax extends string,
+> = Exclude<
+  {
+    [TKey in ExpectedPlaceholderKeys<TMessage, TSyntax>]: EnumIssue<
+      TPath,
+      TKey,
+      ContextDefsOf<TRegistry>[TKey],
+      IcuValue<TSyntax, TMessage, TKey>,
+      TMessage,
+      TRegistry["enums"]
+    >;
+  }[ExpectedPlaceholderKeys<TMessage, TSyntax>],
+  PrintedMark<string>
+>;
+
+/** A title or action that uses a code param, or a context param as its type does not allow. */
 type ParamFreeIssue<
+  TRegistry extends RegistryLike,
   TCode extends string,
   TCatalog,
-  Part extends string,
+  TPart extends string,
   TSyntax extends string,
-  TContext extends string,
 > =
-  LookupPath<TCatalog, `${TCode}.${Part}`> extends infer TMessage
+  LookupPath<TCatalog, `${TCode}.${TPart}`> extends infer TMessage
     ? [TMessage] extends [never]
       ? never
       : TMessage extends string
-        ? [Exclude<ExpectedPlaceholderKeys<TMessage, TSyntax>, TContext>] extends [never]
+        ? [ExpectedPlaceholderKeys<TMessage, TSyntax>] extends [never]
           ? never
-          : `${Prefix}${TCode}.${Part} must be param-free (it also renders degraded problems)`
+          : [
+                Exclude<ExpectedPlaceholderKeys<TMessage, TSyntax>, ContextNameOf<TRegistry>>,
+              ] extends [never]
+            ? ContextUseIssues<TRegistry, `${TCode}.${TPart}`, TMessage, TSyntax>
+            : `${Prefix}${TCode}.${TPart} must be param-free (it also renders degraded problems)`
         : never
     : never;
 
@@ -232,8 +281,8 @@ type CodeIssues<
 > = {
   [TCode in CodeOf<TRegistry>]:
     | MessageIssues<TRegistry, TCode, TCatalog, TSyntax, TPart>
-    | ParamFreeIssue<TCode, TCatalog, "title", TSyntax, ContextNameOf<TRegistry>>
-    | ParamFreeIssue<TCode, TCatalog, "action", TSyntax, ContextNameOf<TRegistry>>;
+    | ParamFreeIssue<TRegistry, TCode, TCatalog, "title", TSyntax>
+    | ParamFreeIssue<TRegistry, TCode, TCatalog, "action", TSyntax>;
 }[CodeOf<TRegistry>];
 
 /**
@@ -319,10 +368,13 @@ type SectionIssue<TCatalog, TKey extends string> = TKey extends unknown
       : `${Prefix}${TKey} must be a string`
   : never;
 
-type SupportIssue<TCatalog, TSyntax extends string, TContext extends string> =
+/** A support text that uses a param other than `{id}` and context params, or one of those badly. */
+type SupportIssue<TRegistry extends RegistryLike, TCatalog, TSyntax extends string> =
   LookupPath<TCatalog, "support"> extends infer TMessage extends string
-    ? [Exclude<ExpectedPlaceholderKeys<TMessage, TSyntax>, "id" | TContext>] extends [never]
-      ? never
+    ? [
+        Exclude<ExpectedPlaceholderKeys<TMessage, TSyntax>, "id" | ContextNameOf<TRegistry>>,
+      ] extends [never]
+      ? ContextUseIssues<TRegistry, "support", TMessage, TSyntax>
       : `${Prefix}support may only use {id}`
     : never;
 
@@ -358,28 +410,20 @@ type GenericIssue<
     ? [Exclude<ExpectedPlaceholderKeys<TMessage, TSyntax>, ContextNameOf<TRegistry>>] extends [
         never,
       ]
-      ? Exclude<
-          {
-            [TKey in ExpectedPlaceholderKeys<TMessage, TSyntax>]: EnumIssue<
-              TPath,
-              TKey,
-              ContextDefsOf<TRegistry>[TKey],
-              IcuValue<TSyntax, TMessage, TKey>,
-              TMessage,
-              TRegistry["enums"]
-            >;
-          }[ExpectedPlaceholderKeys<TMessage, TSyntax>],
-          PrintedMark<string>
-        >
+      ? ContextUseIssues<TRegistry, TPath, TMessage, TSyntax>
       : `${Prefix}${TPath} may only use context params (it stands in for any problem)`
     : never
   : never;
 
+/** Issues of the generic copy and support text a catalog section (or part of one) has. */
+type SharedIssues<TRegistry extends RegistryLike, TCatalog, TSyntax extends string> =
+  | GenericIssue<TRegistry, TCatalog, `generic.${GenericKeyOf<TCatalog>}.${GenericPart}`, TSyntax>
+  | SupportIssue<TRegistry, TCatalog, TSyntax>;
+
 type SectionIssues<TRegistry extends RegistryLike, TCatalog, TSyntax extends string> =
   | SectionIssue<TCatalog, `generic.${GenericClass}.message`>
-  | GenericIssue<TRegistry, TCatalog, `generic.${GenericKeyOf<TCatalog>}.${GenericPart}`, TSyntax>
   | SectionIssue<TCatalog, "support">
-  | SupportIssue<TCatalog, TSyntax, ContextNameOf<TRegistry>>;
+  | SharedIssues<TRegistry, TCatalog, TSyntax>;
 
 /** Every problem of catalog section `TCatalog` against registry `TRegistry` under syntax `TSyntax`, as a union of messages. */
 export type ErrorCatalogIssues<
@@ -489,7 +533,8 @@ export type CheckErrorMessages<
 /**
  * What `errorMessages(registry, syntax, { part: true })` requires of one part of an errors catalog
  * spread over several namespaces: the messages it has fit their params, titles and actions take
- * none (context params aside), `support` uses only `{id}`, and no key is unknown to the registry.
+ * none (context params aside, used as their types allow), its generic copy uses only context
+ * params, `support` uses only `{id}`, and no key is unknown to the registry.
  * Completeness is checked where the parts meet (`defineI18n({ errors })`, `typedintl check`).
  */
 export type CheckErrorMessagePart<
@@ -498,7 +543,7 @@ export type CheckErrorMessagePart<
   TSyntax extends string = RegisteredSyntax,
 > = [
   | Exclude<CodeIssues<TRegistry, TCatalog, TSyntax, true>, PrintedMark<string>>
-  | SupportIssue<TCatalog, TSyntax, ContextNameOf<TRegistry>>
+  | SharedIssues<TRegistry, TCatalog, TSyntax>
   | ExcessIssues<TRegistry, TCatalog>,
 ] extends [never]
   ? unknown
@@ -506,7 +551,7 @@ export type CheckErrorMessagePart<
       readonly [
         TKey in
           | Exclude<CodeIssues<TRegistry, TCatalog, TSyntax, true>, PrintedMark<string>>
-          | SupportIssue<TCatalog, TSyntax, ContextNameOf<TRegistry>>
+          | SharedIssues<TRegistry, TCatalog, TSyntax>
           | ExcessIssues<TRegistry, TCatalog>
       ]: true;
     };

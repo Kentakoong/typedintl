@@ -5,6 +5,7 @@ import {
   defineErrors,
   errorMessages,
   p,
+  type CheckErrorMessagePart,
   type ErrorCatalogIssues,
   type ExcessErrorKeys,
   type Presentation,
@@ -148,5 +149,197 @@ describe("review fixes", () => {
       }
     >;
     expectTypeOf<Ture>().toEqualTypeOf<'[typedintl] errors.generic.409.message selects on {unsavedWork} with case "ture", which is not true, false or other'>();
+  });
+});
+
+describe("select cases on context params in titles and actions", () => {
+  const themed = defineErrors({
+    name: "shop-api",
+    version: "1.0.0",
+    domains: ["cart"],
+    enums: { theme: ["dark", "light"] },
+    context: { unsavedWork: p.boolean(), theme: p.enum("theme") },
+    codes: { "cart.stale": { status: 409 } },
+  });
+  const generic = {
+    client: { message: "Check and try again." },
+    server: { message: "Something went wrong." },
+    network: { message: "Offline." },
+  } as const;
+
+  it("refuses a case the boolean or enum cannot take, as in messages and generic copy", () => {
+    type Bad = ErrorCatalogIssues<
+      typeof themed,
+      {
+        cart: {
+          stale: {
+            message: "Changed.";
+            title: "{unsavedWork, select, ture {Save first} other {Changed}}";
+            action: "{theme, select, dark {Dim} bogus {Bogus} other {Reload}}";
+          };
+        };
+        generic: typeof generic;
+        support: "{id}";
+      },
+      "icu"
+    >;
+    expectTypeOf<Bad>().toEqualTypeOf<
+      | '[typedintl] errors.cart.stale.title selects on {unsavedWork} with case "ture", which is not true, false or other'
+      | '[typedintl] errors.cart.stale.action selects on {theme} with case "bogus", which is not a value of enum "theme"'
+    >();
+    type Good = ErrorCatalogIssues<
+      typeof themed,
+      {
+        cart: {
+          stale: {
+            message: "Changed.";
+            title: "{unsavedWork, select, true {Save first} other {Changed}}";
+            action: "{theme, select, dark {Dim} light {Light} other {Reload}}";
+          };
+        };
+        generic: typeof generic;
+        support: "{id}";
+      },
+      "icu"
+    >;
+    expectTypeOf<Good>().toEqualTypeOf<never>();
+  });
+
+  it("refuses such a case in the support text too", () => {
+    type Support = ErrorCatalogIssues<
+      typeof themed,
+      {
+        cart: { stale: { message: "Changed." } };
+        generic: typeof generic;
+        support: "{theme, select, dark {Ref} bogus {Bogus} other {Error ID}}: {id}";
+      },
+      "icu"
+    >;
+    expectTypeOf<Support>().toEqualTypeOf<'[typedintl] errors.support selects on {theme} with case "bogus", which is not a value of enum "theme"'>();
+    type Part = CheckErrorMessagePart<
+      typeof themed,
+      { support: "{unsavedWork, select, ture {Saved} other {Error ID}}: {id}" },
+      "icu"
+    >;
+    expectTypeOf<
+      keyof Part
+    >().toEqualTypeOf<'[typedintl] errors.support selects on {unsavedWork} with case "ture", which is not true, false or other'>();
+  });
+
+  it("refuses a number format on a boolean or enum context param in every slot", () => {
+    type Formatted = ErrorCatalogIssues<
+      typeof themed,
+      {
+        cart: {
+          stale: {
+            message: "{unsavedWork, selectordinal, one {#st} other {#th}}";
+            title: "{unsavedWork, selectordinal, one {#st} other {#th}}";
+            action: "{theme, plural, one {One} other {Many}}";
+          };
+        };
+        generic: typeof generic & { 409: { message: "{theme, number}" } };
+        // A number format prints the enum, so its labels are needed (as typedintl check says).
+        enums: { theme: { dark: "Dark"; light: "Light" } };
+        support: "{unsavedWork, selectordinal, one {#st} other {#th}} {id}";
+      },
+      "icu"
+    >;
+    expectTypeOf<Formatted>().toEqualTypeOf<
+      | '[typedintl] errors.cart.stale.message uses {unsavedWork} but boolean params arrive as "true" | "false": write {unsavedWork, select, true {…} false {…} other {…}}'
+      | '[typedintl] errors.cart.stale.title uses {unsavedWork} but boolean params arrive as "true" | "false": write {unsavedWork, select, true {…} false {…} other {…}}'
+      | "[typedintl] errors.cart.stale.action uses {theme} as a number or date but enum params are text: write {theme} (its label) or a select over its values"
+      | "[typedintl] errors.generic.409.message uses {theme} as a number or date but enum params are text: write {theme} (its label) or a select over its values"
+      | '[typedintl] errors.support uses {unsavedWork} but boolean params arrive as "true" | "false": write {unsavedWork, select, true {…} false {…} other {…}}'
+    >();
+  });
+
+  it("words an enum given a number format alike in a code's message", () => {
+    type InMessage = ErrorCatalogIssues<
+      typeof themed,
+      {
+        cart: { stale: { message: "{theme, number}" } };
+        generic: typeof generic;
+        enums: { theme: { dark: "Dark"; light: "Light" } };
+        support: "{id}";
+      },
+      "icu"
+    >;
+    expectTypeOf<InMessage>().toEqualTypeOf<"[typedintl] errors.cart.stale.message uses {theme} as a number or date but enum params are text: write {theme} (its label) or a select over its values">();
+  });
+
+  it("accepts what fits: every boolean case, nested selects, a prose select, part titles", () => {
+    type Fits = ErrorCatalogIssues<
+      typeof themed,
+      {
+        cart: {
+          stale: {
+            message: "Changed.";
+            title: "{unsavedWork, select, true {Saved} false {Not saved} other {Changed}}";
+            action: "{theme, select, dark {{unsavedWork, select, true {Save, dim} other {Dim}}} other {Reload}}";
+          };
+        };
+        generic: typeof generic & { 409: { title: "Select another item"; message: "Pick again." } };
+        support: "Error ID: {id}";
+      },
+      "icu"
+    >;
+    expectTypeOf<Fits>().toEqualTypeOf<never>();
+    type Nested = ErrorCatalogIssues<
+      typeof themed,
+      {
+        cart: {
+          stale: {
+            message: "Changed.";
+            action: "{theme, select, dark {{unsavedWork, select, ture {Save} other {Dim}}} other {Reload}}";
+          };
+        };
+        generic: typeof generic;
+        support: "{id}";
+      },
+      "icu"
+    >;
+    expectTypeOf<Nested>().toEqualTypeOf<'[typedintl] errors.cart.stale.action selects on {unsavedWork} with case "ture", which is not true, false or other'>();
+    type PartOk = CheckErrorMessagePart<
+      typeof themed,
+      {
+        cart: {
+          stale: {
+            title: "{unsavedWork, select, true {Saved} false {Not saved} other {Changed}}";
+            action: "{theme, select, dark {Dim} light {Light} other {Reload}}";
+          };
+        };
+      },
+      "icu"
+    >;
+    expectTypeOf<PartOk>().toEqualTypeOf<unknown>();
+    type PartBad = CheckErrorMessagePart<
+      typeof themed,
+      {
+        cart: {
+          stale: {
+            title: "{unsavedWork, select, ture {Saved} other {Changed}}";
+            action: "{theme, select, dark {Dim} bogus {Bogus} other {Reload}}";
+          };
+        };
+      },
+      "icu"
+    >;
+    expectTypeOf<keyof PartBad>().toEqualTypeOf<
+      | '[typedintl] errors.cart.stale.title selects on {unsavedWork} with case "ture", which is not true, false or other'
+      | '[typedintl] errors.cart.stale.action selects on {theme} with case "bogus", which is not a value of enum "theme"'
+    >();
+  });
+
+  it("checks generic copy in one part of a catalog spread over namespaces", () => {
+    type Part = CheckErrorMessagePart<
+      typeof themed,
+      {
+        generic: { 409: { message: "{unsavedWork, select, ture {Save first.} other {Reload.}}" } };
+      },
+      "icu"
+    >;
+    expectTypeOf<
+      keyof Part
+    >().toEqualTypeOf<'[typedintl] errors.generic.409.message selects on {unsavedWork} with case "ture", which is not true, false or other'>();
   });
 });
