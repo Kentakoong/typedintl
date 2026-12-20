@@ -3,6 +3,7 @@ import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { createServer } from "node:net";
 import path from "node:path";
+import { type Browser, chromium } from "@playwright/test";
 import { afterEach, describe, expect, it } from "vitest";
 import { coreDist, linkPackage, fixtureCopy } from "../helpers/namespace-build.js";
 
@@ -57,6 +58,16 @@ const PAGES = {
 const HANDLES = "apps/web:home de,en | packages/kit:forms de,en";
 /** Text only the development param check holds (its warning). */
 const PARAM_CHECK = "The types cannot check values";
+
+/** Chromium, or undefined where Playwright's browser is not installed (CI installs it). */
+async function launchBrowser(): Promise<Browser | undefined> {
+  try {
+    return await chromium.launch();
+  } catch (error) {
+    if (process.env["CI"] !== undefined) throw error;
+    return undefined;
+  }
+}
 const CART_HANDLE = "apps/web:cart de,en";
 
 /** A copy of the fixture whose app links the copy's kit package. */
@@ -302,6 +313,50 @@ describe.skipIf(!built).each(BUNDLERS)("next dev (%s)", (bundler) => {
         expect(response.status).toBe(200);
         // oxlint-disable-next-line no-await-in-loop -- The page's body, before the next one.
         expectPage(await response.text(), locale);
+      }
+    },
+    TIMEOUT,
+  );
+
+  it(
+    "checks params in the browser: a Client Component's bad param warns there",
+    async (context) => {
+      const web = appCopy();
+      // A param from outside the program (an API, storage): the types cannot vouch for it.
+      edit(
+        web,
+        "src/components/cart.jsx",
+        'broken("retry", { name: "Ada" })',
+        'broken("retry", { name: JSON.parse(\'{"first":"Ada"}\') })',
+      );
+      const browser = await launchBrowser();
+      if (browser === undefined) {
+        context.skip();
+        return;
+      }
+      try {
+        const url = await startDev(web, bundler);
+        const page = await browser.newPage();
+        const messages: string[] = [];
+        page.on("console", (message) => {
+          messages.push(`${message.type()}: ${message.text()}`);
+        });
+        // `localhost`, not 127.0.0.1: `next dev` refuses its HMR socket to another origin, and the
+        // page then never hydrates.
+        await page.goto(`${url.replace("127.0.0.1", "localhost")}/en`);
+        const warned = (): string | undefined =>
+          messages.find((text) => text.startsWith("warning:") && text.includes('"name" needs'));
+        try {
+          await expect
+            .poll(warned, { timeout: 120_000 })
+            .toContain('t("apps/web:fatal.retry") in "en"');
+        } catch (error) {
+          throw new Error(`the browser logged:\n${messages.join("\n").slice(0, 4000)}`, {
+            cause: error,
+          });
+        }
+      } finally {
+        await browser.close();
       }
     },
     TIMEOUT,
