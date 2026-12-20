@@ -824,8 +824,9 @@ export async function resolveTypedKeys(
 ): Promise<readonly FileScanResult[]> {
   if (!scans.some((scan) => scan.typedKeys !== undefined)) return scans;
   const { root } = options;
+  // The compilers name files with forward slashes, on Windows too.
   const fileOf = (scan: FileScanResult): string =>
-    root === undefined ? scan.file : path.resolve(root, scan.file);
+    root === undefined ? scan.file : path.resolve(root, scan.file).replaceAll("\\", "/");
   const queries = new Map<string, TypeQuery[]>();
   let shapes: Shapes | undefined;
   if (options.enabled && root !== undefined) {

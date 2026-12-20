@@ -310,6 +310,7 @@ describe.each(COMPILERS)("keys built from variables, read with $name", ({ module
     symlinkSync(
       path.dirname(require.resolve(`${module}/package.json`)),
       path.join(root, "node_modules/typescript"),
+      "junction",
     );
     for (const [mode, tree] of Object.entries(MODES)) write(mode, tree);
     write("broken", { ...MODES["vitest"], ...EXTRAS });
