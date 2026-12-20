@@ -95,6 +95,18 @@ describe("the parse gate's processes", { timeout: 60_000 }, () => {
       const shallow = parseCatalogModule(file, unsure("shallow"), undefined, noSmallStack);
       expect(shallow.errors).toEqual([]);
     }
+    // A blind line that opens what runs past its end must not hide the nest after it.
+    const nest = `${"[".repeat(100_000)}${"]".repeat(100_000)}`;
+    for (const hidden of [
+      // A template opened on the line, with a quote and a `${` in its text.
+      `const r = 1 / 2, t = \`\n' \${ ${nest} } '\n\`;\nexport default { a: "x" };\n`,
+      // A block comment, with a backtick in it that swallows the code after it.
+      `const r = 1 / 2; /*\n\` */ const d = ${nest}; /* \`\n*/\nexport default { a: "x" };\n`,
+      // A string continued past the line.
+      `const r = 1 / 2, s = 'a \\\nb' + ${nest} + 'c \\\n';\nexport default { a: "x" };\n`,
+    ]) {
+      expect(parseCatalogModule("en.ts", hidden, undefined, noSmallStack).errors).toHaveLength(1);
+    }
     // Shallow, and not read exactly: parsed in-process, as people write them.
     for (const [file, source] of [
       ["en.ts", `${words('"A"')}const re = /[\\])}"'\`]+/;\n`],

@@ -11,12 +11,12 @@
  * ever going down: 7 for each level of the deepest bracket nesting, plus the weight of every
  * operator token in the file. Most tokens weigh 1; a few weigh what one level of their construct
  * costs the stack against the others: `${` 3 more than its bracket, `<` 7, `if`, `while`,
- * `with`, `else`, `do`, a label's `:` and `=>` 5, `for` 6, `async` 5, `?` and `=` 4, `function` and
+ * `with`, `else`, `do`, a label's `:` and `=>` 5, `for` 6, `async` 5, `namespace` and `module` 8, `yield`, `is`, `?` and `=` 4, `function` and
  * `class` 3, `new`, `keyof`, `readonly`, `unique` and `infer` 2. `,`, `;` and a key's `:` weigh
  * nothing, and a bracket or a template counts as a token only right after a value (a call, an
  * index, a tag). Since no count goes down, no arrangement of tokens can hide nesting from it. Under
  * the cap, every construct measured stays at under a third of its crash depth on a 1 MB stack:
- * functions reach 82 levels (293 crash), `async (` 82 (275), `for` chains 165 (583), templates 99
+ * functions reach 82 levels (293 crash), `async (` 82 (275), `for` chains 165 (583), `yield` chains 246 (825), `yield*` 197, type predicates 197 (660), nested `namespace` 62 (210), templates 99
  * (361), unclosed generics 142 (470), object types 142 (494), labels, `if` and `do` chains 198
  * (654), arrows 198 (703), conditionals and assignments 248 (825), `new` 496 (1,801), `keyof` 498
  * (2,460), member, call and sum chains 1,000 (4,901).
@@ -34,10 +34,11 @@
  * (not per file) parses a nest known to crash on that stack, before the first file the gate is not
  * sure of. If that survives, a child's parse proves nothing, and such a file is parsed only when
  * its score is under twice the cap, counting what the gate cannot read at the heaviest weight (a
- * character outside ASCII as a space), and every character as code up to the end of its line, in a
- * string or a comment too, with no bracket closing (to the end of the file for a string that goes
- * on, or JSX); otherwise it is refused, with the reason. A shallow file the gate is unsure of (a
- * regex, a `#`, an escape, a non-ASCII name) still parses in-process.
+ * character outside ASCII as a space), and every character as code from there to the end of the
+ * line, in a string or a comment too, with no bracket closing; to the end of the file once a
+ * quote, a backtick, a `\` or a block comment opens on such a line, since it may run on. Otherwise
+ * it is refused, with the reason. A shallow file the gate is unsure of (a regex, a `#`, an escape,
+ * a non-ASCII name) still parses in-process.
  */
 import { spawnSync, type SpawnSyncReturns } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -79,11 +80,13 @@ export interface GatedParse {
 const OPERATOR_WORDS: ReadonlyMap<string, number> = new Map([
   ["new", 2],
   ["async", 5],
+  ["namespace", 8],
+  ["module", 8],
   ["typeof", 1],
   ["void", 1],
   ["delete", 1],
   ["await", 1],
-  ["yield", 1],
+  ["yield", 4],
   ["in", 1],
   ["of", 1],
   ["instanceof", 1],
@@ -92,7 +95,7 @@ const OPERATOR_WORDS: ReadonlyMap<string, number> = new Map([
   ["extends", 1],
   ["keyof", 2],
   ["infer", 2],
-  ["is", 1],
+  ["is", 4],
   ["asserts", 1],
   ["readonly", 2],
   ["unique", 2],
@@ -320,18 +323,31 @@ function unreadable(scan: Scan, char: string, at: number): boolean {
   return char === "-" && source.startsWith("->", at + 1);
 }
 
+/** Characters that open what may run past a line: a string, a template, an escape. */
+const BLIND_OPENERS: ReadonlySet<string> = new Set(["'", '"', "`", "\\"]);
+
+/** Whether the character at `at` opens a string, a template, a comment or an escape. */
+const opensText = (source: string, at: number): boolean =>
+  BLIND_OPENERS.has(source[at] ?? "") || (source[at] === "/" && source[at + 1] === "*");
+
+/** What a punctuator weighs on a blind line: an escape or a `#` the most, a closer nothing. */
+function blindWeight(char: string): number {
+  if (char === "\\" || char === "#") return LENIENT_WEIGHT;
+  if (char === ")" || char === "]" || char === "}") return 0;
+  return PUNCTUATOR_WEIGHTS[char] ?? 1;
+}
+
 /** Past the character at `at`, read as code whatever it is part of (see {@link Scan.blindUntil}). */
 function blindStep(scan: Scan, at: number): number {
   const { source } = scan;
   const code = codeAt(source, at);
   const char = source[at] ?? "";
   if (code > 127) return at + (code > 0xff_ff ? 2 : 1);
+  // What opens text may run past the line: the rest of the file is blind too.
+  if (opensText(source, at)) scan.blindUntil = Infinity;
   if (isWordCode(code)) return word(scan, at);
   if (char === "(" || char === "[" || char === "{") openBracket(scan, char);
-  else if (char === "\\" || char === "#") operator(scan, LENIENT_WEIGHT);
-  else if (!(char === ")" || char === "]" || char === "}" || code <= 32)) {
-    operator(scan, PUNCTUATOR_WEIGHTS[char] ?? 1);
-  }
+  else if (code > 32) operator(scan, blindWeight(char));
   return at + 1;
 }
 

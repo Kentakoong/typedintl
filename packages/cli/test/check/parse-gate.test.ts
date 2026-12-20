@@ -195,6 +195,10 @@ describe("the parse gate", { timeout: 60_000 }, () => {
       (n) => `type X = ${"keyof ".repeat(n)}A;\n`,
       (n) => `${"for (;;) ".repeat(n)};\n`,
       (n) => words(`${"async (".repeat(n)}1${")".repeat(n)}`),
+      (n) => `function* g() { ${"yield ".repeat(n)}1 }\n`,
+      (n) => `function* g() { ${"yield* ".repeat(n)}1 }\n`,
+      (n) => `declare function f(a: any): ${"asserts a is ".repeat(n)}X;\n`,
+      (n) => `${"namespace a{".repeat(n)}${"}".repeat(n)}\n`,
     ];
     const deepestSure = constructs.map((construct) => {
       let levels = 1;
