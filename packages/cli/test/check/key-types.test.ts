@@ -556,6 +556,81 @@ const NAMESPACES: Tree = {
   ],
 };
 
+/**
+ * Unions the code lists itself that hold every key of their translator: a const array's items, a
+ * union of literals, a key built from two unions that `t.has` narrows to the keys that exist. Each
+ * names its keys, so they are read; a type derived from the words, or a runtime string `t.has`
+ * narrows, still reads no key in particular.
+ */
+const KEY_LISTS: Tree = {
+  "src/locales/tour/en.ts": [
+    'import { defineMessages } from "@typedintl/core";',
+    "",
+    "export default defineMessages({",
+    '  script: { intro: "Intro", outro: "Outro" },',
+    '  notes: { search: { fast: "Fast" }, share: { slow: "Slow" } },',
+    "});",
+  ],
+  "src/locales/brief/en.ts": [
+    'import { defineMessages } from "@typedintl/core";',
+    "",
+    'export default defineMessages({ first: "First", second: "Second" });',
+  ],
+  "src/locales/words/en.ts": [
+    'import { defineMessages } from "@typedintl/core";',
+    "",
+    'export default defineMessages({ one: "One", two: "Two" });',
+  ],
+  "src/lists.ts": [
+    'import brief from "#locales/brief";',
+    'import tour from "#locales/tour";',
+    'import words from "#locales/words";',
+    'import type { LeafPaths, TranslationOf } from "@typedintl/core";',
+    'import { useTranslations } from "./i18n";',
+    "",
+    'const SCRIPT_KEYS = ["intro", "outro"] as const;',
+    "type ScriptKey = (typeof SCRIPT_KEYS)[number];",
+    // Computed by a generic: listed only as the set `t.has` narrows.
+    'type Competitor = Exclude<"search" | "share" | "gone", "gone">;',
+    'type Feature = "fast" | "slow";',
+    "",
+    "export function useScriptText(): (key: ScriptKey) => string {",
+    '  const t = useTranslations(tour, "script");',
+    "  return (key: ScriptKey) => t(key);", // every key of the prefix, from a const array
+    "}",
+    "",
+    "export function note(competitor: Competitor, feature: Feature): string | null {",
+    '  const t = useTranslations(tour, "notes");',
+    "  const key: `${Competitor}.${Feature}` = `${competitor}.${feature}`;",
+    "  return t.has(key) ? t(key) : null;", // narrowed to the two keys that exist: every key
+    "}",
+    "",
+    'export function briefs(key: "first" | "second"): string[] {',
+    "  const t = useTranslations(brief);",
+    '  return [t(key), ...(["first", "second"] as const).map((item) => t(item))];',
+    "}",
+    "",
+    "export function derived(key: LeafPaths<TranslationOf<typeof words>>, raw: string): string[] {",
+    "  const t = useTranslations(words);",
+    '  return [t(key), t.has(raw) ? t(raw) : ""];', // derived from the words, a runtime string
+    "}",
+    "",
+    "type WordKey = LeafPaths<TranslationOf<typeof words>>;",
+    "",
+    "export function Label({ k }: { k: WordKey }): string {",
+    "  return useTranslations(words)(k);", // a prop of a type derived from the words
+    "}",
+    "",
+    "export function Caption(props: { k: WordKey }): string {",
+    "  return useTranslations(words)(props.k);",
+    "}",
+    "",
+    "export function maybe(k?: WordKey): string {",
+    '  return k === undefined ? "" : useTranslations(words)(k);', // narrowed from `undefined` only
+    "}",
+  ],
+};
+
 /** A key of the namespace the types allow and its words lack. */
 const NAMESPACE_BUG: Tree = {
   "src/broken.ts": [
@@ -690,6 +765,7 @@ describe.each(COMPILERS)(
       write("workspace-many", WORKSPACE_MANY);
       write("namespaces", NAMESPACES);
       write("namespace-bug", { ...NAMESPACES, ...NAMESPACE_BUG });
+      write("key-lists", { ...NAMESPACES, ...KEY_LISTS });
       write("translator-params", project(PLAIN_TSCONFIG, TRANSLATOR_PARAMS));
       write("module-translators", project(PLAIN_TSCONFIG, MODULE_TRANSLATORS));
       write("suppressed", project(PLAIN_TSCONFIG, SUPPRESSED));
@@ -850,6 +926,24 @@ describe.each(COMPILERS)(
         "warning:unused-key:home.features.share.title",
         "warning:unused-key:home.nav.about",
         "warning:unused-key:home.nav.home",
+      ]);
+    });
+
+    it("reads a union the code lists, or `t.has` narrows, even when it holds every key", async () => {
+      const { result } = await check("key-lists");
+      expect(summary(result.diagnostics)).toEqual([
+        // `t(anyKey)` of `namespaces`; `derived`, `Label`, `Caption` and `maybe`: a type of the
+        // words, a runtime string.
+        "info:dynamic-key:",
+        "info:dynamic-key:",
+        "info:dynamic-key:",
+        "info:dynamic-key:",
+        "info:dynamic-key:",
+        "info:dynamic-key:",
+        // `status.${status}` of `namespaces`.
+        "info:unused-dynamic-key:home.status.archived",
+        "warning:unused-key:words.one",
+        "warning:unused-key:words.two",
       ]);
     });
 

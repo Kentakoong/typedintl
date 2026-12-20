@@ -67,20 +67,54 @@ interface TypeAdapter<TType> {
   open(type: TType): boolean;
 }
 
+/** How {@link coversParameter} reads the key argument beyond its type. */
+interface ArgumentCheck<TType> {
+  readonly assignable: (source: TType, target: TType) => Awaitable<boolean>;
+  /** The type its variable is declared with, before narrowing; `undefined` for no variable. */
+  readonly declared: () => Awaitable<TType | undefined>;
+  /** Whether the code lists its keys (see {@link listsKeys}). */
+  readonly listed: () => Promise<boolean>;
+}
+
 /**
- * Whether an argument of `type` can be every key its parameter (`declared`) takes: a helper that
- * passes its own `key: MessageKey` on reads no key in particular, so it stays a dynamic key.
+ * Whether a variable of `declared` type was narrowed to `type` by a check (`t.has(key)`): its
+ * declared type is a finite set of strings that holds some `type` does not.
  */
-async function coversParameter<TType>(
+async function narrowedFrom<TType>(
   adapter: TypeAdapter<TType>,
   declared: TType,
   type: TType,
-  assignable: (source: TType, target: TType) => Awaitable<boolean>,
 ): Promise<boolean> {
-  const bound = (await adapter.constraint(declared)) ?? declared;
+  const [before, after] = await Promise.all([shapesOf(adapter, declared), shapesOf(adapter, type)]);
+  if (before === undefined || after === undefined) return false;
+  const keys = before.filter((shape) => !shape.startsWith(NON_KEY));
+  if (keys.some((shape) => shape.includes(WILD))) return false;
+  const kept = new Set(after);
+  return keys.some((shape) => !kept.has(shape));
+}
+
+/**
+ * Whether an argument of `type` stands for every key its parameter (`parameter`) takes: a helper
+ * that passes its own `key: MessageKey` on reads no key in particular, so it stays a dynamic key.
+ * A union the code lists (a const array's items, literals), or a finite one a check narrowed to
+ * the keys that exist (`t.has(key)`), names each key: it is read even when it holds them all.
+ */
+async function coversParameter<TType>(
+  adapter: TypeAdapter<TType>,
+  parameter: TType,
+  type: TType,
+  check: ArgumentCheck<TType>,
+): Promise<boolean> {
+  const bound = (await adapter.constraint(parameter)) ?? parameter;
   if (adapter.wide(bound) || adapter.open(bound)) return false;
   // `<K extends MessageKey>(key: K) => t(key)`: what `K` can be is its constraint.
-  return assignable(bound, (await adapter.constraint(type)) ?? type);
+  if (!(await check.assignable(bound, (await adapter.constraint(type)) ?? type))) return false;
+  // A declaration the compiler cannot give leaves the argument as it was: no key in particular.
+  const declared = await Promise.resolve()
+    .then(() => check.declared())
+    .catch(() => undefined);
+  if (declared !== undefined && (await narrowedFrom(adapter, declared, type))) return false;
+  return !(await check.listed().catch(() => false));
 }
 
 /** Every string of `texts` and `holes` interleaved; `undefined` past {@link MAX_KEYS}. */
@@ -208,6 +242,118 @@ function firstArgument(node: AstNode): AstNode | undefined {
   return undefined;
 }
 
+/** Finds what a name in the code declares, for {@link listsKeys}; both APIs can. */
+interface DeclarationReader {
+  /** The declaration of what `name` (an identifier, or a property's name) is, through imports. */
+  declaration(name: AstNode): Awaitable<AstNode | undefined>;
+  /** The declaration of the property `name` of what a binding `pattern` destructures. */
+  property(pattern: AstNode, name: string): Awaitable<AstNode | undefined>;
+}
+
+const isNode = (value: unknown): value is AstNode =>
+  typeof value === "object" && value !== null && "pos" in value && "end" in value;
+const nodeList = (value: unknown): AstNode[] =>
+  typeof value === "object" && value !== null && "length" in value
+    ? // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- a node array, of either API
+      Array.from(value as ArrayLike<unknown>).filter((item) => isNode(item))
+    : [];
+const nameText = (node: unknown): string | undefined => {
+  const text = field(node, "escapedText") ?? field(node, "text");
+  return typeof text === "string" ? text : undefined;
+};
+
+async function everyNode(
+  items: readonly AstNode[],
+  test: (node: AstNode) => Promise<boolean>,
+): Promise<boolean> {
+  return (await Promise.all(items.map((node) => test(node)))).every(Boolean);
+}
+
+/**
+ * Whether a type written in the code lists its strings: literals, templates and unions of them,
+ * a const's own (`(typeof KEYS)[number]`, `keyof typeof NAV`), or an alias of one. A type a
+ * generic computes (`LeafPaths<Catalog>`), a type parameter, `string` or one not read here lists
+ * none.
+ */
+async function listsType(reader: DeclarationReader, node: unknown, depth = 0): Promise<boolean> {
+  if (!isNode(node) || depth > MAX_DEPTH) return false;
+  const spans = field(node, "templateSpans");
+  if (spans !== undefined) {
+    return everyNode(nodeList(spans), (span) => listsType(reader, field(span, "type"), depth + 1));
+  }
+  const members = field(node, "types");
+  if (members !== undefined) {
+    return everyNode(nodeList(members), (member) => listsType(reader, member, depth + 1));
+  }
+  if (field(node, "literal") !== undefined || field(node, "exprName") !== undefined) return true;
+  const object = field(node, "objectType");
+  if (object !== undefined) return listsType(reader, object, depth + 1);
+  const typeName = field(node, "typeName");
+  if (isNode(typeName)) {
+    if (nodeList(field(node, "typeArguments")).length > 0) return false;
+    const right = field(typeName, "right");
+    const declaration = await reader.declaration(isNode(right) ? right : typeName);
+    // `as const` names no declaration.
+    if (declaration === undefined) return nameText(typeName) === "const";
+    return field(declaration, "members") === undefined
+      ? listsType(reader, field(declaration, "type"), depth + 1)
+      : false;
+  }
+  // Parentheses, `keyof`, `readonly`.
+  return listsType(reader, field(node, "type"), depth + 1);
+}
+
+/**
+ * Whether the key expression `node` has a type the code lists (see {@link listsType}): by its
+ * cast, or the type its variable, parameter or property is declared with. A value with no such
+ * type (a literal, a call, an item of a const array) is the code's own, so it lists its keys.
+ */
+async function listsKeys(reader: DeclarationReader, node: unknown, depth = 0): Promise<boolean> {
+  if (!isNode(node) || depth > MAX_DEPTH) return true;
+  const expression = field(node, "expression");
+  const cast = field(node, "type");
+  if (isNode(expression) && isNode(cast)) return listsType(reader, cast);
+  const spans = field(node, "templateSpans");
+  if (spans !== undefined) {
+    return everyNode(nodeList(spans), (span) =>
+      listsKeys(reader, field(span, "expression"), depth + 1),
+    );
+  }
+  const name = field(node, "name");
+  const access = isNode(expression) && isNode(name);
+  if (
+    isNode(expression) &&
+    !access &&
+    field(node, "arguments") === undefined &&
+    field(node, "argumentExpression") === undefined
+  ) {
+    // Parentheses and `!`.
+    return listsKeys(reader, expression, depth + 1);
+  }
+  if (!access && nameText(node) === undefined) return true;
+  return listsDeclared(reader, await reader.declaration(access ? name : node), depth);
+}
+
+/** Whether a variable, parameter or property is declared with a type the code lists. */
+async function listsDeclared(
+  reader: DeclarationReader,
+  declaration: AstNode | undefined,
+  depth: number,
+): Promise<boolean> {
+  if (declaration === undefined) return true;
+  const declared = field(declaration, "type");
+  if (isNode(declared)) return listsType(reader, declared);
+  const pattern = declaration.parent;
+  if (isNode(pattern) && field(pattern, "elements") !== undefined) {
+    // `{ labelKey }: Props`: the type of the property it takes.
+    const key = nameText(field(declaration, "propertyName") ?? field(declaration, "name"));
+    const property = key === undefined ? undefined : await reader.property(pattern, key);
+    const type = field(property, "type");
+    return isNode(type) ? listsType(reader, type) : true;
+  }
+  return listsKeys(reader, field(declaration, "initializer"), depth + 1);
+}
+
 // ── TypeScript 5 and 6: the compiler API ────────────────────────────────────
 
 interface ClassicType {
@@ -224,8 +370,17 @@ interface ClassicSignature {
   getParameters(): readonly unknown[];
 }
 
+interface ClassicSymbol {
+  readonly flags: number;
+  readonly valueDeclaration?: AstNode;
+  readonly declarations?: readonly AstNode[];
+}
+
 interface ClassicChecker {
   getTypeAtLocation(node: AstNode): ClassicType;
+  getSymbolAtLocation(node: AstNode): ClassicSymbol | undefined;
+  getAliasedSymbol(symbol: ClassicSymbol): ClassicSymbol;
+  getPropertyOfType(type: ClassicType, name: string): ClassicSymbol | undefined;
   getBaseConstraintOfType(type: ClassicType): ClassicType | undefined;
   getResolvedSignature(node: AstNode): ClassicSignature | undefined;
   getTypeOfSymbolAtLocation(symbol: unknown, node: AstNode): ClassicType;
@@ -241,6 +396,7 @@ interface ClassicConfig {
 interface ClassicTs {
   readonly sys: Loose;
   readonly TypeFlags: Record<string, number>;
+  readonly SymbolFlags: Record<string, number>;
   getParsedCommandLineOfConfigFile(
     file: string,
     options: Loose,
@@ -343,6 +499,19 @@ async function readProgram(
 ): Promise<[string, (readonly string[] | undefined)[]][]> {
   const checker = program.getTypeChecker();
   const adapter = classicAdapter(ts, checker);
+  const alias = ts.SymbolFlags["Alias"] ?? 0;
+  const declarationOf = (symbol: ClassicSymbol | undefined): AstNode | undefined => {
+    const target =
+      symbol !== undefined && (symbol.flags & alias) !== 0
+        ? checker.getAliasedSymbol(symbol)
+        : symbol;
+    return target?.valueDeclaration ?? target?.declarations?.[0];
+  };
+  const reader: DeclarationReader = {
+    declaration: (name) => declarationOf(checker.getSymbolAtLocation(name)),
+    property: (pattern, name) =>
+      declarationOf(checker.getPropertyOfType(checker.getTypeAtLocation(pattern), name)),
+  };
   const takesAll = (node: AstNode, type: ClassicType): Promise<boolean> => {
     const argument = firstArgument(node);
     const call = argument?.parent;
@@ -355,12 +524,14 @@ async function readProgram(
     const parameter = (resolved?.target ?? resolved)?.getParameters()[0];
     if (parameter === undefined) return Promise.resolve(false);
     const declared = checker.getTypeOfSymbolAtLocation(parameter, call);
-    return coversParameter(
-      adapter,
-      declared,
-      type,
-      (bound, target) => checker.isTypeAssignableTo?.(bound, target) === true,
-    );
+    return coversParameter(adapter, declared, type, {
+      assignable: (bound, target) => checker.isTypeAssignableTo?.(bound, target) === true,
+      declared() {
+        const name = field(declarationOf(checker.getSymbolAtLocation(node)), "name");
+        return isNode(name) ? checker.getTypeAtLocation(name) : undefined;
+      },
+      listed: () => listsKeys(reader, node),
+    });
   };
   const nodeShapes = async (node: AstNode, whole: boolean): Promise<string[] | undefined> => {
     const type = checker.getTypeAtLocation(node);
@@ -469,8 +640,21 @@ interface NativeSignature {
   getParameters(): Promise<readonly unknown[]>;
 }
 
+interface NativeSymbol {
+  readonly flags: number;
+  readonly valueDeclaration: NativeNodeHandle | undefined;
+  readonly declarations: readonly NativeNodeHandle[];
+}
+
+interface NativeNodeHandle {
+  resolve(): Promise<AstNode | undefined>;
+}
+
 interface NativeChecker {
   getTypeAtLocation(nodes: readonly AstNode[]): Promise<(NativeType | undefined)[]>;
+  getSymbolAtLocation(node: AstNode): Promise<NativeSymbol | undefined>;
+  getAliasedSymbol(symbol: NativeSymbol): Promise<NativeSymbol>;
+  getPropertyOfType(type: NativeType, name: string): Promise<NativeSymbol | undefined>;
   getBaseConstraintOfType(type: NativeType): Promise<NativeType | undefined>;
   getResolvedSignature(node: AstNode): Promise<NativeSignature | undefined>;
   getTypeOfSymbol(symbol: unknown): Promise<NativeType | undefined>;
@@ -494,6 +678,7 @@ interface NativeApi {
 interface NativeModule {
   readonly API: new (options: { cwd: string }) => NativeApi;
   readonly TypeFlags: Record<string, number>;
+  readonly SymbolFlags: Record<string, number>;
 }
 
 /** The native compiler of one run: a process, which opens the projects asked for. */
@@ -584,6 +769,23 @@ async function readNativeFile(
   if (sourceFile === undefined) return undefined;
   const { checker } = project;
   const adapter = nativeAdapter(mod, checker);
+  const alias = mod.SymbolFlags["Alias"] ?? 0;
+  const declarationOf = async (symbol: NativeSymbol | undefined): Promise<AstNode | undefined> => {
+    const target =
+      symbol !== undefined && (symbol.flags & alias) !== 0
+        ? await checker.getAliasedSymbol(symbol)
+        : symbol;
+    return (target?.valueDeclaration ?? target?.declarations[0])?.resolve();
+  };
+  const reader: DeclarationReader = {
+    declaration: async (named) => declarationOf(await checker.getSymbolAtLocation(named)),
+    async property(pattern, key) {
+      const [type] = await checker.getTypeAtLocation([pattern]);
+      return declarationOf(
+        type === undefined ? undefined : await checker.getPropertyOfType(type, key),
+      );
+    },
+  };
   const nodes = nodesAt(
     sourceFile,
     queries.map((query) => query.range),
@@ -600,9 +802,16 @@ async function readNativeFile(
     const parameter = (await generic?.getParameters())?.[0];
     const declared = parameter === undefined ? undefined : await checker.getTypeOfSymbol(parameter);
     if (declared === undefined) return false;
-    return coversParameter(adapter, declared, type, (bound, target) =>
-      checker.isTypeAssignableTo(bound, target),
-    );
+    return coversParameter(adapter, declared, type, {
+      assignable: (bound, target) => checker.isTypeAssignableTo(bound, target),
+      async declared() {
+        const declaredName = field(await reader.declaration(node), "name");
+        return isNode(declaredName)
+          ? (await checker.getTypeAtLocation([declaredName]))[0]
+          : undefined;
+      },
+      listed: () => listsKeys(reader, node),
+    });
   };
   return Promise.all(
     nodes.map(async (node, index) => {

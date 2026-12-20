@@ -334,8 +334,26 @@ export interface TypedintlConfig extends I18nConfig {
 }
 
 /**
+ * A config that names its bases in `extends`: any field may be left to them, `locales` too. Only
+ * the CLI reads `extends`, so the app's runtime cannot take one that leaves out `locales`: a
+ * config the app reads combines its base with `extendConfig`.
+ */
+export type ExtendingConfig = ConfigBase & {
+  readonly extends: string | readonly [string, ...string[]];
+};
+
+/** The locales a config's `defaultLocale` may name: its own, or any when its base has them. */
+type DefaultLocaleIn<TConfig> = TConfig extends {
+  readonly locales: readonly (infer TLocale extends string)[];
+}
+  ? TLocale
+  : string;
+
+/**
  * Declare the project's i18n config once, for the app and the CLI. Literal locale types are kept
- * (`LocaleOf<typeof config>` is `"en" | "de"`), and `defaultLocale` must be one of `locales`.
+ * (`LocaleOf<typeof config>` is `"en" | "de"`), and `defaultLocale` must be one of `locales`. A
+ * config with `extends` may leave `locales`, and any other field, to its bases (see
+ * {@link ExtendingConfig}).
  *
  * @param config - Locales, syntax, catalog pattern, lazy namespaces and CLI options.
  * @returns `config` unchanged.
@@ -351,11 +369,18 @@ export interface TypedintlConfig extends I18nConfig {
  * });
  * ```
  */
+export function defineConfig<const TConfig extends ExtendingConfig>(
+  config: TConfig & { readonly defaultLocale?: DefaultLocaleIn<TConfig> | undefined },
+): TConfig;
 export function defineConfig<const TConfig extends TypedintlConfig>(
   config: TConfig & { readonly defaultLocale?: TConfig["locales"][number] | undefined },
-): TConfig {
+): TConfig;
+export function defineConfig(
+  config: TypedintlConfig | ExtendingConfig,
+): TypedintlConfig | ExtendingConfig {
   const { defaultLocale, locales } = config;
-  if (defaultLocale !== undefined && !locales.includes(defaultLocale)) {
+  // A config that leaves its locales to its bases cannot check its default here.
+  if (defaultLocale !== undefined && locales !== undefined && !locales.includes(defaultLocale)) {
     throw new Error(
       `[typedintl] defaultLocale "${defaultLocale}" is not one of locales (${locales.join(", ")})`,
     );

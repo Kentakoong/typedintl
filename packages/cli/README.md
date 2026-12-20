@@ -231,6 +231,8 @@ A JSON config, or a TypeScript one the CLI alone reads, names its bases with `"e
 { "extends": "../../typedintl.base.json", "locales": ["en", "de", "fr"] }
 ```
 
+In a TypeScript config, `defineConfig({ extends: "./typedintl.base.ts", catalogs: "..." })` may leave `locales`, and any other field, to its bases. Only the CLI reads `extends`, so the app's runtime cannot use such a config: `defineI18n({ config })` takes one with its own `locales`, as `extendConfig` gives. Without `extends`, a config that names no `locales` is a type error.
+
 `requiredLocales` is a floor: a config whose `locales` omit one is an error (`locales omits "de", which requiredLocales lists`), and a config that names no `locales` takes its base's. The Vite dev server watches the bases named by `extends` and restarts when one changes, and Next reloads its setup on the newest of them. A base a TypeScript config imports (`extendConfig(base, ...)`) is not tracked: restart the dev server after editing it, or name it with `extends` too.
 
 ### Dependencies that miss a locale
