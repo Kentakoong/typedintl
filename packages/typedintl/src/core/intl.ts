@@ -1055,8 +1055,8 @@ export function createIntlWith<
     isKnown(locale) ? loadChain(locale, namespace) : unknownLocale(locale);
 
   const setLocale = (locale: TLocale): Promise<void> => {
-    internals?.switching?.(locale);
     if (!isKnown(locale) || (!load && !catalogs.has(locale))) return unknownLocale(locale);
+    internals?.switching?.(locale);
     const id = ++switchSeq;
     const activate = (): void => {
       if (id === switchSeq && activeLocale !== locale) {

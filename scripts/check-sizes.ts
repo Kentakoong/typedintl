@@ -466,8 +466,8 @@ const BUDGETS: readonly SizeBudget[] = [
     // +158 B over the 10666 B measured before, no margin: a render and a route wait only for a load that brings words still missing (33 B); a route's reads get the default locale, for a path without its optional locale param (20 B); a namespace is complete only once its words are merged (52 B), remembered per namespace and locale, with the check in a function of its own (53 B). Measured 10824 B.
     // +33 B: `persist.initial` (a start that never writes the store). Measured 10857 B, no margin.
     // +25 B: a language the user picks while `ready()` loads the first locale is stored once that load settles. Measured 10882 B, no margin.
-    // +75 B: a language the user picks while `ready()` loads the first locale is stored, the locale active before it too, through the instance's switch hook (also the namespace runtime's switch). Measured 10952 B, no margin.
-    maxGzipBytes: 10955,
+    // +75 B: a language the user picks while `ready()` loads the first locale is stored, the locale active before it too, through the instance's switch hook (also the namespace runtime's switch), only a configured pick that became the locale. Measured 10967 B, no margin.
+    maxGzipBytes: 10970,
   },
   {
     // A server renders the hints from the build's chunk map: browser bundles import the stub

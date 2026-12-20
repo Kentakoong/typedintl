@@ -196,15 +196,15 @@ export function createReady(
   /**
    * While `ready()` activates its first locale: what the loads announce meanwhile (the locale still
    * active) is no change to store. The first locale is stored once active, unless `initial: false`;
-   * the last switch asked for meanwhile (a user's pick, any locale) is stored once the load
-   * settles, even when it fails.
+   * the last switch asked for meanwhile (a user's pick of a configured locale) is stored once the
+   * load settles, even when it fails, if it is then the active locale.
    */
   let quiet = false;
   /** `ready()`'s own switch is being asked for: no pick. */
   let own = false;
   let picked: string | undefined;
   target.switches.switching = (locale) => {
-    if (quiet && !own) picked = locale;
+    if (quiet && !own && target.locales.includes(locale)) picked = locale;
   };
   const sync = (locale: string): void => {
     if (locale === synced) return;
@@ -245,7 +245,8 @@ export function createReady(
     } finally {
       own = false;
       quiet = false;
-      if (picked !== undefined) store?.write(picked);
+      // Only a pick that became the locale: not one whose load failed or that a later switch left.
+      if (picked !== undefined && picked === target.getLocale()) store?.write(picked);
     }
   };
   return () => {
