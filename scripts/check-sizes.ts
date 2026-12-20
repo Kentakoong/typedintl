@@ -170,7 +170,8 @@ const BUDGETS: readonly SizeBudget[] = [
     // +~1 KB: `resolveLocaleRoute` (base path, redirect, ignored paths and files), the `basePath` of detection, a `preferred` function in `createLocaleMiddleware` (not asked for ignored paths), `serializeLocaleCookie`, `clearLocaleCookie`, the `SameSite=None` check, and the `zh-TW, zh` script rule. Measured 4329 B + 1%.
     // 0.6.0, +~55 B: the request locale's store is one per realm (`Symbol.for`), shared with a route's reads (the loads the plugin adds before a route's code runs). Measured 4419 B + 1%.
     // +~249 B: files are known static extensions (images, fonts, audio and video, archives, `.html`, `.csv`, scripts), not any dot (~132 B for the list), a `preferred` that throws, rejects or answers a non-string falls back to detection and is logged (~85 B), and the cookie check refuses an unknown `sameSite` (~30 B). Measured 4671 B.
-    maxGzipBytes: 4704,
+    // +168 B: more file extensions (documents, video, audio, archives, feeds) and the logged non-string `preferred`.
+    maxGzipBytes: 4872,
     allowImports: ["node:*"],
   },
   {
@@ -180,7 +181,8 @@ const BUDGETS: readonly SizeBudget[] = [
     // +~1 KB: routing (`resolveLocaleRoute`), `preferred` (not asked for ignored paths), the cookie check at setup, and the `zh-TW, zh` script rule. Measured 4110 B + 1%.
     // 0.6.0, +~55 B: the request locale's store is one per realm, shared with a route's reads. Measured 4202 B + 1%.
     // +~252 B: as `@typedintl/core/server` (static file extensions, the `preferred` fallback, the `sameSite` check). Measured 4463 B.
-    maxGzipBytes: 4487,
+    // +167 B: as `@typedintl/core/server`: more file extensions and the logged non-string `preferred`.
+    maxGzipBytes: 4654,
     allowImports: ["node:*"],
   },
   {
@@ -396,7 +398,8 @@ const BUDGETS: readonly SizeBudget[] = [
     // +~1.5 KB: routing (`resolveLocaleRoute`; esbuild inlines the dynamic import, so this counts the chunk only an app with `redirect` or `preferred` loads), `preferred`, the server-route exemption, the locale sent across hydration, and the `zh-TW, zh` script rule. Measured 6445 B + 1%.
     // 0.6.0, +~60 B: the request locale's store (in the lazy chunk) is one per realm, shared with a route's reads. Measured 6496 B, within the budget.
     // +~231 B, nearly all in the lazy routing chunk the browser never loads: static file extensions (~135 B), the `preferred` fallback, now also for server function calls (~65 B), and the `sameSite` check (~30 B); server function calls are told by `handlerType` alone. Measured 6733 B.
-    maxGzipBytes: 6741,
+    // +169 B: more file extensions (documents, video, audio, archives, feeds) and the logged non-string `preferred`.
+    maxGzipBytes: 6910,
     allowImports: ["node:*"],
   },
   {
@@ -455,7 +458,8 @@ const BUDGETS: readonly SizeBudget[] = [
     entry: "packages/typedintl/dist/providers/next/proxy.js",
     // +~550 B: `preferred` (with its cookie, `no-store` and `Vary`), `ignoredPaths`, `no-store` on negotiated redirects, the cookie check at setup, and the `zh-TW, zh` script rule. Measured 3922 B + 1%.
     // +~122 B: a `preferred` that throws, rejects or answers a non-string falls back to detection and is logged (~90 B), and the cookie check refuses an unknown `sameSite` (~30 B). Measured 4046 B.
-    maxGzipBytes: 4092,
+    // +71 B: a `preferred` that answers a non-string is logged (the answer check moved into one function).
+    maxGzipBytes: 4163,
     allowImports: ["node:*"],
   },
   {

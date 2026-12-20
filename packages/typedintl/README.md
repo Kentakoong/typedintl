@@ -164,9 +164,9 @@ export function handle(request: Request): Response {
 
 With Hono, `i18nMiddleware(i18n)` from `@typedintl/core/server/hono` does this for you and sets `c.var.t`.
 
-When every page URL starts with the locale, the middleware can route too: pass `redirect: true` (and `basePath` for an app served under a path) to `createLocaleMiddleware`, Hono's `i18nMiddleware` or TanStack Start's `localeMiddleware`. `/admin/courses` then redirects to `/admin/th/courses` for a Thai reader, while `ignoredPaths` such as `/api` are left alone. A `preferred` function of the request (an account's language) wins over the path, the cookie and `Accept-Language`; one that throws or answers something other than a locale string is ignored, so detection decides.
+When every page URL starts with the locale, the middleware can route too: pass `redirect: true` (and `basePath` for an app served under a path) to `createLocaleMiddleware`, Hono's `i18nMiddleware` or TanStack Start's `localeMiddleware`. `/admin/courses` then redirects to `/admin/th/courses` for a Thai reader, while `ignoredPaths` such as `/api` are left alone. A `preferred` function of the request (an account's language) wins over the path, the cookie and `Accept-Language`; one that throws, rejects or answers something other than a locale string is logged and ignored, so detection decides.
 
-````ts
+```ts
 import { createLocaleMiddleware } from "@typedintl/core/server";
 
 export const withLocale = createLocaleMiddleware({
@@ -174,10 +174,16 @@ export const withLocale = createLocaleMiddleware({
   defaultLocale: "en",
   basePath: "/admin",
   redirect: true,
-  ignoredPaths: ["/api"], // static files (`/favicon.ico`, `/assets/app.js`) are skipped anyway
+  ignoredPaths: ["/api"], // files (`/favicon.ico`, `/assets/app.js`) are skipped anyway
   preferred: (request) => request.headers.get("x-account-locale"),
 });
-``` See [Node servers](https://github.com/Kentakoong/typedintl/wiki/Integrating-with-Node-Servers) and [TanStack Start](https://github.com/Kentakoong/typedintl/wiki/Integrating-with-TanStack-Start).
+```
+
+Files are told by extension: images, fonts, audio and video, archives, documents (`.pdf`, `.docx`, `.md`), data and feeds (`.json`, `.csv`, `.xml`, `.yaml`, `.rss`, `.ics`), `.map`, `.webmanifest`, and `/.well-known/...` are skipped. Any other dot belongs to a page.
+
+**Known limits.** A page path that ends in one of those extensions (`/tags/vue.js`) is treated as a file and never redirected: pass a function as `ignoredPaths` to decide for yourself. The cookie's `sameSite` is case-sensitive: `Lax`, `Strict` or `None`.
+
+See [Node servers](https://github.com/Kentakoong/typedintl/wiki/Integrating-with-Node-Servers) and [TanStack Start](https://github.com/Kentakoong/typedintl/wiki/Integrating-with-TanStack-Start).
 
 ## Namespaces
 
@@ -189,7 +195,7 @@ In a large app, split messages into namespaces so each page loads only the words
 
 ```json
 { "imports": { "#locales/*": "./src/locales/en/*.ts" } }
-````
+```
 
 ```tsx
 // src/locales/en/checkout.ts
@@ -289,7 +295,7 @@ const en = { greeting: "Hello, {name}!" } as const;
 const intl = createIntl({ defaultLocale: "en", locales: { en }, strictParams: "throw" });
 ```
 
-Both defaults read `process.env.NODE_ENV`, so production must say it is production: set `NODE_ENV=production`, or have your bundler replace `process.env.NODE_ENV` (Vite, Next.js, webpack in production mode and esbuild with `define` do). Production builds then drop the check whole. Where neither happens, typedintl runs as development: the check runs and a miss shows its key. Watch for:
+Both defaults read `process.env.NODE_ENV`, so production must say it is production: set `NODE_ENV=production`, or have your bundler replace `process.env.NODE_ENV` (Vite, Next.js, webpack in production mode and esbuild with `define` do). Production builds then drop the check whole. Without either, the rule depends on where the code runs. With no `process` and nothing replaced (a browser bundle that defines nothing), typedintl runs as production. In Node, where `NODE_ENV` is unset, it runs as development: the check runs and a miss shows its key. Where a bundler replaced `process.env.NODE_ENV`, it follows the replaced value. Watch for:
 
 - **Runtimes with no bundler.** Bun and Node read `NODE_ENV` from the environment. A Cloudflare Worker deployed unbundled with `nodejs_compat` has a `process` but no `NODE_ENV` unless you set it.
 - **Server and client must agree.** The server's `NODE_ENV` must match the client build's, or a miss renders the key on one side and `""` on the other and hydration fails. Set `missing` explicitly to rule it out.

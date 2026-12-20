@@ -637,6 +637,9 @@ describe("routing safety", () => {
       "/assets/worker.cjs",
       "/img/photo.jfif",
       "/img/spinner.apng",
+      ..."mov m4v aac ogv weba rss md yaml yml ics vtt tiff tif heic glb gltf 7z rar bz2 docx xlsx pptx dmg exe apk jsonld cur svgz jxl srt epub"
+        .split(" ")
+        .map((extension) => `/files/Name.${extension}`),
     ]) {
       expect({
         path,
@@ -645,7 +648,7 @@ describe("routing safety", () => {
     }
   });
 
-  /** A `preferred` that fails, and whether the failure is an error worth logging. */
+  /** A `preferred` that fails, and whether it is logged (every failure is). */
   const failing: readonly (readonly [string, () => unknown, boolean])[] = [
     [
       "throws",
@@ -655,9 +658,9 @@ describe("routing safety", () => {
       true,
     ],
     ["rejects", () => Promise.reject(new Error("session store down")), true],
-    ["answers a number", () => 42, false],
-    ["resolves to an object", () => Promise.resolve({ locale: "th" }), false],
-    ["answers an object that is no promise", () => ({ locale: "th" }), false],
+    ["answers a number", () => 42, true],
+    ["resolves to an object", () => Promise.resolve({ locale: "th" }), true],
+    ["answers an object that is no promise", () => ({ locale: "th" }), true],
   ];
 
   it.each(failing)("falls back to detection when preferred %s", async (_, answer, logs) => {
@@ -692,7 +695,7 @@ describe("routing safety", () => {
         createProxy(i18n, { routes, preferred })(request("http://x/about", fromCookie)),
       );
       expect(proxied.headers.get("Location")).toBe("http://x/th/about");
-      // Each of the five presets logged the error once; a non-string answer is no error.
+      // Each of the five presets logged the error once; a non-string answer is logged as a TypeError.
       expect(
         error.mock.calls.map(
           ([message, reason]) => String(message).includes("preferred") && reason instanceof Error,
