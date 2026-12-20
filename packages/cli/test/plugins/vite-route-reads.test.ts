@@ -1,4 +1,4 @@
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { namespaceId } from "../../src/plugins/namespace-index.js";
@@ -163,6 +163,94 @@ describe.skipIf(!existsSync(coreDist))("a route's reads outside components (vite
       const checkoutLine = logged.find((line) => line.includes("routes/checkout.ts"));
       expect(checkoutLine).toMatch(/loader: .*checkout\.ts; head: .*checkout\.ts/u);
       expect(checkoutLine).not.toContain("account");
+    },
+    TIMEOUT,
+  );
+});
+
+/**
+ * The fixture with a helper module (`words.ts`) that exports more than the route imports: the
+ * checkout route's loader imports `deliveryNote` (checkout's words), and the module also exports
+ * `ordersTitle` (orders' words) and `accountLine` (account's), which nothing on that route calls.
+ */
+function withLargerHelper(): string {
+  const root = fixtureCopy("vite-ns-routes");
+  const file = path.join(root, "src/words.ts");
+  writeFileSync(
+    file,
+    [
+      readFileSync(file, "utf8"),
+      'import orders from "#locales/orders";',
+      'import * as lines from "./lines";',
+      "/** Not imported by the checkout route. */",
+      "export const ordersTitle = (locale: Locale): string =>",
+      '  i18n.forLocale(locale).t.scope(orders)("title");',
+      "export const accountLine = lines.accountLine;",
+      "",
+    ].join("\n"),
+  );
+  writeFileSync(
+    path.join(root, "src/lines.ts"),
+    [
+      'import account from "#locales/account";',
+      'import { i18n, type Locale } from "./i18n";',
+      "export const accountLine = (locale: Locale): string =>",
+      '  i18n.forLocale(locale).t.scope(account)("title");',
+      "",
+    ].join("\n"),
+  );
+  return root;
+}
+
+describe.skipIf(!existsSync(coreDist))("a route's reads follow the exports it imports", () => {
+  it(
+    "dev: a helper module's other exports add nothing to the route's reads or uses",
+    async () => {
+      const root = withLargerHelper();
+      const server = await serveApp("vite", root, {
+        plugins: [{ name: "test:stubs", config: () => ({ resolve: { alias: stubs(root) } }) }],
+      });
+      const module = await server.ssrLoadModule("/src/server.ts");
+      const render: unknown = module["render"];
+      if (!isRender(render)) throw new TypeError("no renderer");
+      const { de, en } = await renderBoth(render);
+      expect(de.page).toBe(PAGES.de);
+      expect(en.page).toBe(PAGES.en);
+      const ids = idsOf(root);
+      expect(sorted(de.sent)).toEqual({ de: [ids.checkout, ids.common] });
+      const client = await server.environments.client.transformRequest("/src/routes/checkout.ts");
+      // One namespace for the loader and the head (checkout), one use (the component's account):
+      // not orders, which only `ordersTitle` reads.
+      expect(client?.code).toMatch(
+        /__typedintl_routeReads\(Route, \{ loader: \[__typedintl_ns(\d)\], head: \[__typedintl_ns\1\] \}, \[__typedintl_ns\d\]\);/u,
+      );
+      expect(client?.code).not.toContain("locales/en/orders.ts");
+    },
+    TIMEOUT,
+  );
+
+  it(
+    "browser build: the same reads, and the page renders",
+    async () => {
+      const root = withLargerHelper();
+      const run = await buildApp(root, {
+        name: "client",
+        entry: "src/server.ts",
+        alias: stubs(root),
+      });
+      const entry = run.files.get("server.js") ?? "";
+      const call =
+        /routeReads\(Route\$?\d*,\s*\{\s*loader:\s*\[([\w$]+)\],\s*head:\s*\[[\w$]+\]\s*\},\s*\[([\w$]+)\]\)/u.exec(
+          entry,
+        );
+      expect(call).not.toBeNull();
+      const ids = idsOf(root);
+      expect(definitionOf(entry, call?.[1])).toContain(JSON.stringify(ids.checkout));
+      expect(definitionOf(entry, call?.[2])).toContain(JSON.stringify(ids.account));
+      const render = await runBuilt(run, "server.js", "renderRoutes");
+      if (!isRender(render)) throw new TypeError("no renderer");
+      const { de } = await renderBoth(render);
+      expect(de.page).toBe(PAGES.de);
     },
     TIMEOUT,
   );

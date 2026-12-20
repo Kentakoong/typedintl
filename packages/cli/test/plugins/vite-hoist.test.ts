@@ -147,8 +147,13 @@ async function hoistUnderVitest(
   code: string,
   transformed: string[] = [],
   project?: object,
+  loaderFunctions?: readonly string[],
 ): Promise<string | undefined> {
-  const plugin = hoistPlugin({ ready: () => setup }, { isBundled: () => Promise.resolve(false) });
+  const plugin = hoistPlugin(
+    { ready: () => setup },
+    { isBundled: () => Promise.resolve(false) },
+    { loaderFunctions },
+  );
   const ids = new Map<string, string>();
   const idOf = (url: string): string => {
     if (url.startsWith("\0")) return url;
@@ -272,6 +277,79 @@ describe("hoisting under Vitest", () => {
   it("takes `--mode test` outside Vitest (no VITEST) for no Vitest run", async () => {
     vi.stubEnv("VITEST", undefined);
     await expect(hoistUnderVitest("server", "test", test)).resolves.toBeUndefined();
+  });
+});
+
+// `loaderFunctions` names the functions an app hands a module loader to (`createModuleLoader(() =>
+// import("./dialog"))`, `lazy(() => import("./chart"))`): an `import()` written in such a call's
+// arguments resolves once the words its module reaches loaded too, as `loadWithWords` does, so
+// what the module reads on its first render is there.
+const hoistLoaders = (code: string, loaderFunctions?: readonly string[]) =>
+  hoistUnderVitest("client", "test", code, [], undefined, loaderFunctions);
+
+describe("loaderFunctions", () => {
+  const waited =
+    '__typedintl_loadWithWords(() => (__typedintl_preload([__typedintl_ns0]), import("./page.ts")))';
+
+  it("waits for the words of an import() written in a listed call's arguments", async () => {
+    const code = await hoistLoaders(
+      'export const dialog = createModuleLoader(() => import("./page.ts"));\n',
+      ["createModuleLoader"],
+    );
+    expect(code).toContain(`export const dialog = createModuleLoader(() => ${waited});`);
+    expect(code).toContain(
+      'import { preloadNamespaces as __typedintl_preload, loadWithWords as __typedintl_loadWithWords } from "@typedintl/core/namespace";',
+    );
+  });
+
+  it("reads an import() anywhere in the arguments, and a member call by its dotted name", async () => {
+    const code = await hoistLoaders(
+      [
+        'export const a = createLazyDialog({ loader: { load: () => import("./page.ts") } });',
+        'export const b = React.lazy(() => import("./page.ts").then((m) => m));',
+      ].join("\n"),
+      ["createLazyDialog", "React.lazy"],
+    );
+    expect(code).toContain(`createLazyDialog({ loader: { load: () => ${waited} } })`);
+    expect(code).toContain(`React.lazy(() => ${waited}.then((m) => m))`);
+  });
+
+  it("only starts the words of an import() outside a listed call, or in another function's call", async () => {
+    const code = await hoistLoaders(
+      [
+        'export const a = () => import("./page.ts");',
+        'export const b = createOther(() => import("./page.ts"));',
+        'export const c = lazy(() => import("./page.ts"));',
+      ].join("\n"),
+      ["createModuleLoader", "React.lazy"],
+    );
+    expect(code).not.toContain("__typedintl_loadWithWords");
+    expect(
+      code?.match(/\(__typedintl_preload\(\[__typedintl_ns0\]\), import\("\.\/page\.ts"\)\)/gu),
+    ).toHaveLength(3);
+  });
+
+  it("changes nothing without the option, and leaves an import() that reaches no words as it is", async () => {
+    const plain = await hoistLoaders(
+      'export const d = createModuleLoader(() => import("./page.ts"));\n',
+    );
+    expect(plain).toContain(
+      'createModuleLoader(() => (__typedintl_preload([__typedintl_ns0]), import("./page.ts")))',
+    );
+    expect(plain).not.toContain("loadWithWords");
+    const none = await hoistLoaders(
+      'export const d = createModuleLoader(() => import("./panel.ts"));\n',
+      ["createModuleLoader"],
+    );
+    expect(none).toBeUndefined();
+  });
+
+  it("still waits when the app already wrote loadWithWords around the import()", async () => {
+    const code = await hoistLoaders(
+      'export const d = createModuleLoader(() => loadWithWords(() => import("./page.ts")));\n',
+      ["createModuleLoader"],
+    );
+    expect(code).toContain(`createModuleLoader(() => loadWithWords(() => ${waited}))`);
   });
 });
 

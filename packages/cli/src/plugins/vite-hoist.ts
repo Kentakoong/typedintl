@@ -3,6 +3,7 @@ import { MagicString } from "magic-string";
 import { parseSync, Visitor } from "oxc-parser";
 import type { Environment, Plugin } from "vite";
 import { cleanModuleId } from "../precompile/transform.js";
+import { createExportReads } from "./export-reads.js";
 import {
   DEFINE_PREFIX,
   INTERNAL_SPECIFIER,
@@ -14,6 +15,7 @@ import {
 import {
   analyzeRoute,
   reactRouterRouteFiles,
+  type ReachedImports,
   type RouteAnalysis,
   TANSTACK_OPTIONS,
   type TanstackOption,
@@ -284,6 +286,7 @@ function devWalkContext(
  */
 function createWalker(busy: ReadonlyMap<string, Promise<readonly string[]>>): {
   readonly reached: (context: WalkContext, root: string) => Promise<string[]>;
+  readonly exportReads: ReturnType<typeof createExportReads>;
 } {
   const imports = new Map<string, readonly string[]>();
   /** Walks that finished (one still running may be waiting on the transform asking). */
@@ -320,6 +323,7 @@ function createWalker(busy: ReadonlyMap<string, Promise<readonly string[]>>): {
     return [...found].toSorted();
   };
   return {
+    exportReads: createExportReads(),
     reached: async (context, root) => {
       const known = byRoot.get(root);
       if (known !== undefined) return known;
@@ -383,6 +387,52 @@ function literalImports<
     if (quote !== '"' && quote !== "'") return false;
     return !testing || !MOCK_CALL_RE.test(code.slice(Math.max(0, entry.start - 64), entry.start));
   });
+}
+
+/** A call's callee as written: `name`, or `a.b` for a member of plain names; `undefined` otherwise. */
+function calleeText(node: unknown): string | undefined {
+  const type: unknown = propertyOf(node, "type");
+  if (type === "Identifier") {
+    const name: unknown = propertyOf(node, "name");
+    return typeof name === "string" ? name : undefined;
+  }
+  if (type !== "MemberExpression" || propertyOf(node, "computed") === true) return undefined;
+  const object = calleeText(propertyOf(node, "object"));
+  const property = calleeText(propertyOf(node, "property"));
+  return object === undefined || property === undefined ? undefined : `${object}.${property}`;
+}
+
+/**
+ * Whether an `import()` (by its start) is in the arguments of a call to one of `names`
+ * (`loaderFunctions`): it resolves once its words loaded too.
+ */
+function waitingImports(
+  names: ReadonlySet<string>,
+  program: () => ReturnType<typeof parseSync>["program"],
+): (start: number) => boolean {
+  if (names.size === 0) return () => false;
+  const spans = loaderArgumentSpans(program(), names);
+  return (start) => spans.some(([from, to]) => start >= from && start < to);
+}
+
+/** The spans of the arguments of each call to one of `names`. */
+function loaderArgumentSpans(
+  program: ReturnType<typeof parseSync>["program"],
+  names: ReadonlySet<string>,
+): (readonly [number, number])[] {
+  const spans: (readonly [number, number])[] = [];
+  new Visitor({
+    CallExpression(node) {
+      const name = calleeText(node.callee);
+      const first = node.arguments[0];
+      const last = node.arguments.at(-1);
+      if (name === undefined || !names.has(name) || first === undefined || last === undefined) {
+        return;
+      }
+      spans.push([first.start, last.end]);
+    },
+  }).visit(program);
+  return spans;
 }
 
 /**
@@ -454,6 +504,34 @@ const serverBundle = (
   testing: boolean,
 ): boolean | undefined => (testing ? undefined : context.environment.config.consumer === "server");
 
+/** A walker per environment (a browser's graph and a server's differ: externals, conditions). */
+function walkersOf(busy: ReadonlyMap<string, Promise<readonly string[]>>): {
+  readonly of: (environment: string) => ReturnType<typeof createWalker>;
+  readonly reset: () => void;
+} {
+  let walkers = new Map<string, ReturnType<typeof createWalker>>();
+  return {
+    of: (environment) => {
+      let walker = walkers.get(environment);
+      if (walker === undefined) walkers.set(environment, (walker = createWalker(busy)));
+      return walker;
+    },
+    reset: () => {
+      walkers = new Map();
+    },
+  };
+}
+
+/** Options of {@link hoistPlugin}. */
+export interface HoistOptions {
+  /**
+   * Functions an app hands a module loader to (`createModuleLoader`, `React.lazy`), by the name
+   * the code calls them by: an `import()` in such a call's arguments resolves once the words of
+   * the namespaces its module reaches loaded too (`loadWithWords`).
+   */
+  readonly loaderFunctions?: readonly string[] | undefined;
+}
+
 /**
  * Hoists namespaces across `import()`: each dynamic import with a literal specifier starts loading,
  * in the browser's locale, the namespaces of the module graph it imports, so the words request
@@ -467,20 +545,19 @@ const serverBundle = (
  * `import __typedintl_nsN from "\0typedintl-def:<file>"` per namespace: a stable shape (see the
  * README), the same in a build and in dev.
  */
-export function hoistPlugin(host: NamespaceHost, index: Pick<NamespaceIndex, "isBundled">): Plugin {
+export function hoistPlugin(
+  host: NamespaceHost,
+  index: Pick<NamespaceIndex, "isBundled">,
+  options: HoistOptions = {},
+): Plugin {
+  const loaderFunctions = new Set(options.loaderFunctions ?? []);
   /**
    * The static imports of each module whose transform is running, for the walks that reach it (the
    * server would wait for that transform). The plugin's, not a walker's: a transform that started
    * before a file change is still running after it, and a walk after the change may reach it.
    */
   const busy = new Map<string, Promise<readonly string[]>>();
-  /** A walker per environment: a browser's graph and a server's differ (externals, conditions). */
-  let walkers = new Map<string, ReturnType<typeof createWalker>>();
-  const walkerOf = (environment: string): ReturnType<typeof createWalker> => {
-    let walker = walkers.get(environment);
-    if (walker === undefined) walkers.set(environment, (walker = createWalker(busy)));
-    return walker;
-  };
+  const walkers = walkersOf(busy);
   let serving = false;
   let testing = false;
   /** React Router's route modules, when its Vite plugin lists them (`app/routes.ts`). */
@@ -508,12 +585,12 @@ export function hoistPlugin(host: NamespaceHost, index: Pick<NamespaceIndex, "is
     },
 
     buildStart() {
-      walkers = new Map();
+      walkers.reset();
     },
 
     watchChange() {
       if (!serving) return;
-      walkers = new Map();
+      walkers.reset();
       invalidateHoisting(this, hoisting);
     },
 
@@ -535,7 +612,7 @@ export function hoistPlugin(host: NamespaceHost, index: Pick<NamespaceIndex, "is
             : [];
         if (requests.length === 0 && found === undefined) return null;
         await host.ready();
-        const { reached } = walkerOf(this.environment.name);
+        const { reached, exportReads } = walkers.of(this.environment.name);
         const walkIn =
           (context: WalkContext) =>
           (root: string): Promise<string[]> =>
@@ -545,11 +622,13 @@ export function hoistPlugin(host: NamespaceHost, index: Pick<NamespaceIndex, "is
         try {
           const edits = createEdits(code);
           if (hoistContext !== undefined) {
-            await hoistImports({ context: this, id, edits }, requests, walkIn(hoistContext));
+            const waits = waitingImports(loaderFunctions, () => parse().program);
+            await hoistImports({ context: this, id, edits, waits }, requests, walkIn(hoistContext));
           }
           if (found !== undefined) {
             if (serving) hoisting.add(id);
-            const files = await routeReadsOf(this, id, found.route, walkIn(found.walk));
+            const walks = { whole: walkIn(found.walk), exportReads };
+            const files = await routeReadsOf(this, id, found.route, walks);
             logger?.info(`[typedintl] ${this.environment.name} ${id}: ${describeReads(files)}`);
             addRouteReads(edits, found.route, files, { testing, server: found.server });
           }
@@ -584,48 +663,71 @@ const describeReads = (files: RouteFiles): string =>
 
 /**
  * The namespace files of a route's code outside components: each import it reaches is a namespace
- * (a use module) or a module whose static imports are walked, whole (a helper module's every
- * export counts, not only the one the route calls). The rest of the module's namespaces (its
- * components') are `uses`.
+ * (a use module), the exports it names of a module of the app (what they refer to, across modules:
+ * `export-reads.ts`), or a whole module (a namespace import, a side-effect import, an `import()`,
+ * a module that cannot be read by name), whose static imports are walked. The namespaces the rest
+ * of the module reaches the same way (its components') are `uses`. Never more than the walk of
+ * the whole route module.
  */
 async function routeReadsOf(
   context: Resolver,
   id: string,
   route: RouteAnalysis,
-  walk: (root: string) => Promise<string[]>,
+  {
+    whole: walk,
+    exportReads,
+  }: {
+    readonly whole: (root: string) => Promise<string[]>;
+    readonly exportReads: ReturnType<typeof createExportReads>;
+  },
 ): Promise<RouteFiles> {
   const all = await walk(id);
-  if (route.specifiers === undefined) return { reads: all, uses: [] };
-  const bySpecifier = new Map<string, Promise<readonly string[]>>();
-  const filesOf = async (specifier: string): Promise<readonly string[]> => {
+  if (route.specifiers === undefined || route.imports === undefined) {
+    return { reads: all, uses: [] };
+  }
+  const host = {
+    resolve: (source: string, importer: string) => context.resolve(source, importer),
+    whole: walk,
+  };
+  const cache = new Map<string, Promise<readonly string[]>>();
+  const filesOf = async (
+    specifier: string,
+    names: readonly string[] | undefined,
+  ): Promise<readonly string[]> => {
     const resolved = await context.resolve(specifier, id);
     if (resolved === null || Boolean(resolved.external)) return [];
     const used = fileOfUseModule(resolved.id);
     if (used !== undefined) return all.includes(used) ? [used] : [];
     if (!path.isAbsolute(resolved.id) || NODE_MODULES_RE.test(resolved.id)) return [];
-    return walk(resolved.id);
+    const files =
+      names === undefined
+        ? await walk(resolved.id)
+        : await exportReads.filesOf(host, resolved.id, names);
+    return files.filter((file) => all.includes(file));
   };
-  const readsOf = async (specifiers: readonly string[]): Promise<string[]> => {
+  const readsOf = async (imports: ReachedImports): Promise<string[]> => {
     const found = await Promise.all(
-      specifiers.map((specifier) => {
-        let files = bySpecifier.get(specifier);
-        if (files === undefined) bySpecifier.set(specifier, (files = filesOf(specifier)));
+      [...imports].map(([specifier, names]) => {
+        const key = `${specifier}\0${names?.toSorted().join("\0") ?? "*"}`;
+        let files = cache.get(key);
+        if (files === undefined) cache.set(key, (files = filesOf(specifier, names)));
         return files;
       }),
     );
     return [...new Set(found.flat())].toSorted();
   };
-  const reads = await readsOf(route.specifiers);
+  const reads = await readsOf(route.imports);
   const options: Partial<Record<TanstackOption, readonly string[]>> = {};
   for (const option of [...TANSTACK_OPTIONS, "other"] as const) {
-    const specifiers = route.options?.[option];
+    const imports = route.optionImports?.[option];
     // oxlint-disable-next-line no-await-in-loop -- Each option shares the walks of the ones before.
-    if (specifiers !== undefined) options[option] = await readsOf(specifiers);
+    if (imports !== undefined) options[option] = await readsOf(imports);
   }
+  const used = route.moduleImports === undefined ? all : await readsOf(route.moduleImports);
   return {
     reads,
     options: route.options === undefined ? undefined : options,
-    uses: all.filter((file) => !reads.includes(file)),
+    uses: used.filter((file) => !reads.includes(file)),
   };
 }
 
@@ -679,13 +781,23 @@ function createEdits(code: string) {
 
 type Edits = ReturnType<typeof createEdits>;
 
-/** Starts the namespaces each `import()` reaches beside it: `(preload([...]), import(...))`. */
+/**
+ * Starts the namespaces each `import()` reaches beside it: `(preload([...]), import(...))`. One that
+ * `waits` (in a `loaderFunctions` call) also resolves once they loaded:
+ * `loadWithWords(() => (preload([...]), import(...)))`.
+ */
 async function hoistImports(
   {
     context,
     id,
     edits,
-  }: { readonly context: Resolver; readonly id: string; readonly edits: Edits },
+    waits,
+  }: {
+    readonly context: Resolver;
+    readonly id: string;
+    readonly edits: Edits;
+    readonly waits: (start: number) => boolean;
+  },
   requests: readonly {
     readonly start: number;
     readonly end: number;
@@ -702,9 +814,16 @@ async function hoistImports(
     const files = await walk(resolved.id);
     if (files.length === 0) continue;
     const names = files.map((file) => edits.nameOf(file));
-    edits.output.prependLeft(entry.start, `(__typedintl_preload([${names.join(", ")}]), `);
-    edits.output.appendRight(entry.end, ")");
+    const preload = `(__typedintl_preload([${names.join(", ")}]), `;
     edits.runtime.add("preloadNamespaces as __typedintl_preload");
+    if (waits(entry.start)) {
+      edits.output.prependLeft(entry.start, `__typedintl_loadWithWords(() => ${preload}`);
+      edits.output.appendRight(entry.end, "))");
+      edits.runtime.add("loadWithWords as __typedintl_loadWithWords");
+    } else {
+      edits.output.prependLeft(entry.start, preload);
+      edits.output.appendRight(entry.end, ")");
+    }
   }
 }
 

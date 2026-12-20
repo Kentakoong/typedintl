@@ -548,6 +548,60 @@ describe("the hoisted importer's shape", () => {
   );
 });
 
+describe("loaderFunctions in a build", () => {
+  it(
+    "makes an import() in a listed loader call resolve with its words, and leaves the others",
+    async () => {
+      const root = fixtureCopy("vite-ns-app");
+      const file = path.join(root, "src/main.ts");
+      writeFileSync(
+        file,
+        readFileSync(file, "utf8")
+          .replace(
+            'checkout: () => import("./routes/checkout"),',
+            'checkout: defer(() => import("./routes/checkout")),',
+          )
+          .replace(
+            "const routes = {",
+            "const defer = <T>(load: () => Promise<T>): (() => Promise<T>) => load;\nconst routes = {",
+          ),
+      );
+      const seen = new Map<string, string>();
+      await build({
+        root,
+        configFile: false,
+        logLevel: "silent",
+        plugins: [
+          typedintl({ loaderFunctions: ["defer"] }),
+          {
+            name: "observer",
+            enforce: "post",
+            transform(code, id) {
+              seen.set(id, code);
+            },
+          },
+        ],
+        build: {
+          write: false,
+          minify: false,
+          rolldownOptions: { input: path.join(root, "src/main.ts") },
+        },
+      });
+      const main = seen.get(normalizePath(file)) ?? "";
+      expect(main).toContain(
+        'import { preloadNamespaces as __typedintl_preload, loadWithWords as __typedintl_loadWithWords } from "@typedintl/core/namespace";',
+      );
+      expect(main).toContain(
+        'checkout: defer(() => __typedintl_loadWithWords(() => (__typedintl_preload([__typedintl_ns0]), import("./routes/checkout")))),',
+      );
+      expect(main).toContain(
+        'account: () => (__typedintl_preload([__typedintl_ns1]), import("./routes/account"))',
+      );
+    },
+    TIMEOUT,
+  );
+});
+
 describe("typedintl() namespaces (dev server)", () => {
   let root: string;
   let server: ViteDevServer;

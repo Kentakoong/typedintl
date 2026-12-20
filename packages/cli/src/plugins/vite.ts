@@ -66,6 +66,18 @@ export interface TypedintlPluginOptions extends TypedintlBuildOptions {
    * @default "auto"
    */
   readonly serverWords?: "auto" | "bundled" | "client" | undefined;
+  /**
+   * Functions the app hands a module loader to, by the name its code calls them by:
+   * `["createModuleLoader", "React.lazy"]`. An `import()` with a literal specifier written in the
+   * arguments of such a call resolves once the words of the namespaces its module reaches loaded
+   * too, as if it were wrapped in `loadWithWords` (`@typedintl/core/namespace`), so what the module
+   * reads on its first render, or right after it loads, is there. Every other `import()` only
+   * starts those words beside the chunk. In the browser and under Vitest; on a server it is the
+   * `import()`.
+   *
+   * @default []
+   */
+  readonly loaderFunctions?: readonly string[] | undefined;
 }
 
 const ICU_SPECIFIER_RE = /^@typedintl\/core\/syntax\/icu$/u;
@@ -442,7 +454,7 @@ export function typedintl(options: TypedintlPluginOptions = {}): Plugin[] {
     wordsPlugin(registers),
     wordFiles.plugin,
     relatedPlugin(index),
-    hoistPlugin(namespaceHost, index),
+    hoistPlugin(namespaceHost, index, { loaderFunctions: options.loaderFunctions }),
     groupingPlugin(index),
     chunksPlugin({
       options,
