@@ -1,4 +1,4 @@
-import { readFile } from "node:fs/promises";
+import { readFile, realpath } from "node:fs/promises";
 import { createRequire } from "node:module";
 import path from "node:path";
 import type { CheckMessage, CheckResultOf } from "@typedintl/core/config";
@@ -215,8 +215,6 @@ const configShape = {
   overrides: zod.prefault(zod.array(OverrideSchema), []),
   /** The module of the project's custom rules, relative to the root once loaded from a file. */
   customRules: zod.optional(zod.string().check(zod.minLength(1))),
-  /** Whether a base from a package may set `customRules` (read from the loaded config only). */
-  allowPackageCustomRules: zod.optional(zod.boolean()),
 };
 
 /** One error namespace, or a non-empty list read in order. */
@@ -788,11 +786,10 @@ function extendsOf(file: string, raw: unknown): readonly string[] {
   throw new Error(`Invalid config ${file}: extends: expected a path or a list of paths`);
 }
 
-/** A config merged over its bases, the files read, and the package base its `customRules` came from. */
+/** A config merged over its bases, and every file that was read. */
 interface ResolvedConfig {
   readonly raw: unknown;
   readonly files: readonly string[];
-  readonly rulesFrom: string | undefined;
 }
 
 /** A raw config with the configs it extends merged under it, and every file that was read. */
@@ -810,17 +807,12 @@ async function resolveExtends(
   const { chain, touched, fromPackage } = trail;
   const specifiers = extendsOf(file, raw);
   if (specifiers.length === 0) {
-    return {
-      raw: isObj(raw) && "extends" in raw ? mergeConfigs({}, raw) : raw,
-      files: [file],
-      rulesFrom: setsRules(raw) ? fromPackage : undefined,
-    };
+    return { raw: isObj(raw) && "extends" in raw ? mergeConfigs({}, raw) : raw, files: [file] };
   }
   if (chain.length >= MAX_EXTENDS_DEPTH) {
     throw new Error(`Invalid config ${file}: extends: more than ${MAX_EXTENDS_DEPTH} levels deep`);
   }
   let merged: Record<string, unknown> = {};
-  let rulesFrom: string | undefined;
   const files: string[] = [];
   for (const specifier of specifiers) {
     const target = extendsTarget(sources, file, specifier);
@@ -831,47 +823,120 @@ async function resolveExtends(
     }
     touched.push(target);
     // oxlint-disable-next-line eslint/no-await-in-loop -- later bases win, so they merge in order
-    const base = refuseBaseAllowance(target, await readRawConfig(sources, target, true));
+    const fromPackageNow = await packageOfBase(
+      sources,
+      { file, chain, fromPackage },
+      specifier,
+      target,
+    );
+    const base = refusePackageModules(
+      chain[0] ?? file,
+      target,
+      // oxlint-disable-next-line eslint/no-await-in-loop -- as above
+      await readRawConfig(sources, target, true),
+      fromPackageNow,
+    );
     // oxlint-disable-next-line eslint/no-await-in-loop -- as above
     const resolved = await resolveExtends(sources, target, base, {
       chain: [...chain, file],
       touched,
-      fromPackage: fromPackage ?? (isRelativeSpecifier(specifier) ? undefined : specifier),
+      fromPackage: fromPackageNow,
     });
-    // Later bases win, so the last one that sets customRules is where it comes from.
-    if (setsRules(resolved.raw)) rulesFrom = resolved.rulesFrom;
     merged = mergeConfigs(merged, isObj(resolved.raw) ? resolved.raw : {});
     files.push(...resolved.files);
   }
-  return {
-    raw: mergeConfigs(merged, isObj(raw) ? raw : {}),
-    files: [file, ...files],
-    rulesFrom: setsRules(raw) ? fromPackage : rulesFrom,
-  };
+  return { raw: mergeConfigs(merged, isObj(raw) ? raw : {}), files: [file, ...files] };
 }
 
-const setsRules = (raw: unknown): boolean => isObj(raw) && raw["customRules"] !== undefined;
-
-/** A base's raw config: code a package's base names runs only when the app allows it, never the base. */
-function refuseBaseAllowance(file: string, raw: unknown): unknown {
-  if (isObj(raw) && "allowPackageCustomRules" in raw) {
+/**
+ * The package specifier a base is reached through (the one its parent was reached through, else
+ * its own when it names a package), or `undefined` for the project's own file. A module config is
+ * imported to be read, so one reached through a package is refused before it is read: only a
+ * module the loaded config names in its own `extends` may come from a package.
+ */
+async function packageOfBase(
+  sources: SourceProvider,
+  parent: {
+    readonly file: string;
+    readonly chain: readonly string[];
+    readonly fromPackage: string | undefined;
+  },
+  specifier: string,
+  target: string,
+): Promise<string | undefined> {
+  const { file, chain, fromPackage } = parent;
+  const from =
+    fromPackage ?? ((await isPackageBase(sources, specifier, target)) ? specifier : undefined);
+  if (from !== undefined && chain.length > 0 && MODULE_CONFIG_RE.test(target)) {
     throw new Error(
-      `Invalid config ${file}: allowPackageCustomRules: only the config that is loaded can set it, not a base it extends.`,
+      `Invalid config ${file}: extends "${specifier}": a base from a package ("${from}") cannot extend a TypeScript or JavaScript config, which typedintl would import. ` +
+        `Name it in the extends of your own config (${chain[0] ?? file}) instead.`,
     );
   }
-  return raw;
+  return from;
 }
 
-/** `raw` (the loaded config), unless its `customRules` came from a package base it did not allow. */
-function checkPackageRules(file: string, raw: unknown, resolved: ResolvedConfig): unknown {
-  const { rulesFrom } = resolved;
-  if (rulesFrom === undefined || (isObj(raw) && raw["allowPackageCustomRules"] === true)) {
-    return resolved.raw;
+const inNodeModules = (relative: string, separator: string): boolean =>
+  relative.split(separator).includes("node_modules");
+
+/**
+ * Whether a base comes from a package: named by a package specifier, or by a path into
+ * `node_modules`, also through a symlink (a path whose real location is in `node_modules`, below
+ * the project's real root). Its files are not the project's own, so they may not name code to import.
+ */
+async function isPackageBase(
+  sources: SourceProvider,
+  specifier: string,
+  target: string,
+): Promise<boolean> {
+  if (!isRelativeSpecifier(specifier) || inNodeModules(target, "/")) return true;
+  if (sources.root === undefined) return false;
+  const [realRoot, real] = await Promise.all([
+    realpath(sources.root).catch(() => undefined),
+    realpath(path.resolve(sources.root, target)).catch(() => undefined),
+  ]);
+  // A file that cannot be resolved is not read either: reading it reports the error.
+  return (
+    realRoot !== undefined &&
+    real !== undefined &&
+    inNodeModules(path.relative(realRoot, real), path.sep)
+  );
+}
+
+/**
+ * The fields of a raw config that name a module the CLI imports: `customRules`, which `check` runs,
+ * and each `errors` registry, which `check` and `gen` import when it is a script.
+ */
+function moduleFields(raw: unknown): readonly string[] {
+  if (!isObj(raw)) return [];
+  const fields = raw["customRules"] === undefined ? [] : ["customRules"];
+  const errors = raw["errors"];
+  if (Array.isArray(errors)) {
+    for (const [index, entry] of errors.entries()) {
+      if (isObj(entry) && entry["registry"] !== undefined) fields.push(`errors[${index}].registry`);
+    }
+  } else if (isObj(errors) && errors["registry"] !== undefined) {
+    fields.push("errors.registry");
   }
-  const rules = isObj(resolved.raw) ? String(resolved.raw["customRules"]) : "";
+  return fields;
+}
+
+/**
+ * A base's raw config, unless it comes from a package and names a module: extending a package's
+ * config must never make typedintl import code the package chose.
+ */
+function refusePackageModules(
+  config: string,
+  file: string,
+  raw: unknown,
+  fromPackage: string | undefined,
+): unknown {
+  const fields = fromPackage === undefined ? [] : moduleFields(raw);
+  if (fields.length === 0) return raw;
+  const them = fields.length > 1 ? "them" : "it";
   throw new Error(
-    `Invalid config ${file}: customRules "${rules}" comes from the package base "${rulesFrom}", and typedintl check would import and run it. ` +
-      `Set "allowPackageCustomRules": true in ${file} to run it, or set customRules there yourself.`,
+    `Invalid config ${file}: ${fields.join(", ")}: a base from a package ("${fromPackage}") cannot name a module for typedintl to import. ` +
+      `Set ${them} in your own config (${config}) instead.`,
   );
 }
 
@@ -900,9 +965,10 @@ async function loadConfigFile(sources: SourceProvider, file: string): Promise<Lo
   const touched = [file];
   try {
     const raw = await readRawConfig(sources, file);
-    const result = await resolveExtends(sources, file, raw, { chain: [], touched });
-    const { files } = result;
-    const resolved = checkPackageRules(file, raw, result);
+    const { raw: resolved, files } = await resolveExtends(sources, file, raw, {
+      chain: [],
+      touched,
+    });
     return {
       config: MODULE_CONFIG_RE.test(file)
         ? configFromModuleExport(file, resolved)
