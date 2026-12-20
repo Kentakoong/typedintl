@@ -75,8 +75,10 @@ jobs:
           node-version-file: package.json
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      # The benchmarks import the built packages: build @typedintl/cli and its workspace
+      # dependencies before the typecheck.
+      - run: pnpm --filter "@typedintl/cli..." build
       - run: pnpm --filter @typedintl/benchmarks typecheck
-      # Builds @typedintl/cli and its workspace dependencies, then runs every stage.
       - run: pnpm bench:compare
         env:
           BENCH_COMMIT: ${{ github.sha }}
