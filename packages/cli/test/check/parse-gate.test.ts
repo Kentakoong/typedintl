@@ -8,7 +8,6 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { Worker } from "node:worker_threads";
-import { rawTransferSupported } from "oxc-parser";
 import { describe, expect, it } from "vitest";
 import { isSureToParse, parseCatalogModule } from "../../src/catalog/parse-gate.js";
 import { checkProject } from "../../src/check/checker.js";
@@ -91,11 +90,11 @@ describe("the parse gate", { timeout: 60_000 }, () => {
     const result = read(file, source);
     // Where a worker thread's stack cannot be made small (Windows), the child may parse a module
     // that crashes it elsewhere; the reader then takes it whole. Either way the process lives.
-    if (!(result instanceof SyntaxError)) {
-      expect(result).toEqual({ a: "A" });
-      return;
-    }
-    expect(result.message).toMatch(new RegExp(`^${file.replace(".", "\\.")}`, "u"));
+    const outcome =
+      result instanceof SyntaxError
+        ? { refused: result.message.startsWith(file) }
+        : { read: result };
+    expect([{ refused: true }, { read: { a: "A" } }]).toContainEqual(outcome);
   });
 
   it("reads in a separate process what it is not sure of, and reads it right", () => {
@@ -207,14 +206,16 @@ describe("the parse gate", { timeout: 60_000 }, () => {
     const large = `export default {\n${entries.join("\n")}\n};\nconst \u00FC = 1;\n`;
     expect(isSureToParse(large, false)).toBe(false);
     expect(Object.keys(readCatalogFile("en.ts", large).words)).toHaveLength(400_000);
-    // About 20 MB whose tree as JSON is longer than a string can be: the child, like the reader,
-    // parses it with raw transfer. Where raw transfer is missing or fails (Windows CI), no reader can
-    // take it, gate or not.
-    expect(isSureToParse(wideArray, false)).toBe(false);
-    if (rawTransferSupported() && process.platform !== "win32") {
-      expect(readCatalogFile("en.ts", wideArray).words).toEqual({ a: "A" });
-    }
   });
+
+  // Where raw transfer is missing or fails (Windows CI), no reader can take this, gate or not.
+  it.skipIf(process.platform === "win32")(
+    "reads a file whose tree as JSON is longer than a string can be, in the child and in-process",
+    () => {
+      expect(isSureToParse(wideArray, false)).toBe(false);
+      expect(readCatalogFile("en.ts", wideArray).words).toEqual({ a: "A" });
+    },
+  );
 
   it("names why a parse in a child failed", () => {
     const crash = parseCatalogModule("en.ts", words(bang));
