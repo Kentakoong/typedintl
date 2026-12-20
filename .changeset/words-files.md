@@ -1,0 +1,15 @@
+---
+"@typedintl/core": minor
+"@typedintl/cli": minor
+---
+
+An app's client build with the Vite plugin now writes the words of its namespaces as data, not code: one JSON file per locale for the namespaces a page uses (`assets/typedintl-<locale>-<group>.json`), which the browser fetches. A namespace's definition in the entry is its id and that one file name, with no `import()` per locale, so the entry shrinks: in an app of 20 namespaces in 12 locales it is about 2.4 KB gzip smaller, and the definitions cost about 290 B instead of 3.2 KB. A words file stores each message's text once. Words that are more than plain data (a language file that imports from the app, or holds a value JSON cannot) stay code, as before. Library builds, development, Vitest, Next.js and the Node register hook are unchanged.
+
+New option `typedintl({ serverWords: "client" })`: the server build holds no words either. It reads the client build's words files when a request first needs them, through a reader the app sets once at startup with `readWordsWith(...)` from `@typedintl/core/namespace`: `wordsFromAssets(env.ASSETS)` on Cloudflare Workers (or any function from a URL to a `Response`), `wordsFromDirectory("dist/client")` in Node. Each file is read once per process or isolate, requests that wait for the same file share one read, and a failed read is tried again. Use it for a server with a size or module limit: a Worker's script then carries code only, and a deploy holds each language's words once. The default, `"bundled"`, keeps the words in the server's code, since the server must be able to reach the client's files at run time. A namespace that no client code imports stays in the server's code.
+
+Breaking changes:
+
+- `namespacePreloadLinks` returns `{ rel: "preload", as: "fetch", crossOrigin: "anonymous", href }` for a words file (`{ rel: "modulepreload", href }` only for words that stayed code). Spread each link onto the element: `<link key={link.href} {...link} />`. A `<link>` written with `rel` and `href` alone would preload the file without the browser reusing it.
+- The client build no longer writes `.vite/typedintl-namespace-chunks.json` into its output folder, so the map of the build is not served. The server build gets it in memory (one build of both environments) or from Vite's cache folder (`node_modules/.vite/typedintl/`), which a server built by a separate command reads with `clientOutDir` as before. Build the client before the server on the same machine.
+- Words chunks named `typedintl-<locale>-<hash>.js` are gone for plain-data words; anything that matched those file names (cache rules, bundle checks) should match `typedintl-*.json`. The files are named like any hashed asset (`typedintl-<locale>-<hash>.json`), so a cache rule for `<name>-<hash>.<ext>` covers them: serve them with the same long cache lifetime as the chunks.
+- A page's Content Security Policy must allow `fetch` of its own assets (`connect-src 'self'`, or the CDN the assets are on), which the words now use in place of a script import.

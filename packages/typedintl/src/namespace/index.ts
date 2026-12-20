@@ -22,3 +22,14 @@ export {
 } from "./preload.js";
 export { type NamespaceRuntimeOptions, namespaces } from "./runtime.js";
 export { createNamespaceSet, type NamespaceSet, type NamespaceSetI18n } from "./set.js";
+export {
+  readWordsWith,
+  serverWordsFile,
+  sharedWordsLoad,
+  type WordsAssets,
+  wordsFiles,
+  wordsFromAssets,
+  wordsFromDirectory,
+  type WordsReader,
+  type WordsResponse,
+} from "./words-files.js";

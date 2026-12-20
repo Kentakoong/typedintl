@@ -208,6 +208,23 @@ describe("namespacePreloadLinks", () => {
     expect(namespacePreloadLinks(CHUNKS, { en: ["src/common"] })).toEqual([]);
   });
 
+  it("hints a words file as a fetch the page's own request reuses, a chunk as a module", () => {
+    const files: NamespaceChunks = {
+      base: "/shop/",
+      files: ["assets/typedintl-th-1a2b3c4d.json", "assets/typedintl-th-code.js"],
+      locales: { th: { "src/common": [0], "src/home": [0, 1] } },
+    };
+    expect(namespacePreloadLinks(files, { th: ["src/common", "src/home"] })).toEqual([
+      {
+        rel: "preload",
+        as: "fetch",
+        crossOrigin: "anonymous",
+        href: "/shop/assets/typedintl-th-1a2b3c4d.json",
+      },
+      { rel: "modulepreload", href: "/shop/assets/typedintl-th-code.js" },
+    ]);
+  });
+
   it("reads a namespace set, with the fallback namespaces its page needs", async () => {
     const modules = namespaceModules();
     const home = modules.namespace("home", {

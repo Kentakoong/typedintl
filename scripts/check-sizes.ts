@@ -342,7 +342,18 @@ const BUDGETS: readonly SizeBudget[] = [
     entry: "packages/typedintl/dist/namespace/index.js",
     exports: ["namespacePreloadLinks"],
     // 0.4.0 review, +~70 B: `routes` (route ids, for a `head()` that has no router), read through the set's router. Measured 758 B + 1%.
-    maxGzipBytes: 770,
+    // 0.5.0, +~48 B, on the server only: a words file's hint is `<link rel="preload" as="fetch"
+    // crossorigin>`, a chunk's stays `modulepreload`. Measured 806 B + 1%.
+    maxGzipBytes: 815,
+  },
+  {
+    // What an app build adds to the browser for its words files: the loader that fetches a
+    // group's file of a locale once and hands each namespace its words. It replaces one
+    // `import()` per locale in every definition (~170 B gzip a namespace in a 12-locale app).
+    name: "@typedintl/core/namespace (wordsFiles)",
+    entry: "packages/typedintl/dist/namespace/index.js",
+    exports: ["wordsFiles"],
+    maxGzipBytes: 935,
   },
   {
     // What a browser bundle gets for an isomorphic `head` that renders the hints: a stub.
@@ -629,7 +640,7 @@ const README_ROWS: readonly ReadmeRow[] = [
   {
     path: "@typedintl/core/namespace",
     what: () =>
-      "`namespaces()` (namespaces imported from their catalog modules, each loading per locale), `createNamespaceSet`, `hydrateNamespaces`, `namespacePreloadLinks`: SSR hydration and preload hints",
+      "`namespaces()` (namespaces imported from their catalog modules, each loading per locale), `createNamespaceSet`, `hydrateNamespaces`, `namespacePreloadLinks`: SSR hydration and preload hints; `readWordsWith`, `wordsFromAssets`, `wordsFromDirectory`: a server that reads the client build's words files",
     gzip: (size) => `${size("@typedintl/core/namespace")} with \`defineI18n\``,
   },
   {

@@ -25,11 +25,26 @@ export interface NamespaceChunks {
   readonly code?: Readonly<Record<string, readonly string[]>> | undefined;
 }
 
-/** A `<link rel="modulepreload">` for one chunk: spread it on a `<link>`, or return it as a head link. */
-export interface NamespacePreloadLink {
-  readonly rel: "modulepreload";
-  readonly href: string;
-}
+/**
+ * A preload hint for one file of the client build: spread it on a `<link>`, or return it as a head
+ * link. A words file (JSON, which the browser fetches) is `<link rel="preload" as="fetch"
+ * crossorigin>`, the form a `fetch()` of the same URL reuses; a chunk is
+ * `<link rel="modulepreload">`.
+ */
+export type NamespacePreloadLink =
+  | { readonly rel: "modulepreload"; readonly href: string }
+  | {
+      readonly rel: "preload";
+      readonly as: "fetch";
+      readonly crossOrigin: "anonymous";
+      readonly href: string;
+    };
+
+/** The hint of a file of the client build. */
+const linkOf = (href: string): NamespacePreloadLink =>
+  href.endsWith(".json")
+    ? { rel: "preload", as: "fetch", crossOrigin: "anonymous", href }
+    : { rel: "modulepreload", href };
 
 /** Options for {@link namespacePreloadLinks}. */
 export interface NamespacePreloadOptions {
@@ -124,7 +139,7 @@ function namesByLocale(
 }
 
 /**
- * The `<link rel="modulepreload">` hints for the namespace chunks a page loads, from a chunk map:
+ * The `<link>` hints for the words files (and words chunks) a page loads, from a chunk map:
  * what `namespacePreloadLinks(namespaces)` of `@typedintl/core/namespace/chunks` does with the map
  * the `typedintl()` Vite plugin built. Use that one in an app (a browser bundle then ships neither
  * this function nor a map); use this one with a map of your own, or to change the map first (its
@@ -165,7 +180,7 @@ export function namespacePreloadLinks(
         const file = chunks.files[index];
         if (file === undefined || seen.has(index)) continue;
         seen.add(index);
-        links.push({ rel: "modulepreload", href: chunks.base + file });
+        links.push(linkOf(chunks.base + file));
       }
     }
   }

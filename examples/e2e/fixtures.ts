@@ -30,6 +30,8 @@ export interface ScriptLog {
 }
 
 const SCRIPT_URL_RE = /\.(?:[cm]?js|[jt]sx?)(?:[?#]|$)/u;
+/** A words file of a Vite build: the JSON a namespace's words are fetched from, counted as a script. */
+const WORDS_FILE_RE = /\/typedintl-[A-Za-z-]+-[\da-f]{8}\.json(?:[?#]|$)/u;
 /**
  * Messages no test cares about: a missing favicon, React's DevTools hint. `E2E_ALLOW_CONSOLE` (a
  * regular expression) lets more through while a known problem is being fixed.
@@ -153,6 +155,7 @@ export const test = base.extend<{
       const contentType = response.headers()["content-type"] ?? "";
       const isScript =
         type === "script" ||
+        WORDS_FILE_RE.test(request.url()) ||
         contentType.includes("javascript") ||
         (type !== "document" && type !== "fetch" && SCRIPT_URL_RE.test(request.url()));
       if (!isScript || response.status() >= 300) return;
@@ -292,6 +295,7 @@ export async function watchWaterfall(
   await page.route("**/*", async (route) => {
     const request = route.request();
     if (
+      !WORDS_FILE_RE.test(request.url()) &&
       ["document", "fetch", "xhr", "websocket", "image", "stylesheet", "font"].includes(
         request.resourceType(),
       )

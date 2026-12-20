@@ -57,9 +57,9 @@ export async function measureFirstLoad(): Promise<FirstLoadResults> {
       JSON.parse(readFileSync(join(outDir, ".vite/manifest.json"), "utf8")) as unknown,
     );
     const entry = readFileSync(join(outDir, rootFiles[0] ?? ""));
-    // Under the plugin the entry's namespaces load their words from per-locale chunks.
-    if (!entry.includes("./typedintl-en-")) {
-      throw new Error("firstload: the entry loads no words chunk; the plugin did not run");
+    // Under the plugin the entry's namespaces name the words files they load per locale.
+    if (!/typedintl-\*-[\da-f]{8}\b/u.test(entry.toString("utf8"))) {
+      throw new Error("firstload: the entry names no words file; the plugin did not run");
     }
     return {
       app: {

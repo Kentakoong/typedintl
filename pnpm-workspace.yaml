@@ -6,6 +6,9 @@ packages:
 allowBuilds:
   esbuild: true
   sharp: true
+  # Miniflare's runtime (the Workers-style test): its binary comes in a package per platform,
+  # and its install script only checks that it runs.
+  workerd: false
 
 # Supply-chain margin: pnpm resolves only versions published at least 7 days ago (the value is
 # in minutes) and checks the lockfile against it on install. Setting it explicitly makes the

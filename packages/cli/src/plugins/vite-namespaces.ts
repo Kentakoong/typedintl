@@ -16,6 +16,7 @@ import {
   moduleIdOfUse,
   startCode,
   type IndexedModule,
+  type NamespaceFiles,
   type NamespaceHost,
   type NamespaceIndex,
 } from "./namespace-index.js";
@@ -29,9 +30,26 @@ export {
   namespaceId,
   type NamespaceHost,
 } from "./namespace-index.js";
-export { chunksPlugin } from "./vite-chunks.js";
+export { chunksPlugin, wordFilesPlugin } from "./vite-word-files.js";
 export { wordsPlugin } from "./vite-words.js";
 export { WORDS_QUERY } from "./namespace-index.js";
+
+/** Writes the definitions whose words are files: `wordFilesPlugin` (vite-word-files.ts). */
+export interface FiledDefinitions {
+  readonly definition: (
+    context: {
+      readonly environment: Environment;
+      load(options: { id: string }): Promise<{ readonly code: string | null }>;
+      addWatchFile(file: string): void;
+      warn(message: string): void;
+    },
+    define: string,
+    files: NamespaceFiles,
+    loaded: string,
+  ) => Promise<string | undefined>;
+  /** A definition is written as code after all (its namespace is a bundled one). */
+  readonly forget: (define: string) => void;
+}
 
 const NODE_MODULES_RE = /[\\/]node_modules[\\/]/u;
 const VIRTUAL_RE = /^\0typedintl-(?:ns|def):/u;
@@ -135,6 +153,18 @@ function removedFiles(index: Pick<NamespaceIndex, "listedAt">): {
   };
 }
 
+/** A dev server lists the catalogs again when a file comes or goes, and reloads an edited one. */
+function watchLanguageFiles(index: NamespaceIndex, server: ViteDevServer): void {
+  const listed = (file: string): void => {
+    void relist(index, server, path.resolve(file));
+  };
+  server.watcher.on("add", listed);
+  server.watcher.on("unlink", listed);
+  server.watcher.on("change", (file) => {
+    void edited(index, server, path.resolve(file));
+  });
+}
+
 /**
  * Resolves each import of a default-locale catalog module (from code that is not a catalog) to a
  * namespace handle built in memory: the module's id and a loader per locale. Nothing is written.
@@ -143,6 +173,7 @@ export function namespacesPlugin(
   index: NamespaceIndex,
   registers: (environment: Pick<Environment, "config">, file: string) => Promise<boolean> = () =>
     Promise.resolve(false),
+  inFiles?: FiledDefinitions,
 ): Plugin {
   let serving = false;
   const removed = removedFiles(index);
@@ -170,14 +201,7 @@ export function namespacesPlugin(
     },
 
     configureServer(server) {
-      const listed = (file: string): void => {
-        void relist(index, server, path.resolve(file));
-      };
-      server.watcher.on("add", listed);
-      server.watcher.on("unlink", listed);
-      server.watcher.on("change", (file) => {
-        void edited(index, server, path.resolve(file));
-      });
+      watchLanguageFiles(index, server);
     },
 
     resolveId: {
@@ -229,8 +253,13 @@ export function namespacesPlugin(
           : WORDS_LOADER_ID;
         // An edited file of a bundled namespace updates the modules that import it, like code: one
         // may have read the words (`bundledWords`) as it evaluated.
-        if (await index.isBundled(file))
+        if (await index.isBundled(file)) {
+          inFiles?.forget(id);
           return bundledCode(files, { specifierOf: wordsOf, loaded });
+        }
+        // A build writes the words into files, where it can (see vite-word-files.ts).
+        const filed = serving ? undefined : await inFiles?.definition(this, id, files, loaded);
+        if (filed !== undefined) return filed;
         const code = defineCode(files, wordsOf, undefined, loaded);
         // An edited locale file updates this module: defined again, its namespace reloads in
         // place where it had loaded (no page reload, no state lost).
@@ -583,7 +612,7 @@ interface ChunkModuleInfo {
  * loader, so that would put every page's words in one chunk. An extra request costs less than
  * another page's words.
  */
-function entryPointsOf(
+export function entryPointsOf(
   define: string,
   getModuleInfo: (id: string) => ChunkModuleInfo | null,
 ): string[] {
@@ -662,6 +691,8 @@ type ManualChunks = (
 export function groupingPlugin(index: NamespaceIndex): Plugin {
   /** A library build keeps its entries' exports exactly: no group may move modules around it. */
   let strict = false;
+  /** An object `manualChunks` leaves the words that stay code ungrouped: said when there are some. */
+  let ungrouped = false;
   return {
     name: "typedintl:group-words",
     apply: "build",
@@ -683,10 +714,7 @@ export function groupingPlugin(index: NamespaceIndex): Plugin {
       const rolldown = this.meta.rolldownVersion !== undefined;
       if (theirs !== undefined || !rolldown) {
         if (theirs !== undefined && typeof theirs !== "function") {
-          this.warn(
-            "[typedintl] output.manualChunks is an object: the words of each namespace stay in " +
-              "a chunk of their own (use a function to keep them grouped by page).",
-          );
+          ungrouped = true;
           return null;
         }
         const user = theirs;
@@ -730,6 +758,19 @@ export function groupingPlugin(index: NamespaceIndex): Plugin {
     // Rolldown: grouped words chunks get their own copy of its runtime (see vite-runtime.ts).
     generateBundle(_options, bundle) {
       if (!strict && this.meta.rolldownVersion !== undefined) inlineRuntimeIntoWords(bundle);
+      // In an app build only the words that are more than plain data are chunks (the others are
+      // words files, see vite-word-files.ts).
+      const code = Object.values(bundle).some(
+        (file) =>
+          file.type === "chunk" &&
+          file.moduleIds.some((id) => !id.startsWith("\0") && index.catalogOf(id) !== undefined),
+      );
+      if (ungrouped && code) {
+        this.warn(
+          "[typedintl] output.manualChunks is an object: the words that stay code are each in " +
+            "a chunk of their own (use a function to keep them grouped by page).",
+        );
+      }
     },
   };
 }

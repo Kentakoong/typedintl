@@ -27,11 +27,13 @@ import { normalizePosixPath } from "../project/source-provider.js";
 import { escapeControls, trimEndOf } from "../terminal-text.js";
 import {
   chunksPlugin,
+  entryPointsOf,
   groupingPlugin,
   hoistPlugin,
   NamespaceIndex,
   namespacesPlugin,
   relatedPlugin,
+  wordFilesPlugin,
   WORDS_QUERY,
   wordsPlugin,
 } from "./vite-namespaces.js";
@@ -47,6 +49,18 @@ export interface TypedintlPluginOptions extends TypedintlBuildOptions {
    * @default the `client` environment's `build.outDir`
    */
   readonly clientOutDir?: string | undefined;
+  /**
+   * Where a server build's words are. `"bundled"`: in the server's code, each locale of each
+   * namespace a module of its own. `"client"`: nowhere in the server's code. The server reads, when
+   * a request needs a namespace, the words file the client build wrote for the browser, through
+   * the reader the app sets where the server starts (`readWordsWith` of `@typedintl/core/namespace`), and
+   * keeps it in memory. For a server with a size or module limit (Cloudflare Workers), and for
+   * any app that deploys its client files where the server can read them. A namespace only the
+   * server uses, and a words module that is more than plain data, stay code.
+   *
+   * @default "bundled"
+   */
+  readonly serverWords?: "bundled" | "client" | undefined;
 }
 
 const ICU_SPECIFIER_RE = /^@typedintl\/core\/syntax\/icu$/u;
@@ -380,14 +394,15 @@ function jsonPlugin(state: PluginState): Plugin {
  * - Each import of a default-locale catalog module (one that default-exports `defineMessages`)
  *   resolves to a namespace handle that loads per locale, so `useTranslations(checkout)`,
  *   `t.scope(checkout)` and `intl.loadNamespace(checkout)` fetch only that namespace's words. A lazy
- *   route's namespaces are hoisted beside its `import()`, and each route's words are grouped into
- *   one chunk per locale.
- * - The client build records which of its chunks hold each catalog module, by locale and
- *   namespace, with the chunks they import, and writes the chunk map into its output directory. A
- *   server build (TanStack Start, any app build of both environments; a separate `vite build
+ *   route's namespaces are hoisted beside its `import()`, and an app's client build writes each
+ *   route's words into one JSON file per locale, which the browser fetches. With
+ *   `serverWords: "client"` the server build holds no words either and reads the same files.
+ * - The client build records which of its files hold each namespace's words, by locale, and
+ *   hands that to the server build (in memory, and in Vite's cache folder: never in its output).
+ *   A server build (TanStack Start, any app build of both environments; a separate `vite build
  *   --ssr` with `clientOutDir`) resolves `@typedintl/core/namespace/chunks` to it, so
- *   `namespacePreloadLinks(set, { code, locale })` returns the `<link rel="modulepreload">` hints
- *   of the namespaces a request preloaded. In development, and in the browser, it returns none. A
+ *   `namespacePreloadLinks(set, { code, locale })` returns the `<link>` hints of the namespaces
+ *   a request preloaded. In development, and in the browser, it returns none. A
  *   relative `base` or `experimental.renderBuiltUrl` gives no hints (the URLs are not known).
  * - An invalid ICU message fails the build, or shows in the dev error overlay, at its
  *   `file:line:column`. Catalog edits hot-update like any module; editing the config restarts
@@ -428,14 +443,25 @@ export function typedintl(options: TypedintlPluginOptions = {}): Plugin[] {
     file: string,
   ): Promise<boolean> => precompilesIn(state, projectOf(await ready(state), file), environment);
   const index = new NamespaceIndex(namespaceHost);
+  const wordFiles = wordFilesPlugin({
+    options,
+    ready: namespaceHost.ready,
+    registers: async (environment) => precompilesIn(state, await ready(state), environment),
+    entryPointsOf,
+  });
   return [
     mainPlugin(state),
     jsonPlugin(state),
-    namespacesPlugin(index, registers),
+    namespacesPlugin(index, registers, wordFiles),
     wordsPlugin(registers),
+    wordFiles.plugin,
     relatedPlugin(index),
     hoistPlugin(namespaceHost, index),
     groupingPlugin(index),
-    chunksPlugin({ options, namespaces: () => index.load().then(() => index) }),
+    chunksPlugin({
+      options,
+      namespaces: () => index.load().then(() => index),
+      words: wordFiles.words,
+    }),
   ];
 }

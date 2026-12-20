@@ -4,6 +4,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import type { ViteDevServer } from "vite";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { clientBuildFile } from "../../src/plugins/vite-chunks.js";
 import {
   buildApp,
   closeServers,
@@ -17,7 +18,7 @@ import {
   serveApp,
   type ViteName,
   watchApp,
-  wordsChunkRe,
+  wordsFileRe,
 } from "../helpers/namespace-build.js";
 
 // `defineMessages(words, { bundled: true })` in every mode of one app (ns-bundled): each Vite
@@ -77,10 +78,12 @@ describe.skipIf(!existsSync(coreDist)).each(MAJORS)("%s: a bundled namespace", (
       expect(filesWith(run, "Something broke")).toEqual(["app.js"]);
       const route = filesMatching(run, /^assets\/route-/u);
       expect(route).toHaveLength(1);
-      // The other namespace still loads, one chunk per locale.
+      // The other namespace still loads, one words file per locale.
       expect(filesWith(run, "Trautes Heim")).toHaveLength(1);
-      expect(filesWith(run, "Trautes Heim")[0]).toMatch(wordsChunkRe("de"));
-      const words = [...run.files.keys()].filter((file) => /typedintl-(?:en|de|th)-/u.test(file));
+      expect(filesWith(run, "Trautes Heim")[0]).toMatch(wordsFileRe("de"));
+      const words = [...run.files.keys()].filter((file) =>
+        /typedintl-(?:en|de|th)-[\da-f]{8}\.json$/u.test(file),
+      );
       expect(words).toHaveLength(3);
       // The lazy route's import() starts the namespace that loads, and no other.
       expect(run.files.get("app.js")).toMatch(/preloadNamespaces\(\[[\w$]+\]\), /u);
@@ -108,15 +111,17 @@ describe.skipIf(!existsSync(coreDist)).each(MAJORS)("%s: a bundled namespace", (
       await expect(shownBy(await runBuilt(run, "server.js", "bundledApp"))).resolves.toEqual(SHOWN);
       const links: unknown = Reflect.get(globalThis, "bundledLinks");
       if (typeof links !== "function") throw new TypeError("no links");
-      const map = readFileSync(
-        path.join(client.outDir, ".vite/typedintl-namespace-chunks.json"),
-        "utf8",
-      );
+      const map = readFileSync(clientBuildFile(client.cacheDir, client.outDir), "utf8");
       expect(map).not.toContain(":fatal");
       const ids = Object.values(namespacesOn("bundledImports")).map((found) => found?.id ?? "");
       expect(ids).toHaveLength(2);
       expect(Reflect.apply(links, undefined, [{ de: ids }])).toEqual([
-        { rel: "modulepreload", href: `/${filesWith(client, "Trautes Heim")[0] ?? "?"}` },
+        {
+          rel: "preload",
+          as: "fetch",
+          crossOrigin: "anonymous",
+          href: `/${filesWith(client, "Trautes Heim")[0] ?? "?"}`,
+        },
       ]);
     },
     TIMEOUT,
@@ -241,8 +246,8 @@ describe.skipIf(!existsSync(coreDist)).each(MAJORS)("%s: build --watch", (vite) 
         const words = filesWith(run, "Trautes Heim");
         expect(words).toHaveLength(1);
         expect(words[0] === "app.js").toBe(bundled);
-        expect(wordsChunkRe("de").test(words[0] ?? "")).toBe(!bundled);
-        // The route starts the namespace where it loads, and hints its chunk.
+        expect(wordsFileRe("de").test(words[0] ?? "")).toBe(!bundled);
+        // The route starts the namespace where it loads, and hints its words file.
         expect(run.files.get("app.js")?.includes("preloadNamespaces([")).toBe(!bundled);
         // oxlint-disable-next-line no-await-in-loop -- As above.
         await expect(shownBy(await runBuilt(run, "app.js", "bundledApp"))).resolves.toEqual(SHOWN);

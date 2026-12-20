@@ -19,6 +19,31 @@ import { typedintl, type TypedintlPluginOptions } from "../../src/plugins/vite.j
 // the words grouping), run in Node afterwards.
 
 export const fixtures = fileURLToPath(new URL("../fixtures/", import.meta.url));
+
+// A built client bundle fetches its words files from beside its chunks. Run in Node, those are
+// `file:` URLs, which Node's `fetch` does not read: answer them from disk, as a web server would.
+const fetchOverHttp = globalThis.fetch;
+/** The `file:` URLs fetched since the last {@link takeFetched}, in order. */
+const fetched: string[] = [];
+globalThis.fetch = (input, init) => {
+  const url = input instanceof Request ? input.url : String(input);
+  if (!url.startsWith("file:")) return fetchOverHttp(input, init);
+  fetched.push(url);
+  try {
+    return Promise.resolve(
+      new Response(readFileSync(fileURLToPath(url)), {
+        headers: { "content-type": "application/json" },
+      }),
+    );
+  } catch {
+    return Promise.resolve(new Response("", { status: 404 }));
+  }
+};
+
+/** The words files a built bundle fetched since the last call, by file name. */
+export function takeFetched(): string[] {
+  return fetched.splice(0).map((url) => path.basename(fileURLToPath(url)));
+}
 /** The built core: the server builds import it from the output directory. */
 export const coreDist = fileURLToPath(
   new URL("../../../typedintl/dist/namespace/index.js", import.meta.url),
@@ -216,13 +241,21 @@ export interface AppBuildOptions {
   readonly target?: string | undefined;
   /** `build.sourcemap`. */
   readonly sourcemap?: boolean | undefined;
+  /** `build.minify`. @default false */
+  readonly minify?: boolean | undefined;
+  /** Vite's `base`. @default "/" */
+  readonly base?: string | undefined;
+  /** A server build that holds its packages too (`ssr.noExternal`), as one for a Worker does. */
+  readonly bundled?: boolean | undefined;
 }
 
 export interface AppBuild {
   readonly outDir: string;
-  /** Every JavaScript file of the output, by its path under `outDir` (`/` separated). */
+  /** Every JavaScript and JSON file of the output, by its path under `outDir` (`/` separated). */
   readonly files: ReadonlyMap<string, string>;
   readonly warnings: readonly string[];
+  /** Vite's cache folder of the build, where a client build hands its chunk map over. */
+  readonly cacheDir: string;
 }
 
 /** The `build` options of a library or server build (an app build has none). */
@@ -253,17 +286,25 @@ export async function buildApp(
     warnings.push(message);
   };
   const output = { entryFileNames: "[name].js", ...options.output };
+  let cacheDir = "";
+  const resolved = {
+    name: "test:cache-dir",
+    configResolved(config: { readonly cacheDir: string }): void {
+      ({ cacheDir } = config);
+    },
+  };
   await vite.build({
     root,
-    base: "/",
+    base: options.base ?? "/",
     configFile: false,
     logLevel: "warn",
     customLogger: { ...vite.createLogger("warn"), warn: collect, warnOnce: collect },
-    plugins: [typedintl({ precompile: true, ...options.plugin })],
+    plugins: [typedintl({ precompile: true, ...options.plugin }), resolved],
+    ...(options.bundled === true ? { ssr: { noExternal: true, target: "webworker" } } : {}),
     build: {
       outDir,
       emptyOutDir: true,
-      minify: false,
+      minify: options.minify ?? false,
       modulePreload: false,
       ...(options.target === undefined ? {} : { target: options.target }),
       sourcemap: options.sourcemap ?? false,
@@ -272,14 +313,14 @@ export async function buildApp(
       rollupOptions: { ...(options.lib === true ? {} : { input: entry }), output },
     },
   });
-  return { outDir, files: filesOf(outDir), warnings };
+  return { outDir, files: filesOf(outDir), warnings, cacheDir };
 }
 
 /** The scripts of a build, by their path in `outDir`. */
 function filesOf(outDir: string): Map<string, string> {
   const files = new Map<string, string>();
   for (const name of readdirSync(outDir, { recursive: true, encoding: "utf8" })) {
-    if (!name.endsWith(".js")) continue;
+    if (!name.endsWith(".js") && !name.endsWith(".json")) continue;
     files.set(name.replaceAll("\\", "/"), readFileSync(path.join(outDir, name), "utf8"));
   }
   return files;
@@ -368,7 +409,7 @@ export async function watchApp(
     const dir = `${outDir}-${builds}`;
     created.push(dir);
     cpSync(outDir, dir, { recursive: true });
-    return { outDir: dir, files: filesOf(dir), warnings };
+    return { outDir: dir, files: filesOf(dir), warnings, cacheDir: "" };
   };
   let waiting: Waiting | undefined;
   const build = (at: Waiting["at"], file?: string): Promise<AppBuild> =>
@@ -414,7 +455,15 @@ export const filesMatching = (run: AppBuild, re: RegExp): string[] =>
 export const filesWith = (run: AppBuild, text: string): string[] =>
   [...run.files].filter(([, code]) => code.includes(text)).map(([name]) => name);
 
-/** Words chunks of one locale (`assets/typedintl-de-<group>-<hash>.js`). */
+/** Words files of one locale (`assets/typedintl-<locale>-<hash>.json`). */
+export const wordsFileRe = (locale: string): RegExp =>
+  new RegExp(String.raw`^assets/typedintl-${locale}-[\da-f]{8}\.json$`, "u");
+
+/** The group of a words file: the hash in its name, the same for every locale of the group. */
+export const groupOf = (file: string): string =>
+  /typedintl-[A-Za-z-]+-([\da-f]{8})\.json/u.exec(file)?.[1] ?? "";
+
+/** Words chunks of one locale, of a build whose words stay code (`assets/typedintl-de-<group>-<hash>.js`). */
 export const wordsChunkRe = (locale: string): RegExp =>
   new RegExp(String.raw`^assets/typedintl-${locale}-[\da-f]{6}-[\w-]+\.js$`, "u");
 
@@ -424,24 +473,28 @@ export function staticImportsOf(code: string): string[] {
   return [...code.matchAll(re)].map((match) => match[1] ?? "");
 }
 
-/** Any words chunk, of any locale. */
-const ANY_WORDS_RE = /(?:^|\/)typedintl-[a-zA-Z]+(?:-[a-zA-Z\d]+)*-[\da-f]{6}-[\w-]+\.js$/u;
+/** Any words file, of any locale. */
+const ANY_WORDS_RE = /(?:^|\/)typedintl-[A-Za-z-]+-[\da-f]{8}\.json$/u;
 
 /**
- * What breaks "the words chunks hold words only, and the entry loads none of them up front": a
- * words chunk the entry imports statically, a words chunk with code (a function, class or arrow)
- * of the runtime, or no words chunk at all. Empty when nothing does.
+ * What breaks "the words are files, never code": no words file at all, a words file that is not
+ * `{ w: ... }` JSON, or a script that is a words chunk. Empty when nothing does.
  */
-export function wordsChunkProblems(run: AppBuild, entry = "main.js"): string[] {
+export function wordsFileProblems(run: AppBuild): string[] {
   const words = [...run.files.keys()].filter((file) => ANY_WORDS_RE.test(file));
-  const problems = words.length === 0 ? ["no words chunk"] : [];
-  for (const spec of staticImportsOf(run.files.get(entry) ?? "")) {
-    if (ANY_WORDS_RE.test(spec)) problems.push(`${entry} imports ${spec}`);
-  }
+  const problems = words.length === 0 ? ["no words file"] : [];
   for (const file of words) {
-    if (/\bfunction\b|=>|\bclass\b/u.test(run.files.get(file) ?? "")) {
-      problems.push(`${file} holds code`);
+    try {
+      const parsed: unknown = JSON.parse(run.files.get(file) ?? "");
+      if (typeof parsed !== "object" || parsed === null || !("w" in parsed)) {
+        problems.push(`${file} holds no words`);
+      }
+    } catch {
+      problems.push(`${file} is not JSON`);
     }
+  }
+  for (const file of run.files.keys()) {
+    if (file.endsWith(".js") && /(?:^|\/)typedintl-/u.test(file)) problems.push(`${file} is code`);
   }
   return problems;
 }
