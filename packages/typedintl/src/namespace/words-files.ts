@@ -107,11 +107,16 @@ export type WordsReader = (file: string) => unknown;
 /** The realm's reader (`Symbol.for`: the same in every bundle copy). */
 const READER = Symbol.for("typedintl.wordsReader");
 
+/** The origin the assets binding is asked under: it ignores the host. */
+const ORIGIN = "https://assets.invalid/";
+
 /**
  * Tells a server how to read the words files of the client build. A server build of the
  * `typedintl()` Vite plugin with `serverWords: "client"` holds no words: when a request needs a
  * namespace, it reads the file the browser would fetch, once per file for the life of the process
- * (or the isolate). Call it once, where the server starts, before a request is rendered.
+ * (or the isolate). Call it once, where the server starts, before a request is rendered. A
+ * Cloudflare Worker needs no call: its build reads the files from the `ASSETS` binding by itself,
+ * and uses this reader instead when one is set.
  *
  * @param reader - Reads a file by its path in the client build's output folder
  *   (`assets/typedintl-de-3fa9c2d1.json`): its text, or the parsed JSON. See
@@ -146,6 +151,40 @@ export function serverWordsFile(file: string): unknown {
     );
   }
   return reader(file);
+}
+
+/**
+ * Reads a words file in a Cloudflare Worker: with the app's reader, when it set one
+ * ({@link readWordsWith}), else from the Worker's static assets binding, at the URL the browser
+ * fetches the file from (under Vite's `base`). Not written by hand: a Worker's build calls it
+ * (`serverWords: "auto"`, the default, on a build for the Workers runtime).
+ *
+ * @param workers - The `cloudflare:workers` module, whose `env` holds the bindings.
+ * @param binding - The name of the static assets binding (`ASSETS`).
+ * @param base - The client build's public base path (`/`, `/app/`).
+ * @returns The reader.
+ */
+export function workerWordsFile(workers: unknown, binding: string, base: string): WordsReader {
+  let fromAssets: WordsReader | undefined;
+  return (file) => {
+    const reader: unknown = Reflect.get(globalThis, READER);
+    if (isFn(reader)) return reader(file);
+    if (fromAssets === undefined) {
+      const env = isObj(workers) ? workers["env"] : undefined;
+      const assets = isObj(env) ? env[binding] : undefined;
+      if (!isObj(assets) || !isFn(assets["fetch"])) {
+        throw new Error(
+          `[typedintl] Cannot read ${file}: this Worker reads its words from its static assets, ` +
+            `but it has no \`${binding}\` binding. Name it in the Worker's config ` +
+            `("assets": { "binding": "${binding}" }), or tell it how to read them where it ` +
+            'starts: readWordsWith(...) from "@typedintl/core/namespace"',
+        );
+      }
+      // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Checked: an object with `fetch`
+      fromAssets = wordsFromAssets(assets as unknown as WordsAssets, new URL(base, ORIGIN).href);
+    }
+    return fromAssets(file);
+  };
 }
 
 /** How long a wait on another caller's read may take before the waiter reads the file itself. */
@@ -207,7 +246,7 @@ export interface WordsResponse {
  */
 export function wordsFromAssets(
   assets: WordsAssets | ((url: string) => Promise<WordsResponse>),
-  origin = "https://assets.invalid/",
+  origin = ORIGIN,
 ): WordsReader {
   return async (file) => {
     const url = new URL(file, origin).href;

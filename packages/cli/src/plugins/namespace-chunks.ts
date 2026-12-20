@@ -295,8 +295,7 @@ const isIndexList = (value: unknown): boolean =>
   Array.isArray(value) && value.every((index) => typeof index === "number");
 
 /**
- * Whether `value` (the parsed chunk map of a client build) is a chunk map with an
- * absolute `base` (a relative one, from a file written by hand, would give wrong URLs).
+ * Whether `value` (the parsed chunk map of a client build) is a chunk map.
  *
  * @param value - Parsed JSON.
  * @returns `true` for a well-formed map.
@@ -311,7 +310,6 @@ export function isNamespaceChunks(value: unknown): value is NamespaceChunks {
           (ids) => Array.isArray(ids) && ids.every((id) => typeof id === "string"),
         ))) &&
     typeof base === "string" &&
-    ABSOLUTE_BASE_RE.test(base) &&
     Array.isArray(files) &&
     files.every((file) => typeof file === "string") &&
     isRecord(locales) &&

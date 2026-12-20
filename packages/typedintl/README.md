@@ -193,19 +193,19 @@ export function Checkout() {
 
 The import is a handle, not the words: reading `checkout.title` is a type error. To load each language on demand, use the CLI's Vite or Next.js plugin, or `node --import @typedintl/cli/register` on Node. Without them, a handle carries only the main language. See [`@typedintl/cli`](https://github.com/Kentakoong/typedintl/tree/main/packages/cli#build-plugins).
 
-| To do this                                    | Use                                                                                                                                                                         |
-| --------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Read a namespace in React                     | `useTranslations(checkout)`. It suspends until the words load (React 19)                                                                                                    |
-| Read it outside React                         | `await intl.loadNamespace(checkout)`, or `t.scope(checkout)` once loaded                                                                                                    |
-| Server render, then hydrate                   | `createNamespaceSet(i18n)` and `hydrateNamespaces(i18n, state)`. TanStack Start: `setupNamespaceHydration`                                                                  |
-| Send a page's words with the page             | `namespacePreloadLinks(set, { code, locale })` from `@typedintl/core/namespace/chunks`                                                                                      |
-| Wait for a lazy module and its words          | `await loadWithWords(() => import("./chart"))` from `@typedintl/core/namespace`                                                                                             |
-| Read the main language's words now            | `defaultWords(checkout)`                                                                                                                                                    |
-| Keep words that must never wait for a load    | `defineMessages(words, { bundled: true })`, then `bundledWords(fatal)`. Every importer ships every language                                                                 |
-| Type a prop that names a message              | `ParamFreeKeyOf<typeof checkout>`: keys whose message takes no params                                                                                                       |
-| Load fallback languages or tune locale switch | `namespaces({ preloadFallbacks: true })`, `namespaces({ localeSwitch: "loaded" })`, `namespaces({ onRenderLoad })`                                                          |
-| Move an existing app to namespaces            | `typedintl migrate --to namespaces`                                                                                                                                         |
-| Keep words out of the server's code           | `typedintl({ serverWords: "client" })`, then `readWordsWith(wordsFromAssets(env.ASSETS))` (Cloudflare Workers) or `readWordsWith(wordsFromDirectory("dist/client"))` (Node) |
+| To do this                                    | Use                                                                                                                                                                                  |
+| --------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Read a namespace in React                     | `useTranslations(checkout)`. It suspends until the words load (React 19)                                                                                                             |
+| Read it outside React                         | `await intl.loadNamespace(checkout)`, or `t.scope(checkout)` once loaded                                                                                                             |
+| Server render, then hydrate                   | `createNamespaceSet(i18n)` and `hydrateNamespaces(i18n, state)`. TanStack Start: `setupNamespaceHydration`                                                                           |
+| Send a page's words with the page             | `namespacePreloadLinks(set, { code, locale })` from `@typedintl/core/namespace/chunks`                                                                                               |
+| Wait for a lazy module and its words          | `await loadWithWords(() => import("./chart"))` from `@typedintl/core/namespace`                                                                                                      |
+| Read the main language's words now            | `defaultWords(checkout)`                                                                                                                                                             |
+| Keep words that must never wait for a load    | `defineMessages(words, { bundled: true })`, then `bundledWords(fatal)`. Every importer ships every language                                                                          |
+| Type a prop that names a message              | `ParamFreeKeyOf<typeof checkout>`: keys whose message takes no params                                                                                                                |
+| Load fallback languages or tune locale switch | `namespaces({ preloadFallbacks: true })`, `namespaces({ localeSwitch: "loaded" })`, `namespaces({ onRenderLoad })`                                                                   |
+| Move an existing app to namespaces            | `typedintl migrate --to namespaces`                                                                                                                                                  |
+| Keep words out of the server's code           | Cloudflare Workers: nothing, when the Worker's config names an assets binding. Node: `typedintl({ serverWords: "client" })`, then `readWordsWith(wordsFromDirectory("dist/client"))` |
 
 In development, typedintl warns when a message renders before its words load, when a missing key pulls in a fallback language, and when `i18n.preload(locale)` names no namespaces.
 

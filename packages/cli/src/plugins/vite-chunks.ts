@@ -14,6 +14,7 @@ import {
   type NamespaceChunks,
   type WordsEntry,
 } from "./namespace-chunks.js";
+import { missingFiles, missingFilesMessage } from "./vite-output-check.js";
 
 export type { WordsEntry } from "./namespace-chunks.js";
 
@@ -43,6 +44,16 @@ const EMPTY_CHUNKS: NamespaceChunks = { base: "/", files: [], locales: {} };
 const builtClients = new Map<string, ClientBuild>();
 
 /**
+ * The client build each server build read, by its environment: what the end of that build checks
+ * against the client's output folder (see vite-output-check.ts). `source` is the file it was read
+ * from, or `undefined` for this process's own client build.
+ */
+const readBy = new WeakMap<
+  Environment,
+  { readonly dir: string; readonly built: ClientBuild; readonly source: string | undefined }
+>();
+
+/**
  * The file a client build's hand-over is written to: in Vite's cache folder, by the client's
  * output directory. Never in that directory: a deploy that uploads it would serve the file.
  *
@@ -62,14 +73,24 @@ export const cacheDirOf = (environment: Environment): string =>
 const isBuiltChunk = (file: object): file is BuiltChunk =>
   "type" in file && file.type === "chunk" && "moduleIds" in file;
 
-/** Why a client build's URLs cannot be named ahead of time, if they cannot. */
-function unhintable(config: Environment["config"]): string | undefined {
-  if (config.experimental.renderBuiltUrl !== undefined) {
-    return "`experimental.renderBuiltUrl` decides the chunk URLs";
-  }
-  return ABSOLUTE_BASE_RE.test(config.base)
-    ? undefined
-    : `\`base\` is relative (${JSON.stringify(config.base)}), so a chunk URL depends on the page's path`;
+/**
+ * The chunk map with each file's URL where `experimental.renderBuiltUrl` names one (a full or
+ * root-relative URL). Where it decides at run time (`{ runtime }`, `{ relative: true }`, a relative
+ * URL), the map's `base` is the page's (`""`): a page hints the files under the URL its own code
+ * chunks were rendered at (see `namespacePreloadLinks`). A relative `base` stays as it is, for
+ * the same reason.
+ */
+function withBuiltUrls(chunks: NamespaceChunks, config: Environment["config"]): NamespaceChunks {
+  const render = config.experimental.renderBuiltUrl;
+  if (render === undefined) return chunks;
+  let unknown = false;
+  const files = chunks.files.map((file) => {
+    const url: unknown = render(file, { hostId: "", hostType: "html", type: "asset", ssr: false });
+    if (typeof url === "string" && ABSOLUTE_BASE_RE.test(url)) return url;
+    if (url !== undefined) unknown = true;
+    return file;
+  });
+  return { ...chunks, files, base: unknown ? "" : chunks.base };
 }
 
 /**
@@ -83,16 +104,21 @@ export async function readClientBuild(
   environment: Environment,
   dir: string,
 ): Promise<ClientBuild | undefined> {
-  const built = builtClients.get(dir);
-  if (built !== undefined) return built;
+  const own = builtClients.get(dir);
+  if (own !== undefined) {
+    readBy.set(environment, { dir, built: own, source: undefined });
+    return own;
+  }
+  const source = clientBuildFile(cacheDirOf(environment), dir);
+  let parsed: unknown;
   try {
-    const parsed: unknown = JSON.parse(
-      await readFile(clientBuildFile(cacheDirOf(environment), dir), "utf8"),
-    );
-    return isClientBuild(parsed) ? parsed : undefined;
+    parsed = JSON.parse(await readFile(source, "utf8"));
   } catch {
     return undefined;
   }
+  if (!isClientBuild(parsed)) return undefined;
+  readBy.set(environment, { dir, built: parsed, source });
+  return parsed;
 }
 
 /** A build's absolute output directory. */
@@ -119,6 +145,28 @@ const chunksModule = (chunks: NamespaceChunks): string =>
     "  links(namespaceChunks, namespaces, options);",
   ].join("\n");
 
+/** Fails a server build when a file of the client build it read is not in the client's output. */
+async function checkClientOutput(context: {
+  readonly environment: Environment;
+  error(message: string): never;
+}): Promise<void> {
+  const read = readBy.get(context.environment);
+  if (read === undefined) return;
+  const missing = await missingFiles(read.dir, read.built);
+  if (missing.length === 0) return;
+  const message = missingFilesMessage(missing, {
+    dir: path.relative(context.environment.config.root, read.dir) || ".",
+    source: read.source,
+  });
+  // Terminal-safe line by line: the names come from files on disk.
+  context.error(
+    message
+      .split("\n")
+      .map((line) => escapeControls(line))
+      .join("\n"),
+  );
+}
+
 /**
  * Hands the server build the client build's namespace chunks: the client environment records
  * which files hold each namespace's words per locale (and which namespaces each code chunk
@@ -133,7 +181,10 @@ export function chunksPlugin(state: ChunksHost): Plugin {
     apply: "build",
 
     buildStart() {
-      if (this.environment.config.consumer !== "client") return;
+      if (this.environment.config.consumer !== "client") {
+        readBy.delete(this.environment);
+        return;
+      }
       builtClients.delete(outDirOf(this.environment));
     },
 
@@ -166,10 +217,9 @@ export function chunksPlugin(state: ChunksHost): Plugin {
 
     async generateBundle(_options, bundle) {
       if (this.environment.config.consumer !== "client") return;
-      const reason = unhintable(this.environment.config);
       const { catalogOf, usedBy } = await state.namespaces();
       const words = state.words(this);
-      let chunks = collectNamespaceChunks(
+      const chunks = collectNamespaceChunks(
         Object.values(bundle).filter((file) => isBuiltChunk(file)),
         {
           base: this.environment.config.base,
@@ -179,19 +229,20 @@ export function chunksPlugin(state: ChunksHost): Plugin {
           words,
         },
       );
-      if (reason !== undefined) {
-        // A wrong URL costs a request and hints nothing: no hints, and say why when there were some.
-        if (chunks.files.length > 0) {
-          this.warn(`[typedintl] No namespace preload hints: ${escapeControls(reason)}.`);
-        }
-        chunks = EMPTY_CHUNKS;
-      }
-      builtClients.set(outDirOf(this.environment), { chunks, words });
+      builtClients.set(outDirOf(this.environment), {
+        chunks: withBuiltUrls(chunks, this.environment.config),
+        words,
+      });
     },
 
-    // Written beside no served file (see `clientBuildFile`), for a server build of another process.
+    // A client build: its hand-over, written beside no served file (see `clientBuildFile`), for a
+    // server build of another process. A server build that read one: every file it reads or
+    // hints is in the client's output folder, or the build fails naming each missing one.
     async writeBundle() {
-      if (this.environment.config.consumer !== "client") return;
+      if (this.environment.config.consumer !== "client") {
+        await checkClientOutput(this);
+        return;
+      }
       const dir = outDirOf(this.environment);
       const built = builtClients.get(dir);
       if (built === undefined) return;

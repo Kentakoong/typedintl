@@ -344,7 +344,10 @@ const BUDGETS: readonly SizeBudget[] = [
     // 0.4.0 review, +~70 B: `routes` (route ids, for a `head()` that has no router), read through the set's router. Measured 758 B + 1%.
     // 0.5.0, +~48 B, on the server only: a words file's hint is `<link rel="preload" as="fetch"
     // crossorigin>`, a chunk's stays `modulepreload`. Measured 806 B + 1%.
-    maxGzipBytes: 815,
+    // 0.6.0, +~240 B, on the server only: a relative `base` (or `renderBuiltUrl`) hints under the
+    // URL of the page's own code chunks, and a file the build named by its URL is hinted at it.
+    // Measured 1045 B + 1%.
+    maxGzipBytes: 1056,
   },
   {
     // What an app build adds to the browser for its words files: the loader that fetches a

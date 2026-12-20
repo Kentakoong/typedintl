@@ -107,12 +107,14 @@ On Node without a bundler, `@typedintl/cli/register` resolves namespaces the sam
 { "scripts": { "start": "node --import @typedintl/cli/register src/server.ts" } }
 ```
 
-| Option       | What it does                                                                                         |
-| ------------ | ---------------------------------------------------------------------------------------------------- |
-| `root`       | The project root                                                                                     |
-| `configPath` | The config file to read                                                                              |
-| `exclude`    | More importers that keep the ICU parser                                                              |
-| `precompile` | `false` only checks catalogs. `"client"` precompiles the browser build only, for size-capped servers |
+| Option         | What it does                                                                                                                                                                |
+| -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `root`         | The project root                                                                                                                                                            |
+| `configPath`   | The config file to read                                                                                                                                                     |
+| `exclude`      | More importers that keep the ICU parser                                                                                                                                     |
+| `precompile`   | `false` only checks catalogs. `"client"` precompiles the browser build only, for size-capped servers                                                                        |
+| `serverWords`  | `"auto"` (default): a Workers build reads its words from its assets binding, others keep them as code. `"client"`: always read the client's files. `"bundled"`: always code |
+| `clientOutDir` | The client's output folder, for a server built by a separate command                                                                                                        |
 
 A catalog key named `__proto__`, `constructor` or `prototype` fails the build. See [Build plugins](https://github.com/Kentakoong/typedintl/wiki/CLI-Reference#build-plugins-typedintlclivite-and-typedintlclinext).
 
@@ -123,6 +125,9 @@ A catalog key named `__proto__`, `constructor` or `prototype` fails the build. S
 - **Hoist.** `lazy(() => import("./chart"))` requests the chart's words together with the chart, in builds, in the browser and under Vitest.
 - **Words files.** In app builds, the words a page uses are one JSON file per locale that the browser fetches. No words are code.
 - **Words out of the server.** With `typedintl({ serverWords: "client" })` the server build holds no words and reads the same files through `readWordsWith(...)` (see [`@typedintl/core`](https://github.com/Kentakoong/typedintl/tree/main/packages/typedintl#namespaces)).
+- **Cloudflare Workers, no code.** The default, `serverWords: "auto"`, does that by itself in a build for Workers (`@cloudflare/vite-plugin`, or any environment that resolves the `workerd` condition) whose config names an assets binding (`"assets": { "binding": "ASSETS" }`). The Worker reads each words file from that binding, at the path the browser fetches it from under `base`, once per isolate. The client is built first, whatever the builder's order. A `readWordsWith(...)` of your own still wins. Node builds keep their words as code.
+- **Build-output check.** A server build that read the client build fails when a file it reads or hints is missing from the client's output, naming the file, its locale and namespaces, and the cause. The same goes for `serverWords: "client"` with no client build to read. Nothing the build only needs for itself lands in the client's output: the record of the client build stays in Vite's cache folder.
+- **Preload hints under any `base`.** With a relative `base`, or an `experimental.renderBuiltUrl` that decides URLs at run time, `namespacePreloadLinks(set, { code, locale })` hints each file under the URL of the page's own code chunks. A URL that `renderBuiltUrl` names is hinted as it is.
 - **Hot update.** In development, an edited language file updates in place, with no reload.
 - **Next.js.** Each page sends its Client Components' words with its RSC payload. On Turbopack, namespaces need Next 16.
 

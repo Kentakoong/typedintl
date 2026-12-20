@@ -7,9 +7,17 @@ import { type DehydratedNamespaces, isName } from "./hydrate.js";
  * output (like Vite's manifest), never in source.
  */
 export interface NamespaceChunks {
-  /** The public base path of the client build, which every file is under (`"/"`). */
+  /**
+   * The public base path of the client build, which every file is under (`"/"`). A relative one
+   * (`"./"`, `""`: Vite's relative `base`, or an `experimental.renderBuiltUrl` that decides URLs at
+   * run time) is the page's: the files are then hinted under the prefix of the page's own `code`
+   * chunks (the URLs the framework rendered them at), and not hinted without them.
+   */
   readonly base: string;
-  /** Chunk files of the client build, relative to `base`. */
+  /**
+   * Chunk files of the client build, relative to `base`; or a file's URL, root-relative or full,
+   * where the build named it (`experimental.renderBuiltUrl`).
+   */
   readonly files: readonly string[];
   /**
    * Locale → namespace id → indexes into `files`: the chunk holding the namespace's words in that
@@ -104,13 +112,48 @@ function underBase(base: string, href: string): string {
     : pathname.replace(LEADING_SLASH_RE, "");
 }
 
-/** The namespaces of `state` by locale, with those of the `code` chunks in their locale. */
+/** A URL every page resolves alike: root-relative, or with a scheme. */
+const ABSOLUTE_RE = /^(?:\/|[a-z][\d+.a-z-]*:)/iu;
+const QUERY_RE = /[?#].*$/su;
+
+/**
+ * The key in `chunks.code` of a code chunk the page preloads (`href`), and the prefix the page's
+ * URL puts before the file (`https://cdn.example/app/` for `https://cdn.example/app/assets/a.js`,
+ * which is `assets/a.js`): with a relative `base`, the files are hinted under it.
+ */
+function codeKeyOf(
+  chunks: NamespaceChunks,
+  code: Readonly<Record<string, readonly string[]>>,
+  href: string,
+): { readonly key: string; readonly prefix: string } | undefined {
+  if (ABSOLUTE_RE.test(chunks.base)) {
+    const key = underBase(chunks.base, href);
+    if (Array.isArray(own(code, key))) return { key, prefix: chunks.base };
+  }
+  // Under no known base (a relative one, or URLs a build hook decided): the longest file name
+  // the page's URL ends with.
+  const file = href.replace(QUERY_RE, "");
+  let at = 0;
+  while (at !== -1) {
+    const key = file.slice(at);
+    if (key !== "" && Array.isArray(own(code, key))) return { key, prefix: file.slice(0, at) };
+    const slash = file.indexOf("/", at);
+    at = slash === -1 ? -1 : slash + 1;
+  }
+  return undefined;
+}
+
+/**
+ * The namespaces of `state` by locale, with those of the `code` chunks in their locale, and the
+ * prefix of the first of those chunks' URLs.
+ */
 function namesByLocale(
   chunks: NamespaceChunks,
   state: Record<string, unknown>,
   options: NamespacePreloadOptions,
   code: readonly string[],
-): Map<string, Set<string>> {
+): { readonly byLocale: Map<string, Set<string>>; readonly prefix: string | undefined } {
+  let prefix: string | undefined;
   const byLocale = new Map<string, Set<string>>();
   const at = (locale: string): Set<string> => {
     let names = byLocale.get(locale);
@@ -125,17 +168,20 @@ function namesByLocale(
     const into = at(locale);
     for (const name of names) if (isName(name)) into.add(name);
   }
-  if (code.length === 0 || chunks.code === undefined) return byLocale;
+  if (code.length === 0 || chunks.code === undefined) return { byLocale, prefix };
   const targets = options.locale === undefined ? [...byLocale.keys()] : [options.locale];
   for (const href of code) {
-    const ids: unknown = own(chunks.code, underBase(chunks.base, href));
+    const known = codeKeyOf(chunks, chunks.code, href);
+    if (known === undefined) continue;
+    prefix ??= known.prefix;
+    const ids: unknown = own(chunks.code, known.key);
     if (!Array.isArray(ids)) continue;
     for (const locale of targets) {
       const into = at(locale);
       for (const id of ids) if (isName(id)) into.add(id);
     }
   }
-  return byLocale;
+  return { byLocale, prefix };
 }
 
 /**
@@ -167,20 +213,24 @@ export function namespacePreloadLinks(
   const state: unknown = isFn(dehydrate) ? dehydrate() : namespaces;
   if (!isObj(state)) return links;
   const seen = new Set<number>();
-  for (const [locale, names] of namesByLocale(
-    chunks,
-    state,
-    options,
-    codeOf(namespaces, options),
-  )) {
+  const { byLocale, prefix } = namesByLocale(chunks, state, options, codeOf(namespaces, options));
+  // A relative base: the files are under the page's own chunk URLs, or not hinted (a wrong URL
+  // costs a request and hints nothing).
+  const relative = !ABSOLUTE_RE.test(chunks.base);
+  for (const [locale, names] of byLocale) {
     const modules = own(chunks.locales, locale);
     if (!isObj(modules)) continue;
     for (const name of names) {
       for (const index of indexesOf(own(modules, name))) {
         const file = chunks.files[index];
         if (file === undefined || seen.has(index)) continue;
+        let href: string;
+        if (ABSOLUTE_RE.test(file)) href = file;
+        else if (!relative) href = chunks.base + file;
+        else if (prefix === undefined) continue;
+        else href = prefix + file;
         seen.add(index);
-        links.push(linkOf(chunks.base + file));
+        links.push(linkOf(href));
       }
     }
   }

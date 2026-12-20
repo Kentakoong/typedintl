@@ -1,5 +1,6 @@
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { readWordsWith, wordsFromDirectory } from "@typedintl/core/namespace";
 import { afterEach, describe, expect, it } from "vitest";
 import { evaluateWords } from "../../src/plugins/vite-word-files.js";
@@ -23,6 +24,20 @@ import {
 // a server build with `serverWords: "client"` reads the same files, so its code holds no words.
 
 const TIMEOUT = 120_000;
+
+/** A server build's `@typedintl/core/namespace/chunks`, as the fixture's server re-exports it. */
+interface ServerModule {
+  namespacePreloadLinks(
+    namespaces: Record<string, string[]>,
+    options: { code: string[]; locale: string },
+  ): { href: string }[];
+}
+
+const isServerModule = (value: unknown): value is ServerModule =>
+  typeof value === "object" &&
+  value !== null &&
+  "namespacePreloadLinks" in value &&
+  typeof value.namespacePreloadLinks === "function";
 const READER = Symbol.for("typedintl.wordsReader");
 /** Every phrase of the app's namespaces, in both languages. */
 const PHRASES = [
@@ -113,6 +128,49 @@ describe.skipIf(!existsSync(coreDist))("words files of a client build", () => {
       expect(wordsFileProblems(run)).toEqual([]);
       const render = await renderer(run);
       await expect(render("de", "account")).resolves.toBe("Hallo Ada | Dein Konto | Abmelden");
+    },
+    TIMEOUT,
+  );
+
+  it.each([
+    ["a relative base", { base: "./" }, "https://shop.example/app/"],
+    // URLs the build decides at run time.
+    [
+      "renderBuiltUrl { relative: true }",
+      { renderBuiltUrl: () => ({ relative: true as const }) },
+      "https://shop.example/app/",
+    ],
+    // A URL the build names: hinted at it, whatever the page's chunks.
+    [
+      "renderBuiltUrl naming a URL",
+      { renderBuiltUrl: (file: string) => `https://cdn.example/${file}` },
+      "https://cdn.example/",
+    ],
+  ])(
+    "%s hints the words files, at the URL the page's chunks are at",
+    async (_name, options, prefix) => {
+      const root = fixtureCopy("vite-ns-app");
+      const client = await buildApp(root, { name: "client", ...options });
+      const server = await buildApp(root, {
+        name: "server",
+        ssr: true,
+        entry: "src/server.ts",
+        plugin: { clientOutDir: path.relative(root, client.outDir) },
+      });
+      // Hinted, so no word of "no hints" any more.
+      expect([...client.warnings, ...server.warnings]).toEqual([]);
+      const module: unknown = await import(
+        pathToFileURL(path.join(server.outDir, "server.js")).href
+      );
+      if (!isServerModule(module)) throw new TypeError("no namespacePreloadLinks");
+      const links = module.namespacePreloadLinks(
+        {},
+        { code: ["https://shop.example/app/main.js"], locale: "de" },
+      );
+      const german = filesMatching(client, wordsFileRe("de")).find(
+        (file) => client.files.get(file)?.includes("Eckladen") === true,
+      );
+      expect(links.map((link) => link.href)).toEqual([`${prefix}${german}`]);
     },
     TIMEOUT,
   );
@@ -275,27 +333,48 @@ describe.skipIf(!existsSync(coreDist))('a server build with serverWords: "client
   );
 
   it(
-    "without a client build it keeps its words as code, and says so",
+    "without a client build it fails, saying what to do",
     async () => {
       const root = fixtureCopy("vite-ns-app");
-      const server = await buildApp(root, {
-        name: "alone",
+      await expect(
+        buildApp(root, {
+          name: "alone",
+          ssr: true,
+          plugin: { serverWords: "client", clientOutDir: ".out-none" },
+        }),
+      ).rejects.toThrow(/serverWords: "client", but there is no client build of .*clientOutDir/su);
+    },
+    TIMEOUT,
+  );
+
+  it(
+    "fails when a words file it would read is gone from the client's output, naming it",
+    async () => {
+      const root = fixtureCopy("vite-ns-app");
+      const client = await buildApp(root, { name: "client" });
+      const [german] = filesMatching(client, wordsFileRe("de"));
+      if (german === undefined) throw new Error("no German words file");
+      rmSync(path.join(client.outDir, german));
+      const failed = buildApp(root, {
+        name: "server",
         ssr: true,
-        plugin: { serverWords: "client", clientOutDir: ".out-none" },
+        plugin: { serverWords: "client", clientOutDir: path.relative(root, client.outDir) },
       });
-      expect(server.warnings.join("\n")).toMatch(/serverWords: "client".*no client build/su);
-      expect(server.warnings).toHaveLength(1);
-      expect(filesWith(server, "Zur Kasse gehen")).toHaveLength(1);
-      const render = await renderer(server);
-      await expect(render("de", "checkout")).resolves.toBe(
-        "Hallo Ada | Zur Kasse gehen | Jetzt 12 bezahlen",
+      // The file, its locale and namespaces, and why: removed after this run's client build.
+      await expect(failed).rejects.toThrow(
+        new RegExp(
+          String.raw`The client output \.out-client has no file for 1 of the words files[^]*` +
+            String.raw`  - ${german.replaceAll(".", String.raw`\.`)} \(de: [^)]+\)[^]*` +
+            String.raw`The client build of this run wrote them, and they were gone`,
+          "u",
+        ),
       );
     },
     TIMEOUT,
   );
 
   it(
-    'without the option a server build is as before: its words are code ("bundled")',
+    'without the option a Node server build is as before: its words are code ("auto")',
     async () => {
       const root = fixtureCopy("vite-ns-app");
       const client = await buildApp(root, { name: "client" });
