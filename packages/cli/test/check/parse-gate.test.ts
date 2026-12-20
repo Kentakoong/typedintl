@@ -266,6 +266,23 @@ describe("the parse gate", { timeout: 60_000 }, () => {
     }
   });
 
+  // The child starts through a shell that drops the core-dump limit; it must still be the same
+  // node on the same small stack, dying of the same signal.
+  it.skipIf(process.platform === "win32")(
+    "a crashing child still dies of the crash signal, and is refused as before",
+    () => {
+      const crash = parseCatalogModule("en.ts", words(bang));
+      // macOS's crash reporter can hold a crashed child until it is stopped as timed out.
+      const expected =
+        process.platform === "darwin"
+          ? /^(nested too deep to parse safely: the parser crashed on it \(SIG(SEGV|BUS|ABRT)\)|timed out after \d+ s parsing in a separate process)$/u
+          : /^nested too deep to parse safely: the parser crashed on it \(SIG(SEGV|BUS|ABRT)\)$/u;
+      expect(crash.errors[0]?.message).toMatch(expected);
+      // A catalog the small stack holds still parses in the child and is read.
+      expect(read("en.ts", `#!/usr/bin/env node\n${words('"A"')}`)).toEqual({ a: "A" });
+    },
+  );
+
   it("names why a parse in a child failed", () => {
     const crash = parseCatalogModule("en.ts", words(bang));
     // macOS's crash reporter can hold a crashed child for a minute; the child is then stopped as
