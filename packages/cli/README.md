@@ -248,7 +248,7 @@ The defaults differ by file type. A TypeScript or JavaScript config follows `def
 
 A shared package (a UI kit's words) keeps its own config naming its own catalogs, and an app imports its namespaces like its own: `import button from "@acme/ui/locales/button"`, through the package's `exports` entry `"./locales/*"` (the same target as its `imports` entry). `typedintl check` in the app resolves the import to the package's catalog module, by the package's `exports`, a relative path, or a path alias, and checks the namespace in the app's locales only.
 
-`index` files in the namespace position are barrels and are skipped. `typedintl migrate --from json --to ts` converts the namespace-first layout too (detected per file, or `--layout namespace-first`) and writes `locales/index.ts`, the default locale's catalog nested by namespace, to pass as `messages`.
+`index` files in the namespace position are barrels and are skipped. `typedintl migrate --from json --to ts` converts the namespace-first layout too (detected per file, or `--layout namespace-first`) and writes `locales/index.ts`, the default locale's catalog nested by namespace, to pass as `messages`. In a project of namespace modules (its default-locale catalog modules default-export `defineMessages`), it writes each catalog as a language file of the namespace the config's `catalogs` pattern names at its path, in the form of its siblings (`defineMessages({ … })` for the main language, `{ … } satisfies TranslationOf<typeof ns>` for the others), and no `index.ts`: nothing would import it.
 
 ### Unused-file tools (knip)
 

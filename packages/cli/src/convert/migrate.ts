@@ -5,6 +5,9 @@ import { compareCodeUnits } from "../compare.js";
 import { normalizePosixPath } from "../project/source-provider.js";
 import { RESERVED_WORDS } from "../reserved-words.js";
 import type { SourceProvider } from "../types.js";
+import { type CompiledCatalogPattern, namespaceLanguageFile } from "./namespace-catalogs.js";
+
+export { namespaceCatalogs } from "./namespace-catalogs.js";
 
 /** Catalog format to migrate from. */
 export type MigrateSource = "i18next" | "next-intl" | "json";
@@ -45,6 +48,13 @@ export interface MigrateOptions {
    * namespace. Without them, a name counts as a locale when CLDR knows its language.
    */
   readonly locales?: readonly string[] | undefined;
+  /**
+   * The project's `catalogs` patterns, when its namespaces are modules (see
+   * {@link namespaceCatalogs}): `.ts` output then takes the form of its siblings, each catalog a
+   * language file of the namespace its path names, and no barrel is written (nothing would import
+   * it).
+   */
+  readonly namespaces?: readonly CompiledCatalogPattern[] | undefined;
 }
 
 /** One migrated catalog. */
@@ -763,6 +773,25 @@ function renderBarrels(
 }
 
 /**
+ * The language file of a namespace a catalog becomes in a project of namespace modules (see
+ * {@link namespaceLanguageFile}); `undefined` when the config's patterns name no namespace at its
+ * path.
+ */
+function renderLanguageFile(
+  planned: PlannedFile,
+  ctx: {
+    readonly defaultLocale: string;
+    readonly outDir: string | undefined;
+    readonly patterns: readonly CompiledCatalogPattern[];
+    readonly locales: readonly string[] | undefined;
+  },
+): MigratedFile | undefined {
+  const targetPath = outputPath(planned.file, ctx.outDir, ".ts");
+  const file = namespaceLanguageFile(targetPath, planned.migrated, ctx);
+  return file === undefined ? undefined : { sourcePath: planned.sourcePath, targetPath, ...file };
+}
+
+/**
  * Migrate i18next, next-intl or plain JSON catalogs to typedintl ICU JSON or typed `.ts` modules.
  *
  * Output paths keep each input's path below its input root, so i18next's `{lng}/{ns}.json` layout
@@ -808,17 +837,35 @@ export async function migrateCatalogs(
   }
 
   const inputs = new Set(planned.map((entry) => `${entry.file.root}${entry.file.rel}`));
-  const files: MigratedFile[] = planned.map((entry): MigratedFile =>
-    targetFormat === "ts"
-      ? renderTs(entry, { defaultLocale, inputs, outDir: options.outDir, warnings })
-      : {
-          sourcePath: entry.sourcePath,
-          targetPath: outputPath(entry.file, options.outDir, ".json"),
-          locale: inferLocale(entry.file),
-          content: `${JSON.stringify(entry.migrated, null, 2)}\n`,
-        },
-  );
-  if (targetFormat === "ts") files.push(...renderBarrels(planned, defaultLocale, options.outDir));
+  const namespaces = targetFormat === "ts" ? options.namespaces : undefined;
+  const files: MigratedFile[] = planned.map((entry): MigratedFile => {
+    if (targetFormat !== "ts") {
+      return {
+        sourcePath: entry.sourcePath,
+        targetPath: outputPath(entry.file, options.outDir, ".json"),
+        locale: inferLocale(entry.file),
+        content: `${JSON.stringify(entry.migrated, null, 2)}\n`,
+      };
+    }
+    if (namespaces !== undefined) {
+      const ctx = {
+        defaultLocale,
+        outDir: options.outDir,
+        patterns: namespaces,
+        locales: options.locales,
+      };
+      const file = renderLanguageFile(entry, ctx);
+      if (file !== undefined) return file;
+      warnings.push(
+        `${entry.sourcePath}: the config's catalogs pattern names no namespace at ${outputPath(entry.file, options.outDir, ".ts")}: written as plain words, not as a language file of a namespace.`,
+      );
+    }
+    return renderTs(entry, { defaultLocale, inputs, outDir: options.outDir, warnings });
+  });
+  // A project of namespace modules passes no `messages`: a barrel would be imported by nothing.
+  if (targetFormat === "ts" && namespaces === undefined) {
+    files.push(...renderBarrels(planned, defaultLocale, options.outDir));
+  }
   assertNoCollisions(files);
   if (options.dryRun !== true) {
     await Promise.all(files.map((file) => sources.writeFile(file.targetPath, file.content)));
