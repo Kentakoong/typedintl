@@ -12,7 +12,8 @@
     "typecheck": "tsc --noEmit",
     "i18n:check": "typedintl check",
     "check": "pnpm typecheck && pnpm i18n:check",
-    "test": "vite build && node scripts/check-preload-hints.mjs && playwright test"
+    "test": "vite build && node scripts/check-preload-hints.mjs && pnpm test:workers && playwright test",
+    "test:workers": "vite build --config vite.workers.config.ts && node scripts/check-workers.mjs"
   },
   "dependencies": {
     "@tanstack/react-router": "^1.171.0",
@@ -23,6 +24,7 @@
     "react-dom": "^19.3.1"
   },
   "devDependencies": {
+    "@cloudflare/vite-plugin": "1.72.2",
     "@playwright/test": "^1.66.0",
     "@typedintl/cli": "workspace:*",
     "@types/node": "^26.6.11",
@@ -30,6 +32,7 @@
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.3.1",
     "typescript": "^7.0.2",
-    "vite": "^8.4.1"
+    "vite": "^8.4.1",
+    "wrangler": "4.171.0"
   }
 }
