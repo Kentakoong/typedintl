@@ -413,8 +413,13 @@ describe("generic copy by status", () => {
     name: "school-api",
     version: "1.0.0",
     domains: ["trial", "template"],
-    enums: { reason: ["expired", "used"], step: ["about", "payment"], kind: ["a", "b"] },
-    context: { unsavedWork: { type: "boolean" } },
+    enums: {
+      reason: ["expired", "used"],
+      step: ["about", "payment"],
+      kind: ["a", "b"],
+      theme: ["dark", "light"],
+    },
+    context: { unsavedWork: { type: "boolean" }, theme: { type: "enum", enum: "theme" } },
     codes: {
       "trial.unavailable": { status: 422, params: { reason: { type: "enum", enum: "reason" } } },
       "template.in_use": {
@@ -459,5 +464,19 @@ describe("generic copy by status", () => {
     expect(errorRules(result.diagnostics)[0]?.message).toBe(
       `"errors.generic.client" is generic copy in the 0.5 string form: move it to "errors.generic.client.message".`,
     );
+  });
+
+  it("reports a select case a boolean or enum context param cannot take, as the types do", async () => {
+    const result = await check(
+      `${CLASSES}, 409: { message: "{unsavedWork, select, maybe {Maybe.} other {Reload.}}" }, 410: { title: "{theme, select, dark {Dark} bogus {Bogus} other {Gone}}", message: "{theme, select, dark {Gone.} light {Gone!} other {Gone?}}" }`,
+    );
+    expect(rulesOf(errorRules(result.diagnostics))).toEqual([
+      "error-param-type-mismatch en errors.generic.409.message",
+      "error-param-type-mismatch en errors.generic.410.title",
+    ]);
+    expect(errorRules(result.diagnostics).map((d) => d.message)).toEqual([
+      `"errors.generic.409.message" (en): {unsavedWork} is a boolean param: use a select over true, false and other, not the case(s) maybe.`,
+      `"errors.generic.410.title" (en): {theme} is an enum param: a select over it takes the values of enum "theme" and other, not the case(s) bogus.`,
+    ]);
   });
 });

@@ -444,7 +444,10 @@ function isGenericKey(contract: ErrorContract, key: string): boolean {
   });
 }
 
-/** Generic copy stands in for any problem, so it uses context params only. */
+/**
+ * Generic copy stands in for any problem, so it uses context params only, each as its type allows
+ * (a select on a boolean or enum takes only its values).
+ */
 function checkGenericParams(
   ctx: ErrorRuleContext,
   contract: ErrorContract,
@@ -454,6 +457,10 @@ function checkGenericParams(
   const catalog = ctx.catalogs.get(locale);
   for (const [key, leaf] of catalog?.leaves ?? []) {
     if (!isGenericKey(contract, key)) continue;
+    const at = { locale, key, file: leaf.file, line: leaf.line, column: leaf.column };
+    const args = (meta.get(key)?.args ?? []).filter((arg) => contract.context.has(arg.name));
+    // No code: only context params resolve.
+    checkArgTypes(ctx, contract, { code: "", at, args });
     const used = [...(meta.get(key)?.params ?? [])].filter((name) => !contract.context.has(name));
     if (used.length === 0) continue;
     ctx.emit("error-title-has-params", "error", {
