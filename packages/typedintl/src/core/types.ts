@@ -1059,6 +1059,35 @@ export type KeyParams<
   : InferSyntaxParams<TSyntaxId, LookupPath<TCatalog, TPath> & string>;
 
 /**
+ * The keys of a namespace (or of a catalog's words) whose message takes no params: the ones
+ * `t(key)` accepts with no second argument. A message with a placeholder or a tag has params, so it
+ * is left out; one whose params are all optional stays. Use it to type a prop that names a message,
+ * e.g. `labelKey: ParamFreeKeyOf<typeof checkout>`, which `t(labelKey)` then takes as it is.
+ *
+ * Params are read by the registered syntax (`"simple"` without one); name another one as the second
+ * argument. Costs one lookup per key of the namespace, where it is written, not in `t(key)` calls.
+ *
+ * @example
+ * ```ts
+ * import checkout from "#locales/checkout";
+ * type CheckoutKey = ParamFreeKeyOf<typeof checkout>; // "title" | "payment.card.label" | ...
+ * const label = (t: (key: CheckoutKey) => string, key: CheckoutKey) => t(key);
+ * ```
+ */
+export type ParamFreeKeyOf<TSource, TSyntaxId extends string = RegisteredSyntax> = ParamFreeKeys<
+  TSource extends Namespace<infer TWords> ? TWords : TSource,
+  TSyntaxId
+>;
+
+type ParamFreeKeys<TCatalog, TSyntaxId extends string> = {
+  [TKey in KeyPaths<TCatalog, TSyntaxId>]: [] extends ParamsArgs<
+    KeyParams<TCatalog, TSyntaxId, TKey>
+  >
+    ? TKey
+    : never;
+}[KeyPaths<TCatalog, TSyntaxId>];
+
+/**
  * Typed translation function. `TRich` replaces the rich-text part list in the return type when a
  * provider wraps it (React providers use `ReactNode`). The string-key overload is declared first
  * (most calls stop there) and last (a mistyped key reports against the key union).
