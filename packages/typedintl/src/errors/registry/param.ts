@@ -49,11 +49,15 @@ export const p: {
   readonly bytes: () => Param<"bytes">;
   /** ISO 4217 code. Messages see the localized currency name. */
   readonly currency: () => Param<"currency">;
-  /** One value of the registry enum `name`. Messages see its label from `errors.enums.<name>.<value>`. */
+  /**
+   * One value of the registry enum `name`. A message prints its label (`errors.enums.<name>.<value>`)
+   * or selects on the value (`{x, select, a {…} other {…}}`, where a value the client does not know
+   * reaches `other`), not both.
+   */
   readonly enum: <const TName extends string>(
     name: TName,
   ) => Param<"enum", { readonly enum: TName }>;
-  /** Array of `of` items. Messages see a localized list. */
+  /** Array of `of` items. Messages see a localized list, and its length as `{<name>Count}`. */
   readonly list: <const TOf extends ParamDef>(of: TOf) => Param<"list", { readonly of: TOf }>;
   /** Object with typed fields; only allowed as `list` items. */
   readonly object: <const TFields extends Readonly<Record<string, ParamDef>>>(

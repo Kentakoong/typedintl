@@ -72,10 +72,12 @@ function numberMismatch(param: string, arg: IcuArgUsage, usage: string): string 
 /**
  * Why an argument's formatting does not fit its param type (`undefined`: it fits). Numbers allow
  * `{n}`, `{n, number}`, `plural` and `selectordinal`; strings `{s}` and `select`; booleans a
- * `select` over `true` / `false` / `other`. Every other type reaches messages as a pre-formatted
- * string (enum label, list, date, money, ...) and only fits `{x}`.
+ * `select` over `true` / `false` / `other`; enums `{e}` (their label) or a `select` over their
+ * values and `other` (the wire value). Every other type reaches messages as a pre-formatted string
+ * (list, date, money, ...) and only fits `{x}`.
  */
-function argMismatch(type: string, arg: IcuArgUsage): string | undefined {
+function argMismatch(def: ParamJson, arg: IcuArgUsage): string | undefined {
+  const { type } = def;
   const name = `{${arg.name}}`;
   const usage = arg.kind === "plain" ? name : `{${arg.name}, ${arg.kind}}`;
   const param = `${name} is ${/^[aeiou]/u.test(type) ? "an" : "a"} ${type} param`;
@@ -90,18 +92,96 @@ function argMismatch(type: string, arg: IcuArgUsage): string | undefined {
     const not = arg.kind === "select" ? `the case(s) ${extra.join(", ")}` : usage;
     return `${param}: use a select over true, false and other, not ${not}`;
   }
+  if (type === "enum") return enumMismatch(def, arg, { name, usage, param });
   if (arg.kind === "plain") return undefined;
   return `${param}, passed to messages as a formatted string: use ${name}, not ${usage}`;
 }
 
-/** Declared type of a code's param (else of the context param of that name) in the canonical registry. */
-function paramType(contract: ErrorContract, code: string, name: string): string | undefined {
+/** Why an enum argument does not fit: a select over other cases than its values, or a format. */
+function enumMismatch(
+  def: ParamJson,
+  arg: IcuArgUsage,
+  text: { readonly name: string; readonly usage: string; readonly param: string },
+): string | undefined {
+  if (arg.kind === "plain") return undefined;
+  if (arg.kind !== "select") {
+    return `${text.param}: use ${text.name} (its label) or a select over its values, not ${text.usage}`;
+  }
+  const values = new Set(def.values);
+  const extra = (arg.cases ?? []).filter((key) => key !== "other" && !values.has(key));
+  if (extra.length === 0) return undefined;
+  return `${text.param}: a select over it takes the values of enum "${def.enum ?? ""}" and other, not the case(s) ${extra.join(", ")}`;
+}
+
+/** What the rules read of one param: its type, its enum and that enum's values. */
+interface ParamJson {
+  readonly type: string;
+  /** Enum name (`enum` params; for lists, of the items). */
+  readonly enum?: string | undefined;
+  /** Values of that enum. */
+  readonly values?: readonly string[] | undefined;
+  /** Item definition (`list` params). */
+  readonly of?: unknown;
+  /** Field definitions (`object` items). */
+  readonly fields?: unknown;
+}
+
+function toParamJson(contract: ErrorContract, raw: unknown): ParamJson | undefined {
+  if (!isObj(raw) || typeof raw["type"] !== "string") return undefined;
+  const name = typeof raw["enum"] === "string" ? raw["enum"] : undefined;
+  return {
+    type: raw["type"],
+    enum: name,
+    values: name === undefined ? undefined : contract.enums.get(name),
+    of: raw["of"],
+    fields: raw["fields"],
+  };
+}
+
+const COUNT_SUFFIX = "Count";
+
+/**
+ * The list param `name` counts: every list param `x` offers its length as `{xCount}`, unless the
+ * code declares a param of that name.
+ */
+function countedList(contract: ErrorContract, code: string, name: string): string | undefined {
+  const params = contract.codes.get(code);
+  if (params === undefined || params.has(name) || !name.endsWith(COUNT_SUFFIX)) return undefined;
+  const list = name.slice(0, -COUNT_SUFFIX.length);
+  return codeParamJson(contract, code, list)?.type === "list" ? list : undefined;
+}
+
+function codeParamJson(contract: ErrorContract, code: string, name: string): ParamJson | undefined {
   const codes = contract.registry["codes"];
   const def = isObj(codes) ? codes[code] : undefined;
   const params = isObj(def) ? def["params"] : undefined;
-  const param = isObj(params) ? params[name] : undefined;
-  if (isObj(param) && typeof param["type"] === "string") return param["type"];
-  return contract.context.get(name);
+  return toParamJson(contract, isObj(params) ? params[name] : undefined);
+}
+
+/**
+ * Definition of a code's param (a list's count is an integer), else of the context param of that
+ * name, in the canonical registry.
+ */
+function paramJson(contract: ErrorContract, code: string, name: string): ParamJson | undefined {
+  const own = codeParamJson(contract, code, name);
+  if (own !== undefined) return own;
+  if (countedList(contract, code, name) !== undefined) return { type: "integer" };
+  const context = contract.registry["context"];
+  return toParamJson(contract, isObj(context) ? context[name] : undefined);
+}
+
+/**
+ * The enum whose labels printing a param of definition `def` shows: an enum param's, a list of
+ * enums', or a list of objects' whose first field (the one rendered) is one.
+ */
+function labelledEnum(contract: ErrorContract, def: ParamJson | undefined): string | undefined {
+  if (def?.type === "enum") return def.enum;
+  if (def?.type === "list") return labelledEnum(contract, toParamJson(contract, def.of));
+  if (def?.type === "object" && isObj(def.fields)) {
+    const [first] = Object.values(def.fields);
+    return labelledEnum(contract, toParamJson(contract, first));
+  }
+  return undefined;
 }
 
 const CODE_PARTS: ReadonlySet<string> = new Set(["message", "title", "action"]);
@@ -263,7 +343,50 @@ function requireKey(
   }
 }
 
-function checkMissing(ctx: ErrorRuleContext, contract: ErrorContract): void {
+/**
+ * Enums whose labels a message of `locale` shows: a code param (or list item) a message prints,
+ * or a context param any message, title, action or generic copy prints. An enum a message only
+ * selects on reaches it as its wire value and needs no label.
+ */
+function printedEnums(
+  contract: ErrorContract,
+  meta: ReadonlyMap<string, MessageParams>,
+): Set<string> {
+  const names = new Set<string>();
+  const scan = (key: string, code: string | undefined): void => {
+    const parsed = meta.get(key);
+    if (parsed === undefined) return;
+    // Without ICU arguments (simple, i18next) every placeholder is printed.
+    const uses = parsed.args ?? [...parsed.params].map((name) => ({ name, kind: "plain" }));
+    for (const { name, kind } of uses) {
+      const def =
+        code === undefined
+          ? toParamJson(contract, contextJson(contract)[name])
+          : paramJson(contract, code, name);
+      const label = labelledEnum(contract, def);
+      if (label !== undefined && (kind !== "select" || def?.type !== "enum")) names.add(label);
+    }
+  };
+  for (const code of contract.codes.keys()) {
+    for (const key of keysOf(contract, `${code}.message`)) scan(key, code);
+    for (const part of ["title", "action"]) {
+      for (const key of keysOf(contract, `${code}.${part}`)) scan(key, undefined);
+    }
+  }
+  for (const rest of GENERIC_KEYS) for (const key of keysOf(contract, rest)) scan(key, undefined);
+  return names;
+}
+
+const contextJson = (contract: ErrorContract): Record<string, unknown> => {
+  const context = contract.registry["context"];
+  return isObj(context) ? context : {};
+};
+
+function checkMissing(
+  ctx: ErrorRuleContext,
+  contract: ErrorContract,
+  parsedByLocale: ReadonlyMap<string, ReadonlyMap<string, MessageParams>>,
+): void {
   for (const code of contract.codes.keys()) {
     if (TRANSPORT.has(code)) continue;
     requireKey(ctx, contract, "error-message-missing", {
@@ -271,12 +394,18 @@ function checkMissing(ctx: ErrorRuleContext, contract: ErrorContract): void {
       message: (locale, key) => `Error code "${code}" has no message "${key}" in "${locale}".`,
     });
   }
+  const printed = new Map(
+    [...parsedByLocale].map(([locale, meta]) => [locale, printedEnums(contract, meta)]),
+  );
   for (const [name, values] of contract.enums) {
+    // Only the locales whose messages print the enum need its labels.
+    const locales = ctx.locales.filter((locale) => printed.get(locale)?.has(name) === true);
+    if (locales.length === 0) continue;
     for (const value of values) {
-      requireKey(ctx, contract, "error-enum-label-missing", {
+      requireKey({ ...ctx, locales }, contract, "error-enum-label-missing", {
         path: `enums.${name}.${value}`,
         message: (locale, key) =>
-          `Enum "${name}" has no label for "${value}" ("${key}") in "${locale}".`,
+          `Enum "${name}" has no label for "${value}" ("${key}") in "${locale}", whose messages print it.`,
       });
     }
   }
@@ -436,15 +565,30 @@ function checkArgTypes(
   },
 ): void {
   const reported = new Set<string>();
-  for (const arg of message.args) {
-    const type = paramType(contract, message.code, arg.name);
-    const reason = type === undefined ? undefined : argMismatch(type, arg);
-    if (reason === undefined || reported.has(reason)) continue;
+  const report = (reason: string): void => {
+    if (reported.has(reason)) return;
     reported.add(reason);
     ctx.emit("error-param-type-mismatch", "error", {
       ...message.at,
       message: `"${String(message.at.key)}" (${String(message.at.locale)}): ${reason}.`,
     });
+  };
+  const printed = new Set<string>();
+  const selected = new Set<string>();
+  for (const arg of message.args) {
+    const def = paramJson(contract, message.code, arg.name);
+    if (def === undefined) continue;
+    const reason = argMismatch(def, arg);
+    if (reason !== undefined) report(reason);
+    if (def.type !== "enum") continue;
+    (arg.kind === "select" ? selected : printed).add(arg.name);
+  }
+  // One value reaches both uses: the label (printed) or the wire value (selected on), not both.
+  for (const name of selected) {
+    if (!printed.has(name)) continue;
+    report(
+      `{${name}} is an enum param both printed and selected on: a select sees its wire value and printing it shows its label, so do one`,
+    );
   }
 }
 
@@ -489,7 +633,9 @@ function checkMessageParams(
   const at = { locale, key, file: leaf.file, line: leaf.line, column: leaf.column };
   checkArgTypes(ctx, contract, { code, at, args: meta.get(key)?.args ?? [] });
   for (const param of used) {
-    const optional = params.get(param);
+    const list = countedList(contract, code, param);
+    // A list's count is as optional as its list.
+    const optional = params.get(list ?? param);
     if (optional === undefined && contract.context.has(param)) continue;
     if (optional === undefined) {
       ctx.emit("error-param-undeclared", "error", {
@@ -506,12 +652,13 @@ function checkMessageParams(
 }
 
 /**
- * Error-contract rules of `typedintl check`: every non-transport code has a message and every
- * enum value a label (`error-message-missing`, `error-enum-label-missing`) in one of the
- * contract's namespaces, messages exist only for registry codes and are not shadowed by an earlier
- * namespace (`error-message-orphan`), and messages use only declared, required params or context
- * params (`error-param-undeclared`, `error-param-optional-in-message`) formatted as their declared
- * type allows (`error-param-type-mismatch`), the generic copy exists (`error-generic-missing`),
+ * Error-contract rules of `typedintl check`: every non-transport code has a message, and every
+ * value of an enum a locale's messages print a label there (`error-message-missing`,
+ * `error-enum-label-missing`), in one of the contract's namespaces; messages exist only for
+ * registry codes and are not shadowed by an earlier namespace (`error-message-orphan`), and
+ * messages use only declared, required params, a list's `{xCount}` or context params
+ * (`error-param-undeclared`, `error-param-optional-in-message`) formatted as their declared type
+ * allows (`error-param-type-mismatch`), the generic copy exists (`error-generic-missing`),
  * titles and actions take no params but context params (`error-title-has-params`) and an action
  * exists in every locale or none (`error-action-parity`).
  *
@@ -539,7 +686,7 @@ export function checkErrorMessages(
     },
   };
   for (const contract of contracts) {
-    checkMissing(ctx, contract);
+    checkMissing(ctx, contract, parsedByLocale);
     checkGeneric(genericCtx, contract);
     checkActionParity(ctx, contract);
     for (const [locale, meta] of parsedByLocale) {

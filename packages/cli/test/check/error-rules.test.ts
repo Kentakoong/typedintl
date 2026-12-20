@@ -107,12 +107,15 @@ describe("check with errors.registry", () => {
     expect(rulesOf(result.diagnostics)).toEqual(
       expect.arrayContaining([
         "error-message-missing en errors.credits.insufficient.message",
-        "error-enum-label-missing en errors.enums.unit.boxes",
         "error-message-orphan en errors.credits.gone.message",
         "error-message-orphan en errors.auth.email_taken.cta",
         "error-param-undeclared en errors.auth.email_taken.message",
         "error-param-optional-in-message de errors.credits.insufficient.message",
       ]),
+    );
+    // No English message prints {unit}: English needs no label for it.
+    expect(rulesOf(result.diagnostics)).not.toContain(
+      "error-enum-label-missing en errors.enums.unit.boxes",
     );
     // The other locale has the key: `extra-key` reports it, not a second missing-message error.
     expect(rulesOf(result.diagnostics)).not.toContain(
@@ -253,7 +256,7 @@ describe("error-param-type-mismatch", () => {
     " {s} {s, select, a {A} other {O}} {b, select, true {Y} false {N} other {?}} {tier} {total} {at}";
   const BAD =
     "{total, number} {at, date} {on, time} {s, plural, other {#}} {n, date}" +
-    " {flag} {b, select, yes {Y} other {N}} {tier, select, free {F} other {P}} {size, number}";
+    " {flag} {b, select, yes {Y} other {N}} {tier, select, gold {F} other {P}} {size, number}";
   const config = { ...CONFIG, locales: ["en"] };
   const check = (ok: string, bad: string) =>
     checkProject(
@@ -277,7 +280,7 @@ describe("error-param-type-mismatch", () => {
       `"errors.billing.bad.message" (en): {n} is an integer param: use {n}, {n, number}, plural or selectordinal, not {n, date}.`,
       `"errors.billing.bad.message" (en): {flag} is a boolean param: use a select over true, false and other, not {flag}.`,
       `"errors.billing.bad.message" (en): {b} is a boolean param: use a select over true, false and other, not the case(s) yes.`,
-      `"errors.billing.bad.message" (en): {tier} is an enum param, passed to messages as a formatted string: use {tier}, not {tier, select}.`,
+      `"errors.billing.bad.message" (en): {tier} is an enum param: a select over it takes the values of enum "tier" and other, not the case(s) gold.`,
       `"errors.billing.bad.message" (en): {size} is a bytes param, passed to messages as a formatted string: use {size}, not {size, number}.`,
     ]);
     expect(mismatches[0]?.severity).toBe("error");
@@ -295,5 +298,111 @@ describe("error-param-type-mismatch", () => {
   it("passes messages that format every param as its type allows", async () => {
     const result = await check(OK, "{total} {at} {on} {s} {n} {b, select, true {Y} other {N}}");
     expect(result.diagnostics.filter((d) => d.rule === "error-param-type-mismatch")).toEqual([]);
+  });
+});
+
+const catalog = (entries: {
+  readonly trial?: string;
+  readonly inUse?: string;
+  readonly kind?: string;
+  readonly enums?: string;
+}): string => `export const errors = {
+  trial: { unavailable: { message: ${JSON.stringify(entries.trial ?? "{reason, select, expired {Ended.} used {Used.} other {Unavailable.}}")} } },
+  template: {
+    in_use: { message: ${JSON.stringify(entries.inUse ?? "{courses} {coursesCount, plural, one {uses} other {use}} this.")} },
+    steps: { message: "Finish {steps}." },
+    kind: { message: ${JSON.stringify(entries.kind ?? "{kind, select, a {A} other {B}}")} },
+  },
+  enums: { ${entries.enums ?? `step: { about: "About", payment: "Payment" }`} },
+  generic: { client: "c", server: "s", network: "n" },
+  support: "{id}",
+};
+`;
+const errorRules = (diagnostics: readonly Diagnostic[]): Diagnostic[] =>
+  diagnostics.filter((d) => d.rule.startsWith("error-"));
+
+describe("enum params, list counts and labels", () => {
+  const REG = {
+    name: "school-api",
+    version: "1.0.0",
+    domains: ["trial", "template"],
+    enums: { reason: ["expired", "used"], step: ["about", "payment"], kind: ["a", "b"] },
+    codes: {
+      "trial.unavailable": { status: 422, params: { reason: { type: "enum", enum: "reason" } } },
+      "template.in_use": {
+        status: 409,
+        params: {
+          courses: { type: "list", of: { type: "string" } },
+          tags: { type: "list", of: { type: "string" }, optional: true },
+          total: { type: "integer" },
+        },
+      },
+      "template.steps": {
+        status: 422,
+        params: { steps: { type: "list", of: { type: "enum", enum: "step" } } },
+      },
+      "template.kind": { status: 422, params: { kind: { type: "enum", enum: "kind" } } },
+    },
+  };
+  const check = (en: string, th = en) =>
+    checkProject(
+      createMemorySourceProvider({
+        "errors.registry.json": JSON.stringify(REG),
+        "locales/en/errors.ts": en,
+        "locales/th/errors.ts": th,
+        "src/app.ts": "export const app = 1;",
+      }),
+      { ...CONFIG, locales: ["en", "th"] },
+    );
+  it("allows a select over an enum's values, a list count, and labels only for printed enums", async () => {
+    const result = await check(catalog({}));
+    expect(errorRules(result.diagnostics)).toEqual([]);
+  });
+
+  it("refuses select cases that are not values of the enum, and printing and selecting at once", async () => {
+    const result = await check(
+      catalog({
+        trial: "{reason, select, expired {Ended.} gone {Gone.} other {Unavailable.}}",
+        kind: "{kind, select, a {A} other {B: {kind}}}",
+        enums: `step: { about: "About", payment: "Payment" }, kind: { a: "A", b: "B" }`,
+      }),
+    );
+    expect(errorRules(result.diagnostics).map((d) => `${d.locale ?? ""} ${d.message}`)).toEqual([
+      `en "errors.template.kind.message" (en): {kind} is an enum param both printed and selected on: a select sees its wire value and printing it shows its label, so do one.`,
+      `en "errors.trial.unavailable.message" (en): {reason} is an enum param: a select over it takes the values of enum "reason" and other, not the case(s) gone.`,
+      `th "errors.template.kind.message" (th): {kind} is an enum param both printed and selected on: a select sees its wire value and printing it shows its label, so do one.`,
+      `th "errors.trial.unavailable.message" (th): {reason} is an enum param: a select over it takes the values of enum "reason" and other, not the case(s) gone.`,
+    ]);
+  });
+
+  it("requires labels in each locale whose messages print the enum, a list of it included", async () => {
+    const printed = catalog({ kind: "Kind {kind}.", enums: `step: { about: "About" }` });
+    const selected = catalog({ enums: `step: { about: "About" }` });
+    const result = await check(selected, printed);
+    expect(rulesOf(errorRules(result.diagnostics))).toEqual([
+      "error-enum-label-missing th errors.enums.kind.a",
+      "error-enum-label-missing th errors.enums.kind.b",
+      "error-enum-label-missing en errors.enums.step.payment",
+      "error-enum-label-missing th errors.enums.step.payment",
+    ]);
+  });
+
+  it("checks a list count as a number and follows the list's optionality", async () => {
+    const result = await check(
+      catalog({
+        inUse:
+          "{courses} {coursesCount, select, other {x}} {tagsCount, number} {totalCount, number}",
+      }),
+    );
+    const en = errorRules(result.diagnostics).filter((d) => d.locale === "en");
+    expect(en.map((d) => d.rule)).toEqual([
+      "error-param-type-mismatch",
+      "error-param-optional-in-message",
+      "error-param-undeclared",
+    ]);
+    expect(en[0]?.message).toContain(`{coursesCount} is an integer param: select matches strings`);
+    expect(en[1]?.message).toContain(`optional param {tagsCount}`);
+    expect(en[2]?.message).toContain(`{totalCount}, which is not a param`);
+    expect(errorRules(result.diagnostics).filter((d) => d.locale === "th")).toHaveLength(3);
   });
 });

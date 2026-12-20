@@ -102,6 +102,7 @@ export {
   type RegistryJson,
   type RegistryJsonOptions,
 } from "./registry/canonical.js";
+export type { ErrorParamFormatContext, ErrorParamFormatters } from "./registry/format.js";
 export { p, type OptionalParam, type Param } from "./registry/param.js";
 export { validationCodes, type ValidationCodes } from "./registry/presets.js";
 export { TRANSPORT_CODES, type TransportCodes } from "./registry/transport.js";
@@ -126,6 +127,7 @@ export type {
   HasRequiredParams,
   MessageArg,
   MessageArgsOf,
+  MessageParamDefsOf,
   Money,
   OriginOf,
   ServerCodeOf,
