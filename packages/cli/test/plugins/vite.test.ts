@@ -561,7 +561,7 @@ describe("typedintl() transform: JSON files", () => {
       if (typeof handler !== "function") throw new TypeError(`no ${name} hook`);
       return Promise.resolve(Reflect.apply(handler, hookThis, args));
     };
-    await callHook(main, "config", { root });
+    await callHook(main, "config", { root }, { command: "build", mode: "production" });
     expect(filterMatches(main, path.join(root, "src/locales/en.ts"))).toBe(true);
     expect(filterMatches(main, file)).toBe(false);
     // Not even the unsafe key is looked at: Vite's own JSON plugin handles the file.
@@ -586,7 +586,7 @@ describe("typedintl() transform: JSON files", () => {
     const warnings: string[] = [];
     const hook: unknown = main?.buildStart;
     if (typeof hook !== "function") throw new TypeError("no buildStart hook");
-    await callHook(main, "config", { root });
+    await callHook(main, "config", { root }, { command: "build", mode: "production" });
     await Reflect.apply(hook, { ...ctx, warn: (message: string) => warnings.push(message) }, []);
     expect(warnings).toEqual([]);
   });
