@@ -327,6 +327,33 @@ describe("zod-check-params", () => {
     ).toEqual([]);
   });
 
+  it("reads no data passed to the function forms of parse, encode, default and catch", () => {
+    const data = 'route, { params: { id: "1" }, query: {} }';
+    const calls = [
+      "parse",
+      "safeParse",
+      "parseAsync",
+      "safeParseAsync",
+      "encode",
+      "decode",
+      "encodeAsync",
+      "decodeAsync",
+      "safeEncode",
+      "safeDecode",
+      "safeEncodeAsync",
+      "safeDecodeAsync",
+      "_default",
+      "prefault",
+      "catch",
+    ].map((name) => `z.${name}(${data});`);
+    expect(scan(calls.join("\n"))).toEqual([]);
+    expect(scanWith(`import { parse } from "zod/mini";\nparse(${data});`)).toEqual([]);
+    // Options of a schema are still read.
+    expect(scan("z.string({ params: { a: 1 } }); z.parse(route, { params });")).toEqual([
+      "z.string:2",
+    ]);
+  });
+
   it("reads a schema's options, never a shape or value with a params field", () => {
     expect(
       scan(

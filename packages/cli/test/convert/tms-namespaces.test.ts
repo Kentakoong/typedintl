@@ -218,6 +218,34 @@ describe("export and import on TypeScript namespace catalogs", () => {
     expect(await memory.readFile("locales/checkout/pt-BR.ts")).toContain("Kasse");
   });
 
+  it("takes a region of the locale for a language file or --locale with no region", async () => {
+    const files = project();
+    const { io, memory, stderr } = makeIo(files);
+    const one = ["-l", "de", "--in", "locales/checkout/de.ts"];
+    expect(await run(io, ["export", ...one, "--out", "de.po"])).toBe(0);
+    const po = await memory.readFile("de.po");
+    await memory.writeFile("de-de.po", po.replace('"Language: de\\n"', '"Language: de_DE\\n"'));
+    expect(await run(io, ["import", "--in", "de-de.po", "--out", "locales/checkout/de.ts"])).toBe(
+      0,
+    );
+    expect(await run(io, ["export", "-l", "de", "--out", "all.po"])).toBe(0);
+    const all = await memory.readFile("all.po");
+    await memory.writeFile("all-de.po", all.replace('"Language: de\\n"', '"Language: de_DE\\n"'));
+    expect(await run(io, ["import", "--in", "all-de.po", "-l", "de"])).toBe(0);
+    expect(await memory.readFile("locales/checkout/de.ts")).toBe(files["locales/checkout/de.ts"]);
+    // Another language, or a region the target does not name, is still refused.
+    await memory.writeFile("fr-fr.po", po.replace('"Language: de\\n"', '"Language: fr_FR\\n"'));
+    expect(await run(io, ["import", "--in", "fr-fr.po", "--out", "locales/checkout/de.ts"])).toBe(
+      2,
+    );
+    expect(stderr.at(-1)).toContain('translates into "fr_FR", not "de"');
+    const config = { locales: ["en", "pt-BR"], catalogs: "locales/{namespace}/{locale}.ts" };
+    await memory.writeFile("typedintl.config.json", JSON.stringify(config));
+    await memory.writeFile("pt-pt.po", po.replace('"Language: de\\n"', '"Language: pt_PT\\n"'));
+    expect(await run(io, ["import", "--in", "pt-pt.po", "-l", "pt-BR"])).toBe(2);
+    expect(stderr.at(-1)).toContain('translates into "pt_PT", not --locale "pt-BR"');
+  });
+
   it("reads the format from the extension of --in, and of export's --out", async () => {
     const files = project();
     const { io, memory, stderr } = makeIo(files);

@@ -360,6 +360,26 @@ describe("import --base --prune, review fixes", () => {
     expect(await read(dir)).toContain("...shared");
   });
 
+  it("the prune refusal's advice works: remove the key and what supplies it, then import again", async () => {
+    const branch = { editor: { ...baseWords.editor, preview: { title: "Preview" } } };
+    const before = spreadFile("...shared", 'const shared = { body: "Shared text" };');
+    const dir = await repository(branch, { files: { "locales/editor/en.ts": before } });
+    const { run, stderr } = cli(dir);
+    const args = [...importArgs, "--base", "base", "--prune"];
+    expect(await run(args)).toBe(2);
+    const refusal = stderr.at(-1) ?? "";
+    expect(refusal).toContain(
+      "Remove the key there and from what the spread supplies, then import again.",
+    );
+    // Follow it: the written key goes, and so does the spread's.
+    const after = before
+      .replace('const shared = { body: "Shared text" };', "const shared = {};")
+      .replace(', body: "Shown as it prints"', "");
+    await put(dir, "locales/editor/en.ts", after);
+    expect(await run(args)).toBe(0);
+    expect(await read(dir)).toBe(after);
+  });
+
   it("takes a list both sides changed as one conflict, and the branch's list whole with theirs", async () => {
     const base = { editor: { ...baseWords.editor, steps: ["a", "b", "c"] } };
     const dir = await repository(
