@@ -19,7 +19,7 @@ import type { ExpectedPlaceholderKeys } from "./types.js";
 
 /** Messages of one code: `message` plus param-free `title` and `action`. */
 export interface ErrorMessageEntry {
-  /** Message rendered for known problems. */
+  /** Message rendered for known problems, and for degraded ones its missing params do not change. */
   readonly message: string;
   /** Param-free title (also rendered for degraded problems). */
   readonly title?: string;
