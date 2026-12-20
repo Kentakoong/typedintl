@@ -101,7 +101,8 @@ const BUDGETS: readonly SizeBudget[] = [
     // 0.6.0, +~665 B: the `createIntl` additions (~145 B), and the new exports `createMissingReporter` (~460 B) and `escapingSyntax` (~60 B with the core bundled). Measured 8891 B + 1%.
     // +~370 B: the `defineI18n` additions: `ready()` reads `zh-TW, zh` in Traditional Chinese (~70 B), writes the cookie's `domain`, `path`, `secure` and `sameSite` (~80 B) and checks them at setup as the server does (~220 B). Measured 9264 B + 1%.
     // 0.6.0, -~220 B: the same cookie check, left out of production. Measured 9121 B + 1%.
-    maxGzipBytes: 9215,
+    // +621 B: the browser-safe locale cookie helpers (`serializeLocaleCookie`, `clearLocaleCookie`, `localeCookie`, ~760 B alone, see below) and `persist.initial`. Measured 9739 B + 1%.
+    maxGzipBytes: 9840,
   },
   {
     // An opt-in `onMissing`: bundled only by an app that imports it.
@@ -116,6 +117,15 @@ const BUDGETS: readonly SizeBudget[] = [
     entry: "packages/typedintl/dist/core/index.js",
     exports: ["escapingSyntax"],
     maxGzipBytes: 305,
+  },
+  {
+    // The locale cookie in the browser (`document.cookie = serializeLocaleCookie(...)`) or for a
+    // cookie collector: no `node:` import, so a client bundle can import it.
+    name: "typedintl (locale cookie helpers)",
+    entry: "packages/typedintl/dist/core/index.js",
+    exports: ["serializeLocaleCookie", "clearLocaleCookie", "localeCookie"],
+    // Measured 775 B + 1%.
+    maxGzipBytes: 785,
   },
   {
     name: "@typedintl/core/config",
@@ -181,7 +191,8 @@ const BUDGETS: readonly SizeBudget[] = [
     // +168 B: more file extensions (documents, video, audio, archives, feeds) and the logged non-string `preferred`.
     // +119 B: routing reads escapes of unreserved characters decoded (`/%74h/x` is `/th/x`) and redirects an encoded locale segment to its plain spelling. Measured 4958 B + 1%.
     // An encoded-spelling redirect is private, and an explicit pathname with a dot segment is resolved. Measured 5056 B + ~0.5%.
-    maxGzipBytes: 5080,
+    // +145 B: `localeCookie` (the cookie for a cookie collector), and `_` read as `-` in a tag from outside. Measured 5200 B + ~0.5%.
+    maxGzipBytes: 5225,
     allowImports: ["node:*"],
   },
   {
@@ -353,7 +364,15 @@ const BUDGETS: readonly SizeBudget[] = [
     // Includes the route index built at define time (~0.5 KB): constant-time resolution at any
     // table size, and decoded comparison of non-ASCII pathnames.
     // +~120 B: `getLocaleName` (a locale's name in its own language, one `Intl.DisplayNames` per language). Measured 3930 B + 1%.
-    maxGzipBytes: 4040,
+    // +513 B: `pathLocale` (~410 B alone, see below), `getLocaleName` names a regional Chinese locale by its script (~150 B), `og:locale` adds a likely territory, `withoutLocale` keeps an absolute URL's origin and an empty or query-only href, and repeated slashes collapse. Measured 4446 B + 1%.
+    maxGzipBytes: 4490,
+  },
+  {
+    // The locale of a pathname without the route table: no `defineLocalizedRoutes`, no `Intl`.
+    name: "@typedintl/core/seo (pathLocale)",
+    entry: "packages/typedintl/dist/seo/index.js",
+    exports: ["pathLocale"],
+    maxGzipBytes: 420,
   },
   {
     name: "@typedintl/core/providers/next/client",
@@ -375,7 +394,8 @@ const BUDGETS: readonly SizeBudget[] = [
     // 0.4.0 review, +~75 B: `use()` on every render (~45 B) and a new controlled locale starting its words before the render (~30 B). Measured 10263 B + 1%.
     // 0.4.0, +~130 B: a scoped translator keeps each joined key's value per locale, so `t` of a namespace finds a message with one lookup, as on a whole catalog (it was ~2x slower per call). Measured 10451 B + 1%.
     // 0.6.0, +~220 B: the `createIntl` additions (~145 B) and one React context per realm (~80 B). Measured 10682 B + 1%.
-    maxGzipBytes: 10880,
+    // +107 B: the route helpers' `withoutLocale` (an absolute URL keeps its origin; an empty or query-only href stays) and collapsed repeated slashes. Measured 10879 B + 1%.
+    maxGzipBytes: 10990,
   },
   {
     name: "@typedintl/core/providers/next/server",
@@ -393,7 +413,8 @@ const BUDGETS: readonly SizeBudget[] = [
     // 0.4.0, +~140 B: a scoped translator keeps each joined key's value per locale, so `t` of a namespace finds a message with one lookup, as on a whole catalog (it was ~2x slower per call). Measured 11321 B + 1%.
     // 0.6.0, +~140 B: the `createIntl` additions. Measured 11502 B + 1%.
     // 0.6.0, +~45 B: the namespace store loads a route's reads (`getTranslations` shares it), and the request locale's store is one per realm. Measured 11634 B + 1%.
-    maxGzipBytes: 11750,
+    // 0.6.0, +~175 B: an encoded locale segment read as the server reads it, then the route helpers' `withoutLocale` (an absolute URL keeps its origin; an empty or query-only href stays) and collapsed repeated slashes. Measured 11812 B + 1%.
+    maxGzipBytes: 11930,
     allowImports: ["node:*"],
   },
   {
@@ -413,7 +434,8 @@ const BUDGETS: readonly SizeBudget[] = [
     // +169 B: more file extensions (documents, video, audio, archives, feeds) and the logged non-string `preferred`.
     // +132 B, in the lazy routing chunk the browser never loads: escapes of unreserved characters read decoded. Measured 7034 B + 1%.
     // In the lazy routing chunk too: an encoded-spelling redirect is private, and an explicit pathname with a dot segment is resolved. Measured 7155 B + ~0.5%.
-    maxGzipBytes: 7190,
+    // +228 B: `localeStep` (the middleware's decision as a step an app calls, its redirect handed back); `localeMiddleware` alone grows ~19 B. Measured 7362 B + ~0.5%.
+    maxGzipBytes: 7400,
     allowImports: ["node:*"],
   },
   {
@@ -437,7 +459,8 @@ const BUDGETS: readonly SizeBudget[] = [
     // +~370 B: the `defineI18n` additions: `ready()` reads `zh-TW, zh` in Traditional Chinese (~70 B), writes the cookie's `domain`, `path`, `secure` and `sameSite` (~80 B) and checks them at setup as the server does (~220 B). Measured 10665 B + 1%.
     // 0.6.0, +~190 B: the store loads a route's reads in the locale the route asks for, and hands back a load that has yet to settle (a route's code outside components, which the plugin hands `routeReads`/`withReads`; those live in their own module, not counted here); a set tells its locales to them; a render replays on a load another path finished. Measured 10890 B + 1%.
     // +158 B over the 10666 B measured before, no margin: a render and a route wait only for a load that brings words still missing (33 B); a route's reads get the default locale, for a path without its optional locale param (20 B); a namespace is complete only once its words are merged (52 B), remembered per namespace and locale, with the check in a function of its own (53 B). Measured 10824 B.
-    maxGzipBytes: 10824,
+    // +33 B: `persist.initial` (a start that never writes the store). Measured 10857 B, no margin.
+    maxGzipBytes: 10860,
   },
   {
     // A server renders the hints from the build's chunk map: browser bundles import the stub
@@ -698,7 +721,7 @@ const README_ROWS: readonly ReadmeRow[] = [
   {
     path: "@typedintl/core",
     what: (size) =>
-      `\`defineI18n\` (${size("typedintl (defineI18n)")} with \`glob\`), \`createIntl\` (${size("typedintl (createIntl)")} alone), \`messagesOf\`, \`msg\`, \`composeCatalogs\`, \`simpleSyntax\`, \`createMissingReporter\` (${size("typedintl (createMissingReporter)")}), \`escapingSyntax\` (${size("typedintl (escapingSyntax)")}), types`,
+      `\`defineI18n\` (${size("typedintl (defineI18n)")} with \`glob\`), \`createIntl\` (${size("typedintl (createIntl)")} alone), \`messagesOf\`, \`msg\`, \`composeCatalogs\`, \`simpleSyntax\`, \`createMissingReporter\` (${size("typedintl (createMissingReporter)")}), \`escapingSyntax\` (${size("typedintl (escapingSyntax)")}), the locale cookie for the browser or a cookie collector (\`serializeLocaleCookie\`, \`clearLocaleCookie\`, \`localeCookie\`: ${size("typedintl (locale cookie helpers)")}), types`,
     gzip: (size) => size("typedintl (full barrel)"),
   },
   {
@@ -726,8 +749,8 @@ const README_ROWS: readonly ReadmeRow[] = [
   },
   {
     path: "@typedintl/core/seo",
-    what: () =>
-      "`defineLocalizedRoutes`, `getSeoMetadata`, `getSitemapEntries`, `getLocaleInfo`, `getLocaleName`",
+    what: (size) =>
+      `\`defineLocalizedRoutes\`, \`getSeoMetadata\`, \`getSitemapEntries\`, \`getLocaleInfo\`, \`getLocaleName\`, \`pathLocale\` (the locale of a pathname, browser-safe: ${size("@typedintl/core/seo (pathLocale)")} alone)`,
     gzip: (size) => size("@typedintl/core/seo"),
   },
   {
@@ -778,7 +801,7 @@ const README_ROWS: readonly ReadmeRow[] = [
   {
     path: "@typedintl/core/providers/tanstack-start",
     what: () =>
-      "`localeMiddleware` and `localeFunctionMiddleware` for TanStack Start requests and server functions; `setupNamespaceHydration` and `routeChunks` for namespaces",
+      "`localeMiddleware` and `localeFunctionMiddleware` for TanStack Start requests and server functions, `localeStep` (the same decision as a step between an app's own); `setupNamespaceHydration` and `routeChunks` for namespaces",
     gzip: (size) => size("@typedintl/core/providers/tanstack-start"),
   },
   {

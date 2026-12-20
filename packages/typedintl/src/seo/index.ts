@@ -28,6 +28,8 @@ export {
   type SitemapPage,
 } from "./metadata.js";
 
+export { pathLocale, type PathLocaleOptions } from "./path-locale.js";
+
 export {
   getLocaleInfo,
   getLocaleName,

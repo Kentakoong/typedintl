@@ -38,6 +38,13 @@ export {
   type MissingReporterOptions,
 } from "./missing-reporter.js";
 export { escapingSyntax } from "./escape.js";
+export {
+  clearLocaleCookie,
+  localeCookie,
+  serializeLocaleCookie,
+  type LocaleCookie,
+  type SetLocaleCookieOptions,
+} from "./locale-cookie.js";
 export { simpleSyntax } from "./syntax.js";
 export { trustedCatalog } from "./trust.js";
 export type {

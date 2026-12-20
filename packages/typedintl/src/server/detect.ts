@@ -5,9 +5,14 @@ import {
   type BoundedCache,
 } from "@typedintl/shared";
 import { parseCookie } from "cookie";
-import { decodeUnreserved } from "../seo/path-locale.js";
+import {
+  decodeUnreserved,
+  firstSegment,
+  normalizeBasePath,
+  stripBase,
+} from "../seo/path-locale.js";
 
-export { decodeUnreserved };
+export { decodeUnreserved, firstSegment, normalizeBasePath, stripBase };
 
 /** One parsed `Accept-Language` entry. */
 export interface AcceptLanguageEntry {
@@ -80,16 +85,17 @@ const MAX_LOCALE_TAG_LENGTH = 64;
 const canonicalCache = /*#__PURE__*/ createBoundedCache<string>(DEFAULT_CACHE_SIZE);
 
 /**
- * Normalizes a BCP-47 locale tag to canonical casing, or returns `undefined`
- * if the tag is syntactically invalid.
+ * Normalizes a locale tag to canonical BCP 47 casing, or returns `undefined` if the tag is
+ * syntactically invalid. `_` separators are read as `-`, as a Unicode locale identifier allows
+ * (UTS #35): POSIX, Java and Android write `en_US`.
  *
- * @param locale - Raw tag, e.g. `"EN-us"`.
- * @returns The canonical tag (`"en-US"`), or `undefined` for invalid tags, `"*"`, `_` separators
- * and tags longer than 64 characters.
+ * @param locale - Raw tag, e.g. `"EN-us"` or `"th_TH"`.
+ * @returns The canonical tag (`"en-US"`, `"th-TH"`), or `undefined` for invalid tags, `"*"` and
+ * tags longer than 64 characters.
  */
 export function canonicalizeLocale(locale: string): string | undefined {
-  const trimmed = locale.trim();
-  // The pattern also rejects "", "*" and `_` separators.
+  const trimmed = locale.trim().replaceAll("_", "-");
+  // The pattern also rejects "" and "*".
   if (trimmed.length > MAX_LOCALE_TAG_LENGTH || !BCP47_SUBTAG_RE.test(trimmed)) return undefined;
   // "" marks a memoized invalid tag; ICU canonicalization costs 1-6 µs per call.
   const canonical = canonicalCache.get(trimmed, () => {
@@ -329,7 +335,12 @@ export function isValidLocale(
   supportedLocales?: readonly string[],
 ): locale is string;
 export function isValidLocale(locale: unknown, supportedLocales?: readonly string[]): boolean {
-  if (typeof locale !== "string" || canonicalizeLocale(locale) === undefined) {
+  // `_` is no BCP 47 separator: a valid tag is written with `-`.
+  if (
+    typeof locale !== "string" ||
+    locale.includes("_") ||
+    canonicalizeLocale(locale) === undefined
+  ) {
     return false;
   }
   return supportedLocales === undefined || supportedLocales.includes(locale);
@@ -418,22 +429,6 @@ export function parseAcceptLanguage(header: string | null | undefined): AcceptLa
   return dedupeByLocale(parsed);
 }
 
-/** `basePath` as `/a/b`: one leading slash, no trailing one; `""` for the site root. */
-export function normalizeBasePath(basePath: string | undefined): string {
-  const trimmed = (basePath ?? "").trim().replaceAll(/^\/+|\/+$/gu, "");
-  return trimmed.length === 0 ? "" : `/${trimmed}`;
-}
-
-/**
- * `pathname` without the normalized `base`: `/` for the base itself, `undefined` for a path
- * outside it (`/admins` is not under `/admin`).
- */
-export function stripBase(pathname: string, base: string): string | undefined {
-  if (base.length === 0) return pathname;
-  if (pathname === base) return "/";
-  return pathname.startsWith(`${base}/`) ? pathname.slice(base.length) : undefined;
-}
-
 /** A `.` or `..` segment, plain or escaped, between slashes (or backslashes, which URLs read as slashes). */
 const DOT_SEGMENT_RE = /(?:^|[/\\])(?:\.|%2e){1,2}(?:[/\\]|$)/iu;
 
@@ -455,14 +450,6 @@ export function requestPathname(request: Request, explicitPathname?: string): st
   } catch {
     return undefined;
   }
-}
-
-/** First segment of a pathname, e.g. `fr` for `/fr/about`; `undefined` for `/` or `""`. */
-export function firstSegment(pathname: string): string | undefined {
-  const trimmed = pathname.startsWith("/") ? pathname.slice(1) : pathname;
-  if (trimmed.length === 0) return undefined;
-  const slashIdx = trimmed.indexOf("/");
-  return slashIdx === -1 ? trimmed : trimmed.slice(0, slashIdx);
 }
 
 /** First path segment after the base path, e.g. `fr` for `/fr/about` (or `/%66r/about`). */
@@ -506,7 +493,9 @@ export function segmentLocaleIndex(
   segment: string | undefined,
   locales: readonly string[],
 ): number {
-  const canonical = segment === undefined ? undefined : canonicalizeLocale(segment);
+  // A path segment names a locale as written with `-`: `/en_US` is a page, not `en-US`.
+  const canonical =
+    segment === undefined || segment.includes("_") ? undefined : canonicalizeLocale(segment);
   return canonical === undefined
     ? -1
     : lookupLocale(canonical, getLocaleIndex(locales).entries, false);

@@ -18,6 +18,7 @@ function normalizePath(path: string): string {
   let rest = path.replaceAll(CONTROL_CHARS_RE, "");
   while (rest.length > 0 && /^[\s/\\]$/u.test(rest.charAt(0))) rest = rest.slice(1);
   while (rest.length > 0 && /^[\s/]$/u.test(rest.at(-1) ?? "")) rest = rest.slice(0, -1);
+  while (rest.includes("//")) rest = rest.replace("//", "/");
   return `/${rest}`;
 }
 
@@ -182,7 +183,7 @@ export function defineLocalizedRoutes<TLocale extends string>(
     const prefix =
       prefixMode === "never" || first === undefined
         ? undefined
-        : locales.find((locale) => locale.toLowerCase() === first.toLowerCase());
+        : locales.find((locale) => locale.toLowerCase() === keyOf(first).toLowerCase());
     return prefix === undefined
       ? { prefix, stripped: normalized }
       : { prefix, stripped: normalizePath(`/${rest.join("/")}`) };
@@ -297,6 +298,8 @@ export function defineLocalizedRoutes<TLocale extends string>(
     prefixMode,
     withLocale: { unsafe },
     withoutLocale: (pathname: string): string => {
+      const head = pathname.replaceAll(CONTROL_CHARS_RE, "").trimStart();
+      if (head === "" || head.startsWith("?") || head.startsWith("#")) return head;
       const { suffix, stripped, found } = resolve(pathname);
       return `${found ? found.canonicalPath : stripped}${suffix}`;
     },

@@ -594,6 +594,31 @@ describe("review fixes", () => {
 });
 
 describe("routing safety", () => {
+  it("routes a dotted page path with list-form ignoredPaths too, so no function is needed", () => {
+    const listed = { ...base, redirect: true, ignoredPaths: ["/api", "/_serverFn", "/images"] };
+    for (const path of ["/users/john.doe", "/u/v1.2", "/blog/node.js-tips"]) {
+      const route = resolveLocaleRoute(request(`http://x${path}`), listed);
+      expect({
+        path,
+        ignored: route.ignored,
+        location: route.redirect?.headers.get("Location"),
+      }).toEqual({
+        path,
+        ignored: false,
+        location: `/en${path}`,
+      });
+    }
+    for (const path of ["/api/x.json", "/_serverFn/abc", "/images/a.b", "/robots.txt"]) {
+      expect({
+        path,
+        ignored: resolveLocaleRoute(request(`http://x${path}`), listed).ignored,
+      }).toEqual({
+        path,
+        ignored: true,
+      });
+    }
+  });
+
   it("counts only known static file extensions as files, so a dot in a page path still redirects and asks preferred", async () => {
     const paths = ["/users/john.doe", "/blog/node.js-tips", "/invite/a@b.co"];
     const results = await Promise.all(

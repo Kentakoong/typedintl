@@ -32,3 +32,5 @@ export {
   type SetLocaleCookieOptions,
   type VaryHeaderOptions,
 } from "./context.js";
+
+export { localeCookie, type LocaleCookie } from "../core/locale-cookie.js";

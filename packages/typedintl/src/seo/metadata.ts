@@ -154,11 +154,30 @@ function toOriginUrl(origin: string, path: string, trailingSlash: boolean): stri
 /** Matches a region subtag: two letters (`US`) or three digits (`419`). */
 const REGION_SUBTAG_RE = /^(?:[a-z]{2}|\d{3})$/iu;
 
-/** Converts `en-US` to OpenGraph's `en_US` form (script and variant subtags are dropped). */
+/**
+ * The likely region of a tag without one (`en` → `US`, `zh-Hant` → `TW`: CLDR likely subtags), or
+ * `undefined`. Arabic is `AR`, as Open Graph's (Facebook's) locale list names it, not its likely
+ * `EG`.
+ */
+function likelyRegion(tag: string, language: string): string | undefined {
+  if (language.toLowerCase() === "ar") return "AR";
+  try {
+    return new Intl.Locale(tag).maximize().region;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Converts a locale to Open Graph's `language_TERRITORY` form: `en-US` → `en_US`, and a tag
+ * without a region gets its likely territory (`en` → `en_US`, `zh-Hant` → `zh_TW`). Script and
+ * variant subtags are dropped (`zh-Hant-TW` → `zh_TW`).
+ */
 function toOgLocale(locale: string): string {
   const parts = locale.split("-");
   const language = parts[0] ?? locale;
-  const region = parts.slice(1).find((part) => REGION_SUBTAG_RE.test(part));
+  const region =
+    parts.slice(1).find((part) => REGION_SUBTAG_RE.test(part)) ?? likelyRegion(locale, language);
   return region === undefined ? language : `${language}_${region.toUpperCase()}`;
 }
 

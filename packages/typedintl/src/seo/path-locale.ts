@@ -1,5 +1,29 @@
-// Browser-safe path reading, shared by the server's routing (`@typedintl/core/server`) and the
-// route helpers (`@typedintl/core/seo`): no `node:` import.
+// Browser-safe path reading, shared by the server's routing (`@typedintl/core/server`) and
+// `pathLocale` (`@typedintl/core/seo`): no `node:` import, no `Intl` canonicalization.
+
+/** `basePath` as `/a/b`: one leading slash, no trailing one; `""` for the site root. */
+export function normalizeBasePath(basePath: string | undefined): string {
+  const trimmed = (basePath ?? "").trim().replaceAll(/^\/+|\/+$/gu, "");
+  return trimmed.length === 0 ? "" : `/${trimmed}`;
+}
+
+/**
+ * `pathname` without the normalized `base`: `/` for the base itself, `undefined` for a path
+ * outside it (`/admins` is not under `/admin`).
+ */
+export function stripBase(pathname: string, base: string): string | undefined {
+  if (base.length === 0) return pathname;
+  if (pathname === base) return "/";
+  return pathname.startsWith(`${base}/`) ? pathname.slice(base.length) : undefined;
+}
+
+/** First segment of a pathname, e.g. `fr` for `/fr/about`; `undefined` for `/` or `""`. */
+export function firstSegment(pathname: string): string | undefined {
+  const trimmed = pathname.startsWith("/") ? pathname.slice(1) : pathname;
+  if (trimmed.length === 0) return undefined;
+  const slashIdx = trimmed.indexOf("/");
+  return slashIdx === -1 ? trimmed : trimmed.slice(0, slashIdx);
+}
 
 /**
  * An escape of an RFC 3986 unreserved character: `-`, `.`, a digit, a letter, `_` or `~`. Each
@@ -13,3 +37,50 @@ const UNRESERVED_ESCAPE_RE = /%(?:2[de]|3\d|[46][1-9a-f]|[57][\da]|5f|7e)/giu;
  */
 export const decodeUnreserved = (path: string): string =>
   path.replaceAll(UNRESERVED_ESCAPE_RE, (escape) => decodeURIComponent(escape));
+
+/** Where a `?query` or `#hash` starts. */
+const SUFFIX_RE = /[?#]/u;
+
+/** Options for {@link pathLocale}. */
+export interface PathLocaleOptions<TLocale extends string = string> {
+  /** Supported locales. */
+  readonly locales: readonly TLocale[];
+  /**
+   * Path the app is served under, e.g. `"/admin"`: the locale is the first segment after it, and a
+   * path outside it names none.
+   * @default "" (the site root)
+   */
+  readonly basePath?: string | undefined;
+}
+
+/**
+ * The locale a pathname's first segment after the base path names, read as the server's routing
+ * reads it: ignoring case, with escapes of unreserved characters decoded (`/TH/x` and `/%74h/x` are
+ * `th`). Small and browser-safe: no route table, no `Intl`, no server code. For the page a shell,
+ * an error page or a link is drawn in, on the server or in the browser.
+ *
+ * @param pathname - A pathname (`/admin/th/courses`); a `?query` or `#hash` is ignored.
+ * @param options - Supported locales and the base path.
+ * @returns The configured locale, or `undefined` when the segment names none or the path is outside
+ * the base path.
+ * @example
+ * ```ts
+ * pathLocale("/admin/th/courses", { locales: ["en", "th"], basePath: "/admin" }); // "th"
+ * pathLocale(location.pathname, { locales }) ?? defaultLocale;
+ * ```
+ */
+export function pathLocale<const TLocale extends string>(
+  pathname: string,
+  options: PathLocaleOptions<TLocale>,
+): TLocale | undefined {
+  const cut = pathname.search(SUFFIX_RE);
+  const path = decodeUnreserved(cut === -1 ? pathname : pathname.slice(0, cut));
+  const inner = stripBase(
+    path.startsWith("/") ? path : `/${path}`,
+    normalizeBasePath(options.basePath),
+  );
+  const segment = inner === undefined ? undefined : firstSegment(inner)?.toLowerCase();
+  return segment === undefined
+    ? undefined
+    : options.locales.find((locale) => locale.toLowerCase() === segment);
+}

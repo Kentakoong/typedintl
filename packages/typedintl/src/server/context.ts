@@ -1,7 +1,14 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import { assertLocaleCookie } from "../core/cookie-attributes.js";
+import { serializeCookie, type SetLocaleCookieOptions } from "../core/locale-cookie.js";
 import { detectLocaleDetails, type DetectLocaleConfig } from "./detect.js";
 import { type LocaleRoutingOptions, preferredFor, resolveLocaleRoute } from "./route.js";
+
+export {
+  clearLocaleCookie,
+  serializeCookie,
+  serializeLocaleCookie,
+  type SetLocaleCookieOptions,
+} from "../core/locale-cookie.js";
 
 /** Options for building the `Vary` response header. */
 export interface VaryHeaderOptions {
@@ -19,46 +26,6 @@ export interface VaryHeaderOptions {
   existing?: string | null | undefined;
   /** Additional header names to include. */
   extra?: readonly string[] | undefined;
-}
-
-/** Options for the locale `Set-Cookie` header. */
-export interface SetLocaleCookieOptions {
-  /**
-   * Cookie name.
-   * @default config.cookieName ?? "locale"
-   */
-  name?: string | undefined;
-  /**
-   * Cookie `Path`.
-   * @default "/"
-   */
-  path?: string | undefined;
-  /**
-   * Cookie `Domain`, e.g. `".example.com"` to share the locale across subdomains.
-   * @default undefined (host-only cookie)
-   */
-  domain?: string | undefined;
-  /**
-   * Cookie lifetime in seconds (truncated to an integer).
-   * @default undefined (session cookie)
-   */
-  maxAge?: number | undefined;
-  /**
-   * Cookie `SameSite` attribute. `"None"` needs `secure: true` (browsers reject the cookie
-   * otherwise), and setup throws without it.
-   * @default "Lax"
-   */
-  sameSite?: "Lax" | "Strict" | "None" | undefined;
-  /**
-   * Add the `HttpOnly` attribute.
-   * @default false
-   */
-  httpOnly?: boolean | undefined;
-  /**
-   * Add the `Secure` attribute.
-   * @default false
-   */
-  secure?: boolean | undefined;
 }
 
 /**
@@ -241,29 +208,6 @@ export function cookieHoldsLocale(request: Request, name: string, locale: string
 /** An RFC 9110 field name (token): anything else would corrupt the response headers. */
 const HEADER_NAME_RE = /^[!#$%&'*+\-.^_`|~\dA-Za-z]+$/u;
 
-/**
- * Locale `Set-Cookie` value (internal: shared with the framework presets).
- *
- * @throws TypeError for a name, path, domain or `maxAge` that is not valid in a cookie, or
- * `SameSite=None` without `Secure`.
- */
-export function serializeCookie(
-  name: string,
-  value: string,
-  options: SetLocaleCookieOptions,
-): string {
-  const { path = "/", domain } = options;
-  const maxAge = options.maxAge === undefined ? undefined : Math.trunc(options.maxAge);
-  assertLocaleCookie({ ...options, name, path, maxAge });
-  let cookie = `${name}=${encodeURIComponent(value)}`;
-  if (maxAge !== undefined) cookie += `; Max-Age=${maxAge}`;
-  if (domain !== undefined) cookie += `; Domain=${domain}`;
-  if (path !== "") cookie += `; Path=${path}`;
-  if (options.httpOnly === true) cookie += "; HttpOnly";
-  if (options.secure === true) cookie += "; Secure";
-  return `${cookie}; SameSite=${options.sameSite ?? "Lax"}`;
-}
-
 /** What {@link createLocaleMiddleware} adds to a page response. */
 interface LocaleHeaders {
   readonly vary: boolean;
@@ -299,44 +243,6 @@ function withLocaleHeaders(response: Response, add: LocaleHeaders): Response {
     statusText: response.statusText,
     headers,
   });
-}
-
-/**
- * A `Set-Cookie` value that stores `locale` in the locale cookie, for a response the presets do
- * not write (a server function that switches the locale).
- *
- * @param locale - The locale to store.
- * @param options - Cookie name (default `"locale"`) and attributes (`maxAge`, `domain`, `secure`,
- * `sameSite`, ...).
- * @returns The header value.
- * @throws TypeError for a name, path, domain or `maxAge` that is not valid in a cookie.
- * @example
- * ```ts
- * headers.append("Set-Cookie", serializeLocaleCookie("th", { maxAge: 31_536_000, secure: true }));
- * ```
- */
-export function serializeLocaleCookie(
-  locale: string,
-  options: SetLocaleCookieOptions = {},
-): string {
-  return serializeCookie(options.name ?? "locale", locale, options);
-}
-
-/**
- * A `Set-Cookie` value that deletes the locale cookie, e.g. on sign-out. Pass the name, `path` and
- * `domain` it was written with: a cookie is only replaced by one with the same three.
- *
- * @param options - Cookie name (default `"locale"`) and attributes; `maxAge` is ignored.
- * @returns The header value (`Max-Age=0` and an `Expires` in the past).
- * @throws TypeError for a name, path or domain that is not valid in a cookie.
- * @example
- * ```ts
- * headers.append("Set-Cookie", clearLocaleCookie({ domain: ".example.com", secure: true }));
- * ```
- */
-export function clearLocaleCookie(options: SetLocaleCookieOptions = {}): string {
-  const cookie = serializeCookie(options.name ?? "locale", "", { ...options, maxAge: 0 });
-  return `${cookie}; Expires=Thu, 01 Jan 1970 00:00:00 GMT`;
 }
 
 /**

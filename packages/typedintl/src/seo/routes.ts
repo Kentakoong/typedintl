@@ -177,11 +177,14 @@ export interface LocalizedRouteHelpers<TLocale extends string = string> {
   readonly build: UnsafeLocalize<TLocale>;
   /**
    * Convert a localized pathname back to its canonical form, keeping any `?query` or `#hash`.
-   * Pathnames compare decoded, so a percent-encoded `usePathname()` resolves like the raw one.
+   * Pathnames compare decoded, so a percent-encoded `usePathname()` resolves like the raw one. An
+   * absolute `http(s)` URL keeps its origin (`https://x.test/th/c?a` → `https://x.test/c?a`); an
+   * empty href, or a `?query` or `#hash` alone, is returned as it is.
    *
-   * @param pathname - Localized pathname, with or without locale prefix.
-   * @returns The canonical pathname (never protocol-relative). A pathname that is no route comes
-   * back normalized, in the encoding it was given in.
+   * @param pathname - Localized pathname or `http(s)` URL, with or without locale prefix.
+   * @returns The canonical pathname (never protocol-relative; no trailing slash, as route keys are
+   * written), or the URL with it. A pathname that is no route comes back normalized (repeated
+   * slashes collapsed), in the encoding it was given in.
    */
   withoutLocale(pathname: string): string;
   /**
@@ -247,12 +250,19 @@ const CONTROL_CHARS_RE = /[\u0000-\u001F\u007F]/gu;
 const LEADING_RE = /^[\s/\\]+/u;
 const SPACE_RE = /\s/u;
 
+/** A run of slashes inside a path: one empty segment or more. */
+const REPEATED_SLASHES_RE = /\/{2,}/gu;
+
 /**
- * `/` and the path without control characters, leading slashes, backslashes and whitespace, and
- * trailing slashes and whitespace. Never protocol-relative, and idempotent.
+ * `/` and the path without control characters, leading slashes, backslashes and whitespace,
+ * trailing slashes and whitespace, and with each run of slashes inside it collapsed to one (as the
+ * server's locale redirect does). Never protocol-relative, and idempotent.
  */
 function normalizePath(path: string): string {
-  const stripped = path.replaceAll(CONTROL_CHARS_RE, "").replace(LEADING_RE, "");
+  const stripped = path
+    .replaceAll(CONTROL_CHARS_RE, "")
+    .replace(LEADING_RE, "")
+    .replaceAll(REPEATED_SLASHES_RE, "/");
   // A loop, not a `[\s/]+$` regex, which backtracks quadratically on long runs.
   let end = stripped.length;
   while (end > 0) {
@@ -688,10 +698,24 @@ function withLocale<TLocale extends string>(
   return `${encodePath(applyPrefix(context, concrete, locale))}${encodeSuffix(suffix)}`;
 }
 
+/** An absolute `http:` or `https:` URL: the only scheme `withoutLocale` reads as a URL. */
+const HTTP_URL_RE = /^https?:\/\//iu;
+
 function withoutLocale<TLocale extends string>(
   context: RouteContext<TLocale>,
   pathname: string,
 ): string {
+  const head = pathname.replaceAll(CONTROL_CHARS_RE, "").trimStart();
+  // An empty href (this page) and a `?query` or `#hash` alone stay relative to the page.
+  if (/^(?:[?#]|$)/u.test(head)) return head;
+  if (HTTP_URL_RE.test(head)) {
+    try {
+      const url = new URL(head);
+      return `${url.origin}${withoutLocale(context, `${url.pathname}${url.search}${url.hash}`)}`;
+    } catch {
+      // Not a URL after all (`http://[`): read it as a path.
+    }
+  }
   const { suffix, strippedPath, resolved } = resolvePath(context, pathname);
   return `${resolved ? resolved.canonicalPath : strippedPath}${suffix}`;
 }
