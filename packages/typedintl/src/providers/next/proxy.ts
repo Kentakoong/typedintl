@@ -46,6 +46,17 @@ export type ProxyRequest = Request & {
     | undefined;
 };
 
+/**
+ * `raw` with escapes of unreserved characters decoded when its first segment is a locale spelled
+ * with them, as the server presets read it; a plain locale segment keeps the rest as written.
+ */
+function routedPath(raw: string, byLowerCase: ReadonlyMap<string, string>): string {
+  const end = raw.indexOf("/", 1);
+  const head = raw.slice(1, end === -1 ? undefined : end);
+  const decoded = decodeUnreserved(head);
+  return decoded !== head && byLowerCase.has(decoded.toLowerCase()) ? decodeUnreserved(raw) : raw;
+}
+
 /** The locale a URL itself names (if any) and its canonical pathname. */
 function resolveUrl<TLocale extends string>(
   routes: LocalizedRouteHelpers<TLocale>,
@@ -86,10 +97,11 @@ function respondIn<TLocale extends string>(
     readonly personal: boolean;
     readonly defaultLocale: TLocale;
   },
+  raw: string,
 ): Response {
   const { locale, canonical, personal } = route;
   const target = routes.withLocale.unsafe(canonical, locale);
-  if (target === route.pathname) {
+  if (target === raw) {
     const internal = `/${locale}${canonical === "/" ? "" : canonical}`;
     return rewrite(toUrl(request, internal, routes.trailingSlash));
   }
@@ -102,7 +114,9 @@ function respondIn<TLocale extends string>(
     toUrl(request, target, routes.trailingSlash),
     !personal && targetNamesLocale ? 308 : 307,
   );
+  // A redirect from an encoded spelling stays out of shared caches, as the server presets' does.
   if (personal) response.headers.set("Cache-Control", "no-store");
+  else if (raw !== route.pathname) response.headers.set("Cache-Control", "private");
   return response;
 }
 
@@ -225,9 +239,10 @@ export function createProxy<TLocale extends string>(
 
   const respond = (
     request: ProxyRequest,
-    pathname: string,
+    raw: string,
     chosen: string | null | undefined,
   ): Response => {
+    const pathname = routedPath(raw, byLowerCase);
     const { named, canonical } = resolveUrl(routes, byLowerCase, pathname);
     const wanted = chosen == null ? undefined : matchLocale([chosen], locales, defaultLocale);
     // The user's choice decides only where it differs from what the URL names.
@@ -237,13 +252,18 @@ export function createProxy<TLocale extends string>(
       fromPreferred ??
       named ??
       (negotiated ? detectLocaleDetails(request, detection).locale : defaultLocale);
-    const response = respondIn(request, routes, {
-      locale,
-      canonical,
-      pathname,
-      personal: negotiated || fromPreferred !== undefined,
-      defaultLocale,
-    });
+    const response = respondIn(
+      request,
+      routes,
+      {
+        locale,
+        canonical,
+        pathname,
+        personal: negotiated || fromPreferred !== undefined,
+        defaultLocale,
+      },
+      raw,
+    );
 
     const remembered = fromPreferred ?? named;
     if (remembered !== undefined) rememberLocale(request, response, remembered);

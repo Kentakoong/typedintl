@@ -178,7 +178,7 @@ const BUDGETS: readonly SizeBudget[] = [
     // +~249 B: files are known static extensions (images, fonts, audio and video, archives, `.html`, `.csv`, scripts), not any dot (~132 B for the list), a `preferred` that throws, rejects or answers a non-string falls back to detection and is logged (~85 B), and the cookie check refuses an unknown `sameSite` (~30 B). Measured 4671 B.
     // +168 B: more file extensions (documents, video, audio, archives, feeds) and the logged non-string `preferred`.
     // +119 B: routing reads escapes of unreserved characters decoded (`/%74h/x` is `/th/x`) and redirects an encoded locale segment to its plain spelling. Measured 4958 B + 1%.
-    maxGzipBytes: 5008,
+    maxGzipBytes: 5050,
     allowImports: ["node:*"],
   },
   {
@@ -190,7 +190,7 @@ const BUDGETS: readonly SizeBudget[] = [
     // +~252 B: as `@typedintl/core/server` (static file extensions, the `preferred` fallback, the `sameSite` check). Measured 4463 B.
     // +167 B: as `@typedintl/core/server`: more file extensions and the logged non-string `preferred`.
     // +110 B: as `@typedintl/core/server`: escapes of unreserved characters read decoded. Measured 4740 B + 1%.
-    maxGzipBytes: 4788,
+    maxGzipBytes: 4835,
     allowImports: ["node:*"],
   },
   {
@@ -349,7 +349,7 @@ const BUDGETS: readonly SizeBudget[] = [
     // Includes the route index built at define time (~0.5 KB): constant-time resolution at any
     // table size, and decoded comparison of non-ASCII pathnames.
     // +~120 B: `getLocaleName` (a locale's name in its own language, one `Intl.DisplayNames` per language). Measured 3930 B + 1%.
-    maxGzipBytes: 3970,
+    maxGzipBytes: 4040,
   },
   {
     name: "@typedintl/core/providers/next/client",
@@ -371,7 +371,7 @@ const BUDGETS: readonly SizeBudget[] = [
     // 0.4.0 review, +~75 B: `use()` on every render (~45 B) and a new controlled locale starting its words before the render (~30 B). Measured 10263 B + 1%.
     // 0.4.0, +~130 B: a scoped translator keeps each joined key's value per locale, so `t` of a namespace finds a message with one lookup, as on a whole catalog (it was ~2x slower per call). Measured 10451 B + 1%.
     // 0.6.0, +~220 B: the `createIntl` additions (~145 B) and one React context per realm (~80 B). Measured 10682 B + 1%.
-    maxGzipBytes: 10790,
+    maxGzipBytes: 10880,
   },
   {
     name: "@typedintl/core/providers/next/server",
@@ -470,7 +470,7 @@ const BUDGETS: readonly SizeBudget[] = [
     // +~122 B: a `preferred` that throws, rejects or answers a non-string falls back to detection and is logged (~90 B), and the cookie check refuses an unknown `sameSite` (~30 B). Measured 4046 B.
     // +71 B: a `preferred` that answers a non-string is logged (the answer check moved into one function).
     // +73 B: an encoded locale prefix and `ignoredPaths` are read with escapes of unreserved characters decoded. Measured 4190 B + 1%.
-    maxGzipBytes: 4232,
+    maxGzipBytes: 4305,
     allowImports: ["node:*"],
   },
   {

@@ -122,6 +122,27 @@ const echo = (_: Request, locale: string) => new Response(locale);
 const locationOf = (response: unknown) =>
   response instanceof Response ? [response.status, response.headers.get("Location")] : response;
 
+const cacheOf = (path: string) =>
+  resolveLocaleRoute(request(`http://x${path}`), config).redirect?.headers.get("Cache-Control");
+const at = (pathname: string) => resolveLocaleRoute(request("http://x/"), { ...config, pathname });
+
+describe("the redirect from an encoded spelling", () => {
+  it("is private, so no shared cache stores a redirect for a spelling it may key apart", () => {
+    expect(cacheOf("/%65n/x")).toBe("private");
+    // A plain spelling in the wrong case stays a public permanent redirect.
+    expect(cacheOf("/EN/x")).toBeNull();
+    // A detected locale's redirect was already no-store.
+    expect(cacheOf("/x")).toBe("no-store");
+  });
+
+  it("reads an explicit pathname as a URL path, so %2e%2e never becomes a literal ..", () => {
+    expect(at("/%65n/%2e%2e/admin").pathname).not.toContain("..");
+    expect(at("/en/%2e%2e/admin")).toMatchObject({ locale: "en", pathname: "/admin" });
+    expect(at("/en/../th/x")).toMatchObject({ locale: "th", pathname: "/x" });
+    expect(at("en/x")).toMatchObject({ locale: "en", pathname: "/x" });
+  });
+});
+
 describe("the presets with a percent-encoded path", () => {
   it("createLocaleMiddleware redirects, or runs in the encoded segment's locale", async () => {
     const redirecting = createLocaleMiddleware(config);
@@ -169,6 +190,23 @@ describe("the presets with a percent-encoded path", () => {
     const switching = createProxy(i18n, { routes: never })(request("http://x/%74h/about"));
     expect(locationOf(switching)).toEqual([307, "http://x/about"]);
   });
+
+  it("Next createProxy decodes the rest like the server presets, privately", () => {
+    const routes = defineLocalizedRoutes({ ...base, prefixMode: "always" });
+    const proxy = createProxy(i18n, { routes });
+    const encoded = proxy(request("http://x/%74h/%61bout"));
+    expect(locationOf(encoded)).toEqual([308, "http://x/th/about"]);
+    expect(encoded.headers.get("Cache-Control")).toBe("private");
+    // A plain locale segment keeps its rest as written, as the server presets do.
+    const plain = proxy(request("http://x/th/%61bout"));
+    expect(plain.headers.get("x-middleware-rewrite")).toBe("http://x/th/%61bout");
+    const wrongCase = proxy(request("http://x/TH/%61bout"));
+    expect(locationOf(wrongCase)).toEqual([308, "http://x/th/%61bout"]);
+    expect(wrongCase.headers.get("Cache-Control")).toBeNull();
+    const never = defineLocalizedRoutes({ ...base, prefixMode: "never" });
+    const switching = createProxy(i18n, { routes: never })(request("http://x/%74h/%61bout"));
+    expect(locationOf(switching)).toEqual([307, "http://x/about"]);
+  });
 });
 
 describe("the route helpers with a percent-encoded locale prefix", () => {
@@ -183,5 +221,21 @@ describe("the route helpers with a percent-encoded locale prefix", () => {
     expect(routes.withoutLocale("/%65n/%6fverview")).toBe("/%6fverview");
     expect(routes.withLocale.unsafe("/%74h/x", "en")).toBe("/en/x");
     expect(routes.match("/en%2Fx")).toMatchObject({ localeSource: "none", pathname: "/en%2Fx" });
+  });
+
+  it("decode only unreserved escapes, so no other character lower-cases into a locale", () => {
+    const uk = defineLocalizedRoutes({
+      locales: ["en", "uk"],
+      defaultLocale: "en",
+      prefixMode: "always",
+    });
+    // U+212A KELVIN SIGN lower-cases to `k`: `/u%E2%84%AA` is no spelling of `/uk`.
+    expect(uk.match("/u%E2%84%AA/x")).toMatchObject({ localeSource: "none" });
+    expect(uk.match("/u%6B/x")).toMatchObject({ locale: "uk", localeSource: "prefix" });
+    const proxy = createProxy(uk, { routes: uk, localeDetection: false });
+    expect(locationOf(proxy(request("http://x/u%E2%84%AA/x")))).toEqual([
+      308,
+      "http://x/en/u%E2%84%AA/x",
+    ]);
   });
 });

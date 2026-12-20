@@ -5,6 +5,9 @@ import {
   type BoundedCache,
 } from "@typedintl/shared";
 import { parseCookie } from "cookie";
+import { decodeUnreserved } from "../seo/path-locale.js";
+
+export { decodeUnreserved };
 
 /** One parsed `Accept-Language` entry. */
 export interface AcceptLanguageEntry {
@@ -432,14 +435,19 @@ export function stripBase(pathname: string, base: string): string | undefined {
 }
 
 /**
- * The request's pathname (or `explicitPathname`, with a leading slash added when it has none);
- * `undefined` when the URL does not parse.
+ * The request's pathname (or `explicitPathname`, with a leading slash added when it has none, read
+ * as a URL path); `undefined` when the URL does not parse.
  */
 export function requestPathname(request: Request, explicitPathname?: string): string | undefined {
-  if (explicitPathname !== undefined)
-    return explicitPathname.startsWith("/") ? explicitPathname : `/${explicitPathname}`;
   try {
-    return new URL(request.url, "http://localhost").pathname;
+    // An explicit pathname is read as a URL reads a request path: dot segments (`..`, `%2e%2e`)
+    // resolved and backslashes made slashes, so decoding escapes later never makes a `..`.
+    return explicitPathname === undefined
+      ? new URL(request.url, "http://localhost").pathname
+      : new URL(
+          explicitPathname.startsWith("/") ? explicitPathname : `/${explicitPathname}`,
+          "http://localhost",
+        ).pathname;
   } catch {
     return undefined;
   }
@@ -452,19 +460,6 @@ export function firstSegment(pathname: string): string | undefined {
   const slashIdx = trimmed.indexOf("/");
   return slashIdx === -1 ? trimmed : trimmed.slice(0, slashIdx);
 }
-
-/**
- * An escape of an RFC 3986 unreserved character: `-`, `.`, a digit, a letter, `_` or `~`. Each
- * means the character itself (RFC 3986 §6.2.2.2: `/%65n` is `/en`).
- */
-const UNRESERVED_ESCAPE_RE = /%(?:2[de]|3\d|[46][1-9a-f]|[57][\da]|5f|7e)/giu;
-
-/**
- * `path` with the escapes of unreserved characters decoded. Every other escape stays as written,
- * so `%2F` never becomes a separator.
- */
-export const decodeUnreserved = (path: string): string =>
-  path.replaceAll(UNRESERVED_ESCAPE_RE, (escape) => decodeURIComponent(escape));
 
 /** First path segment after the base path, e.g. `fr` for `/fr/about` (or `/%66r/about`). */
 function getPathFirstSegment(request: Request, config: DetectLocaleConfig): string | undefined {

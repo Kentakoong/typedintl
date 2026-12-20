@@ -207,21 +207,24 @@ function localizedPath(base: string, locale: string, rest: string, trailingSlash
 }
 
 /**
- * The redirect to `target` (with the request's query), as a path on the request's origin. A path that named the locale in another
- * case redirects the same way for everyone (`308`); any other redirect depends on the visitor
- * (cookie, `Accept-Language`, `preferred`): `307`, not stored, varying on what was read.
+ * The redirect to `target` (with the request's query), as a path on the request's origin. `from`:
+ * a path that named the locale in another case redirects the same way for everyone (`308`); one
+ * spelled with escapes does too, but `private`, as shared caches may key the spellings apart. Any
+ * other redirect depends on the visitor (cookie, `Accept-Language`, `preferred`): `307`, not
+ * stored, varying on what was read.
  */
 function redirectTo(
   request: Request,
   target: string,
-  fromPath: boolean,
+  from: "path" | "encoded path" | "visitor",
   config: LocaleRouteConfig,
 ): Response {
   // A path, not an absolute URL: behind a proxy that ends TLS, `request.url` may say `http:`.
   const headers = new Headers({
     Location: `${target}${new URL(request.url, "http://localhost").search}`,
   });
-  if (!fromPath) {
+  if (from === "encoded path") headers.set("Cache-Control", "private");
+  if (from === "visitor") {
     headers.set("Cache-Control", "no-store");
     const vary = [
       config.ignoreAcceptLanguage === true ? "" : "Accept-Language",
@@ -229,7 +232,7 @@ function redirectTo(
     ].filter((name) => name.length > 0);
     if (vary.length > 0) headers.set("Vary", vary.join(", "));
   }
-  return new Response(null, { status: fromPath ? 308 : 307, headers });
+  return new Response(null, { status: from === "visitor" ? 307 : 308, headers });
 }
 
 /** Whether `request` is a page request the redirect may answer (`GET` or `HEAD`). */
@@ -277,6 +280,7 @@ export function resolveLocaleRoute<const TLocale extends string = string>(
   // A locale segment (or base) spelled with escapes is answered with its plain spelling, as one in
   // another case is: only plain URLs reach the app, so no later step reads the path differently.
   const needed = redirect && !ignored && (segment !== locale || !plain) && isPageRequest(request);
+  const pathRedirect = plain ? "path" : "encoded path";
   return {
     ...detected,
     pathname,
@@ -285,7 +289,7 @@ export function resolveLocaleRoute<const TLocale extends string = string>(
       ? redirectTo(
           request,
           localizedPath(base, locale, pathname, config.trailingSlash === true),
-          source === "path",
+          source === "path" ? pathRedirect : "visitor",
           config,
         )
       : undefined,
