@@ -681,7 +681,10 @@ describe.each(COMPILERS)(
       ]);
       const opened = debug.flatMap((message) => {
         const found = /^Key types: reading (?<file>.+) \(/u.exec(message)?.groups?.["file"];
-        return found === undefined ? [] : [path.relative(path.join(root, "workspace-many"), found)];
+        // Relative to the workspace, with forward slashes on Windows too.
+        const relative =
+          found === undefined ? undefined : path.relative(path.join(root, "workspace-many"), found);
+        return relative === undefined ? [] : [relative.replaceAll("\\", "/")];
       });
       expect(opened).toEqual([
         "apps/admin/tsconfig.json",
