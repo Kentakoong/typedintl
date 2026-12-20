@@ -51,6 +51,6 @@ describe("reading one locale's words of a namespace in tooling", () => {
 
   it("a language with no file fails to import, which tooling catches to use a parent's or the main words", async () => {
     const file = "../fixtures/language-files/nope.json";
-    await expect(import(file, { with: { type: "json" } })).rejects.toThrow();
+    await expect(import(file, { with: { type: "json" } })).rejects.toThrow("nope.json");
   });
 });
