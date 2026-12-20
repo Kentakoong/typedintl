@@ -312,21 +312,24 @@ describe("review fixes", () => {
     ).toMatchObject({ title: "Locked", message: "Something went wrong." });
   });
 
-  it("treats a time zone the runtime does not know like one that throws", () => {
+  it("writes dates in the viewer's zone when the runtime does not know the time zone", () => {
     const seen: (string | undefined)[] = [];
+    const problem = { code: "lock.until", status: 423, params: until };
+    const viewer = client({ timeZone: () => undefined });
+    const expected = viewer.message(viewer.from(problem));
+    expect(client({ timeZone: "Not/AZone" }).message(viewer.from(problem))).toBe(expected);
+    // A formatter gets the zone as given; one that throws on it hands over to the built-in.
     const errors = client({
       timeZone: "Not/AZone",
       formatters: {
-        datetime: (_value, { timeZone }) => {
+        datetime: (value, { locale, timeZone }) => {
           seen.push(timeZone);
-          return undefined;
+          return new Intl.DateTimeFormat(locale, { timeZone }).format(new Date(value));
         },
       },
     });
-    const viewer = client({ timeZone: () => undefined });
-    const problem = { code: "lock.until", status: 423, params: until };
-    expect(errors.message(errors.from(problem))).toBe(viewer.message(viewer.from(problem)));
-    expect(seen).toEqual([undefined]);
+    expect(errors.message(errors.from(problem))).toBe(expected);
+    expect(seen).toEqual(["Not/AZone"]);
   });
 });
 

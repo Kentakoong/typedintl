@@ -515,7 +515,8 @@ const BUDGETS: readonly SizeBudget[] = [
     // +~225 B: the code-list extension readers `codeFromLegacyNumber` and `codeListField`. Measured 18498 B + 1%.
     // +~540 B: generic copy by status with titles, context the message uses (see the client budget).
     // +~130 B: a formatter's `null` hides only that param, unknown time zones, wider context probes.
-    maxGzipBytes: 19210,
+    // -~45 B: an unknown time zone is retried without it, instead of a cache of known zones.
+    maxGzipBytes: 19165,
   },
   {
     name: "typedintl/errors (code-list extensions)",
@@ -547,7 +548,8 @@ const BUDGETS: readonly SizeBudget[] = [
     // an unsent optional param or list count, a time zone function and `null` from a formatter.
     // +~105 B: a formatter's `null` hides only that param, an unknown time zone is the viewer's,
     // and `contextUsed` probes a number's `=0` case and the current value's select case.
-    maxGzipBytes: 7870,
+    // -~40 B: an unknown time zone is retried without it, instead of a cache of known zones.
+    maxGzipBytes: 7830,
   },
   {
     name: "typedintl/errors (contract)",
@@ -718,7 +720,8 @@ const BUDGETS: readonly SizeBudget[] = [
     // +~220 B: enum selects, list counts and `formatters` (see the client budget).
     // +~540 B: generic copy by status, `contextUsed` and the fallbacks (see the client budget).
     // +~105 B: per-param `null` from a formatter, unknown time zones, wider probes (see client).
-    maxGzipBytes: 7910,
+    // -~45 B: unknown time zones retried without the zone (see the client budget).
+    maxGzipBytes: 7870,
   },
 ];
 

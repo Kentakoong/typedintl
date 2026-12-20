@@ -183,7 +183,9 @@ export interface Presentation<TRegistry extends RegistryLike = ErrorRegistry> {
    * The context params whose value changes `message` (absent when none does): the message prints
    * them or selects on them. Copy that depends on the screen is a context param, such as
    * `{unsavedWork, select, true {…} other {Reload the page.}}`, and this tells a screen that the
-   * message gives such advice.
+   * message gives such advice. Found by rendering with probe values (each boolean and enum value,
+   * `0`, `1` and `2` for a number, and the current value), so a string param's select is missed
+   * while its current value lands on `other`: the cases it does not reach are never tried.
    */
   readonly contextUsed?: readonly ContextNameOf<TRegistry>[] | undefined;
   /** The error namespace `messageKey` was read from (`""` for none). Absent with it. */
@@ -332,7 +334,8 @@ export interface ErrorClientBaseOptions<TRegistry extends ErrorRegistry> {
   readonly namespace?: ErrorNamespaces | undefined;
   /**
    * Time zone for `datetime` params: a zone, or a function read for every message (for a zone the
-   * viewer can change). A zone the runtime does not know means the viewer's. @default the viewer's
+   * viewer can change). The built-in formatters write a zone the runtime does not know in the
+   * viewer's; `formatters` get it as given. @default the viewer's
    */
   readonly timeZone?: string | (() => string | undefined) | undefined;
   /**

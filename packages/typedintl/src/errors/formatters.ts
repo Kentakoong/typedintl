@@ -107,8 +107,8 @@ export function formatDateTime(value: unknown, locale: string, timeZone?: string
       ...(timeZone === undefined ? {} : { timeZone }),
     }).format(date);
   } catch {
-    // An invalid `timeZone` throws a RangeError; fall back to the raw value.
-    return value;
+    // A time zone the runtime does not know throws a RangeError: the viewer's zone stands in.
+    return timeZone === undefined ? value : formatDateTime(value, locale);
   }
 }
 

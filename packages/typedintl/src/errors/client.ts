@@ -95,28 +95,15 @@ function translate(env: Env, key: string, params?: Record<string, unknown>): str
   return invokeTranslate(env.intl.t, key, params);
 }
 
-/** Whether the runtime knows each time zone asked for so far. */
-const zones = new Map<string, boolean>();
-
-/** `zone` when the runtime knows it; anything else is the viewer's zone (`undefined`). */
-function knownZone(zone: unknown): string | undefined {
-  if (typeof zone !== "string") return undefined;
-  let known = zones.get(zone);
-  if (known === undefined) {
-    try {
-      known = new Intl.DateTimeFormat("en", { timeZone: zone }).resolvedOptions().timeZone !== "";
-    } catch {
-      known = false;
-    }
-    zones.set(zone, known);
-  }
-  return known ? zone : undefined;
+/** The `timeZone` option's zone, if it gave a string. */
+function zoneOf(zone: unknown): string | undefined {
+  return typeof zone === "string" ? zone : undefined;
 }
 
 function formatEnv(env: Env): FormatEnv {
   return {
     locale: env.intl.getLocale(),
-    timeZone: knownZone(env.timeZone()),
+    timeZone: zoneOf(env.timeZone()),
     formatters: env.formatters,
     enumLabel: (enumName, value) => enumLabel(env, enumName, value),
   };
