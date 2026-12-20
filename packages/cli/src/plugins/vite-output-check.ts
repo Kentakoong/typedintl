@@ -50,9 +50,15 @@ function namedFiles(built: ClientBuild): Map<string, Map<string, Set<string>>> {
  *
  * @param dir - The client build's absolute output folder.
  * @param built - The hand-over the server build read.
+ * @param base - The path of Vite's `base` (`/app/`): a file is there under it too, for an app
+ *   that moves its client output below its base path when the client build closes.
  * @returns The missing files, sorted.
  */
-export async function missingFiles(dir: string, built: ClientBuild): Promise<MissingFile[]> {
+export async function missingFiles(
+  dir: string,
+  built: ClientBuild,
+  base = "/",
+): Promise<MissingFile[]> {
   const named = namedFiles(built);
   const folders = new Map<string, Promise<ReadonlySet<string>>>();
   const listed = (folder: string): Promise<ReadonlySet<string>> => {
@@ -69,8 +75,14 @@ export async function missingFiles(dir: string, built: ClientBuild): Promise<Mis
   const missing: MissingFile[] = [];
   await Promise.all(
     [...named].map(async ([file, locales]) => {
-      const names = await listed(path.posix.dirname(file));
-      if (names.has(path.posix.basename(file))) return;
+      const name = path.posix.basename(file);
+      if ((await listed(path.posix.dirname(file))).has(name)) return;
+      if (
+        base !== "/" &&
+        (await listed(path.posix.join(base, path.posix.dirname(file)))).has(name)
+      ) {
+        return;
+      }
       missing.push({
         file,
         locales: new Map([...locales].map(([locale, ids]) => [locale, [...ids].toSorted()])),

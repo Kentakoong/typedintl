@@ -7,7 +7,12 @@ import type { BuildSetup } from "../precompile/setup.js";
 import { RUNTIME_SPECIFIER, TRUST_SPECIFIER } from "../precompile/transform.js";
 import { NAMESPACE_SPECIFIER, type NamespaceFiles, WORDS_QUERY } from "./namespace-index.js";
 import type { WordsEntry } from "./vite-chunks.js";
-import { type ServerWordsHost, serverWords, type WorkerAssets } from "./vite-server-words.js";
+import {
+  type ServerBuilds,
+  type ServerWordsHost,
+  serverWords,
+  type WorkerAssets,
+} from "./vite-server-words.js";
 
 export { chunksPlugin, type WordsEntry } from "./vite-chunks.js";
 
@@ -224,19 +229,18 @@ function serverLoaderCode(
   registers: boolean,
   worker: WorkerAssets | undefined,
 ): string {
+  // The Workers runtime's module is imported only when a file is read with no reader of the app's:
+  // the build loads in Node too, for a test that sets one.
   const read =
     worker === undefined
       ? "serverWordsFile"
-      : `workerWordsFile(__typedintl_workers, ${JSON.stringify(worker.binding)}, ${JSON.stringify(worker.base)})`;
+      : `workerWordsFile(() => import(${JSON.stringify(WORKERS_SPECIFIER)}), ${JSON.stringify(worker.binding)}, ${JSON.stringify(worker.base)})`;
   return [
     `import { ${worker === undefined ? "serverWordsFile" : "workerWordsFile"}, sharedWordsLoad, wordsFiles } from ${JSON.stringify(NAMESPACE_SPECIFIER)};`,
     `import { trustedCatalog } from ${JSON.stringify(TRUST_SPECIFIER)};`,
     ...(registers
       ? [`import { registerCompiled } from ${JSON.stringify(RUNTIME_SPECIFIER)};`]
       : []),
-    ...(worker === undefined
-      ? []
-      : [`import * as __typedintl_workers from ${JSON.stringify(WORKERS_SPECIFIER)};`]),
     `export default /*#__PURE__*/ wordsFiles(${read}, ${JSON.stringify(locales)}, trustedCatalog, ${registers ? "registerCompiled" : "undefined"}, sharedWordsLoad);`,
   ].join("\n");
 }
@@ -581,6 +585,26 @@ function groupIn(files: WordFiles, host: WordFilesHost, context: GraphContext): 
   );
 }
 
+/** The hooks of the server builds: their order, and the check of a Worker's binding. */
+function serverHooks(servers: ServerBuilds): Pick<Plugin, "buildApp" | "writeBundle"> {
+  return {
+    // The client before a server that reads its files (see `clientFirst`).
+    buildApp: {
+      order: "pre",
+      handler(builder) {
+        servers.clientFirst(builder);
+        return Promise.resolve();
+      },
+    },
+    // A Worker that reads its assets: the binding its resolved config names is that one.
+    async writeBundle(_options, bundle) {
+      if (this.environment.config.consumer !== "client") {
+        await servers.checkBinding(this, bundle);
+      }
+    },
+  };
+}
+
 /** The loader module, and the Workers runtime's module that a Worker's loader imports. */
 function resolveLoader(
   source: string,
@@ -642,8 +666,7 @@ export function wordFilesPlugin(host: WordFilesHost): WordFilesPlugin {
         if (isClientApp(this.environment)) files.start();
       },
 
-      // The client before a server that reads its files (see `clientFirst`).
-      buildApp: { order: "pre", handler: (builder) => servers.clientFirst(builder) },
+      ...serverHooks(servers),
 
       resolveId: {
         filter: { id: [FILES_LOADER_RE, WORKERS_SPECIFIER_RE] },

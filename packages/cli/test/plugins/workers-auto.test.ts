@@ -1,8 +1,10 @@
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
+import { readWordsWith, wordsFromDirectory } from "@typedintl/core/namespace";
 import { Miniflare } from "miniflare";
 import { createBuilder, type Plugin } from "vite";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, describe, expect, it } from "vitest";
 import { typedintl, type TypedintlPluginOptions } from "../../src/plugins/vite.js";
 import { coreDist, fixtureCopy } from "../helpers/namespace-build.js";
 
@@ -92,6 +94,10 @@ async function buildWorkerApp(options: {
   readonly worker: string;
   readonly wrangler?: string | undefined;
   readonly plugin?: TypedintlPluginOptions | undefined;
+  /** Vite's `base`. @default BASE */
+  readonly base?: string | undefined;
+  /** More plugins. */
+  readonly plugins?: readonly Plugin[] | undefined;
 }): Promise<Built> {
   const root = fixtureCopy("vite-ns-app");
   writeFileSync(path.join(root, "src/worker.ts"), options.worker);
@@ -110,7 +116,7 @@ async function buildWorkerApp(options: {
   const output = { entryFileNames: "[name].js" };
   const builder = await createBuilder({
     root,
-    base: BASE,
+    base: options.base ?? BASE,
     configFile: false,
     logLevel: "warn",
     customLogger: {
@@ -126,7 +132,11 @@ async function buildWorkerApp(options: {
       hasErrorLogged: () => false,
       hasWarned: false,
     },
-    plugins: [typedintl({ precompile: true, ...options.plugin }), counted],
+    plugins: [
+      typedintl({ precompile: true, ...options.plugin }),
+      counted,
+      ...(options.plugins ?? []),
+    ],
     environments: {
       client: {
         build: {
@@ -162,6 +172,24 @@ async function buildWorkerApp(options: {
   await builder.buildApp();
   return { root, client, server, clientBuilds, warnings };
 }
+
+/** A built Worker's module: its `fetch`. */
+interface WorkerModule {
+  readonly default: { fetch(request: Request): Promise<Response> };
+}
+
+const isWorkerModule = (value: unknown): value is WorkerModule =>
+  typeof value === "object" &&
+  value !== null &&
+  "default" in value &&
+  typeof value.default === "object" &&
+  value.default !== null &&
+  "fetch" in value.default &&
+  typeof value.default.fetch === "function";
+
+afterEach(() => {
+  Reflect.deleteProperty(globalThis, Symbol.for("typedintl.wordsReader"));
+});
 
 const running: Miniflare[] = [];
 afterAll(async () => {
@@ -258,10 +286,77 @@ describe.skipIf(skipped)("a Workers build with no option (serverWords: auto)", (
         worker: WORKER,
         wrangler: WRANGLER.replace(', "binding": "ASSETS"', ""),
       });
-      expect(built.warnings).toEqual([]);
+      expect(built.warnings).toEqual([
+        expect.stringMatching(
+          /This Workers build holds its words as code: its config \(wrangler\.jsonc\) names no static assets binding/u,
+        ),
+      ]);
       const server = [...filesOf(built.server).values()];
       for (const phrase of PHRASES) expect(server.some((code) => code.includes(phrase))).toBe(true);
       expect(server.some((code) => code.includes("cloudflare:workers"))).toBe(false);
+    },
+    TIMEOUT,
+  );
+
+  it.each([
+    [
+      { directory: "../client" },
+      /resolved config \(wrangler\.json\) names no static assets binding/u,
+    ],
+    [{ directory: "../client", binding: "STATIC" }, /names the assets binding `STATIC`/u],
+  ])(
+    "fails when the resolved config of the Worker names another binding, or none (%j)",
+    async (assets, message) => {
+      // What `@cloudflare/vite-plugin` emits beside the Worker: its resolved config.
+      const resolved: Plugin = {
+        name: "test:resolved-config",
+        generateBundle() {
+          if (this.environment.name !== "ssr") return;
+          this.emitFile({
+            type: "asset",
+            fileName: "wrangler.json",
+            source: JSON.stringify({ assets }),
+          });
+        },
+      };
+      await expect(
+        buildWorkerApp({ worker: WORKER, wrangler: WRANGLER, plugins: [resolved] }),
+      ).rejects.toThrow(message);
+    },
+    TIMEOUT,
+  );
+
+  it(
+    "keeps its words as code under a base that is a full URL, and says so",
+    async () => {
+      const built = await buildWorkerApp({
+        worker: WORKER,
+        wrangler: WRANGLER,
+        base: "https://cdn.example/app/",
+      });
+      expect(built.warnings).toEqual([
+        expect.stringMatching(/holds its words as code: `base` is a full URL/u),
+      ]);
+      const server = [...filesOf(built.server).values()];
+      for (const phrase of PHRASES) expect(server.some((code) => code.includes(phrase))).toBe(true);
+    },
+    TIMEOUT,
+  );
+
+  it(
+    "loads in Node with a reader of the app's own: the Workers runtime is imported only to read",
+    async () => {
+      const built = await buildWorkerApp({ worker: WORKER, wrangler: WRANGLER });
+      // As an app's own check of its built Worker does it: in Node, reading the client's files.
+      readWordsWith(wordsFromDirectory(built.client));
+      const module: unknown = await import(
+        pathToFileURL(path.join(built.server, "worker.js")).href
+      );
+      if (!isWorkerModule(module)) throw new TypeError("no Worker");
+      const response = await module.default.fetch(new Request("http://localhost/app/de/checkout"));
+      await expect(response.text()).resolves.toBe(
+        "Hallo Ada | Zur Kasse gehen | Jetzt 12 bezahlen",
+      );
     },
     TIMEOUT,
   );

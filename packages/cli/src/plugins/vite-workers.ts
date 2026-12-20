@@ -7,18 +7,16 @@ import type { Environment } from "vite";
 // reads its words from the Worker's static assets by itself (`serverWords: "auto"`), through the
 // assets binding its config names.
 
-/** The Worker config files, in the order `@cloudflare/vite-plugin` reads them. */
-const CONFIG_FILES = [
-  "cloudflare.config.ts",
-  "wrangler.json",
-  "wrangler.jsonc",
-  "wrangler.toml",
-] as const;
+/**
+ * The Wrangler config files, in the order `@cloudflare/vite-plugin` 1.x reads them. Read only to
+ * decide, before the build, whether a Worker can read its static assets; the end of the build
+ * checks the config the plugin resolved (see `checkBinding` in vite-server-words.ts).
+ */
+const CONFIG_FILES = ["wrangler.json", "wrangler.jsonc", "wrangler.toml"] as const;
 
 /**
  * The assets binding of a config's text, by its form: `"assets": { "binding": "ASSETS" }` (JSON),
- * `assets: { binding: "ASSETS" }` (TypeScript), `[assets]` then `binding = "ASSETS"` or
- * `assets = { binding = "ASSETS" }` (TOML).
+ * `[assets]` then `binding = "ASSETS"`, or `assets = { binding = "ASSETS" }` (TOML).
  */
 const BINDING_RES: readonly RegExp[] = [
   /["']?assets["']?\s*[:=]\s*\{[^{}]*?["']?binding["']?\s*[:=]\s*["'`]([$A-Z_a-z][\w$]*)["'`]/su,
@@ -32,7 +30,10 @@ export const isWorkersBuild = (environment: Pick<Environment, "config">): boolea
 
 /** What a Workers build knows of its assets binding. */
 export type AssetsBinding =
-  /** The binding's name: the config names it, or there is no config (`ASSETS`, the usual one). */
+  /**
+   * The binding's name: the config names it, or there is no Wrangler config (`ASSETS`, the usual
+   * one, which the end of the build checks against the config the plugin resolved).
+   */
   | { readonly name: string; readonly config: string | undefined }
   /** A config that names no assets binding: the Worker cannot read its static assets. */
   | { readonly name: undefined; readonly config: string };

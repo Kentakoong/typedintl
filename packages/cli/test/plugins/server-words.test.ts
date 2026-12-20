@@ -48,10 +48,6 @@ describe("a Workers build", () => {
     ["wrangler.json", '{"name":"app","assets":{"binding":"STATIC","directory":"dist"}}'],
     ["wrangler.toml", 'name = "app"\n\n[assets]\ndirectory = "./dist"\nbinding = "STATIC"\n'],
     ["wrangler.toml", 'name = "app"\nassets = { directory = "./dist", binding = "STATIC" }\n'],
-    [
-      "cloudflare.config.ts",
-      'export default defineConfig({ worker: { assets: { binding: "STATIC" } } });',
-    ],
   ])("reads the assets binding of %s", async (file, text) => {
     const root = folder({ [file]: text });
     await expect(assetsBindingOf(root)).resolves.toEqual({
@@ -66,10 +62,13 @@ describe("a Workers build", () => {
       name: undefined,
       config: path.join(root, "wrangler.jsonc"),
     });
-    await expect(assetsBindingOf(folder({}))).resolves.toEqual({
-      name: "ASSETS",
-      config: undefined,
-    });
+    // No Wrangler config (`cloudflare.config.ts`, or none): the usual name, which the end of the
+    // build checks against the config the plugin resolved.
+    const roots = [folder({}), folder({ "cloudflare.config.ts": "export default {};" })];
+    await expect(Promise.all(roots.map((dir) => assetsBindingOf(dir)))).resolves.toEqual([
+      { name: "ASSETS", config: undefined },
+      { name: "ASSETS", config: undefined },
+    ]);
   });
 
   it("asks the binding under the path of Vite's base, and / for a relative one", () => {
@@ -110,6 +109,16 @@ describe("the check of the client's output", () => {
       "assets/legacy-de.js": "",
     });
     await expect(missingFiles(dir, built)).resolves.toEqual([]);
+  });
+
+  it("finds a file under the path of the base, where an app moved its client output", async () => {
+    const dir = folder({
+      "app/assets/typedintl-de-1a2b3c4d.json": "{}",
+      "app/assets/typedintl-en-1a2b3c4d.json": "{}",
+      "app/assets/legacy-de.js": "",
+    });
+    await expect(missingFiles(dir, built, "/app/")).resolves.toEqual([]);
+    await expect(missingFiles(dir, built)).resolves.toHaveLength(3);
   });
 
   it("names each missing file with its locale and namespaces, and never a URL", async () => {

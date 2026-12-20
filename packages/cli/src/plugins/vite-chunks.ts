@@ -15,6 +15,7 @@ import {
   type WordsEntry,
 } from "./namespace-chunks.js";
 import { missingFiles, missingFilesMessage } from "./vite-output-check.js";
+import { assetsBase } from "./vite-workers.js";
 
 export type { WordsEntry } from "./namespace-chunks.js";
 
@@ -85,7 +86,14 @@ function withBuiltUrls(chunks: NamespaceChunks, config: Environment["config"]): 
   if (render === undefined) return chunks;
   let unknown = false;
   const files = chunks.files.map((file) => {
-    const url: unknown = render(file, { hostId: "", hostType: "html", type: "asset", ssr: false });
+    let url: unknown;
+    try {
+      url = render(file, { hostId: "", hostType: "html", type: "asset", ssr: false });
+    } catch {
+      // A hook that needs more than a build-time call can give: decided at run time.
+      unknown = true;
+      return file;
+    }
     if (typeof url === "string" && ABSOLUTE_BASE_RE.test(url)) return url;
     if (url !== undefined) unknown = true;
     return file;
@@ -152,7 +160,11 @@ async function checkClientOutput(context: {
 }): Promise<void> {
   const read = readBy.get(context.environment);
   if (read === undefined) return;
-  const missing = await missingFiles(read.dir, read.built);
+  const missing = await missingFiles(
+    read.dir,
+    read.built,
+    assetsBase(context.environment.config.base),
+  );
   if (missing.length === 0) return;
   const message = missingFilesMessage(missing, {
     dir: path.relative(context.environment.config.root, read.dir) || ".",

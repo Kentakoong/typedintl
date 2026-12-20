@@ -155,35 +155,64 @@ export function serverWordsFile(file: string): unknown {
 
 /**
  * Reads a words file in a Cloudflare Worker: with the app's reader, when it set one
- * ({@link readWordsWith}), else from the Worker's static assets binding, at the URL the browser
- * fetches the file from (under Vite's `base`). Not written by hand: a Worker's build calls it
- * (`serverWords: "auto"`, the default, on a build for the Workers runtime).
+ * ({@link readWordsWith}), else from the Worker's static assets binding. The binding is asked for
+ * the file under Vite's `base` (`/app/assets/…`, where an app that serves under a base path
+ * stores it), then, when that answers 404, at the root (`/assets/…`, where
+ * `@cloudflare/vite-plugin` stores the client build); the first answer decides for every later
+ * read. Not written by hand: a Worker's build calls it (`serverWords: "auto"`, the default, on a
+ * build for the Workers runtime).
  *
- * @param workers - The `cloudflare:workers` module, whose `env` holds the bindings.
+ * @param runtime - Imports the `cloudflare:workers` module, whose `env` holds the bindings: only
+ *   when a file is read and the app set no reader, so the same build still loads where that
+ *   module does not exist (a test that imports the Worker in Node with a reader of its own).
  * @param binding - The name of the static assets binding (`ASSETS`).
- * @param base - The client build's public base path (`/`, `/app/`).
+ * @param base - The path of the client build's public base (`/`, `/app/`).
  * @returns The reader.
  */
-export function workerWordsFile(workers: unknown, binding: string, base: string): WordsReader {
-  let fromAssets: WordsReader | undefined;
-  return (file) => {
+export function workerWordsFile(
+  runtime: () => Promise<unknown>,
+  binding: string,
+  base: string,
+): WordsReader {
+  let assets: Promise<WordsAssets> | undefined;
+  /** The path the files are under, once a read found one. */
+  let found: string | undefined;
+  const assetsOf = async (file: string): Promise<WordsAssets> => {
+    const workers = await runtime();
+    const env = isObj(workers) ? workers["env"] : undefined;
+    const value = isObj(env) ? env[binding] : undefined;
+    if (!isObj(value) || !isFn(value["fetch"])) {
+      throw new Error(
+        `[typedintl] Cannot read ${file}: this Worker reads its words from its static assets, ` +
+          `but it has no \`${binding}\` binding. Name it in the Worker's config ` +
+          `("assets": { "binding": "${binding}" }), or tell it how to read them where it ` +
+          'starts: readWordsWith(...) from "@typedintl/core/namespace"',
+      );
+    }
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Checked: an object with `fetch`
+    return value as unknown as WordsAssets;
+  };
+  const ask = async (file: string, under: string): Promise<WordsResponse> => {
+    assets ??= assetsOf(file);
+    assets.catch(() => {
+      assets = undefined;
+    });
+    return (await assets).fetch(new URL(`${under}${file}`, ORIGIN).href);
+  };
+  return async (file) => {
     const reader: unknown = Reflect.get(globalThis, READER);
     if (isFn(reader)) return reader(file);
-    if (fromAssets === undefined) {
-      const env = isObj(workers) ? workers["env"] : undefined;
-      const assets = isObj(env) ? env[binding] : undefined;
-      if (!isObj(assets) || !isFn(assets["fetch"])) {
-        throw new Error(
-          `[typedintl] Cannot read ${file}: this Worker reads its words from its static assets, ` +
-            `but it has no \`${binding}\` binding. Name it in the Worker's config ` +
-            `("assets": { "binding": "${binding}" }), or tell it how to read them where it ` +
-            'starts: readWordsWith(...) from "@typedintl/core/namespace"',
-        );
-      }
-      // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Checked: an object with `fetch`
-      fromAssets = wordsFromAssets(assets as unknown as WordsAssets, new URL(base, ORIGIN).href);
+    let under = found ?? base;
+    let response = await ask(file, under);
+    if (found === undefined && response.status === 404 && base !== "/") {
+      under = "/";
+      response = await ask(file, under);
     }
-    return fromAssets(file);
+    if (!response.ok) {
+      throw new Error(`[typedintl] Cannot read ${file}: the assets answered ${response.status}`);
+    }
+    found ??= under;
+    return response.json();
   };
 }
 

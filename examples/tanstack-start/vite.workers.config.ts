@@ -9,6 +9,7 @@ import { defineConfig } from "vite";
 // names an assets binding reads its words from that binding, so the Worker's script holds none,
 // and its entry (`src/worker.ts`) has no line for them.
 export default defineConfig({
+  base: process.env["WORKERS_BASE"] ?? "/",
   environments: {
     client: { build: { outDir: "dist-workers/client" } },
     ssr: { build: { outDir: "dist-workers/server" } },
