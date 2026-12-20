@@ -33,9 +33,11 @@
  * Windows may not honour the child's small stack. There, one more process start per process
  * (not per file) parses a nest known to crash on that stack, before the first file the gate is not
  * sure of. If that survives, a child's parse proves nothing, and such a file is parsed only when
- * its score is under the cap with what the gate cannot read counted at the heaviest weight, and
- * everything after the first such thing counted as code, in a string or a comment too, with no
- * bracket closing; otherwise it is refused, with the reason.
+ * its score is under twice the cap, counting what the gate cannot read at the heaviest weight (a
+ * character outside ASCII as a space), and every character as code up to the end of its line, in a
+ * string or a comment too, with no bracket closing (to the end of the file for a string that goes
+ * on, or JSX); otherwise it is refused, with the reason. A shallow file the gate is unsure of (a
+ * regex, a `#`, an escape, a non-ASCII name) still parses in-process.
  */
 import { spawnSync, type SpawnSyncReturns } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -45,6 +47,12 @@ import { dialectOptions } from "./parse-module.js";
 
 /** The score past which a source parses in a child process (see the module comment). */
 export const SURE_SCORE = 1000;
+/**
+ * The score a lenient scan allows (see {@link isSureToParse}): twice the sure score, at which every
+ * construct measured stays under two thirds of its crash depth on a 1 MB stack, the least a main
+ * thread may have.
+ */
+const LENIENT_SCORE = 2000;
 /** What each level of the deepest bracket nesting adds to the score. */
 const DEPTH_WEIGHT = 7;
 /** What a template's `${` adds besides its depth: templates nest the parser deepest. */
@@ -123,10 +131,11 @@ interface Scan {
   /** Counts what the gate cannot read exactly, at the heaviest weight, instead of giving up. */
   readonly lenient: boolean;
   /**
-   * Past the first thing it cannot read, a lenient scan cannot tell code from a string or a
-   * comment: it counts every character as code, and no bracket ever closes.
+   * Where a lenient scan cannot tell code from a string or a comment: up to this index it counts
+   * every character as code, and no bracket closes. A regex, a `#`, an escape or an HTML-like
+   * comment holds to its line's end; a string that goes on, or a JSX element, to the file's end.
    */
-  blind: boolean;
+  blindUntil: number;
   /** Open brackets, innermost last; `$` for a template's `${`. */
   readonly open: string[];
   deepest: number;
@@ -148,7 +157,8 @@ const isLineEnd = (code: number): boolean =>
 const codeAt = (source: string, index: number): number => source.codePointAt(index) ?? -1;
 
 function check(scan: Scan): void {
-  if (DEPTH_WEIGHT * scan.deepest + scan.operators > SURE_SCORE) throw new Unsure();
+  const cap = scan.lenient ? LENIENT_SCORE : SURE_SCORE;
+  if (DEPTH_WEIGHT * scan.deepest + scan.operators > cap) throw new Unsure();
 }
 
 function token(scan: Scan, kind: string): void {
@@ -180,9 +190,13 @@ function operator(scan: Scan, count = 1): void {
 const LENIENT_WEIGHT = 7;
 
 /** Where the gate cannot read on: unsure, or, when lenient, counted at its heaviest, then `next`. */
-function giveUp(scan: Scan, next: number): number {
+function giveUp(scan: Scan, next: number, toEnd = false): number {
   if (!scan.lenient) throw new Unsure();
-  scan.blind = true;
+  if (toEnd) scan.blindUntil = Infinity;
+  else {
+    const rest = scan.source.slice(next).search(/[\n\r\u2028\u2029]/u);
+    scan.blindUntil = Math.max(scan.blindUntil, rest === -1 ? Infinity : next + rest);
+  }
   operator(scan, LENIENT_WEIGHT);
   return next;
 }
@@ -203,7 +217,7 @@ function skipString(scan: Scan, at: number): number {
   for (;;) {
     const end = source.indexOf(quote, index);
     const text = end === -1 ? "\n" : source.slice(index, end);
-    if (text.includes("\n") || text.includes("\r")) return giveUp(scan, at + 1);
+    if (text.includes("\n") || text.includes("\r")) return giveUp(scan, at + 1, true);
 
     const escape = text.indexOf("\\");
     if (escape === -1) return end + 1;
@@ -230,7 +244,7 @@ function templateText(scan: Scan, at: number): number {
       return index + 2;
     }
   }
-  return giveUp(scan, source.length);
+  return giveUp(scan, source.length, true);
 }
 
 /** Past the comment at `at`; a `/` that opens none (a regex or a division) is unsure. */
@@ -244,7 +258,7 @@ function skipComment(scan: Scan, at: number): number {
   }
   if (next !== "*") return giveUp(scan, at + 1);
   const end = source.indexOf("*/", at + 2);
-  return end === -1 ? giveUp(scan, source.length) : end + 2;
+  return end === -1 ? giveUp(scan, source.length, true) : end + 2;
 }
 
 /** Past the word or number at `at`. */
@@ -284,7 +298,7 @@ function punctuator(scan: Scan, char: string, at: number): number {
     return at + 1;
   }
   if (char === ")" || char === "]" || char === "}") return closeBracket(scan, char, at);
-  if (unreadable(scan, char, at)) giveUp(scan, at);
+  if (unreadable(scan, char, at)) giveUp(scan, at, char === "<" && scan.jsx);
   if (char === "=" && scan.source[at + 1] === ">") {
     operator(scan, ARROW_WEIGHT);
     token(scan, "=>");
@@ -306,7 +320,7 @@ function unreadable(scan: Scan, char: string, at: number): boolean {
   return char === "-" && source.startsWith("->", at + 1);
 }
 
-/** Past the character at `at`, read as code whatever it is part of (see {@link Scan.blind}). */
+/** Past the character at `at`, read as code whatever it is part of (see {@link Scan.blindUntil}). */
 function blindStep(scan: Scan, at: number): number {
   const { source } = scan;
   const code = codeAt(source, at);
@@ -321,16 +335,23 @@ function blindStep(scan: Scan, at: number): number {
   return at + 1;
 }
 
+/**
+ * Past the character outside ASCII at `at`: a leading BOM, else unsure. A lenient scan reads it as
+ * a space (a keyword beside it still counts): no operator is outside ASCII, and it changes
+ * nothing a string, a template or a comment ends at, so the scan stays exact.
+ */
+function nonAscii(scan: Scan, code: number, at: number): number {
+  if (code === BOM && at === 0) return 1;
+  if (!scan.lenient) throw new Unsure();
+  return at + (code > 0xff_ff ? 2 : 1);
+}
+
 /** Past the token at `at`. */
 function step(scan: Scan, at: number): number {
-  if (scan.blind) return blindStep(scan, at);
+  if (at < scan.blindUntil) return blindStep(scan, at);
   const { source } = scan;
   const code = codeAt(source, at);
-  if (code > 127) {
-    if (code === BOM && at === 0) return 1;
-    // Past the character, read as a space: a keyword beside it still counts.
-    return giveUp(scan, at + (code > 0xff_ff ? 2 : 1));
-  }
+  if (code > 127) return nonAscii(scan, code, at);
   // Tab, line feed, vertical tab, form feed, carriage return and space.
   if ((code >= 9 && code <= 13) || code === 32) return at + 1;
   if (isWordCode(code)) return word(scan, at);
@@ -355,7 +376,7 @@ function literal(scan: Scan, char: string, at: number): number {
  * @param source - The module's source.
  * @param jsx - Whether the parser reads JSX in it.
  * @param lenient - Whether to count what the gate cannot read exactly (each at the heaviest
- *   weight) instead of giving up on it, and, past the first, every character as code.
+ *   weight, a character outside ASCII as a space) instead of giving up on it, and what follows it on its line as code.
  * @returns `true` when it may parse in-process.
  */
 export function isSureToParse(source: string, jsx: boolean, lenient = false): boolean {
@@ -363,7 +384,7 @@ export function isSureToParse(source: string, jsx: boolean, lenient = false): bo
     source,
     jsx,
     lenient,
-    blind: false,
+    blindUntil: 0,
     open: [],
     deepest: 0,
     operators: 0,

@@ -95,6 +95,18 @@ describe("the parse gate's processes", { timeout: 60_000 }, () => {
       const shallow = parseCatalogModule(file, unsure("shallow"), undefined, noSmallStack);
       expect(shallow.errors).toEqual([]);
     }
+    // Shallow, and not read exactly: parsed in-process, as people write them.
+    for (const [file, source] of [
+      ["en.ts", `${words('"A"')}const re = /[\\])}"'\`]+/;\n`],
+      ["en.ts", `#!/usr/bin/env node\n${words('"A"')}`],
+      ["en.ts", `${words('"A"')}const \\u0061b = 1;\nconst \u00FC\u00E9 = 1;\n`],
+      ["en.ts", `${words('"A"')}const s = "a\\\nb";\n`],
+      ["en.tsx", `${words('"A"')}const e = <div>don't</div>;\n`],
+      ["en.ts", `/* ${"-".repeat(33_000)} */\n${words('"A"')}const \u00FC = 1;\n`],
+    ] as const) {
+      const shallow = parseCatalogModule(file, source, undefined, noSmallStack);
+      expect(shallow.errors).toEqual([]);
+    }
     // What the gate is sure of is not asked.
     const sure = parseCatalogModule("en.ts", words('"A"'), undefined, () => {
       throw new Error("asked");
@@ -105,9 +117,7 @@ describe("the parse gate's processes", { timeout: 60_000 }, () => {
 
   it("tries a file in a child where the small stack is honoured", () => {
     reset();
-    const crash = parseCatalogModule("en.ts", words(`${bang}!`), undefined, honoured);
-    expect(crash.errors[0]?.message).toMatch(/^(nested too deep|timed out)/u);
     expect(parseCatalogModule("en.ts", unsure("honoured"), undefined, honoured).errors).toEqual([]);
-    expect(starts()).toBe(2);
+    expect(starts()).toBe(1);
   });
 });

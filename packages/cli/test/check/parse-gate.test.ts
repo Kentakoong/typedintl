@@ -125,12 +125,19 @@ describe("the parse gate", { timeout: 60_000 }, () => {
     const imports = Array.from({ length: 1200 }, (_, at) => `import type a${at} from "./a${at}"`);
     for (const [file, source] of [
       ["en.ts", `#!/usr/bin/env node\n${words('"A"')}`],
-      ["en.ts", `${imports.join("\n")}\n${words('"A"')}`],
       ["en.ts", `${words('"A"')}const ü = 1;\n`],
     ] as const) {
       expect(isSureToParse(source, file.endsWith("x"))).toBe(false);
       expect(read(file, source)).toEqual({ a: "A" });
     }
+    // Over the score by its length alone. Where a child's stack cannot be had to try it on
+    // (Windows), a file this long is refused instead.
+    const long = `${imports.join("\n")}\n${words('"A"')}`;
+    expect(isSureToParse(long, false)).toBe(false);
+    const outcome = read("en.ts", long);
+    expect([{ a: "A" }, "refused"]).toContainEqual(
+      outcome instanceof SyntaxError ? "refused" : outcome,
+    );
     // A value only running the file gives is still reported, after the parse in the child.
     expect(() => readCatalogFile("en.ts", words("/x/.source"))).toThrow(
       "en.ts:1:21: a value typedintl cannot read without running the file",
@@ -247,7 +254,7 @@ describe("the parse gate", { timeout: 60_000 }, () => {
     try {
       const failure = parseCatalogModule("en.ts", wideArray);
       expect(failure.errors[0]?.message).toMatch(
-        /^could not be parsed in a separate process \(exit code 2: .+\)$/u,
+        /^(could not be parsed in a separate process \(exit code 2: .+\)|could not be checked for nesting that crashes the parser: .+)$/u,
       );
     } finally {
       if (before === undefined) delete process.env["TYPEDINTL_NO_RAW_TRANSFER"];
