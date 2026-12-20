@@ -260,9 +260,20 @@ function buildWalkContext(context: {
 const unwrapUrl = (url: string): string =>
   url.startsWith("/@id/") ? url.slice("/@id/".length).replace(/^__x00__/u, "\0") : url;
 
+/**
+ * A served import's URL without the server's public base: under `base: "/sub/"` the served code
+ * imports `/sub/src/x.ts` (and `/sub/@id/...`), which the module graph keeps as `/src/x.ts`.
+ */
+function withoutBase(url: string, base: string): string {
+  if (!base.startsWith("/") || base === "/") return url;
+  const prefix = base.endsWith("/") ? base : `${base}/`;
+  if (url === prefix.slice(0, -1)) return "/";
+  return url.startsWith(prefix) ? url.slice(prefix.length - 1) : url;
+}
+
 /** What the dev walk needs of the client environment. */
 interface DevEnvironmentLike {
-  readonly config: { readonly root: string };
+  readonly config: { readonly root: string; readonly base: string };
   readonly transformRequest: (url: string) => Promise<{ readonly code: string } | null>;
   readonly moduleGraph: {
     getModuleById: (id: string) => { readonly url: string } | undefined;
@@ -291,6 +302,7 @@ function devWalkContextOf(
  * browser's request), its imports read from that code and mapped back to ids by the module graph.
  */
 function devWalkContext(environment: DevEnvironmentLike): WalkContext {
+  const { base } = environment.config;
   const urlOf = (id: string): string => {
     const known = environment.moduleGraph.getModuleById(id)?.url;
     if (known !== undefined) return known;
@@ -299,6 +311,9 @@ function devWalkContext(environment: DevEnvironmentLike): WalkContext {
   };
   return {
     importsOf: async (id) => {
+      // A virtual module (`virtual:...`) has no file to serve from: the walk follows only the
+      // app's files, as it does past the first module.
+      if (!path.isAbsolute(id)) return [];
       const served = await environment.transformRequest(urlOf(id));
       if (served === null) return [];
       const { module } = parseSync(`${cleanModuleId(id)}.js`, served.code, { lang: "js" });
@@ -309,7 +324,9 @@ function devWalkContext(environment: DevEnvironmentLike): WalkContext {
         }
       }
       const found = await Promise.all(
-        [...urls].map((url) => environment.moduleGraph.getModuleByUrl(unwrapUrl(url))),
+        [...urls].map((url) =>
+          environment.moduleGraph.getModuleByUrl(unwrapUrl(withoutBase(url, base))),
+        ),
       );
       return found.flatMap((node) => (node?.id == null ? [] : [node.id]));
     },
