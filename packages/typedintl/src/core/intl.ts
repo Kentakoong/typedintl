@@ -384,7 +384,11 @@ const translateList = (engine: Engine, key: string, params: Params): unknown[] =
   return out;
 };
 
-/** `t.map(arg, cb)`: maps array entries to callbacks, with per-field formatters for objects. */
+/**
+ * `t.map(arg, cb)`: maps array entries to callbacks, with per-field formatters for objects. A field
+ * named `then` is left out (read it with `t("key.0.then")`): its formatter would make the item a
+ * thenable, which an `async` callback returning it never settles.
+ */
 const translateMapItems = (
   engine: Engine,
   key: string,
@@ -396,11 +400,13 @@ const translateMapItems = (
     callback(
       isObj(element)
         ? Object.fromEntries(
-            Object.keys(element).map((field) => [
-              field,
-              (fieldParams?: Record<string, unknown>) =>
-                engine.formatMessage(`${key}.${index}.${field}`, fieldParams),
-            ]),
+            Object.keys(element)
+              .filter((field) => field !== "then")
+              .map((field) => [
+                field,
+                (fieldParams?: Record<string, unknown>) =>
+                  engine.formatMessage(`${key}.${index}.${field}`, fieldParams),
+              ]),
           )
         : engine.formatMessage(`${key}.${index}`, undefined),
       index,

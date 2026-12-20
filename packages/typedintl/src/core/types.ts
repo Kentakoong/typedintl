@@ -975,9 +975,12 @@ type ArrayFieldParams<
     : never
 >;
 
-/** Item passed to a `t.map(key, cb)` callback: one formatter per field of the array element. */
+/**
+ * Item passed to a `t.map(key, cb)` callback: one formatter per field of the array element. A field
+ * named `then` is left out, so an item is never a thenable: read it with `t("key.0.then")`.
+ */
 export type MappedObjectItem<TArr extends readonly object[], TSyntaxId extends string> = {
-  readonly [K in ArrayItemKeys<TArr>]: <
+  readonly [K in Exclude<ArrayItemKeys<TArr>, "then">]: <
     P extends ArrayFieldParams<TArr, K, TSyntaxId> = ArrayFieldParams<TArr, K, TSyntaxId>,
   >(
     ...args: ExactParamsArgs<ArrayFieldParams<TArr, K, TSyntaxId>, P>
