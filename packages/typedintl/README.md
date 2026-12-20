@@ -232,6 +232,7 @@ The import is a handle, not the words: reading `checkout.title` is a type error.
 | To do this                                    | Use                                                                                                                                                                                  |
 | --------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | Read a namespace in React                     | `useTranslations(checkout)`. It suspends until the words load (React 19)                                                                                                             |
+| Read it in a route's `head`, loader or action | Nothing: with the Vite plugin, the route loads it first (see below)                                                                                                                  |
 | Read it outside React                         | `await intl.loadNamespace(checkout)`, or `t.scope(checkout)` once loaded                                                                                                             |
 | Server render, then hydrate                   | `createNamespaceSet(i18n)` and `hydrateNamespaces(i18n, state)`. TanStack Start: `setupNamespaceHydration`                                                                           |
 | Send a page's words with the page             | `namespacePreloadLinks(set, { code, locale })` from `@typedintl/core/namespace/chunks`                                                                                               |
@@ -244,6 +245,16 @@ The import is a handle, not the words: reading `checkout.title` is a type error.
 | Keep words out of the server's code           | Cloudflare Workers: nothing, when the Worker's config names an assets binding. Node: `typedintl({ serverWords: "client" })`, then `readWordsWith(wordsFromDirectory("dist/client"))` |
 
 In development, typedintl warns when a message renders before its words load, when a missing key pulls in a fallback language, and when `i18n.preload(locale)` names no namespaces.
+
+### Routes load what they read
+
+A route's code outside components reads words synchronously: a TanStack Router or Start route's `head`, `loader` and `beforeLoad`, or a React Router route module's `loader`, `action` and `meta`. The Vite plugin follows that code's imports at build time (not its components', which `useTranslations` waits for) and loads the namespaces it reaches before the code runs:
+
+- TanStack: the route's `beforeLoad` loads them first, on the server and on each navigation, in the route's locale: a `$locale` (or `lang`) param, the router context's `locale`, the request's (`runWithLocale`), else the active one. With a `createNamespaceSet` in the router context, the page also sends them, so the browser has them before it hydrates.
+- React Router: each `loader`, `clientLoader`, `action` and `clientAction` loads them first, `meta`'s included.
+- Vitest: each route module loads them in every locale as it is imported, so a test can call `head()` or `meta()` directly.
+
+There is nothing to write or generate. Existing `context.namespaces.preload(...)` calls keep working, and loading twice costs nothing. On Next.js, `await getTranslations(checkout)` already waits for its words. Outside a route (a toast fired by a module the route never imports, a script), keep `await intl.loadNamespace(checkout)`. A React Router route with only `meta` and no loader has nothing to wrap: give it a `clientLoader` or load the words yourself.
 
 ## Missing translations
 
@@ -291,7 +302,7 @@ Both defaults read `process.env.NODE_ENV`, so production must say it is producti
 - `createTestIntl` is a real instance that records misses, and throws on a bad param (`strictParams: "throw"` by default; pass `"warn"` or `false` for a test that passes bad params on purpose).
 - `echoNamespaces()` is a `namespaces()` source whose messages are their own keys.
 
-Mocks accept namespace imports: `useTranslations(checkout, "payment")` echoes keys relative to `payment`. With the plugin in your Vitest config, a lazy `import()` starts its words as in the browser, so preload only words read outside components: `await i18n.preload("en", { namespaces: [checkout] })`. See [Testing](https://github.com/Kentakoong/typedintl/wiki/Testing).
+Mocks accept namespace imports: `useTranslations(checkout, "payment")` echoes keys relative to `payment`. With the plugin in your Vitest config, a lazy `import()` starts its words as in the browser, and a route module's `head`, loaders and `meta` find theirs loaded, so preload only words read outside components and routes: `await i18n.preload("en", { namespaces: [checkout] })`. See [Testing](https://github.com/Kentakoong/typedintl/wiki/Testing).
 
 ## Subpath exports
 

@@ -20,6 +20,7 @@ export {
   namespacePreloadLinks,
   type NamespacePreloadOptions,
 } from "./preload.js";
+export { readsLoaded, routeReads, withReads } from "./reads.js";
 export { type NamespaceRuntimeOptions, namespaces } from "./runtime.js";
 export { createNamespaceSet, type NamespaceSet, type NamespaceSetI18n } from "./set.js";
 export {

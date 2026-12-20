@@ -102,6 +102,9 @@ export interface LocaleMiddlewareConfig<TLocale extends string = string>
 
 const localeStorage = /*#__PURE__*/ new AsyncLocalStorage<string>();
 
+/** `globalThis[REQUEST_LOCALE]()`: the request's locale (`Symbol.for`: one slot per realm). */
+const REQUEST_LOCALE = Symbol.for("typedintl.requestLocale");
+
 /**
  * Runs `fn` within an isolated `AsyncLocalStorage` request locale scope.
  *
@@ -113,6 +116,11 @@ export function runWithLocale<const TLocale extends string, TResult>(
   locale: TLocale,
   fn: (locale: TLocale) => TResult,
 ): TResult {
+  // A route's reads (`@typedintl/core/namespace`, which a browser bundle ships) load in the
+  // request's locale: they find it here, without importing this server module.
+  if (!Object.hasOwn(globalThis, REQUEST_LOCALE)) {
+    Object.defineProperty(globalThis, REQUEST_LOCALE, { value: () => localeStorage.getStore() });
+  }
   return localeStorage.run(locale, () => fn(locale));
 }
 

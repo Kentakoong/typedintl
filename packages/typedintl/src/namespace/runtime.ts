@@ -582,7 +582,9 @@ function createHooks(
       if (!modules.known(namespace)) return undefined;
       const source = modules.sourceOf(locale, namespace);
       const key = `${source}\0${namespace}`;
-      if (modules.isComplete(locale, namespace)) return settled.get(key);
+      // Loaded, while the load a render suspended on has yet to settle (another path finished
+      // the same load first: a route's reads): that render replays with the same promise.
+      if (modules.isComplete(locale, namespace)) return settled.get(key) ?? ensuring.get(key);
       // Words the page carried load with no request: nothing loads during the render.
       if (!ensuring.has(key) && seeded()?.has(key) !== true) onRenderLoad(locale, namespace);
       return request(source, namespace);
@@ -712,8 +714,9 @@ const isBrowser = (): boolean => typeof window !== "undefined";
  */
 function createStarter(
   hooks: Pick<Hooks, "start">,
-  drop: Modules["drop"],
+  modules: Pick<Modules, "drop" | "isComplete">,
   getLocale: () => string,
+  allLocales: () => readonly string[],
 ): NamespaceWatcher & {
   readonly settle: (locale: string) => void;
   readonly expect: (locale: string, ids: readonly string[]) => Promise<void>;
@@ -759,7 +762,16 @@ function createStarter(
     preload: (state) => (isBrowser() ? start(state.id) : undefined),
     replace: (state) => {
       dropCarried(state.id);
-      for (const target of drop(state.id)) hooks.start(target, state.id).catch(() => undefined);
+      for (const target of modules.drop(state.id)) {
+        hooks.start(target, state.id).catch(() => undefined);
+      }
+    },
+    // Fallbacks as a render has them: a server's load holds them, a browser's defers them.
+    load: (state, pick) => {
+      const loads = pick(allLocales(), getLocale())
+        .filter((target) => !modules.isComplete(target, state.id))
+        .map((target) => hooks.start(target, state.id));
+      return loads.length === 0 ? undefined : Promise.all(loads).then(() => undefined);
     },
     settle: (next) => {
       if (locale === next) return;
@@ -815,6 +827,12 @@ function watchWeakly(target: NamespaceWatcher): void {
     define: forward((live) => live.define),
     preload: forward((live) => live.preload),
     replace: forward((live) => live.replace),
+    load: (state, pick) => {
+      const live = ref.deref();
+      if (live !== undefined) return live.load?.(state, pick);
+      watchers.delete(watcher);
+      return undefined;
+    },
   };
   watchers.add(watcher);
   unwatch ??= new FinalizationRegistry((collected) => {
@@ -962,7 +980,8 @@ export function namespaceSource(
           },
         },
       );
-      const starter = createStarter(hooks, modules.drop, base.getLocale);
+      const localeNames = (): string[] => Object.keys(intlOptions.locales);
+      const starter = createStarter(hooks, modules, base.getLocale, localeNames);
       const intl = wrapViews({
         // `setLocale`, and `prepare` (a render in a new locale starts its loads).
         ...createLocaleSwitch({

@@ -145,6 +145,21 @@ class Recorder {
 const NAMESPACE_KEY = Symbol.for("typedintl.namespaceKey");
 
 /**
+ * `set[SET_INFO]`: how a route's reads find the locales of a set's instance (`./reads.ts`), on a
+ * set found in a router context (`Symbol.for`: the same in every bundle copy).
+ *
+ * @internal
+ */
+export const SET_INFO = Symbol.for("typedintl.namespaceSet");
+
+/** What {@link SET_INFO} holds. @internal */
+export interface SetInfo {
+  readonly isLocale: (value: unknown) => value is string;
+  /** The instance's active locale (a server's default one: a request renders in its own). */
+  readonly active: () => string | undefined;
+}
+
+/**
  * Track the namespaces one request uses, so the server sends the list with the page and the
  * browser loads exactly those before hydrating. Create one per request (in the router context);
  * pass it to `<IntlProvider namespaceSet={set}>` so each `useTranslations(namespace)` records its
@@ -174,7 +189,15 @@ export function createNamespaceSet<TLocale extends string>(
     modules !== undefined &&
     keysOf(namespaces).every((id) => modules.isComplete(locale, id));
   const dehydrate = (): DehydratedNamespaces => recorder.dehydrate();
-  return {
+  const getLocale: unknown = Reflect.get(i18n.intl, "getLocale");
+  const info: SetInfo = {
+    isLocale: (value): value is string => typeof value === "string" && i18n.isLocale(value),
+    active: () => {
+      const locale: unknown = isFn(getLocale) ? getLocale() : undefined;
+      return typeof locale === "string" ? locale : undefined;
+    },
+  };
+  const set: NamespaceSet<TLocale> = {
     preload: (locale, namespaces) => {
       const ids = keysOf(namespaces);
       if (isLoaded(locale, namespaces)) {
@@ -212,4 +235,6 @@ export function createNamespaceSet<TLocale extends string>(
       return { preloaded, rendered };
     },
   };
+  Object.defineProperty(set, SET_INFO, { value: info });
+  return set;
 }
