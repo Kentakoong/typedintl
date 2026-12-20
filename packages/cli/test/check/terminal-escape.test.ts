@@ -87,23 +87,6 @@ describe("project text in human-readable reports", () => {
     }
   });
 
-  it("typedintl compile escapes a hostile key in its error lines", async () => {
-    const sources = createMemorySourceProvider({
-      "typedintl.config.json": JSON.stringify({
-        locales: ["en"],
-        defaultLocale: "en",
-        syntax: "icu",
-      }),
-      "locales/en.ts": catalogModule({ [HOSTILE]: "Hi {name" }),
-    });
-    const { io, out } = capture(sources);
-    expect(await runCli(["compile"], io)).toBe(1);
-    const text = out.join("\n");
-    expect(text).toContain("Invalid ICU syntax");
-    expect(hasUnsafe(text)).toBe(false);
-    expect(forgedAnnotations(text)).toBe(0);
-  });
-
   it("contract reports escape registry paths and messages", () => {
     const diff: RegistryDiff = {
       changes: [{ class: "forbidden", path: `codes.${HOSTILE}`, message: HOSTILE }],

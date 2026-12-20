@@ -26,7 +26,6 @@ const HELP_TEXT = `typedintl v${TYPEDINTL_CLI_VERSION}
 Usage:
   typedintl check [--workspace] [--strict] [options]
   typedintl explain [options]
-  typedintl compile [--out <file>] [--check] [--allow-dynamic] [options]
   typedintl migrate --from <i18next|next-intl|json> (--out <dir> | --in-place | --dry-run) [options]
   typedintl migrate --to namespaces [--workspace] [--dry-run] [options]
   typedintl export [--format <json|po|xliff>] [--locale <loc>] [--in <file>] [--source <file>] [--out <file>]
@@ -104,27 +103,6 @@ TypeScript/JavaScript configs (defineI18n) default to syntax "simple" and their 
 Example:
   typedintl check --format github --fail-on-warnings
   typedintl check --cwd apps/web --format sarif --path-prefix apps/web
-`;
-
-const COMPILE_HELP = `Usage: typedintl compile [options]
-
-Precompile ICU messages for @typedintl/core/syntax/icu/runtime (keeps the ICU parser out of bundles).
-
-Options:
-  -c, --config <file>       Config file (default: typedintl.config.{ts,mts,json} or .typedintlrc.json)
-  -o, --out <file>          Output module: .ts | .mts | .cts | .js | .mjs (default: config
-                            "compileOut", else src/i18n/icu.compiled.ts)
-      --check               Do not write; exit 1 when the output is missing or stale (for CI)
-      --allow-dynamic       Compile even when a catalog module has values that cannot be read
-                            without running it (computed values, imports from modules that are
-                            not catalogs); their messages are left out. Without it, compile
-                            lists them and exits 1, writing nothing
-      --cwd <dir>           Project root, an existing directory (default: current directory)
-  -h, --help                Print this help
-
-Example:
-  typedintl compile --out src/i18n/icu.compiled.ts
-  typedintl compile --check
 `;
 
 const MIGRATE_HELP = `Usage: typedintl migrate --from <i18next|next-intl|json> (--out <dir> | --in-place | --dry-run) [options]
@@ -378,7 +356,6 @@ Example:
 const COMMAND_HELP: Readonly<Record<string, string>> = {
   explain: EXPLAIN_HELP,
   check: CHECK_HELP,
-  compile: COMPILE_HELP,
   migrate: MIGRATE_HELP,
   export: EXPORT_HELP,
   import: IMPORT_HELP,
@@ -833,127 +810,10 @@ async function checkWorkspaceRun(
   };
 }
 
-/** The parts of a `CompileResult` the compile command reports. */
-interface CompileOutcome {
-  readonly files: readonly { readonly path: string }[];
-  readonly messages: number;
-  readonly invalidCatalogs: readonly {
-    readonly file: string;
-    readonly message: string;
-    readonly line?: number | undefined;
-    readonly column?: number | undefined;
-  }[];
-  readonly errors: readonly {
-    readonly file: string;
-    readonly line: number;
-    readonly column: number;
-    readonly key: string;
-    readonly locale: string;
-    readonly message: string;
-  }[];
-  readonly unresolved: readonly {
-    readonly file: string;
-    readonly line: number;
-    readonly column: number;
-    readonly reason: string;
-  }[];
-  readonly missing: readonly string[];
-  readonly stale: readonly string[];
-}
-
-/** Print what stops `compile`: invalid catalogs and messages, values it cannot read statically. */
-function reportCompileProblems(
-  ctx: CommandContext,
-  result: CompileOutcome,
-  allowDynamic: boolean,
-): boolean {
-  for (const err of result.invalidCatalogs) {
-    const at = err.line === undefined ? err.file : `${err.file}:${err.line}:${err.column ?? 1}`;
-    ctx.io.stderr(`${ERROR_PREFIX} ${shown(at)} Cannot parse catalog: ${shown(err.message)}`);
-  }
-  for (const err of result.errors) {
-    ctx.io.stderr(
-      `${ERROR_PREFIX} ${shown(err.file)}:${err.line}:${err.column} Invalid ICU syntax in "${shown(err.key)}" (${shown(err.locale)}): ${shown(err.message)}`,
-    );
-  }
-  const note = allowDynamic ? "warning: not compiled" : "Cannot compile statically";
-  for (const value of result.unresolved) {
-    const at = `${shown(value.file)}:${value.line}:${value.column}`;
-    ctx.io.stderr(`${ERROR_PREFIX} ${at} ${note}: ${shown(value.reason)}`);
-  }
-  const blocked = result.unresolved.length > 0 && !allowDynamic;
-  if (blocked) {
-    ctx.io.stderr(
-      `${ERROR_PREFIX} Nothing was compiled: ${result.unresolved.length} catalog value(s) cannot be read without running the module, so their messages would be missing. Use string literals, top-level constants, composeCatalogs/errorMessages or imports from other catalogs, or pass --allow-dynamic.`,
-    );
-  }
-  return blocked || result.errors.length > 0 || result.invalidCatalogs.length > 0;
-}
-
-/** `compile --check`: exit 1 when the output is missing or stale. */
-function reportCompileCheck(
-  ctx: CommandContext,
-  result: CompileOutcome,
-  usedVersion: string,
-): number {
-  if (result.missing.length > 0) {
-    ctx.io.stderr(
-      `${ERROR_PREFIX} Compiled ICU messages are missing: ${result.missing.join(", ")}. Run "typedintl compile".`,
-    );
-  }
-  if (result.stale.length > 0) {
-    ctx.io.stderr(
-      `${ERROR_PREFIX} Compiled ICU messages are stale: ${result.stale.join(", ")}. Run "typedintl compile" (${usedVersion}).`,
-    );
-  }
-  if (result.missing.length > 0 || result.stale.length > 0) return 1;
-  const paths = result.files.map((file) => file.path).join(", ");
-  ctx.io.stdout(`Compiled ICU messages are up to date (${paths}; ${usedVersion}).`);
-  return 0;
-}
-
 /** Whether `cwd` (on disk) is an existing directory. */
 async function isDirectory(cwd: string): Promise<boolean> {
   const { statSync } = await import("node:fs");
   return statSync(path.resolve(cwd), { throwIfNoEntry: false })?.isDirectory() === true;
-}
-
-async function runCompile(ctx: CommandContext): Promise<number> {
-  const { values, positionals } = withArgsErrors("compile", () =>
-    parseArgs({
-      args: [...ctx.args],
-      options: {
-        config: { type: "string", short: "c" },
-        out: { type: "string", short: "o" },
-        cwd: { type: "string" },
-        check: { type: "boolean", default: false },
-        "allow-dynamic": { type: "boolean", default: false },
-      },
-      allowPositionals: true,
-    }),
-  );
-  checkPositionals("compile", positionals, 0);
-  // compile writes: a mistyped --cwd must not create a directory holding an empty module.
-  const onDisk = ctx.io.createProvider === undefined;
-  if (onDisk && values.cwd !== undefined && !(await isDirectory(values.cwd))) {
-    return ctx.fail(`--cwd "${values.cwd}" is not an existing directory.`);
-  }
-
-  const sources = ctx.getProvider(values.cwd);
-  const config = await loadConfig(sources, values.config);
-  const { compileProject } = await import("./precompile/compile.js");
-  const allowDynamic = values["allow-dynamic"];
-  const result = await compileProject(sources, config, {
-    out: values.out,
-    check: values.check,
-    allowDynamic,
-  });
-  if (reportCompileProblems(ctx, result, allowDynamic)) return 1;
-  const usedVersion = `typedintl ${result.typedintlVersion}, IR v${result.irVersion}`;
-  if (values.check) return reportCompileCheck(ctx, result, usedVersion);
-  const paths = result.files.map((file) => file.path).join(", ");
-  ctx.io.stdout(`Compiled ${result.messages} ICU messages -> ${paths} (${usedVersion})`);
-  return 0;
 }
 
 /** `migrate` writes only where asked: `--out <dir>`, `--in-place`, or nothing with `--dry-run`. */
@@ -1703,7 +1563,6 @@ const ALLOW_OUTSIDE_ROOT = "--allow-outside-root";
 const COMMAND_RUNNERS: Readonly<Record<string, (ctx: CommandContext) => Promise<number>>> = {
   check: runCheck,
   explain: runExplain,
-  compile: runCompile,
   migrate: runMigrate,
   export: runExport,
   import: runImport,
@@ -1712,13 +1571,26 @@ const COMMAND_RUNNERS: Readonly<Record<string, (ctx: CommandContext) => Promise<
   "import-registry": runImportRegistry,
 };
 
+/** Commands an earlier release had, with what to do instead. */
+const REMOVED_COMMANDS: Readonly<Record<string, string>> = {
+  compile:
+    '"typedintl compile" was removed in 0.6.0. Delete the generated module and use icuSyntax from "@typedintl/core/syntax/icu": the runtime parser formats as fast, and the Vite and Next.js plugins precompile catalogs at build time.',
+};
+
+/** Why `command` does not run: removed in an earlier release, or never a command. */
+function unknownCommandMessage(command: string): string {
+  return Object.hasOwn(REMOVED_COMMANDS, command)
+    ? (REMOVED_COMMANDS[command] ?? "")
+    : `Unknown command "${command}". Run "typedintl --help" for usage.`;
+}
+
 /**
- * Run a `typedintl` CLI command (`check`, `explain`, `compile`, `migrate`, `export`, `import`, `gen`,
- * `contract`, `import-registry`) in-process.
+ * Run a `typedintl` CLI command (`check`, `explain`, `migrate`, `export`, `import`, `gen`, `contract`,
+ * `import-registry`) in-process.
  *
  * @param argv - Arguments after the binary name, e.g. `["check", "--format", "json"]`.
  * @param io - Output sinks and provider factory; defaults to `process.stdout` / `stderr` and disk.
- * @returns The process exit code: `0` on success, `1` when `check` or `compile` reports problems,
+ * @returns The process exit code: `0` on success, `1` when `check` reports problems,
  * `2` on usage errors (unknown command or flag, bad value) and runtime errors (unreadable or
  * invalid file).
  * @example
@@ -1771,9 +1643,7 @@ export async function runCli(argv: readonly string[], io: CliIo = DEFAULT_IO): P
     : undefined;
 
   try {
-    if (!runner) {
-      return fail(`Unknown command "${String(command)}". Run "typedintl --help" for usage.`);
-    }
+    if (!runner) return fail(unknownCommandMessage(String(command)));
     return await runner({ args: rest, io, getProvider, fail });
   } catch (error) {
     return fail(error instanceof Error ? error.message : String(error));

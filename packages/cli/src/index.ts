@@ -24,13 +24,6 @@ export {
   type LoadCatalogsOptions,
 } from "./check/catalog-api.js";
 export {
-  compileProject,
-  type CompileError,
-  type CompileOptions,
-  type CompileResult,
-  type CompiledFile,
-} from "./precompile/compile.js";
-export {
   migrateCatalogs,
   type MigrateOptions,
   type MigrateResult,

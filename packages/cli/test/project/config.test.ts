@@ -100,6 +100,25 @@ describe("CLI config schema (zod/mini)", () => {
     expect(safeParseCliConfig({ notAKey: true }).success).toBe(false);
   });
 
+  it("names compileOut as removed in 0.6.0, alongside any unknown key", async () => {
+    const stale = createMemorySourceProvider({
+      "typedintl.config.json": JSON.stringify({
+        compileOut: "src/i18n/icu.compiled.ts",
+        strct: true,
+      }),
+    });
+    const message = await loadCliConfig(stale).then(
+      () => "",
+      (err: unknown) => (err instanceof Error ? err.message : ""),
+    );
+    expect(message).toMatch(
+      /^Invalid config typedintl\.config\.json: \(root\): "compileOut" was removed in 0\.6\.0 with "typedintl compile": delete it\./u,
+    );
+    expect(message).toContain('unknown key "strct" (did you mean "strict"?)');
+    expect(message).not.toMatch(/unknown keys? "compileOut"/u);
+    expect(safeParseCliConfig({ compileOut: "x.ts" }).success).toBe(false);
+  });
+
   it("keys rules by rule ID and lists the valid ones (CLI-12)", async () => {
     const typo = createMemorySourceProvider({
       "typedintl.config.json": JSON.stringify({ rules: { "missing-keys": "off" } }),

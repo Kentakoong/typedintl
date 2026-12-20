@@ -2,15 +2,15 @@ import { isArr, isSafeKey } from "@typedintl/shared";
 import type { IRMatch, IRMessage, IRPart } from "./ir.js";
 
 /**
- * Format version of `ICUCompiledMessages` (the verbose IR of `typedintl compile`). Bumped whenever
- * the IR shape changes, so a stale `typedintl compile` output is rejected instead of misformatting.
+ * Format version of `ICUCompiledMessages` (the verbose IR `registerCompiled` accepts). Bumped
+ * whenever the IR shape changes, so IR from another typedintl version is never misformatted.
  */
 export const ICU_COMPILED_VERSION = 1;
 
 /**
  * Version of the packed format that `packCompiled` (`@typedintl/core/syntax/icu/build`) writes and
- * `registerCompiled` decodes. Independent of `ICU_COMPILED_VERSION`, which versions the verbose IR
- * of `typedintl compile`; bumped whenever the packed encoding changes.
+ * `registerCompiled` decodes. Independent of `ICU_COMPILED_VERSION`, which versions the verbose IR;
+ * bumped whenever the packed encoding changes.
  */
 export const ICU_PACKED_VERSION = 2;
 

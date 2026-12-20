@@ -329,6 +329,14 @@ describe("runCli UX", () => {
     expect(stdout[0]).toContain("Example:");
   });
 
+  it("names compile as removed in 0.6.0 instead of an unknown command", async () => {
+    const { io, stderr } = makeIo();
+    expect(await runCli(["compile", "--check"], io)).toBe(2);
+    expect(stderr).toHaveLength(1);
+    expect(stderr[0]).toMatch(/^\[typedintl\] "typedintl compile" was removed in 0\.6\.0\./u);
+    expect(stderr[0]).not.toContain("Unknown command");
+  });
+
   it("wraps unknown options with a friendly, prefixed message", async () => {
     const { io, stderr } = makeIo();
     expect(await runCli(["check", "--bogus"], io)).toBe(2);

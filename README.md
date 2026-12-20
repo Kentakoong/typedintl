@@ -72,10 +72,10 @@ The [wiki](https://github.com/Kentakoong/typedintl/wiki) has every guide and ref
 
 ## Packages
 
-| Package                                 | What it is                                                                        |
-| --------------------------------------- | --------------------------------------------------------------------------------- |
-| [`@typedintl/core`](packages/typedintl) | The library. Its README lists every import with its size.                         |
-| [`@typedintl/cli`](packages/cli)        | The `typedintl` command (check, compile, migrate, and more) and the build plugins |
+| Package                                 | What it is                                                               |
+| --------------------------------------- | ------------------------------------------------------------------------ |
+| [`@typedintl/core`](packages/typedintl) | The library. Its README lists every import with its size.                |
+| [`@typedintl/cli`](packages/cli)        | The `typedintl` command (check, migrate, and more) and the build plugins |
 
 `@typedintl/shared` is an internal package. It is bundled into both and never published.
 
@@ -104,8 +104,8 @@ Minified and gzipped, measured on the built output. A dash means the import adds
 | `@typedintl/core/seo`                      | `defineLocalizedRoutes`, `getSeoMetadata`, `getSitemapEntries`, `getLocaleInfo`, `getLocaleName`                                                                                                                                                                                                            | 3.8 KB                         |
 | `@typedintl/core/tabs`                     | `syncTabs`: a locale the user picks in one tab applies to the site's other tabs                                                                                                                                                                                                                             | 0.4 KB                         |
 | `@typedintl/core/syntax/icu`               | `icuSyntax`, `createICUSyntax`, `parseICU`, `formatMessage` (one message, outside an instance); `createIntl` and `defineI18n` defaulting to `icuSyntax`, without the simple syntax (`createIntl` precompiled: 7.2 KB, vs 7.8 KB from `@typedintl/core`)                                                     | 11.6 KB                        |
-| `@typedintl/core/syntax/icu/runtime`       | `createICURuntimeSyntax` for messages precompiled by `typedintl compile` (no ICU parser)                                                                                                                                                                                                                    | 3.2 KB                         |
-| `@typedintl/core/syntax/icu/precompiled`   | What the Vite and Next.js plugins alias `@typedintl/core/syntax/icu` to: the same API, reading messages they precompiled (no ICU parser); `formatMessage` (3.9 KB with the adapter)                                                                                                                         | 3.8 KB                         |
+| `@typedintl/core/syntax/icu/runtime`       | `registerCompiled`, the registry the Vite and Next.js plugins' catalog modules fill (no ICU parser)                                                                                                                                                                                                         | 0.8 KB                         |
+| `@typedintl/core/syntax/icu/precompiled`   | What the Vite and Next.js plugins alias `@typedintl/core/syntax/icu` to: the same API, reading messages they precompiled (no ICU parser); `formatMessage` (3.8 KB with the adapter)                                                                                                                         | 3.8 KB                         |
 | `@typedintl/core/syntax/icu/build`         | `packCompiled` and `ICU_PACKED_VERSION` for build tools (build time only)                                                                                                                                                                                                                                   | –                              |
 | `@typedintl/core/syntax/i18next`           | `i18nextSyntax`, `createI18nextSyntax`                                                                                                                                                                                                                                                                      | 1.1 KB                         |
 | `@typedintl/core/providers/react`          | `createReactIntl`, `createReactI18n`, `IntlProvider`, `useTranslations`, `useLocale`, `T`, `useNow`; `defineI18n` (8.1 KB)                                                                                                                                                                                  | 1.6 KB                         |

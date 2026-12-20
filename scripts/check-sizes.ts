@@ -209,10 +209,9 @@ const BUDGETS: readonly SizeBudget[] = [
   {
     name: "@typedintl/core/syntax/icu/runtime",
     entry: "packages/typedintl/dist/syntax/icu/runtime/index.js",
-    // Includes `registerCompiled` / `hasCompiled` (the build plugins' realm-global registry, which
-    // accepts verbose IR and the packed format; the packed decoder itself tree-shakes away here),
-    // and the plural memos (memoized categories and `#` text for every count: ~4x faster plurals).
-    maxGzipBytes: 3330,
+    // `registerCompiled` / `hasCompiled`: the build plugins' realm-global registry, which accepts
+    // verbose IR and the packed format (the packed decoder itself tree-shakes away here).
+    maxGzipBytes: 810,
   },
   {
     // The build plugins alias `@typedintl/core/syntax/icu` here: same API, IR from the global registry.
@@ -723,7 +722,7 @@ const README_ROWS: readonly ReadmeRow[] = [
   {
     path: "@typedintl/core/syntax/icu/runtime",
     what: () =>
-      "`createICURuntimeSyntax` for messages precompiled by `typedintl compile` (no ICU parser)",
+      "`registerCompiled`, the registry the Vite and Next.js plugins' catalog modules fill (no ICU parser)",
     gzip: (size) => size("@typedintl/core/syntax/icu/runtime"),
   },
   {

@@ -54,7 +54,7 @@ export const icuSyntax: SyntaxAdapter<"icu"> = /*#__PURE__*/ createICUSyntax();
  */
 export function parseICU(_source: string): ParseICUResult {
   throw new Error(
-    "[typedintl] parseICU is unavailable: ICU messages are precompiled by the typedintl build plugin, so the parser is not bundled. Parse at build time (`typedintl compile`), or exclude this module from the plugin with the `exclude` option.",
+    "[typedintl] parseICU is unavailable: ICU messages are precompiled by the typedintl build plugin, so the parser is not bundled. Exclude this module from the plugin with the `exclude` option to parse it at runtime.",
   );
 }
 

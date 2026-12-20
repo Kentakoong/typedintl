@@ -3,7 +3,7 @@
 The command line and build tools for [typedintl](https://github.com/Kentakoong/typedintl/tree/main/packages/typedintl).
 
 - **Check** catalogs and code in CI: missing and unused keys, ICU syntax, plurals, hardcoded text.
-- **Precompile** ICU messages, so the parser stays out of your bundle.
+- **Precompile** ICU messages at build time with the Vite and Next.js plugins, so the parser stays out of your bundle.
 - **Migrate** from i18next and next-intl.
 - **Exchange** catalogs with translators as PO or XLIFF.
 - **Share** typed error registries across TypeScript, Go and Python.
@@ -16,13 +16,13 @@ pnpm add -D @typedintl/cli
 
 The binary is named `typedintl`.
 
-| Requirement       | Version                                                                                                                                                                      |
-| ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Node.js           | 22.12 or newer. 22.18 or newer to load a `typedintl.config.ts` or a TypeScript registry                                                                                      |
-| Modules           | ESM only                                                                                                                                                                     |
-| `@typedintl/core` | Peer dependency of the same version: both packages always release together, so upgrade them together. The CLI uses your app's copy, so `compile` always matches your runtime |
-| Vite              | 6.4+, 7.3+ or 8.4+, only for `@typedintl/cli/vite`                                                                                                                           |
-| Next.js           | 15.5+ or 16.4+, only for `@typedintl/cli/next`                                                                                                                               |
+| Requirement       | Version                                                                                                                                                                            |
+| ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Node.js           | 22.12 or newer. 22.18 or newer to load a `typedintl.config.ts` or a TypeScript registry                                                                                            |
+| Modules           | ESM only                                                                                                                                                                           |
+| `@typedintl/core` | Peer dependency of the same version: both packages always release together, so upgrade them together. The plugins use your app's copy, so their output always matches your runtime |
+| Vite              | 6.4+, 7.3+ or 8.4+, only for `@typedintl/cli/vite`                                                                                                                                 |
+| Next.js           | 15.5+ or 16.4+, only for `@typedintl/cli/next`                                                                                                                                     |
 
 ## Commands
 
@@ -30,7 +30,6 @@ The binary is named `typedintl`.
 | ----------------- | ------------------------------------------------------------------------------------------------ |
 | `check`           | Validates catalogs and source code                                                               |
 | `explain`         | Prints every key's params and tags as JSON: the contract call sites must meet                    |
-| `compile`         | Precompiles ICU messages for `@typedintl/core/syntax/icu/runtime`                                |
 | `migrate`         | Converts i18next, next-intl or JSON catalogs to namespace modules, or moves an app to namespaces |
 | `export`          | Writes a locale's namespace modules (or one catalog) as JSON, PO or XLIFF                        |
 | `import`          | Merges a translated PO, XLIFF 1.2 or JSON file into the language files, key by key               |
@@ -429,14 +428,13 @@ Without the action, run the CLI directly:
 
 ```yaml
 - run: pnpm exec typedintl check --format github
-- run: pnpm exec typedintl compile --check
 ```
 
 See [CI](https://github.com/Kentakoong/typedintl/wiki/CI) for a full workflow.
 
 ## Programmatic API
 
-The package exports the functions behind each command, such as `checkProject`, `checkWorkspace` and `compileProject`. The binary and the plugins are the supported interface. See [Programmatic use](https://github.com/Kentakoong/typedintl/wiki/CLI-Reference#programmatic-use).
+The package exports the functions behind each command, such as `checkProject`, `checkWorkspace` and `migrateCatalogs`. The binary and the plugins are the supported interface. See [Programmatic use](https://github.com/Kentakoong/typedintl/wiki/CLI-Reference#programmatic-use).
 
 `loadCatalogs` reads a project's catalogs, or every package's in a workspace, as one message per key and locale, and `readIcu` reads an ICU message's arguments, params, tags and visible text. Use them for your own reports and scripts:
 

@@ -1,10 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { createIntl } from "../../src/core/index.js";
-import { ICU_COMPILED_VERSION } from "../../src/syntax/icu/compiled.js";
-import { ICUSyntaxError } from "../../src/syntax/icu/errors.js";
 import { createICUSyntax } from "../../src/syntax/icu/index.js";
-import { parseICU } from "../../src/syntax/icu/parser.js";
-import { createICURuntimeSyntax } from "../../src/syntax/icu/runtime/index.js";
 
 const parsed = vi.hoisted(() => ({ templates: [] as string[] }));
 
@@ -62,23 +58,6 @@ describe("ICU template cache", () => {
     for (let i = 0; i < 3; i++) expect(intl.t("bad")).toBe("bad");
     expect(parses("{oops")).toBe(1);
     expect(events.filter((reason) => reason === "format-error")).toHaveLength(3);
-  });
-
-  it("does the same for the runtime adapter's parse fallback", () => {
-    const parse = vi.fn<typeof parseICU>((template) => parseICU(template));
-    const syntax = createICURuntimeSyntax({
-      compiled: { version: ICU_COMPILED_VERSION, messages: {} },
-      parse,
-    });
-    for (let i = 0; i < 5000; i++) {
-      syntax.format(HOT, { name: "Ada" }, "en");
-      syntax.format(`{n} #${i}`, { n: i }, "en");
-    }
-    expect(parse.mock.calls.filter(([template]) => template === HOT)).toHaveLength(1);
-    parse.mockClear();
-    for (let i = 0; i < 3; i++)
-      expect(() => syntax.format("{oops", {}, "en")).toThrow(ICUSyntaxError);
-    expect(parse).toHaveBeenCalledTimes(1);
   });
 });
 
