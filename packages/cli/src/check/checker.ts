@@ -588,17 +588,35 @@ function countUsedKeys(baseCatalog: LocaleCatalog | undefined, usage: UsageInfo)
   return used;
 }
 
+/** Where a catalog key is written: a file relative to the project, and its line and column. */
+interface KeyPosition {
+  readonly file: string;
+  readonly line: number;
+  readonly column: number;
+}
+
+/**
+ * A `dynamicPrefixes` entry the project's own reads leave needed, with the finding a workspace run
+ * reports when the packages that import its keys read every one this project does not (`unread`).
+ */
+export interface PrefixCandidate {
+  readonly diagnostic: Diagnostic;
+  readonly unread: readonly KeyPosition[];
+}
+
 /**
  * `dynamicPrefixes` entries the check no longer needs: every key below one is read from source
- * anyway (by name, through a container, or by a key the types of a variable resolve).
+ * anyway (by name, through a container, or by a key the types of a variable resolve). An entry
+ * this project's reads leave needed is returned, for a workspace run to weigh the other packages'.
  */
 function checkRedundantPrefixes(
   ctx: CheckContext,
   baseCatalog: LocaleCatalog,
   usage: UsageInfo,
-): void {
+): PrefixCandidate[] {
   const { config } = ctx;
-  if (config.dynamicPrefixes.length === 0) return;
+  const candidates: PrefixCandidate[] = [];
+  if (config.dynamicPrefixes.length === 0) return candidates;
   const dotted = new Set<string>();
   const others: string[] = [];
   for (const prefix of usage.scannedPrefixes) {
@@ -613,21 +631,28 @@ function checkRedundantPrefixes(
   for (const entry of new Set(config.dynamicPrefixes)) {
     const prefix = entry.endsWith(".") ? entry : `${entry}.`;
     let keys = 0;
-    let needed = false;
-    for (const key of baseCatalog.leaves.keys()) {
+    const unread: KeyPosition[] = [];
+    for (const [key, leaf] of baseCatalog.leaves) {
       if (!key.startsWith(prefix)) continue;
       keys++;
-      if (!covered(key)) {
-        needed = true;
-        break;
-      }
+      if (!covered(key)) unread.push(positionOf(leaf));
     }
-    if (needed || keys === 0) continue;
-    ctx.emit("redundant-dynamic-prefix", "info", {
+    if (keys === 0) continue;
+    if (unread.length === 0) {
+      ctx.emit("redundant-dynamic-prefix", "info", {
+        key: entry,
+        message: `"dynamicPrefixes" entry "${entry}" is no longer needed: the ${keys} key(s) under it are all read from source without it. Remove it from the config.`,
+      });
+      continue;
+    }
+    const finding: Diagnostic[] = [];
+    createEmitter(config, finding)("redundant-dynamic-prefix", "info", {
       key: entry,
-      message: `"dynamicPrefixes" entry "${entry}" is no longer needed: the ${keys} key(s) under it are all read from source without it. Remove it from the config.`,
+      message: `"dynamicPrefixes" entry "${entry}" is no longer needed: the ${keys} key(s) under it are all read from source, here or by the packages that import them. Remove it from the config.`,
     });
+    for (const diagnostic of finding) candidates.push({ diagnostic, unread });
   }
+  return candidates;
 }
 
 /** Check 4: Unused / dead keys in defaultLocale. */
@@ -1392,6 +1417,8 @@ export interface CachedCheck {
    * from other projects, relative to the project.
    */
   readonly catalogFiles: ReadonlySet<string>;
+  /** `dynamicPrefixes` entries other packages' reads may make redundant (see {@link PrefixCandidate}). */
+  readonly prefixCandidates: readonly PrefixCandidate[];
 }
 
 /** The error rules of every registry, and with `render` each code rendered in every locale. */
@@ -1412,6 +1439,28 @@ async function checkErrorContracts(
   }
 }
 
+/**
+ * The key rules: against the default locale's catalog when there is one. Returns the
+ * `dynamicPrefixes` entries a workspace run may find redundant.
+ */
+function checkKeys(
+  ctx: CheckContext,
+  baseCatalog: LocaleCatalog | undefined,
+  usage: UsageInfo,
+): PrefixCandidate[] {
+  if (!baseCatalog) {
+    reportMissingBaseCatalog(ctx, usage.allRefs);
+    checkCrossLocaleKeysWithoutBase(ctx);
+    return [];
+  }
+  checkCrossLocaleKeys(ctx, baseCatalog);
+  checkUndefinedKeys(ctx, baseCatalog, usage.allRefs);
+  checkUnusedKeys(ctx, baseCatalog, usage);
+  const candidates = checkRedundantPrefixes(ctx, baseCatalog, usage);
+  checkDuplicateValues(ctx, baseCatalog);
+  return candidates;
+}
+
 /** {@link checkProject}, reusing what `cache` holds from earlier checks of the same run. */
 export async function checkProjectCached(
   sources: SourceProvider,
@@ -1426,7 +1475,11 @@ export async function checkProjectCached(
   const { catalogs } = loaded;
   // Only JSON catalogs: every key would be undefined, so the check stops at them.
   if (json.length > 0 && loaded.modules.length === 0) {
-    return { result: jsonCatalogsResult(config, json), catalogFiles: new Set() };
+    return {
+      result: jsonCatalogsResult(config, json),
+      catalogFiles: new Set(),
+      prefixCandidates: [],
+    };
   }
 
   const diagnostics: Diagnostic[] = jsonCatalogDiagnostics(config, json, "");
@@ -1461,16 +1514,7 @@ export async function checkProjectCached(
   }
 
   reportMissingCatalogs(ctx, catalogFiles, baseCatalog);
-  if (baseCatalog) {
-    checkCrossLocaleKeys(ctx, baseCatalog);
-    checkUndefinedKeys(ctx, baseCatalog, usage.allRefs);
-    checkUnusedKeys(ctx, baseCatalog, usage);
-    checkRedundantPrefixes(ctx, baseCatalog, usage);
-    checkDuplicateValues(ctx, baseCatalog);
-  } else {
-    reportMissingBaseCatalog(ctx, usage.allRefs);
-    checkCrossLocaleKeysWithoutBase(ctx);
-  }
+  const prefixCandidates = checkKeys(ctx, baseCatalog, usage);
 
   const parsedByLocale = analyzeMessages(ctx);
   checkBareCounts(ctx, parsedByLocale);
@@ -1496,7 +1540,7 @@ export async function checkProjectCached(
       usedKeys: countUsedKeys(baseCatalog, usage),
     },
   };
-  return { result, catalogFiles: inputs.readCatalogFiles };
+  return { result, catalogFiles: inputs.readCatalogFiles, prefixCandidates };
 }
 
 function countSeverities(diagnostics: readonly Diagnostic[]): {

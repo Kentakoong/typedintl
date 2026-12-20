@@ -509,13 +509,43 @@ export function parseModuleCatalog(
   source: string,
   unresolved?: UnresolvedCatalogValue[],
 ): ParsedValueNode {
+  return (
+    readModuleCatalog(filePath, source, unresolved) ?? {
+      kind: "object",
+      value: new Map(),
+      line: 1,
+      column: 1,
+    }
+  );
+}
+
+/**
+ * {@link parseModuleCatalog}, with `undefined` for a module that exports no catalog object.
+ *
+ * @param filePath - Module path (picks the dialect).
+ * @param source - Its source.
+ * @param unresolved - Receives the values it skips.
+ * @returns The value tree, or `undefined` when the module exports none.
+ * @throws ModuleParseError when the module does not parse.
+ */
+export function readModuleCatalog(
+  filePath: string,
+  source: string,
+  unresolved?: UnresolvedCatalogValue[],
+): ParsedValueNode | undefined {
   const starts = buildLineStarts(source);
-  const program = parseProgram(filePath, source, starts);
+  return programCatalog(parseProgram(filePath, source, starts), source, { unresolved }, starts);
+}
+
+/** A module's top-level variables, and the expression it exports as its catalog. */
+function moduleBindings(program: Program): {
+  readonly vars: Map<string, Expression>;
+  readonly target: Expression | undefined;
+} {
   const vars = new Map<string, Expression>();
   let defaultExpr: Expression | undefined;
   let defaultName: string | undefined;
   let firstExportedObj: Expression | undefined;
-
   for (const stmt of program.body) {
     if (stmt.type === "VariableDeclaration") {
       collectDeclarations(stmt.declarations, vars);
@@ -528,13 +558,42 @@ export function parseModuleCatalog(
       defaultName ??= defaultSpecifier(stmt);
     }
   }
-
   // `export { words as default }` default-exports `words`, wherever it is declared.
   const named = defaultName === undefined ? undefined : vars.get(defaultName);
-  const target = defaultExpr ?? (defaultName === undefined ? firstExportedObj : named);
+  return { vars, target: defaultExpr ?? (defaultName === undefined ? firstExportedObj : named) };
+}
+
+/**
+ * {@link readModuleCatalog} on a module already parsed.
+ *
+ * @param program - The parsed module.
+ * @param source - Its source.
+ * @param collect - Receives the values it skips (`unresolved`) and the keys that reach an
+ *   object's prototype (`unsafeKeys`).
+ * @param starts - The source's line starts, when the caller has them.
+ * @returns The value tree, or `undefined` when the module exports none.
+ */
+export function programCatalog(
+  program: Program,
+  source: string,
+  collect: {
+    readonly unresolved?: UnresolvedCatalogValue[] | undefined;
+    readonly unsafeKeys?: UnsafeCatalogKey[] | undefined;
+  } = {},
+  starts: readonly number[] = buildLineStarts(source),
+): ParsedValueNode | undefined {
+  const { vars, target } = moduleBindings(program);
+  if (target === undefined) return undefined;
   const empty: ParsedValueNode = { kind: "object", value: new Map(), line: 1, column: 1 };
-  const env: EvalEnv = { vars, starts, unresolved, memo: new Map(), budget: nodeBudget(source) };
-  return target ? (evalAstExpression(target, env) ?? empty) : empty;
+  const env: EvalEnv = {
+    vars,
+    starts,
+    unresolved: collect.unresolved,
+    unsafeKeys: collect.unsafeKeys,
+    memo: new Map(),
+    budget: nodeBudget(source),
+  };
+  return evalAstExpression(target, env) ?? empty;
 }
 
 /** A message string found by {@link extractModuleCatalog}. */

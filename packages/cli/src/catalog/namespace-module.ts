@@ -5,6 +5,7 @@ import {
   type Program,
   type Statement,
 } from "oxc-parser";
+import { buildLineStarts } from "./value-tree.js";
 
 /**
  * A namespace's language files, read as code. The main language (the config's default locale)
@@ -217,7 +218,10 @@ export interface FormProblem {
    * (`check-circular`) or gives `defineMessages` options that cannot be read (`options-unread`);
    * another language calls `defineMessages` (`define-extra`), lacks its check
    * (`check-missing`), checks against another namespace (`check-wrong`) or imports it as a value
-   * (`check-value-import`).
+   * (`check-value-import`). Any language file holds code (`runs`), a value only running it gives
+   * (`value-unread`) or a key that reaches an object's prototype (`prototype-key`); under
+   * `wordsOnly`, a value import (`value-import`), a statement besides its words (`not-inline`), a
+   * spread (`spread`) or `as const` (`as-const`).
    */
   readonly kind:
     | "define-missing"
@@ -226,7 +230,14 @@ export interface FormProblem {
     | "define-extra"
     | "check-missing"
     | "check-wrong"
-    | "check-value-import";
+    | "check-value-import"
+    | "runs"
+    | "value-unread"
+    | "prototype-key"
+    | "value-import"
+    | "not-inline"
+    | "spread"
+    | "as-const";
   /** Offset in the source. */
   readonly at: number;
   readonly message: string;
@@ -559,4 +570,237 @@ export function languageFileProblems(
     });
   }
   return problems;
+}
+
+// ── What a language file holds besides its words ────────────────────────────
+
+/**
+ * What the static reading of a language file skipped: values only running it gives, and keys that
+ * reach an object's prototype (as `programCatalog` collects them).
+ */
+export interface UnreadWords {
+  readonly unresolved: readonly {
+    readonly reason: string;
+    readonly line: number;
+    readonly column: number;
+  }[];
+  readonly unsafeKeys: readonly {
+    readonly key: string;
+    readonly line: number;
+    readonly column: number;
+    readonly tooDeep?: true | undefined;
+  }[];
+}
+
+const HOLDS = "a language file holds imports, constants, types and its default export";
+const WORDS_ONLY = "it writes its words inline in the default export (wordsOnly)";
+
+/** Statements that hold no code. */
+const NO_CODE: ReadonlySet<string> = new Set([
+  "ImportDeclaration",
+  "ExportDefaultDeclaration",
+  "TSTypeAliasDeclaration",
+  "TSInterfaceDeclaration",
+  "TSDeclareFunction",
+  "EmptyStatement",
+]);
+/** Declarations that run, by what they are. */
+const CODE_DECLARATIONS: Readonly<Record<string, string>> = {
+  TSModuleDeclaration: "a namespace",
+  TSEnumDeclaration: "an enum",
+  ClassDeclaration: "a class",
+  FunctionDeclaration: "a function",
+};
+
+type NamedDeclaration = NonNullable<
+  Extract<Statement, { type: "ExportNamedDeclaration" }>["declaration"]
+>;
+
+/** What a statement that holds code is (`a function`), or `undefined` for one that holds none. */
+function codeIn(stmt: Statement | NamedDeclaration): string | undefined {
+  if (NO_CODE.has(stmt.type)) return undefined;
+  if ("declare" in stmt && stmt.declare) return undefined;
+  const declared = CODE_DECLARATIONS[stmt.type];
+  if (declared !== undefined) return declared;
+  if (stmt.type === "VariableDeclaration") {
+    return stmt.kind === "const" ? undefined : `a \`${stmt.kind}\` declaration`;
+  }
+  if (stmt.type === "ExportNamedDeclaration") {
+    if (stmt.declaration !== null) return codeIn(stmt.declaration);
+    return stmt.source !== null && stmt.exportKind !== "type" ? "a re-export" : undefined;
+  }
+  if (stmt.type === "ExportAllDeclaration") {
+    return stmt.exportKind === "type" ? undefined : "a re-export";
+  }
+  if (stmt.type === "ExpressionStatement") {
+    return stmt.directive === null ? "an expression statement" : undefined;
+  }
+  return `a statement (${stmt.type})`;
+}
+
+/** What a statement that holds no code is, under `wordsOnly` (`a type`). */
+function declarationIn(stmt: Statement | NamedDeclaration): string {
+  if (stmt.type === "VariableDeclaration") return "a `const` declaration";
+  if (stmt.type === "ExportNamedDeclaration") {
+    return stmt.declaration === null ? "an export" : declarationIn(stmt.declaration);
+  }
+  return stmt.type === "TSTypeAliasDeclaration" || stmt.type === "TSInterfaceDeclaration"
+    ? "a type"
+    : "a declaration";
+}
+
+/** Whether an import brings in a value other than `defineMessages` from `@typedintl/core`. */
+function importsValue(stmt: ImportDeclaration): boolean {
+  if (stmt.importKind === "type") return false;
+  // `import "x"` runs the module.
+  if (stmt.specifiers.length === 0) return true;
+  return stmt.specifiers.some(
+    (spec) =>
+      (spec.type !== "ImportSpecifier" || spec.importKind !== "type") &&
+      (stmt.source.value !== CORE || importedName(spec) !== DEFINE_MESSAGES),
+  );
+}
+
+const spreadAt = (at: number): FormProblem => ({
+  kind: "spread",
+  at,
+  message: `spreads words in: ${WORDS_ONLY}`,
+});
+
+/** The expressions a default export's words hold, with each spread recorded in `out`. */
+function partsOf(expr: Expression, out: FormProblem[]): Expression[] {
+  if (expr.type === "CallExpression") {
+    return expr.arguments.flatMap((arg) => (arg.type === "SpreadElement" ? [] : [arg]));
+  }
+  if (expr.type === "ArrayExpression") {
+    return expr.elements.flatMap((item) => {
+      if (item?.type === "SpreadElement") out.push(spreadAt(item.start));
+      return item === null || item.type === "SpreadElement" ? [] : [item];
+    });
+  }
+  if (expr.type !== "ObjectExpression") return [];
+  return expr.properties.flatMap((prop) => {
+    if (prop.type === "SpreadElement") out.push(spreadAt(prop.start));
+    return prop.type === "SpreadElement" ? [] : [prop.value];
+  });
+}
+
+/** The spreads and `as const` casts in the words a default export writes, into `out`. */
+function inlineProblems(expr: Expression, out: FormProblem[], depth = 0): void {
+  if (depth > MAX_INLINE_DEPTH) return;
+  if (expr.type === "TSAsExpression") {
+    const type = expr.typeAnnotation;
+    if (
+      type.type === "TSTypeReference" &&
+      type.typeName.type === "Identifier" &&
+      type.typeName.name === "const"
+    ) {
+      out.push({
+        kind: "as-const",
+        at: type.start,
+        message:
+          "marks its words `as const`: defineMessages keeps their literal types, and a translation is checked against them (wordsOnly)",
+      });
+    }
+  }
+  if (
+    expr.type === "TSAsExpression" ||
+    expr.type === "TSSatisfiesExpression" ||
+    expr.type === "ParenthesizedExpression" ||
+    expr.type === "TSNonNullExpression"
+  ) {
+    inlineProblems(expr.expression, out, depth + 1);
+    return;
+  }
+  for (const part of partsOf(expr, out)) inlineProblems(part, out, depth + 1);
+}
+
+const MAX_INLINE_DEPTH = 64;
+
+/** What a statement holds besides imports, types and the words, under `wordsOnly`. */
+function wordsOnlyProblems(stmt: Statement, out: FormProblem[]): void {
+  if (stmt.type === "ImportDeclaration") {
+    if (!importsValue(stmt)) return;
+    out.push({
+      kind: "value-import",
+      at: stmt.start,
+      message: `imports "${stmt.source.value}" as a value: a language file imports only types and defineMessages from @typedintl/core (wordsOnly)`,
+    });
+  } else if (stmt.type === "ExportDefaultDeclaration") {
+    if (isExpression(stmt.declaration)) inlineProblems(stmt.declaration, out);
+  } else if (stmt.type !== "EmptyStatement") {
+    out.push({
+      kind: "not-inline",
+      at: stmt.start,
+      message: `has a statement besides its imports and default export (${declarationIn(stmt)}): ${WORDS_ONLY}`,
+    });
+  }
+}
+
+const isExpression = (
+  decl: Extract<Statement, { type: "ExportDefaultDeclaration" }>["declaration"],
+): decl is Expression =>
+  decl.type !== "FunctionDeclaration" &&
+  decl.type !== "ClassDeclaration" &&
+  decl.type !== "TSInterfaceDeclaration" &&
+  decl.type !== "TSDeclareFunction";
+
+/** The values only running the file gives, and its prototype keys, as problems. */
+function unreadProblems(source: string, unread: UnreadWords): FormProblem[] {
+  const starts = buildLineStarts(source);
+  const offset = (line: number, column: number): number => (starts[line - 1] ?? 0) + column - 1;
+  const problems = new Map<number, FormProblem>();
+  for (const value of unread.unresolved) {
+    const at = offset(value.line, value.column);
+    problems.set(at, {
+      kind: "value-unread",
+      at,
+      message: `holds a value typedintl cannot read without running the file (${value.reason}): its words are not checked. Write the words themselves`,
+    });
+  }
+  const keys = unread.unsafeKeys.filter((unsafe) => unsafe.tooDeep !== true);
+  return [
+    ...problems.values(),
+    ...keys.map(({ key, line, column }): FormProblem => ({
+      kind: "prototype-key",
+      at: offset(line, column),
+      message: `has the key "${key}", which names a part of every object, not a word: rename it`,
+    })),
+  ];
+}
+
+/**
+ * What a language file holds besides its words. Every language file holds its words and nothing
+ * that runs: imports, constants, types and its default export, with no value `typedintl check`
+ * cannot read without running the file and no key that reaches an object's prototype. Under
+ * `wordsOnly` it holds only type imports, `defineMessages` from `@typedintl/core` and its words
+ * written inline in the default export.
+ *
+ * @param program - The parsed file.
+ * @param source - Its source.
+ * @param options - `language-file-form`'s options.
+ * @param unread - What reading its words statically skipped.
+ * @returns Its problems, by where they start.
+ */
+export function languageFileWordProblems(
+  program: Program,
+  source: string,
+  options: { readonly wordsOnly?: boolean | undefined },
+  unread: UnreadWords,
+): FormProblem[] {
+  const problems: FormProblem[] = [];
+  for (const stmt of program.body) {
+    const code = codeIn(stmt);
+    if (code !== undefined) {
+      problems.push({
+        kind: "runs",
+        at: stmt.start,
+        message: `holds code, not words (${code}): ${HOLDS}`,
+      });
+    } else if (options.wordsOnly === true) {
+      wordsOnlyProblems(stmt, problems);
+    }
+  }
+  problems.push(...unreadProblems(source, unread));
+  return problems.toSorted((first, second) => first.at - second.at);
 }

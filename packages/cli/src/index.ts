@@ -14,6 +14,12 @@ export {
 export { scanSourceFiles, type ScanBatchOptions, type ScanItem } from "./check/scan-worker.js";
 export { formatDiagnostics } from "./check/formatters.js";
 export {
+  readCatalogFile,
+  type CatalogFile,
+  type CatalogValue,
+  type CatalogWords,
+} from "./check/catalog-file.js";
+export {
   loadCatalogs,
   readIcu,
   type CatalogMessage,

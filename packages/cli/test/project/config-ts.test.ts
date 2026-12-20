@@ -134,6 +134,16 @@ describe("typedintl.config.ts", () => {
     await expect(loadCliConfig(disk, "throws.mjs")).rejects.toThrow(
       /Invalid config throws\.mjs: boom/u,
     );
+    // An error typedintl's own config helpers throw (`extendConfig`) carries its prefix once.
+    await disk.writeFile(
+      "floor.mjs",
+      "throw new Error('[typedintl] locales omits \"th\", which requiredLocales lists (en, th)');\n",
+    );
+    const floor = await loadCliConfig(disk, "floor.mjs").catch((error: unknown) => error);
+    expect(floor).toBeInstanceOf(Error);
+    expect(floor instanceof Error ? floor.message : "").toBe(
+      'Invalid config floor.mjs: locales omits "th", which requiredLocales lists (en, th)',
+    );
     await disk.writeFile("value.mjs", "export default 42;\n");
     await expect(loadCliConfig(disk, "value.mjs")).rejects.toThrow(/Invalid config value\.mjs/u);
   });

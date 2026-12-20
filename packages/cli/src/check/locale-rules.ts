@@ -1,13 +1,20 @@
 import path from "node:path";
 import { parseSync, type Program } from "oxc-parser";
-import type { ListedCatalogFile, LoadedCatalogs } from "../catalog/catalog.js";
+import {
+  programCatalog,
+  type ListedCatalogFile,
+  type LoadedCatalogs,
+  type UnresolvedCatalogValue,
+  type UnsafeCatalogKey,
+} from "../catalog/catalog.js";
 import {
   type FormProblem,
   languageFileProblems,
   languageFileShape,
+  languageFileWordProblems,
 } from "../catalog/namespace-module.js";
 import { buildLineStarts, offsetToLineCol } from "../catalog/value-tree.js";
-import type { CliConfig } from "../project/config.js";
+import { getRuleOptions, type CliConfig } from "../project/config.js";
 import {
   entryTarget,
   exportedLocaleSpecifier,
@@ -369,11 +376,23 @@ function swapFinding(
   };
 }
 
+/** What a language file holds besides its words (see `languageFileWordProblems`). */
+function wordProblems(
+  file: LanguageFile,
+  options: Parameters<typeof languageFileWordProblems>[2],
+): FormProblem[] {
+  const unresolved: UnresolvedCatalogValue[] = [];
+  const unsafeKeys: UnsafeCatalogKey[] = [];
+  programCatalog(file.program, file.code, { unresolved, unsafeKeys });
+  return languageFileWordProblems(file.program, file.code, options, { unresolved, unsafeKeys });
+}
+
 /** `language-file-form` for one namespace's language files. */
 function namespaceForms(
   namespace: string,
   files: readonly LanguageFile[],
   defaultLocale: string,
+  options: Parameters<typeof languageFileWordProblems>[2],
 ): NamespaceFinding[] {
   const specifier = localeSpecifier(namespace);
   const main = files.find((file) => file.module.locale === defaultLocale);
@@ -384,7 +403,11 @@ function namespaceForms(
     SWAP_EXPLAINS[file === main ? "main" : "other"].has(problem.kind);
   for (const file of files) {
     const isMain = file === main;
-    for (const problem of languageFileProblems(file.program, { main: isMain, specifier })) {
+    const problems = [
+      ...languageFileProblems(file.program, { main: isMain, specifier }),
+      ...wordProblems(file, options),
+    ];
+    for (const problem of problems) {
       if (skipped(file, problem)) continue;
       const role = isMain ? ` (the main language, ${defaultLocale})` : "";
       findings.push(
@@ -423,8 +446,9 @@ export async function languageFileForms(
       return { namespace, files: files.filter((file) => file !== undefined) };
     }),
   );
+  const options = getRuleOptions(config, "language-file-form");
   return read.flatMap(({ namespace, files }) =>
-    namespaceForms(namespace, files, config.defaultLocale),
+    namespaceForms(namespace, files, config.defaultLocale, options),
   );
 }
 
