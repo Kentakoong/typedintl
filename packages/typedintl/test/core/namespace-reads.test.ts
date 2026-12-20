@@ -349,6 +349,26 @@ describe("routeReads (TanStack routes)", () => {
     expect(modules.calls).toEqual(["shell/en", "elsewhere/th"]);
   });
 
+  it("on a server, no page is remembered between a beforeLoad and a later loader", async () => {
+    const { calls, checkout } = serverApp();
+    const root = routeReads<FakeRoute>(
+      { id: "__root__", options: { loader: () => "data" } },
+      { loader: [checkout] },
+    );
+    const location = { href: "/en/billing", pathname: "/en/billing" };
+    // One request's matches, with its params and context, are not kept for the next request.
+    await root.options.beforeLoad?.({
+      location,
+      matches: [{ routeId: "/$locale/billing", params: { locale: "en" } }],
+    });
+    expect(calls).toEqual(["checkout/en"]);
+    const { loader } = root.options;
+    if (typeof loader !== "function") throw new TypeError("the root has a loader");
+    // The loader, which gets no matches, reads the request's locale, not that page's.
+    await runWithLocale("th", () => loader({ params: {}, route: root, location }));
+    expect(of(calls, "th")).toEqual(["checkout/th"]);
+  });
+
   it("starts the component's words in the route's locale, not the active one", async () => {
     const modules = namespaceModules();
     const account = modules.namespace("account", { en: { t: "A" }, th: { t: "บ" } });

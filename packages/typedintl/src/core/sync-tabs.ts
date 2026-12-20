@@ -55,8 +55,13 @@ export interface TabSync<TLocale extends string = string> {
 
 const USER_INPUT = ["pointerdown", "keydown"] as const;
 
-/** This tab's id: sent with each announcement, so a tab's own handles do not follow each other. */
-const TAB = Math.random();
+/** The realm, as a holder of this tab's id under `Symbol.for("typedintl.tab")`. */
+const realm: { [id: symbol]: unknown } = globalThis;
+/**
+ * This tab's id, the same for every copy of this module in the page: sent with each announcement,
+ * so a tab's own handles do not follow each other.
+ */
+const TAB = (realm[Symbol.for("typedintl.tab")] ??= Math.random());
 
 /**
  * Applies a locale the user picks in one tab to the site's other tabs: each tab that calls it
@@ -113,7 +118,9 @@ export function syncTabs<TLocale extends string>(
   const unsubscribe = intl.subscribe((locale) => {
     if (locale === current) return;
     current = locale;
-    if (locale === following || !interacted || options.announce === "manual") return;
+    const followed = locale === following;
+    following = undefined;
+    if (followed || !interacted || options.announce === "manual") return;
     announce(locale);
   });
   /** The newest announcement, and the `follow` calls before it (one runs at a time). */
@@ -128,7 +135,9 @@ export function syncTabs<TLocale extends string>(
     } catch (error) {
       options.onLoadError?.(error, { locale });
     } finally {
-      if (following === locale) following = undefined;
+      // A `follow` of the app's may switch after it resolved (a navigation): that switch is the
+      // followed one, so the locale stays marked until the instance reaches it.
+      if (custom === undefined && following === locale) following = undefined;
     }
   };
   const onMessage = (event: MessageEvent<unknown>): void => {
