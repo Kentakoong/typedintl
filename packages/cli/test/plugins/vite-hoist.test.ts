@@ -147,14 +147,22 @@ async function hoistUnderVitest(
   code: string,
   transformed: string[] = [],
   project?: object,
+  loaderFunctions?: readonly string[],
 ): Promise<string | undefined> {
-  const plugin = hoistPlugin({ ready: () => setup }, { isBundled: () => Promise.resolve(false) });
+  const plugin = hoistPlugin(
+    { ready: () => setup },
+    { isBundled: () => Promise.resolve(false) },
+    { loaderFunctions },
+  );
   const ids = new Map<string, string>();
   const idOf = (url: string): string => {
     if (url.startsWith("\0")) return url;
     return path.posix.join(ROOT, url);
   };
   const context = {
+    warn: (message: string) => {
+      warned.push(message);
+    },
     environment: {
       config: { root: ROOT, base: "/", consumer },
       transformRequest: (url: string) => {
@@ -181,7 +189,7 @@ async function hoistUnderVitest(
         external: false,
       }),
   };
-  hookOf(plugin.configResolved)(context, { command: "serve", mode });
+  hookOf(plugin.configResolved)(context, { command: "serve", mode, root: ROOT });
   if (project !== undefined) {
     hookOf(Reflect.get(plugin, "configureVitest"))(context, { project: { config: project } });
   }
@@ -272,6 +280,139 @@ describe("hoisting under Vitest", () => {
   it("takes `--mode test` outside Vitest (no VITEST) for no Vitest run", async () => {
     vi.stubEnv("VITEST", undefined);
     await expect(hoistUnderVitest("server", "test", test)).resolves.toBeUndefined();
+  });
+});
+
+// `loaderFunctions` names the functions an app hands a module loader to (`createModuleLoader(() =>
+// import("./dialog"))`, `lazy(() => import("./chart"))`): an `import()` written in such a call's
+// arguments resolves once the words its module reaches loaded too, as `loadWithWords` does, so
+// what the module reads on its first render is there.
+const hoistLoaders = (code: string, loaderFunctions?: readonly string[]) =>
+  hoistUnderVitest("client", "test", code, [], undefined, loaderFunctions);
+
+/** A hoist plugin made with `loaderFunctions`, whatever a JavaScript config may pass. */
+const hoistWith = (loaderFunctions: unknown) => () =>
+  hoistPlugin(
+    { ready: () => setup },
+    { isBundled: () => Promise.resolve(false) },
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- What a JavaScript config may pass.
+    { loaderFunctions: loaderFunctions as readonly string[] },
+  );
+
+/** The transform's warnings (`this.warn`), of every test of the file. */
+const warned: string[] = [];
+
+describe("loaderFunctions", () => {
+  const waited =
+    '__typedintl_loadWithWords(() => (__typedintl_preload([__typedintl_ns0]), import("./page.ts")))';
+
+  it("waits for the words of an import() written in a listed call's arguments", async () => {
+    const code = await hoistLoaders(
+      'export const dialog = createModuleLoader(() => import("./page.ts"));\n',
+      ["createModuleLoader"],
+    );
+    expect(code).toContain(`export const dialog = createModuleLoader(() => ${waited});`);
+    expect(code).toContain(
+      'import { preloadNamespaces as __typedintl_preload, loadWithWords as __typedintl_loadWithWords } from "@typedintl/core/namespace";',
+    );
+  });
+
+  it("reads an import() anywhere in the arguments, and a member call by its dotted name", async () => {
+    const code = await hoistLoaders(
+      [
+        'export const a = createLazyDialog({ loader: { load: () => import("./page.ts") } });',
+        'export const b = React.lazy(() => import("./page.ts").then((m) => m));',
+      ].join("\n"),
+      ["createLazyDialog", "React.lazy"],
+    );
+    expect(code).toContain(`createLazyDialog({ loader: { load: () => ${waited} } })`);
+    expect(code).toContain(`React.lazy(() => ${waited}.then((m) => m))`);
+  });
+
+  it("only starts the words of an import() outside a listed call, or in another function's call", async () => {
+    const code = await hoistLoaders(
+      [
+        'export const a = () => import("./page.ts");',
+        'export const b = createOther(() => import("./page.ts"));',
+        'export const c = lazy(() => import("./page.ts"));',
+      ].join("\n"),
+      ["createModuleLoader", "React.lazy"],
+    );
+    expect(code).not.toContain("__typedintl_loadWithWords");
+    expect(
+      code?.match(/\(__typedintl_preload\(\[__typedintl_ns0\]\), import\("\.\/page\.ts"\)\)/gu),
+    ).toHaveLength(3);
+  });
+
+  it("changes nothing without the option, and leaves an import() that reaches no words as it is", async () => {
+    const plain = await hoistLoaders(
+      'export const d = createModuleLoader(() => import("./page.ts"));\n',
+    );
+    expect(plain).toContain(
+      'createModuleLoader(() => (__typedintl_preload([__typedintl_ns0]), import("./page.ts")))',
+    );
+    expect(plain).not.toContain("loadWithWords");
+    const none = await hoistLoaders(
+      'export const d = createModuleLoader(() => import("./panel.ts"));\n',
+      ["createModuleLoader"],
+    );
+    expect(none).toBeUndefined();
+  });
+
+  it("still waits when the app already wrote loadWithWords around the import()", async () => {
+    const code = await hoistLoaders(
+      'export const d = createModuleLoader(() => loadWithWords(() => import("./page.ts")));\n',
+      ["createModuleLoader"],
+    );
+    expect(code).toContain(`createModuleLoader(() => loadWithWords(() => ${waited}))`);
+  });
+
+  it("warns, with the file and line, of a listed call with no literal import() in its arguments", async () => {
+    warned.length = 0;
+    const code = await hoistLoaders(
+      [
+        'const load = () => import("./page.ts");',
+        "export const named = createModuleLoader(load);",
+        "export const computed = createModuleLoader(() => import(path));",
+        'export const written = createModuleLoader(() => import("./page.ts"));',
+      ].join("\n"),
+      ["createModuleLoader"],
+    );
+    expect(code).toContain(`export const written = createModuleLoader(() => ${waited});`);
+    expect(warned).toEqual([
+      expect.stringMatching(/^test\.ts:2: createModuleLoader\(\) has no import\("\.\.\."\) /u),
+      expect.stringMatching(/^test\.ts:3: createModuleLoader\(\) has no import\("\.\.\."\) /u),
+    ]);
+  });
+
+  it("reads a module whose only listed call has no import() at all, to warn of it", async () => {
+    const plugin = hoistPlugin(
+      { ready: () => setup },
+      { isBundled: () => Promise.resolve(false) },
+      { loaderFunctions: ["createModuleLoader", "React.lazy", "$load"] },
+    );
+    const { transform } = plugin;
+    const filter: unknown =
+      typeof transform === "object" ? Reflect.get(transform.filter ?? {}, "code") : undefined;
+    if (!(filter instanceof RegExp)) throw new TypeError("no code filter");
+    expect(filter.test("export const page = createModuleLoader(load);")).toBe(true);
+    expect(filter.test("const Page = React.lazy(load);")).toBe(true);
+    expect(filter.test("const page = $load(load);")).toBe(true);
+    expect(filter.test("const page = ReactXlazy(load);")).toBe(false);
+    warned.length = 0;
+    await hoistLoaders("export const page = createModuleLoader(load);\n", ["createModuleLoader"]);
+    expect(warned).toHaveLength(1);
+  });
+
+  it("refuses loaderFunctions that are not a list of function names", () => {
+    const make = hoistWith;
+    expect(make("createModuleLoader")).toThrow(TypeError);
+    expect(make("createModuleLoader")).toThrow(/loaderFunctions must be a list of function names/u);
+    expect(make([1])).toThrow(TypeError);
+    expect(make(["a b"])).toThrow(/"a b"/u);
+    expect(make([""])).toThrow(TypeError);
+    expect(make(["createModuleLoader", "React.lazy"])).not.toThrow();
+    expect(make(undefined)).not.toThrow();
   });
 });
 

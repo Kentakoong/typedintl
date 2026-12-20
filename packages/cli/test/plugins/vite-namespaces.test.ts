@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { build, createServer, normalizePath, type ViteDevServer } from "vite";
+import { build, createLogger, createServer, normalizePath, type ViteDevServer } from "vite";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { isClientBuild, isNamespaceChunks } from "../../src/plugins/namespace-chunks.js";
 import { namespaceId } from "../../src/plugins/namespace-index.js";
@@ -542,6 +542,106 @@ describe("the hoisted importer's shape", () => {
       );
       expect(main).toContain(
         'account: () => (__typedintl_preload([__typedintl_ns1]), import("./routes/account"))',
+      );
+    },
+    TIMEOUT,
+  );
+});
+
+describe("loaderFunctions in a build", () => {
+  it(
+    "makes an import() in a listed loader call resolve with its words, and leaves the others",
+    async () => {
+      const root = fixtureCopy("vite-ns-app");
+      const file = path.join(root, "src/main.ts");
+      writeFileSync(
+        file,
+        readFileSync(file, "utf8")
+          .replace(
+            'checkout: () => import("./routes/checkout"),',
+            'checkout: defer(() => import("./routes/checkout")),',
+          )
+          .replace(
+            "const routes = {",
+            "const defer = <T>(load: () => Promise<T>): (() => Promise<T>) => load;\nconst routes = {",
+          ),
+      );
+      const seen = new Map<string, string>();
+      await build({
+        root,
+        configFile: false,
+        logLevel: "silent",
+        plugins: [
+          typedintl({ loaderFunctions: ["defer"] }),
+          {
+            name: "observer",
+            enforce: "post",
+            transform(code, id) {
+              seen.set(id, code);
+            },
+          },
+        ],
+        build: {
+          write: false,
+          minify: false,
+          rolldownOptions: { input: path.join(root, "src/main.ts") },
+        },
+      });
+      const main = seen.get(normalizePath(file)) ?? "";
+      expect(main).toContain(
+        'import { preloadNamespaces as __typedintl_preload, loadWithWords as __typedintl_loadWithWords } from "@typedintl/core/namespace";',
+      );
+      expect(main).toContain(
+        'checkout: defer(() => __typedintl_loadWithWords(() => (__typedintl_preload([__typedintl_ns0]), import("./routes/checkout")))),',
+      );
+      expect(main).toContain(
+        'account: () => (__typedintl_preload([__typedintl_ns1]), import("./routes/account"))',
+      );
+    },
+    TIMEOUT,
+  );
+
+  it(
+    "warns of a listed call with no import() in its arguments, at its line in the source",
+    async () => {
+      const root = fixtureCopy("vite-ns-app");
+      const file = path.join(root, "src/main.ts");
+      writeFileSync(
+        file,
+        [
+          "/** Stripped from the code the hoist reads: the lines there differ. */",
+          "interface Shown {",
+          "  readonly page: string;",
+          "}",
+          "const defer = <T>(load: () => Promise<T>): (() => Promise<T>) => load;",
+          'const load = (): Promise<Shown> => Promise.resolve({ page: "" });',
+          "export const later = defer(load);",
+          readFileSync(file, "utf8"),
+        ].join("\n"),
+      );
+      const warnings: string[] = [];
+      const logger = createLogger("warn");
+      await build({
+        root,
+        configFile: false,
+        logLevel: "warn",
+        customLogger: {
+          ...logger,
+          warn: (message) => {
+            warnings.push(message);
+          },
+        },
+        plugins: [typedintl({ loaderFunctions: ["defer"] })],
+        build: {
+          write: false,
+          minify: false,
+          rolldownOptions: { input: path.join(root, "src/main.ts") },
+        },
+      });
+      const ours = warnings.filter((message) => message.includes("no import("));
+      expect(ours).toHaveLength(1);
+      expect(ours[0]).toContain(
+        `${path.join("src", "main.ts")}:7: defer() has no import("...") in its arguments`,
       );
     },
     TIMEOUT,

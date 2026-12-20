@@ -251,6 +251,8 @@ export interface AppBuildOptions {
   readonly renderBuiltUrl?: ((file: string) => string | { relative: true } | undefined) | undefined;
   /** Vite's `resolve.alias` (a package the fixture stubs). */
   readonly alias?: Readonly<Record<string, string>> | undefined;
+  /** More plugins after typedintl's. */
+  readonly plugins?: readonly PluginOption[] | undefined;
 }
 
 export interface AppBuild {
@@ -303,7 +305,11 @@ export async function buildApp(
     configFile: false,
     logLevel: "warn",
     customLogger: { ...vite.createLogger("warn"), warn: collect, warnOnce: collect },
-    plugins: [typedintl({ precompile: true, ...options.plugin }), resolved],
+    plugins: [
+      typedintl({ precompile: true, ...options.plugin }),
+      resolved,
+      ...(options.plugins ?? []),
+    ],
     ...(options.bundled === true ? { ssr: { noExternal: true, target: "webworker" } } : {}),
     ...(options.renderBuiltUrl === undefined
       ? {}

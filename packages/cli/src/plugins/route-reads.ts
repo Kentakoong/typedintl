@@ -14,25 +14,25 @@ import { cleanModuleId } from "../precompile/transform.js";
  */
 
 /** An AST node as oxc-parser gives it (ESTree). */
-interface Node {
+export interface Node {
   readonly type: string;
   readonly start: number;
   readonly end: number;
   readonly [key: string]: unknown;
 }
 
-const isNode = (value: unknown): value is Node =>
+export const isNode = (value: unknown): value is Node =>
   typeof value === "object" &&
   value !== null &&
   typeof Reflect.get(value, "type") === "string" &&
   typeof Reflect.get(value, "start") === "number";
 
 /** The nodes of a node's list (`body`, `declarations`, `specifiers`). */
-const nodesOf = (value: unknown): Node[] =>
+export const nodesOf = (value: unknown): Node[] =>
   Array.isArray(value) ? value.filter((item) => isNode(item)) : [];
 
 /** The name an identifier or a string literal (`export { a as "b" }`) gives. */
-const nameOf = (value: unknown): string | undefined => {
+export const nameOf = (value: unknown): string | undefined => {
   if (!isNode(value)) return undefined;
   const name = value["name"] ?? value["value"];
   return typeof name === "string" ? name : undefined;
@@ -103,6 +103,34 @@ export interface RouteAnalysis {
   readonly options?: Readonly<Partial<Record<TanstackOption, readonly string[]>>> | undefined;
   /** React Router: the exports to wrap. */
   readonly wrap?: readonly WrappedExport[] | undefined;
+  /** {@link specifiers} with the names each import gives (see {@link ReachedImports}). */
+  readonly imports?: ReachedImports | undefined;
+  /** TanStack: {@link options} with the names each import gives. */
+  readonly optionImports?: Readonly<Partial<Record<TanstackOption, ReachedImports>>> | undefined;
+  /** Every import of the module (its components' too), with the names it gives. */
+  readonly moduleImports?: ReachedImports | undefined;
+}
+
+/**
+ * Specifier → the names of its exports the code reaches (`default` for a default import);
+ * `undefined` for the whole module (a namespace import, a side-effect import, an `import()`).
+ */
+export type ReachedImports = ReadonlyMap<string, readonly string[] | undefined>;
+
+/** Adds `name` of `specifier` to `out`; `undefined` (the whole module) wins over names. */
+function addImport(
+  out: Map<string, string[] | undefined>,
+  specifier: string,
+  name: string | undefined,
+): void {
+  if (out.has(specifier) && out.get(specifier) === undefined) return;
+  if (name === undefined) {
+    out.set(specifier, undefined);
+    return;
+  }
+  const names = out.get(specifier) ?? [];
+  if (!names.includes(name)) names.push(name);
+  out.set(specifier, names);
 }
 
 /** Imports a TanStack route module has (`@tanstack/react-router`, a dev server's prebundled one). */
@@ -147,7 +175,7 @@ function referencedParts(
 }
 
 /** The names a node's code refers to (not property keys), and the specifiers of its `import()`s. */
-function referencesOf(root: unknown, names: Set<string>, dynamic: Set<string>): void {
+export function referencesOf(root: unknown, names: Set<string>, dynamic: Set<string>): void {
   const stack: unknown[] = [root];
   while (stack.length > 0) {
     const node = stack.pop();
@@ -166,7 +194,7 @@ function referencesOf(root: unknown, names: Set<string>, dynamic: Set<string>): 
 }
 
 /** The names a binding pattern declares. */
-function bindingNames(pattern: unknown, out: string[] = []): string[] {
+export function bindingNames(pattern: unknown, out: string[] = []): string[] {
   if (!isNode(pattern)) return out;
   switch (pattern.type) {
     case "Identifier":
@@ -196,6 +224,8 @@ function bindingNames(pattern: unknown, out: string[] = []): string[] {
 interface TopLevel {
   /** Local name → the specifier it is imported from. */
   readonly imports: Map<string, string>;
+  /** Local name → the export it imports (`default`), or `undefined` for a namespace import. */
+  readonly importedNames: Map<string, string | undefined>;
   /** Local name → the code that defines it (a declarator's initializer, a declaration). */
   readonly declared: Map<string, unknown>;
   /** Specifiers imported for their side effects alone. */
@@ -224,7 +254,18 @@ function importOf(statement: Node, top: TopLevel): void {
   const source = nameOf(statement["source"]) ?? "";
   const specifiers = nodesOf(statement["specifiers"]);
   if (specifiers.length === 0) top.bare.push(source);
-  for (const specifier of specifiers) top.imports.set(nameOf(specifier["local"]) ?? "", source);
+  for (const specifier of specifiers) {
+    const local = nameOf(specifier["local"]) ?? "";
+    top.imports.set(local, source);
+    top.importedNames.set(local, importedNameOf(specifier));
+  }
+}
+
+/** The export an import specifier names: `default`, its imported name, or `undefined` for `* as`. */
+function importedNameOf(specifier: Node): string | undefined {
+  if (specifier.type === "ImportDefaultSpecifier") return "default";
+  if (specifier.type === "ImportNamespaceSpecifier") return undefined;
+  return nameOf(specifier["imported"]) ?? nameOf(specifier["local"]);
 }
 
 /** An `export` of declarations (`export const a = ...`) or of names (`export { a as b }`). */
@@ -258,6 +299,7 @@ function exportOf(statement: Node, top: TopLevel): void {
 function topLevelOf(body: readonly unknown[]): TopLevel {
   const top: TopLevel = {
     imports: new Map(),
+    importedNames: new Map(),
     declared: new Map(),
     bare: [],
     exported: new Map(),
@@ -281,13 +323,14 @@ function topLevelOf(body: readonly unknown[]): TopLevel {
  * they name, the imports that one names, and so on. `skip` names are never followed (the route's
  * own binding: its components refer to it).
  */
-function reachedSpecifiers(
+function reachedImports(
   top: TopLevel,
   roots: readonly unknown[],
   skip: string,
   bare = true,
-): string[] {
-  const out = new Set<string>(bare ? top.bare : []);
+): Map<string, string[] | undefined> {
+  const out = new Map<string, string[] | undefined>();
+  if (bare) for (const specifier of top.bare) addImport(out, specifier, undefined);
   const seen = new Set<string>([skip]);
   const names = new Set<string>();
   const dynamic = new Set<string>();
@@ -300,7 +343,7 @@ function reachedSpecifiers(
       seen.add(name);
       const source = top.imports.get(name);
       if (source !== undefined) {
-        out.add(source);
+        addImport(out, source, top.importedNames.get(name));
         continue;
       }
       if (!top.declared.has(name)) continue;
@@ -308,8 +351,16 @@ function reachedSpecifiers(
     }
     queue = [...next];
   }
-  for (const specifier of dynamic) out.add(specifier);
-  return [...out];
+  for (const specifier of dynamic) addImport(out, specifier, undefined);
+  return out;
+}
+
+/** Every import of the module, with the names it gives, and its side-effect imports. */
+function moduleImportsOf(top: TopLevel): ReachedImports {
+  const out = new Map<string, string[] | undefined>();
+  for (const specifier of top.bare) addImport(out, specifier, undefined);
+  for (const [local, source] of top.imports) addImport(out, source, top.importedNames.get(local));
+  return out;
 }
 
 /** The options object of `createFileRoute(path)({...})`, `createRootRoute({...})` and the like. */
@@ -364,6 +415,7 @@ function tanstackRoute(top: TopLevel, specifiers: readonly string[]): RouteAnaly
   if (options === undefined) {
     return { kind: "tanstack", route: local, specifiers: undefined };
   }
+  const moduleImports = moduleImportsOf(top);
   const roots = new Map<TanstackOption, Node[]>();
   for (const property of nodesOf(options["properties"])) {
     const option = optionOf(property);
@@ -371,11 +423,27 @@ function tanstackRoute(top: TopLevel, specifiers: readonly string[]): RouteAnaly
     roots.set(option, [...(roots.get(option) ?? []), property]);
   }
   const byOption: Partial<Record<TanstackOption, readonly string[]>> = {};
+  const optionImports: Partial<Record<TanstackOption, ReachedImports>> = {};
+  const imports = new Map<string, string[] | undefined>();
+  for (const specifier of top.bare) addImport(imports, specifier, undefined);
   for (const [option, nodes] of roots) {
-    byOption[option] = reachedSpecifiers(top, nodes, local, option === "beforeLoad");
+    const reached = reachedImports(top, nodes, local, option === "beforeLoad");
+    optionImports[option] = reached;
+    byOption[option] = [...reached.keys()];
+    for (const [specifier, names] of reached) {
+      for (const name of names ?? [undefined]) addImport(imports, specifier, name);
+    }
   }
   const union = [...new Set([...top.bare, ...Object.values(byOption).flat()])];
-  return { kind: "tanstack", route: local, specifiers: union, options: byOption };
+  return {
+    kind: "tanstack",
+    route: local,
+    specifiers: union,
+    options: byOption,
+    imports,
+    optionImports,
+    moduleImports,
+  };
 }
 
 /** A React Router handler the module exports, and how to wrap it; `undefined` when it cannot be. */
@@ -409,7 +477,14 @@ function reactRouterRoute(top: TopLevel, server: boolean | undefined): RouteAnal
   const meta = top.exported.get("meta");
   if (meta !== undefined && top.declared.has(meta)) roots.push(top.declared.get(meta));
   if (roots.length === 0) return undefined;
-  return { kind: "react-router", wrap, specifiers: reachedSpecifiers(top, roots, "") };
+  const imports = reachedImports(top, roots, "");
+  return {
+    kind: "react-router",
+    wrap,
+    specifiers: [...imports.keys()],
+    imports,
+    moduleImports: moduleImportsOf(top),
+  };
 }
 
 /** Options for {@link analyzeRoute}. */
