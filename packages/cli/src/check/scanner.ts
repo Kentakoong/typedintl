@@ -77,8 +77,11 @@ export interface SuppressionComment {
 
 /** Two translations joined with a typed space (`t("a") + " " + t("b")`). */
 export interface SpaceJoinFinding {
-  /** How they are joined: `+`, a template, `join(" ")` or JSX. */
-  readonly form: "plus" | "template" | "join" | "jsx";
+  /**
+   * How they are joined: `+`, a template, `join(" ")`, JSX, or a template that starts with a
+   * space before a translation (`` text + ` ${t(a)}` ``).
+   */
+  readonly form: "plus" | "template" | "join" | "jsx" | "append";
   readonly file: string;
   /** 1-based line of the space. */
   readonly line: number;
@@ -2842,6 +2845,55 @@ function isTranslationCall(state: ScanState, expr: Node | null | undefined): boo
   );
 }
 
+/**
+ * A name that holds prose: `note`, `description`, `errorMessage`, `props.hint`. Not `title`: a
+ * record's title (`user.title`, `course.title`) is a name, not a sentence.
+ */
+const PROSE_NAME_RE =
+  /(?:text|note|message|description|label|reason|hint|detail|summary|sentence|body|help|caption|subtitle|content|copy|notice|explanation|paragraph|tooltip|prompt)s?$/iu;
+/** An object of class names or styles (`styles.title` is a class, not a title). */
+const CLASS_OBJECT_RE = /^(?:styles?|classes|classNames?|css|cx|cn|tw|theme)$/iu;
+
+/** The name an expression is read by: an identifier, a member's property, a call's callee. */
+function nameOf(node: Expression): string | undefined {
+  if (node.type === "Identifier") return node.name;
+  if (node.type === "CallExpression") return nameOf(unwrapExpr(node.callee));
+  if (node.type !== "MemberExpression" || node.computed) return undefined;
+  const object = unwrapExpr(node.object);
+  return object.type === "Identifier" && CLASS_OBJECT_RE.test(object.name)
+    ? undefined
+    : node.property.name;
+}
+
+/**
+ * A translation, or text that reads as a sentence of its own: a name that holds prose
+ * (`note`, `props.description`) or a literal phrase (`"Try again later."`). A value (`count`,
+ * `name`), a class name (`styles.base`, `"flex"`) or a spread is none, so joining a translation to
+ * it with a space is no sentence join.
+ */
+function isProse(state: ScanState, expr: Node | null | undefined): boolean {
+  if (expr == null || !isAstNode(expr) || expr.type === "SpreadElement") return false;
+  if (isTranslationCall(state, expr)) return true;
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- every expression node is a Node
+  const node = unwrapExpr(expr as Expression);
+  if (node.type === "ConditionalExpression") {
+    return isProse(state, node.consequent) || isProse(state, node.alternate);
+  }
+  if (node.type === "LogicalExpression") return isProse(state, node.right);
+  if (node.type === "Literal") {
+    return (
+      typeof node.value === "string" && /\p{L}/u.test(node.value) && /[\s.!?。]/u.test(node.value)
+    );
+  }
+  const name = nameOf(node);
+  return name !== undefined && PROSE_NAME_RE.test(name);
+}
+
+/** A translation on one side of a space and prose on the other. */
+const isSentenceJoin = (state: ScanState, left: Node | undefined, right: Node | undefined) =>
+  (isTranslationCall(state, left) && isProse(state, right)) ||
+  (isProse(state, left) && isTranslationCall(state, right));
+
 /** A typed space: `" "` or `` ` ` ``. */
 function isSpaceLiteral(node: Node | null | undefined): boolean {
   if (node == null) return false;
@@ -2889,7 +2941,10 @@ function sourceArray(node: Node): Extract<Node, { type: "ArrayExpression" }> | u
   return current.type === "ArrayExpression" ? current : undefined;
 }
 
-/** `space-joined-translations`: `t(a) + " " + t(b)`. A `+` chain is read once, at its top. */
+/**
+ * `space-joined-translations`: `t(a) + " " + t(b)`, or a translation and prose
+ * (`t(a) + " " + note`). A `+` chain is read once, at its top.
+ */
 function recordPlusJoin(
   state: ScanState,
   node: Extract<Node, { type: "BinaryExpression" }>,
@@ -2903,26 +2958,36 @@ function recordPlusJoin(
     if (
       space !== undefined &&
       isSpaceLiteral(space) &&
-      isTranslationCall(state, operands[index - 1]) &&
-      isTranslationCall(state, operands[index + 1])
+      isSentenceJoin(state, operands[index - 1], operands[index + 1])
     ) {
       pushSpaceJoin(state, "plus", space.start);
     }
   }
 }
 
-/** `space-joined-translations`: `` `${t(a)} ${t(b)}` ``. */
+/**
+ * `space-joined-translations`: `` `${t(a)} ${t(b)}` `` (or a translation and prose, as with `+`),
+ * and a template that starts with a space
+ * before a translation (`` ` ${t(a)}` ``): it appends a sentence to text the scan cannot see.
+ */
 function recordTemplateJoin(
   state: ScanState,
   node: Extract<Node, { type: "TemplateLiteral" }>,
 ): void {
+  const first = node.quasis[0];
+  if (
+    first !== undefined &&
+    quasiText(first) === " " &&
+    isTranslationCall(state, node.expressions[0])
+  ) {
+    pushSpaceJoin(state, "append", state.source.indexOf(" ", first.start));
+  }
   for (let index = 0; index + 1 < node.expressions.length; index++) {
     const quasi = node.quasis[index + 1];
     if (
       quasi !== undefined &&
       quasiText(quasi) === " " &&
-      isTranslationCall(state, node.expressions[index]) &&
-      isTranslationCall(state, node.expressions[index + 1])
+      isSentenceJoin(state, node.expressions[index], node.expressions[index + 1])
     ) {
       // A quasi's span may start at the `}` before it: point at the space.
       pushSpaceJoin(state, "template", state.source.indexOf(" ", quasi.start));
@@ -2930,7 +2995,10 @@ function recordTemplateJoin(
   }
 }
 
-/** `[t(a), t(b)].join(" ")`: an array literal with two translations or more. */
+/**
+ * `[t(a), t(b)].join(" ")`: an array literal that joins a translation and another sentence (a
+ * translation or prose, as with `+`) with a space. An array with a spread is a list of tokens.
+ */
 function recordJoinCall(state: ScanState, node: CallExpression): void {
   const callee = unwrapExpr(node.callee);
   if (callee.type !== "MemberExpression" || callee.computed || callee.property.name !== "join") {
@@ -2941,11 +3009,14 @@ function recordJoinCall(state: ScanState, node: CallExpression): void {
   if (!isSpaceLiteral(separator)) return;
   const array = sourceArray(unwrapExpr(callee.object));
   if (array === undefined) return;
-  const translated = array.elements.filter(
-    (element) =>
-      element !== null && element.type !== "SpreadElement" && isTranslationCall(state, element),
+  const elements = array.elements.filter((element) => element !== null);
+  if (elements.some((element) => element.type === "SpreadElement")) return;
+  const joined = elements.some(
+    (element, at) =>
+      isTranslationCall(state, element) &&
+      elements.some((other, index) => index !== at && isProse(state, other)),
   );
-  if (translated.length >= 2) pushSpaceJoin(state, "join", separator.start);
+  if (joined) pushSpaceJoin(state, "join", separator.start);
 }
 
 type JsxChild = Extract<Node, { type: "JSXElement" }>["children"][number];

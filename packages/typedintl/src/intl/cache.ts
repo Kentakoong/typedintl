@@ -105,6 +105,61 @@ function lookupIdentity(
   return undefined;
 }
 
+/** Whether Intl reads `tag` as a locale tag. */
+const readable = (tag: unknown): boolean => {
+  try {
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- a malformed tag throws, which is the question
+    return Intl.getCanonicalLocales(tag as string) !== undefined;
+  } catch {
+    return false;
+  }
+};
+
+let warnedTags: Set<unknown> | undefined;
+
+/** Warns once about each tag Intl cannot read, with the fix when it is `_` for `-`. */
+function warnTags(tags: readonly unknown[]): void {
+  warnedTags ??= new Set();
+  for (const tag of tags) {
+    if (readable(tag) || warnedTags.has(tag)) continue;
+    warnedTags.add(tag);
+    const fixed = String(tag).replaceAll("_", "-");
+    console.warn(
+      `[typedintl] ${JSON.stringify(tag)} is no locale tag Intl reads${readable(fixed) ? ` (write "${fixed}")` : ""}: it is left out, and English stands in when no tag is left.`,
+    );
+  }
+}
+
+/**
+ * `new Ctor(locale, options)`. A tag Intl cannot read (`en_US`, a header's garbage) is left out of
+ * the list, and English stands in when none is left, so a page still renders; outside production
+ * it is warned about once. An options error still throws.
+ *
+ * @internal
+ */
+export function construct<TOptions, TInstance>(
+  Ctor: new (locale: Intl.LocalesArgument, options: TOptions) => TInstance,
+  locale: Intl.LocalesArgument,
+  options: TOptions,
+): TInstance {
+  try {
+    return new Ctor(locale, options);
+  } catch (error) {
+    const tags: unknown[] = [locale].flat();
+    // oxlint-disable-next-line unicorn/no-array-callback-reference -- readable takes the tag alone
+    const kept = tags.filter(readable);
+    if (kept.length === tags.length) throw error;
+    if (
+      typeof process === "object" &&
+      typeof Deno !== "object" &&
+      process.env.NODE_ENV !== "production"
+    )
+      warnTags(tags);
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the tags Intl read
+    return new Ctor(kept.length > 0 ? (kept as string[]) : "en", options);
+  }
+}
+
 /**
  * Returns a cached `Intl.*` instance for a constructor, locale and options.
  * Lookup tries object identity first (no serialization), then a stable string key.
@@ -122,15 +177,15 @@ function getIntl<TOptions extends object | undefined, TInstance extends object>(
   if (known !== undefined) {
     const fast = cache.get(known);
     if (fast instanceof Ctor) return fast;
-    const fresh = new Ctor(locale, options);
+    const fresh = construct(Ctor, locale, options);
     cache.set(known, fresh);
     return fresh;
   }
   const serialized = options === undefined ? "" : serializeOptions(options);
-  if (serialized === undefined) return new Ctor(locale, options);
+  if (serialized === undefined) return construct(Ctor, locale, options);
   const id = `${Ctor.name}${KEY_SEPARATOR}${localeKey}${serialized}`;
   const hit = cache.get(id);
-  const instance = hit instanceof Ctor ? hit : new Ctor(locale, options);
+  const instance = hit instanceof Ctor ? hit : construct(Ctor, locale, options);
   if (hit !== instance) cache.set(id, instance);
   if (cache.has(id)) {
     const key: LastKey = { ctor: Ctor, locale: localeKey, id };

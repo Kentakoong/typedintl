@@ -153,17 +153,22 @@ const BUDGETS: readonly SizeBudget[] = [
     exports: ["createIntlFormatters", "selectPlural"],
     // Includes `selectPlural` (~230 B): cached `Intl.PluralRules` with memoized counts.
     // +~45 B: `cache.clear()` drops the identity tier too (the cache counts its clears).
-    maxGzipBytes: 2570,
+    // +~80 B: a locale tag Intl cannot read is left out of the list, English standing in when none
+    // is left (`selectPlural` too).
+    maxGzipBytes: 2573,
   },
   {
     // `formatNumberRange`, `formatDateRange` and `formatDuration` (with its per-unit fallback):
     // standalone exports of `/intl`, each shaken out when unused.
     name: "@typedintl/core/intl (ranges)",
     entry: "packages/typedintl/dist/intl/index.js",
-    exports: ["formatNumberRange", "formatDateRange", "formatDuration"],
+    exports: ["formatNumberRange", "formatDateRange", "formatDuration", "joinRange"],
     // Measured alone: it includes the Intl cache `/intl` also holds (~1.2 KB), so the cost of the
     // helpers on top of an app that already formats is a fraction of this.
-    maxGzipBytes: 1785,
+    // +~190 B: the range `separator` option; +~100 B: per-unit duration widths, and zero written
+    // in the smallest unit given. +~80 B: `joinRange`; +~75 B: plain spaces with a separator, and
+    // `formatDuration`'s native path reading a malformed locale tag as the getters do.
+    maxGzipBytes: 2226,
   },
   {
     name: "@typedintl/core/server",
@@ -284,7 +289,8 @@ const BUDGETS: readonly SizeBudget[] = [
     entry: "packages/typedintl/dist/syntax/i18next/index.js",
     // Includes `selectPlural` with its memo.
     // +~10 B: 1% headroom (`createI18nextSyntax` takes `cacheSize`).
-    maxGzipBytes: 1190,
+    // +~83 B: `selectPlural` reads a malformed locale tag as English, as the Intl getters do.
+    maxGzipBytes: 1273,
   },
   {
     name: "@typedintl/core/providers/react",

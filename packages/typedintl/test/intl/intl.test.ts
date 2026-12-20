@@ -176,6 +176,55 @@ describe("cached Intl.* getters", () => {
   });
 });
 
+describe("a locale tag Intl cannot read", () => {
+  it("reads as English in every getter, and an options error still throws", () => {
+    const cache = createBoundedCache<object>();
+    expect(getDisplayNames("en_US", { type: "region" }, cache).of("TH")).toBe("Thailand");
+    // A list keeps the tags Intl reads.
+    expect(getDisplayNames(["not a tag", "de"], { type: "region" }, cache).of("DE")).toBe(
+      "Deutschland",
+    );
+    expect(getNumberFormat(["fr", "en_US"], undefined, cache).resolvedOptions().locale).toBe("fr");
+    expect(getNumberFormat(["en_US", "x y"], undefined, cache).resolvedOptions().locale).toBe("en");
+    expect(getDisplayNames(["th", "en"], { type: "region" }, cache).of("TH")).toBe("ไทย");
+    expect(getCollator("!!", undefined, cache).compare("a", "b")).toBe(-1);
+    expect(getNumberFormat("en_US", undefined, cache).format(1234.5)).toBe("1,234.5");
+    expect(getDateTimeFormat("x y", { timeZone: "UTC" }, cache).resolvedOptions().locale).toBe(
+      "en",
+    );
+    expect(getListFormat("@", undefined, cache).format(["a", "b"])).toBe("a and b");
+    expect(getRelativeTimeFormat("@", undefined, cache).format(1, "day")).toBe("in 1 day");
+    expect(getSegmenter("@", undefined, cache).resolvedOptions().locale).toBe("en");
+    // The fallback is cached under the tag it stands for.
+    expect(getCollator("!!", undefined, cache)).toBe(getCollator("!!", undefined, cache));
+    expect(() => getNumberFormat("en", { style: "currency" }, cache)).toThrow(TypeError);
+    const bad: unknown = { type: "nope" };
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- a bad option on purpose
+    expect(() => getDisplayNames("en", bad as Intl.DisplayNamesOptions, cache)).toThrow(RangeError);
+  });
+
+  it("warns once per tag outside production, and not in production", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const cache = createBoundedCache<object>();
+      getNumberFormat("de_AT", undefined, cache);
+      getCollator("de_AT", undefined, cache);
+      getListFormat(["de_AT", "fr"], undefined, cache);
+      expect(warn.mock.calls).toEqual([
+        [
+          '[typedintl] "de_AT" is no locale tag Intl reads (write "de-AT"): it is left out, and English stands in when no tag is left.',
+        ],
+      ]);
+      vi.stubEnv("NODE_ENV", "production");
+      getNumberFormat("pt_BR", undefined, cache);
+      expect(warn).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.unstubAllEnvs();
+      warn.mockRestore();
+    }
+  });
+});
+
 describe("createIntlFormatters", () => {
   it("prevents th-TH Buddhist Era surprises by defaulting calendar to gregory & numberingSystem to latn", () => {
     const thDefault = createIntlFormatters({ locale: "th-TH" });

@@ -4,6 +4,7 @@ import type {
   CheckMessageArg,
   CustomCheckRule,
 } from "@typedintl/core/config";
+import { sentenceSeparator } from "@typedintl/core/intl";
 import type { IRPart } from "@typedintl/core/syntax/icu";
 import type { CatalogLeaf, LocaleCatalog } from "../catalog/catalog.js";
 import { getRuleOptions, isRuleOff, type CliConfig } from "../project/config.js";
@@ -694,27 +695,17 @@ export function reportSuppressions(emit: Emit, scan: FileScanResult): void {
   }
 }
 
-/** Languages written without spaces between words or sentences. */
-const NO_SPACE_LANGUAGES: ReadonlySet<string> = new Set([
-  "ja",
-  "zh",
-  "yue",
-  "th",
-  "lo",
-  "km",
-  "my",
-  "bo",
-]);
-
 const JOIN_FORMS: Readonly<Record<SpaceJoinFinding["form"], string>> = {
   plus: 't(a) + " " + t(b)',
   template: "`${t(a)} ${t(b)}`",
-  join: '[t(a), t(b)].join(" ")',
+  join: '[t(a), b].join(" ")',
   jsx: "{t(a)} {t(b)}",
+  append: "text + ` ${t(a)}`",
 };
 
 /**
- * `space-joined-translations` for a file, when the project has a locale written without spaces.
+ * `space-joined-translations` for a file, when the project has a locale that puts no space between
+ * sentences (Chinese, Japanese: `sentenceSeparator` gives `""`).
  *
  * @param locales - The project's locales (configured and found).
  */
@@ -725,16 +716,14 @@ export function reportSpaceJoins(
 ): void {
   const joins = scan.spaceJoins ?? [];
   if (joins.length === 0) return;
-  const spaceless = [
-    ...new Set(locales.filter((locale) => NO_SPACE_LANGUAGES.has(languageOf(locale)))),
-  ];
+  const spaceless = [...new Set(locales.filter((locale) => sentenceSeparator(locale) === ""))];
   if (spaceless.length === 0) return;
   for (const join of joins) {
     emit("space-joined-translations", "info", {
       file: join.file,
       line: join.line,
       column: join.column,
-      message: `Two translations are joined with a typed space (${JOIN_FORMS[join.form]}): ${spaceless.join(", ")} put no space there. Make them one message (with a placeholder if a part varies), or join them with a separator each locale gives.`,
+      message: `A translation is joined to another sentence with a typed space (${JOIN_FORMS[join.form]}): ${spaceless.join(", ")} put no space between sentences. Make them one message (with a placeholder if a part varies), or join the sentences with joinSentences(locale, [...]) from @typedintl/core/intl.`,
     });
   }
 }

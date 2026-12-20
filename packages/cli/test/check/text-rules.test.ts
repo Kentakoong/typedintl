@@ -1034,11 +1034,113 @@ export const h = () => (
     expect(of(result, "space-joined-translations")).toEqual([]);
   });
 
+  // A real app's lint rule, ported: its fixtures, with its translators bound as typedintl binds them.
+  const valid: Record<string, string> = {
+    joinSentences:
+      'const text = joinSentences(locale, [t("help"), isOff ? t("offReason") : null]);',
+    wordList: 'const className = ["flex", isOpen ? "gap-2" : "gap-1"].join(" ");',
+    variableList: 'const text = lines.join(" ");',
+    comma: 'const text = [t("a"), t("b")].join(", ");',
+    value: 'const text = `${t("price")} ${amount}`;',
+    separator:
+      'const view = (\n  <>\n    {t("a", { link })}\n    {sentenceSeparator(locale)}\n    {t("b")}\n  </>\n);',
+    methods: 'const text = [t.has("a"), t.raw("b")].join(" ");',
+    lines: 'const view = (\n  <p>\n    {t("a")}\n    {t("b")}\n  </p>\n);',
+    link: 'const view = <p>{t("a")} <Link href="/x">{label}</Link></p>;',
+    spaceValue: "const text = ` ${amount}`;",
+    mailSeparator:
+      'const view = (\n  <BodyText>\n    {ctx.t("a")}\n    {sentenceSeparator(ctx.locale)}\n    {ctx.t("b")}\n  </BodyText>\n);',
+    otherObject: 'const text = `${api.t("a")} ${om.s("b")}`;',
+  };
+  const invalid: Record<string, string> = {
+    wrapped: 'const text = [t("a") as string, (t("b") satisfies string)].join(" ");',
+    array: 'const text = [t("a"), t("b")].join(" ");',
+    filtered: 'const text = [t("a"), isOff ? t("b") : undefined].filter(Boolean).join(" ");',
+    named: 'const text = [tPages("title"), tPages("message")].join(" ");',
+    template: 'const text = `${t("a")} ${t("b")}`;',
+    jsx: 'const view = <p>{t("a")} {t("b")}</p>;',
+    richText: 'const view = (\n  <>\n    {t("a", { link })}{" "}\n    {t("b")}\n  </>\n);',
+    match: 'const text = `${t.match("a", status)} ${t("b")}`;',
+    namedMatch: 'const parts = [tPages.match("title", status), note].join(" ");',
+    jsxLines: 'const view = (\n  <>\n    {t("a")}{" "}\n    {t("b", { name })}\n  </>\n);',
+    appended: 'const text = description + ` ${t("notCharged")}`;',
+    plusThenTemplate: 'const text = intro + t("a") + " " + t("b");',
+    mailJsx: 'const view = (\n  <BodyText>\n    {ctx.t("a")} {ctx.t("b")}\n  </BodyText>\n);',
+    mailPreview: 'const preview = `${isOtp ? ctx.s("a") : ctx.s(heading)} ${ctx.s("b")}`;',
+  };
+  const fixtures = async (cases: Record<string, string>, extra: Record<string, string> = {}) => {
+    const files: Record<string, string> = {
+      ...extra,
+      "locales/en.ts": catalog,
+      "locales/ja.ts": catalog,
+    };
+    for (const [name, code] of Object.entries(cases)) {
+      files[`src/${name}.tsx`] =
+        `const t = useTranslations();\nconst tPages = useTranslations("pages");\nexport ${code}\n`;
+    }
+    const result = await checkProject(createMemorySourceProvider(files), {
+      catalogs: ["locales/*.ts"],
+      workers: false,
+      translationFunctions: ["ctx.s"],
+      rules: { untranslated: "off" },
+    });
+    return of(result, "space-joined-translations").map((d) => (d.file ?? "").slice(4, -4));
+  };
+
+  it("finds the joins of a real app's lint fixtures, and leaves its valid ones alone", async () => {
+    expect(await fixtures(valid, { "src/x/__tests__/x.test.tsx": invalid["array"] ?? "" })).toEqual(
+      [],
+    );
+    expect([...new Set(await fixtures(invalid))].toSorted()).toEqual(
+      Object.keys(invalid).toSorted(),
+    );
+    const three = await fixtures({
+      typed:
+        'const a = t("a") + ` ` + t("b");\nexport const b = [t("a"), t("b")].join(` `);\nexport const c = t("a") + (" " as const) + t("b");',
+    });
+    expect(three).toEqual(["typed", "typed", "typed"]);
+  });
+
+  it("joins a translation to prose only, the same in every form", async () => {
+    const quiet = {
+      styles: 'const text = [styles.base, t("a")].join(" ");',
+      stylesTitle: 'const text = [styles.title, t("a")].join(" ");',
+      userTitle: 'const text = [t("a"), user.title].join(" ");',
+      className: 'const text = [t("a"), className].join(" ");',
+      spread: 'const text = [t("a"), ...rest].join(" ");',
+      count: 'const text = [t("a"), count].join(" ");',
+      plusValue: 'const text = t("a") + " " + count;',
+      templateValue: 'const text = `${t("a")} ${name}`;',
+      token: 'const text = ["flex", t("a")].join(" ");',
+    };
+    const loud = {
+      arrayNote: 'const text = [t("a"), note].join(" ");',
+      plusNote: 'const text = t("a") + " " + note;',
+      templateNote: 'const text = `${t("a")} ${props.description}`;',
+      plusBefore: 'const text = errorMessage + " " + t("a");',
+      phrase: 'const text = [t("a"), "Try again later."].join(" ");',
+    };
+    expect(await fixtures(quiet)).toEqual([]);
+    expect([...new Set(await fixtures(loud))].toSorted()).toEqual(Object.keys(loud).toSorted());
+  });
+
+  it("reads Thai and other spaced-sentence scripts as spacing their sentences", async () => {
+    const result = await checkProject(
+      createMemorySourceProvider({
+        "src/app.tsx": source,
+        "locales/en.ts": catalog,
+        "locales/th.ts": catalog,
+      }),
+      { catalogs: ["locales/*.ts"], workers: false, rules: { untranslated: "off" } },
+    );
+    expect(of(result, "space-joined-translations")).toEqual([]);
+  });
+
   it("finds them with scan workers on disk", async () => {
     const root = onDisk({
       "src/app.tsx": source,
       "locales/en.ts": catalog,
-      "locales/th.ts": catalog,
+      "locales/zh-CN.ts": catalog,
     });
     const result = await checkProject(createDiskSourceProvider(root), {
       catalogs: ["locales/*.ts"],

@@ -20,7 +20,11 @@ export {
   formatDateRange,
   formatDuration,
   formatNumberRange,
+  joinRange,
+  type DurationOptions,
   type DurationParts,
   type DurationStyle,
   type PlainDate,
+  type RangeOptions,
 } from "./ranges.js";
+export { joinSentences, sentenceSeparator } from "./sentences.js";

@@ -301,20 +301,37 @@ Both defaults read `process.env.NODE_ENV`, so production must say it is producti
 - **Server and client must agree.** The server's `NODE_ENV` must match the client build's, or a miss renders the key on one side and `""` on the other and hydration fails. Set `missing` explicitly to rule it out.
 - **Where the check does not run.** Deno runs as production, since its `process.env` throws without `--allow-env`. Browsers have no `process`, so the check runs in the browser only on the dev servers of the Vite plugin and `withTypedintl` (Next.js), which mark themselves. It skips web workers in Vite dev, a Next.js client without `withTypedintl`, and plain webpack setups. Server rendering and tests still check.
 
-## Ranges and durations
+## Ranges, durations and sentences
 
-`@typedintl/core/intl` also has three standalone functions, so an app that does not write a range ships none of them. Each takes the locale first, like `createIntlFormatters`:
+`@typedintl/core/intl` also has standalone functions, so an app that does not write a range ships none of them. Each takes the locale first, like `createIntlFormatters`:
 
 ```ts
-import { formatDateRange, formatDuration, formatNumberRange } from "@typedintl/core/intl";
+import {
+  formatDateRange,
+  formatDuration,
+  formatNumberRange,
+  joinRange,
+  joinSentences,
+} from "@typedintl/core/intl";
 
 formatNumberRange("en-US", 3, 5, { style: "unit", unit: "kilometer" }); // "3-5 km"
+formatNumberRange("es", 3, 5, { separator: "–" }); // "3–5", where es writes "3-5"
 formatDateRange("en-US", "2025-01-10", "2025-01-15"); // "Jan 10 - 15, 2025"
+joinRange("ja", "20 kg", "80 kg"); // "20 kg～80 kg": ends formatted apart, joined by the locale's mark
 formatDuration("en-US", { hours: 2, minutes: 5 }, { style: "long" }); // "2 hours, 5 minutes"
+formatDuration(
+  "es",
+  { hours: 1, minutes: 17 },
+  { style: "narrow", hours: "short", minutes: "short" },
+); // "1 h 17 min"
+joinSentences("ja", ["保存しました。", null, "閉じます。"]); // "保存しました。閉じます。"
 ```
 
 - `formatDateRange` takes two `YYYY-MM-DD` strings (never shifted by a time zone) or two instants (`Date` or epoch ms, read in `options.timeZone`, UTC by default). Mixing the two is a `RangeError`, as is a start after the end. `formatNumberRange` throws the same for a start above the end.
-- `formatDuration` takes seconds (rounded to whole ones) or `{ years, months, weeks, days, hours, minutes, seconds, milliseconds }` of whole numbers, all of one sign (a `RangeError` otherwise, with or without a native `Intl.DurationFormat`). The sign is written on the first part (`-1 min, 30 sec`). A runtime without `Intl.DurationFormat` writes the same text, one `Intl.NumberFormat` unit per part, joined as a unit list.
+- Both range formatters write the locale's range mark (CLDR: a hyphen in Spanish, Thai, Vietnamese and Chinese, spaced when an end carries a sign: `15% – 20%`). `separator` writes your own in its place, with the spaces around the mark (`"–"` gives `15%–20%`), or takes a function of the mark to keep some (`(mark) => mark.replace("-", "–")` turns a hyphen into an en dash and keeps Japanese `～`); a word both ends share stays. With a separator, the thin and no-break spaces Intl writes become plain spaces, since they differ between ICU versions, so between a server and a browser. `joinRange(locale, start, end, options?)` joins two ends you formatted apart with the mark the locale writes between the ends of a number range in that format, and takes `separator` too. Ends that collapse into one (`~3`, one day) have no separator.
+- `formatDuration` takes seconds (rounded to whole ones) or `{ years, months, weeks, days, hours, minutes, seconds, milliseconds }` of whole numbers, all of one sign (a `RangeError` otherwise, with or without a native `Intl.DurationFormat`). The sign is written on the first part (`-1 min, 30 sec`). `style` sets the width of every unit and how the parts are joined (`narrow` joins them by spaces in most locales: `1h 17m`); a unit's own option (`hours: "short"`) overrides its width, as in `Intl.DurationFormat`. All zero, it writes zero of the smallest unit given (`0 min` for `{ minutes: 0 }`). A runtime without `Intl.DurationFormat` writes the same text, one `Intl.NumberFormat` unit per part, joined as a unit list.
+- `joinSentences(locale, sentences)` joins the sentences that are there (`null`, `undefined`, `false` and `""` are skipped) with one space, or none in Chinese and Japanese, where `。` ends a sentence. A part is kept as written, its own spaces and a part of spaces only included. `sentenceSeparator(locale)` is that separator alone, to put between rich-text children. Two sentences that always show together belong in one message.
+- The cached getters (`getDateTimeFormat`, `getDisplayNames`, `getCollator` and the rest), `selectPlural` and `formatDuration` leave out a locale tag Intl cannot read (`en_US`, a header's garbage) and keep the rest of a list (`["fr", "en_US"]` is French); English stands in when no tag is left, so a page still renders. Outside production each such tag is warned about once, so a typo in a config is not hidden. A bad option still throws.
 - A compact amount is `money(minor, "USD", { notation: "compact" })`.
 
 ## Testing
@@ -353,7 +370,7 @@ Sizes are minified and gzipped, measured on the built output, and enforced as bu
 | ------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------ |
 | `@typedintl/core`                          | `defineI18n` (7.7 KB with `glob`), `createIntl` (4.6 KB alone), `messagesOf`, `msg`, `composeCatalogs`, `simpleSyntax`, `createMissingReporter` (0.5 KB), `escapingSyntax` (0.3 KB), types                                                                                                                  | 9.0 KB                         |
 | `@typedintl/core/config`                   | `defineConfig` for a `typedintl.config.ts` that the app and the CLI share                                                                                                                                                                                                                                   | 0.2 KB                         |
-| `@typedintl/core/intl`                     | Locale-bound formatters (numbers, dates, relative time, lists, collation, graphemes) and `selectPlural`                                                                                                                                                                                                     | 2.4 KB                         |
+| `@typedintl/core/intl`                     | Locale-bound formatters (numbers, dates, relative time, lists, collation, graphemes) and `selectPlural`                                                                                                                                                                                                     | 2.5 KB                         |
 | `@typedintl/core/server`                   | `detectLocale`, `resolveLocaleRoute`, `createLocaleMiddleware`, `runWithLocale`, `Vary` and cookie helpers                                                                                                                                                                                                  | 4.7 KB                         |
 | `@typedintl/core/server/hono`              | Hono `i18nMiddleware` and `problemHandler` (0.8 KB alone) for `createProblems` errors                                                                                                                                                                                                                       | 4.5 KB                         |
 | `@typedintl/core/seo`                      | `defineLocalizedRoutes`, `getSeoMetadata`, `getSitemapEntries`, `getLocaleInfo`, `getLocaleName`                                                                                                                                                                                                            | 3.8 KB                         |
@@ -362,7 +379,7 @@ Sizes are minified and gzipped, measured on the built output, and enforced as bu
 | `@typedintl/core/syntax/icu/runtime`       | `registerCompiled`, the registry the Vite and Next.js plugins' catalog modules fill (no ICU parser)                                                                                                                                                                                                         | 0.8 KB                         |
 | `@typedintl/core/syntax/icu/precompiled`   | What the Vite and Next.js plugins alias `@typedintl/core/syntax/icu` to: the same API, reading messages they precompiled (no ICU parser); `formatMessage` (3.8 KB with the adapter)                                                                                                                         | 3.8 KB                         |
 | `@typedintl/core/syntax/icu/build`         | `packCompiled` and `ICU_PACKED_VERSION` for build tools (build time only)                                                                                                                                                                                                                                   | –                              |
-| `@typedintl/core/syntax/i18next`           | `i18nextSyntax`, `createI18nextSyntax`                                                                                                                                                                                                                                                                      | 1.1 KB                         |
+| `@typedintl/core/syntax/i18next`           | `i18nextSyntax`, `createI18nextSyntax`                                                                                                                                                                                                                                                                      | 1.2 KB                         |
 | `@typedintl/core/providers/react`          | `createReactIntl`, `createReactI18n`, `IntlProvider`, `useTranslations`, `useLocale`, `T`, `useNow`; `defineI18n` (8.1 KB)                                                                                                                                                                                  | 1.6 KB                         |
 | `@typedintl/core/providers/next`           | `createNextIntl`, localized `Link` and navigation (server and client entries)                                                                                                                                                                                                                               | 10.5 KB client, 11.4 KB server |
 | `@typedintl/core/providers/tanstack-start` | `localeMiddleware` and `localeFunctionMiddleware` for TanStack Start requests and server functions; `setupNamespaceHydration` and `routeChunks` for namespaces                                                                                                                                              | 6.7 KB                         |

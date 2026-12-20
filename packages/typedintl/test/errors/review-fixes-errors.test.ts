@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { createIntl, simpleSyntax } from "../../src/core/index.js";
 import * as Errors from "../../src/errors/index.js";
 import * as Forms from "../../src/forms/index.js";
@@ -52,6 +52,10 @@ describe("simple syntax keeps unclosed tags in place", () => {
 
 describe("i18next with non-BCP 47 locale keys", () => {
   it("never throws from t() when Intl.PluralRules rejects the locale", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    onTestFinished(() => {
+      warn.mockRestore();
+    });
     const missing: unknown[] = [];
     const intl = createIntl({
       defaultLocale: "en",
@@ -66,8 +70,9 @@ describe("i18next with non-BCP 47 locale keys", () => {
     });
     void intl.setLocale("en_US");
     expect(() => intl.t("item", { count: 2 })).not.toThrow();
-    expect(intl.t("item", { count: 2 })).toBe("2 items");
-    expect(missing).toContain("format-error");
+    // Plural rules read the malformed tag as English, so its own catalog renders.
+    expect(intl.t("item", { count: 2 })).toBe("2 things");
+    expect(missing).not.toContain("format-error");
     // `i18nextSyntax` is the shared adapter; `createI18nextSyntax` makes one with its own cache.
     const own = createI18nextSyntax({ cacheSize: 0 });
     expect(own).not.toBe(i18nextSyntax);
