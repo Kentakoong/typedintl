@@ -307,9 +307,16 @@ export interface TypedintlConfig extends I18nConfig {
   /**
    * The module of the project's own check rules (see {@link CustomCheckRule}), relative to this
    * config: `"./typedintl.rules.ts"`. Only the CLI loads it (ESM or CommonJS), so the rules never
-   * reach the app's bundle.
+   * reach the app's bundle. A base from a package (an `extends` that is no `./` or `../` path)
+   * cannot set it unless this config sets `allowPackageCustomRules`.
    */
   readonly customRules?: string | undefined;
+  /**
+   * Let a base from a package set `customRules`, a module `typedintl check` imports and runs. Off by
+   * default, so extending a package's config runs none of its code. Only the config that is loaded
+   * can set it, not a base.
+   */
+  readonly allowPackageCustomRules?: boolean | undefined;
   /**
    * Rule severities for the findings in some files: `files` are globs relative to the root (as
    * `include`), matched against the file a finding is in, a source or a catalog file. The last

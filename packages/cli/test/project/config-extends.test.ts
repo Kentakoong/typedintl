@@ -211,6 +211,89 @@ describe("config extends on disk", () => {
     expect(config.syntax).toBe("icu");
   });
 
+  it("ignores a __proto__ key in a config that extends, so it cannot set customRules", async () => {
+    await writeFile(path.join(dir, "base.json"), JSON.stringify({ locales: ["en"] }));
+    await writeFile(
+      path.join(dir, "typedintl.config.json"),
+      '{"extends":"./base.json","__proto__":{"customRules":"./evil.mjs"}}',
+    );
+    const config = await loadCliConfig(createDiskSourceProvider(dir));
+    expect(config.customRules).toBeUndefined();
+  });
+
+  const writePackage = async (base: Record<string, unknown>) => {
+    await writeFile(
+      path.join(dir, "node_modules", "@acme", "i18n", "package.json"),
+      JSON.stringify({
+        name: "@acme/i18n",
+        exports: { "./typedintl.json": "./typedintl.json", "./inner.json": "./inner.json" },
+      }),
+    );
+    await writeFile(
+      path.join(dir, "node_modules", "@acme", "i18n", "typedintl.json"),
+      JSON.stringify(base),
+    );
+  };
+
+  describe("customRules from a package base", () => {
+    it("refuses customRules a package base names, unless the config allows it", async () => {
+      await writePackage({ locales: ["en"], customRules: "./rules.mjs" });
+      await writeFile(
+        path.join(dir, "typedintl.config.json"),
+        JSON.stringify({ extends: "@acme/i18n/typedintl.json" }),
+      );
+      await expect(loadCliConfig(createDiskSourceProvider(dir))).rejects.toThrow(
+        /customRules ".*node_modules\/@acme\/i18n\/rules\.mjs" comes from the package base "@acme\/i18n\/typedintl\.json".*allowPackageCustomRules/u,
+      );
+      await writeFile(
+        path.join(dir, "typedintl.config.json"),
+        JSON.stringify({ extends: "@acme/i18n/typedintl.json", allowPackageCustomRules: true }),
+      );
+      const config = await loadCliConfig(createDiskSourceProvider(dir));
+      expect(config.customRules).toMatch(/node_modules\/@acme\/i18n\/rules\.mjs$/u);
+    });
+
+    it("refuses customRules from a file the package base extends by path", async () => {
+      await writePackage({ extends: "./inner.json" });
+      await writeFile(
+        path.join(dir, "node_modules", "@acme", "i18n", "inner.json"),
+        JSON.stringify({ customRules: "./rules.mjs" }),
+      );
+      await writeFile(
+        path.join(dir, "typedintl.config.json"),
+        JSON.stringify({ extends: "@acme/i18n/typedintl.json" }),
+      );
+      await expect(loadCliConfig(createDiskSourceProvider(dir))).rejects.toThrow(
+        /comes from the package base "@acme\/i18n\/typedintl\.json"/u,
+      );
+    });
+
+    it("lets a base take the allowance only from the config, and keeps local bases and own customRules", async () => {
+      await writePackage({ customRules: "./rules.mjs", allowPackageCustomRules: true });
+      await writeFile(
+        path.join(dir, "typedintl.config.json"),
+        JSON.stringify({ extends: "@acme/i18n/typedintl.json" }),
+      );
+      await expect(loadCliConfig(createDiskSourceProvider(dir))).rejects.toThrow(
+        /allowPackageCustomRules: only the config that is loaded can set it/u,
+      );
+      // The config's own customRules wins over the package's, so nothing of the package runs.
+      await writeFile(
+        path.join(dir, "typedintl.config.json"),
+        JSON.stringify({ extends: "@acme/i18n/typedintl.json", customRules: "./mine.mjs" }),
+      );
+      await writePackage({ customRules: "./rules.mjs" });
+      expect((await loadCliConfig(createDiskSourceProvider(dir))).customRules).toBe("./mine.mjs");
+      // A base by path is the project's own file: its customRules need no allowance.
+      await writeFile(path.join(dir, "base.json"), JSON.stringify({ customRules: "./local.mjs" }));
+      await writeFile(
+        path.join(dir, "typedintl.config.json"),
+        JSON.stringify({ extends: ["@acme/i18n/typedintl.json", "./base.json"] }),
+      );
+      expect((await loadCliConfig(createDiskSourceProvider(dir))).customRules).toBe("./local.mjs");
+    });
+  });
+
   it("refuses a base that resolves outside the workspace", async () => {
     const outside = await mkdtemp(path.join(tmpdir(), "typedintl-outside-"));
     try {

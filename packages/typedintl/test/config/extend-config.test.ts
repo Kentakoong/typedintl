@@ -38,6 +38,20 @@ describe("mergeConfigs", () => {
     expect(base.rules).toEqual({ "unused-key": "off" });
     expect(child.rules).toEqual({ "missing-key": "warning" });
   });
+
+  it("ignores __proto__, constructor and prototype keys, so parsed JSON cannot set fields through them", () => {
+    const parsed: unknown = JSON.parse(
+      '{"__proto__":{"customRules":"./evil.mjs"},"constructor":{"customRules":"./evil.mjs"},"prototype":1}',
+    );
+    const record = typeof parsed === "object" && parsed !== null ? { ...parsed } : {};
+    for (const merged of [mergeConfigs({ locales: ["en"] }, record), mergeConfigs(record, {})]) {
+      expect(merged["customRules"]).toBeUndefined();
+      expect(Object.getPrototypeOf(merged)).toBe(Object.prototype);
+      expect(Object.keys(merged)).not.toContain("__proto__");
+      expect(Object.keys(merged)).not.toContain("constructor");
+      expect(Object.keys(merged)).not.toContain("prototype");
+    }
+  });
 });
 
 describe("missingRequiredLocales", () => {
