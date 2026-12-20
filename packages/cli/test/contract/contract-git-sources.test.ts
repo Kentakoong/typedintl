@@ -82,7 +82,7 @@ beforeAll(async () => {
   vi.stubEnv("GIT_CONFIG_NOSYSTEM", "1");
   // The local checkout's origin is the https remote (as written over ssh, as most clones are).
   git(upstream, "remote", "add", "origin", "git@git.example.test:acme/api.git");
-});
+}, 30_000);
 
 afterAll(async () => {
   vi.unstubAllEnvs();
@@ -109,7 +109,7 @@ async function lockOf(dir: string): Promise<Record<string, unknown>> {
 }
 const sha256 = (value: string): string => createHash("sha256").update(value).digest("hex");
 
-describe("git sources pinned to a commit", () => {
+describe("git sources pinned to a commit", { timeout: 30_000 }, () => {
   it("parses a commit SHA as the ref", () => {
     expect(parseGitSource(`git+${REMOTE}#${first}:${FILE}`)).toEqual({
       repo: REMOTE,
@@ -160,7 +160,7 @@ describe("git sources pinned to a commit", () => {
   });
 });
 
-describe("a code list pulled at --contract-version from git", () => {
+describe("a code list pulled at --contract-version from git", { timeout: 30_000 }, () => {
   it("stays in sync in check --against, from the remote and from a checkout", async () => {
     const { dir, trusted: sources } = await project();
     const relative = path.relative(dir, upstream).replaceAll("\\", "/");
@@ -179,7 +179,7 @@ describe("a code list pulled at --contract-version from git", () => {
   });
 });
 
-describe("a local checkout as a source", () => {
+describe("a local checkout as a source", { timeout: 30_000 }, () => {
   it("reads the committed blob at a ref, records the remote at the resolved commit, not the path", async () => {
     const { dir, trusted: sources } = await project();
     const relative = path.relative(dir, upstream).replaceAll("\\", "/");

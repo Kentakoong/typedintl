@@ -247,4 +247,41 @@ describe("degraded problems render their own message", () => {
     }
     expect(misses).toEqual([]);
   });
+
+  it("reports a message served from the fallback locale once, as a known problem does", () => {
+    const misses: unknown[] = [];
+    const intl = createIntl({
+      onMissing: (event) => {
+        misses.push(event);
+      },
+      defaultLocale: "th",
+      fallbackLocale: "en",
+      locales: { th: { errors: {} as never }, en: { errors: loose as never } },
+      syntax: icuSyntax,
+    });
+    const errors = createErrorClient(registry, { intl: intl as never });
+    const known = errors.from({ code: "room.fixed", status: 409, params: { reason: "quota" } });
+    expect(known.kind).toBe("known");
+    errors.message(known);
+    const expected = misses.splice(0);
+    expect(expected).toHaveLength(1);
+    const degraded = errors.from({ code: "room.fixed", status: 409 });
+    expect(degraded.kind).toBe("degraded");
+    expect(errors.message(degraded)).toBe("This room is fixed.");
+    expect(misses).toEqual(expected);
+    misses.length = 0;
+    errors.present(degraded);
+    expect(misses).toHaveLength(1);
+    // The missing params are reported once, through onIssue, never as a missing-params event.
+    for (const code of ["room.fixed", "room.limit", "room.any", "room.mix", "room.flag"]) {
+      misses.length = 0;
+      const problem = errors.from({ code, status: 409 });
+      expect(problem.kind).toBe("degraded");
+      errors.message(problem);
+      expect(misses.map((miss) => (miss as { reason?: string }).reason)).not.toContain(
+        "missing-params",
+      );
+      expect(misses).toHaveLength(1);
+    }
+  });
 });

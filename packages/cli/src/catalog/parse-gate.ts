@@ -343,8 +343,11 @@ function blindStep(scan: Scan, at: number): number {
   const code = codeAt(source, at);
   const char = source[at] ?? "";
   if (code > 127) return at + (code > 0xff_ff ? 2 : 1);
-  // What opens text may run past the line: the rest of the file is blind too.
-  if (opensText(source, at)) scan.blindUntil = Infinity;
+  // What opens text may run past the line: the rest of the file is blind too. So does a `}` that
+  // ends a template's `${`: the next line is template text, which may hold a quote or a backtick.
+  if (opensText(source, at) || (char === "}" && scan.open.includes("$"))) {
+    scan.blindUntil = Infinity;
+  }
   if (isWordCode(code)) return word(scan, at);
   if (char === "(" || char === "[" || char === "{") openBracket(scan, char);
   else if (code > 32) operator(scan, blindWeight(char));
