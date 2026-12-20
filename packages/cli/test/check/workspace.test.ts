@@ -185,7 +185,8 @@ describe("checkWorkspace", () => {
     const result = await checkWorkspace(sources);
     expect(result.diagnostics).toHaveLength(140_000);
     expect(result.diagnostics[0]?.file).toMatch(/^apps\/a\/locales\//u);
-  });
+    // A 70,000-key catalog module is parsed and evaluated: a loaded runner needs more than 5 s.
+  }, 30_000);
 });
 
 describe("typedintl check --workspace", () => {
