@@ -21,11 +21,15 @@ const CORE = {
   },
 };
 
-/** A second API's registry, whose messages share the shared namespace. */
+/**
+ * A second API's registry, whose messages share the shared namespace. Its generic copy there uses
+ * `{productName}`, so this client fills it in too.
+ */
 const BILLING = {
   name: "billing-api",
   version: "2.0.0",
   domains: ["invoice"],
+  context: { productName: { type: "string" } },
   codes: { "invoice.overdue": { status: 402, params: { days: { type: "integer" } } } },
 };
 
@@ -46,14 +50,14 @@ const sharedCatalog = (lang: "en" | "de"): string =>
   cart: { step_missing: { message: "Finish the {step} step first." } },
   invoice: { overdue: { message: "Overdue by {days} days." } },
   enums: { step: { about: "About", payment: "Payment" } },
-  generic: { client: "{productName} could not do that.", server: "Trouble.", network: "Offline." },
+  generic: { client: { message: "{productName} could not do that." }, server: { message: "Trouble." }, network: { message: "Offline." } },
   support: "Error ID: {id}",
 };`
     : `export default {
   cart: { step_missing: { message: "Erst den Schritt {step} abschließen." } },
   invoice: { overdue: { message: "{days} Tage überfällig." } },
   enums: { step: { about: "Über", payment: "Zahlung" } },
-  generic: { client: "{productName} konnte das nicht.", server: "Fehler.", network: "Offline." },
+  generic: { client: { message: "{productName} konnte das nicht." }, server: { message: "Fehler." }, network: { message: "Offline." } },
   support: "Fehler-ID: {id}",
 };`;
 
@@ -177,7 +181,7 @@ describe("check with context params, several namespaces and several registries",
     expect(rules).toContain("error-message-missing en shared.seats.full.message");
     // Both registries read their generic copy from `shared`: one report per key.
     expect(
-      rules.filter((rule) => rule === "error-generic-missing en shared.generic.client"),
+      rules.filter((rule) => rule === "error-generic-missing en shared.generic.client.message"),
     ).toHaveLength(1);
   });
 
@@ -210,7 +214,7 @@ describe("check with context params, several namespaces and several registries",
       project({
         "locales/en/shared.ts": sharedCatalog("en").replace(
           "Overdue by {days} days.",
-          "{productName}: {days} days.",
+          "{seatLimit}: {days} days.",
         ),
       }),
       CONFIG,

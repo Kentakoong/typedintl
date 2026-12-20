@@ -9,9 +9,9 @@ export default defineMessages(
   errorMessages(appErrors, "icu", { part: true })({
     enums: { length_unit: { characters: "characters", items: "items" } },
     generic: {
-      client: "That didn't work. Check and try again.",
-      server: "Something went wrong at {appName}.",
-      network: "You appear to be offline.",
+      client: { message: "That didn't work. Check and try again." },
+      server: { message: "Something went wrong at {appName}." },
+      network: { message: "You appear to be offline." },
     },
     support: "Error ID: {id}",
   }),

@@ -270,9 +270,9 @@ const RULE_DESCRIPTIONS: Readonly<Record<CheckRuleId, string>> = {
   "error-enum-label-missing":
     "A registry enum that a locale's error messages print has no label for one of its values there.",
   "error-generic-missing":
-    "The generic error copy (generic.client/server/network, support) is missing.",
+    "The generic error copy (generic.client/server/network.message, support) is missing.",
   "error-title-has-params":
-    "An error title or action uses a placeholder (they render without params).",
+    "An error title, action or generic copy uses a placeholder other than a context param.",
   "error-action-parity": "An error action exists in some locales but not in the default locale.",
   "error-render-failed":
     "An error message failed to render with sample params (check --render-errors).",

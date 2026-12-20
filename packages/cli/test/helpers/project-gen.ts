@@ -212,7 +212,11 @@ function writeErrors(write: (rel: string, content: string) => void, options: Pro
   );
   for (const [localeIndex, locale] of options.locales.entries()) {
     const errors: Record<string, unknown> = {
-      generic: { client: "Client", server: "Server", network: "Network" },
+      generic: {
+        client: { message: "Client" },
+        server: { message: "Server" },
+        network: { message: "Network" },
+      },
     };
     list.forEach(({ code, param }, index) => {
       if (localeIndex > 0 && index % 17 === localeIndex) return; // missing error message

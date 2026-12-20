@@ -38,7 +38,7 @@ const base = {
     step: { message: "Finish {step} ({total})." },
   },
   enums: { step: { about: "About", payment: "Payment" } },
-  generic: { client: "c", server: "s", network: "n" },
+  generic: { client: { message: "c" }, server: { message: "s" }, network: { message: "n" } },
   support: "{id}",
 } as const;
 

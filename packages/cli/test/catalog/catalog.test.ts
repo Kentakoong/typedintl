@@ -17,7 +17,7 @@ import { apiErrors } from "../../contract";
 
 export const errors = errorMessages(apiErrors, "icu")({
   auth: { email_taken: { message: "{email} is already registered." } },
-  generic: { client: "Check and try again.", server: "Something went wrong.", network: "Offline." },
+  generic: { client: { message: "Check and try again." }, server: { message: "Something went wrong." }, network: { message: "Offline." } },
   support: "Error ID: {id}",
 });
 `;
@@ -27,7 +27,11 @@ import { errorMessages } from "@typedintl/core/errors";
 import { apiErrors } from "../../contract";
 
 const checked = errorMessages(apiErrors);
-const generic = { client: "Prüfe die Eingaben.", server: "Fehler bei uns.", network: "Offline." } as const;
+const generic = {
+  client: { message: "Prüfe die Eingaben." },
+  server: { message: "Fehler bei uns." },
+  network: { message: "Offline." },
+} as const;
 export const errors = checked({
   auth: { email_taken: { message: "{email} ist bereits registriert." } },
   generic,
@@ -70,11 +74,11 @@ describe("catalog extraction", () => {
     expect(en?.leaves.get("errors.auth.email_taken.message")?.value).toBe(
       "{email} is already registered.",
     );
-    expect(en?.leaves.get("errors.generic.network")?.value).toBe("Offline.");
+    expect(en?.leaves.get("errors.generic.network.message")?.value).toBe("Offline.");
     expect(de?.leaves.get("errors.auth.email_taken.message")?.value).toBe(
       "{email} ist bereits registriert.",
     );
-    expect(de?.leaves.get("errors.generic.client")?.value).toBe("Prüfe die Eingaben.");
+    expect(de?.leaves.get("errors.generic.client.message")?.value).toBe("Prüfe die Eingaben.");
     expect(en?.leaves.get("common.save")?.value).toBe("Save");
     expect(de?.leaves.get("common.greet")?.value).toBe("Hallo {name}!");
   });

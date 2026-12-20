@@ -6,6 +6,10 @@ export const errors = errorMessages(
   "icu",
 )({
   auth: { email_taken: { message: "{email} ลงทะเบียนแล้ว" } },
-  generic: { client: "ลองอีกครั้ง", server: "เกิดข้อผิดพลาด", network: "ออฟไลน์" },
+  generic: {
+    client: { message: "ลองอีกครั้ง" },
+    server: { message: "เกิดข้อผิดพลาด" },
+    network: { message: "ออฟไลน์" },
+  },
   support: "รหัสข้อผิดพลาด: {id}",
 });

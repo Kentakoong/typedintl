@@ -59,9 +59,9 @@ export default errorMessages(
   },
   enums: { length_unit: { characters: "Zeichen", items: "Einträge" } },
   generic: {
-    client: "Das hat nicht geklappt. Prüfe die Eingaben und versuche es erneut.",
-    server: "Auf unserer Seite ist etwas schiefgelaufen.",
-    network: "Du scheinst offline zu sein.",
+    client: { message: "Das hat nicht geklappt. Prüfe die Eingaben und versuche es erneut." },
+    server: { message: "Auf unserer Seite ist etwas schiefgelaufen." },
+    network: { message: "Du scheinst offline zu sein." },
   },
   support: "Fehler-ID: {id}",
 }) satisfies TranslationOf<typeof errors>;

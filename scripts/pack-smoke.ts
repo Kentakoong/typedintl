@@ -187,7 +187,7 @@ function checkNodeImports(appDir: string, typedintlVersion: string): void {
         `if (typeof formatError !== "function" || typeof applyTanStackApiErrors !== "function") throw new Error("forms failed");`,
         `const config = defineConfig({ locales: ["en", "de"] });`,
         `const reg = defineErrors({ name: "smoke", version: "1.0.0", domains: ["cart"], codes: { "cart.limit": { status: 409, params: { max: p.integer() } } } });`,
-        `const errors = { cart: { limit: { message: "Max {max}" } }, generic: { client: "c", server: "s", network: "n" }, support: "ID {id}" };`,
+        `const errors = { cart: { limit: { message: "Max {max}" } }, generic: { client: { message: "c" }, server: { message: "s" }, network: { message: "n" } }, support: "ID {id}" };`,
         `const i18n = defineI18n({ config, messages: { hi: "Hi {name}", errors }, load: { de: { hi: "Hallo {name}", errors } }, errors: bindErrors(reg) });`,
         `if (i18n.forLocale("de").t("hi", { name: "Smoke" }) !== "Hallo Smoke") throw new Error("defineI18n failed");`,
         `const problems = createProblems(reg, { localize: i18n });`,

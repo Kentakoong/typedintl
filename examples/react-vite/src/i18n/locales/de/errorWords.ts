@@ -6,9 +6,9 @@ import { appErrors } from "../../app-errors";
 export default errorMessages(appErrors, "icu", { part: true })({
   enums: { length_unit: { characters: "Zeichen", items: "Einträge" } },
   generic: {
-    client: "Das hat nicht geklappt. Prüfe die Eingaben und versuche es erneut.",
-    server: "Bei {appName} ist etwas schiefgelaufen.",
-    network: "Du scheinst offline zu sein.",
+    client: { message: "Das hat nicht geklappt. Prüfe die Eingaben und versuche es erneut." },
+    server: { message: "Bei {appName} ist etwas schiefgelaufen." },
+    network: { message: "Du scheinst offline zu sein." },
   },
   support: "Fehler-ID: {id}",
 }) satisfies TranslationOf<typeof errorWords>;

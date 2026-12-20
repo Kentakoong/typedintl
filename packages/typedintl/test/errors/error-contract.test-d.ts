@@ -170,7 +170,16 @@ describe("createErrorClient", () => {
     const partial = createIntl({
       defaultLocale: "en",
       locales: {
-        en: { errors: { generic: { client: "a", server: "b", network: "c" }, support: "{id}" } },
+        en: {
+          errors: {
+            generic: {
+              client: { message: "a" },
+              server: { message: "b" },
+              network: { message: "c" },
+            },
+            support: "{id}",
+          },
+        },
       },
       syntax: icuSyntax,
     });
@@ -229,7 +238,7 @@ describe("errorMessages", () => {
     // @ts-expect-error -- missing enum label
     check({ ...enErrors, enums: { ...enErrors.enums, plan: { free: "Free" } } });
     // @ts-expect-error -- missing generic.network
-    check({ ...enErrors, generic: { client: "a", server: "b" } });
+    check({ ...enErrors, generic: { client: { message: "a" }, server: { message: "b" } } });
     // @ts-expect-error -- support may only use {id}
     check({ ...enErrors, support: "Ref {ref}" });
   });

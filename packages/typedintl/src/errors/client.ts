@@ -38,6 +38,7 @@ import {
   type ErrorRegistry,
   type FormatEnv,
   type HasContext,
+  type ParamDef,
 } from "./registry/index.js";
 import { isMarkedDecoded } from "./trust.js";
 import { guarded } from "./utils.js";
@@ -47,11 +48,15 @@ const NAMESPACE_KEY = Symbol.for("typedintl.namespaceKey");
 
 const FALLBACK_MESSAGE = "Something went wrong.";
 
+/** The end of the HTTP status range (exclusive) that has its own generic copy. */
+const STATUS_END = 600;
+
 interface Env extends DecodeEnv {
   readonly intl: ErrorClientIntl;
   /** Every namespace holding error messages, in lookup order (`""` for none). */
   readonly namespaces: readonly string[];
-  readonly timeZone: string | undefined;
+  /** The `timeZone` option, read for each message. */
+  readonly timeZone: () => unknown;
   readonly formatters: ErrorParamFormatters | undefined;
   /** Raw context values (`undefined` when the option is missing or its function threw). */
   readonly readContext: () => unknown;
@@ -91,18 +96,23 @@ function translate(env: Env, key: string, params?: Record<string, unknown>): str
 }
 
 function formatEnv(env: Env): FormatEnv {
+  const timeZone = env.timeZone();
   return {
     locale: env.intl.getLocale(),
-    timeZone: env.timeZone,
+    timeZone: typeof timeZone === "string" ? timeZone : undefined,
     formatters: env.formatters,
     enumLabel: (enumName, value) => enumLabel(env, enumName, value),
   };
 }
 
-/** Message arguments, enum params at their wire value, with the labels of those values. */
+/**
+ * Message arguments, enum params at their wire value, with the labels of those values and the
+ * declared params that were not given (by type).
+ */
 interface Args {
   readonly args: Record<string, unknown>;
   readonly labels?: ReadonlyMap<string, string | undefined>;
+  readonly absent?: ReadonlyMap<string, ParamDef>;
 }
 
 /**
@@ -135,57 +145,139 @@ function contextFor(env: Env): ContextArgs | undefined {
   return { args: given, labels: formatted.labels, missing };
 }
 
-/** One of two different values for a param, to tell whether a message prints it. */
-function probe(env: Env, name: string, index: number): unknown {
-  const type = env.registry.context?.[name]?.type;
-  if (type === "integer" || type === "number") return index + 1;
-  return index === 0 ? "\u0001" : "\u0002";
+/**
+ * Values for a param of type `type`, to tell whether a message depends on it: a message that does
+ * not renders the same with each.
+ */
+function probes(env: Env, def: ParamDef | undefined): readonly unknown[] {
+  const type = def?.type;
+  if (type === "integer" || type === "number") return [1, 2];
+  if (type === "boolean") return ["true", "false"];
+  const values = type === "enum" ? (env.registry.enums[def?.enum ?? ""] ?? []) : [];
+  return ["\u0001", "\u0002", ...values];
 }
 
 /**
- * The text of `key` with `values` when it prints none of `names`, else `undefined`: it renders
- * twice, with two different values for them, and a message that does not print them renders the
- * same both times.
+ * The text of `key` with `values` when it depends on none of `names` (by their definitions),
+ * else `undefined`: it renders once per probe value, and a message that does not depend on them
+ * renders the same every time.
  */
 function unprinted(
   env: Env,
   key: string,
   values: Record<string, unknown>,
-  names: readonly string[],
+  names: ReadonlyMap<string, ParamDef | undefined>,
 ): string | undefined {
+  const sets = [...names].map(([name, def]) => [name, probes(env, def)] as const);
+  const rounds = Math.max(...sets.map(([, set]) => set.length));
   const at = (index: number): string =>
     translate(env, key, {
       ...values,
-      ...Object.fromEntries(names.map((name) => [name, probe(env, name, index)])),
+      ...Object.fromEntries(
+        sets.map(([name, set]) => [name, set[Math.min(index, set.length - 1)]]),
+      ),
     });
   const first = at(0);
-  return first === at(1) ? first : undefined;
+  for (let index = 1; index < rounds; index++) if (at(index) !== first) return undefined;
+  return first;
+}
+
+/** What `key` renders with, or `undefined` when it prints an enum value without a label. */
+interface Prepared {
+  readonly values: Record<string, unknown>;
+  /** Params without a value (missing context params, absent declared params), by definition. */
+  readonly unknown: ReadonlyMap<string, ParamDef | undefined>;
+}
+
+/**
+ * Put the label of each enum `key` prints into `values` (one it only selects on keeps its wire
+ * value); `false` when one it prints has no label.
+ */
+function applyLabels(
+  env: Env,
+  key: string,
+  values: Record<string, unknown>,
+  labels: ReadonlyMap<string, string | undefined>,
+): boolean {
+  for (const [name, label] of labels) {
+    if (unprinted(env, key, values, new Map([[name, undefined]])) !== undefined) continue;
+    if (label === undefined) return false;
+    values[name] = label;
+  }
+  return true;
+}
+
+function prepare(
+  env: Env,
+  key: string,
+  params: Args | undefined,
+  context: ContextArgs | undefined,
+): Prepared | undefined {
+  const values: Record<string, unknown> = { ...params?.args, ...context?.args };
+  for (const labels of [params?.labels, context?.labels]) {
+    if (labels !== undefined && !applyLabels(env, key, values, labels)) return undefined;
+  }
+  return { values, unknown: valueless(env, values, params, context) };
+}
+
+/** Params without a value: declared params not sent, and context params the context lacks. */
+function valueless(
+  env: Env,
+  values: Record<string, unknown>,
+  params: Args | undefined,
+  context: ContextArgs | undefined,
+): Map<string, ParamDef | undefined> {
+  const unknown = new Map<string, ParamDef | undefined>();
+  for (const [name, def] of params?.absent ?? []) {
+    if (values[name] === undefined) unknown.set(name, def);
+  }
+  for (const name of context?.missing ?? []) unknown.set(name, env.registry.context?.[name]);
+  return unknown;
 }
 
 /**
  * The text of `key` with `params` and the context arguments; `undefined` when it prints an enum
- * value that has no label, or uses a context param the context lacks, so the caller falls back
- * instead of showing a raw value or `{placeholder}`. An enum param the message prints gets its
- * label; one it only selects on keeps its wire value, so an unknown value reaches `other`.
- * Without enum params or missing context params it renders once.
+ * value that has no label, or uses a param without a value (a context param the context lacks, an
+ * optional param or list count that was not sent), so the caller falls back instead of showing a
+ * raw value or `{placeholder}`. An enum param the message prints gets its label; one it only
+ * selects on keeps its wire value, so an unknown value reaches `other`. Without enum params or
+ * params lacking a value it renders once.
  */
 function renderKey(
   env: Env,
   key: string,
   params: Args | undefined,
   context: ContextArgs | undefined,
-): string | undefined {
-  if (params === undefined && context === undefined) return translate(env, key);
-  const values: Record<string, unknown> = { ...params?.args, ...context?.args };
-  for (const labels of [params?.labels, context?.labels]) {
-    for (const [name, label] of labels ?? []) {
-      if (unprinted(env, key, values, [name]) !== undefined) continue;
-      if (label === undefined) return undefined;
-      values[name] = label;
-    }
-  }
-  if (context === undefined || context.missing.length === 0) return translate(env, key, values);
-  return unprinted(env, key, values, context.missing);
+): Rendering | undefined {
+  if (params === undefined && context === undefined) return { text: translate(env, key) };
+  const prepared = prepare(env, key, params, context);
+  if (prepared === undefined) return undefined;
+  const { values, unknown } = prepared;
+  const text =
+    unknown.size === 0 ? translate(env, key, values) : unprinted(env, key, values, unknown);
+  return text === undefined ? undefined : { text, values };
+}
+
+/** A message's text and the values it rendered with. */
+interface Rendering {
+  readonly text: string;
+  readonly values?: Record<string, unknown>;
+}
+
+/** The given context params `key` depends on, rendered with `values`. */
+function contextUsed(
+  env: Env,
+  key: string,
+  values: Record<string, unknown>,
+  context: ContextArgs | undefined,
+): string[] {
+  const defs = env.registry.context ?? {};
+  const given = Object.keys(context?.args ?? {});
+  const all = new Map(given.map((name) => [name, defs[name]]));
+  if (given.length === 0 || unprinted(env, key, values, all) !== undefined) return [];
+  return given.filter(
+    (name) => unprinted(env, key, values, new Map([[name, defs[name]]])) === undefined,
+  );
 }
 
 /**
@@ -207,11 +299,34 @@ function args(env: Env, def: CodeDef, params: Readonly<Record<string, unknown>>)
   return formatted.complete ? formatted : undefined;
 }
 
-/** `client` / `server` / `network` copy class of a problem. */
-function genericClass(code: string | undefined, status: number | undefined): string {
-  if (code?.startsWith("network.") === true) return "network";
-  if (status !== undefined && status >= CLIENT_ERROR && status < SERVER_ERROR) return "client";
-  return "server";
+/**
+ * The generic copy of a problem, most specific first: `generic.<status>` for a 4xx or 5xx status,
+ * then its class, `generic.client` / `generic.server` / `generic.network`.
+ */
+function genericPaths(code: string | undefined, status: number | undefined): readonly string[] {
+  if (code?.startsWith("network.") === true) return ["generic.network"];
+  if (status === undefined || status < CLIENT_ERROR || status >= STATUS_END)
+    return ["generic.server"];
+  return [`generic.${status}`, status < SERVER_ERROR ? "generic.client" : "generic.server"];
+}
+
+/** The first of `paths` (with `part`, as `<path>.<part>`) that renders. */
+function firstPath(
+  env: Env,
+  paths: readonly string[],
+  part: "message" | "title",
+  context: ContextArgs | undefined,
+): Rendered | undefined {
+  for (const path of paths) {
+    const rendered = renderPath(env, `${path}.${part}`, undefined, context);
+    if (rendered !== undefined) return rendered;
+  }
+  return undefined;
+}
+
+/** The status a problem's generic copy is chosen by: its own, else its code's. */
+function statusOf(env: Env, problem: Renderable): number | undefined {
+  return problem.status ?? codeDef(env, problem.code)?.status;
 }
 
 interface Renderable {
@@ -222,9 +337,8 @@ interface Renderable {
 }
 
 /** A rendered message and where it came from (no key for the registry title or the fallback). */
-interface Rendered {
-  readonly text: string;
-  /** The key without its namespace: `<code>.message`, `<code>.title`, `generic.<class>`. */
+interface Rendered extends Rendering {
+  /** The key without its namespace: `<code>.message`, `<code>.title`, `generic.<…>.message`. */
   readonly path?: string | undefined;
   readonly found?: Found | undefined;
 }
@@ -242,9 +356,9 @@ function renderPath(
   for (const namespace of env.namespaces) {
     const key = fullKey(namespace, path);
     if (!has(env, key)) continue;
-    const text = renderKey(env, key, params, context);
-    if (text === undefined) return undefined;
-    if (text.length > 0) return { text, path, found: { key, namespace } };
+    const rendering = renderKey(env, key, params, context);
+    if (rendering === undefined) return undefined;
+    if (rendering.text.length > 0) return { ...rendering, path, found: { key, namespace } };
   }
   return undefined;
 }
@@ -271,20 +385,25 @@ function codeMessage(
 }
 
 /**
- * The message of `problem` (see the A5 rendering order): its code's message, its title, the
- * generic copy, then the registry title or the built-in fallback.
+ * The message of `problem` (see the A5 rendering order): its code's message, its title (unless
+ * `titled`: the title is shown apart), the generic copy, then the registry title or the built-in
+ * fallback.
  */
-function render(env: Env, problem: Renderable, context: ContextArgs | undefined): Rendered {
+function render(
+  env: Env,
+  problem: Renderable,
+  context: ContextArgs | undefined,
+  titled = false,
+): Rendered {
   const { code } = problem;
   const title =
-    problem.kind !== "unknown" && code !== undefined
+    !titled && problem.kind !== "unknown" && code !== undefined
       ? renderPath(env, `${code}.title`, undefined, context)
       : undefined;
-  const status = problem.status ?? codeDef(env, code)?.status;
   return (
     codeMessage(env, problem, context) ??
     title ??
-    renderPath(env, `generic.${genericClass(code, status)}`, undefined, context) ?? {
+    firstPath(env, genericPaths(code, statusOf(env, problem)), "message", context) ?? {
       text: codeDef(env, code)?.title ?? FALLBACK_MESSAGE,
     }
   );
@@ -325,25 +444,47 @@ function optionalText(
   return renderPath(env, `${problem.code}.${part}`, undefined, context)?.text;
 }
 
-/** A presentation before its surface is narrowed to the registry's. */
-type Shown = Omit<Presentation, "surface"> & { surface: string };
+/**
+ * Whether the person can only report `problem`: a 5xx, unknown or `internal.unexpected` problem,
+ * or one whose own message cannot be shown (missing, its params degraded or unshowable), so a
+ * title or generic copy stands in for it. Transport codes have no message of their own.
+ */
+function onlyReportable(problem: AnyProblem, message: Rendered): boolean {
+  const { code } = problem;
+  if (needsSupport(code, problem.kind, problem.status)) return true;
+  return code !== undefined && !isTransportCode(code) && message.path !== `${code}.message`;
+}
+
+/** A presentation before its surface and context names are narrowed to the registry's. */
+type Shown = Omit<Presentation, "surface" | "contextUsed"> & {
+  surface: string;
+  contextUsed?: readonly string[];
+};
 
 function present(env: Env, problem: AnyProblem): Shown {
   // The context is read once for the whole presentation.
   const context = contextFor(env);
-  const showSupport = needsSupport(problem.code, problem.kind, problem.status);
+  const title =
+    optionalText(env, problem, "title", context) ??
+    firstPath(env, genericPaths(problem.code, statusOf(env, problem)), "title", context)?.text;
+  // With a title shown, the message never repeats it: the generic copy stands in instead.
+  const message = render(env, renderable(problem), context, title !== undefined);
   const supportText =
-    showSupport && problem.supportId !== undefined
+    onlyReportable(problem, message) && problem.supportId !== undefined
       ? renderPath(env, "support", { args: { id: problem.supportId } }, context)?.text
       : undefined;
-  const message = render(env, renderable(problem), context);
+  const used =
+    message.found === undefined || message.values === undefined
+      ? []
+      : contextUsed(env, message.found.key, message.values, context);
   return {
     surface: surfaceOf(problem),
-    title: optionalText(env, problem, "title", context),
+    title,
     message: message.text,
     ...(message.found === undefined
       ? {}
       : { messageKey: message.path, namespace: message.found.namespace }),
+    ...(used.length === 0 ? {} : { contextUsed: used }),
     action: optionalText(env, problem, "action", context),
     retryable: problem.retryable,
     retryAfterSeconds: problem.retryAfterSeconds,
@@ -368,7 +509,7 @@ function formEntry(
       : { code: problem.code };
   }
   const found = render(env, problem, contextFor(env)).found;
-  return { code: found?.key ?? fullKey(env.namespaces[0] ?? "", "generic.client") };
+  return { code: found?.key ?? fullKey(env.namespaces[0] ?? "", "generic.client.message") };
 }
 
 function toFormErrors(
@@ -426,7 +567,7 @@ function createTranslator(env: Env): Translator {
       // one that uses a context param the context lacks renders nothing, never a `{placeholder}`.
       const inErrors = env.namespaces.some((namespace) => key.startsWith(`${namespace}.`));
       return inErrors
-        ? (renderKey(env, key, own && { args: own }, contextFor(env)) ?? "")
+        ? (renderKey(env, key, own && { args: own }, contextFor(env))?.text ?? "")
         : translate(env, key, own);
     }
     const decoded = decodeCode(env, code, params);
@@ -493,7 +634,10 @@ export function createErrorClient<
     intl: options.intl,
     namespaces: namespaceNames(options.intl, options.namespace),
     adapters: options.adapters ?? DEFAULT_ADAPTERS,
-    timeZone: options.timeZone,
+    timeZone: guarded(() => {
+      const { timeZone } = options;
+      return isFn(timeZone) ? timeZone() : timeZone;
+    }),
     formatters: options.formatters,
     // User callbacks never break decoding (a throwing `supportId` falls back to the default).
     // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Erase the registry generic for the untyped internals.

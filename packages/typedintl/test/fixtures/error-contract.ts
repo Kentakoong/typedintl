@@ -111,9 +111,9 @@ export const enErrors = errorMessages(
     length_unit: { characters: "characters", items: "items" },
   },
   generic: {
-    client: "That didn't work. Check and try again.",
-    server: "Something went wrong on our side.",
-    network: "You appear to be offline.",
+    client: { message: "That didn't work. Check and try again." },
+    server: { message: "Something went wrong on our side." },
+    network: { message: "You appear to be offline." },
   },
   support: "Error ID: {id}",
 });
@@ -134,7 +134,11 @@ export const thErrors = errorMessages(
     min_length: { message: "ต้องมีอย่างน้อย {min} ตัวอักษร" },
   },
   enums: { ...enErrors.enums, plan: { free: "ฟรี", pro: "โปร" } },
-  generic: { client: "ไม่สำเร็จ", server: "เกิดข้อผิดพลาด", network: "ออฟไลน์" },
+  generic: {
+    client: { message: "ไม่สำเร็จ" },
+    server: { message: "เกิดข้อผิดพลาด" },
+    network: { message: "ออฟไลน์" },
+  },
 });
 
 /** Creates an ICU intl instance with the English and Thai error catalogs. */

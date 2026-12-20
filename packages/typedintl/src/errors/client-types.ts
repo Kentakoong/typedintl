@@ -5,6 +5,7 @@ import type { ErrorParamFormatters } from "./registry/format.js";
 import type {
   CodeOf,
   ContextInputOf,
+  ContextNameOf,
   ErrorRegistry,
   HasContext,
   HasRequiredParams,
@@ -153,9 +154,12 @@ export type ErrorClientIssue =
 export interface Presentation<TRegistry extends RegistryLike = ErrorRegistry> {
   /** Where to show it; `"silent"` for aborted requests. */
   readonly surface: SurfaceOf<TRegistry> | "silent";
-  /** Param-free title from `errors.<code>.title`. */
+  /**
+   * Param-free title from `errors.<code>.title`, else the generic title for the problem's status
+   * (`generic.<status>.title`, then `generic.<class>.title`).
+   */
   readonly title?: string | undefined;
-  /** Localized message, never empty. */
+  /** Localized message, never empty, never the title again (the generic copy stands in). */
   readonly message: string;
   /** Param-free call to action from `errors.<code>.action`. */
   readonly action?: string | undefined;
@@ -163,14 +167,25 @@ export interface Presentation<TRegistry extends RegistryLike = ErrorRegistry> {
   readonly retryable: boolean;
   /** Seconds before retrying. */
   readonly retryAfterSeconds?: number | undefined;
-  /** `errors.support` with `{id}` for 5xx, unknown and `internal.unexpected` problems. */
+  /**
+   * `errors.support` with `{id}` when the person can only report the problem: 5xx, unknown and
+   * `internal.unexpected` problems, and one whose own message cannot be shown (missing, or its
+   * params degraded or unshowable).
+   */
   readonly supportText?: string | undefined;
   /**
    * The catalog key `message` came from, without its namespace: `<code>.message`, `<code>.title`
-   * or `generic.<class>`. Absent for the registry title or the built-in fallback. For advice that
-   * depends on the screen: say, a message that asks to reload, on a screen where that loses work.
+   * or `generic.<status or class>.message`. Absent for the registry title or the built-in
+   * fallback. `messageKey === \`${code}.message\`` tells the code's own words from stand-ins.
    */
   readonly messageKey?: string | undefined;
+  /**
+   * The context params whose value changes `message` (absent when none does): the message prints
+   * them or selects on them. Copy that depends on the screen is a context param, such as
+   * `{unsavedWork, select, true {…} other {Reload the page.}}`, and this tells a screen that the
+   * message gives such advice.
+   */
+  readonly contextUsed?: readonly ContextNameOf<TRegistry>[] | undefined;
   /** The error namespace `messageKey` was read from (`""` for none). Absent with it. */
   readonly namespace?: string | undefined;
   /** Field errors with localized messages. */
@@ -315,13 +330,18 @@ export interface ErrorClientBaseOptions<TRegistry extends ErrorRegistry> {
    * every code's message in a larger one). @default "errors"
    */
   readonly namespace?: ErrorNamespaces | undefined;
-  /** Time zone for `datetime` params. @default the viewer's */
-  readonly timeZone?: string | undefined;
+  /**
+   * Time zone for `datetime` params: a zone, or a function read for every message (for a zone the
+   * viewer can change). @default the viewer's
+   */
+  readonly timeZone?: string | (() => string | undefined) | undefined;
   /**
    * Formatters replacing the built-in ones, by param type (`datetime`, `date`,
    * `duration_seconds`, `money`, `bytes`, `currency`, `list`), so an error writes values as the
    * rest of the app does: a 24-hour clock, minutes rounded, another calendar. Each gets the
-   * decoded value plus the locale and time zone; one that throws falls back to the built-in.
+   * decoded value plus the locale and time zone. One that returns `null` hides the value: the
+   * message falls back to the code's title or the generic copy. One that throws or returns
+   * `undefined` falls back to the built-in.
    * The built-in dates use the locale's own calendar and digits, as `{d, date}` in a message does.
    *
    * @example

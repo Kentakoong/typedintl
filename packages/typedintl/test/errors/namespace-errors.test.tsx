@@ -180,8 +180,8 @@ describe("bindErrors(registry, { namespace: [handle, handle] })", () => {
       errors: bindErrors(apiErrors, { namespace: [errors] }),
     });
     const part = errorMessages(apiErrors, icuSyntax, { part: true });
-    expect(part({ generic: { client: "Try again." } })).toEqual({
-      generic: { client: "Try again." },
+    expect(part({ generic: { client: { message: "Try again." } } })).toEqual({
+      generic: { client: { message: "Try again." } },
     });
     // @ts-expect-error -- {nope} is not a param, even in a part
     part({ auth: { email_taken: { message: "{nope}" } } });

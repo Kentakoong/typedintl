@@ -32,7 +32,7 @@ export const errors = errorMessages(apiErrors)({
   auth: { email_taken: { message: "{email} is already registered.", title: "Email taken" } },
   credits: { insufficient: { message: "You need {required, plural, one {# credit} other {# credits}}." } },
   enums: { unit: { items: "items", boxes: "boxes" } },
-  generic: { client: "Check and try again.", server: "Something went wrong.", network: "Offline." },
+  generic: { client: { message: "Check and try again." }, server: { message: "Something went wrong." }, network: { message: "Offline." } },
   support: "Error ID: {id}",
 });
 `;
@@ -42,7 +42,7 @@ export const errors = {
   auth: { email_taken: { message: "{email} ist bereits registriert.", title: "E-Mail vergeben" } },
   credits: { insufficient: { message: "Du brauchst {required, plural, one {# Guthaben} other {# Guthaben}}." } },
   enums: { unit: { items: "Stück", boxes: "Kisten" } },
-  generic: { client: "Prüfe die Eingaben.", server: "Fehler bei uns.", network: "Offline." },
+  generic: { client: { message: "Prüfe die Eingaben." }, server: { message: "Fehler bei uns." }, network: { message: "Offline." } },
   support: "Fehler-ID: {id}",
 };
 `;
@@ -211,7 +211,7 @@ describe("check with errors.registry", () => {
 const typedCatalog = (ok: string, bad: string): string => `export const errors = {
   billing: { ok: { message: ${JSON.stringify(ok)} }, bad: { message: ${JSON.stringify(bad)} } },
   enums: { tier: { free: "Free", pro: "Pro" } },
-  generic: { client: "c", server: "s", network: "n" },
+  generic: { client: { message: "c" }, server: { message: "s" }, network: { message: "n" } },
   support: "{id}",
 };
 `;
@@ -306,6 +306,7 @@ const catalog = (entries: {
   readonly inUse?: string;
   readonly kind?: string;
   readonly enums?: string;
+  readonly generic?: string;
 }): string => `export const errors = {
   trial: { unavailable: { message: ${JSON.stringify(entries.trial ?? "{reason, select, expired {Ended.} used {Used.} other {Unavailable.}}")} } },
   template: {
@@ -314,7 +315,7 @@ const catalog = (entries: {
     kind: { message: ${JSON.stringify(entries.kind ?? "{kind, select, a {A} other {B}}")} },
   },
   enums: { ${entries.enums ?? `step: { about: "About", payment: "Payment" }`} },
-  generic: { client: "c", server: "s", network: "n" },
+  generic: { ${entries.generic ?? `client: { message: "c" }, server: { message: "s" }, network: { message: "n" }`} },
   support: "{id}",
 };
 `;
@@ -404,5 +405,56 @@ describe("enum params, list counts and labels", () => {
     expect(en[1]?.message).toContain(`optional param {tagsCount}`);
     expect(en[2]?.message).toContain(`{totalCount}, which is not a param`);
     expect(errorRules(result.diagnostics).filter((d) => d.locale === "th")).toHaveLength(3);
+  });
+});
+
+describe("generic copy by status", () => {
+  const REG = {
+    name: "school-api",
+    version: "1.0.0",
+    domains: ["trial", "template"],
+    enums: { reason: ["expired", "used"], step: ["about", "payment"], kind: ["a", "b"] },
+    context: { unsavedWork: { type: "boolean" } },
+    codes: {
+      "trial.unavailable": { status: 422, params: { reason: { type: "enum", enum: "reason" } } },
+      "template.in_use": {
+        status: 409,
+        params: { courses: { type: "list", of: { type: "string" } }, total: { type: "integer" } },
+      },
+      "template.steps": {
+        status: 422,
+        params: { steps: { type: "list", of: { type: "enum", enum: "step" } } },
+      },
+      "template.kind": { status: 422, params: { kind: { type: "enum", enum: "kind" } } },
+    },
+  };
+  const check = (generic: string) =>
+    checkProject(
+      createMemorySourceProvider({
+        "errors.registry.json": JSON.stringify(REG),
+        "locales/en/errors.ts": catalog({ generic }),
+        "src/app.ts": "export const app = 1;",
+      }),
+      { ...CONFIG, locales: ["en"] },
+    );
+  const CLASSES = `client: { title: "Not processed", message: "c" }, server: { message: "s" }, network: { message: "n" }`;
+
+  it("takes a title and a message per status class and 4xx/5xx status, with context params", async () => {
+    const result = await check(
+      `${CLASSES}, 404: { title: "Not found", message: "Gone." }, 409: { message: "{unsavedWork, select, true {Save first.} other {Reload.}}" }`,
+    );
+    expect(errorRules(result.diagnostics)).toEqual([]);
+  });
+
+  it("reports the old string form, keys that are no class or status, and code params", async () => {
+    const result = await check(
+      `client: "c", server: { message: "s" }, network: { message: "n" }, teapot: { message: "t" }, 404: { title: "Gone {total}", message: "Gone." }`,
+    );
+    expect(rulesOf(errorRules(result.diagnostics))).toEqual([
+      "error-message-orphan en errors.generic.client",
+      "error-message-orphan en errors.generic.teapot.message",
+      "error-generic-missing en errors.generic.client.message",
+      "error-title-has-params en errors.generic.404.title",
+    ]);
   });
 });

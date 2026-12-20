@@ -246,6 +246,28 @@ A docs site's developer copy, a legal site's terms and an app's marketing blurbs
 
 See [Configuration](https://github.com/Kentakoong/typedintl/wiki/CLI-Reference#configuration) for every key.
 
+### Client context for a pulled error registry
+
+A registry from `contract pull` or `import-registry` is the server's, so it declares no context params (values only the client knows, such as a product name, a limit or whether the screen holds unsaved work). Declare them in a client registry that extends it, and point `errors.registry` at that module, so the error client and `typedintl check` read the same params:
+
+```ts nocheck
+// src/errors/client-errors.ts
+import { defineErrors, p } from "@typedintl/core/errors";
+import { apiErrors } from "./api-errors"; // contract pull --gen ts:src/errors/api-errors.ts
+
+export const clientErrors = defineErrors({
+  name: apiErrors.name,
+  version: apiErrors.version,
+  domains: [],
+  extends: [apiErrors],
+  codes: {},
+  context: { productName: p.string(), unsavedWork: p.boolean() },
+});
+// typedintl.config.ts: errors: { registry: "src/errors/client-errors.ts", namespace: "errors" }
+```
+
+Context params are not part of the contract hash, so the client registry keeps the server's name, version and hash: `contract check` and the `Typedintl-Contract` skew check still match.
+
 ### knip and other unused-file tools
 
 Only the main language's file is imported by code. The plugins import the other languages at build time, so tools like [knip](https://knip.dev) report them as unused. List your catalogs as entries:
@@ -430,8 +452,8 @@ A rule that throws is reported once, at the first message it threw on, with its 
 - `error-param-optional-in-message`: An error message uses an optional param.
 - `error-param-type-mismatch`: An error message formats a param in a way its declared type does not allow.
 - `error-enum-label-missing`: A registry enum that a locale's error messages print has no label for one of its values there.
-- `error-generic-missing`: The generic error copy (generic.client/server/network, support) is missing.
-- `error-title-has-params`: An error title or action uses a placeholder (they render without params).
+- `error-generic-missing`: The generic error copy (generic.client/server/network.message, support) is missing.
+- `error-title-has-params`: An error title, action or generic copy uses a placeholder other than a context param.
 - `error-action-parity`: An error action exists in some locales but not in the default locale.
 - `error-render-failed`: An error message failed to render with sample params (check --render-errors).
 

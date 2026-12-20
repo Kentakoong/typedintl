@@ -37,7 +37,7 @@ const REGISTRY = {
   },
 };
 
-const GENERIC = `generic: { client: "Check and try again.", server: "Something went wrong.", network: "Offline." },
+const GENERIC = `generic: { client: { message: "Check and try again." }, server: { message: "Something went wrong." }, network: { message: "Offline." } },
   support: "Error ID: {id}",`;
 
 function catalog(messages: string, extra = GENERIC): string {
@@ -197,12 +197,12 @@ describe("generic copy, title params and action parity", () => {
   it("reports missing generic copy in the default locale", async () => {
     const result = await checkProject(project(catalog(GOOD, ""), catalog(GOOD, "")), CONFIG);
     expect(rulesOf(result.diagnostics)).toEqual([
-      "error-generic-missing de errors.generic.client",
-      "error-generic-missing en errors.generic.client",
-      "error-generic-missing de errors.generic.server",
-      "error-generic-missing en errors.generic.server",
-      "error-generic-missing de errors.generic.network",
-      "error-generic-missing en errors.generic.network",
+      "error-generic-missing de errors.generic.client.message",
+      "error-generic-missing en errors.generic.client.message",
+      "error-generic-missing de errors.generic.server.message",
+      "error-generic-missing en errors.generic.server.message",
+      "error-generic-missing de errors.generic.network.message",
+      "error-generic-missing en errors.generic.network.message",
       "error-generic-missing de errors.support",
       "error-generic-missing en errors.support",
     ]);
