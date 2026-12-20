@@ -9,6 +9,7 @@ export {
   type DetectLocaleConfig,
   type DetectLocaleResult,
   type LocaleSource,
+  type MatchLocaleOptions,
 } from "./detect.js";
 
 export {

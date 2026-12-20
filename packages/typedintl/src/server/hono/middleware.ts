@@ -1,6 +1,6 @@
 import { applyVaryHeader, cookieHoldsLocale, runWithLocale, serializeCookie } from "../context.js";
 import type { SetLocaleCookieOptions } from "../context.js";
-import { matchLocale, type LocaleSource } from "../detect.js";
+import { negotiateLocale, type LocaleSource } from "../detect.js";
 import { type LocaleRoutingOptions, preferredFor, routeLocale } from "../route.js";
 
 const ONE_YEAR = 31_536_000;
@@ -147,7 +147,7 @@ export function i18nMiddleware<TContext extends HonoContextLike = HonoContextLik
     const request = context.req.raw;
     const query = queryParam === false ? undefined : context.req.query(queryParam);
     const fromQuery =
-      query === undefined ? undefined : matchLocale([query], i18n.locales, i18n.defaultLocale);
+      query === undefined ? undefined : negotiateLocale([query], i18n.locales, i18n.defaultLocale);
     const chosen =
       fromQuery ??
       (await preferredFor(request, detection, preferred && (() => preferred(request, context))));

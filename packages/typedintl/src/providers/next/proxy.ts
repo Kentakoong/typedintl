@@ -5,7 +5,7 @@ import {
   serializeCookie,
   type SetLocaleCookieOptions,
 } from "../../server/context.js";
-import { decodeUnreserved, detectLocaleDetails, matchLocale } from "../../server/detect.js";
+import { decodeUnreserved, detectLocaleDetails, negotiateLocale } from "../../server/detect.js";
 import { askPreferred, type IgnoredPaths, isIgnoredPath } from "../../server/route.js";
 
 const ONE_YEAR = 31_536_000;
@@ -244,7 +244,7 @@ export function createProxy<TLocale extends string>(
   ): Response => {
     const pathname = routedPath(raw, byLowerCase);
     const { named, canonical } = resolveUrl(routes, byLowerCase, pathname);
-    const wanted = chosen == null ? undefined : matchLocale([chosen], locales, defaultLocale);
+    const wanted = chosen == null ? undefined : negotiateLocale([chosen], locales, defaultLocale);
     // The user's choice decides only where it differs from what the URL names.
     const fromPreferred = wanted === named ? undefined : wanted;
     const negotiated = fromPreferred === undefined && named === undefined && localeDetection;

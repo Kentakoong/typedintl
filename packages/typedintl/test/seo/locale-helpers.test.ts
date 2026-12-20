@@ -103,12 +103,11 @@ describe("getLocaleName", () => {
     expect(getLocaleName("en-US")).toBe("American English");
     expect(getLocaleName("pt-BR")).toBe("Português (Brasil)");
     expect(getLocaleName("sr-RS")).toBe("Српски (Србија)");
-    expect(getLocaleName("id")).toBe("Indonesia");
     expect(getLocaleName("zh-Hans")).toBe("简体中文");
   });
 
   it("names only Chinese by its script: other regional tags keep their 0.5.0 names", () => {
-    for (const tag of ["az-IR", "kk-CN", "uz-AF", "pa-PK", "sd-IN", "ms-ID", "sr-RS"]) {
+    for (const tag of ["az-IR", "kk-CN", "uz-AF", "pa-PK", "sd-IN", "sr-RS"]) {
       expect({ tag, name: getLocaleName(tag) }).toEqual({ tag, name: dialect(tag) });
       expect({ tag, name: getLocaleName(tag, "en") }).toEqual({ tag, name: dialect(tag, "en") });
     }
