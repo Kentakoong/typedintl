@@ -530,6 +530,12 @@ describe("migrate output paths", () => {
     const forced = createMemorySourceProvider(inputs);
     await migrateCatalogs({ from: "i18next", to: "icu", outDir: "out", force: true }, forced);
     expect(JSON.parse(await forced.readFile("out/en/common.json"))).toEqual({ a: "A {n}" });
+    // An --out directory that is the input's own is an output that exists: left as it is.
+    const same = createMemorySourceProvider(inputs);
+    const kept = await migrateCatalogs({ from: "i18next", to: "icu", outDir: "locales" }, same);
+    expect(kept.files).toEqual([]);
+    expect(kept.warnings[0]).toContain("locales/en/common.json exists");
+    expect(JSON.parse(await same.readFile("locales/en/common.json"))).toEqual({ a: "A {{n}}" });
     // In place, each input is its own output: rewriting it is what was asked.
     const inPlace = createMemorySourceProvider(inputs);
     await migrateCatalogs({ from: "i18next", to: "icu" }, inPlace);

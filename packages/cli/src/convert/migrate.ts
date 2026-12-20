@@ -836,12 +836,14 @@ async function withoutExisting(
   files: readonly MigratedFile[],
   sources: SourceProvider,
   warnings: string[],
+  inPlace: boolean,
 ): Promise<MigratedFile[]> {
   // Only a missing file is not there: one that cannot be read (no permission) is kept too. An ICU
-  // JSON output that is its own input (in place) is rewritten: that is what was asked.
+  // JSON output that is its own input is rewritten only with --in-place: an `--out` directory that
+  // is the input's own is an output that exists like any other.
   const exists = await Promise.all(
     files.map((file) =>
-      file.targetPath === file.sourcePath
+      inPlace && file.targetPath === file.sourcePath
         ? Promise.resolve(false)
         : sources.readFile(file.targetPath).then(
             () => true,
@@ -946,7 +948,8 @@ export async function migrateCatalogs(
     }));
   }
   assertNoCollisions(files);
-  if (options.force !== true) files = await withoutExisting(files, sources, warnings);
+  if (options.force !== true)
+    files = await withoutExisting(files, sources, warnings, options.outDir === undefined);
   if (options.dryRun !== true) {
     // One change: an output that would be refused, or cannot be written, writes nothing.
     await writeAllFiles(
