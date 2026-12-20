@@ -84,16 +84,35 @@ const BCP47_SUBTAG_RE = /^[a-zA-Z]{2,3}(?:-[a-zA-Z0-9]{1,8})*$/u;
 const MAX_LOCALE_TAG_LENGTH = 64;
 const canonicalCache = /*#__PURE__*/ createBoundedCache<string>(DEFAULT_CACHE_SIZE);
 
-/**
- * Normalizes a locale tag to canonical BCP 47 casing, or returns `undefined` if the tag is
- * syntactically invalid. `_` separators are read as `-`, as a Unicode locale identifier allows
- * (UTS #35): POSIX, Java and Android write `en_US`.
- *
- * @param locale - Raw tag, e.g. `"EN-us"` or `"th_TH"`.
- * @returns The canonical tag (`"en-US"`, `"th-TH"`), or `undefined` for invalid tags, `"*"` and
- * tags longer than 64 characters.
- */
-export function canonicalizeLocale(locale: string): string | undefined {
+/** Options of {@link matchLocale} and {@link canonicalizeLocale}. */
+export interface MatchLocaleOptions {
+  /**
+   * Match only tags written the plain way, for a caller that validates a stored or sent
+   * preference instead of negotiating a header. A tag matches nothing when its language is an
+   * alias (`tha` and `eng`, the ISO 639-2 forms of `th` and `en`; also `iw`, `in`), when it
+   * carries a private-use subtag (`en-x-foo`), or when its script is not the one its language is
+   * written in in its region (`zh-Hans-TW`: Taiwan writes Traditional Chinese). That last rule
+   * also rejects deliberate forms such as `sr-Latn-RS`.
+   * @default false
+   */
+  strict?: boolean | undefined;
+}
+
+/** Whether a tag is written the plain way: see {@link MatchLocaleOptions.strict}. */
+function isPlainTag(trimmed: string, canonical: string): boolean {
+  const [language = "", ...rest] = canonical.split("-");
+  const { script, region } = new Intl.Locale(canonical);
+  return (
+    !rest.includes("x") &&
+    trimmed.split("-", 1)[0]?.toLowerCase() === language &&
+    (script === undefined ||
+      region === undefined ||
+      new Intl.Locale(`${language}-${region}`).maximize().script === script)
+  );
+}
+
+/** The canonical tag of {@link canonicalizeLocale} without its `strict` rules. */
+function canonicalTag(locale: string): string | undefined {
   const trimmed = locale.trim().replaceAll("_", "-");
   // The pattern also rejects "" and "*".
   if (trimmed.length > MAX_LOCALE_TAG_LENGTH || !BCP47_SUBTAG_RE.test(trimmed)) return undefined;
@@ -106,6 +125,28 @@ export function canonicalizeLocale(locale: string): string | undefined {
     }
   });
   return canonical.length > 0 ? canonical : undefined;
+}
+
+/**
+ * Normalizes a locale tag to canonical BCP 47 casing, or returns `undefined` if the tag is
+ * syntactically invalid. `_` separators are read as `-`, as a Unicode locale identifier allows
+ * (UTS #35): POSIX, Java and Android write `en_US`.
+ *
+ * @param locale - Raw tag, e.g. `"EN-us"` or `"th_TH"`.
+ * @param options - `strict`: see {@link MatchLocaleOptions}.
+ * @returns The canonical tag (`"en-US"`, `"th-TH"`), or `undefined` for invalid tags, `"*"`, tags
+ * longer than 64 characters, and with `strict`, tags not written the plain way.
+ */
+export function canonicalizeLocale(
+  locale: string,
+  options?: MatchLocaleOptions,
+): string | undefined {
+  const canonical = canonicalTag(locale);
+  return canonical !== undefined &&
+    options?.strict === true &&
+    !isPlainTag(locale.trim().replaceAll("_", "-"), canonical)
+    ? undefined
+    : canonical;
 }
 
 interface LocaleInfo {
@@ -165,7 +206,7 @@ function getLocaleIndex(locales: readonly string[]): LocaleIndex {
   if (index === undefined) {
     index = {
       entries: locales.map((locale) => {
-        const canonical = canonicalizeLocale(locale) ?? locale;
+        const canonical = canonicalTag(locale) ?? locale;
         return { ...getLocaleInfo(canonical), canonical };
       }),
       negotiated: createBoundedCache<number>(64),
@@ -278,7 +319,7 @@ function negotiateOne(
   entries: readonly LocaleIndexEntry[],
   defaultLocale: string,
 ): number {
-  const canonical = canonicalizeLocale(candidate);
+  const canonical = canonicalTag(candidate);
   return canonical === undefined ? -1 : negotiate([canonical], entries, defaultLocale);
 }
 
@@ -288,11 +329,14 @@ function negotiateOne(
  * `de`), then the closest same-language, same-script locale. Invalid tags are skipped. A bare
  * language after a regional tag of the same language reads in that tag's script, so `zh-TW, zh`
  * (what browsers send) picks a Traditional Chinese locale (`zh-TW`, `zh-HK`, `zh-Hant`) or none,
- * never a Simplified one.
+ * never a Simplified one. Negotiation is lenient on purpose (`en-x-foo` and `tha` match `en` and
+ * `th`, as RFC 4647 lookup and CLDR aliases read them); pass `{ strict: true }` to validate a
+ * preference instead.
  *
  * @param preferred - Preferred tags, best first.
  * @param locales - Supported locales.
  * @param defaultLocale - Tie-breaker for same-language matches.
+ * @param options - `strict`: see {@link MatchLocaleOptions}.
  * @returns The best supported locale, or `undefined` when none matches.
  * @example
  * ```ts
@@ -303,8 +347,24 @@ export function matchLocale<const TLocale extends string>(
   preferred: readonly string[],
   locales: readonly TLocale[],
   defaultLocale: NoInfer<TLocale>,
+  options?: MatchLocaleOptions,
 ): TLocale | undefined {
-  const requested = preferred.flatMap((tag) => canonicalizeLocale(tag) ?? []);
+  return negotiateLocale(
+    options?.strict === true
+      ? preferred.filter((tag) => canonicalizeLocale(tag, options) !== undefined)
+      : preferred,
+    locales,
+    defaultLocale,
+  );
+}
+
+/** {@link matchLocale} without `strict`: what the middleware of a framework reads a tag with. */
+export function negotiateLocale<const TLocale extends string>(
+  preferred: readonly string[],
+  locales: readonly TLocale[],
+  defaultLocale: NoInfer<TLocale>,
+): TLocale | undefined {
+  const requested = preferred.flatMap((tag) => canonicalTag(tag) ?? []);
   const matchIndex = negotiate(requested, getLocaleIndex(locales).entries, defaultLocale);
   return matchIndex === -1 ? undefined : locales[matchIndex];
 }
@@ -336,11 +396,7 @@ export function isValidLocale(
 ): locale is string;
 export function isValidLocale(locale: unknown, supportedLocales?: readonly string[]): boolean {
   // `_` is no BCP 47 separator: a valid tag is written with `-`.
-  if (
-    typeof locale !== "string" ||
-    locale.includes("_") ||
-    canonicalizeLocale(locale) === undefined
-  ) {
+  if (typeof locale !== "string" || locale.includes("_") || canonicalTag(locale) === undefined) {
     return false;
   }
   return supportedLocales === undefined || supportedLocales.includes(locale);
@@ -411,7 +467,7 @@ export function parseAcceptLanguage(header: string | null | undefined): AcceptLa
       continue;
     }
 
-    const canonical = canonicalizeLocale(rawTag);
+    const canonical = canonicalTag(rawTag);
     if (canonical === undefined) {
       continue;
     }
@@ -495,7 +551,7 @@ export function segmentLocaleIndex(
 ): number {
   // A path segment names a locale as written with `-`: `/en_US` is a page, not `en-US`.
   const canonical =
-    segment === undefined || segment.includes("_") ? undefined : canonicalizeLocale(segment);
+    segment === undefined || segment.includes("_") ? undefined : canonicalTag(segment);
   return canonical === undefined
     ? -1
     : lookupLocale(canonical, getLocaleIndex(locales).entries, false);

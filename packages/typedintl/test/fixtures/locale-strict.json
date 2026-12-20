@@ -1,0 +1,207 @@
+{
+  "$comment": "Golden vectors for strict locale matching: a tag as sent (matchLocale with strict: true, one supported-locale list, default en) and the supported locale it names, or null for none. Plain data, so another service can run the same vectors.",
+  "locales": ["ar", "de", "en", "es", "fr", "id", "ja", "ko", "ru", "th", "vi", "zh-CN"],
+  "defaultLocale": "en",
+  "cases": [
+    {
+      "input": "en",
+      "expected": "en"
+    },
+    {
+      "input": "th",
+      "expected": "th"
+    },
+    {
+      "input": "zh-CN",
+      "expected": "zh-CN"
+    },
+    {
+      "input": "ar",
+      "expected": "ar"
+    },
+    {
+      "input": "vi",
+      "expected": "vi"
+    },
+    {
+      "input": "EN",
+      "expected": "en"
+    },
+    {
+      "input": " th ",
+      "expected": "th"
+    },
+    {
+      "input": "th-TH",
+      "expected": "th"
+    },
+    {
+      "input": "TH-th",
+      "expected": "th"
+    },
+    {
+      "input": "th_TH",
+      "expected": "th"
+    },
+    {
+      "input": "en_US",
+      "expected": "en"
+    },
+    {
+      "input": "en-US",
+      "expected": "en"
+    },
+    {
+      "input": "fr-CA",
+      "expected": "fr"
+    },
+    {
+      "input": "FR_ca",
+      "expected": "fr"
+    },
+    {
+      "input": "es-419",
+      "expected": "es"
+    },
+    {
+      "input": "de-DE-1996",
+      "expected": "de"
+    },
+    {
+      "input": "ja-JP",
+      "expected": "ja"
+    },
+    {
+      "input": "ko-KR",
+      "expected": "ko"
+    },
+    {
+      "input": "id-ID",
+      "expected": "id"
+    },
+    {
+      "input": "ru-RU",
+      "expected": "ru"
+    },
+    {
+      "input": "vi-VN",
+      "expected": "vi"
+    },
+    {
+      "input": "ar-EG",
+      "expected": "ar"
+    },
+    {
+      "input": "zh",
+      "expected": "zh-CN"
+    },
+    {
+      "input": "zh-cn",
+      "expected": "zh-CN"
+    },
+    {
+      "input": "ZH_CN",
+      "expected": "zh-CN"
+    },
+    {
+      "input": "zh-SG",
+      "expected": "zh-CN"
+    },
+    {
+      "input": "zh-Hans",
+      "expected": "zh-CN"
+    },
+    {
+      "input": "zh-Hans-CN",
+      "expected": "zh-CN"
+    },
+    {
+      "input": "zh-Hans-SG",
+      "expected": "zh-CN"
+    },
+    {
+      "input": "zh-TW",
+      "expected": null
+    },
+    {
+      "input": "zh-HK",
+      "expected": null
+    },
+    {
+      "input": "zh-MO",
+      "expected": null
+    },
+    {
+      "input": "zh-Hant",
+      "expected": null
+    },
+    {
+      "input": "zh-Hant-TW",
+      "expected": null
+    },
+    {
+      "input": "zh-Hans-TW",
+      "expected": null
+    },
+    {
+      "input": "",
+      "expected": null
+    },
+    {
+      "input": "   ",
+      "expected": null
+    },
+    {
+      "input": "tha",
+      "expected": null
+    },
+    {
+      "input": "eng",
+      "expected": null
+    },
+    {
+      "input": "th-",
+      "expected": null
+    },
+    {
+      "input": "en-x-foo",
+      "expected": null
+    },
+    {
+      "input": "en--US",
+      "expected": null
+    },
+    {
+      "input": "e",
+      "expected": null
+    },
+    {
+      "input": "pt",
+      "expected": null
+    },
+    {
+      "input": "pt-BR",
+      "expected": null
+    },
+    {
+      "input": "it",
+      "expected": null
+    },
+    {
+      "input": "nl",
+      "expected": null
+    },
+    {
+      "input": "*",
+      "expected": null
+    },
+    {
+      "input": "und",
+      "expected": null
+    },
+    {
+      "input": "en-US;q=0.9",
+      "expected": null
+    }
+  ]
+}

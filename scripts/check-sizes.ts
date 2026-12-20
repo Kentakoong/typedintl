@@ -195,7 +195,9 @@ const BUDGETS: readonly SizeBudget[] = [
     // +~507 B: `rangeSeparator` (also read by `joinRange`, which got ~40 B smaller), the hour padding of
     // a range in the digits of its numbering system, and a label for each end across a
     // daylight-saving change. Measured 2733 B.
-    maxGzipBytes: 2733,
+    // +118 B: the second end of such a range writes its time and label alone when both ends fall
+    // on the same date. Measured 2851 B + ~1%.
+    maxGzipBytes: 2880,
   },
   {
     name: "@typedintl/core/server",
@@ -389,7 +391,8 @@ const BUDGETS: readonly SizeBudget[] = [
     // +~120 B: `getLocaleName` (a locale's name in its own language, one `Intl.DisplayNames` per language). Measured 3930 B + 1%.
     // +513 B: `pathLocale` (~410 B alone, see below), `getLocaleName` names a regional Chinese locale by its script (~150 B), `og:locale` adds a likely territory, `withoutLocale` keeps an absolute URL's origin and an empty or query-only href, and repeated slashes collapse. Measured 4446 B + 1%.
     // +76 B: `pathLocale` reads alias tags as routing does, `withLocale.unsafe` leaves outside links as they are, `og:locale` adds no territory to `und`, and only Chinese is named by its script. Measured 4520 B + ~1%.
-    maxGzipBytes: 4565,
+    // +65 B: `getLocaleName` names `id` and `ms` as users read them (`Bahasa Indonesia`). Measured 4599 B + ~1%.
+    maxGzipBytes: 4645,
   },
   {
     // The locale of a pathname without the route table: no `defineLocalizedRoutes`. Tags compare

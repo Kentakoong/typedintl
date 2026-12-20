@@ -103,7 +103,6 @@ describe("getLocaleName", () => {
     expect(getLocaleName("en-US")).toBe("American English");
     expect(getLocaleName("pt-BR")).toBe("Português (Brasil)");
     expect(getLocaleName("sr-RS")).toBe("Српски (Србија)");
-    expect(getLocaleName("id")).toBe("Indonesia");
     expect(getLocaleName("zh-Hans")).toBe("简体中文");
   });
 

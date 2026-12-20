@@ -141,11 +141,22 @@ function namedTag(locale: string, inLocale: string): string {
 }
 
 /**
+ * Own names of languages whose CLDR name is only the country-like word (`Indonesia`, `Melayu`),
+ * where users read the language as `Bahasa …`. Only a bare tag named in its own language: in any
+ * other language CLDR's name (`Indonesian`) is already the language's.
+ */
+const NATIVE_NAMES: Readonly<Record<string, string>> = {
+  id: "Bahasa Indonesia",
+  ms: "Bahasa Melayu",
+};
+
+/**
  * The name of a locale in its own language (`Intl.DisplayNames`), for a language switcher:
  * `"ไทย"` for `th`, `"Deutsch"` for `de`, `"Français"` for `fr`, `"简体中文"` for `zh-CN` (a
  * regional locale is named by its script when that is how CLDR names it, and the region is the
  * script's own: `zh-HK` stays `"中文（中國香港特別行政區）"`). Pass `inLocale` for its name in
- * another language. The first letter is upper-cased in the language the name is written in, as a
+ * another language. `id` is `"Bahasa Indonesia"` and `ms` `"Bahasa Melayu"` (CLDR gives the
+ * bare `"Indonesia"` and `"Melayu"`). The first letter is upper-cased in the language the name is written in, as a
  * menu entry starts.
  *
  * @param locale - Locale tag, e.g. `"zh-Hant"`.
@@ -159,6 +170,10 @@ function namedTag(locale: string, inLocale: string): string {
  * ```
  */
 export function getLocaleName(locale: string, inLocale: string = locale): string | undefined {
+  const own = NATIVE_NAMES[locale.toLowerCase()];
+  if (own !== undefined && inLocale.split(/[-_]/u, 1)[0]?.toLowerCase() === locale.toLowerCase()) {
+    return own;
+  }
   try {
     const name = nameOf(namedTag(locale, inLocale), inLocale, true);
     if (name === undefined || name.length === 0) return undefined;

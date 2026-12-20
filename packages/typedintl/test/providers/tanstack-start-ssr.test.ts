@@ -447,3 +447,100 @@ describe("a route's reads outside components, with TanStack Router's own loading
     expect(warn).not.toHaveBeenCalled();
   });
 });
+
+/**
+ * A root and a pathless layout that read `common` outside components, over pages whose locale
+ * param is optional: `/{-$locale}` and `/{-$locale}/billing`.
+ */
+function optionalLocaleRouter(app: App, isServer: boolean, path: string) {
+  const { common, home, i18n } = app;
+  const namespaces = createNamespaceSet(i18n);
+  const rootRoute = createRootRouteWithContext<{
+    readonly namespaces: NamespaceSet<"en" | "th">;
+  }>()({
+    beforeLoad: () => undefined,
+    loader: () => "root",
+    head: () => ({ meta: [{ title: i18n.forLocale("th").t.scope(common)("ok") }] }),
+    component: Document,
+  });
+  const layout = createRoute({
+    getParentRoute: () => rootRoute,
+    id: "_layout",
+    loader: () => "layout",
+    component: Outlet,
+  });
+  const title = (locale: string | undefined) =>
+    i18n.forLocale(localeOf(locale ?? "en")).t.scope(home)("title");
+  const index = createRoute({
+    getParentRoute: () => layout,
+    path: "/{-$locale}",
+    loader: ({ params }) => ({ title: title(params.locale) }),
+    component: function Page(): ReactNode {
+      return createElement("p", null, titleOf(index.useLoaderData()));
+    },
+  });
+  const billing = createRoute({
+    getParentRoute: () => layout,
+    path: "/{-$locale}/billing",
+    loader: ({ params }) => ({ title: title(params.locale) }),
+    component: function Page(): ReactNode {
+      return createElement("p", null, titleOf(billing.useLoaderData()));
+    },
+  });
+  routeReads(rootRoute, { beforeLoad: [common], loader: [common], head: [common] });
+  routeReads(layout, { loader: [common] });
+  routeReads(index, { loader: [home] });
+  routeReads(billing, { loader: [home] });
+  const router = createRouter({
+    routeTree: rootRoute.addChildren([layout.addChildren([index, billing])]),
+    context: { namespaces },
+    isServer,
+    ...(isServer ? {} : { history: createMemoryHistory({ initialEntries: [path] }) }),
+  });
+  setupNamespaceHydration(router, { i18n, namespaces });
+  return { router, namespaces };
+}
+
+describe("a route with an optional locale param, with TanStack Router's own loading", () => {
+  it.each([
+    ["/th", "th", "หน้าแรก"],
+    ["/th/billing", "th", "หน้าแรก"],
+    ["/", "en", "Home"],
+    ["/billing", "en", "Home"],
+  ] as const)(
+    "server: %s loads the words of %s only, the path's locale",
+    async (path, locale, text) => {
+      const app = namespaceApp();
+      let set: NamespaceSet<"en" | "th"> | undefined;
+      const response = await createRequestHandler({
+        createRouter: () => {
+          const made = optionalLocaleRouter(app, true, path);
+          set = made.namespaces;
+          return made.router;
+        },
+        request: new Request(`http://localhost${path}`),
+      })(defaultStreamHandler);
+      expect(await response.text()).toContain(`<p>${text}</p>`);
+      const loaded = set?.dehydrate() ?? {};
+      // `th`'s `home` lacks a key, so a `th` page also loads `en`'s as its fallback.
+      expect(loaded[locale]).toEqual([app.id("common"), app.id("home")].toSorted());
+      expect(Object.keys(loaded).includes("th")).toBe(locale === "th");
+    },
+  );
+
+  it("browser: loads the path's locale on the way in and out of a locale prefix", async () => {
+    vi.stubGlobal("window", {});
+    const app = namespaceApp();
+    await app.i18n.intl.setLocale("th");
+    const { router, namespaces } = optionalLocaleRouter(app, false, "/th/billing");
+    await router.load();
+    expect(namespaces.dehydrate()["th"]).toEqual([app.id("common"), app.id("home")].toSorted());
+    expect(router.state.matches.at(-1)?.loaderData).toEqual({ title: "หน้าแรก" });
+    // Leaving the locale prefix: the active locale is still `th`, the path now names none.
+    await router.navigate({ to: "/billing" });
+    expect(namespaces.dehydrate()["en"]).toContain(app.id("common"));
+    expect(router.state.matches.at(-1)?.loaderData).toEqual({ title: "Home" });
+    await router.navigate({ to: "/{-$locale}/billing", params: { locale: "th" } });
+    expect(router.state.matches.at(-1)?.loaderData).toEqual({ title: "หน้าแรก" });
+  });
+});

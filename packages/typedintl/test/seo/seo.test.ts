@@ -579,6 +579,14 @@ describe("getLocaleName", () => {
     expect(getLocaleName("zh-Hant")).toBe("繁體中文");
   });
 
+  it("names Indonesian and Malay as users read them, only in their own language", () => {
+    expect(getLocaleName("id")).toBe("Bahasa Indonesia");
+    expect(getLocaleName("ms")).toBe("Bahasa Melayu");
+    expect(getLocaleName("id", "id-ID")).toBe("Bahasa Indonesia");
+    expect(getLocaleName("id", "en")).toBe("Indonesian");
+    expect(getLocaleName("ms", "en")).toBe("Malay");
+  });
+
   it("names it in another language, and returns undefined for a tag it cannot name", () => {
     expect(getLocaleName("ja", "en")).toBe("Japanese");
     expect(getLocaleName("th", "de")).toBe("Thailändisch");

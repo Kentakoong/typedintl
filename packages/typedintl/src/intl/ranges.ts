@@ -247,6 +247,30 @@ const labelsEachEnd = (
   return zoneFrom !== zoneTo && restFrom !== restTo && parts.every(({ type }) => single.has(type));
 };
 
+/** Option names that write the date of an end (the rest write its time and label). */
+const DATE_FIELD_RE = /^(weekday|era|year|month|day|dateStyle)$/u;
+
+/**
+ * The format of the second end of a range whose ends are labelled apart: when both ends fall on
+ * the same date as the format writes it, its time and label alone (`01:00 GMT-4–02:00 GMT-5`, as
+ * Intl's own same-day range reads), else the format itself.
+ */
+function endFormat(
+  locale: string,
+  format: Intl.DateTimeFormat,
+  options: Intl.DateTimeFormatOptions,
+  [from, to]: readonly [Date, Date],
+): Intl.DateTimeFormat {
+  const date: Intl.DateTimeFormatOptions = { timeZone: options.timeZone };
+  const time: Intl.DateTimeFormatOptions = {};
+  for (const name of Object.keys(options)) {
+    const value: unknown = Reflect.get(options, name);
+    Object.assign(DATE_FIELD_RE.test(name) ? date : time, { [name]: value });
+  }
+  const day = getDateTimeFormat(locale, date);
+  return day.format(from) === day.format(to) ? getDateTimeFormat(locale, time) : format;
+}
+
 /** Parts with their one-digit hours padded with `digit`. */
 const padded = <Part extends { type: string; value: string }>(parts: Part[], digit: string) =>
   parts.map((part) => {
@@ -308,13 +332,15 @@ export function formatDateRange(
   const base = Object.keys(options).some((name) => !DATE_OVERRIDE_RE.test(name))
     ? options
     : { dateStyle: "medium" as const, ...options };
-  const format = getDateTimeFormat(locale, {
-    ...base,
-    timeZone: plain ? "UTC" : (options.timeZone ?? "UTC"),
-  });
+  const zoned = { ...base, timeZone: plain ? "UTC" : (options.timeZone ?? "UTC") };
+  const format = getDateTimeFormat(locale, zoned);
   const parts = format.formatRangeToParts(from, to);
   if (options.timeZoneName !== undefined && labelsEachEnd(format, [from, to], parts)) {
-    return format.format(from) + rangeSeparator(format, separator) + format.format(to);
+    return (
+      format.format(from) +
+      rangeSeparator(format, separator) +
+      endFormat(locale, format, zoned, [from, to]).format(to)
+    );
   }
   const digit = parts.some(({ type, value }) => type === "hour" && value.length === 1)
     ? padDigit(getDateTimeFormat(locale, { ...base, timeZone: "UTC" }))
