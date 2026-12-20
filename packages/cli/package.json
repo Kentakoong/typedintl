@@ -87,10 +87,14 @@
   "peerDependencies": {
     "@typedintl/core": "workspace:^",
     "next": "^15.5.0 || ^16.4.0",
+    "typescript": ">=5",
     "vite": "^6.4.0 || ^7.3.0 || ^8.0.0"
   },
   "peerDependenciesMeta": {
     "next": {
+      "optional": true
+    },
+    "typescript": {
       "optional": true
     },
     "vite": {

@@ -11,6 +11,7 @@ export const CHECK_RULE_IDS = [
   "missing-key",
   "extra-key",
   "undefined-key",
+  "undefined-typed-key",
   "unused-key",
   "dynamic-key",
   "unused-dynamic-key",

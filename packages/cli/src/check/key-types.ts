@@ -200,10 +200,17 @@ interface ClassicType {
   readonly texts?: readonly string[];
 }
 
+interface ClassicSignature {
+  /** The signature this one instantiates: the generic one, before a call's inference. */
+  readonly target?: ClassicSignature;
+  getParameters(): readonly unknown[];
+}
+
 interface ClassicChecker {
   getTypeAtLocation(node: AstNode): ClassicType;
   getBaseConstraintOfType(type: ClassicType): ClassicType | undefined;
-  getContextualType(node: AstNode): ClassicType | undefined;
+  getResolvedSignature(node: AstNode): ClassicSignature | undefined;
+  getTypeOfSymbolAtLocation(symbol: unknown, node: AstNode): ClassicType;
   isTypeAssignableTo?(source: ClassicType, target: ClassicType): boolean;
 }
 
@@ -222,11 +229,58 @@ interface ClassicTs {
     host: Loose,
   ): ClassicConfig | undefined;
   resolveProjectReferencePath(reference: { readonly path: string }): string;
-  createProgram(options: { rootNames: readonly string[]; options: Loose }): {
-    getTypeChecker(): ClassicChecker;
-    getSourceFile(file: string): AstNode | undefined;
-  };
+  createCompilerHost(options: Loose): ClassicHost;
+  createProgram(options: {
+    rootNames: readonly string[];
+    options: Loose;
+    host: ClassicHost;
+    oldProgram: ClassicProgram | undefined;
+    projectReferences: readonly { readonly path: string }[] | undefined;
+  }): ClassicProgram;
 }
+
+interface ClassicProgram {
+  getTypeChecker(): ClassicChecker;
+  getSourceFile(file: string): AstNode | undefined;
+}
+
+interface ClassicHost {
+  getSourceFile(file: string, languageVersionOrOptions: unknown, ...rest: unknown[]): unknown;
+  readFile(file: string): string | undefined;
+}
+
+/**
+ * What the programs of one run share: parsed files (the lib and `@types` declarations, and the
+ * files the packages of a workspace have in common, are parsed once) and the last program, which
+ * the next one reuses what it can of.
+ */
+interface ClassicShared {
+  readonly sourceFiles: Map<string, unknown>;
+  program?: ClassicProgram | undefined;
+}
+
+/** The options a parsed file depends on: programs that agree on them share it. */
+const PARSE_OPTIONS = ["target", "module", "moduleDetection", "jsx", "moduleResolution"];
+
+/** A compiler host that parses each file once per run, for programs with the same parse options. */
+function sharedHost(ts: ClassicTs, options: Loose, shared: ClassicShared): ClassicHost {
+  const host = ts.createCompilerHost(options);
+  const parse = host.getSourceFile.bind(host);
+  const variant = JSON.stringify(PARSE_OPTIONS.map((name) => options[name]));
+  host.getSourceFile = (file, languageVersionOrOptions, ...rest) => {
+    const key = `${file}\n${variant}\n${JSON.stringify(languageVersionOrOptions)}`;
+    let sourceFile = shared.sourceFiles.get(key);
+    if (sourceFile === undefined) {
+      sourceFile = parse(file, languageVersionOrOptions, ...rest);
+      if (sourceFile !== undefined) shared.sourceFiles.set(key, sourceFile);
+    }
+    return sourceFile;
+  };
+  return host;
+}
+
+/** A file that adds to other modules or to the global scope, whoever imports it. */
+const AMBIENT_RE = /\bdeclare\s+(?:module|global)\b/u;
 
 function classicAdapter(ts: ClassicTs, checker: ClassicChecker): TypeAdapter<ClassicType> {
   const flag = (name: string): number => ts.TypeFlags[name] ?? 0;
@@ -262,8 +316,55 @@ function classicAdapter(ts: ClassicTs, checker: ClassicChecker): TypeAdapter<Cla
 
 const DECLARATION_FILE_RE = /\.d\.[cm]?ts$/u;
 
+/** The shapes of the queries of each of `names`, read in `program`. */
+function* readProgram(
+  ts: ClassicTs,
+  program: ClassicProgram,
+  names: readonly string[],
+  files: ReadonlyMap<string, readonly TypeQuery[]>,
+): Generator<[string, (readonly string[] | undefined)[]]> {
+  const checker = program.getTypeChecker();
+  const adapter = classicAdapter(ts, checker);
+  const takesAll = (node: AstNode, type: ClassicType): boolean => {
+    const argument = firstArgument(node);
+    const call = argument?.parent;
+    if (call === undefined || checker.isTypeAssignableTo === undefined) return false;
+    // The parameter before the call's inference: `<TPath extends Keys>(key: TPath)` infers
+    // `TPath` as the argument's own type, which says nothing about the keys `t` takes.
+    const resolved = checker.getResolvedSignature(call);
+    const parameter = (resolved?.target ?? resolved)?.getParameters()[0];
+    if (parameter === undefined) return false;
+    const declared = checker.getTypeOfSymbolAtLocation(parameter, call);
+    return coversParameter(
+      adapter,
+      declared,
+      type,
+      (bound, target) => checker.isTypeAssignableTo?.(bound, target) === true,
+    );
+  };
+  for (const name of names) {
+    const queries = files.get(name) ?? [];
+    const sourceFile = program.getSourceFile(name);
+    if (sourceFile === undefined) continue;
+    const nodes = nodesAt(
+      sourceFile,
+      queries.map((query) => query.range),
+    );
+    yield [
+      name,
+      nodes.map((node, index) => {
+        if (node === undefined) return undefined;
+        const type = checker.getTypeAtLocation(node);
+        const shapes = shapesOf(adapter, type);
+        if (shapes === undefined || queries[index]?.whole !== true) return shapes;
+        return takesAll(node, type) ? undefined : shapes;
+      }),
+    ];
+  }
+}
+
 /** A reader on the compiler API: one program per tsconfig, of the files asked for. */
-function classicReader(ts: ClassicTs, configFile: string): KeyTypeReader {
+function classicReader(ts: ClassicTs, configFile: string, shared: ClassicShared): KeyTypeReader {
   const host = { ...ts.sys, onUnRecoverableConfigFileDiagnostic: () => undefined };
   const parse = (file: string): ClassicConfig | undefined => {
     try {
@@ -283,6 +384,21 @@ function classicReader(ts: ClassicTs, configFile: string): KeyTypeReader {
     });
     return referenced.find((config) => config.fileNames.includes(file)) ?? root;
   };
+  // Declaration files, and files that declare modules or globals: they type what imports nothing.
+  const ambient = new Map<ClassicConfig, string[]>();
+  const ambientOf = (
+    config: ClassicConfig,
+    read: (file: string) => string | undefined,
+  ): string[] => {
+    let files = ambient.get(config);
+    if (files === undefined) {
+      files = config.fileNames.filter(
+        (name) => DECLARATION_FILE_RE.test(name) || AMBIENT_RE.test(read(name) ?? ""),
+      );
+      ambient.set(config, files);
+    }
+    return files;
+  };
   return {
     shapes(files) {
       const out = new Map<string, (readonly string[] | undefined)[]>();
@@ -292,48 +408,19 @@ function classicReader(ts: ClassicTs, configFile: string): KeyTypeReader {
         if (config !== undefined) groups.set(config, [...(groups.get(config) ?? []), file]);
       }
       for (const [config, names] of groups) {
+        const options = { ...config.options, noEmit: true, allowJs: true, skipLibCheck: true };
+        const programHost = sharedHost(ts, options, shared);
+        const read = (file: string): string | undefined => programHost.readFile(file);
         // Only the files with such keys (and what they import), plus the ambient declarations.
         const program = ts.createProgram({
-          rootNames: [
-            ...names,
-            ...config.fileNames.filter((name) => DECLARATION_FILE_RE.test(name)),
-          ],
-          options: { ...config.options, noEmit: true, allowJs: true, skipLibCheck: true },
+          rootNames: [...new Set([...names, ...ambientOf(config, read)])],
+          options,
+          host: programHost,
+          oldProgram: shared.program,
+          projectReferences: config.projectReferences,
         });
-        const checker = program.getTypeChecker();
-        const adapter = classicAdapter(ts, checker);
-        const takesAll = (node: AstNode, type: ClassicType): boolean => {
-          const argument = firstArgument(node);
-          if (argument === undefined || checker.isTypeAssignableTo === undefined) return false;
-          // The parameter's type in this call: the keys of the namespace a translator is of.
-          const declared = checker.getContextualType(argument);
-          if (declared === undefined) return false;
-          return coversParameter(
-            adapter,
-            declared,
-            type,
-            (bound, target) => checker.isTypeAssignableTo?.(bound, target) === true,
-          );
-        };
-        for (const name of names) {
-          const queries = files.get(name) ?? [];
-          const sourceFile = program.getSourceFile(name);
-          if (sourceFile === undefined) continue;
-          const nodes = nodesAt(
-            sourceFile,
-            queries.map((query) => query.range),
-          );
-          out.set(
-            name,
-            nodes.map((node, index) => {
-              if (node === undefined) return undefined;
-              const type = checker.getTypeAtLocation(node);
-              const shapes = shapesOf(adapter, type);
-              if (shapes === undefined || queries[index]?.whole !== true) return shapes;
-              return takesAll(node, type) ? undefined : shapes;
-            }),
-          );
-        }
+        shared.program = program;
+        for (const [name, shapes] of readProgram(ts, program, names, files)) out.set(name, shapes);
       }
       return out;
     },
@@ -349,10 +436,16 @@ interface NativeType {
   getTypes(): readonly NativeType[] | undefined;
 }
 
+interface NativeSignature {
+  getTarget(): NativeSignature | undefined;
+  getParameters(): readonly unknown[];
+}
+
 interface NativeChecker {
   getTypeAtLocation(nodes: readonly AstNode[]): (NativeType | undefined)[];
   getBaseConstraintOfType(type: NativeType): NativeType | undefined;
-  getContextualType(node: AstNode): NativeType | undefined;
+  getResolvedSignature(node: AstNode): NativeSignature | undefined;
+  getTypeOfSymbol(symbol: unknown): NativeType | undefined;
   isTypeAssignableTo(source: NativeType, target: NativeType): boolean;
 }
 
@@ -406,8 +499,8 @@ function nativeAdapter(mod: NativeModule, checker: NativeChecker): TypeAdapter<N
   };
 }
 
-const COMMENT_RE = /\/\*[\s\S]*?\*\/|\/\/[^\n]*/gu;
 const TRAILING_COMMA_RE = /,(?=\s*[\]}])/gu;
+/** A JSON string, or a comment: strings are matched first, so `//` and `/*` inside one stay. */
 const STRING_OR_COMMENT_RE = /"(?:[^"\\]|\\.)*"|\/\*[\s\S]*?\*\/|\/\/[^\n]*/gu;
 
 /** The tsconfig files `configFile` lists in `references` (a solution tsconfig). */
@@ -415,7 +508,6 @@ function referencedConfigs(configFile: string): string[] {
   try {
     const text = readFileSync(configFile, "utf8")
       .replaceAll(STRING_OR_COMMENT_RE, (match) => (match.startsWith('"') ? match : ""))
-      .replaceAll(COMMENT_RE, "")
       .replaceAll(TRAILING_COMMA_RE, "");
     const references = field(JSON.parse(text), "references");
     if (!Array.isArray(references)) return [];
@@ -456,9 +548,13 @@ function nativeReader(mod: NativeModule, api: NativeApi, configFile: string): Ke
           const types = checker.getTypeAtLocation(present);
           const typeOf = new Map(present.map((node, index) => [node, types[index]]));
           const takesAll = (node: AstNode, type: NativeType): boolean => {
-            const argument = firstArgument(node);
+            const call = firstArgument(node)?.parent;
+            if (call === undefined) return false;
+            // The parameter before the call's inference, as in the compiler API's reader.
+            const resolved = checker.getResolvedSignature(call);
+            const parameter = (resolved?.getTarget() ?? resolved)?.getParameters()[0];
             const declared =
-              argument === undefined ? undefined : checker.getContextualType(argument);
+              parameter === undefined ? undefined : checker.getTypeOfSymbol(parameter);
             if (declared === undefined) return false;
             return coversParameter(adapter, declared, type, (bound, target) =>
               checker.isTypeAssignableTo(bound, target),
@@ -501,7 +597,10 @@ function locateTypeScript(root: string): { require: NodeJS.Require; major: numbe
   return undefined;
 }
 
-/** `tsconfig.json`, else `jsconfig.json`, in `root` or the nearest directory above it. */
+/**
+ * `tsconfig.json`, else `jsconfig.json`, in `root` or the nearest directory above it, up to the
+ * repository's root.
+ */
 function findConfigFile(root: string): string | undefined {
   let dir = root;
   for (;;) {
@@ -509,6 +608,8 @@ function findConfigFile(root: string): string | undefined {
       const file = path.join(dir, name);
       if (existsSync(file)) return file;
     }
+    // A tsconfig above the repository is another project's.
+    if (existsSync(path.join(dir, ".git"))) return undefined;
     const parent = path.dirname(dir);
     if (parent === dir) return undefined;
     dir = parent;
@@ -525,6 +626,10 @@ export interface KeyTypeSession {
   readonly readers: Map<string, KeyTypeReader | undefined>;
   /** @internal */
   readonly natives: Map<string, NativeApi>;
+  /** @internal What the programs of one compiler module share. */
+  readonly classic: Map<unknown, ClassicShared>;
+  /** @internal Notices already given. */
+  readonly noticed: Set<string>;
   /** Stops the compilers the session started. */
   close(): void;
 }
@@ -537,9 +642,12 @@ export interface KeyTypeSession {
 export function createKeyTypeSession(): KeyTypeSession {
   const natives = new Map<string, NativeApi>();
   const readers = new Map<string, KeyTypeReader | undefined>();
+  const classic = new Map<unknown, ClassicShared>();
   return {
     readers,
     natives,
+    classic,
+    noticed: new Set(),
     close() {
       for (const api of natives.values()) {
         try {
@@ -550,28 +658,41 @@ export function createKeyTypeSession(): KeyTypeSession {
       }
       natives.clear();
       readers.clear();
+      classic.clear();
     },
   };
 }
 
 type Debug = ((message: string) => void) | undefined;
 
+interface Sinks {
+  readonly onDebug?: Debug;
+  /** A line for the user whatever the verbosity: types that should have been read were not. */
+  readonly onNotice?: Debug;
+}
+
 /** The reader of `configFile`, on the compiler the project resolves; `undefined` without one. */
 async function loadReader(
   session: KeyTypeSession,
   root: string,
   configFile: string,
-  onDebug: Debug,
+  { onDebug, onNotice }: Sinks,
 ): Promise<KeyTypeReader | undefined> {
   const found = locateTypeScript(root);
   if (found === undefined) {
-    onDebug?.("Key types: typescript is not installed; keys built from variables stay dynamic.");
+    notice(session, onNotice, "typescript is not installed");
     return undefined;
   }
   onDebug?.(`Key types: reading ${configFile} (TypeScript ${found.major}).`);
   if (found.major < 7) {
     // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the compiler API, as far as it is read here
-    return classicReader(found.require("typescript") as ClassicTs, configFile);
+    const ts = found.require("typescript") as ClassicTs;
+    let shared = session.classic.get(ts);
+    if (shared === undefined) {
+      shared = { sourceFiles: new Map() };
+      session.classic.set(ts, shared);
+    }
+    return classicReader(ts, configFile, shared);
   }
   const entry = found.require.resolve("typescript/unstable/sync");
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the native compiler's API, as far as it is read here
@@ -587,23 +708,34 @@ async function loadReader(
 const messageOf = (error: unknown): string =>
   error instanceof Error ? error.message : String(error);
 
+/** Says once per run why keys built from variables are resolved by their syntax alone. */
+function notice(session: KeyTypeSession, onNotice: Debug, reason: string): void {
+  if (session.noticed.has(reason)) return;
+  session.noticed.add(reason);
+  onNotice?.(
+    `TypeScript types were not read (${reason}): keys built from variables are resolved by their syntax alone. Set "keyTypes": false to check without types.`,
+  );
+}
+
 async function openReader(
   session: KeyTypeSession,
   root: string,
   tsconfig: string | undefined,
-  onDebug: Debug,
+  sinks: Sinks,
 ): Promise<KeyTypeReader | undefined> {
   const configFile = tsconfig === undefined ? findConfigFile(root) : path.resolve(root, tsconfig);
   if (configFile === undefined || !existsSync(configFile)) {
-    onDebug?.(`Key types: no tsconfig.json for ${root}; keys built from variables stay dynamic.`);
+    // A project with no tsconfig is not a TypeScript project; a named one that is missing is a mistake.
+    if (tsconfig === undefined) sinks.onDebug?.(`Key types: no tsconfig.json for ${root}.`);
+    else notice(session, sinks.onNotice, `"tsconfig" names ${tsconfig}, which does not exist`);
     return undefined;
   }
   if (session.readers.has(configFile)) return session.readers.get(configFile);
   let reader: KeyTypeReader | undefined;
   try {
-    reader = await loadReader(session, root, configFile, onDebug);
+    reader = await loadReader(session, root, configFile, sinks);
   } catch (error) {
-    onDebug?.(`Key types: cannot load TypeScript (${messageOf(error)}).`);
+    notice(session, sinks.onNotice, `TypeScript did not load: ${messageOf(error)}`);
   }
   session.readers.set(configFile, reader);
   return reader;
@@ -714,6 +846,16 @@ export interface KeyTypeOptions {
   /** The run's compilers; without one the call loads and stops its own. */
   readonly session?: KeyTypeSession | undefined;
   readonly onDebug?: Debug;
+  /** Told, once per session, when types that should have been read could not be. */
+  readonly onNotice?: Debug;
+}
+
+/** What {@link resolveTypedKeys} gives. */
+export interface TypedKeyResult {
+  /** The scans, with nothing left in `typedKeys`. */
+  readonly scans: readonly FileScanResult[];
+  /** Types were read: a key that stays dynamic is one no type bounds. */
+  readonly read: boolean;
 }
 
 type Shapes = Map<string, (readonly string[] | undefined)[]>;
@@ -742,7 +884,7 @@ async function readShapes(
 ): Promise<Shapes | undefined> {
   const session = options.session ?? createKeyTypeSession();
   try {
-    const reader = await openReader(session, root, options.tsconfig, options.onDebug);
+    const reader = await openReader(session, root, options.tsconfig, options);
     if (reader === undefined) return undefined;
     const started = performance.now();
     const shapes = reader.shapes(queries);
@@ -751,7 +893,7 @@ async function readShapes(
     );
     return shapes;
   } catch (error) {
-    options.onDebug?.(`Key types: reading failed (${messageOf(error)}).`);
+    notice(session, options.onNotice, `reading them failed: ${messageOf(error)}`);
     return undefined;
   } finally {
     if (options.session === undefined) session.close();
@@ -802,13 +944,16 @@ function resolveScan(
  *
  * @param scans - Scans made with `deferKeyTypes`.
  * @param options - Where the project is and whether to read types.
- * @returns The scans, with nothing left in `typedKeys`.
+ * @returns The scans, with nothing left in `typedKeys`, and whether types were read.
  */
 export async function resolveTypedKeys(
   scans: readonly FileScanResult[],
   options: KeyTypeOptions,
-): Promise<readonly FileScanResult[]> {
-  if (!scans.some((scan) => scan.typedKeys !== undefined)) return scans;
+): Promise<TypedKeyResult> {
+  // Nothing to resolve: no compiler is loaded, and a hint may still name the types.
+  if (!scans.some((scan) => scan.typedKeys !== undefined)) {
+    return { scans, read: options.enabled && options.root !== undefined };
+  }
   const { root } = options;
   // The compilers name files with forward slashes, on Windows too.
   const fileOf = (scan: FileScanResult): string =>
@@ -821,7 +966,7 @@ export async function resolveTypedKeys(
     }
     shapes = await readShapes(queries, root, options);
   }
-  return scans.map((scan) =>
+  const resolved = scans.map((scan) =>
     scan.typedKeys === undefined
       ? scan
       : resolveScan(
@@ -831,4 +976,5 @@ export async function resolveTypedKeys(
           shapes?.get(fileOf(scan)),
         ),
   );
+  return { scans: resolved, read: shapes !== undefined };
 }

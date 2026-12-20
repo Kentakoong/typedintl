@@ -290,7 +290,7 @@ export async function checkWorkspace(
   const projects = workspaceProjects(sources, dirs, providerFor);
   const pool = createScanPool();
   // Packages that share a tsconfig, or a compiler, load it once per run.
-  const keyTypes = options.keyTypes ?? createKeyTypeSession();
+  const keyTypeSession = options.keyTypeSession ?? createKeyTypeSession();
   // Packages that import one shared catalog parse it, and its messages, once per run.
   const cache: CheckCache = {
     catalogs: {
@@ -322,7 +322,7 @@ export async function checkWorkspace(
       const { result, catalogFiles } = await checkProjectCached(
         provider,
         config,
-        { ...options, pool, workspace, wholeWorkspace, keyTypes },
+        { ...options, pool, workspace, wholeWorkspace, keyTypeSession },
         cache,
       );
       /* oxlint-enable eslint/no-await-in-loop */
@@ -341,7 +341,7 @@ export async function checkWorkspace(
       });
     }
   } finally {
-    if (options.keyTypes === undefined) keyTypes.close();
+    if (options.keyTypeSession === undefined) keyTypeSession.close();
     await pool.close();
   }
   return combine(mergeFindings(findings), packages);

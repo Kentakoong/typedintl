@@ -187,6 +187,8 @@ const RULE_DESCRIPTIONS: Readonly<Record<CheckRuleId, string>> = {
   "missing-key": "A default-locale key is missing in another locale.",
   "extra-key": "A key exists in another locale but not in the default locale.",
   "undefined-key": "Source code uses a key the default-locale catalog does not define.",
+  "undefined-typed-key":
+    "A key built from variables (status.${status}, t(item.labelKey)) is one their TypeScript types allow and the default-locale catalog does not define.",
   "unused-key": "A default-locale key is not referenced from source code.",
   "dynamic-key":
     "A translation call's key (or its translator's namespace, or a form error encoder's catalog) cannot be resolved, by its syntax or by the TypeScript type of its variables, so it is not checked; type the variable as a union of keys, or list its prefix in dynamicPrefixes or its keys in ignoreUnused. Info by default.",

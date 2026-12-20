@@ -41,11 +41,18 @@ export interface InputOptions {
    */
   readonly wholeWorkspace?: boolean | undefined;
   /**
+   * A line for the user whatever the verbosity: TypeScript types that should have been read (see
+   * the config's `keyTypes`) could not be.
+   */
+  readonly onNotice?: ((message: string) => void) | undefined;
+  /**
    * The TypeScript programs keys built from variables are resolved with (see
    * `createKeyTypeSession`); `checkWorkspace` shares one across packages. Without it a check that
    * needs types loads the compiler and stops it again.
+   *
+   * @internal
    */
-  readonly keyTypes?: KeyTypeSession | undefined;
+  readonly keyTypeSession?: KeyTypeSession | undefined;
 }
 
 /** Single-file components the scanner cannot parse (it reads JavaScript and TypeScript). */
@@ -101,6 +108,8 @@ export interface ProjectInputs {
   readonly namespaceFindings: readonly NamespaceFinding[];
   /** The project's catalog modules and the other projects' ones it imports (under their prefix). */
   readonly catalogIndex: CatalogIndex;
+  /** TypeScript types were read for the keys built from variables (or none needed them). */
+  readonly keyTypesRead: boolean;
 }
 
 /** The catalog modules a check reads, by file and by namespace and locale, and the locales' parents. */
@@ -199,14 +208,15 @@ export async function loadProjectInputs(
     root: sources.kind === "disk" ? sources.root : undefined,
     enabled: config.keyTypes,
     tsconfig: config.tsconfig,
-    session: options.keyTypes,
+    session: options.keyTypeSession,
     onDebug: options.onDebug,
+    onNotice: options.onNotice,
   });
   const link = await linkNamespaces({
     sources,
     config,
     loaded: loaded.value,
-    scans: typed,
+    scans: typed.scans,
     workspace: options.workspace ?? diskWorkspace(sources),
   });
   const foreign = link.foreign.map((file) => file.file);
@@ -218,6 +228,7 @@ export async function loadProjectInputs(
     readCatalogFiles: foreign.length === 0 ? catalogFiles : new Set([...catalogFiles, ...foreign]),
     codeFiles,
     scans: link.scans,
+    keyTypesRead: typed.read,
     namespaceFindings: link.findings,
     catalogIndex: indexCatalogs({
       modules: [...loaded.value.modules, ...link.foreign],

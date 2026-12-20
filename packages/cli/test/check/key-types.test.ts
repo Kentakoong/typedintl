@@ -40,18 +40,21 @@ const EN = {
   steps: { one: "One", two: "Two" },
   errors: { notFound: "Not found" },
   free: { a: "A", b: "B" },
+  pick: { first: "First", second: "Second" },
+  tone: { warm: "Warm", cool: "Cool", flat: "Flat" },
 };
 
-/** A typed `t` with no package to install: the keys are the leaves of the catalog. */
+/** The catalog's types, for the real translator of `@typedintl/core`. */
 const I18N = [
-  'import en from "../locales/en.json";',
+  'import type { LeafPaths } from "@typedintl/core";',
+  'import type en from "../locales/en.json";',
   "",
-  "type Leaves<T, P extends string = ''> = {",
-  "  [K in keyof T & string]: T[K] extends string ? `${P}${K}` : Leaves<T[K], `${P}${K}.`>;",
-  "}[keyof T & string];",
-  "export type MessageKey = Leaves<typeof en>;",
-  "export declare function useTranslations(): (key: MessageKey) => string;",
+  "export type Catalog = typeof en;",
+  "export type MessageKey = LeafPaths<Catalog>;",
 ];
+
+/** A type no file imports: a global one, from a file that is not a declaration file. */
+const GLOBALS = ["declare global {", '  type Tone = "warm" | "cool";', "}", "export {};"];
 
 const CONSTANTS = [
   "export const FEATURES = [",
@@ -64,8 +67,9 @@ const CONSTANTS = [
 
 /** Each form of key the types resolve, and the ones they cannot. */
 const appSource = (constants: string, i18n: string): string[] => [
+  'import { useTranslations } from "@typedintl/core/providers/react";',
   `import { FEATURES, SIZE_OPTIONS, type Status } from "${constants}";`,
-  `import { useTranslations, type MessageKey } from "${i18n}";`,
+  `import type { Catalog, MessageKey } from "${i18n}";`,
   "",
   "const NAV = { home: 1, about: 2 } as const;",
   "const stepKey = (first: boolean) => (first ? ('steps.one' as const) : ('steps.two' as const));",
@@ -77,8 +81,10 @@ const appSource = (constants: string, i18n: string): string[] => [
   "  size: keyof typeof SIZE_OPTIONS,",
   "  name: string,",
   "  anyKey: MessageKey,",
+  '  which: "pick.first" | "pick.second",',
+  "  tone: Tone,",
   "): string[] {",
-  "  const t = useTranslations();",
+  "  const t = useTranslations<Catalog>();",
   "  const pass = <K extends MessageKey>(key: K): string => t(key);",
   "  return [",
   "    t(`status.${status}`),", // a union in a template
@@ -87,6 +93,8 @@ const appSource = (constants: string, i18n: string): string[] => [
   "    t(`nav.${nav}`),", // keyof on a const object
   "    t(SIZE_OPTIONS[size]),", // indexed access
   "    t(stepKey(name.length > 0)),", // a function's return type
+  "    t(which),", // a variable that is a union of keys
+  "    t(`tone.${tone}`),", // a global type, declared in a file nothing imports
   "    t(`free.${name}` as MessageKey),", // unbounded: a prefix, as before
   "    t(anyKey),", // every key: a dynamic key, as before
   "    pass(anyKey),",
@@ -108,6 +116,7 @@ const project = (tsconfig: Tree, source: Tree): Tree => ({
   "typedintl.config.json": json(CONFIG),
   "src/i18n.ts": I18N,
   "src/constants.ts": CONSTANTS,
+  "src/globals.ts": GLOBALS,
   ...tsconfig,
   ...source,
 });
@@ -118,6 +127,9 @@ const MODES: Record<string, Tree> = {
   vite: project(
     {
       "tsconfig.json": json({
+        // Strings a comment stripper must leave alone.
+        $schema: "https://json.schemastore.org/tsconfig",
+        exclude: ["**/dist/**", "src/**/*.gen.ts"],
         files: [],
         references: [{ path: "./tsconfig.app.json" }, { path: "./tsconfig.node.json" }],
       }),
@@ -257,17 +269,14 @@ const NAMESPACES: Tree = {
       module: "esnext",
       moduleResolution: "bundler",
       allowImportingTsExtensions: true,
-      paths: { "@typedintl/core": ["./stubs/core.ts"] },
     },
-    include: ["src", "stubs"],
+    include: ["src"],
   }),
   "typedintl.config.json": json({
     locales: ["en"],
     catalogs: "src/locales/{namespace}/{locale}.ts",
     include: ["src/**/*.ts"],
   }),
-  // The project has no packages installed: this keeps the words' literal types, as the real one does.
-  "stubs/core.ts": ["export const defineMessages = <const T>(messages: T): T => messages;"],
   "src/locales/home/en.ts": [
     'import { defineMessages } from "@typedintl/core";',
     "",
@@ -279,17 +288,20 @@ const NAMESPACES: Tree = {
     "});",
   ],
   "src/i18n.ts": [
-    "type Leaves<T, P extends string = ''> = {",
-    "  [K in keyof T & string]: T[K] extends string ? `${P}${K}` : Leaves<T[K], `${P}${K}.`>;",
-    "}[keyof T & string];",
-    "export type KeyOf<N> = Leaves<N>;",
-    "export type Translator<N> = (key: KeyOf<N>) => string;",
-    "export declare function useTranslations<N>(namespace: N): Translator<N>;",
-    "export declare function getTranslations<N>(namespace: N): Promise<Translator<N>>;",
+    'import { defineI18n } from "@typedintl/core";',
+    'import { namespaces } from "@typedintl/core/namespace";',
+    'import { createNextIntl } from "@typedintl/core/providers/next";',
+    "",
+    "export const i18n = defineI18n({",
+    '  config: { locales: ["en"], defaultLocale: "en" },',
+    "  load: namespaces(),",
+    "});",
+    "export const { getTranslations, useTranslations } = createNextIntl(i18n);",
   ],
   "src/app.ts": [
     'import home from "#locales/home";',
-    'import { getTranslations, useTranslations, type KeyOf } from "./i18n";',
+    'import type { LeafPaths, TranslationOf } from "@typedintl/core";',
+    'import { getTranslations, useTranslations } from "./i18n";',
     "",
     "const FEATURES = [",
     '  { titleKey: "features.search.title" },',
@@ -299,7 +311,7 @@ const NAMESPACES: Tree = {
     "export function client(",
     '  status: "active" | "inactive",',
     '  key: "nav.home" | "nav.about",',
-    "  anyKey: KeyOf<typeof home>,",
+    "  anyKey: LeafPaths<TranslationOf<typeof home>>,",
     "): string[] {",
     "  const t = useTranslations(home);",
     "  return [",
@@ -341,12 +353,14 @@ const TYPED = [
   "info:dynamic-key:",
   // `status.${status}`: the types never give `archived`.
   "info:unused-dynamic-key:status.archived",
+  "info:unused-dynamic-key:tone.flat",
   "warning:unused-key:errors.notFound",
   "warning:unused-key:features.legacy.title",
 ];
 
 /** The same project with no types read: what 0.5.0 reports. */
 const UNTYPED = [
+  "info:dynamic-key:",
   "info:dynamic-key:",
   "info:dynamic-key:",
   "info:dynamic-key:",
@@ -361,9 +375,14 @@ const UNTYPED = [
   "warning:unused-key:features.share.title",
   "warning:unused-key:options.large",
   "warning:unused-key:options.small",
+  "warning:unused-key:pick.first",
+  "warning:unused-key:pick.second",
   "warning:unused-key:steps.one",
   "warning:unused-key:steps.two",
 ];
+
+const dynamic = (diagnostics: readonly Diagnostic[]): string =>
+  diagnostics.find((d) => d.rule === "dynamic-key")?.message ?? "";
 
 describe.each(COMPILERS)("keys built from variables, read with $name", ({ name, module }) => {
   let root: string;
@@ -380,6 +399,7 @@ describe.each(COMPILERS)("keys built from variables, read with $name", ({ name, 
     const sources = createDiskSourceProvider(path.join(root, dir));
     const config = await loadCliConfig(sources);
     const debug: string[] = [];
+    const notices: string[] = [];
     const result = await checkProject(
       sources,
       { ...config, ...overrides },
@@ -387,15 +407,24 @@ describe.each(COMPILERS)("keys built from variables, read with $name", ({ name, 
         onDebug: (message) => {
           debug.push(message);
         },
+        onNotice: (message) => {
+          notices.push(message);
+        },
       },
     );
-    return { result, debug };
+    return { result, debug, notices };
   };
 
   beforeAll(() => {
     root = realpathSync(mkdtempSync(path.join(tmpdir(), "typedintl-key-types-")));
     // The projects resolve this compiler as their own `typescript`.
-    mkdirSync(path.join(root, "node_modules"));
+    mkdirSync(path.join(root, "node_modules/@typedintl"), { recursive: true });
+    // And the built `@typedintl/core`, for its real translator types.
+    symlinkSync(
+      path.dirname(require.resolve("@typedintl/core/package.json")),
+      path.join(root, "node_modules/@typedintl/core"),
+      "junction",
+    );
     symlinkSync(
       path.dirname(require.resolve(`${module}/package.json`)),
       path.join(root, "node_modules/typescript"),
@@ -419,9 +448,14 @@ describe.each(COMPILERS)("keys built from variables, read with $name", ({ name, 
   });
 
   it("reports what 0.5.0 does with `keyTypes: false`, and loads no compiler", async () => {
-    const { result, debug } = await check("node", { keyTypes: false });
+    const { result, debug, notices } = await check("node", { keyTypes: false });
     expect(summary(result.diagnostics)).toEqual(UNTYPED);
     expect(debug.join("\n")).not.toContain("Key types");
+    expect(notices).toEqual([]);
+    // The hint names the types only when they were read.
+    const hint = "type the variable as a union of keys";
+    expect(dynamic(result.diagnostics)).not.toContain(hint);
+    expect(dynamic((await check("node")).result.diagnostics)).toContain(hint);
   });
 
   it("keeps `dynamicPrefixes` working, and names the entries the types make redundant", async () => {
@@ -433,16 +467,18 @@ describe.each(COMPILERS)("keys built from variables, read with $name", ({ name, 
       "info:dynamic-key:",
       // Every key under `options.` is read by type; the other entries still cover a key.
       "info:redundant-dynamic-prefix:options.",
+      "info:unused-dynamic-key:tone.flat",
     ]);
   });
 
   it("reports a key the types allow and the catalog lacks, as an error", async () => {
     const { result } = await check("broken");
-    const undefinedKeys = result.diagnostics.filter((d) => d.rule === "undefined-key");
-    expect(undefinedKeys).toMatchObject([
-      { severity: "error", key: "nav.missing", file: "src/broken.ts", line: 6 },
+    // A rule of its own, so an app can set it apart from the keys written out in calls.
+    expect(result.diagnostics.filter((d) => d.severity === "error")).toMatchObject([
+      { rule: "undefined-typed-key", key: "nav.missing", file: "src/broken.ts", line: 6 },
     ]);
-    expect(undefinedKeys[0]?.message).toContain("the type of the key argument allows it");
+    const scoped = await check("broken", { rules: { "undefined-typed-key": "info" } });
+    expect(scoped.result.passed).toBe(true);
     // Without the types the same project has no error: `nav.` is a prefix.
     const untyped = await check("broken", { keyTypes: false });
     expect(untyped.result.diagnostics.filter((d) => d.severity === "error")).toEqual([]);
@@ -451,8 +487,12 @@ describe.each(COMPILERS)("keys built from variables, read with $name", ({ name, 
   it("reads a named tsconfig (`tsconfig`), and falls back when it is missing", async () => {
     const named = await check("vite", { tsconfig: "tsconfig.app.json" });
     expect(summary(named.result.diagnostics)).toEqual(TYPED);
+    expect(named.notices).toEqual([]);
     const missing = await check("vite", { tsconfig: "tsconfig.none.json" });
     expect(summary(missing.result.diagnostics)).toEqual(UNTYPED);
+    // Said once, whatever the verbosity: the types the config asks for were not read.
+    expect(missing.notices).toHaveLength(1);
+    expect(missing.notices[0]).toContain("tsconfig.none.json");
   });
 
   it("resolves keys read through a namespace translator (useTranslations, getTranslations)", async () => {
@@ -479,7 +519,7 @@ describe.each(COMPILERS)("keys built from variables, read with $name", ({ name, 
   it("reports a key of a namespace the types allow and its words lack", async () => {
     const { result } = await check("namespace-bug");
     expect(result.diagnostics.filter((d) => d.severity === "error")).toMatchObject([
-      { rule: "undefined-key", key: "home.nav.missing", file: "src/broken.ts", line: 7 },
+      { rule: "undefined-typed-key", key: "home.nav.missing", file: "src/broken.ts", line: 7 },
     ]);
     const untyped = await check("namespace-bug", { keyTypes: false });
     expect(untyped.result.diagnostics.filter((d) => d.severity === "error")).toEqual([]);

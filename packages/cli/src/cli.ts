@@ -445,10 +445,13 @@ async function runCheck(ctx: CommandContext): Promise<number> {
         ctx.io.stderr(`${ERROR_PREFIX} debug: ${shown(message)}`);
       }
     : undefined;
+  const onNotice = (message: string): void => {
+    ctx.io.stderr(`${ERROR_PREFIX} warning: ${shown(message)}`);
+  };
   const renderErrors = values["render-errors"];
   const run = values.workspace
-    ? await checkWorkspaceRun(ctx, sources, values, { onDebug, renderErrors })
-    : await checkProjectRun(ctx, sources, values, { onDebug, renderErrors });
+    ? await checkWorkspaceRun(ctx, sources, values, { onDebug, onNotice, renderErrors })
+    : await checkProjectRun(ctx, sources, values, { onDebug, onNotice, renderErrors });
   if (typeof run === "number") return run;
   const { result, configFile, empty } = run;
   const { formatDiagnostics, resolveReportPaths } = await import("./check/formatters.js");

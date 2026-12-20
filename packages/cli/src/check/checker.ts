@@ -230,6 +230,8 @@ interface CheckContext {
   readonly icuCache: Map<string, IcuOutcome>;
   /** The catalog modules by file and by namespace and locale, and the locales' parents. */
   readonly modules: CatalogIndex;
+  /** TypeScript types were read for the keys built from variables. */
+  readonly keyTypesRead: boolean;
 }
 
 interface MessageSite {
@@ -345,7 +347,9 @@ function markUsed(usage: UsageInfo, ref: ExtractedKeyRef, syntax: CliConfig["syn
 }
 
 const DYNAMIC_KEY_HINT =
-  'type the variable as a union of keys, or list their prefix in "dynamicPrefixes" (or the keys in "ignoreUnused") so they are not reported as unused.';
+  'list their prefix in "dynamicPrefixes" (or the keys in "ignoreUnused") so they are not reported as unused.';
+/** For a key, when TypeScript types were read: a finite type would have resolved it. */
+const TYPED_KEY_HINT = `type the variable as a union of keys, or ${DYNAMIC_KEY_HINT}`;
 
 const DYNAMIC_KEY_WHAT: Readonly<
   Record<DynamicKeyFinding["reason"], (expression: string) => string>
@@ -358,17 +362,18 @@ const DYNAMIC_KEY_WHAT: Readonly<
     `The catalog of the form error encoder \`${expression}\` cannot be resolved statically, so the codes passed to it are not checked. Type it with LookupPath<Catalog, "namespace"> (or a type alias of it in the same file), or`,
 };
 
-function reportDynamicKey(emit: Emit, finding: DynamicKeyFinding): void {
+function reportDynamicKey(emit: Emit, finding: DynamicKeyFinding, typesRead: boolean): void {
+  const hint = typesRead && finding.reason === "key" ? TYPED_KEY_HINT : DYNAMIC_KEY_HINT;
   emit("dynamic-key", "info", {
     file: finding.file,
     line: finding.line,
     column: finding.column,
-    message: `${DYNAMIC_KEY_WHAT[finding.reason](finding.expression)} ${DYNAMIC_KEY_HINT}`,
+    message: `${DYNAMIC_KEY_WHAT[finding.reason](finding.expression)} ${hint}`,
   });
 }
 
 /** Parse errors (the file's references are incomplete) and calls whose key is unresolvable. */
-function reportScanProblems(emit: Emit, scan: FileScanResult): void {
+function reportScanProblems(emit: Emit, scan: FileScanResult, typesRead: boolean): void {
   for (const error of scan.parseErrors) {
     emit("source-parse-error", "error", {
       file: error.file,
@@ -377,7 +382,7 @@ function reportScanProblems(emit: Emit, scan: FileScanResult): void {
       message: `Cannot parse ${error.file}: ${error.message}. Its translation calls were not (all) checked.`,
     });
   }
-  for (const finding of scan.dynamicKeys) reportDynamicKey(emit, finding);
+  for (const finding of scan.dynamicKeys) reportDynamicKey(emit, finding, typesRead);
 }
 
 /** Literal zod messages, and translators passed on as values. */
@@ -416,7 +421,7 @@ function collectUsage(ctx: CheckContext, scanResults: readonly FileScanResult[])
     allRefs: [],
   };
   for (const scan of scanResults) {
-    reportScanProblems(emit, scan);
+    reportScanProblems(emit, scan, ctx.keyTypesRead);
     for (const prefix of scan.dynamicPrefixes) {
       usage.dynamicPrefixes.add(prefix);
       usage.scannedPrefixes.add(prefix);
@@ -495,15 +500,15 @@ function checkUndefinedKeys(
 ): void {
   for (const ref of allRefs) {
     if (resolveUndefinedKey(ref, baseCatalog, ctx.config.syntax)) continue;
-    ctx.emit("undefined-key", "error", {
+    const typed = ref.typed === true;
+    ctx.emit(typed ? "undefined-typed-key" : "undefined-key", "error", {
       file: ref.file,
       line: ref.line,
       column: ref.column,
       key: ref.key,
-      message:
-        ref.typed === true
-          ? `Undefined translation key "${ref.key}" not found in "${ctx.config.defaultLocale}" catalog: the type of the key argument allows it.`
-          : `Undefined translation key "${ref.key}" not found in "${ctx.config.defaultLocale}" catalog.`,
+      message: typed
+        ? `Undefined translation key "${ref.key}" not found in "${ctx.config.defaultLocale}" catalog: the key is built from variables, and their types allow it.`
+        : `Undefined translation key "${ref.key}" not found in "${ctx.config.defaultLocale}" catalog.`,
     });
   }
 }
@@ -650,7 +655,7 @@ function checkDuplicateValues(ctx: CheckContext, baseCatalog: LocaleCatalog): vo
 /** No defaultLocale catalog found: any code reference is undefined. */
 function reportMissingBaseCatalog(ctx: CheckContext, allRefs: readonly ExtractedKeyRef[]): void {
   for (const ref of allRefs) {
-    ctx.emit("undefined-key", "error", {
+    ctx.emit(ref.typed === true ? "undefined-typed-key" : "undefined-key", "error", {
       file: ref.file,
       line: ref.line,
       column: ref.column,
@@ -1270,6 +1275,7 @@ export async function checkProjectCached(
     emit,
     icuCache: cache.icu,
     modules: inputs.catalogIndex,
+    keyTypesRead: inputs.keyTypesRead,
   };
 
   reportUnsupportedSources(emit, unsupported);
