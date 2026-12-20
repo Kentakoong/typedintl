@@ -180,13 +180,22 @@ const BUDGETS: readonly SizeBudget[] = [
     // standalone exports of `/intl`, each shaken out when unused.
     name: "@typedintl/core/intl (ranges)",
     entry: "packages/typedintl/dist/intl/index.js",
-    exports: ["formatNumberRange", "formatDateRange", "formatDuration", "joinRange"],
+    exports: [
+      "formatNumberRange",
+      "formatDateRange",
+      "formatDuration",
+      "joinRange",
+      "rangeSeparator",
+    ],
     // Measured alone: it includes the Intl cache `/intl` also holds (~1.2 KB), so the cost of the
     // helpers on top of an app that already formats is a fraction of this.
     // +~190 B: the range `separator` option; +~100 B: per-unit duration widths, and zero written
     // in the smallest unit given. +~80 B: `joinRange`; +~75 B: plain spaces with a separator, and
     // `formatDuration`'s native path reading a malformed locale tag as the getters do.
-    maxGzipBytes: 2226,
+    // +~507 B: `rangeSeparator` (also read by `joinRange`, which got ~40 B smaller), the hour padding of
+    // a range in the digits of its numbering system, and a label for each end across a
+    // daylight-saving change. Measured 2733 B.
+    maxGzipBytes: 2733,
   },
   {
     name: "@typedintl/core/server",
