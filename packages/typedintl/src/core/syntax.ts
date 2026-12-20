@@ -70,7 +70,7 @@ const fill = (parts: readonly string[], params: Record<string, unknown>): string
 
 /** Replaces `{name}` (or `{ name }`) with primitive params; others stay as written. */
 const interpolate = (text: string, params?: Record<string, unknown>): string => {
-  if (!params) return text;
+  if (!params || !text.includes("{")) return text;
   let parts = found.get(text);
   if (parts === undefined) {
     if (found.size >= 10_000) found.clear();

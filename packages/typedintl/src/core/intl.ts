@@ -91,7 +91,7 @@ const step = (node: unknown, segment: string): unknown => {
 /**
  * Dotted keys walked per catalog (`null` for a miss). A load that changes a stored catalog in place
  * forgets its walks (see {@link mergeAtPath}); an app that mutates a catalog after handing it over
- * gets stale walks.
+ * gets stale walks, and stale flat keys too: `t()` keeps what it found per key (see `KeyEntry`).
  */
 const walks = new WeakMap<object, Map<string, unknown>>();
 /** The catalog {@link walk} reads: set right before each call, so no closure per lookup. */
@@ -138,25 +138,24 @@ interface KeyEntry {
 }
 
 /**
- * What a key resolved to: the {@link revision} and active locale it was found for, the index in
- * that locale's chain of the first locale holding a string at the key (`-1`: none), that locale,
- * its template, and whether the syntax outputs it as it is.
+ * What a key resolved to: the {@link revision} and active locale it was found for, the first
+ * locale along that locale's chain holding a string at the key (`undefined`: none; a fallback
+ * when it is not the active locale, the chain's first), its template, and whether the syntax
+ * outputs it as it is.
  */
 interface Found {
   readonly rev: number;
   readonly loc: string;
-  readonly idx: number;
-  readonly at: string;
+  readonly at: string | undefined;
   readonly tpl: string;
   readonly plain: boolean;
 }
 
 /** Every `Found` from one literal, so V8 sees one shape where `t()` reads them. */
 // oxlint-disable-next-line eslint/max-params -- one positional literal per field: no options object to allocate
-const newFound = (rev: number, loc: string, idx = -1, at = "", tpl = "", plain = false): Found => ({
+const newFound = (rev: number, loc: string, at?: string, tpl = "", plain = false): Found => ({
   rev,
   loc,
-  idx,
   at,
   tpl,
   plain,
@@ -276,12 +275,11 @@ function contain<TResult>(
   };
 }
 
-/**
- * An instance's `missing`: a function contained (see `contain`), else the option; `undefined` for
- * the default, read at the first miss (reading `process.env` costs ~0.2 µs in Node).
- */
-function missingBehavior(missing: MissingBehavior | undefined): MissingBehavior | undefined {
-  return typeof missing === "function" ? contain(missing, "missing") : missing;
+/** An instance's `missing`: a function contained (see `contain`), else the option or the default. */
+function missingBehavior(missing: MissingBehavior | undefined): MissingBehavior {
+  return typeof missing === "function"
+    ? contain(missing, "missing")
+    : (missing ?? defaultMissing());
 }
 
 /**
@@ -332,8 +330,7 @@ interface EngineDeps {
   readonly getLocale: () => string;
   readonly chainFor: (locale: string) => readonly string[];
   readonly onMissing: ((event: MissingTranslationEvent) => void) | undefined;
-  /** `undefined`: the default (see `defaultMissing`). */
-  readonly missing: MissingBehavior | undefined;
+  readonly missing: MissingBehavior;
   /** Passed to the adapter's `format`; one object per view, so formatting allocates nothing. */
   readonly context: FormatContext | undefined;
   /** The param check, with the `strictParams` option; set only outside production. */
@@ -422,13 +419,12 @@ function createFormatEntry(
   const plain: unknown = isFn(format) ? Reflect.get(format, PLAIN) : undefined;
   const resolve = (key: string, locale: string): Found => {
     const chain = chainFor(locale);
-    for (let idx = 0; idx < chain.length; idx++) {
-      const at = chain[idx] ?? "";
+    for (const at of chain) {
       const catalog = catalogs.get(at);
       walkRoot = catalog;
       const tpl = own(catalog, key) ?? walk(key);
       if (typeof tpl === "string") {
-        return newFound(revision, locale, idx, at, tpl, isFn(plain) && plain(tpl) === true);
+        return newFound(revision, locale, at, tpl, isFn(plain) && plain(tpl) === true);
       }
     }
     return newFound(revision, locale);
@@ -443,15 +439,15 @@ function createFormatEntry(
       entry.cur = cur;
     }
     const { key } = entry;
-    const { idx, at } = cur;
-    if (idx < 0) return missingValue(key);
+    const { at } = cur;
+    if (at === undefined) return missingValue(key);
     const result = cur.plain ? cur.tpl : tryFormat(key, cur.tpl, params, at, false);
     if (result === FORMAT_FAILED) {
       // The later locales, as `formatAfter` tries them after a failure.
       const rest = formatAfter(key, params, at);
       return rest === FORMAT_FAILED ? missingValue(key) : rest;
     }
-    if (idx > 0 && onMissing !== undefined) reportMissing(key, { fallbackLocale: at });
+    if (at !== locale && onMissing !== undefined) reportMissing(key, { fallbackLocale: at });
     return result;
   };
 }
@@ -462,8 +458,7 @@ const createEngine = (deps: EngineDeps): Engine => {
 };
 
 const createLookups = (deps: EngineDeps): Omit<Engine, "formatEntry"> => {
-  const { catalogs, syntax, getLocale, chainFor, onMissing } = deps;
-  let { missing } = deps;
+  const { catalogs, syntax, getLocale, chainFor, onMissing, missing } = deps;
 
   const reportMissing = (key: string, detail?: Partial<MissingTranslationEvent>) => {
     const event: MissingTranslationEvent = { locale: getLocale(), key, ...detail };
@@ -502,7 +497,6 @@ const createLookups = (deps: EngineDeps): Omit<Engine, "formatEntry"> => {
     isStr(valueIn(locale, key, params, false));
 
   const missingValue = (key: string): string => {
-    missing ??= defaultMissing();
     if (silent) return missing === "empty" ? "" : key;
     return resolveMissing(missing, reportMissing(key));
   };
@@ -656,10 +650,27 @@ const cached = <TValue>(
 /** Every field set here, so entries share one shape and hold their fields in the object. */
 const newEntry = (key: string): KeyEntry => ({ key, cur: UNRESOLVED, old: UNRESOLVED });
 
-/** What every translator of an instance shares. */
+/**
+ * The entries of the translators of one scope (a prefix) in the views of one locale (pinned, or
+ * the active one), shared by those views: a time zone changes no key's template, so 300 time-zoned
+ * views keep one entry per key, not 300.
+ */
+interface ScopeEntries {
+  /** By key relative to the scope (see `KeyEntry`). */
+  readonly joined: Map<string, KeyEntry>;
+  /** `t.match`'s, by base, then value. */
+  matched: Map<string, Map<string, KeyEntry>> | undefined;
+  matchCount: number;
+}
+
+const newEntries = (): ScopeEntries => ({ joined: new Map(), matched: undefined, matchCount: 0 });
+
+/** What every translator of a view shares. */
 interface TranslatorLookups {
   readonly hasKey: (key: string) => boolean;
   readonly keyOfNamespace: NamespaceKeyOf;
+  /** The {@link ScopeEntries} of `prefix` for this view's locale. */
+  readonly entriesOf: (prefix: string) => ScopeEntries;
 }
 
 const createT = <TSyntaxId extends string>(
@@ -669,17 +680,17 @@ const createT = <TSyntaxId extends string>(
   /** The root translator's `scope`: a namespace scopes from the root, whoever asks. */
   rootScope?: (namespace: unknown, subtree?: string) => TranslationFn<unknown, TSyntaxId>,
 ): TranslationFn<unknown, TSyntaxId> => {
-  const { hasKey, keyOfNamespace } = lookups;
+  const { hasKey, keyOfNamespace, entriesOf } = lookups;
   // A scoped key is joined once and reused (see `KeyEntry`): a fresh `prefix + key` on every call
   // would defeat V8's `split` cache and re-walk every segment of a deep namespace. Scoped
   // translators hold only `engine` and a prefix, so one per namespace is reused too (servers scope
   // on every request). The memos are created on first use: most translators never scope or match.
-  let joined: Map<string, KeyEntry> | undefined;
+  let entries: ScopeEntries | undefined;
   let scopes: Map<string, TranslationFn<unknown, TSyntaxId>> | undefined;
   const join = (key: string): KeyEntry => newEntry(prefix + key);
   // `t()` reads every key through its entry, the root too; the other methods join only scoped keys.
   const entryOf = (arg: unknown): KeyEntry =>
-    cached((joined ??= new Map<string, KeyEntry>()), keyOf(arg), join);
+    cached((entries ??= entriesOf(prefix)).joined, keyOf(arg), join);
   const keyFor = prefix ? (arg: unknown): string => entryOf(arg).key : keyOf;
   const scope = (namespace: unknown, subtree?: string): TranslationFn<unknown, TSyntaxId> => {
     // A name is relative to this translator's scope; a namespace is not: its words are at its id,
@@ -699,11 +710,11 @@ const createT = <TSyntaxId extends string>(
   // `t.match` keeps an entry per base, then value, as `t()` per key (a fresh key would be found
   // again on every call). Bounded in total: past DEFAULT_CACHE_SIZE values it starts over, a base
   // keeps MAX_MATCH_VALUES values, and a long value (or base) is joined per call, never stored.
-  let matched: Map<string, Map<string, KeyEntry>> | undefined;
-  let matchCount = 0;
   /** The entry of `base.value`; past the cache, only the joined key (no entry to allocate). */
   const matchEntry = (base: string, value: string): KeyEntry | string => {
-    let values = (matched ??= new Map<string, Map<string, KeyEntry>>()).get(base);
+    const shared = (entries ??= entriesOf(prefix));
+    const matched = (shared.matched ??= new Map<string, Map<string, KeyEntry>>());
+    let values = matched.get(base);
     const hit = values?.get(value);
     if (hit !== undefined) return hit;
     const key = `${base}.${value}`;
@@ -711,14 +722,14 @@ const createT = <TSyntaxId extends string>(
       return key;
     }
     const entry = newEntry(key);
-    if (matchCount >= DEFAULT_CACHE_SIZE) {
+    if (shared.matchCount >= DEFAULT_CACHE_SIZE) {
       matched.clear();
-      matchCount = 0;
+      shared.matchCount = 0;
       values = undefined;
     }
     if (values === undefined) matched.set(base, (values = new Map<string, KeyEntry>()));
     values.set(value, entry);
-    matchCount++;
+    shared.matchCount++;
     return entry;
   };
   const fn = Object.assign(
@@ -914,6 +925,8 @@ interface ViewDeps<TLocale extends string> {
   readonly viewOf: (locale: TLocale | undefined, timeZone: string | undefined) => View<TLocale>;
   readonly isKnown: (locale: string) => locale is TLocale;
   readonly keyOfNamespace: NamespaceKeyOf;
+  /** The {@link ScopeEntries} of `prefix` in the views of `locale` (`undefined`: the active one). */
+  readonly entriesOf: (locale: TLocale | undefined, prefix: string) => ScopeEntries;
 }
 
 /** One instance view over the shared state: pinned to a locale, or following the active one. */
@@ -943,7 +956,11 @@ function createView<TLocale extends string>(
     return false;
   };
   const instance: IntlInstance<unknown, TLocale, string> = {
-    t: createT<string>(engine, "", { hasKey: has, keyOfNamespace: deps.keyOfNamespace }),
+    t: createT<string>(engine, "", {
+      hasKey: has,
+      keyOfNamespace: deps.keyOfNamespace,
+      entriesOf: (prefix) => deps.entriesOf(pinned, prefix),
+    }),
     getLocale,
     setLocale: deps.setLocale,
     preloadLocale: (locale) => deps.loadChain(locale),
@@ -978,13 +995,18 @@ const hide = <TTarget extends object>(target: TTarget, key: symbol, value: unkno
 
 /** `viewOf` over `deps`: one view per pinned locale and time zone, created on first use. */
 function createViewCache<TLocale extends string>(
-  deps: Omit<ViewDeps<TLocale>, "viewOf">,
+  deps: Omit<ViewDeps<TLocale>, "viewOf" | "entriesOf">,
 ): ViewDeps<TLocale>["viewOf"] {
   const views = new Map<string, View<TLocale>>();
+  const entries = new Map<string, ScopeEntries>();
   // Only keys of `locales` are pinned, but time zones come from callers: stay bounded.
   const viewOf: ViewDeps<TLocale>["viewOf"] = (pinned, zone) =>
     cached(views, `${pinned ?? ""}\0${zone ?? ""}`, () => createView(shared, pinned, zone));
-  const shared: ViewDeps<TLocale> = { ...deps, viewOf };
+  const shared: ViewDeps<TLocale> = {
+    ...deps,
+    viewOf,
+    entriesOf: (pinned, prefix) => cached(entries, `${pinned ?? ""}\0${prefix}`, newEntries),
+  };
   return viewOf;
 }
 

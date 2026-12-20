@@ -1,7 +1,7 @@
 /**
  * Set by a built-in syntax on its own `format` function: `format[PLAIN](template)` is `true` when
  * `format` returns `template` itself whatever the params, locale and context, and reports nothing.
- * `t()` then keeps the template as the message's output (see `ScopedKey` in core/intl.ts). On the
+ * `t()` then keeps the template as the message's output (see `KeyEntry` in core/intl.ts). On the
  * function, not the adapter: an adapter spread into one with another `format` does not inherit it.
  * Registered (`Symbol.for`), so the ICU engine marks its `format` without importing this module
  * (the chunk it shares would bring the core runtime into the ICU entries).
