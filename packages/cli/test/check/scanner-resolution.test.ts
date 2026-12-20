@@ -3,6 +3,7 @@ import { checkProject } from "../../src/check/checker.js";
 import { scanSourceFile } from "../../src/check/scanner.js";
 import { createMemorySourceProvider } from "../../src/project/source-provider.js";
 import type { Diagnostic } from "../../src/types.js";
+import { catalogModule } from "../helpers/catalog-module.js";
 
 function refs(code: string, file = "src/App.tsx"): string[] {
   return scanSourceFile(file, code).references.map(
@@ -16,7 +17,7 @@ function refs(code: string, file = "src/App.tsx"): string[] {
 const rules = (diagnostics: readonly Diagnostic[]): string[] =>
   diagnostics.map((diag) => `${diag.rule}:${diag.key ?? diag.file ?? ""}`);
 
-const CATALOG = JSON.stringify({
+const CATALOG = catalogModule({
   home: { title: "Home", greeting: "Hi {name}" },
   a: { x: "X", y: "Y" },
   b: "B",
@@ -35,7 +36,7 @@ describe("scanner: JSX in .js files and parse errors (CLI-01)", () => {
 
   it("reports a syntax error as source-parse-error instead of passing silently", async () => {
     const sources = createMemorySourceProvider({
-      "locales/en.json": CATALOG,
+      "locales/en.ts": CATALOG,
       "src/App.tsx": `export const App = () => <div>{t("home.title")}</div;\nt("nope.key");\n`,
     });
     const result = await checkProject(sources, { ignoreUnused: ["a.", "b", "status.", "home."] });
@@ -46,7 +47,7 @@ describe("scanner: JSX in .js files and parse errors (CLI-01)", () => {
 
   it("checks a .js React file end to end", async () => {
     const sources = createMemorySourceProvider({
-      "locales/en.json": JSON.stringify({ home: { title: "Home" } }),
+      "locales/en.ts": catalogModule({ home: { title: "Home" } }),
       "src/App.js": `export default function App() { return <h1>{t("home.title")}{t("home.nope")}</h1>; }`,
     });
     const result = await checkProject(sources);
@@ -86,7 +87,7 @@ describe("scanner: hook namespaces (CLI-02)", () => {
       "namespace",
     ]);
     const result = await checkProject(
-      createMemorySourceProvider({ "locales/en.json": CATALOG, "src/App.tsx": code }),
+      createMemorySourceProvider({ "locales/en.ts": CATALOG, "src/App.tsx": code }),
       { rules: { "unused-key": "off" } },
     );
     expect(result.errors).toBe(0);
@@ -151,7 +152,7 @@ describe("scanner: conditional, logical and const keys (CLI-06)", () => {
   it("catches undefined keys inside conditionals and marks both branches used", async () => {
     const result = await checkProject(
       createMemorySourceProvider({
-        "locales/en.json": JSON.stringify({ a: { x: "X", y: "Y" } }),
+        "locales/en.ts": catalogModule({ a: { x: "X", y: "Y" } }),
         "src/App.tsx": `t(c ? "a.x" : "a.nope"); t(d ? "a.y" : other);`,
       }),
       { failOnWarnings: true },
@@ -192,7 +193,7 @@ describe("scanner: messagesOf views (CLI-07)", () => {
   it("reports undefined view keys and missing params, and counts views as usage", async () => {
     const result = await checkProject(
       createMemorySourceProvider({
-        "locales/en.json": CATALOG,
+        "locales/en.ts": CATALOG,
         "src/App.tsx": `
           const m = messagesOf(intl.t);
           m.home.title();

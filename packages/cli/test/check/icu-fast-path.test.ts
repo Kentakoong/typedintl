@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import { checkProject } from "../../src/check/checker.js";
 import { parseCliConfig } from "../../src/project/config.js";
 import { createMemorySourceProvider } from "../../src/project/source-provider.js";
+import { catalogModule } from "../helpers/catalog-module.js";
 
 const parsed = vi.hoisted((): string[] => []);
 
@@ -20,7 +21,7 @@ vi.mock("@typedintl/core/syntax/icu", async (importOriginal) => {
 describe("check: ICU fast path and stats", () => {
   it("parses only templates the runtime parses, and counts only catalog keys as used", async () => {
     const sources = createMemorySourceProvider({
-      "locales/en.json": JSON.stringify({
+      "locales/en.ts": catalogModule({
         plain: "Just text.",
         icu: "Hi {name}",
         list: { a: "A", b: "B" },
@@ -31,7 +32,7 @@ describe("check: ICU fast path and stats", () => {
       sources,
       parseCliConfig({
         locales: ["en"],
-        catalogs: "locales/{locale}.json",
+        catalogs: "locales/{locale}.ts",
         include: ["src/**/*.ts"],
       }),
     );

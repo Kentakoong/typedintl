@@ -1,5 +1,4 @@
 import { readFileSync, realpathSync } from "node:fs";
-import { readFile } from "node:fs/promises";
 import path from "node:path";
 import type { Environment, Plugin, ViteDevServer } from "vite";
 import { isExcludedImporter } from "../precompile/redirect.js";
@@ -17,12 +16,10 @@ import {
   catalogGlobs,
   cleanModuleId,
   ICU_SPECIFIER,
-  isCatalogModule,
   PRECOMPILED_SPECIFIER,
   RUNTIME_SPECIFIER,
   TRUST_SPECIFIER,
   transformCatalogModule,
-  transformJsonCatalog,
 } from "../precompile/transform.js";
 import { normalizePosixPath } from "../project/source-provider.js";
 import { escapeControls, trimEndOf } from "../terminal-text.js";
@@ -73,7 +70,6 @@ export interface TypedintlPluginOptions extends TypedintlBuildOptions {
 
 const ICU_SPECIFIER_RE = /^@typedintl\/core\/syntax\/icu$/u;
 const NODE_MODULES_RE = /[\\/]node_modules[\\/]/u;
-const JSON_ID_RE = /\.json(?:$|\?)/u;
 const MODULE_ID_RE = /\.[cm]?[jt]sx?(?:$|[?#])/u;
 const REGEXP_META_RE = /[$()*+.?[\\\]^{|}]/gu;
 const GLOB_META_RE = /[*?{[]/u;
@@ -88,12 +84,11 @@ function globBase(glob: string): string {
 /** Hook `id` filters, narrowed to the catalog directories once the config is loaded. */
 interface IdFilters {
   readonly modules: { include: RegExp[]; readonly exclude: RegExp };
-  readonly json: { include: RegExp[]; readonly exclude: RegExp };
 }
 
 /**
  * Regexp source matching ids under the catalog base directory of `glob`, normalized as the CLI's
- * glob matcher reads it (`"/locales/*.json"` is `<root>/locales`).
+ * glob matcher reads it (`"/locales/*.ts"` is `<root>/locales`).
  */
 function catalogBase(root: string, glob: string): string {
   const dir = path.resolve(root, globBase(normalizePosixPath(glob))).replaceAll("\\", "/");
@@ -119,14 +114,9 @@ function catalogIdFilter(setup: BuildSetup, roots: readonly string[], extension:
 }
 
 /** The first listed catalog file the narrowed filters would skip, if any. */
-function skippedCatalog(
-  files: readonly string[],
-  modules: RegExp,
-  json: RegExp,
-): string | undefined {
+function skippedCatalog(files: readonly string[], modules: RegExp): string | undefined {
   return files.find((file) => {
     const id = file.replaceAll("\\", "/");
-    if (JSON_ID_RE.test(id)) return !json.test(id);
     return MODULE_ID_RE.test(id) && !modules.test(id);
   });
 }
@@ -200,7 +190,6 @@ function keepsParser(state: PluginState, setup: BuildSetup, importer: string | u
 async function narrowFilters(state: PluginState): Promise<void> {
   state.notes.length = 0;
   state.filters.modules.include = [MODULE_ID_RE];
-  state.filters.json.include = [JSON_ID_RE];
   let loaded: BuildSetup;
   try {
     loaded = await ready(state);
@@ -211,8 +200,7 @@ async function narrowFilters(state: PluginState): Promise<void> {
   const logical = path.resolve(state.options.root ?? state.viteRoot);
   const roots = logical === loaded.root ? [loaded.root] : [loaded.root, logical];
   const modules = catalogIdFilter(loaded, roots, "[cm]?[jt]sx?");
-  const json = catalogIdFilter(loaded, roots, "json");
-  const skipped = skippedCatalog(loaded.catalogFiles, modules, json);
+  const skipped = skippedCatalog(loaded.catalogFiles, modules);
   if (skipped !== undefined) {
     state.notes.push(
       `[typedintl] Hook filters stay broad: the catalog ${skipped} is outside the catalog globs' base directories.`,
@@ -220,7 +208,6 @@ async function narrowFilters(state: PluginState): Promise<void> {
     return;
   }
   state.filters.modules.include = [modules];
-  state.filters.json.include = [json];
 }
 
 /** The text of a file, or `undefined` when it cannot be read (gone, or being replaced). */
@@ -372,43 +359,14 @@ function mainPlugin(state: PluginState): Plugin {
 const withoutWordsQuery = (id: string): string =>
   id.endsWith(WORDS_QUERY) ? id.slice(0, -WORDS_QUERY.length) : id;
 
-/** Appends the registration to JSON catalogs after Vite turned them into JavaScript. */
-function jsonPlugin(state: PluginState): Plugin {
-  return {
-    name: "typedintl:json",
-    transform: {
-      order: "post",
-      filter: { id: state.filters.json },
-      async handler(code, id) {
-        const loaded = projectOf(await ready(state), id);
-        if (!isCatalogModule(id, loaded.config, loaded.root, loaded.workspaceRoot)) return null;
-        const json = await readFile(cleanModuleId(id), "utf8");
-        try {
-          return transformJsonCatalog({
-            ...loaded,
-            json,
-            module: code,
-            id,
-            register: precompilesIn(state, loaded, this.environment),
-          });
-        } catch (error) {
-          if (!(error instanceof CatalogTransformError)) throw safeError(error);
-          // The position is in the JSON file, not in the JavaScript this hook sees.
-          return this.error(escapeControls(error.message));
-        }
-      },
-    },
-  };
-}
-
 /**
  * Vite plugin that precompiles ICU messages per catalog module and swaps the ICU parser out of
  * the bundle.
  *
- * - Each catalog module (the `catalogs` globs of `typedintl.config.ts`, `.ts`/`.js` or `.json`)
+ * - Each catalog module (the `catalogs` globs of `typedintl.config.ts`, `.ts`/`.js` modules)
  *   gets `registerCompiled({...IR})` appended, so a lazily loaded locale chunk carries its own IR.
  * - Catalog keys named `__proto__`, `constructor` or `prototype` fail the build, whatever the
- *   syntax and with `precompile: false` too. A JSON catalog, or a module built only from literal
+ *   syntax and with `precompile: false` too. A module built only from literal
  *   `const`s and exports, is then marked with `trustedCatalog` (`@typedintl/core/trust`), so
  *   loading it skips the runtime key scan.
  * - `@typedintl/core/syntax/icu` imported from application code resolves to
@@ -443,8 +401,7 @@ function jsonPlugin(state: PluginState): Plugin {
  *
  * @param options - Root, config path, `exclude` globs, and `precompile` (`false` keeps the parser
  *   everywhere, `"client"` in server environments).
- * @returns The Vite plugins (the main one is `enforce: "pre"`; JSON catalogs are handled after
- * `vite:json`).
+ * @returns The Vite plugins (the main one is `enforce: "pre"`).
  * @example
  * ```ts
  * // vite.config.ts
@@ -464,7 +421,6 @@ export function typedintl(options: TypedintlPluginOptions = {}): Plugin[] {
     notes: [],
     filters: {
       modules: { include: [MODULE_ID_RE], exclude: NODE_MODULES_RE },
-      json: { include: [JSON_ID_RE], exclude: NODE_MODULES_RE },
     },
   };
   const namespaceHost = { ready: () => ready(state) };
@@ -482,7 +438,6 @@ export function typedintl(options: TypedintlPluginOptions = {}): Plugin[] {
   });
   return [
     mainPlugin(state),
-    jsonPlugin(state),
     namespacesPlugin(index, registers, wordFiles),
     wordsPlugin(registers),
     wordFiles.plugin,

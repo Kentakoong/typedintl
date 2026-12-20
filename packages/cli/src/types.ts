@@ -115,6 +115,11 @@ export interface CheckStats {
   readonly totalKeys: number;
   /** Number of those keys referenced from source. */
   readonly usedKeys: number;
+  /**
+   * `true` when the check stopped at the project's JSON catalogs, its only catalogs, before
+   * scanning code (so `filesScanned: 0` says nothing about the include patterns).
+   */
+  readonly stoppedAtJsonCatalogs?: true | undefined;
 }
 
 /** Result of {@link checkProject}: diagnostics plus summary counts. */

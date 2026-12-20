@@ -8,8 +8,8 @@ import type {
   Program,
   VariableDeclarator,
 } from "oxc-parser";
-import { moduleRefs, refAccessor } from "../precompile/refs.js";
-import type { CliConfig } from "../project/config.js";
+import { moduleRefs } from "../precompile/refs.js";
+import { type CliConfig, DEFAULT_CATALOGS_GLOB } from "../project/config.js";
 import type { SourceProvider } from "../types.js";
 import {
   flattenCatalogNode,
@@ -21,14 +21,6 @@ import { isNamespaceSource } from "./namespace-module.js";
 /** Re-exported for the checker, which reads duplicates and positions with the loaded catalogs. */
 export type { CatalogDuplicateKey, CatalogPosition } from "./flatten.js";
 export { placeholdersOf } from "./message-shape.js";
-import {
-  type DuplicateObjectKey,
-  parseJsonWithLocations,
-  offsetToLineCol,
-  buildLineStarts,
-  JsonLocationError,
-  type ParsedValueNode,
-} from "./json-source-map.js";
 import { parseModule } from "./parse-module.js";
 import {
   type CompiledCatalogPattern,
@@ -36,6 +28,12 @@ import {
   matchCatalogEntry,
   matchCatalogFile,
 } from "./patterns.js";
+import {
+  type DuplicateObjectKey,
+  offsetToLineCol,
+  buildLineStarts,
+  type ParsedValueNode,
+} from "./value-tree.js";
 
 /** One message string in a loaded catalog, with its source location. */
 export interface CatalogLeaf {
@@ -71,7 +69,8 @@ export interface LocaleCatalog {
 
 const LEADING_DOT_SLASH_RE = /^\.\//u;
 const GLOB_META_RE = /[*?{]/u;
-const MODULE_EXT_RE = /\.(json|ts|mts|cts|js|mjs|cjs)$/iu;
+const MODULE_EXT_RE = /\.(ts|mts|cts|js|mjs|cjs)$/iu;
+const JSON_EXT_RE = /\.json$/iu;
 
 function unwrapExpression(expr: Expression): Expression {
   let curr = expr;
@@ -127,7 +126,7 @@ export interface UnsafeCatalogKey {
   readonly key: string;
   /** `true` when the key holds an object nested deeper than {@link MAX_CATALOG_DEPTH}. */
   readonly tooDeep?: true | undefined;
-  /** 1-based line of the key (of its value in JSON). */
+  /** 1-based line of the key. */
   readonly line: number;
   /** 1-based column. */
   readonly column: number;
@@ -482,7 +481,22 @@ function parseProgram(filePath: string, source: string, starts: readonly number[
   return parsed.program;
 }
 
-function parseModuleCatalog(filePath: string, source: string): ParsedValueNode {
+/**
+ * The catalog object of a module (its default export, else its first exported `const`), read
+ * without running it, with the position of every value.
+ *
+ * @param filePath - Module path (picks the dialect).
+ * @param source - Its source.
+ * @param unresolved - Receives the values it skips (not static: a call, an import, a template with
+ *   expressions).
+ * @returns The value tree; an empty object when the module exports none.
+ * @throws ModuleParseError when the module does not parse.
+ */
+export function parseModuleCatalog(
+  filePath: string,
+  source: string,
+  unresolved?: UnresolvedCatalogValue[],
+): ParsedValueNode {
   const starts = buildLineStarts(source);
   const program = parseProgram(filePath, source, starts);
   const vars = new Map<string, Expression>();
@@ -504,7 +518,7 @@ function parseModuleCatalog(filePath: string, source: string): ParsedValueNode {
 
   const target = defaultExpr ?? firstExportedObj;
   const empty: ParsedValueNode = { kind: "object", value: new Map(), line: 1, column: 1 };
-  const env: EvalEnv = { vars, starts, memo: new Map(), budget: nodeBudget(source) };
+  const env: EvalEnv = { vars, starts, unresolved, memo: new Map(), budget: nodeBudget(source) };
   return target ? (evalAstExpression(target, env) ?? empty) : empty;
 }
 
@@ -659,51 +673,11 @@ export function extractModuleCatalog(
 }
 
 /**
- * Every string of a JSON catalog with its location: the JSON counterpart of
- * {@link extractModuleCatalog} (a JSON file has nothing to resolve).
- *
- * @param source - JSON text.
- * @param refRoot - When set, each string gets a `ref` rooted at this binding name (for a module
- * that declares `const <refRoot> = <json>`).
- * @param unsafeKeys - When set, receives the keys named `__proto__`, `constructor` or
- * `prototype`, at any depth (inside arrays too), and the first object nested too deep.
- * @returns The strings, in document order.
- * @throws SyntaxError (with `line`/`column`) when the JSON does not parse.
- */
-export function extractJsonCatalog(
-  source: string,
-  refRoot?: string,
-  unsafeKeys?: UnsafeCatalogKey[],
-): CatalogString[] {
-  const strings: CatalogString[] = [];
-  const root = parseJsonWithLocations(source);
-  const refs = new Map<string, string>();
-  if (refRoot !== undefined) jsonRefs(root, refRoot, refs);
-  collectStrings(root, strings, refs);
-  if (unsafeKeys !== undefined) {
-    collectUnsafeKeys(root, unsafeKeys);
-    collectTooDeep(root, unsafeKeys);
-  }
-  return strings;
-}
-
-/**
  * Deepest object nesting a catalog may have (the root object is level 0): the runtime's limit
  * (`MAX_TREE_DEPTH` of `@typedintl/core`), which drops deeper objects from loaded catalogs and
  * refuses a trusted catalog that nests deeper.
  */
 export const MAX_CATALOG_DEPTH = MAX_TREE_DEPTH;
-
-function collectUnsafeKeys(node: ParsedValueNode, out: UnsafeCatalogKey[]): void {
-  if (node.kind === "array") {
-    for (const item of node.value) collectUnsafeKeys(item, out);
-  } else if (node.kind === "object") {
-    for (const [key, child] of node.value) {
-      if (!isSafeKey(key)) out.push({ key, line: child.line, column: child.column });
-      collectUnsafeKeys(child, out);
-    }
-  }
-}
 
 /**
  * Reports the first object of `node` nested deeper than {@link MAX_CATALOG_DEPTH}, as the runtime
@@ -720,20 +694,6 @@ function collectTooDeep(node: ParsedValueNode, out: UnsafeCatalogKey[], depth = 
     if (collectTooDeep(child, out, depth + 1)) return true;
   }
   return false;
-}
-
-/** Refs of a JSON value's strings: object keys and array indexes from `path`. */
-function jsonRefs(node: ParsedValueNode, path: string, out: Map<string, string>): void {
-  if (node.kind === "string") {
-    out.set(`${node.line}:${node.column}`, path);
-  } else if (node.kind === "array") {
-    for (const [idx, item] of node.value.entries()) jsonRefs(item, `${path}[${idx}]`, out);
-  } else if (node.kind === "object") {
-    for (const [key, child] of node.value) {
-      const step = refAccessor(key);
-      if (step !== undefined) jsonRefs(child, `${path}${step}`, out);
-    }
-  }
 }
 
 interface ExtractionAccumulator {
@@ -928,7 +888,8 @@ function staticGlobPrefix(patterns: readonly string[]): string {
 }
 
 function stripExtension(name: string): string {
-  return name.replace(MODULE_EXT_RE, "");
+  // JSON too: the JSON catalogs the check reports are named like modules.
+  return name.replace(MODULE_EXT_RE, "").replace(JSON_EXT_RE, "");
 }
 
 /** Files of the pattern forms of `catalogs`, with the locale and namespace their pattern gives. */
@@ -974,6 +935,65 @@ const inMergeOrder = (left: ListedCatalogFile, right: ListedCatalogFile): number
  * @returns The files with their locale and dotted namespace.
  */
 export async function catalogFilesInMergeOrder(
+  sources: SourceProvider,
+  config: CliConfig,
+): Promise<ListedCatalogFile[]> {
+  const files = await everyCatalogFile(sources, config);
+  return files.filter((it) => !JSON_EXT_RE.test(it.file));
+}
+
+/** A BCP 47-ish language tag (`en`, `pt-BR`, `zh_Hant`). */
+const LOCALE_TAG_RE = /^[a-z]{2,3}(?:[-_][a-z0-9]{2,8})*$/iu;
+/**
+ * JSON files that are tooling config or test data, never catalogs: `package.json`,
+ * `tsconfig.app.json`, `.eslintrc.json`, and anything below a `fixtures`, `mocks` or `tests` folder
+ * (`locales/en/fixtures/sample.json`).
+ */
+const TOOLING_JSON_RE =
+  /(?:^|\/)(?:(?:package|tsconfig[^/]*|composer|\.[^/]*)\.json$|(?:__)?(?:fixtures?|mocks?|tests?)(?:__)?\/)/iu;
+
+/**
+ * JSON catalogs where the config looks for catalogs: JSON files its `catalogs` globs match, and with
+ * the default globs those under `locales/`, that name a locale (one the config declares, else a
+ * language tag) and that no catalog module of the same locale and namespace has replaced. typedintl
+ * no longer loads JSON catalogs, so the check reports each one with the way to convert it; tooling
+ * JSON (`tsconfig.json`, fixtures without a locale) is no catalog and passes.
+ *
+ * @param sources - Lists the files (paths relative to its root).
+ * @param config - The config whose `catalogs` name them.
+ * @returns The JSON catalogs, sorted.
+ */
+export async function jsonCatalogFiles(
+  sources: SourceProvider,
+  config: CliConfig,
+): Promise<string[]> {
+  const listed = await everyCatalogFile(sources, config);
+  const candidates = listed.filter((it) => JSON_EXT_RE.test(it.file));
+  const globs = Array.isArray(config.catalogs) ? config.catalogs : [];
+  if (globs.length === 1 && globs[0] === DEFAULT_CATALOGS_GLOB) {
+    const seen = new Set(candidates.map((it) => it.file));
+    for (const file of await sources.listFiles(["locales/**/*.json"], config.exclude)) {
+      if (seen.has(file)) continue;
+      candidates.push({ file, ...inferLocaleAndNamespace(file, ["locales/**/*"], config.locales) });
+    }
+  }
+  const declared = config.locales;
+  const isLocale = (locale: string): boolean =>
+    declared === undefined ? LOCALE_TAG_RE.test(locale) : declared.includes(locale);
+  const modules = listed.filter((it) => !JSON_EXT_RE.test(it.file));
+  const migrated = new Set(modules.map((it) => `${it.locale}\0${it.namespace}`));
+  const hasModules = new Set(modules.map((it) => it.locale));
+  const replaced = (it: ListedCatalogFile): boolean =>
+    migrated.has(`${it.locale}\0${it.namespace}`) ||
+    (it.namespace === "" && hasModules.has(it.locale));
+  return candidates
+    .filter((it) => !TOOLING_JSON_RE.test(it.file) && isLocale(it.locale) && !replaced(it))
+    .map((it) => it.file)
+    .toSorted();
+}
+
+/** {@link catalogFilesInMergeOrder} with the JSON files the globs match. */
+async function everyCatalogFile(
   sources: SourceProvider,
   config: CliConfig,
 ): Promise<ListedCatalogFile[]> {
@@ -1073,11 +1093,7 @@ export interface LoadedCatalogs {
 
 function toLoadError(file: string, error: unknown): CatalogLoadError {
   const message = error instanceof Error ? error.message : String(error);
-  if (
-    error instanceof JsonLocationError ||
-    error instanceof ModuleParseError ||
-    error instanceof CatalogExpansionError
-  ) {
+  if (error instanceof ModuleParseError || error instanceof CatalogExpansionError) {
     return { file, message, line: error.line, column: error.column };
   }
   return { file, message };
@@ -1115,14 +1131,7 @@ export interface CatalogParseCache {
   readonly entries: Map<string, { readonly content: string; readonly root: ParsedValueNode }>;
 }
 
-/** Parse a catalog file's content: JSON with source locations, or a module's catalog object. */
-function parseCatalogSource(file: string, content: string): ParsedValueNode {
-  return file.endsWith(".json")
-    ? parseJsonWithLocations(content)
-    : parseModuleCatalog(file, content);
-}
-
-/** {@link parseCatalogSource}, reusing the parse `cache` holds for the same file and content. */
+/** {@link parseModuleCatalog}, reusing the parse `cache` holds for the same file and content. */
 function parseCatalogFile(
   sources: SourceProvider,
   file: string,
@@ -1130,10 +1139,10 @@ function parseCatalogFile(
   cache: CatalogParseCache | undefined,
 ): ParsedValueNode {
   const key = cache?.keyOf(sources, file);
-  if (cache === undefined || key === undefined) return parseCatalogSource(file, content);
+  if (cache === undefined || key === undefined) return parseModuleCatalog(file, content);
   const cached = cache.entries.get(key);
   if (cached?.content === content) return cached.root;
-  const root = parseCatalogSource(file, content);
+  const root = parseModuleCatalog(file, content);
   cache.entries.set(key, { content, root });
   return root;
 }
@@ -1141,7 +1150,7 @@ function parseCatalogFile(
 /**
  * Whether a default-locale catalog module is a namespace (a handle): its default export is
  * `defineMessages({ ... })` imported from `@typedintl/core` (read from its syntax). A catalog
- * without it (an app with a whole catalog, a JSON file) is plain data.
+ * without it (an app with a whole catalog) is plain data.
  *
  * @param code - The module's source.
  * @param file - Its file name.
@@ -1176,7 +1185,7 @@ async function mergeCatalogFiles(
   // output must not depend on which read finishes first).
   const loadFile = async (file: string, locale: string, namespace: string): Promise<() => void> => {
     const content = await sources.readFile(file);
-    if (!file.endsWith(".json") && isNamespaceModuleSource(content, file)) acc.handles.add(file);
+    if (isNamespaceModuleSource(content, file)) acc.handles.add(file);
     let root: ParsedValueNode;
     try {
       root = parseCatalogFile(sources, file, content, parseCache);
@@ -1300,7 +1309,7 @@ export async function listCatalogFiles(
     groups.map((patterns) => sources.listFiles(patterns, config.exclude)),
   );
   const { catalogPatterns } = config;
-  const files = lists.flat();
+  const files = lists.flat().filter((file) => !JSON_EXT_RE.test(file));
   return new Set(
     catalogPatterns === undefined
       ? files

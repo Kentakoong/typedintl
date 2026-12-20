@@ -79,6 +79,47 @@ describe("loadBuildSetup", () => {
     expect(setup.warnings).toEqual([]);
   });
 
+  it("fails on JSON catalogs the catalogs globs match, naming the way to convert them", async () => {
+    write("ws/json/locales/en.ts", 'export default { hi: "Hi {name}" };\n');
+    write("ws/json/locales/de.json", '{ "hi": "Hallo {name}" }\n');
+    write(
+      "ws/json/typedintl.config.json",
+      JSON.stringify({ locales: ["en", "de"], syntax: "icu", catalogs: ["locales/*.{ts,json}"] }),
+    );
+    await expect(loadBuildSetup({}, path.join(tmp, "ws/json"))).rejects.toThrow(
+      "locales/de.json is a JSON catalog, which typedintl no longer loads or precompiles. Convert them to TypeScript namespace modules with `typedintl migrate --from json --in locales --in-place`",
+    );
+  });
+
+  it("fails on JSON catalogs in the simple and i18next syntaxes too", async () => {
+    write("ws/json-i18next/locales/en.ts", 'export default { hi: "Hi {{name}}" };\n');
+    write("ws/json-i18next/locales/de.json", '{ "hi": "Hallo {{name}}" }\n');
+    write(
+      "ws/json-i18next/typedintl.config.json",
+      JSON.stringify({
+        locales: ["en", "de"],
+        syntax: "i18next",
+        catalogs: ["locales/*.{ts,json}"],
+      }),
+    );
+    await expect(loadBuildSetup({}, path.join(tmp, "ws/json-i18next"))).rejects.toThrow(
+      "locales/de.json is a JSON catalog",
+    );
+  });
+
+  it("ignores JSON that is no catalog, and keeps precompiling", async () => {
+    write("ws/json-tooling/locales/en.ts", 'export default { hi: "Hi {name}" };\n');
+    write("ws/json-tooling/locales/tsconfig.json", "{}\n");
+    write("ws/json-tooling/locales/fixtures/sample.json", '{ "a": 1 }\n');
+    write("ws/json-tooling/typedintl.config.json", icuConfig(["locales/**/*.{ts,json}"]));
+    const setup = await loadBuildSetup({}, path.join(tmp, "ws/json-tooling"));
+    expect(setup.precompile).toBe(true);
+    expect(setup.catalogFiles).toEqual([path.join(setup.root, "locales/en.ts")]);
+    expect(setup.warnings).toEqual([]);
+    // A JSON file added in dev is no catalog either, so it does not turn precompilation off.
+    expect(isUncoveredCatalog(path.join(setup.root, "locales/fr.json"), setup)).toBe(false);
+  });
+
   it("a root under a symlinked directory behaves like its real path", async () => {
     write("real-ws/.git/HEAD", "ref: refs/heads/main\n");
     write("real-ws/shared/en.ts", 'export const a = { hi: "Hi {name}" };\n');

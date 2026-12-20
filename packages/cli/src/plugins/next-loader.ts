@@ -8,11 +8,7 @@ import {
   resolveConfigFile,
   type BuildSetup,
 } from "../precompile/setup.js";
-import {
-  jsonToModule,
-  transformCatalogModule,
-  transformJsonCatalog,
-} from "../precompile/transform.js";
+import { transformCatalogModule } from "../precompile/transform.js";
 import { escapeControls } from "../terminal-text.js";
 import { NamespaceIndex } from "./namespace-index.js";
 import {
@@ -31,13 +27,12 @@ export interface TypedintlLoaderOptions {
   /** Append the registration (`false`: only check ICU syntax). */
   readonly register: boolean;
   /**
-   * `"catalog"`: precompile a `.ts`/`.js` catalog module (or barrel). `"json"`: turn a JSON
-   * catalog into a JavaScript module that registers its IR. `"redirect"`: point an excluded
-   * importer's `@typedintl/core/syntax/icu` imports at the real parser. `"importer"`: mark each
+   * `"catalog"`: precompile a `.ts`/`.js` catalog module (or barrel). `"redirect"`: point an
+   * excluded importer's `@typedintl/core/syntax/icu` imports at the real parser. `"importer"`: mark each
    * import of a namespace module (`?typedintl-ns`). `"namespace"`: build the module a marked
    * import names (`?typedintl-ns`) and its definition (`?typedintl-def`). @default "catalog"
    */
-  readonly mode?: "catalog" | "json" | "redirect" | "importer" | "namespace" | undefined;
+  readonly mode?: "catalog" | "redirect" | "importer" | "namespace" | undefined;
   /** The plugin's `exclude` globs (for `"redirect"`, which also redirects `node_modules`). */
   readonly exclude?: readonly string[] | undefined;
   /**
@@ -189,17 +184,6 @@ async function transformFor(
     if (!keepsParserImporter(file, setup.root, options.exclude ?? [])) return null;
     return redirectParserImports(source, file, parserFrom(file, setup.parserImport));
   }
-  if (options.mode === "json") {
-    const result = transformJsonCatalog({
-      ...projectOf(setup, file),
-      json: source,
-      id,
-      register: options.register,
-    });
-    // The rule declared the output JavaScript: a JSON file that is not a catalog still becomes one,
-    // holding its parsed value as data. A file that is not JSON fails the module.
-    return result ?? jsonToModule(source, file);
-  }
   return transformCatalogModule({
     // A workspace package's catalog is named and checked by its own config.
     ...projectOf(setup, file),
@@ -242,9 +226,8 @@ async function runLoader(
 
 /**
  * Webpack / Turbopack loader behind `withTypedintl`: appends `registerCompiled({...IR})` to each
- * catalog module (see `transformCatalogModule`), turns JSON catalogs into modules that register
- * their IR, points `exclude`d importers at the real parser, and fails the module on an invalid
- * ICU message. Other modules pass through unchanged.
+ * catalog module (see `transformCatalogModule`), points `exclude`d importers at the real parser,
+ * and fails the module on an invalid ICU message. Other modules pass through unchanged.
  *
  * @param source - Module source.
  * @param map - Incoming source map (passed through when the module is unchanged).

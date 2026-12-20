@@ -1,28 +1,10 @@
+/**
+ * Static evaluation of catalog modules: the exports built only from literals, which the transforms
+ * mark trusted once their keys are verified.
+ */
 import { isObj, isSafeKey } from "@typedintl/shared";
 import type { Expression, Program } from "oxc-parser";
 import { parseModule } from "../catalog/parse-module.js";
-import { RESERVED_WORDS } from "../reserved-words.js";
-
-const IDENTIFIER_RE = /^[A-Za-z_$][\w$]*$/u;
-
-/**
- * Whether a top-level JSON key can be a named export of the JSON module (`export const home`):
- * an identifier that is not a reserved word.
- *
- * @param key - Top-level key of the JSON value.
- * @returns `true` when `export const <key>` is valid.
- */
-export function isExportName(key: string): boolean {
-  return IDENTIFIER_RE.test(key) && !RESERVED_WORDS.has(key);
-}
-
-/**
- * Whether a bundler's JavaScript for a JSON file default-exports exactly the file's value, built
- * only from `JSON.parse("…")` calls, literals and top-level `const`s. Vite emits
- * `export const home = JSON.parse("…"); export default { home };` for JSON over 10 kB
- * (`json.stringify: "auto"`), where no string literal holds a template: refs into the default
- * export by the JSON's own paths then replace the templates the registration would repeat.
- */
 
 type Statement = Program["body"][number];
 
@@ -221,7 +203,6 @@ function wrappedWords(
  */
 function moduleConsts(
   program: Program,
-  typed = false,
 ): { consts: Map<string, Expression>; root?: Expression | undefined } | undefined {
   const consts = new Map<string, Expression>();
   let root: Expression | undefined;
@@ -238,8 +219,8 @@ function moduleConsts(
   /** Local names of `defineMessages` imported from typedintl: an identity at runtime. */
   const wrappers = new Set<string>();
   for (const stmt of program.body) {
-    if (typed && (isTypeOnly(stmt) || isLocalExportList(stmt))) continue;
-    if (typed && definesMessages(stmt, wrappers)) continue;
+    if (isTypeOnly(stmt) || isLocalExportList(stmt)) continue;
+    if (definesMessages(stmt, wrappers)) continue;
     if (stmt.type === "ExportNamedDeclaration") {
       if (!addExported(stmt)) return undefined;
     } else if (stmt.type === "ExportDefaultDeclaration") {
@@ -275,55 +256,6 @@ const isExpression = (
   node.type !== "TSInterfaceDeclaration" &&
   node.type !== "TSDeclareFunction";
 
-function deepEqual(left: unknown, right: unknown): boolean {
-  if (left === right) return true;
-  if (Array.isArray(left)) {
-    return (
-      Array.isArray(right) &&
-      left.length === right.length &&
-      left.every((item, index) => deepEqual(item, right[index]))
-    );
-  }
-  if (!isObj(left) || !isObj(right)) return false;
-  const keys = Object.keys(left);
-  return (
-    keys.length === Object.keys(right).length &&
-    keys.every((key) => Object.hasOwn(right, key) && deepEqual(left[key], right[key]))
-  );
-}
-
-/**
- * Whether `module` (a bundler's JavaScript for the JSON file `file`) default-exports exactly the
- * value of `json`, built statically (see the file comment).
- *
- * @param file - JSON file path (picks the parser dialect).
- * @param module - The bundler's module.
- * @param json - The JSON text.
- * @returns `true` when refs into the default export by the JSON's paths read the JSON's strings.
- */
-export function defaultExportIsJson(file: string, module: string, json: string): boolean {
-  let program: Program;
-  try {
-    const parsed = parseModule(`${file}.js`, module);
-    if (parsed.errors.length > 0) return false;
-    program = parsed.program;
-  } catch {
-    return false;
-  }
-  const found = moduleConsts(program);
-  if (found?.root === undefined) return false;
-  const scope = staticScope(found);
-  if (scope === undefined) return false;
-  const value = evaluate(found.root, scope, 0);
-  if (value === FAIL) return false;
-  try {
-    const expected: unknown = JSON.parse(json.startsWith("\uFEFF") ? json.slice(1) : json);
-    return deepEqual(value, expected);
-  } catch {
-    return false;
-  }
-}
-
 /** The statically known exports of a catalog module ({@link staticExports}). */
 export interface StaticExports {
   /** The default export's value, when the module has one. */
@@ -354,7 +286,7 @@ export function staticExports(file: string, module: string): StaticExports | und
   } catch {
     return undefined;
   }
-  const found = moduleConsts(program, true);
+  const found = moduleConsts(program);
   if (found === undefined) return undefined;
   const scope = staticScope(found);
   if (scope === undefined) return undefined;

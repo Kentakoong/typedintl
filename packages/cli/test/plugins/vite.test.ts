@@ -19,7 +19,6 @@ import { typedintl, type TypedintlPluginOptions } from "../../src/plugins/vite.j
 import { fixtureCopy } from "../helpers/namespace-build.js";
 
 const fixture = fileURLToPath(new URL("../fixtures/vite-app/", import.meta.url));
-const jsonFixture = fileURLToPath(new URL("../fixtures/vite-json-app/", import.meta.url));
 const typedintlDist = fileURLToPath(
   new URL("../../../typedintl/dist/syntax/icu/precompiled/index.js", import.meta.url),
 );
@@ -94,25 +93,6 @@ async function outsideVitest<T>(fn: () => Promise<T>): Promise<T> {
 }
 
 /**
- * The JSON fixture with a `de` namespace over 10 kB, which Vite emits as `JSON.parse("…")`, and
- * over gzip's 32 kB window, so a ref beats a second copy of a template.
- */
-function bigJsonFixture(): string {
-  const dir = mkdtempSync(path.join(path.dirname(jsonFixture), ".big-json-"));
-  outDirs.push(dir);
-  cpSync(jsonFixture, dir, { recursive: true });
-  const deFile = path.join(dir, "src/locales/de.json");
-  const de: unknown = JSON.parse(readFileSync(deFile, "utf8"));
-  const home: Record<string, unknown> = { ...readRecord(readRecord(de)["home"]) };
-  for (let index = 0; index < 1500; index++) home[`k${index}`] = `Füllnachricht ${index} mit {x}`;
-  writeFileSync(deFile, JSON.stringify({ home }));
-  return dir;
-}
-
-const readRecord = (value: unknown): Record<string, unknown> =>
-  typeof value === "object" && value !== null && !Array.isArray(value) ? { ...value } : {};
-
-/**
  * Matches a chunk that holds `template` and a packed registration entry for it, however the
  * bundler spaces it: the template itself, or a ref to the catalog's binding (`home.welcome`).
  * The render assertions check that the refs read the right strings.
@@ -155,27 +135,16 @@ describe.skipIf(!existsSync(typedintlDist))("typedintl() Vite plugin (vite.build
     await expect(render("de")).resolves.toBe(GERMAN);
   }, 30_000);
 
-  it("JSON catalogs: registered after vite:json, no parser, lazy chunk renders", async () => {
-    const run = await buildFixture("client", { precompile: true }, jsonFixture);
-    const all = [...run.files.values()].join("\n");
-    expect(all).not.toContain(PARSER_MARKER);
-    const deChunk = [...run.files.entries()].find(([, code]) => code.includes("Willkommen zurück"));
-    expect(deChunk?.[0].startsWith("entry")).toBe(false);
-    expect(deChunk?.[1]).toMatch(registers("Willkommen zurück, {name}"));
-    // The lazy chunk marks its verified catalog, so loading it skips the runtime key scan.
-    expect(deChunk?.[1]).toMatch(/trustedCatalog\(/u);
-    await expect((await renderFrom(run))("de")).resolves.toBe(GERMAN);
-  }, 30_000);
-
   it("refuses a catalog with an unsafe key, naming the key and the file", async () => {
-    const cases: readonly (readonly [file: string, content: string, key: string])[] = [
-      ["src/locales/de.json", '{"home":{"title":"Hallo","__proto__":{"x":"y"}}}', "__proto__"],
-      ["src/locales/de.json", '{"home":{"nested":[{"constructor":"x"}]}}', "constructor"],
+    const file = "src/i18n/locales/de/home.ts";
+    const cases: readonly (readonly [content: string, key: string])[] = [
+      ['export const home = { title: "Hallo", "__proto__": { x: "y" } };\n', "__proto__"],
+      ['export const home = { nested: [{ constructor: "x" }] };\n', "constructor"],
     ];
-    for (const [file, content, key] of cases) {
-      const dir = mkdtempSync(path.join(path.dirname(jsonFixture), ".poisoned-"));
+    for (const [content, key] of cases) {
+      const dir = mkdtempSync(path.join(path.dirname(fixture), ".poisoned-"));
       outDirs.push(dir);
-      cpSync(jsonFixture, dir, { recursive: true });
+      cpSync(fixture, dir, { recursive: true });
       writeFileSync(path.join(dir, file), content);
       // oxlint-disable-next-line no-await-in-loop -- One build at a time.
       await expect(buildFixture("client", { precompile: true }, dir)).rejects.toThrow(
@@ -195,17 +164,6 @@ describe.skipIf(!existsSync(typedintlDist))("typedintl() Vite plugin (vite.build
     await expect(buildFixture("client", { precompile: true }, dir)).rejects.toThrow(
       /Unsafe catalog key "prototype" at src\/i18n\/locales\/de\/home\.ts:3:4/u,
     );
-  }, 30_000);
-
-  it("JSON catalogs over 10 kB (Vite's JSON.parse form) register refs, not a second copy", async () => {
-    const run = await buildFixture("client", { precompile: true }, bigJsonFixture());
-    const deChunk = [...run.files.values()].find((code) => code.includes("Willkommen zurück"));
-    expect(deChunk).toContain("JSON.parse(");
-    expect(deChunk).toContain("registerCompiled(");
-    for (const template of ["Willkommen zurück, {name}", "neue Nachrichten}}"]) {
-      expect(deChunk?.split(template)).toHaveLength(2);
-    }
-    await expect((await renderFrom(run))("de")).resolves.toBe(GERMAN);
   }, 30_000);
 
   it("precompile: false keeps the parser and registers nothing", async () => {
@@ -236,9 +194,7 @@ describe.skipIf(!existsSync(typedintlDist))("typedintl() Vite plugin (vite.build
   }, 60_000);
 
   it('precompile: "client": server catalogs are still checked and marked trusted', async () => {
-    const run = await outsideVitest(() =>
-      buildFixture("ssr", { precompile: "client" }, jsonFixture),
-    );
+    const run = await outsideVitest(() => buildFixture("ssr", { precompile: "client" }));
     const all = [...run.files.values()].join("\n");
     expect(all).not.toContain("registerCompiled");
     expect(all).toMatch(/trustedCatalog\(/u);
@@ -419,14 +375,13 @@ const filterMatches = (plugin: Plugin | undefined, file: string): boolean =>
 
 describe.skipIf(!existsSync(typedintlDist))("typedintl() hook filters", () => {
   it("narrow the transform filters to the catalog directories once the config loads", async () => {
-    const [main, json] = typedintl({});
+    const [main] = typedintl({});
     await callHook(main, "config", { root: fixture }, { command: "build", mode: "production" });
     const catalogFile = path.join(fixture, "src/i18n/locales/de/home.ts");
     expect(filterMatches(main, catalogFile)).toBe(true);
     expect(filterMatches(main, `${catalogFile}?v=1`)).toBe(true);
     expect(filterMatches(main, path.join(fixture, "src/entry.ts"))).toBe(false);
-    expect(filterMatches(json, path.join(fixture, "src/i18n/locales/de.json"))).toBe(true);
-    expect(filterMatches(json, path.join(fixture, "package.json"))).toBe(false);
+    expect(filterMatches(main, path.join(fixture, "src/i18n/locales/de/home.json"))).toBe(false);
   });
 });
 
@@ -439,10 +394,10 @@ function slashProject(): string {
   const config = {
     locales: ["en"],
     syntax: "icu",
-    catalogs: ["/locales/*.json", "./src/i18n/*.ts"],
+    catalogs: ["/locales/*.mjs", "./src/i18n/*.ts"],
   };
   writeFileSync(path.join(dir, "typedintl.config.json"), JSON.stringify(config));
-  writeFileSync(path.join(dir, "locales/en.json"), '{"hi":"Hi {name}"}');
+  writeFileSync(path.join(dir, "locales/en.mjs"), 'export default { hi: "Hi {name}" };');
   writeFileSync(path.join(dir, "src/i18n/en.ts"), 'export default { hi: "Hi {name}" };');
   return dir;
 }
@@ -450,11 +405,11 @@ function slashProject(): string {
 describe("typedintl() hook filters: glob forms", () => {
   it("read leading `/` and `./` globs relative to the root, as the CLI does", async () => {
     const dir = slashProject();
-    const [main, json] = typedintl({ precompile: false });
+    const [main] = typedintl({ precompile: false });
     await callHook(main, "config", { root: dir }, { command: "build", mode: "production" });
-    expect(filterMatches(json, path.join(dir, "locales/en.json"))).toBe(true);
+    expect(filterMatches(main, path.join(dir, "locales/en.mjs"))).toBe(true);
     expect(filterMatches(main, path.join(dir, "src/i18n/en.ts"))).toBe(true);
-    expect(filterMatches(json, "/locales/en.json")).toBe(false);
+    expect(filterMatches(main, "/locales/en.mjs")).toBe(false);
     expect(filterMatches(main, path.join(dir, "src/entry.ts"))).toBe(false);
   });
 
@@ -463,10 +418,10 @@ describe("typedintl() hook filters: glob forms", () => {
     const link = `${real}-link`;
     symlinkSync(real, link);
     outDirs.push(link);
-    const [main, json] = typedintl({ precompile: false });
+    const [main] = typedintl({ precompile: false });
     await callHook(main, "config", { root: link }, { command: "build", mode: "production" });
     for (const dir of [link, realpathSync.native(link)]) {
-      expect(filterMatches(json, path.join(dir, "locales/en.json"))).toBe(true);
+      expect(filterMatches(main, path.join(dir, "locales/en.mjs"))).toBe(true);
       expect(filterMatches(main, path.join(dir, "src/i18n/en.ts"))).toBe(true);
       expect(filterMatches(main, path.join(dir, "src/entry.ts"))).toBe(false);
     }
@@ -488,11 +443,11 @@ describe("typedintl() hook filters: glob forms", () => {
 
   it("reload the setup when the resolved root differs from the `config` hook's", async () => {
     const dir = slashProject();
-    const [main, json] = typedintl({ precompile: false });
+    const [main] = typedintl({ precompile: false });
     await callHook(main, "config", { root: fixture }, { command: "build", mode: "production" });
-    expect(filterMatches(json, path.join(dir, "locales/en.json"))).toBe(false);
+    expect(filterMatches(main, path.join(dir, "locales/en.mjs"))).toBe(false);
     await callHook(main, "configResolved", { root: dir, mode: "production" });
-    expect(filterMatches(json, path.join(dir, "locales/en.json"))).toBe(true);
+    expect(filterMatches(main, path.join(dir, "locales/en.mjs"))).toBe(true);
     expect(filterMatches(main, path.join(fixture, "src/i18n/locales/de/home.ts"))).toBe(false);
   });
 });
@@ -569,5 +524,70 @@ describe("typedintl() transform: other syntaxes", () => {
     await call("buildStart");
     expect(warnings.join("\n")).toContain("CommonJS .cjs module");
     await expect(call("transform", code, file)).resolves.toBeNull();
+  });
+});
+
+describe("typedintl() transform: JSON files", () => {
+  it("fails the build on a JSON catalog the catalogs globs match, and never transforms it", async () => {
+    const root = mkdtempSync(path.join(tmpdir(), "typedintl-vite-json-"));
+    outDirs.push(root);
+    writeFileSync(
+      path.join(root, "typedintl.config.json"),
+      JSON.stringify({ syntax: "icu", catalogs: ["src/locales/*.{ts,json}"] }),
+    );
+    mkdirSync(path.join(root, "src/locales"), { recursive: true });
+    writeFileSync(path.join(root, "src/locales/en.ts"), 'export default { hi: "Hi {name}" };\n');
+    const file = path.join(root, "src/locales/de.json");
+    const json = '{ "hi": "Hallo {name}", "__proto__": { "x": "y" } }\n';
+    writeFileSync(file, json);
+    const plugins = typedintl({ root });
+    expect(plugins.map((plugin) => plugin.name)).not.toContain("typedintl:json");
+    const [main] = plugins;
+    const warnings: string[] = [];
+    const hookThis = {
+      ...ctx,
+      warn: (message: string) => {
+        warnings.push(message);
+      },
+      debug: () => undefined,
+      error: (message: string) => {
+        throw new Error(message);
+      },
+    };
+    const call = (name: "buildStart", ...args: unknown[]): Promise<unknown> => {
+      const hook: unknown = main?.[name];
+      const handler: unknown =
+        typeof hook === "object" && hook !== null ? Reflect.get(hook, "handler") : hook;
+      if (typeof handler !== "function") throw new TypeError(`no ${name} hook`);
+      return Promise.resolve(Reflect.apply(handler, hookThis, args));
+    };
+    await callHook(main, "config", { root }, { command: "build", mode: "production" });
+    expect(filterMatches(main, path.join(root, "src/locales/en.ts"))).toBe(true);
+    expect(filterMatches(main, file)).toBe(false);
+    // Not even the unsafe key is looked at: Vite's own JSON plugin handles the file.
+    // A JSON catalog fails the build: precompiled, the runtime could not format its messages.
+    await expect(call("buildStart")).rejects.toThrow(
+      /src\/locales\/de\.json is a JSON catalog, which typedintl no longer loads or precompiles\. .*typedintl migrate/u,
+    );
+  });
+
+  it("builds past JSON that is no catalog (no locale in its name)", async () => {
+    const root = mkdtempSync(path.join(tmpdir(), "typedintl-vite-json-"));
+    outDirs.push(root);
+    writeFileSync(
+      path.join(root, "typedintl.config.json"),
+      JSON.stringify({ syntax: "icu", catalogs: ["src/locales/**/*"] }),
+    );
+    mkdirSync(path.join(root, "src/locales/fixtures"), { recursive: true });
+    writeFileSync(path.join(root, "src/locales/en.ts"), 'export default { hi: "Hi {name}" };\n');
+    writeFileSync(path.join(root, "src/locales/fixtures/sample.json"), '{ "a": 1 }\n');
+    writeFileSync(path.join(root, "src/locales/tsconfig.json"), "{}\n");
+    const [main] = typedintl({ root });
+    const warnings: string[] = [];
+    const hook: unknown = main?.buildStart;
+    if (typeof hook !== "function") throw new TypeError("no buildStart hook");
+    await callHook(main, "config", { root }, { command: "build", mode: "production" });
+    await Reflect.apply(hook, { ...ctx, warn: (message: string) => warnings.push(message) }, []);
+    expect(warnings).toEqual([]);
   });
 });

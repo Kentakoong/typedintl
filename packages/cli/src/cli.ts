@@ -130,8 +130,9 @@ Example:
 const MIGRATE_HELP = `Usage: typedintl migrate --from <i18next|next-intl|json> (--out <dir> | --in-place | --dry-run) [options]
        typedintl migrate --to namespaces [--workspace] [--dry-run] [options]
 
-Convert catalogs to ICU message syntax (and optionally TypeScript modules). Pass --out to write a
-copy, or --in-place to write next to the inputs (with --to icu that OVERWRITES the input JSON).
+Convert JSON catalogs to TypeScript namespace modules in ICU message syntax (or, with --to icu, to
+ICU JSON). Pass --out to write a copy, or --in-place to write next to the inputs (with --to icu
+that OVERWRITES the input JSON).
 
 i18next: {{var}} becomes {var}; key_one/key_other become {count, plural, ...} under "key";
 key_ordinal_* becomes {count, selectordinal, ...}; key_male/key_female next to "key" become
@@ -140,29 +141,37 @@ parser; $t() nesting and anything lossy is reported as a warning.
 
 Options:
       --from <source>       Source format: i18next | next-intl | json (required)
-      --to <target>         Output: icu | ts (default: ts for json, else icu)
+      --to <target>         Output: ts | icu (default: ts)
       --in <path>           Input .json file or directory (default: locales/**/*.json)
       --out <dir>           Output directory; paths below the input directory are kept
                             (locales/en/common.json -> <dir>/en/common.json)
       --in-place            Write next to the inputs instead (--to icu rewrites them)
       --default-locale <l>  Default locale (default: config defaultLocale, else en)
       --layout <layout>     auto | locale-first | namespace-first (default: auto)
+      --force               Overwrite .ts language files that exist (default: skip them, with a
+                            warning)
       --dry-run             Print planned changes without writing files
       --cwd <dir>           Project root (default: current directory)
   -h, --help                Print this help
 
-Locales for --to ts come from the {lng} directory (locales/{lng}/{ns}.json) or the file name
-(locales/{lng}.json). In the namespace-first layout (locales/pages/auth/{lng}.json, picked per
-file by auto when the file name is a locale and the first folder is not) the folders are the
-namespace, and --to ts also writes locales/index.ts, the default locale's catalog nested by
-namespace, to pass as messages. Two inputs that map to the same output file are an error.
+--to ts writes one language file per namespace and locale: the default locale's
+export default defineMessages({ ... }), the others' { ... } satisfies TranslationOf<typeof ns>.
+locales/{lng}/{ns}.json becomes locales/{lng}/{ns}.ts; in the namespace-first layout
+(locales/pages/auth/{lng}.json, picked per file by auto when the file name is a locale and the
+first folder is not) the folders are the namespace (pages.auth); a whole-locale file
+locales/{lng}.json becomes locales/{lng}/<key>.ts for each top-level object (its top-level
+messages go to the namespace "common"). Where the config's catalogs pattern names a namespace at an
+output, that one is used; otherwise migrate prints the catalogs pattern and the package.json
+imports entry to set. Two inputs that map to the same output file (in any case) are an error, and
+so is a file whose name or folder names no locale. Delete the JSON inputs once the check passes.
 
 --to namespaces edits the app's source once, in place, from string namespaces (0.3) to namespace
 values (0.4). Each project's package.json gets "imports": {"#locales/*": ...} (the catalogs
 pattern at the default locale), and a package whose namespaces another imports gets
 "exports": {"./locales/*": ...}. The default locale's language files default-export
 defineMessages({ ... }), the others { ... } satisfies TranslationOf<typeof ns>
-(JSON catalogs become .ts files; the forms swap when the default locale changed).
+(JSON catalogs of a {namespace} pattern become .ts files; the forms swap when the default locale
+changed).
 useTranslations("a.b") becomes useTranslations(a, "b") with import a from "#locales/a" (t.scope
 of the root translator, loadNamespace, getTranslations, preload lists, the config's
 translationHooks and their aliases alike; formErrors<...>() becomes formErrors(a, "b")), and
@@ -178,39 +187,56 @@ reported as file:line and left as it is. A second run changes nothing.
   -w, --workspace           Every workspace package with a typedintl config (--to namespaces)
 
 Example:
+  typedintl migrate --from i18next --in public/locales --out src/locales --dry-run
   typedintl migrate --from i18next --to icu --in locales --out locales-icu --dry-run
   typedintl migrate --to namespaces --dry-run
 `;
 
-const EXPORT_HELP = `Usage: typedintl export --in <file> [options]
+const EXPORT_HELP = `Usage: typedintl export [options]
 
-Export a JSON catalog for translation management systems.
+Export a locale's words for translation management systems.
+
+Without --in, the words are the project's catalog modules of --locale (every namespace, its keys
+below the namespace: checkout.title), and the default locale's are the source. A declared locale
+with no files yet exports the source keys untranslated. Values that cannot be read without running
+the module (a spread of an import, a call) are left out, with a warning.
 
 Options:
-      --in <file>           Catalog JSON file to export (required)
+      --in <file>           One catalog to export instead: a language file (.ts, .js) or JSON
   -f, --format <format>     json | po | xliff (default: po)
-  -l, --locale <locale>     Locale of the catalog (default: config defaultLocale, else en)
+  -l, --locale <locale>     Locale to export (default: config defaultLocale, else en)
       --default-locale <l>  Source locale for XLIFF (default: config defaultLocale, else en)
-      --source <file>       Source-language catalog JSON: reference strings, and its keys the
-                            catalog lacks are exported untranslated (PO msgstr "", XLIFF
-                            <target state="needs-translation">)
+      --source <file>       Source-language catalog (.ts, .js or JSON): reference strings, and its
+                            keys the catalog lacks are exported untranslated (PO msgstr "", XLIFF
+                            <target state="needs-translation">). Default without --in: the
+                            project's default locale
       --out <file>          Write to a file instead of stdout
       --cwd <dir>           Project root (default: current directory)
   -h, --help                Print this help
 
 Example:
-  typedintl export --format po --locale fr --in locales/fr.json --out fr.po
+  typedintl export --format po --locale fr --out fr.po
+  typedintl export --format xliff --in src/locales/fr/checkout.ts --source src/locales/en/checkout.ts
 `;
 
 const IMPORT_HELP = `Usage: typedintl import --in <file> [options]
 
-Import a translated PO/XLIFF/JSON file back into a JSON catalog.
+Import a translated PO/XLIFF/JSON file back into the project's language files, or into JSON.
+
+With --locale, each namespace's words are merged into its language file of that locale, key by
+key: the string literals of the keys that changed are replaced and missing keys are added; keys the
+import lacks, comments and formatting stay. A file it cannot merge into (a changed key that is no
+literal, a syntax error) stops the import before anything is written. A missing file is created
+where the config's catalogs pattern puts it, as \`{ ... } satisfies TranslationOf<typeof ns>\`.
+With --out <file.ts>, only that language file is written. Otherwise the words are printed as JSON,
+or written to --out <file.json>. Importing nothing is an error.
 
 Options:
       --in <file>           File to import (required)
   -f, --format <format>     json | po | xliff (default: po)
-      --out <file>          Write to a file instead of stdout
-      --flat                Keep dotted keys instead of unflattening to nested objects
+  -l, --locale <locale>     Write the language files of this locale
+      --out <file>          A language file (.ts, .js) or a JSON file to write
+      --flat                Keep dotted keys instead of unflattening to nested objects (JSON only)
       --include-fuzzy       Import PO "#, fuzzy" and XLIFF needs-review-* entries as translated
       --source-fallback     Fill untranslated entries with their source text (XLIFF <source>,
                             PO "#. source:" comment) instead of leaving them out
@@ -218,11 +244,11 @@ Options:
   -h, --help                Print this help
 
 Untranslated entries (PO msgstr "", XLIFF units with no or an empty <target>, or state new /
-needs-translation) and fuzzy entries are left out of the catalog and reported, so missing
-translations stay visible to "typedintl check" and the runtime's fallback locale.
+needs-translation) and fuzzy entries are left out and reported, so missing translations stay
+visible to "typedintl check" and the runtime's fallback locale.
 
 Example:
-  typedintl import --format po --in fr.po --out locales/fr.json
+  typedintl import --format po --in fr.po --locale fr
 `;
 
 const GEN_HELP = `Usage: typedintl gen errors --lang <ts|json|go|py> --registry <file> [options]
@@ -735,7 +761,9 @@ async function checkProjectRun(
     values.config !== undefined && values.config.length > 0
       ? values.config
       : await findConfigFile(sources);
-  const empty = result.stats.filesScanned === 0 && !allowsEmpty(merged) ? ["."] : [];
+  const scannedNothing =
+    result.stats.filesScanned === 0 && result.stats.stoppedAtJsonCatalogs !== true;
+  const empty = scannedNothing && !allowsEmpty(merged) ? ["."] : [];
   return {
     result,
     configFile,
@@ -794,7 +822,12 @@ async function checkWorkspaceRun(
     },
     // Decided per package: a catalog-only package that turns `no-files` off fails nothing.
     empty: result.packages
-      .filter((pkg) => pkg.stats.filesScanned === 0 && !emptyAllowed.has(pkg.dir))
+      .filter(
+        (pkg) =>
+          pkg.stats.filesScanned === 0 &&
+          pkg.stats.stoppedAtJsonCatalogs !== true &&
+          !emptyAllowed.has(pkg.dir),
+      )
       .map((pkg) => pkg.dir),
   };
 }
@@ -1012,6 +1045,7 @@ async function runMigrate(ctx: CommandContext): Promise<number> {
         "default-locale": { type: "string" },
         "dry-run": { type: "boolean", default: false },
         "in-place": { type: "boolean", default: false },
+        force: { type: "boolean", default: false },
         layout: { type: "string" },
       },
       allowPositionals: true,
@@ -1040,7 +1074,7 @@ async function runMigrate(ctx: CommandContext): Promise<number> {
       ? [inputPath.endsWith(".json") ? inputPath : `${trimEndOf(inputPath, "/")}/**/*.json`]
       : undefined;
 
-  const { migrateCatalogs, namespaceCatalogs } = await import("./convert/migrate.js");
+  const { migrateCatalogs } = await import("./convert/migrate.js");
   const result = await migrateCatalogs(
     {
       from: values.from,
@@ -1051,8 +1085,8 @@ async function runMigrate(ctx: CommandContext): Promise<number> {
       dryRun: values["dry-run"],
       layout: values.layout,
       locales: config.locales,
-      // In a project of namespace modules, catalogs become language files like their siblings'.
-      namespaces: await namespaceCatalogs({ ...config, defaultLocale }, sources),
+      namespaces: config.catalogPatterns,
+      force: values.force,
     },
     sources,
   );
@@ -1064,7 +1098,28 @@ async function runMigrate(ctx: CommandContext): Promise<number> {
   }
   for (const warning of result.warnings)
     ctx.io.stderr(`${ERROR_PREFIX} warning: ${shown(warning)}`);
+  await printCatalogsSetup(ctx, result.patterns, defaultLocale);
   return 0;
+}
+
+/** The config and package.json entries the namespace modules `migrate` wrote need. */
+async function printCatalogsSetup(
+  ctx: CommandContext,
+  patterns: readonly string[],
+  locale: string,
+): Promise<void> {
+  const [only] = patterns;
+  if (only === undefined) return;
+  const catalogs = patterns.length === 1 ? JSON.stringify(only) : JSON.stringify(patterns);
+  ctx.io.stdout(`Set "catalogs": ${catalogs} in the typedintl config.`);
+  const { compileCatalogPattern } = await import("./catalog/patterns.js");
+  const { localeImportsTarget } = await import("./project/locale-imports.js");
+  const catalogPatterns = patterns.map((pattern) => compileCatalogPattern(pattern));
+  const { target } = localeImportsTarget({ catalogPatterns, defaultLocale: locale }, ".", ".");
+  if (target === undefined) return;
+  ctx.io.stdout(
+    `Set "imports": { "#locales/*": ${JSON.stringify(target)} } in package.json, so code imports a namespace as "#locales/<namespace>".`,
+  );
 }
 
 /** Write `content` to `out` when given, otherwise to stdout. */
@@ -1080,6 +1135,8 @@ async function emitOutput(
     ctx.io.stdout(content);
   }
 }
+
+const given = (file: string | undefined): file is string => file !== undefined && file.length > 0;
 
 async function runExport(ctx: CommandContext): Promise<number> {
   const { values, positionals } = withArgsErrors("export", () =>
@@ -1102,21 +1159,34 @@ async function runExport(ctx: CommandContext): Promise<number> {
   if (!isTmsFormat(values.format)) {
     return ctx.fail('Invalid --format. Expected: "json" | "po" | "xliff".');
   }
-  if (values.in === undefined || values.in.length === 0) {
-    return ctx.fail("Missing required --in <file> argument.");
-  }
 
   const sources = ctx.getProvider(values.cwd);
-  const defaultLocale = values["default-locale"] ?? (await loadConfig(sources)).defaultLocale;
-  const { exportCatalog, parseJsonObject } = await import("./convert/tms.js");
-  const messages = parseJsonObject(await sources.readFile(values.in), values.in);
-  const sourceMessages =
-    values.source !== undefined && values.source.length > 0
-      ? parseJsonObject(await sources.readFile(values.source), values.source)
-      : undefined;
+  const config = await loadConfig(sources);
+  const defaultLocale = values["default-locale"] ?? config.defaultLocale;
+  const locale = values.locale ?? defaultLocale;
+  const { exportCatalog } = await import("./convert/tms.js");
+  const { projectWords, readCatalogWords } = await import("./convert/tms-project.js");
+  // Without --in: the locale's words from the project's catalog modules, nested by namespace, and
+  // the default locale's as the source.
+  const fromProject = !given(values.in);
+  const skipped: string[] = [];
+  const messages = given(values.in)
+    ? await readCatalogWords(sources, values.in, skipped)
+    : await projectWords(sources, config, locale, skipped);
+  let sourceMessages: Record<string, unknown> | undefined;
+  if (given(values.source))
+    sourceMessages = await readCatalogWords(sources, values.source, skipped);
+  else if (fromProject && locale !== config.defaultLocale) {
+    sourceMessages = await projectWords(sources, config, config.defaultLocale, skipped);
+  }
+  if (skipped.length > 0) {
+    ctx.io.stderr(
+      `${ERROR_PREFIX} warning: ${skipped.length} values cannot be read without running their module, so they are not exported: ${sample(skipped)}. Write them as literals (or top-level constants) to export them.`,
+    );
+  }
 
   const exported = exportCatalog({
-    locale: values.locale ?? defaultLocale,
+    locale,
     defaultLocale,
     messages,
     sourceMessages,
@@ -1134,6 +1204,7 @@ async function runImport(ctx: CommandContext): Promise<number> {
         format: { type: "string", short: "f", default: "po" },
         in: { type: "string" },
         out: { type: "string" },
+        locale: { type: "string", short: "l" },
         flat: { type: "boolean", default: false },
         "include-fuzzy": { type: "boolean", default: false },
         "source-fallback": { type: "boolean", default: false },
@@ -1159,8 +1230,99 @@ async function runImport(ctx: CommandContext): Promise<number> {
     includeFuzzy: values["include-fuzzy"],
     sourceFallback: values["source-fallback"],
   });
-  await emitOutput(ctx, sources, values.out, `${JSON.stringify(imported.messages, null, 2)}\n`);
+  const { out, locale } = values;
+  const toModule = out !== undefined && CATALOG_MODULE_RE.test(out);
+  if ((locale !== undefined || toModule) && values.flat) {
+    return ctx.fail("--flat writes JSON only: leave it out to write language files.");
+  }
+  if (locale !== undefined && imported.locale !== undefined && imported.locale !== locale) {
+    return ctx.fail(
+      `${shown(values.in)} translates into "${shown(imported.locale)}", not --locale "${shown(locale)}".`,
+    );
+  }
+  if (locale !== undefined || toModule) {
+    const written = await importIntoModules(ctx, sources, {
+      out: toModule ? out : undefined,
+      locale,
+      messages: imported.messages,
+    });
+    if (written !== 0) return written;
+  } else {
+    await emitOutput(ctx, sources, out, `${JSON.stringify(imported.messages, null, 2)}\n`);
+  }
   reportImportGaps(ctx, imported);
+  return 0;
+}
+
+const CATALOG_MODULE_RE = /\.(?:[cm]?ts|[cm]?js)$/u;
+
+/**
+ * `import --locale` (every namespace's language file of the locale) or `import --out x.ts` (one
+ * language file, its namespace and locale from the config's catalogs pattern).
+ */
+async function importIntoModules(
+  ctx: CommandContext,
+  sources: SourceProvider,
+  input: {
+    readonly out: string | undefined;
+    readonly locale: string | undefined;
+    readonly messages: Record<string, unknown>;
+  },
+): Promise<number> {
+  const config = await loadConfig(sources);
+  const { writeProjectWords } = await import("./convert/tms-project.js");
+  let locale = input.locale;
+  let words = input.messages;
+  if (input.out !== undefined) {
+    const out = projectRelative(sources, input.out) ?? input.out;
+    const { matchCatalogEntry } = await import("./catalog/patterns.js");
+    const found = matchCatalogEntry(out, config.catalogPatterns ?? [], config.locales);
+    if (found === undefined || found.namespace.length === 0) {
+      return ctx.fail(
+        `${shown(out)} is no language file of a namespace: the config's catalogs pattern must name one there ({locale} and {namespace}).`,
+      );
+    }
+    if (locale !== undefined && locale !== found.locale) {
+      return ctx.fail(
+        `${shown(out)} is a file of "${shown(found.locale)}", not --locale "${shown(locale)}".`,
+      );
+    }
+    locale = found.locale;
+    // The file's words, nested at its namespace, as `writeProjectWords` places them.
+    words = found.namespace
+      .split(".")
+      .reduceRight<Record<string, unknown>>((inner, segment) => ({ [segment]: inner }), words);
+  }
+  if (locale === undefined) return ctx.fail("Missing --locale.");
+  const written = await writeProjectWords(sources, config, locale, words);
+  return reportWritten(ctx, written);
+}
+
+/** What `import` wrote into the language files; non-zero when nothing was imported. */
+function reportWritten(
+  ctx: CommandContext,
+  written: {
+    readonly files: readonly string[];
+    readonly placed: number;
+    readonly unplaced: readonly string[];
+  },
+): number {
+  for (const file of written.files) ctx.io.stdout(`-> ${shown(file)}`);
+  if (written.placed === 0) {
+    return ctx.fail(
+      written.unplaced.length > 0
+        ? `Nothing was imported: none of the ${written.unplaced.length} keys is in a namespace of the project (${sample(written.unplaced)}).`
+        : "Nothing was imported: the file holds no translation.",
+    );
+  }
+  if (written.unplaced.length > 0) {
+    ctx.io.stderr(
+      `${ERROR_PREFIX} warning: ${written.unplaced.length} keys are in no namespace of the project (${sample(written.unplaced)}): they were not written.`,
+    );
+  }
+  if (written.files.length === 0) {
+    ctx.io.stdout("The language files already hold these translations.");
+  }
   return 0;
 }
 

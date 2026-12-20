@@ -598,6 +598,22 @@ export function objectLiteral(value: unknown): string {
 }
 
 /**
+ * The `.ts` language file of a namespace's words, in the form of its role.
+ *
+ * @param words - The words (JSON values).
+ * @param role - Its role.
+ * @returns The module's source.
+ */
+export function languageFile(words: unknown, role: LanguageRole): string {
+  return languageFileSource({
+    words: objectLiteral(words),
+    translationOf: role.main
+      ? undefined
+      : { binding: namespaceBinding(role.namespace), specifier: role.specifier },
+  });
+}
+
+/**
  * The `.ts` language file a JSON catalog becomes: the same words, in the form of its role.
  *
  * @param json - The JSON catalog's text.
@@ -605,11 +621,5 @@ export function objectLiteral(value: unknown): string {
  * @returns The module's source.
  */
 export function jsonLanguageFile(json: string, role: LanguageRole): string {
-  const value: unknown = JSON.parse(json.startsWith("\uFEFF") ? json.slice(1) : json);
-  return languageFileSource({
-    words: objectLiteral(value),
-    translationOf: role.main
-      ? undefined
-      : { binding: namespaceBinding(role.namespace), specifier: role.specifier },
-  });
+  return languageFile(JSON.parse(json.startsWith("\uFEFF") ? json.slice(1) : json), role);
 }

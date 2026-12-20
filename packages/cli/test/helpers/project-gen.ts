@@ -6,6 +6,7 @@
  */
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { catalogModule } from "./catalog-module.js";
 
 /** Options for {@link generateProject}. */
 export interface ProjectOptions {
@@ -23,7 +24,7 @@ export interface ProjectOptions {
   /** `typedintl.config.json` `workers` value. @default unset */
   readonly workers?: boolean | number | undefined;
   /**
-   * Also write each base-locale namespace a second time as `.ts` next to its `.json`, with a few
+   * Also write each base-locale namespace a second time as `.mts` next to its `.ts`, with a few
    * conflicting values, so diagnostics depend on catalog merge order.
    * @default true
    */
@@ -150,9 +151,6 @@ function keyDefinitions(random: Random, options: ProjectOptions): KeyDef[] {
   return defs;
 }
 
-const tsModule = (catalog: unknown): string =>
-  `import { composeCatalogs } from "@typedintl/core";\n\nconst base = ${JSON.stringify(catalog, null, 2)} as const;\n\nexport default composeCatalogs(base);\n`;
-
 function writeCatalogs(
   random: Random,
   write: (rel: string, content: string) => void,
@@ -181,7 +179,7 @@ function writeCatalogs(
       });
       if (!isBase && nsIndex === 0) setDeep(catalog, ["orphan", `extra_${locale}`], "extra");
       const rel = `locales/${locale}/${ns}`;
-      write(`${rel}.json`, `${JSON.stringify(catalog, null, 2)}\n`);
+      write(`${rel}.ts`, catalogModule(catalog, 2));
       if (isBase && options.duplicateNamespaces !== false) {
         // Same namespace again, with some conflicting values: merge order decides the result.
         const conflict: Record<string, unknown> = {};
@@ -189,7 +187,7 @@ function writeCatalogs(
           if (def.ns === ns && index % 11 === 0)
             setDeep(conflict, def.path, `Override {other${index}} ${index}`);
         });
-        write(`${rel}.ts`, tsModule(conflict));
+        write(`${rel}.mts`, catalogModule(conflict, 2));
       }
     }
   }
@@ -223,7 +221,7 @@ function writeErrors(write: (rel: string, content: string) => void, options: Pro
       if (index % 13 === 1) message = `Bad {extra} ${locale}`; // unknown param
       setDeep(errors, [...code.split("."), "message"], message);
     });
-    write(`locales/${locale}/errors.json`, `${JSON.stringify(errors, null, 2)}\n`);
+    write(`locales/${locale}/errors.ts`, catalogModule(errors, 2));
   }
 }
 
@@ -294,7 +292,7 @@ export function generateProject(root: string, options: ProjectOptions): void {
     defaultLocale: options.locales[0] ?? "en",
     locales: options.locales,
     syntax: "icu",
-    catalogs: ["locales/**/*.{json,ts}"],
+    catalogs: ["locales/**/*.{ts,mts}"],
     include: ["src/**/*.{ts,tsx}"],
     ...(options.codes > 0 ? { errors: { registry: "errors.registry.json" } } : {}),
     ...(options.workers === undefined ? {} : { workers: options.workers }),

@@ -10,6 +10,7 @@ import {
 import { createMemorySourceProvider } from "../../src/project/source-provider.js";
 import { escapeControls } from "../../src/terminal-text.js";
 import type { CheckResult, SourceProvider } from "../../src/types.js";
+import { catalogModule } from "../helpers/catalog-module.js";
 
 /** A catalog key that would forge an annotation, set a terminal title and reverse the text. */
 const HOSTILE = "a\n::error file=src/x.ts::forged\u001B]0;pwned\u0007\u202E\u009B";
@@ -56,7 +57,7 @@ describe("project text in human-readable reports", () => {
   });
 
   it("pretty, github and sarif reports carry no terminal sequence or forged annotation", () => {
-    const hostile = result(`Missing key "${HOSTILE}".`, `locales/${HOSTILE}.json`);
+    const hostile = result(`Missing key "${HOSTILE}".`, `locales/${HOSTILE}.ts`);
     const pretty = formatDiagnostics(hostile, "pretty");
     expect(hasUnsafe(pretty)).toBe(false);
     expect(forgedAnnotations(pretty)).toBe(0);
@@ -71,8 +72,8 @@ describe("project text in human-readable reports", () => {
   it("typedintl check escapes a hostile catalog key end to end", async () => {
     const sources = createMemorySourceProvider({
       "typedintl.config.json": JSON.stringify({ locales: ["en", "fr"], defaultLocale: "en" }),
-      "locales/en.json": JSON.stringify({ [HOSTILE]: "Hi" }),
-      "locales/fr.json": "{}",
+      "locales/en.ts": catalogModule({ [HOSTILE]: "Hi" }),
+      "locales/fr.ts": catalogModule({}),
       "src/a.ts": "export const a = 1;\n",
     });
     for (const format of ["pretty", "github"]) {
@@ -93,7 +94,7 @@ describe("project text in human-readable reports", () => {
         defaultLocale: "en",
         syntax: "icu",
       }),
-      "locales/en.json": JSON.stringify({ [HOSTILE]: "Hi {name" }),
+      "locales/en.ts": catalogModule({ [HOSTILE]: "Hi {name" }),
     });
     const { io, out } = capture(sources);
     expect(await runCli(["compile"], io)).toBe(1);

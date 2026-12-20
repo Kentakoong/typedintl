@@ -10,7 +10,7 @@ import {
   createDiskSourceProvider,
   createMemorySourceProvider,
 } from "../../src/project/source-provider.js";
-import type { SourceProvider } from "../../src/types.js";
+import { catalogModule } from "../helpers/catalog-module.js";
 
 const ERRORS_EN = `
 import { errorMessages } from "@typedintl/core/errors";
@@ -116,6 +116,8 @@ function snapshot(loaded: LoadedCatalogs): string {
   return JSON.stringify({ catalogs, errors: loaded.errors, files: [...loaded.catalogFiles] });
 }
 
+type SourceProvider = ReturnType<typeof createMemorySourceProvider>;
+
 /** Reads finish in reverse listing order, as a disk read of a larger earlier file may. */
 function reversedReads(sources: SourceProvider): SourceProvider {
   let pending = 0;
@@ -136,18 +138,17 @@ function reversedReads(sources: SourceProvider): SourceProvider {
 describe("loadCatalogs merge order", () => {
   const files: Record<string, string> = {};
   for (let i = 0; i < 12; i++) {
-    files[`locales/en/ns${String(i).padStart(2, "0")}.json`] = JSON.stringify({
-      own: `Value ${i}`,
-    });
-    files[`locales/de/ns${String(i).padStart(2, "0")}.json`] = i === 3 ? "{ broken" : "{}";
+    files[`locales/en/ns${String(i).padStart(2, "0")}.ts`] = catalogModule({ own: `Value ${i}` });
+    files[`locales/de/ns${String(i).padStart(2, "0")}.ts`] =
+      i === 3 ? "export default { broken" : catalogModule({});
   }
   const listed = parseCliConfig({
     locales: ["en", "de"],
-    catalogs: "locales/{locale}/{namespace}.json",
+    catalogs: "locales/{locale}/{namespace}.ts",
   });
   const perLocale = parseCliConfig({
     locales: ["en", "de"],
-    catalogs: { en: "locales/en/*.json", de: "locales/de/*.json" },
+    catalogs: { en: "locales/en/*.ts", de: "locales/de/*.ts" },
   });
 
   it("does not depend on which read finishes first (disk, memory, slow reads)", async () => {
@@ -180,22 +181,22 @@ describe("loadCatalogs merge order", () => {
 
 describe("catalog load errors", () => {
   it("are sorted by code unit, not by the host's locale", async () => {
-    const jsonConfig = parseCliConfig({
+    const moduleConfig = parseCliConfig({
       locales: ["en"],
-      catalogs: "locales/{locale}/{namespace}.json",
+      catalogs: "locales/{locale}/{namespace}.ts",
     });
     const { errors } = await loadCatalogs(
       createMemorySourceProvider({
-        "locales/en/a.json": "{",
-        "locales/en/B.json": "{",
-        "locales/en/_c.json": "{",
+        "locales/en/a.ts": "export default {",
+        "locales/en/B.ts": "export default {",
+        "locales/en/_c.ts": "export default {",
       }),
-      jsonConfig,
+      moduleConfig,
     );
     expect(errors.map((error) => error.file)).toEqual([
-      "locales/en/B.json",
-      "locales/en/_c.json",
-      "locales/en/a.json",
+      "locales/en/B.ts",
+      "locales/en/_c.ts",
+      "locales/en/a.ts",
     ]);
   });
 });

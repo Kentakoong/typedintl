@@ -1,6 +1,6 @@
 /**
  * `empty-message`, `plural-invalid-category`, `count-without-plural` and `plural-parity`, per locale
- * (en, de, ru, ar, th, ja), over JSON catalogs, TypeScript catalog modules and namespace modules,
+ * (en, de, ru, ar, th, ja), over TypeScript catalog modules and namespace modules,
  * with and without scan workers.
  */
 import { describe, expect, it } from "vitest";
@@ -21,10 +21,10 @@ function run(
     "src/app.ts": keys.map((key) => `t("${key}", { count: 1, max: 1, n: 1 });`).join("\n"),
   };
   for (const [locale, messages] of Object.entries(catalogs)) {
-    files[`locales/${locale}.json`] = JSON.stringify(messages);
+    files[`locales/${locale}.ts`] = `export default ${JSON.stringify(messages)};\n`;
   }
   return checkProject(createMemorySourceProvider(files), {
-    catalogs: "locales/{locale}.json",
+    catalogs: "locales/{locale}.ts",
     defaultLocale: "en",
     locales: Object.keys(catalogs),
     workers: false,

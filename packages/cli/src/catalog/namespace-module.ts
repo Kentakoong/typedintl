@@ -395,6 +395,28 @@ export function defineCallOf(program: Program): DefineCall | undefined {
 }
 
 /**
+ * The expression a language file holds its words in: the argument of its `defineMessages(...)`, else
+ * its default export, through `as`, `satisfies` and parentheses, and through the top-level `const`
+ * an identifier names (`const en = { ... }; export default defineMessages(en)`).
+ *
+ * @param program - The parsed file.
+ * @returns The words' expression (an object literal when the file is plain data), or `undefined`.
+ */
+export function wordsExpression(program: Program): Expression | undefined {
+  const consts = topLevelConsts(program);
+  const resolve = (expr: Expression | undefined): Expression | undefined => {
+    let value = expr === undefined ? undefined : unwrap(expr);
+    for (let hops = 0; value?.type === "Identifier" && hops < 8; hops++) {
+      const init = consts.get(value.name);
+      value = init === undefined ? undefined : unwrap(init);
+    }
+    return value;
+  };
+  const call = defineCallOf(program);
+  return resolve(call === undefined ? writtenDefaultExport(program)?.expr : call.argument);
+}
+
+/**
  * Whether `options` is the literal `{ bundled: true }`, the one form the plugins and the check read:
  * anything else (a variable, `false`, another key) is not known before the code runs.
  */

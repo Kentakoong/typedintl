@@ -8,7 +8,7 @@ import type {
   VariableDeclaration,
 } from "oxc-parser";
 import type { CatalogString } from "../catalog/catalog.js";
-import { buildLineStarts } from "../catalog/json-source-map.js";
+import { buildLineStarts } from "../catalog/value-tree.js";
 
 /**
  * Accessor expressions for a catalog module's string literals, valid at the end of the module,
@@ -366,7 +366,7 @@ function isInertStatement(stmt: Statement, scope: ModuleScope): boolean {
  * @param key - Property name.
  * @returns The accessor, appended to an expression.
  */
-export function refAccessor(key: string): string | undefined {
+function refAccessor(key: string): string | undefined {
   if (key === "__proto__") return undefined;
   if (IDENTIFIER_RE.test(key)) return `.${key}`;
   if (INDEX_RE.test(key)) return `[${key}]`;

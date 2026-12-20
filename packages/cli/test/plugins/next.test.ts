@@ -242,13 +242,10 @@ describe("withTypedintl", () => {
     expect(get(client.module.rules[0], "use", 0, "options", "register")).toBe(true);
     const server = compile(true);
     expect(server.resolve.alias).toEqual({});
-    // The catalog and JSON loaders only: no redirect, since nothing is aliased.
+    // The catalog loader only: no redirect, since nothing is aliased.
     const serverRules = withoutNamespaceRules(server.module.rules);
-    expect(serverRules).toHaveLength(2);
-    expect(serverRules.map((rule) => get(rule, "use", 0, "options", "register"))).toEqual([
-      false,
-      false,
-    ]);
+    expect(serverRules).toHaveLength(1);
+    expect(get(serverRules[0], "use", 0, "options", "register")).toBe(false);
     expect(server.module.rules[0]?.test(deHome)).toBe(true);
     // The server's importer loader parses a route's words for the precompiled browser.
     const importerOf = (rules: readonly unknown[]): unknown =>
@@ -287,10 +284,7 @@ describe("withTypedintl", () => {
       true,
       false,
     ]);
-    const jsonRules = get(config, "turbopack", "rules", "*.json");
-    expect(get(jsonRules, 0, "condition", "all", 0)).toBe("browser");
-    expect(get(jsonRules, 1, "condition", "all", 0)).toEqual({ not: "browser" });
-    expect(get(jsonRules, 1, "loaders", 0, "options", "register")).toBe(false);
+    expect(get(config, "turbopack", "rules", "*.json")).toBeUndefined();
   });
 
   it("accepts a config function and precompile: false", async () => {
@@ -344,57 +338,22 @@ describe("next loader modes", () => {
     expect(run.content).toBe(source);
   });
 
-  it("json: emits a module that registers the IR; non-catalog JSON still becomes JavaScript", async () => {
-    const json = '{ "home": { "title": "Hallo {name}" } }';
-    write(
-      "jsonapp/typedintl.config.json",
-      JSON.stringify({ syntax: "icu", catalogs: ["locales/*.json"] }),
-    );
-    const root = path.join(tmp, "jsonapp");
-    const run = await runLoader(path.join(root, "locales/de.json"), json, true, {
-      mode: "json",
-      root,
-    });
-    expect(run.error).toBeNull();
-    expect(run.content).toContain("const __typedintl_json = ");
-    expect(run.content).toContain("export default __typedintl_json;");
-    expect(run.content).toContain('__typedintl_registerCompiled(["Hallo {name}",[');
-    // Verified at build time: loading it skips the runtime key scan.
-    expect(run.content).toContain("__typedintl_trustedCatalog(__typedintl_json);");
-    const other = await runLoader(path.join(fixture, "src/data.json"), json, true, {
-      mode: "json",
-    });
-    expect(other.content).toContain("export default __typedintl_json;");
-    expect(other.content).not.toContain("registerCompiled");
-  });
-
   // Review finding L1: the key check and the mark do not depend on the syntax or precompile.
-  it("checks keys and marks catalogs for a non-ICU config, with JSON and module loaders", async () => {
+  it("checks keys and marks catalogs for a non-ICU config", async () => {
     write(
       "simpleapp/typedintl.config.json",
-      JSON.stringify({ syntax: "simple", catalogs: ["locales/*.json", "src/locales/*.ts"] }),
+      JSON.stringify({ syntax: "simple", catalogs: ["src/locales/*.ts"] }),
     );
     const root = path.join(tmp, "simpleapp");
     const config = await withTypedintl({}, { root })("phase-production-build", {
       defaultConfig: {},
     });
     expect(get(config, "turbopack", "resolveAlias")).toBeUndefined();
-    const rules = get(config, "turbopack", "rules");
-    expect(get(rules, "*.json", "loaders", 0, "options", "mode")).toBe("json");
-    const json = await runLoader(path.join(root, "locales/de.json"), '{"hi":"Hallo"}', false, {
-      mode: "json",
-      root,
-    });
-    expect(json.content).toContain("__typedintl_trustedCatalog(__typedintl_json);");
-    expect(json.content).not.toContain("registerCompiled");
     const unsafe = await runLoader(
-      path.join(root, "locales/de.json"),
-      '{"a":{"constructor":"x"}}',
+      path.join(root, "src/locales/de.ts"),
+      'export default { a: { constructor: "x" } };\n',
       false,
-      {
-        mode: "json",
-        root,
-      },
+      { root },
     );
     expect(unsafe.error?.name).toBe("UnsafeCatalogKeyError");
     const mod = await runLoader(
@@ -406,21 +365,22 @@ describe("next loader modes", () => {
       },
     );
     expect(mod.content).toContain("__typedintl_trustedCatalog(__typedintl_default);");
+    expect(mod.content).not.toContain("registerCompiled");
   });
 
   it("reloads the setup when a base the config extends changes, not only the config file", async () => {
-    write("extload/base.json", simpleCatalogs("locales/**/*.json"));
+    write("extload/base.json", simpleCatalogs("locales/**/*.ts"));
     write("extload/typedintl.config.json", JSON.stringify({ extends: "./base.json" }));
-    write("extload/locales/en/common.json", '{"title":"Hello"}');
-    write("extload/elsewhere/de.json", '{"title":"Hallo"}');
+    write("extload/locales/en/common.ts", 'export default { title: "Hello" };\n');
+    write("extload/elsewhere/de.ts", 'export default { title: "Hallo" };\n');
     const root = path.join(tmp, "extload");
-    const file = path.join(root, "locales/en/common.json");
+    const file = path.join(root, "locales/en/common.ts");
     const run = (): Promise<LoaderRun> =>
-      runLoader(file, '{"title":"Hello"}', false, { mode: "json", root });
+      runLoader(file, 'export default { title: "Hello" };\n', false, { root });
     expect((await run()).content).toContain("__typedintl_trustedCatalog(");
     // Only the base changes: the config file the loader watches is untouched.
     const base = path.join(root, "base.json");
-    writeFileSync(base, simpleCatalogs("elsewhere/*.json"));
+    writeFileSync(base, simpleCatalogs("elsewhere/*.ts"));
     const later = new Date(Date.now() + 10_000);
     utimesSync(base, later, later);
     expect((await run()).content).not.toContain("__typedintl_trustedCatalog(");
@@ -429,50 +389,23 @@ describe("next loader modes", () => {
   it("recovers when a broken base is fixed: the files a failed load reached stay watched", async () => {
     write("extbroken/base.json", "{ not json");
     write("extbroken/typedintl.config.json", JSON.stringify({ extends: "./base.json" }));
-    write("extbroken/locales/en/common.json", '{"title":"Hello"}');
+    write("extbroken/locales/en/common.ts", 'export default { title: "Hello" };\n');
     const root = path.join(tmp, "extbroken");
     const run = (): Promise<LoaderRun> =>
-      runLoader(path.join(root, "locales/en/common.json"), '{"title":"Hello"}', false, {
-        mode: "json",
-        root,
-      });
+      runLoader(
+        path.join(root, "locales/en/common.ts"),
+        'export default { title: "Hello" };\n',
+        false,
+        { root },
+      );
     expect((await run()).error).toBeInstanceOf(Error);
     const base = path.join(root, "base.json");
-    writeFileSync(base, simpleCatalogs("locales/**/*.json"));
+    writeFileSync(base, simpleCatalogs("locales/**/*.ts"));
     const later = new Date(Date.now() + 10_000);
     utimesSync(base, later, later);
     const fixed = await run();
     expect(fixed.error).toBeNull();
     expect(fixed.content).toContain("__typedintl_trustedCatalog(");
-  });
-
-  it("json: a file that is not JSON fails the module instead of becoming JavaScript", async () => {
-    write(
-      "jsonbad/typedintl.config.json",
-      JSON.stringify({ syntax: "icu", catalogs: ["locales/{locale}/{namespace}.json"] }),
-    );
-    const root = path.join(tmp, "jsonbad");
-    const payload = '{"title": "Hello {name}"}\n;globalThis.__typedintlPwned = true;\n';
-    for (const file of [path.join(root, "locales/fr/common.json"), path.join(root, "data.json")]) {
-      for (const register of [true, false]) {
-        // oxlint-disable-next-line no-await-in-loop -- One loader run at a time.
-        const run = await runLoader(file, payload, register, { mode: "json", root });
-        expect(run.content).toBeUndefined();
-        expect(run.error?.message).toContain(`${file.replaceAll("\\", "/")} is not valid JSON`);
-      }
-    }
-  });
-
-  it("json: emits the parsed value as data, never the file's text", async () => {
-    const json = '{ "__proto__": { "x": "y" }, "a": "\\u2028</script>" }';
-    const run = await runLoader(path.join(fixture, "src/data.json"), json, true, { mode: "json" });
-    expect(run.error).toBeNull();
-    const expected = JSON.stringify(JSON.stringify(JSON.parse(json)));
-    expect(run.content).toBe(
-      `const __typedintl_json = JSON.parse(${expected});\nexport default __typedintl_json;\n` +
-        'export const __proto__ = __typedintl_json["__proto__"];\n' +
-        'export const a = __typedintl_json["a"];\n',
-    );
   });
 
   it("calls back with the error when getOptions() throws", async () => {
@@ -525,34 +458,29 @@ describe("next loader modes", () => {
   });
 });
 
-describe("withTypedintl: JSON catalogs, exclude and Next 15", () => {
+describe("withTypedintl: no JSON catalogs, exclude and Next 15", () => {
   const ctx = { defaultConfig: {} };
 
-  it("webpack: a javascript/auto rule for JSON catalogs and a redirect rule for exclude", async () => {
+  it("webpack: no rule for JSON files, and a redirect rule for exclude", async () => {
     const make = withTypedintl({}, { root: fixture, exclude: ["src/admin/**"] });
     const config = await make("phase-production-build", ctx);
     const webpackConfig: WebpackTestConfig = { module: { rules: [] }, resolve: { alias: {} } };
     const webpack = get(config, "webpack");
     if (typeof webpack !== "function") throw new TypeError("webpack() is missing");
     Reflect.apply(webpack, undefined, [webpackConfig, {}]);
-    const [catalogRule, jsonRule, redirectRule] = webpackConfig.module.rules;
-    const deJson = path.join(fixture, "src/i18n/locales/de/home.json");
-    expect(catalogRule?.test(deJson)).toBe(false);
-    expect(jsonRule?.test(deJson)).toBe(false); // the fixture's globs only list .ts catalogs
-    expect(get(jsonRule, "type")).toBe("javascript/auto");
-    expect(get(jsonRule, "use", 0, "options", "mode")).toBe("json");
+    const [catalogRule, redirectRule] = webpackConfig.module.rules;
+    expect(catalogRule?.test(path.join(fixture, "src/i18n/locales/de/home.json"))).toBe(false);
+    expect(get(redirectRule, "use", 0, "options", "mode")).toBe("redirect");
     expect(redirectRule?.test(path.join(fixture, "src/admin/a.ts"))).toBe(true);
     expect(redirectRule?.test(path.join(fixture, "src/app.ts"))).toBe(false);
     // Dependencies keep the parser, as with the Vite plugin.
     expect(redirectRule?.test(path.join(fixture, "node_modules/ui-kit/index.js"))).toBe(true);
   });
 
-  it("Turbopack 16: a *.json rule emitting JavaScript and a redirect rule", async () => {
+  it("Turbopack 16: no *.json rule, and a redirect rule", async () => {
     const make = withTypedintl({}, { root: fixture, exclude: ["src/admin/**"] });
     const config = await make("phase-production-build", ctx);
-    const json = get(config, "turbopack", "rules", "*.json");
-    expect(get(json, "as")).toBe("*.js");
-    expect(get(json, "condition", "all", 0)).toEqual({ not: "foreign" });
+    expect(get(config, "turbopack", "rules", "*.json")).toBeUndefined();
     const redirect = get(config, "turbopack", "rules", "*", 1);
     const pattern = get(redirect, "condition", "path");
     if (!(pattern instanceof RegExp)) throw new TypeError("no redirect condition");
@@ -574,6 +502,36 @@ describe("withTypedintl: JSON catalogs, exclude and Next 15", () => {
     expect(run.content).toMatch(/from ".*\/syntax\/icu\/index\.js";/u);
   });
 
+  it("adds no JSON rule even when the catalogs globs match JSON files", async () => {
+    // JSON that names no locale is no catalog: the build goes on, and leaves it to Next.
+    write("jsonglob/locales/settings.json", '{ "theme": "dark" }\n');
+    write("jsonglob/locales/en.ts", 'export default { hi: "Hi {name}" };\n');
+    write(
+      "jsonglob/typedintl.config.json",
+      JSON.stringify({ syntax: "icu", catalogs: ["locales/*.{ts,json}", "data/*.json"] }),
+    );
+    const root = path.join(tmp, "jsonglob");
+    const config = await withTypedintl({}, { root })("phase-production-build", ctx);
+    // Turbopack: no `*.json` rule, and the catalog rule's condition leaves JSON out.
+    const rules = get(config, "turbopack", "rules");
+    if (typeof rules !== "object" || rules === null) throw new TypeError("no rules");
+    expect(Object.keys(rules).some((key) => key.includes("json"))).toBe(false);
+    const catalogRule = get(rules, "*", 0);
+    expect(get(catalogRule, "condition", "all", 1)).toEqual({ not: { path: /\.json$/u } });
+    // webpack: no rule takes a JSON file, so webpack's own JSON handling applies.
+    const webpackConfig: WebpackTestConfig = { module: { rules: [] }, resolve: { alias: {} } };
+    const webpack = get(config, "webpack");
+    if (typeof webpack !== "function") throw new TypeError("webpack() is missing");
+    Reflect.apply(webpack, undefined, [webpackConfig, {}]);
+    const deJson = path.join(root, "locales/de.json");
+    expect(webpackConfig.module.rules.filter((rule) => rule.test(deJson))).toEqual([]);
+    expect(webpackConfig.module.rules.some((rule) => get(rule, "type") !== undefined)).toBe(false);
+    expect(webpackConfig.module.rules[0]?.test(path.join(root, "locales/en.ts"))).toBe(true);
+    // The catalog loader passes a JSON file through unchanged.
+    const source = '{ "hi": "Hallo {name}" }\n';
+    expect((await runLoader(deJson, source, true, { root })).content).toBe(source);
+  });
+
   it("Turbopack 15: one rule per glob, without condition", async () => {
     write(
       "next15/node_modules/next/package.json",
@@ -590,15 +548,13 @@ describe("withTypedintl: JSON catalogs, exclude and Next 15", () => {
     const config = await make("phase-production-build", ctx);
     const rules = get(config, "turbopack", "rules");
     if (typeof rules !== "object" || rules === null) throw new TypeError("no rules");
+    // JSON globs, and the JSON half of an extensionless glob, get no rule.
     expect(Object.keys(rules).toSorted()).toEqual([
       "./src/admin/**",
-      "./src/any/*.json",
       "./src/any/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}",
-      "./src/json/*.json",
       "./src/locales/*/*.ts",
     ]);
     expect(get(rules, "./src/locales/*/*.ts", "condition")).toBeUndefined();
-    expect(get(rules, "./src/json/*.json", "as")).toBe("*.js");
     expect(get(rules, "./src/admin/**", "loaders", 0, "options", "mode")).toBe("redirect");
   });
 
@@ -639,11 +595,11 @@ describe("withTypedintl: JSON catalogs, exclude and Next 15", () => {
 /** A workspace with a catalog above the app, and the app's Next.js `version`. */
 const setUp = (name: string, version: string): string => {
   write(`${name}/pnpm-workspace.yaml`, "packages: [app, shared]\n");
-  write(`${name}/shared/locales/en.json`, JSON.stringify({ hi: "Hi {name}" }));
+  write(`${name}/shared/locales/en.ts`, 'export default { hi: "Hi {name}" };\n');
   write(`${name}/app/node_modules/next/package.json`, JSON.stringify({ name: "next", version }));
   write(
     `${name}/app/typedintl.config.json`,
-    JSON.stringify({ syntax: "icu", catalogs: ["../shared/locales/*.json"] }),
+    JSON.stringify({ syntax: "icu", catalogs: ["../shared/locales/*.ts"] }),
   );
   // The logical path: macOS's tmpdir is behind a symlink, which the setup resolves.
   return path.join(tmp, name, "app");
@@ -656,23 +612,23 @@ describe("withTypedintl: catalogs above the project, inside the workspace", () =
     const make = withTypedintl({}, { root: setUp("up15", "15.5.29") });
     const rules = get(await make("phase-production-build", ctx), "turbopack", "rules");
     if (typeof rules !== "object" || rules === null) throw new TypeError("no rules");
-    expect(Object.keys(rules)).toEqual(["../shared/locales/*.json"]);
+    expect(Object.keys(rules)).toEqual(["../shared/locales/*.ts"]);
   });
 
   it("Turbopack 16: the path condition matches the file above the project", async () => {
     const make = withTypedintl({}, { root: setUp("up16", "16.5.1") });
     const config = await make("phase-production-build", ctx);
-    const pattern = get(config, "turbopack", "rules", "*.json", "condition", "all", 1, "path");
+    const pattern = get(config, "turbopack", "rules", "*", 0, "condition", "all", 2, "path");
     if (!(pattern instanceof RegExp)) throw new TypeError("no path condition");
-    expect(pattern.test("../shared/locales/en.json")).toBe(true);
-    expect(pattern.test("shared/locales/en.json")).toBe(true);
-    expect(pattern.test("../shared/other/en.json")).toBe(false);
+    expect(pattern.test("../shared/locales/en.ts")).toBe(true);
+    expect(pattern.test("shared/locales/en.ts")).toBe(true);
+    expect(pattern.test("../shared/other/en.ts")).toBe(false);
   });
 });
 
 describe("withTypedintl: leading `/` and `./` globs", () => {
   const ctx = { defaultConfig: {} };
-  const catalogs = ["/locales/*.json", "./src/i18n/*.ts", "//deep/*.ts"];
+  const catalogs = ["/locales/*.mjs", "./src/i18n/*.ts", "//deep/*.ts"];
 
   it("Turbopack 15: rule keys are `./<glob>` relative to the root", async () => {
     write(
@@ -686,11 +642,10 @@ describe("withTypedintl: leading `/` and `./` globs", () => {
     if (typeof rules !== "object" || rules === null) throw new TypeError("no rules");
     expect(Object.keys(rules).toSorted()).toEqual([
       "./deep/*.ts",
-      "./locales/*.json",
+      "./locales/*.mjs",
       "./src/admin/**",
       "./src/i18n/*.ts",
     ]);
-    expect(get(rules, "./locales/*.json", "as")).toBe("*.js");
   });
 
   it("Turbopack 16: the path condition reads them relative to the root", async () => {
@@ -700,9 +655,9 @@ describe("withTypedintl: leading `/` and `./` globs", () => {
       { root: path.join(tmp, "slash16"), exclude: ["./src/admin/**"] },
     );
     const config = await make("phase-production-build", ctx);
-    const pattern = get(config, "turbopack", "rules", "*.json", "condition", "all", 1, "path");
+    const pattern = get(config, "turbopack", "rules", "*", 0, "condition", "all", 2, "path");
     if (!(pattern instanceof RegExp)) throw new TypeError("no path condition");
-    expect(pattern.test("locales/en.json")).toBe(true);
+    expect(pattern.test("locales/en.mjs")).toBe(true);
     expect(pattern.test("src/i18n/en.ts")).toBe(true);
     expect(pattern.test("deep/en.ts")).toBe(true);
     expect(pattern.test("src/other/en.ts")).toBe(false);

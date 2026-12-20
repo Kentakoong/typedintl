@@ -109,8 +109,8 @@ const project = mkdtempSync(join(tmpdir(), "typedintl-min-node-"));
 try {
   mkdirSync(join(project, "locales"));
   mkdirSync(join(project, "src"));
-  writeFileSync(join(project, "locales/en.json"), JSON.stringify({ hello: "Hello {name}" }));
-  writeFileSync(join(project, "locales/de.json"), JSON.stringify({ hello: "Hallo {name}" }));
+  writeFileSync(join(project, "locales/en.ts"), 'export default { hello: "Hello {name}" };\n');
+  writeFileSync(join(project, "locales/de.ts"), 'export default { hello: "Hallo {name}" };\n');
   writeFileSync(
     join(project, "typedintl.config.json"),
     JSON.stringify({ locales: ["en", "de"], include: ["src/**/*.tsx"], workers: 2 }),

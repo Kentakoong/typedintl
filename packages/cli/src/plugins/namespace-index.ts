@@ -107,8 +107,9 @@ export function namespaceId(
 
 /**
  * Whether a default-locale catalog module's source makes it a namespace: its default export is
- * `defineMessages({ ... })` from `@typedintl/core` (read from its syntax). A catalog without it (an
- * app with a whole catalog, a JSON file) resolves as it always did.
+ * `defineMessages({ ... })` from `@typedintl/core` (read from its syntax). A catalog module without
+ * it (an app with a whole catalog) resolves as it always did. JSON files are never listed: the
+ * catalog listing leaves them out.
  *
  * @param code - The module's source.
  * @param file - Its file name.

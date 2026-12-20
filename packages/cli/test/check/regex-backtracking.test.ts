@@ -7,6 +7,7 @@ import { nameWords } from "../../src/codegen/model.js";
 import { migrateCatalogObject } from "../../src/convert/migrate.js";
 import { createMemorySourceProvider } from "../../src/project/source-provider.js";
 import { stripHashComment, trimEndOf } from "../../src/terminal-text.js";
+import { catalogModule } from "../helpers/catalog-module.js";
 
 /** Milliseconds `run` takes. */
 async function timed(run: () => unknown): Promise<number> {
@@ -56,7 +57,7 @@ describe("regular expressions scan hostile text in linear time", () => {
 
   it("check: an unclosed i18next placeholder with long whitespace", async () => {
     const sources = createMemorySourceProvider({
-      "locales/en.json": JSON.stringify({ k: `{{${" ".repeat(150_000)}`, ok: "{{ - name }}" }),
+      "locales/en.ts": catalogModule({ k: `{{${" ".repeat(150_000)}`, ok: "{{ - name }}" }),
       "src/a.ts": 't("k"); t("ok", { name: 1 });',
     });
     let errors = -1;

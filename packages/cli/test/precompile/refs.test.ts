@@ -6,7 +6,7 @@ import { icuSyntax } from "@typedintl/core/syntax/icu";
 import { createICUSyntax } from "@typedintl/core/syntax/icu/precompiled";
 import { hasCompiled } from "@typedintl/core/syntax/icu/runtime";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { transformCatalogModule, transformJsonCatalog } from "../../src/precompile/transform.js";
+import { transformCatalogModule } from "../../src/precompile/transform.js";
 import { parseCliConfig } from "../../src/project/config.js";
 
 // Refs replace a template in the registration with an expression that reads the catalog's own
@@ -19,7 +19,7 @@ import { parseCliConfig } from "../../src/project/config.js";
  */
 const PAD = `/* ${"-".repeat(33_000)} */\n`;
 
-const config = parseCliConfig({ syntax: "icu", catalogs: ["src/**/*.{ts,js}", "locales/*.json"] });
+const config = parseCliConfig({ syntax: "icu", catalogs: ["src/**/*.{ts,js}"] });
 const precompiled = createICUSyntax();
 let root = "";
 let evaluated = 0;
@@ -175,35 +175,6 @@ describe("refs: evaluated modules", () => {
       cart: { items: templates[1] },
     });
     expectRegistered(templates);
-  });
-
-  it("JSON: refs read the module's JSON binding, or the bundler's named exports", async () => {
-    const t = tag("json");
-    const templates = [
-      t("JSON Hallo {name}, schön dich wiederzusehen"),
-      t("JSON {n, plural, one {# Eintrag} other {# Einträge}} gefunden"),
-    ];
-    const json = JSON.stringify({ home: { title: templates[0] }, "a-b": [templates[1]], pad: PAD });
-    const id = path.join(root, "locales/de.json");
-    const own = transformJsonCatalog({ json, id, config, root });
-    expect(refsIn(own?.code ?? "")).toEqual([
-      "__typedintl_json.home.title",
-      '__typedintl_json["a-b"][0]',
-    ]);
-    await evaluate(own?.code ?? "", ".js");
-    expectRegistered(templates);
-
-    const viteTemplates = [t("Vite JSON {name} benannter Export hier"), t("Vite {n} Standard")];
-    const viteJson = JSON.stringify({ home: { title: viteTemplates[0] }, "x-y": viteTemplates[1] });
-    const module = [
-      `export const home = { "title": ${JSON.stringify(viteTemplates[0])} };`,
-      `export default { home, "x-y": ${JSON.stringify(viteTemplates[1])} };`,
-      PAD,
-    ].join("\n");
-    const vite = transformJsonCatalog({ json: viteJson, module, id, config, root });
-    expect(refsIn(vite?.code ?? "")).toEqual(["home.title", '__typedintl_default["x-y"]']);
-    await evaluate(vite?.code ?? "", ".js");
-    expectRegistered(viteTemplates);
   });
 
   it("never looks through calls, and no refs at all when the module may change a binding", async () => {

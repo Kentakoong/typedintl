@@ -4,6 +4,7 @@ import { scanSourceFile } from "../../src/check/scanner.js";
 import type { CliConfigInput } from "../../src/project/config.js";
 import { createMemorySourceProvider } from "../../src/project/source-provider.js";
 import type { Diagnostic } from "../../src/types.js";
+import { catalogModule } from "../helpers/catalog-module.js";
 
 async function paramDiagnostics(
   catalog: Record<string, unknown>,
@@ -11,7 +12,7 @@ async function paramDiagnostics(
   config: CliConfigInput = {},
 ): Promise<Diagnostic[]> {
   const sources = createMemorySourceProvider({
-    "locales/en.json": JSON.stringify(catalog),
+    "locales/en.ts": catalogModule(catalog),
     "src/App.tsx": code,
   });
   const result = await checkProject(sources, { workers: false, ...config });

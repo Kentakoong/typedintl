@@ -1,12 +1,12 @@
 import path from "node:path";
 import { parseSync, type Program } from "oxc-parser";
 import type { ListedCatalogFile, LoadedCatalogs } from "../catalog/catalog.js";
-import { buildLineStarts, offsetToLineCol } from "../catalog/json-source-map.js";
 import {
   type FormProblem,
   languageFileProblems,
   languageFileShape,
 } from "../catalog/namespace-module.js";
+import { buildLineStarts, offsetToLineCol } from "../catalog/value-tree.js";
 import type { CliConfig } from "../project/config.js";
 import {
   entryTarget,

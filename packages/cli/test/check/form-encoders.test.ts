@@ -3,6 +3,7 @@ import { checkProject } from "../../src/check/checker.js";
 import { scanSourceFile } from "../../src/check/scanner.js";
 import { createMemorySourceProvider } from "../../src/project/source-provider.js";
 import type { Diagnostic } from "../../src/types.js";
+import { catalogModule } from "../helpers/catalog-module.js";
 
 const IMPORTS = `import { formErrors } from "@typedintl/core/forms";
 import type { LookupPath } from "@typedintl/core";
@@ -34,7 +35,7 @@ const catalog = {
 
 async function check(files: Record<string, string>): Promise<readonly Diagnostic[]> {
   const sources = createMemorySourceProvider({
-    "locales/en.json": JSON.stringify(catalog),
+    "locales/en.ts": catalogModule(catalog),
     "src/page.tsx": 'export const Page = () => t("title");\n',
     ...files,
   });
@@ -316,7 +317,7 @@ const EDIT = `const editError = formErrors<LookupPath<CatalogContract, "edit">>(
 
 async function checkForms(files: Record<string, string>): Promise<readonly Diagnostic[]> {
   const sources = createMemorySourceProvider({
-    "locales/en.json": JSON.stringify(formsCatalog),
+    "locales/en.ts": catalogModule(formsCatalog),
     ...files,
   });
   return (await checkProject(sources, { workers: false })).diagnostics;
@@ -351,7 +352,7 @@ describe("typedintl check: encoders through constants and helpers", () => {
       },
     };
     const sources = createMemorySourceProvider({
-      "locales/form/en.json": JSON.stringify(reproCatalog.form),
+      "locales/form/en.ts": catalogModule(reproCatalog.form),
       "src/codes.ts": `export const REASON_ERROR = "error.form.reason.required";\n`,
       "src/schema.ts": `import { formErrors } from "@typedintl/core/forms";
 import type { LookupPath } from "@typedintl/core";
@@ -371,7 +372,7 @@ export const shared = fields(error, "photo");
     const result = await checkProject(sources, {
       workers: false,
       rules: { "unused-key": "error" },
-      catalogs: [{ pattern: "locales/{namespace}/{locale}.json" }],
+      catalogs: [{ pattern: "locales/{namespace}/{locale}.ts" }],
     });
     expect(result.diagnostics).toEqual([]);
     expect(result.passed).toBe(true);

@@ -50,7 +50,7 @@ export interface ResolvedCatalog {
   readonly owner: CatalogOwner;
 }
 
-const MODULE_EXT_RE = /\.(?:[cm]?[jt]sx?|json)$/u;
+const MODULE_EXT_RE = /\.[cm]?[jt]sx?$/u;
 const INDEX = "/index";
 const ALIAS_HEAD_RE = /^\W/u;
 /** `@scope/name…`: a scoped package, not an `@/…` alias. */
@@ -344,12 +344,10 @@ export class NamespaceResolver {
     }
     let found = this.handleFiles.get(entry.file);
     if (found === undefined) {
-      found = entry.file.endsWith(".json")
-        ? Promise.resolve(false)
-        : this.input.sources.readFile(entry.file).then(
-            (code) => isNamespaceModuleSource(code, entry.file),
-            () => false,
-          );
+      found = this.input.sources.readFile(entry.file).then(
+        (code) => isNamespaceModuleSource(code, entry.file),
+        () => false,
+      );
       this.handleFiles.set(entry.file, found);
     }
     return found;

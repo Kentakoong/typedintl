@@ -27,6 +27,10 @@ const COMPILERS = [
 type Tree = Record<string, readonly string[]>;
 
 const json = (value: unknown): string[] => [JSON.stringify(value, null, 2)];
+/** A catalog module of `words`. */
+const catalog = (words: unknown): string[] => [
+  `export default ${JSON.stringify(words, null, 2)} as const;`,
+];
 
 const EN = {
   status: { active: "Active", inactive: "Inactive", archived: "Archived" },
@@ -47,7 +51,7 @@ const EN = {
 /** The catalog's types, for the real translator of `@typedintl/core`. */
 const I18N = [
   'import type { LeafPaths } from "@typedintl/core";',
-  'import type en from "../locales/en.json";',
+  'import type en from "../locales/en.js";',
   "",
   "export type Catalog = typeof en;",
   "export type MessageKey = LeafPaths<Catalog>;",
@@ -104,7 +108,7 @@ const appSource = (constants: string, i18n: string): string[] => [
 
 const CONFIG: CliConfigInput = {
   locales: ["en"],
-  catalogs: "locales/{locale}.json",
+  catalogs: "locales/{locale}.ts",
   include: ["src/**/*.{ts,tsx}"],
 };
 
@@ -112,7 +116,7 @@ const BASE_OPTIONS = { strict: true, noEmit: true, skipLibCheck: true, resolveJs
 
 const project = (tsconfig: Tree, source: Tree): Tree => ({
   "package.json": json({ name: "key-types-app", private: true, type: "module" }),
-  "locales/en.json": json(EN),
+  "locales/en.ts": catalog(EN),
   "typedintl.config.json": json(CONFIG),
   "src/i18n.ts": I18N,
   "src/constants.ts": CONSTANTS,
@@ -226,7 +230,7 @@ const WORKSPACE: Tree = {
     include: ["src"],
   }),
   "apps/web/typedintl.config.json": json({ ...CONFIG, include: ["src/**/*.ts"] }),
-  "apps/web/locales/en.json": json({ plan: { free: "Free", pro: "Pro", team: "Team" } }),
+  "apps/web/locales/en.ts": catalog({ plan: { free: "Free", pro: "Pro", team: "Team" } }),
   "apps/web/src/plan.ts": [
     'import type { Plan } from "@kt/kinds";',
     "",
@@ -243,7 +247,7 @@ const WORKSPACE: Tree = {
     include: ["src"],
   }),
   "apps/admin/typedintl.config.json": json({ ...CONFIG, include: ["src/**/*.ts"] }),
-  "apps/admin/locales/en.json": json({ role: { owner: "Owner", member: "Member" } }),
+  "apps/admin/locales/en.ts": catalog({ role: { owner: "Owner", member: "Member" } }),
   "apps/admin/src/role.ts": [
     "declare function useTranslations(): (key: string) => string;",
     "",

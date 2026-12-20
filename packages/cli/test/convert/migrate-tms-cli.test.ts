@@ -68,37 +68,40 @@ describe("migrateCatalogs", () => {
 
   it("prints migrate notes as warnings with the file path", async () => {
     const { io, stderr } = makeIo({ "locales/en.json": JSON.stringify({ a: "{{user.name}}" }) });
-    expect(await runCli(["migrate", "--from", "i18next", "--dry-run"], io)).toBe(0);
+    expect(await runCli(["migrate", "--from", "i18next", "--to", "icu", "--dry-run"], io)).toBe(0);
     expect(stderr).toEqual([
       expect.stringMatching(/^\[typedintl\] warning: locales\/en\.json: placeholder "user\.name"/u),
     ]);
   });
 
-  it("migrates .json catalogs to .ts with as const satisfies LocaleShape<typeof en>", async () => {
+  it("migrates .json catalogs to namespace language files checked against the default locale", async () => {
     const sources = createMemorySourceProvider({
       "locales/en.json": JSON.stringify({ auth: { login: "Sign in" } }),
       "locales/fr.json": JSON.stringify({ auth: { login: "Connexion" } }),
     });
 
-    const res = await migrateCatalogs({ from: "json", to: "ts", defaultLocale: "en" }, sources);
-    expect(res.files).toHaveLength(2);
-
-    const enTs = await sources.readFile("locales/en.ts");
-    const frTs = await sources.readFile("locales/fr.ts");
-    expect(enTs).toContain("export const en =");
-    expect(enTs).toContain("as const;");
-    expect(frTs).toContain('import type { LocaleShape } from "@typedintl/core";');
-    expect(frTs).toContain("as const satisfies LocaleShape<typeof en>;");
+    const res = await migrateCatalogs({ from: "json", defaultLocale: "en" }, sources);
+    expect(res.files.map((file) => file.targetPath)).toEqual([
+      "locales/en/auth.ts",
+      "locales/fr/auth.ts",
+    ]);
+    expect(await sources.readFile("locales/en/auth.ts")).toContain(
+      "export default defineMessages({",
+    );
+    const frTs = await sources.readFile("locales/fr/auth.ts");
+    expect(frTs).toContain('import type { TranslationOf } from "@typedintl/core";');
+    expect(frTs).toContain('import type auth from "#locales/auth";');
+    expect(frTs).toContain("} satisfies TranslationOf<typeof auth>;");
   });
 
   it("supports next-intl migration to .ts", async () => {
     const sources = createMemorySourceProvider({
       "locales/en.json": JSON.stringify({ count: "{n, plural, one {# item} other {# items}}" }),
     });
-    const res = await migrateCatalogs({ from: "next-intl", to: "ts" }, sources);
+    const res = await migrateCatalogs({ from: "next-intl" }, sources);
     expect(res.files).toHaveLength(1);
     const first = res.files[0];
-    expect(first?.targetPath).toBe("locales/en.ts");
+    expect(first?.targetPath).toBe("locales/en/common.ts");
     expect(first?.content).toContain("{n, plural, one {# item} other {# items}}");
   });
 });
@@ -246,8 +249,17 @@ describe("runCli commands", () => {
     const stdout: string[] = [];
     const stderr: string[] = [];
     const memory = createMemorySourceProvider({
-      "locales/en.json": JSON.stringify({ hello: "Hello {{name}}" }),
-      "src/app.ts": `t("hello", { name: "Ada" });`,
+      "package.json": JSON.stringify({
+        name: "app",
+        imports: { "#locales/*": "./locales/en/*.ts" },
+      }),
+      "typedintl.config.json": JSON.stringify({ catalogs: "locales/{locale}/{namespace}.json" }),
+      "locales/en/common.json": JSON.stringify({ hello: "Hello {{name}}" }),
+      "src/app.ts": [
+        'import common from "#locales/common";',
+        'export const a = useTranslations(common)("hello", { name: "Ada" });',
+        "",
+      ].join("\n"),
     });
 
     const io = {
@@ -259,41 +271,31 @@ describe("runCli commands", () => {
     expect(await runCli(["--version"], io)).toBe(0);
     expect(stdout.at(-1)).toBe(TYPEDINTL_CLI_VERSION);
 
-    // Check fails before migration because {{name}} is not valid ICU
+    // Check fails before migration: the catalog is JSON.
     expect(await runCli(["check", "--format", "json"], io)).toBe(1);
+    expect(stdout.at(-1)).toContain("is a JSON catalog");
 
-    // Migrate i18next -> icu
-    expect(await runCli(["migrate", "--from", "i18next", "--to", "icu", "--in-place"], io)).toBe(0);
-    expect(JSON.parse(await memory.readFile("locales/en.json"))).toEqual({
-      hello: "Hello {name}",
-    });
+    // Migrate i18next -> namespace modules
+    expect(await runCli(["migrate", "--from", "i18next", "--in-place"], io)).toBe(0);
+    const migrated = await memory.readFile("locales/en/common.ts");
+    expect(migrated).toContain('hello: "Hello {name}"');
+    expect(stdout.at(-2)).toBe(
+      'Set "catalogs": "locales/{locale}/{namespace}.ts" in the typedintl config.',
+    );
+    const config = { catalogs: "locales/{locale}/{namespace}.ts" };
+    await memory.writeFile("typedintl.config.json", JSON.stringify(config));
 
     // Check passes after migration
     expect(await runCli(["check", "--format", "json"], io)).toBe(0);
 
-    // Export PO & import back
+    // Export PO from the project & import it back into the language file
     expect(
-      await runCli(
-        [
-          "export",
-          "--format",
-          "po",
-          "--locale",
-          "en",
-          "--in",
-          "locales/en.json",
-          "--out",
-          "out.po",
-        ],
-        io,
-      ),
+      await runCli(["export", "--format", "po", "--locale", "en", "--out", "out.po"], io),
     ).toBe(0);
-    expect(
-      await runCli(["import", "--format", "po", "--in", "out.po", "--out", "roundtrip.json"], io),
-    ).toBe(0);
-    expect(JSON.parse(await memory.readFile("roundtrip.json"))).toEqual({
-      hello: "Hello {name}",
-    });
+    expect(await runCli(["import", "--format", "po", "--in", "out.po", "--locale", "en"], io)).toBe(
+      0,
+    );
+    expect(await memory.readFile("locales/en/common.ts")).toBe(migrated);
     expect(stderr).toEqual([]);
   });
 });
@@ -365,11 +367,12 @@ describe("runCli UX", () => {
       "locales/de.json": JSON.stringify({ a: "A" }),
       "locales/fr.json": JSON.stringify({ a: "A" }),
     });
-    expect(
-      await runCli(["migrate", "--from", "json", "--to", "ts", "--in-place"], migrate.io),
-    ).toBe(0);
-    const fr = await migrate.io.createProvider().readFile("locales/fr.ts");
-    expect(fr).toContain("satisfies LocaleShape<typeof de>");
+    expect(await runCli(["migrate", "--from", "json", "--in-place"], migrate.io)).toBe(0);
+    const written = migrate.io.createProvider();
+    expect(await written.readFile("locales/de/common.ts")).toContain("defineMessages({");
+    expect(await written.readFile("locales/fr/common.ts")).toContain(
+      "satisfies TranslationOf<typeof common>",
+    );
   });
 
   it("prefixes validation errors", async () => {
@@ -379,7 +382,7 @@ describe("runCli UX", () => {
   });
 
   it("fails with a warning when no source files match, unless --allow-empty", async () => {
-    const files = { "locales/en.json": JSON.stringify({ hello: "Hello" }) };
+    const files = { "locales/en.ts": 'export default { hello: "Hello" };\n' };
     const strict = makeIo(files);
     expect(await runCli(["check", "--format", "json"], strict.io)).toBe(1);
     expect(strict.stdout.join("")).toContain("no-files");
@@ -390,7 +393,7 @@ describe("runCli UX", () => {
   });
 
   it("says why an empty run fails, and passes when the config turns no-files off", async () => {
-    const files = { "locales/en.json": JSON.stringify({ hello: "Hello" }) };
+    const files = { "locales/en.ts": 'export default { hello: "Hello" };\n' };
     const strict = makeIo(files);
     expect(await runCli(["check"], strict.io)).toBe(1);
     expect(strict.stderr.join("\n")).toContain("No source files matched the include patterns");

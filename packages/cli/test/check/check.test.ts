@@ -9,6 +9,7 @@ import {
   createMemorySourceProvider,
 } from "../../src/project/source-provider.js";
 import type { Diagnostic } from "../../src/types.js";
+import { catalogModule } from "../helpers/catalog-module.js";
 
 function hasDiagnostic(
   diagnostics: readonly Diagnostic[],
@@ -87,8 +88,8 @@ describe("checkProject (9-point stateless validator)", () => {
 
   it("1 & 2. detects missing keys and extra/orphaned keys across locales", async () => {
     const sources = createMemorySourceProvider({
-      "locales/en.json": JSON.stringify({ hello: "Hello", save: "Save" }),
-      "locales/es.json": JSON.stringify({ hello: "Hola", legacy: "Antiguo" }),
+      "locales/en.ts": catalogModule({ hello: "Hello", save: "Save" }),
+      "locales/es.ts": catalogModule({ hello: "Hola", legacy: "Antiguo" }),
       "src/app.ts": `t("hello"); t("save");`,
     });
 
@@ -100,7 +101,7 @@ describe("checkProject (9-point stateless validator)", () => {
 
   it("3. detects undefined keys across t(), t.scope(), t.list(), t.map(), t.match(), msg(), and selectors", async () => {
     const sources = createMemorySourceProvider({
-      "locales/en.json": JSON.stringify({
+      "locales/en.ts": catalogModule({
         auth: { login: "Login" },
         statuses: { open: "Open" },
       }),
@@ -134,7 +135,7 @@ describe("checkProject (9-point stateless validator)", () => {
 
   it("3b. reads tiError() codes as full keys, and leaves registry calls alone", async () => {
     const sources = createMemorySourceProvider({
-      "locales/en.json": JSON.stringify({
+      "locales/en.ts": catalogModule({
         signup: { name: { required: "Enter a name" } },
         validation: { tooShort: "Too short" },
       }),
@@ -159,7 +160,7 @@ describe("checkProject (9-point stateless validator)", () => {
 
   it("4. detects unused keys while respecting dynamicPrefixes, ignoreUnused, and template prefixes", async () => {
     const sources = createMemorySourceProvider({
-      "locales/en.json": JSON.stringify({
+      "locales/en.ts": catalogModule({
         used: "Used",
         dead: "Never used",
         errors: { e1: "Error 1", e2: "Error 2" },
@@ -182,7 +183,7 @@ describe("checkProject (9-point stateless validator)", () => {
 
   it("5. detects ICU syntax errors via typedintl/syntax/icu parseICU", async () => {
     const sources = createMemorySourceProvider({
-      "locales/en.json": JSON.stringify({
+      "locales/en.ts": catalogModule({
         brokenBrace: "Hello {name",
         missingOther: "{count, plural, one {# item}}",
         unclosedTag: "Click <bold>here",
@@ -198,10 +199,10 @@ describe("checkProject (9-point stateless validator)", () => {
 
   it("6. detects cross-locale ICU placeholder and rich-text tag parity mismatches", async () => {
     const sources = createMemorySourceProvider({
-      "locales/en.json": JSON.stringify({
+      "locales/en.ts": catalogModule({
         welcome: "Hi <bold>{user}</bold>, {count, number}",
       }),
-      "locales/de.json": JSON.stringify({
+      "locales/de.ts": catalogModule({
         welcome: "Hallo {username}, <italic>willkommen</italic>",
       }),
       "src/app.ts": `t("welcome");`,
@@ -215,14 +216,14 @@ describe("checkProject (9-point stateless validator)", () => {
 
   it("7. checks CLDR plural category completeness via Intl.PluralRules", async () => {
     const sources = createMemorySourceProvider({
-      "locales/en.json": JSON.stringify({
+      "locales/en.ts": catalogModule({
         apples: "{count, plural, one {# apple} other {# apples}}",
       }),
-      "locales/ar.json": JSON.stringify({
+      "locales/ar.ts": catalogModule({
         // Arabic requires zero, one, two, few, many, other
         apples: "{count, plural, one {تفاحة} other {# تفاحات}}",
       }),
-      "locales/ja.json": JSON.stringify({
+      "locales/ja.ts": catalogModule({
         // Japanese only requires other
         apples: "{count, plural, other {#個のりんご}}",
       }),
@@ -240,8 +241,8 @@ describe("checkProject (9-point stateless validator)", () => {
   it("5/7. a template shared by keys and locales is parsed once but reported at every site", async () => {
     const plural = "{count, plural, one {# x} other {# xs}}";
     const sources = createMemorySourceProvider({
-      "locales/en.json": JSON.stringify({ a: "{broken", b: "{broken", c: plural }),
-      "locales/ru.json": JSON.stringify({ a: "{broken", b: "{broken", c: plural }),
+      "locales/en.ts": catalogModule({ a: "{broken", b: "{broken", c: plural }),
+      "locales/ru.ts": catalogModule({ a: "{broken", b: "{broken", c: plural }),
       "src/app.ts": `t("a"); t("b"); t("c", { count: 1 });`,
     });
     const result = await checkProject(sources, { workers: false });
@@ -255,32 +256,32 @@ describe("checkProject (9-point stateless validator)", () => {
     const sources = createMemorySourceProvider({
       // English and German `one` is exactly 1: `=1` makes it unreachable. English ordinal `one`
       // is 1, 21, 31, …, so `=1` does not cover it.
-      "locales/en.json": JSON.stringify({
+      "locales/en.ts": catalogModule({
         items: "{count, plural, =1 {one item} other {# items}}",
         place: "{n, selectordinal, =1 {first} two {#nd} few {#rd} other {#th}}",
         // With `offset:1`, `one` is count 2, and count 0 (`-1`, also `one`).
         shifted: "{count, plural, offset:1 =0 {nobody} =2 {you and one other} other {# more}}",
       }),
-      "locales/de.json": JSON.stringify({
+      "locales/de.ts": catalogModule({
         items: "{count, plural, =1 {ein Artikel} other {# Artikel}}",
         place: "{n, selectordinal, other {#.}}",
         shifted: "{count, plural, offset:1 =2 {du und einer} other {du und #}}",
       }),
       // French `one` takes 0 and 1.5 as well as 1, so `=1` leaves it reachable. French ordinal
       // `one` is exactly 1.
-      "locales/fr.json": JSON.stringify({
+      "locales/fr.ts": catalogModule({
         items: "{count, plural, =1 {un article} many {# d'articles} other {# articles}}",
         place: "{n, selectordinal, =1 {premier} other {#e}}",
         shifted: "{count, plural, offset:1 one {x} many {x} other {x}}",
       }),
       // Russian `one` takes 1, 21, 31, …: `=1` leaves it reachable.
-      "locales/ru.json": JSON.stringify({
+      "locales/ru.ts": catalogModule({
         items: "{count, plural, =1 {один} few {#} many {#} other {#}}",
         place: "{n, selectordinal, other {#-й}}",
         shifted: "{count, plural, offset:1 one {x} few {x} many {x} other {x}}",
       }),
       // Arabic `zero`, `one` and `two` are exactly 0, 1 and 2; `few` is 3-10, 103-110, ….
-      "locales/ar.json": JSON.stringify({
+      "locales/ar.ts": catalogModule({
         items: "{count, plural, =0 {لا شيء} =1 {واحد} =2 {اثنان} few {#} many {#} other {#}}",
         place: "{n, selectordinal, other {#}}",
         shifted: "{count, plural, =0 {x} one {x} two {x} =3 {x} many {x} other {x}}",
@@ -302,9 +303,9 @@ describe("checkProject (9-point stateless validator)", () => {
 
   it("7. plural-completeness: missing CLDR `many` is a warning, missing `other` an error", async () => {
     const sources = createMemorySourceProvider({
-      "locales/en.json": JSON.stringify({ items_one: "{{count}} item", items_other: "items" }),
-      "locales/fr.json": JSON.stringify({ items_one: "{{count}} article", items_other: "x" }),
-      "locales/de.json": JSON.stringify({ items_one: "{{count}} Artikel" }),
+      "locales/en.ts": catalogModule({ items_one: "{{count}} item", items_other: "items" }),
+      "locales/fr.ts": catalogModule({ items_one: "{{count}} article", items_other: "x" }),
+      "locales/de.ts": catalogModule({ items_one: "{{count}} Artikel" }),
       "src/app.ts": `t("items", { count: 1 });`,
     });
     const result = await checkProject(sources, { syntax: "i18next", workers: false });
@@ -326,23 +327,70 @@ describe("checkProject (9-point stateless validator)", () => {
     ).toBe("error");
   });
 
-  it("reads catalogs with a UTF-8 BOM and reports unparsable catalogs as invalid-catalog", async () => {
+  it("reports unparsable catalogs as invalid-catalog with a line", async () => {
     const sources = createMemorySourceProvider({
-      "locales/en.json": `\uFEFF${JSON.stringify({ title: "Title" })}`,
-      "locales/fr.json": '{\n  "title": "Titre",\n}',
+      "locales/en.ts": catalogModule({ title: "Title" }),
+      "locales/fr.ts": 'export default {\n  title: "Titre",\n  = \n};\n',
       "src/app.ts": `t("title");`,
     });
     const result = await checkProject(sources, { workers: false });
     const invalid = onlyDiagnostic(result.diagnostics, "invalid-catalog");
-    expect(invalid).toMatchObject({ severity: "error", file: "locales/fr.json", line: 3 });
-    expect(invalid.message).toContain("locales/fr.json");
+    expect(invalid).toMatchObject({ severity: "error", file: "locales/fr.ts", line: 3 });
+    expect(invalid.message).toContain("locales/fr.ts");
     expect(result.diagnostics.filter((d) => d.rule !== "invalid-catalog")).toEqual([]);
     expect(result.stats.totalKeys).toBe(1);
   });
 
+  it("rejects JSON catalogs with one invalid-catalog error pointing to typedintl migrate", async () => {
+    const sources = createMemorySourceProvider({
+      "locales/en.json": JSON.stringify({ title: "Title" }),
+      "src/app.ts": `t("title");`,
+    });
+    const result = await checkProject(sources, { workers: false });
+    const invalid = onlyDiagnostic(result.diagnostics, "invalid-catalog");
+    expect(result.diagnostics).toHaveLength(1);
+    expect(invalid).toMatchObject({ severity: "error", file: "locales/en.json" });
+    expect(invalid.message).toContain("is a JSON catalog");
+    expect(invalid.message).toContain("typedintl migrate");
+    expect(invalid.message).toContain("Nothing else was checked.");
+    expect(result.passed).toBe(false);
+    expect(result.stats.stoppedAtJsonCatalogs).toBe(true);
+  });
+
+  it("passes JSON that is no catalog, and JSON a catalog module replaced", async () => {
+    const sources = createMemorySourceProvider({
+      "locales/en.ts": catalogModule({ title: "Title" }),
+      "locales/tsconfig.json": "{}",
+      "locales/package.json": "{}",
+      "locales/fixtures/sample.json": '{ "a": 1 }',
+      "locales/en/fixtures/greeting.json": '{ "hi": "Hi" }',
+      // Left over from `typedintl migrate --in-place`: its locale has catalog modules.
+      "locales/en.json": JSON.stringify({ title: "Title" }),
+      "src/app.ts": `t("title");`,
+    });
+    const result = await checkProject(sources, { workers: false });
+    expect(result.diagnostics).toEqual([]);
+    expect(result.passed).toBe(true);
+  });
+
+  it("reports JSON catalogs next to catalog modules, and checks the modules", async () => {
+    const sources = createMemorySourceProvider({
+      "locales/en.ts": catalogModule({ title: "Title" }),
+      "locales/de.json": JSON.stringify({ title: "Titel" }),
+      "locales/xx.json": JSON.stringify({ title: "Not a declared locale" }),
+      "src/app.ts": `t("title"); t("missing");`,
+    });
+    const result = await checkProject(sources, { workers: false, locales: ["en", "de"] });
+    const invalid = onlyDiagnostic(result.diagnostics, "invalid-catalog");
+    expect(invalid).toMatchObject({ severity: "error", file: "locales/de.json" });
+    expect(invalid.message).not.toContain("Nothing else was checked");
+    expect(onlyDiagnostic(result.diagnostics, "undefined-key").key).toBe("missing");
+    expect(result.stats.stoppedAtJsonCatalogs).toBeUndefined();
+  });
+
   it("8. detects duplicate source values with configurable minLength and severity", async () => {
     const sources = createMemorySourceProvider({
-      "locales/en.json": JSON.stringify({
+      "locales/en.ts": catalogModule({
         ok1: "OK",
         ok2: "OK",
         savePrimary: "Save changes",
@@ -361,7 +409,7 @@ describe("checkProject (9-point stateless validator)", () => {
 
   it("9. detects UI-sink hardcoded static wordings while respecting all ignore rules and pragmas", async () => {
     const sources = createMemorySourceProvider({
-      "locales/en.json": JSON.stringify({ ok: "Okay" }),
+      "locales/en.ts": catalogModule({ ok: "Okay" }),
       "src/Form.tsx": `
         export function Form({ t, isSaving, err, show }: any) {
           return (
@@ -439,7 +487,7 @@ describe("checkProject (9-point stateless validator)", () => {
 
   it("9. hardcoded-text skips code elements, PascalCase names and host or path pieces", async () => {
     const sources = createMemorySourceProvider({
-      "locales/en.json": JSON.stringify({ ok: "Okay" }),
+      "locales/en.ts": catalogModule({ ok: "Okay" }),
       "src/Demo.tsx": `
         export function Demo({ x, id, brand }: any) {
           return (
@@ -487,7 +535,7 @@ describe("checkProject (9-point stateless validator)", () => {
     const dir = await mkdtemp(path.join(tmpdir(), "typedintl-cli-"));
     try {
       const disk = createDiskSourceProvider(dir);
-      await disk.writeFile("locales/en.json", JSON.stringify({ title: "Dashboard" }));
+      await disk.writeFile("locales/en.ts", catalogModule({ title: "Dashboard" }));
       const writes: Promise<void>[] = [];
       for (let i = 0; i < 18; i++) {
         writes.push(
