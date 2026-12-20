@@ -169,29 +169,21 @@ const field = (node: unknown, name: string): unknown =>
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- any object, read by field name
   typeof node === "object" && node !== null ? (node as Loose)[name] : undefined;
 
-/** The first parameter of a signature's declaration. */
-function firstParameter(declaration: unknown): AstNode | undefined {
-  const parameters: unknown = field(declaration, "parameters");
-  if (!Array.isArray(parameters)) return undefined;
-  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- a declaration's parameters are nodes
-  return parameters[0] as AstNode | undefined;
-}
-
 const WRAPPING_FIELDS = ["expression", "whenTrue", "whenFalse", "left", "right"];
 const wraps = (parent: AstNode, child: AstNode): boolean =>
   WRAPPING_FIELDS.some((name) => field(parent, name) === child);
 
 /**
- * The call `node` is the first argument of, through parentheses, casts, `?:`, `||` and `??`;
- * `undefined` when it is something else.
+ * The first argument of a call that `node` is, or is in through parentheses, casts, `?:`, `||`
+ * and `??`; `undefined` when it is something else.
  */
-function callOfArgument(node: AstNode): AstNode | undefined {
+function firstArgument(node: AstNode): AstNode | undefined {
   let top = node;
   for (let depth = 0; depth < MAX_DEPTH; depth++) {
     const parent = top.parent;
     if (parent === undefined) return undefined;
     const args = field(parent, "arguments");
-    if (Array.isArray(args)) return args[0] === top ? parent : undefined;
+    if (Array.isArray(args)) return args[0] === top ? top : undefined;
     if (!wraps(parent, top)) return undefined;
     top = parent;
   }
@@ -211,7 +203,7 @@ interface ClassicType {
 interface ClassicChecker {
   getTypeAtLocation(node: AstNode): ClassicType;
   getBaseConstraintOfType(type: ClassicType): ClassicType | undefined;
-  getResolvedSignature(node: AstNode): { getDeclaration(): unknown } | undefined;
+  getContextualType(node: AstNode): ClassicType | undefined;
   isTypeAssignableTo?(source: ClassicType, target: ClassicType): boolean;
 }
 
@@ -311,12 +303,11 @@ function classicReader(ts: ClassicTs, configFile: string): KeyTypeReader {
         const checker = program.getTypeChecker();
         const adapter = classicAdapter(ts, checker);
         const takesAll = (node: AstNode, type: ClassicType): boolean => {
-          const call = callOfArgument(node);
-          if (call === undefined || checker.isTypeAssignableTo === undefined) return false;
-          const declaration = checker.getResolvedSignature(call)?.getDeclaration();
-          const first = firstParameter(declaration);
-          if (first === undefined) return false;
-          const declared = checker.getTypeAtLocation(first);
+          const argument = firstArgument(node);
+          if (argument === undefined || checker.isTypeAssignableTo === undefined) return false;
+          // The parameter's type in this call: the keys of the namespace a translator is of.
+          const declared = checker.getContextualType(argument);
+          if (declared === undefined) return false;
           return coversParameter(
             adapter,
             declared,
@@ -361,9 +352,7 @@ interface NativeType {
 interface NativeChecker {
   getTypeAtLocation(nodes: readonly AstNode[]): (NativeType | undefined)[];
   getBaseConstraintOfType(type: NativeType): NativeType | undefined;
-  getResolvedSignature(
-    node: AstNode,
-  ): { readonly declaration?: { resolve(): unknown } | undefined } | undefined;
+  getContextualType(node: AstNode): NativeType | undefined;
   isTypeAssignableTo(source: NativeType, target: NativeType): boolean;
 }
 
@@ -467,12 +456,9 @@ function nativeReader(mod: NativeModule, api: NativeApi, configFile: string): Ke
           const types = checker.getTypeAtLocation(present);
           const typeOf = new Map(present.map((node, index) => [node, types[index]]));
           const takesAll = (node: AstNode, type: NativeType): boolean => {
-            const call = callOfArgument(node);
-            if (call === undefined) return false;
-            const declaration = checker.getResolvedSignature(call)?.declaration?.resolve();
-            const first = firstParameter(declaration);
+            const argument = firstArgument(node);
             const declared =
-              first === undefined ? undefined : checker.getTypeAtLocation([first])[0];
+              argument === undefined ? undefined : checker.getContextualType(argument);
             if (declared === undefined) return false;
             return coversParameter(adapter, declared, type, (bound, target) =>
               checker.isTypeAssignableTo(bound, target),

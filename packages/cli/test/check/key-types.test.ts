@@ -1,6 +1,6 @@
 /**
  * `typedintl check` follows keys built from variables by their TypeScript types: on disk, with
- * the project's own compiler (TypeScript 7's native API, and the compiler API of TypeScript 5),
+ * the project's own compiler (TypeScript 7's native API, and the compiler API of TypeScript 6 and 5),
  * in the tsconfig shapes of a Vite app (build and dev), its Vitest files, a Next.js app, a Node
  * service and a workspace.
  */
@@ -19,6 +19,7 @@ import type { Diagnostic } from "../../src/types.js";
 const require = createRequire(import.meta.url);
 const COMPILERS = [
   { name: "TypeScript 7", module: "typescript" },
+  { name: "TypeScript 6", module: "typescript-6.0" },
   { name: "TypeScript 5", module: "typescript-5.9" },
 ] as const;
 
@@ -242,6 +243,94 @@ const WORKSPACE: Tree = {
   ],
 };
 
+/** A project with namespace modules: the keys of a translator are those of its namespace. */
+const NAMESPACES: Tree = {
+  "package.json": json({
+    name: "key-types-namespaces",
+    private: true,
+    type: "module",
+    imports: { "#locales/*": "./src/locales/*/en.ts" },
+  }),
+  "tsconfig.json": json({
+    compilerOptions: {
+      ...BASE_OPTIONS,
+      module: "esnext",
+      moduleResolution: "bundler",
+      allowImportingTsExtensions: true,
+      paths: { "@typedintl/core": ["./stubs/core.ts"] },
+    },
+    include: ["src", "stubs"],
+  }),
+  "typedintl.config.json": json({
+    locales: ["en"],
+    catalogs: "src/locales/{namespace}/{locale}.ts",
+    include: ["src/**/*.ts"],
+  }),
+  // The project has no packages installed: this keeps the words' literal types, as the real one does.
+  "stubs/core.ts": ["export const defineMessages = <const T>(messages: T): T => messages;"],
+  "src/locales/home/en.ts": [
+    'import { defineMessages } from "@typedintl/core";',
+    "",
+    "export default defineMessages({",
+    '  plain: "Plain",',
+    '  status: { active: "Active", inactive: "Inactive", archived: "Archived" },',
+    '  nav: { home: "Home", about: "About" },',
+    '  features: { search: { title: "Search" }, share: { title: "Share" } },',
+    "});",
+  ],
+  "src/i18n.ts": [
+    "type Leaves<T, P extends string = ''> = {",
+    "  [K in keyof T & string]: T[K] extends string ? `${P}${K}` : Leaves<T[K], `${P}${K}.`>;",
+    "}[keyof T & string];",
+    "export type KeyOf<N> = Leaves<N>;",
+    "export type Translator<N> = (key: KeyOf<N>) => string;",
+    "export declare function useTranslations<N>(namespace: N): Translator<N>;",
+    "export declare function getTranslations<N>(namespace: N): Promise<Translator<N>>;",
+  ],
+  "src/app.ts": [
+    'import home from "#locales/home";',
+    'import { getTranslations, useTranslations, type KeyOf } from "./i18n";',
+    "",
+    "const FEATURES = [",
+    '  { titleKey: "features.search.title" },',
+    '  { titleKey: "features.share.title" },',
+    "] as const;",
+    "",
+    "export function client(",
+    '  status: "active" | "inactive",',
+    '  key: "nav.home" | "nav.about",',
+    "  anyKey: KeyOf<typeof home>,",
+    "): string[] {",
+    "  const t = useTranslations(home);",
+    "  return [",
+    '    t("plain"),',
+    "    t(`status.${status}`),", // a template key on a namespace
+    "    t(key),", // a namespace translator passed a union key
+    "    t(anyKey),", // every key of the namespace: a dynamic key
+    "  ];",
+    "}",
+    "",
+    "export async function server(): Promise<string[]> {",
+    "  const t = await getTranslations(home);",
+    "  return FEATURES.map((feature) => t(feature.titleKey));",
+    "}",
+  ],
+};
+
+/** A key of the namespace the types allow and its words lack. */
+const NAMESPACE_BUG: Tree = {
+  "src/broken.ts": [
+    'import home from "#locales/home";',
+    'import { getTranslations } from "./i18n";',
+    "",
+    'export async function broken(kind: "home" | "missing"): Promise<string> {',
+    "  const t = await getTranslations(home);",
+    "  // @ts-expect-error -- the bug `check` reports.",
+    "  return t(`nav.${kind}`);",
+    "}",
+  ],
+};
+
 const summary = (diagnostics: readonly Diagnostic[]): string[] =>
   diagnostics.map((d) => `${d.severity}:${d.rule}:${d.key ?? ""}`).toSorted();
 
@@ -276,7 +365,7 @@ const UNTYPED = [
   "warning:unused-key:steps.two",
 ];
 
-describe.each(COMPILERS)("keys built from variables, read with $name", ({ module }) => {
+describe.each(COMPILERS)("keys built from variables, read with $name", ({ name, module }) => {
   let root: string;
 
   const write = (dir: string, tree: Tree): void => {
@@ -315,6 +404,8 @@ describe.each(COMPILERS)("keys built from variables, read with $name", ({ module
     for (const [mode, tree] of Object.entries(MODES)) write(mode, tree);
     write("broken", { ...MODES["vitest"], ...EXTRAS });
     write("workspace", WORKSPACE);
+    write("namespaces", NAMESPACES);
+    write("namespace-bug", { ...NAMESPACES, ...NAMESPACE_BUG });
   });
 
   afterAll(() => {
@@ -324,9 +415,7 @@ describe.each(COMPILERS)("keys built from variables, read with $name", ({ module
   it.each(Object.keys(MODES))("resolves each form of key in a %s project", async (mode) => {
     const { result, debug } = await check(mode);
     expect(summary(result.diagnostics)).toEqual(TYPED);
-    expect(debug.join("\n")).toContain(
-      `(${module === "typescript" ? "TypeScript 7" : "TypeScript 5"})`,
-    );
+    expect(debug.join("\n")).toContain(`(${name})`);
   });
 
   it("reports what 0.5.0 does with `keyTypes: false`, and loads no compiler", async () => {
@@ -364,6 +453,36 @@ describe.each(COMPILERS)("keys built from variables, read with $name", ({ module
     expect(summary(named.result.diagnostics)).toEqual(TYPED);
     const missing = await check("vite", { tsconfig: "tsconfig.none.json" });
     expect(summary(missing.result.diagnostics)).toEqual(UNTYPED);
+  });
+
+  it("resolves keys read through a namespace translator (useTranslations, getTranslations)", async () => {
+    const { result } = await check("namespaces");
+    expect(summary(result.diagnostics)).toEqual([
+      // `t(anyKey)` reads no key of the namespace in particular.
+      "info:dynamic-key:",
+      // `status.${status}` on the namespace: the types never give `archived`.
+      "info:unused-dynamic-key:home.status.archived",
+    ]);
+    // Without the types, the union key and the const object's keys are not followed.
+    const untyped = await check("namespaces", { keyTypes: false });
+    expect(summary(untyped.result.diagnostics)).toEqual([
+      "info:dynamic-key:",
+      "info:dynamic-key:",
+      "info:dynamic-key:",
+      "warning:unused-key:home.features.search.title",
+      "warning:unused-key:home.features.share.title",
+      "warning:unused-key:home.nav.about",
+      "warning:unused-key:home.nav.home",
+    ]);
+  });
+
+  it("reports a key of a namespace the types allow and its words lack", async () => {
+    const { result } = await check("namespace-bug");
+    expect(result.diagnostics.filter((d) => d.severity === "error")).toMatchObject([
+      { rule: "undefined-key", key: "home.nav.missing", file: "src/broken.ts", line: 7 },
+    ]);
+    const untyped = await check("namespace-bug", { keyTypes: false });
+    expect(untyped.result.diagnostics.filter((d) => d.severity === "error")).toEqual([]);
   });
 
   it("resolves keys across the packages of a workspace, each by its own tsconfig", async () => {
