@@ -185,6 +185,20 @@ export interface WrittenWords {
   readonly extra: readonly string[];
   /** Lists translated only in part, which a new file cannot hold whole: left out (dotted). */
   readonly partial: readonly string[];
+  /** Keys removed from the language files (`remove`), dotted. */
+  readonly removed: readonly string[];
+}
+
+/** What {@link writeProjectWords} writes. */
+export interface ImportedWords {
+  /** The words, nested by namespace (as {@link projectWords} returns them). */
+  readonly words: Record<string, unknown>;
+  /**
+   * Keys to remove from the locale's language files, each a path of keys nested by namespace
+   * (`["editor", "preview"]`): what `import --base --prune` found the branch removed. A key no
+   * file holds is skipped.
+   */
+  readonly remove?: readonly (readonly string[])[] | undefined;
 }
 
 /** The words below the dotted `namespace`, taken out of `words` (`undefined` when none). */
@@ -238,7 +252,7 @@ function assertDeclared(config: CliConfig, locale: string): void {
  * @param sources - Reads and writes the files.
  * @param config - The project's config.
  * @param locale - The locale the words translate into.
- * @param words - The words, nested by namespace (as {@link projectWords} returns them).
+ * @param input - The words, nested by namespace, and the keys to remove.
  * @returns The files written, and the keys no namespace holds.
  * @throws When `locale` is not one of the config's locales, the project has no namespace modules, a
  *   namespace's key lies where another namespace is, a new language file has no path (or would be
@@ -251,8 +265,9 @@ export async function writeProjectWords(
   sources: SourceProvider,
   config: CliConfig,
   locale: string,
-  words: Record<string, unknown>,
+  input: ImportedWords,
 ): Promise<WrittenWords> {
+  const { words } = input;
   assertDeclared(config, locale);
   const listed = await catalogFilesInMergeOrder(sources, config);
   const mains = listed.filter((entry) => entry.locale === config.defaultLocale);
@@ -263,51 +278,110 @@ export async function writeProjectWords(
   }
   const mainWords = await Promise.all(mains.map((entry) => readCatalogWords(sources, entry.file)));
   const shape = nestedWords(mains, mainWords);
-  const remaining = shaped(structuredClone(words), shape);
-  if (!isObj(remaining)) return { files: [], placed: 0, unplaced: [], extra: [], partial: [] };
-  const isMain = locale === config.defaultLocale;
-  // Deepest first: a child namespace's words are not its parent's.
-  const byDepth = mains
-    .map((entry, at) => ({ entry, words: mainWords[at] }))
-    .toSorted((left, right) => depth(right.entry.namespace) - depth(left.entry.namespace));
-  const planned: { file: string; content: Promise<PlannedFile> }[] = [];
-  const extra: string[] = [];
-  let placed = 0;
-  for (const { entry: main, words: own } of byDepth) {
-    const found = main.namespace === "" ? remaining : takeAt(remaining, main.namespace);
-    if (found === undefined) continue;
-    const taken = isMain ? found : withoutExtra(found, own, main.namespace, extra);
-    const count = leafKeys(taken).length;
-    if (!isObj(taken) || count === 0) continue;
-    placed += count;
-    const file =
-      listed.find((entry) => entry.locale === locale && entry.namespace === main.namespace)?.file ??
-      languagePath(config, main, locale);
-    if (file === undefined) {
-      throw new Error(
-        `No language file of the namespace "${main.namespace}" in "${locale}", and the config's catalogs pattern names no single path for one: create ${main.file}'s counterpart first.`,
-      );
-    }
-    const role = { main: isMain, namespace: main.namespace };
-    planned.push({ file, content: languageFileWith(sources, file, taken, role) });
-  }
-  const unplaced = mains.some((main) => main.namespace === "") ? [] : leafKeys(remaining);
+  const shapedWords = shaped(structuredClone(words), shape);
+  const remaining = isObj(shapedWords) ? shapedWords : {};
+  const plan = planFiles(sources, config, locale, {
+    listed,
+    mains: mains.map((entry, at) => ({ entry, words: mainWords[at] })),
+    remaining,
+    remove: input.remove ?? [],
+  });
+  const atRoot = mains.some((main) => main.namespace === "");
+  const unplaced = [...(atRoot ? [] : leafKeys(remaining)), ...plan.unplacedRemovals];
   // Every file is planned before any is written, and they are written as one change: one that
   // cannot take the words, or cannot be written, writes nothing.
-  const contents = await Promise.all(planned.map((entry) => entry.content));
-  const written = planned.filter((_, at) => contents[at]?.changed === true);
+  const contents = await Promise.all(plan.files.map((entry) => entry.content));
+  const written = plan.files.filter((_, at) => contents[at]?.changed === true);
   await writeAllFiles(
     sources,
-    planned.flatMap((entry, at) => {
+    plan.files.flatMap((entry, at) => {
       const content = contents[at];
       return content?.changed === true ? [{ path: entry.file, content: content.content }] : [];
     }),
   );
   return {
     files: written.map((entry) => entry.file).toSorted(),
-    placed,
+    placed: plan.placed,
     unplaced,
-    extra,
+    extra: plan.extra,
     partial: contents.flatMap((content) => content.partial),
+    removed: contents.flatMap((content) => content.removed),
   };
+}
+
+/** What {@link planFiles} works from. */
+interface PlanInput {
+  readonly listed: readonly ListedCatalogFile[];
+  /** The default locale's files, with their words. */
+  readonly mains: readonly { readonly entry: ListedCatalogFile; readonly words: unknown }[];
+  /** The imported words, in the default locale's shape; each namespace's are taken out. */
+  readonly remaining: Record<string, unknown>;
+  readonly remove: readonly (readonly string[])[];
+}
+
+/** The namespace of `mains` deepest above `path` (whose keys start with its own). */
+function ownerOf(
+  path: readonly string[],
+  mains: PlanInput["mains"],
+): { readonly namespace: string; readonly rest: readonly string[] } | undefined {
+  let owner: string | undefined;
+  for (const { entry } of mains) {
+    const segments = entry.namespace === "" ? [] : entry.namespace.split(".");
+    const inside =
+      segments.length < path.length && segments.every((segment, at) => path[at] === segment);
+    if (inside && (owner === undefined || depth(entry.namespace) > depth(owner))) {
+      owner = entry.namespace;
+    }
+  }
+  return owner === undefined ? undefined : { namespace: owner, rest: path.slice(depth(owner)) };
+}
+
+/** The language files to write: each namespace's words and removals, in the file of `locale`. */
+function planFiles(
+  sources: SourceProvider,
+  config: CliConfig,
+  locale: string,
+  input: PlanInput,
+): {
+  readonly files: readonly { readonly file: string; readonly content: Promise<PlannedFile> }[];
+  readonly placed: number;
+  readonly extra: string[];
+  readonly unplacedRemovals: readonly string[];
+} {
+  const isMain = locale === config.defaultLocale;
+  const removals = new Map<string, (readonly string[])[]>();
+  const unplacedRemovals: string[] = [];
+  for (const path of input.remove) {
+    const owner = ownerOf(path, input.mains);
+    if (owner === undefined) unplacedRemovals.push(path.join("."));
+    else removals.set(owner.namespace, [...(removals.get(owner.namespace) ?? []), owner.rest]);
+  }
+  // Deepest first: a child namespace's words are not its parent's.
+  const byDepth = input.mains.toSorted(
+    (left, right) => depth(right.entry.namespace) - depth(left.entry.namespace),
+  );
+  const files: { file: string; content: Promise<PlannedFile> }[] = [];
+  const extra: string[] = [];
+  let placed = 0;
+  for (const { entry: main, words: own } of byDepth) {
+    const found = main.namespace === "" ? input.remaining : takeAt(input.remaining, main.namespace);
+    const taken =
+      found === undefined || isMain ? found : withoutExtra(found, own, main.namespace, extra);
+    const count = leafKeys(taken).length;
+    const remove = removals.get(main.namespace) ?? [];
+    if (count === 0 && remove.length === 0) continue;
+    placed += count;
+    const file =
+      input.listed.find((entry) => entry.locale === locale && entry.namespace === main.namespace)
+        ?.file ?? languagePath(config, main, locale);
+    if (file === undefined) {
+      throw new Error(
+        `No language file of the namespace "${main.namespace}" in "${locale}", and the config's catalogs pattern names no single path for one: create ${main.file}'s counterpart first.`,
+      );
+    }
+    const role = { main: isMain, namespace: main.namespace, remove };
+    const imported = isObj(taken) ? taken : {};
+    files.push({ file, content: languageFileWith(sources, file, imported, role) });
+  }
+  return { files, placed, extra, unplacedRemovals };
 }

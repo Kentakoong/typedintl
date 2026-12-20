@@ -85,7 +85,7 @@ typedintl migrate --from i18next --in public/locales --out src/locales --dry-run
 typedintl migrate --to namespaces --workspace --dry-run
 ```
 
-`--from i18next`, `--from next-intl` and `--from json` write one namespace module per file in one run, even in a fresh project: `defineMessages` for the default locale, `satisfies TranslationOf<typeof ns>` for the others. They convert plurals, ordinals and `_male`/`_female` context keys to ICU. A whole-locale file (`en.json`) becomes one namespace per top-level object. `migrate` prints the `catalogs` pattern and the `"#locales/*"` import to set. A language file that exists is left as it is (`--force` overwrites it). `--to icu` writes ICU JSON instead. `--dry-run` previews the result. See [Migrating](https://github.com/Kentakoong/typedintl/wiki/Migrating-to-typedintl).
+`--from i18next`, `--from next-intl` and `--from json` write one namespace module per file in one run, even in a fresh project: `defineMessages` for the default locale, `satisfies TranslationOf<typeof ns>` for the others. They convert plurals, ordinals and `_male`/`_female` context keys to ICU, and note other context-like keys (`greeting_formal` beside `greeting`), which stay plain keys. A whole-locale file (`en.json`) becomes one namespace per top-level object. `migrate` prints the `catalogs` pattern and the `"#locales/*"` import to set. A language file that exists is left as it is (`--force` overwrites it). `--to icu` writes ICU JSON instead. `--dry-run` previews the result. See [Migrating](https://github.com/Kentakoong/typedintl/wiki/Migrating-to-typedintl).
 
 typedintl loads catalogs from TypeScript or JavaScript modules only. `check` reports each JSON catalog (a JSON file named for a locale where the `catalogs` globs look) with the command that converts it, and the build plugins fail on one. Other JSON, such as `tsconfig.json` or fixtures, is not a catalog. Once the language files are written and `check` passes, delete the JSON files.
 
@@ -111,6 +111,12 @@ typedintl import --format po --in fr.po --locale fr
 `export` reads the locale's namespace modules, every key below its namespace (`checkout.title`), with the default locale as the source. A locale with no files yet exports the source keys, untranslated. A value it cannot read without running the module, such as a spread of an import, is left out with a warning.
 
 `import` merges each namespace's words into its language file of that locale, key by key: it replaces the string literals of the keys that changed and adds the missing keys. Keys the file holds and the import lacks stay, and so do comments, quotes and formatting. The words take the default locale's shape, so lists stay lists and flat JSON keys nest where the default locale nests them. In another locale, keys the default locale lacks are left out with a warning. It refuses, and writes nothing, when a changed key is not a literal, a file does not parse or cannot be read, or a file cannot be written there. A new file goes where the `catalogs` pattern puts it. `--in` and `--out` take one language file or a JSON file instead.
+
+To port a branch's translation file that forked from the target long ago, pass the revision it forked from with `--base`. Only the keys whose value the branch changed since then are imported, so the branch's own edits win and text the target changed since stays. `--prune` also removes the keys the file held at that revision and lacks now:
+
+```bash
+typedintl import --format json --in locales/en.json --locale en --base main --prune
+```
 
 ## Build plugins
 

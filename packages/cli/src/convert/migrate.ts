@@ -284,6 +284,35 @@ function matchGroup(key: string, bases: ReadonlySet<string>): GroupMatch | undef
 }
 
 /** Group i18next plural, ordinal and context keys; everything else stays a plain slot. */
+/** `<base>_<value>`: an i18next context variant when `<base>` is a message too. */
+const OTHER_CONTEXT_RE = /^(.+)_([A-Za-z][A-Za-z0-9]*)$/u;
+/** Suffixes that are no context value: plural categories and the forms converted on their own. */
+const NO_CONTEXT: ReadonlySet<string> = new Set([
+  ...PLURAL_CATEGORIES,
+  "ordinal",
+  "plural",
+  "male",
+  "female",
+]);
+
+/**
+ * Note a key that looks like an i18next context variant other than `_male`/`_female` (`greeting_formal`
+ * beside `greeting`): it is kept as a plain key, and only those two are converted.
+ */
+function noteOtherContext(
+  catalog: Record<string, unknown>,
+  key: string,
+  prefix: string,
+  notes: MigrateNotes | undefined,
+): void {
+  const [, base, value] = OTHER_CONTEXT_RE.exec(key) ?? [];
+  if (base === undefined || value === undefined || NO_CONTEXT.has(value)) return;
+  if (typeof catalog[base] !== "string") return;
+  notes?.add(
+    `"${joinKey(prefix, key)}" may be an i18next context variant of "${joinKey(prefix, base)}"; only _male and _female are converted to {context, select, …}, so it was kept as a separate key. Merge it into a select by hand if it is one.`,
+  );
+}
+
 function collectSlots(
   catalog: Record<string, unknown>,
   prefix: string,
@@ -299,6 +328,8 @@ function collectSlots(
         notes?.add(
           `"${joinKey(prefix, key)}" looks like an i18next context variant, but "${CONTEXT_SUFFIX_RE.exec(key)?.[1] ?? ""}" does not exist; it was kept as a separate key. Add the base message to convert it to {context, select, …}.`,
         );
+      } else if (typeof value === "string") {
+        noteOtherContext(catalog, key, prefix, notes);
       }
       slots.push({ key, value });
       continue;

@@ -9,7 +9,7 @@ import { topLevelConsts, wordsExpression } from "../catalog/namespace-module.js"
 import { localeSpecifier } from "../project/locale-imports.js";
 import { isMissingFile } from "../project/source-provider.js";
 import type { SourceProvider } from "../types.js";
-import { mergeWords, withoutProtoKeys } from "./merge-words.js";
+import { mergeWords, removeWords, withoutProtoKeys } from "./merge-words.js";
 import { parse } from "./namespaces/ast.js";
 import { languageFile } from "./namespaces/catalogs.js";
 
@@ -39,6 +39,8 @@ export interface PlannedFile {
   readonly changed: boolean;
   /** Lists the import translates only in part and the file cannot complete: left out (dotted). */
   readonly partial: readonly string[];
+  /** Keys removed from the file (dotted, below the namespace's path). */
+  readonly removed: readonly string[];
 }
 
 /** The file's source, or `undefined` when it does not exist. Any other read failure throws. */
@@ -94,14 +96,19 @@ export async function languageFileWith(
   sources: SourceProvider,
   file: string,
   words: Record<string, unknown>,
-  role: { readonly main: boolean; readonly namespace: string },
+  role: {
+    readonly main: boolean;
+    readonly namespace: string;
+    /** Keys to remove from an existing file, each a path below its words. */
+    readonly remove?: readonly (readonly string[])[] | undefined;
+  },
 ): Promise<PlannedFile> {
   const code = await readExisting(sources, file);
   const partial: string[] = [];
   if (code === undefined) {
     const complete = completeLists(words, undefined, role.namespace, partial);
     if (!isObj(complete) || Object.keys(complete).length === 0) {
-      return { content: "", changed: false, partial };
+      return { content: "", changed: false, partial, removed: [] };
     }
     if (!role.main && JS_EXT_RE.test(file)) {
       throw new Error(
@@ -109,10 +116,11 @@ export async function languageFileWith(
       );
     }
     const content = languageFile(withoutProtoKeys(complete), {
-      ...role,
+      main: role.main,
+      namespace: role.namespace,
       specifier: localeSpecifier(role.namespace),
     });
-    return { content, changed: true, partial };
+    return { content, changed: true, partial, removed: [] };
   }
   const parsed = parse(file, code);
   if (!parsed.ok) throw new Error(`${file} does not parse: fix it, then import again.`);
@@ -126,8 +134,25 @@ export async function languageFileWith(
   const consts = topLevelConsts(parsed.program);
   const complete = completeLists(words, current, role.namespace, partial);
   const imported = isObj(complete) ? complete : {};
-  const content = mergeWords({ code, file, object, consts, current, imported });
-  return { content, changed: content !== code, partial };
+  const merged = mergeWords({ code, file, object, consts, current, imported });
+  const { content, removed } = withRemoved(file, merged, role.remove ?? []);
+  const dotted = removed.map((path) => joinKey(role.namespace, path.join(".")));
+  return { content, changed: content !== code, partial, removed: dotted };
+}
+
+/** `code` without the keys `paths` name, removed after the import was merged in. */
+function withRemoved(
+  file: string,
+  code: string,
+  paths: readonly (readonly string[])[],
+): { readonly content: string; readonly removed: readonly (readonly string[])[] } {
+  if (paths.length === 0) return { content: code, removed: [] };
+  const parsed = parse(file, code);
+  const object = parsed.ok ? wordsExpression(parsed.program) : undefined;
+  if (object?.type !== "ObjectExpression")
+    throw new Error(`${file} does not parse after the import.`);
+  const result = removeWords({ code, file, object, paths });
+  return { content: result.code, removed: result.removed };
 }
 
 /** `put` `item` at `key` of `target`: two objects merge (the later value wins), else it replaces. */

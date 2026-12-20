@@ -575,8 +575,12 @@ export function mergeWords(input: {
   const { code, file, object, consts } = input;
   const ctx: MergeContext = { code, file, style: styleOf(code, object), edits: [], consts };
   mergeObject(ctx, object, input.imported, { path: [], current: input.current });
-  // Last first; at one offset, the edit made first ends up first.
-  const ordered = ctx.edits
+  return applyEdits(code, ctx.edits);
+}
+
+/** `code` with `edits` made, last first; at one offset, the edit made first ends up first. */
+function applyEdits(code: string, edits: readonly Edit[]): string {
+  const ordered = edits
     .map((edit, at) => ({ edit, at }))
     .toSorted((left, right) => right.edit.start - left.edit.start || right.at - left.at);
   let out = code;
@@ -584,6 +588,95 @@ export function mergeWords(input: {
     out = `${out.slice(0, edit.start)}${edit.text}${out.slice(edit.end)}`;
   }
   return out;
+}
+
+/** The edit that deletes `prop` from `object`: its line when it has one of its own, with its comma. */
+function removal(code: string, object: ObjectExpression, at: number): Edit {
+  const { properties } = object;
+  const prop = properties[at];
+  if (prop === undefined) throw new Error("No such property.");
+  const next = properties[at + 1];
+  const previous = properties[at - 1];
+  const close = object.end - 1;
+  const lineStart = code.lastIndexOf("\n", prop.start - 1) + 1;
+  const comma = LEADING_COMMA_RE.exec(code.slice(prop.end, next?.start ?? close));
+  const afterComma = prop.end + (comma?.[0].length ?? 0);
+  if (code.slice(lineStart, prop.start).trim() === "") {
+    const newline = code.indexOf("\n", afterComma);
+    const rest = code.slice(afterComma, newline === -1 ? close : newline).replace(/\r$/u, "");
+    // The whole line, with a trailing `// comment`, when nothing else is on it.
+    if (newline !== -1 && newline < close && COMMENT_ONLY_RE.test(rest)) {
+      return { start: lineStart, end: newline + 1, text: "" };
+    }
+  }
+  if (next !== undefined) return { start: prop.start, end: next.start, text: "" };
+  if (previous !== undefined) return { start: previous.end, end: prop.end, text: "" };
+  return { start: prop.start, end: afterComma, text: "" };
+}
+
+/** Push the edits that remove `path` (from `depth` on) below `object`; whether it was there. */
+function removePath(
+  ctx: MergeContext,
+  object: ObjectExpression,
+  path: readonly string[],
+  depth: number,
+): boolean {
+  const key = path[depth];
+  const at: number[] = [];
+  for (const [index, prop] of object.properties.entries()) {
+    if (propertyName(prop) === key) at.push(index);
+  }
+  const last = object.properties[at.at(-1) ?? -1];
+  if (last === undefined) {
+    const unknown = object.properties.some(
+      (prop) => prop.type === "SpreadElement" || propertyName(prop) === undefined,
+    );
+    if (unknown) {
+      refuse(
+        ctx,
+        path.slice(0, depth + 1),
+        "may be given by a spread or a computed key, so it cannot be removed",
+      );
+    }
+    return false;
+  }
+  if (depth === path.length - 1) {
+    for (const index of at) ctx.edits.push(removal(ctx.code, object, index));
+    return true;
+  }
+  const value = last.type === "SpreadElement" ? undefined : unwrap(last.value);
+  if (value?.type !== "ObjectExpression") {
+    const what = value === undefined ? "an expression" : writtenAs(value);
+    refuse(ctx, path.slice(0, depth + 1), `is written as ${what}, not as an object`);
+  }
+  return removePath(ctx, value, path, depth + 1);
+}
+
+/**
+ * The language file `code` without the keys `paths` name in its words object `object` (each a path
+ * of keys below it). A key the file does not hold is skipped.
+ *
+ * @param input - The file (`code`, `file` for messages), its words object, the paths.
+ * @returns The new source, and the paths removed.
+ * @throws When a key is not written in its object as a key (a spread or a computed key may give
+ *   it), or a key on its path is written as something other than an object literal.
+ */
+export function removeWords(input: {
+  readonly code: string;
+  readonly file: string;
+  readonly object: ObjectExpression;
+  readonly paths: readonly (readonly string[])[];
+}): { readonly code: string; readonly removed: readonly (readonly string[])[] } {
+  const { code, file } = input;
+  const ctx: MergeContext = {
+    code,
+    file,
+    style: styleOf(code, input.object),
+    edits: [],
+    consts: new Map(),
+  };
+  const removed = input.paths.filter((path) => removePath(ctx, input.object, path, 0));
+  return { code: applyEdits(code, ctx.edits), removed };
 }
 
 /**

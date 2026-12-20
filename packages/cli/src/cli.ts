@@ -30,7 +30,7 @@ Usage:
   typedintl migrate --from <i18next|next-intl|json> (--out <dir> | --in-place | --dry-run) [options]
   typedintl migrate --to namespaces [--workspace] [--dry-run] [options]
   typedintl export [--format <json|po|xliff>] [--locale <loc>] [--in <file>] [--source <file>] [--out <file>]
-  typedintl import --in <file> [--format <json|po|xliff>] [--locale <loc>] [--out <file>] [--flat] [--include-fuzzy] [--source-fallback]
+  typedintl import --in <file> [--format <json|po|xliff>] [--locale <loc>] [--out <file>] [--flat] [--include-fuzzy] [--source-fallback] [--base <ref> [--prune]]
   typedintl gen errors --lang <ts|json|go|py> --registry <file> [--out <file>] [--public] [--check]
   typedintl contract pull [--from <path|https URL|git+https URL>] [--from-format <auto|typedintl|code-list-v3>] [--gen <ts|json|go|py>:<file>] [--frozen] [--expect-sha256 <hex>]
   typedintl contract check [--against <path|URL>] [--from-format <auto|typedintl|code-list-v3>] [--format <pretty|json|github>] [--path-prefix <dir>]
@@ -241,6 +241,9 @@ Options:
       --include-fuzzy       Import PO "#, fuzzy" and XLIFF needs-review-* entries as translated
       --source-fallback     Fill untranslated entries with their source text (XLIFF <source>,
                             PO "#. source:" comment) instead of leaving them out
+      --base <ref>          Import only the keys whose value --in changed since this git revision
+                            (a branch's own edits win; text the language files changed since stays)
+      --prune               With --base, remove the keys --in held at that revision and lacks now
       --cwd <dir>           Project root (default: current directory)
   -h, --help                Print this help
 
@@ -1210,6 +1213,8 @@ async function runImport(ctx: CommandContext): Promise<number> {
         flat: { type: "boolean", default: false },
         "include-fuzzy": { type: "boolean", default: false },
         "source-fallback": { type: "boolean", default: false },
+        base: { type: "string" },
+        prune: { type: "boolean", default: false },
         cwd: { type: "string" },
       },
       allowPositionals: true,
@@ -1227,26 +1232,35 @@ async function runImport(ctx: CommandContext): Promise<number> {
   const sources = ctx.getProvider(values.cwd);
   const content = await sources.readFile(values.in);
   const { importCatalog } = await import("./convert/tms.js");
-  const imported = importCatalog(content, values.format, {
+  const importOptions = {
     unflatten: !values.flat,
     includeFuzzy: values["include-fuzzy"],
     sourceFallback: values["source-fallback"],
-  });
+  };
+  const imported = importCatalog(content, values.format, importOptions);
   const { out, locale } = values;
   const toModule = out !== undefined && CATALOG_MODULE_RE.test(out);
-  if ((locale !== undefined || toModule) && values.flat) {
-    return ctx.fail("--flat writes JSON only: leave it out to write language files.");
-  }
+  const optionsError = importOptionsError(values, locale !== undefined || toModule);
+  if (optionsError !== undefined) return ctx.fail(optionsError);
   if (locale !== undefined && imported.locale !== undefined && imported.locale !== locale) {
     return ctx.fail(
       `${shown(values.in)} translates into "${shown(imported.locale)}", not --locale "${shown(locale)}".`,
     );
   }
   if (locale !== undefined || toModule) {
+    const { format } = values;
+    const words = await wordsToImport(ctx, sources, {
+      file: values.in,
+      base: values.base,
+      prune: values.prune,
+      messages: imported.messages,
+      read: (text) => importCatalog(text, format, importOptions),
+    });
+    if (typeof words === "number") return words;
     const written = await importIntoModules(ctx, sources, {
       out: toModule ? out : undefined,
       locale,
-      messages: imported.messages,
+      ...words,
     });
     if (written !== 0) return written;
   } else {
@@ -1257,6 +1271,77 @@ async function runImport(ctx: CommandContext): Promise<number> {
 }
 
 const CATALOG_MODULE_RE = /\.(?:[cm]?ts|[cm]?js)$/u;
+
+/** What is wrong with `import`'s options together, when something is. */
+function importOptionsError(
+  values: { readonly flat: boolean; readonly base?: string | undefined; readonly prune: boolean },
+  toModules: boolean,
+): string | undefined {
+  if (values.prune && values.base === undefined) {
+    return "--prune works only with --base <ref>: it removes the keys the file held at that ref and --in lacks.";
+  }
+  if (toModules && values.flat) {
+    return "--flat writes JSON only: leave it out to write language files.";
+  }
+  if (values.base !== undefined && !toModules) {
+    return "--base imports into language files: pass --locale, or --out <file.ts>.";
+  }
+  return undefined;
+}
+
+/**
+ * The words `import` writes into language files: all of them, or with `--base` those `file` changed
+ * since that revision, and with `--prune` the keys it removed. A number is the exit code instead.
+ */
+async function wordsToImport(
+  ctx: CommandContext,
+  sources: SourceProvider,
+  input: {
+    readonly file: string;
+    readonly base: string | undefined;
+    readonly prune: boolean;
+    readonly messages: Record<string, unknown>;
+    readonly read: (text: string) => { readonly messages: Record<string, unknown> };
+  },
+): Promise<
+  | { readonly messages: Record<string, unknown>; readonly remove: readonly (readonly string[])[] }
+  | number
+> {
+  const { base, file } = input;
+  if (base === undefined) return { messages: input.messages, remove: [] };
+  const since = await sinceBase(sources, file, base, input.read);
+  if (since === undefined)
+    return ctx.fail("--base needs the project on disk, in a git repository.");
+  const remove = input.prune ? since.removed : [];
+  if (Object.keys(since.changed).length === 0 && remove.length === 0) {
+    ctx.io.stdout(
+      `${shown(file)} changed nothing since "${shown(base)}": there is nothing to import.`,
+    );
+    return 0;
+  }
+  return { messages: since.changed, remove };
+}
+
+/**
+ * What `file` changed since the git revision `base`: the words whose value differs (new ones too),
+ * and the keys it removed. `undefined` for a project not on disk.
+ */
+async function sinceBase(
+  sources: SourceProvider,
+  file: string,
+  base: string,
+  read: (text: string) => { readonly messages: Record<string, unknown> },
+): Promise<
+  | { readonly changed: Record<string, unknown>; readonly removed: readonly (readonly string[])[] }
+  | undefined
+> {
+  if (sources.root === undefined) return undefined;
+  const { changedWords, fileAtRef, removedKeys } = await import("./convert/base-words.js");
+  const relative = projectRelative(sources, file) ?? file;
+  const before = read(await fileAtRef(sources.root, base, relative)).messages;
+  const now = read(await sources.readFile(file)).messages;
+  return { changed: changedWords(now, before), removed: removedKeys(now, before) };
+}
 
 /**
  * `import --locale` (every namespace's language file of the locale) or `import --out x.ts` (one
@@ -1269,12 +1354,14 @@ async function importIntoModules(
     readonly out: string | undefined;
     readonly locale: string | undefined;
     readonly messages: Record<string, unknown>;
+    readonly remove: readonly (readonly string[])[];
   },
 ): Promise<number> {
   const config = await loadConfig(sources);
   const { writeProjectWords } = await import("./convert/tms-project.js");
   let locale = input.locale;
   let words = input.messages;
+  let remove = input.remove;
   if (input.out !== undefined) {
     const out = projectRelative(sources, input.out) ?? input.out;
     const { matchCatalogEntry } = await import("./catalog/patterns.js");
@@ -1291,12 +1378,15 @@ async function importIntoModules(
     }
     locale = found.locale;
     // The file's words, nested at its namespace, as `writeProjectWords` places them.
-    words = found.namespace
-      .split(".")
-      .reduceRight<Record<string, unknown>>((inner, segment) => ({ [segment]: inner }), words);
+    const segments = found.namespace.split(".");
+    words = segments.reduceRight<Record<string, unknown>>(
+      (inner, segment) => ({ [segment]: inner }),
+      words,
+    );
+    remove = remove.map((keys) => [...segments, ...keys]);
   }
   if (locale === undefined) return ctx.fail("Missing --locale.");
-  const written = await writeProjectWords(sources, config, locale, words);
+  const written = await writeProjectWords(sources, config, locale, { words, remove });
   return reportWritten(ctx, written);
 }
 
@@ -1309,9 +1399,13 @@ function reportWritten(
     readonly unplaced: readonly string[];
     readonly extra: readonly string[];
     readonly partial: readonly string[];
+    readonly removed: readonly string[];
   },
 ): number {
   for (const file of written.files) ctx.io.stdout(`-> ${shown(file)}`);
+  if (written.removed.length > 0) {
+    ctx.io.stdout(`Removed ${written.removed.length} keys: ${sample(written.removed)}.`);
+  }
   if (written.extra.length > 0) {
     ctx.io.stderr(
       `${ERROR_PREFIX} warning: ${written.extra.length} keys are not in the default locale (${sample(written.extra)}): they were not written, as its language files define the keys. Add them there first.`,
@@ -1322,7 +1416,7 @@ function reportWritten(
       `${ERROR_PREFIX} warning: ${written.partial.length} lists are translated only in part, and their language file holds no items to fill the rest (${sample(written.partial)}): they were not written. Translate every item.`,
     );
   }
-  if (written.placed === 0) {
+  if (written.placed === 0 && written.removed.length === 0) {
     return ctx.fail(
       written.unplaced.length > 0
         ? `Nothing was imported: none of the ${written.unplaced.length} keys is in a namespace of the project (${sample(written.unplaced)}).`
