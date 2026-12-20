@@ -2,10 +2,13 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
+import { catalogsOnly } from "../../src/check/catalogs-only.js";
 import {
   checkWorkspace,
   findWorkspacePackages,
+  packageProvider,
   parseWorkspaceYaml,
+  type WorkspaceCheckOptions,
 } from "../../src/check/workspace.js";
 import { runCli, type CliIo } from "../../src/cli.js";
 import {
@@ -16,6 +19,8 @@ import type { SourceProvider } from "../../src/types.js";
 import { catalogModule } from "../helpers/catalog-module.js";
 
 const CONFIG = JSON.stringify({ defaultLocale: "en", include: ["src/**/*.ts"] });
+const configWith = (rules: Record<string, string>): string =>
+  JSON.stringify({ defaultLocale: "en", include: ["src/**/*.ts"], rules });
 
 /** One package: a JSON config, `en`/`th` catalogs and a source file calling `t(key)` per key. */
 function pkg(
@@ -32,6 +37,18 @@ function pkg(
     [`${dir}/src/app.ts`]: used.map((key) => `t("${key}");`).join("\n"),
   };
 }
+
+/** `provider`, calling `before` with each file it reads, before reading it. */
+const reading = (
+  provider: SourceProvider,
+  before: (file: string) => Promise<void>,
+): SourceProvider => ({
+  ...provider,
+  async readFile(file) {
+    await before(file);
+    return provider.readFile(file);
+  },
+});
 
 function monorepo(): SourceProvider {
   return createMemorySourceProvider({
@@ -172,16 +189,86 @@ describe("checkWorkspace", () => {
     // The packages are scanned and checked side by side: a later one may fail before the first.
     const sources = createMemorySourceProvider({
       ...pkg("apps/a", { x: "X" }, { x: "X" }, ["x"]),
-      "apps/a/.typedintlrc.json": JSON.stringify({ defaultLocale: 5 }),
       ...pkg("apps/b", { x: "X" }, { x: "X" }, ["x"]),
       ...pkg("apps/c", { x: "X" }, { x: "X" }, ["x"]),
       "apps/c/.typedintlrc.json": JSON.stringify({ locales: 7 }),
     });
+    // The first package fails late, reading its source; the third at once, by its config.
+    const providerFor = (dir: string): SourceProvider =>
+      dir === "apps/a"
+        ? reading(packageProvider(sources, dir), async (file) => {
+            if (file !== "src/app.ts") return;
+            await new Promise((resolve) => {
+              setTimeout(resolve, 100);
+            });
+            throw new Error("apps/a's source did not read");
+          })
+        : packageProvider(sources, dir);
     const packages = ["apps/a", "apps/b", "apps/c"];
-    await expect(checkWorkspace(sources, { packages })).rejects.toThrow(/^apps\/a: /u);
-    const later = { packages: ["apps/b", "apps/c"] };
+    await expect(checkWorkspace(sources, { packages, providerFor })).rejects.toThrow(
+      "apps/a's source did not read",
+    );
+    const later = { packages: ["apps/b", "apps/c"], providerFor };
     await expect(checkWorkspace(sources, later)).rejects.toThrow(/^apps\/c: /u);
   });
+
+  it("stops scanning the packages after the one that fails, and gives none of their notices", async () => {
+    const files: Record<string, string> = {
+      ...pkg("apps/a", { x: "X" }, { x: "X" }, ["x"]),
+      "apps/a/.typedintlrc.json": JSON.stringify({ defaultLocale: 5 }),
+    };
+    for (const dir of ["apps/b", "apps/c", "apps/d"]) {
+      Object.assign(files, pkg(dir, { x: "X" }, { x: "X" }, ["x"]));
+    }
+    const sources = createMemorySourceProvider(files);
+    const scanned: string[] = [];
+    // The second package scans slowly: the first has failed long before it is done.
+    const providerFor = (dir: string): SourceProvider =>
+      reading(packageProvider(sources, dir), async (file) => {
+        if (file !== "src/app.ts") return;
+        scanned.push(dir);
+        if (dir !== "apps/b") return;
+        await new Promise((resolve) => {
+          setTimeout(resolve, 100);
+        });
+      });
+    const notices: string[] = [];
+    const run = checkWorkspace(sources, {
+      packages: ["apps/a", "apps/b", "apps/c", "apps/d"],
+      providerFor,
+      onNotice: (message) => {
+        notices.push(message);
+      },
+    });
+    await expect(run).rejects.toThrow(/^apps\/a: /u);
+    // The second may have started; none after it has.
+    expect(scanned.filter((dir) => dir !== "apps/b")).toEqual([]);
+    expect(notices).toEqual([]);
+  });
+
+  it("reports a message by each package's own rules where packages share it", async () => {
+    // The packages of a run share parsed messages: a parse with the rule off must not serve
+    // the package with it on, whichever is checked first.
+    const sources = createMemorySourceProvider({
+      ...pkg("apps/a", { n: "{count} items" }, { n: "{count} รายการ" }, ["n"]),
+      "apps/a/.typedintlrc.json": configWith({}),
+      ...pkg("apps/b", { n: "{count} items" }, { n: "{count} รายการ" }, ["n"]),
+      "apps/b/.typedintlrc.json": configWith({ "count-without-plural": "warning" }),
+    });
+    for (const packages of [
+      ["apps/a", "apps/b"],
+      ["apps/b", "apps/a"],
+    ]) {
+      // oxlint-disable-next-line eslint/no-await-in-loop -- one order at a time
+      const result = await checkWorkspace(sources, { packages });
+      expect(
+        result.diagnostics
+          .filter((diagnostic) => diagnostic.rule === "count-without-plural")
+          .map((diagnostic) => diagnostic.file),
+      ).toEqual(["apps/b/locales/en.ts"]);
+    }
+  });
+
   it("combines more diagnostics than a spread call takes as arguments", async () => {
     const en: Record<string, string> = {};
     for (let index = 0; index < 70_000; index++) en[`k${index}`] = "v";
@@ -268,6 +355,38 @@ describe("workspace edge cases", () => {
       "apps/*",
       "packages/*",
     ]);
+  });
+
+  it("starts no TypeScript compiler for `--catalogs-only`, which scans no source", async () => {
+    const root = mkdtempSync(path.join(tmpdir(), "typedintl-catalogs-only-"));
+    try {
+      const write = (file: string, content: string): void => {
+        mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
+        writeFileSync(path.join(root, file), content);
+      };
+      write("package.json", "{}");
+      write("pnpm-workspace.yaml", "packages:\n  - apps/*\n");
+      write("apps/a/package.json", "{}");
+      write("apps/a/tsconfig.json", JSON.stringify({ include: ["src"] }));
+      write("apps/a/.typedintlrc.json", CONFIG);
+      write("apps/a/locales/en.ts", catalogModule({ x: "X" }));
+      write("apps/a/src/app.ts", 't("x");');
+      const opened = async (configure?: WorkspaceCheckOptions["configure"]): Promise<string[]> => {
+        const debug: string[] = [];
+        await checkWorkspace(createDiskSourceProvider(root), {
+          configure,
+          onDebug: (message) => {
+            debug.push(message);
+          },
+        });
+        return debug.filter((message) => message.startsWith("Key types: reading"));
+      };
+      // The compiler next to the CLI reads a full check's types.
+      expect(await opened()).toHaveLength(1);
+      expect(await opened((config) => catalogsOnly(config))).toEqual([]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 
   it("reports a shared catalog's findings once, and its keys unused only if no package uses them", async () => {

@@ -82,6 +82,8 @@ export function catalogsOnly(config: CliConfigInput): CliConfigInput {
   return {
     ...config,
     include: [],
+    // No source is scanned, so no key is built from variables: the compiler is not started.
+    keyTypes: false,
     strict: false,
     rules: { ...config.rules, ...off },
     // A rule an `overrides` entry turns on for some files is still off: there is no source there.

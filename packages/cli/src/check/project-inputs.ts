@@ -12,7 +12,6 @@ import { diskWorkspace, type CheckWorkspace } from "../project/workspace-package
 import type { SourceProvider } from "../types.js";
 import {
   createKeyTypeSession,
-  loadKeyTypes,
   prepareKeyTypes,
   resolveTypedKeys,
   type KeyTypeSession,
@@ -230,14 +229,6 @@ export async function scanProjectInputs(
     scanCode(sources, config, codeFiles, options),
   ]);
   const root = sources.kind === "disk" ? sources.root : undefined;
-  // TypeScript 5 or 6 loads on the main thread while the scan threads work.
-  if (options.keyTypeSession !== undefined) {
-    loadKeyTypes(options.keyTypeSession, {
-      root,
-      enabled: config.keyTypes,
-      tsconfig: config.tsconfig,
-    });
-  }
   const [loaded, scans] = await scanning;
   if (loaded.status === "rejected") throw loaded.reason;
   if (scans.status === "rejected") throw scans.reason;

@@ -20,7 +20,6 @@ import {
   type CheckCache,
   type CheckOptions,
   type CheckRunOptions,
-  type KeyReference,
 } from "./checker.js";
 import { scanProjectInputs, type ScannedInputs } from "./project-inputs.js";
 
@@ -344,8 +343,12 @@ export async function checkWorkspaceRun(
       setups.flatMap((setup) => (setup.status === "rejected" ? [] : [keyTypeProject(setup.value)])),
       options.onDebug,
     );
-    const optionsOf = (dir: string): CheckOptions => ({
+    // A package's notices come out at its turn, as its references do: none of a package after
+    // the one that fails the run.
+    const notices = inOrder(setups.length, options.onNotice);
+    const optionsOf = (dir: string, index: number): CheckOptions => ({
       ...options,
+      onNotice: notices.collect(index),
       pool,
       workspace: async () => ({
         dir,
@@ -356,27 +359,30 @@ export async function checkWorkspaceRun(
     });
     // The packages' files are listed and scanned in order, ahead of their checks: a check waiting
     // for its package's types leaves the main thread to the next package's catalogs and scan.
-    ahead = scanAhead(setups, (setup) =>
+    ahead = scanAhead(setups, (setup, index) =>
       scanProjectInputs(
         setup.provider,
         parseCliConfig(setup.config),
-        optionsOf(setup.dir),
+        optionsOf(setup.dir, index),
         cache.catalogs,
       ),
     );
     const { scanned } = ahead;
     const references = inOrder(setups.length, options.onReferences);
-    const checked = await checkPackages(setups, (setup, index) =>
-      checkProjectCached(
-        setup.provider,
-        setup.config,
-        {
-          ...optionsOf(setup.dir),
-          scanned: scanned[index],
-          onReferences: references.collect(index),
-        },
-        cache,
-      ),
+    const checked = await checkPackages(
+      setups,
+      (setup, index) =>
+        checkProjectCached(
+          setup.provider,
+          setup.config,
+          {
+            ...optionsOf(setup.dir, index),
+            scanned: scanned[index],
+            onReferences: references.collect(index),
+          },
+          cache,
+        ),
+      notices.pass,
     );
     for (const [index, { setup, check }] of checked.entries()) {
       const { dir, configFile, config } = setup;
@@ -436,26 +442,27 @@ function loadSetups(
 }
 
 /**
- * The references the packages' checks find, passed on in package order: the checks may end in
- * any order.
+ * What the packages' checks give out (references, notices), passed on in package order: the
+ * checks may end in any order.
  */
-function inOrder(
+function inOrder<TItem>(
   count: number,
-  onReferences: CheckRunOptions["onReferences"],
+  sink: ((item: TItem) => void) | undefined,
 ): {
-  collect(index: number): CheckRunOptions["onReferences"];
-  pass(index: number, to: CheckRunOptions["onReferences"]): void;
+  collect(index: number): ((item: TItem) => void) | undefined;
+  pass: (index: number, to?: (item: TItem) => void) => void;
 } {
-  const batches: (readonly KeyReference[])[][] = Array.from({ length: count }, () => []);
+  const held: TItem[][] = Array.from({ length: count }, () => []);
   return {
     collect: (index) =>
-      onReferences === undefined
+      sink === undefined
         ? undefined
-        : (batch) => {
-            batches[index]?.push(batch);
+        : (item) => {
+            held[index]?.push(item);
           },
-    pass(index, to) {
-      for (const batch of batches[index] ?? []) to?.(batch);
+    pass: (index, to = sink) => {
+      for (const item of held[index] ?? []) to?.(item);
+      held[index] = [];
     },
   };
 }
@@ -475,22 +482,30 @@ function runCache(): CheckCache {
 /**
  * Each package's check, going on once its scan and types are in, whichever package's come first.
  * The results are in package order, and the first package's failure (its config's, or its
- * check's) is the run's.
+ * check's) is the run's: it is thrown once every package before it has passed, without waiting
+ * for the packages after it. `onTurn` is called with each package's index as its turn passes.
  */
 async function checkPackages(
   setups: readonly PromiseSettledResult<PackageSetup>[],
   check: (setup: PackageSetup, index: number) => Promise<CachedCheck>,
+  onTurn: (index: number) => void,
 ): Promise<{ readonly setup: PackageSetup; readonly check: CachedCheck }[]> {
-  const checks = await Promise.allSettled(
-    setups.map(async (setup, index) => {
-      if (setup.status === "rejected") throw setup.reason;
-      return { setup: setup.value, check: await check(setup.value, index) };
-    }),
-  );
-  return checks.map((outcome) => {
-    if (outcome.status === "rejected") throw outcome.reason;
-    return outcome.value;
+  const checks = setups.map(async (setup, index) => {
+    if (setup.status === "rejected") throw setup.reason;
+    return { setup: setup.value, check: await check(setup.value, index) };
   });
+  // The checks after a failed one are not awaited.
+  for (const running of checks) running.catch(() => undefined);
+  const out: { readonly setup: PackageSetup; readonly check: CachedCheck }[] = [];
+  for (const [index, running] of checks.entries()) {
+    try {
+      // oxlint-disable-next-line eslint/no-await-in-loop -- each package in turn
+      out.push(await running);
+    } finally {
+      onTurn(index);
+    }
+  }
+  return out;
 }
 
 /** The packages' scans, run one after another ahead of their checks. */
@@ -503,16 +518,16 @@ interface ScanAhead {
 
 function scanAhead(
   setups: readonly PromiseSettledResult<PackageSetup>[],
-  scan: (setup: PackageSetup) => Promise<ScannedInputs>,
+  scan: (setup: PackageSetup, index: number) => Promise<ScannedInputs>,
 ): ScanAhead {
   let stopped = false;
   let last: Promise<unknown> = Promise.resolve();
-  const scanned = setups.map((setup) => {
+  const scanned = setups.map((setup, index) => {
     // One scan at a time: the packages share the scan threads.
     const next = last.then(() => {
       if (stopped) throw new Error("The workspace check stopped.");
       if (setup.status === "rejected") throw new Error("The package's config did not load.");
-      return scan(setup.value);
+      return scan(setup.value, index);
     });
     last = next.catch(() => undefined);
     // Each is awaited at its package's turn, which a failed check may never reach.
