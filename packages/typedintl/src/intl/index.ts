@@ -16,3 +16,12 @@ export {
   type PlainDateInput,
 } from "./formatters.js";
 export { selectPlural } from "./plural.js";
+export {
+  countWords,
+  formatDateRange,
+  formatDuration,
+  formatNumberRange,
+  type DurationParts,
+  type DurationStyle,
+  type PlainDate,
+} from "./ranges.js";

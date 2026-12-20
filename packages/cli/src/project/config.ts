@@ -1,5 +1,8 @@
-import { isAbsolute, posix } from "node:path";
+import { readFile } from "node:fs/promises";
+import { createRequire } from "node:module";
+import path from "node:path";
 import type { CheckMessage, CheckResultOf } from "@typedintl/core/config";
+import { mergeConfigs, missingRequiredLocales } from "@typedintl/core/config";
 import { isObj } from "@typedintl/shared";
 import * as zod from "zod/mini";
 import { compileCatalogPattern, type CompiledCatalogPattern } from "../catalog/patterns.js";
@@ -181,6 +184,7 @@ const configShape = {
   $schema: zod.optional(zod.string()),
   defaultLocale: zod.prefault(zod.string(), "en"),
   locales: zod.optional(zod.array(zod.string())),
+  requiredLocales: zod.optional(zod.array(zod.string())),
   catalogs: zod.prefault(CatalogsSchema, ["locales/**/*.{json,ts,mts,js,mjs}"]),
   include: zod.prefault(zod.array(zod.string()), ["src/**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}"]),
   exclude: zod.prefault(zod.array(zod.string()), [
@@ -506,18 +510,18 @@ function suggestion(name: string, candidates: readonly string[]): string {
 }
 
 /** The keys an object at `path` of the config may have. */
-function keysAt(path: readonly PropertyKey[]): readonly string[] {
-  if (path.length === 0) return CONFIG_KEYS;
-  return Object.keys(path[0] === "overrides" ? OverrideSchema.shape : errorsShape);
+function keysAt(at: readonly PropertyKey[]): readonly string[] {
+  if (at.length === 0) return CONFIG_KEYS;
+  return Object.keys(at[0] === "overrides" ? OverrideSchema.shape : errorsShape);
 }
 
-function describeUnknownKeys(keys: readonly string[], path: readonly PropertyKey[]): string {
+function describeUnknownKeys(keys: readonly string[], at: readonly PropertyKey[]): string {
   const plural = keys.length > 1 ? "s" : "";
-  if (path.at(-1) === "rules") {
+  if (at.at(-1) === "rules") {
     const described = keys.map((key) => `"${key}"${suggestion(key, CHECK_RULE_IDS)}`).join(", ");
     return `unknown rule${plural} ${described}; valid rules: ${CHECK_RULE_IDS.join(", ")}`;
   }
-  const candidates = keysAt(path);
+  const candidates = keysAt(at);
   const described = keys.map((key) => `"${key}"${suggestion(key, candidates)}`).join(", ");
   return `unknown key${plural} ${described}; valid keys: ${candidates.join(", ")}`;
 }
@@ -558,7 +562,7 @@ function validateConfig(file: string, parsed: unknown, isModule = false): CliCon
   const result = isModule
     ? toSafeResult(ModuleConfigSchema.safeParse(parsed ?? {}))
     : safeParseCliConfig(parsed);
-  if (result.success) return checkCustomRuleIds(result.data, file);
+  if (result.success) return checkLocaleFloor(file, checkCustomRuleIds(result.data, file));
   const lines = result.error.issues.map((raw) => {
     const issue = unknownRuleIssue(raw);
     const fieldPath = issue.path.map(String).join(".");
@@ -567,16 +571,29 @@ function validateConfig(file: string, parsed: unknown, isModule = false): CliCon
   throw new Error(lines.join("\n"));
 }
 
-/** Parse and validate one JSON config file. */
-function parseConfigFile(file: string, raw: string): CliConfig {
-  let parsed: unknown;
+/** A config whose `locales` drop one of its `requiredLocales` (a workspace's floor) is invalid. */
+function checkLocaleFloor(file: string, config: CliConfig): CliConfig {
+  if (config.locales === undefined) return config;
+  const missing = missingRequiredLocales(config);
+  if (missing.length > 0) {
+    throw new Error(
+      `Invalid config ${file}: locales omits ${missing.map((locale) => `"${locale}"`).join(", ")}, which requiredLocales lists (${(config.requiredLocales ?? []).join(", ")}). ` +
+        "Add " +
+        (missing.length > 1 ? "them" : "it") +
+        " to locales, or leave locales out to take the base's.",
+    );
+  }
+  return config;
+}
+
+/** Parse one JSON config file's text. */
+function parseConfigText(file: string, raw: string): unknown {
   try {
-    parsed = JSON.parse(raw.startsWith("\uFEFF") ? raw.slice(1) : raw);
+    return JSON.parse(raw.startsWith("\uFEFF") ? raw.slice(1) : raw);
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
     throw new Error(`Invalid config ${file}: ${reason}`, { cause: error });
   }
-  return validateConfig(file, parsed);
 }
 
 const errorCode = (error: unknown): unknown =>
@@ -603,29 +620,22 @@ function importError(file: string, error: unknown): Error {
   return new Error(`Invalid config ${file}: ${reason}`, { cause: error });
 }
 
-/**
- * Import a `typedintl.config.ts` / `.mts` / `.js` module (TypeScript through Node's built-in type
- * stripping) and validate its default export. As in `defineI18n`, its first locale is the default
- * unless `defaultLocale` is set, and its syntax is `"simple"` unless `syntax` is set.
- */
-async function loadConfigModule(sources: SourceProvider, file: string): Promise<CliConfig> {
+/** Import a config module (TypeScript through Node's built-in type stripping): its default export. */
+async function readConfigModule(sources: SourceProvider, file: string): Promise<unknown> {
   if (sources.root === undefined) {
     throw new Error(
       `Invalid config ${file}: TypeScript and JavaScript configs need a disk source.`,
     );
   }
   const resolved = await resolveProjectFile(sources, file, "Config");
-  let exported: unknown;
   try {
     const module = await importProjectModule(resolved, file);
-    exported =
-      typeof module === "object" && module !== null && "default" in module
-        ? module.default
-        : module;
+    return typeof module === "object" && module !== null && "default" in module
+      ? module.default
+      : module;
   } catch (error) {
     throw importError(file, error);
   }
-  return configFromModuleExport(file, exported);
 }
 
 /**
@@ -653,26 +663,154 @@ export function configFromModuleExport(file: string, exported: unknown): CliConf
   );
 }
 
-async function loadConfigFile(sources: SourceProvider, file: string): Promise<CliConfig> {
-  const config = MODULE_CONFIG_RE.test(file)
-    ? await loadConfigModule(sources, file)
-    : parseConfigFile(file, await sources.readFile(file));
-  return withRulesFromRoot(config, file);
+/** Longest `extends` chain: a deeper one is a mistake (or a cycle through two spellings of a path). */
+const MAX_EXTENDS_DEPTH = 8;
+
+/** A config file's raw content: the parsed JSON, or the default export of the module. */
+async function readRawConfig(
+  sources: SourceProvider,
+  file: string,
+  isBase = false,
+): Promise<unknown> {
+  if (MODULE_CONFIG_RE.test(file)) return rulesFromRoot(await readConfigModule(sources, file), file);
+  // A base may sit above the project (a workspace root's), or be a symlink: the root check decides.
+  const text =
+    isBase && sources.root !== undefined
+      ? await readFile(await resolveProjectFile(sources, file, "Config"), "utf8").catch(
+          (error: unknown) => {
+            throw new Error(
+              `Invalid config ${file}: ${error instanceof Error ? error.message : String(error)}`,
+              { cause: error },
+            );
+          },
+        )
+      : await sources.readFile(file);
+  return rulesFromRoot(parseConfigText(file, text), file);
 }
 
 /** `customRules` is written relative to the config file: make it relative to the root. */
-function withRulesFromRoot(config: CliConfig, file: string): CliConfig {
-  const rules = config.customRules;
-  if (rules === undefined || isAbsolute(rules)) return config;
-  const dir = posix.dirname(file.replaceAll("\\", "/"));
-  return dir === "." ? config : { ...config, customRules: posix.join(dir, rules) };
+function rulesFromRoot(raw: unknown, file: string): unknown {
+  const rules = isObj(raw) ? raw["customRules"] : undefined;
+  if (!isObj(raw) || typeof rules !== "string" || path.isAbsolute(rules)) return raw;
+  const dir = path.posix.dirname(file.replaceAll("\\", "/"));
+  return dir === "." ? raw : { ...raw, customRules: path.posix.join(dir, rules) };
+}
+
+/** Where the config `file` finds its base `specifier`: a path relative to it, or a package's file. */
+function extendsTarget(sources: SourceProvider, file: string, specifier: string): string {
+  if (specifier.startsWith("./") || specifier.startsWith("../")) {
+    return path.posix.normalize(path.posix.join(path.posix.dirname(file), specifier));
+  }
+  if (sources.root === undefined) {
+    throw new Error(
+      `Invalid config ${file}: extends "${specifier}": a package specifier needs a disk source; use a relative path.`,
+    );
+  }
+  try {
+    const found = createRequire(path.resolve(sources.root, file)).resolve(specifier);
+    return path.relative(sources.root, found).split(path.sep).join("/");
+  } catch (error) {
+    throw new Error(
+      `Invalid config ${file}: extends "${specifier}": it is neither a path (./ or ../) nor a package this project can resolve.`,
+      { cause: error },
+    );
+  }
+}
+
+/** The `extends` of a raw config, as a list of specifiers. */
+function extendsOf(file: string, raw: unknown): readonly string[] {
+  const value = isObj(raw) ? raw["extends"] : undefined;
+  if (value === undefined) return [];
+  if (typeof value === "string") return [value];
+  if (Array.isArray(value) && value.every((entry) => typeof entry === "string")) return value;
+  throw new Error(`Invalid config ${file}: extends: expected a path or a list of paths`);
+}
+
+/** A raw config with the configs it extends merged under it, and every file that was read. */
+async function resolveExtends(
+  sources: SourceProvider,
+  file: string,
+  raw: unknown,
+  trail: { readonly chain: readonly string[]; readonly touched: string[] },
+): Promise<{ readonly raw: unknown; readonly files: readonly string[] }> {
+  const { chain, touched } = trail;
+  const specifiers = extendsOf(file, raw);
+  if (specifiers.length === 0) {
+    return { raw: isObj(raw) && "extends" in raw ? mergeConfigs({}, raw) : raw, files: [file] };
+  }
+  if (chain.length >= MAX_EXTENDS_DEPTH) {
+    throw new Error(`Invalid config ${file}: extends: more than ${MAX_EXTENDS_DEPTH} levels deep`);
+  }
+  let merged: Record<string, unknown> = {};
+  const files: string[] = [];
+  for (const specifier of specifiers) {
+    const target = extendsTarget(sources, file, specifier);
+    if (chain.includes(target) || target === file) {
+      throw new Error(
+        `Invalid config ${file}: extends cycle ${[...chain, file, target].join(" -> ")}: "${specifier}" is already being extended`,
+      );
+    }
+    touched.push(target);
+    // oxlint-disable-next-line eslint/no-await-in-loop -- later bases win, so they merge in order
+    const base = await readRawConfig(sources, target, true);
+    // oxlint-disable-next-line eslint/no-await-in-loop -- as above
+    const resolved = await resolveExtends(sources, target, base, {
+      chain: [...chain, file],
+      touched,
+    });
+    merged = mergeConfigs(merged, isObj(resolved.raw) ? resolved.raw : {});
+    files.push(...resolved.files);
+  }
+  return { raw: mergeConfigs(merged, isObj(raw) ? raw : {}), files: [file, ...files] };
+}
+
+/** A loaded config and the files it came from: itself first, then what it extends. */
+export interface LoadedCliConfig {
+  readonly config: CliConfig;
+  /** Config files read, relative to the project root (they may sit above it). */
+  readonly files: readonly string[];
+}
+
+/** The config files a failed load had reached, by the error it threw. */
+const attempts = new WeakMap<object, readonly string[]>();
+
+/**
+ * The config files a failed {@link loadCliConfigFiles} had reached (the config and the bases it
+ * got to read), relative to the project root: what a dev server must watch so that fixing one of
+ * them recovers.
+ *
+ * @param error - What the load threw.
+ * @returns The files, none for an error that did not come from a config load.
+ */
+export const attemptedConfigFiles = (error: unknown): readonly string[] =>
+  (typeof error === "object" && error !== null ? attempts.get(error) : undefined) ?? [];
+
+async function loadConfigFile(sources: SourceProvider, file: string): Promise<LoadedCliConfig> {
+  const touched = [file];
+  try {
+    const raw = await readRawConfig(sources, file);
+    const { raw: resolved, files } = await resolveExtends(sources, file, raw, {
+      chain: [],
+      touched,
+    });
+    return {
+      config: MODULE_CONFIG_RE.test(file)
+        ? configFromModuleExport(file, resolved)
+        : validateConfig(file, resolved),
+      files,
+    };
+  } catch (error) {
+    if (typeof error === "object" && error !== null) attempts.set(error, touched);
+    throw error;
+  }
 }
 
 /**
  * Load and validate the CLI config: `configPath` when given, else the first of
  * `typedintl.config.ts`, `typedintl.config.mts`, `typedintl.config.json`, `.typedintlrc.json`,
  * else the defaults. TypeScript configs are imported with Node's type stripping (Node.js >= 22.18)
- * and may use `defineConfig` from `@typedintl/core/config`.
+ * and may use `defineConfig` from `@typedintl/core/config`. A config with `extends` is merged over
+ * the configs it names (see `TypedintlConfig.extends`).
  *
  * @param sources - Provider the config file is read from (TypeScript configs need a disk provider).
  * @param configPath - Explicit config path relative to the provider root.
@@ -689,11 +827,28 @@ export async function loadCliConfig(
   sources: SourceProvider,
   configPath?: string,
 ): Promise<CliConfig> {
+  return (await loadCliConfigFiles(sources, configPath)).config;
+}
+
+/**
+ * {@link loadCliConfig} with the config files it read: the config, then every config it extends.
+ * What a cache key or a build tool's inputs need (`typedintl check --print-inputs`).
+ *
+ * @param sources - Provider the config file is read from.
+ * @param configPath - Explicit config path relative to the provider root.
+ * @returns The config and its files; no files when there is no config file.
+ */
+export async function loadCliConfigFiles(
+  sources: SourceProvider,
+  configPath?: string,
+): Promise<LoadedCliConfig> {
   if (configPath !== undefined && configPath.length > 0) {
     return loadConfigFile(sources, configPath);
   }
   const first = await findConfigFile(sources);
-  return first === undefined ? parseCliConfig({}) : loadConfigFile(sources, first);
+  return first === undefined
+    ? { config: parseCliConfig({}), files: [] }
+    : loadConfigFile(sources, first);
 }
 
 /**

@@ -20,6 +20,7 @@ export const CHECK_RULE_IDS = [
   "unused-namespace",
   "namespace-member-read",
   "locale-imports-entry",
+  "dependency-locale-missing",
   "language-file-import",
   "language-file-form",
   "orphan-language-file",

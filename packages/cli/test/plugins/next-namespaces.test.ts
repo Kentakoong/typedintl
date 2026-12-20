@@ -1,4 +1,12 @@
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  cpSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import path from "node:path";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import { USE_QUERY, NamespaceIndex } from "../../src/plugins/namespace-index.js";
@@ -19,7 +27,7 @@ afterAll(() => {
  * server compilation of `precompile: "client"`, with `clientPrecompiled`).
  */
 async function project(
-  compilation: { precompile?: boolean; clientPrecompiled?: boolean } = {},
+  compilation: { precompile?: boolean; clientPrecompiled?: boolean; extendsBase?: boolean } = {},
 ): Promise<{
   root: string;
   index: NamespaceIndex;
@@ -28,6 +36,14 @@ async function project(
   const root = mkdtempSync(path.join(fixtures, ".next-ns-"));
   created.push(root);
   cpSync(path.join(fixtures, "namespace-app"), root, { recursive: true });
+  if (compilation.extendsBase === true) {
+    // The package's own config holds nothing: its catalogs and locales come from a shared base.
+    renameSync(path.join(root, "typedintl.config.json"), path.join(root, "typedintl.base.json"));
+    writeFileSync(
+      path.join(root, "typedintl.config.json"),
+      JSON.stringify({ extends: "./typedintl.base.json" }),
+    );
+  }
   const setup = await loadBuildSetup(
     compilation.precompile === undefined ? { root } : { root, precompile: compilation.precompile },
     root,
@@ -63,6 +79,11 @@ describe("rewriteNamespaceImports (importer loader)", () => {
     const code = await rewrite(importer(root, "page"));
     expect(code).toContain(`"./locales/en/greet.mjs${USE_QUERY}"`);
     expect(reset).not.toHaveBeenCalled();
+  });
+
+  it("marks the namespaces of a package whose config extends a shared base", async () => {
+    const { root, rewrite } = await project({ extendsBase: true });
+    expect(await rewrite(importer(root, "page"))).toContain(`"./locales/en/greet.mjs${USE_QUERY}"`);
   });
 
   it("reads a namespace module again only when it changed, not once per importer", async () => {

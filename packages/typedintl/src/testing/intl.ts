@@ -7,6 +7,7 @@ import type {
   StrictParams,
   SyntaxAdapter,
 } from "../core/types.js";
+import { recordMisses, type StrictMisses } from "./misses.js";
 
 /** Options for `createTestIntl`; every field is optional. */
 export interface TestIntlOptions<
@@ -43,13 +44,21 @@ export interface TestIntlOptions<
    * @default "throw"
    */
   readonly strictParams?: StrictParams | undefined;
+  /**
+   * The misses `verify()` rejects: `true` for a read before its namespace loaded
+   * (`"not-loaded"`), or a list of kinds (`["missing", "not-loaded"]`).
+   *
+   * @default false
+   */
+  readonly strict?: StrictMisses | undefined;
 }
 
 /**
  * Create an instance for tests that records every missing-translation event.
  *
  * @param options - Same as `createIntl`, all optional.
- * @returns An `IntlInstance` plus a `missing` array of recorded events.
+ * @returns An `IntlInstance` plus a `missing` array of recorded events and `verify()`, which
+ * throws a `MissError` when a miss of a `strict` kind was recorded.
  * @example
  * ```ts
  * const intl = createTestIntl({ locales: { en: { hi: "Hi {name}" } } });
@@ -65,19 +74,19 @@ export function createTestIntl<
   options: TestIntlOptions<TLocales, TDefaultLocale, TSyntax> = {},
 ): IntlInstance<NonNullable<TLocales[TDefaultLocale]>, keyof TLocales & string, TSyntax["id"]> & {
   readonly missing: MissingTranslationEvent[];
+  readonly verify: () => void;
 } {
-  const missing: MissingTranslationEvent[] = [];
+  const recorder = recordMisses({ strict: options.strict, onMissing: options.onMissing });
+  const missing = recorder.events;
   const defaultLocales: Record<string, object | undefined> = options.locales ?? { en: {} };
   const firstLocale = options.defaultLocale ?? Object.keys(defaultLocales)[0] ?? "en";
+  const intlOptions: Omit<typeof options, "strict"> = options;
   const instance = createIntl({
-    ...options,
+    ...intlOptions,
     defaultLocale: firstLocale,
     locales: defaultLocales,
     strictParams: options.strictParams ?? "throw",
-    onMissing: (e) => {
-      missing.push(e);
-      options.onMissing?.(e);
-    },
+    onMissing: recorder.onMissing,
   });
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Bind generic TLocales/TDefaultLocale test contract onto created instance
   const typedInstance = instance as unknown as IntlInstance<
@@ -85,5 +94,5 @@ export function createTestIntl<
     keyof TLocales & string,
     TSyntax["id"]
   >;
-  return Object.assign(typedInstance, { missing });
+  return Object.assign(typedInstance, { missing, verify: recorder.verify });
 }

@@ -110,9 +110,67 @@ function localeExport(manifest: Manifest): unknown {
 export interface ForeignImport {
   readonly file: string;
   readonly source: string;
+  /** 1-based line of the specifier. */
+  readonly line: number;
+  /** 1-based column of the specifier. */
+  readonly column: number;
   readonly found: ResolvedCatalog;
 }
 
+/** Whether `have` holds `locale` or a parent of it (`pt` for `pt-BR`), as the runtime falls back. */
+function coversLocale(have: ReadonlySet<string>, locale: string): boolean {
+  for (let at = locale.length; at > 0; at = locale.lastIndexOf("-", at - 1)) {
+    if (have.has(locale.slice(0, at))) return true;
+  }
+  return false;
+}
+
+/**
+ * `dependency-locale-missing`: a workspace package whose namespace the project imports has no
+ * catalog for one of the project's locales (nor for a parent of it). Reported once per namespace,
+ * at its first import, with the locales it lacks.
+ *
+ * @param resolver - The namespace resolver of the run.
+ * @param imports - The project's imports of other packages' namespaces.
+ * @param locales - The project's locales.
+ * @returns One finding per namespace that misses a locale.
+ */
+export async function dependencyLocaleCoverage(
+  resolver: NamespaceResolver,
+  imports: readonly ForeignImport[],
+  locales: ReadonlySet<string>,
+): Promise<NamespaceFinding[]> {
+  const findings: NamespaceFinding[] = [];
+  const seen = new Set<string>();
+  for (const { file, source, line, column, found } of imports) {
+    const id = `${found.owner.project?.dir ?? ""}\0${found.namespace}`;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    // oxlint-disable-next-line eslint/no-await-in-loop -- listed once, then cached
+    const indexed = await resolver.projectOf(found.owner);
+    if (indexed === undefined) continue;
+    const have = new Set([
+      found.owner.defaultLocale,
+      ...indexed.entries
+        .filter((entry) => entry.namespace === found.namespace)
+        .map((entry) => entry.locale),
+    ]);
+    const lacking = [...locales].filter((locale) => !coversLocale(have, locale)).toSorted();
+    if (lacking.length === 0) continue;
+    const name = indexed.manifest.name ?? indexed.project.dir;
+    findings.push({
+      rule: "dependency-locale-missing",
+      severity: "info",
+      diagnostic: {
+        file,
+        line,
+        column,
+        message: `${name} has no "${found.namespace}" catalog for ${lacking.map((locale) => `"${locale}"`).join(", ")} (imported as "${source}"), so ${lacking.length === 1 ? "that locale reads" : "those locales read"} the fallback language there. Add the catalog${lacking.length === 1 ? "" : "s"} to ${name}.`,
+      },
+    });
+  }
+  return findings;
+}
 /**
  * `locale-imports-entry` for the workspace packages whose namespaces the project imports: each
  * exports `./locales/*` with its `#locales/*` target.

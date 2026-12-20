@@ -1,0 +1,209 @@
+import { describe, expect, it } from "vitest";
+import { defineI18n, type MissingTranslationEvent } from "../../src/core/index.js";
+import { namespaces } from "../../src/namespace/index.js";
+import {
+  createMissRecorder,
+  createTestIntl,
+  expectMiss,
+  expectNoMisses,
+  MissError,
+  preloadAll,
+} from "../../src/testing/index.js";
+import { matchesMiss, missKind } from "../../src/testing/misses.js";
+import { flush, namespaceModules } from "../helpers/namespaces.js";
+
+const plain: MissingTranslationEvent = { locale: "en", key: "a.b" };
+const fallback: MissingTranslationEvent = { locale: "th", key: "a.c", fallbackLocale: "en" };
+const unloaded: MissingTranslationEvent = {
+  locale: "th",
+  key: "auth.title",
+  reason: "not-loaded",
+  namespace: "auth",
+};
+
+describe("missKind and matchesMiss", () => {
+  it("names each kind of miss", () => {
+    expect(missKind(plain)).toBe("missing");
+    expect(missKind(fallback)).toBe("fallback");
+    expect(missKind(unloaded)).toBe("not-loaded");
+    expect(missKind({ ...plain, reason: "missing-params", param: "name" })).toBe("missing-params");
+  });
+
+  it("matches every field given", () => {
+    expect(matchesMiss(unloaded)).toBe(true);
+    expect(matchesMiss(unloaded, { kind: "not-loaded", namespace: "auth", locale: "th" })).toBe(
+      true,
+    );
+    expect(matchesMiss(unloaded, { kind: ["missing", "fallback"] })).toBe(false);
+    expect(matchesMiss(unloaded, { keyPrefix: "auth." })).toBe(true);
+    expect(matchesMiss(unloaded, { key: "auth" })).toBe(false);
+  });
+});
+
+describe("preloadAll inputs", () => {
+  it("takes the namespaces themselves and throws when none resolves", async () => {
+    const calls: string[] = [];
+    const target = {
+      locales: ["en"],
+      preload: (locale: string, { namespaces: loaded }: { namespaces: readonly unknown[] }) => {
+        calls.push(`${locale}:${loaded.length}`);
+        return Promise.resolve();
+      },
+    };
+    const ns = { kind: "typedintl/namespace" };
+    await expect(
+      preloadAll(target, { "./a.ts": ns, "./b.ts": () => Promise.resolve(ns) }),
+    ).resolves.toBe(1);
+    expect(calls).toEqual(["en:1"]);
+    await expect(preloadAll(target, {})).rejects.toThrow(/found no namespace/u);
+    await expect(preloadAll(target, { "./x.ts": { default: 1 } })).rejects.toThrow(
+      /found no namespace/u,
+    );
+  });
+});
+
+describe("assertions", () => {
+  it("expectNoMisses passes on none and lists what it found", () => {
+    expectNoMisses([]);
+    expectNoMisses([plain], { kind: "fallback" });
+    expect(() => {
+      expectNoMisses([plain, unloaded]);
+    }).toThrow(
+      '[typedintl] expected no misses, got 2:\n  - "a.b" (en) is missing in every locale\n  - "auth.title" (th) was read before its namespace "auth" loaded',
+    );
+  });
+
+  it("expectMiss returns the matches and lists what was recorded when there are none", () => {
+    expect(expectMiss([plain, fallback], { kind: "fallback" })).toEqual([fallback]);
+    expect(() => expectMiss([plain], { key: "x" })).toThrow(/expected a miss matching/u);
+  });
+
+  it("read a test instance, a recorder and a list alike", () => {
+    const intl = createTestIntl({ locales: { en: {} } });
+    const t: (key: string) => string = intl.t;
+    t("nope");
+    expect(() => {
+      expectNoMisses(intl);
+    }).toThrow(/got 1/u);
+    const recorder = createMissRecorder();
+    recorder.onMissing(plain);
+    expectMiss(recorder, { key: "a.b" });
+    recorder.clear();
+    expectNoMisses(recorder);
+  });
+});
+
+describe("createMissRecorder", () => {
+  it("records every miss, and verify() throws a MissError for the strict kinds", () => {
+    const recorder = createMissRecorder({ strict: true });
+    recorder.onMissing(plain);
+    recorder.verify();
+    recorder.onMissing(unloaded);
+    recorder.onMissing({ ...unloaded, key: "auth.other" });
+    expect(recorder.events).toEqual([plain, unloaded, { ...unloaded, key: "auth.other" }]);
+    expect(() => {
+      recorder.verify();
+    }).toThrow(MissError);
+    expect(() => {
+      recorder.verify();
+    }).toThrow(/\(and 1 more\)/u);
+    const strictAll = createMissRecorder({ strict: ["missing"] });
+    strictAll.onMissing(unloaded);
+    strictAll.verify();
+    strictAll.onMissing(plain);
+    expect(() => {
+      strictAll.verify();
+    }).toThrow(/missing in every locale/u);
+    recorder.clear();
+    recorder.verify();
+  });
+
+  it("never throws from onMissing, which t() contains", () => {
+    const recorder = createMissRecorder({ strict: true });
+    expect(() => {
+      recorder.onMissing(unloaded);
+    }).not.toThrow();
+  });
+});
+
+describe("createTestIntl strict", () => {
+  it("records a miss of a strict kind, and verify() throws", () => {
+    const intl = createTestIntl({ locales: { en: { hi: "Hi" } }, strict: ["missing"] });
+    const t: (key: string) => string = intl.t;
+    expect(t("hi")).toBe("Hi");
+    intl.verify();
+    expect(t("nope")).toBe("nope");
+    expect(intl.missing).toEqual([{ locale: "en", key: "nope" }]);
+    expect(() => {
+      intl.verify();
+    }).toThrow(MissError);
+  });
+
+  it("keeps calling onMissing", () => {
+    const seen: string[] = [];
+    const intl = createTestIntl({
+      onMissing: (event) => {
+        seen.push(event.key);
+      },
+    });
+    const t: (key: string) => string = intl.t;
+    t("a");
+    expect(seen).toEqual(["a"]);
+  });
+});
+
+describe("a strict recorder on the namespace runtime", () => {
+  it("fails verify() for a read before its namespace loaded, and not once it has", async () => {
+    const modules = namespaceModules();
+    const auth = modules.namespace("auth", { en: { title: "Sign in" }, th: { title: "เข้าสู่ระบบ" } });
+    const common = modules.namespace("common", { en: { ok: "OK" }, th: { ok: "ตกลง" } });
+    const misses = createMissRecorder({ strict: true });
+    const i18n = defineI18n({
+      locales: ["en", "th"],
+      load: namespaces(),
+      onMissing: misses.onMissing,
+    });
+    const th = await i18n.preload("th", { namespaces: [common] });
+    th.t.scope(auth)("title");
+    expectMiss(misses, { kind: "not-loaded", namespace: modules.id("auth"), locale: "th" });
+    expect(() => {
+      misses.verify();
+    }).toThrow(MissError);
+    await flush();
+    misses.clear();
+    expect(th.t.scope(auth)("title")).toBe("เข้าสู่ระบบ");
+    expectNoMisses(misses);
+  });
+});
+
+describe("preloadAll", () => {
+  it("loads every namespace of a glob, lazy or eager, in every locale", async () => {
+    const modules = namespaceModules();
+    const auth = modules.namespace("auth", { en: { title: "Sign in" }, th: { title: "เข้าสู่ระบบ" } });
+    const common = modules.namespace("common", { en: { ok: "OK" }, th: { ok: "ตกลง" } });
+    const misses = createMissRecorder({ strict: true });
+    const i18n = defineI18n({
+      locales: ["en", "th"],
+      load: namespaces(),
+      onMissing: misses.onMissing,
+    });
+    const count = await preloadAll(i18n, {
+      "./locales/auth.ts": () => Promise.resolve({ default: auth }),
+      "./locales/common.ts": { default: common },
+      "./locales/index.ts": { default: { not: "a namespace" } },
+    });
+    expect(count).toBe(2);
+    const th = i18n.forLocale("th");
+    expect(th.t.scope(auth)("title")).toBe("เข้าสู่ระบบ");
+    expect(th.t.scope(common)("ok")).toBe("ตกลง");
+    expectNoMisses(misses);
+  });
+
+  it("loads only the locales asked for", async () => {
+    const modules = namespaceModules();
+    const auth = modules.namespace("auth", { en: { title: "Sign in" }, th: { title: "เข้าสู่ระบบ" } });
+    const i18n = defineI18n({ locales: ["en", "th"], load: namespaces() });
+    await preloadAll(i18n, { a: { default: auth } }, { locales: ["en"] });
+    expect(modules.calls).toEqual(["auth/en"]);
+  });
+});

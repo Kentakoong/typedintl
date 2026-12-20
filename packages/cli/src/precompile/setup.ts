@@ -2,7 +2,13 @@ import { existsSync, realpathSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { DEFAULT_CONFIG_PATHS, loadCliConfig, type CliConfig } from "../project/config.js";
+import {
+  attemptedConfigFiles,
+  DEFAULT_CONFIG_PATHS,
+  loadCliConfigFiles,
+  loadCliConfig,
+  type CliConfig,
+} from "../project/config.js";
 import { findWorkspaceRoot } from "../project/project-path.js";
 import {
   compileGlobs,
@@ -80,6 +86,8 @@ export interface BuildSetup {
   readonly config: CliConfig;
   /** Absolute path of the config file, when there is one. */
   readonly configFile: string | undefined;
+  /** Absolute paths of every config file read: the config file, then the bases it extends. */
+  readonly configFiles: readonly string[];
   /** Whether `@typedintl/core/syntax/icu` is replaced by the parser-free build and IR is registered. */
   readonly precompile: boolean;
   /** Compiles templates with the app's own typedintl (the copy the bundle formats them with). */
@@ -282,6 +290,19 @@ function uncoveredWarning(
   );
 }
 
+/** The config files (absolute) a failed {@link loadBuildSetup} had reached, by its error. */
+const failedLoads = new WeakMap<object, readonly string[]>();
+
+/**
+ * The config files a failed {@link loadBuildSetup} had reached: the config and the bases it read
+ * before it failed. A dev server watches them, so that fixing a broken base recovers.
+ *
+ * @param error - What `loadBuildSetup` threw.
+ * @returns Absolute paths; none for an error from elsewhere.
+ */
+export const reachedConfigFiles = (error: unknown): readonly string[] =>
+  (typeof error === "object" && error !== null ? failedLoads.get(error) : undefined) ?? [];
+
 /**
  * Load `typedintl.config.ts` and decide whether to precompile: on unless `precompile: false`, the
  * config is not ICU, or a catalog the `catalogs` globs list cannot be transformed (outside the
@@ -306,12 +327,30 @@ export async function loadBuildSetup(
       warnings.push(escapeControls(`[typedintl] ${message}`));
     },
   });
-  const config = await loadCliConfig(sources, options.configPath);
+  const configFile = resolveConfigFile(root, options.configPath);
+  const { config, files: configFiles } = await loadCliConfigFiles(
+    sources,
+    options.configPath,
+  ).catch((error: unknown) => {
+    // The files the load reached stay watched, so fixing the one that broke it recovers.
+    const reached = [
+      ...(configFile === undefined ? [] : [configFile]),
+      ...attemptedConfigFiles(error).map((file) => path.resolve(root, file)),
+    ];
+    if (typeof error === "object" && error !== null) failedLoads.set(error, [...new Set(reached)]);
+    throw error;
+  });
   const base = {
     root,
     workspaceRoot: root,
     config,
-    configFile: resolveConfigFile(root, options.configPath),
+    configFile,
+    configFiles: [
+      ...new Set([
+        ...(configFile === undefined ? [] : [configFile]),
+        ...configFiles.map((file) => path.resolve(root, file)),
+      ]),
+    ],
     precompile: false,
     compiler: bundledCompiler,
     parserImport: undefined,

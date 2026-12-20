@@ -29,6 +29,7 @@ The binary is named `typedintl`.
 | Command           | What it does                                                                      |
 | ----------------- | --------------------------------------------------------------------------------- |
 | `check`           | Validates catalogs and source code                                                |
+| `explain`         | Prints every key's params and tags as JSON: the contract call sites must meet     |
 | `compile`         | Precompiles ICU messages for `@typedintl/core/syntax/icu/runtime`                 |
 | `migrate`         | Converts i18next or next-intl catalogs to ICU, or moves an app to namespaces      |
 | `export`          | Writes a JSON catalog as JSON, PO or XLIFF                                        |
@@ -57,6 +58,25 @@ typedintl check --workspace            # every package of a pnpm or npm workspac
 - `--workspace` checks each package with its own config and prints one report. `checkWorkspace()` does the same from code.
 
 See [Monorepos](https://github.com/Kentakoong/typedintl/wiki/CLI-Reference#monorepos) and [CI](https://github.com/Kentakoong/typedintl/wiki/CI).
+
+### Git hooks, task caches and reports
+
+```bash
+typedintl check --files src/app.ts locales/en/home.ts   # report only these files
+typedintl check --catalogs-only                         # catalogs only, no source scan
+typedintl check --print-inputs                          # the globs the check reads
+typedintl check --report-file report.txt                # also write the report to a file
+```
+
+- `--files` reports, and fails on, only the findings in the files you name, for a pre-commit or pre-write hook. The whole project is still read. A catalog also reports its namespace's files in the other languages (a changed English file puts missing keys in them) and the sources that read the namespace (a removed key is undefined there). A source file also reports the catalogs of the namespaces it reads (a key it stopped reading is unused); one that reads no key now (it may have read some) reports every catalog its project loads. A catalog that other packages load (`catalogs: "../web/locales/..."`) counts for each of them, so its readers there are reported too. A catalog path that no longer exists counts as one, so its other languages are checked. A directory names its files; a path that matches nothing, or lies outside the project, is warned about on stderr. Findings that name no file are left out. Paths are relative to `--cwd`, or to the workspace root with `--workspace` (each package expands as it does alone). A catalog layout given as a per-locale map is matched by the files it lists only.
+- `--catalogs-only` scans no source file and turns off the rules that read sources. It is for a package that holds only copy (a docs or legal site's text), or a hook where translators edit catalogs.
+- `--print-inputs` prints the config files (and the configs they extend), `package.json`, the workspace root's `package.json` and `pnpm-workspace.yaml`, the catalogs and the sources the check reads, then the excluded globs as `!` entries, one per line (`--format json` for a list). Paths are relative to `--cwd`, or the workspace root with `--workspace`. Without `--workspace`, the workspace packages the project lists as dependencies follow, written `../../packages/ui/...`: their catalogs are what it checks against. A config file that a package brought (in `node_modules`) is listed, and no exclusion drops it.
+
+  `--print-inputs=turbo` or `=nx` prints the entries of that runner's `inputs`, ready to paste: paths in the project stay plain (`{projectRoot}/...` for nx) and paths outside it are anchored at the root (`$TURBO_ROOT$/packages/ui/...`, `{workspaceRoot}/packages/ui/...`), since neither takes a `../` path. A persistent result cache is the task runner's job: keyed on these inputs, a changed catalog or source reruns the check and an unchanged one is replayed.
+
+- `--report-file <file>` writes the report as printed (the same `--format`, no colors), whether the check passes or fails.
+
+`typedintl explain` prints `{ defaultLocale, locales, keys: { key: { params, tags } } }`: the call contract of every key, from the default language's message, for a script that must not parse catalogs.
 
 ## Migrate
 
@@ -153,7 +173,47 @@ export default defineConfig({
 
 - A TypeScript config defaults to the simple syntax. A JSON config, or no config, defaults to `defaultLocale: "en"` and `syntax: "icu"`.
 - `catalogs` takes globs, a map from locale to globs, or a pattern with `{locale}` and `{namespace}`.
-- A shared package keeps its own config. Apps import its namespaces as `@acme/ui/locales/button`, through its `"./locales/*"` export.
+- A shared package keeps its own config. Apps import its namespaces as `@acme/ui/locales/button`, through its `"./locales/*"` export. A project that only reads another package's namespaces (a UI package checked against its own sources) sets `catalogs: []`.
+
+### One base for every package
+
+A workspace states its locales and rules once and each package extends them. In a TypeScript config, `extendConfig` combines the base object with the package's own fields, so the app and the CLI read the same result:
+
+```ts
+// typedintl.base.ts
+import { defineConfig } from "@typedintl/core/config";
+
+export default defineConfig({
+  locales: ["en", "de"],
+  requiredLocales: ["en", "de"], // the floor: a package adds locales, never drops one
+  syntax: "icu",
+  rules: { "unused-key": "off" },
+});
+// typedintl.config.ts
+import { extendConfig } from "@typedintl/core/config";
+import base from "./typedintl.base.ts";
+
+export default extendConfig(base, {
+  locales: ["en", "de", "fr"],
+  catalogs: "src/locales/{locale}/{namespace}.ts",
+});
+```
+
+A JSON config, or a TypeScript one the CLI alone reads, names its bases with `"extends"`: a path relative to the file, or a package's file (`"@acme/i18n/typedintl.json"`). Later bases win over earlier ones, and the config over all of them. Values are replaced, except `rules` and `errors` (merged key by key), `overrides` (the base's first, so the config's win) and `requiredLocales` (united). Paths in a base (`catalogs`, `include`) are relative to the package that extends it, not to the base file. A base may sit anywhere inside the workspace; one outside it needs `--allow-outside-root`.
+
+```json
+{ "extends": "../../typedintl.base.json", "locales": ["en", "de", "fr"] }
+```
+
+`requiredLocales` is a floor: a config whose `locales` omit one is an error (`locales omits "de", which requiredLocales lists`), and a config that names no `locales` takes its base's. The Vite dev server watches the bases named by `extends` and restarts when one changes, and Next reloads its setup on the newest of them. A base a TypeScript config imports (`extendConfig(base, ...)`) is not tracked: restart the dev server after editing it, or name it with `extends` too.
+
+### Dependencies that miss a locale
+
+When an app imports another package's namespace (`@acme/ui/locales/button`) and that package has no catalog for one of the app's locales (nor for a parent of it, so `pt` covers `pt-BR`), `check` reports `dependency-locale-missing` at the import, naming the locales. It is `info` by default, so an upgrade changes no exit code; set `rules: { "dependency-locale-missing": "error" }` to enforce coverage.
+
+### Copy that is not UI text
+
+A docs site's developer copy, a legal site's terms and an app's marketing blurbs are messages like any other: put each document in its own namespace (`legal/terms`, `developers/quickstart`), mark the big ones `lazy`, and let `typedintl check` hold every language to the same keys, params and tags. Rich text goes through tags (`<link>read the terms</link>`) and long documents through `t.list` of paragraphs. A package that holds only such copy has no sources to scan: run `typedintl check --catalogs-only`. What typedintl does not check is the structure of MDX pages (headings, components and code blocks matching across languages): that is documentation content, not messages, so keep a parity script of your own for it.
 
 See [Configuration](https://github.com/Kentakoong/typedintl/wiki/CLI-Reference#configuration) for every key.
 
@@ -283,6 +343,7 @@ A rule that throws is reported once, at the first message it threw on, with its 
 - `unused-namespace`: A default-locale namespace module (one that default-exports defineMessages) is not imported by any checked source file.
 - `namespace-member-read`: Words are read off a namespace import (checkout.title): a namespace is a handle; read its words through a translator.
 - `locale-imports-entry`: A project with namespace modules lacks the package.json imports entry #locales/* that follows its catalogs pattern (or the entry points at another locale), or a workspace package whose namespaces another package imports lacks the matching exports entry ./locales/*.
+- `dependency-locale-missing`: A workspace package whose namespaces the project imports has no catalog for one of the project's locales (nor for a parent of it), so that locale reads the fallback language there. Reported as info; set it to a warning or error to enforce coverage.
 - `language-file-import`: A source file imports a language file by its path (./locales/en/checkout, @acme/ui/locales/en/button) instead of the namespace's name (#locales/checkout, @acme/ui/locales/button).
 - `language-file-form`: A language file departs from its role's form: the main language default-exports defineMessages({ ... }) with no check (and no options but a literal { bundled: true }), every other one default-exports plain words with satisfies TranslationOf<typeof ns> against its own namespace, imported as a type; or a default-locale catalog module mentions defineMessages but is not read as a namespace.
 - `orphan-language-file`: A language file of another locale checks itself against its namespace (satisfies TranslationOf) but the namespace has no main-language file: nothing loads or checks its words.

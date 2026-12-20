@@ -77,7 +77,7 @@ export function packageProvider(sources: SourceProvider, dir: string): SourcePro
 }
 
 /** In-memory sources seen from `dir`: paths relative to it, nothing outside it. */
-function memoryView(sources: SourceProvider, dir: string): SourceProvider {
+export function memoryView(sources: SourceProvider, dir: string): SourceProvider {
   const inside = (file: string): string => path.posix.join(dir, file);
   const prefix = `${dir}/`;
   const scope = (glob: string): string =>
@@ -97,6 +97,17 @@ function memoryView(sources: SourceProvider, dir: string): SourceProvider {
     writeFile: (file, content) => sources.writeFile(inside(file), content),
   };
 }
+
+/** `onReferences` for the package at `dir`: its references say which package they are from. */
+const scopedReferences = (
+  onReferences: CheckOptions["onReferences"],
+  dir: string,
+): CheckOptions["onReferences"] =>
+  onReferences === undefined
+    ? undefined
+    : (references) => {
+        onReferences(references.map((ref) => ({ ...ref, project: dir === "." ? "" : dir })));
+      };
 
 /** `file` of a package, relative to the workspace root. */
 const fromRoot = (dir: string, file: string): string => path.posix.normalize(`${dir}/${file}`);
@@ -327,7 +338,14 @@ export async function checkWorkspace(
       const { result, catalogFiles } = await checkProjectCached(
         provider,
         config,
-        { ...options, pool, workspace, wholeWorkspace, keyTypeSession },
+        {
+          ...options,
+          pool,
+          workspace,
+          wholeWorkspace,
+          keyTypeSession,
+          onReferences: scopedReferences(options.onReferences, dir),
+        },
         cache,
       );
       /* oxlint-enable eslint/no-await-in-loop */
