@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { defineI18n, type MissingTranslationEvent } from "../../src/core/index.js";
+import {
+  createIntl,
+  defineI18n,
+  relayMisses,
+  type MissingTranslationEvent,
+} from "../../src/core/index.js";
 import { namespaces } from "../../src/namespace/index.js";
 import {
   createMissRecorder,
@@ -8,6 +13,7 @@ import {
   expectNoMisses,
   MissError,
   preloadAll,
+  watchMisses,
 } from "../../src/testing/index.js";
 import { matchesMiss, missKind } from "../../src/testing/misses.js";
 import { flush, namespaceModules } from "../helpers/namespaces.js";
@@ -205,5 +211,38 @@ describe("preloadAll", () => {
     const i18n = defineI18n({ locales: ["en", "th"], load: namespaces() });
     await preloadAll(i18n, { a: { default: auth } }, { locales: ["en"] });
     expect(modules.calls).toEqual(["auth/en"]);
+  });
+});
+
+describe("watchMisses", () => {
+  it("hears the misses of an instance built before it, through relayMisses", () => {
+    const intl = createIntl({
+      defaultLocale: "en",
+      locales: { en: { hi: "Hi" } },
+      onMissing: relayMisses,
+    });
+    const loose: (key: string) => unknown = intl.t;
+    // Nobody watches: nothing happens.
+    loose("first");
+    const gate = createMissRecorder({ strict: ["missing"] });
+    const stop = watchMisses(gate.onMissing);
+    loose("second");
+    expect(gate.events.map((event) => event.key)).toEqual(["second"]);
+    expect(() => {
+      gate.verify();
+    }).toThrow(MissError);
+    // A test that expects a miss puts its own watcher in place; the gate hears nothing meanwhile.
+    const own = createMissRecorder();
+    const restore = watchMisses(own.onMissing);
+    loose("third");
+    expect(own.events.map((event) => event.key)).toEqual(["third"]);
+    restore();
+    loose("fourth");
+    expect(gate.events.map((event) => event.key)).toEqual(["second", "fourth"]);
+    // Restoring out of order leaves the watcher in place alone.
+    restore();
+    stop();
+    loose("fifth");
+    expect(gate.events).toHaveLength(2);
   });
 });

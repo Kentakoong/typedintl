@@ -141,8 +141,8 @@ const BUDGETS: readonly SizeBudget[] = [
     // `syncTabs`: kept out of `defineI18n`, so an app that does not sync tabs pays nothing.
     name: "@typedintl/core/tabs",
     entry: "packages/typedintl/dist/tabs/index.js",
-    // Measured 435 B + 1%.
-    maxGzipBytes: 440,
+    // Measured 554 B + 1%: 435 B before `announce()`, `announce: "manual"` and `follow`.
+    maxGzipBytes: 560,
   },
   {
     name: "@typedintl/core/intl",

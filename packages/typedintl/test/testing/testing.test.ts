@@ -1,11 +1,19 @@
-import { describe, expect, it } from "vitest";
-import { createIntl, defineI18n, defineMessages, msg } from "../../src/core/index.js";
+import { describe, expect, expectTypeOf, it, vi } from "vitest";
+import {
+  createIntl,
+  defineI18n,
+  defineMessages,
+  msg,
+  type MissingTranslationEvent,
+} from "../../src/core/index.js";
 import { namespaces } from "../../src/namespace/index.js";
+import { createReactI18n, defineI18n as defineReactI18n } from "../../src/providers/react/index.js";
 import { icuSyntax } from "../../src/syntax/icu/index.js";
 import {
   createTranslationMock,
   createTypedTranslationMock,
   createUseLocaleMock,
+  createEchoI18n,
   createUseTranslationsMock,
   echoNamespaces,
   resolveTranslationMockPath,
@@ -361,5 +369,53 @@ describe("echoNamespaces", () => {
     const errors = defineMessages({ fatal: { title: "Something broke" } });
     const i18n = defineI18n({ load: echoNamespaces(), locales: ["en"] });
     expect((await i18n.intl.loadNamespace(errors))("fatal.title")).toBe("fatal.title");
+  });
+});
+
+describe("createEchoI18n", () => {
+  it("is the app's i18n again, reading keys, with the given namespaces loaded in every locale", async () => {
+    const modules = namespaceModules();
+    const checkout = modules.namespace("checkout", {
+      en: { title: "Checkout", pay: "Pay {amount, number}" },
+      th: { title: "ชำระเงิน", pay: "จ่าย {amount, number}" },
+    });
+    const other = modules.namespace("other", { en: { title: "Other" }, th: { title: "อื่น" } });
+    const onMissing = vi.fn<(event: MissingTranslationEvent) => void>();
+    const app = defineReactI18n({
+      load: namespaces(),
+      locales: ["en", "th"],
+      defaultLocale: "en",
+      fallbackLocale: "en",
+      syntax: icuSyntax,
+      onMissing,
+    });
+    const heard: MissingTranslationEvent[] = [];
+    const echo = await createEchoI18n(app, {
+      namespaces: [checkout],
+      onMissing: (event) => {
+        heard.push(event);
+      },
+    });
+    expectTypeOf(echo.locales).toEqualTypeOf(app.locales);
+    expect(echo.locales).toEqual(["en", "th"]);
+    expect(echo.defaultLocale).toBe("en");
+    // Read outside React in each locale, with nothing awaited: the namespaces were loaded.
+    expect(echo.forLocale("en").t.scope(checkout)("title")).toBe("title");
+    expect(echo.forLocale("th").t.scope(checkout)("pay", { amount: 2 })).toBe("pay");
+    // Its own instance: the app's is untouched and hears none of its misses.
+    expect(echo.intl).not.toBe(app.intl);
+    expect(modules.calls.toSorted()).toEqual(["checkout/en", "checkout/th"]);
+    echo.forLocale("th").t.scope(other)("title");
+    expect(onMissing).not.toHaveBeenCalled();
+    expect(heard.map((event) => event.reason)).toEqual(["not-loaded"]);
+    // The React hooks bind to it as to any defineI18n result.
+    const bound = createReactI18n(echo);
+    expect(bound.forLocale("th").t.scope(checkout)("title")).toBe("title");
+    expect(bound.useTranslations).toBeTypeOf("function");
+  });
+
+  it("refuses what defineI18n did not make", async () => {
+    // @ts-expect-error -- not an i18n object
+    await expect(createEchoI18n({})).rejects.toThrow(/defineI18n/u);
   });
 });

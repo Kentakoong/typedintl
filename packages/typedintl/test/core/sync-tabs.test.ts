@@ -77,8 +77,8 @@ describe("syncTabs", () => {
     const first = tab();
     const second = tab();
     const ears = listener();
-    const closeFirst = syncTabs(first);
-    const closeSecond = syncTabs(second);
+    const { close: closeFirst } = syncTabs(first);
+    const { close: closeSecond } = syncTabs(second);
     click();
     const followed = reaches(second, "th");
     const announced = ears.next();
@@ -98,7 +98,7 @@ describe("syncTabs", () => {
   it("announces nothing before the user's first click or key press", async () => {
     const i18n = tab();
     const ears = listener();
-    const close = syncTabs(i18n);
+    const { close } = syncTabs(i18n);
     await i18n.intl.setLocale("th"); // what `ready()` or hydration does
     const heard = ears.next();
     page.dispatchEvent(new Event("keydown"));
@@ -113,7 +113,7 @@ describe("syncTabs", () => {
     const { promise: slow, resolve: release } = Promise.withResolvers<void>();
     const i18n = tab(slow);
     const ears = listener("app");
-    const close = syncTabs(i18n, { name: "app" });
+    const { close } = syncTabs(i18n, { name: "app" });
     click();
     const other = new BroadcastChannel("typedintl:app");
     // oxlint-disable-next-line unicorn/require-post-message-target-origin -- A BroadcastChannel has no target origin
@@ -136,7 +136,7 @@ describe("syncTabs", () => {
 
   it("ignores a locale the app lacks, and stops on close()", async () => {
     const i18n = tab();
-    const close = syncTabs(i18n);
+    const { close } = syncTabs(i18n);
     const other = new BroadcastChannel("typedintl:locale");
     // oxlint-disable-next-line unicorn/require-post-message-target-origin -- A BroadcastChannel has no target origin
     other.postMessage("fr");
@@ -154,8 +154,100 @@ describe("syncTabs", () => {
 
   it("does nothing outside the browser", () => {
     vi.stubGlobal("addEventListener", undefined);
-    const close = syncTabs(tab());
-    expect(close).toBeTypeOf("function");
-    close();
+    const tabs = syncTabs(tab());
+    expect(() => {
+      tabs.announce("th");
+      tabs.close();
+    }).not.toThrow();
+  });
+
+  it('with announce: "manual", only announce() tells the other tabs', async () => {
+    const first = tab();
+    const second = tab();
+    const ears = listener("account");
+    const saver = syncTabs(first, { name: "account", announce: "manual" });
+    const other = syncTabs(second, { name: "account", announce: "manual" });
+    click();
+    // A switch the user made that the app did not save: nobody is told.
+    await first.intl.setLocale("de");
+    await settle();
+    expect(ears.heard).toEqual([]);
+    expect(second.intl.getLocale()).toBe("en");
+    // The saved language: announced before any click too, and followed.
+    const followed = reaches(second, "th");
+    saver.announce("th");
+    expect(await followed).toBe("th");
+    expect(ears.heard).toEqual(["th"]);
+    // A locale the app lacks is not announced.
+    // @ts-expect-error -- "fr" is no locale of the app
+    saver.announce("fr");
+    await settle();
+    expect(ears.heard).toEqual(["th"]);
+    saver.close();
+    other.close();
+    ears.close();
+  });
+
+  it("follow replaces the switch: one at a time, the newest announcement wins", async () => {
+    const i18n = tab();
+    const { promise: first, resolve: release } = Promise.withResolvers<void>();
+    const followed: string[] = [];
+    const errors: unknown[] = [];
+    const tabs = syncTabs(i18n, {
+      announce: "manual",
+      follow: async (locale) => {
+        followed.push(locale);
+        if (followed.length === 1) await first;
+        if (locale === "de") throw new Error("no page");
+      },
+      onLoadError: (error, { locale }) => {
+        errors.push([String(error), locale]);
+      },
+    });
+    const other = new BroadcastChannel("typedintl:locale");
+    const send = (locale: string): void => {
+      // oxlint-disable-next-line unicorn/require-post-message-target-origin -- A BroadcastChannel has no target origin
+      other.postMessage(locale);
+    };
+    // The locale the instance is in is handed over too: the page may show another one.
+    send("en");
+    await vi.waitFor(() => {
+      expect(followed).toEqual(["en"]);
+    });
+    // Two more arrive while the first is followed: only the newest runs after it.
+    send("th");
+    send("de");
+    await settle();
+    expect(followed).toEqual(["en"]);
+    release();
+    await vi.waitFor(() => {
+      expect(followed).toEqual(["en", "de"]);
+    });
+    await settle();
+    // The instance was never switched by syncTabs itself, and a failing follow is reported.
+    expect(i18n.intl.getLocale()).toBe("en");
+    expect(errors).toEqual([["Error: no page", "de"]]);
+    tabs.close();
+    send("th");
+    await settle();
+    expect(followed).toEqual(["en", "de"]);
+    other.close();
+  });
+
+  it("a locale switched to by follow is not announced back", async () => {
+    const i18n = tab();
+    const ears = listener("pair");
+    const tabs = syncTabs(i18n, { name: "pair", follow: (locale) => i18n.intl.setLocale(locale) });
+    click();
+    const other = new BroadcastChannel("typedintl:pair");
+    const switched = reaches(i18n, "de");
+    // oxlint-disable-next-line unicorn/require-post-message-target-origin -- A BroadcastChannel has no target origin
+    other.postMessage("de");
+    expect(await switched).toBe("de");
+    await settle();
+    expect(ears.heard).toEqual(["de"]);
+    tabs.close();
+    other.close();
+    ears.close();
   });
 });

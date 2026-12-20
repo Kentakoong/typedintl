@@ -747,7 +747,7 @@ function createStarter(
   hooks: Pick<Hooks, "loading" | "start">,
   modules: Pick<Modules, "drop" | "isComplete">,
   getLocale: () => string,
-  allLocales: () => readonly string[],
+  choice: { readonly all: () => readonly string[]; readonly fallback: string },
 ): NamespaceWatcher & {
   readonly settle: (locale: string) => void;
   readonly expect: (locale: string, ids: readonly string[]) => Promise<void>;
@@ -797,7 +797,8 @@ function createStarter(
         hooks.start(target, state.id).catch(() => undefined);
       }
     },
-    load: (state, pick) => loadPicked(hooks, modules, state.id, pick(allLocales(), getLocale())),
+    load: (state, pick) =>
+      loadPicked(hooks, modules, state.id, pick(choice.all(), getLocale(), choice.fallback)),
     settle: (next) => {
       if (locale === next) return;
       locale = next;
@@ -1005,8 +1006,8 @@ export function namespaceSource(
           },
         },
       );
-      const localeNames = (): string[] => Object.keys(intlOptions.locales);
-      const starter = createStarter(hooks, modules, base.getLocale, localeNames);
+      const choice = { all: () => Object.keys(intlOptions.locales), fallback: defaultLocale };
+      const starter = createStarter(hooks, modules, base.getLocale, choice);
       const intl = wrapViews({
         // `setLocale`, and `prepare` (a render in a new locale starts its loads).
         ...createLocaleSwitch({

@@ -170,6 +170,42 @@ export function recordMisses(
   };
 }
 
+/** Same well-known symbol as `core/missing-reporter.ts`: the watcher `relayMisses` hands to. */
+const MISS_WATCHER = Symbol.for("typedintl.missWatcher");
+
+/**
+ * Listen to the misses of the app's own instances from a test set-up: every instance built with
+ * `onMissing: relayMisses` (`@typedintl/core`) hands its misses to `listener`, also one built
+ * before this call. One watcher at a time: a newer one replaces it until the function this
+ * returns puts it back, so a test that expects a miss records it with its own recorder while the
+ * set-up's strict one hears nothing.
+ *
+ * @param listener - Called with each miss; a recorder's `onMissing`.
+ * @returns Puts the watcher before this one back.
+ * @example
+ * ```ts
+ * // The Vitest set-up file: a read before its namespace loaded fails the test.
+ * const misses = createMissRecorder({ strict: true });
+ * watchMisses(misses.onMissing);
+ * afterEach(() => {
+ *   try {
+ *     misses.verify();
+ *   } finally {
+ *     misses.clear();
+ *   }
+ * });
+ * ```
+ */
+export function watchMisses(listener: (event: MissingTranslationEvent) => void): () => void {
+  const before: unknown = Reflect.get(globalThis, MISS_WATCHER);
+  Reflect.set(globalThis, MISS_WATCHER, listener);
+  return () => {
+    if (Reflect.get(globalThis, MISS_WATCHER) === listener) {
+      Reflect.set(globalThis, MISS_WATCHER, before);
+    }
+  };
+}
+
 /** Where the assertions read misses from: a recorder, a test instance, or a list of events. */
 export type MissSource =
   | MissRecorder

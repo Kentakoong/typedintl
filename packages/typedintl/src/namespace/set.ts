@@ -157,6 +157,8 @@ export interface SetInfo {
   readonly isLocale: (value: unknown) => value is string;
   /** The instance's active locale (a server's default one: a request renders in its own). */
   readonly active: () => string | undefined;
+  /** Its default locale. */
+  readonly fallback?: unknown;
 }
 
 /**
@@ -196,6 +198,7 @@ export function createNamespaceSet<TLocale extends string>(
       const locale: unknown = isFn(getLocale) ? getLocale() : undefined;
       return typeof locale === "string" ? locale : undefined;
     },
+    fallback: Reflect.get(i18n, "defaultLocale"),
   };
   const set: NamespaceSet<TLocale> = {
     preload: (locale, namespaces) => {
