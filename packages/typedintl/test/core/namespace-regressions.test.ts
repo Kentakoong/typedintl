@@ -272,6 +272,45 @@ describe("namespace runtime: locale switch", () => {
     release();
   });
 
+  // A load the render did not start (`i18n.preload`, `intl.loadNamespace`): between the end of its
+  // import and the merge of its words, the namespace is not complete, whenever the render comes.
+  it.each([0, 1, 2, 3, 4, 5, 6, 8, 12])(
+    "a render %i ticks into a preload of the new locale never reads the earlier locale's words",
+    async (ticks) => {
+      const { common, home, i18n, id, intercept } = app();
+      await i18n.preload("en", { namespaces: [home, common] });
+      const release = retain(i18n.intl, id("home"));
+      const gate = Promise.withResolvers<void>();
+      intercept((path) =>
+        path.endsWith("/th")
+          ? gate.promise.then(() => ({ default: { title: "TH-Home", ok: "TH-OK" } }))
+          : undefined,
+      );
+      const preloading = i18n.preload("th", { namespaces: [home] });
+      gate.resolve();
+      for (let tick = 0; tick < ticks; tick++) {
+        // oxlint-disable-next-line no-await-in-loop -- one microtask at a time
+        await Promise.resolve();
+      }
+      const th = i18n.forLocale("th");
+      const read = new Set<string>();
+      // `<IntlProvider locale="th">` renders now, and replays on every later tick.
+      inBrowser(() => {
+        prepare(i18n.intl, "th");
+      });
+      for (let tick = 0; tick < 20; tick++) {
+        if (ensure(th, id("home")) === undefined) read.add(th.t.scope(home)("title"));
+        // oxlint-disable-next-line no-await-in-loop -- one microtask at a time
+        await Promise.resolve();
+      }
+      await preloading;
+      await flush();
+      expect(ensure(th, id("home"))).toBeUndefined();
+      expect(read).toEqual(new Set(["TH-Home"]));
+      release();
+    },
+  );
+
   it("the newest setLocale wins even when an older one's namespaces load slower", async () => {
     vi.useFakeTimers();
     const modules = namespaceModules();
