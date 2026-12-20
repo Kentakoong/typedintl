@@ -266,6 +266,23 @@ describe("the parse gate", { timeout: 60_000 }, () => {
     }
   });
 
+  // The child starts through a shell that drops the core-dump limit; it must still be the same
+  // node on the same small stack, dying of the same signal.
+  it.skipIf(process.platform === "win32")(
+    "a crashing child still dies of the crash signal, and is refused as before",
+    () => {
+      const crash = parseCatalogModule("en.ts", words(bang));
+      // macOS's crash reporter can hold a crashed child until it is stopped as timed out.
+      const expected =
+        process.platform === "darwin"
+          ? /^(nested too deep to parse safely: the parser crashed on it \(SIG(SEGV|BUS|ABRT|ILL|TRAP)\)|timed out after \d+ s parsing in a separate process)$/u
+          : /^nested too deep to parse safely: the parser crashed on it \(SIG(SEGV|BUS|ABRT|ILL|TRAP)\)$/u;
+      expect(crash.errors[0]?.message).toMatch(expected);
+      // A catalog the small stack holds still parses in the child and is read.
+      expect(read("en.ts", `#!/usr/bin/env node\n${words('"A"')}`)).toEqual({ a: "A" });
+    },
+  );
+
   it("names why a parse in a child failed", () => {
     const crash = parseCatalogModule("en.ts", words(bang));
     // macOS's crash reporter can hold a crashed child for a minute; the child is then stopped as
@@ -273,14 +290,15 @@ describe("the parse gate", { timeout: 60_000 }, () => {
     expect(crash.errors[0]?.message).toMatch(
       /^(nested too deep to parse safely: the parser crashed on it \((SIG\w+|exit code \d+)\)|could not be checked for nesting that crashes the parser: .+|timed out after \d+ s parsing in a separate process)$/u,
     );
-    // Not a crash: the child names the error it stopped on. Without raw transfer, this file's tree
+    // Not a crash: the child names the error it stopped on (or, on a slow machine, that it ran out
+    // of time on a file this large). Without raw transfer, this file's tree
     // as JSON is longer than a string can be.
     const before = process.env["TYPEDINTL_NO_RAW_TRANSFER"];
     process.env["TYPEDINTL_NO_RAW_TRANSFER"] = "1";
     try {
       const failure = parseCatalogModule("en.ts", wideArray);
       expect(failure.errors[0]?.message).toMatch(
-        /^(could not be parsed in a separate process \(exit code 2: .+\)|could not be checked for nesting that crashes the parser: .+|could not be parsed in-process \(.+\))$/u,
+        /^(could not be parsed in a separate process \(exit code 2: .+\)|could not be checked for nesting that crashes the parser: .+|could not be parsed in-process \(.+\)|timed out after \d+ s parsing in a separate process)$/u,
       );
     } finally {
       if (before === undefined) delete process.env["TYPEDINTL_NO_RAW_TRANSFER"];

@@ -42,6 +42,7 @@
  */
 import { spawnSync, type SpawnSyncReturns } from "node:child_process";
 import { createHash } from "node:crypto";
+import { existsSync } from "node:fs";
 import { createRequire } from "node:module";
 import { parseSync, type ParseResult, type ParserOptions, type Program } from "oxc-parser";
 import { dialectOptions } from "./parse-module.js";
@@ -525,6 +526,9 @@ function cachedChildProblem(
   return answer === "" ? undefined : answer;
 }
 
+/** Whether a POSIX shell is there to drop the core-dump limit before the child starts. */
+const NO_CORE_DUMP = process.platform !== "win32" && existsSync("/bin/sh");
+
 /** Parses `source` in a child process on {@link CHILD_STACK_MB}. */
 function runChild(
   file: string,
@@ -533,17 +537,26 @@ function runChild(
   timeout: number,
 ): SpawnSyncReturns<string> {
   oxcEntry ??= createRequire(import.meta.url).resolve("oxc-parser");
-  return spawnSync(
-    process.execPath,
-    ["-e", CHILD_SCRIPT, oxcEntry, file, JSON.stringify(options), String(CHILD_STACK_MB)],
-    {
-      input: source,
-      encoding: "utf8",
-      stdio: ["pipe", "ignore", "pipe"],
-      timeout,
-      env: childEnvironment(),
-    },
-  );
+  const args = [
+    "-e",
+    CHILD_SCRIPT,
+    oxcEntry,
+    file,
+    JSON.stringify(options),
+    String(CHILD_STACK_MB),
+  ];
+  // A crash the child exists to survive must not write a core file (gigabytes, seconds each, where
+  // the system dumps cores): the shell drops the limit, then becomes the child.
+  const [command, argv] = NO_CORE_DUMP
+    ? ["/bin/sh", ["-c", 'ulimit -c 0 2>/dev/null; exec "$0" "$@"', process.execPath, ...args]]
+    : [process.execPath, args];
+  return spawnSync(command, argv, {
+    input: source,
+    encoding: "utf8",
+    stdio: ["pipe", "ignore", "pipe"],
+    timeout,
+    env: childEnvironment(),
+  });
 }
 
 /** Whether the child died of a crash: a signal, or a status Windows gives a crashed process. */
