@@ -61,7 +61,8 @@ export function reactRouterRouteFiles(config: object): Set<string> | undefined {
   const files = new Set<string>();
   for (const route of Object.values(routes)) {
     const file: unknown = isObject(route) ? Reflect.get(route, "file") : undefined;
-    if (typeof file === "string") files.add(path.resolve(appDirectory, file));
+    // Forward slashes, as Vite's module ids have them (on Windows too).
+    if (typeof file === "string") files.add(path.resolve(appDirectory, file).replaceAll("\\", "/"));
   }
   return files;
 }

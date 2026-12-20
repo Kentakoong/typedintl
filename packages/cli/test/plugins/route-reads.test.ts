@@ -1,3 +1,4 @@
+import path from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   analyzeRoute,
@@ -211,8 +212,10 @@ describe("analyzeRoute: React Router route modules", () => {
         },
       },
     };
+    // As Vite's module ids name them: absolute, with forward slashes (`D:/app/...` on Windows).
+    const app = path.resolve("/app").replaceAll("\\", "/");
     expect(reactRouterRouteFiles(config)).toEqual(
-      new Set(["/app/root.tsx", "/app/routes/orders.tsx"]),
+      new Set([`${app}/root.tsx`, `${app}/routes/orders.tsx`]),
     );
     expect(reactRouterRouteFiles({})).toBeUndefined();
   });
