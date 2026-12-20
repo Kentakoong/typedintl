@@ -204,6 +204,9 @@ export async function languageFileImports(
         isNamespace(resolver, found),
       ]);
       if (!namespace || names.accepted.includes(site.source)) continue;
+      // A namespace its package closes to others: no name reaches it (`migrate` keeps the path).
+      // oxlint-disable-next-line eslint/no-await-in-loop -- cached per package
+      if (found.owner.project !== undefined && (await resolver.closedToOthers(found))) continue;
       const which =
         found.locale === found.owner.defaultLocale
           ? `the main language's file (${found.locale})`

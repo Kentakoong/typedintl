@@ -9,6 +9,8 @@ import {
 import type { CliConfig } from "../project/config.js";
 import {
   entryTarget,
+  exportedLocaleSpecifier,
+  LOCALE_EXPORTS_KEY,
   LOCALE_IMPORTS_KEY,
   LOCALE_IMPORTS_PREFIX,
   localeImportsTarget,
@@ -83,9 +85,9 @@ function exportLeaves(value: unknown, star: string | undefined): string[] {
 function matchEntry(
   map: Record<string, unknown>,
   request: string,
-): { value: unknown; star: string | undefined } | undefined {
+): { key: string; value: unknown; star: string | undefined } | undefined {
   const exact = map[request];
-  if (exact !== undefined) return { value: exact, star: undefined };
+  if (exact !== undefined) return { key: request, value: exact, star: undefined };
   let best: { key: string; star: string } | undefined;
   for (const key of Object.keys(map)) {
     const at = key.indexOf("*");
@@ -97,7 +99,30 @@ function matchEntry(
     if (best !== undefined && best.key.indexOf("*") >= lead.length) continue;
     best = { key, star: request.slice(lead.length, request.length - tail.length) };
   }
-  return best === undefined ? undefined : { value: map[best.key], star: best.star };
+  return best === undefined ? undefined : { key: best.key, value: map[best.key], star: best.star };
+}
+
+/**
+ * Whether `map` closes `subpath` on purpose: its entry is `null` under every condition.
+ * `"./*": null` closes nothing by name: it is what a package without the entry has.
+ */
+function closesSubpath(map: Record<string, unknown>, subpath: string): boolean {
+  const found = matchEntry(map, subpath);
+  return found !== undefined && found.key !== "./*" && exportLeaves(found.value, "").length === 0;
+}
+
+const EXTENSION_RE = /(?:\.d)?\.[^./]+$/u;
+
+/**
+ * The subpaths under `./locales/` a file in a `locales` folder has by its place: whole, without its
+ * extension, and as its folder's index.
+ */
+function placesOf(file: string): string[] {
+  const at = file.indexOf(LOCALE_EXPORTS_KEY.slice(1, -1));
+  if (at === -1) return [];
+  const place = `.${file.slice(at)}`;
+  const bare = place.replace(EXTENSION_RE, "");
+  return [place, bare, bare.replace(/\/index$/u, "")];
 }
 
 /**
@@ -370,6 +395,22 @@ export class NamespaceResolver {
   async projectOf(owner: CatalogOwner): Promise<IndexedProject | undefined> {
     if (owner.project === undefined) return undefined;
     return (await this.indexedProjects()).find((candidate) => candidate.owner === owner);
+  }
+
+  /**
+   * Whether the package of another project's namespace keeps it to itself, as `typedintl migrate`
+   * reads its `exports`: no entry opens the namespace's subpath, and a `null` entry closes that
+   * subpath (`"./locales/secret": null`) or the folder its file is in. No name of the package then
+   * reaches the namespace: the path `migrate` keeps is the only way in.
+   */
+  async closedToOthers(found: ResolvedCatalog): Promise<boolean> {
+    const indexed = await this.projectOf(found.owner);
+    const map = indexed?.manifest.exports;
+    if (indexed === undefined || !isObj(map)) return false;
+    const subpath = exportedLocaleSpecifier(".", found.namespace);
+    if (exportTargets(map, subpath).length > 0) return false;
+    const file = path.posix.relative(indexed.relativeDir, found.file);
+    return [subpath, ...placesOf(`./${file}`)].some((name) => closesSubpath(map, name));
   }
 
   /**
