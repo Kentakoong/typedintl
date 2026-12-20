@@ -346,7 +346,7 @@ export function projectInputs(
     "package.json",
     ...catalogs,
     ...config.include,
-    ...(config.errors?.registry === undefined ? [] : [config.errors.registry]),
+    ...[config.errors ?? []].flat().flatMap((entry) => entry.registry ?? []),
   ];
   const at = (glob: string): string =>
     prefix === "" ? glob : path.posix.normalize(path.posix.join(prefix, glob));

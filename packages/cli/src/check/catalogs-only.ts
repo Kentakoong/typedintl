@@ -37,6 +37,7 @@ export const RULE_INPUTS: Readonly<Record<CheckRuleId, "source" | "catalog">> = 
   "duplicate-value": "catalog",
   "hardcoded-text": "source",
   "hardcoded-zod-message": "source",
+  "zod-check-params": "source",
   "translator-escape": "source",
   "missing-param": "source",
   "unknown-param": "source",
