@@ -428,7 +428,7 @@ A rule that throws is reported once, at the first message it threw on, with its 
 - `duplicate-key`: A catalog defines the same key twice (a dotted key next to the nested one, or two files for one namespace); one message is lost. Also a namespace's key that lies where a deeper namespace is (payment in checkout beside checkout.payment), whose words export and import cannot tell apart.
 - `icu-syntax`: A message is not valid ICU MessageFormat.
 - `icu-parity`: A translation's placeholders or tags differ from the default locale.
-- `plural-completeness`: A plural message lacks CLDR categories the locale uses. The categories come from the runtime's `Intl.PluralRules`, so they follow the ICU data of the Node that runs `check`. With Node 24's, Italian, Spanish and French also ask for `many` (the form for millions), a branch most catalogs never write: add it, or turn the rule down for those locales in `overrides`.
+- `plural-completeness`: A plural message lacks CLDR categories the locale uses.
 - `plural-invalid-category`: A plural uses a category the locale does not have (few in English), so that branch is never chosen.
 - `plural-parity`: The default locale's message uses plural (or selectordinal) on an argument and a translation prints it as a plain value, though its locale has plural forms.
 - `count-without-plural`: Off by default. A count (count, max, min, total, n, num, *Count) is printed as a plain number beside a word in a locale with plural forms, so the word cannot agree with it; a translation is reported only where its default-locale message is.
@@ -467,6 +467,8 @@ A rule that throws is reported once, at the first message it threw on, with its 
 <!-- cli-rules:end -->
 
 #### The plural and empty-message rules
+
+`plural-completeness` takes its categories from the runtime's `Intl.PluralRules`, so they follow the ICU data of the Node that runs `check`. With Node 24's, Italian, Spanish and French also ask for `many` (the form for millions), a branch most catalogs never write: add it, or turn the rule down for those locales in `overrides`.
 
 The first three are warnings by default, so they never fail a correct app on a reading they cannot be sure of; raise one to an error in `rules` once your catalogs pass it.
 
