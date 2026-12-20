@@ -246,6 +246,26 @@ describe("checkWorkspace", () => {
     expect(notices).toEqual([]);
   });
 
+  it("opens and scans nothing of the packages after one whose config is invalid", async () => {
+    const files: Record<string, string> = {
+      ...pkg("apps/a", { x: "X" }, { x: "X" }, ["x"]),
+      ...pkg("apps/b", { x: "X" }, { x: "X" }, ["x"]),
+      "apps/b/.typedintlrc.json": JSON.stringify({ locales: 7 }),
+      ...pkg("apps/c", { x: "X" }, { x: "X" }, ["x"]),
+    };
+    const sources = createMemorySourceProvider(files);
+    const scanned: string[] = [];
+    const providerFor = (dir: string): SourceProvider =>
+      reading(packageProvider(sources, dir), (file) => {
+        if (file === "src/app.ts") scanned.push(dir);
+        return Promise.resolve();
+      });
+    await expect(
+      checkWorkspace(sources, { packages: ["apps/a", "apps/b", "apps/c"], providerFor }),
+    ).rejects.toThrow(/^apps\/b: /u);
+    expect(scanned).toEqual(["apps/a"]);
+  });
+
   it("reports a message by each package's own rules where packages share it", async () => {
     // The packages of a run share parsed messages: a parse with the rule off must not serve
     // the package with it on, whichever is checked first.

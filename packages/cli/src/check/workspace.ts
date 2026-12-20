@@ -416,15 +416,16 @@ interface PackageSetup {
 
 /**
  * The config of every package to check, loaded up front so each package's TypeScript project can
- * open early. A config that does not load still fails the run when its package's turn comes.
+ * open early. A config that does not load still fails the run when its package's turn comes; the
+ * packages after it are left out, so nothing of theirs is opened or scanned.
  */
-function loadSetups(
+async function loadSetups(
   sources: SourceProvider,
   dirs: readonly string[],
   providerFor: (dir: string) => SourceProvider,
   configure: WorkspaceCheckOptions["configure"],
 ): Promise<PromiseSettledResult<PackageSetup>[]> {
-  return Promise.allSettled(
+  const setups = await Promise.allSettled(
     dirs.map(async (dir) => {
       const provider = providerFor(dir);
       const [loaded, configFile] = await Promise.all([
@@ -439,6 +440,8 @@ function loadSetups(
       return { dir, provider, configFile, config };
     }),
   );
+  const failed = setups.findIndex((setup) => setup.status === "rejected");
+  return failed === -1 ? setups : setups.slice(0, failed + 1);
 }
 
 /**
