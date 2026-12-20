@@ -324,8 +324,9 @@ const BUDGETS: readonly SizeBudget[] = [
     // 0.6.0, +~220 B: the `createIntl` additions (~145 B) and one React context per realm (~80 B). Measured 7879 B + 1%.
     // +~370 B: the `defineI18n` additions: `ready()` reads `zh-TW, zh` in Traditional Chinese (~70 B), writes the cookie's `domain`, `path`, `secure` and `sameSite` (~80 B) and checks them at setup as the server does (~220 B). Measured 8251 B + 1%.
     // +~55 B: `useErrorClient` loads every namespace of an error namespace list.
-    // +~160 B: error namespace lists in `defineI18n` and `useErrorClient`.
-    maxGzipBytes: 8510,
+    // +~224 B: error namespace lists in `defineI18n` and `useErrorClient`, which waits for, keeps
+    // and records every namespace of the list. Measured 8475 B + 1%.
+    maxGzipBytes: 8560,
     forbidInputs: ["dist/testing/"],
   },
   {
@@ -605,8 +606,9 @@ const BUDGETS: readonly SizeBudget[] = [
     // 0.4.0, +~140 B: a scoped translator keeps each joined key's value per locale, so `t` of a namespace finds a message with one lookup, as on a whole catalog (it was ~2x slower per call). Measured 10283 B + 1%.
     // 0.6.0, +~225 B: the `createIntl` additions (~145 B) and one React context per realm (~80 B). Measured 10483 B + 1%.
     // +~370 B: the `defineI18n` additions: `ready()` reads `zh-TW, zh` in Traditional Chinese (~70 B), writes the cookie's `domain`, `path`, `secure` and `sameSite` (~80 B) and checks them at setup as the server does (~220 B). Measured 10852 B + 1%.
-    // +~160 B: error namespace lists in `defineI18n` and `useErrorClient`.
-    maxGzipBytes: 11140,
+    // +~247 B: error namespace lists in `defineI18n` and `useErrorClient`, which waits for, keeps
+    // and records every namespace of the list. Measured 11099 B + 1%.
+    maxGzipBytes: 11210,
     forbidInputs: ["dist/testing/"],
   },
   {
@@ -633,8 +635,9 @@ const BUDGETS: readonly SizeBudget[] = [
     // 0.4.0, +~135 B: a scoped translator keeps each joined key's value per locale, so `t` of a namespace finds a message with one lookup, as on a whole catalog (it was ~2x slower per call). Measured 10899 B + 1%.
     // 0.6.0, +~230 B: the `createIntl` additions (~145 B) and one React context per realm (~80 B). Measured 11111 B + 1%.
     // +~370 B: the `defineI18n` additions: `ready()` reads `zh-TW, zh` in Traditional Chinese (~70 B), writes the cookie's `domain`, `path`, `secure` and `sameSite` (~80 B) and checks them at setup as the server does (~220 B). Measured 11482 B + 1%.
-    // +~160 B: error namespace lists in `defineI18n` and `useErrorClient`.
-    maxGzipBytes: 11770,
+    // +~236 B: error namespace lists in `defineI18n` and `useErrorClient`, which waits for, keeps
+    // and records every namespace of the list. Measured 11718 B + 1%.
+    maxGzipBytes: 11835,
   },
   {
     name: "app: errors client + bindErrors",
