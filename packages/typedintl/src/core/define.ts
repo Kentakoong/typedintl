@@ -89,6 +89,21 @@ function resolveSyntax(
 const namespaceNames = (namespace: string | readonly string[] | undefined): string | undefined =>
   namespace === undefined ? undefined : [namespace].flat().join(", ");
 
+/** Throw when no `config.errors` entry names the namespaces `bindErrors` reads (`boundName`). */
+function namespaceMismatch(
+  entries: readonly { readonly namespace?: string | readonly string[] | undefined }[],
+  boundName: string,
+): void {
+  const configured = entries.map((entry) => namespaceNames(entry.namespace));
+  if (configured.some((name) => name === undefined) || configured.includes(boundName)) return;
+  const first = entries[0]?.namespace;
+  const hint = Array.isArray(first) ? JSON.stringify(first) : `"${String(first)}"`;
+  throw new Error(
+    `[typedintl] config.errors.namespace is ${configured.map((name) => `"${String(name)}"`).join(" or ")} but bindErrors reads "${boundName}": ` +
+      `pass bindErrors(registry, { namespace: ${hint} })`,
+  );
+}
+
 /**
  * The `errors` binding, after checking in development that it reads the catalog section named by
  * `config.errors.namespace` (the one the CLI checks).
@@ -114,16 +129,7 @@ function checkErrorsNamespace(
     ) {
       const entries: readonly { readonly namespace?: string | readonly string[] | undefined }[] =
         Array.isArray(settings) ? settings : [settings];
-      const configured = entries.map((entry) => namespaceNames(entry.namespace));
-      const boundName = boundNames.join(", ");
-      if (configured.every((name) => name !== undefined) && !configured.includes(boundName)) {
-        const first = entries[0]?.namespace;
-        const hint = Array.isArray(first) ? JSON.stringify(first) : `"${String(first)}"`;
-        throw new Error(
-          `[typedintl] config.errors.namespace is ${configured.map((name) => `"${name}"`).join(" or ")} but bindErrors reads "${boundName}": ` +
-            `pass bindErrors(registry, { namespace: ${hint} })`,
-        );
-      }
+      namespaceMismatch(entries, boundNames.join(", "));
     }
   }
   return errors;
