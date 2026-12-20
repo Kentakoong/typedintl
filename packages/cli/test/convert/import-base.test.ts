@@ -688,7 +688,9 @@ describe("import --base never splits a list with an untranslated item", () => {
     const { run, stderr } = cli(dir);
     const args = ["import", "-f", "po", "--in", "old/de.po", "-l", "de", "--base", "exchange"];
     expect(await run(args)).toBe(2);
-    expect(stderr.join("\n")).toContain("editor.steps (has untranslated items)");
+    expect(stderr.join("\n")).toContain(
+      "editor.steps (has untranslated items: translate them, or pass --on-conflict theirs",
+    );
     expect(await run([...args, "--on-conflict", "ours"])).toBe(0);
     expect(await read(dir, "locales/editor/de.ts")).toBe(before);
     stderr.length = 0;
@@ -728,7 +730,9 @@ describe("import --base never splits a list with an untranslated item", () => {
     const { run, stderr } = cli(dir);
     const args = ["import", "-f", "xliff", "--in", "old/de.xlf", "-l", "de", "--base", "exchange"];
     expect(await run([...args, "--prune"])).toBe(2);
-    expect(stderr.join("\n")).toContain("editor.steps (has untranslated items)");
+    expect(stderr.join("\n")).toContain(
+      "editor.steps (has untranslated items: translate them, or pass --on-conflict theirs",
+    );
     expect(await read(dir, "locales/editor/de.ts")).toBe(before);
   });
 
@@ -753,8 +757,91 @@ describe("import --base never splits a list with an untranslated item", () => {
     const args = ["import", "-f", "json", "--in", "old/de.json", "-l", "de", "--base", "exchange"];
     expect(await run(args)).toBe(2);
     expect(await run([...args, "--prune"])).toBe(2);
-    expect(stderr.join("\n")).toContain("editor.steps (has untranslated items)");
+    expect(stderr.join("\n")).toContain(
+      "editor.steps (has untranslated items: translate them, or pass --on-conflict theirs",
+    );
     expect(await read(dir, "locales/editor/de.ts")).toBe(before);
+  });
+});
+
+/** English and German editor files whose `http.404.tips` list is below a number-like key. */
+function tipFiles(tips: readonly string[]): Record<string, string> {
+  return {
+    "locales/editor/en.ts": main("editor", {
+      ...baseWords.editor,
+      http: { 404: { tips: ["a", "b", "c"] } },
+    }),
+    "locales/editor/de.ts": languageFile(
+      { save: "Speichern", http: { 404: { tips } } },
+      { main: false, namespace: "editor", specifier: "#locales/editor" },
+    ),
+  };
+}
+
+const tipsJson = (tips: readonly (string | null)[]): string =>
+  JSON.stringify({ editor: { save: "Speichern", http: { 404: { tips } } } });
+
+describe("import --base finds a list with an untranslated item below a number-like key", () => {
+  const args = ["import", "-f", "json", "--in", "old/de.json", "-l", "de", "--base", "exchange"];
+
+  it("a gap in the middle with a changed item is a conflict, and the target's edit stays", async () => {
+    const dir = await exchangeRepository(
+      "old/de.json",
+      tipsJson(["a", "b", "c"]),
+      tipsJson(["a", null, "C"]),
+      tipFiles(["A-t", "b", "c"]),
+    );
+    const before = await read(dir, "locales/editor/de.ts");
+    const { run, stderr } = cli(dir);
+    expect(await run(args)).toBe(2);
+    expect(stderr.join("\n")).toContain("editor.http.404.tips (has untranslated items");
+    expect(await run([...args, "--on-conflict", "theirs"])).toBe(0);
+    expect(await read(dir, "locales/editor/de.ts")).toBe(before);
+  });
+
+  it("a gap at the end, with the other items as at the base, changes and trims nothing", async () => {
+    const dir = await exchangeRepository(
+      "old/de.json",
+      tipsJson(["a", "b", "c"]),
+      tipsJson(["a", "b", null]),
+      tipFiles(["A-t", "b", "c"]),
+    );
+    const before = await read(dir, "locales/editor/de.ts");
+    const { run } = cli(dir);
+    expect(await run(args)).toBe(0);
+    expect(await run([...args, "--prune", "--on-conflict", "theirs"])).toBe(0);
+    expect(await read(dir, "locales/editor/de.ts")).toBe(before);
+  });
+
+  it("leaves out a new list with a gap, with a warning, instead of writing an object", async () => {
+    const base = JSON.stringify({ editor: { save: "Speichern" } });
+    const branch = JSON.stringify({ editor: { save: "Speichern", steps: ["Eins", null, "Drei"] } });
+    const dir = await exchangeRepository("old/de.json", base, branch, {
+      "locales/editor/en.ts": main("editor", {
+        ...baseWords.editor,
+        steps: ["One", "Two", "Three"],
+      }),
+      "locales/editor/de.ts": languageFile(
+        { save: "Speichern" },
+        { main: false, namespace: "editor", specifier: "#locales/editor" },
+      ),
+    });
+    const before = await read(dir, "locales/editor/de.ts");
+    const { run, stderr } = cli(dir);
+    for (const steps of [
+      ["Eins", null, "Drei"],
+      ["Eins", "Zwei", null],
+    ]) {
+      stderr.length = 0;
+      // oxlint-disable-next-line no-await-in-loop -- One file at a time.
+      await put(dir, "old/de.json", JSON.stringify({ editor: { save: "Speichern", steps } }));
+      // oxlint-disable-next-line no-await-in-loop -- One import at a time.
+      await run(args);
+      expect(stderr.join("\n")).toContain("editor.steps");
+      expect(stderr.join("\n")).toContain("translated only in part");
+      // oxlint-disable-next-line no-await-in-loop -- One import at a time.
+      expect(await read(dir, "locales/editor/de.ts")).toBe(before);
+    }
   });
 });
 

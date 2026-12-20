@@ -133,26 +133,70 @@ function leavesOf(
 
 const INDEX_RE = /^(?:0|[1-9]\d*)$/u;
 
+/** Whether `value` is a list, or a list in part: an object keyed by index only. */
+function listLike(value: unknown): boolean {
+  if (Array.isArray(value)) return true;
+  return isObj(value) && Object.keys(value).every((key) => INDEX_RE.test(key));
+}
+
 /**
- * The lists (of the base or the target) the branch holds with an untranslated item, as JSON paths:
- * such a list arrives in part (an index-keyed object, or a shorter list), so it is never split
- * into items nor trimmed.
+ * The list a listed (untranslated) key is an item of, if any, as its path, and whether it is new.
+ * The first number-like key below which the base or the target holds a list names an existing
+ * list (a key such as `404` above it is an object's); else the last below which the branch holds
+ * something list-like names a new one.
+ */
+function listOf(
+  path: readonly string[],
+  trees: { readonly base: unknown; readonly branch: unknown; readonly target: unknown },
+): { readonly list: readonly string[]; readonly isNew: boolean } | undefined {
+  let found: readonly string[] | undefined;
+  for (const [at, segment] of path.entries()) {
+    if (at === 0 || !INDEX_RE.test(segment)) continue;
+    const list = path.slice(0, at);
+    const before = valueAt(trees.base, list);
+    const now = valueAt(trees.target, list);
+    if (Array.isArray(before) || Array.isArray(now)) return { list, isNew: false };
+    if (before === undefined && now === undefined && listLike(valueAt(trees.branch, list))) {
+      found = list;
+    }
+  }
+  return found === undefined ? undefined : { list: found, isNew: true };
+}
+
+/**
+ * The lists the branch holds with an untranslated item, by JSON path: such a list arrives in part
+ * (an index-keyed object, or a shorter list), so it is never split into items nor trimmed. A new
+ * one (neither the base nor the target has it) maps to its length, counting the untranslated items.
  */
 function partialLists(
   listed: readonly (readonly string[])[],
-  base: unknown,
-  target: unknown,
-): Set<string> {
-  const found = new Set<string>();
+  trees: { readonly base: unknown; readonly branch: unknown; readonly target: unknown },
+): Map<string, number | undefined> {
+  const found = new Map<string, number | undefined>();
   for (const path of listed) {
-    const at = path.findIndex((segment, index) => index > 0 && INDEX_RE.test(segment));
-    if (at === -1) continue;
-    const list = path.slice(0, at);
-    if (Array.isArray(valueAt(base, list)) || Array.isArray(valueAt(target, list))) {
-      found.add(JSON.stringify(list));
+    const owner = listOf(path, trees);
+    if (owner === undefined) continue;
+    const key = JSON.stringify(owner.list);
+    if (!owner.isNew) {
+      found.set(key, undefined);
+      continue;
     }
+    const index = Number(path[owner.list.length]) + 1;
+    const known = found.get(key) ?? sparse(valueAt(trees.branch, owner.list)).length;
+    found.set(key, Math.max(known, index));
   }
   return found;
+}
+
+/** A list in part as a sparse list: an index-keyed object's items at their index. */
+function sparse(value: unknown): unknown[] {
+  if (Array.isArray(value)) {
+    const list: readonly unknown[] = value;
+    return [...list];
+  }
+  const items: unknown[] = [];
+  for (const [at, item] of Object.entries(isObj(value) ? value : {})) items[Number(at)] = item;
+  return items;
 }
 
 /** Whether the items a partial list translates are those the base list has at their index. */
@@ -196,8 +240,11 @@ interface Trees {
   readonly branch: ReadonlyMap<string, Leaf>;
   /** Keys the branch lists untranslated, as paths: kept, not removed. */
   readonly listed: readonly (readonly string[])[];
-  /** Lists the branch holds with an untranslated item (JSON paths): one value, never taken. */
-  readonly partial: ReadonlySet<string>;
+  /**
+   * Lists the branch holds with an untranslated item (JSON paths): one value, never taken. A new
+   * one maps to its length.
+   */
+  readonly partial: ReadonlyMap<string, number | undefined>;
   readonly target: ReadonlyMap<string, Leaf>;
   readonly theirs: boolean;
 }
@@ -224,10 +271,22 @@ function changedLeaves(
     const before = trees.base.get(key)?.value;
     const now = trees.target.get(key)?.value;
     if (trees.partial.has(key)) {
+      const length = trees.partial.get(key);
+      if (length !== undefined) {
+        // A new list in part: imported with its gaps, which the import leaves out and reports.
+        const items = sparse(leaf.value);
+        items.length = length;
+        setAt(changed, leaf.path, items);
+        continue;
+      }
       if (translatedAsBefore(leaf.value, before)) continue;
       // Taking a list in part would lose its untranslated items: `theirs` refuses it.
       if (trees.theirs) refused.push(dotted(leaf.path));
-      else conflicts.push(`${dotted(leaf.path)} (has untranslated items)`);
+      else {
+        conflicts.push(
+          `${dotted(leaf.path)} (has untranslated items: translate them, or pass --on-conflict theirs to import the rest)`,
+        );
+      }
       continue;
     }
     if (same(before, leaf.value) || same(now, leaf.value)) continue;
@@ -317,10 +376,10 @@ export function sinceBase(input: {
   readonly onConflict: ConflictChoice;
 }): SinceBase {
   const listed = input.listed ?? [];
-  const partial = partialLists(listed, input.base, input.target);
+  const partial = partialLists(listed, input);
   const trees: Trees = {
     base: leavesOf(input.base),
-    branch: leavesOf(input.branch, [], new Map(), partial),
+    branch: leavesOf(input.branch, [], new Map(), new Set(partial.keys())),
     listed,
     partial,
     target: leavesOf(input.target),
