@@ -538,6 +538,35 @@ describe("check --print-inputs", () => {
     );
   });
 
+  it("keeps the node_modules exclusion when the tsconfig extends an installed package", async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "typedintl-inputs-ext-"));
+    try {
+      await mkdir(path.join(dir, "node_modules", "@tsconfig", "strictest"), { recursive: true });
+      await writeFile(
+        path.join(dir, "node_modules", "@tsconfig", "strictest", "tsconfig.json"),
+        "{}",
+      );
+      await writeFile(
+        path.join(dir, "tsconfig.json"),
+        JSON.stringify({ extends: "@tsconfig/strictest/tsconfig.json", include: ["src"] }),
+      );
+      await writeFile(path.join(dir, "package.json"), "{}");
+      await writeFile(
+        path.join(dir, "typedintl.config.json"),
+        JSON.stringify({ locales: ["en"], catalogs: "locales/{locale}.ts" }),
+      );
+      const sources = createDiskSourceProvider(dir, { allowOutsideRoot: true });
+      const lines = (await run(sources, ["check", "--print-inputs"])).stdout.split("\n");
+      expect(lines).toContain("!**/node_modules/**");
+      expect(lines.some((line) => !line.startsWith("!") && line.includes("node_modules"))).toBe(
+        false,
+      );
+      expect(lines).toContain("tsconfig.json");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it("lists the tsconfig above the project, and the files it extends", async () => {
     const dir = await mkdtemp(path.join(tmpdir(), "typedintl-inputs-up-"));
     try {

@@ -33,6 +33,15 @@ function readJsonc(file: string): unknown {
   }
 }
 
+/** Whether a file's real path is under `node_modules`: an installed package's file is not an input. */
+function isInstalled(file: string): boolean {
+  try {
+    return realpathSync(file).split(path.sep).includes("node_modules");
+  } catch {
+    return false;
+  }
+}
+
 /** The file a tsconfig `extends` names, from the config at `from`; `undefined` when none exists. */
 function resolveExtends(from: string, spec: string): string | undefined {
   const dir = path.dirname(from);
@@ -73,7 +82,7 @@ export function tsconfigChain(root: string, tsconfig: string | undefined): strin
     const parents = json["extends"];
     for (const spec of Array.isArray(parents) ? parents : [parents]) {
       const found = typeof spec === "string" ? resolveExtends(file, spec) : undefined;
-      if (found !== undefined) visit(found);
+      if (found !== undefined && !isInstalled(found)) visit(found);
     }
     const references = json["references"];
     if (!Array.isArray(references)) return;

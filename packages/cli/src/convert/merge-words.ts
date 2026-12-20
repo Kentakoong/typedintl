@@ -717,10 +717,17 @@ interface Removals {
   readonly parent?: { readonly object: Holder; readonly index: number } | undefined;
 }
 
-function refuseRemoval(file: string, path: readonly string[], why: string): never {
-  throw new Error(
-    `Cannot remove "${path.join(".")}" from ${file}: ${why}. Remove it by hand, then import again.`,
-  );
+/** What to do by hand when a key cannot be removed, for the keys a spread may also give. */
+const BY_HAND_WITH_SPREAD =
+  "Remove the key from what the spread supplies (and from the object, if written there), then import again.";
+
+function refuseRemoval(
+  file: string,
+  path: readonly string[],
+  why: string,
+  todo = "Remove it by hand, then import again.",
+): never {
+  throw new Error(`Cannot remove "${path.join(".")}" from ${file}: ${why}. ${todo}`);
 }
 
 /** Where `key` is written in `object` (each property naming it), or in a list (its item). */
@@ -781,6 +788,7 @@ function findRemoval(file: string, found: Map<Holder, Removals>, at: FindAt): bo
         file,
         path.slice(0, depth + 1),
         "its object has a spread or a computed key that may give it, so removing the written keys would not remove it",
+        BY_HAND_WITH_SPREAD,
       );
     }
     return false;
@@ -801,6 +809,7 @@ function findRemoval(file: string, found: Map<Holder, Removals>, at: FindAt): bo
         file,
         path,
         "a spread in its object supplies it (or may), so removing the written key would leave the spread's value",
+        BY_HAND_WITH_SPREAD,
       );
     }
     const entry = found.get(object) ?? { indices: new Set<number>(), depth, parent: at.parent };

@@ -434,6 +434,25 @@ function tmsFormatOf(file: string | undefined): TmsFormat | undefined {
 const sameLocale = (one: string, other: string): boolean =>
   one.replaceAll("_", "-").toLowerCase() === other.replaceAll("_", "-").toLowerCase();
 
+/**
+ * The imported file's declared locale fits the target when they are the same locale, or the target
+ * names only a language (`de`) and the file declares a region of it (`de_DE`, `de-AT`).
+ */
+const declaredFits = (declared: string, target: string): boolean => {
+  if (sameLocale(declared, target)) return true;
+  if (/[-_]/u.test(target)) return false;
+  const [language = declared, ...rest] = declared.split(/[-_]/u);
+  if (!sameLocale(language, target)) return false;
+  // A script in the header (`zh_Hant_TW`) must be the one the bare language is written in.
+  const script = rest.find((part) => /^[A-Za-z]{4}$/u.test(part));
+  if (script === undefined) return true;
+  try {
+    return new Intl.Locale(target).maximize().script?.toLowerCase() === script.toLowerCase();
+  } catch {
+    return false;
+  }
+};
+
 /** The format `import` reads `file` as: `--format`, else its extension's; or the error to report. */
 function importFormatOf(
   given: string | undefined,
@@ -452,14 +471,15 @@ function importFormatOf(
 /**
  * The error for an imported file that names another language than where it goes: `target` is the
  * locale given (`--locale`) or the language file written, named by `where`. Locale tags are the same
- * when they differ only in case and `_` for `-`.
+ * when they differ only in case and `_` for `-`; a target with no region also takes a region of
+ * its language (`de_DE` into `de`).
  */
 function declaredMismatch(
   declared: { readonly file: string; readonly locale: string } | undefined,
   target: string | undefined,
   where: string,
 ): string | undefined {
-  if (declared === undefined || target === undefined || sameLocale(declared.locale, target)) {
+  if (declared === undefined || target === undefined || declaredFits(declared.locale, target)) {
     return undefined;
   }
   return where === "--locale"

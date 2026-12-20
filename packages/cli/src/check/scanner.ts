@@ -2447,6 +2447,25 @@ const ZOD_DATA_ARGS: ReadonlyMap<string, number> = new Map([
   ...["extend", "safeExtend", "merge", "pick", "omit", "partial", "required"].map(
     (name) => [name, Number.POSITIVE_INFINITY] as const,
   ),
+  // Function forms of parse, encode and decode, and of a default or fallback: the later
+  // arguments are the data or the value, never options.
+  ...[
+    "parse",
+    "safeParse",
+    "parseAsync",
+    "safeParseAsync",
+    "encode",
+    "decode",
+    "encodeAsync",
+    "decodeAsync",
+    "safeEncode",
+    "safeDecode",
+    "safeEncodeAsync",
+    "safeDecodeAsync",
+    "_default",
+    "prefault",
+    "catch",
+  ].map((name) => [name, Number.POSITIVE_INFINITY] as const),
 ]);
 
 /** The `params` property of an object-literal options argument, if any. */
