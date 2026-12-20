@@ -185,6 +185,65 @@ describe("t.match key cache stays bounded", () => {
   });
 });
 
+type Callable = (...args: unknown[]) => unknown;
+const isCallable = (value: unknown): value is Callable => typeof value === "function";
+
+// Each view kept its own memos per key: this test read 70.5 MB (root keys) and 213 MB (scoped)
+// on main before 0.6.0, and 198.5 MB for root keys while `t()` kept an entry per key and view.
+// Views of one locale share their entries now (a time zone changes no key's template): ~1.7 MB.
+describe("views share what t() keeps per key", () => {
+  const WITH_TIME_ZONE = Symbol.for("typedintl.withTimeZone");
+  const zones = Intl.supportedValuesOf("timeZone").slice(0, 300);
+  const keys = Array.from({ length: 4000 }, (_, index) => `k${index}`);
+  const catalog = (): Record<string, unknown> => {
+    const words: Record<string, string> = {};
+    for (const key of keys) words[key] = `Text of ${key}`;
+    return { ...words, ns: { ...words } };
+  };
+  /** `t` of the view of `intl` in `zone` (as the React provider gets it), scoped to `ns` if set. */
+  const tInZone = (intl: object, zone: string, ns?: string): Callable => {
+    const withTimeZone: unknown = Reflect.get(intl, WITH_TIME_ZONE);
+    if (!isCallable(withTimeZone)) throw new TypeError("no time-zone hook");
+    const view = withTimeZone(zone);
+    const t: unknown =
+      typeof view === "object" && view !== null ? Reflect.get(view, "t") : undefined;
+    if (!isCallable(t)) throw new TypeError("no view translator");
+    if (ns === undefined) return t;
+    const scope: unknown = Reflect.get(t, "scope");
+    const scoped = isCallable(scope) ? scope(ns) : undefined;
+    if (!isCallable(scoped)) throw new TypeError("no scoped translator");
+    return scoped;
+  };
+  /** Heap retained by reading every key in every zone's view (scoped to `ns` if set). */
+  const retainedByViews = (ns?: string): number => {
+    const intl = createIntl({ defaultLocale: "en", locales: { en: catalog() } });
+    const before = heapAfterGc();
+    let total = 0;
+    for (const zone of zones) {
+      const t = tInZone(intl, zone, ns);
+      for (const key of keys) total += String(t(key)).length;
+    }
+    const retained = heapAfterGc() - before;
+    expect(total).toBe(zones.length * keys.reduce((sum, key) => sum + `Text of ${key}`.length, 0));
+    // Keep the instance (and its views) alive across the second measurement.
+    expect(intl.t("k1")).toBe("Text of k1");
+    return retained;
+  };
+
+  it("300 time-zoned views of 4000 keys retain under 4 MB", { timeout: TIMEOUT }, () => {
+    expect(zones).toHaveLength(300);
+    const retained = retainedByViews();
+    log(`retained by 300 views x 4000 keys: ${(retained / MB).toFixed(2)} MB`);
+    expect(retained).toBeLessThan(4 * MB);
+  });
+
+  it("and their scoped translators under 4 MB", { timeout: TIMEOUT }, () => {
+    const retained = retainedByViews("ns");
+    log(`retained by 300 views x 4000 scoped keys: ${(retained / MB).toFixed(2)} MB`);
+    expect(retained).toBeLessThan(4 * MB);
+  });
+});
+
 /** `%StringIsFlat` (V8); throws, naming the cause, when the process cannot call it. */
 function stringIsFlat(): (text: string) => boolean {
   let probe: unknown;

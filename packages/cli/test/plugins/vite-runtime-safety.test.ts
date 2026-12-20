@@ -104,10 +104,10 @@ describe.skipIf(!existsSync(coreDist)).each(["vite", "vite7", "vite6"] as const)
         // The param check's guard, as the browser reads it: the plugin's `define` reaches the
         // page through `/@vite/env`, so the guard holds with no `process`.
         const formats = (
-          await server.transformRequest(fsUrl(distFileWith("function createFormats")))
+          await server.transformRequest(fsUrl(distFileWith("function withParamCheck")))
         )?.code;
         const guard =
-          /function createFormats[^{]*\{[^]*?\n\s*if \((.*)\) return createCheckedFormat/u.exec(
+          /function withParamCheck[^{]*\{[^]*?\n\s*if \((.*)\) Object\.assign\(deps/u.exec(
             formats ?? "",
           )?.[1];
         expect(guard).toContain("__TYPEDINTL_DEV__");

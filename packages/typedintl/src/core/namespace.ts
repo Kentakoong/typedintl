@@ -32,14 +32,15 @@ export interface HandleState {
   readonly bundled?: BundledWords | undefined;
   /**
    * Puts the bundled words into an instance, as loaded (once): its catalogs, its loads that are done
-   * (`locale\0namespace`), and its locales. Positional, since every app ships the call.
+   * (`locale\0namespace`), and its locales. Positional, since every app ships the call. `true`
+   * when it changed the catalogs.
    */
   readonly join?:
     | ((
         catalogs: Map<string, Readonly<Record<string, unknown>>>,
         done: Set<string>,
         locales: object,
-      ) => void)
+      ) => boolean)
     | undefined;
   /** What the plugin built the loaders from (a hash of the catalog files), when it says. */
   readonly revision?: string | undefined;

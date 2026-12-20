@@ -1,4 +1,5 @@
 import { isFn, isSafeKey, own, primitiveStr } from "@typedintl/shared";
+import { withPlain } from "./plain.js";
 import type { MessagePart, ParamKind, SyntaxAdapter } from "./types.js";
 
 /** Deno's global, read with `typeof` only: Deno runs as production (its `process.env` throws without `--allow-env`). */
@@ -17,16 +18,16 @@ const paramName = (text: string, start: number, end: number): string => {
 };
 
 /**
- * Replaces `{name}` (or `{ name }`) with primitive params; unknown or non-primitive params stay
- * verbatim.
+ * A template's placeholders, found once: `[text, name, raw, text, name, raw, …, text]`, where
+ * `raw` is the placeholder as written (`{ name }`), kept when its param is unknown or not a
+ * primitive. A name is the same string on every call, so V8 looks it up as a known key (a fresh
+ * slice per call cost more than the rest of the call).
  *
  * Same matches as `/\{([^{}]+)\}/gu` (a brace pair with a non-empty, brace-free name), found with
- * `indexOf` instead: about 3x faster than `replaceAll` with a callback and allocation-free when
- * nothing is replaced. `open` and `close` only move forward, so the scan stays linear.
+ * `indexOf`. `open` and `close` only move forward, so the scan stays linear.
  */
-const interpolate = (text: string, params?: Record<string, unknown>): string => {
-  if (!params) return text;
-  let out = "";
+const placeholders = (text: string): readonly string[] => {
+  const parts: string[] = [];
   let copied = 0;
   let open = text.indexOf("{");
   let close = text.indexOf("}");
@@ -40,17 +41,47 @@ const interpolate = (text: string, params?: Record<string, unknown>): string => 
       open = next;
       continue;
     }
-    const value =
-      close > open + 1 ? primitiveStr(own(params, paramName(text, open + 1, close))) : undefined;
-    if (value !== undefined) {
-      out += text.slice(copied, open) + value;
-      copied = close + 1;
+    if (close > open + 1) {
+      // Left to right: the text before reads `copied` before the placeholder moves it.
+      parts.push(
+        text.slice(copied, open),
+        paramName(text, open + 1, close),
+        text.slice(open, (copied = close + 1)),
+      );
     }
     open = next;
     close = text.indexOf("}", close + 1);
   }
-  return copied === 0 ? text : out + text.slice(copied);
+  parts.push(text.slice(copied));
+  return parts;
 };
+
+/** Templates' {@link placeholders}; emptied when full (templates are few: a catalog's). */
+const found = new Map<string, readonly string[]>();
+
+/** `parts` ({@link placeholders}) with each placeholder replaced by its primitive param. */
+const fill = (parts: readonly string[], params: Record<string, unknown>): string => {
+  let out = parts[0] ?? "";
+  for (let at = 1; at < parts.length; at += 3) {
+    out += (primitiveStr(own(params, parts[at] ?? "")) ?? parts[at + 1]) + (parts[at + 2] ?? "");
+  }
+  return out;
+};
+
+/** Replaces `{name}` (or `{ name }`) with primitive params; others stay as written. */
+const interpolate = (text: string, params?: Record<string, unknown>): string => {
+  if (!params || !text.includes("{")) return text;
+  let parts = found.get(text);
+  if (parts === undefined) {
+    if (found.size >= 10_000) found.clear();
+    found.set(text, (parts = placeholders(text)));
+  }
+  return fill(parts, params);
+};
+
+/** {@link interpolate} for a run of text between tags: a fresh slice each call, so not kept. */
+const interpolateRun = (text: string, params?: Record<string, unknown>): string =>
+  params && text.includes("{") ? fill(placeholders(text), params) : text;
 
 /** Joins an all-string part list; keeps the list when a tag renderer returned a non-string. */
 const finalizeParts = (parts: unknown[]): string | unknown[] =>
@@ -132,7 +163,7 @@ const scanTags = <TItem>(template: string, sink: TagSink<TItem>): TItem[] => {
 
 const renderTags = (template: string, params: Record<string, unknown> | undefined): unknown[] =>
   scanTags<unknown>(template, {
-    text: (segment) => interpolate(segment, params),
+    text: (segment) => interpolateRun(segment, params),
     selfClosing: (name) => {
       const fn = own(params, name);
       return isFn(fn) ? fn("") : undefined;
@@ -152,7 +183,7 @@ const renderTagParts = (
   params: Record<string, unknown> | undefined,
 ): MessagePart[] =>
   scanTags<MessagePart>(template, {
-    text: (segment) => ({ type: "text", value: interpolate(segment, params) }),
+    text: (segment) => ({ type: "text", value: interpolateRun(segment, params) }),
     selfClosing: (name) => ({ type: "tag", name, children: [] }),
     closed: (name, children, push) => {
       push({ type: "tag", name, children });
@@ -200,10 +231,14 @@ function simpleParamKinds(template: string): Record<string, ParamKind> {
  */
 export const simpleSyntax: SyntaxAdapter<"simple"> = {
   id: "simple",
-  format: (template, params) =>
-    template.includes("<")
-      ? finalizeParts(renderTags(template, params))
-      : interpolate(template, params),
+  format: /*#__PURE__*/ withPlain(
+    (template: string, params?: Record<string, unknown>) =>
+      template.includes("<")
+        ? finalizeParts(renderTags(template, params))
+        : interpolate(template, params),
+    // Without `{` or `<` the template is the output.
+    (template) => !template.includes("{") && !template.includes("<"),
+  ),
   formatToParts: (template, params) => renderTagParts(template, params),
 };
 // Development only, added after: production builds drop the statement whole (with

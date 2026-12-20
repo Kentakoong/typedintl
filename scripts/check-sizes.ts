@@ -62,7 +62,8 @@ const BUDGETS: readonly SizeBudget[] = [
     // 0.4.0, +~135 B: a scoped translator keeps each joined key's value per locale, so `t` of a namespace finds a message with one lookup, as on a whole catalog (it was ~2x slower per call). Measured 4404 B + 1%.
     // 0.6.0, +~145 B: `t()` contains a throwing `onMissing` or `missing` function and logs each distinct error once (~125 B), and `t.map` items leave out `then` (~20 B). Measured 4583 B + 1%.
     // 0.6.0, runtime safety nets: the default `missing` reads `NODE_ENV` at run time ("" in production), and `t.list()` items fall back along the chain before ""; the development param check (`strictParams`) leaves nothing. Measured 4704 B + 1%.
-    maxGzipBytes: 4760,
+    // 0.6.0, +~580 B: `t()` keeps the locale and template it found per key, so a repeated call is one check (for the last two locales, so switching back and forth finds nothing again; shared by the views of a locale), and a message with nothing to format skips the syntax (5-7x faster `t()` on plain, nested and fallback keys); `createIntl` reads `NODE_ENV` once and defines its hooks one at a time (~30% faster cold start); the simple syntax finds each template's placeholders once (~2.5x faster `{name}` interpolation). Measured 5296 B + 1%.
+    maxGzipBytes: 5350,
   },
   {
     name: "typedintl (defineI18n)",
@@ -83,7 +84,8 @@ const BUDGETS: readonly SizeBudget[] = [
     // +~370 B: `ready()` reads `zh-TW, zh` in Traditional Chinese (~70 B), writes the cookie's `domain`, `path`, `secure` and `sameSite` (~80 B) and checks them at setup as the server does (~220 B; `syncTabs` is not here, it has its own subpath). Measured 8110 B + 1%.
     // 0.6.0, -~230 B: the cookie check at setup runs in development only, so client bundles drop it. Measured 7880 B + 1%.
     // +~35 B: a language the user picks while `ready()` loads the first locale is stored, the locale active before it too, through the instance's switch hook. Measured 7983 B + ~0.5%.
-    maxGzipBytes: 8025,
+    // 0.6.0, +~590 B: `t()` keeps the locale and template it found per key, so a repeated call is one check (for the last two locales, so switching back and forth finds nothing again; shared by the views of a locale), and a message with nothing to format skips the syntax (5-7x faster `t()` on plain, nested and fallback keys); `createIntl` reads `NODE_ENV` once and defines its hooks one at a time (~30% faster cold start); the simple syntax finds each template's placeholders once (~2.5x faster `{name}` interpolation). Measured 8586 B + 1%.
+    maxGzipBytes: 8680,
   },
   {
     // defineI18n only bundles the simple syntax; the ICU parser is opt-in (`syntax: icuSyntax`).
@@ -104,7 +106,8 @@ const BUDGETS: readonly SizeBudget[] = [
     // 0.6.0, -~220 B: the same cookie check, left out of production. Measured 9121 B + 1%.
     // +621 B: the browser-safe locale cookie helpers (`serializeLocaleCookie`, `clearLocaleCookie`, `localeCookie`, ~760 B alone, see below) and `persist.initial`. Measured 9739 B + 1%.
     // +~35 B: a language the user picks while `ready()` loads the first locale is stored, the locale active before it too, through the instance's switch hook. Measured 9861 B + ~0.5%.
-    maxGzipBytes: 9910,
+    // 0.6.0, +~580 B: `t()` keeps the locale and template it found per key, so a repeated call is one check (for the last two locales, so switching back and forth finds nothing again; shared by the views of a locale), and a message with nothing to format skips the syntax (5-7x faster `t()` on plain, nested and fallback keys); `createIntl` reads `NODE_ENV` once and defines its hooks one at a time (~30% faster cold start); the simple syntax finds each template's placeholders once (~2.5x faster `{name}` interpolation). Measured 10450 B + 1%.
+    maxGzipBytes: 10560,
   },
   {
     // An opt-in `onMissing`: bundled only by an app that imports it.
@@ -222,7 +225,8 @@ const BUDGETS: readonly SizeBudget[] = [
     entry: "packages/typedintl/dist/syntax/icu/index.js",
     // The adapter and parser; the entry's `createIntl` / `defineI18n` are measured as apps below.
     exports: ["createICUSyntax", "icuSyntax", "parseICU", "ICUSyntaxError", "ICU_COMPILED_VERSION"],
-    maxGzipBytes: 11900,
+    // 0.6.0, +~190 B: ICU templates are formatted from their IR without building an output list, plain `{name}` arguments read inline (~1.8x faster interpolation, plural, select and rich text). Measured 12051 B + 1%.
+    maxGzipBytes: 12180,
   },
   {
     // `icuSyntax` is a `/*#__PURE__*/` instance: importing only the parser drops the evaluator.
@@ -246,7 +250,8 @@ const BUDGETS: readonly SizeBudget[] = [
     exports: ["createICUSyntax", "icuSyntax", "parseICU", "ICUSyntaxError", "ICU_COMPILED_VERSION"],
     // Includes the lazy packed-format decoder (~0.9 KB with its registry code): it saves ~10-25 B
     // gzip per message.
-    maxGzipBytes: 3920,
+    // 0.6.0, +~160 B: ICU templates are formatted from their IR without building an output list, plain `{name}` arguments read inline (~1.8x faster interpolation, plural, select and rich text). Measured 4018 B + 1%.
+    maxGzipBytes: 4060,
     forbidInputs: [
       "node_modules/@formatjs/icu-messageformat-parser/",
       "node_modules/@formatjs/icu-skeleton-parser/",
@@ -257,7 +262,8 @@ const BUDGETS: readonly SizeBudget[] = [
     name: "typedintl/syntax/icu/precompiled (formatMessage)",
     entry: "packages/typedintl/dist/syntax/icu/precompiled/index.js",
     exports: ["formatMessage"],
-    maxGzipBytes: 4010,
+    // 0.6.0, +~150 B: ICU templates are formatted from their IR without building an output list, plain `{name}` arguments read inline (~1.8x faster interpolation, plural, select and rich text). Measured 4088 B + 1%.
+    maxGzipBytes: 4130,
     forbidInputs: [
       "node_modules/@formatjs/icu-messageformat-parser/",
       "node_modules/@formatjs/icu-skeleton-parser/",
@@ -286,7 +292,8 @@ const BUDGETS: readonly SizeBudget[] = [
       "createUseLocaleMock",
     ],
     // 0.4.0 review, +~125 B: mocks take namespace imports (`createTranslationMock({ namespace: checkout })`, `t.scope(checkout, subtree)`, `useTranslations(checkout, subtree)`). Measured 1946 B + 1%.
-    maxGzipBytes: 1970,
+    // 0.6.0, +~170 B: the simple syntax marks the templates it outputs as written, which `t()` then returns without formatting, and finds each template's placeholders once (~2.5x faster interpolation). Measured 2133 B + 1%.
+    maxGzipBytes: 2160,
   },
   {
     // `createIntl` and the miss recorder (tests only).
@@ -301,7 +308,8 @@ const BUDGETS: readonly SizeBudget[] = [
     // 0.6.0, +~145 B: `t()` contains a throwing `onMissing` or `missing` function and logs each distinct error once (~125 B), and `t.map` items leave out `then` (~20 B). Measured 4663 B + 1%.
     // 0.6.0, runtime safety nets: the default `missing` reads `NODE_ENV` at run time ("" in production), and `t.list()` items fall back along the chain before ""; the development param check (`strictParams`) leaves nothing. Measured 4799 B + 1%.
     // 0.6.0, +~480 B: the miss recorder under `createTestIntl` (`strict`, `verify()`, typed events, `MissError`). Measured 5372 B + 1%.
-    maxGzipBytes: 5420,
+    // 0.6.0, +~580 B: `t()` keeps the locale and template it found per key, so a repeated call is one check (for the last two locales, so switching back and forth finds nothing again; shared by the views of a locale), and a message with nothing to format skips the syntax (5-7x faster `t()` on plain, nested and fallback keys); `createIntl` reads `NODE_ENV` once and defines its hooks one at a time (~30% faster cold start); the simple syntax finds each template's placeholders once (~2.5x faster `{name}` interpolation). Measured 5958 B + 1%.
+    maxGzipBytes: 6020,
   },
   {
     name: "@typedintl/core/syntax/i18next",
@@ -358,7 +366,8 @@ const BUDGETS: readonly SizeBudget[] = [
     // +~224 B: error namespace lists in `defineI18n` and `useErrorClient`, which waits for, keeps
     // and records every namespace of the list. Measured 8475 B + 1%.
     // +~35 B: a language the user picks while `ready()` loads the first locale is stored, the locale active before it too, through the instance's switch hook. Measured 8349 B + ~0.5%.
-    maxGzipBytes: 8390,
+    // 0.6.0, +~590 B: `t()` keeps the locale and template it found per key, so a repeated call is one check (for the last two locales, so switching back and forth finds nothing again; shared by the views of a locale), and a message with nothing to format skips the syntax (5-7x faster `t()` on plain, nested and fallback keys); `createIntl` reads `NODE_ENV` once and defines its hooks one at a time (~30% faster cold start); the simple syntax finds each template's placeholders once (~2.5x faster `{name}` interpolation). Measured 8952 B + 1%.
+    maxGzipBytes: 9050,
     forbidInputs: ["dist/testing/"],
   },
   {
@@ -400,7 +409,8 @@ const BUDGETS: readonly SizeBudget[] = [
     // 0.4.0, +~130 B: a scoped translator keeps each joined key's value per locale, so `t` of a namespace finds a message with one lookup, as on a whole catalog (it was ~2x slower per call). Measured 10451 B + 1%.
     // 0.6.0, +~220 B: the `createIntl` additions (~145 B) and one React context per realm (~80 B). Measured 10682 B + 1%.
     // +107 B: the route helpers' `withoutLocale` (an absolute URL keeps its origin; an empty or query-only href stays) and collapsed repeated slashes. Measured 10879 B + 1%.
-    maxGzipBytes: 10990,
+    // 0.6.0, +~570 B: `t()` keeps the locale and template it found per key, so a repeated call is one check (for the last two locales, so switching back and forth finds nothing again; shared by the views of a locale), and a message with nothing to format skips the syntax (5-7x faster `t()` on plain, nested and fallback keys); `createIntl` reads `NODE_ENV` once and defines its hooks one at a time (~30% faster cold start); the simple syntax finds each template's placeholders once (~2.5x faster `{name}` interpolation). Measured 11557 B + 1%.
+    maxGzipBytes: 11680,
   },
   {
     name: "@typedintl/core/providers/next/server",
@@ -419,7 +429,8 @@ const BUDGETS: readonly SizeBudget[] = [
     // 0.6.0, +~140 B: the `createIntl` additions. Measured 11502 B + 1%.
     // 0.6.0, +~45 B: the namespace store loads a route's reads (`getTranslations` shares it), and the request locale's store is one per realm. Measured 11634 B + 1%.
     // 0.6.0, +~175 B: an encoded locale segment read as the server reads it, then the route helpers' `withoutLocale` (an absolute URL keeps its origin; an empty or query-only href stays) and collapsed repeated slashes. Measured 11812 B + 1%.
-    maxGzipBytes: 11930,
+    // 0.6.0, +~590 B: `t()` keeps the locale and template it found per key, so a repeated call is one check (for the last two locales, so switching back and forth finds nothing again; shared by the views of a locale), and a message with nothing to format skips the syntax (5-7x faster `t()` on plain, nested and fallback keys); `createIntl` reads `NODE_ENV` once and defines its hooks one at a time (~30% faster cold start); the simple syntax finds each template's placeholders once (~2.5x faster `{name}` interpolation). Measured 12442 B + 1%.
+    maxGzipBytes: 12570,
     allowImports: ["node:*"],
   },
   {
@@ -467,7 +478,8 @@ const BUDGETS: readonly SizeBudget[] = [
     // +33 B: `persist.initial` (a start that never writes the store). Measured 10857 B, no margin.
     // +25 B: a language the user picks while `ready()` loads the first locale is stored once that load settles. Measured 10882 B, no margin.
     // +75 B: a language the user picks while `ready()` loads the first locale is stored, the locale active before it too, through the instance's switch hook (also the namespace runtime's switch), only a configured pick that became the locale. Measured 10967 B, no margin.
-    maxGzipBytes: 10970,
+    // 0.6.0, +~590 B: `t()` keeps the locale and template it found per key, so a repeated call is one check (for the last two locales, so switching back and forth finds nothing again; shared by the views of a locale), and a message with nothing to format skips the syntax (5-7x faster `t()` on plain, nested and fallback keys); `createIntl` reads `NODE_ENV` once and defines its hooks one at a time (~30% faster cold start); the simple syntax finds each template's placeholders once (~2.5x faster `{name}` interpolation). Measured 11557 B + 1%.
+    maxGzipBytes: 11680,
   },
   {
     // A server renders the hints from the build's chunk map: browser bundles import the stub
@@ -618,7 +630,8 @@ const BUDGETS: readonly SizeBudget[] = [
     // 0.4.0, +~125 B: a scoped translator keeps each joined key's value per locale, so `t` of a namespace finds a message with one lookup, as on a whole catalog (it was ~2x slower per call). Measured 5462 B + 1%.
     // 0.6.0, +~215 B: the `createIntl` additions (~145 B) and one React context per realm (~80 B). Measured 5691 B + 1%.
     // 0.6.0, runtime safety nets: the default `missing` reads `NODE_ENV` at run time ("" in production), and `t.list()` items fall back along the chain before ""; the development param check (`strictParams`) leaves nothing. Measured 5804 B + 1%.
-    maxGzipBytes: 5870,
+    // 0.6.0, +~600 B: `t()` keeps the locale and template it found per key, so a repeated call is one check (for the last two locales, so switching back and forth finds nothing again; shared by the views of a locale), and a message with nothing to format skips the syntax (5-7x faster `t()` on plain, nested and fallback keys); `createIntl` reads `NODE_ENV` once and defines its hooks one at a time (~30% faster cold start); the simple syntax finds each template's placeholders once (~2.5x faster `{name}` interpolation). Measured 6408 B + 1%.
+    maxGzipBytes: 6480,
   },
   {
     // An ICU app that passes the precompiled `icuSyntax` to `createIntl` from the core entry: the
@@ -638,7 +651,8 @@ const BUDGETS: readonly SizeBudget[] = [
     // 0.4.0, +~130 B: a scoped translator keeps each joined key's value per locale, so `t` of a namespace finds a message with one lookup, as on a whole catalog (it was ~2x slower per call). Measured 7700 B + 1%.
     // 0.6.0, +~140 B: the `createIntl` additions. Measured 7880 B + 1%.
     // 0.6.0, runtime safety nets: the default `missing` reads `NODE_ENV` at run time ("" in production), and `t.list()` items fall back along the chain before ""; the development param check (`strictParams`) leaves nothing. Measured 7994 B + 1%.
-    maxGzipBytes: 8080,
+    // 0.6.0, +~740 B: the faster `t()` and ICU formatting (see `typedintl (createIntl)` and `@typedintl/core/syntax/icu/precompiled`). Measured 8708 B + 1%.
+    maxGzipBytes: 8800,
   },
   {
     // `createIntl` from the ICU entry defaults to its `icuSyntax`: no simple syntax (~0.6 KB less).
@@ -652,7 +666,8 @@ const BUDGETS: readonly SizeBudget[] = [
     // 0.4.0, +~140 B: a scoped translator keeps each joined key's value per locale, so `t` of a namespace finds a message with one lookup, as on a whole catalog (it was ~2x slower per call). Measured 7087 B + 1%.
     // 0.6.0, +~145 B: the `createIntl` additions. Measured 7257 B + 1%.
     // 0.6.0, runtime safety nets: the default `missing` reads `NODE_ENV` at run time ("" in production), and `t.list()` items fall back along the chain before ""; the development param check (`strictParams`) leaves nothing. Measured 7376 B + 1%.
-    maxGzipBytes: 7450,
+    // 0.6.0, +~590 B: the faster `t()` and ICU formatting (see `typedintl (createIntl)` and `@typedintl/core/syntax/icu/precompiled`). Measured 7941 B + 1%.
+    maxGzipBytes: 8030,
     forbidInputs: [
       "node_modules/@formatjs/icu-messageformat-parser/",
       "node_modules/@formatjs/icu-skeleton-parser/",
@@ -685,7 +700,8 @@ const BUDGETS: readonly SizeBudget[] = [
     // +~370 B: the `defineI18n` additions: `ready()` reads `zh-TW, zh` in Traditional Chinese (~70 B), writes the cookie's `domain`, `path`, `secure` and `sameSite` (~80 B) and checks them at setup as the server does (~220 B). Measured 10852 B + 1%.
     // +~247 B: error namespace lists in `defineI18n` and `useErrorClient`, which waits for, keeps
     // and records every namespace of the list. Measured 11099 B + 1%.
-    maxGzipBytes: 10980,
+    // 0.6.0, +~600 B: the faster `t()` and ICU formatting (see `typedintl (createIntl)` and `@typedintl/core/syntax/icu/precompiled`). Measured 11538 B + 1%.
+    maxGzipBytes: 11660,
     forbidInputs: ["dist/testing/"],
   },
   {
@@ -714,7 +730,8 @@ const BUDGETS: readonly SizeBudget[] = [
     // +~370 B: the `defineI18n` additions: `ready()` reads `zh-TW, zh` in Traditional Chinese (~70 B), writes the cookie's `domain`, `path`, `secure` and `sameSite` (~80 B) and checks them at setup as the server does (~220 B). Measured 11482 B + 1%.
     // +~236 B: error namespace lists in `defineI18n` and `useErrorClient`, which waits for, keeps
     // and records every namespace of the list. Measured 11718 B + 1%.
-    maxGzipBytes: 11610,
+    // 0.6.0, +~740 B: the faster `t()` and ICU formatting (see `typedintl (createIntl)` and `@typedintl/core/syntax/icu/precompiled`). Measured 12311 B + 1%.
+    maxGzipBytes: 12440,
   },
   {
     name: "app: errors client + bindErrors",

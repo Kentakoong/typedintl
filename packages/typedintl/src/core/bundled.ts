@@ -23,19 +23,20 @@ const joined = new WeakMap<object, Map<string, HandleState>>();
 function join(
   id: string,
   ...[catalogs, done, locales]: Parameters<NonNullable<HandleState["join"]>>
-): void {
+): boolean {
   // The current definition: a module a dev server has not run again holds the one before.
   const state = registry().byId.get(id);
-  if (state?.bundled === undefined) return;
+  if (state?.bundled === undefined) return false;
   let held = joined.get(catalogs);
   if (held === undefined) joined.set(catalogs, (held = new Map<string, HandleState>()));
-  if (held.get(id) === state) return;
+  if (held.get(id) === state) return false;
   held.set(id, state);
   for (const [locale, words] of Object.entries(state.bundled.words)) {
     catalogs.set(locale, { ...catalogs.get(locale), [id]: words });
   }
   // A locale without a file has nothing to wait for either: its fallbacks' words are here.
   for (const locale of Object.keys(locales)) done.add(`${locale}\0${id}`);
+  return true;
 }
 
 /**
@@ -71,9 +72,7 @@ export function defineBundled(
     loaders: undefined,
     words: words[locales[0] ?? ""] ?? {},
     bundled: { locales, words },
-    join: (...store) => {
-      join(id, ...store);
-    },
+    join: (...store) => join(id, ...store),
   };
   registry().byId.set(id, state);
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- The marker exists only in the type system
