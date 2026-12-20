@@ -13,6 +13,7 @@ import {
   wordsFiles,
   wordsFromAssets,
   wordsFromDirectory,
+  workerWordsFile,
 } from "../../src/namespace/index.js";
 import { hasCompiled, registerCompiled } from "../../src/syntax/icu/runtime/index.js";
 
@@ -196,6 +197,71 @@ describe("a server's reader", () => {
     const viaFunction = wordsFromAssets((url) => assets.fetch(url), "https://cdn.example/app/");
     await viaFunction("assets/x.en.json");
     expect(asked.at(-1)).toBe("https://cdn.example/app/assets/x.en.json");
+  });
+
+  it("a Worker's reader reads from its assets binding under the base, or with the app's reader", async () => {
+    const asked: string[] = [];
+    const ASSETS = {
+      fetch(url: string) {
+        asked.push(url);
+        return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({ w: {} }) });
+      },
+    };
+    let imported = 0;
+    const runtime = () => {
+      imported++;
+      return Promise.resolve({ env: { ASSETS } });
+    };
+    const reader = workerWordsFile(runtime, "ASSETS", "/app/");
+    await expect(reader("assets/x.en.json")).resolves.toEqual({ w: {} });
+    await expect(reader("assets/z.en.json")).resolves.toEqual({ w: {} });
+    expect(asked).toEqual([
+      "https://assets.invalid/app/assets/x.en.json",
+      "https://assets.invalid/app/assets/z.en.json",
+    ]);
+    expect(imported).toBe(1);
+    // A reader the app set wins: the Worker's own is never asked.
+    readWordsWith((file) => ({ w: { [file]: {} } }));
+    await expect(reader("assets/y.en.json")).resolves.toEqual({ w: { "assets/y.en.json": {} } });
+    expect(asked).toHaveLength(2);
+  });
+
+  it("a Worker's reader never imports the runtime when the app set a reader", async () => {
+    readWordsWith(() => ({ w: {} }));
+    const reader = workerWordsFile(() => Promise.reject(new Error("not Workers")), "ASSETS", "/");
+    await expect(reader("assets/x.en.json")).resolves.toEqual({ w: {} });
+  });
+
+  it("a Worker's reader finds files stored at the root when the base path answers 404", async () => {
+    const asked: string[] = [];
+    const ASSETS = {
+      fetch(url: string) {
+        asked.push(url);
+        const ok = !url.includes("/app/") && !url.includes("missing");
+        return Promise.resolve({
+          ok,
+          status: ok ? 200 : 404,
+          json: () => Promise.resolve({ w: {} }),
+        });
+      },
+    };
+    const reader = workerWordsFile(() => Promise.resolve({ env: { ASSETS } }), "ASSETS", "/app/");
+    await expect(reader("assets/x.en.json")).resolves.toEqual({ w: {} });
+    await expect(reader("assets/y.en.json")).resolves.toEqual({ w: {} });
+    await expect(reader("assets/missing.json")).rejects.toThrow(/missing\.json.*404/u);
+    expect(asked).toEqual([
+      "https://assets.invalid/app/assets/x.en.json",
+      "https://assets.invalid/assets/x.en.json",
+      "https://assets.invalid/assets/y.en.json",
+      "https://assets.invalid/assets/missing.json",
+    ]);
+  });
+
+  it("a Worker with no assets binding says what to name", async () => {
+    const reader = workerWordsFile(() => Promise.resolve({ env: {} }), "STATIC", "/");
+    await expect(reader("assets/x.en.json")).rejects.toThrow(
+      /Cannot read assets\/x\.en\.json.*no `STATIC` binding.*"assets": \{ "binding": "STATIC" \}/su,
+    );
   });
 
   it("wordsFromDirectory reads the file from disk, from a path or a file URL", async () => {

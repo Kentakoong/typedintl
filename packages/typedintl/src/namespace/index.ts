@@ -32,4 +32,5 @@ export {
   wordsFromDirectory,
   type WordsReader,
   type WordsResponse,
+  workerWordsFile,
 } from "./words-files.js";

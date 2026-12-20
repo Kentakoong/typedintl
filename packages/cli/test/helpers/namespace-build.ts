@@ -247,6 +247,8 @@ export interface AppBuildOptions {
   readonly base?: string | undefined;
   /** A server build that holds its packages too (`ssr.noExternal`), as one for a Worker does. */
   readonly bundled?: boolean | undefined;
+  /** Vite's `experimental.renderBuiltUrl`. */
+  readonly renderBuiltUrl?: ((file: string) => string | { relative: true } | undefined) | undefined;
 }
 
 export interface AppBuild {
@@ -301,6 +303,9 @@ export async function buildApp(
     customLogger: { ...vite.createLogger("warn"), warn: collect, warnOnce: collect },
     plugins: [typedintl({ precompile: true, ...options.plugin }), resolved],
     ...(options.bundled === true ? { ssr: { noExternal: true, target: "webworker" } } : {}),
+    ...(options.renderBuiltUrl === undefined
+      ? {}
+      : { experimental: { renderBuiltUrl: options.renderBuiltUrl } }),
     build: {
       outDir,
       emptyOutDir: true,

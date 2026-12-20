@@ -4,3 +4,5 @@ dist
 .tanstack
 .nitro
 *.tsbuildinfo
+dist-workers
+.wrangler

@@ -308,6 +308,55 @@ describe("namespacePreloadLinks", () => {
     ).toEqual([]);
   });
 
+  it("with a relative base, hints under the URL the page's own code chunks were rendered at", () => {
+    // Vite's relative `base`, or URLs `experimental.renderBuiltUrl` decides at run time.
+    for (const base of ["./", ""]) {
+      const relative = { ...CHUNKS, base };
+      expect(
+        hrefs(
+          namespacePreloadLinks(
+            relative,
+            { th: ["src/common"] },
+            { code: ["https://cdn.example/app/assets/route-home.js?v=1"], locale: "th" },
+          ),
+        ),
+      ).toEqual([
+        "https://cdn.example/app/assets/common-th.js",
+        "https://cdn.example/app/assets/home-th.js",
+        "https://cdn.example/app/assets/shared.js",
+      ]);
+      expect(
+        hrefs(namespacePreloadLinks(relative, {}, { code: ["../assets/route-home.js"] })),
+      ).toEqual([]);
+      expect(
+        hrefs(
+          namespacePreloadLinks(relative, {}, { code: ["../assets/route-home.js"], locale: "th" }),
+        ),
+      ).toEqual(["../assets/home-th.js", "../assets/shared.js"]);
+      // No code chunk of the page to tell where the files are: no hint, never a wrong URL.
+      expect(namespacePreloadLinks(relative, { th: ["src/common"] })).toEqual([]);
+    }
+  });
+
+  it("hints a file the build named by its URL at that URL", () => {
+    const named = {
+      ...CHUNKS,
+      files: CHUNKS.files.map((file) => `https://cdn.example/${file}`),
+    };
+    expect(hrefs(namespacePreloadLinks(named, { th: ["src/common"] }))).toEqual([
+      "https://cdn.example/assets/common-th.js",
+    ]);
+    expect(
+      hrefs(
+        namespacePreloadLinks(
+          named,
+          {},
+          { code: ["https://cdn.example/assets/route-home.js"], locale: "th" },
+        ),
+      ),
+    ).toEqual(["https://cdn.example/assets/home-th.js", "https://cdn.example/assets/shared.js"]);
+  });
+
   it("the unfilled chunks module gives no hints", () => {
     expect(emptyChunks).toEqual({ base: "/", files: [], locales: {} });
     expect(namespacePreloadLinks(emptyChunks, { th: ["src/common"] })).toEqual([]);

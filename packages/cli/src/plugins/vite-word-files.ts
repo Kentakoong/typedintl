@@ -5,15 +5,14 @@ import { parseSync } from "oxc-parser";
 import type { Environment, Plugin } from "vite";
 import type { BuildSetup } from "../precompile/setup.js";
 import { RUNTIME_SPECIFIER, TRUST_SPECIFIER } from "../precompile/transform.js";
-import { escapeControls } from "../terminal-text.js";
 import { NAMESPACE_SPECIFIER, type NamespaceFiles, WORDS_QUERY } from "./namespace-index.js";
+import type { WordsEntry } from "./vite-chunks.js";
 import {
-  cacheDirOf,
-  clientBuildFile,
-  clientOutDir,
-  readClientBuild,
-  type WordsEntry,
-} from "./vite-chunks.js";
+  type ServerBuilds,
+  type ServerWordsHost,
+  serverWords,
+  type WorkerAssets,
+} from "./vite-server-words.js";
 
 export { chunksPlugin, type WordsEntry } from "./vite-chunks.js";
 
@@ -25,7 +24,8 @@ export { chunksPlugin, type WordsEntry } from "./vite-chunks.js";
 //
 // The browser fetches the file of its locale. A server build with `serverWords: "client"` reads
 // the same files at run time (see `readWordsWith` in `@typedintl/core/namespace`), so its code holds no
-// words. The hash is of the words of every locale in the file's group: one name per group, not one
+// words; so does a build for Cloudflare Workers by default (`"auto"`), from the Worker's static
+// assets binding, with no code in the app. The hash is of the words of every locale in the file's group: one name per group, not one
 // per locale, is what a definition costs.
 //
 // The words are read at build time: each words module (see vite-words.ts: a module that imports
@@ -216,33 +216,51 @@ function clientLoaderCode(locales: readonly string[], registers: boolean): strin
   ].join("\n");
 }
 
-/** The loader module of a server build: it asks the reader the app set (`readWordsWith`). */
-function serverLoaderCode(locales: readonly string[], registers: boolean): string {
+/** The Workers runtime's module, whose `env` holds a Worker's bindings. */
+export const WORKERS_SPECIFIER = "cloudflare:workers";
+const WORKERS_SPECIFIER_RE = /^cloudflare:workers$/u;
+
+/**
+ * The loader module of a server build: it asks the reader the app set (`readWordsWith`); a
+ * Worker's, when the app set none, its static assets binding.
+ */
+function serverLoaderCode(
+  locales: readonly string[],
+  registers: boolean,
+  worker: WorkerAssets | undefined,
+): string {
+  // The Workers runtime's module is imported only when a file is read with no reader of the app's:
+  // the build loads in Node too, for a test that sets one.
+  const read =
+    worker === undefined
+      ? "serverWordsFile"
+      : `workerWordsFile(() => import(${JSON.stringify(WORKERS_SPECIFIER)}), ${JSON.stringify(worker.binding)}, ${JSON.stringify(worker.base)})`;
   return [
-    `import { serverWordsFile, sharedWordsLoad, wordsFiles } from ${JSON.stringify(NAMESPACE_SPECIFIER)};`,
+    `import { ${worker === undefined ? "serverWordsFile" : "workerWordsFile"}, sharedWordsLoad, wordsFiles } from ${JSON.stringify(NAMESPACE_SPECIFIER)};`,
     `import { trustedCatalog } from ${JSON.stringify(TRUST_SPECIFIER)};`,
     ...(registers
       ? [`import { registerCompiled } from ${JSON.stringify(RUNTIME_SPECIFIER)};`]
       : []),
-    `export default /*#__PURE__*/ wordsFiles(serverWordsFile, ${JSON.stringify(locales)}, trustedCatalog, ${registers ? "registerCompiled" : "undefined"}, sharedWordsLoad);`,
+    `export default /*#__PURE__*/ wordsFiles(${read}, ${JSON.stringify(locales)}, trustedCatalog, ${registers ? "registerCompiled" : "undefined"}, sharedWordsLoad);`,
   ].join("\n");
 }
 
 /**
  * The code of the loader module.
  *
- * @param options - Whether the build is the client's, the app's locales, and whether the build
- *   registers compiled messages.
+ * @param options - Whether the build is the client's, the app's locales, whether the build
+ *   registers compiled messages, and, for a Worker, how it reads its static assets.
  * @returns The module's code.
  */
 export const filesLoaderCode = (options: {
   readonly client: boolean;
   readonly locales: readonly string[];
   readonly registers: boolean;
+  readonly worker?: WorkerAssets | undefined;
 }): string =>
   options.client
     ? clientLoaderCode(options.locales, options.registers)
-    : serverLoaderCode(options.locales, options.registers);
+    : serverLoaderCode(options.locales, options.registers, options.worker);
 
 /** What a definition is written from. */
 export interface DefinitionOptions {
@@ -472,11 +490,7 @@ export function renderTokens(
 }
 
 /** What the words files read of the main plugin. */
-export interface WordFilesHost {
-  readonly options: {
-    readonly serverWords?: "bundled" | "client" | undefined;
-    readonly clientOutDir?: string | undefined;
-  };
+export interface WordFilesHost extends ServerWordsHost {
   readonly ready: () => Promise<BuildSetup>;
   /** Whether an environment's words register compiled messages. */
   readonly registers: (environment: Pick<Environment, "config">) => Promise<boolean>;
@@ -499,6 +513,7 @@ interface DefinitionContext extends LoadContext {
   readonly environment: Environment;
   addWatchFile(file: string): void;
   warn(message: string): void;
+  error(message: string): never;
 }
 
 /** What a hook of the client build passes, to group the words. */
@@ -554,33 +569,51 @@ const dirOf = (environment: Environment): string =>
 const isClientApp = (environment: Environment): boolean =>
   environment.config.consumer === "client" && environment.config.build.lib === false;
 
-/** The definition in a server build that reads the client's files. */
-async function onServer(
-  build: { readonly host: WordFilesHost; readonly files: WordFiles; warned: boolean },
-  context: DefinitionContext,
-  namespace: NamespaceFiles,
-  rest: RestCode,
-): Promise<string | undefined> {
-  const { host, files } = build;
-  const dir = clientOutDir(host, context.environment);
-  context.addWatchFile(clientBuildFile(cacheDirOf(context.environment), dir));
-  const client = await readClientBuild(context.environment, dir);
-  if (client === undefined && !build.warned) {
-    build.warned = true;
-    context.warn(
-      escapeControls(
-        `[typedintl] serverWords: "client", but there is no client build of ${dir}: this ` +
-          "server build holds its words as code. Build the client first (an app build of " +
-          "both environments does), or name its output directory with the `clientOutDir` option.",
-      ),
-    );
-  }
-  return files.serverDefinition({
-    files: namespace,
-    appLocales: (await host.ready()).config.locales ?? [],
-    entry: client?.words[namespace.id],
-    rest,
-  });
+/** The client build's words files, grouped by the entry points of its module graph. */
+function groupIn(files: WordFiles, host: WordFilesHost, context: GraphContext): BuiltWords {
+  const linksOf = (id: string): ModuleLinks | null => {
+    const info = context.getModuleInfo(id);
+    return isModuleLinks(info) ? info : null;
+  };
+  return files.group(
+    (define) => host.entryPointsOf(define, linksOf),
+    (define) => {
+      const info = linksOf(define);
+      return info !== null && info.importers.length + info.dynamicImporters.length > 0;
+    },
+    dirOf(context.environment),
+  );
+}
+
+/** The hooks of the server builds: their order, and the check of a Worker's binding. */
+function serverHooks(servers: ServerBuilds): Pick<Plugin, "buildApp" | "writeBundle"> {
+  return {
+    // The client before a server that reads its files (see `clientFirst`).
+    buildApp: {
+      order: "pre",
+      handler(builder) {
+        servers.clientFirst(builder);
+        return Promise.resolve();
+      },
+    },
+    // A Worker that reads its assets: the binding its resolved config names is that one.
+    async writeBundle(_options, bundle) {
+      if (this.environment.config.consumer !== "client") {
+        await servers.checkBinding(this, bundle);
+      }
+    },
+  };
+}
+
+/** The loader module, and the Workers runtime's module that a Worker's loader imports. */
+function resolveLoader(
+  source: string,
+  importer: string | undefined,
+): string | { id: string; external: true } | null {
+  if (FILES_LOADER_RE.test(source)) return source;
+  return source === WORKERS_SPECIFIER && importer === FILES_LOADER_ID
+    ? { id: source, external: true }
+    : null;
 }
 
 /**
@@ -591,21 +624,8 @@ async function onServer(
  */
 export function wordFilesPlugin(host: WordFilesHost): WordFilesPlugin {
   const files = new WordFiles();
-  const build = { host, files, warned: false };
-  const group = (context: GraphContext): BuiltWords => {
-    const linksOf = (id: string): ModuleLinks | null => {
-      const info = context.getModuleInfo(id);
-      return isModuleLinks(info) ? info : null;
-    };
-    return files.group(
-      (define) => host.entryPointsOf(define, linksOf),
-      (define) => {
-        const info = linksOf(define);
-        return info !== null && info.importers.length + info.dynamicImporters.length > 0;
-      },
-      dirOf(context.environment),
-    );
-  };
+  const servers = serverWords(host);
+  const group = (context: GraphContext): BuiltWords => groupIn(files, host, context);
   return {
     words: (context) => (isClientApp(context.environment) ? group(context).words : {}),
 
@@ -617,9 +637,16 @@ export function wordFilesPlugin(host: WordFilesHost): WordFilesPlugin {
       const { environment } = context;
       const rest = restThrough(loaded);
       if (environment.config.consumer !== "client") {
-        return host.options.serverWords === "client"
-          ? onServer(build, context, namespace, rest)
-          : undefined;
+        const client = await servers.clientBuildFor(context);
+        return (
+          client &&
+          files.serverDefinition({
+            files: namespace,
+            appLocales: (await host.ready()).config.locales ?? [],
+            entry: client.words[namespace.id],
+            rest,
+          })
+        );
       }
       if (!isClientApp(environment)) return undefined;
       for (const file of namespace.locales.values()) context.addWatchFile(file);
@@ -639,19 +666,24 @@ export function wordFilesPlugin(host: WordFilesHost): WordFilesPlugin {
         if (isClientApp(this.environment)) files.start();
       },
 
+      ...serverHooks(servers),
+
       resolveId: {
-        filter: { id: FILES_LOADER_RE },
-        handler: (source) => (FILES_LOADER_RE.test(source) ? source : null),
+        filter: { id: [FILES_LOADER_RE, WORKERS_SPECIFIER_RE] },
+        handler: resolveLoader,
       },
 
       load: {
         filter: { id: FILES_LOADER_RE },
         async handler(id) {
           if (!FILES_LOADER_RE.test(id)) return null;
+          const client = this.environment.config.consumer === "client";
+          const mode = client ? undefined : await servers.modeOf(this.environment);
           return filesLoaderCode({
-            client: this.environment.config.consumer === "client",
+            client,
             locales: (await host.ready()).config.locales ?? [],
             registers: await host.registers(this.environment),
+            worker: mode?.worker,
           });
         },
       },

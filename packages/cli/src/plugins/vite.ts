@@ -52,15 +52,22 @@ export interface TypedintlPluginOptions extends TypedintlBuildOptions {
   /**
    * Where a server build's words are. `"bundled"`: in the server's code, each locale of each
    * namespace a module of its own. `"client"`: nowhere in the server's code. The server reads, when
-   * a request needs a namespace, the words file the client build wrote for the browser, through
-   * the reader the app sets where the server starts (`readWordsWith` of `@typedintl/core/namespace`), and
-   * keeps it in memory. For a server with a size or module limit (Cloudflare Workers), and for
-   * any app that deploys its client files where the server can read them. A namespace only the
-   * server uses, and a words module that is more than plain data, stay code.
+   * a request needs a namespace, the words file the client build wrote for the browser, and keeps
+   * it in memory: through the reader the app sets where the server starts (`readWordsWith` of
+   * `@typedintl/core/namespace`), or, in a Cloudflare Worker that sets none, from its static
+   * assets binding. For a server with a size or module limit, and for any app that deploys its
+   * client files where the server can read them. A namespace only the server uses, and a words
+   * module that is more than plain data, stay code.
    *
-   * @default "bundled"
+   * `"auto"`: `"client"` for a build for Cloudflare Workers (an environment that resolves the
+   * `workerd` condition, as `@cloudflare/vite-plugin` sets it) whose config names a static assets
+   * binding (`"assets": { "binding": "ASSETS" }`), with nothing to write in the Worker;
+   * `"bundled"` for any other server (Node). With `"client"` a server build with no client build
+   * to read fails; with `"auto"` it keeps its words as code, and says so.
+   *
+   * @default "auto"
    */
-  readonly serverWords?: "bundled" | "client" | undefined;
+  readonly serverWords?: "auto" | "bundled" | "client" | undefined;
 }
 
 const ICU_SPECIFIER_RE = /^@typedintl\/core\/syntax\/icu$/u;
@@ -396,14 +403,18 @@ function jsonPlugin(state: PluginState): Plugin {
  *   `t.scope(checkout)` and `intl.loadNamespace(checkout)` fetch only that namespace's words. A lazy
  *   route's namespaces are hoisted beside its `import()`, and an app's client build writes each
  *   route's words into one JSON file per locale, which the browser fetches. With
- *   `serverWords: "client"` the server build holds no words either and reads the same files.
+ *   `serverWords: "client"`, and by default in a build for Cloudflare Workers, the server build
+ *   holds no words either and reads the same files (a Worker from its `ASSETS` binding).
  * - The client build records which of its files hold each namespace's words, by locale, and
  *   hands that to the server build (in memory, and in Vite's cache folder: never in its output).
  *   A server build (TanStack Start, any app build of both environments; a separate `vite build
  *   --ssr` with `clientOutDir`) resolves `@typedintl/core/namespace/chunks` to it, so
  *   `namespacePreloadLinks(set, { code, locale })` returns the `<link>` hints of the namespaces
- *   a request preloaded. In development, and in the browser, it returns none. A
- *   relative `base` or `experimental.renderBuiltUrl` gives no hints (the URLs are not known).
+ *   a request preloaded. In development, and in the browser, it returns none. With a relative
+ *   `base`, or an `experimental.renderBuiltUrl` that decides URLs at run time, the hints go under
+ *   the URL of the page's own code chunks.
+ * - A server build that read the client build fails when a file it reads or hints, in any
+ *   locale, is not in the client's output folder, naming the file, its locale and the cause.
  * - An invalid ICU message fails the build, or shows in the dev error overlay, at its
  *   `file:line:column`. Catalog edits hot-update like any module; editing the config restarts
  *   the dev server.

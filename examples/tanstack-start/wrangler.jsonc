@@ -1,0 +1,9 @@
+{
+  // The Worker of `vite.workers.config.ts`: TanStack Start's server, and the client build as its
+  // static assets, which it reads its words from through the `ASSETS` binding.
+  "name": "tanstack-start-workers",
+  "main": "@tanstack/react-start/server-entry",
+  "compatibility_date": "2026-11-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "assets": { "binding": "ASSETS" },
+}

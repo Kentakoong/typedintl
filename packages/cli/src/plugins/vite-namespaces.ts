@@ -42,6 +42,7 @@ export interface FiledDefinitions {
       load(options: { id: string }): Promise<{ readonly code: string | null }>;
       addWatchFile(file: string): void;
       warn(message: string): void;
+      error(message: string): never;
     },
     define: string,
     files: NamespaceFiles,
