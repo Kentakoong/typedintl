@@ -176,7 +176,7 @@ describe("typedintl contract pull", () => {
     const generated = await read(sources, "src/errors.registry.ts");
     expect(generated).toContain("export const apiErrors = defineErrors(");
     expect(stdout.join("\n")).toContain(
-      "Pulled shop-api@1.0.0 (6 codes) from upstream/errors.registry.json -> errors.registry.json, src/errors.registry.ts, errors.registry.lock.json",
+      "Pulled shop-api@1.0.0 (1 code) from upstream/errors.registry.json -> errors.registry.json, src/errors.registry.ts, errors.registry.lock.json",
     );
   });
 

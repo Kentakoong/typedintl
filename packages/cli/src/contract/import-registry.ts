@@ -382,6 +382,36 @@ function codeListExtensions(input: Json, ext: Extensions): Json {
 }
 
 /**
+ * A legacy number listed for two codes in `extensions["x-code-list"].legacyNumericCodes`: a
+ * legacy number must name one code, or the old API's `{ "code": 3000 }` reads as either. The
+ * first code (in map order) keeps it; every later one is an issue.
+ *
+ * @param registry - A registry (converted, or vendored).
+ * @returns One issue per code that repeats an earlier code's legacy number.
+ */
+export function legacyNumberIssues(registry: unknown): RegistryIssue[] {
+  const extensions = isObj(registry) ? registry["extensions"] : undefined;
+  const codeList = isObj(extensions) ? extensions["x-code-list"] : undefined;
+  const legacy = isObj(codeList) ? codeList["legacyNumericCodes"] : undefined;
+  const owners = new Map<number, string>();
+  const issues: RegistryIssue[] = [];
+  for (const [code, numbers] of Object.entries(isObj(legacy) ? legacy : {})) {
+    for (const number of Array.isArray(numbers) ? numbers : []) {
+      if (typeof number !== "number") continue;
+      const owner = owners.get(number);
+      if (owner === undefined) owners.set(number, code);
+      else if (owner !== code) {
+        issues.push({
+          path: `extensions.x-code-list.legacyNumericCodes.${code}`,
+          message: `legacy number ${number} is also mapped to "${owner}"`,
+        });
+      }
+    }
+  }
+  return issues;
+}
+
+/**
  * Whether `input` is a code-list v3 registry: a numeric `"version": 3` (a typedintl registry's
  * `version` is a semver string).
  *
@@ -467,7 +497,7 @@ export function importCodeListV3(
   });
   return {
     registry,
-    issues: validateRegistry(registry),
+    issues: [...validateRegistry(registry), ...legacyNumberIssues(registry)],
     warnings: ctx.warnings,
     codes: byCode.size,
     versioned: version !== undefined,

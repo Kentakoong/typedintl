@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { mkdtemp, realpath, rm } from "node:fs/promises";
+import { mkdtemp, realpath, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { toRegistryJson } from "@typedintl/core/errors";
@@ -239,6 +239,26 @@ function parseFragment(spec: string, hash: number): Omit<GitSource, "repo"> {
 }
 
 /**
+ * Variables that point git at another repository, work tree, index or object store: inherited
+ * from a hook or a script, they would make git read something other than the source.
+ */
+const REPOSITORY_VARIABLES = [
+  "GIT_DIR",
+  "GIT_WORK_TREE",
+  "GIT_INDEX_FILE",
+  "GIT_OBJECT_DIRECTORY",
+  "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+  "GIT_COMMON_DIR",
+] as const;
+
+/** The environment git runs in: no prompts, and none of {@link REPOSITORY_VARIABLES}. */
+function gitEnv(): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...process.env, GIT_TERMINAL_PROMPT: "0" };
+  for (const name of REPOSITORY_VARIABLES) delete env[name];
+  return env;
+}
+
+/**
  * Run git with https as the only transport, no prompts, and no repository-configured fsmonitor
  * (a local checkout's config must not run commands).
  */
@@ -259,7 +279,7 @@ function git(
     ],
     {
       timeout: options.timeoutMs ?? GIT_TIMEOUT_MS,
-      env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
+      env: gitEnv(),
       maxBuffer: options.maxBuffer,
     },
   );
@@ -356,8 +376,26 @@ async function fetchGit(spec: string, options: RegistrySourceOptions): Promise<C
   }
 }
 
-/** `true` for a local checkout source: a path with a `#[ref:]path` (`../api#main:errors.json`). */
-const isLocalGitSpec = (spec: string): boolean => !isUrlSpec(spec) && spec.includes("#");
+/**
+ * `true` for a local checkout source, `<repo path>#[ref:]path` (`../api#main:errors.json`): the
+ * part before the `#` is a directory with a `.git` (a directory, or a file in a worktree). Any
+ * other path with a `#` is a file path.
+ */
+async function isLocalGitSpec(sources: SourceProvider, spec: string): Promise<boolean> {
+  const hash = spec.indexOf("#");
+  if (hash <= 0 || isUrlSpec(spec) || sources.root === undefined) return false;
+  const repo = path.resolve(sources.root, spec.slice(0, hash));
+  try {
+    if (!(await stat(repo)).isDirectory()) return false;
+    await stat(path.join(repo, ".git"));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** `path` with the characters a `#[ref:]path` fragment decodes escaped. */
+const escapeFragment = (file: string): string => file.replaceAll("%", "%25").replaceAll("#", "%23");
 
 const SCP_RE = /^[\w.-]+@([\w.-]+):(?!\/\/)(.+)$/u;
 
@@ -387,9 +425,11 @@ async function httpsOrigin(
 
 /**
  * A file committed in a local checkout (`<repo path>#[ref:]path`), read with git from the commit
- * the ref resolves to (default `HEAD`), never from the working tree. Recorded as its `origin`
- * (`git+https://...#[ref:]path`) when that is reachable over https, so the lock names no path of
- * this machine.
+ * the ref resolves to (default `HEAD`), never from the working tree. Like a registry module, the
+ * checkout must be inside the workspace root unless `--allow-outside-root` is set. Recorded as its
+ * `origin` at the resolved commit (`git+https://...#<commit>:path`) when that is reachable over
+ * https, so the lock names no path of this machine, and a local branch (or a local branch ahead
+ * of origin's) is never locked under a name the remote does not have.
  */
 async function readLocalGit(
   sources: SourceProvider,
@@ -402,8 +442,8 @@ async function readLocalGit(
   if (sources.root === undefined) {
     throw new Error(`"${spec}": a local repository source needs a project on disk.`);
   }
+  const dir = await resolveProjectFile(sources, repo, "Repository");
   await assertGitAvailable();
-  const dir = path.resolve(sources.root, repo);
   let top: string;
   try {
     top = (await git(["-C", dir, "rev-parse", "--show-toplevel"], options)).trim();
@@ -422,8 +462,10 @@ async function readLocalGit(
     throw new Error(`Cannot read "${spec}": ${reason}`, { cause: error });
   }
   const origin = await httpsOrigin(dir, options);
-  const fragment = spec.slice(hash + 1);
-  const recorded = origin === undefined ? `${repo}#${fragment}` : `git+${origin}#${fragment}`;
+  const recorded =
+    origin === undefined
+      ? `${repo}#${spec.slice(hash + 1)}`
+      : `git+${origin}#${committed.commit}:${escapeFragment(file)}`;
   return {
     spec: recorded,
     text: committed.text,
@@ -486,7 +528,7 @@ async function readSource(
   if (isUrlSpec(spec)) {
     throw new Error(`Unsupported source "${spec}". Use a path, an https:// URL or git+https://.`);
   }
-  if (isLocalGitSpec(spec)) return readLocalGit(sources, spec, options);
+  if (await isLocalGitSpec(sources, spec)) return readLocalGit(sources, spec, options);
   const file = spec.replaceAll(BACKSLASH_RE, "/");
   if (file.endsWith(".json")) {
     const text = await sources.readFile(await resolveProjectFile(sources, file, "Registry"));

@@ -87,32 +87,38 @@ function diffHeader(before: Json, after: Json, add: Add): void {
   diffJson("extensions", before["extensions"], after["extensions"], add);
 }
 
-/**
- * Vendor fields, never interpreted: one patch change per added, removed or changed leaf (lists
- * compare whole), e.g. `extensions.x-code-list.legacyNumericCodes.team.denied: changed from [3000]
- * to [3002]`.
- */
 const isMap = (value: unknown): value is Json => isObj(value) && !Array.isArray(value);
 
+/** Keys of two maps, in code-unit order (never localeCompare: no dependence on the host locale). */
+const keysOf = (before: Json, after: Json): string[] =>
+  [...new Set([...Object.keys(before), ...Object.keys(after)])].toSorted((left, right) =>
+    left < right ? -1 : 1,
+  );
+
+/**
+ * Vendor fields, never interpreted: one patch change per added, removed or changed leaf (lists
+ * compare whole; an added or removed map is walked, so each of its codes gets a line), e.g.
+ * `extensions.x-code-list.legacyNumericCodes.team.denied: changed from [3000] to [3002]`.
+ */
 function diffJson(path: string, before: unknown, after: unknown, add: Add): void {
   if (same(before, after)) return;
-  if (before === undefined) {
-    add({ class: "patch", path, message: `added ${show(after)}` });
-  } else if (after === undefined) {
-    add({ class: "patch", path, message: `removed (was ${show(before)})` });
-  } else if (isMap(before) && isMap(after)) {
-    // Code-unit order, never localeCompare: the report must not depend on the host locale.
-    const keys = [...new Set([...Object.keys(before), ...Object.keys(after)])].toSorted(
-      (left, right) => (left < right ? -1 : 1),
-    );
+  const old = isMap(before) ? before : {};
+  const next = isMap(after) ? after : {};
+  const keys = keysOf(old, next);
+  const walk = (isMap(before) || before === undefined) && (isMap(after) || after === undefined);
+  if (walk && keys.length > 0) {
     for (const key of keys) {
       diffJson(
         `${path}.${key}`,
-        Object.hasOwn(before, key) ? before[key] : undefined,
-        Object.hasOwn(after, key) ? after[key] : undefined,
+        Object.hasOwn(old, key) ? old[key] : undefined,
+        Object.hasOwn(next, key) ? next[key] : undefined,
         add,
       );
     }
+  } else if (before === undefined) {
+    add({ class: "patch", path, message: `added ${show(after)}` });
+  } else if (after === undefined) {
+    add({ class: "patch", path, message: `removed (was ${show(before)})` });
   } else {
     add({ class: "patch", path, message: `changed from ${show(before)} to ${show(after)}` });
   }

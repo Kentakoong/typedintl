@@ -171,6 +171,41 @@ describe("contract pull: hashes of the source and of the vendored file", () => {
     expect(run.stdout.at(-1)).toContain("[contract-hash-mismatch] vendor/core.json does not match");
   });
 
+  it("--frozen refuses a source whose bytes changed, even when the conversion is the same", async () => {
+    const sources = createMemorySourceProvider({ [UPSTREAM]: text(codeList()) });
+    await pullContract(sources, { from: UPSTREAM, keepSource: "vendor/core.json" });
+    // Reformatted: the same registry, other bytes; the kept copy must not be rewritten.
+    await sources.writeFile(UPSTREAM, JSON.stringify(codeList()));
+    const refused = await pullContract(sources, { frozen: true });
+    expect(refused.issues.map((issue) => issue.path)).toEqual(["sourceSha256"]);
+    expect(await sources.readFile("vendor/core.json")).toBe(text(codeList()));
+  });
+
+  it("hashes the source and the kept file with line endings normalized", async () => {
+    const lf = text(codeList());
+    const sources = createMemorySourceProvider({ [UPSTREAM]: lf.replaceAll("\n", "\r\n") });
+    const pulledLock = await pullContract(sources, {
+      from: UPSTREAM,
+      keepSource: "vendor/core.json",
+    });
+    expect(pulledLock.lock?.sourceSha256).toBe(sha256(lf));
+    // A checkout that turned the kept file (or the vendored one) into LF, or back into CRLF.
+    await sources.writeFile("vendor/core.json", lf);
+    expect((await checkContract(sources)).findings).toEqual([]);
+    const vendored = await sources.readFile("errors.registry.json");
+    await sources.writeFile("errors.registry.json", vendored.replaceAll("\n", "\r\n"));
+    expect((await checkContract(sources)).findings).toEqual([]);
+  });
+
+  it("counts the codes it wrote and lists every source form when there is no --from", async () => {
+    const run = cli({ [UPSTREAM]: text(codeList()) });
+    expect(await run.run("contract", "pull", "--from", UPSTREAM)).toBe(0);
+    expect(run.stdout.at(-1)).toMatch(/^Pulled errors@1\.0\.0 \(2 codes\) from /u);
+    await expect(pullContract(createMemorySourceProvider({}), {})).rejects.toThrow(
+      "<repo path>#<ref>:<path>",
+    );
+  });
+
   it("--keep-source needs a source read as a file", async () => {
     const run = cli({
       "src/errors.ts": 'export default { name: "a", version: "1.0.0", domains: [], codes: {} };',
@@ -230,6 +265,36 @@ describe("contract check: the whole vendored file is pinned", () => {
     expect(await run.run("contract", "check")).toBe(1);
     expect(run.stdout.at(-1)).toContain(
       "[contract-lock-mismatch] errors.registry.lock.json has no fileSha256",
+    );
+  });
+
+  it("rejects a legacy number mapped to two codes, when converting and in check", async () => {
+    const duplicate = codeList((codes) => {
+      const [, expired] = codes;
+      if (expired !== undefined) expired["legacyNumericCodes"] = [3001, 3000];
+    });
+    const { issues } = importRegistry(duplicate, { from: "code-list-v3" });
+    expect(issues).toEqual([
+      {
+        path: "extensions.x-code-list.legacyNumericCodes.team.expired",
+        message: 'legacy number 3000 is also mapped to "team.denied"',
+      },
+    ]);
+    const sources = createMemorySourceProvider({ [UPSTREAM]: text(duplicate) });
+    const refused = await pullContract(sources, { from: UPSTREAM });
+    expect(refused.lock).toBeUndefined();
+    expect(refused.issues.map((issue) => issue.path)).toEqual([
+      "extensions.x-code-list.legacyNumericCodes.team.expired",
+    ]);
+
+    const run = await pulled();
+    const registry = await run.vendored();
+    const extension = obj(obj(registry["extensions"])["x-code-list"]);
+    obj(extension["legacyNumericCodes"])["team.expired"] = [3000];
+    await run.sources.writeFile("errors.registry.json", text(registry));
+    expect(await run.run("contract", "check")).toBe(1);
+    expect(run.stdout.at(-1)).toContain(
+      '[contract-registry-invalid] errors.registry.json: extensions.x-code-list.legacyNumericCodes.team.expired: legacy number 3000 is also mapped to "team.denied"',
     );
   });
 
@@ -305,6 +370,40 @@ describe("contract versions of code lists without contractVersion", () => {
     expect(await pull()).toBe("2.0.0");
   });
 
+  it("keeps a derived version out of sha256 and falls back to the lock's version", async () => {
+    const changed = text(
+      codeList((codes) => {
+        codes.push({ code: "team.gone", status: 410, title: "Gone" });
+      }),
+    );
+    const sources = createMemorySourceProvider({ [UPSTREAM]: text(codeList()) });
+    await pullContract(sources, { from: UPSTREAM });
+    await sources.writeFile(UPSTREAM, changed);
+    const here = (await pullContract(sources, { from: UPSTREAM })).lock;
+    expect(here?.version).toBe("1.1.0");
+    // A first pull elsewhere derives 1.0.0, and hashes the same contract the same way.
+    const fresh = createMemorySourceProvider({ [UPSTREAM]: changed });
+    const elsewhere = (await pullContract(fresh, { from: UPSTREAM })).lock;
+    expect(elsewhere?.version).toBe("1.0.0");
+    expect(here?.sha256).toBe(elsewhere?.sha256);
+    expect((await checkContract(sources)).findings).toEqual([]);
+
+    // The vendored file is gone: the lock's version is kept, so --frozen writes the same file.
+    const vendored = await sources.readFile("errors.registry.json");
+    const lockText = await sources.readFile("errors.registry.lock.json");
+    const restored = createMemorySourceProvider({
+      [UPSTREAM]: changed,
+      "errors.registry.lock.json": lockText,
+    });
+    const frozen = await pullContract(restored, { frozen: true });
+    expect(frozen.issues).toEqual([]);
+    expect(frozen.lock?.version).toBe("1.1.0");
+    expect(await restored.readFile("errors.registry.json")).toBe(vendored);
+    // An explicit version is part of the contract hash.
+    const explicit = await pullContract(fresh, { from: UPSTREAM, contractVersion: "1.1.0" });
+    expect(explicit.lock?.sha256).not.toBe(elsewhere?.sha256);
+  });
+
   it("diff --require-bump explains a code list without versions instead of passing or guessing", async () => {
     const run = cli({
       "old.json": text(codeList()),
@@ -340,8 +439,8 @@ describe("contract diff: extensions field by field", () => {
     expect(diffRegistries(before, after).changes).toEqual([
       {
         class: "patch",
-        path: "extensions.x-code-list.fields.team.expired",
-        message: 'removed (was {"sessionEffect":"none"})',
+        path: "extensions.x-code-list.fields.team.expired.sessionEffect",
+        message: 'removed (was "none")',
       },
       {
         class: "patch",
@@ -353,6 +452,33 @@ describe("contract diff: extensions field by field", () => {
         path: "extensions.x-code-list.origin.team.expired",
         message: 'added "auth"',
       },
+    ]);
+  });
+});
+
+describe("contract diff: added and removed maps", () => {
+  it("lists an added or removed map one code at a time", () => {
+    const plain = convert(
+      codeList((codes) => {
+        for (const code of codes) delete code["sessionEffect"];
+      }),
+    );
+    const withEffects = convert(codeList());
+    expect(diffRegistries(plain, withEffects).changes).toEqual([
+      {
+        class: "patch",
+        path: "extensions.x-code-list.fields.team.denied.sessionEffect",
+        message: 'added "refused"',
+      },
+      {
+        class: "patch",
+        path: "extensions.x-code-list.fields.team.expired.sessionEffect",
+        message: 'added "none"',
+      },
+    ]);
+    expect(diffRegistries(withEffects, plain).changes.map((change) => change.message)).toEqual([
+      'removed (was "refused")',
+      'removed (was "none")',
     ]);
   });
 });

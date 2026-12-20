@@ -276,8 +276,9 @@ classify changes between versions.
     Copy (path) or fetch the registry, validate it, write it to --out, generate --gen files from
     it and write the lock. Sources: a path; an https:// URL; git+https://host/repo.git#[ref:]path
     (ref: a branch, a tag or a full commit SHA; needs git); or a local checkout,
-    <repo path>#[ref:]path, read from the commit (never the working tree) and recorded as its
-    https origin. --from defaults to the lock's source. The lock records the commit a git source
+    <repo path>#[ref:]path, read from the commit (never the working tree; outside the workspace
+    root only with --allow-outside-root) and recorded as its https origin at that commit.
+    --from defaults to the lock's source. The lock records the commit a git source
     resolved to, the SHA-256 of the source file (sourceSha256), of the vendored file (fileSha256)
     and of the contract (sha256), and the hash of every generated file. A code-list v3 registry
     (schema "version": 3, codes as a list) is converted first (see --from-format): only its own
@@ -1630,7 +1631,7 @@ async function runContractPull(
   const { name, version, source, sourceFormat } = result.lock;
   const converted = sourceFormat === undefined ? "" : ` (converted from ${sourceFormat})`;
   ctx.io.stdout(
-    `Pulled ${name}@${version} (${result.codes} codes) from ${source}${converted} -> ${result.written.join(", ")}`,
+    `Pulled ${name}@${version} (${result.codes} ${result.codes === 1 ? "code" : "codes"}) from ${source}${converted} -> ${result.written.join(", ")}`,
   );
   return 0;
 }

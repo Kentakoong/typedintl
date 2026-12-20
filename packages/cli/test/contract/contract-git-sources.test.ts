@@ -83,7 +83,12 @@ afterAll(async () => {
 async function project() {
   const dir = await temp();
   await writeFile(path.join(dir, "package.json"), JSON.stringify({ workspaces: [] }));
-  return { dir, sources: createDiskSourceProvider(dir) };
+  return {
+    dir,
+    sources: createDiskSourceProvider(dir),
+    // A checkout outside the workspace root needs --allow-outside-root.
+    trusted: createDiskSourceProvider(dir, { allowOutsideRoot: true }),
+  };
 }
 
 async function lockOf(dir: string): Promise<Record<string, unknown>> {
@@ -147,8 +152,8 @@ describe("git sources pinned to a commit", () => {
 });
 
 describe("a local checkout as a source", () => {
-  it("reads the committed blob at a ref, records the commit and the remote, not the path", async () => {
-    const { dir, sources } = await project();
+  it("reads the committed blob at a ref, records the remote at the resolved commit, not the path", async () => {
+    const { dir, trusted: sources } = await project();
     const relative = path.relative(dir, upstream).replaceAll("\\", "/");
     const result = await pullContract(sources, { from: `${relative}#${first}:${FILE}` });
     expect(result.issues).toEqual([]);
@@ -159,9 +164,11 @@ describe("a local checkout as a source", () => {
       commit: first,
     });
 
+    // A branch is recorded at the commit it resolved to: a local branch (or a local main ahead
+    // of origin) is not on the remote under that name.
     await pullContract(sources, { from: `${relative}#main:${FILE}` });
     expect(await lockOf(dir)).toMatchObject({
-      source: `git+${REMOTE}#main:${FILE}`,
+      source: `git+${REMOTE}#${second}:${FILE}`,
       commit: second,
     });
     // A re-pull reads the lock's source (the remote) and gets the same commit.
@@ -170,7 +177,7 @@ describe("a local checkout as a source", () => {
   });
 
   it("keeps the path when the checkout has no https-reachable origin", async () => {
-    const { dir, sources } = await project();
+    const { dir, trusted: sources } = await project();
     const repo = await temp();
     git(repo, "init", "--quiet", "-b", "main");
     await writeFile(path.join(repo, "errors.json"), FIRST);
@@ -184,8 +191,8 @@ describe("a local checkout as a source", () => {
     });
   });
 
-  it("refuses a missing file, a symlink and a path that is not a repository", async () => {
-    const { dir, sources } = await project();
+  it("refuses a missing file and a symlink", async () => {
+    const { dir, trusted: sources } = await project();
     const relative = path.relative(dir, upstream).replaceAll("\\", "/");
     await expect(pullContract(sources, { from: `${relative}#main:nope.json` })).rejects.toThrow(
       /nope\.json is not in commit/u,
@@ -204,9 +211,53 @@ describe("a local checkout as a source", () => {
     await expect(
       pullContract(sources, { from: `${path.relative(dir, linked)}#main:errors.json` }),
     ).rejects.toThrow(/is a symlink/u);
-    const plain = await temp();
-    await expect(
-      pullContract(sources, { from: `${path.relative(dir, plain)}#main:errors.json` }),
-    ).rejects.toThrow(/not a git repository/u);
+  });
+
+  it("refuses a checkout outside the workspace root without --allow-outside-root, from the lock too", async () => {
+    const { dir, sources, trusted } = await project();
+    const relative = path.relative(dir, upstream).replaceAll("\\", "/");
+    await expect(pullContract(sources, { from: `${relative}#main:${FILE}` })).rejects.toThrow(
+      /outside the workspace root.*--allow-outside-root/su,
+    );
+    const repo = await temp();
+    git(repo, "init", "--quiet", "-b", "main");
+    await writeFile(path.join(repo, "errors.json"), FIRST);
+    git(repo, "add", ".");
+    git(repo, "commit", "--quiet", "-m", "only");
+    const local = `${path.relative(dir, repo).replaceAll("\\", "/")}#main:errors.json`;
+    expect((await pullContract(trusted, { from: local })).issues).toEqual([]);
+    // The lock names the checkout by its path: a re-pull from the lock is refused the same way.
+    await expect(pullContract(sources, {})).rejects.toThrow(/outside the workspace root/u);
+  });
+
+  it("reads a path with # as a file unless the part before it is a git checkout", async () => {
+    const { dir, sources } = await project();
+    await mkdir(path.join(dir, "plain"));
+    await mkdir(path.join(dir, "contracts#v2"));
+    await writeFile(path.join(dir, "contracts#v2", "errors.json"), FIRST);
+    expect((await pullContract(sources, { from: "contracts#v2/errors.json" })).lock?.source).toBe(
+      "contracts#v2/errors.json",
+    );
+    await expect(pullContract(sources, { from: "plain#main:errors.json" })).rejects.toThrow(
+      /plain#main:errors\.json/u,
+    );
+  });
+
+  it("ignores GIT_DIR and the other repository variables of the environment", async () => {
+    const { dir, trusted } = await project();
+    const elsewhere = await temp();
+    git(elsewhere, "init", "--quiet", "-b", "main");
+    vi.stubEnv("GIT_DIR", path.join(elsewhere, ".git"));
+    vi.stubEnv("GIT_WORK_TREE", elsewhere);
+    vi.stubEnv("GIT_INDEX_FILE", path.join(elsewhere, "index"));
+    try {
+      const relative = path.relative(dir, upstream).replaceAll("\\", "/");
+      const result = await pullContract(trusted, { from: `${relative}#${first}:${FILE}` });
+      expect(result.lock?.commit).toBe(first);
+    } finally {
+      vi.stubEnv("GIT_DIR", undefined);
+      vi.stubEnv("GIT_WORK_TREE", undefined);
+      vi.stubEnv("GIT_INDEX_FILE", undefined);
+    }
   });
 });

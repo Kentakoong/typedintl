@@ -1,3 +1,4 @@
+// oxlint-disable import/max-dependencies -- pull, check and diff share this module's checks
 import { toRegistryJson, validateRegistry, type RegistryIssue } from "@typedintl/core/errors";
 import { isObj } from "@typedintl/shared";
 import {
@@ -11,6 +12,7 @@ import { isGoPackageName } from "../codegen/go/generate.js";
 import { checkProjectOutput, resolveProjectFile } from "../project/project-path.js";
 import type { SourceProvider } from "../types.js";
 import { diffRegistries, type ChangeClass, type RegistryDiff } from "./diff.js";
+import { legacyNumberIssues } from "./import-registry.js";
 import { fileHash, normalizeEol, registryHash, textSha256 } from "./registry-hash.js";
 import {
   isUrlSpec,
@@ -23,7 +25,7 @@ import {
 export interface ContractLock {
   /**
    * The `--from` source: a path, an https URL or a git+https URL (a local checkout is recorded as
-   * its https `origin` when it has one).
+   * its https `origin` at the resolved commit when it has one).
    */
   readonly source: string;
   /** The commit a git source resolved to when pulled; `pull --frozen` refuses another. */
@@ -31,19 +33,30 @@ export interface ContractLock {
   /** Format of `source` when it is not a typedintl registry (it was converted when pulled). */
   readonly sourceFormat?: "code-list-v3" | undefined;
   /**
-   * SHA-256 (hex) of the source file as fetched, before any conversion: the same digest as the
-   * source's own `sha256sum`. Absent for a registry module.
+   * SHA-256 (hex) of the source file as fetched, before any conversion, line endings normalized:
+   * for a source with LF line endings, the same digest as its own `sha256sum`. `pull --frozen`
+   * refuses a source whose bytes changed. Absent for a registry module.
    */
   readonly sourceSha256?: string | undefined;
-  /** Where `--keep-source` vendored the source file byte for byte; checked against `sourceSha256`. */
+  /**
+   * Where `--keep-source` vendored the source file byte for byte; `contract check` holds it to
+   * `sourceSha256` (line endings normalized, so a CRLF checkout passes).
+   */
   readonly sourceFile?: string | undefined;
   /** Registry `name`. */
   readonly name: string;
   /** Registry `version`. */
   readonly version: string;
   /**
+   * `true` when `version` was derived (a converted code list without a contract version of its
+   * own): it depends on the vendored copy it replaced, so `sha256` leaves it out.
+   */
+  readonly versionDerived?: true | undefined;
+  /**
    * {@link registryHash} of the vendored registry: the contract hash, of its wire contract only
-   * (no titles, descriptions or extensions), as in the headers of generated files.
+   * (no titles, descriptions or extensions), as in the headers of generated files. With
+   * `versionDerived`, computed with the placeholder version `1.0.0`, so pulling the same source
+   * gives the same hash on every machine.
    */
   readonly sha256: string;
   /**
@@ -101,6 +114,7 @@ function parseLock(text: string, file: string): ContractLock {
     sourceSha256: optional("sourceSha256"),
     sourceFile: optional("sourceFile"),
     fileSha256: optional("fileSha256"),
+    versionDerived: raw["versionDerived"] === true ? true : undefined,
     name: String(raw["name"]),
     version: String(raw["version"]),
     sha256: String(raw["sha256"]),
@@ -251,7 +265,7 @@ export interface PullResult {
   readonly issues: readonly RegistryIssue[];
   /** The written lock (when `issues` is empty). */
   readonly lock: ContractLock | undefined;
-  /** Number of codes in the canonical projection. */
+  /** Number of codes in the vendored registry (transport codes merged on read not counted). */
   readonly codes: number;
   /** Every file written. */
   readonly written: readonly string[];
@@ -264,7 +278,9 @@ function resolveFrom(
 ): string {
   if (options.from !== undefined && options.from.length > 0) return options.from;
   if (lock === undefined)
-    throw new Error(`Pass --from <path|https URL|git+https URL> (no ${lockFile} to read it from).`);
+    throw new Error(
+      `Pass --from <path|https URL|git+https URL|<repo path>#<ref>:<path>> (no ${lockFile} to read it from).`,
+    );
   return lock.source;
 }
 
@@ -279,6 +295,8 @@ interface Pulled {
   readonly fileSha256: string;
   /** The commit a git source resolved to. */
   readonly commit: string | undefined;
+  /** SHA-256 of the source file, line endings normalized. */
+  readonly sourceSha256: string | undefined;
 }
 
 /** Why the pulled registry is refused under `frozen` / `expectSha256`, if it is. */
@@ -318,8 +336,30 @@ function pinIssues(
       path: "fileSha256",
       message: `${spec} would vendor a file with sha256 ${pulled.fileSha256}, but ${lockFile} pins ${lock.fileSha256} (--frozen): its titles, descriptions, extensions or formatting changed. Nothing was written; pull without --frozen to update the lock.`,
     });
+  } else if (
+    lock.sourceSha256 !== undefined &&
+    pulled.sourceSha256 !== undefined &&
+    lock.sourceSha256 !== pulled.sourceSha256
+  ) {
+    issues.push({
+      path: "sourceSha256",
+      message: `${spec} has sha256 ${pulled.sourceSha256} as a file, but ${lockFile} pins ${lock.sourceSha256} (--frozen): the source changed (formatting, order or fields the conversion keeps nowhere). Nothing was written; pull without --frozen to update the lock.`,
+    });
   }
   return issues;
+}
+
+/** The placeholder version a derived version is replaced with in the contract hash. */
+const PLACEHOLDER_VERSION = "1.0.0";
+
+/**
+ * The contract hash of a registry: a derived version (see {@link ContractLock.versionDerived})
+ * is replaced with the placeholder, so the hash depends on the source alone.
+ */
+function contractHash(raw: unknown, versionDerived: boolean): string {
+  return registryHash(
+    versionDerived && isObj(raw) ? { ...raw, version: PLACEHOLDER_VERSION } : raw,
+  );
 }
 
 /** `version` raised by the strictest class of change, as semver (and, before 1.0.0, one place lower) asks. */
@@ -338,13 +378,18 @@ function bumpVersion(version: string, level: ChangeClass | "none"): string {
 
 /**
  * A converted code list without a contract version of its own gets one derived from the vendored
- * copy it replaces: that copy's version, raised by the class of the changes since (`1.0.0` for the
- * first pull). Pulling the same source again keeps the version.
+ * copy it replaces: that copy's version, raised by the class of the changes since. Without a
+ * vendored copy, the lock's version (`fallback`) as is, else `1.0.0`. Pulling the same source
+ * again keeps the version.
  */
-function withDerivedVersion(loaded: LoadedRegistrySource, previous: unknown): LoadedRegistrySource {
+function withDerivedVersion(
+  loaded: LoadedRegistrySource,
+  previous: unknown,
+  fallback?: string,
+): LoadedRegistrySource {
   if (loaded.versioned || !isObj(loaded.raw)) return loaded;
   const prior = isObj(previous) ? previous["version"] : undefined;
-  let version = "1.0.0";
+  let version = fallback !== undefined && SEMVER_RE.test(fallback) ? fallback : PLACEHOLDER_VERSION;
   if (typeof prior === "string" && SEMVER_RE.test(prior)) {
     version = bumpVersion(prior, diffRegistries(previous, { ...loaded.raw, version: prior }).level);
   }
@@ -369,7 +414,9 @@ async function readVendored(sources: SourceProvider, file: string): Promise<unkn
  */
 function registryIssues(raw: unknown, json: unknown): readonly RegistryIssue[] {
   const issues = validateRegistry(raw);
-  return issues.length > 0 ? issues : validateRegistry(json);
+  if (issues.length > 0) return issues;
+  const projected = validateRegistry(json);
+  return projected.length > 0 ? projected : legacyNumberIssues(raw);
 }
 
 /**
@@ -456,9 +503,10 @@ export async function pullContract(
   const json = toRegistryJson(loaded.raw);
   const issues = registryIssues(loaded.raw, json);
   if (issues.length > 0) return { issues, lock: undefined, codes: 0, written: [] };
-  const hash = registryHash(loaded.raw);
+  const hash = contractHash(loaded.raw, !loaded.versioned);
   const fileSha256 = textSha256(normalizeEol(loaded.text));
-  const refused = pinIssues({ hash, fileSha256, commit: loaded.commit }, options, {
+  const sourceSha256 = sourceHash(loaded);
+  const refused = pinIssues({ hash, fileSha256, commit: loaded.commit, sourceSha256 }, options, {
     lock: previous,
     lockFile,
     spec: loaded.spec,
@@ -484,6 +532,7 @@ export async function pullContract(
     ...sourceFields(loaded, keepSource),
     name: typeof json["name"] === "string" ? json["name"] : "",
     version: typeof json["version"] === "string" ? json["version"] : "",
+    ...(loaded.versioned ? {} : { versionDerived: true }),
     sha256: hash,
     fileSha256,
     targets,
@@ -494,8 +543,18 @@ export async function pullContract(
     ),
   };
   await sources.writeFile(lockFile, `${JSON.stringify(lock, null, 2)}\n`);
-  const codes = isObj(json["codes"]) ? Object.keys(json["codes"]).length : 0;
+  const codes = codeCount(loaded.raw);
   return { issues, lock, codes, written: [out, ...kept, ...Object.keys(generated), lockFile] };
+}
+
+/** SHA-256 of the source file, line endings normalized; `undefined` for a registry module. */
+const sourceHash = (loaded: LoadedRegistrySource): string | undefined =>
+  loaded.sourceText === undefined ? undefined : textSha256(normalizeEol(loaded.sourceText));
+
+/** The codes a registry defines, without the transport codes its projection merges. */
+function codeCount(raw: unknown): number {
+  const codes = isObj(raw) ? raw["codes"] : undefined;
+  return isObj(codes) ? Object.keys(codes).length : 0;
 }
 
 /**
@@ -523,7 +582,11 @@ async function loadForPull(
     );
   }
   if (loaded.versioned) return loaded;
-  return withDerivedVersion(loaded, await readVendored(sources, files.out));
+  return withDerivedVersion(
+    loaded,
+    await readVendored(sources, files.out),
+    files.previous?.version,
+  );
 }
 
 /** The lock fields that say where the registry came from, in lock order. */
@@ -535,7 +598,7 @@ function sourceFields(
     source: loaded.spec,
     ...(loaded.commit === undefined ? {} : { commit: loaded.commit }),
     ...(loaded.format === "code-list-v3" ? { sourceFormat: loaded.format } : {}),
-    ...(loaded.sourceText === undefined ? {} : { sourceSha256: textSha256(loaded.sourceText) }),
+    ...(loaded.sourceText === undefined ? {} : { sourceSha256: sourceHash(loaded) }),
     ...(keepSource === undefined ? {} : { sourceFile: keepSource }),
   };
 }
@@ -728,7 +791,7 @@ async function checkKeptSource(
       file,
       message: `${file} is missing. Run "typedintl contract pull".`,
     });
-  } else if (textSha256(text) !== lock.sourceSha256) {
+  } else if (textSha256(normalizeEol(text)) !== lock.sourceSha256) {
     report({
       rule: "contract-hash-mismatch",
       file,
@@ -830,7 +893,7 @@ export async function checkContract(
   }
   if (findings.length > 0) return { findings, diff: undefined };
   checkHashes(
-    { text: registryText, hash: registryHash(vendored) },
+    { text: registryText, hash: contractHash(vendored, lock.versionDerived === true) },
     { lock, lockFile, out },
     report,
   );
