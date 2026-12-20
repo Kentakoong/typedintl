@@ -351,7 +351,8 @@ const BUDGETS: readonly SizeBudget[] = [
     // 0.4.0, +~700 B: `withRouteWords`, which `withTypedintl` wraps App Router segments with to send their Client Components' words (and precompiled ICU) with the RSC payload. Measured 11088 B + 1%.
     // 0.4.0, +~140 B: a scoped translator keeps each joined key's value per locale, so `t` of a namespace finds a message with one lookup, as on a whole catalog (it was ~2x slower per call). Measured 11321 B + 1%.
     // 0.6.0, +~140 B: the `createIntl` additions. Measured 11502 B + 1%.
-    maxGzipBytes: 11620,
+    // 0.6.0, +~45 B: the namespace store loads a route's reads (`getTranslations` shares it), and the request locale's store is one per realm. Measured 11634 B + 1%.
+    maxGzipBytes: 11750,
     allowImports: ["node:*"],
   },
   {
