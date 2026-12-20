@@ -49,7 +49,7 @@ function devServer(onTransform: (id: string, change: () => void) => void): {
   const running = new Map<string, Promise<Served | null>>();
   const context = {
     environment: {
-      config: { root: ROOT, consumer: "client" },
+      config: { root: ROOT, base: "/", consumer: "client" },
       transformRequest: (url: string): Promise<Served | null> => request(url),
       moduleGraph: {
         getModuleById: (id: string) => ({ url: id.slice(ROOT.length) }),

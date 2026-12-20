@@ -1,5 +1,6 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import type { Plugin } from "vite";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   closeServers,
@@ -36,6 +37,15 @@ function loaderOf(handle: unknown, locale: string): () => Promise<unknown> {
   return async () => {
     const loaded: unknown = await Reflect.apply(loader, undefined, []);
     return loaded;
+  };
+}
+
+/** A plugin that serves each of `ids` as a virtual module of its own (`export default "<id>"`). */
+function virtualModules(ids: readonly string[]): Plugin {
+  return {
+    name: "fixture-virtual",
+    resolveId: (source) => (ids.includes(source) ? source : null),
+    load: (id) => (ids.includes(id) ? `export default ${JSON.stringify(id)};\n` : null),
   };
 }
 
@@ -146,6 +156,36 @@ describe.skipIf(!existsSync(coreDist)).each(["vite", "vite7", "vite6"] as const)
           ?.code;
         expect(words).not.toMatch(/\bimport\b/u);
         expect(words).toContain("Zur Kasse gehen");
+      },
+      TIMEOUT,
+    );
+
+    it(
+      "hoists a lazy route's namespaces under a base path, and walks past virtual modules",
+      async () => {
+        // Under `base: "/sub/"` the served code imports `/sub/src/...`, a URL the module graph
+        // keeps as `/src/...`: the walk must strip the base, or no route gets its preload.
+        const root = fixtureCopy("vite-ns-app");
+        writeFileSync(
+          path.join(root, "src/extra.ts"),
+          'import "virtual:fixture-static";\nexport const extra = () => import("virtual:fixture-lazy");\n',
+        );
+        const errors: string[] = [];
+        const server = await serveApp(name, root, {
+          base: "/sub/",
+          onError: (message) => {
+            errors.push(message);
+          },
+          plugins: [virtualModules(["virtual:fixture-static", "virtual:fixture-lazy"])],
+        });
+        expect((await server.transformRequest("/src/main.ts"))?.code).toMatch(
+          /\(__typedintl_preload\(\[__typedintl_ns0\]\), import\("\/sub\/src\/routes\/checkout\.ts"\)\)/u,
+        );
+        // A virtual module is no file of the app: the walk neither serves nor follows it.
+        expect((await server.transformRequest("/src/extra.ts"))?.code).toContain(
+          'import("/sub/@id/virtual:fixture-lazy")',
+        );
+        expect(errors).toEqual([]);
       },
       TIMEOUT,
     );

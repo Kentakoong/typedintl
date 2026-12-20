@@ -102,6 +102,10 @@ export async function closeServers(): Promise<void> {
 afterAll(closeServers, 120_000);
 
 export interface ServeOptions {
+  /** The public base path the app is served under (Vite's `base`). */
+  readonly base?: string | undefined;
+  /** Receives each error the server logs (its log level is otherwise silent). */
+  readonly onError?: ((message: string) => void) | undefined;
   /** Hot updates on (a noop socket): a language file edit then sends an update. */
   readonly hmr?: boolean | undefined;
   /** The typedintl plugin's options. */
@@ -126,7 +130,9 @@ export async function serveApp(
   const server = await vite.createServer({
     root,
     configFile: false,
-    logLevel: "silent",
+    logLevel: options.onError === undefined ? "silent" : "error",
+    ...(options.base === undefined ? {} : { base: options.base }),
+    ...(options.onError === undefined ? {} : { customLogger: errorLogger(options.onError) }),
     appType: "custom",
     // No dependency pre-bundling: the tests transform and run the app's own modules, and Vite 6
     // can keep a browser transform waiting on a discovery run that nothing requests the end of.
@@ -141,6 +147,23 @@ export async function serveApp(
   });
   servers.push(server);
   return server;
+}
+
+const ignore = (): void => undefined;
+
+/** A Vite logger that hands its errors to `onError` and drops everything else. */
+function errorLogger(onError: (message: string) => void): object {
+  return {
+    hasWarned: false,
+    info: ignore,
+    warn: ignore,
+    warnOnce: ignore,
+    error: (message: string) => {
+      onError(message);
+    },
+    clearScreen: ignore,
+    hasErrorLogged: () => false,
+  };
 }
 
 /** The id and loaders of a namespace handle (see the fixtures' `namespaceInfo`). */
