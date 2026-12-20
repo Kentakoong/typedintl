@@ -1,5 +1,4 @@
 import type { I18nConfig, LocaleOf, SyntaxName } from "../core/define-types.js";
-import type { IRPart } from "../syntax/icu/ir.js";
 
 export type { LocaleOf, SyntaxName };
 
@@ -36,13 +35,11 @@ export type CheckRuleId =
   | "cjk-latin-spacing"
   | "key-case"
   | "namespace-size"
-  | "non-nfc"
   | "duplicate-value"
   | "hardcoded-text"
   | "hardcoded-zod-message"
   | "translator-escape"
   | "space-joined-translations"
-  | "pure-catalog-module"
   | "suppression-without-reason"
   | "stale-suppression"
   | "stale-config-entry"
@@ -85,17 +82,21 @@ export interface UntranslatedOptions {
 /** Options of `cjk-latin-spacing`. */
 export interface CjkLatinSpacingOptions {
   /**
-   * How CJK text meets Latin text. `"space"`: one space beside a Latin word, a number or a
-   * placeholder (`QR コード`, `3 件`, `{name} さん`). `"words"`: one space beside a Latin word, none
-   * beside a number or a placeholder (`QR コード`, `3件`). `"none"`: no space beside any of them.
-   * A map from locale (or language) to style sets each locale's own, and checks only those.
-   * @default "space"
+   * How CJK text meets Latin text. `"words"`: one space beside a Latin word, none beside a number
+   * or a placeholder (`QR コード`, `3件`, `{name}さん`). `"space"`: one space beside each of them
+   * (`QR 码`, `3 个`, `{name} 的`). `"none"`: no space beside any of them. A map from locale (or a
+   * shorter form of it: `zh-Hant` for `zh-Hant-TW`, then `zh`) to style sets each locale's own.
+   * @default "words"
    */
   readonly style?:
     | CjkLatinSpacingStyle
     | Readonly<Record<string, CjkLatinSpacingStyle>>
     | undefined;
-  /** Locales checked with one `style`, by language (`"ja"` covers `ja-JP`). @default ["ja", "zh"] */
+  /**
+   * Locales checked, by language (`"ja"` covers `ja-JP`). With a `style` map, the locales it
+   * names are checked too, and a listed locale it does not name takes `"words"`.
+   * @default ["ja", "zh"]
+   */
   readonly locales?: readonly string[] | undefined;
   /** Substrings that are never reported (`"Wi-Fi接続"`, a fixed term). */
   readonly allow?: readonly string[] | undefined;
@@ -136,6 +137,11 @@ export type RulesConfig = {
   readonly [TRule in CheckRuleId]?: RuleSetting<TRule>;
 } & { readonly [TRule in CustomRuleId]?: RuleSeverity };
 
+/** `overrides` rules: a severity per rule; options are set once, in `rules`. */
+export type OverrideRulesConfig = {
+  readonly [TRule in CheckRuleId | CustomRuleId]?: RuleSeverity;
+};
+
 /** How an ICU argument is formatted, as a custom rule reads it. */
 export interface CheckMessageArg {
   /** Argument name. */
@@ -160,8 +166,6 @@ export interface CheckMessage {
   readonly message: string;
   /** Message syntax of the project. */
   readonly syntax: "icu" | "simple" | "i18next";
-  /** Parsed ICU message; `undefined` for other syntaxes or invalid ICU (reported as `icu-syntax`). */
-  readonly ast: readonly IRPart[] | undefined;
   /**
    * The text a reader sees, without arguments or tags: every branch of a plural or select, joined
    * by a line break. For other syntaxes, the template with its placeholders removed.
@@ -196,35 +200,37 @@ export type CheckResultOf =
 
 /**
  * A project rule `typedintl check` runs over every catalog message: copy policy (vendor names,
- * formal address, banned words) as a matcher and a list.
+ * formal address, banned words) as a matcher. Rules live in their own module, which only the CLI
+ * loads (`customRules: "./typedintl.rules.ts"`), so they never reach the app's bundle. The module
+ * default-exports a list of rules.
  *
  * @example
  * ```ts
- * customRules: [{
- *   id: "app/no-vendor-names",
- *   locales: ["en", "de"],
- *   allow: { "billing.poweredBy": "the payment page names its processor" },
- *   check: ({ text }) => (/\bStripe\b/u.test(text) ? "names a vendor" : undefined),
- * }]
+ * // typedintl.rules.ts
+ * import type { CustomCheckRule } from "@typedintl/core/config";
+ *
+ * export default [
+ *   {
+ *     id: "app/no-vendor-names",
+ *     severity: "warning",
+ *     locales: ["en", "de"],
+ *     check: ({ key, text }) =>
+ *       key !== "billing.poweredBy" && /\bStripe\b/u.test(text) ? "names a vendor" : undefined,
+ *   },
+ * ] satisfies CustomCheckRule[];
  * ```
  */
 export interface CustomCheckRule {
   /** `scope/name`; `rules` and `overrides` set its severity by this ID. */
   readonly id: CustomRuleId;
-  /** One line on what it reports (used in SARIF output). */
-  readonly description?: string | undefined;
   /** Severity of its findings unless `rules` sets one. @default "error" */
   readonly severity?: "error" | "warning" | "info" | undefined;
   /** Locales checked, by language (`"de"` covers `de-AT`); default every locale. */
   readonly locales?: readonly string[] | undefined;
-  /** Key globs checked (`"billing.*"`); default every key. */
-  readonly keys?: readonly string[] | undefined;
   /**
-   * Keys (or key globs) whose findings are dropped, each with the reason. An entry that drops
-   * nothing is reported as `stale-config-entry`.
+   * Reads one message and returns its findings, synchronously. A rule that throws is reported
+   * once, at the first message it threw on, and does not run again in that check.
    */
-  readonly allow?: Readonly<Record<string, string>> | undefined;
-  /** Reads one message; returns its findings. */
   readonly check: (message: CheckMessage) => CheckResultOf;
 }
 
@@ -280,8 +286,12 @@ export interface TypedintlConfig extends I18nConfig {
    * (`"untranslated": ["warning", { allow: ["PDF"] }]`); a custom rule is keyed by its ID.
    */
   readonly rules?: RulesConfig | undefined;
-  /** Project rules run over every catalog message (see {@link CustomCheckRule}). */
-  readonly customRules?: readonly CustomCheckRule[] | undefined;
+  /**
+   * The module of the project's own check rules (see {@link CustomCheckRule}), relative to this
+   * config: `"./typedintl.rules.ts"`. Only the CLI loads it (ESM or CommonJS), so the rules never
+   * reach the app's bundle.
+   */
+  readonly customRules?: string | undefined;
   /**
    * Rule severities for the findings in some files: `files` are globs relative to the root (as
    * `include`), matched against the file a finding is in, a source or a catalog file. The last
@@ -295,7 +305,7 @@ export interface TypedintlConfig extends I18nConfig {
   readonly overrides?:
     | readonly {
         readonly files: readonly string[];
-        readonly rules: RulesConfig;
+        readonly rules: OverrideRulesConfig;
       }[]
     | undefined;
 }

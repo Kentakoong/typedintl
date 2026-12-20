@@ -224,17 +224,15 @@ const RULE_DESCRIPTIONS: Readonly<Record<CheckRuleId, string>> = {
     "Off by default. A count (count, max, min, total, n, num, *Count) is printed as a plain number beside a word in a locale with plural forms, so the word cannot agree with it.",
   "empty-message": "A translation is empty or whitespace only, so it renders as blank text.",
   untranslated:
-    "A translation's text is the same as the default locale's, so readers of that locale see the default language. Warning; rule options allow texts (brand names, codes) and keys, and set the fewest words reported (2).",
+    "A translation's text is the same as the default locale's, so readers of that locale see the default language. Info; rule options allow texts (brand names, codes) and keys, and set the fewest words reported (2).",
   "hand-formatted-value":
-    "A message writes a value by hand that a format argument should render for the locale: a range of two dates or times joined by a dash, a currency sign or code beside an amount, a unit abbreviation after a number, a literal date, time or grouped number. Warning.",
+    "A default-locale message writes a value by hand that a format argument should render for the locale: a range of two dates or times joined by a dash, a currency sign or common code beside an argument, a unit abbreviation after a number, a literal date, time or grouped number. Info.",
   "cjk-latin-spacing":
-    "Japanese or Chinese text spaces Latin words, numbers or placeholders against the style set for its locale (space: one space beside each; words: beside a Latin word only; none: no space). Off by default.",
+    "Japanese or Chinese text spaces Latin words, numbers or placeholders against the style set for its locale (words, the default: one space beside a Latin word only; space: beside each; none: no space). Off by default.",
   "key-case":
     "A key segment is not in the configured case (camelCase by default); the namespace part of a key is not read. Off by default.",
   "namespace-size":
     "A namespace (or a catalog file, without namespaces) holds more messages than the configured maximum (300). Off by default.",
-  "non-nfc":
-    "A key or a locale code is not in Unicode NFC, so a lookup typed in the composed form misses it. Warning.",
   "duplicate-value": "Several default-locale keys share the same text.",
   "hardcoded-text": "User-visible text is written inline instead of through a catalog.",
   "hardcoded-zod-message":
@@ -242,15 +240,13 @@ const RULE_DESCRIPTIONS: Readonly<Record<CheckRuleId, string>> = {
   "translator-escape":
     "A translator is passed on as a value, so the calls made through it are not checked.",
   "space-joined-translations":
-    "Two translations are joined with a typed space (with +, in a template, by join or between JSX children), which is wrong in a locale written without spaces (ja, zh, th); reported only when the project has one. Warning.",
-  "pure-catalog-module":
-    "A catalog module holds more than data (a value import, a call, a spread, a computed key, a named constant, as const, a non-string value), or a catalog folder holds a file that is not a catalog. Off by default.",
+    "Two translations are joined with a typed space (with +, in a template, by join or between JSX children), which is wrong in a locale written without spaces (ja, zh, th); reported only when the project has one, and not in test files. Info.",
   "suppression-without-reason":
-    "A typedintl-ignore-next-line comment gives no reason (write it after the directive: // typedintl-ignore-next-line -- why). Warning.",
+    "A typedintl-ignore-next-line comment gives no reason (write it after two dashes: // typedintl-ignore-next-line -- why). Info.",
   "stale-suppression":
-    "A typedintl-ignore-next-line comment silences no finding on its next line. Warning.",
+    "A typedintl-ignore-next-line comment silences no finding on its next line. Info.",
   "stale-config-entry":
-    "A config entry matches nothing: an ignoreUnused or dynamicPrefixes entry no default-locale key falls under, an untranslated key glob that matches no key, or a custom rule's allow entry that drops no finding. Warning.",
+    "A config entry matches nothing: an ignoreUnused or dynamicPrefixes entry no default-locale key falls under, or an untranslated key glob that matches no key. Info.",
   "missing-param": "A call does not pass a param the message uses.",
   "unknown-param": "A call passes a param the message does not use.",
   "invalid-catalog": "A catalog file could not be parsed.",

@@ -64,6 +64,18 @@ export interface WorkspaceCheckOptions extends Omit<CheckOptions, "pool" | "work
   readonly providerFor?: ((dir: string) => SourceProvider) | undefined;
 }
 
+/**
+ * The sources of one workspace package: a disk provider at its directory (keeping the root's
+ * `allowOutsideRoot`), or for in-memory sources a view of that directory.
+ */
+export function packageProvider(sources: SourceProvider, dir: string): SourceProvider {
+  return sources.root === undefined
+    ? memoryView(sources, dir)
+    : createDiskSourceProvider(path.join(sources.root, dir), {
+        allowOutsideRoot: sources.allowOutsideRoot,
+      });
+}
+
 /** In-memory sources seen from `dir`: paths relative to it, nothing outside it. */
 function memoryView(sources: SourceProvider, dir: string): SourceProvider {
   const inside = (file: string): string => path.posix.join(dir, file);
@@ -278,15 +290,8 @@ export async function checkWorkspace(
   const dirs = (options.packages ?? found).map((dir) => cleanGlob(dir));
   // Another project's keys are reported unused only when every project that may read them is here.
   const wholeWorkspace = found.every((dir) => dirs.includes(cleanGlob(dir)));
-  const root = sources.root;
   const providerFor =
-    options.providerFor ??
-    ((dir: string): SourceProvider =>
-      root === undefined
-        ? memoryView(sources, dir)
-        : createDiskSourceProvider(path.join(root, dir), {
-            allowOutsideRoot: sources.allowOutsideRoot,
-          }));
+    options.providerFor ?? ((dir: string): SourceProvider => packageProvider(sources, dir));
   const projects = workspaceProjects(sources, dirs, providerFor);
   const pool = createScanPool();
   // Packages that share a tsconfig, or a compiler, load it once per run.

@@ -154,7 +154,7 @@
     },
     {
       "rule": "untranslated",
-      "severity": "warning",
+      "severity": "info",
       "locale": "fr",
       "key": "packages/i18n:common.k2",
       "file": "packages/i18n/locales/common/fr.ts",
@@ -184,7 +184,7 @@
     },
     {
       "rule": "untranslated",
-      "severity": "warning",
+      "severity": "info",
       "locale": "fr",
       "key": "packages/i18n:common.k6",
       "file": "packages/i18n/locales/common/fr.ts",
@@ -194,7 +194,7 @@
     },
     {
       "rule": "untranslated",
-      "severity": "warning",
+      "severity": "info",
       "locale": "fr",
       "key": "packages/i18n:common.k7",
       "file": "packages/i18n/locales/common/fr.ts",
@@ -214,7 +214,7 @@
     },
     {
       "rule": "untranslated",
-      "severity": "warning",
+      "severity": "info",
       "locale": "fr",
       "key": "packages/i18n:common.k11",
       "file": "packages/i18n/locales/common/fr.ts",
@@ -234,7 +234,7 @@
     },
     {
       "rule": "untranslated",
-      "severity": "warning",
+      "severity": "info",
       "locale": "fr",
       "key": "packages/i18n:common.k14",
       "file": "packages/i18n/locales/common/fr.ts",
@@ -244,7 +244,7 @@
     },
     {
       "rule": "untranslated",
-      "severity": "warning",
+      "severity": "info",
       "locale": "fr",
       "key": "packages/i18n:common.k15",
       "file": "packages/i18n/locales/common/fr.ts",
@@ -264,7 +264,7 @@
     },
     {
       "rule": "untranslated",
-      "severity": "warning",
+      "severity": "info",
       "locale": "fr",
       "key": "packages/i18n:common.k18",
       "file": "packages/i18n/locales/common/fr.ts",
@@ -274,7 +274,7 @@
     },
     {
       "rule": "untranslated",
-      "severity": "warning",
+      "severity": "info",
       "locale": "fr",
       "key": "packages/i18n:common.k19",
       "file": "packages/i18n/locales/common/fr.ts",
@@ -294,7 +294,7 @@
     },
     {
       "rule": "untranslated",
-      "severity": "warning",
+      "severity": "info",
       "locale": "fr",
       "key": "packages/i18n:common.k22",
       "file": "packages/i18n/locales/common/fr.ts",
@@ -304,7 +304,7 @@
     },
     {
       "rule": "untranslated",
-      "severity": "warning",
+      "severity": "info",
       "locale": "fr",
       "key": "packages/i18n:common.k23",
       "file": "packages/i18n/locales/common/fr.ts",
@@ -324,7 +324,7 @@
     },
     {
       "rule": "untranslated",
-      "severity": "warning",
+      "severity": "info",
       "locale": "fr",
       "key": "packages/i18n:common.k26",
       "file": "packages/i18n/locales/common/fr.ts",
@@ -334,7 +334,7 @@
     },
     {
       "rule": "untranslated",
-      "severity": "warning",
+      "severity": "info",
       "locale": "fr",
       "key": "packages/i18n:common.k27",
       "file": "packages/i18n/locales/common/fr.ts",
@@ -354,7 +354,7 @@
     },
     {
       "rule": "untranslated",
-      "severity": "warning",
+      "severity": "info",
       "locale": "fr",
       "key": "packages/i18n:common.k30",
       "file": "packages/i18n/locales/common/fr.ts",
@@ -364,7 +364,7 @@
     },
     {
       "rule": "untranslated",
-      "severity": "warning",
+      "severity": "info",
       "locale": "fr",
       "key": "packages/i18n:common.k31",
       "file": "packages/i18n/locales/common/fr.ts",
@@ -384,7 +384,7 @@
     },
     {
       "rule": "untranslated",
-      "severity": "warning",
+      "severity": "info",
       "locale": "fr",
       "key": "packages/i18n:common.k34",
       "file": "packages/i18n/locales/common/fr.ts",
@@ -394,7 +394,7 @@
     },
     {
       "rule": "untranslated",
-      "severity": "warning",
+      "severity": "info",
       "locale": "fr",
       "key": "packages/i18n:common.k35",
       "file": "packages/i18n/locales/common/fr.ts",
@@ -414,7 +414,7 @@
     },
     {
       "rule": "untranslated",
-      "severity": "warning",
+      "severity": "info",
       "locale": "fr",
       "key": "packages/i18n:common.k38",
       "file": "packages/i18n/locales/common/fr.ts",
@@ -424,7 +424,7 @@
     },
     {
       "rule": "untranslated",
-      "severity": "warning",
+      "severity": "info",
       "locale": "fr",
       "key": "packages/i18n:common.k39",
       "file": "packages/i18n/locales/common/fr.ts",
@@ -444,7 +444,7 @@
     },
     {
       "rule": "untranslated",
-      "severity": "warning",
+      "severity": "info",
       "locale": "th",
       "key": "packages/i18n:common.k2",
       "file": "packages/i18n/locales/common/th.ts",
@@ -454,7 +454,7 @@
     },
     {
       "rule": "untranslated",
-      "severity": "warning",
+      "severity": "info",
       "locale": "th",
       "key": "packages/i18n:common.k3",
       "file": "packages/i18n/locales/common/th.ts",
@@ -474,7 +474,7 @@
     },
     {
       "rule": "untranslated",
-      "severity": "warning",
+      "severity": "info",
       "locale": "th",
       "key": "packages/i18n:common.k6",
       "file": "packages/i18n/locales/common/th.ts",
@@ -484,7 +484,7 @@
     },
     {
       "rule": "untranslated",
-      "severity": "warning",
+      "severity": "info",
       "locale": "th",
       "key": "packages/i18n:common.k7",
       "file": "packages/i18n/locales/common/th.ts",
@@ -504,7 +504,7 @@
     },
     {
       "rule": "untranslated",
-      "severity": "warning",
+      "severity": "info",
       "locale": "th",
       "key": "packages/i18n:common.k10",
       "file": "packages/i18n/locales/common/th.ts",
@@ -514,7 +514,7 @@
     },
     {
       "rule": "untranslated",
-      "severity": "warning",
+      "severity": "info",
       "locale": "th",
       "key": "packages/i18n:common.k11",
       "file": "packages/i18n/locales/common/th.ts",
@@ -534,7 +534,7 @@
     },
     {
       "rule": "untranslated",
-      "severity": "warning",
+      "severity": "info",
       "locale": "th",
       "key": "packages/i18n:common.k14",
       "file": "packages/i18n/locales/common/th.ts",
@@ -544,7 +544,7 @@
     },
     {
       "rule": "untranslated",
-      "severity": "warning",
+      "severity": "info",
       "locale": "th",
       "key": "packages/i18n:common.k15",
       "file": "packages/i18n/locales/common/th.ts",
@@ -554,7 +554,7 @@
     },
     {
       "rule": "untranslated",
-      "severity": "warning",
+      "severity": "info",
       "locale": "th",
       "key": "packages/i18n:common.k19",
       "file": "packages/i18n/locales/common/th.ts",
@@ -574,7 +574,7 @@
     },
     {
       "rule": "untranslated",
-      "severity": "warning",
+      "severity": "info",
       "locale": "th",
       "key": "packages/i18n:common.k22",
       "file": "packages/i18n/locales/common/th.ts",
@@ -584,7 +584,7 @@
     },
     {
       "rule": "untranslated",
-      "severity": "warning",
+      "severity": "info",
       "locale": "th",
       "key": "packages/i18n:common.k23",
       "file": "packages/i18n/locales/common/th.ts",
@@ -604,7 +604,7 @@
     },
     {
       "rule": "untranslated",
-      "severity": "warning",
+      "severity": "info",
       "locale": "th",
       "key": "packages/i18n:common.k26",
       "file": "packages/i18n/locales/common/th.ts",
@@ -614,7 +614,7 @@
     },
     {
       "rule": "untranslated",
-      "severity": "warning",
+      "severity": "info",
       "locale": "th",
       "key": "packages/i18n:common.k27",
       "file": "packages/i18n/locales/common/th.ts",
@@ -634,7 +634,7 @@
     },
     {
       "rule": "untranslated",
-      "severity": "warning",
+      "severity": "info",
       "locale": "th",
       "key": "packages/i18n:common.k30",
       "file": "packages/i18n/locales/common/th.ts",
@@ -654,7 +654,7 @@
     },
     {
       "rule": "untranslated",
-      "severity": "warning",
+      "severity": "info",
       "locale": "th",
       "key": "packages/i18n:common.k34",
       "file": "packages/i18n/locales/common/th.ts",
@@ -664,7 +664,7 @@
     },
     {
       "rule": "untranslated",
-      "severity": "warning",
+      "severity": "info",
       "locale": "th",
       "key": "packages/i18n:common.k35",
       "file": "packages/i18n/locales/common/th.ts",
@@ -684,7 +684,7 @@
     },
     {
       "rule": "untranslated",
-      "severity": "warning",
+      "severity": "info",
       "locale": "th",
       "key": "packages/i18n:common.k38",
       "file": "packages/i18n/locales/common/th.ts",
@@ -694,7 +694,7 @@
     },
     {
       "rule": "untranslated",
-      "severity": "warning",
+      "severity": "info",
       "locale": "th",
       "key": "packages/i18n:common.k39",
       "file": "packages/i18n/locales/common/th.ts",
@@ -864,8 +864,8 @@
     }
   ],
   "errors": 31,
-  "warnings": 59,
-  "infos": 0,
+  "warnings": 23,
+  "infos": 36,
   "passed": false,
   "stats": {
     "filesScanned": 160,
@@ -936,8 +936,8 @@
       "configFile": "packages/i18n/typedintl.config.json",
       "passed": false,
       "errors": 7,
-      "warnings": 56,
-      "infos": 0,
+      "warnings": 20,
+      "infos": 36,
       "stats": {
         "filesScanned": 0,
         "locales": [

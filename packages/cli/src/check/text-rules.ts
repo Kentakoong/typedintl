@@ -5,7 +5,7 @@ import type {
   CustomCheckRule,
 } from "@typedintl/core/config";
 import type { IRPart } from "@typedintl/core/syntax/icu";
-import type { CatalogLeaf, ListedCatalogFile, LocaleCatalog } from "../catalog/catalog.js";
+import type { CatalogLeaf, LocaleCatalog } from "../catalog/catalog.js";
 import { getRuleOptions, isRuleOff, type CliConfig } from "../project/config.js";
 import type {
   CheckRuleId,
@@ -15,13 +15,14 @@ import type {
   SourceProvider,
   SyntaxKind,
 } from "../types.js";
-import { pureCatalogFindings } from "./catalog-purity.js";
+import { loadCustomRules } from "./custom-rules.js";
 import {
   badKeySegment,
   handFormattedValues,
   icuRuns,
   keyPatterns,
   languageOf,
+  localeFallbacks,
   localeMatches,
   messageArgs,
   runsText,
@@ -35,7 +36,7 @@ import type { FileScanResult, SpaceJoinFinding } from "./scanner.js";
 
 /**
  * The rules that read a message's text rather than its structure (`untranslated`,
- * `hand-formatted-value`, `cjk-latin-spacing`, `key-case`, `namespace-size`, `non-nfc`), the
+ * `hand-formatted-value`, `cjk-latin-spacing`, `key-case`, `namespace-size`), the
  * project's `customRules`, and the stale config entries they and `unused-key` leave behind.
  */
 
@@ -52,6 +53,8 @@ export interface TextRuleInput {
   readonly modules: CatalogIndex;
   /** The default locale's catalog, when there is one. */
   readonly baseCatalog: LocaleCatalog | undefined;
+  /** The project's custom rules, loaded and validated. */
+  readonly customRules: readonly CustomCheckRule[];
 }
 
 /** One message as the text rules see it. */
@@ -81,6 +84,9 @@ function excerpt(text: string): string {
 const DEFAULT_MIN_WORDS = 2;
 const DEFAULT_NAMESPACE_MAX = 300;
 const DEFAULT_SPACING_LOCALES = ["ja", "zh"];
+const DEFAULT_SPACING_STYLE = "words";
+/** Lines of a thrown error's stack a finding shows. */
+const STACK_LINES = 6;
 
 const at = (leaf: CatalogLeaf): { file: string; line: number; column: number } => ({
   file: leaf.file,
@@ -152,27 +158,33 @@ function findingsOf(result: unknown): CheckFinding[] {
   });
 }
 
-/** One custom rule, ready to run: its filters and the allow entries it used. */
+/** One custom rule in a check: its severity, and whether it stopped (it threw, or was async). */
 interface PreparedRule {
   readonly rule: CustomCheckRule;
   readonly severity: "error" | "warning" | "info";
-  readonly keys: ReturnType<typeof keyPatterns> | undefined;
-  readonly allow: ReturnType<typeof keyPatterns> | undefined;
+  stopped: boolean;
 }
 
-function prepareCustomRules(config: CliConfig): PreparedRule[] {
-  return config.customRules.flatMap((rule) => {
+function prepareCustomRules(config: CliConfig, rules: readonly CustomCheckRule[]): PreparedRule[] {
+  return rules.flatMap((rule) => {
     const severity = rule.severity ?? "error";
-    if (isRuleOff(config, rule.id, severity)) return [];
-    return [
-      {
-        rule,
-        severity,
-        keys: rule.keys === undefined ? undefined : keyPatterns(rule.keys),
-        allow: rule.allow === undefined ? undefined : keyPatterns(Object.keys(rule.allow)),
-      },
-    ];
+    return isRuleOff(config, rule.id, severity) ? [] : [{ rule, severity, stopped: false }];
   });
+}
+
+const isThenable = (value: unknown): value is PromiseLike<unknown> =>
+  (typeof value === "object" || typeof value === "function") &&
+  value !== null &&
+  "then" in value &&
+  typeof value.then === "function";
+
+/** A thrown value as a finding shows it: its stack, cut to a few lines. */
+function thrownText(error: unknown): string {
+  if (!(error instanceof Error)) return String(error);
+  return (error.stack ?? `${error.name}: ${error.message}`)
+    .split("\n")
+    .slice(0, STACK_LINES)
+    .join("\n");
 }
 
 /** The message a custom rule's `check` receives. */
@@ -190,7 +202,6 @@ function checkMessage(
     namespace,
     message: site.leaf.value,
     syntax: config.syntax,
-    ast: site.parts,
     get text() {
       return view.text;
     },
@@ -203,8 +214,9 @@ function checkMessage(
 }
 
 /**
- * The spacing style of `locale`: from a per-locale `style` map (by locale, then language), or the
- * one style of the listed locales; `undefined` when the locale is not checked.
+ * The spacing style of `locale`: from a `style` map (by the locale, then its shorter forms:
+ * `zh-Hant-TW`, `zh-Hant`, `zh`), else the one style (`"words"` by default) of the listed
+ * locales; `undefined` when the locale is not checked.
  */
 function spacingStyleOf(
   locale: string,
@@ -212,10 +224,14 @@ function spacingStyleOf(
 ): SpacingStyle | undefined {
   const { style } = options;
   if (typeof style === "object") {
-    return style[locale] ?? style[languageOf(locale)];
+    for (const candidate of localeFallbacks(locale)) {
+      const found = style[candidate];
+      if (found !== undefined) return found;
+    }
   }
-  if (!localeMatches(locale, options.locales ?? DEFAULT_SPACING_LOCALES)) return undefined;
-  return style ?? "space";
+  const listed = options.locales ?? (typeof style === "object" ? [] : DEFAULT_SPACING_LOCALES);
+  if (!localeMatches(locale, listed)) return undefined;
+  return typeof style === "string" ? style : DEFAULT_SPACING_STYLE;
 }
 
 const LOCALE_CODE_RE = /^[a-z]{2,3}(?:[-_][A-Za-z0-9]{2,8})*$/u;
@@ -232,7 +248,6 @@ type Options<TRule extends Parameters<typeof getRuleOptions>[1]> = ReturnType<
 /** The text rules of one check, with what each reads from the config, read once. */
 class TextRuleRunner implements TextRules {
   readonly #input: TextRuleInput;
-  readonly #nfc: boolean;
   readonly #handFormatted: boolean;
   readonly #untranslated: Options<"untranslated"> | undefined;
   readonly #untranslatedKeys: ReturnType<typeof keyPatterns> | undefined;
@@ -246,7 +261,6 @@ class TextRuleRunner implements TextRules {
   readonly #staleEntries: boolean;
   readonly #reportedSegments = new Set<string>();
   readonly #namespaceCounts = new Map<string, { count: number; leaf: CatalogLeaf }>();
-  readonly #nfcLocales = new Set<string>();
   readonly #defaultLanguage: string;
 
   constructor(input: TextRuleInput) {
@@ -254,9 +268,8 @@ class TextRuleRunner implements TextRules {
     const on = (rule: CheckRuleId, severity: RuleSeverity): boolean =>
       !isRuleOff(config, rule, severity);
     this.#input = input;
-    this.#nfc = on("non-nfc", "warning");
-    this.#handFormatted = on("hand-formatted-value", "warning");
-    this.#untranslated = on("untranslated", "warning")
+    this.#handFormatted = on("hand-formatted-value", "info");
+    this.#untranslated = on("untranslated", "info")
       ? getRuleOptions(config, "untranslated")
       : undefined;
     const keys = this.#untranslated?.keys;
@@ -271,15 +284,14 @@ class TextRuleRunner implements TextRules {
     this.#namespaceSize = on("namespace-size", "off")
       ? getRuleOptions(config, "namespace-size")
       : undefined;
-    this.#customRules = prepareCustomRules(config);
-    this.#staleEntries = on("stale-config-entry", "warning");
+    this.#customRules = prepareCustomRules(config, input.customRules);
+    this.#staleEntries = on("stale-config-entry", "info");
     this.#defaultLanguage = languageOf(config.defaultLocale);
   }
 
   /** Whether any rule reads messages. */
   get readsMessages(): boolean {
     return (
-      this.#nfc ||
       this.#handFormatted ||
       this.#untranslated !== undefined ||
       this.#spacing !== undefined ||
@@ -303,7 +315,6 @@ class TextRuleRunner implements TextRules {
       this.#customRules.length > 0
         ? this.#input.modules.namespaceOf(site.leaf.file)
         : undefined;
-    if (this.#nfc) this.#checkNfc(site);
     this.#checkUntranslated(site, view);
     this.#checkHandFormatted(site, view);
     this.#checkSpacing(site, view);
@@ -324,26 +335,6 @@ class TextRuleRunner implements TextRules {
     this.#input.emit(...args);
   }
 
-  #checkNfc(site: TextSite): void {
-    if (!this.#nfcLocales.has(site.locale)) {
-      this.#nfcLocales.add(site.locale);
-      if (site.locale.normalize("NFC") !== site.locale) {
-        this.#emit("non-nfc", "warning", {
-          locale: site.locale,
-          file: site.leaf.file,
-          message: `The locale code "${site.locale}" is not in Unicode NFC: a lookup by its composed form misses it. Rename it to "${site.locale.normalize("NFC")}".`,
-        });
-      }
-    }
-    if (site.key.normalize("NFC") === site.key) return;
-    this.#emit("non-nfc", "warning", {
-      locale: site.locale,
-      key: site.key,
-      ...at(site.leaf),
-      message: `The key "${site.key}" (${site.locale}) is not in Unicode NFC: code that writes it composed ("${site.key.normalize("NFC")}") does not find it. Retype it composed.`,
-    });
-  }
-
   #checkUntranslated(site: TextSite, view: MessageView): void {
     const options = this.#untranslated;
     const { config, baseCatalog } = this.#input;
@@ -353,10 +344,12 @@ class TextRuleRunner implements TextRules {
     const { text } = view;
     if (!LETTER_RE.test(text) || this.#untranslatedAllow.has(text.trim())) return;
     if (this.#isEndonym(text.trim(), site)) return;
-    const words = proseWordCount(text, config.defaultLocale);
+    const languages = new Set([this.#defaultLanguage, languageOf(site.locale)]);
+    const skipHan = languages.has("zh") && languages.has("ja");
+    const words = proseWordCount(text, config.defaultLocale, skipHan);
     if (words < (options.minWords ?? DEFAULT_MIN_WORDS)) return;
     if (this.#untranslatedKeys?.matches(site.key) !== undefined) return;
-    this.#emit("untranslated", "warning", {
+    this.#emit("untranslated", "info", {
       locale: site.locale,
       key: site.key,
       ...at(site.leaf),
@@ -394,9 +387,10 @@ class TextRuleRunner implements TextRules {
   }
 
   #checkHandFormatted(site: TextSite, view: MessageView): void {
-    if (!this.#handFormatted) return;
-    for (const finding of handFormattedValues(view.runs, view.argKinds())) {
-      this.#emit("hand-formatted-value", "warning", {
+    // A translation copies its default message: report the default locale's only.
+    if (!this.#handFormatted || site.locale !== this.#input.config.defaultLocale) return;
+    for (const finding of handFormattedValues(view.runs, view.argKinds(), site.locale)) {
+      this.#emit("hand-formatted-value", "info", {
         locale: site.locale,
         key: site.key,
         ...at(site.leaf),
@@ -460,17 +454,35 @@ class TextRuleRunner implements TextRules {
     let message: CheckMessage | undefined;
     for (const prepared of this.#customRules) {
       const { rule } = prepared;
+      if (prepared.stopped) continue;
       if (rule.locales !== undefined && !localeMatches(site.locale, rule.locales)) continue;
-      if (prepared.keys !== undefined && prepared.keys.matches(site.key) === undefined) continue;
       message ??= checkMessage(site, view, this.#input, namespace);
-      const findings = runRule(rule, message);
-      if (findings.length === 0) continue;
-      if (prepared.allow?.matches(site.key) !== undefined) continue;
-      for (const finding of findings) {
+      const where = { locale: site.locale, key: site.key, ...at(site.leaf) };
+      let result: unknown;
+      try {
+        result = rule.check(message);
+      } catch (error) {
+        prepared.stopped = true;
+        this.#emit(rule.id, prepared.severity, {
+          ...where,
+          message: `The rule threw on "${site.key}" (${site.locale}) and does not run again in this check: ${thrownText(error)}`,
+        });
+        continue;
+      }
+      if (isThenable(result)) {
+        prepared.stopped = true;
+        // Its outcome is not read; a rejection must not surface as an unhandled one.
+        Promise.resolve(result).catch(() => undefined);
+        this.#emit(rule.id, prepared.severity, {
+          ...where,
+          message:
+            "check must be synchronous: it returned a promise, so the rule does not run in this check.",
+        });
+        continue;
+      }
+      for (const finding of findingsOf(result)) {
         this.#emit(rule.id, finding.severity ?? prepared.severity, {
-          locale: site.locale,
-          key: site.key,
-          ...at(site.leaf),
+          ...where,
           message: `"${site.key}" (${site.locale}): ${finding.message}`,
         });
       }
@@ -492,19 +504,11 @@ class TextRuleRunner implements TextRules {
   }
 
   #stale(message: string): void {
-    this.#emit("stale-config-entry", "warning", { message });
+    this.#emit("stale-config-entry", "info", { message });
   }
 
-  /** Custom rules' allow entries that dropped nothing; `untranslated` key globs that match no key. */
+  /** `untranslated` key globs that match no key. */
   #reportStaleRuleEntries(): void {
-    for (const prepared of this.#customRules) {
-      for (const key of Object.keys(prepared.rule.allow ?? {})) {
-        if (prepared.allow?.used.has(key) === true) continue;
-        this.#stale(
-          `The "allow" entry "${key}" of custom rule "${prepared.rule.id}" drops no finding: remove it.`,
-        );
-      }
-    }
     const keys = this.#untranslated?.keys ?? [];
     const baseKeys = [...(this.#input.baseCatalog?.leaves.keys() ?? [])];
     for (const pattern of keys) {
@@ -552,23 +556,21 @@ class TextRuleRunner implements TextRules {
   }
 }
 
-/** A custom rule's findings for one message; a throw is a finding. */
-function runRule(rule: CustomCheckRule, message: CheckMessage): CheckFinding[] {
-  try {
-    return findingsOf(rule.check(message));
-  } catch (error) {
-    const reason = error instanceof Error ? error.message : String(error);
-    return [{ message: `The rule threw: ${reason}`, severity: "error" }];
-  }
-}
-
 /**
  * The text rules of a check, or `undefined` when every one of them is off.
  *
  * @param input - The check's config, emitter, catalog index and default catalog.
+ * @param sources - The project, to load the `customRules` module from.
+ * @param given - Custom rules passed in code, instead of the module.
+ * @throws When the custom rules cannot be loaded or are invalid.
  */
-export function createTextRules(input: TextRuleInput): TextRules | undefined {
-  const runner = new TextRuleRunner(input);
+export async function createTextRules(
+  input: Omit<TextRuleInput, "customRules">,
+  sources: SourceProvider,
+  given?: readonly CustomCheckRule[],
+): Promise<TextRules | undefined> {
+  const customRules = await loadCustomRules(sources, input.config, given);
+  const runner = new TextRuleRunner({ ...input, customRules });
   return runner.active ? runner : undefined;
 }
 
@@ -579,16 +581,16 @@ export function reportSuppressions(emit: Emit, scan: FileScanResult): void {
   for (const comment of scan.suppressions ?? []) {
     const position = { file: comment.file, line: comment.line, column: comment.column };
     if (!comment.used) {
-      emit("stale-suppression", "warning", {
+      emit("stale-suppression", "info", {
         ...position,
         message:
           "This typedintl-ignore-next-line silences nothing: no finding is reported on the next line. Remove it.",
       });
     } else if (comment.reason === undefined) {
-      emit("suppression-without-reason", "warning", {
+      emit("suppression-without-reason", "info", {
         ...position,
         message:
-          "This typedintl-ignore-next-line gives no reason. Say why after the directive: // typedintl-ignore-next-line -- <reason>.",
+          "This typedintl-ignore-next-line gives no reason. Say why after two dashes: // typedintl-ignore-next-line -- <reason>.",
       });
     }
   }
@@ -630,25 +632,11 @@ export function reportSpaceJoins(
   ];
   if (spaceless.length === 0) return;
   for (const join of joins) {
-    emit("space-joined-translations", "warning", {
+    emit("space-joined-translations", "info", {
       file: join.file,
       line: join.line,
       column: join.column,
       message: `Two translations are joined with a typed space (${JOIN_FORMS[join.form]}): ${spaceless.join(", ")} put no space there. Make them one message (with a placeholder if a part varies), or join them with a separator each locale gives.`,
     });
-  }
-}
-
-/** `pure-catalog-module`, unless it is off. */
-export async function reportCatalogPurity(
-  emit: Emit,
-  sources: SourceProvider,
-  config: CliConfig,
-  catalogs: { readonly modules: readonly ListedCatalogFile[]; readonly files: ReadonlySet<string> },
-): Promise<void> {
-  if (isRuleOff(config, "pure-catalog-module", "off")) return;
-  const own = catalogs.modules.filter((module) => catalogs.files.has(module.file));
-  for (const finding of await pureCatalogFindings(sources, config, own, catalogs.files)) {
-    emit(finding.rule, finding.severity, finding.diagnostic);
   }
 }

@@ -118,6 +118,14 @@ const WORD_BEFORE_RE = /\p{L}[ \u00A0]?$/u;
  * number or the list (`{n} more`, `{n} or less`, `{n} done`).
  */
 const NOT_A_NOUN = new Set([
+  // Time units: hand-formatted-value reports them (format them as units).
+  "h",
+  "hr",
+  "hrs",
+  "min",
+  "mins",
+  "sec",
+  "secs",
   "mb",
   "kb",
   "gb",

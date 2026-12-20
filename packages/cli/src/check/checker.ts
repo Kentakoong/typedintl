@@ -47,9 +47,9 @@ import {
 } from "./project-inputs.js";
 import {
   createTextRules,
-  reportCatalogPurity,
   reportSpaceJoins,
   reportSuppressions,
+  type TextRuleInput,
   type TextRules,
 } from "./text-rules.js";
 
@@ -1229,6 +1229,11 @@ export interface CheckOptions extends InputOptions {
    * needs `errors.registry`.
    */
   readonly renderErrors?: boolean | undefined;
+  /**
+   * Custom rules passed in code, used instead of the config's `customRules` module (which needs a
+   * disk source).
+   */
+  readonly customRules?: TextRuleInput["customRules"] | undefined;
 }
 
 /**
@@ -1296,7 +1301,8 @@ export async function checkProjectCached(
   reportDuplicateKeys(emit, loaded.duplicates);
   const modules = inputs.catalogIndex;
   const baseCatalog = catalogs.get(config.defaultLocale);
-  const textRules = createTextRules({ config, emit, modules, baseCatalog });
+  const textInput = { config, emit, modules, baseCatalog };
+  const textRules = await createTextRules(textInput, sources, options.customRules);
   const locales = Array.from(catalogs.keys()).toSorted();
   const ctx: CheckContext = {
     config,
@@ -1313,8 +1319,6 @@ export async function checkProjectCached(
   reportNoFiles(emit, config, codeFiles);
   const usage = collectUsage(ctx, scans);
   reportNamespaceFindings(emit, inputs.namespaceFindings);
-  const ownCatalogs = { modules: loaded.modules, files: catalogFiles };
-  await reportCatalogPurity(emit, sources, config, ownCatalogs);
   const contract = await loadContract(sources, config, emit);
   // `message(problem)` looks error messages up by code: the error rules own that section.
   if (contract) usage.usedContainers.add(contract.namespace);

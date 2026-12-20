@@ -21,14 +21,17 @@ function onDisk(files: Record<string, string>): string {
   return root;
 }
 
+const catalogModule = (messages: unknown): string =>
+  `export default ${JSON.stringify(messages)};\n`;
+
 describe("loadCatalogs", () => {
-  it("flattens a project's catalogs to one message per key and locale", async () => {
+  it("flattens a project's catalogs to one message per key and locale, the default first", async () => {
     const { projects, messages, errors } = await loadCatalogs({
       sources: createMemorySourceProvider({
-        ".typedintlrc.json": JSON.stringify({ catalogs: "locales/{locale}/{namespace}.json" }),
-        "locales/en/home.json": JSON.stringify({ title: "Home", nav: { back: "Back" } }),
-        "locales/de/home.json": JSON.stringify({ title: "Start" }),
-        "locales/de/broken.json": "{",
+        ".typedintlrc.json": JSON.stringify({ catalogs: "locales/{locale}/{namespace}.ts" }),
+        "locales/en/home.ts": catalogModule({ title: "Home", nav: { back: "Back" } }),
+        "locales/de/home.ts": catalogModule({ title: "Start" }),
+        "locales/de/broken.ts": "export default {",
       }),
     });
     expect(projects).toEqual([
@@ -37,35 +40,52 @@ describe("loadCatalogs", () => {
     expect(
       messages.map((m) => `${m.locale} ${m.namespace} ${m.key}=${m.message} @${m.file}:${m.line}`),
     ).toEqual([
-      "de home home.title=Start @locales/de/home.json:1",
-      "en home home.title=Home @locales/en/home.json:1",
-      "en home home.nav.back=Back @locales/en/home.json:1",
+      "en home home.title=Home @locales/en/home.ts:1",
+      "en home home.nav.back=Back @locales/en/home.ts:1",
+      "de home home.title=Start @locales/de/home.ts:1",
     ]);
-    expect(errors.map((error) => error.file)).toEqual(["locales/de/broken.json"]);
+    expect(errors.map((error) => error.file)).toEqual(["locales/de/broken.ts"]);
   });
 
-  it("reads every package of a workspace once, a shared catalog for its own package", async () => {
+  const workspace = {
+    "package.json": JSON.stringify({ name: "root", private: true }),
+    "pnpm-workspace.yaml": "packages:\n  - apps/*\n  - packages/*\n",
+    "apps/web/package.json": JSON.stringify({ name: "web" }),
+    "apps/web/typedintl.config.json": JSON.stringify({ locales: ["en", "th"] }),
+    "apps/web/locales/en.ts": catalogModule({ hi: "Hi" }),
+    "apps/web/locales/th.ts": catalogModule({ hi: "สวัสดี" }),
+    "packages/ui/package.json": JSON.stringify({ name: "ui" }),
+    "packages/ui/typedintl.config.json": JSON.stringify({ locales: ["en"] }),
+    "packages/ui/locales/en.ts": catalogModule({ ok: "OK" }),
+    "packages/none/package.json": JSON.stringify({ name: "none" }),
+  };
+  const EXPECTED = [
+    "apps/web en hi apps/web/locales/en.ts",
+    "apps/web th hi apps/web/locales/th.ts",
+    "packages/ui en ok packages/ui/locales/en.ts",
+  ];
+
+  it("reads every package of a workspace on disk, and only the packages asked for", async () => {
+    // One package with a TypeScript config.
+    const { "packages/ui/typedintl.config.json": _json, ...rest } = workspace;
     const root = onDisk({
-      "package.json": JSON.stringify({ name: "root", private: true }),
-      "pnpm-workspace.yaml": "packages:\n  - apps/*\n  - packages/*\n",
-      "apps/web/package.json": JSON.stringify({ name: "web" }),
-      "apps/web/typedintl.config.json": JSON.stringify({ locales: ["en", "th"] }),
-      "apps/web/locales/en.json": JSON.stringify({ hi: "Hi" }),
-      "apps/web/locales/th.json": JSON.stringify({ hi: "สวัสดี" }),
-      "packages/ui/package.json": JSON.stringify({ name: "ui" }),
+      ...rest,
       "packages/ui/typedintl.config.ts": 'export default { locales: ["en"], syntax: "icu" };\n',
-      "packages/ui/locales/en.json": JSON.stringify({ ok: "OK" }),
-      "packages/none/package.json": JSON.stringify({ name: "none" }),
     });
     const { projects, messages } = await loadCatalogs({ cwd: root, workspace: true });
     expect(projects.map((project) => project.dir)).toEqual(["apps/web", "packages/ui"]);
-    expect(messages.map((m) => `${m.project} ${m.locale} ${m.key} ${m.file}`)).toEqual([
-      "apps/web en hi apps/web/locales/en.json",
-      "apps/web th hi apps/web/locales/th.json",
-      "packages/ui en ok packages/ui/locales/en.json",
-    ]);
+    expect(messages.map((m) => `${m.project} ${m.locale} ${m.key} ${m.file}`)).toEqual(EXPECTED);
     const only = await loadCatalogs({ cwd: root, workspace: true, packages: ["packages/ui"] });
     expect(only.messages.map((m) => m.key)).toEqual(["ok"]);
+  });
+
+  it("reads a workspace from the given sources, and refuses a package outside the root", async () => {
+    const sources = createMemorySourceProvider(workspace);
+    const { messages } = await loadCatalogs({ sources, workspace: true });
+    expect(messages.map((m) => `${m.project} ${m.locale} ${m.key} ${m.file}`)).toEqual(EXPECTED);
+    await expect(
+      loadCatalogs({ sources, workspace: true, packages: ["../elsewhere"] }),
+    ).rejects.toThrow('Package "../elsewhere" is outside the workspace root');
   });
 
   it("throws on an invalid config", async () => {
@@ -78,7 +98,7 @@ describe("loadCatalogs", () => {
 });
 
 describe("readIcu", () => {
-  it("reads the arguments, params, tags and visible text", () => {
+  it("reads the arguments, params, tags and visible text, and gives no AST", () => {
     const reading = readIcu(
       "Hi <b>{name}</b>, {n, plural, one {# item} other {# items}} on {d, date, short}",
     );
@@ -90,7 +110,7 @@ describe("readIcu", () => {
     expect(reading.params).toEqual(["name", "n", "d"]);
     expect(reading.tags).toEqual(["b"]);
     expect(reading.text).toBe("Hi ,  on\nitem\nitems");
-    expect(reading.ast.length).toBeGreaterThan(0);
+    expect("ast" in reading).toBe(false);
   });
 
   it("throws a SyntaxError on invalid ICU", () => {

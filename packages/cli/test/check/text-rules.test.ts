@@ -1,43 +1,63 @@
 /**
  * The rules added with the catalog API: `untranslated`, `hand-formatted-value`,
- * `cjk-latin-spacing`, `key-case`, `namespace-size`, `non-nfc`, custom rules, `pure-catalog-module`,
- * `space-joined-translations`, the suppression rules and `stale-config-entry`, plus `duplicate-key`
- * inside one TypeScript literal. Over JSON catalogs, catalog modules and namespace modules, the
- * three syntaxes, memory and disk sources, with and without scan workers.
+ * `cjk-latin-spacing`, `key-case`, `namespace-size`, custom rules, `space-joined-translations`, the
+ * suppression rules and `stale-config-entry`, plus `duplicate-key` inside one TypeScript literal.
+ * Over catalog modules and namespace modules, the three syntaxes, memory and disk sources, with
+ * and without scan workers.
  */
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import type { CjkLatinSpacingOptions } from "@typedintl/core/config";
 import { afterAll, describe, expect, it } from "vitest";
-import { checkProject } from "../../src/check/checker.js";
-import { checkWorkspace } from "../../src/check/workspace.js";
-import type { CheckMessage, CheckResult, CustomCheckRule, Diagnostic } from "../../src/index.js";
-import { loadCliConfig, parseCliConfig, type CliConfigInput } from "../../src/project/config.js";
 import {
+  checkProject,
+  checkWorkspace,
   createDiskSourceProvider,
   createMemorySourceProvider,
-} from "../../src/project/source-provider.js";
+  loadCliConfig,
+  type CheckMessage,
+  type CheckOptions,
+  type CheckResult,
+  type CliConfigInput,
+  type CustomCheckRule,
+  type Diagnostic,
+} from "../../src/index.js";
+
+const require = createRequire(import.meta.url);
 
 type Catalogs = Record<string, Record<string, unknown>>;
+type SpacingStyle = "space" | "words" | "none";
+
+/** A rule the config check refuses, passed as one (the types would refuse it first). */
+// oxlint-disable-next-line typescript/no-unsafe-type-assertion -- deliberately invalid input
+const invalidRule = (rule: object): CustomCheckRule => rule as CustomCheckRule;
+
+/** A catalog module of `messages`. */
+const catalogModule = (messages: unknown): string =>
+  `export default ${JSON.stringify(messages, null, 2)};\n`;
 
 function run(
   catalogs: Catalogs,
   options: CliConfigInput = {},
-  extra: Record<string, string> = {},
+  checkOptions: CheckOptions = {},
 ): Promise<CheckResult> {
-  const files: Record<string, string> = { "src/app.ts": "export {};", ...extra };
+  const files: Record<string, string> = { "src/app.ts": "export {};" };
   for (const [locale, messages] of Object.entries(catalogs)) {
-    files[`locales/${locale}.json`] = JSON.stringify(messages);
+    files[`locales/${locale}.ts`] = catalogModule(messages);
   }
-  return checkProject(createMemorySourceProvider(files), {
-    catalogs: "locales/{locale}.json",
-    defaultLocale: "en",
-    locales: Object.keys(catalogs),
-    workers: false,
-    ...options,
-    rules: { "unused-key": "off", ...options.rules },
-  });
+  return checkProject(
+    createMemorySourceProvider(files),
+    {
+      catalogs: "locales/{locale}.ts",
+      defaultLocale: "en",
+      locales: Object.keys(catalogs),
+      workers: false,
+      ...options,
+      rules: { "unused-key": "off", ...options.rules },
+    },
+    checkOptions,
+  );
 }
 
 const of = (result: CheckResult, rule: string): Diagnostic[] =>
@@ -57,7 +77,7 @@ afterAll(() => {
 });
 
 function onDisk(files: Record<string, string>): string {
-  const root = mkdtempSync(path.join(tmpdir(), "typedintl-text-rules-"));
+  const root = realpathSync(mkdtempSync(path.join(tmpdir(), "typedintl-text-rules-")));
   temps.push(root);
   for (const [file, content] of Object.entries(files)) {
     mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
@@ -74,10 +94,10 @@ describe("untranslated", () => {
     "en-GB": { title: "Your orders", brand: "Google Analytics", one: "Status", code: "{n} / {m}" },
   };
 
-  it("warns on a translation equal to the default locale's, from two words up", async () => {
+  it("reports, at info, a translation equal to the default locale's, from two words up", async () => {
     const result = await run(catalogs);
     expect(sites(result, "untranslated")).toEqual(["de:brand", "de:title", "ja:brand"]);
-    expect(of(result, "untranslated").every((d) => d.severity === "warning")).toBe(true);
+    expect(of(result, "untranslated").every((d) => d.severity === "info")).toBe(true);
     expect(result.passed).toBe(true);
   });
 
@@ -97,7 +117,7 @@ describe("untranslated", () => {
     ]);
   });
 
-  it("reads TypeScript catalog modules and the simple syntax", async () => {
+  it("reads the simple syntax", async () => {
     const result = await checkProject(
       createMemorySourceProvider({
         "src/app.ts": 'export const a = t("a");',
@@ -124,6 +144,27 @@ describe("untranslated", () => {
     expect(sites(result, "untranslated")).toEqual(["de:prose"]);
   });
 
+  it("reads the scripts of Japanese, Chinese and Korean, and skips Han shared by zh and ja", async () => {
+    const ja = { kana: "ご注文の確認", kanji: "会議室予約", mixed: "注文 Order" };
+    const result = await run(
+      { ja, "zh-Hant": ja, ko: { ...ja, hangul: "주문 확인" } },
+      {
+        defaultLocale: "ja",
+      },
+    );
+    // Kana is Japanese only: an untranslated kana message in Chinese or Korean is reported. A
+    // message of Han characters only reads the same in Chinese.
+    // `注文 Order` has one Japanese word: below the two-word minimum.
+    expect(sites(result, "untranslated")).toEqual(["ko:kana", "ko:kanji", "zh-Hant:kana"]);
+    const korean = await run(
+      { ko: { a: "주문 확인", b: "Order now" }, en: { a: "주문 확인", b: "x" } },
+      {
+        defaultLocale: "ko",
+      },
+    );
+    expect(sites(korean, "untranslated")).toEqual(["en:a"]);
+  });
+
   it("skips a language's name in itself, as a language switcher lists it", async () => {
     const names = {
       de: "Deutsch",
@@ -145,15 +186,25 @@ describe("untranslated", () => {
 describe("hand-formatted-value", () => {
   const messages = {
     range: "{start, date} – {end, date}",
-    namedRange: "Open {from}–{until}",
-    pages: "{from}–{to} of {total}",
+    namedRange: "Open {opens}–{closes}",
+    numbers: "{from}–{to}",
+    datedRange: "{from, date} to {to, date}",
+    pages: "{start}–{end} of {total}",
     unit: "Takes {minutes} min",
     unitTight: "{hours}h left",
     price: "Only ${price}",
     euro: "{amount} €",
     code: "Pay {amount} USD",
+    literalPrice: "Only $5",
+    top: "TOP {n}",
+    php: "PHP {version}",
+    all: "ALL {count}",
     date: "Since 2024-01-15",
     time: "Opens at 9:30 AM",
+    clock: "Opens at 17:00",
+    hour: "Opens at 9am",
+    verse: "John 3:16",
+    late: "Ends 24:59",
     grouped: "Over 10,000 users",
     fine: "{n, number} items on {d, date}",
     plural: "{n, plural, one {# minute} other {# minutes}}",
@@ -161,14 +212,16 @@ describe("hand-formatted-value", () => {
     year: "Since 1999",
   };
 
-  it("warns on hand-built ranges, units, currencies, dates, times and grouped numbers", async () => {
+  it("reports, at info, hand-built ranges, units, currencies, dates, times and grouped numbers", async () => {
     const result = await run({ en: messages });
     expect(sites(result, "hand-formatted-value")).toEqual(
       [
+        "clock",
         "code",
         "date",
         "euro",
         "grouped",
+        "hour",
         "namedRange",
         "price",
         "range",
@@ -177,7 +230,25 @@ describe("hand-formatted-value", () => {
         "unitTight",
       ].map((key) => `en:${key}`),
     );
-    expect(of(result, "hand-formatted-value").every((d) => d.severity === "warning")).toBe(true);
+    expect(of(result, "hand-formatted-value").every((d) => d.severity === "info")).toBe(true);
+  });
+
+  it("reports the default locale only, and reads an English clock hour in English only", async () => {
+    const de = { ...messages, hour: "Treffen um 1 am Montag" };
+    const result = await run({ en: { hour: "x" }, de }, { defaultLocale: "de" });
+    expect(sites(result, "hand-formatted-value")).not.toContain("de:hour");
+    expect(sites(result, "hand-formatted-value").every((site) => site.startsWith("de:"))).toBe(
+      true,
+    );
+  });
+
+  it("does not double-fire with count-without-plural on a unit", async () => {
+    const result = await run(
+      { en: { a: "{count} mins" } },
+      { rules: { "count-without-plural": "warning" } },
+    );
+    expect(of(result, "count-without-plural")).toEqual([]);
+    expect(sites(result, "hand-formatted-value")).toEqual(["en:a"]);
   });
 
   it("reads plural branches, the i18next syntax, and can be turned off", async () => {
@@ -201,12 +272,18 @@ describe("cjk-latin-spacing", () => {
     tightPlaceholder: "{name}さん",
   };
   const en = Object.fromEntries(Object.keys(ja).map((key) => [key, key]));
-  type Style = NonNullable<CjkLatinSpacingOptions["style"]>;
-  const check = (style?: Style, catalogs?: Catalogs): Promise<CheckResult> =>
+  type Style = SpacingStyle | Record<string, SpacingStyle>;
+  const check = (style?: Style, catalogs?: Catalogs, locales?: string[]): Promise<CheckResult> =>
     run(catalogs ?? { en, ja }, {
       rules: {
         untranslated: "off",
-        "cjk-latin-spacing": ["warning", style === undefined ? {} : { style }],
+        "cjk-latin-spacing": [
+          "warning",
+          {
+            ...(style === undefined ? {} : { style }),
+            ...(locales === undefined ? {} : { locales }),
+          },
+        ],
       },
     });
 
@@ -214,8 +291,17 @@ describe("cjk-latin-spacing", () => {
     expect(of(await run({ en: { a: "A" }, ja: { a: "あ" } }), "cjk-latin-spacing")).toEqual([]);
   });
 
-  it("asks for a space beside Latin words, numbers and placeholders by default", async () => {
+  it("asks for a space beside Latin words only by default (words)", async () => {
     expect(sites(await check(), "cjk-latin-spacing")).toEqual([
+      "ja:before",
+      "ja:number",
+      "ja:placeholder",
+      "ja:tight",
+    ]);
+  });
+
+  it("asks for a space beside Latin words, numbers and placeholders with space", async () => {
+    expect(sites(await check("space"), "cjk-latin-spacing")).toEqual([
       "ja:before",
       "ja:tight",
       "ja:tightNumber",
@@ -230,32 +316,26 @@ describe("cjk-latin-spacing", () => {
     ]);
   });
 
-  it("asks for a space beside Latin words only with the words style", async () => {
-    expect(sites(await check("words"), "cjk-latin-spacing")).toEqual([
-      "ja:before",
-      "ja:number",
-      "ja:placeholder",
-      "ja:tight",
-    ]);
-  });
-
-  it("takes a style per locale, locales and allowed substrings", async () => {
+  it("takes a style per locale, with shorter forms, and listed locales beside the map", async () => {
     const catalogs = {
       en: { a: "a", b: "b", c: "c" },
       ja: { a: "QR コード", b: "Wi-Fi接続", c: "QRコード" },
-      zh: { a: "QR 码", b: "3个", c: "c" },
+      "zh-Hant-TW": { a: "QR 碼", b: "3個", c: "c" },
+      "zh-CN": { a: "QR码", b: "b", c: "c" },
       ko: { a: "QR코드", b: "b", c: "c" },
     };
-    const perLocale = await check({ ja: "none", zh: "space" }, catalogs);
-    expect(sites(perLocale, "cjk-latin-spacing")).toEqual(["ja:a", "zh:b"]);
-    const result = await run(catalogs, {
+    const perLocale = await check({ ja: "none", "zh-Hant": "space" }, catalogs);
+    expect(sites(perLocale, "cjk-latin-spacing")).toEqual(["ja:a", "zh-Hant-TW:b"]);
+    // zh-CN is listed and not in the map: it takes "words".
+    const listed = await check({ ja: "none" }, catalogs, ["zh-CN"]);
+    expect(sites(listed, "cjk-latin-spacing")).toEqual(["ja:a", "zh-CN:a"]);
+    const allowed = await run(catalogs, {
       rules: {
         untranslated: "off",
-        "cjk-latin-spacing": ["error", { style: "none", locales: ["ja"], allow: ["Wi-Fi"] }],
+        "cjk-latin-spacing": ["error", { style: "none", locales: ["ja"], allow: ["QR "] }],
       },
     });
-    expect(sites(result, "cjk-latin-spacing")).toEqual(["ja:a"]);
-    expect(of(result, "cjk-latin-spacing")[0]?.severity).toBe("error");
+    expect(sites(allowed, "cjk-latin-spacing")).toEqual([]);
   });
 });
 
@@ -274,14 +354,31 @@ describe("key-case and namespace-size", () => {
     expect(sites(kebab, "key-case")).toEqual(["en:okKey"]);
   });
 
+  it("reads i18next plural, ordinal and context suffixes as no part of the key", async () => {
+    const result = await run(
+      {
+        en: {
+          item_one: "{{count}} item",
+          item_other: "{{count}} items",
+          place_ordinal_few: "{{count}}rd",
+          friend_male: "A friend",
+          friend_male_one: "{{count}} friend",
+          Bad_Key: "x",
+        },
+      },
+      { syntax: "i18next", rules: { "key-case": "warning" } },
+    );
+    expect(sites(result, "key-case")).toEqual(["en:Bad_Key"]);
+  });
+
   it("reads the key inside its namespace", async () => {
     const result = await checkProject(
       createMemorySourceProvider({
         "src/app.ts": "export {};",
-        "locales/en/Admin_Panel.json": JSON.stringify({ title: "T", Sub_Title: "S" }),
+        "locales/en/Admin_Panel.ts": catalogModule({ title: "T", Sub_Title: "S" }),
       }),
       {
-        catalogs: "locales/{locale}/{namespace}.json",
+        catalogs: "locales/{locale}/{namespace}.ts",
         workers: false,
         rules: { "key-case": "warning", "unused-key": "off" },
       },
@@ -294,67 +391,81 @@ describe("key-case and namespace-size", () => {
     expect(of(await run({ en }), "namespace-size")).toEqual([]);
     const result = await run({ en }, { rules: { "namespace-size": ["warning", { max: 4 }] } });
     expect(of(result, "namespace-size").map((d) => d.message)).toEqual([
-      "The catalog locales/en.json holds 5 messages, more than 4: split it, so pages load only the words they use.",
+      "The catalog locales/en.ts holds 5 messages, more than 4: split it, so pages load only the words they use.",
     ]);
   });
 });
 
-describe("non-nfc", () => {
-  it("warns on a key and a locale code that are not NFC", async () => {
-    const decomposed = "cafe\u0301";
-    const result = await run({
-      en: { [decomposed]: "Coffee", ok: "OK" },
-      de: { [decomposed]: "Kaffee", ok: "OK" },
-    });
-    expect(sites(result, "non-nfc")).toEqual([`de:${decomposed}`, `en:${decomposed}`]);
-    expect(of(result, "non-nfc")[0]?.severity).toBe("warning");
-  });
+const RULES_TS = `import type { CustomCheckRule } from "@typedintl/core/config";
+
+export default [
+  {
+    id: "app/loud",
+    severity: "warning",
+    check: (message) => (message.message.includes("!") ? "shouts" : undefined),
+  },
+] satisfies CustomCheckRule[];
+`;
+const RULES_CJS = `module.exports = [
+  { id: "app/loud", severity: "warning", check: (m) => (m.message.includes("!") ? "shouts" : undefined) },
+];
+`;
+const project = (rulesFile: string, rules: string): Record<string, string> => ({
+  "config/typedintl.config.ts": `export default {
+  locales: ["en", "de"],
+  syntax: "icu",
+  catalogs: "locales/{locale}.ts",
+  include: ["src/**/*.ts"],
+  rules: { "app/loud": "error", "unused-key": "off" },
+  customRules: "./${rulesFile}",
+};
+`,
+  [`config/${rulesFile}`]: rules,
+  "locales/en.ts": catalogModule({ a: "Go!" }),
+  "locales/de.ts": catalogModule({ a: "Los" }),
+  "src/app.ts": "export {};",
 });
 
 describe("custom rules", () => {
   const vendor = {
     id: "app/no-vendor-names",
     locales: ["en", "de"],
-    allow: { "billing.poweredBy": "the payment page names its processor", gone: "stale" },
-    check: ({ text }: CheckMessage) => (/\bStripe\b/u.test(text) ? "names a vendor" : undefined),
-  } satisfies CustomCheckRule & { locales: string[] };
+    check: ({ key, text }: CheckMessage) =>
+      key !== "billing.poweredBy" && /\bStripe\b/u.test(text) ? "names a vendor" : undefined,
+  } satisfies CustomCheckRule;
   const catalogs = {
     en: { pay: "Pay with Stripe", billing: { poweredBy: "Powered by Stripe" }, ok: "Pay {amount}" },
     de: { pay: "Mit Stripe zahlen", billing: { poweredBy: "Mit Stripe" }, ok: "Zahle {amount}" },
     th: { pay: "จ่ายด้วย Stripe", billing: { poweredBy: "Stripe" }, ok: "จ่าย {amount}" },
   };
 
-  it("reports a rule's findings with its severity, its locales, allow entries and stale ones", async () => {
-    const result = await run(catalogs, { customRules: [vendor] });
+  it("reports a rule's findings with its severity, in its locales", async () => {
+    const result = await run(catalogs, {}, { customRules: [vendor] });
     expect(sites(result, "app/no-vendor-names")).toEqual(["de:pay", "en:pay"]);
     expect(of(result, "app/no-vendor-names")[0]?.severity).toBe("error");
     expect(of(result, "app/no-vendor-names")[0]?.message).toBe('"pay" (de): names a vendor');
-    expect(of(result, "stale-config-entry").map((d) => d.message)).toEqual([
-      'The "allow" entry "gone" of custom rule "app/no-vendor-names" drops no finding: remove it.',
-    ]);
     expect(result.passed).toBe(false);
   });
 
-  it("gives the message its key, locale, AST, args, text and default message", async () => {
+  it("gives the message its key, locale, args, text and default message, and no AST", async () => {
     const seen: unknown[] = [];
     await run(
       {
         en: { a: "Hi {name}, {n, plural, one {# item} other {# items}}" },
         de: { a: "Hallo {name}" },
       },
+      { rules: { "icu-parity": "off" } },
       {
-        rules: { "icu-parity": "off" },
         customRules: [
           {
             id: "app/spy",
-            keys: ["a"],
             check: (message) => {
               seen.push({
                 locale: message.locale,
                 key: message.key,
                 text: message.text,
                 args: message.args.map((arg) => `${arg.name}:${arg.kind}`),
-                ast: message.ast?.length,
+                ast: "ast" in message,
                 defaultMessage: message.defaultMessage,
                 namespace: message.namespace,
               });
@@ -369,7 +480,7 @@ describe("custom rules", () => {
         key: "a",
         text: "Hallo",
         args: ["name:plain"],
-        ast: 2,
+        ast: false,
         defaultMessage: "Hi {name}, {n, plural, one {# item} other {# items}}",
         namespace: "",
       },
@@ -378,40 +489,29 @@ describe("custom rules", () => {
         key: "a",
         text: "Hi ,\nitem\nitems",
         args: ["name:plain", "n:plural"],
-        ast: 4,
+        ast: false,
         defaultMessage: "Hi {name}, {n, plural, one {# item} other {# items}}",
         namespace: "",
       },
     ]);
   });
 
-  it("takes rules and overrides severities, finding severities, several findings and a throw", async () => {
-    const result = await run(catalogs, {
-      rules: { "app/no-vendor-names": "info" },
-      customRules: [
-        { ...vendor, allow: undefined },
-        {
-          id: "app/many",
-          severity: "warning",
-          keys: ["ok"],
-          check: () => ["one", { message: "two", severity: "info" }],
-        },
-        {
-          id: "app/throws",
-          keys: ["ok"],
-          locales: ["en"],
-          check: () => {
-            throw new Error("boom");
+  it("takes rules severities, finding severities and several findings", async () => {
+    const result = await run(
+      catalogs,
+      { rules: { "app/no-vendor-names": "info" } },
+      {
+        customRules: [
+          vendor,
+          {
+            id: "app/many",
+            severity: "warning",
+            check: ({ key }) => (key === "ok" ? ["one", { message: "two", severity: "info" }] : []),
           },
-        },
-      ],
-    });
-    expect(of(result, "app/no-vendor-names").map((d) => d.severity)).toEqual([
-      "info",
-      "info",
-      "info",
-      "info",
-    ]);
+        ],
+      },
+    );
+    expect(of(result, "app/no-vendor-names").map((d) => d.severity)).toEqual(["info", "info"]);
     expect(
       of(result, "app/many")
         .map((d) => `${d.locale}:${d.severity}:${d.message}`)
@@ -424,55 +524,123 @@ describe("custom rules", () => {
       'th:info:"ok" (th): two',
       'th:warning:"ok" (th): one',
     ]);
-    expect(of(result, "app/throws").map((d) => d.message)).toEqual([
-      '"ok" (en): The rule threw: boom',
+  });
+
+  it("reports a throwing rule once, with its stack and severity, and stops running it", async () => {
+    let calls = 0;
+    const result = await run(
+      catalogs,
+      {},
+      {
+        customRules: [
+          {
+            id: "app/throws",
+            severity: "warning",
+            check: () => {
+              calls++;
+              throw new Error("boom");
+            },
+          },
+        ],
+      },
+    );
+    expect(calls).toBe(1);
+    const [finding, ...rest] = of(result, "app/throws");
+    expect(rest).toEqual([]);
+    expect(finding?.severity).toBe("warning");
+    expect(finding?.message).toMatch(
+      /^The rule threw on "[^"]+" \([a-z]+\) and does not run again in this check: Error: boom\n {4}at /u,
+    );
+  });
+
+  it("reports a rule that returns a promise once: check must be synchronous", async () => {
+    let calls = 0;
+    const result = await run(
+      catalogs,
+      {},
+      {
+        customRules: [
+          invalidRule({
+            id: "app/async",
+            // oxlint-disable-next-line typescript/require-await -- an async rule, on purpose
+            check: async () => {
+              calls++;
+              return "late";
+            },
+          }),
+        ],
+      },
+    );
+    expect(calls).toBe(1);
+    expect(of(result, "app/async").map((d) => d.message)).toEqual([
+      "check must be synchronous: it returned a promise, so the rule does not run in this check.",
     ]);
   });
 
-  it("rejects a rules entry for an undeclared custom rule, a bad ID and a duplicate", () => {
-    expect(() => parseCliConfig({ rules: { "app/nope": "off" } })).toThrow(
-      'rules: unknown custom rule "app/nope": no customRules entry declares it',
+  it("rejects a rules entry for an undeclared custom rule, a bad rule and a duplicate", async () => {
+    await expect(loadRules({ "app/nope": "off" })).rejects.toThrow(
+      'rules: unknown custom rule "app/nope": no customRules module is set',
     );
-    expect(() => parseCliConfig({ customRules: [{ id: "nope", check: () => undefined }] })).toThrow(
-      'expected a custom rule ID \\"scope/name\\"',
+    await expect(run(catalogs, { rules: { "app/nope": "off" } })).rejects.toThrow(
+      'rules: unknown custom rule "app/nope": no customRules module is set',
     );
-    expect(() =>
-      parseCliConfig({
-        customRules: [
-          { id: "a/b", check: () => undefined },
-          { id: "a/b", check: () => undefined },
-        ],
-      }),
-    ).toThrow('the custom rule "a/b" is declared twice');
+    await expect(
+      run(catalogs, { rules: { "app/nope": "off" } }, { customRules: [vendor] }),
+    ).rejects.toThrow('rules: unknown custom rule "app/nope": not in the customRules module');
+    await expect(
+      run(catalogs, {}, { customRules: [invalidRule({ id: "nope", check: () => undefined })] }),
+    ).rejects.toThrow('0.id: expected a custom rule ID "scope/name"');
+    await expect(
+      run(catalogs, {}, { customRules: [invalidRule({ ...vendor, keys: ["a"] })] }),
+    ).rejects.toThrow('0: unknown key "keys"; valid keys: id, severity, locales, check');
+    await expect(run(catalogs, {}, { customRules: [vendor, vendor] })).rejects.toThrow(
+      '1.id: the custom rule "app/no-vendor-names" is declared twice',
+    );
   });
 
-  it("loads from a TypeScript config, and a JSON config cannot hold one", async () => {
+  it.each([
+    ["an ES module", "typedintl.rules.ts", RULES_TS],
+    ["a CommonJS module", "typedintl.rules.cjs", RULES_CJS],
+  ])("loads the rules from %s, relative to the config", async (_kind, file, rules) => {
+    const root = onDisk(project(file, rules));
+    const sources = createDiskSourceProvider(root);
+    const config = await loadCliConfig(sources, "config/typedintl.config.ts");
+    expect(config.customRules).toBe(`config/${file}`);
+    const result = await checkProject(sources, config);
+    expect(sites(result, "app/loud")).toEqual(["en:a"]);
+    expect(of(result, "app/loud")[0]?.severity).toBe("error");
+  });
+
+  it("never imports the rules module when only the config is loaded (as the plugins do)", async () => {
+    const root = onDisk(
+      project("typedintl.rules.ts", 'throw new Error("the rules module was imported");\n'),
+    );
+    const sources = createDiskSourceProvider(root);
+    const config = await loadCliConfig(sources, "config/typedintl.config.ts");
+    expect(config.customRules).toBe("config/typedintl.rules.ts");
+    await expect(checkProject(sources, config)).rejects.toThrow(
+      "Cannot load the custom rules config/typedintl.rules.ts: the rules module was imported",
+    );
+  });
+
+  it("reads a module path from a JSON config, and refuses one outside the root", async () => {
     const root = onDisk({
-      "typedintl.config.ts": `export default {
-  locales: ["en", "de"],
-  syntax: "icu",
-  catalogs: "locales/{locale}.json",
-  include: ["src/**/*.ts"],
-  rules: { "app/loud": "warning", "unused-key": "off" },
-  customRules: [{ id: "app/loud", check: (m: { message: string }) => (m.message.includes("!") ? "shouts" : undefined) }],
-};
-`,
-      "locales/en.json": JSON.stringify({ a: "Go!" }),
-      "locales/de.json": JSON.stringify({ a: "Los" }),
-      "src/app.ts": "export {};",
+      "typedintl.config.json": JSON.stringify({ customRules: "./rules.mjs" }),
+      "rules.mjs": "export default [];\n",
+      "locales/en.ts": catalogModule({ a: "A" }),
     });
     const sources = createDiskSourceProvider(root);
     const config = await loadCliConfig(sources);
-    const result = await checkProject(sources, config);
-    expect(sites(result, "app/loud")).toEqual(["en:a"]);
-    expect(of(result, "app/loud")[0]?.severity).toBe("warning");
-    const json = onDisk({ "typedintl.config.json": JSON.stringify({ rules: { "app/x": "off" } }) });
-    await expect(loadCliConfig(createDiskSourceProvider(json))).rejects.toThrow(
-      "custom rules are declared in a TypeScript config",
-    );
+    expect((await checkProject(sources, config)).passed).toBe(true);
+    await expect(
+      checkProject(sources, { ...config, customRules: "../outside.mjs" }),
+    ).rejects.toThrow("resolves outside the");
+    await expect(
+      checkProject(createMemorySourceProvider({}), { customRules: "./rules.mjs" }),
+    ).rejects.toThrow('customRules "./rules.mjs" is a module, which needs a disk source');
   });
 
-  it("rejects a misspelt rule option, options on a rule without any, and a misspelt rule", async () => {
+  it("rejects a misspelt rule option, options on a rule without any, a misspelt rule, and options in overrides", async () => {
     await expect(loadRules({ untranslated: ["warning", { alow: [] }] })).rejects.toThrow(
       'unknown option "alow" (did you mean "allow"?); valid options: allow, keys, minWords',
     );
@@ -481,6 +649,14 @@ describe("custom rules", () => {
     );
     await expect(loadRules({ "missing-keys": "off" })).rejects.toThrow(
       'unknown rule "missing-keys" (did you mean "missing-key"?)',
+    );
+    const overrides = createMemorySourceProvider({
+      "typedintl.config.json": JSON.stringify({
+        overrides: [{ files: ["src/**"], rules: { untranslated: ["warning", { minWords: 1 }] } }],
+      }),
+    });
+    await expect(loadCliConfig(overrides)).rejects.toThrow(
+      'overrides set a severity only: set the options of "untranslated" in rules',
     );
   });
 });
@@ -517,69 +693,6 @@ describe("duplicate-key inside one TypeScript literal", () => {
   });
 });
 
-describe("pure-catalog-module", () => {
-  const files = {
-    "src/app.ts": "export {};",
-    "locales/en/home.ts":
-      'import { defineMessages } from "@typedintl/core";\nimport type { X } from "./x";\nexport default defineMessages({ title: "Home", list: ["a", "b"] }, { bundled: true });\n',
-    "locales/de/home.ts":
-      'import type home from "../en/home";\nimport type { TranslationOf } from "@typedintl/core";\nexport default { title: "Start", list: ["a", "b"] } satisfies TranslationOf<typeof home>;\n',
-    "locales/en/bad.ts":
-      'import { helper } from "./helper";\nconst shared = { a: "A" };\nexport default { ...shared, [`k`]: "x", n: 1, t: `a${helper()}`, o: { c: helper() } } as const;\n',
-    "locales/en/notes.md": "# not a catalog",
-  };
-
-  it("is off by default", async () => {
-    const result = await checkProject(createMemorySourceProvider(files), {
-      catalogs: "locales/{locale}/{namespace}.ts",
-      workers: false,
-    });
-    expect(of(result, "pure-catalog-module")).toEqual([]);
-  });
-
-  it("reports what a catalog module holds besides data, and stray files", async () => {
-    const result = await checkProject(createMemorySourceProvider(files), {
-      catalogs: "locales/{locale}/{namespace}.ts",
-      workers: false,
-      rules: { "pure-catalog-module": "error" },
-    });
-    const found = of(result, "pure-catalog-module").map((d) => `${d.file}:${d.line}`);
-    expect(found).toEqual([
-      "locales/en/bad.ts:1",
-      "locales/en/bad.ts:2",
-      ...Array.from({ length: 6 }, () => "locales/en/bad.ts:3"),
-      "locales/en/notes.md:1",
-    ]);
-    const messages = of(result, "pure-catalog-module")
-      .map((d) => d.message)
-      .join("\n");
-    expect(messages).toContain('a value import of "./helper"');
-    expect(messages).toContain("a named constant");
-    expect(messages).toContain("`as const`");
-    expect(messages).toContain("is in a catalog folder but is not a catalog");
-  });
-
-  it("reads each problem of an exported literal", async () => {
-    const result = await checkProject(
-      createMemorySourceProvider({
-        "src/app.ts": "export {};",
-        "locales/en.ts":
-          'export default { ...x, [`k`]: "x", n: 1, t: `a${y}`, get g() { return "g"; }, ok: "fine" };\n',
-      }),
-      { catalogs: ["locales/*.ts"], workers: false, rules: { "pure-catalog-module": "warning" } },
-    );
-    expect(of(result, "pure-catalog-module").map((d) => d.message.split(": a catalog")[0])).toEqual(
-      [
-        "locales/en.ts holds a spread",
-        "locales/en.ts holds a key that is not a plain name or string (computed, a method, an accessor or shorthand)",
-        "locales/en.ts holds a value that is not text (Literal)",
-        "locales/en.ts holds a template literal with a value in it",
-        "locales/en.ts holds a key that is not a plain name or string (computed, a method, an accessor or shorthand)",
-      ],
-    );
-  });
-});
-
 describe("space-joined-translations", () => {
   const source = `const t = useTranslations();
 export const a = t("a") + " " + t("b");
@@ -596,35 +709,38 @@ export const h = () => (
   </p>
 );
 `;
-  const catalog = JSON.stringify({ a: "A", b: "B", c: "C" });
+  const catalog = catalogModule({ a: "A", b: "B", c: "C" });
 
-  it("warns when the project has a locale written without spaces", async () => {
+  it("reports, at info, when the project has a locale written without spaces", async () => {
     const result = await checkProject(
       createMemorySourceProvider({
         "src/app.tsx": source,
-        "locales/en.json": catalog,
-        "locales/ja.json": catalog,
+        "src/app.test.tsx": source,
+        "locales/en.ts": catalog,
+        "locales/ja.ts": catalog,
       }),
-      { catalogs: ["locales/*.json"], workers: false, rules: { untranslated: "off" } },
+      { catalogs: ["locales/*.ts"], workers: false, rules: { untranslated: "off" } },
     );
-    expect(of(result, "space-joined-translations").map((d) => `${d.line}:${d.column}`)).toEqual([
-      "2:27",
-      "3:28",
-      "4:40",
-      "7:35",
-      "8:35",
+    expect(
+      of(result, "space-joined-translations").map((d) => `${d.file}:${d.line}:${d.column}`),
+    ).toEqual([
+      "src/app.tsx:2:27",
+      "src/app.tsx:3:28",
+      "src/app.tsx:4:40",
+      "src/app.tsx:7:35",
+      "src/app.tsx:8:35",
     ]);
-    expect(of(result, "space-joined-translations")[0]?.severity).toBe("warning");
+    expect(of(result, "space-joined-translations")[0]?.severity).toBe("info");
   });
 
   it("is silent without such a locale", async () => {
     const result = await checkProject(
       createMemorySourceProvider({
         "src/app.tsx": source,
-        "locales/en.json": catalog,
-        "locales/de.json": catalog,
+        "locales/en.ts": catalog,
+        "locales/de.ts": catalog,
       }),
-      { catalogs: ["locales/*.json"], workers: false, rules: { untranslated: "off" } },
+      { catalogs: ["locales/*.ts"], workers: false, rules: { untranslated: "off" } },
     );
     expect(of(result, "space-joined-translations")).toEqual([]);
   });
@@ -632,11 +748,11 @@ export const h = () => (
   it("finds them with scan workers on disk", async () => {
     const root = onDisk({
       "src/app.tsx": source,
-      "locales/en.json": catalog,
-      "locales/th.json": catalog,
+      "locales/en.ts": catalog,
+      "locales/th.ts": catalog,
     });
     const result = await checkProject(createDiskSourceProvider(root), {
-      catalogs: ["locales/*.json"],
+      catalogs: ["locales/*.ts"],
       include: ["src/**/*.tsx"],
       workers: 2,
       rules: { untranslated: "off" },
@@ -652,27 +768,66 @@ describe("suppressions", () => {
     <p>Acme Cloud</p>
     {/* typedintl-ignore-next-line */}
     <p>Hello there</p>
-    {/* typedintl-ignore-next-line: nothing here */}
+    {/* typedintl-ignore-next-line a product name, without the dashes */}
+    <p>Acme Docs</p>
+    {/* typedintl-ignore-next-line -- nothing here */}
     <p>{"   "}</p>
   </div>
 );
 `;
 
   it.each([false, 2] as const)(
-    "asks for a reason and reports a comment that silences nothing (workers: %s)",
+    "asks for a reason after --, and reports a comment that silences nothing (workers: %s)",
     async (workers) => {
-      const root = onDisk({ "src/a.tsx": source, "locales/en.json": "{}" });
+      const root = onDisk({ "src/a.tsx": source, "locales/en.ts": catalogModule({}) });
       const result = await checkProject(createDiskSourceProvider(root), {
-        catalogs: ["locales/*.json"],
+        catalogs: ["locales/*.ts"],
         include: ["src/**/*.tsx"],
         workers,
       });
       expect(of(result, "hardcoded-text")).toEqual([]);
-      expect(of(result, "suppression-without-reason").map((d) => d.line)).toEqual([5]);
-      expect(of(result, "stale-suppression").map((d) => d.line)).toEqual([7]);
-      expect(of(result, "stale-suppression")[0]?.severity).toBe("warning");
+      expect(of(result, "suppression-without-reason").map((d) => d.line)).toEqual([5, 7]);
+      expect(of(result, "suppression-without-reason")[0]?.severity).toBe("info");
+      expect(of(result, "stale-suppression").map((d) => d.line)).toEqual([9]);
+      expect(of(result, "stale-suppression")[0]?.severity).toBe("info");
     },
   );
+
+  it("reports a comment on a key the types now resolve as stale", async () => {
+    const root = onDisk({
+      "tsconfig.json": JSON.stringify({
+        compilerOptions: { strict: true, module: "esnext", moduleResolution: "bundler" },
+        include: ["src"],
+      }),
+      "locales/en.ts": catalogModule({ status: { active: "Active", inactive: "Inactive" } }),
+      "src/app.ts": [
+        "declare function useTranslations(): (key: string) => string;",
+        'export function label(status: "active" | "inactive", other: string): string[] {',
+        "  const t = useTranslations();",
+        "  return [",
+        "    // typedintl-ignore-next-line -- the status was a plain string",
+        "    t(`status.${status}`),",
+        "    // typedintl-ignore-next-line -- any key at all",
+        "    t(other),",
+        "  ];",
+        "}",
+        "",
+      ].join("\n"),
+    });
+    mkdirSync(path.join(root, "node_modules"), { recursive: true });
+    symlinkSync(
+      path.dirname(require.resolve("typescript/package.json")),
+      path.join(root, "node_modules/typescript"),
+      "junction",
+    );
+    const result = await checkProject(createDiskSourceProvider(root), {
+      catalogs: ["locales/*.ts"],
+      include: ["src/**/*.ts"],
+      workers: false,
+    });
+    expect(of(result, "dynamic-key")).toEqual([]);
+    expect(of(result, "stale-suppression").map((d) => d.line)).toEqual([5]);
+  });
 });
 
 describe("stale-config-entry", () => {
@@ -690,6 +845,7 @@ describe("stale-config-entry", () => {
       'The "ignoreUnused" entry "nope" matches no key of the "en" catalog: remove it.',
       'The "dynamicPrefixes" entry "zzz." covers no key of the "en" catalog: remove it.',
     ]);
+    expect(of(result, "stale-config-entry")[0]?.severity).toBe("info");
   });
 
   it("names the package's config in a workspace", async () => {
@@ -698,7 +854,7 @@ describe("stale-config-entry", () => {
       "pnpm-workspace.yaml": "packages:\n  - apps/*\n",
       "apps/web/package.json": JSON.stringify({ name: "web" }),
       "apps/web/.typedintlrc.json": JSON.stringify({ ignoreUnused: ["gone"] }),
-      "apps/web/locales/en.json": JSON.stringify({ a: "A" }),
+      "apps/web/locales/en.ts": catalogModule({ a: "A" }),
       "apps/web/src/app.ts": 't("a");',
     });
     const result = await checkWorkspace(sources);

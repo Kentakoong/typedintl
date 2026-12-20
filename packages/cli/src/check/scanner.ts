@@ -60,8 +60,10 @@ export interface SuppressionComment {
   readonly line: number;
   /** 1-based column of the comment. */
   readonly column: number;
-  /** Text after the directive (`// typedintl-ignore-next-line -- why`), when it has a letter. */
+  /** Text after `--` (`// typedintl-ignore-next-line -- why`), when it has a letter. */
   readonly reason: string | undefined;
+  /** The line it silences (the one after it). */
+  readonly silences: number;
   /** Whether a finding on the next line was silenced by it. */
   readonly used: boolean;
 }
@@ -115,6 +117,11 @@ export interface DynamicKeyFinding {
   readonly line: number;
   /** 1-based column of the call. */
   readonly column: number;
+  /**
+   * On a `typedintl-ignore-next-line` line, for a key the types resolve later: the comment is
+   * used only if the key stays unresolved.
+   */
+  readonly suppressed?: true | undefined;
 }
 
 /**
@@ -428,8 +435,8 @@ const RAW_TEXT_ELEMENTS: ReadonlySet<string> = new Set([
   "samp",
 ]);
 const IGNORE_COMMENT_RE = /\btypedintl-ignore-next-line\b([\s\S]*)$/u;
-/** What may sit between the directive and its reason: `--`, `:`, a dash. */
-const REASON_LEAD_RE = /^[\s:—–-]+/u;
+/** The reason of a directive: text after `--` (other text stays free for rule IDs). */
+const REASON_RE = /^\s*--\s*([\s\S]*)$/u;
 const HAS_LETTER_RE = /\p{L}/u;
 const LEADING_WS_RE = /^\s*/u;
 
@@ -900,6 +907,7 @@ interface IgnoreDirective {
   readonly line: number;
   readonly column: number;
   readonly reason: string | undefined;
+  readonly silences: number;
   used: boolean;
 }
 
@@ -915,14 +923,21 @@ class IgnoreLines {
       const match = IGNORE_COMMENT_RE.exec(comment.value);
       if (match === null) continue;
       const start = offsetToLineCol(starts, comment.start);
-      const rest = (match[1] ?? "").replace(REASON_LEAD_RE, "").trim();
-      this.#byLine.set(offsetToLineCol(starts, comment.end).line + 1, {
+      const reason = REASON_RE.exec(match[1] ?? "")?.[1]?.trim() ?? "";
+      const silences = offsetToLineCol(starts, comment.end).line + 1;
+      this.#byLine.set(silences, {
         line: start.line,
         column: start.column,
-        reason: HAS_LETTER_RE.test(rest) ? rest : undefined,
+        reason: HAS_LETTER_RE.test(reason) ? reason : undefined,
+        silences,
         used: false,
       });
     }
+  }
+
+  /** Whether a comment silences `line`, without marking it used. */
+  peek(line: number): boolean {
+    return this.#byLine.has(line);
   }
 
   /** Whether a comment silences `line`; marks it used. */
@@ -935,11 +950,12 @@ class IgnoreLines {
 
   /** Every comment, in source order. */
   comments(file: string): SuppressionComment[] {
-    return [...this.#byLine.values()].map(({ line, column, reason, used }) => ({
+    return [...this.#byLine.values()].map(({ line, column, reason, silences, used }) => ({
       file,
       line,
       column,
       reason,
+      silences,
       used,
     }));
   }
@@ -1438,20 +1454,27 @@ function pushStaticLiterals(state: ScanState, expr: Expression): void {
 
 const MAX_EXPRESSION_LENGTH = 60;
 
-/** A call whose key cannot be resolved; `undefined` on a `typedintl-ignore-next-line` line. */
+/**
+ * A call whose key cannot be resolved; `undefined` on a `typedintl-ignore-next-line` line. With
+ * `deferred` (a key the types may still resolve), such a line gives a `suppressed` finding and
+ * the comment counts as used only if the key stays unresolved.
+ */
 function dynamicKeyFinding(
   state: ScanState,
   node: Node,
   reason: DynamicKeyFinding["reason"],
+  deferred = false,
 ): DynamicKeyFinding | undefined {
   const loc = offsetToLineCol(state.starts, node.start);
-  if (state.ignoreLines.has(loc.line)) return undefined;
+  const ignored = deferred ? state.ignoreLines.peek(loc.line) : state.ignoreLines.has(loc.line);
+  if (ignored && !deferred) return undefined;
   const source = state.source.slice(node.start, node.end).replaceAll(MULTI_WS_RE, " ");
   const expression =
     source.length > MAX_EXPRESSION_LENGTH
       ? `${source.slice(0, MAX_EXPRESSION_LENGTH - 1)}…`
       : source;
-  return { reason, expression, file: state.file, line: loc.line, column: loc.column };
+  const finding = { reason, expression, file: state.file, line: loc.line, column: loc.column };
+  return ignored ? { ...finding, suppressed: true } : finding;
 }
 
 /** Report a call whose key cannot be resolved (`typedintl-ignore-next-line` silences it). */
@@ -1480,7 +1503,7 @@ function resolveKeyArg(
   );
   if (candidates.typed !== undefined && candidates.typed.length > 0) {
     const loc = offsetToLineCol(state.starts, ref.offset);
-    const finding = dynamicKeyFinding(state, call, "key");
+    const finding = dynamicKeyFinding(state, call, "key", true);
     for (const branch of candidates.typed) {
       state.typedKeys?.push({
         prefix,
@@ -2564,6 +2587,8 @@ function isSpaceLiteral(node: Node | null | undefined): boolean {
 }
 
 function pushSpaceJoin(state: ScanState, form: SpaceJoinFinding["form"], offset: number): void {
+  // A test file's joins build fixtures, not text users read.
+  if (state.skipUiSinks) return;
   const loc = offsetToLineCol(state.starts, offset);
   if (state.ignoreLines.has(loc.line)) return;
   state.spaceJoins.push({ form, file: state.file, line: loc.line, column: loc.column });
