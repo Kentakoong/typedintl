@@ -3,40 +3,40 @@
 <desc id="d">Extra tsc time for a 2,000-key typed catalog with one call per key. The tables in the README hold the same numbers.</desc>
 <text x="0" y="20" font-size="17" font-weight="600" fill="#f0efec">Type-checking cost (lower is better)</text>
 <text x="0" y="42" font-size="12.5" fill="#c3c2b7">Extra tsc time for a 2,000-key typed catalog with one call per key.</text>
-<line x1="338.5" y1="64" x2="338.5" y2="298" stroke="#2c2c2a" stroke-width="1"/>
-<line x1="481" y1="64" x2="481" y2="298" stroke="#2c2c2a" stroke-width="1"/>
-<line x1="623.5" y1="64" x2="623.5" y2="298" stroke="#2c2c2a" stroke-width="1"/>
-<line x1="766" y1="64" x2="766" y2="298" stroke="#2c2c2a" stroke-width="1"/>
+<line x1="336.75" y1="64" x2="336.75" y2="298" stroke="#2c2c2a" stroke-width="1"/>
+<line x1="477.5" y1="64" x2="477.5" y2="298" stroke="#2c2c2a" stroke-width="1"/>
+<line x1="618.25" y1="64" x2="618.25" y2="298" stroke="#2c2c2a" stroke-width="1"/>
+<line x1="759" y1="64" x2="759" y2="298" stroke="#2c2c2a" stroke-width="1"/>
 <line x1="196" y1="64" x2="196" y2="298" stroke="#383835" stroke-width="1"/>
 <text x="0" y="81" font-size="12.5" font-weight="400" fill="#f0efec">typesafe-i18n</text>
-<path d="M196,70h67.26819038792513a4,4 0 0 1 4,4v6a4,4 0 0 1 -4,4h-67.26819038792513z" fill="#898781"/>
-<text x="273.26819038792513" y="81" font-size="12" font-weight="400" fill="#c3c2b7">78 ms</text>
-<text x="0" y="107" font-size="12.5" font-weight="400" fill="#f0efec">Paraglide JS</text>
-<path d="M196,96h94.14410927904237a4,4 0 0 1 4,4v6a4,4 0 0 1 -4,4h-94.14410927904237z" fill="#898781"/>
-<text x="300.14410927904237" y="107" font-size="12" font-weight="400" fill="#c3c2b7">108 ms</text>
+<path d="M196,70h64.11405001067878a4,4 0 0 1 4,4v6a4,4 0 0 1 -4,4h-64.11405001067878z" fill="#898781"/>
+<text x="270.1140500106788" y="81" font-size="12" font-weight="400" fill="#c3c2b7">154 ms</text>
+<rect x="0" y="95" width="3" height="16" rx="1.5" fill="#3987e5"/>
+<text x="10" y="107" font-size="12.5" font-weight="600" fill="#f0efec">typedintl · simple</text>
+<path d="M196,96h106.4830575375668a4,4 0 0 1 4,4v6a4,4 0 0 1 -4,4h-106.4830575375668z" fill="#3987e5"/>
+<text x="312.48305753756676" y="107" font-size="12" font-weight="600" fill="#c3c2b7">249 ms</text>
 <rect x="0" y="121" width="3" height="16" rx="1.5" fill="#3987e5"/>
-<text x="10" y="133" font-size="12.5" font-weight="600" fill="#f0efec">typedintl · simple</text>
-<path d="M196,122h125.7935442427752a4,4 0 0 1 4,4v6a4,4 0 0 1 -4,4h-125.7935442427752z" fill="#3987e5"/>
-<text x="331.79354424277517" y="133" font-size="12" font-weight="600" fill="#c3c2b7">142 ms</text>
-<rect x="0" y="147" width="3" height="16" rx="1.5" fill="#3987e5"/>
-<text x="10" y="159" font-size="12.5" font-weight="600" fill="#f0efec">typedintl · messagesOf</text>
-<path d="M196,148h126.86416425271844a4,4 0 0 1 4,4v6a4,4 0 0 1 -4,4h-126.86416425271844z" fill="#3987e5"/>
-<text x="332.8641642527184" y="159" font-size="12" font-weight="600" fill="#c3c2b7">144 ms</text>
+<text x="10" y="133" font-size="12.5" font-weight="600" fill="#f0efec">typedintl · messagesOf</text>
+<path d="M196,122h117.12125433535641a4,4 0 0 1 4,4v6a4,4 0 0 1 -4,4h-117.12125433535641z" fill="#3987e5"/>
+<text x="323.1212543353564" y="133" font-size="12" font-weight="600" fill="#c3c2b7">273 ms</text>
+<text x="0" y="159" font-size="12.5" font-weight="400" fill="#f0efec">Paraglide JS</text>
+<path d="M196,148h117.58268325359799a4,4 0 0 1 4,4v6a4,4 0 0 1 -4,4h-117.58268325359799z" fill="#898781"/>
+<text x="323.582683253598" y="159" font-size="12" font-weight="400" fill="#c3c2b7">274 ms</text>
 <rect x="0" y="173" width="3" height="16" rx="1.5" fill="#3987e5"/>
 <text x="10" y="185" font-size="12.5" font-weight="600" fill="#f0efec">typedintl · namespaces</text>
-<path d="M196,174h187.05862148301335a4,4 0 0 1 4,4v6a4,4 0 0 1 -4,4h-187.05862148301335z" fill="#3987e5"/>
-<text x="393.0586214830133" y="185" font-size="12" font-weight="600" fill="#c3c2b7">210 ms</text>
-<rect x="0" y="199" width="3" height="16" rx="1.5" fill="#3987e5"/>
-<text x="10" y="211" font-size="12.5" font-weight="600" fill="#f0efec">typedintl · ICU</text>
-<path d="M196,200h202.01201857257104a4,4 0 0 1 4,4v6a4,4 0 0 1 -4,4h-202.01201857257104z" fill="#3987e5"/>
-<text x="408.01201857257104" y="211" font-size="12" font-weight="600" fill="#c3c2b7">226 ms</text>
-<text x="0" y="237" font-size="12.5" font-weight="400" fill="#f0efec">@formatjs/intl</text>
-<path d="M196,226h204.16426729031613a4,4 0 0 1 4,4v6a4,4 0 0 1 -4,4h-204.16426729031613z" fill="#898781"/>
-<text x="410.16426729031616" y="237" font-size="12" font-weight="400" fill="#c3c2b7">228 ms</text>
+<path d="M196,174h182.41974639213535a4,4 0 0 1 4,4v6a4,4 0 0 1 -4,4h-182.41974639213535z" fill="#3987e5"/>
+<text x="388.4197463921354" y="185" font-size="12" font-weight="600" fill="#c3c2b7">421 ms</text>
+<text x="0" y="211" font-size="12.5" font-weight="400" fill="#f0efec">@formatjs/intl</text>
+<path d="M196,200h186.32451058232937a4,4 0 0 1 4,4v6a4,4 0 0 1 -4,4h-186.32451058232937z" fill="#898781"/>
+<text x="392.32451058232937" y="211" font-size="12" font-weight="400" fill="#c3c2b7">429 ms</text>
+<rect x="0" y="225" width="3" height="16" rx="1.5" fill="#3987e5"/>
+<text x="10" y="237" font-size="12.5" font-weight="600" fill="#f0efec">typedintl · ICU</text>
+<path d="M196,226h187.49723457250525a4,4 0 0 1 4,4v6a4,4 0 0 1 -4,4h-187.49723457250525z" fill="#3987e5"/>
+<text x="393.49723457250525" y="237" font-size="12" font-weight="600" fill="#c3c2b7">432 ms</text>
 <text x="0" y="263" font-size="12.5" font-weight="400" fill="#f0efec">use-intl</text>
-<path d="M196,252h512.7718935910877a4,4 0 0 1 4,4v6a4,4 0 0 1 -4,4h-512.7718935910877z" fill="#898781"/>
-<text x="718.7718935910877" y="263" font-size="12" font-weight="400" fill="#c3c2b7">567 ms</text>
+<path d="M196,252h395.5189666629606a4,4 0 0 1 4,4v6a4,4 0 0 1 -4,4h-395.5189666629606z" fill="#898781"/>
+<text x="601.5189666629606" y="263" font-size="12" font-weight="400" fill="#c3c2b7">901 ms</text>
 <text x="0" y="289" font-size="12.5" font-weight="400" fill="#f0efec">i18next</text>
-<path d="M196,278h566a4,4 0 0 1 4,4v6a4,4 0 0 1 -4,4h-566z" fill="#898781"/>
-<text x="772" y="289" font-size="12" font-weight="400" fill="#c3c2b7">626 ms</text>
+<path d="M196,278h559a4,4 0 0 1 4,4v6a4,4 0 0 1 -4,4h-559z" fill="#898781"/>
+<text x="765" y="289" font-size="12" font-weight="400" fill="#c3c2b7">1270 ms</text>
 </svg>

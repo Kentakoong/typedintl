@@ -15,281 +15,281 @@
 <text x="823" y="82" font-size="12" fill="#52514e" text-anchor="middle">cold start</text>
 <rect x="0" y="99" width="3" height="14" rx="1.5" fill="#2a78d6"/>
 <text x="10" y="110" font-size="12.5" font-weight="600" fill="#0b0b0b">typedintl · namespaces</text>
-<rect x="196" y="92" width="64" height="28" rx="4" fill="#104281"><title>typedintl · namespaces · simple: 39M ops/s (46% of the fastest)</title></rect>
-<text x="228" y="110" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">39M</text>
-<rect x="262" y="92" width="64" height="28" rx="4" fill="#104281"><title>typedintl · namespaces · nested: 42M ops/s (50% of the fastest)</title></rect>
-<text x="294" y="110" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">42M</text>
-<rect x="328" y="92" width="64" height="28" rx="4" fill="#184f95"><title>typedintl · namespaces · interp.: 11M ops/s (30% of the fastest)</title></rect>
-<text x="360" y="110" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">11M</text>
-<rect x="394" y="92" width="64" height="28" rx="4" fill="#0d366b"><title>typedintl · namespaces · plural: 9.3M ops/s (100% of the fastest)</title></rect>
-<text x="426" y="110" font-size="11.5" font-weight="700" fill="#ffffff" text-anchor="middle">9.3M</text>
-<rect x="460" y="92" width="64" height="28" rx="4" fill="#184f95"><title>typedintl · namespaces · select: 14M ops/s (21% of the fastest)</title></rect>
-<text x="492" y="110" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">14M</text>
-<rect x="526" y="92" width="64" height="28" rx="4" fill="#0d366b"><title>typedintl · namespaces · num+date: 1.4M ops/s (91% of the fastest)</title></rect>
-<text x="558" y="110" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">1.4M</text>
-<rect x="592" y="92" width="64" height="28" rx="4" fill="#104281"><title>typedintl · namespaces · rich text: 13M ops/s (64% of the fastest)</title></rect>
-<text x="624" y="110" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">13M</text>
-<rect x="658" y="92" width="64" height="28" rx="4" fill="#2a78d6"><title>typedintl · namespaces · fallback: 27M ops/s (2.0% of the fastest)</title></rect>
-<text x="690" y="110" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">27M</text>
-<rect x="724" y="92" width="64" height="28" rx="4" fill="#0d366b"><title>typedintl · namespaces · switch: 9.4M ops/s (78% of the fastest)</title></rect>
-<text x="756" y="110" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">9.4M</text>
+<rect x="196" y="92" width="64" height="28" rx="4" fill="#104281"><title>typedintl · namespaces · simple: 29M ops/s (42% of the fastest)</title></rect>
+<text x="228" y="110" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">29M</text>
+<rect x="262" y="92" width="64" height="28" rx="4" fill="#104281"><title>typedintl · namespaces · nested: 30M ops/s (46% of the fastest)</title></rect>
+<text x="294" y="110" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">30M</text>
+<rect x="328" y="92" width="64" height="28" rx="4" fill="#184f95"><title>typedintl · namespaces · interp.: 7.6M ops/s (29% of the fastest)</title></rect>
+<text x="360" y="110" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">7.6M</text>
+<rect x="394" y="92" width="64" height="28" rx="4" fill="#0d366b"><title>typedintl · namespaces · plural: 6.6M ops/s (97% of the fastest)</title></rect>
+<text x="426" y="110" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">6.6M</text>
+<rect x="460" y="92" width="64" height="28" rx="4" fill="#184f95"><title>typedintl · namespaces · select: 10M ops/s (21% of the fastest)</title></rect>
+<text x="492" y="110" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">10M</text>
+<rect x="526" y="92" width="64" height="28" rx="4" fill="#0d366b"><title>typedintl · namespaces · num+date: 719K ops/s (96% of the fastest)</title></rect>
+<text x="558" y="110" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">719K</text>
+<rect x="592" y="92" width="64" height="28" rx="4" fill="#104281"><title>typedintl · namespaces · rich text: 9.4M ops/s (57% of the fastest)</title></rect>
+<text x="624" y="110" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">9.4M</text>
+<rect x="658" y="92" width="64" height="28" rx="4" fill="#2a78d6"><title>typedintl · namespaces · fallback: 20M ops/s (2.0% of the fastest)</title></rect>
+<text x="690" y="110" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">20M</text>
+<rect x="724" y="92" width="64" height="28" rx="4" fill="#0d366b"><title>typedintl · namespaces · switch: 7.0M ops/s (80% of the fastest)</title></rect>
+<text x="756" y="110" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">7.0M</text>
 <rect x="790" y="92" width="64" height="28" rx="4" fill="#f0efec"/>
 <text x="822" y="110" font-size="11" fill="#898781" text-anchor="middle">n/a</text>
 <rect x="0" y="129" width="3" height="14" rx="1.5" fill="#2a78d6"/>
 <text x="10" y="140" font-size="12.5" font-weight="600" fill="#0b0b0b">typedintl · simple</text>
-<rect x="196" y="122" width="64" height="28" rx="4" fill="#104281"><title>typedintl · simple · simple: 43M ops/s (50% of the fastest)</title></rect>
-<text x="228" y="140" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">43M</text>
-<rect x="262" y="122" width="64" height="28" rx="4" fill="#104281"><title>typedintl · simple · nested: 27M ops/s (32% of the fastest)</title></rect>
-<text x="294" y="140" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">27M</text>
-<rect x="328" y="122" width="64" height="28" rx="4" fill="#184f95"><title>typedintl · simple · interp.: 6.8M ops/s (19% of the fastest)</title></rect>
-<text x="360" y="140" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">6.8M</text>
-<rect x="394" y="122" width="64" height="28" rx="4" fill="#0d366b"><title>typedintl · simple · plural: 8.4M ops/s (90% of the fastest)</title></rect>
-<text x="426" y="140" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">8.4M</text>
-<rect x="460" y="122" width="64" height="28" rx="4" fill="#104281"><title>typedintl · simple · select: 22M ops/s (33% of the fastest)</title></rect>
-<text x="492" y="140" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">22M</text>
-<rect x="526" y="122" width="64" height="28" rx="4" fill="#104281"><title>typedintl · simple · num+date: 780K ops/s (51% of the fastest)</title></rect>
-<text x="558" y="140" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">780K</text>
-<rect x="592" y="122" width="64" height="28" rx="4" fill="#184f95"><title>typedintl · simple · rich text: 3.6M ops/s (18% of the fastest)</title></rect>
-<text x="624" y="140" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">3.6M</text>
-<rect x="658" y="122" width="64" height="28" rx="4" fill="#2a78d6"><title>typedintl · simple · fallback: 26M ops/s (1.9% of the fastest)</title></rect>
-<text x="690" y="140" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">26M</text>
-<rect x="724" y="122" width="64" height="28" rx="4" fill="#0d366b"><title>typedintl · simple · switch: 12M ops/s (100% of the fastest)</title></rect>
-<text x="756" y="140" font-size="11.5" font-weight="700" fill="#ffffff" text-anchor="middle">12M</text>
-<rect x="790" y="122" width="64" height="28" rx="4" fill="#256abf"><title>typedintl · simple · cold start: 1.1M ops/s (6.2% of the fastest)</title></rect>
-<text x="822" y="140" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">1.1M</text>
+<rect x="196" y="122" width="64" height="28" rx="4" fill="#104281"><title>typedintl · simple · simple: 29M ops/s (43% of the fastest)</title></rect>
+<text x="228" y="140" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">29M</text>
+<rect x="262" y="122" width="64" height="28" rx="4" fill="#104281"><title>typedintl · simple · nested: 21M ops/s (32% of the fastest)</title></rect>
+<text x="294" y="140" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">21M</text>
+<rect x="328" y="122" width="64" height="28" rx="4" fill="#184f95"><title>typedintl · simple · interp.: 5.3M ops/s (20% of the fastest)</title></rect>
+<text x="360" y="140" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">5.3M</text>
+<rect x="394" y="122" width="64" height="28" rx="4" fill="#0d366b"><title>typedintl · simple · plural: 6.8M ops/s (100% of the fastest)</title></rect>
+<text x="426" y="140" font-size="11.5" font-weight="700" fill="#ffffff" text-anchor="middle">6.8M</text>
+<rect x="460" y="122" width="64" height="28" rx="4" fill="#184f95"><title>typedintl · simple · select: 16M ops/s (31% of the fastest)</title></rect>
+<text x="492" y="140" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">16M</text>
+<rect x="526" y="122" width="64" height="28" rx="4" fill="#104281"><title>typedintl · simple · num+date: 412K ops/s (55% of the fastest)</title></rect>
+<text x="558" y="140" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">412K</text>
+<rect x="592" y="122" width="64" height="28" rx="4" fill="#184f95"><title>typedintl · simple · rich text: 2.5M ops/s (15% of the fastest)</title></rect>
+<text x="624" y="140" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">2.5M</text>
+<rect x="658" y="122" width="64" height="28" rx="4" fill="#2a78d6"><title>typedintl · simple · fallback: 18M ops/s (1.8% of the fastest)</title></rect>
+<text x="690" y="140" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">18M</text>
+<rect x="724" y="122" width="64" height="28" rx="4" fill="#0d366b"><title>typedintl · simple · switch: 8.8M ops/s (100% of the fastest)</title></rect>
+<text x="756" y="140" font-size="11.5" font-weight="700" fill="#ffffff" text-anchor="middle">8.8M</text>
+<rect x="790" y="122" width="64" height="28" rx="4" fill="#256abf"><title>typedintl · simple · cold start: 569K ops/s (4.5% of the fastest)</title></rect>
+<text x="822" y="140" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">569K</text>
 <rect x="0" y="159" width="3" height="14" rx="1.5" fill="#2a78d6"/>
 <text x="10" y="170" font-size="12.5" font-weight="600" fill="#0b0b0b">typedintl · ICU</text>
-<rect x="196" y="152" width="64" height="28" rx="4" fill="#104281"><title>typedintl · ICU · simple: 38M ops/s (44% of the fastest)</title></rect>
-<text x="228" y="170" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">38M</text>
-<rect x="262" y="152" width="64" height="28" rx="4" fill="#104281"><title>typedintl · ICU · nested: 28M ops/s (33% of the fastest)</title></rect>
-<text x="294" y="170" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">28M</text>
-<rect x="328" y="152" width="64" height="28" rx="4" fill="#184f95"><title>typedintl · ICU · interp.: 10M ops/s (28% of the fastest)</title></rect>
-<text x="360" y="170" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">10M</text>
-<rect x="394" y="152" width="64" height="28" rx="4" fill="#0d366b"><title>typedintl · ICU · plural: 8.9M ops/s (96% of the fastest)</title></rect>
-<text x="426" y="170" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">8.9M</text>
-<rect x="460" y="152" width="64" height="28" rx="4" fill="#184f95"><title>typedintl · ICU · select: 14M ops/s (21% of the fastest)</title></rect>
-<text x="492" y="170" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">14M</text>
-<rect x="526" y="152" width="64" height="28" rx="4" fill="#0d366b"><title>typedintl · ICU · num+date: 1.4M ops/s (90% of the fastest)</title></rect>
-<text x="558" y="170" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">1.4M</text>
-<rect x="592" y="152" width="64" height="28" rx="4" fill="#104281"><title>typedintl · ICU · rich text: 12M ops/s (60% of the fastest)</title></rect>
-<text x="624" y="170" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">12M</text>
-<rect x="658" y="152" width="64" height="28" rx="4" fill="#2a78d6"><title>typedintl · ICU · fallback: 22M ops/s (1.6% of the fastest)</title></rect>
-<text x="690" y="170" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">22M</text>
-<rect x="724" y="152" width="64" height="28" rx="4" fill="#0d366b"><title>typedintl · ICU · switch: 11M ops/s (91% of the fastest)</title></rect>
-<text x="756" y="170" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">11M</text>
-<rect x="790" y="152" width="64" height="28" rx="4" fill="#256abf"><title>typedintl · ICU · cold start: 567K ops/s (3.2% of the fastest)</title></rect>
-<text x="822" y="170" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">567K</text>
+<rect x="196" y="152" width="64" height="28" rx="4" fill="#104281"><title>typedintl · ICU · simple: 26M ops/s (39% of the fastest)</title></rect>
+<text x="228" y="170" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">26M</text>
+<rect x="262" y="152" width="64" height="28" rx="4" fill="#184f95"><title>typedintl · ICU · nested: 21M ops/s (31% of the fastest)</title></rect>
+<text x="294" y="170" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">21M</text>
+<rect x="328" y="152" width="64" height="28" rx="4" fill="#184f95"><title>typedintl · ICU · interp.: 7.4M ops/s (28% of the fastest)</title></rect>
+<text x="360" y="170" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">7.4M</text>
+<rect x="394" y="152" width="64" height="28" rx="4" fill="#0d366b"><title>typedintl · ICU · plural: 6.6M ops/s (98% of the fastest)</title></rect>
+<text x="426" y="170" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">6.6M</text>
+<rect x="460" y="152" width="64" height="28" rx="4" fill="#184f95"><title>typedintl · ICU · select: 9.8M ops/s (20% of the fastest)</title></rect>
+<text x="492" y="170" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">9.8M</text>
+<rect x="526" y="152" width="64" height="28" rx="4" fill="#0d366b"><title>typedintl · ICU · num+date: 734K ops/s (98% of the fastest)</title></rect>
+<text x="558" y="170" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">734K</text>
+<rect x="592" y="152" width="64" height="28" rx="4" fill="#104281"><title>typedintl · ICU · rich text: 8.8M ops/s (53% of the fastest)</title></rect>
+<text x="624" y="170" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">8.8M</text>
+<rect x="658" y="152" width="64" height="28" rx="4" fill="#2a78d6"><title>typedintl · ICU · fallback: 16M ops/s (1.6% of the fastest)</title></rect>
+<text x="690" y="170" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">16M</text>
+<rect x="724" y="152" width="64" height="28" rx="4" fill="#0d366b"><title>typedintl · ICU · switch: 8.2M ops/s (93% of the fastest)</title></rect>
+<text x="756" y="170" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">8.2M</text>
+<rect x="790" y="152" width="64" height="28" rx="4" fill="#2a78d6"><title>typedintl · ICU · cold start: 300K ops/s (2.4% of the fastest)</title></rect>
+<text x="822" y="170" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">300K</text>
 <rect x="0" y="189" width="3" height="14" rx="1.5" fill="#2a78d6"/>
 <text x="10" y="200" font-size="12.5" font-weight="600" fill="#0b0b0b">typedintl · ICU precompiled</text>
-<rect x="196" y="182" width="64" height="28" rx="4" fill="#104281"><title>typedintl · ICU precompiled · simple: 37M ops/s (44% of the fastest)</title></rect>
-<text x="228" y="200" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">37M</text>
-<rect x="262" y="182" width="64" height="28" rx="4" fill="#104281"><title>typedintl · ICU precompiled · nested: 28M ops/s (34% of the fastest)</title></rect>
-<text x="294" y="200" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">28M</text>
-<rect x="328" y="182" width="64" height="28" rx="4" fill="#184f95"><title>typedintl · ICU precompiled · interp.: 10.0M ops/s (28% of the fastest)</title></rect>
-<text x="360" y="200" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">10.0M</text>
-<rect x="394" y="182" width="64" height="28" rx="4" fill="#0d366b"><title>typedintl · ICU precompiled · plural: 8.3M ops/s (89% of the fastest)</title></rect>
-<text x="426" y="200" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">8.3M</text>
-<rect x="460" y="182" width="64" height="28" rx="4" fill="#184f95"><title>typedintl · ICU precompiled · select: 13M ops/s (19% of the fastest)</title></rect>
-<text x="492" y="200" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">13M</text>
-<rect x="526" y="182" width="64" height="28" rx="4" fill="#0d366b"><title>typedintl · ICU precompiled · num+date: 1.4M ops/s (89% of the fastest)</title></rect>
-<text x="558" y="200" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">1.4M</text>
-<rect x="592" y="182" width="64" height="28" rx="4" fill="#104281"><title>typedintl · ICU precompiled · rich text: 10M ops/s (52% of the fastest)</title></rect>
-<text x="624" y="200" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">10M</text>
-<rect x="658" y="182" width="64" height="28" rx="4" fill="#2a78d6"><title>typedintl · ICU precompiled · fallback: 22M ops/s (1.6% of the fastest)</title></rect>
-<text x="690" y="200" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">22M</text>
-<rect x="724" y="182" width="64" height="28" rx="4" fill="#0d366b"><title>typedintl · ICU precompiled · switch: 11M ops/s (90% of the fastest)</title></rect>
-<text x="756" y="200" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">11M</text>
-<rect x="790" y="182" width="64" height="28" rx="4" fill="#256abf"><title>typedintl · ICU precompiled · cold start: 802K ops/s (4.6% of the fastest)</title></rect>
-<text x="822" y="200" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">802K</text>
+<rect x="196" y="182" width="64" height="28" rx="4" fill="#104281"><title>typedintl · ICU precompiled · simple: 29M ops/s (42% of the fastest)</title></rect>
+<text x="228" y="200" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">29M</text>
+<rect x="262" y="182" width="64" height="28" rx="4" fill="#184f95"><title>typedintl · ICU precompiled · nested: 20M ops/s (30% of the fastest)</title></rect>
+<text x="294" y="200" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">20M</text>
+<rect x="328" y="182" width="64" height="28" rx="4" fill="#184f95"><title>typedintl · ICU precompiled · interp.: 7.0M ops/s (27% of the fastest)</title></rect>
+<text x="360" y="200" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">7.0M</text>
+<rect x="394" y="182" width="64" height="28" rx="4" fill="#0d366b"><title>typedintl · ICU precompiled · plural: 6.3M ops/s (93% of the fastest)</title></rect>
+<text x="426" y="200" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">6.3M</text>
+<rect x="460" y="182" width="64" height="28" rx="4" fill="#184f95"><title>typedintl · ICU precompiled · select: 8.8M ops/s (18% of the fastest)</title></rect>
+<text x="492" y="200" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">8.8M</text>
+<rect x="526" y="182" width="64" height="28" rx="4" fill="#0d366b"><title>typedintl · ICU precompiled · num+date: 718K ops/s (95% of the fastest)</title></rect>
+<text x="558" y="200" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">718K</text>
+<rect x="592" y="182" width="64" height="28" rx="4" fill="#104281"><title>typedintl · ICU precompiled · rich text: 8.0M ops/s (48% of the fastest)</title></rect>
+<text x="624" y="200" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">8.0M</text>
+<rect x="658" y="182" width="64" height="28" rx="4" fill="#2a78d6"><title>typedintl · ICU precompiled · fallback: 16M ops/s (1.6% of the fastest)</title></rect>
+<text x="690" y="200" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">16M</text>
+<rect x="724" y="182" width="64" height="28" rx="4" fill="#0d366b"><title>typedintl · ICU precompiled · switch: 7.8M ops/s (88% of the fastest)</title></rect>
+<text x="756" y="200" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">7.8M</text>
+<rect x="790" y="182" width="64" height="28" rx="4" fill="#256abf"><title>typedintl · ICU precompiled · cold start: 402K ops/s (3.2% of the fastest)</title></rect>
+<text x="822" y="200" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">402K</text>
 <text x="0" y="230" font-size="12.5" font-weight="400" fill="#0b0b0b">i18next</text>
-<rect x="196" y="212" width="64" height="28" rx="4" fill="#2a78d6"><title>i18next · simple: 1.7M ops/s (2.0% of the fastest)</title></rect>
-<text x="228" y="230" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">1.7M</text>
-<rect x="262" y="212" width="64" height="28" rx="4" fill="#2a78d6"><title>i18next · nested: 1.6M ops/s (1.9% of the fastest)</title></rect>
-<text x="294" y="230" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">1.6M</text>
-<rect x="328" y="212" width="64" height="28" rx="4" fill="#2a78d6"><title>i18next · interp.: 1.0M ops/s (2.9% of the fastest)</title></rect>
-<text x="360" y="230" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">1.0M</text>
-<rect x="394" y="212" width="64" height="28" rx="4" fill="#1c5cab"><title>i18next · plural: 646K ops/s (6.9% of the fastest)</title></rect>
-<text x="426" y="230" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">646K</text>
-<rect x="460" y="212" width="64" height="28" rx="4" fill="#2a78d6"><title>i18next · select: 1.5M ops/s (2.3% of the fastest)</title></rect>
-<text x="492" y="230" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">1.5M</text>
-<rect x="526" y="212" width="64" height="28" rx="4" fill="#1c5cab"><title>i18next · num+date: 194K ops/s (13% of the fastest)</title></rect>
-<text x="558" y="230" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">194K</text>
+<rect x="196" y="212" width="64" height="28" rx="4" fill="#3987e5"><title>i18next · simple: 796K ops/s (1.2% of the fastest)</title></rect>
+<text x="228" y="230" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">796K</text>
+<rect x="262" y="212" width="64" height="28" rx="4" fill="#3987e5"><title>i18next · nested: 752K ops/s (1.1% of the fastest)</title></rect>
+<text x="294" y="230" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">752K</text>
+<rect x="328" y="212" width="64" height="28" rx="4" fill="#2a78d6"><title>i18next · interp.: 432K ops/s (1.6% of the fastest)</title></rect>
+<text x="360" y="230" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">432K</text>
+<rect x="394" y="212" width="64" height="28" rx="4" fill="#256abf"><title>i18next · plural: 294K ops/s (4.3% of the fastest)</title></rect>
+<text x="426" y="230" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">294K</text>
+<rect x="460" y="212" width="64" height="28" rx="4" fill="#3987e5"><title>i18next · select: 643K ops/s (1.3% of the fastest)</title></rect>
+<text x="492" y="230" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">643K</text>
+<rect x="526" y="212" width="64" height="28" rx="4" fill="#184f95"><title>i18next · num+date: 112K ops/s (15% of the fastest)</title></rect>
+<text x="558" y="230" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">112K</text>
 <rect x="592" y="212" width="64" height="28" rx="4" fill="#f0efec"/>
 <text x="624" y="230" font-size="11" fill="#898781" text-anchor="middle">n/a</text>
-<rect x="658" y="212" width="64" height="28" rx="4" fill="#86b6ef"><title>i18next · fallback: 1.4M ops/s (0.1% of the fastest)</title></rect>
-<text x="690" y="230" font-size="11.5" font-weight="500" fill="#0b0b0b" text-anchor="middle">1.4M</text>
-<rect x="724" y="212" width="64" height="28" rx="4" fill="#256abf"><title>i18next · switch: 459K ops/s (3.8% of the fastest)</title></rect>
-<text x="756" y="230" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">459K</text>
-<rect x="790" y="212" width="64" height="28" rx="4" fill="#5598e7"><title>i18next · cold start: 69K ops/s (0.4% of the fastest)</title></rect>
-<text x="822" y="230" font-size="11.5" font-weight="500" fill="#0b0b0b" text-anchor="middle">69K</text>
+<rect x="658" y="212" width="64" height="28" rx="4" fill="#9ec5f4"><title>i18next · fallback: 654K ops/s (0.1% of the fastest)</title></rect>
+<text x="690" y="230" font-size="11.5" font-weight="500" fill="#0b0b0b" text-anchor="middle">654K</text>
+<rect x="724" y="212" width="64" height="28" rx="4" fill="#2a78d6"><title>i18next · switch: 216K ops/s (2.4% of the fastest)</title></rect>
+<text x="756" y="230" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">216K</text>
+<rect x="790" y="212" width="64" height="28" rx="4" fill="#5598e7"><title>i18next · cold start: 56K ops/s (0.4% of the fastest)</title></rect>
+<text x="822" y="230" font-size="11.5" font-weight="500" fill="#0b0b0b" text-anchor="middle">56K</text>
 <text x="0" y="260" font-size="12.5" font-weight="400" fill="#0b0b0b">i18next + ICU</text>
-<rect x="196" y="242" width="64" height="28" rx="4" fill="#2a78d6"><title>i18next + ICU · simple: 2.0M ops/s (2.4% of the fastest)</title></rect>
-<text x="228" y="260" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">2.0M</text>
-<rect x="262" y="242" width="64" height="28" rx="4" fill="#2a78d6"><title>i18next + ICU · nested: 1.9M ops/s (2.3% of the fastest)</title></rect>
-<text x="294" y="260" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">1.9M</text>
-<rect x="328" y="242" width="64" height="28" rx="4" fill="#256abf"><title>i18next + ICU · interp.: 1.5M ops/s (4.3% of the fastest)</title></rect>
-<text x="360" y="260" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">1.5M</text>
-<rect x="394" y="242" width="64" height="28" rx="4" fill="#256abf"><title>i18next + ICU · plural: 472K ops/s (5.1% of the fastest)</title></rect>
-<text x="426" y="260" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">472K</text>
-<rect x="460" y="242" width="64" height="28" rx="4" fill="#2a78d6"><title>i18next + ICU · select: 1.8M ops/s (2.7% of the fastest)</title></rect>
-<text x="492" y="260" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">1.8M</text>
-<rect x="526" y="242" width="64" height="28" rx="4" fill="#184f95"><title>i18next + ICU · num+date: 422K ops/s (28% of the fastest)</title></rect>
-<text x="558" y="260" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">422K</text>
+<rect x="196" y="242" width="64" height="28" rx="4" fill="#3987e5"><title>i18next + ICU · simple: 906K ops/s (1.3% of the fastest)</title></rect>
+<text x="228" y="260" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">906K</text>
+<rect x="262" y="242" width="64" height="28" rx="4" fill="#3987e5"><title>i18next + ICU · nested: 845K ops/s (1.3% of the fastest)</title></rect>
+<text x="294" y="260" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">845K</text>
+<rect x="328" y="242" width="64" height="28" rx="4" fill="#2a78d6"><title>i18next + ICU · interp.: 685K ops/s (2.6% of the fastest)</title></rect>
+<text x="360" y="260" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">685K</text>
+<rect x="394" y="242" width="64" height="28" rx="4" fill="#256abf"><title>i18next + ICU · plural: 232K ops/s (3.4% of the fastest)</title></rect>
+<text x="426" y="260" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">232K</text>
+<rect x="460" y="242" width="64" height="28" rx="4" fill="#2a78d6"><title>i18next + ICU · select: 761K ops/s (1.5% of the fastest)</title></rect>
+<text x="492" y="260" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">761K</text>
+<rect x="526" y="242" width="64" height="28" rx="4" fill="#184f95"><title>i18next + ICU · num+date: 226K ops/s (30% of the fastest)</title></rect>
+<text x="558" y="260" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">226K</text>
 <rect x="592" y="242" width="64" height="28" rx="4" fill="#f0efec"/>
 <text x="624" y="260" font-size="11" fill="#898781" text-anchor="middle">n/a</text>
-<rect x="658" y="242" width="64" height="28" rx="4" fill="#86b6ef"><title>i18next + ICU · fallback: 1.6M ops/s (0.1% of the fastest)</title></rect>
-<text x="690" y="260" font-size="11.5" font-weight="500" fill="#0b0b0b" text-anchor="middle">1.6M</text>
-<rect x="724" y="242" width="64" height="28" rx="4" fill="#256abf"><title>i18next + ICU · switch: 495K ops/s (4.2% of the fastest)</title></rect>
-<text x="756" y="260" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">495K</text>
-<rect x="790" y="242" width="64" height="28" rx="4" fill="#5598e7"><title>i18next + ICU · cold start: 65K ops/s (0.4% of the fastest)</title></rect>
-<text x="822" y="260" font-size="11.5" font-weight="500" fill="#0b0b0b" text-anchor="middle">65K</text>
+<rect x="658" y="242" width="64" height="28" rx="4" fill="#86b6ef"><title>i18next + ICU · fallback: 782K ops/s (0.1% of the fastest)</title></rect>
+<text x="690" y="260" font-size="11.5" font-weight="500" fill="#0b0b0b" text-anchor="middle">782K</text>
+<rect x="724" y="242" width="64" height="28" rx="4" fill="#2a78d6"><title>i18next + ICU · switch: 233K ops/s (2.6% of the fastest)</title></rect>
+<text x="756" y="260" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">233K</text>
+<rect x="790" y="242" width="64" height="28" rx="4" fill="#5598e7"><title>i18next + ICU · cold start: 41K ops/s (0.3% of the fastest)</title></rect>
+<text x="822" y="260" font-size="11.5" font-weight="500" fill="#0b0b0b" text-anchor="middle">41K</text>
 <text x="0" y="290" font-size="12.5" font-weight="400" fill="#0b0b0b">@formatjs/intl</text>
-<rect x="196" y="272" width="64" height="28" rx="4" fill="#6da7ec"><title>@formatjs/intl · simple: 223K ops/s (0.3% of the fastest)</title></rect>
-<text x="228" y="290" font-size="11.5" font-weight="500" fill="#0b0b0b" text-anchor="middle">223K</text>
-<rect x="262" y="272" width="64" height="28" rx="4" fill="#6da7ec"><title>@formatjs/intl · nested: 221K ops/s (0.3% of the fastest)</title></rect>
-<text x="294" y="290" font-size="11.5" font-weight="500" fill="#0b0b0b" text-anchor="middle">221K</text>
-<rect x="328" y="272" width="64" height="28" rx="4" fill="#5598e7"><title>@formatjs/intl · interp.: 210K ops/s (0.6% of the fastest)</title></rect>
-<text x="360" y="290" font-size="11.5" font-weight="500" fill="#0b0b0b" text-anchor="middle">210K</text>
-<rect x="394" y="272" width="64" height="28" rx="4" fill="#2a78d6"><title>@formatjs/intl · plural: 169K ops/s (1.8% of the fastest)</title></rect>
-<text x="426" y="290" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">169K</text>
-<rect x="460" y="272" width="64" height="28" rx="4" fill="#6da7ec"><title>@formatjs/intl · select: 210K ops/s (0.3% of the fastest)</title></rect>
-<text x="492" y="290" font-size="11.5" font-weight="500" fill="#0b0b0b" text-anchor="middle">210K</text>
-<rect x="526" y="272" width="64" height="28" rx="4" fill="#1c5cab"><title>@formatjs/intl · num+date: 151K ops/s (9.9% of the fastest)</title></rect>
-<text x="558" y="290" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">151K</text>
-<rect x="592" y="272" width="64" height="28" rx="4" fill="#3987e5"><title>@formatjs/intl · rich text: 207K ops/s (1.1% of the fastest)</title></rect>
-<text x="624" y="290" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">207K</text>
-<rect x="658" y="272" width="64" height="28" rx="4" fill="#cde2fb"><title>@formatjs/intl · fallback: 102K ops/s (0.0% of the fastest)</title></rect>
-<text x="690" y="290" font-size="11.5" font-weight="500" fill="#0b0b0b" text-anchor="middle">102K</text>
-<rect x="724" y="272" width="64" height="28" rx="4" fill="#3987e5"><title>@formatjs/intl · switch: 87K ops/s (0.7% of the fastest)</title></rect>
-<text x="756" y="290" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">87K</text>
-<rect x="790" y="272" width="64" height="28" rx="4" fill="#5598e7"><title>@formatjs/intl · cold start: 94K ops/s (0.5% of the fastest)</title></rect>
-<text x="822" y="290" font-size="11.5" font-weight="500" fill="#0b0b0b" text-anchor="middle">94K</text>
+<rect x="196" y="272" width="64" height="28" rx="4" fill="#6da7ec"><title>@formatjs/intl · simple: 161K ops/s (0.2% of the fastest)</title></rect>
+<text x="228" y="290" font-size="11.5" font-weight="500" fill="#0b0b0b" text-anchor="middle">161K</text>
+<rect x="262" y="272" width="64" height="28" rx="4" fill="#6da7ec"><title>@formatjs/intl · nested: 165K ops/s (0.2% of the fastest)</title></rect>
+<text x="294" y="290" font-size="11.5" font-weight="500" fill="#0b0b0b" text-anchor="middle">165K</text>
+<rect x="328" y="272" width="64" height="28" rx="4" fill="#5598e7"><title>@formatjs/intl · interp.: 152K ops/s (0.6% of the fastest)</title></rect>
+<text x="360" y="290" font-size="11.5" font-weight="500" fill="#0b0b0b" text-anchor="middle">152K</text>
+<rect x="394" y="272" width="64" height="28" rx="4" fill="#2a78d6"><title>@formatjs/intl · plural: 114K ops/s (1.7% of the fastest)</title></rect>
+<text x="426" y="290" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">114K</text>
+<rect x="460" y="272" width="64" height="28" rx="4" fill="#6da7ec"><title>@formatjs/intl · select: 149K ops/s (0.3% of the fastest)</title></rect>
+<text x="492" y="290" font-size="11.5" font-weight="500" fill="#0b0b0b" text-anchor="middle">149K</text>
+<rect x="526" y="272" width="64" height="28" rx="4" fill="#1c5cab"><title>@formatjs/intl · num+date: 104K ops/s (14% of the fastest)</title></rect>
+<text x="558" y="290" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">104K</text>
+<rect x="592" y="272" width="64" height="28" rx="4" fill="#3987e5"><title>@formatjs/intl · rich text: 151K ops/s (0.9% of the fastest)</title></rect>
+<text x="624" y="290" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">151K</text>
+<rect x="658" y="272" width="64" height="28" rx="4" fill="#cde2fb"><title>@formatjs/intl · fallback: 101K ops/s (0.0% of the fastest)</title></rect>
+<text x="690" y="290" font-size="11.5" font-weight="500" fill="#0b0b0b" text-anchor="middle">101K</text>
+<rect x="724" y="272" width="64" height="28" rx="4" fill="#5598e7"><title>@formatjs/intl · switch: 58K ops/s (0.7% of the fastest)</title></rect>
+<text x="756" y="290" font-size="11.5" font-weight="500" fill="#0b0b0b" text-anchor="middle">58K</text>
+<rect x="790" y="272" width="64" height="28" rx="4" fill="#5598e7"><title>@formatjs/intl · cold start: 58K ops/s (0.5% of the fastest)</title></rect>
+<text x="822" y="290" font-size="11.5" font-weight="500" fill="#0b0b0b" text-anchor="middle">58K</text>
 <text x="0" y="320" font-size="12.5" font-weight="400" fill="#0b0b0b">@formatjs/intl precompiled</text>
-<rect x="196" y="302" width="64" height="28" rx="4" fill="#0d366b"><title>@formatjs/intl precompiled · simple: 85M ops/s (100% of the fastest)</title></rect>
-<text x="228" y="320" font-size="11.5" font-weight="700" fill="#ffffff" text-anchor="middle">85M</text>
-<rect x="262" y="302" width="64" height="28" rx="4" fill="#0d366b"><title>@formatjs/intl precompiled · nested: 83M ops/s (100% of the fastest)</title></rect>
-<text x="294" y="320" font-size="11.5" font-weight="700" fill="#ffffff" text-anchor="middle">83M</text>
-<rect x="328" y="302" width="64" height="28" rx="4" fill="#5598e7"><title>@formatjs/intl precompiled · interp.: 196K ops/s (0.5% of the fastest)</title></rect>
-<text x="360" y="320" font-size="11.5" font-weight="500" fill="#0b0b0b" text-anchor="middle">196K</text>
-<rect x="394" y="302" width="64" height="28" rx="4" fill="#2a78d6"><title>@formatjs/intl precompiled · plural: 153K ops/s (1.6% of the fastest)</title></rect>
-<text x="426" y="320" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">153K</text>
-<rect x="460" y="302" width="64" height="28" rx="4" fill="#6da7ec"><title>@formatjs/intl precompiled · select: 193K ops/s (0.3% of the fastest)</title></rect>
-<text x="492" y="320" font-size="11.5" font-weight="500" fill="#0b0b0b" text-anchor="middle">193K</text>
-<rect x="526" y="302" width="64" height="28" rx="4" fill="#1c5cab"><title>@formatjs/intl precompiled · num+date: 139K ops/s (9.1% of the fastest)</title></rect>
-<text x="558" y="320" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">139K</text>
-<rect x="592" y="302" width="64" height="28" rx="4" fill="#3987e5"><title>@formatjs/intl precompiled · rich text: 195K ops/s (1.0% of the fastest)</title></rect>
-<text x="624" y="320" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">195K</text>
-<rect x="658" y="302" width="64" height="28" rx="4" fill="#cde2fb"><title>@formatjs/intl precompiled · fallback: 101K ops/s (0.0% of the fastest)</title></rect>
-<text x="690" y="320" font-size="11.5" font-weight="500" fill="#0b0b0b" text-anchor="middle">101K</text>
-<rect x="724" y="302" width="64" height="28" rx="4" fill="#256abf"><title>@formatjs/intl precompiled · switch: 462K ops/s (3.9% of the fastest)</title></rect>
-<text x="756" y="320" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">462K</text>
-<rect x="790" y="302" width="64" height="28" rx="4" fill="#5598e7"><title>@formatjs/intl precompiled · cold start: 103K ops/s (0.6% of the fastest)</title></rect>
-<text x="822" y="320" font-size="11.5" font-weight="500" fill="#0b0b0b" text-anchor="middle">103K</text>
+<rect x="196" y="302" width="64" height="28" rx="4" fill="#0d366b"><title>@formatjs/intl precompiled · simple: 68M ops/s (100% of the fastest)</title></rect>
+<text x="228" y="320" font-size="11.5" font-weight="700" fill="#ffffff" text-anchor="middle">68M</text>
+<rect x="262" y="302" width="64" height="28" rx="4" fill="#0d366b"><title>@formatjs/intl precompiled · nested: 66M ops/s (100% of the fastest)</title></rect>
+<text x="294" y="320" font-size="11.5" font-weight="700" fill="#ffffff" text-anchor="middle">66M</text>
+<rect x="328" y="302" width="64" height="28" rx="4" fill="#5598e7"><title>@formatjs/intl precompiled · interp.: 143K ops/s (0.5% of the fastest)</title></rect>
+<text x="360" y="320" font-size="11.5" font-weight="500" fill="#0b0b0b" text-anchor="middle">143K</text>
+<rect x="394" y="302" width="64" height="28" rx="4" fill="#2a78d6"><title>@formatjs/intl precompiled · plural: 105K ops/s (1.6% of the fastest)</title></rect>
+<text x="426" y="320" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">105K</text>
+<rect x="460" y="302" width="64" height="28" rx="4" fill="#6da7ec"><title>@formatjs/intl precompiled · select: 139K ops/s (0.3% of the fastest)</title></rect>
+<text x="492" y="320" font-size="11.5" font-weight="500" fill="#0b0b0b" text-anchor="middle">139K</text>
+<rect x="526" y="302" width="64" height="28" rx="4" fill="#1c5cab"><title>@formatjs/intl precompiled · num+date: 98K ops/s (13% of the fastest)</title></rect>
+<text x="558" y="320" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">98K</text>
+<rect x="592" y="302" width="64" height="28" rx="4" fill="#3987e5"><title>@formatjs/intl precompiled · rich text: 144K ops/s (0.9% of the fastest)</title></rect>
+<text x="624" y="320" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">144K</text>
+<rect x="658" y="302" width="64" height="28" rx="4" fill="#cde2fb"><title>@formatjs/intl precompiled · fallback: 100K ops/s (0.0% of the fastest)</title></rect>
+<text x="690" y="320" font-size="11.5" font-weight="500" fill="#0b0b0b" text-anchor="middle">100K</text>
+<rect x="724" y="302" width="64" height="28" rx="4" fill="#2a78d6"><title>@formatjs/intl precompiled · switch: 236K ops/s (2.7% of the fastest)</title></rect>
+<text x="756" y="320" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">236K</text>
+<rect x="790" y="302" width="64" height="28" rx="4" fill="#5598e7"><title>@formatjs/intl precompiled · cold start: 65K ops/s (0.5% of the fastest)</title></rect>
+<text x="822" y="320" font-size="11.5" font-weight="500" fill="#0b0b0b" text-anchor="middle">65K</text>
 <text x="0" y="350" font-size="12.5" font-weight="400" fill="#0b0b0b">use-intl</text>
-<rect x="196" y="332" width="64" height="28" rx="4" fill="#104281"><title>use-intl · simple: 57M ops/s (67% of the fastest)</title></rect>
-<text x="228" y="350" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">57M</text>
-<rect x="262" y="332" width="64" height="28" rx="4" fill="#1c5cab"><title>use-intl · nested: 10M ops/s (12% of the fastest)</title></rect>
-<text x="294" y="350" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">10M</text>
-<rect x="328" y="332" width="64" height="28" rx="4" fill="#1c5cab"><title>use-intl · interp.: 2.7M ops/s (7.5% of the fastest)</title></rect>
-<text x="360" y="350" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">2.7M</text>
-<rect x="394" y="332" width="64" height="28" rx="4" fill="#1c5cab"><title>use-intl · plural: 1.0M ops/s (11% of the fastest)</title></rect>
-<text x="426" y="350" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">1.0M</text>
-<rect x="460" y="332" width="64" height="28" rx="4" fill="#256abf"><title>use-intl · select: 2.7M ops/s (4.1% of the fastest)</title></rect>
-<text x="492" y="350" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">2.7M</text>
-<rect x="526" y="332" width="64" height="28" rx="4" fill="#104281"><title>use-intl · num+date: 614K ops/s (40% of the fastest)</title></rect>
-<text x="558" y="350" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">614K</text>
-<rect x="592" y="332" width="64" height="28" rx="4" fill="#1c5cab"><title>use-intl · rich text: 2.6M ops/s (13% of the fastest)</title></rect>
-<text x="624" y="350" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">2.6M</text>
-<rect x="658" y="332" width="64" height="28" rx="4" fill="#256abf"><title>use-intl · fallback: 57M ops/s (4.1% of the fastest)</title></rect>
-<text x="690" y="350" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">57M</text>
-<rect x="724" y="332" width="64" height="28" rx="4" fill="#1c5cab"><title>use-intl · switch: 1.3M ops/s (11% of the fastest)</title></rect>
-<text x="756" y="350" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">1.3M</text>
-<rect x="790" y="332" width="64" height="28" rx="4" fill="#3987e5"><title>use-intl · cold start: 151K ops/s (0.9% of the fastest)</title></rect>
-<text x="822" y="350" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">151K</text>
+<rect x="196" y="332" width="64" height="28" rx="4" fill="#104281"><title>use-intl · simple: 44M ops/s (64% of the fastest)</title></rect>
+<text x="228" y="350" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">44M</text>
+<rect x="262" y="332" width="64" height="28" rx="4" fill="#1c5cab"><title>use-intl · nested: 8.3M ops/s (12% of the fastest)</title></rect>
+<text x="294" y="350" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">8.3M</text>
+<rect x="328" y="332" width="64" height="28" rx="4" fill="#256abf"><title>use-intl · interp.: 1.6M ops/s (6.0% of the fastest)</title></rect>
+<text x="360" y="350" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">1.6M</text>
+<rect x="394" y="332" width="64" height="28" rx="4" fill="#1c5cab"><title>use-intl · plural: 544K ops/s (8.1% of the fastest)</title></rect>
+<text x="426" y="350" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">544K</text>
+<rect x="460" y="332" width="64" height="28" rx="4" fill="#256abf"><title>use-intl · select: 2.1M ops/s (4.3% of the fastest)</title></rect>
+<text x="492" y="350" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">2.1M</text>
+<rect x="526" y="332" width="64" height="28" rx="4" fill="#104281"><title>use-intl · num+date: 337K ops/s (45% of the fastest)</title></rect>
+<text x="558" y="350" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">337K</text>
+<rect x="592" y="332" width="64" height="28" rx="4" fill="#1c5cab"><title>use-intl · rich text: 1.5M ops/s (9.3% of the fastest)</title></rect>
+<text x="624" y="350" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">1.5M</text>
+<rect x="658" y="332" width="64" height="28" rx="4" fill="#256abf"><title>use-intl · fallback: 45M ops/s (4.5% of the fastest)</title></rect>
+<text x="690" y="350" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">45M</text>
+<rect x="724" y="332" width="64" height="28" rx="4" fill="#2a78d6"><title>use-intl · switch: 273K ops/s (3.1% of the fastest)</title></rect>
+<text x="756" y="350" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">273K</text>
+<rect x="790" y="332" width="64" height="28" rx="4" fill="#5598e7"><title>use-intl · cold start: 76K ops/s (0.6% of the fastest)</title></rect>
+<text x="822" y="350" font-size="11.5" font-weight="500" fill="#0b0b0b" text-anchor="middle">76K</text>
 <text x="0" y="380" font-size="12.5" font-weight="400" fill="#0b0b0b">Lingui</text>
-<rect x="196" y="362" width="64" height="28" rx="4" fill="#184f95"><title>Lingui · simple: 18M ops/s (21% of the fastest)</title></rect>
-<text x="228" y="380" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">18M</text>
-<rect x="262" y="362" width="64" height="28" rx="4" fill="#184f95"><title>Lingui · nested: 17M ops/s (21% of the fastest)</title></rect>
-<text x="294" y="380" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">17M</text>
-<rect x="328" y="362" width="64" height="28" rx="4" fill="#184f95"><title>Lingui · interp.: 7.1M ops/s (20% of the fastest)</title></rect>
-<text x="360" y="380" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">7.1M</text>
-<rect x="394" y="362" width="64" height="28" rx="4" fill="#1c5cab"><title>Lingui · plural: 702K ops/s (7.5% of the fastest)</title></rect>
-<text x="426" y="380" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">702K</text>
-<rect x="460" y="362" width="64" height="28" rx="4" fill="#256abf"><title>Lingui · select: 4.4M ops/s (6.5% of the fastest)</title></rect>
-<text x="492" y="380" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">4.4M</text>
-<rect x="526" y="362" width="64" height="28" rx="4" fill="#104281"><title>Lingui · num+date: 770K ops/s (50% of the fastest)</title></rect>
-<text x="558" y="380" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">770K</text>
+<rect x="196" y="362" width="64" height="28" rx="4" fill="#184f95"><title>Lingui · simple: 15M ops/s (22% of the fastest)</title></rect>
+<text x="228" y="380" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">15M</text>
+<rect x="262" y="362" width="64" height="28" rx="4" fill="#184f95"><title>Lingui · nested: 14M ops/s (21% of the fastest)</title></rect>
+<text x="294" y="380" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">14M</text>
+<rect x="328" y="362" width="64" height="28" rx="4" fill="#184f95"><title>Lingui · interp.: 5.3M ops/s (20% of the fastest)</title></rect>
+<text x="360" y="380" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">5.3M</text>
+<rect x="394" y="362" width="64" height="28" rx="4" fill="#256abf"><title>Lingui · plural: 325K ops/s (4.8% of the fastest)</title></rect>
+<text x="426" y="380" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">325K</text>
+<rect x="460" y="362" width="64" height="28" rx="4" fill="#256abf"><title>Lingui · select: 2.7M ops/s (5.5% of the fastest)</title></rect>
+<text x="492" y="380" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">2.7M</text>
+<rect x="526" y="362" width="64" height="28" rx="4" fill="#104281"><title>Lingui · num+date: 380K ops/s (50% of the fastest)</title></rect>
+<text x="558" y="380" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">380K</text>
 <rect x="592" y="362" width="64" height="28" rx="4" fill="#f0efec"/>
 <text x="624" y="380" font-size="11" fill="#898781" text-anchor="middle">n/a</text>
-<rect x="658" y="362" width="64" height="28" rx="4" fill="#3987e5"><title>Lingui · fallback: 17M ops/s (1.2% of the fastest)</title></rect>
-<text x="690" y="380" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">17M</text>
-<rect x="724" y="362" width="64" height="28" rx="4" fill="#184f95"><title>Lingui · switch: 2.3M ops/s (19% of the fastest)</title></rect>
-<text x="756" y="380" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">2.3M</text>
-<rect x="790" y="362" width="64" height="28" rx="4" fill="#1c5cab"><title>Lingui · cold start: 1.8M ops/s (10% of the fastest)</title></rect>
-<text x="822" y="380" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">1.8M</text>
+<rect x="658" y="362" width="64" height="28" rx="4" fill="#3987e5"><title>Lingui · fallback: 13M ops/s (1.3% of the fastest)</title></rect>
+<text x="690" y="380" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">13M</text>
+<rect x="724" y="362" width="64" height="28" rx="4" fill="#184f95"><title>Lingui · switch: 1.9M ops/s (22% of the fastest)</title></rect>
+<text x="756" y="380" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">1.9M</text>
+<rect x="790" y="362" width="64" height="28" rx="4" fill="#1c5cab"><title>Lingui · cold start: 973K ops/s (7.8% of the fastest)</title></rect>
+<text x="822" y="380" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">973K</text>
 <text x="0" y="410" font-size="12.5" font-weight="400" fill="#0b0b0b">Paraglide JS</text>
-<rect x="196" y="392" width="64" height="28" rx="4" fill="#0d366b"><title>Paraglide JS · simple: 71M ops/s (84% of the fastest)</title></rect>
-<text x="228" y="410" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">71M</text>
-<rect x="262" y="392" width="64" height="28" rx="4" fill="#0d366b"><title>Paraglide JS · nested: 71M ops/s (85% of the fastest)</title></rect>
-<text x="294" y="410" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">71M</text>
-<rect x="328" y="392" width="64" height="28" rx="4" fill="#0d366b"><title>Paraglide JS · interp.: 36M ops/s (100% of the fastest)</title></rect>
-<text x="360" y="410" font-size="11.5" font-weight="700" fill="#ffffff" text-anchor="middle">36M</text>
-<rect x="394" y="392" width="64" height="28" rx="4" fill="#184f95"><title>Paraglide JS · plural: 2.1M ops/s (23% of the fastest)</title></rect>
-<text x="426" y="410" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">2.1M</text>
-<rect x="460" y="392" width="64" height="28" rx="4" fill="#0d366b"><title>Paraglide JS · select: 67M ops/s (100% of the fastest)</title></rect>
-<text x="492" y="410" font-size="11.5" font-weight="700" fill="#ffffff" text-anchor="middle">67M</text>
-<rect x="526" y="392" width="64" height="28" rx="4" fill="#256abf"><title>Paraglide JS · num+date: 49K ops/s (3.2% of the fastest)</title></rect>
-<text x="558" y="410" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">49K</text>
-<rect x="592" y="392" width="64" height="28" rx="4" fill="#0d366b"><title>Paraglide JS · rich text: 20M ops/s (100% of the fastest)</title></rect>
-<text x="624" y="410" font-size="11.5" font-weight="700" fill="#ffffff" text-anchor="middle">20M</text>
-<rect x="658" y="392" width="64" height="28" rx="4" fill="#0d366b"><title>Paraglide JS · fallback: 1.4B ops/s (100% of the fastest)</title></rect>
-<text x="690" y="410" font-size="11.5" font-weight="700" fill="#ffffff" text-anchor="middle">1.4B</text>
-<rect x="724" y="392" width="64" height="28" rx="4" fill="#0d366b"><title>Paraglide JS · switch: 10M ops/s (87% of the fastest)</title></rect>
-<text x="756" y="410" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">10M</text>
-<rect x="790" y="392" width="64" height="28" rx="4" fill="#0d366b"><title>Paraglide JS · cold start: 17M ops/s (100% of the fastest)</title></rect>
-<text x="822" y="410" font-size="11.5" font-weight="700" fill="#ffffff" text-anchor="middle">17M</text>
+<rect x="196" y="392" width="64" height="28" rx="4" fill="#0d366b"><title>Paraglide JS · simple: 51M ops/s (76% of the fastest)</title></rect>
+<text x="228" y="410" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">51M</text>
+<rect x="262" y="392" width="64" height="28" rx="4" fill="#0d366b"><title>Paraglide JS · nested: 53M ops/s (80% of the fastest)</title></rect>
+<text x="294" y="410" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">53M</text>
+<rect x="328" y="392" width="64" height="28" rx="4" fill="#0d366b"><title>Paraglide JS · interp.: 26M ops/s (100% of the fastest)</title></rect>
+<text x="360" y="410" font-size="11.5" font-weight="700" fill="#ffffff" text-anchor="middle">26M</text>
+<rect x="394" y="392" width="64" height="28" rx="4" fill="#184f95"><title>Paraglide JS · plural: 1.1M ops/s (16% of the fastest)</title></rect>
+<text x="426" y="410" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">1.1M</text>
+<rect x="460" y="392" width="64" height="28" rx="4" fill="#0d366b"><title>Paraglide JS · select: 50M ops/s (100% of the fastest)</title></rect>
+<text x="492" y="410" font-size="11.5" font-weight="700" fill="#ffffff" text-anchor="middle">50M</text>
+<rect x="526" y="392" width="64" height="28" rx="4" fill="#256abf"><title>Paraglide JS · num+date: 28K ops/s (3.7% of the fastest)</title></rect>
+<text x="558" y="410" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">28K</text>
+<rect x="592" y="392" width="64" height="28" rx="4" fill="#0d366b"><title>Paraglide JS · rich text: 16M ops/s (100% of the fastest)</title></rect>
+<text x="624" y="410" font-size="11.5" font-weight="700" fill="#ffffff" text-anchor="middle">16M</text>
+<rect x="658" y="392" width="64" height="28" rx="4" fill="#0d366b"><title>Paraglide JS · fallback: 995M ops/s (100% of the fastest)</title></rect>
+<text x="690" y="410" font-size="11.5" font-weight="700" fill="#ffffff" text-anchor="middle">995M</text>
+<rect x="724" y="392" width="64" height="28" rx="4" fill="#0d366b"><title>Paraglide JS · switch: 7.6M ops/s (86% of the fastest)</title></rect>
+<text x="756" y="410" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">7.6M</text>
+<rect x="790" y="392" width="64" height="28" rx="4" fill="#0d366b"><title>Paraglide JS · cold start: 13M ops/s (100% of the fastest)</title></rect>
+<text x="822" y="410" font-size="11.5" font-weight="700" fill="#ffffff" text-anchor="middle">13M</text>
 <text x="0" y="440" font-size="12.5" font-weight="400" fill="#0b0b0b">typesafe-i18n</text>
-<rect x="196" y="422" width="64" height="28" rx="4" fill="#184f95"><title>typesafe-i18n · simple: 17M ops/s (20% of the fastest)</title></rect>
-<text x="228" y="440" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">17M</text>
-<rect x="262" y="422" width="64" height="28" rx="4" fill="#2a78d6"><title>typesafe-i18n · nested: 2.5M ops/s (3.1% of the fastest)</title></rect>
-<text x="294" y="440" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">2.5M</text>
-<rect x="328" y="422" width="64" height="28" rx="4" fill="#184f95"><title>typesafe-i18n · interp.: 8.3M ops/s (23% of the fastest)</title></rect>
-<text x="360" y="440" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">8.3M</text>
-<rect x="394" y="422" width="64" height="28" rx="4" fill="#104281"><title>typesafe-i18n · plural: 3.9M ops/s (42% of the fastest)</title></rect>
-<text x="426" y="440" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">3.9M</text>
-<rect x="460" y="422" width="64" height="28" rx="4" fill="#2a78d6"><title>typesafe-i18n · select: 1.6M ops/s (2.4% of the fastest)</title></rect>
-<text x="492" y="440" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">1.6M</text>
-<rect x="526" y="422" width="64" height="28" rx="4" fill="#0d366b"><title>typesafe-i18n · num+date: 1.2M ops/s (78% of the fastest)</title></rect>
-<text x="558" y="440" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">1.2M</text>
+<rect x="196" y="422" width="64" height="28" rx="4" fill="#184f95"><title>typesafe-i18n · simple: 13M ops/s (20% of the fastest)</title></rect>
+<text x="228" y="440" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">13M</text>
+<rect x="262" y="422" width="64" height="28" rx="4" fill="#2a78d6"><title>typesafe-i18n · nested: 1.1M ops/s (1.7% of the fastest)</title></rect>
+<text x="294" y="440" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">1.1M</text>
+<rect x="328" y="422" width="64" height="28" rx="4" fill="#184f95"><title>typesafe-i18n · interp.: 5.8M ops/s (22% of the fastest)</title></rect>
+<text x="360" y="440" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">5.8M</text>
+<rect x="394" y="422" width="64" height="28" rx="4" fill="#184f95"><title>typesafe-i18n · plural: 1.8M ops/s (27% of the fastest)</title></rect>
+<text x="426" y="440" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">1.8M</text>
+<rect x="460" y="422" width="64" height="28" rx="4" fill="#2a78d6"><title>typesafe-i18n · select: 764K ops/s (1.5% of the fastest)</title></rect>
+<text x="492" y="440" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">764K</text>
+<rect x="526" y="422" width="64" height="28" rx="4" fill="#0d366b"><title>typesafe-i18n · num+date: 594K ops/s (79% of the fastest)</title></rect>
+<text x="558" y="440" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">594K</text>
 <rect x="592" y="422" width="64" height="28" rx="4" fill="#f0efec"/>
 <text x="624" y="440" font-size="11" fill="#898781" text-anchor="middle">n/a</text>
-<rect x="658" y="422" width="64" height="28" rx="4" fill="#3987e5"><title>typesafe-i18n · fallback: 17M ops/s (1.3% of the fastest)</title></rect>
-<text x="690" y="440" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">17M</text>
-<rect x="724" y="422" width="64" height="28" rx="4" fill="#2a78d6"><title>typesafe-i18n · switch: 219K ops/s (1.8% of the fastest)</title></rect>
-<text x="756" y="440" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">219K</text>
-<rect x="790" y="422" width="64" height="28" rx="4" fill="#6da7ec"><title>typesafe-i18n · cold start: 34K ops/s (0.2% of the fastest)</title></rect>
-<text x="822" y="440" font-size="11.5" font-weight="500" fill="#0b0b0b" text-anchor="middle">34K</text>
+<rect x="658" y="422" width="64" height="28" rx="4" fill="#3987e5"><title>typesafe-i18n · fallback: 13M ops/s (1.4% of the fastest)</title></rect>
+<text x="690" y="440" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">13M</text>
+<rect x="724" y="422" width="64" height="28" rx="4" fill="#3987e5"><title>typesafe-i18n · switch: 110K ops/s (1.2% of the fastest)</title></rect>
+<text x="756" y="440" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">110K</text>
+<rect x="790" y="422" width="64" height="28" rx="4" fill="#6da7ec"><title>typesafe-i18n · cold start: 19K ops/s (0.2% of the fastest)</title></rect>
+<text x="822" y="440" font-size="11.5" font-weight="500" fill="#0b0b0b" text-anchor="middle">19K</text>
 <text x="0" y="470" font-size="12.5" font-weight="400" fill="#0b0b0b">rosetta</text>
-<rect x="196" y="452" width="64" height="28" rx="4" fill="#184f95"><title>rosetta · simple: 19M ops/s (22% of the fastest)</title></rect>
-<text x="228" y="470" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">19M</text>
-<rect x="262" y="452" width="64" height="28" rx="4" fill="#184f95"><title>rosetta · nested: 13M ops/s (16% of the fastest)</title></rect>
-<text x="294" y="470" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">13M</text>
-<rect x="328" y="452" width="64" height="28" rx="4" fill="#1c5cab"><title>rosetta · interp.: 3.1M ops/s (8.6% of the fastest)</title></rect>
-<text x="360" y="470" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">3.1M</text>
-<rect x="394" y="452" width="64" height="28" rx="4" fill="#104281"><title>rosetta · plural: 6.3M ops/s (68% of the fastest)</title></rect>
-<text x="426" y="470" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">6.3M</text>
-<rect x="460" y="452" width="64" height="28" rx="4" fill="#0d366b"><title>rosetta · select: 51M ops/s (75% of the fastest)</title></rect>
-<text x="492" y="470" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">51M</text>
-<rect x="526" y="452" width="64" height="28" rx="4" fill="#0d366b"><title>rosetta · num+date: 1.5M ops/s (100% of the fastest)</title></rect>
-<text x="558" y="470" font-size="11.5" font-weight="700" fill="#ffffff" text-anchor="middle">1.5M</text>
+<rect x="196" y="452" width="64" height="28" rx="4" fill="#184f95"><title>rosetta · simple: 12M ops/s (18% of the fastest)</title></rect>
+<text x="228" y="470" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">12M</text>
+<rect x="262" y="452" width="64" height="28" rx="4" fill="#184f95"><title>rosetta · nested: 9.8M ops/s (15% of the fastest)</title></rect>
+<text x="294" y="470" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">9.8M</text>
+<rect x="328" y="452" width="64" height="28" rx="4" fill="#256abf"><title>rosetta · interp.: 1.5M ops/s (5.7% of the fastest)</title></rect>
+<text x="360" y="470" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">1.5M</text>
+<rect x="394" y="452" width="64" height="28" rx="4" fill="#104281"><title>rosetta · plural: 4.1M ops/s (61% of the fastest)</title></rect>
+<text x="426" y="470" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">4.1M</text>
+<rect x="460" y="452" width="64" height="28" rx="4" fill="#0d366b"><title>rosetta · select: 35M ops/s (70% of the fastest)</title></rect>
+<text x="492" y="470" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">35M</text>
+<rect x="526" y="452" width="64" height="28" rx="4" fill="#0d366b"><title>rosetta · num+date: 752K ops/s (100% of the fastest)</title></rect>
+<text x="558" y="470" font-size="11.5" font-weight="700" fill="#ffffff" text-anchor="middle">752K</text>
 <rect x="592" y="452" width="64" height="28" rx="4" fill="#f0efec"/>
 <text x="624" y="470" font-size="11" fill="#898781" text-anchor="middle">n/a</text>
 <rect x="658" y="452" width="64" height="28" rx="4" fill="#f0efec"/>
 <text x="690" y="470" font-size="11" fill="#898781" text-anchor="middle">n/a</text>
-<rect x="724" y="452" width="64" height="28" rx="4" fill="#104281"><title>rosetta · switch: 8.1M ops/s (68% of the fastest)</title></rect>
-<text x="756" y="470" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">8.1M</text>
-<rect x="790" y="452" width="64" height="28" rx="4" fill="#184f95"><title>rosetta · cold start: 2.9M ops/s (17% of the fastest)</title></rect>
-<text x="822" y="470" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">2.9M</text>
+<rect x="724" y="452" width="64" height="28" rx="4" fill="#104281"><title>rosetta · switch: 5.4M ops/s (61% of the fastest)</title></rect>
+<text x="756" y="470" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">5.4M</text>
+<rect x="790" y="452" width="64" height="28" rx="4" fill="#1c5cab"><title>rosetta · cold start: 1.4M ops/s (11% of the fastest)</title></rect>
+<text x="822" y="470" font-size="11.5" font-weight="500" fill="#ffffff" text-anchor="middle">1.4M</text>
 <text x="0" y="515" font-size="12" fill="#52514e">Share of the fastest in each column</text>
 <rect x="230" y="504" width="20" height="14" rx="3" fill="#cde2fb"/>
 <rect x="252" y="504" width="20" height="14" rx="3" fill="#b7d3f6"/>
