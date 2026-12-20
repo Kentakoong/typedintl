@@ -106,15 +106,22 @@ export function syncTabs<TLocale extends string>(
     // oxlint-disable-next-line unicorn/require-post-message-target-origin -- A BroadcastChannel has no target origin
     if (!closed && known(locale) !== undefined) channel.postMessage([locale, TAB]);
   };
-  let interacted = false;
-  const interact = (): void => {
-    interacted = true;
-  };
-  for (const type of USER_INPUT) addEventListener(type, interact, { capture: true, once: true });
   // The last locale this tab announced, followed or settled on; a switch notifies with the old
   // locale too while the new one's words load, and that notification is no change.
   let current: string = intl.getLocale();
+  /** The locale being followed, marked until the instance reaches it: it is not announced back. */
   let following: string | undefined;
+  /** A `follow` is running. */
+  let running = false;
+  let interacted = false;
+  // For the handle's life: what the user does after a `follow` ended is the user's own change, so
+  // the mark of a `follow` that never switched cannot hide it. A bounce is harmless; a lost
+  // announcement is not.
+  const interact = (): void => {
+    interacted = true;
+    if (!running) following = undefined;
+  };
+  for (const type of USER_INPUT) addEventListener(type, interact, { capture: true });
   const unsubscribe = intl.subscribe((locale) => {
     if (locale === current) return;
     current = locale;
@@ -130,11 +137,14 @@ export function syncTabs<TLocale extends string>(
     // Closed, or a newer announcement arrived while a `follow` ran.
     if (id !== newest) return;
     following = locale;
+    running = true;
     try {
       await (custom === undefined ? intl.setLocale(locale) : custom(locale));
     } catch (error) {
+      following = undefined;
       options.onLoadError?.(error, { locale });
     } finally {
+      running = false;
       // A `follow` of the app's may switch after it resolved (a navigation): that switch is the
       // followed one, so the locale stays marked until the instance reaches it.
       if (custom === undefined && following === locale) following = undefined;

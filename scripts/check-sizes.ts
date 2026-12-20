@@ -141,10 +141,11 @@ const BUDGETS: readonly SizeBudget[] = [
     // `syncTabs`: kept out of `defineI18n`, so an app that does not sync tabs pays nothing.
     name: "@typedintl/core/tabs",
     entry: "packages/typedintl/dist/tabs/index.js",
-    // Measured 654 B + 1%: 435 B before `announce()`, `announce: "manual"`, `follow`, the tab id
+    // Measured 664 B + 1%: 435 B before `announce()`, `announce: "manual"`, `follow`, the tab id
     // (kept on the realm, for every copy of the module) that keeps a tab's own handles from
-    // following each other, and a `follow` that switches after it resolved.
-    maxGzipBytes: 661,
+    // following each other, and a `follow` that switches after it resolved (its mark ends at
+    // the user's next click or key press, so no change of the user's is left unannounced).
+    maxGzipBytes: 671,
   },
   {
     name: "@typedintl/core/intl",

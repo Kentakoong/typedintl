@@ -285,6 +285,35 @@ describe("syncTabs", () => {
     ears.close();
   });
 
+  it.each(["never switches", "throws"] as const)(
+    "a follow that %s, then the user picks that locale: announced",
+    async (kind) => {
+      const i18n = tab();
+      const ears = listener(kind);
+      const tabs = syncTabs(i18n, {
+        name: kind,
+        follow: () => {
+          if (kind === "throws") throw new Error("no page");
+        },
+        onLoadError: () => undefined,
+      });
+      click();
+      const other = new BroadcastChannel(`typedintl:${kind}`);
+      // oxlint-disable-next-line unicorn/require-post-message-target-origin -- A BroadcastChannel has no target origin
+      other.postMessage("de");
+      await settle();
+      expect(i18n.intl.getLocale()).toBe("en");
+      // Later the user picks that locale in this tab: the other tabs are told.
+      click();
+      await i18n.intl.setLocale("de");
+      await settle();
+      expect(ears.heard).toEqual(["de", "de"]);
+      tabs.close();
+      other.close();
+      ears.close();
+    },
+  );
+
   it("follow replaces the switch: one at a time, the newest announcement wins", async () => {
     const i18n = tab();
     const { promise: first, resolve: release } = Promise.withResolvers<void>();
