@@ -3,11 +3,11 @@
  * enough to crash the process never reaches the in-process parser: what the gate is not sure of
  * parses in a child process, where a crash becomes a clean error.
  */
+import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { Worker } from "node:worker_threads";
 import { describe, expect, it } from "vitest";
 import { isSureToParse, parseCatalogModule } from "../../src/catalog/parse-gate.js";
 import { checkProject } from "../../src/check/checker.js";
@@ -84,6 +84,30 @@ function read(file: string, source: string): unknown {
   }
 }
 
+/** Parses each source on a worker thread with the 0.34 MB stack the child parses on, in a child process. */
+function parsesOnTheChildStack(sources: readonly (readonly string[])[]): {
+  parsed: number;
+  crashed: boolean;
+} {
+  const oxc = createRequire(import.meta.url).resolve("oxc-parser");
+  const script = `const { Worker } = require("node:worker_threads");
+    const [oxc, input] = [process.argv[1], require("node:fs").readFileSync(0, "utf8")];
+    const worker = new Worker(
+      \`const { parentPort, workerData } = require("node:worker_threads");
+       const { parseSync } = require(workerData.oxc);
+       for (const [file, source] of workerData.sources) parseSync(file, source).errors.length;
+       parentPort.postMessage(workerData.sources.length);\`,
+      { eval: true, workerData: { oxc, sources: JSON.parse(input) }, resourceLimits: { stackSizeMb: 0.34 } },
+    );
+    worker.once("message", (count) => { process.stdout.write(String(count)); process.exit(0); });
+    worker.once("error", () => process.exit(2));`;
+  const child = spawnSync(process.execPath, ["-e", script, oxc], {
+    input: JSON.stringify(sources),
+    encoding: "utf8",
+  });
+  return { parsed: child.status === 0 ? Number(child.stdout) : 0, crashed: child.status !== 0 };
+}
+
 describe("the parse gate", { timeout: 60_000 }, () => {
   it.each(DEEP)("does not crash on %s: it is refused with a clean error", (_name, file, source) => {
     expect(isSureToParse(source, file.endsWith(".js"))).toBe(false);
@@ -144,9 +168,9 @@ describe("the parse gate", { timeout: 60_000 }, () => {
     });
   });
 
-  it("is sure only of what parses with a threefold margin on a 1 MB stack", async () => {
+  it("is sure only of what parses with a threefold margin on a 1 MB stack", () => {
     // Each construct that costs the stack most per point of score, at the most levels the gate is
-    // sure of. Each must parse on a worker thread with 0.4 MB of stack, 2.5 times less than 1 MB.
+    // sure of. Each must parse on a worker thread with the 0.34 MB stack the child parses on.
     const constructs: readonly ((levels: number) => string)[] = [
       (n) => `${"a: if (1) ".repeat(n)};\n`,
       (n) => words(`${"function(){return ".repeat(n)}1${"}".repeat(n)}`),
@@ -162,6 +186,8 @@ describe("the parse gate", { timeout: 60_000 }, () => {
       (n) => words(`${"a=".repeat(n)}1`),
       (n) => words(`${"new ".repeat(n)}X`),
       (n) => `type X = ${"keyof ".repeat(n)}A;\n`,
+      (n) => `${"for (;;) ".repeat(n)};\n`,
+      (n) => words(`${"async (".repeat(n)}1${")".repeat(n)}`),
     ];
     const deepestSure = constructs.map((construct) => {
       let levels = 1;
@@ -172,19 +198,9 @@ describe("the parse gate", { timeout: 60_000 }, () => {
     let levels = 1;
     while (isSureToParse(generics(levels + 1), true)) levels++;
     deepestSure.push(["en.tsx", generics(levels)]);
-    const oxc = createRequire(import.meta.url).resolve("oxc-parser");
-    const parsed = await new Promise<number>((resolve, reject) => {
-      const worker = new Worker(
-        `const { parseSync } = require(${JSON.stringify(oxc)});
-         const { parentPort, workerData } = require("node:worker_threads");
-         for (const [file, source] of workerData) parseSync(file, source).errors.length;
-         parentPort.postMessage(workerData.length);`,
-        { eval: true, workerData: deepestSure, resourceLimits: { stackSizeMb: 0.4 } },
-      );
-      worker.once("message", resolve);
-      worker.once("error", reject);
-    });
-    expect(parsed).toBe(constructs.length + 1);
+    // In a child process, so that a stack too small for one of them fails this test, not the run.
+    const parsed = parsesOnTheChildStack(deepestSure);
+    expect(parsed).toEqual({ parsed: constructs.length + 1, crashed: false });
   });
 
   it("parses in a child that loads nothing from NODE_OPTIONS, and reads large files", () => {

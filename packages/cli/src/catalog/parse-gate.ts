@@ -10,28 +10,37 @@
  * of it, on plain ASCII only, keeps a whole-file score under {@link SURE_SCORE}, with no count
  * ever going down: 7 for each level of the deepest bracket nesting, plus the weight of every
  * operator token in the file. Most tokens weigh 1; a few weigh what one level of their construct
- * costs the stack against the others: `${` 3 more than its bracket, `<` 7, `if`, `for`, `while`,
- * `with`, `else`, `do`, a label's `:` and `=>` 5, `?` and `=` 4, `function` and `class` 3, `new`,
- * `keyof`, `readonly`, `unique` and `infer` 2. `,`, `;` and a key's `:` weigh nothing, and a
- * bracket or a template counts as a token only right after a value (a call, an index, a tag).
- * Since no count goes down, no arrangement of tokens can hide nesting from it. Under the cap,
- * every construct measured stays at under a third of its crash depth on a 1 MB stack: functions
- * reach 83 levels (293 crash), templates 100 (361), unclosed generics 142 (470), object types 142
- * (494), labels, `if` and `do` chains 200 (654), arrows 200 (703), conditionals and assignments
- * 250 (825), `new` 500 (1,801), `keyof` 500 (2,460), member, call and sum chains 1,000 (4,901).
+ * costs the stack against the others: `${` 3 more than its bracket, `<` 7, `if`, `while`,
+ * `with`, `else`, `do`, a label's `:` and `=>` 5, `for` 6, `async` 5, `?` and `=` 4, `function` and
+ * `class` 3, `new`, `keyof`, `readonly`, `unique` and `infer` 2. `,`, `;` and a key's `:` weigh
+ * nothing, and a bracket or a template counts as a token only right after a value (a call, an
+ * index, a tag). Since no count goes down, no arrangement of tokens can hide nesting from it. Under
+ * the cap, every construct measured stays at under a third of its crash depth on a 1 MB stack:
+ * functions reach 82 levels (293 crash), `async (` 82 (275), `for` chains 165 (583), templates 99
+ * (361), unclosed generics 142 (470), object types 142 (494), labels, `if` and `do` chains 198
+ * (654), arrows 198 (703), conditionals and assignments 248 (825), `new` 496 (1,801), `keyof` 498
+ * (2,460), member, call and sum chains 1,000 (4,901).
  *
  * Every other source is first parsed in a child process, on a worker thread with a third of a
  * 1 MB stack: one the gate cannot read exactly on ASCII alone (outside strings, templates and
  * comments: a non-ASCII character but a leading BOM, `\`, `#`, an HTML-like comment, a `/` that
  * opens no comment; a string that does not end on its line; where the dialect reads JSX, a `<` that
- * may open an element: one not right after a name, a literal or `]`), or one past the score. When the child's parse returns, the parse in-process has the same
- * threefold margin and runs; when it crashes, the module is refused with a parse error naming the
- * file.
+ * may open an element: one not right after a name, a literal or `]`), or one past the score. When
+ * the child's parse returns, the parse in-process has the same threefold margin and runs; when it
+ * crashes, the module is refused with a parse error naming the file. A file costs at most one
+ * process start per file and content, however often and by whichever reader it is parsed.
+ *
+ * Windows may not honour the child's small stack. There, one more process start per process
+ * (not per file) parses a nest known to crash on that stack, before the first file the gate is not
+ * sure of. If that survives, a child's parse proves nothing, and such a file is parsed only when
+ * its score, with what the gate cannot read counted at the heaviest weight, is under the cap;
+ * otherwise it is refused, with the reason.
  */
-import { spawnSync } from "node:child_process";
+import { spawnSync, type SpawnSyncReturns } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
 import { parseSync, type ParseResult, type ParserOptions, type Program } from "oxc-parser";
+import { dialectOptions } from "./parse-module.js";
 
 /** The score past which a source parses in a child process (see the module comment). */
 export const SURE_SCORE = 1000;
@@ -60,6 +69,7 @@ export interface GatedParse {
  */
 const OPERATOR_WORDS: ReadonlyMap<string, number> = new Map([
   ["new", 2],
+  ["async", 5],
   ["typeof", 1],
   ["void", 1],
   ["delete", 1],
@@ -79,7 +89,7 @@ const OPERATOR_WORDS: ReadonlyMap<string, number> = new Map([
   ["unique", 2],
   ["import", 1],
   ["if", 5],
-  ["for", 5],
+  ["for", 6],
   ["while", 5],
   ["with", 5],
   ["else", 5],
@@ -109,6 +119,8 @@ class Unsure extends Error {}
 interface Scan {
   readonly source: string;
   readonly jsx: boolean;
+  /** Counts what the gate cannot read exactly, at the heaviest weight, instead of giving up. */
+  readonly lenient: boolean;
   /** Open brackets, innermost last; `$` for a template's `${`. */
   readonly open: string[];
   deepest: number;
@@ -158,6 +170,16 @@ function operator(scan: Scan, count = 1): void {
   check(scan);
 }
 
+/** What a source the gate cannot read exactly weighs where it counts it anyway (see {@link Scan}). */
+const LENIENT_WEIGHT = 7;
+
+/** Where the gate cannot read on: unsure, or, when lenient, counted at its heaviest, then `next`. */
+function giveUp(scan: Scan, next: number): number {
+  if (!scan.lenient) throw new Unsure();
+  operator(scan, LENIENT_WEIGHT);
+  return next;
+}
+
 function openBracket(scan: Scan, bracket: string): void {
   if (afterValue(scan)) operator(scan);
   scan.open.push(bracket);
@@ -167,14 +189,15 @@ function openBracket(scan: Scan, bracket: string): void {
 }
 
 /** Past a `'` or `"` string at `at`; a string that does not end on its line is unsure. */
-function skipString(source: string, at: number): number {
+function skipString(scan: Scan, at: number): number {
+  const { source } = scan;
   const quote = source[at] ?? "";
   let index = at + 1;
   for (;;) {
     const end = source.indexOf(quote, index);
-    if (end === -1) throw new Unsure();
-    const text = source.slice(index, end);
-    if (text.includes("\n") || text.includes("\r")) throw new Unsure();
+    const text = end === -1 ? "\n" : source.slice(index, end);
+    if (text.includes("\n") || text.includes("\r")) return giveUp(scan, at + 1);
+
     const escape = text.indexOf("\\");
     if (escape === -1) return end + 1;
     // Past the escaped character, and look again.
@@ -200,21 +223,21 @@ function templateText(scan: Scan, at: number): number {
       return index + 2;
     }
   }
-  throw new Unsure();
+  return giveUp(scan, source.length);
 }
 
 /** Past the comment at `at`; a `/` that opens none (a regex or a division) is unsure. */
-function skipComment(source: string, at: number): number {
+function skipComment(scan: Scan, at: number): number {
+  const { source } = scan;
   const next = source[at + 1];
   if (next === "/") {
     let index = at + 2;
     while (index < source.length && !isLineEnd(codeAt(source, index))) index++;
     return index;
   }
-  if (next !== "*") throw new Unsure();
+  if (next !== "*") return giveUp(scan, at + 1);
   const end = source.indexOf("*/", at + 2);
-  if (end === -1) throw new Unsure();
-  return end + 2;
+  return end === -1 ? giveUp(scan, source.length) : end + 2;
 }
 
 /** Past the word or number at `at`. */
@@ -233,7 +256,7 @@ function word(scan: Scan, at: number): number {
 function closeBracket(scan: Scan, char: string, at: number): number {
   const innermost = scan.open.pop();
   if (innermost === "$" && char === "}") return templateText(scan, at + 1);
-  if (innermost !== MATCHING[char]) throw new Unsure();
+  if (innermost !== MATCHING[char]) giveUp(scan, at);
   token(scan, char);
   return at + 1;
 }
@@ -254,7 +277,7 @@ function punctuator(scan: Scan, char: string, at: number): number {
     return at + 1;
   }
   if (char === ")" || char === "]" || char === "}") return closeBracket(scan, char, at);
-  if (unreadable(scan, char, at)) throw new Unsure();
+  if (unreadable(scan, char, at)) giveUp(scan, at);
   if (char === "=" && scan.source[at + 1] === ">") {
     operator(scan, ARROW_WEIGHT);
     token(scan, "=>");
@@ -282,13 +305,14 @@ function step(scan: Scan, at: number): number {
   const code = codeAt(source, at);
   if (code > 127) {
     if (code === BOM && at === 0) return 1;
-    throw new Unsure();
+    // Past the character, read as a space: a keyword beside it still counts.
+    return giveUp(scan, at + (code > 0xff_ff ? 2 : 1));
   }
   // Tab, line feed, vertical tab, form feed, carriage return and space.
   if ((code >= 9 && code <= 13) || code === 32) return at + 1;
   if (isWordCode(code)) return word(scan, at);
   const char = source[at] ?? "";
-  if (char === "/") return skipComment(source, at);
+  if (char === "/") return skipComment(scan, at);
   if (char === "'" || char === '"' || char === "`") return literal(scan, char, at);
   return punctuator(scan, char, at);
 }
@@ -298,7 +322,7 @@ function literal(scan: Scan, char: string, at: number): number {
   if (afterValue(scan)) operator(scan);
   if (char === "`") return templateText(scan, at + 1);
   token(scan, "v");
-  return skipString(scan.source, at);
+  return skipString(scan, at);
 }
 
 /**
@@ -307,12 +331,15 @@ function literal(scan: Scan, char: string, at: number): number {
  *
  * @param source - The module's source.
  * @param jsx - Whether the parser reads JSX in it.
+ * @param lenient - Whether to count what the gate cannot read exactly (each at the heaviest
+ *   weight, a non-ASCII character as a space) instead of giving up on it.
  * @returns `true` when it may parse in-process.
  */
-export function isSureToParse(source: string, jsx: boolean): boolean {
+export function isSureToParse(source: string, jsx: boolean, lenient = false): boolean {
   const scan: Scan = {
     source,
     jsx,
+    lenient,
     open: [],
     deepest: 0,
     operators: 0,
@@ -325,7 +352,7 @@ export function isSureToParse(source: string, jsx: boolean): boolean {
     if (error instanceof Unsure) return false;
     throw error;
   }
-  return scan.open.length === 0;
+  return lenient || scan.open.length === 0;
 }
 
 /**
@@ -366,6 +393,10 @@ function childEnvironment(): NodeJS.ProcessEnv {
   return env;
 }
 
+/** Why a file is refused where the child's small stack is not honoured. */
+const UNPROVEN =
+  "could not be checked for nesting that crashes the parser: the gate cannot read it exactly, and this system gives no small stack to try it on first";
+
 /** A parse that failed with `message` and no position. */
 function failed(message: string): GatedParse {
   return { program: parseSync("empty.ts", "").program, errors: [{ message, labels: [] }] };
@@ -375,12 +406,22 @@ function failed(message: string): GatedParse {
 const WINDOWS_CRASH = 0xc0_00_00_00;
 
 let oxcEntry: string | undefined;
+let honoured: boolean | undefined;
+/** Nested arrays, at a depth that crashes a parse on a worker stack of {@link CHILD_STACK_MB}. */
+const CANARY_DEPTH = 2000;
 
-/** The child's answer by file, options and content, so a file costs one child however often it is read. */
+/** The child's answer by file, dialect and content, so a file costs one child however often it is read. */
 const childAnswers = new Map<string, string>();
 const MAX_CHILD_ANSWERS = 1000;
 
-/** {@link childProblem}, asked once per file, options and content. */
+/** What the parser reads `file` as: the language from the options, else from the extension. */
+function dialectOf(file: string, options: ParserOptions): string {
+  const lang =
+    options.lang ?? /\.([cm]?[jt]sx?)$/iu.exec(file)?.[1]?.toLowerCase().replace(/^[cm]/u, "");
+  return `${lang ?? ""}:${options.sourceType ?? ""}`;
+}
+
+/** {@link childProblem}, asked once per file, dialect and content. */
 function cachedChildProblem(
   file: string,
   source: string,
@@ -389,7 +430,7 @@ function cachedChildProblem(
   const key = createHash("sha256")
     .update(file)
     .update("\0")
-    .update(JSON.stringify(options))
+    .update(dialectOf(file, options))
     .update("\0")
     .update(process.env["TYPEDINTL_NO_RAW_TRANSFER"] ?? "")
     .update("\0")
@@ -407,14 +448,15 @@ function cachedChildProblem(
   return answer === "" ? undefined : answer;
 }
 
-/**
- * Tries the parse in a child process on a small stack. `undefined` when it parsed there, so the
- * parse in-process is safe; else why it may not be done.
- */
-function childProblem(file: string, source: string, options: ParserOptions): string | undefined {
+/** Parses `source` in a child process on {@link CHILD_STACK_MB}. */
+function runChild(
+  file: string,
+  source: string,
+  options: ParserOptions,
+  timeout: number,
+): SpawnSyncReturns<string> {
   oxcEntry ??= createRequire(import.meta.url).resolve("oxc-parser");
-  const timeout = childTimeout(source);
-  const child = spawnSync(
+  return spawnSync(
     process.execPath,
     ["-e", CHILD_SCRIPT, oxcEntry, file, JSON.stringify(options), String(CHILD_STACK_MB)],
     {
@@ -425,6 +467,35 @@ function childProblem(file: string, source: string, options: ParserOptions): str
       env: childEnvironment(),
     },
   );
+}
+
+/** Whether the child died of a crash: a signal, or a status Windows gives a crashed process. */
+const crashedChild = (child: SpawnSyncReturns<string>): boolean =>
+  child.signal !== null || (child.status ?? 0) >= WINDOWS_CRASH;
+
+/**
+ * Whether the child's small stack is honoured here. Windows may not honour it: a file could then
+ * pass the child and still crash in-process. A one-time check per process parses a nest that is
+ * known to crash on that stack; where it survives, the stack is not small.
+ */
+function smallStackHonoured(): boolean {
+  if (process.platform !== "win32") return true;
+  honoured ??= (() => {
+    const nest = `${"[".repeat(CANARY_DEPTH)}${"]".repeat(CANARY_DEPTH)}`;
+    const child = runChild("canary.ts", `export default ${nest};\n`, {}, childTimeout(nest));
+    // A child that does not run at all is judged by the file's own child, which then reports it.
+    return child.status !== 0;
+  })();
+  return honoured;
+}
+
+/**
+ * Tries the parse in a child process on a small stack. `undefined` when it parsed there, so the
+ * parse in-process is safe; else why it may not be done.
+ */
+function childProblem(file: string, source: string, options: ParserOptions): string | undefined {
+  const timeout = childTimeout(source);
+  const child = runChild(file, source, options, timeout);
   if (child.status === 0) return undefined;
   if (child.error !== undefined && "code" in child.error && child.error.code === "ETIMEDOUT") {
     return `timed out after ${String(timeout / 1000)} s parsing in a separate process`;
@@ -433,8 +504,7 @@ function childProblem(file: string, source: string, options: ParserOptions): str
     const code = "code" in child.error ? String(child.error.code) : child.error.name;
     return `could not be parsed in a separate process (${code})`;
   }
-  const crashed = child.signal !== null || (child.status ?? 0) >= WINDOWS_CRASH;
-  if (crashed) {
+  if (crashedChild(child)) {
     return `nested too deep to parse safely: the parser crashed on it (${child.signal ?? `exit code ${String(child.status)}`})`;
   }
   const reason = child.stderr.trim().split("\n").at(-1) ?? "";
@@ -447,22 +517,24 @@ function childProblem(file: string, source: string, options: ParserOptions): str
  *
  * @param file - The file name (picks the dialect, and whether JSX is read).
  * @param source - The module's source.
- * @param options - The parser's options, as the in-process parse passes them.
- * @param parse - The in-process parse, when it is not a plain `parseSync`.
+ * @param parse - The in-process parse, when it is not a plain `parseSync` of the dialect.
+ * @param smallStack - Whether the child's small stack is honoured (see {@link smallStackHonoured}).
  * @returns The program and the parse errors; a crash or a tree nested too deep is an error with
  *   no position.
  */
 export function parseCatalogModule(
   file: string,
   source: string,
-  options: ParserOptions = {},
-  parse: () => ParseResult = () => parseSync(file, source, options),
+  parse: () => ParseResult = () => parseSync(file, source, dialectOptions(file)),
+  smallStack: () => boolean = smallStackHonoured,
 ): GatedParse {
-  const jsx =
-    options.lang === undefined
-      ? !NO_JSX_RE.test(file)
-      : options.lang === "jsx" || options.lang === "tsx";
+  const options = dialectOptions(file) ?? {};
+  const jsx = options.lang === undefined ? !NO_JSX_RE.test(file) : options.lang === "jsx";
   if (isSureToParse(source, jsx)) return parse();
+  if (!smallStack()) {
+    // The child's parse proves nothing here, so the nesting that is certain is all the gate has.
+    return isSureToParse(source, jsx, true) ? parse() : failed(UNPROVEN);
+  }
   const problem = cachedChildProblem(file, source, options);
   return problem === undefined ? parse() : failed(problem);
 }

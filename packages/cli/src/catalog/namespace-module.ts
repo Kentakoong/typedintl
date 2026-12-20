@@ -456,7 +456,7 @@ export type NamespaceKind = "namespace" | "bundled" | undefined;
 export function namespaceKind(code: string, file = "module.ts"): NamespaceKind {
   if (!MENTIONS_RE.test(code)) return undefined;
   const name = MODULE_EXT_RE.test(file) ? file : `${file}.ts`;
-  const parsed = parseCatalogModule(name, code, { lang: name.endsWith("x") ? "tsx" : "ts" });
+  const parsed = parseCatalogModule(name, code);
   if (parsed.errors.length > 0 || !isNamespaceProgram(parsed.program)) return undefined;
   const options = defineCallOf(parsed.program)?.options;
   return options !== undefined && isBundledOption(options) ? "bundled" : "namespace";

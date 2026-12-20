@@ -314,9 +314,7 @@ async function readLanguageFile(
   } catch {
     return undefined;
   }
-  const parsed = parseCatalogModule(module.file, code, {
-    lang: module.file.endsWith("x") ? "tsx" : "ts",
-  });
+  const parsed = parseCatalogModule(module.file, code);
   return parsed.errors.length > 0 ? undefined : { module, program: parsed.program, code };
 }
 
