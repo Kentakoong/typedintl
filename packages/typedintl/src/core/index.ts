@@ -32,6 +32,7 @@ export { createIntl } from "./intl.js";
 export { messagesOf } from "./messages.js";
 export {
   createMissingReporter,
+  relayMisses,
   type DroppedMissingReports,
   type MissingReport,
   type MissingReporterOptions,

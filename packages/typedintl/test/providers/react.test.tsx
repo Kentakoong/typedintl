@@ -1231,6 +1231,59 @@ describe("namespaces in React", () => {
     });
   });
 
+  it.each([0, 1, 2, 3, 4, 5, 6, 8, 12])(
+    "a switch rendered %i ticks into a preload of the new locale never renders the earlier locale's words",
+    async (ticks) => {
+      const { createRoot } = await import("react-dom/client");
+      const { home, i18n, intercept } = namespaceApp();
+      await i18n.preload("en", { namespaces: [home] });
+      const gate = Promise.withResolvers<void>();
+      intercept((path) =>
+        path.endsWith("/th")
+          ? gate.promise.then(() => ({ default: { title: "หน้าแรก", card: { label: "การ์ด {n}" } } }))
+          : undefined,
+      );
+      const rendered: string[] = [];
+      function Probe(): React.ReactNode {
+        const title = i18n.useTranslations(home)("title");
+        const [locale] = i18n.useLocale();
+        rendered.push(`${locale}:${title}`);
+        return createElement("p", null, title);
+      }
+      const page = (locale: "en" | "th"): React.ReactNode =>
+        createElement(
+          i18n.IntlProvider,
+          { locale },
+          createElement(Suspense, { fallback: "…" }, createElement(Probe)),
+        );
+      const root = createRoot(asRootContainer(dom.container));
+      React.act(() => {
+        root.render(page("en"));
+      });
+      // Not a render's load: `<IntlProvider locale="th">` renders somewhere along it.
+      const preloading = i18n.preload("th", { namespaces: [home] });
+      gate.resolve();
+      for (let tick = 0; tick < ticks; tick++) {
+        // oxlint-disable-next-line no-await-in-loop -- one microtask at a time
+        await Promise.resolve();
+      }
+      React.act(() => {
+        root.render(page("th"));
+      });
+      await React.act(async () => {
+        await preloading;
+        await new Promise((resolve) => {
+          setTimeout(resolve, 0);
+        });
+      });
+      expect(dom.container.toHTML()).toContain("<p>หน้าแรก</p>");
+      expect(new Set(rendered)).toEqual(new Set(["en:Home", "th:หน้าแรก"]));
+      React.act(() => {
+        root.unmount();
+      });
+    },
+  );
+
   it("useTranslations(namespace).scope(other) reads the other namespace's words", () => {
     const page = defineMessages({ title: "Page" });
     const common = defineMessages({ hello: "Hello" });

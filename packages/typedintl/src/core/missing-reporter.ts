@@ -149,3 +149,29 @@ export function createMissingReporter(
     }
   };
 }
+
+/**
+ * `globalThis[MISS_WATCHER]`: the listener `watchMisses` (`@typedintl/core/testing`) put in place
+ * (`Symbol.for`: the same in every bundle copy).
+ */
+const MISS_WATCHER = Symbol.for("typedintl.missWatcher");
+
+/**
+ * An `onMissing` for an app's instance outside production: it hands each miss to the watcher a
+ * test put in place with `watchMisses` from `@typedintl/core/testing`, and to nobody without one.
+ * The instance is built once, with the app; a test set-up listens to it later, with no code of
+ * the app in between.
+ *
+ * @param event - The miss.
+ * @example
+ * ```ts
+ * const i18n = defineI18n({
+ *   config,
+ *   onMissing: import.meta.env.PROD ? createMissingReporter({ sink }) : relayMisses,
+ * });
+ * ```
+ */
+export function relayMisses(event: MissingTranslationEvent): void {
+  const watcher: unknown = Reflect.get(globalThis, MISS_WATCHER);
+  if (typeof watcher === "function") Reflect.apply(watcher, undefined, [event]);
+}

@@ -1,5 +1,5 @@
 import { isFn, isObj, own } from "@typedintl/shared";
-import { type HandleState, handleState, preloadNamespaces, registry } from "../core/namespace.js";
+import { type HandleState, handleState, registry } from "../core/namespace.js";
 import type { Namespace } from "../core/types.js";
 import { SET_INFO, type SetInfo } from "./set.js";
 
@@ -47,24 +47,72 @@ function routeContextOf(context: ReadContext): unknown {
   return context?.["context"] ?? (isObj(match) ? match["context"] : undefined);
 }
 
+/** An optional locale param in a route's id (`/{-$locale}/billing`). */
+const OPTIONAL_LOCALE = /\{-\$(?:locale|lang)\}/u;
+
+/** Whether the page's route (the deepest match, else the route a loader runs for) has one. */
+function hasOptionalLocale(context: ReadContext, deepest: unknown): boolean {
+  const route: unknown = context?.["route"];
+  return [isObj(deepest) ? deepest["routeId"] : 0, isObj(route) ? route["id"] : 0].some(
+    (id) => typeof id === "string" && OPTIONAL_LOCALE.test(id),
+  );
+}
+
+/**
+ * The deepest match of the pages `beforeLoad` ran for last, by `location.href`: TanStack hands a
+ * loader no `matches`, so a root or pathless route's loader finds the page's route here.
+ */
+const pages = new Map<string, unknown>();
+/** Pages remembered at once: navigations and link preloads in flight. */
+const MAX_PAGES = 32;
+
+/** The address a route's code runs for (`location.href`). */
+function hrefOf(context: ReadContext): string | undefined {
+  const location: unknown = context?.["location"];
+  const href: unknown = isObj(location) ? location["href"] : undefined;
+  return typeof href === "string" ? href : undefined;
+}
+
+/** The page's deepest match: of `matches`, else the one its `beforeLoad` saw. */
+function deepestOf(context: ReadContext): unknown {
+  const matches: unknown = context?.["matches"];
+  const href = hrefOf(context);
+  if (!Array.isArray(matches)) return href === undefined ? undefined : pages.get(href);
+  const deepest: unknown = matches.at(-1);
+  if (href !== undefined && pages.get(href) !== deepest) {
+    if (pages.size >= MAX_PAGES) pages.clear();
+    pages.set(href, deepest);
+  }
+  return deepest;
+}
+
+/** The locales a route's reads choose from when nothing in the route names one. */
+interface Fallbacks {
+  /** The instance's active locale. */
+  readonly active: () => unknown;
+  /** Its default locale. */
+  readonly fallback?: unknown;
+}
+
 /**
  * The locale a route's reads load in: its locale param (of the deepest match, which holds every
- * param of the page), else the locale its router context holds, else the request's, else the
- * active one.
+ * param of the page), else the locale its router context holds, else the request's. With none of
+ * those, a path that left out its optional locale param (`{-$locale}`) is in the default locale,
+ * whatever locale the page before it was in; any other route is in the active one.
  */
 function localeOf(
   context: ReadContext,
   isLocale: (value: unknown) => value is string,
-  active: () => unknown,
+  { active, fallback }: Fallbacks,
 ): string | undefined {
-  const matches: unknown = context?.["matches"];
-  const deepest: unknown = Array.isArray(matches) ? matches.at(-1) : undefined;
+  const deepest = deepestOf(context);
   const routeContext = routeContextOf(context);
   const candidates = [
     () => paramLocale(isObj(deepest) ? deepest["params"] : undefined, isLocale),
     () => paramLocale(context?.["params"], isLocale),
     () => (isObj(routeContext) ? own(routeContext, "locale") : undefined),
     requestLocale,
+    () => (hasOptionalLocale(context, deepest) ? fallback : undefined),
     active,
   ];
   for (const candidate of candidates) {
@@ -133,22 +181,21 @@ function loadReads(reads: readonly unknown[], context: ReadContext): Promise<voi
   for (const watcher of registry().watchers) {
     for (const state of states) {
       loads.push(
-        watcher.load?.(state, (locales, active) => {
+        watcher.load?.(state, (locales, active, fallback) => {
           const locale = localeOf(
             context,
             (value): value is string =>
               typeof value === "string" &&
               locales.includes(value) &&
               (set === undefined || set.info.isLocale(value)),
-            () => set?.info.active() ?? active,
+            { active: () => set?.info.active() ?? active, fallback },
           );
           return locale === undefined ? [] : [locale];
         }),
       );
     }
   }
-  const locale =
-    set === undefined ? undefined : localeOf(context, set.info.isLocale, set.info.active);
+  const locale = set === undefined ? undefined : localeOf(context, set.info.isLocale, set.info);
   if (set !== undefined && locale !== undefined) {
     const handles = reads.filter((value): value is Namespace => handleState(value) !== undefined);
     loads.push(set.preload(locale, handles));
@@ -222,9 +269,10 @@ function wrapBeforeLoad(
 ): BeforeLoad {
   const wrapped: BeforeLoad = function (this: unknown, context) {
     startMatches(route, context);
-    // Words its component's code uses (a toast it fires later) start too, in the browser only.
+    // Words its component's code uses (a toast it fires later) start too, in the browser only,
+    // in the route's locale: a link to another locale's page loads them once, not twice.
     const uses: unknown = Reflect.get(route, USES);
-    if (Array.isArray(uses)) preloadNamespaces(uses);
+    if (Array.isArray(uses) && typeof window !== "undefined") void loadReads(uses, context);
     void loadReads(readsOf(route), context);
     const pending = loadReads(ownReads, context);
     if (pending === undefined) return original?.call(this, context);
@@ -241,12 +289,36 @@ function wrapOption(
   options: Record<string, unknown>,
   key: string,
   reads: readonly unknown[],
+  beside: readonly unknown[] = [],
 ): void {
   const value = options[key];
   if (isFn(value)) {
-    options[key] = withReads(value, reads);
+    options[key] = withReads(value, reads, beside);
   } else if (isObj(value) && isFn(value["handler"])) {
-    options[key] = { ...value, handler: withReads(value["handler"], reads) };
+    options[key] = { ...value, handler: withReads(value["handler"], reads, beside) };
+  }
+}
+
+/** The loader of a route that has none and waits for its component's words. */
+const noLoader = (): void => {};
+
+/**
+ * Wraps the options that wait for their own reads. `waited` are the words the route's components
+ * use, in the browser: no server render sends a page the browser builds its words (a client
+ * navigation, a route with `ssr: false`, an app without a server), so the loader's result waits
+ * for them, as the router waits for the component's code, and the page never shows a fallback
+ * for words. The loader itself starts at once: only its result waits.
+ */
+function wrapAwaiting(
+  options: Record<string, unknown>,
+  reads: Readonly<Record<string, readonly unknown[]>>,
+  waited: readonly unknown[],
+): void {
+  if (waited.length > 0) options["loader"] ??= noLoader;
+  for (const key of AWAITING_OPTIONS) {
+    const optionReads = reads[key] ?? [];
+    const beside = key === "loader" ? waited : [];
+    if (optionReads.length + beside.length > 0) wrapOption(options, key, optionReads, beside);
   }
 }
 
@@ -254,14 +326,17 @@ function wrapOption(
  * The plugin calls this in each TanStack route module (`export const Route = ...`) whose code
  * outside components reads namespaces. The route's `beforeLoad` starts them all, in the route's
  * locale (its `$locale` or `$lang` param, its context's `locale`, the request's, else the active
- * one), through the request's namespace set when the router context holds one, and waits for its
- * own; its `loader`, `head`, `scripts` and `headers` each wait for theirs. Not written by hand.
+ * one; a path without its optional `{-$locale}` param: the default one), through the request's
+ * namespace set when the router context holds one, and waits for its own; its `loader`, `head`,
+ * `scripts` and `headers` each wait for theirs. In the browser the `loader` also waits for the
+ * words the route's component uses. Not written by hand.
  *
  * @internal
  * @param route - The route (`createFileRoute(...)(...)`, `createRootRoute(...)`).
  * @param reads - By option (`beforeLoad`, `loader`, `head`, `scripts`, `headers`, and `other`:
  *   started only), the namespaces its code reaches.
- * @param uses - The other namespaces its module reaches (its component's): started, not awaited.
+ * @param uses - The other namespaces its module reaches (its component's): started by
+ *   `beforeLoad`, and awaited by the `loader` in the browser.
  * @returns `route`.
  */
 export function routeReads<TRoute>(
@@ -283,10 +358,7 @@ export function routeReads<TRoute>(
     isFn(current) ? current : undefined,
     reads["beforeLoad"] ?? [],
   );
-  for (const key of AWAITING_OPTIONS) {
-    const optionReads = reads[key];
-    if (optionReads !== undefined && optionReads.length > 0) wrapOption(options, key, optionReads);
-  }
+  wrapAwaiting(options, reads, typeof window === "undefined" ? [] : uses);
   return route;
 }
 
@@ -300,21 +372,29 @@ export function routeReads<TRoute>(
  * @internal
  * @param fn - The exported function.
  * @param reads - The namespaces the code reaches.
+ * @param beside - Namespaces the result waits for too, but `fn` does not: a route's component's
+ *   words, which load beside its loader's data.
  * @returns A function that loads them, then calls `fn` with the same arguments: its result, or a
  *   promise of it while they load (React Router and TanStack await either).
  */
 export function withReads<TArgs extends unknown[], TResult>(
   fn: (...args: TArgs) => TResult,
   reads: readonly unknown[],
+  beside: readonly unknown[] = [],
 ): (...args: TArgs) => TResult | Promise<TResult> {
   // What the plugin wraps is whatever the module exported: anything but a function stays as it is.
   const exported: unknown = fn;
   if (!isFn(exported) || isWrapped(exported)) return fn;
   const wrapped = function (this: unknown, ...args: TArgs): TResult | Promise<TResult> {
     const [first] = args;
-    const pending = loadReads(reads, isObj(first) ? first : undefined);
-    if (pending === undefined) return fn.apply(this, args);
-    return pending.then(() => fn.apply(this, args));
+    const context = isObj(first) ? first : undefined;
+    const pending = loadReads(reads, context);
+    // Started before `fn`, and never awaited by it: the data loads beside these words.
+    const words = loadReads(beside, context);
+    const result =
+      pending === undefined ? fn.apply(this, args) : pending.then(() => fn.apply(this, args));
+    // A rejection of `fn` (a redirect) ends the wait at once: the words never reject.
+    return words === undefined ? result : Promise.all([result, words]).then(([value]) => value);
   };
   Object.assign(wrapped, fn);
   Object.defineProperty(wrapped, WRAPPED, { value: true });

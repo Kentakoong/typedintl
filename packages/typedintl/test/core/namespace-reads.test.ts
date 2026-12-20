@@ -137,6 +137,58 @@ describe("routeReads (TanStack routes)", () => {
     expect(i18n.intl.t.scope(checkout)("title")).toBe("Checkout");
   });
 
+  it("a path without its optional locale param loads in the default locale, not the active one", async () => {
+    const modules = namespaceModules();
+    const checkout = modules.namespace("checkout", { en: { t: "C" }, th: { t: "ช" } });
+    const i18n = inBrowser(() => defineI18n({ load: namespaces(), locales: ["en", "th"] }));
+    vi.stubGlobal("window", {});
+    // The page was at /th/...: the instance is still in `th` when the link to /billing loads.
+    await i18n.intl.setLocale("th");
+    const set = createNamespaceSet(i18n);
+    const root = routeReads<FakeRoute>(
+      { id: "__root__", options: { head: () => i18n.forLocale("en").t.scope(checkout)("t") } },
+      { head: [checkout] },
+    );
+    const matches = [
+      { routeId: "__root__", params: {} },
+      { routeId: "/{-$locale}/billing", params: {} },
+    ];
+    const head = root.options.head?.({ matches, match: { context: { namespaces: set } } });
+    await expect(head).resolves.toBe("C");
+    expect(modules.calls).toEqual(["checkout/en"]);
+    expect(Object.keys(set.dehydrate())).toEqual(["en"]);
+  });
+
+  it("an optional locale param that is there, a context's locale and a request's still come first", async () => {
+    const { calls, account, checkout, i18n } = serverApp();
+    const id = "/{-$locale}/billing";
+    const route = routeReads<FakeRoute>({ id, options: {} }, { beforeLoad: [checkout] });
+    await route.options.beforeLoad?.({ matches: [{ routeId: id, params: { locale: "th" } }] });
+    expect(of(calls, "th")).toEqual(["checkout/th"]);
+    const other = routeReads<FakeRoute>({ id, options: {} }, { beforeLoad: [account] });
+    await runWithLocale("th", () =>
+      other.options.beforeLoad?.({ matches: [{ routeId: id, params: {} }] }),
+    );
+    expect(of(calls, "th")).toEqual(["account/th", "checkout/th"]);
+    expect(i18n.intl.getLocale()).toBe("en");
+  });
+
+  it("a loader of a route with an optional locale param reads the route it was given", async () => {
+    const modules = namespaceModules();
+    const checkout = modules.namespace("checkout", { en: { t: "C" }, th: { t: "ช" } });
+    const i18n = inBrowser(() => defineI18n({ load: namespaces(), locales: ["en", "th"] }));
+    vi.stubGlobal("window", {});
+    await i18n.intl.setLocale("th");
+    const route = routeReads<FakeRoute>(
+      { id: "/{-$locale}/billing", options: { loader: () => "data" } },
+      { loader: [checkout] },
+    );
+    const { loader } = route.options;
+    if (typeof loader !== "function") throw new TypeError("the loader is a function");
+    await loader({ params: {}, route });
+    expect(modules.calls).toEqual(["checkout/en"]);
+  });
+
   it("starts the reads of the deeper matched routes from the first beforeLoad", async () => {
     const { calls, account, checkout } = serverApp();
     const root = routeReads<FakeRoute>({ id: "__root__", options: {} }, { beforeLoad: [account] });
@@ -162,6 +214,158 @@ describe("routeReads (TanStack routes)", () => {
     await route.options.beforeLoad?.({ params: { locale: "th" } });
     await flush();
     expect(modules.calls.toSorted()).toEqual(["account/th", "checkout/th"]);
+  });
+
+  it("in the browser, the route's loader waits for the words its component uses", async () => {
+    const modules = namespaceModules();
+    const checkout = modules.namespace("checkout", { en: { t: "C" }, th: { t: "ช" } });
+    const account = modules.namespace("account", { en: { t: "A" }, th: { t: "บ" } });
+    const i18n = inBrowser(() => defineI18n({ load: namespaces(), locales: ["en", "th"] }));
+    vi.stubGlobal("window", {});
+    // No loader of its own: the route gets one that only waits.
+    const plain = routeReads<FakeRoute>({ id: "/a", options: {} }, {}, [account]);
+    const { loader } = plain.options;
+    if (typeof loader !== "function") throw new TypeError("the route has a loader");
+    await expect(loader({ params: { locale: "th" } })).resolves.toBeUndefined();
+    expect(i18n.forLocale("th").t.scope(account)("t")).toBe("บ");
+    // Its own loader waits for what it reads and for the component's words, and keeps its result.
+    const own = routeReads<FakeRoute>(
+      { id: "/b", options: { loader: () => i18n.forLocale("th").t.scope(checkout)("t") } },
+      { loader: [checkout] },
+      [account],
+    );
+    const ownLoader = own.options.loader;
+    if (typeof ownLoader !== "function") throw new TypeError("the route has a loader");
+    await expect(ownLoader({ params: { locale: "th" } })).resolves.toBe("ช");
+    // Loaded: the next navigation waits for nothing.
+    expect(loader({ params: { locale: "th" } })).toBeUndefined();
+  });
+
+  it("in the browser, the route's own loader starts beside its component's words, not after them", async () => {
+    const modules = namespaceModules();
+    const account = modules.namespace("account", { en: { t: "A" }, th: { t: "บ" } });
+    const gate = Promise.withResolvers<void>();
+    modules.intercept(() => gate.promise.then(() => ({ default: { t: "บ" } })));
+    inBrowser(() => defineI18n({ load: namespaces(), locales: ["en", "th"] }));
+    vi.stubGlobal("window", {});
+    let started = 0;
+    const route = routeReads<FakeRoute>(
+      {
+        id: "/a",
+        options: {
+          loader: () => {
+            started += 1;
+            return "data";
+          },
+        },
+      },
+      {},
+      [account],
+    );
+    const { loader } = route.options;
+    if (typeof loader !== "function") throw new TypeError("the route has a loader");
+    let settled = false;
+    const loading = Promise.resolve(loader({ params: { locale: "th" } })).then((value) => {
+      settled = true;
+      return value;
+    });
+    // The data is on its way while the words still load; the page waits for both.
+    expect(started).toBe(1);
+    await flush();
+    expect(settled).toBe(false);
+    gate.resolve();
+    await expect(loading).resolves.toBe("data");
+  });
+
+  it("a loader that redirects or throws does so at once, whatever words still load", async () => {
+    const modules = namespaceModules();
+    const account = modules.namespace("account", { en: { t: "A" }, th: { t: "บ" } });
+    const other = modules.namespace("other", { en: { t: "O" }, th: { t: "อ" } });
+    const gate = Promise.withResolvers<void>();
+    modules.intercept(() => gate.promise.then(() => ({ default: { t: "x" } })));
+    inBrowser(() => defineI18n({ load: namespaces(), locales: ["en", "th"] }));
+    vi.stubGlobal("window", {});
+    const thrower = routeReads<FakeRoute>(
+      {
+        id: "/a",
+        options: {
+          loader: () => {
+            throw new Error("redirect");
+          },
+        },
+      },
+      {},
+      [account],
+    );
+    const rejecter = routeReads<FakeRoute>(
+      { id: "/b", options: { loader: () => Promise.reject(new Error("redirect")) } },
+      {},
+      [other],
+    );
+    const sync = thrower.options.loader;
+    const later = rejecter.options.loader;
+    if (typeof sync !== "function" || typeof later !== "function") {
+      throw new TypeError("the routes have loaders");
+    }
+    expect(() => sync({ params: { locale: "th" } })).toThrow("redirect");
+    await expect(later({ params: { locale: "th" } })).rejects.toThrow("redirect");
+    gate.resolve();
+    await flush();
+  });
+
+  it("a root loader, which gets no matches, loads in the locale of the page its beforeLoad saw", async () => {
+    const modules = namespaceModules();
+    const shell = modules.namespace("shell", { en: { t: "S" }, th: { t: "ช" } });
+    const i18n = inBrowser(() => defineI18n({ load: namespaces(), locales: ["en", "th"] }));
+    vi.stubGlobal("window", {});
+    await i18n.intl.setLocale("th");
+    const root = routeReads<FakeRoute>(
+      { id: "__root__", options: { loader: () => i18n.forLocale("en").t.scope(shell)("t") } },
+      { loader: [shell] },
+    );
+    const location = { href: "/billing?tab=1", pathname: "/billing" };
+    await root.options.beforeLoad?.({
+      location,
+      params: {},
+      matches: [
+        { routeId: "__root__", params: {} },
+        { routeId: "/{-$locale}/billing", params: {} },
+      ],
+    });
+    const { loader } = root.options;
+    if (typeof loader !== "function") throw new TypeError("the root has a loader");
+    // TanStack's loader context: no `matches`, the root as `route`.
+    await expect(loader({ params: {}, route: root, location })).resolves.toBe("S");
+    expect(modules.calls).toEqual(["shell/en"]);
+    // Another page's loader does not take this page's route.
+    const elsewhere = modules.namespace("elsewhere", { en: { t: "E" }, th: { t: "อ" } });
+    const pathless = routeReads<FakeRoute>(
+      { id: "/_layout", options: { loader: () => "x" } },
+      { loader: [elsewhere] },
+    );
+    const other = pathless.options.loader;
+    if (typeof other !== "function") throw new TypeError("the layout has a loader");
+    await other({ params: {}, route: pathless, location: { href: "/th/x", pathname: "/th/x" } });
+    expect(modules.calls).toEqual(["shell/en", "elsewhere/th"]);
+  });
+
+  it("starts the component's words in the route's locale, not the active one", async () => {
+    const modules = namespaceModules();
+    const account = modules.namespace("account", { en: { t: "A" }, th: { t: "บ" } });
+    const i18n = inBrowser(() => defineI18n({ load: namespaces(), locales: ["en", "th"] }));
+    vi.stubGlobal("window", {});
+    await i18n.intl.setLocale("th");
+    // A link from /th/... to /en/...: the instance is still in `th`.
+    const route = routeReads<FakeRoute>({ id: "/$locale/a", options: {} }, {}, [account]);
+    await route.options.beforeLoad?.({ params: { locale: "en" } });
+    await flush();
+    expect(modules.calls).toEqual(["account/en"]);
+  });
+
+  it("on a server, a route gets no loader for its component's words: the render loads them", () => {
+    const { account } = serverApp();
+    const route = routeReads<FakeRoute>({ id: "/a", options: {} }, {}, [account]);
+    expect(route.options.loader).toBeUndefined();
   });
 
   it("lets a failed load render its key, as before, instead of failing the route", async () => {

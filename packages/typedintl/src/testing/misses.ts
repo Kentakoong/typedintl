@@ -170,6 +170,51 @@ export function recordMisses(
   };
 }
 
+/** Same well-known symbol as `core/missing-reporter.ts`: the watcher `relayMisses` hands to. */
+const MISS_WATCHER = Symbol.for("typedintl.missWatcher");
+
+/** The watchers put in place and not yet taken away, oldest first: the newest one listens. */
+const watchers: { readonly listener: (event: MissingTranslationEvent) => void }[] = [];
+/** What was in place before the first of them (another copy of this module's watcher). */
+let outside: unknown;
+
+/**
+ * Listen to the misses of the app's own instances from a test set-up: every instance built with
+ * `onMissing: relayMisses` (`@typedintl/core`) hands its misses to `listener`, also one built
+ * before this call. One watcher listens at a time, the newest still in place: a test that expects
+ * a miss records it with its own recorder while the set-up's strict one hears nothing, and the
+ * function this returns takes the watcher away again, in whatever order the watchers leave.
+ *
+ * @param listener - Called with each miss; a recorder's `onMissing`.
+ * @returns Takes this watcher away: the newest one still in place listens again.
+ * @example
+ * ```ts
+ * // The Vitest set-up file: a read before its namespace loaded fails the test.
+ * const misses = createMissRecorder({ strict: true });
+ * watchMisses(misses.onMissing);
+ * afterEach(() => {
+ *   try {
+ *     misses.verify();
+ *   } finally {
+ *     misses.clear();
+ *   }
+ * });
+ * ```
+ */
+export function watchMisses(listener: (event: MissingTranslationEvent) => void): () => void {
+  if (watchers.length === 0) outside = Reflect.get(globalThis, MISS_WATCHER);
+  // Its own entry: the same listener may be put in place twice.
+  const entry = { listener };
+  watchers.push(entry);
+  Reflect.set(globalThis, MISS_WATCHER, listener);
+  return () => {
+    const at = watchers.indexOf(entry);
+    if (at === -1) return;
+    watchers.splice(at, 1);
+    Reflect.set(globalThis, MISS_WATCHER, watchers.at(-1)?.listener ?? outside);
+  };
+}
+
 /** Where the assertions read misses from: a recorder, a test instance, or a list of events. */
 export type MissSource =
   | MissRecorder

@@ -18,7 +18,7 @@ import type {
   TranslationFn,
 } from "../core/types.js";
 
-export { echoNamespaces } from "./echo.js";
+export { createEchoI18n, echoNamespaces, type EchoI18nOptions } from "./echo.js";
 export { createTestIntl, type TestIntlOptions } from "./intl.js";
 export {
   createMissRecorder,
@@ -26,6 +26,7 @@ export {
   expectNoMisses,
   MissError,
   preloadAll,
+  watchMisses,
   type MissKind,
   type MissMatch,
   type MissRecorder,

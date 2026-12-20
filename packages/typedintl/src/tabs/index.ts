@@ -3,4 +3,9 @@
  *
  * @module
  */
-export { syncTabs, type SyncTabsI18n, type SyncTabsOptions } from "../core/sync-tabs.js";
+export {
+  syncTabs,
+  type SyncTabsI18n,
+  type SyncTabsOptions,
+  type TabSync,
+} from "../core/sync-tabs.js";

@@ -141,8 +141,9 @@ const BUDGETS: readonly SizeBudget[] = [
     // `syncTabs`: kept out of `defineI18n`, so an app that does not sync tabs pays nothing.
     name: "@typedintl/core/tabs",
     entry: "packages/typedintl/dist/tabs/index.js",
-    // Measured 435 B + 1%.
-    maxGzipBytes: 440,
+    // Measured 612 B + 1%: 435 B before `announce()`, `announce: "manual"`, `follow`, and the
+    // tab id that keeps a tab's own handles from following each other.
+    maxGzipBytes: 618,
   },
   {
     name: "@typedintl/core/intl",
@@ -421,7 +422,8 @@ const BUDGETS: readonly SizeBudget[] = [
     // 0.6.0, +~150 B: the `createIntl` additions. Measured 10284 B + 1%.
     // +~370 B: the `defineI18n` additions: `ready()` reads `zh-TW, zh` in Traditional Chinese (~70 B), writes the cookie's `domain`, `path`, `secure` and `sameSite` (~80 B) and checks them at setup as the server does (~220 B). Measured 10665 B + 1%.
     // 0.6.0, +~190 B: the store loads a route's reads in the locale the route asks for, and hands back a load that has yet to settle (a route's code outside components, which the plugin hands `routeReads`/`withReads`; those live in their own module, not counted here); a set tells its locales to them; a render replays on a load another path finished. Measured 10890 B + 1%.
-    maxGzipBytes: 10780,
+    // +125 B: a route's reads get the default locale (a path without its optional locale param), and a namespace is complete only once its words are merged, remembered per namespace and locale. Measured 10824 B, no margin.
+    maxGzipBytes: 10824,
   },
   {
     // A server renders the hints from the build's chunk map: browser bundles import the stub
