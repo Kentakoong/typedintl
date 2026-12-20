@@ -42,6 +42,8 @@ export interface ExtractedKeyRef {
    * keys or non-literal params.
    */
   readonly params?: readonly string[] | undefined;
+  /** The key is one the TypeScript type of the argument allows, not one written in the call. */
+  readonly typed?: true | undefined;
   /** File containing the reference. */
   readonly file: string;
   /** 1-based line of the reference. */
@@ -89,6 +91,29 @@ export interface DynamicKeyFinding {
   readonly line: number;
   /** 1-based column of the call. */
   readonly column: number;
+}
+
+/**
+ * A piece of a key only a type can resolve: static text, or the `[start, end)` offsets (UTF-16)
+ * of an expression whose TypeScript type says which strings it can be.
+ */
+export type TypedKeyPart = string | readonly [start: number, end: number];
+
+/**
+ * A key argument (or one branch of it) that is not static: a variable, a property, a call, or a
+ * template or `+` concatenation with one of those in it. `typedintl check` reads the types of its
+ * expressions; a scan without {@link ScanOptions.deferKeyTypes} has none.
+ */
+export interface TypedKeyRequest {
+  /** Prefix the key is joined to (a scope or namespace; may hold a namespace token). */
+  readonly prefix: string;
+  readonly parts: readonly TypedKeyPart[];
+  /** A template read through an imported namespace: what stays unknown is a key pattern. */
+  readonly patterns: boolean;
+  /** The reference each key the types give makes. */
+  readonly ref: Omit<ExtractedKeyRef, "key" | "params" | "typed">;
+  /** What to report when the key stays unresolved; absent on a `typedintl-ignore-next-line` line. */
+  readonly finding?: DynamicKeyFinding | undefined;
 }
 
 /** A syntax error in a source file: the scan of that file is incomplete. */
@@ -263,6 +288,17 @@ export interface FileScanResult {
   readonly dynamicPatterns: readonly string[];
   /** Calls whose key could not be resolved at all (no static prefix either). */
   readonly dynamicKeys: readonly DynamicKeyFinding[];
+  /**
+   * Key arguments left for the type checker ({@link ScanOptions.deferKeyTypes}): their prefixes,
+   * patterns and dynamic keys are not in the lists above until `resolveTypedKeys` adds them.
+   */
+  readonly typedKeys?: readonly TypedKeyRequest[] | undefined;
+  /**
+   * Prefixes and patterns of templates whose variables have finite types: the keys under them the
+   * types do not give are `unused-dynamic-key`, where a scan alone takes them all for used.
+   */
+  readonly narrowedPrefixes?: readonly string[] | undefined;
+  readonly narrowedPatterns?: readonly string[] | undefined;
   /** Inline UI text that should probably be translated. */
   readonly hardcodedTexts: readonly HardcodedTextFinding[];
   /** Literal validation messages passed to zod (`.min(1, "Required")`). */
@@ -304,6 +340,11 @@ export interface ScanOptions {
    * result, destructured `t` or `.t` translates in the namespace given as the first argument.
    */
   readonly translationHooks?: readonly string[] | undefined;
+  /**
+   * Leave key arguments that are not static in {@link FileScanResult.typedKeys}, for
+   * `resolveTypedKeys` to resolve by type, in place of their prefixes and dynamic keys.
+   */
+  readonly deferKeyTypes?: boolean | undefined;
 }
 
 const ALLOWED_VISIBLE_PROPS = new Set([
@@ -620,6 +661,59 @@ interface KeyCandidates {
   readonly patterns?: string[] | undefined;
   /** Some branch resolves to neither a key nor a key prefix. */
   unresolved: boolean;
+  /**
+   * Branches that are not static, collected instead of their leads, patterns and `unresolved`
+   * when set: their types are read later (see {@link TypedKeyRequest}).
+   */
+  readonly typed?: TypedBranch[] | undefined;
+}
+
+/** A branch of a key argument whose types are read later. */
+interface TypedBranch {
+  readonly parts: TypedKeyPart[];
+  readonly patterns: boolean;
+}
+
+/** Appends text to `parts`, joined to the text before it. */
+function pushText(parts: TypedKeyPart[], text: string): void {
+  if (text.length === 0) return;
+  const last = parts.at(-1);
+  if (typeof last === "string") parts[parts.length - 1] = last + text;
+  else parts.push(text);
+}
+
+/** The static text of `expr` and the expressions between it: templates and `+` are followed. */
+function collectTypedParts(expr: Expression, bindings: Bindings, parts: TypedKeyPart[]): void {
+  const text = staticString(expr, bindings, true);
+  if (text !== undefined) {
+    pushText(parts, text);
+    return;
+  }
+  const node = unwrapExpr(expr);
+  if (node.type === "TemplateLiteral") {
+    for (const [index, quasi] of node.quasis.entries()) {
+      pushText(parts, quasiText(quasi));
+      const inner = node.expressions[index];
+      if (inner !== undefined) collectTypedParts(inner, bindings, parts);
+    }
+  } else if (node.type === "BinaryExpression" && node.operator === "+") {
+    collectTypedParts(node.left, bindings, parts);
+    collectTypedParts(node.right, bindings, parts);
+  } else {
+    parts.push([node.start, node.end]);
+  }
+}
+
+/** Leaves `node` to the type checker when the candidates collect typed branches. */
+function deferToTypes(node: Expression, bindings: Bindings, out: KeyCandidates): boolean {
+  if (out.typed === undefined) return false;
+  const parts: TypedKeyPart[] = [];
+  collectTypedParts(node, bindings, parts);
+  out.typed.push({
+    parts,
+    patterns: out.patterns !== undefined && node.type === "TemplateLiteral",
+  });
+  return true;
 }
 
 /** `steps.*.title` for `` `steps.${id}.title` ``: static parts kept, the rest `*`. */
@@ -653,6 +747,21 @@ function collectSelectorCandidates(
   }
 }
 
+/** A variable as a key: its type is read, else an import is followed for encoder codes. */
+function collectIdentifierCandidate(
+  node: Extract<Expression, { type: "Identifier" }>,
+  bindings: Bindings,
+  out: KeyCandidates,
+): void {
+  const bound = lookupBinding(bindings, node.name);
+  // `const d = msg("a"); t(d)`: the key is recorded at `msg()`.
+  if (bound?.kind === "descriptor") return;
+  if (deferToTypes(node, bindings, out)) return;
+  if (bound?.kind === "import")
+    out.imports.push({ source: bound.source, imported: bound.imported });
+  else out.unresolved = true;
+}
+
 /**
  * Every key `expr` can be: both branches of `c ? "a" : "b"`, both sides of `a || "b"` / `a ?? "b"`,
  * the right side of `c && "b"`, `const` strings, and selectors (`($) => $.a.b`). Templates and
@@ -672,13 +781,9 @@ function collectKeyCandidates(expr: Expression, bindings: Bindings, out: KeyCand
   } else if (node.type === "ArrowFunctionExpression" || node.type === "FunctionExpression") {
     collectSelectorCandidates(node, out);
   } else if (node.type === "Identifier") {
-    const bound = lookupBinding(bindings, node.name);
-    // `const d = msg("a"); t(d)`: the key is recorded at `msg()`.
-    if (bound?.kind === "import")
-      out.imports.push({ source: bound.source, imported: bound.imported });
-    else if (bound?.kind !== "descriptor") out.unresolved = true;
+    collectIdentifierCandidate(node, bindings, out);
   } else if (node.type === "CallExpression") {
-    if (!isMsgCall(node)) out.unresolved = true;
+    if (!isMsgCall(node) && !deferToTypes(node, bindings, out)) out.unresolved = true;
   } else {
     collectDynamicCandidate(node, bindings, out);
   }
@@ -686,6 +791,7 @@ function collectKeyCandidates(expr: Expression, bindings: Bindings, out: KeyCand
 
 /** A template or concatenation: its pattern (see {@link KeyCandidates.patterns}), else its lead. */
 function collectDynamicCandidate(node: Expression, bindings: Bindings, out: KeyCandidates): void {
+  if (deferToTypes(node, bindings, out)) return;
   const pattern =
     out.patterns !== undefined && node.type === "TemplateLiteral"
       ? templatePattern(node, bindings)
@@ -697,13 +803,19 @@ function collectDynamicCandidate(node: Expression, bindings: Bindings, out: KeyC
 }
 
 /** Every key `arg` can be; `withPatterns` collects templates as patterns (see {@link KeyCandidates}). */
-function keyCandidates(arg: Argument, bindings: Bindings, withPatterns = false): KeyCandidates {
+function keyCandidates(
+  arg: Argument,
+  bindings: Bindings,
+  withPatterns = false,
+  typed = false,
+): KeyCandidates {
   const out: KeyCandidates = {
     staticKeys: [],
     dynamicPrefixes: [],
     imports: [],
     ...(withPatterns ? { patterns: [] } : {}),
     unresolved: false,
+    ...(typed ? { typed: [] } : {}),
   };
   if (arg.type === "SpreadElement") out.unresolved = true;
   else collectKeyCandidates(arg, bindings, out);
@@ -764,7 +876,7 @@ function collectIgnoreLines(comments: readonly Comment[], starts: readonly numbe
   return ignored;
 }
 
-function joinPrefix(prefix: string, key: string): string {
+export function joinPrefix(prefix: string, key: string): string {
   return prefix.length > 0 ? `${prefix}.${key}` : key;
 }
 
@@ -1147,6 +1259,8 @@ interface ScanState {
   readonly dynamicPrefixes: Set<string>;
   readonly dynamicPatterns: Set<string>;
   readonly dynamicKeys: DynamicKeyFinding[];
+  /** Key arguments left to the type checker; `undefined` when the scan resolves all it can. */
+  readonly typedKeys: TypedKeyRequest[] | undefined;
   readonly hardcodedTexts: HardcodedTextFinding[];
   readonly zodMessages: HardcodedTextFinding[];
   readonly translatorEscapes: TranslatorEscapeFinding[];
@@ -1280,10 +1394,39 @@ function pushDynamicKey(state: ScanState, node: Node, reason: DynamicKeyFinding[
  * Static keys the first argument of `call` can be, joined to `prefix`. Dynamic prefixes are
  * recorded, and an argument with no static key or prefix is reported as a dynamic key.
  */
-function resolveKeyArg(state: ScanState, call: CallExpression, prefix: string): string[] {
+function resolveKeyArg(
+  state: ScanState,
+  call: CallExpression,
+  prefix: string,
+  ref: Pick<KeyRefInput, "kind" | "offset" | "matchValue">,
+): string[] {
   const arg0 = call.arguments[0];
   if (!arg0) return [];
-  const candidates = keyCandidates(arg0, state, hasNamespaceToken(prefix));
+  const candidates = keyCandidates(
+    arg0,
+    state,
+    hasNamespaceToken(prefix),
+    state.typedKeys !== undefined,
+  );
+  if (candidates.typed !== undefined && candidates.typed.length > 0) {
+    const loc = offsetToLineCol(state.starts, ref.offset);
+    const finding = dynamicKeyFinding(state, call, "key");
+    for (const branch of candidates.typed) {
+      state.typedKeys?.push({
+        prefix,
+        parts: branch.parts,
+        patterns: branch.patterns,
+        ref: {
+          kind: ref.kind,
+          ...(ref.matchValue === undefined ? {} : { matchValue: ref.matchValue }),
+          file: state.file,
+          line: loc.line,
+          column: loc.column,
+        },
+        ...(finding === undefined ? {} : { finding }),
+      });
+    }
+  }
   for (const dynamicPrefix of candidates.dynamicPrefixes) {
     state.dynamicPrefixes.add(joinPrefix(prefix, dynamicPrefix));
   }
@@ -1339,10 +1482,10 @@ function recordDirectCall(state: ScanState, node: CallExpression, directPrefix: 
   const arg0 = node.arguments[0];
   // Avoid double-recording t(msg(...))
   if (isMsgCall(arg0)) return;
-  const keys = resolveKeyArg(state, node, directPrefix);
+  const offset = (arg0 ?? node).start;
+  const keys = resolveKeyArg(state, node, directPrefix, { kind: "key", offset });
   if (keys.length === 0) return;
   const params = node.arguments.length > 2 ? undefined : staticParamNames(node.arguments[1]);
-  const offset = (arg0 ?? node).start;
   for (const key of keys) pushReference(state, { kind: "key", key, offset, params });
 }
 
@@ -1369,7 +1512,7 @@ function recordMemberCall(
   if (kind === "scope" && namespaceOf(node.arguments[0], state) !== undefined) return;
   const offset = (node.arguments[0] ?? node).start;
   const matchValue = kind === "match" ? matchLiteralOf(node.arguments[1]) : undefined;
-  for (const key of resolveKeyArg(state, node, basePrefix)) {
+  for (const key of resolveKeyArg(state, node, basePrefix, { kind, offset, matchValue })) {
     pushReference(state, { kind, key, offset, matchValue });
   }
 }
@@ -1633,7 +1776,7 @@ function recordKeyCall(state: ScanState, node: CallExpression): void {
     // msg(...)
     if (callee.name === "msg") {
       const offset = (node.arguments[0] ?? node).start;
-      for (const key of resolveKeyArg(state, node, "")) {
+      for (const key of resolveKeyArg(state, node, "", { kind: "key", offset })) {
         pushReference(state, { kind: "key", key, offset });
       }
       return;
@@ -2717,6 +2860,7 @@ export function scanSourceFile(
     dynamicPrefixes: new Set(),
     dynamicPatterns: new Set(),
     dynamicKeys: [],
+    typedKeys: options.deferKeyTypes === true ? [] : undefined,
     hardcodedTexts: [],
     zodMessages: [],
     translatorEscapes: [],
@@ -2755,6 +2899,9 @@ export function scanSourceFile(
     dynamicPrefixes: Array.from(state.dynamicPrefixes),
     dynamicPatterns: Array.from(state.dynamicPatterns),
     dynamicKeys: state.dynamicKeys,
+    ...(state.typedKeys !== undefined && state.typedKeys.length > 0
+      ? { typedKeys: state.typedKeys }
+      : {}),
     hardcodedTexts: state.hardcodedTexts,
     zodMessages: state.zodMessages,
     translatorEscapes: state.translatorEscapes,

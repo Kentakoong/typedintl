@@ -175,6 +175,40 @@ export default defineConfig({
 
 See [Rules](https://github.com/Kentakoong/typedintl/wiki/CLI-Reference#rules) for what `check` reads and how each rule works.
 
+### Keys built from variables
+
+A key that is not written out in the call is resolved by the TypeScript type of its variables. When the type is a finite set of strings, every key it gives counts as used and is checked against the catalog:
+
+```ts
+const FEATURES = [
+  { titleKey: "features.search.title" },
+  { titleKey: "features.share.title" },
+] as const;
+
+type Translate = (key: string) => string;
+
+function labels(
+  t: Translate,
+  kind: "active" | "inactive",
+  messageKey: "billing.plan" | "billing.seat",
+) {
+  return [
+    ...FEATURES.map((feature) => t(feature.titleKey)), // both keys are used
+    t(`status.${kind}`), // status.active and status.inactive
+    t(`${messageKey}.title`), // billing.plan.title and billing.seat.title
+  ];
+}
+```
+
+Unions, template literal types, `keyof typeof` a const object, indexed access, generics with a constraint and function return types are all followed. `check` loads your project's own `typescript` (5, 6 or 7) and your `tsconfig.json`, and only when a file has such a key, so a project with written-out keys only pays nothing. A project with such keys pays for loading its types: about 0.3 s on 2,000 files, and about 5 s on a workspace of 8,900 files in seven packages.
+
+- A key the type allows that the catalog lacks is `undefined-typed-key`, an error: the call can ask for it. It is a rule of its own, so `rules` can set it apart from `undefined-key`.
+- A plain `string`, or a variable that can be any key at all (a helper that passes its `key` parameter on), stays `dynamic-key`. A template with static text before the variable (`` `status.${name}` ``) still counts every key under that text as used.
+- A key under such a template that the types never give (a `status.archived` above) is `unused-dynamic-key`, at info.
+- `dynamicPrefixes` still marks every key under a prefix as used. An entry the types now cover is `redundant-dynamic-prefix`, at info.
+
+`keyTypes: false` (or `--no-key-types`) turns the types off. `tsconfig` names a tsconfig other than the nearest `tsconfig.json`. When the types cannot be read (no `typescript` installed, a named tsconfig that does not exist), `check` says so once on stderr and resolves keys by their syntax alone.
+
 <details>
 <summary>All rules</summary>
 
@@ -183,8 +217,11 @@ See [Rules](https://github.com/Kentakoong/typedintl/wiki/CLI-Reference#rules) fo
 - `missing-key`: A default-locale key is missing in another locale.
 - `extra-key`: A key exists in another locale but not in the default locale.
 - `undefined-key`: Source code uses a key the default-locale catalog does not define.
+- `undefined-typed-key`: A key built from variables (status.${status}, t(item.labelKey)) is one their TypeScript types allow and the default-locale catalog does not define.
 - `unused-key`: A default-locale key is not referenced from source code.
-- `dynamic-key`: A translation call's key (or its translator's namespace, or a form error encoder's catalog) cannot be resolved statically, so it is not checked; list its prefix in dynamicPrefixes or its keys in ignoreUnused. Info by default.
+- `dynamic-key`: A translation call's key (or its translator's namespace, or a form error encoder's catalog) cannot be resolved, by its syntax or by the TypeScript type of its variables, so it is not checked; type the variable as a union of keys, or list its prefix in dynamicPrefixes or its keys in ignoreUnused. Info by default.
+- `unused-dynamic-key`: A default-locale key is under a key built from variables (status.${status}) whose TypeScript types never give it. Without the types it counts as used, so this is not unused-key. Info by default.
+- `redundant-dynamic-prefix`: A dynamicPrefixes entry is no longer needed: every key under it is read from source without it, such as through a variable whose TypeScript type gives its keys. Info by default.
 - `indirect-namespace`: A namespace argument (of useTranslations, getTranslations, t.scope, loadNamespace, formErrors, bindErrors or preload) is not the default import of a default-locale namespace module: a string, a re-export from a barrel, a variable or an expression. Projects with namespace modules only.
 - `unused-namespace`: A default-locale namespace module (one that default-exports defineMessages) is not imported by any checked source file.
 - `namespace-member-read`: Words are read off a namespace import (checkout.title): a namespace is a handle; read its words through a translator.

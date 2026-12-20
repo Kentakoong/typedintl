@@ -17,6 +17,7 @@ import type { CheckResult, Diagnostic, SourceProvider } from "../types.js";
 import { checkProjectCached, type CheckCache, type CheckOptions } from "./checker.js";
 
 export { findWorkspacePackages, parseWorkspaceYaml };
+import { createKeyTypeSession } from "./key-types.js";
 import { createScanPool } from "./scan-worker.js";
 
 /** One package's share of a {@link WorkspaceCheckResult}. */
@@ -288,6 +289,8 @@ export async function checkWorkspace(
           }));
   const projects = workspaceProjects(sources, dirs, providerFor);
   const pool = createScanPool();
+  // Packages that share a tsconfig, or a compiler, load it once per run.
+  const keyTypeSession = options.keyTypeSession ?? createKeyTypeSession();
   // Packages that import one shared catalog parse it, and its messages, once per run.
   const cache: CheckCache = {
     catalogs: {
@@ -319,7 +322,7 @@ export async function checkWorkspace(
       const { result, catalogFiles } = await checkProjectCached(
         provider,
         config,
-        { ...options, pool, workspace, wholeWorkspace },
+        { ...options, pool, workspace, wholeWorkspace, keyTypeSession },
         cache,
       );
       /* oxlint-enable eslint/no-await-in-loop */
@@ -338,6 +341,7 @@ export async function checkWorkspace(
       });
     }
   } finally {
+    if (options.keyTypeSession === undefined) keyTypeSession.close();
     await pool.close();
   }
   return combine(mergeFindings(findings), packages);

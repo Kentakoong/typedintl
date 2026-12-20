@@ -280,6 +280,7 @@ function workerScanOptions(options: ScanOptions): ScanOptions {
     ignoreComponents: options.ignoreComponents,
     translationFunctions: options.translationFunctions,
     translationHooks: options.translationHooks,
+    deferKeyTypes: options.deferKeyTypes,
   };
 }
 

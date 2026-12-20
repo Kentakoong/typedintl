@@ -641,6 +641,8 @@ function* namespaceImports(scan: FileScanResult): Generator<readonly [string, st
     ...scan.references.map((ref) => ref.key),
     ...scan.dynamicPrefixes,
     ...scan.dynamicPatterns,
+    ...(scan.narrowedPrefixes ?? []),
+    ...(scan.narrowedPatterns ?? []),
   ];
   for (const key of keys) {
     const token = parseNamespaceToken(key);
@@ -691,6 +693,12 @@ function rewriteScan(
     references,
     dynamicPrefixes: keep(scan.dynamicPrefixes),
     dynamicPatterns: keep(scan.dynamicPatterns),
+    ...(scan.narrowedPrefixes === undefined
+      ? {}
+      : { narrowedPrefixes: keep(scan.narrowedPrefixes) }),
+    ...(scan.narrowedPatterns === undefined
+      ? {}
+      : { narrowedPatterns: keep(scan.narrowedPatterns) }),
     dynamicKeys,
   };
 }

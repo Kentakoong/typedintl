@@ -7,5 +7,4 @@ export default defineConfig({
   catalogs: "src/i18n/locales/{locale}/{namespace}.ts",
   include: ["src/**/*.{ts,tsx}"],
   exclude: ["**/node_modules/**", "**/dist/**", "src/routeTree.gen.ts"],
-  dynamicPrefixes: ["common.language."],
 });
