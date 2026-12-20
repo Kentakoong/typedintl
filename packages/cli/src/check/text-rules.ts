@@ -709,8 +709,9 @@ const NO_SPACE_LANGUAGES: ReadonlySet<string> = new Set([
 const JOIN_FORMS: Readonly<Record<SpaceJoinFinding["form"], string>> = {
   plus: 't(a) + " " + t(b)',
   template: "`${t(a)} ${t(b)}`",
-  join: '[t(a), t(b)].join(" ")',
+  join: '[t(a), b].join(" ")',
   jsx: "{t(a)} {t(b)}",
+  append: "text + ` ${t(a)}`",
 };
 
 /**
@@ -734,7 +735,7 @@ export function reportSpaceJoins(
       file: join.file,
       line: join.line,
       column: join.column,
-      message: `Two translations are joined with a typed space (${JOIN_FORMS[join.form]}): ${spaceless.join(", ")} put no space there. Make them one message (with a placeholder if a part varies), or join them with a separator each locale gives.`,
+      message: `A translation is joined to more text with a typed space (${JOIN_FORMS[join.form]}): ${spaceless.join(", ")} put no space between sentences. Make them one message (with a placeholder if a part varies), or join the sentences with joinSentences(locale, [...]) from @typedintl/core/intl.`,
     });
   }
 }

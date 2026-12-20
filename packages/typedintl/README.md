@@ -301,20 +301,35 @@ Both defaults read `process.env.NODE_ENV`, so production must say it is producti
 - **Server and client must agree.** The server's `NODE_ENV` must match the client build's, or a miss renders the key on one side and `""` on the other and hydration fails. Set `missing` explicitly to rule it out.
 - **Where the check does not run.** Deno runs as production, since its `process.env` throws without `--allow-env`. Browsers have no `process`, so the check runs in the browser only on the dev servers of the Vite plugin and `withTypedintl` (Next.js), which mark themselves. It skips web workers in Vite dev, a Next.js client without `withTypedintl`, and plain webpack setups. Server rendering and tests still check.
 
-## Ranges and durations
+## Ranges, durations and sentences
 
-`@typedintl/core/intl` also has three standalone functions, so an app that does not write a range ships none of them. Each takes the locale first, like `createIntlFormatters`:
+`@typedintl/core/intl` also has standalone functions, so an app that does not write a range ships none of them. Each takes the locale first, like `createIntlFormatters`:
 
 ```ts
-import { formatDateRange, formatDuration, formatNumberRange } from "@typedintl/core/intl";
+import {
+  formatDateRange,
+  formatDuration,
+  formatNumberRange,
+  joinSentences,
+} from "@typedintl/core/intl";
 
 formatNumberRange("en-US", 3, 5, { style: "unit", unit: "kilometer" }); // "3-5 km"
+formatNumberRange("es", 3, 5, { separator: "–" }); // "3–5", where es writes "3-5"
 formatDateRange("en-US", "2025-01-10", "2025-01-15"); // "Jan 10 - 15, 2025"
 formatDuration("en-US", { hours: 2, minutes: 5 }, { style: "long" }); // "2 hours, 5 minutes"
+formatDuration(
+  "es",
+  { hours: 1, minutes: 17 },
+  { style: "narrow", hours: "short", minutes: "short" },
+); // "1 h 17 min"
+joinSentences("ja", ["保存しました。", null, "閉じます。"]); // "保存しました。閉じます。"
 ```
 
 - `formatDateRange` takes two `YYYY-MM-DD` strings (never shifted by a time zone) or two instants (`Date` or epoch ms, read in `options.timeZone`, UTC by default). Mixing the two is a `RangeError`, as is a start after the end. `formatNumberRange` throws the same for a start above the end.
-- `formatDuration` takes seconds (rounded to whole ones) or `{ years, months, weeks, days, hours, minutes, seconds, milliseconds }` of whole numbers, all of one sign (a `RangeError` otherwise, with or without a native `Intl.DurationFormat`). The sign is written on the first part (`-1 min, 30 sec`). A runtime without `Intl.DurationFormat` writes the same text, one `Intl.NumberFormat` unit per part, joined as a unit list.
+- Both range formatters write the locale's range mark (CLDR: a hyphen in Spanish, Thai, Vietnamese and Chinese, spaced when an end carries a sign: `15% – 20%`). `separator` writes your own in its place, with the spaces around the mark (`"–"` gives `15%–20%`), or takes a function of the mark to keep some (`(mark) => mark.replace("-", "–")` turns a hyphen into an en dash and keeps Japanese `～`); a word both ends share stays. Ends that collapse into one (`~3`, one day) have no separator.
+- `formatDuration` takes seconds (rounded to whole ones) or `{ years, months, weeks, days, hours, minutes, seconds, milliseconds }` of whole numbers, all of one sign (a `RangeError` otherwise, with or without a native `Intl.DurationFormat`). The sign is written on the first part (`-1 min, 30 sec`). `style` sets the width of every unit and how the parts are joined (`narrow` joins them by spaces in most locales: `1h 17m`); a unit's own option (`hours: "short"`) overrides its width, as in `Intl.DurationFormat`. All zero, it writes zero of the smallest unit given (`0 min` for `{ minutes: 0 }`). A runtime without `Intl.DurationFormat` writes the same text, one `Intl.NumberFormat` unit per part, joined as a unit list.
+- `joinSentences(locale, sentences)` joins the sentences that are there (`null`, `undefined`, `false` and `""` are skipped) with one space, or none in Chinese and Japanese, where `。` ends a sentence. `sentenceSeparator(locale)` is that separator alone, to put between rich-text children. Two sentences that always show together belong in one message.
+- The cached getters (`getDateTimeFormat`, `getDisplayNames`, `getCollator` and the rest) leave out a locale tag Intl cannot read (`en_US`, a header's garbage) and fall back to English, so a page still renders; a bad option still throws.
 - A compact amount is `money(minor, "USD", { notation: "compact" })`.
 
 ## Testing

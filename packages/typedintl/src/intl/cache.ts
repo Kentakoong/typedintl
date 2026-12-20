@@ -106,6 +106,28 @@ function lookupIdentity(
 }
 
 /**
+ * `new Ctor(locale, options)`. A locale Intl cannot read (`en_US`, a header's garbage, or a list
+ * holding one) falls back to English, so a page still renders; an options error still throws.
+ */
+function construct<TOptions, TInstance>(
+  Ctor: new (locale: Intl.LocalesArgument, options: TOptions) => TInstance,
+  locale: Intl.LocalesArgument,
+  options: TOptions,
+): TInstance {
+  try {
+    return new Ctor(locale, options);
+  } catch (error) {
+    try {
+      // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- a malformed tag throws, which is the question
+      Intl.getCanonicalLocales(locale as string[]);
+    } catch {
+      return new Ctor("en", options);
+    }
+    throw error;
+  }
+}
+
+/**
  * Returns a cached `Intl.*` instance for a constructor, locale and options.
  * Lookup tries object identity first (no serialization), then a stable string key.
  */
@@ -122,15 +144,15 @@ function getIntl<TOptions extends object | undefined, TInstance extends object>(
   if (known !== undefined) {
     const fast = cache.get(known);
     if (fast instanceof Ctor) return fast;
-    const fresh = new Ctor(locale, options);
+    const fresh = construct(Ctor, locale, options);
     cache.set(known, fresh);
     return fresh;
   }
   const serialized = options === undefined ? "" : serializeOptions(options);
-  if (serialized === undefined) return new Ctor(locale, options);
+  if (serialized === undefined) return construct(Ctor, locale, options);
   const id = `${Ctor.name}${KEY_SEPARATOR}${localeKey}${serialized}`;
   const hit = cache.get(id);
-  const instance = hit instanceof Ctor ? hit : new Ctor(locale, options);
+  const instance = hit instanceof Ctor ? hit : construct(Ctor, locale, options);
   if (hit !== instance) cache.set(id, instance);
   if (cache.has(id)) {
     const key: LastKey = { ctor: Ctor, locale: localeKey, id };

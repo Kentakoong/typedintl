@@ -24,6 +24,66 @@ export interface DurationParts {
 /** How wide {@link formatDuration} writes each unit. */
 export type DurationStyle = "long" | "short" | "narrow";
 
+/**
+ * Options of {@link formatDuration}, as `Intl.DurationFormat` reads them: `style` sets the width of
+ * every unit and how the parts are joined (`narrow`: by spaces alone in most locales); a unit's own
+ * width overrides it (`{ style: "narrow", hours: "short" }`).
+ */
+export interface DurationOptions {
+  readonly style?: DurationStyle | undefined;
+  readonly years?: DurationStyle | undefined;
+  readonly months?: DurationStyle | undefined;
+  readonly weeks?: DurationStyle | undefined;
+  readonly days?: DurationStyle | undefined;
+  readonly hours?: DurationStyle | undefined;
+  readonly minutes?: DurationStyle | undefined;
+  readonly seconds?: DurationStyle | undefined;
+  readonly milliseconds?: DurationStyle | undefined;
+}
+
+/** Options of the range formatters: the text between the ends. */
+export interface RangeOptions {
+  /**
+   * Written between the two ends in place of the locale's range mark and the spaces around it
+   * (`"–"` gives `3–5` where the locale writes `3-5`, and `15%–20%` for `15% – 20%`), or a
+   * function of that mark, to keep some (`(mark) => mark.replace("-", "–")` turns a hyphen into
+   * an en dash and keeps Japanese `～`). Unset, the locale's own mark stays.
+   */
+  readonly separator?: string | ((mark: string) => string) | undefined;
+}
+
+/** A range mark with its spaces: the hyphen, figure dash, en dash or (full-width) tilde CLDR writes. */
+const RANGE_MARK_RE = /\s*[-‒–~～]\s*/u;
+
+type RangePart = Readonly<{ value: string; source: string }>;
+
+/**
+ * A formatted range with `separator` in place of the range mark between its ends: only the shared
+ * text between the start and the end is read, so a word both ends share (Vietnamese `lúc`) stays.
+ * A range whose ends collapse into one has no end, and stays as it is.
+ */
+function separated(
+  parts: readonly RangePart[],
+  separator: string | ((mark: string) => string),
+): string {
+  let text = "";
+  let run = "";
+  let last = "";
+  for (const { source, value } of parts) {
+    if (source === "shared") {
+      run += value;
+    } else {
+      text +=
+        (last === "startRange" && source === "endRange"
+          ? run.replace(RANGE_MARK_RE, typeof separator === "string" ? () => separator : separator)
+          : run) + value;
+      run = "";
+      last = source;
+    }
+  }
+  return text + run;
+}
+
 /** Option names that only adjust a date preset instead of selecting a format. */
 const DATE_OVERRIDE_RE = /^(calendar|numberingSystem|timeZone|hour12|hourCycle)$/u;
 
@@ -44,7 +104,7 @@ const parsePlainDate = (date: string): Date => {
  * @param locale - BCP 47 locale.
  * @param start - First number.
  * @param end - Last number; not below `start`.
- * @param options - `Intl.NumberFormat` options.
+ * @param options - `Intl.NumberFormat` options, and `separator` (see {@link RangeOptions}).
  * @returns The range, or `~3` when both ends round to the same text.
  * @throws {RangeError} When a bound is `NaN`, or `start` is greater than `end`.
  */
@@ -52,14 +112,17 @@ export function formatNumberRange(
   locale: string,
   start: number,
   end: number,
-  options?: Intl.NumberFormatOptions,
+  options?: Intl.NumberFormatOptions & RangeOptions,
 ): string {
   if (start > end) {
     throw new RangeError(
       `[typedintl] formatNumberRange: start ${start} is greater than end ${end}`,
     );
   }
-  return getNumberFormat(locale, options).formatRange(start, end);
+  if (options?.separator === undefined)
+    return getNumberFormat(locale, options).formatRange(start, end);
+  const { separator, ...format } = options;
+  return separated(getNumberFormat(locale, format).formatRangeToParts(start, end), separator);
 }
 
 /**
@@ -77,7 +140,7 @@ export function formatDateRange(
   locale: string,
   start: PlainDate | (string & NonNullable<unknown>),
   end: PlainDate | (string & NonNullable<unknown>),
-  options?: Omit<Intl.DateTimeFormatOptions, "timeZone">,
+  options?: Omit<Intl.DateTimeFormatOptions, "timeZone"> & RangeOptions,
 ): string;
 /**
  * Format a range of instants as one phrase (`4:00 - 6:30 PM`).
@@ -94,13 +157,13 @@ export function formatDateRange(
   locale: string,
   start: Date | number,
   end: Date | number,
-  options?: Intl.DateTimeFormatOptions,
+  options?: Intl.DateTimeFormatOptions & RangeOptions,
 ): string;
 export function formatDateRange(
   locale: string,
   start: Date | number | string,
   end: Date | number | string,
-  options?: Intl.DateTimeFormatOptions,
+  { separator, ...options }: Intl.DateTimeFormatOptions & RangeOptions = {},
 ): string {
   const plain = typeof start === "string";
   if (plain !== (typeof end === "string")) {
@@ -113,12 +176,15 @@ export function formatDateRange(
   if (from.getTime() > to.getTime()) {
     throw new RangeError("[typedintl] formatDateRange: start is after end");
   }
-  const hasFormat = Object.keys(options ?? {}).some((name) => !DATE_OVERRIDE_RE.test(name));
-  return getDateTimeFormat(locale, {
+  const hasFormat = Object.keys(options).some((name) => !DATE_OVERRIDE_RE.test(name));
+  const format = getDateTimeFormat(locale, {
     ...(hasFormat ? undefined : { dateStyle: "medium" }),
     ...options,
-    timeZone: plain ? "UTC" : (options?.timeZone ?? "UTC"),
-  }).formatRange(from, to);
+    timeZone: plain ? "UTC" : (options.timeZone ?? "UTC"),
+  });
+  return separator === undefined
+    ? format.formatRange(from, to)
+    : separated(format.formatRangeToParts(from, to), separator);
 }
 
 /** Units of {@link DurationParts}, largest first, with the `Intl.NumberFormat` unit each is written in. */
@@ -170,16 +236,18 @@ const durationCtor = (): DurationCtor | undefined => {
  *
  * @param locale - BCP 47 locale.
  * @param value - Seconds (rounded to whole ones), or the parts (`{ hours: 2, minutes: 5 }`).
- * @param options - `style`: `"short"` (default), `"long"` or `"narrow"`.
- * @returns The duration; `0 sec` when every part is zero.
+ * @param options - `style`: `"short"` (default), `"long"` or `"narrow"`, and a width per unit
+ * (see {@link DurationOptions}): `{ style: "narrow" }` gives `1h 17m` in English.
+ * @returns The duration; when every part is zero, zero of the smallest unit given (`0 min` for
+ * `{ minutes: 0 }`), or `0 sec`.
  * @throws {RangeError} When a part is not a whole, finite number, or the parts mix signs.
  */
 export function formatDuration(
   locale: string,
   value: number | DurationParts,
-  options?: { readonly style?: DurationStyle },
+  options: DurationOptions = {},
 ): string {
-  const style = options?.style ?? "short";
+  const style = options.style ?? "short";
   const parts = typeof value === "number" ? partsOfSeconds(value) : value;
   const given = DURATION_UNITS.map(([name, unit]) => ({ name, unit, amount: parts[name] ?? 0 }));
   for (const { name, amount } of given) {
@@ -193,19 +261,24 @@ export function formatDuration(
   }
   const Ctor = durationCtor();
   if (Ctor !== undefined && present.length > 0) {
-    return new Ctor(locale, { style }).format(
+    // A unit given its own width would show even at zero: it keeps hiding, as under `style`.
+    const hidden = Object.fromEntries(DURATION_UNITS.map(([name]) => [`${name}Display`, "auto"]));
+    return new Ctor(locale, { ...hidden, ...options, style }).format(
       Object.fromEntries(present.map(({ name, amount }) => [name, amount])),
     );
   }
-  const written = (unit: string, amount: number, signed: boolean): string =>
+  const written = ({ name, unit, amount }: (typeof given)[number], at: number): string =>
     getNumberFormat(locale, {
       style: "unit",
       unit,
-      unitDisplay: style,
-      ...(signed ? undefined : { signDisplay: "never" }),
+      unitDisplay: options[name] ?? style,
+      ...(at === 0 ? undefined : { signDisplay: "never" }),
     }).format(amount);
-  if (present.length === 0) return written("second", 0, true);
+  if (present.length === 0) {
+    const smallest = given.findLast(({ name }) => parts[name] !== undefined);
+    return written(smallest ?? { name: "seconds", unit: "second", amount: 0 }, 0);
+  }
   return getListFormat(locale, { type: "unit", style }).format(
-    present.map(({ unit, amount }, at) => written(unit, amount, at === 0)),
+    present.map((part, at) => written(part, at)),
   );
 }

@@ -153,6 +153,7 @@ const BUDGETS: readonly SizeBudget[] = [
     exports: ["createIntlFormatters", "selectPlural"],
     // Includes `selectPlural` (~230 B): cached `Intl.PluralRules` with memoized counts.
     // +~45 B: `cache.clear()` drops the identity tier too (the cache counts its clears).
+    // +~40 B: a locale tag Intl cannot read falls back to English.
     maxGzipBytes: 2570,
   },
   {
@@ -163,7 +164,9 @@ const BUDGETS: readonly SizeBudget[] = [
     exports: ["formatNumberRange", "formatDateRange", "formatDuration"],
     // Measured alone: it includes the Intl cache `/intl` also holds (~1.2 KB), so the cost of the
     // helpers on top of an app that already formats is a fraction of this.
-    maxGzipBytes: 1785,
+    // +~190 B: the range `separator` option; +~100 B: per-unit duration widths, and zero written
+    // in the smallest unit given.
+    maxGzipBytes: 2070,
   },
   {
     name: "@typedintl/core/server",

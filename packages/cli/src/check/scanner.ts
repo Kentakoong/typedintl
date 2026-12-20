@@ -77,8 +77,11 @@ export interface SuppressionComment {
 
 /** Two translations joined with a typed space (`t("a") + " " + t("b")`). */
 export interface SpaceJoinFinding {
-  /** How they are joined: `+`, a template, `join(" ")` or JSX. */
-  readonly form: "plus" | "template" | "join" | "jsx";
+  /**
+   * How they are joined: `+`, a template, `join(" ")`, JSX, or a template that starts with a
+   * space before a translation (`` text + ` ${t(a)}` ``).
+   */
+  readonly form: "plus" | "template" | "join" | "jsx" | "append";
   readonly file: string;
   /** 1-based line of the space. */
   readonly line: number;
@@ -2911,11 +2914,22 @@ function recordPlusJoin(
   }
 }
 
-/** `space-joined-translations`: `` `${t(a)} ${t(b)}` ``. */
+/**
+ * `space-joined-translations`: `` `${t(a)} ${t(b)}` ``, and a template that starts with a space
+ * before a translation (`` ` ${t(a)}` ``): it appends a sentence to text the scan cannot see.
+ */
 function recordTemplateJoin(
   state: ScanState,
   node: Extract<Node, { type: "TemplateLiteral" }>,
 ): void {
+  const first = node.quasis[0];
+  if (
+    first !== undefined &&
+    quasiText(first) === " " &&
+    isTranslationCall(state, node.expressions[0])
+  ) {
+    pushSpaceJoin(state, "append", state.source.indexOf(" ", first.start));
+  }
   for (let index = 0; index + 1 < node.expressions.length; index++) {
     const quasi = node.quasis[index + 1];
     if (
@@ -2930,7 +2944,10 @@ function recordTemplateJoin(
   }
 }
 
-/** `[t(a), t(b)].join(" ")`: an array literal with two translations or more. */
+/**
+ * `[t(a), t(b)].join(" ")`: an array literal of two items or more, one of them a translation. An
+ * array joined by a space builds a sentence from parts, whatever the other parts are.
+ */
 function recordJoinCall(state: ScanState, node: CallExpression): void {
   const callee = unwrapExpr(node.callee);
   if (callee.type !== "MemberExpression" || callee.computed || callee.property.name !== "join") {
@@ -2941,11 +2958,12 @@ function recordJoinCall(state: ScanState, node: CallExpression): void {
   if (!isSpaceLiteral(separator)) return;
   const array = sourceArray(unwrapExpr(callee.object));
   if (array === undefined) return;
-  const translated = array.elements.filter(
+  if (array.elements.length < 2) return;
+  const translated = array.elements.some(
     (element) =>
       element !== null && element.type !== "SpreadElement" && isTranslationCall(state, element),
   );
-  if (translated.length >= 2) pushSpaceJoin(state, "join", separator.start);
+  if (translated) pushSpaceJoin(state, "join", separator.start);
 }
 
 type JsxChild = Extract<Node, { type: "JSXElement" }>["children"][number];
