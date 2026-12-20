@@ -51,6 +51,11 @@ export interface MigrateOptions {
    * `{namespace}` takes its locale and namespace from it. Other outputs take them from the layout.
    */
   readonly namespaces?: readonly CompiledCatalogPattern[] | undefined;
+  /**
+   * Overwrite `.ts` outputs that exist. Without it they are left as they are, with a warning: a
+   * language file already there may hold edits. @default false
+   */
+  readonly force?: boolean | undefined;
 }
 
 /** One migrated catalog. */
@@ -537,16 +542,39 @@ function outputPath(file: CatalogPath, outDir: string | undefined, ext: string):
 }
 
 function assertNoCollisions(files: readonly MigratedFile[]): void {
-  const byTarget = new Map<string, string[]>();
+  // Case-insensitive file systems (macOS, Windows) hold `HomePage.ts` and `homepage.ts` as one.
+  const byTarget = new Map<string, { target: string; sources: string[] }>();
   for (const file of files) {
-    byTarget.set(file.targetPath, [...(byTarget.get(file.targetPath) ?? []), file.sourcePath]);
-  }
-  const collisions = [...byTarget].filter(([, sourcesOf]) => sourcesOf.length > 1);
-  if (collisions.length > 0) {
-    const lines = collisions.map(([target, sourcesOf]) => `  ${target} <- ${sourcesOf.join(", ")}`);
-    throw new Error(
-      `Several catalogs would be written to the same file; nothing was written:\n${lines.join("\n")}`,
+    const key = file.targetPath.toLowerCase();
+    const entry = byTarget.get(key) ?? { target: file.targetPath, sources: [] };
+    entry.sources.push(
+      entry.target === file.targetPath
+        ? file.sourcePath
+        : `${file.sourcePath} (as ${file.targetPath})`,
     );
+    byTarget.set(key, entry);
+  }
+  const collisions = [...byTarget.values()].filter((entry) => entry.sources.length > 1);
+  if (collisions.length > 0) {
+    const lines = collisions.map((entry) => `  ${entry.target} <- ${entry.sources.join(", ")}`);
+    throw new Error(
+      `Several catalogs would be written to the same file (file names that differ only in case are one file on macOS and Windows); nothing was written:\n${lines.join("\n")}`,
+    );
+  }
+}
+
+/** A namespace segment that is no file name on Windows, or no `#locales/…` specifier part. */
+const BAD_SEGMENT_RE = /[\s\p{Cc}<>:"/\\|?*]|^$/u;
+const WINDOWS_RESERVED_RE = /^(?:con|prn|aux|nul|com\d|lpt\d)$/iu;
+
+/** Throws when `namespace` cannot name language files (`Home Page`, `a:b`, `con`). */
+function assertNamespaceName(namespace: string, sourcePath: string): void {
+  for (const segment of namespace.split(".")) {
+    if (BAD_SEGMENT_RE.test(segment) || WINDOWS_RESERVED_RE.test(segment)) {
+      throw new Error(
+        `${sourcePath}: "${namespace}" cannot name a namespace: its files and its "#locales/…" import need a name without spaces or any of <>:"/\\|?*, that Windows allows (not con, prn, aux, nul, com1…, lpt1…). Rename it in the catalog, then migrate again.`,
+      );
+    }
   }
 }
 
@@ -648,6 +676,11 @@ function languageTargets(
     return [{ sourcePath, targetPath, locale, namespace, words: planned.migrated }];
   }
   const locale = inferLocale(file);
+  if (!isLocaleName(locale, ctx.locales)) {
+    throw new Error(
+      `${sourcePath}: "${locale}" names no locale${ctx.locales === undefined ? "" : ` of the config (${ctx.locales.join(", ")})`}, so the file's language is unknown. Name the file or its folder after the locale (en.json, en/common.json), or pass it with --in from below a locale folder.`,
+    );
+  }
   const segments = file.rel.split("/");
   const words = planned.migrated;
   // The output's folder at the input root: `locales/` of `locales/en/common.ts`.
@@ -693,6 +726,54 @@ function renderLanguage(target: LanguageTarget, defaultLocale: string): Migrated
   return { sourcePath, targetPath, locale, content };
 }
 
+/** The `.ts` language files of the planned catalogs, and the catalogs patterns they follow. */
+function languageFiles(
+  planned: readonly PlannedFile[],
+  options: MigrateOptions,
+  warnings: string[],
+): { files: MigratedFile[]; patterns: string[] } {
+  const defaultLocale = options.defaultLocale ?? "en";
+  const ctx = {
+    outDir: options.outDir,
+    patterns: options.namespaces,
+    locales: options.locales,
+    warnings,
+  };
+  const targets = planned.flatMap((entry) => languageTargets(entry, ctx));
+  for (const target of targets) assertNamespaceName(target.namespace, target.sourcePath);
+  missingMains(targets, defaultLocale, warnings);
+  const patterns: string[] = [];
+  for (const target of targets) {
+    if (target.pattern !== undefined && !patterns.includes(target.pattern)) {
+      patterns.push(target.pattern);
+    }
+  }
+  return { files: targets.map((target) => renderLanguage(target, defaultLocale)), patterns };
+}
+
+/** `files` but those whose output exists, each left out with a warning. */
+async function withoutExisting(
+  files: readonly MigratedFile[],
+  sources: SourceProvider,
+  warnings: string[],
+): Promise<MigratedFile[]> {
+  const exists = await Promise.all(
+    files.map((file) =>
+      sources.readFile(file.targetPath).then(
+        () => true,
+        () => false,
+      ),
+    ),
+  );
+  for (const [at, file] of files.entries()) {
+    if (exists[at] !== true) continue;
+    warnings.push(
+      `${file.targetPath} exists: ${file.sourcePath}'s words for it were not written (pass --force to overwrite it).`,
+    );
+  }
+  return files.filter((_, at) => exists[at] !== true);
+}
+
 /** Languages whose namespace has no main-language file among `targets`. */
 function missingMains(
   targets: readonly LanguageTarget[],
@@ -725,8 +806,9 @@ function missingMains(
  * @param options - Source/target formats, input globs, output directory and `dryRun`.
  * @param sources - Provider catalogs are read from and written to.
  * @returns The migrated files (also written unless `dryRun`).
- * @throws When two catalogs would be written to the same output file, an input is not valid JSON
- *   (the message names the file), or its path names no namespace.
+ * @throws When two catalogs would be written to the same output file (in any case), an input is not
+ *   valid JSON (the message names the file), or its path names no namespace, or a namespace that
+ *   cannot name files. A `.ts` output that exists is skipped with a warning, unless `force`.
  * @example
  * ```ts
  * const { files } = await migrateCatalogs(
@@ -739,7 +821,6 @@ export async function migrateCatalogs(
   options: MigrateOptions,
   sources: SourceProvider,
 ): Promise<MigrateResult> {
-  const defaultLocale = options.defaultLocale ?? "en";
   const targetFormat: MigrateTarget = options.to ?? "ts";
   const patterns = options.inputPatterns ?? ["locales/**/*.json"];
   const layout = options.layout ?? "auto";
@@ -760,22 +841,10 @@ export async function migrateCatalogs(
     planned.push({ file, sourcePath, migrated });
   }
 
-  const outputs: string[] = [];
   let files: MigratedFile[];
+  let outputs: string[] = [];
   if (targetFormat === "ts") {
-    const ctx = {
-      outDir: options.outDir,
-      patterns: options.namespaces,
-      locales: options.locales,
-      warnings,
-    };
-    const targets = planned.flatMap((entry) => languageTargets(entry, ctx));
-    missingMains(targets, defaultLocale, warnings);
-    files = targets.map((target) => renderLanguage(target, defaultLocale));
-    for (const target of targets) {
-      if (target.pattern !== undefined && !outputs.includes(target.pattern))
-        outputs.push(target.pattern);
-    }
+    ({ files, patterns: outputs } = languageFiles(planned, options, warnings));
   } else {
     files = planned.map((entry) => ({
       sourcePath: entry.sourcePath,
@@ -785,6 +854,9 @@ export async function migrateCatalogs(
     }));
   }
   assertNoCollisions(files);
+  if (targetFormat === "ts" && options.force !== true) {
+    files = await withoutExisting(files, sources, warnings);
+  }
   if (options.dryRun !== true) {
     await Promise.all(files.map((file) => sources.writeFile(file.targetPath, file.content)));
   }

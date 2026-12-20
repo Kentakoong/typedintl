@@ -503,7 +503,8 @@ describe("withTypedintl: no JSON catalogs, exclude and Next 15", () => {
   });
 
   it("adds no JSON rule even when the catalogs globs match JSON files", async () => {
-    write("jsonglob/locales/de.json", '{ "hi": "Hallo {name}" }\n');
+    // JSON that names no locale is no catalog: the build goes on, and leaves it to Next.
+    write("jsonglob/locales/settings.json", '{ "theme": "dark" }\n');
     write("jsonglob/locales/en.ts", 'export default { hi: "Hi {name}" };\n');
     write(
       "jsonglob/typedintl.config.json",

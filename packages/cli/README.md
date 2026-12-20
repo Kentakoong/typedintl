@@ -33,7 +33,7 @@ The binary is named `typedintl`.
 | `compile`         | Precompiles ICU messages for `@typedintl/core/syntax/icu/runtime`                                |
 | `migrate`         | Converts i18next, next-intl or JSON catalogs to namespace modules, or moves an app to namespaces |
 | `export`          | Writes a locale's namespace modules (or one catalog) as JSON, PO or XLIFF                        |
-| `import`          | Reads a translated PO, XLIFF 1.2 or JSON file back into the language files                       |
+| `import`          | Merges a translated PO, XLIFF 1.2 or JSON file into the language files, key by key               |
 | `gen errors`      | Generates TypeScript, JSON, Go or Python code from an error registry                             |
 | `contract pull`   | Fetches an error registry, vendors it with a lock file and generates code from it                |
 | `contract check`  | Checks a vendored registry for drift in CI                                                       |
@@ -85,9 +85,11 @@ typedintl migrate --from i18next --in public/locales --out src/locales --dry-run
 typedintl migrate --to namespaces --workspace --dry-run
 ```
 
-`--from i18next`, `--from next-intl` and `--from json` write one namespace module per file in one run, even in a fresh project: `defineMessages` for the default locale, `satisfies TranslationOf<typeof ns>` for the others. They convert plurals, ordinals and context keys to ICU. A whole-locale file (`en.json`) becomes one namespace per top-level object. `migrate` prints the `catalogs` pattern and the `"#locales/*"` import to set. `--to icu` writes ICU JSON instead. `--dry-run` previews the result. See [Migrating](https://github.com/Kentakoong/typedintl/wiki/Migrating-to-typedintl).
+`--from i18next`, `--from next-intl` and `--from json` write one namespace module per file in one run, even in a fresh project: `defineMessages` for the default locale, `satisfies TranslationOf<typeof ns>` for the others. They convert plurals, ordinals and context keys to ICU. A whole-locale file (`en.json`) becomes one namespace per top-level object. `migrate` prints the `catalogs` pattern and the `"#locales/*"` import to set. A language file that exists is left as it is (`--force` overwrites it). `--to icu` writes ICU JSON instead. `--dry-run` previews the result. See [Migrating](https://github.com/Kentakoong/typedintl/wiki/Migrating-to-typedintl).
 
-typedintl loads catalogs from TypeScript or JavaScript modules only. `check` stops at a JSON catalog with the command that converts it.
+typedintl loads catalogs from TypeScript or JavaScript modules only. `check` reports each JSON catalog (a JSON file named for a locale where the `catalogs` globs look) with the command that converts it, and the build plugins fail on one. Other JSON, such as `tsconfig.json` or fixtures, is not a catalog. Once the language files are written and `check` passes, delete the JSON files.
+
+An app that loads whole catalogs (`messages: en`, a `load` of whole locales) also moves its code to namespaces: `load: namespaces()` from `@typedintl/core/namespace`, and `useTranslations(homePage)` with `import homePage from "#locales/HomePage"` in place of `useTranslations("HomePage")`. `--to namespaces` does this for an app that already reads string namespaces.
 
 `--to namespaces` moves an app to namespace imports with no edits by hand:
 
@@ -106,7 +108,9 @@ typedintl export --format po --locale fr --out fr.po
 typedintl import --format po --in fr.po --locale fr
 ```
 
-`export` reads the locale's namespace modules, every key below its namespace (`checkout.title`), with the default locale as the source. `import` writes each namespace's words back into its language file of that locale. An existing file keeps its imports and comments. A new one goes where the `catalogs` pattern puts it. `--in` and `--out` take one language file or a JSON file instead.
+`export` reads the locale's namespace modules, every key below its namespace (`checkout.title`), with the default locale as the source. A locale with no files yet exports the source keys, untranslated. A value it cannot read without running the module, such as a spread of an import, is left out with a warning.
+
+`import` merges each namespace's words into its language file of that locale, key by key: it replaces the string literals of the keys that changed and adds the missing keys. Keys the file holds and the import lacks stay, and so do comments, quotes and formatting. It refuses, and writes nothing, when a changed key is not a literal or the file does not parse. A new file goes where the `catalogs` pattern puts it. `--in` and `--out` take one language file or a JSON file instead.
 
 ## Build plugins
 

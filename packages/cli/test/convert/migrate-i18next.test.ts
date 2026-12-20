@@ -459,6 +459,59 @@ describe("migrate output paths", () => {
     ).rejects.toThrow(/out\/en\.json <- a\/en\.json, b\/en\.json/u);
     await expect(sources.readFile("out/en.json")).rejects.toThrow(/not found/u);
   });
+
+  it("refuses namespaces that differ only in case", async () => {
+    const sources = createMemorySourceProvider({
+      "messages/en.json": JSON.stringify({ HomePage: { hi: "Hi" }, homepage: { x: "y" } }),
+    });
+    await expect(
+      migrateCatalogs({ from: "next-intl", inputPatterns: ["messages/*.json"] }, sources),
+    ).rejects.toThrow(
+      /differ only in case[^]*messages\/en\/HomePage\.ts <- messages\/en\.json, messages\/en\.json \(as messages\/en\/homepage\.ts\)/u,
+    );
+  });
+
+  it.each(["Home Page", "a:b", "con"])(
+    "refuses the namespace %j, which cannot name files",
+    async (name) => {
+      const bad = createMemorySourceProvider({
+        "messages/en.json": JSON.stringify({ [name]: { hi: "Hi" } }),
+      });
+      await expect(
+        migrateCatalogs({ from: "next-intl", inputPatterns: ["messages/*.json"] }, bad),
+      ).rejects.toThrow(`messages/en.json: "${name}" cannot name a namespace`);
+    },
+  );
+
+  it("refuses a file whose name and folder name no locale", async () => {
+    const sources = createMemorySourceProvider({ "one.json": JSON.stringify({ hi: "Coucou" }) });
+    await expect(
+      migrateCatalogs(
+        { from: "json", inputPatterns: ["one.json"], locales: ["en", "fr"] },
+        sources,
+      ),
+    ).rejects.toThrow('one.json: "one" names no locale of the config (en, fr)');
+  });
+
+  it("leaves language files that exist as they are, unless forced", async () => {
+    const edited =
+      'import { defineMessages } from "@typedintl/core";\nexport default defineMessages({ a: "Edited" });\n';
+    const inputs = {
+      "locales/en/common.json": JSON.stringify({ a: "A" }),
+      "locales/en/common.ts": edited,
+      "locales/en/nav.json": JSON.stringify({ home: "Home" }),
+    };
+    const sources = createMemorySourceProvider(inputs);
+    const result = await migrateCatalogs({ from: "json" }, sources);
+    expect(result.files.map((file) => file.targetPath)).toEqual(["locales/en/nav.ts"]);
+    expect(result.warnings).toEqual([
+      "locales/en/common.ts exists: locales/en/common.json's words for it were not written (pass --force to overwrite it).",
+    ]);
+    expect(await sources.readFile("locales/en/common.ts")).toBe(edited);
+    const forced = createMemorySourceProvider(inputs);
+    await migrateCatalogs({ from: "json", force: true }, forced);
+    expect(await forced.readFile("locales/en/common.ts")).toContain('a: "A"');
+  });
 });
 
 describe("migrate CLI: explicit output mode", () => {

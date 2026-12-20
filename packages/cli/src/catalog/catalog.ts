@@ -487,10 +487,16 @@ function parseProgram(filePath: string, source: string, starts: readonly number[
  *
  * @param filePath - Module path (picks the dialect).
  * @param source - Its source.
+ * @param unresolved - Receives the values it skips (not static: a call, an import, a template with
+ *   expressions).
  * @returns The value tree; an empty object when the module exports none.
  * @throws ModuleParseError when the module does not parse.
  */
-export function parseModuleCatalog(filePath: string, source: string): ParsedValueNode {
+export function parseModuleCatalog(
+  filePath: string,
+  source: string,
+  unresolved?: UnresolvedCatalogValue[],
+): ParsedValueNode {
   const starts = buildLineStarts(source);
   const program = parseProgram(filePath, source, starts);
   const vars = new Map<string, Expression>();
@@ -512,7 +518,7 @@ export function parseModuleCatalog(filePath: string, source: string): ParsedValu
 
   const target = defaultExpr ?? firstExportedObj;
   const empty: ParsedValueNode = { kind: "object", value: new Map(), line: 1, column: 1 };
-  const env: EvalEnv = { vars, starts, memo: new Map(), budget: nodeBudget(source) };
+  const env: EvalEnv = { vars, starts, unresolved, memo: new Map(), budget: nodeBudget(source) };
   return target ? (evalAstExpression(target, env) ?? empty) : empty;
 }
 
@@ -882,7 +888,8 @@ function staticGlobPrefix(patterns: readonly string[]): string {
 }
 
 function stripExtension(name: string): string {
-  return name.replace(MODULE_EXT_RE, "");
+  // JSON too: the JSON catalogs the check reports are named like modules.
+  return name.replace(MODULE_EXT_RE, "").replace(JSON_EXT_RE, "");
 }
 
 /** Files of the pattern forms of `catalogs`, with the locale and namespace their pattern gives. */
@@ -935,28 +942,49 @@ export async function catalogFilesInMergeOrder(
   return files.filter((it) => !JSON_EXT_RE.test(it.file));
 }
 
+/** A BCP 47-ish language tag (`en`, `pt-BR`, `zh_Hant`). */
+const LOCALE_TAG_RE = /^[a-z]{2,3}(?:[-_][a-z0-9]{2,8})*$/iu;
+/** JSON files that are tooling config, never catalogs (`package.json`, `tsconfig.app.json`, `.eslintrc.json`). */
+const TOOLING_JSON_RE = /(?:^|\/)(?:package|tsconfig[^/]*|composer|\.[^/]*)\.json$/iu;
+
 /**
- * JSON files where the config looks for catalogs: those its `catalogs` globs match, and with the
- * default globs those under `locales/`. typedintl no longer loads JSON catalogs, so the check
- * reports each one with the way to convert it.
+ * JSON catalogs where the config looks for catalogs: JSON files its `catalogs` globs match, and with
+ * the default globs those under `locales/`, that name a locale (one the config declares, else a
+ * language tag) and that no catalog module of the same locale and namespace has replaced. typedintl
+ * no longer loads JSON catalogs, so the check reports each one with the way to convert it; tooling
+ * JSON (`tsconfig.json`, fixtures without a locale) is no catalog and passes.
  *
  * @param sources - Lists the files (paths relative to its root).
  * @param config - The config whose `catalogs` name them.
- * @returns The JSON files, sorted.
+ * @returns The JSON catalogs, sorted.
  */
 export async function jsonCatalogFiles(
   sources: SourceProvider,
   config: CliConfig,
 ): Promise<string[]> {
   const listed = await everyCatalogFile(sources, config);
-  const found = new Set(listed.map((it) => it.file).filter((file) => JSON_EXT_RE.test(file)));
+  const candidates = listed.filter((it) => JSON_EXT_RE.test(it.file));
   const globs = Array.isArray(config.catalogs) ? config.catalogs : [];
   if (globs.length === 1 && globs[0] === DEFAULT_CATALOGS_GLOB) {
+    const seen = new Set(candidates.map((it) => it.file));
     for (const file of await sources.listFiles(["locales/**/*.json"], config.exclude)) {
-      found.add(file);
+      if (seen.has(file)) continue;
+      candidates.push({ file, ...inferLocaleAndNamespace(file, ["locales/**/*"], config.locales) });
     }
   }
-  return [...found].toSorted();
+  const declared = config.locales;
+  const isLocale = (locale: string): boolean =>
+    declared === undefined ? LOCALE_TAG_RE.test(locale) : declared.includes(locale);
+  const modules = listed.filter((it) => !JSON_EXT_RE.test(it.file));
+  const migrated = new Set(modules.map((it) => `${it.locale}\0${it.namespace}`));
+  const hasModules = new Set(modules.map((it) => it.locale));
+  const replaced = (it: ListedCatalogFile): boolean =>
+    migrated.has(`${it.locale}\0${it.namespace}`) ||
+    (it.namespace === "" && hasModules.has(it.locale));
+  return candidates
+    .filter((it) => !TOOLING_JSON_RE.test(it.file) && isLocale(it.locale) && !replaced(it))
+    .map((it) => it.file)
+    .toSorted();
 }
 
 /** {@link catalogFilesInMergeOrder} with the JSON files the globs match. */

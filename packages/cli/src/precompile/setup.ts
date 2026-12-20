@@ -314,7 +314,8 @@ export const reachedConfigFiles = (error: unknown): readonly string[] =>
  * @param options - Plugin options.
  * @param defaultRoot - Root when `options.root` is not set.
  * @returns The resolved setup.
- * @throws When the config is invalid, or typedintl cannot be loaded from `root` while precompiling.
+ * @throws When the config is invalid, when JSON catalogs are where the config looks for catalogs
+ *   (an ICU project), or when typedintl cannot be loaded from `root` while precompiling.
  */
 export async function loadBuildSetup(
   options: TypedintlBuildOptions,
@@ -367,16 +368,19 @@ export async function loadBuildSetup(
   base.projects = await loadWorkspaceProjects(workspaceRoot, root, warnings);
   // Other syntaxes are not precompiled; their catalogs are still checked and marked trusted.
   if (config.syntax !== "icu") return { ...base, workspaceRoot };
-  const listed = await sources.listFiles(catalogGlobs(config), config.exclude);
-  const files = listed.filter((file) => !file.endsWith(".json"));
-  if (files.length < listed.length) {
-    const json = listed.filter((file) => file.endsWith(".json"));
-    warnings.push(
+  const { jsonCatalogFiles } = await import("../catalog/catalog.js");
+  const json = await jsonCatalogFiles(sources, config);
+  if (json.length > 0) {
+    // Precompiled, the app's runtime has no message parser: JSON catalogs it still imports would
+    // fail there, after a build that passed. They fail the build instead.
+    throw new Error(
       escapeControls(
-        `[typedintl] JSON files match the catalogs globs (${json.slice(0, 3).join(", ")}${json.length > 3 ? ", ..." : ""}), and typedintl no longer loads JSON catalogs. ${jsonCatalogHint(config, json)}.`,
+        `[typedintl] ${json.slice(0, 3).join(", ")}${json.length > 3 ? ", ..." : ""} ${json.length === 1 ? "is a JSON catalog" : "are JSON catalogs"}, which typedintl no longer loads or precompiles. ${jsonCatalogHint(config, json)}.`,
       ),
     );
   }
+  const listed = await sources.listFiles(catalogGlobs(config), config.exclude);
+  const files = listed.filter((file) => !file.endsWith(".json"));
   const catalogFiles = files.map((file) => path.resolve(root, file));
   const uncovered = uncoveredWarning(files, { config, root, workspaceRoot });
   if (uncovered !== undefined && options.precompile !== false) warnings.push(uncovered);

@@ -528,7 +528,7 @@ describe("typedintl() transform: other syntaxes", () => {
 });
 
 describe("typedintl() transform: JSON files", () => {
-  it("leaves JSON files alone, even where the catalogs globs match them", async () => {
+  it("fails the build on a JSON catalog the catalogs globs match, and never transforms it", async () => {
     const root = mkdtempSync(path.join(tmpdir(), "typedintl-vite-json-"));
     outDirs.push(root);
     writeFileSync(
@@ -554,7 +554,7 @@ describe("typedintl() transform: JSON files", () => {
         throw new Error(message);
       },
     };
-    const call = (name: "buildStart" | "transform", ...args: unknown[]): Promise<unknown> => {
+    const call = (name: "buildStart", ...args: unknown[]): Promise<unknown> => {
       const hook: unknown = main?.[name];
       const handler: unknown =
         typeof hook === "object" && hook !== null ? Reflect.get(hook, "handler") : hook;
@@ -565,9 +565,29 @@ describe("typedintl() transform: JSON files", () => {
     expect(filterMatches(main, path.join(root, "src/locales/en.ts"))).toBe(true);
     expect(filterMatches(main, file)).toBe(false);
     // Not even the unsafe key is looked at: Vite's own JSON plugin handles the file.
-    await expect(call("transform", json, file)).resolves.toBeNull();
-    await call("buildStart");
-    expect(warnings.join("\n")).toContain("typedintl no longer loads JSON catalogs");
-    expect(warnings.join("\n")).not.toContain("Precompilation is OFF");
+    // A JSON catalog fails the build: precompiled, the runtime could not format its messages.
+    await expect(call("buildStart")).rejects.toThrow(
+      /src\/locales\/de\.json is a JSON catalog, which typedintl no longer loads or precompiles\. .*typedintl migrate/u,
+    );
+  });
+
+  it("builds past JSON that is no catalog (no locale in its name)", async () => {
+    const root = mkdtempSync(path.join(tmpdir(), "typedintl-vite-json-"));
+    outDirs.push(root);
+    writeFileSync(
+      path.join(root, "typedintl.config.json"),
+      JSON.stringify({ syntax: "icu", catalogs: ["src/locales/**/*"] }),
+    );
+    mkdirSync(path.join(root, "src/locales/fixtures"), { recursive: true });
+    writeFileSync(path.join(root, "src/locales/en.ts"), 'export default { hi: "Hi {name}" };\n');
+    writeFileSync(path.join(root, "src/locales/fixtures/sample.json"), '{ "a": 1 }\n');
+    writeFileSync(path.join(root, "src/locales/tsconfig.json"), "{}\n");
+    const [main] = typedintl({ root });
+    const warnings: string[] = [];
+    const hook: unknown = main?.buildStart;
+    if (typeof hook !== "function") throw new TypeError("no buildStart hook");
+    await callHook(main, "config", { root });
+    await Reflect.apply(hook, { ...ctx, warn: (message: string) => warnings.push(message) }, []);
+    expect(warnings).toEqual([]);
   });
 });

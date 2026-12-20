@@ -127,8 +127,11 @@ describe("export and import on TypeScript namespace catalogs", () => {
     );
 
     await memory.writeFile("stray.json", JSON.stringify({ shop: { title: "Shop" } }));
-    expect(await run(io, ["import", "-f", "json", "--in", "stray.json", "-l", "fr"])).toBe(0);
-    expect(stderr.at(-1)).toContain("1 keys are in no namespace of the project (shop.title)");
+    // Nothing placed: an error, not a silent success.
+    expect(await run(io, ["import", "-f", "json", "--in", "stray.json", "-l", "fr"])).toBe(2);
+    expect(stderr.at(-1)).toContain(
+      "Nothing was imported: none of the 1 keys is in a namespace of the project (shop.title)",
+    );
   });
 
   it("exports and imports a single language file given by --in and --out", async () => {
@@ -167,5 +170,172 @@ describe("export and import on TypeScript namespace catalogs", () => {
     expect(await memory.readFile("locales/checkout/de.ts")).toBe(
       project()["locales/checkout/de.ts"],
     );
+  });
+});
+
+/** A locale-first app whose language files are written by hand. */
+function handWritten(fr: string): Record<string, string> {
+  return {
+    "package.json": JSON.stringify({
+      name: "app",
+      imports: { "#locales/*": "./src/locales/en/*.ts" },
+    }),
+    "typedintl.config.json": JSON.stringify({
+      locales: ["en", "fr", "de"],
+      catalogs: "src/locales/{locale}/{namespace}.ts",
+    }),
+    "src/locales/shared.ts": 'export const shared = { legal: "Terms" };\n',
+    "src/locales/en/checkout.ts": [
+      'import { defineMessages } from "@typedintl/core";',
+      "",
+      "const en = {",
+      "  // Button label",
+      '  title: "Pay",',
+      '  brand: "Acme",',
+      '  items: "{count, plural, one {# item} other {# items}}",',
+      '  total: "Total",',
+      "};",
+      "",
+      "export default defineMessages(en);",
+      "",
+    ].join("\n"),
+    "src/locales/fr/checkout.ts": fr,
+  };
+}
+
+const FR = [
+  'import type { TranslationOf } from "@typedintl/core";',
+  'import type checkout from "#locales/checkout";',
+  'import { shared } from "../shared";',
+  "",
+  'const BRAND = "Acme";',
+  "",
+  "export default {",
+  "\t// Libellé du bouton",
+  "\ttitle: 'Payer',",
+  "\tbrand: BRAND,",
+  "\t...shared,",
+  '\titems: "{count, plural, one {# article} other {# articles}}", // pluriel',
+  "} satisfies TranslationOf<typeof checkout>;",
+  "",
+].join("\n");
+
+const FR_PO = [
+  'msgid ""',
+  'msgstr ""',
+  '"Language: fr\\n"',
+  "",
+  "#, fuzzy",
+  'msgid "checkout.items"',
+  'msgstr "{count, plural, one {# objet} other {# objets}}"',
+  "",
+  'msgid "checkout.title"',
+  'msgstr "Payer l\'addition"',
+  "",
+  'msgid "checkout.brand"',
+  'msgstr "Acme"',
+  "",
+  'msgid "checkout.total"',
+  'msgstr "Total TTC"',
+  "",
+].join("\n");
+
+describe("import merges into hand-written language files", () => {
+  it("replaces only the changed literals and adds missing keys, keeping the rest", async () => {
+    const { io, memory, stderr } = makeIo(handWritten(FR));
+    await memory.writeFile("fr.po", FR_PO);
+    expect(await run(io, ["import", "--in", "fr.po", "-l", "fr"])).toBe(0);
+    // The fuzzy entry is skipped and its translation stays; the constant and the spread stay; the
+    // file's quotes, tabs and comments stay.
+    expect(await memory.readFile("src/locales/fr/checkout.ts")).toBe(
+      FR.replace("'Payer'", "'Payer l\\'addition'").replace(
+        "// pluriel\n",
+        "// pluriel\n\ttotal: 'Total TTC',\n",
+      ),
+    );
+    expect(stderr.join("\n")).toContain("fuzzy");
+  });
+
+  it("follows defineMessages(en) to the object of its const", async () => {
+    const files = handWritten(FR);
+    const { io, memory } = makeIo(files);
+    await memory.writeFile("en.json", JSON.stringify({ checkout: { total: "Grand total" } }));
+    expect(await run(io, ["import", "-f", "json", "--in", "en.json", "-l", "en"])).toBe(0);
+    expect(await memory.readFile("src/locales/en/checkout.ts")).toBe(
+      (files["src/locales/en/checkout.ts"] ?? "").replace('"Total"', '"Grand total"'),
+    );
+  });
+
+  it("a re-import of an unchanged export writes nothing", async () => {
+    const { io, memory, stdout } = makeIo(handWritten(FR));
+    expect(await run(io, ["export", "-f", "json", "-l", "fr", "--out", "fr.json"])).toBe(0);
+    expect(await run(io, ["import", "-f", "json", "--in", "fr.json", "-l", "fr"])).toBe(0);
+    expect(stdout.at(-1)).toBe("The language files already hold these translations.");
+    expect(await memory.readFile("src/locales/fr/checkout.ts")).toBe(FR);
+  });
+
+  it("refuses to replace a value that is no literal, and writes nothing", async () => {
+    const { io, memory, stderr } = makeIo(handWritten(FR));
+    await memory.writeFile("fr.json", JSON.stringify({ checkout: { brand: "Acme SA" } }));
+    expect(await run(io, ["import", "-f", "json", "--in", "fr.json", "-l", "fr"])).toBe(2);
+    expect(stderr.at(-1)).toContain(
+      'Cannot import into src/locales/fr/checkout.ts: "brand" is written as Identifier, not a string literal',
+    );
+    expect(await memory.readFile("src/locales/fr/checkout.ts")).toBe(FR);
+  });
+
+  it.each([
+    [`${FR}\nexport const = ;\n`, "src/locales/fr/checkout.ts does not parse"],
+    [
+      'import { words } from "./words";\nexport default words;\n',
+      "Cannot find the words of src/locales/fr/checkout.ts",
+    ],
+  ])("refuses a file it cannot merge into, and never overwrites it (%#)", async (broken, error) => {
+    const { io, memory, stderr } = makeIo(handWritten(broken));
+    await memory.writeFile("fr.json", JSON.stringify({ checkout: { title: "Payer" } }));
+    expect(await run(io, ["import", "-f", "json", "--in", "fr.json", "-l", "fr"])).toBe(2);
+    expect(stderr.at(-1)).toContain(error);
+    expect(await memory.readFile("src/locales/fr/checkout.ts")).toBe(broken);
+  });
+
+  it("export warns about values it cannot read without running the module", async () => {
+    const { io, memory, stderr } = makeIo(handWritten(FR));
+    expect(await run(io, ["export", "-f", "json", "-l", "fr", "--out", "fr.json"])).toBe(0);
+    expect(stderr.at(-1)).toContain(
+      "warning: 1 values cannot be read without running their module, so they are not exported: src/locales/fr/checkout.ts:11:5",
+    );
+    expect(JSON.parse(await memory.readFile("fr.json"))).toEqual({
+      checkout: {
+        title: "Payer",
+        brand: "Acme",
+        items: "{count, plural, one {# article} other {# articles}}",
+      },
+    });
+  });
+
+  it("exports a declared locale without files as untranslated source keys", async () => {
+    const files = handWritten(FR);
+    const { io, memory, stderr } = makeIo(files);
+    expect(await run(io, ["export", "-l", "de", "--out", "de.po"])).toBe(0);
+    const po = await memory.readFile("de.po");
+    expect(po).toContain('#. source: Total\nmsgid "checkout.total"\nmsgstr ""');
+    expect(await run(io, ["export", "-l", "es", "--out", "es.po"])).toBe(2);
+    expect(stderr.at(-1)).toContain('"es" is not one of the config\'s "locales" (en, fr, de)');
+  });
+
+  it("refuses to create a JavaScript language file for a language other than the main one", async () => {
+    const { io, memory, stderr } = makeIo({
+      "package.json": JSON.stringify({ name: "app", type: "module" }),
+      "typedintl.config.json": JSON.stringify({
+        locales: ["en", "de"],
+        catalogs: "locales/{locale}/{namespace}.js",
+      }),
+      "locales/en/common.js":
+        'import { defineMessages } from "@typedintl/core";\nexport default defineMessages({ hi: "Hi" });\n',
+    });
+    await memory.writeFile("de.json", JSON.stringify({ common: { hi: "Hallo" } }));
+    expect(await run(io, ["import", "-f", "json", "--in", "de.json", "-l", "de"])).toBe(2);
+    expect(stderr.at(-1)).toContain("locales/de/common.js would be a new JavaScript language file");
+    await expect(memory.readFile("locales/de/common.js")).rejects.toThrow(/not found/u);
   });
 });

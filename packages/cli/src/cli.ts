@@ -148,6 +148,8 @@ Options:
       --in-place            Write next to the inputs instead (--to icu rewrites them)
       --default-locale <l>  Default locale (default: config defaultLocale, else en)
       --layout <layout>     auto | locale-first | namespace-first (default: auto)
+      --force               Overwrite .ts language files that exist (default: skip them, with a
+                            warning)
       --dry-run             Print planned changes without writing files
       --cwd <dir>           Project root (default: current directory)
   -h, --help                Print this help
@@ -160,7 +162,8 @@ first folder is not) the folders are the namespace (pages.auth); a whole-locale 
 locales/{lng}.json becomes locales/{lng}/<key>.ts for each top-level object (its top-level
 messages go to the namespace "common"). Where the config's catalogs pattern names a namespace at an
 output, that one is used; otherwise migrate prints the catalogs pattern and the package.json
-imports entry to set. Two inputs that map to the same output file are an error.
+imports entry to set. Two inputs that map to the same output file (in any case) are an error, and
+so is a file whose name or folder names no locale. Delete the JSON inputs once the check passes.
 
 --to namespaces edits the app's source once, in place, from string namespaces (0.3) to namespace
 values (0.4). Each project's package.json gets "imports": {"#locales/*": ...} (the catalogs
@@ -194,7 +197,9 @@ const EXPORT_HELP = `Usage: typedintl export [options]
 Export a locale's words for translation management systems.
 
 Without --in, the words are the project's catalog modules of --locale (every namespace, its keys
-below the namespace: checkout.title), and the default locale's are the source.
+below the namespace: checkout.title), and the default locale's are the source. A declared locale
+with no files yet exports the source keys untranslated. Values that cannot be read without running
+the module (a spread of an import, a call) are left out, with a warning.
 
 Options:
       --in <file>           One catalog to export instead: a language file (.ts, .js) or JSON
@@ -218,10 +223,13 @@ const IMPORT_HELP = `Usage: typedintl import --in <file> [options]
 
 Import a translated PO/XLIFF/JSON file back into the project's language files, or into JSON.
 
-With --locale, each namespace's words go to its language file of that locale (created where the
-config's catalogs pattern puts it, as \`{ ... } satisfies TranslationOf<typeof ns>\`; an existing
-file keeps everything but its words). With --out <file.ts>, only that language file is written.
-Otherwise the words are printed as JSON, or written to --out <file.json>.
+With --locale, each namespace's words are merged into its language file of that locale, key by
+key: the string literals of the keys that changed are replaced and missing keys are added; keys the
+import lacks, comments and formatting stay. A file it cannot merge into (a changed key that is no
+literal, a syntax error) stops the import before anything is written. A missing file is created
+where the config's catalogs pattern puts it, as \`{ ... } satisfies TranslationOf<typeof ns>\`.
+With --out <file.ts>, only that language file is written. Otherwise the words are printed as JSON,
+or written to --out <file.json>. Importing nothing is an error.
 
 Options:
       --in <file>           File to import (required)
@@ -745,7 +753,7 @@ async function checkProjectRun(
 ): Promise<CheckRun> {
   const merged = applyOverrides(await loadConfig(sources, values.config), values);
   if (options.renderErrors === true) warnWithoutRegistry(ctx, merged);
-  const { checkProject, stoppedAtJsonCatalogs } = await import("./check/checker.js");
+  const { checkProject } = await import("./check/checker.js");
   const result = await checkProject(sources, merged, options);
   // The file the config was read from: `--config`, else the one `loadCliConfig` picks.
   const { findConfigFile } = await import("./project/config.js");
@@ -753,7 +761,8 @@ async function checkProjectRun(
     values.config !== undefined && values.config.length > 0
       ? values.config
       : await findConfigFile(sources);
-  const scannedNothing = result.stats.filesScanned === 0 && !stoppedAtJsonCatalogs(result);
+  const scannedNothing =
+    result.stats.filesScanned === 0 && result.stats.stoppedAtJsonCatalogs !== true;
   const empty = scannedNothing && !allowsEmpty(merged) ? ["."] : [];
   return {
     result,
@@ -813,7 +822,12 @@ async function checkWorkspaceRun(
     },
     // Decided per package: a catalog-only package that turns `no-files` off fails nothing.
     empty: result.packages
-      .filter((pkg) => pkg.stats.filesScanned === 0 && !emptyAllowed.has(pkg.dir))
+      .filter(
+        (pkg) =>
+          pkg.stats.filesScanned === 0 &&
+          pkg.stats.stoppedAtJsonCatalogs !== true &&
+          !emptyAllowed.has(pkg.dir),
+      )
       .map((pkg) => pkg.dir),
   };
 }
@@ -1031,6 +1045,7 @@ async function runMigrate(ctx: CommandContext): Promise<number> {
         "default-locale": { type: "string" },
         "dry-run": { type: "boolean", default: false },
         "in-place": { type: "boolean", default: false },
+        force: { type: "boolean", default: false },
         layout: { type: "string" },
       },
       allowPositionals: true,
@@ -1071,6 +1086,7 @@ async function runMigrate(ctx: CommandContext): Promise<number> {
       layout: values.layout,
       locales: config.locales,
       namespaces: config.catalogPatterns,
+      force: values.force,
     },
     sources,
   );
@@ -1082,22 +1098,25 @@ async function runMigrate(ctx: CommandContext): Promise<number> {
   }
   for (const warning of result.warnings)
     ctx.io.stderr(`${ERROR_PREFIX} warning: ${shown(warning)}`);
-  printCatalogsSetup(ctx, result.patterns, defaultLocale);
+  await printCatalogsSetup(ctx, result.patterns, defaultLocale);
   return 0;
 }
 
 /** The config and package.json entries the namespace modules `migrate` wrote need. */
-function printCatalogsSetup(
+async function printCatalogsSetup(
   ctx: CommandContext,
   patterns: readonly string[],
   locale: string,
-): void {
+): Promise<void> {
   const [only] = patterns;
   if (only === undefined) return;
   const catalogs = patterns.length === 1 ? JSON.stringify(only) : JSON.stringify(patterns);
   ctx.io.stdout(`Set "catalogs": ${catalogs} in the typedintl config.`);
-  if (patterns.length > 1) return;
-  const target = `./${only.replace("{locale}", locale).replace("{namespace}", "*")}`;
+  const { compileCatalogPattern } = await import("./catalog/patterns.js");
+  const { localeImportsTarget } = await import("./project/locale-imports.js");
+  const catalogPatterns = patterns.map((pattern) => compileCatalogPattern(pattern));
+  const { target } = localeImportsTarget({ catalogPatterns, defaultLocale: locale }, ".", ".");
+  if (target === undefined) return;
   ctx.io.stdout(
     `Set "imports": { "#locales/*": ${JSON.stringify(target)} } in package.json, so code imports a namespace as "#locales/<namespace>".`,
   );
@@ -1150,13 +1169,20 @@ async function runExport(ctx: CommandContext): Promise<number> {
   // Without --in: the locale's words from the project's catalog modules, nested by namespace, and
   // the default locale's as the source.
   const fromProject = !given(values.in);
+  const skipped: string[] = [];
   const messages = given(values.in)
-    ? await readCatalogWords(sources, values.in)
-    : await projectWords(sources, config, locale);
+    ? await readCatalogWords(sources, values.in, skipped)
+    : await projectWords(sources, config, locale, skipped);
   let sourceMessages: Record<string, unknown> | undefined;
-  if (given(values.source)) sourceMessages = await readCatalogWords(sources, values.source);
+  if (given(values.source))
+    sourceMessages = await readCatalogWords(sources, values.source, skipped);
   else if (fromProject && locale !== config.defaultLocale) {
-    sourceMessages = await projectWords(sources, config, config.defaultLocale);
+    sourceMessages = await projectWords(sources, config, config.defaultLocale, skipped);
+  }
+  if (skipped.length > 0) {
+    ctx.io.stderr(
+      `${ERROR_PREFIX} warning: ${skipped.length} values cannot be read without running their module, so they are not exported: ${sample(skipped)}. Write them as literals (or top-level constants) to export them.`,
+    );
   }
 
   const exported = exportCatalog({
@@ -1263,23 +1289,39 @@ async function importIntoModules(
     }
     locale = found.locale;
     // The file's words, nested at its namespace, as `writeProjectWords` places them.
-    words = {};
-    let node = words;
-    const segments = found.namespace.split(".");
-    for (const segment of segments.slice(0, -1)) {
-      const next: Record<string, unknown> = {};
-      node[segment] = next;
-      node = next;
-    }
-    node[segments.at(-1) ?? ""] = input.messages;
+    words = found.namespace
+      .split(".")
+      .reduceRight<Record<string, unknown>>((inner, segment) => ({ [segment]: inner }), words);
   }
   if (locale === undefined) return ctx.fail("Missing --locale.");
   const written = await writeProjectWords(sources, config, locale, words);
+  return reportWritten(ctx, written);
+}
+
+/** What `import` wrote into the language files; non-zero when nothing was imported. */
+function reportWritten(
+  ctx: CommandContext,
+  written: {
+    readonly files: readonly string[];
+    readonly placed: number;
+    readonly unplaced: readonly string[];
+  },
+): number {
   for (const file of written.files) ctx.io.stdout(`-> ${shown(file)}`);
+  if (written.placed === 0) {
+    return ctx.fail(
+      written.unplaced.length > 0
+        ? `Nothing was imported: none of the ${written.unplaced.length} keys is in a namespace of the project (${sample(written.unplaced)}).`
+        : "Nothing was imported: the file holds no translation.",
+    );
+  }
   if (written.unplaced.length > 0) {
     ctx.io.stderr(
       `${ERROR_PREFIX} warning: ${written.unplaced.length} keys are in no namespace of the project (${sample(written.unplaced)}): they were not written.`,
     );
+  }
+  if (written.files.length === 0) {
+    ctx.io.stdout("The language files already hold these translations.");
   }
   return 0;
 }

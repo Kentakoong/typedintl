@@ -4,21 +4,23 @@
  */
 
 import { isObj } from "@typedintl/shared";
-import type { Expression, Program } from "oxc-parser";
 import {
   catalogFilesInMergeOrder,
   type ListedCatalogFile,
   parseModuleCatalog,
+  type UnresolvedCatalogValue,
 } from "../catalog/catalog.js";
-import { defineCallOf, topLevelConsts } from "../catalog/namespace-module.js";
+import { wordsExpression } from "../catalog/namespace-module.js";
 import { matchCatalogEntry } from "../catalog/patterns.js";
 import type { CliConfig } from "../project/config.js";
 import { localeSpecifier } from "../project/locale-imports.js";
 import type { SourceProvider } from "../types.js";
+import { mergeWords } from "./merge-words.js";
 import { parse } from "./namespaces/ast.js";
-import { languageFile, objectLiteral } from "./namespaces/catalogs.js";
+import { languageFile } from "./namespaces/catalogs.js";
 
 const JSON_EXT_RE = /\.json$/iu;
+const JS_EXT_RE = /\.[cm]?js$/iu;
 type ParsedValueNode = ReturnType<typeof parseModuleCatalog>;
 
 const GLOB_META_RE = /[*?[\]{}]/u;
@@ -36,17 +38,23 @@ function plainValue(node: ParsedValueNode): unknown {
  *
  * @param sources - Reads the file.
  * @param file - Its path, relative to the root.
+ * @param skipped - Receives the values of a module that cannot be read without running it
+ *   (`file:line:column (why)`): they are not in the words.
  * @returns The words.
  * @throws When the file does not parse, or is not an object.
  */
 export async function readCatalogWords(
   sources: SourceProvider,
   file: string,
+  skipped?: string[],
 ): Promise<Record<string, unknown>> {
   const content = await sources.readFile(file);
+  const unresolved: UnresolvedCatalogValue[] = [];
   const value: unknown = JSON_EXT_RE.test(file)
     ? JSON.parse(content)
-    : plainValue(parseModuleCatalog(file, content));
+    : plainValue(parseModuleCatalog(file, content, unresolved));
+  for (const item of unresolved)
+    skipped?.push(`${file}:${item.line}:${item.column} (${item.reason})`);
   if (!isObj(value)) throw new Error(`Expected a catalog object in ${file}`);
   return value;
 }
@@ -87,22 +95,31 @@ function deepMerge(target: Record<string, unknown>, source: Record<string, unkno
  * @param sources - Reads the files.
  * @param config - The project's config.
  * @param locale - The locale.
- * @returns The words.
- * @throws When the config lists no catalog of `locale`.
+ * @param skipped - Receives the values {@link readCatalogWords} cannot read.
+ * @returns The words; none for a declared locale that has no catalog yet.
+ * @throws When the config lists no catalog of the default locale, or `locale` is not declared.
  */
 export async function projectWords(
   sources: SourceProvider,
   config: CliConfig,
   locale: string,
+  skipped?: string[],
 ): Promise<Record<string, unknown>> {
   const listed = (await catalogFilesInMergeOrder(sources, config)).filter(
     (entry) => entry.locale === locale,
   );
-  if (listed.length === 0) {
-    throw new Error(`The config's "catalogs" list no catalog of the locale "${locale}".`);
+  const declared = config.locales ?? [];
+  if (listed.length === 0 && (locale === config.defaultLocale || !declared.includes(locale))) {
+    throw new Error(
+      locale === config.defaultLocale || declared.length === 0
+        ? `The config's "catalogs" list no catalog of the locale "${locale}".`
+        : `"${locale}" is not one of the config's "locales" (${declared.join(", ")}).`,
+    );
   }
   const words: Record<string, unknown> = {};
-  const read = await Promise.all(listed.map((entry) => readCatalogWords(sources, entry.file)));
+  const read = await Promise.all(
+    listed.map((entry) => readCatalogWords(sources, entry.file, skipped)),
+  );
   for (const [at, entry] of listed.entries()) mergeAt(words, entry.namespace, read[at]);
   return words;
 }
@@ -111,8 +128,10 @@ const depth = (namespace: string): number => (namespace === "" ? 0 : namespace.s
 
 /** What {@link writeProjectWords} did. */
 export interface WrittenWords {
-  /** The language files written, in namespace order. */
+  /** The language files written (those whose words changed), sorted. */
   readonly files: readonly string[];
+  /** How many imported keys fell in a namespace of the project (changed or not). */
+  readonly placed: number;
   /** Imported keys that fall in no namespace of the project (dotted). */
   readonly unplaced: readonly string[];
 }
@@ -158,88 +177,65 @@ function languagePath(
   return GLOB_META_RE.test(file) ? undefined : file.replace(/^\.\//u, "");
 }
 
-const unwrapValue = (expression: Expression): Expression => {
-  let node = expression;
-  while (
-    node.type === "TSSatisfiesExpression" ||
-    node.type === "TSAsExpression" ||
-    node.type === "TSNonNullExpression" ||
-    node.type === "ParenthesizedExpression"
-  ) {
-    node = node.expression;
-  }
-  return node;
-};
-
-/** The default export's expression, unwrapped. */
-function defaultExportOf(program: Program): Expression | undefined {
-  for (const stmt of program.body) {
-    if (stmt.type !== "ExportDefaultDeclaration") continue;
-    const { declaration } = stmt;
-    if (
-      declaration.type === "FunctionDeclaration" ||
-      declaration.type === "ClassDeclaration" ||
-      declaration.type === "TSInterfaceDeclaration" ||
-      declaration.type === "TSDeclareFunction"
-    ) {
-      return undefined;
-    }
-    return unwrapValue(declaration);
-  }
-  return undefined;
-}
-
-/** The object literal a language file holds its words in, by offsets. */
-function wordsRange(program: Program): { start: number; end: number } | undefined {
-  const call = defineCallOf(program);
-  let value: Expression | undefined = call === undefined ? undefined : unwrapValue(call.argument);
-  if (value === undefined) {
-    value = defaultExportOf(program);
-    if (value?.type === "Identifier") {
-      const init = topLevelConsts(program).get(value.name);
-      value = init === undefined ? undefined : unwrapValue(init);
-    }
-  }
-  return value?.type === "ObjectExpression" ? { start: value.start, end: value.end } : undefined;
+/** A planned language file: its new source, and whether it differs from what is there. */
+interface PlannedFile {
+  readonly content: string;
+  readonly changed: boolean;
 }
 
 /**
- * The language file `file` with `words`: an existing file keeps everything but its words object
- * (imports, comments, the check), a new one is written in the form of its role.
+ * The language file `file` with `words` imported: an existing file has them merged in key by key
+ * (see {@link mergeWords}), a new one is written in the form of its role.
  */
 async function languageFileWith(
   sources: SourceProvider,
   file: string,
   words: Record<string, unknown>,
   role: { readonly main: boolean; readonly namespace: string },
-): Promise<string> {
+): Promise<PlannedFile> {
   let code: string | undefined;
   try {
     code = await sources.readFile(file);
   } catch {
     code = undefined;
   }
-  if (code !== undefined) {
-    const parsed = parse(file, code);
-    const range = parsed.ok ? wordsRange(parsed.program) : undefined;
-    if (range !== undefined) {
-      return `${code.slice(0, range.start)}${objectLiteral(words)}${code.slice(range.end)}`;
+  if (code === undefined) {
+    if (!role.main && JS_EXT_RE.test(file)) {
+      throw new Error(
+        `${file} would be a new JavaScript language file, and a language other than the main one is checked with \`satisfies TranslationOf\`, which only TypeScript has: name the catalogs pattern .ts, or create ${file} first.`,
+      );
     }
+    const content = languageFile(words, { ...role, specifier: localeSpecifier(role.namespace) });
+    return { content, changed: true };
   }
-  return languageFile(words, { ...role, specifier: localeSpecifier(role.namespace) });
+  const parsed = parse(file, code);
+  if (!parsed.ok) throw new Error(`${file} does not parse: fix it, then import again.`);
+  const object = wordsExpression(parsed.program);
+  if (object?.type !== "ObjectExpression") {
+    throw new Error(
+      `Cannot find the words of ${file}: a language file holds them in an object literal, as the argument of defineMessages(...) or its default export (or a top-level const either names). It was left as is.`,
+    );
+  }
+  const current = plainValue(parseModuleCatalog(file, code));
+  const content = mergeWords({ code, file, object, current, imported: words });
+  return { content, changed: content !== code };
 }
 
 /**
  * Write imported words into the language files of `locale`, one per namespace of the project (its
  * default locale's modules). A key goes to the deepest namespace it is below; a language file that
- * exists keeps all but its words, a new one is placed by the config's catalogs pattern.
+ * exists has the words merged in key by key (keys the import lacks stay), a new one is placed by the
+ * config's catalogs pattern.
  *
  * @param sources - Reads and writes the files.
  * @param config - The project's config.
  * @param locale - The locale the words translate into.
  * @param words - The words, nested by namespace (as {@link projectWords} returns them).
  * @returns The files written, and the keys no namespace holds.
- * @throws When the project has no namespace modules, or a new language file has no path.
+ * @throws When the project has no namespace modules, a new language file has no path (or would be
+ *   JavaScript, which cannot carry its check), or an existing one cannot take the words (it does not
+ *   parse, its words are not an object literal, a changed key is not a literal); nothing is written
+ *   then.
  */
 export async function writeProjectWords(
   sources: SourceProvider,
@@ -257,10 +253,12 @@ export async function writeProjectWords(
   const remaining = structuredClone(words);
   // Deepest first: a child namespace's words are not its parent's.
   const byDepth = mains.toSorted((left, right) => depth(right.namespace) - depth(left.namespace));
-  const planned: { file: string; content: Promise<string> }[] = [];
+  const planned: { file: string; content: Promise<PlannedFile> }[] = [];
+  let placed = 0;
   for (const main of byDepth) {
     const taken = main.namespace === "" ? remaining : takeAt(remaining, main.namespace);
     if (taken === undefined) continue;
+    placed += leafKeys(taken).length;
     const own = listed.find(
       (entry) => entry.locale === locale && entry.namespace === main.namespace,
     )?.file;
@@ -274,7 +272,14 @@ export async function writeProjectWords(
     planned.push({ file, content: languageFileWith(sources, file, taken, role) });
   }
   const unplaced = mains.some((main) => main.namespace === "") ? [] : leafKeys(remaining);
+  // Every file is planned before any is written: one that cannot take the words writes nothing.
   const contents = await Promise.all(planned.map((entry) => entry.content));
-  await Promise.all(planned.map((entry, at) => sources.writeFile(entry.file, contents[at] ?? "")));
-  return { files: planned.map((entry) => entry.file).toSorted(), unplaced };
+  const written = planned.filter((_, at) => contents[at]?.changed === true);
+  await Promise.all(
+    planned.map(async (entry, at) => {
+      const content = contents[at];
+      if (content?.changed === true) await sources.writeFile(entry.file, content.content);
+    }),
+  );
+  return { files: written.map((entry) => entry.file).toSorted(), placed, unplaced };
 }

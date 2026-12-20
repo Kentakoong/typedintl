@@ -79,18 +79,27 @@ describe("loadBuildSetup", () => {
     expect(setup.warnings).toEqual([]);
   });
 
-  it("ignores JSON files the catalogs globs match, with a warning, and keeps precompiling", async () => {
+  it("fails on JSON catalogs the catalogs globs match, naming the way to convert them", async () => {
     write("ws/json/locales/en.ts", 'export default { hi: "Hi {name}" };\n');
     write("ws/json/locales/de.json", '{ "hi": "Hallo {name}" }\n');
-    write("ws/json/typedintl.config.json", icuConfig(["locales/*.{ts,json}"]));
-    const setup = await loadBuildSetup({}, path.join(tmp, "ws/json"));
+    write(
+      "ws/json/typedintl.config.json",
+      JSON.stringify({ locales: ["en", "de"], syntax: "icu", catalogs: ["locales/*.{ts,json}"] }),
+    );
+    await expect(loadBuildSetup({}, path.join(tmp, "ws/json"))).rejects.toThrow(
+      "locales/de.json is a JSON catalog, which typedintl no longer loads or precompiles. Convert them to TypeScript namespace modules with `typedintl migrate --from json --in locales --in-place`",
+    );
+  });
+
+  it("ignores JSON that is no catalog, and keeps precompiling", async () => {
+    write("ws/json-tooling/locales/en.ts", 'export default { hi: "Hi {name}" };\n');
+    write("ws/json-tooling/locales/tsconfig.json", "{}\n");
+    write("ws/json-tooling/locales/fixtures/sample.json", '{ "a": 1 }\n');
+    write("ws/json-tooling/typedintl.config.json", icuConfig(["locales/**/*.{ts,json}"]));
+    const setup = await loadBuildSetup({}, path.join(tmp, "ws/json-tooling"));
     expect(setup.precompile).toBe(true);
     expect(setup.catalogFiles).toEqual([path.join(setup.root, "locales/en.ts")]);
-    expect(setup.warnings).toHaveLength(1);
-    expect(setup.warnings[0]).toContain("locales/de.json");
-    expect(setup.warnings[0]).toContain("typedintl no longer loads JSON catalogs");
-    expect(setup.warnings[0]).toContain("typedintl migrate --from json --in locales --in-place");
-    expect(setup.warnings[0]).not.toContain("Precompilation is OFF");
+    expect(setup.warnings).toEqual([]);
     // A JSON file added in dev is no catalog either, so it does not turn precompilation off.
     expect(isUncoveredCatalog(path.join(setup.root, "locales/fr.json"), setup)).toBe(false);
   });

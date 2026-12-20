@@ -352,7 +352,39 @@ describe("checkProject (9-point stateless validator)", () => {
     expect(invalid).toMatchObject({ severity: "error", file: "locales/en.json" });
     expect(invalid.message).toContain("is a JSON catalog");
     expect(invalid.message).toContain("typedintl migrate");
+    expect(invalid.message).toContain("Nothing else was checked.");
     expect(result.passed).toBe(false);
+    expect(result.stats.stoppedAtJsonCatalogs).toBe(true);
+  });
+
+  it("passes JSON that is no catalog, and JSON a catalog module replaced", async () => {
+    const sources = createMemorySourceProvider({
+      "locales/en.ts": catalogModule({ title: "Title" }),
+      "locales/tsconfig.json": "{}",
+      "locales/package.json": "{}",
+      "locales/fixtures/sample.json": '{ "a": 1 }',
+      // Left over from `typedintl migrate --in-place`: its locale has catalog modules.
+      "locales/en.json": JSON.stringify({ title: "Title" }),
+      "src/app.ts": `t("title");`,
+    });
+    const result = await checkProject(sources, { workers: false });
+    expect(result.diagnostics).toEqual([]);
+    expect(result.passed).toBe(true);
+  });
+
+  it("reports JSON catalogs next to catalog modules, and checks the modules", async () => {
+    const sources = createMemorySourceProvider({
+      "locales/en.ts": catalogModule({ title: "Title" }),
+      "locales/de.json": JSON.stringify({ title: "Titel" }),
+      "locales/xx.json": JSON.stringify({ title: "Not a declared locale" }),
+      "src/app.ts": `t("title"); t("missing");`,
+    });
+    const result = await checkProject(sources, { workers: false, locales: ["en", "de"] });
+    const invalid = onlyDiagnostic(result.diagnostics, "invalid-catalog");
+    expect(invalid).toMatchObject({ severity: "error", file: "locales/de.json" });
+    expect(invalid.message).not.toContain("Nothing else was checked");
+    expect(onlyDiagnostic(result.diagnostics, "undefined-key").key).toBe("missing");
+    expect(result.stats.stoppedAtJsonCatalogs).toBeUndefined();
   });
 
   it("8. detects duplicate source values with configurable minLength and severity", async () => {
