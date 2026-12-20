@@ -91,23 +91,20 @@ export interface FormattedArgs {
   /** Label of every enum param's value (`undefined` when it has none). */
   readonly labels: ReadonlyMap<string, string | undefined>;
   /**
-   * Declared params that were not given, and the `xCount` of a list `x` that was not, with their
-   * definitions: a message that prints one cannot be shown.
+   * Params without a value to show, with their definitions: declared params that were not given
+   * (and the `xCount` of such a list `x`), and those a formatter returned `null` for or a list with
+   * an enum item without a label. A message that prints one cannot be shown.
    */
   readonly absent: ReadonlyMap<string, ParamDef>;
-  /**
-   * `false` when an enum item of a list has no label or a formatter returned `null`, so the
-   * params cannot be shown.
-   */
-  readonly complete: boolean;
 }
 
 const NO_PARAMS: Record<string, unknown> = {};
 
-/** State of one {@link formatArgs} call. */
+/** State of formatting one param. */
 interface State {
   readonly env: FormatEnv;
-  complete: boolean;
+  /** Set when the value cannot be shown (a formatter returned `null`, an item has no label). */
+  hidden: boolean;
 }
 
 function formatItem(def: ParamDef, value: unknown, state: State): string {
@@ -142,26 +139,20 @@ function formatList(def: ParamDef, value: unknown, state: State): unknown {
   );
 }
 
-/** The types the `formatters` option replaces. */
-const REPLACEABLE: ReadonlySet<string> = new Set([
-  "datetime",
-  "date",
-  "duration_seconds",
-  "money",
-  "bytes",
-  "currency",
-  "list",
-]);
-
 /**
- * The `formatters` replacement's text for `value` (`null`: it cannot be shown, which marks the
- * params incomplete), or `undefined` to use the built-in one.
+ * The `formatters` replacement's text for `value` (`null`: it cannot be shown, which hides the
+ * param), or `undefined` to use the built-in one. Only the replaceable types' own properties count.
  */
 function custom(state: State, type: string, value: unknown): string | undefined {
   const { env } = state;
   try {
     const { formatters } = env;
-    if (formatters === undefined || !REPLACEABLE.has(type) || !Object.hasOwn(formatters, type))
+    if (
+      formatters === undefined ||
+      !Object.hasOwn(FORMATTERS, type) ||
+      FIXED.has(type) ||
+      !Object.hasOwn(formatters, type)
+    )
       return undefined;
     const format: unknown = Reflect.get(formatters, type);
     if (typeof format !== "function") return undefined;
@@ -170,7 +161,7 @@ function custom(state: State, type: string, value: unknown): string | undefined 
       { locale: env.locale, timeZone: env.timeZone },
     ]);
     if (text !== null) return typeof text === "string" ? text : undefined;
-    state.complete = false;
+    state.hidden = true;
     return "";
   } catch {
     // A throwing replacement never breaks a message: the built-in formatter takes over.
@@ -178,7 +169,7 @@ function custom(state: State, type: string, value: unknown): string | undefined 
   }
 }
 
-/** One formatter per param type, per the A1 table. */
+/** One formatter per param type; the `formatters` option replaces all but the {@link FIXED} ones. */
 const FORMATTERS: Readonly<Record<ParamType, Formatter>> = {
   integer: identity,
   number: identity,
@@ -186,11 +177,11 @@ const FORMATTERS: Readonly<Record<ParamType, Formatter>> = {
   object: identity,
   boolean: (_def, value) => String(value),
   // Only list items reach this (an enum param keeps its wire value): an item without a label
-  // makes the list unshowable.
+  // hides the list.
   enum: (def, value, state) => {
     if (typeof value !== "string") return value;
     const label = state.env.enumLabel(def.enum ?? "", value);
-    state.complete &&= label !== undefined;
+    state.hidden ||= label === undefined;
     return label ?? "";
   },
   list: formatList,
@@ -208,6 +199,16 @@ const FORMATTERS: Readonly<Record<ParamType, Formatter>> = {
   bytes: /* @__PURE__ */ byLocale(bytes),
   currency: /* @__PURE__ */ byLocale(currencyName),
 };
+
+/** The param types the `formatters` option does not replace. */
+const FIXED: ReadonlySet<string> = /* @__PURE__ */ new Set([
+  "integer",
+  "number",
+  "string",
+  "object",
+  "boolean",
+  "enum",
+]);
 
 /**
  * Formats one decoded value by its declared type, through the `formatters` replacement for that
@@ -236,7 +237,7 @@ const COUNT_DEF: ParamDef = { type: "integer" };
  * @param def - Code definition.
  * @param params - Decoded params.
  * @param env - Locale context.
- * @returns Message arguments, enum labels, the params not given and whether all can be shown.
+ * @returns Message arguments, enum labels and the params without a value to show.
  */
 export function formatArgs(
   registry: RegistryLike,
@@ -247,7 +248,6 @@ export function formatArgs(
   const args: Record<string, unknown> = { ...params };
   const labels = new Map<string, string | undefined>();
   const absent = new Map<string, ParamDef>();
-  const state: State = { env, complete: true };
   const defs = def.params ?? {};
   for (const [name, paramDef] of Object.entries(defs)) {
     const value = params?.[name];
@@ -262,8 +262,13 @@ export function formatArgs(
       labels.set(name, env.enumLabel(paramDef.enum ?? "", value));
       continue;
     }
+    const state: State = { env, hidden: false };
     args[name] = formatValue(paramDef, value, state);
+    if (state.hidden) {
+      args[name] = undefined;
+      absent.set(name, paramDef);
+    }
     if (counted && Array.isArray(value)) args[count] = value.length;
   }
-  return { args, labels, absent, complete: state.complete };
+  return { args, labels, absent };
 }

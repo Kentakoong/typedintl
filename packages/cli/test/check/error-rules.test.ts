@@ -456,5 +456,8 @@ describe("generic copy by status", () => {
       "error-generic-missing en errors.generic.client.message",
       "error-title-has-params en errors.generic.404.title",
     ]);
+    expect(errorRules(result.diagnostics)[0]?.message).toBe(
+      `"errors.generic.client" is generic copy in the 0.5 string form: move it to "errors.generic.client.message".`,
+    );
   });
 });

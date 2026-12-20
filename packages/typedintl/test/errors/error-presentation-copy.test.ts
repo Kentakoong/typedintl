@@ -20,8 +20,12 @@ const serverErrors = defineErrors({
       status: 422,
       params: { items: p.list(p.string()).optional(), note: p.string().optional() },
     },
-    "lock.until": { status: 423, params: { until: p.datetime() } },
+    "lock.until": { status: 423, title: "Locked", params: { until: p.datetime() } },
+    "lock.quiet": { status: 423, params: { until: p.datetime() } },
+    "cart.seats": { status: 409 },
+    "cart.greeting": { status: 409 },
   },
+  extensions: { "x-code-list": { legacyNumericCodes: { "cart.stale": [4090] } } },
 });
 
 /** The client's registry: the server's, plus what only the screen knows. */
@@ -31,7 +35,7 @@ const apiErrors = defineErrors({
   domains: [],
   extends: [serverErrors],
   codes: {},
-  context: { unsavedWork: p.boolean(), shopName: p.string() },
+  context: { unsavedWork: p.boolean(), shopName: p.string(), seats: p.integer() },
 });
 
 const generic = {
@@ -58,6 +62,8 @@ const messages = {
         },
         gone: { title: "Cart gone", message: "This cart was checked out in {shopName}." },
         untitled: { message: "Someone else changed this cart." },
+        seats: { message: "{seats, plural, =0 {No seats left.} other {Seats are left.}}" },
+        greeting: { message: "{shopName, select, Acme {Acme has your cart.} other {Your cart.}}" },
       },
       order: {
         items: {
@@ -65,7 +71,10 @@ const messages = {
           message: "{itemsCount, plural, one {# item} other {# items}} could not be ordered.",
         },
       },
-      lock: { until: { title: "Locked", message: "Locked until {until}." } },
+      lock: {
+        until: { title: "Locked", message: "Locked until {until}." },
+        quiet: { title: "Locked", message: "This is locked for now." },
+      },
       generic,
       support: "Error ID: {id}",
     },
@@ -90,7 +99,7 @@ function client(
     namespace: ["errors"],
     timeZone: options.timeZone ?? "UTC",
     formatters: options.formatters,
-    context: () => ({ unsavedWork: options.unsavedWork?.() ?? false, shopName: "Acme" }),
+    context: () => ({ unsavedWork: options.unsavedWork?.() ?? false, shopName: "Acme", seats: 5 }),
   });
 }
 
@@ -233,5 +242,120 @@ describe("param formatters", () => {
       params: { until: "2026-10-18T09:00:00Z" },
     });
     expect(errors.message(problem)).toMatch(/^Locked until .*2026.*\.$/u);
+  });
+});
+
+describe("review fixes", () => {
+  const until = { until: "2026-10-18T09:00:00Z" };
+
+  it("hides a value a formatter returns null for only where the message prints it", () => {
+    const errors = client({ formatters: { datetime: () => null } });
+    expect(errors.message(errors.from({ code: "lock.quiet", status: 423, params: until }))).toBe(
+      "This is locked for now.",
+    );
+    expect(errors.message(errors.from({ code: "lock.until", status: 423, params: until }))).toBe(
+      "Locked",
+    );
+  });
+
+  it("ignores formatters inherited through the prototype", () => {
+    class Inherited {
+      readonly kind = "inherited";
+      datetime(): string {
+        return this.kind;
+      }
+    }
+    const inherited: ErrorParamFormatters = new Inherited();
+    const errors = client({ formatters: inherited });
+    const text = errors.message(errors.from({ code: "lock.until", status: 423, params: until }));
+    expect(text).not.toContain("inherited");
+    expect(text).toContain("2026");
+  });
+
+  it("sees a context param a number case or the current value's select case uses", () => {
+    const errors = client();
+    const seats = errors.present(errors.from({ code: "cart.seats", status: 409 }));
+    expect(seats).toMatchObject({ message: "Seats are left.", contextUsed: ["seats"] });
+    const greeting = errors.present(errors.from({ code: "cart.greeting", status: 409 }));
+    expect(greeting).toMatchObject({ message: "Acme has your cart.", contextUsed: ["shopName"] });
+  });
+
+  it("says something went wrong, not the title again, when no generic copy renders", () => {
+    const intl = createIntl({
+      defaultLocale: "en",
+      locale: "en",
+      locales: {
+        en: {
+          errors: {
+            ...messages.en.errors,
+            generic: {
+              client: { message: "{shopName}: check and try again." },
+              server: { message: "{shopName}: try again." },
+              network: { message: "Offline." },
+            },
+          },
+        },
+      },
+      syntax: icuSyntax,
+    });
+    // The context lacks shopName, which every generic message uses.
+    const withoutShop: object = { unsavedWork: false, seats: 1 };
+    const errors = createErrorClient(apiErrors, {
+      intl,
+      namespace: ["errors"],
+      formatters: { datetime: () => null },
+      // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- A context missing a param.
+      context: () => withoutShop as never,
+    });
+    expect(
+      errors.present(errors.from({ code: "lock.until", status: 423, params: until })),
+    ).toMatchObject({ title: "Locked", message: "Something went wrong." });
+  });
+
+  it("treats a time zone the runtime does not know like one that throws", () => {
+    const seen: (string | undefined)[] = [];
+    const errors = client({
+      timeZone: "Not/AZone",
+      formatters: {
+        datetime: (_value, { timeZone }) => {
+          seen.push(timeZone);
+          return undefined;
+        },
+      },
+    });
+    const viewer = client({ timeZone: () => undefined });
+    const problem = { code: "lock.until", status: 423, params: until };
+    expect(errors.message(errors.from(problem))).toBe(viewer.message(viewer.from(problem)));
+    expect(seen).toEqual([undefined]);
+  });
+});
+
+describe("a client registry that extends a pulled one", () => {
+  it("keeps the extensions of its one base, unless it has its own", () => {
+    expect(apiErrors.extensions).toEqual(serverErrors.extensions);
+    const own = defineErrors({
+      name: "shop-api",
+      version: "1.0.0",
+      domains: [],
+      extends: [serverErrors],
+      codes: {},
+      extensions: { mine: true },
+    });
+    expect(own.extensions).toEqual({ mine: true });
+    const other = defineErrors({
+      name: "other-api",
+      version: "1.0.0",
+      domains: ["x"],
+      codes: { "x.y": { status: 400 } },
+      extensions: { theirs: true },
+    });
+    const two = defineErrors({
+      name: "both",
+      version: "1.0.0",
+      domains: [],
+      extends: [serverErrors, other],
+      codes: {},
+    });
+    expect(two.extensions).toBeUndefined();
   });
 });

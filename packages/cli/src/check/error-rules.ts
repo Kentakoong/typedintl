@@ -423,6 +423,9 @@ const GENERIC_KEYS = [
 /** Generic copy: a status class's, or a 4xx or 5xx status's (tried first), message or title. */
 const GENERIC_RE = /^generic\.(?:client|server|network|[45]\d\d)\.(?:message|title)$/u;
 
+/** Generic copy as a string under its key, the form before `{ message, title }`. */
+const GENERIC_STRING_RE = /^generic\.(?:client|server|network|[45]\d\d)$/u;
+
 function checkGeneric(ctx: ErrorRuleContext, contract: ErrorContract): void {
   for (const rest of GENERIC_KEYS) {
     requireKey(ctx, contract, "error-generic-missing", {
@@ -521,8 +524,9 @@ function checkActionParity(ctx: ErrorRuleContext, contract: ErrorContract): void
 function orphanReason(contract: ErrorContract, key: string, rest: string): string | undefined {
   if (rest === "support" || rest.startsWith("enums.")) return undefined;
   if (rest.startsWith("generic.")) {
-    return GENERIC_RE.test(rest)
-      ? undefined
+    if (GENERIC_RE.test(rest)) return undefined;
+    return GENERIC_STRING_RE.test(rest)
+      ? `"${key}" is generic copy in the 0.5 string form: move it to "${key}.message".`
       : `"${key}" is not generic copy: write generic.<client, server, network or a 4xx/5xx status>.<message or title>.`;
   }
   const dot = rest.lastIndexOf(".");

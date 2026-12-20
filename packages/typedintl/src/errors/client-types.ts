@@ -332,16 +332,16 @@ export interface ErrorClientBaseOptions<TRegistry extends ErrorRegistry> {
   readonly namespace?: ErrorNamespaces | undefined;
   /**
    * Time zone for `datetime` params: a zone, or a function read for every message (for a zone the
-   * viewer can change). @default the viewer's
+   * viewer can change). A zone the runtime does not know means the viewer's. @default the viewer's
    */
   readonly timeZone?: string | (() => string | undefined) | undefined;
   /**
    * Formatters replacing the built-in ones, by param type (`datetime`, `date`,
    * `duration_seconds`, `money`, `bytes`, `currency`, `list`), so an error writes values as the
    * rest of the app does: a 24-hour clock, minutes rounded, another calendar. Each gets the
-   * decoded value plus the locale and time zone. One that returns `null` hides the value: the
-   * message falls back to the code's title or the generic copy. One that throws or returns
-   * `undefined` falls back to the built-in.
+   * decoded value plus the locale and time zone. One that returns `null` hides the value: a
+   * message that prints it falls back to the code's title or the generic copy. One that throws or
+   * returns `undefined` falls back to the built-in. Only the object's own properties count.
    * The built-in dates use the locale's own calendar and digits, as `{d, date}` in a message does.
    *
    * @example

@@ -95,11 +95,28 @@ function translate(env: Env, key: string, params?: Record<string, unknown>): str
   return invokeTranslate(env.intl.t, key, params);
 }
 
+/** Whether the runtime knows each time zone asked for so far. */
+const zones = new Map<string, boolean>();
+
+/** `zone` when the runtime knows it; anything else is the viewer's zone (`undefined`). */
+function knownZone(zone: unknown): string | undefined {
+  if (typeof zone !== "string") return undefined;
+  let known = zones.get(zone);
+  if (known === undefined) {
+    try {
+      known = new Intl.DateTimeFormat("en", { timeZone: zone }).resolvedOptions().timeZone !== "";
+    } catch {
+      known = false;
+    }
+    zones.set(zone, known);
+  }
+  return known ? zone : undefined;
+}
+
 function formatEnv(env: Env): FormatEnv {
-  const timeZone = env.timeZone();
   return {
     locale: env.intl.getLocale(),
-    timeZone: typeof timeZone === "string" ? timeZone : undefined,
+    timeZone: knownZone(env.timeZone()),
     formatters: env.formatters,
     enumLabel: (enumName, value) => enumLabel(env, enumName, value),
   };
@@ -134,14 +151,15 @@ function contextFor(env: Env): ContextArgs | undefined {
   const values = isObj(raw) ? raw : {};
   const formatted = formatArgs(env.registry, { params: defs }, values, formatEnv(env));
   const given: Record<string, unknown> = {};
-  const missing: string[] = [];
+  const invalid: string[] = [];
   for (const [name, def] of Object.entries(defs)) {
     const value = values[name];
-    if (value !== undefined && matchesParam(env.registry, def, value))
-      given[name] = formatted.args[name];
-    else missing.push(name);
+    if (value === undefined || !matchesParam(env.registry, def, value)) invalid.push(name);
+    else if (!formatted.absent.has(name)) given[name] = formatted.args[name];
   }
-  if (missing.length > 0) env.report({ kind: "invalid-context", invalid: missing });
+  if (invalid.length > 0) env.report({ kind: "invalid-context", invalid });
+  // Missing: the invalid ones and those a formatter hid.
+  const missing = Object.keys(defs).filter((name) => !Object.hasOwn(given, name));
   return { args: given, labels: formatted.labels, missing };
 }
 
@@ -151,24 +169,39 @@ function contextFor(env: Env): ContextArgs | undefined {
  */
 function probes(env: Env, def: ParamDef | undefined): readonly unknown[] {
   const type = def?.type;
-  if (type === "integer" || type === "number") return [1, 2];
+  if (type === "integer" || type === "number") return [0, 1, 2];
   if (type === "boolean") return ["true", "false"];
   const values = type === "enum" ? (env.registry.enums[def?.enum ?? ""] ?? []) : [];
   return ["\u0001", "\u0002", ...values];
 }
 
+/** The probe values of each param of `defs`, led by its current value in `current`, if given. */
+function probeSets(
+  env: Env,
+  defs: ReadonlyMap<string, ParamDef | undefined>,
+  current?: Record<string, unknown>,
+): Map<string, readonly unknown[]> {
+  return new Map(
+    [...defs].map(([name, def]) => {
+      const set = probes(env, def);
+      // With the current value too, a select case only it picks is seen.
+      return [name, current === undefined ? set : [current[name], ...set]];
+    }),
+  );
+}
+
 /**
- * The text of `key` with `values` when it depends on none of `names` (by their definitions),
- * else `undefined`: it renders once per probe value, and a message that does not depend on them
- * renders the same every time.
+ * The text of `key` with `values` when it depends on none of the params of `names` (by their
+ * probe values), else `undefined`: it renders once per probe value, and a message that does not
+ * depend on them renders the same every time.
  */
 function unprinted(
   env: Env,
   key: string,
   values: Record<string, unknown>,
-  names: ReadonlyMap<string, ParamDef | undefined>,
+  names: ReadonlyMap<string, readonly unknown[]>,
 ): string | undefined {
-  const sets = [...names].map(([name, def]) => [name, probes(env, def)] as const);
+  const sets = [...names];
   const rounds = Math.max(...sets.map(([, set]) => set.length));
   const at = (index: number): string =>
     translate(env, key, {
@@ -200,7 +233,8 @@ function applyLabels(
   labels: ReadonlyMap<string, string | undefined>,
 ): boolean {
   for (const [name, label] of labels) {
-    if (unprinted(env, key, values, new Map([[name, undefined]])) !== undefined) continue;
+    if (unprinted(env, key, values, probeSets(env, new Map([[name, undefined]]))) !== undefined)
+      continue;
     if (label === undefined) return false;
     values[name] = label;
   }
@@ -254,7 +288,9 @@ function renderKey(
   if (prepared === undefined) return undefined;
   const { values, unknown } = prepared;
   const text =
-    unknown.size === 0 ? translate(env, key, values) : unprinted(env, key, values, unknown);
+    unknown.size === 0
+      ? translate(env, key, values)
+      : unprinted(env, key, values, probeSets(env, unknown));
   return text === undefined ? undefined : { text, values };
 }
 
@@ -274,10 +310,12 @@ function contextUsed(
   const defs = env.registry.context ?? {};
   const given = Object.keys(context?.args ?? {});
   const all = new Map(given.map((name) => [name, defs[name]]));
-  if (given.length === 0 || unprinted(env, key, values, all) !== undefined) return [];
-  return given.filter(
-    (name) => unprinted(env, key, values, new Map([[name, defs[name]]])) === undefined,
-  );
+  if (given.length === 0 || unprinted(env, key, values, probeSets(env, all, values)) !== undefined)
+    return [];
+  return given.filter((name) => {
+    const one = probeSets(env, new Map([[name, defs[name]]]), values);
+    return unprinted(env, key, values, one) === undefined;
+  });
 }
 
 /**
@@ -293,10 +331,9 @@ function enumLabel(env: Env, enumName: string, value: string): string | undefine
   return env.registry.enums[enumName]?.includes(value) === true ? value : undefined;
 }
 
-/** Message arguments, or `undefined` when an enum item of a list in them has no label. */
-function args(env: Env, def: CodeDef, params: Readonly<Record<string, unknown>>): Args | undefined {
-  const formatted = formatArgs(env.registry, def, params, formatEnv(env));
-  return formatted.complete ? formatted : undefined;
+/** Message arguments of a code's params. */
+function args(env: Env, def: CodeDef, params: Readonly<Record<string, unknown>>): Args {
+  return formatArgs(env.registry, def, params, formatEnv(env));
 }
 
 /**
@@ -379,15 +416,13 @@ function codeMessage(
     }
     return undefined;
   }
-  // A printed enum value without a label falls through to the title or generic copy.
-  const params = args(env, def, problem.params);
-  return params === undefined ? undefined : renderPath(env, path, params, context);
+  // A printed value that cannot be shown falls through to the title or generic copy.
+  return renderPath(env, path, args(env, def, problem.params), context);
 }
 
 /**
- * The message of `problem` (see the A5 rendering order): its code's message, its title (unless
- * `titled`: the title is shown apart), the generic copy, then the registry title or the built-in
- * fallback.
+ * The message of `problem`: its code's message, its title (unless `titled`: the title is shown
+ * apart), the generic copy, then the registry title (unless `titled`) or the built-in fallback.
  */
 function render(
   env: Env,
@@ -404,7 +439,7 @@ function render(
     codeMessage(env, problem, context) ??
     title ??
     firstPath(env, genericPaths(code, statusOf(env, problem)), "message", context) ?? {
-      text: codeDef(env, code)?.title ?? FALLBACK_MESSAGE,
+      text: (titled ? undefined : codeDef(env, code)?.title) ?? FALLBACK_MESSAGE,
     }
   );
 }

@@ -266,7 +266,7 @@ export const clientErrors = defineErrors({
 // typedintl.config.ts: errors: { registry: "src/errors/client-errors.ts", namespace: "errors" }
 ```
 
-Context params are not part of the contract hash, so the client registry keeps the server's name, version and hash: `contract check` and the `Typedintl-Contract` skew check still match.
+Context params are not part of the contract hash, and a registry that extends one other keeps its `extensions`, so the client registry has the server's name, version, extensions and hash: `contract check`, `contract diff` and the `Typedintl-Contract` skew check still match.
 
 ### knip and other unused-file tools
 

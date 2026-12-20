@@ -6,6 +6,7 @@ import {
   errorMessages,
   p,
   type ErrorCatalogIssues,
+  type ExcessErrorKeys,
   type Presentation,
 } from "../../src/errors/index.js";
 import { icuSyntax } from "../../src/syntax/icu/index.js";
@@ -116,5 +117,36 @@ describe("client options and presentations", () => {
     expectTypeOf<Presentation<ApiErrors>["contextUsed"]>().toEqualTypeOf<
       readonly "unsavedWork"[] | undefined
     >();
+  });
+});
+
+describe("review fixes", () => {
+  it("checks unquoted status keys like any other key", () => {
+    type Typo = ExcessErrorKeys<
+      ApiErrors,
+      Omit<typeof base, "generic"> & {
+        generic: typeof base.generic & { 410: { mesage: "typo" }; 399: { message: "x" } };
+      }
+    >;
+    expectTypeOf<Typo>().toEqualTypeOf<"generic.410.mesage" | "generic.399.message">();
+    type TooHigh = ExcessErrorKeys<
+      ApiErrors,
+      Omit<typeof base, "generic"> & { generic: typeof base.generic & { 600: { message: "x" } } }
+    >;
+    expectTypeOf<TooHigh>().toEqualTypeOf<"generic.600.message">();
+    const typo = { ...base, generic: { ...base.generic, 410: { mesage: "typo" } } } as const;
+    // @ts-expect-error -- generic.410.mesage is not in the contract
+    errorMessages(apiErrors, icuSyntax)(typo);
+  });
+
+  it("refuses a boolean select case other than true, false and other", () => {
+    type Ture = Issues<
+      Omit<typeof base, "generic"> & {
+        generic: Omit<typeof base.generic, 409> & {
+          409: { message: "{unsavedWork, select, ture {Save first.} other {Refresh.}}" };
+        };
+      }
+    >;
+    expectTypeOf<Ture>().toEqualTypeOf<'[typedintl] errors.generic.409.message selects on {unsavedWork} with case "ture", which is not true, false or other'>();
   });
 });

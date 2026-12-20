@@ -88,22 +88,31 @@ type EnumValues<TEnums, TName extends string> = TEnums extends {
   ? TValue
   : never;
 
-/** One issue per case of a select over enum `TName` that is neither one of its values nor `other`. */
-type CaseIssue<TCode extends string, TKey extends string, TName extends string, TValue, TEnums> =
-  Exclude<CaseNames<TValue>, "other" | EnumValues<TEnums, TName>> extends infer TCase extends string
+/**
+ * One issue per case of a select over `{TKey}` (in `TWhere`, a catalog path) that is not one of
+ * `TAllowed` or `other`; `TWhich` names what the cases may be.
+ */
+type CaseIssue<
+  TWhere extends string,
+  TKey extends string,
+  TValue,
+  TAllowed,
+  TWhich extends string,
+> =
+  Exclude<CaseNames<TValue>, "other" | TAllowed> extends infer TCase extends string
     ? TCase extends unknown
-      ? `${Prefix}${TCode}.message selects on {${TKey}} with case "${TCase}", which is not a value of enum "${TName}"`
+      ? `${Prefix}${TWhere} selects on {${TKey}} with case "${TCase}", which is not ${TWhich}`
       : never
     : never;
 
 /**
- * For an enum param a message prints, or a list of enums, the mark of its enum; for a select over
- * one, an issue per case that is not one of its values, and for one it both prints (its label)
- * and selects on (its wire value), also that issue. A `select` alone takes no number (`TValue`,
- * its ICU value type); a plain `{key}` does.
+ * For an enum param a message (at catalog path `TWhere`) prints, or a list of enums, the mark of
+ * its enum; for a select over an enum or a boolean, an issue per case that is not one of its
+ * values, and for an enum it both prints (its label) and selects on (its wire value), also that
+ * issue. A `select` alone takes no number (`TValue`, its ICU value type); a plain `{key}` does.
  */
 type EnumIssue<
-  TCode extends string,
+  TWhere extends string,
   TKey extends string,
   TDef,
   TValue,
@@ -112,14 +121,16 @@ type EnumIssue<
 > = TDef extends { readonly type: "enum"; readonly enum: infer TName extends string }
   ? number extends TValue
     ? PrintedMark<TName>
-    : | CaseIssue<TCode, TKey, TName, TValue, TEnums>
+    : | CaseIssue<TWhere, TKey, TValue, EnumValues<TEnums, TName>, `a value of enum "${TName}"`>
       | (PrintsPlain<TMessage, TKey> extends true
           ? | PrintedMark<TName>
-            | `${Prefix}${TCode}.message both prints {${TKey}} and selects on it: a select on an enum param sees its wire value and printing it shows its label, so do one`
+            | `${Prefix}${TWhere} both prints {${TKey}} and selects on it: a select on an enum param sees its wire value and printing it shows its label, so do one`
           : never)
-  : TDef extends { readonly type: "list"; readonly of: infer TOf }
-    ? PrintedMark<LabelledEnum<TOf>>
-    : never;
+  : TDef extends { readonly type: "boolean" }
+    ? CaseIssue<TWhere, TKey, TValue, "true" | "false", "true, false or other">
+    : TDef extends { readonly type: "list"; readonly of: infer TOf }
+      ? PrintedMark<LabelledEnum<TOf>>
+      : never;
 
 /** The issue of `{TKey}` with param definition `TDef` and ICU value type `TValue`, if any. */
 type ParamIssue<
@@ -132,7 +143,7 @@ type ParamIssue<
 > = TDef extends { readonly optional: true }
   ? `${Prefix}${TCode}.message uses {${TKey}}: optional params cannot appear in messages`
   : [MessageArg<TDef>] extends [TValue]
-    ? EnumIssue<TCode, TKey, TDef, TValue, TMessage, TEnums>
+    ? EnumIssue<`${TCode}.message`, TKey, TDef, TValue, TMessage, TEnums>
     : TypeIssue<TCode, TKey, TDef>;
 
 /** The `{xCount}` a list param `x` gives messages: an integer, optional when the list is. */
@@ -152,7 +163,7 @@ type ArgIssue<
   ? ParamIssue<TCode, TKey, TParams[TKey], TValue, TMessage, TEnums>
   : TKey extends keyof TContext
     ? [MessageArg<TContext[TKey]>] extends [TValue]
-      ? EnumIssue<TCode, TKey, TContext[TKey], TValue, TMessage, TEnums>
+      ? EnumIssue<`${TCode}.message`, TKey, TContext[TKey], TValue, TMessage, TEnums>
       : TypeIssue<TCode, TKey, TContext[TKey]>
     : TKey extends `${infer TList extends keyof TParams & string}Count`
       ? TParams[TList] extends { readonly type: "list" }
@@ -333,25 +344,42 @@ type GenericKeyOf<TCatalog> = TCatalog extends { readonly generic: infer TGeneri
   ? `${keyof TGeneric & (string | number)}` & GenericKey
   : never;
 
-/** A generic message or title that uses a param other than the registry's context params. */
+/**
+ * A generic message or title that uses a param other than the registry's context params, or
+ * selects on a boolean or enum context param with a case it cannot take.
+ */
 type GenericIssue<
+  TRegistry extends RegistryLike,
   TCatalog,
   TPath extends string,
   TSyntax extends string,
-  TContext extends string,
 > = TPath extends unknown
   ? LookupPath<TCatalog, TPath> extends infer TMessage extends string
-    ? [Exclude<ExpectedPlaceholderKeys<TMessage, TSyntax>, TContext>] extends [never]
-      ? never
+    ? [Exclude<ExpectedPlaceholderKeys<TMessage, TSyntax>, ContextNameOf<TRegistry>>] extends [
+        never,
+      ]
+      ? Exclude<
+          {
+            [TKey in ExpectedPlaceholderKeys<TMessage, TSyntax>]: EnumIssue<
+              TPath,
+              TKey,
+              ContextDefsOf<TRegistry>[TKey],
+              IcuValue<TSyntax, TMessage, TKey>,
+              TMessage,
+              TRegistry["enums"]
+            >;
+          }[ExpectedPlaceholderKeys<TMessage, TSyntax>],
+          PrintedMark<string>
+        >
       : `${Prefix}${TPath} may only use context params (it stands in for any problem)`
     : never
   : never;
 
-type SectionIssues<TCatalog, TSyntax extends string, TContext extends string> =
+type SectionIssues<TRegistry extends RegistryLike, TCatalog, TSyntax extends string> =
   | SectionIssue<TCatalog, `generic.${GenericClass}.message`>
-  | GenericIssue<TCatalog, `generic.${GenericKeyOf<TCatalog>}.${GenericPart}`, TSyntax, TContext>
+  | GenericIssue<TRegistry, TCatalog, `generic.${GenericKeyOf<TCatalog>}.${GenericPart}`, TSyntax>
   | SectionIssue<TCatalog, "support">
-  | SupportIssue<TCatalog, TSyntax, TContext>;
+  | SupportIssue<TCatalog, TSyntax, ContextNameOf<TRegistry>>;
 
 /** Every problem of catalog section `TCatalog` against registry `TRegistry` under syntax `TSyntax`, as a union of messages. */
 export type ErrorCatalogIssues<
@@ -362,7 +390,7 @@ export type ErrorCatalogIssues<
   CodeIssues<TRegistry, TCatalog, TSyntax> extends infer TCodeIssues extends string
     ? | Exclude<TCodeIssues, PrintedMark<string>>
       | EnumIssues<TRegistry, TCatalog, TSyntax, TCodeIssues>
-      | SectionIssues<TCatalog, TSyntax, ContextNameOf<TRegistry>>
+      | SectionIssues<TRegistry, TCatalog, TSyntax>
     : never;
 
 /**
@@ -370,12 +398,12 @@ export type ErrorCatalogIssues<
  * up (no prefix carried down, so a string leaf instantiates nothing).
  */
 type LeafPaths<TCatalog> = {
-  [TKey in keyof TCatalog & string]: TCatalog[TKey] extends string
-    ? TKey
+  [TKey in keyof TCatalog & (string | number)]: TCatalog[TKey] extends string
+    ? `${TKey}`
     : TCatalog[TKey] extends object
       ? `${TKey}.${LeafPaths<TCatalog[TKey]>}`
-      : TKey;
-}[keyof TCatalog & string];
+      : `${TKey}`;
+}[keyof TCatalog & (string | number)];
 
 type EnumLabelPaths<TRegistry extends RegistryLike> = {
   [TEnum in keyof TRegistry["enums"] & string]: `enums.${TEnum}.${

@@ -84,12 +84,22 @@ export type MergedSurfaces<TRegistry extends RegistryInput> =
   | SurfacesOf<TRegistry, DefaultSurface>
   | SurfacesOf<ExtendsOf<TRegistry>[number], never>;
 
-/** `extensions` of a registry input as written (`as const` keeps them literal), else nothing. */
-type ExtensionsOf<TRegistry> = TRegistry extends {
+/** `extensions` of a registry input or registry, kept literal (`as const`), else nothing. */
+type OwnExtensionsOf<TRegistry> = TRegistry extends {
   readonly extensions: infer TExtensions extends Readonly<Record<string, unknown>>;
 }
   ? { readonly extensions: TExtensions }
   : unknown;
+
+/**
+ * `extensions` of a registry input as written, else those of its one parent (a client registry
+ * wrapping a pulled one keeps them, as `buildRegistry` does), else nothing.
+ */
+type ExtensionsOf<TRegistry> = TRegistry extends { readonly extensions: object }
+  ? OwnExtensionsOf<TRegistry>
+  : TRegistry extends { readonly extends: readonly [infer TParent] }
+    ? OwnExtensionsOf<TParent>
+    : unknown;
 
 /** Registry type produced by `defineErrors(TRegistry)`. */
 export type DefinedRegistry<TRegistry extends RegistryInput> = ErrorRegistry<
@@ -291,6 +301,10 @@ export function extendsIssues(input: RegistryInput): RegistryIssue[] {
  */
 export function buildRegistry(input: RegistryInput): ErrorRegistry {
   const parents = input.extends ?? [];
+  // A registry that wraps one other (a client registry adding context params) keeps its vendor
+  // fields, so the projection stays the server's; with several parents only its own count.
+  const extensions =
+    input.extensions ?? (parents.length === 1 ? parents[0]?.extensions : undefined);
   const codes: Record<string, CodesRecord[string]> = { ...TRANSPORT_CODES };
   const enums: Record<string, readonly string[]> = {};
   const context: Record<string, ContextRecord[string]> = {};
@@ -328,7 +342,7 @@ export function buildRegistry(input: RegistryInput): ErrorRegistry {
     // other registry stays as it was.
     ...(Object.keys(context).length > 0 ? { context } : {}),
     retired,
-    ...(isObj(input.extensions) ? { extensions: input.extensions } : {}),
+    ...(isObj(extensions) ? { extensions } : {}),
   };
 }
 
