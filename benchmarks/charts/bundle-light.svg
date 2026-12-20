@@ -61,9 +61,9 @@
 <text x="511.33025964571704" y="367" font-size="12" font-weight="400" fill="#52514e">16.6 kB + 3.8 kB</text>
 <rect x="0" y="381" width="3" height="16" rx="1.5" fill="#2a78d6"/>
 <text x="10" y="393" font-size="12.5" font-weight="600" fill="#0b0b0b">typedintl · namespaces</text>
-<path d="M196,382h326.1354040281485v14h-326.1354040281485z" fill="#2a78d6"/>
-<path d="M524.1354040281485,382h62.034700315457414a4,4 0 0 1 4,4v6a4,4 0 0 1 -4,4h-62.034700315457414z" fill="#9ec5f4"/>
-<text x="596.1701043436059" y="393" font-size="12" font-weight="600" fill="#52514e">21.6 kB + 4.4 kB</text>
+<path d="M196,382h326.2264013588935v14h-326.2264013588935z" fill="#2a78d6"/>
+<path d="M524.2264013588936,382h61.928536762921624a4,4 0 0 1 4,4v6a4,4 0 0 1 -4,4h-61.928536762921624z" fill="#9ec5f4"/>
+<text x="596.1549381218151" y="393" font-size="12" font-weight="600" fill="#52514e">21.6 kB + 4.4 kB</text>
 <text x="0" y="419" font-size="12.5" font-weight="400" fill="#0b0b0b">i18next + ICU</text>
 <path d="M196,408h445.2812424168891v14h-445.2812424168891z" fill="#898781"/>
 <path d="M643.2812424168891,408h48.7187575831109a4,4 0 0 1 4,4v6a4,4 0 0 1 -4,4h-48.7187575831109z" fill="#d6d5ce"/>
