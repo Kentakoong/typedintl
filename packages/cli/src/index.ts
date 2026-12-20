@@ -14,6 +14,16 @@ export {
 export { scanSourceFiles, type ScanBatchOptions, type ScanItem } from "./check/scan-worker.js";
 export { formatDiagnostics } from "./check/formatters.js";
 export {
+  loadCatalogs,
+  readIcu,
+  type CatalogMessage,
+  type CatalogProject,
+  type CatalogReadError,
+  type CatalogSet,
+  type IcuReading,
+  type LoadCatalogsOptions,
+} from "./check/catalog-api.js";
+export {
   compileProject,
   type CompileError,
   type CompileOptions,
@@ -83,6 +93,7 @@ export type {
   CheckResult,
   CheckRuleId,
   CheckStats,
+  CustomRuleId,
   Diagnostic,
   DiagnosticFormat,
   DiagnosticSeverity,
@@ -91,3 +102,9 @@ export type {
   SourceProvider,
   SyntaxKind,
 } from "./types.js";
+export type {
+  CheckFinding,
+  CheckMessage,
+  CheckMessageArg,
+  CustomCheckRule,
+} from "@typedintl/core/config";

@@ -31,10 +31,19 @@ export const CHECK_RULE_IDS = [
   "plural-parity",
   "count-without-plural",
   "empty-message",
+  "untranslated",
+  "hand-formatted-value",
+  "cjk-latin-spacing",
+  "key-case",
+  "namespace-size",
   "duplicate-value",
   "hardcoded-text",
   "hardcoded-zod-message",
   "translator-escape",
+  "space-joined-translations",
+  "suppression-without-reason",
+  "stale-suppression",
+  "stale-config-entry",
   "missing-param",
   "unknown-param",
   "invalid-catalog",
@@ -65,6 +74,9 @@ type SameRuleIds = [CheckRuleId] extends [ConfigCheckRuleId]
 const sameRuleIds: SameRuleIds = true;
 void sameRuleIds;
 
+/** ID of a rule from config `customRules`: `scope/name`. */
+export type CustomRuleId = `${string}/${string}`;
+
 /** Message syntax the catalogs are written in. */
 export type SyntaxKind = "icu" | "simple" | "i18next";
 
@@ -73,8 +85,8 @@ export type DiagnosticFormat = "pretty" | "json" | "github" | "sarif";
 
 /** One finding reported by `typedintl check`. */
 export interface Diagnostic {
-  /** Rule that produced the finding. */
-  readonly rule: CheckRuleId;
+  /** Rule that produced the finding: a built-in rule, or a custom rule's `scope/name`. */
+  readonly rule: CheckRuleId | CustomRuleId;
   /** Effective severity after config overrides. */
   readonly severity: DiagnosticSeverity;
   /** Human-readable description. */

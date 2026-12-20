@@ -1138,20 +1138,36 @@ export type KeyParams<
  * is left out; one whose params are all optional stays. Use it to type a prop that names a message,
  * e.g. `labelKey: ParamFreeKeyOf<typeof checkout>`, which `t(labelKey)` then takes as it is.
  *
- * Params are read by the registered syntax (`"simple"` without one); name another one as the second
- * argument. Costs one lookup per key of the namespace, where it is written, not in `t(key)` calls.
+ * Pass a section's path as the second argument for the keys inside it, relative to it (the keys
+ * `t.scope("payment")`, or a translator of that section, takes): `ParamFreeKeyOf<typeof checkout,
+ * "payment">`. Params are read by the registered syntax (`"simple"` without one); name another one
+ * as the second argument, or as the third after a section. A second argument is a section only
+ * when it is a section's path and no syntax ID (`"icu"`); to read a section of such a name, give
+ * the syntax as the third.
+ * Costs one lookup per key of the namespace, where it is written, not in `t(key)` calls.
  *
  * @example
  * ```ts
  * import checkout from "#locales/checkout";
  * type CheckoutKey = ParamFreeKeyOf<typeof checkout>; // "title" | "payment.card.label" | ...
+ * type PaymentKey = ParamFreeKeyOf<typeof checkout, "payment">; // "card.label" | ...
  * const label = (t: (key: CheckoutKey) => string, key: CheckoutKey) => t(key);
  * ```
  */
-export type ParamFreeKeyOf<TSource, TSyntaxId extends string = RegisteredSyntax> = ParamFreeKeys<
-  TSource extends Namespace<infer TWords> ? TWords : TSource,
-  TSyntaxId
->;
+export type ParamFreeKeyOf<
+  TSource,
+  TSectionOrSyntax extends string = RegisteredSyntax,
+  TSyntaxId extends string = never,
+> = [TSyntaxId] extends [never]
+  ? TSectionOrSyntax extends SyntaxId | RegisteredSyntax
+    ? ParamFreeKeys<WordsOfSource<TSource>, TSectionOrSyntax>
+    : TSectionOrSyntax extends ScopePaths<WordsOfSource<TSource>>
+      ? ParamFreeKeys<LookupPath<WordsOfSource<TSource>, TSectionOrSyntax>, RegisteredSyntax>
+      : ParamFreeKeys<WordsOfSource<TSource>, TSectionOrSyntax>
+  : ParamFreeKeys<LookupPath<WordsOfSource<TSource>, TSectionOrSyntax>, TSyntaxId>;
+
+/** A namespace's words, or the catalog itself. */
+type WordsOfSource<TSource> = TSource extends Namespace<infer TWords> ? TWords : TSource;
 
 type ParamFreeKeys<TCatalog, TSyntaxId extends string> = {
   [TKey in KeyPaths<TCatalog, TSyntaxId>]: [] extends ParamsArgs<

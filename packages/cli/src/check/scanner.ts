@@ -53,6 +53,32 @@ export interface ExtractedKeyRef {
 }
 
 /** User-visible text written inline in JSX instead of through `t()`. */
+/** A `typedintl-ignore-next-line` comment: where it is, its reason, and whether it silenced anything. */
+export interface SuppressionComment {
+  readonly file: string;
+  /** 1-based line of the comment. */
+  readonly line: number;
+  /** 1-based column of the comment. */
+  readonly column: number;
+  /** Text after `--` (`// typedintl-ignore-next-line -- why`), when it has a letter. */
+  readonly reason: string | undefined;
+  /** The line it silences (the one after it). */
+  readonly silences: number;
+  /** Whether a finding on the next line was silenced by it. */
+  readonly used: boolean;
+}
+
+/** Two translations joined with a typed space (`t("a") + " " + t("b")`). */
+export interface SpaceJoinFinding {
+  /** How they are joined: `+`, a template, `join(" ")` or JSX. */
+  readonly form: "plus" | "template" | "join" | "jsx";
+  readonly file: string;
+  /** 1-based line of the space. */
+  readonly line: number;
+  /** 1-based column of the space. */
+  readonly column: number;
+}
+
 export interface HardcodedTextFinding {
   /** The literal text. */
   readonly text: string;
@@ -91,6 +117,11 @@ export interface DynamicKeyFinding {
   readonly line: number;
   /** 1-based column of the call. */
   readonly column: number;
+  /**
+   * On a `typedintl-ignore-next-line` line, for a key the types resolve later: the comment is
+   * used only if the key stays unresolved.
+   */
+  readonly suppressed?: true | undefined;
 }
 
 /**
@@ -321,6 +352,10 @@ export interface FileScanResult {
   readonly namespaceArguments: readonly NamespaceArgument[];
   /** Properties read off default imports (words read off a namespace handle, maybe). */
   readonly importReads: readonly ImportRead[];
+  /** The file's `typedintl-ignore-next-line` comments. */
+  readonly suppressions?: readonly SuppressionComment[] | undefined;
+  /** Translations joined with a typed space. */
+  readonly spaceJoins?: readonly SpaceJoinFinding[] | undefined;
 }
 
 /** Options for the source scanner. */
@@ -399,7 +434,10 @@ const RAW_TEXT_ELEMENTS: ReadonlySet<string> = new Set([
   "kbd",
   "samp",
 ]);
-const IGNORE_COMMENT_RE = /\btypedintl-ignore-next-line\b/u;
+const IGNORE_COMMENT_RE = /\btypedintl-ignore-next-line\b([\s\S]*)$/u;
+/** The reason of a directive: text after `--` (other text stays free for rule IDs). */
+const REASON_RE = /^\s*--\s*([\s\S]*)$/u;
+const HAS_LETTER_RE = /\p{L}/u;
 const LEADING_WS_RE = /^\s*/u;
 
 function isTestFile(file: string): boolean {
@@ -865,15 +903,62 @@ function extractStaticLiterals(
   }
 }
 
-function collectIgnoreLines(comments: readonly Comment[], starts: readonly number[]): Set<number> {
-  const ignored = new Set<number>();
-  for (const comment of comments) {
-    if (IGNORE_COMMENT_RE.test(comment.value)) {
-      const endLoc = offsetToLineCol(starts, comment.end);
-      ignored.add(endLoc.line + 1);
+interface IgnoreDirective {
+  readonly line: number;
+  readonly column: number;
+  readonly reason: string | undefined;
+  readonly silences: number;
+  used: boolean;
+}
+
+/**
+ * The `typedintl-ignore-next-line` comments of a file, by the line each silences. `has(line)` is
+ * asked only when a finding is about to be reported there, and marks the comment used.
+ */
+class IgnoreLines {
+  readonly #byLine = new Map<number, IgnoreDirective>();
+
+  constructor(comments: readonly Comment[], starts: readonly number[]) {
+    for (const comment of comments) {
+      const match = IGNORE_COMMENT_RE.exec(comment.value);
+      if (match === null) continue;
+      const start = offsetToLineCol(starts, comment.start);
+      const reason = REASON_RE.exec(match[1] ?? "")?.[1]?.trim() ?? "";
+      const silences = offsetToLineCol(starts, comment.end).line + 1;
+      this.#byLine.set(silences, {
+        line: start.line,
+        column: start.column,
+        reason: HAS_LETTER_RE.test(reason) ? reason : undefined,
+        silences,
+        used: false,
+      });
     }
   }
-  return ignored;
+
+  /** Whether a comment silences `line`, without marking it used. */
+  peek(line: number): boolean {
+    return this.#byLine.has(line);
+  }
+
+  /** Whether a comment silences `line`; marks it used. */
+  has(line: number): boolean {
+    const directive = this.#byLine.get(line);
+    if (directive === undefined) return false;
+    directive.used = true;
+    return true;
+  }
+
+  /** Every comment, in source order. */
+  comments(file: string): SuppressionComment[] {
+    return [...this.#byLine.values()].map(({ line, column, reason, silences, used }) => ({
+      file,
+      line,
+      column,
+      reason,
+      silences,
+      used,
+    }));
+  }
 }
 
 export function joinPrefix(prefix: string, key: string): string {
@@ -1251,7 +1336,7 @@ interface ScanState {
   readonly file: string;
   readonly source: string;
   readonly starts: readonly number[];
-  readonly ignoreLines: ReadonlySet<number>;
+  readonly ignoreLines: IgnoreLines;
   readonly skipUiSinks: boolean;
   readonly allowedSet: ReadonlySet<string>;
   readonly ignoreComponents: ReadonlySet<string>;
@@ -1264,6 +1349,7 @@ interface ScanState {
   readonly hardcodedTexts: HardcodedTextFinding[];
   readonly zodMessages: HardcodedTextFinding[];
   readonly translatorEscapes: TranslatorEscapeFinding[];
+  readonly spaceJoins: SpaceJoinFinding[];
   /**
    * Arguments of calls to typedintl's own form helpers (and the property values of the object
    * literals among them): a translator there is no escape.
@@ -1368,20 +1454,27 @@ function pushStaticLiterals(state: ScanState, expr: Expression): void {
 
 const MAX_EXPRESSION_LENGTH = 60;
 
-/** A call whose key cannot be resolved; `undefined` on a `typedintl-ignore-next-line` line. */
+/**
+ * A call whose key cannot be resolved; `undefined` on a `typedintl-ignore-next-line` line. With
+ * `deferred` (a key the types may still resolve), such a line gives a `suppressed` finding and
+ * the comment counts as used only if the key stays unresolved.
+ */
 function dynamicKeyFinding(
   state: ScanState,
   node: Node,
   reason: DynamicKeyFinding["reason"],
+  deferred = false,
 ): DynamicKeyFinding | undefined {
   const loc = offsetToLineCol(state.starts, node.start);
-  if (state.ignoreLines.has(loc.line)) return undefined;
+  const ignored = deferred ? state.ignoreLines.peek(loc.line) : state.ignoreLines.has(loc.line);
+  if (ignored && !deferred) return undefined;
   const source = state.source.slice(node.start, node.end).replaceAll(MULTI_WS_RE, " ");
   const expression =
     source.length > MAX_EXPRESSION_LENGTH
       ? `${source.slice(0, MAX_EXPRESSION_LENGTH - 1)}…`
       : source;
-  return { reason, expression, file: state.file, line: loc.line, column: loc.column };
+  const finding = { reason, expression, file: state.file, line: loc.line, column: loc.column };
+  return ignored ? { ...finding, suppressed: true } : finding;
 }
 
 /** Report a call whose key cannot be resolved (`typedintl-ignore-next-line` silences it). */
@@ -1410,7 +1503,7 @@ function resolveKeyArg(
   );
   if (candidates.typed !== undefined && candidates.typed.length > 0) {
     const loc = offsetToLineCol(state.starts, ref.offset);
-    const finding = dynamicKeyFinding(state, call, "key");
+    const finding = dynamicKeyFinding(state, call, "key", true);
     for (const branch of candidates.typed) {
       state.typedKeys?.push({
         prefix,
@@ -2441,6 +2534,7 @@ function inspectNode(
   } else if (node.type === "CallExpression") {
     markHelperArguments(state, node);
     recordKeyCall(state, node);
+    recordJoinCall(state, node);
     if (state.usesZod) recordZodMessage(state, node);
   } else if (node.type === "Identifier") {
     if (state.translatorNames.has(node.name) && !state.skipUiSinks) {
@@ -2456,9 +2550,167 @@ function inspectNode(
   }
 }
 
+/** A call of a translator, or of its `match`; in a `?:`, `&&`, `||` or `??` branch too. */
+function isTranslationCall(state: ScanState, expr: Node | null | undefined): boolean {
+  if (expr == null || !isAstNode(expr)) return false;
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- every expression node is a Node
+  const node = unwrapExpr(expr as Expression);
+  if (node.type === "ConditionalExpression") {
+    return isTranslationCall(state, node.consequent) || isTranslationCall(state, node.alternate);
+  }
+  if (node.type === "LogicalExpression") {
+    return isTranslationCall(state, node.left) || isTranslationCall(state, node.right);
+  }
+  if (node.type !== "CallExpression") return false;
+  const callee = unwrapExpr(node.callee);
+  if (resolveCalleePrefix(callee, state) !== undefined) return true;
+  return (
+    callee.type === "MemberExpression" &&
+    !callee.computed &&
+    callee.property.name === "match" &&
+    resolveCalleePrefix(callee.object, state) !== undefined
+  );
+}
+
+/** A typed space: `" "` or `` ` ` ``. */
+function isSpaceLiteral(node: Node | null | undefined): boolean {
+  if (node == null) return false;
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- every expression node is a Node
+  const value = unwrapExpr(node as Expression);
+  if (value.type === "Literal") return value.value === " ";
+  return (
+    value.type === "TemplateLiteral" &&
+    value.expressions.length === 0 &&
+    value.quasis[0] !== undefined &&
+    quasiText(value.quasis[0]) === " "
+  );
+}
+
+function pushSpaceJoin(state: ScanState, form: SpaceJoinFinding["form"], offset: number): void {
+  // A test file's joins build fixtures, not text users read.
+  if (state.skipUiSinks) return;
+  const loc = offsetToLineCol(state.starts, offset);
+  if (state.ignoreLines.has(loc.line)) return;
+  state.spaceJoins.push({ form, file: state.file, line: loc.line, column: loc.column });
+}
+
+/** The operands of a `+` chain, left to right. */
+function plusOperands(node: Node, out: Node[] = []): Node[] {
+  if (node.type === "BinaryExpression" && node.operator === "+") {
+    plusOperands(node.left, out);
+    out.push(node.right);
+  } else {
+    out.push(node);
+  }
+  return out;
+}
+
+/** The array literal under `[…]`, `[…].filter(…)` or `[…].map(…)`. */
+function sourceArray(node: Node): Extract<Node, { type: "ArrayExpression" }> | undefined {
+  let current: Node = node;
+  while (
+    current.type === "CallExpression" &&
+    current.callee.type === "MemberExpression" &&
+    !current.callee.computed &&
+    ["filter", "map", "flatMap"].includes(current.callee.property.name)
+  ) {
+    current = current.callee.object;
+  }
+  return current.type === "ArrayExpression" ? current : undefined;
+}
+
+/** `space-joined-translations`: `t(a) + " " + t(b)`. A `+` chain is read once, at its top. */
+function recordPlusJoin(
+  state: ScanState,
+  node: Extract<Node, { type: "BinaryExpression" }>,
+  parent: Node | undefined,
+): void {
+  if (node.operator !== "+") return;
+  if (parent?.type === "BinaryExpression" && parent.operator === "+") return;
+  const operands = plusOperands(node);
+  for (let index = 1; index + 1 < operands.length; index++) {
+    const space = operands[index];
+    if (
+      space !== undefined &&
+      isSpaceLiteral(space) &&
+      isTranslationCall(state, operands[index - 1]) &&
+      isTranslationCall(state, operands[index + 1])
+    ) {
+      pushSpaceJoin(state, "plus", space.start);
+    }
+  }
+}
+
+/** `space-joined-translations`: `` `${t(a)} ${t(b)}` ``. */
+function recordTemplateJoin(
+  state: ScanState,
+  node: Extract<Node, { type: "TemplateLiteral" }>,
+): void {
+  for (let index = 0; index + 1 < node.expressions.length; index++) {
+    const quasi = node.quasis[index + 1];
+    if (
+      quasi !== undefined &&
+      quasiText(quasi) === " " &&
+      isTranslationCall(state, node.expressions[index]) &&
+      isTranslationCall(state, node.expressions[index + 1])
+    ) {
+      // A quasi's span may start at the `}` before it: point at the space.
+      pushSpaceJoin(state, "template", state.source.indexOf(" ", quasi.start));
+    }
+  }
+}
+
+/** `[t(a), t(b)].join(" ")`: an array literal with two translations or more. */
+function recordJoinCall(state: ScanState, node: CallExpression): void {
+  const callee = unwrapExpr(node.callee);
+  if (callee.type !== "MemberExpression" || callee.computed || callee.property.name !== "join") {
+    return;
+  }
+  const [separator, ...rest] = node.arguments;
+  if (rest.length > 0 || separator === undefined || separator.type === "SpreadElement") return;
+  if (!isSpaceLiteral(separator)) return;
+  const array = sourceArray(unwrapExpr(callee.object));
+  if (array === undefined) return;
+  const translated = array.elements.filter(
+    (element) =>
+      element !== null && element.type !== "SpreadElement" && isTranslationCall(state, element),
+  );
+  if (translated.length >= 2) pushSpaceJoin(state, "join", separator.start);
+}
+
+type JsxChild = Extract<Node, { type: "JSXElement" }>["children"][number];
+
+/** JSX children `{t(a)} {t(b)}` or `{t(a)}{" "}{t(b)}`. */
+function recordJsxSpaceJoins(state: ScanState, children: readonly JsxChild[]): void {
+  const kept = children.filter(
+    (child) =>
+      !(child.type === "JSXText" && child.value.trim() === "" && child.value.includes("\n")),
+  );
+  const translated = (child: JsxChild | undefined): boolean =>
+    child?.type === "JSXExpressionContainer" &&
+    child.expression.type !== "JSXEmptyExpression" &&
+    isTranslationCall(state, child.expression);
+  for (let index = 1; index + 1 < kept.length; index++) {
+    const separator = kept[index];
+    if (separator === undefined) continue;
+    const isSpace =
+      (separator.type === "JSXText" && separator.value === " ") ||
+      (separator.type === "JSXExpressionContainer" &&
+        separator.expression.type !== "JSXEmptyExpression" &&
+        isSpaceLiteral(separator.expression));
+    if (isSpace && translated(kept[index - 1]) && translated(kept[index + 1])) {
+      pushSpaceJoin(state, "jsx", separator.start);
+    }
+  }
+}
+
 /** Module statements (imports, exports, type aliases), else UI text sinks. */
 function inspectOtherNode(state: ScanState, node: Node, parent: Node | undefined): void {
-  if (MODULE_NODES.has(node.type)) inspectModuleNode(state, node);
+  if (node.type === "BinaryExpression") recordPlusJoin(state, node, parent);
+  else if (node.type === "TemplateLiteral") recordTemplateJoin(state, node);
+  else if (node.type === "JSXElement" || node.type === "JSXFragment") {
+    recordJsxSpaceJoins(state, node.children);
+  } else if (MODULE_NODES.has(node.type)) inspectModuleNode(state, node);
   else if (!state.skipUiSinks && state.ignoredComponentDepth === 0) {
     scanUiSink(state, node, parent);
   }
@@ -2852,7 +3104,7 @@ export function scanSourceFile(
     file,
     source: sourceText,
     starts,
-    ignoreLines: collectIgnoreLines(parsed.comments, starts),
+    ignoreLines: new IgnoreLines(parsed.comments, starts),
     skipUiSinks: isTestFile(file),
     allowedSet: new Set(options.allowedStrings ?? []),
     ignoreComponents: new Set(options.ignoreComponents ?? Array.from(DEFAULT_IGNORE_COMPONENTS)),
@@ -2864,6 +3116,7 @@ export function scanSourceFile(
     hardcodedTexts: [],
     zodMessages: [],
     translatorEscapes: [],
+    spaceJoins: [],
     helperArguments: new WeakSet(),
     translatorNames: new Set(),
     scopes: [new Map<string, Binding>()],
@@ -2913,5 +3166,7 @@ export function scanSourceFile(
     imports: state.imports,
     namespaceArguments: state.namespaceArguments,
     importReads: state.importReads,
+    suppressions: state.ignoreLines.comments(file),
+    spaceJoins: state.spaceJoins,
   };
 }

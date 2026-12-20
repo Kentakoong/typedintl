@@ -587,7 +587,8 @@ function conventionalExport(indexed: IndexedProject, subpath: string): string | 
 /** What a rule finding needs: the rule, its default severity and the diagnostic. */
 export interface NamespaceFinding {
   readonly rule: CheckRuleId;
-  readonly severity: "error" | "warning" | "info";
+  /** `off` for a rule that is off unless the config turns it on. */
+  readonly severity: "error" | "warning" | "info" | "off";
   readonly diagnostic: Omit<Diagnostic, "rule" | "severity">;
 }
 

@@ -38,7 +38,7 @@ pnpm build                      # builds the workspace packages (from the repo r
 pnpm --filter @typedintl-examples/react-vite dev
 ```
 
-`pnpm check` runs the typecheck and `typedintl check --render-errors` (which also renders every error code in every locale with sample params). There is no compile step: the Vite plugin parses ICU messages during `vite dev` and `vite build`.
+`pnpm check` runs the typecheck and `typedintl check --render-errors` (which also renders every error code in every locale with sample params). `typedintl.rules.ts` holds a custom rule of the app's own (`customRules` in the config): the CLI loads it, the bundle never does. There is no compile step: the Vite plugin parses ICU messages during `vite dev` and `vite build`.
 
 `pnpm test` runs the browser tests in `e2e/` (Playwright, Chromium) against `vite` and the built app: words in English, German and Swiss German, the console free of warnings, only the active locale's words files, the lazy checkout's words requested beside its code, form errors, and hot updates of edited language files.
 

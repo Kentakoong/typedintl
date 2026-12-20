@@ -751,6 +751,8 @@ interface Resolved {
   readonly dynamicPrefixes: Set<string>;
   readonly dynamicPatterns: Set<string>;
   readonly dynamicKeys: Map<string, DynamicKeyFinding>;
+  /** Lines whose `typedintl-ignore-next-line` silenced a key that stayed unresolved. */
+  readonly silencedLines: Set<number>;
   /** What the requests give with no type read, where the types give less. */
   readonly narrowedPrefixes: Set<string>;
   readonly narrowedPatterns: Set<string>;
@@ -827,9 +829,9 @@ function resolveRequest(
     out.narrowedPatterns.add(untyped.text);
   }
   const { finding } = request;
-  if (unresolved && finding !== undefined) {
-    out.dynamicKeys.set(`${finding.line}:${finding.column}`, finding);
-  }
+  if (!unresolved || finding === undefined) return;
+  if (finding.suppressed === true) out.silencedLines.add(finding.line);
+  else out.dynamicKeys.set(`${finding.line}:${finding.column}`, finding);
 }
 
 const byPosition = (left: DynamicKeyFinding, right: DynamicKeyFinding): number =>
@@ -917,6 +919,7 @@ function resolveScan(
     dynamicPrefixes: new Set(scan.dynamicPrefixes),
     dynamicPatterns: new Set(scan.dynamicPatterns),
     dynamicKeys: new Map(),
+    silencedLines: new Set(),
     narrowedPrefixes: new Set(),
     narrowedPatterns: new Set(),
   };
@@ -933,6 +936,15 @@ function resolveScan(
       out.dynamicKeys.size === 0
         ? scan.dynamicKeys
         : [...scan.dynamicKeys, ...out.dynamicKeys.values()].toSorted(byPosition),
+    ...(scan.suppressions === undefined
+      ? {}
+      : {
+          suppressions: scan.suppressions.map((comment) =>
+            !comment.used && out.silencedLines.has(comment.silences)
+              ? { ...comment, used: true }
+              : comment,
+          ),
+        }),
   };
 }
 

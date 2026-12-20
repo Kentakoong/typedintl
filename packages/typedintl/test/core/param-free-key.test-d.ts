@@ -85,4 +85,31 @@ describe("ParamFreeKeyOf", () => {
       ParamFreeKeyOf<{ readonly list: readonly ["a", "b"]; readonly a: "A" }>
     >().toEqualTypeOf<"a">();
   });
+
+  it("is the keys inside a section, relative to it, when the second argument is its path", () => {
+    expectTypeOf<ParamFreeKeyOf<typeof checkout, "payment">>().toEqualTypeOf<
+      "card.label" | "cash"
+    >();
+    expectTypeOf<ParamFreeKeyOf<typeof checkout, "payment.card">>().toEqualTypeOf<"label">();
+    expectTypeOf<ParamFreeKeyOf<typeof words, "nested">>().toEqualTypeOf<"ok">();
+    // A scoped translator takes them with no params.
+    const { intl } = defineI18n({ messages: words });
+    const scoped = intl.t.scope("nested");
+    const label = (key: ParamFreeKeyOf<typeof words, "nested">): string => scoped(key);
+    expectTypeOf(label).parameter(0).toEqualTypeOf<"ok">();
+  });
+
+  it("reads a section with another syntax as the third argument", () => {
+    const icu = defineMessages({
+      form: { hello: "Hello", quoted: "'{literal}'", bye: "Bye {name}" },
+      icu: { ok: "OK", greet: "Hi {who}" },
+    });
+    expectTypeOf<ParamFreeKeyOf<typeof icu, "form", "icu">>().toEqualTypeOf<"hello" | "quoted">();
+    expectTypeOf<ParamFreeKeyOf<typeof icu, "form">>().toEqualTypeOf<"hello">();
+    // A syntax ID as the second argument names the syntax, even beside a section of that name.
+    expectTypeOf<ParamFreeKeyOf<typeof icu, "icu">>().toEqualTypeOf<
+      "form.hello" | "form.quoted" | "icu.ok"
+    >();
+    expectTypeOf<ParamFreeKeyOf<typeof icu, "icu", "icu">>().toEqualTypeOf<"ok">();
+  });
 });

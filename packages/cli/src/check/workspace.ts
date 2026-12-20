@@ -16,7 +16,7 @@ import {
 import type { CheckResult, Diagnostic, SourceProvider } from "../types.js";
 import { checkProjectCached, type CheckCache, type CheckOptions } from "./checker.js";
 
-export { findWorkspacePackages, parseWorkspaceYaml };
+export { cleanGlob, findWorkspacePackages, parseWorkspaceYaml };
 import { createKeyTypeSession } from "./key-types.js";
 import { createScanPool } from "./scan-worker.js";
 
@@ -64,6 +64,18 @@ export interface WorkspaceCheckOptions extends Omit<CheckOptions, "pool" | "work
   readonly providerFor?: ((dir: string) => SourceProvider) | undefined;
 }
 
+/**
+ * The sources of one workspace package: a disk provider at its directory (keeping the root's
+ * `allowOutsideRoot`), or for in-memory sources a view of that directory.
+ */
+export function packageProvider(sources: SourceProvider, dir: string): SourceProvider {
+  return sources.root === undefined
+    ? memoryView(sources, dir)
+    : createDiskSourceProvider(path.join(sources.root, dir), {
+        allowOutsideRoot: sources.allowOutsideRoot,
+      });
+}
+
 /** In-memory sources seen from `dir`: paths relative to it, nothing outside it. */
 function memoryView(sources: SourceProvider, dir: string): SourceProvider {
   const inside = (file: string): string => path.posix.join(dir, file);
@@ -98,7 +110,7 @@ function rebase(dir: string, configFile: string, diagnostics: readonly Diagnosti
 }
 
 /** First config file present in `dir`, relative to the workspace root. */
-async function configFileOf(sources: SourceProvider, dir: string): Promise<string> {
+export async function configFileOf(sources: SourceProvider, dir: string): Promise<string> {
   const found = await sources.listFiles(configPaths(dir));
   return configPaths(dir).find((file) => found.includes(file)) ?? `${dir}/package.json`;
 }
@@ -278,15 +290,8 @@ export async function checkWorkspace(
   const dirs = (options.packages ?? found).map((dir) => cleanGlob(dir));
   // Another project's keys are reported unused only when every project that may read them is here.
   const wholeWorkspace = found.every((dir) => dirs.includes(cleanGlob(dir)));
-  const root = sources.root;
   const providerFor =
-    options.providerFor ??
-    ((dir: string): SourceProvider =>
-      root === undefined
-        ? memoryView(sources, dir)
-        : createDiskSourceProvider(path.join(root, dir), {
-            allowOutsideRoot: sources.allowOutsideRoot,
-          }));
+    options.providerFor ?? ((dir: string): SourceProvider => packageProvider(sources, dir));
   const projects = workspaceProjects(sources, dirs, providerFor);
   const pool = createScanPool();
   // Packages that share a tsconfig, or a compiler, load it once per run.
@@ -379,7 +384,7 @@ function workspaceProjects(
  * `config` with the packages nested in `dir` excluded: each is checked on its own, so the outer
  * package does not scan (and report) its files again.
  */
-function withoutNested(
+export function withoutNested(
   config: CliConfigInput,
   dir: string,
   dirs: readonly string[],

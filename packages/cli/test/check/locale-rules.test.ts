@@ -51,7 +51,7 @@ const app = (extra: Record<string, string> = {}): Record<string, string> => ({
   ...extra,
 });
 
-const NEW_RULES: ReadonlySet<CheckRuleId> = new Set([
+const NEW_RULES: ReadonlySet<string> = new Set<CheckRuleId>([
   "locale-imports-entry",
   "language-file-import",
   "language-file-form",

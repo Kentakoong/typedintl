@@ -1,0 +1,119 @@
+/** The public catalog reader: `loadCatalogs` for a project or a workspace, and `readIcu`. */
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { afterAll, describe, expect, it } from "vitest";
+import { loadCatalogs, readIcu } from "../../src/index.js";
+import { createMemorySourceProvider } from "../../src/project/source-provider.js";
+
+const temps: string[] = [];
+afterAll(() => {
+  for (const dir of temps) rmSync(dir, { recursive: true, force: true });
+});
+
+function onDisk(files: Record<string, string>): string {
+  const root = mkdtempSync(path.join(tmpdir(), "typedintl-catalog-api-"));
+  temps.push(root);
+  for (const [file, content] of Object.entries(files)) {
+    mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
+    writeFileSync(path.join(root, file), content);
+  }
+  return root;
+}
+
+const catalogModule = (messages: unknown): string =>
+  `export default ${JSON.stringify(messages)};\n`;
+
+describe("loadCatalogs", () => {
+  it("flattens a project's catalogs to one message per key and locale, the default first", async () => {
+    const { projects, messages, errors } = await loadCatalogs({
+      sources: createMemorySourceProvider({
+        ".typedintlrc.json": JSON.stringify({ catalogs: "locales/{locale}/{namespace}.ts" }),
+        "locales/en/home.ts": catalogModule({ title: "Home", nav: { back: "Back" } }),
+        "locales/de/home.ts": catalogModule({ title: "Start" }),
+        "locales/de/broken.ts": "export default {",
+      }),
+    });
+    expect(projects).toEqual([
+      { dir: ".", defaultLocale: "en", locales: ["de", "en"], syntax: "icu" },
+    ]);
+    expect(
+      messages.map((m) => `${m.locale} ${m.namespace} ${m.key}=${m.message} @${m.file}:${m.line}`),
+    ).toEqual([
+      "en home home.title=Home @locales/en/home.ts:1",
+      "en home home.nav.back=Back @locales/en/home.ts:1",
+      "de home home.title=Start @locales/de/home.ts:1",
+    ]);
+    expect(errors.map((error) => error.file)).toEqual(["locales/de/broken.ts"]);
+  });
+
+  const workspace = {
+    "package.json": JSON.stringify({ name: "root", private: true }),
+    "pnpm-workspace.yaml": "packages:\n  - apps/*\n  - packages/*\n",
+    "apps/web/package.json": JSON.stringify({ name: "web" }),
+    "apps/web/typedintl.config.json": JSON.stringify({ locales: ["en", "th"] }),
+    "apps/web/locales/en.ts": catalogModule({ hi: "Hi" }),
+    "apps/web/locales/th.ts": catalogModule({ hi: "สวัสดี" }),
+    "packages/ui/package.json": JSON.stringify({ name: "ui" }),
+    "packages/ui/typedintl.config.json": JSON.stringify({ locales: ["en"] }),
+    "packages/ui/locales/en.ts": catalogModule({ ok: "OK" }),
+    "packages/none/package.json": JSON.stringify({ name: "none" }),
+  };
+  const EXPECTED = [
+    "apps/web en hi apps/web/locales/en.ts",
+    "apps/web th hi apps/web/locales/th.ts",
+    "packages/ui en ok packages/ui/locales/en.ts",
+  ];
+
+  it("reads every package of a workspace on disk, and only the packages asked for", async () => {
+    // One package with a TypeScript config.
+    const { "packages/ui/typedintl.config.json": _json, ...rest } = workspace;
+    const root = onDisk({
+      ...rest,
+      "packages/ui/typedintl.config.ts": 'export default { locales: ["en"], syntax: "icu" };\n',
+    });
+    const { projects, messages } = await loadCatalogs({ cwd: root, workspace: true });
+    expect(projects.map((project) => project.dir)).toEqual(["apps/web", "packages/ui"]);
+    expect(messages.map((m) => `${m.project} ${m.locale} ${m.key} ${m.file}`)).toEqual(EXPECTED);
+    const only = await loadCatalogs({ cwd: root, workspace: true, packages: ["packages/ui"] });
+    expect(only.messages.map((m) => m.key)).toEqual(["ok"]);
+  });
+
+  it("reads a workspace from the given sources, and refuses a package outside the root", async () => {
+    const sources = createMemorySourceProvider(workspace);
+    const { messages } = await loadCatalogs({ sources, workspace: true });
+    expect(messages.map((m) => `${m.project} ${m.locale} ${m.key} ${m.file}`)).toEqual(EXPECTED);
+    await expect(
+      loadCatalogs({ sources, workspace: true, packages: ["../elsewhere"] }),
+    ).rejects.toThrow('Package "../elsewhere" is outside the workspace root');
+  });
+
+  it("throws on an invalid config", async () => {
+    await expect(
+      loadCatalogs({
+        sources: createMemorySourceProvider({ ".typedintlrc.json": '{ "nope": 1 }' }),
+      }),
+    ).rejects.toThrow('unknown key "nope"');
+  });
+});
+
+describe("readIcu", () => {
+  it("reads the arguments, params, tags and visible text, and gives no AST", () => {
+    const reading = readIcu(
+      "Hi <b>{name}</b>, {n, plural, one {# item} other {# items}} on {d, date, short}",
+    );
+    expect(reading.args).toEqual([
+      { name: "name", kind: "plain" },
+      { name: "n", kind: "plural" },
+      { name: "d", kind: "date", style: "short" },
+    ]);
+    expect(reading.params).toEqual(["name", "n", "d"]);
+    expect(reading.tags).toEqual(["b"]);
+    expect(reading.text).toBe("Hi ,  on\nitem\nitems");
+    expect("ast" in reading).toBe(false);
+  });
+
+  it("throws a SyntaxError on invalid ICU", () => {
+    expect(() => readIcu("{n, plural, one {x}")).toThrow(SyntaxError);
+  });
+});

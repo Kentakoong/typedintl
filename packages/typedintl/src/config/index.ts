@@ -30,10 +30,19 @@ export type CheckRuleId =
   | "plural-parity"
   | "count-without-plural"
   | "empty-message"
+  | "untranslated"
+  | "hand-formatted-value"
+  | "cjk-latin-spacing"
+  | "key-case"
+  | "namespace-size"
   | "duplicate-value"
   | "hardcoded-text"
   | "hardcoded-zod-message"
   | "translator-escape"
+  | "space-joined-translations"
+  | "suppression-without-reason"
+  | "stale-suppression"
+  | "stale-config-entry"
   | "missing-param"
   | "unknown-param"
   | "invalid-catalog"
@@ -50,6 +59,180 @@ export type CheckRuleId =
   | "error-title-has-params"
   | "error-action-parity"
   | "error-render-failed";
+
+/**
+ * The ID of a rule from `customRules`: a scope and a name (`"app/no-vendor-names"`), so it never
+ * clashes with a built-in rule.
+ */
+export type CustomRuleId = `${string}/${string}`;
+
+/** Options of `untranslated`. */
+export interface UntranslatedOptions {
+  /**
+   * Texts that may stay the same in every locale: brand names, codes, numerals (`"Google Analytics"`,
+   * `"PDF"`). Compared with the message's visible text, trimmed.
+   */
+  readonly allow?: readonly string[] | undefined;
+  /** Key globs never reported (`"legal.*"`); each must match a key, or `stale-config-entry` reports it. */
+  readonly keys?: readonly string[] | undefined;
+  /** Fewest words the visible text must have to be reported (single words are often cognates). @default 2 */
+  readonly minWords?: number | undefined;
+}
+
+/** Options of `cjk-latin-spacing`. */
+export interface CjkLatinSpacingOptions {
+  /**
+   * How CJK text meets Latin text. `"words"`: one space beside a Latin word, none beside a number
+   * or a placeholder (`QR コード`, `3件`, `{name}さん`). `"space"`: one space beside each of them
+   * (`QR 码`, `3 个`, `{name} 的`). `"none"`: no space beside any of them. A map from locale (or a
+   * shorter form of it: `zh-Hant` for `zh-Hant-TW`, then `zh`) to style sets each locale's own.
+   * @default "words"
+   */
+  readonly style?:
+    | CjkLatinSpacingStyle
+    | Readonly<Record<string, CjkLatinSpacingStyle>>
+    | undefined;
+  /**
+   * Locales checked, by language (`"ja"` covers `ja-JP`). With a `style` map, the locales it
+   * names are checked too, and a listed locale it does not name takes `"words"`.
+   * @default ["ja", "zh"]
+   */
+  readonly locales?: readonly string[] | undefined;
+  /** Substrings that are never reported (`"Wi-Fi接続"`, a fixed term). */
+  readonly allow?: readonly string[] | undefined;
+}
+
+/** A spacing style of `cjk-latin-spacing`. */
+export type CjkLatinSpacingStyle = "space" | "words" | "none";
+
+/** Options of `key-case`. */
+export interface KeyCaseOptions {
+  /** The case every key segment is written in. @default "camelCase" */
+  readonly style?: "camelCase" | "PascalCase" | "snake_case" | "kebab-case" | undefined;
+  /** Key globs never reported. */
+  readonly ignore?: readonly string[] | undefined;
+}
+
+/** Options of `namespace-size`. */
+export interface NamespaceSizeOptions {
+  /** Most messages a namespace (or, without namespaces, a catalog file) may hold. @default 300 */
+  readonly max?: number | undefined;
+}
+
+/** The options a built-in rule takes, as the second item of its `rules` entry. */
+export interface CheckRuleOptions {
+  readonly untranslated: UntranslatedOptions;
+  readonly "cjk-latin-spacing": CjkLatinSpacingOptions;
+  readonly "key-case": KeyCaseOptions;
+  readonly "namespace-size": NamespaceSizeOptions;
+}
+
+/** A `rules` entry: a severity, or for a rule with options `[severity, options]`. */
+export type RuleSetting<TRule extends string = CheckRuleId> = TRule extends keyof CheckRuleOptions
+  ? RuleSeverity | readonly [RuleSeverity, CheckRuleOptions[TRule]]
+  : RuleSeverity;
+
+/** Config `rules`: built-in rules by ID (with options where they take some), custom rules by ID. */
+export type RulesConfig = {
+  readonly [TRule in CheckRuleId]?: RuleSetting<TRule>;
+} & { readonly [TRule in CustomRuleId]?: RuleSeverity };
+
+/** `overrides` rules: a severity per rule; options are set once, in `rules`. */
+export type OverrideRulesConfig = {
+  readonly [TRule in CheckRuleId | CustomRuleId]?: RuleSeverity;
+};
+
+/** How an ICU argument is formatted, as a custom rule reads it. */
+export interface CheckMessageArg {
+  /** Argument name. */
+  readonly name: string;
+  /** `plain` for `{x}`; else the format or match type. */
+  readonly kind: "plain" | "number" | "date" | "time" | "plural" | "selectordinal" | "select";
+  /** The style or skeleton (`{n, number, percent}` has `percent`). */
+  readonly style?: string | undefined;
+}
+
+/** One message of one locale, as a custom rule's `check` receives it. */
+export interface CheckMessage {
+  /** Locale of the message. */
+  readonly locale: string;
+  /** The project's default locale. */
+  readonly defaultLocale: string;
+  /** Full dotted key (with the namespace prefix). */
+  readonly key: string;
+  /** The namespace that holds the message (`""` without namespaces), when known. */
+  readonly namespace: string | undefined;
+  /** The message template as written. */
+  readonly message: string;
+  /** Message syntax of the project. */
+  readonly syntax: "icu" | "simple" | "i18next";
+  /**
+   * The text a reader sees, without arguments or tags: every branch of a plural or select, joined
+   * by a line break. For other syntaxes, the template with its placeholders removed.
+   */
+  readonly text: string;
+  /** Every ICU argument with its formatting, in source order (repeats included). */
+  readonly args: readonly CheckMessageArg[];
+  /** The default locale's message for the same key, if it has one. */
+  readonly defaultMessage: string | undefined;
+  /** Catalog file, relative to the project root. */
+  readonly file: string;
+  /** 1-based line of the message. */
+  readonly line: number;
+  /** 1-based column of the message. */
+  readonly column: number;
+}
+
+/** A finding of a custom rule: its text, and a severity that replaces the rule's own. */
+export interface CheckFinding {
+  readonly message: string;
+  readonly severity?: "error" | "warning" | "info" | undefined;
+}
+
+/** What a custom rule's `check` returns: no finding, one, or several. */
+export type CheckResultOf =
+  | string
+  | CheckFinding
+  | readonly (string | CheckFinding)[]
+  | undefined
+  | null
+  | void;
+
+/**
+ * A project rule `typedintl check` runs over every catalog message: copy policy (vendor names,
+ * formal address, banned words) as a matcher. Rules live in their own module, which only the CLI
+ * loads (`customRules: "./typedintl.rules.ts"`), so they never reach the app's bundle. The module
+ * default-exports a list of rules.
+ *
+ * @example
+ * ```ts
+ * // typedintl.rules.ts
+ * import type { CustomCheckRule } from "@typedintl/core/config";
+ *
+ * export default [
+ *   {
+ *     id: "app/no-vendor-names",
+ *     severity: "warning",
+ *     locales: ["en", "de"],
+ *     check: ({ key, text }) =>
+ *       key !== "billing.poweredBy" && /\bStripe\b/u.test(text) ? "names a vendor" : undefined,
+ *   },
+ * ] satisfies CustomCheckRule[];
+ * ```
+ */
+export interface CustomCheckRule {
+  /** `scope/name`; `rules` and `overrides` set its severity by this ID. */
+  readonly id: CustomRuleId;
+  /** Severity of its findings unless `rules` sets one. @default "error" */
+  readonly severity?: "error" | "warning" | "info" | undefined;
+  /** Locales checked, by language (`"de"` covers `de-AT`); default every locale. */
+  readonly locales?: readonly string[] | undefined;
+  /**
+   * Reads one message and returns its findings, synchronously. A rule that throws is reported
+   * once, at the first message it threw on, and does not run again in that check.
+   */
+  readonly check: (message: CheckMessage) => CheckResultOf;
+}
 
 /**
  * `typedintl.config.ts`: read by the app (`defineI18n({ config })`) and by the CLI. Use erasable
@@ -98,8 +281,17 @@ export interface TypedintlConfig extends I18nConfig {
   readonly workers?: boolean | number | undefined;
   /** Output path of `typedintl compile`. */
   readonly compileOut?: string | undefined;
-  /** Per-rule severity overrides, keyed by rule ID. */
-  readonly rules?: Readonly<Partial<Record<CheckRuleId, RuleSeverity>>> | undefined;
+  /**
+   * Per-rule severity overrides, keyed by rule ID. A rule with options takes `[severity, options]`
+   * (`"untranslated": ["warning", { allow: ["PDF"] }]`); a custom rule is keyed by its ID.
+   */
+  readonly rules?: RulesConfig | undefined;
+  /**
+   * The module of the project's own check rules (see {@link CustomCheckRule}), relative to this
+   * config: `"./typedintl.rules.ts"`. Only the CLI loads it (ESM or CommonJS), so the rules never
+   * reach the app's bundle.
+   */
+  readonly customRules?: string | undefined;
   /**
    * Rule severities for the findings in some files: `files` are globs relative to the root (as
    * `include`), matched against the file a finding is in, a source or a catalog file. The last
@@ -113,7 +305,7 @@ export interface TypedintlConfig extends I18nConfig {
   readonly overrides?:
     | readonly {
         readonly files: readonly string[];
-        readonly rules: Readonly<Partial<Record<CheckRuleId, RuleSeverity>>>;
+        readonly rules: OverrideRulesConfig;
       }[]
     | undefined;
 }
