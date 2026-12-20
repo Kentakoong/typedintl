@@ -392,7 +392,8 @@ const BUDGETS: readonly SizeBudget[] = [
     // +513 B: `pathLocale` (~410 B alone, see below), `getLocaleName` names a regional Chinese locale by its script (~150 B), `og:locale` adds a likely territory, `withoutLocale` keeps an absolute URL's origin and an empty or query-only href, and repeated slashes collapse. Measured 4446 B + 1%.
     // +76 B: `pathLocale` reads alias tags as routing does, `withLocale.unsafe` leaves outside links as they are, `og:locale` adds no territory to `und`, and only Chinese is named by its script. Measured 4520 B + ~1%.
     // +65 B: `getLocaleName` names `id` and `ms` as users read them (`Bahasa Indonesia`). Measured 4599 B + ~1%.
-    maxGzipBytes: 4645,
+    // +49 B: a region-qualified tag in its own language keeps its region (`Bahasa Indonesia (Indonesia)`). Measured 4648 B + ~1%.
+    maxGzipBytes: 4695,
   },
   {
     // The locale of a pathname without the route table: no `defineLocalizedRoutes`. Tags compare

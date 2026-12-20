@@ -583,6 +583,9 @@ describe("getLocaleName", () => {
     expect(getLocaleName("id")).toBe("Bahasa Indonesia");
     expect(getLocaleName("ms")).toBe("Bahasa Melayu");
     expect(getLocaleName("id", "id-ID")).toBe("Bahasa Indonesia");
+    expect(getLocaleName("id-ID")).toBe("Bahasa Indonesia (Indonesia)");
+    expect(getLocaleName("ms-MY")).toBe("Bahasa Melayu (Malaysia)");
+    expect(getLocaleName("id-ID", "en")).toBe("Indonesian (Indonesia)");
     expect(getLocaleName("id", "en")).toBe("Indonesian");
     expect(getLocaleName("ms", "en")).toBe("Malay");
   });

@@ -88,11 +88,14 @@ const canonicalCache = /*#__PURE__*/ createBoundedCache<string>(DEFAULT_CACHE_SI
 export interface MatchLocaleOptions {
   /**
    * Match only tags written the plain way, for a caller that validates a stored or sent
-   * preference instead of negotiating a header. A tag matches nothing when its language is an
-   * alias (`tha` and `eng`, the ISO 639-2 forms of `th` and `en`; also `iw`, `in`), when it
-   * carries a private-use subtag (`en-x-foo`), or when its script is not the one its language is
-   * written in in its region (`zh-Hans-TW`: Taiwan writes Traditional Chinese). That last rule
-   * also rejects deliberate forms such as `sr-Latn-RS`.
+   * preference instead of negotiating a header. A tag matches nothing when:
+   * - its language is an alias that canonicalizes to another code: the ISO 639-2 forms `tha` and
+   *   `eng` (`th`, `en`), the legacy codes `iw` (`he`), `in` (`id`), `ji` (`yi`), `jw` (`jv`)
+   *   and `mo` (`ro`), and `tl` (`fil`);
+   * - it carries a private-use subtag (`en-x-foo`);
+   * - its script is not the one its language is written in in its region (`zh-Hans-TW`,
+   *   `zh-Hans-HK`: Taiwan and Hong Kong write Traditional Chinese). That rule also rejects
+   *   deliberate, valid forms such as `sr-Latn-RS` and `uz-Cyrl-UZ`.
    * @default false
    */
   strict?: boolean | undefined;
