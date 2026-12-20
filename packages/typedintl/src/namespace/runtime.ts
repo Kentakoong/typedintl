@@ -697,9 +697,13 @@ function createStarter(
   let settleKnown: ((locale: string) => void) | undefined;
   /** Expected by the page but not defined yet: id → locales. */
   const expected = new Map<string, Set<string>>();
-  const start = (id: string): Promise<void> => {
+  const start = (id: string, awaited: boolean): Promise<void> => {
     if (locale === undefined) {
       if (queued.size < MAX_PATHS) queued.add(id);
+      // A caller waiting for the words (`loadWithWords`) gets them in the active locale now: the
+      // page's may never be known (a test with no provider and no `setLocale`). Still queued, so
+      // the page's locale loads too once it is.
+      if (awaited) return hooks.start(getLocale(), id);
       known ??= new Promise<string>((resolve) => {
         settleKnown = resolve;
       });
@@ -716,7 +720,7 @@ function createStarter(
       expected.delete(state.id);
       for (const target of locales) hooks.start(target, state.id).catch(() => undefined);
     },
-    preload: (state) => (isBrowser() ? start(state.id) : undefined),
+    preload: (state, awaited = false) => (isBrowser() ? start(state.id, awaited) : undefined),
     replace: (state) => {
       dropCarried(state.id);
       for (const target of drop(state.id)) hooks.start(target, state.id).catch(() => undefined);
@@ -773,7 +777,12 @@ function watchWeakly(target: NamespaceWatcher): void {
     };
   const watcher: NamespaceWatcher = {
     define: forward((live) => live.define),
-    preload: forward((live) => live.preload),
+    preload: (state, awaited) => {
+      const live = ref.deref();
+      if (live !== undefined) return live.preload(state, awaited);
+      watchers.delete(watcher);
+      return undefined;
+    },
     replace: forward((live) => live.replace),
   };
   watchers.add(watcher);

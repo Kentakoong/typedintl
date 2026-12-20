@@ -110,14 +110,29 @@ describe("loadWithWords", () => {
     expect(i18n.intl.t.scope(chart)("title")).toBe("แผนภูมิ");
   });
 
-  it("waits for the page's locale when it is not known yet", async () => {
-    const { chart, i18n } = browserApp();
+  it("loads in the active locale when the page's is not known yet, never waiting for it", async () => {
+    // A test that renders no provider and never sets a locale: no page locale will be known.
+    const { calls, chart, i18n } = browserApp();
     vi.stubGlobal("window", {});
     const module = loadWithWords(importChart(chart));
-    expect(await settles(module)).toBe(false);
-    await i18n.intl.setLocale("th");
+    expect(await settles(module)).toBe(true);
     await module;
+    expect(calls).toEqual(["chart/en"]);
+    expect(i18n.intl.t.scope(chart)("title")).toBe("Chart");
+    // The page's locale, once known, still loads.
+    await i18n.intl.setLocale("th");
+    await flush();
+    expect(calls).toEqual(["chart/en", "chart/th"]);
     expect(i18n.intl.t.scope(chart)("title")).toBe("แผนภูมิ");
+  });
+
+  it("leaves a preload no caller waits for queued until the page's locale is known", async () => {
+    const { calls, chart } = browserApp();
+    vi.stubGlobal("window", {});
+    await loadWithWords(() => Promise.resolve(1));
+    preloadNamespaces([chart]);
+    await flush();
+    expect(calls).toEqual([]);
   });
 
   it("resolves with the module alone where nothing is hoisted, or on a server", async () => {
