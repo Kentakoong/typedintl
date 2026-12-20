@@ -1,3 +1,5 @@
+import type { IRPart } from "@typedintl/core/syntax/icu";
+
 /**
  * CLDR plural categories a locale defines, and which of them stand for a finite set of whole
  * numbers (English `one` is exactly 1, Arabic `zero` exactly 0). An exact `=N` branch is chosen
@@ -18,6 +20,8 @@ export interface LocalePluralCategories {
    * is absent.
    */
   readonly exact: ReadonlyMap<string, readonly number[]>;
+  /** `false` when the locale tag is invalid, so `categories` is a stand-in, not CLDR's list. */
+  readonly known: boolean;
 }
 
 /** Whole numbers whose categories are collected; a hit at or above it means the set repeats. */
@@ -36,7 +40,7 @@ const FRACTION_BASES = 110;
 
 const cache = new Map<string, LocalePluralCategories>();
 
-const FALLBACK: LocalePluralCategories = { categories: ["other"], exact: new Map() };
+const FALLBACK: LocalePluralCategories = { categories: ["other"], exact: new Map(), known: false };
 
 function probe(rules: Intl.PluralRules): LocalePluralCategories {
   const categories = rules.resolvedOptions().pluralCategories;
@@ -56,7 +60,7 @@ function probe(rules: Intl.PluralRules): LocalePluralCategories {
   for (const [category, numbers] of hits) {
     if (!unbounded.has(category)) exact.set(category, numbers);
   }
-  return { categories, exact };
+  return { categories, exact, known: true };
 }
 
 /** The locale's plural categories for `type`, with their exact whole-number sets (cached). */
@@ -93,4 +97,66 @@ export function coveredByExactCases(
     if (below >= 0 && !cases.has(`=${below}`)) return false;
   }
   return true;
+}
+
+/* The `count-without-plural` heuristic: counts printed as plain numbers beside a word. */
+
+/** Argument names that, written as a plain number beside a noun, usually count something. */
+const COUNT_NAME_RE = /^(?:count|max|min|total|n|num)$|Count$/iu;
+
+/** A word right after the number: at most one space, then a letter. */
+const WORD_AFTER_RE = /^[ \u00A0]?(\p{L}[\p{L}\p{M}]*)/u;
+
+/** Parts that print a value, so a word between two of them is a joiner (`{n} of {total}`). */
+const isValuePart = (part: IRPart | undefined): boolean =>
+  part !== undefined &&
+  (part.type === "var" || part.type === "format" || part.type === "match" || part.type === "pound");
+
+function pluralNamesIn(parts: readonly IRPart[], out: Set<string>): void {
+  for (const part of parts) {
+    if (part.type === "match") {
+      if (part.kind !== "select") out.add(part.name);
+      for (const branch of Object.values(part.cases)) pluralNamesIn(branch, out);
+    } else if (part.type === "tag") pluralNamesIn(part.children, out);
+  }
+}
+
+function collectBareCounts(parts: readonly IRPart[], out: Set<string>): void {
+  parts.forEach((part, index) => {
+    if (part.type === "match") {
+      for (const branch of Object.values(part.cases)) collectBareCounts(branch, out);
+      return;
+    }
+    if (part.type === "tag") {
+      collectBareCounts(part.children, out);
+      return;
+    }
+    const plainNumber =
+      part.type === "var" ||
+      (part.type === "format" && part.kind === "number" && (part.style ?? "") === "");
+    if (!plainNumber || !COUNT_NAME_RE.test(part.name)) return;
+    const next = parts[index + 1];
+    if (next?.type !== "text") return;
+    const word = WORD_AFTER_RE.exec(next.value);
+    if (word === null) return;
+    // "{n} of {total}": a word with a value right behind it is a joiner, not a counted noun.
+    const rest = next.value.slice(word[0].length);
+    if (/^[ \u00A0]*$/u.test(rest) && isValuePart(parts[index + 2])) return;
+    out.add(part.name);
+  });
+}
+
+/**
+ * Names of arguments a message prints as a plain number (`{count}`, `{max, number}`) with a word
+ * right after them (`{count} items`, `Up to {max} characters`), where no `plural` or
+ * `selectordinal` on the same argument sits anywhere in the message. The word before a number is
+ * not read: it is mostly a label (`Page {n}`, `Total: {total}`).
+ */
+export function bareCountArgs(parts: readonly IRPart[]): readonly string[] {
+  const out = new Set<string>();
+  collectBareCounts(parts, out);
+  if (out.size === 0) return [];
+  const plural = new Set<string>();
+  pluralNamesIn(parts, plural);
+  return [...out].filter((name) => !plural.has(name));
 }

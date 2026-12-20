@@ -23,7 +23,7 @@ import {
   type ErrorContract,
   type IcuArgUsage,
 } from "./error-rules.js";
-import { coveredByExactCases, localePluralCategories } from "./plural-categories.js";
+import { bareCountArgs, coveredByExactCases, localePluralCategories } from "./plural-categories.js";
 import {
   loadProjectInputs,
   type CatalogIndex,
@@ -51,6 +51,8 @@ interface ParsedMessageMeta {
   readonly args?: readonly IcuArgUsage[] | undefined;
   readonly tags: ReadonlySet<string>;
   readonly pluralCases: readonly PluralNode[];
+  /** Arguments printed as a plain number beside a word, with no plural (ICU messages only). */
+  readonly bareCounts?: readonly string[] | undefined;
 }
 
 interface PluralNode {
@@ -581,6 +583,17 @@ const pluralSeverity = (missing: readonly string[]): "error" | "warning" =>
 function checkIcuPlural(ctx: CheckContext, site: MessageSite, plural: PluralNode): void {
   const type = plural.kind === "selectordinal" ? "ordinal" : "cardinal";
   const info = localePluralCategories(site.locale, type);
+  const invalid = info.known
+    ? [...plural.cases].filter((cat) => !cat.startsWith("=") && !info.categories.includes(cat))
+    : [];
+  if (invalid.length > 0) {
+    ctx.emit("plural-invalid-category", "error", {
+      locale: site.locale,
+      key: site.key,
+      ...positionOf(site.leaf),
+      message: `Impossible ${type} plural ${invalid.length > 1 ? "categories" : "category"} ${quoteList(invalid)} for "${site.key}" (${plural.name}) in "${site.locale}": the locale only has ${quoteList(info.categories)}, so ${invalid.length > 1 ? "these branches are" : "this branch is"} never chosen. Use an exact \`=N\` branch for one number.`,
+    });
+  }
   const missing = info.categories.filter(
     (cat) => !plural.cases.has(cat) && !coveredByExactCases(info, cat, plural.cases, plural.offset),
   );
@@ -611,8 +624,15 @@ function parseIcuOutcome(value: string): IcuOutcome {
   collectPluralNodes(parsed.ir.parts, pluralCases);
   const args: IcuArgUsage[] = [];
   collectArgs(parsed.ir.parts, args);
+  const bareCounts = bareCountArgs(parsed.ir.parts);
   return {
-    meta: { params: new Set(parsed.params), args, tags: new Set(parsed.tags), pluralCases },
+    meta: {
+      params: new Set(parsed.params),
+      args,
+      tags: new Set(parsed.tags),
+      pluralCases,
+      bareCounts,
+    },
   };
 }
 
@@ -639,6 +659,20 @@ function analyzeIcuLeaf(
   }
   localeMeta.set(site.key, outcome.meta);
   for (const plural of outcome.meta.pluralCases) checkIcuPlural(ctx, site, plural);
+  checkBareCounts(ctx, site, outcome.meta.bareCounts ?? []);
+}
+
+/** `count-without-plural`: a count printed as a plain number in a locale with several categories. */
+function checkBareCounts(ctx: CheckContext, site: MessageSite, names: readonly string[]): void {
+  if (names.length === 0) return;
+  const info = localePluralCategories(site.locale, "cardinal");
+  if (!info.known || info.categories.length < 2) return;
+  ctx.emit("count-without-plural", "warning", {
+    locale: site.locale,
+    key: site.key,
+    ...positionOf(site.leaf),
+    message: `"${site.key}" (${site.locale}) prints ${quoteList(names.map((name) => `{${name}}`))} as a plain number beside a word; "${site.locale}" has plural forms (${info.categories.join(", ")}), so the word cannot agree with it. Use {${names[0] ?? ""}, plural, ...}.`,
+  });
 }
 
 interface I18nextPluralGroup {
@@ -688,6 +722,14 @@ function analyzeLocaleMessages(
   const i18nextPluralGroups = new Map<string, I18nextPluralGroup>();
 
   for (const [key, leaf] of catalog.leaves) {
+    if (leaf.value.trim() === "") {
+      ctx.emit("empty-message", "error", {
+        locale,
+        key,
+        ...positionOf(leaf),
+        message: `Empty translation for "${key}" in "${locale}": it would render as blank text.`,
+      });
+    }
     if (syntax === "icu") {
       analyzeIcuLeaf(ctx, { locale, key, leaf }, localeMeta);
       continue;
@@ -834,6 +876,36 @@ interface ParityTarget {
   readonly meta: ReadonlyMap<string, ParsedMessageMeta>;
 }
 
+/** The plural (or ordinal) nodes of `expected` that `actual` prints as something else. */
+function checkPluralParity(
+  ctx: CheckContext,
+  key: string,
+  expected: ParsedMessageMeta,
+  target: { readonly locale: string; readonly leaf: CatalogLeaf; readonly meta: ParsedMessageMeta },
+): void {
+  const lost: string[] = [];
+  for (const node of expected.pluralCases) {
+    // Only reported while the argument is still used: a dropped placeholder is `icu-parity`'s.
+    if (!target.meta.params.has(node.name)) continue;
+    if (
+      target.meta.pluralCases.some((other) => other.name === node.name && other.kind === node.kind)
+    )
+      continue;
+    const type = node.kind === "selectordinal" ? "ordinal" : "cardinal";
+    const info = localePluralCategories(target.locale, type);
+    // A locale with only `other` (ja, zh, th, ko) has nothing to agree: a plain {count} is right.
+    if (info.categories.length < 2) continue;
+    lost.push(`{${node.name}, ${node.kind}}`);
+  }
+  if (lost.length === 0) return;
+  ctx.emit("plural-parity", "error", {
+    locale: target.locale,
+    key,
+    ...positionOf(target.leaf),
+    message: `Plural lost in "${key}" (${target.locale} vs ${ctx.config.defaultLocale}): the "${ctx.config.defaultLocale}" message uses ${[...new Set(lost)].join(", ")}, so "${target.locale}" must use it too; "${target.locale}" has plural forms that a plain value cannot agree with.`,
+  });
+}
+
 function checkLocaleParity(
   ctx: CheckContext,
   baseMeta: ReadonlyMap<string, ParsedMessageMeta>,
@@ -843,6 +915,7 @@ function checkLocaleParity(
     const actual = target.meta.get(key);
     const leaf = target.catalog.leaves.get(key);
     if (!actual || !leaf) continue;
+    checkPluralParity(ctx, key, expected, { locale: target.locale, leaf, meta: actual });
     const diffs = parityDiffs(expected, actual);
     if (diffs.length === 0) continue;
     ctx.emit("icu-parity", "error", {

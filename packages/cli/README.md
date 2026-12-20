@@ -196,6 +196,10 @@ See [Rules](https://github.com/Kentakoong/typedintl/wiki/CLI-Reference#rules) fo
 - `icu-syntax`: A message is not valid ICU MessageFormat.
 - `icu-parity`: A translation's placeholders or tags differ from the default locale.
 - `plural-completeness`: A plural message lacks CLDR categories the locale uses.
+- `plural-invalid-category`: A plural uses a category the locale does not have (`few` or `zero` in English, `one` in Japanese), so that branch is never chosen. An exact `=N` branch is always allowed; use `=0` for zero. Error. ICU messages only (i18next suffixes such as `_zero` are not read).
+- `plural-parity`: The default locale's message uses `plural` (or `selectordinal`) on an argument and a translation prints it as a plain `{count}`, so the noun cannot agree. Error. A locale with only the `other` category (ja, zh, th, ko; for ordinals also ru, de, ar) is exempt: a plain `{count}` is right there. An argument the translation drops is left to `icu-parity`.
+- `count-without-plural`: A count is printed as a plain number beside a word (`Up to {max} characters`, `{count} items`) in a locale with more than one plural category. Warning. A heuristic: the argument is named `count`, `max`, `min`, `total`, `n`, `num` or ends in `Count`, is a plain `{arg}` or `{arg, number}` with no style, and a word follows it directly. Not reported: the word before a number (`Page {n}`, `Total: {total}`), a word between two values (`{n} of {total}`), and an argument that has a `plural` or `selectordinal` anywhere in the same message. Turn it off per rule or per file with `rules` and `overrides`.
+- `empty-message`: A translation is empty or whitespace only, in any locale and any syntax, so it renders as blank text. Error.
 - `duplicate-value`: Several default-locale keys share the same text.
 - `hardcoded-text`: User-visible text is written inline instead of through a catalog.
 - `hardcoded-zod-message`: A zod validation message is written inline instead of coming from a catalog.
