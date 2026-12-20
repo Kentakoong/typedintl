@@ -114,11 +114,15 @@ export interface UnsafeLocalize<TLocale extends string = string> {
    * Localize any pathname, unchecked against the route table. Use for concrete paths (e.g. the
    * current `usePathname()`) or routes built at runtime.
    *
-   * @param pathname - Canonical, localized or concrete pathname.
+   * An outside link, one that starts with `http://`, `https://`, `mailto:` or `tel:`, is returned as
+   * it is, so a link list needs no guard for them; any other scheme (`javascript:`) is read as a
+   * path. The typed `withLocale` always returns a path.
+   *
+   * @param pathname - Canonical, localized or concrete pathname, or an outside link.
    * @param locale - Target locale.
    * @param params - Values for dynamic segments. Without them, a pathname that matches no route is
    * used as written: a request path like `/a/:x` or `/a/[x]` is a path, not a template.
-   * @returns The localized pathname, percent-encoded (see {@link LocalizeFn}).
+   * @returns The localized pathname, percent-encoded (see {@link LocalizeFn}), or the outside link.
    * @throws {Error} When `params` is given and a dynamic segment has no value.
    */
   // Method syntax keeps `LocalizedRoutes<"en" | "fr">` assignable to `LocalizedRouteHelpers<string>`.
@@ -178,8 +182,10 @@ export interface LocalizedRouteHelpers<TLocale extends string = string> {
   /**
    * Convert a localized pathname back to its canonical form, keeping any `?query` or `#hash`.
    * Pathnames compare decoded, so a percent-encoded `usePathname()` resolves like the raw one. An
-   * absolute `http(s)` URL keeps its origin (`https://x.test/th/c?a` → `https://x.test/c?a`); an
-   * empty href, or a `?query` or `#hash` alone, is returned as it is.
+   * absolute `http(s)` URL keeps its origin (`https://x.test/th/c?a` → `https://x.test/c?a`), so the
+   * result can be another site: send a redirect to `withLocale(...)` (always a path on this site),
+   * never to `withoutLocale` of a URL a visitor gave. Only an input that starts with `http://` or
+   * `https://` itself is a URL. An empty href, or a `?query` or `#hash` alone, is returned as it is.
    *
    * @param pathname - Localized pathname or `http(s)` URL, with or without locale prefix.
    * @returns The canonical pathname (never protocol-relative; no trailing slash, as route keys are
@@ -698,8 +704,14 @@ function withLocale<TLocale extends string>(
   return `${encodePath(applyPrefix(context, concrete, locale))}${encodeSuffix(suffix)}`;
 }
 
-/** An absolute `http:` or `https:` URL: the only scheme `withoutLocale` reads as a URL. */
+/**
+ * An absolute `http:` or `https:` URL: the only scheme `withoutLocale` reads as a URL. Tested on the
+ * input as given, so a scheme a browser would read through a control character (`ht\ttps:`) is a
+ * path here.
+ */
 const HTTP_URL_RE = /^https?:\/\//iu;
+/** An outside link `withLocale.unsafe` leaves as it is: `http(s)://`, `mailto:` or `tel:`, as given. */
+const OUTSIDE_LINK_RE = /^(?:https?:\/\/|mailto:|tel:)/iu;
 
 function withoutLocale<TLocale extends string>(
   context: RouteContext<TLocale>,
@@ -708,9 +720,9 @@ function withoutLocale<TLocale extends string>(
   const head = pathname.replaceAll(CONTROL_CHARS_RE, "").trimStart();
   // An empty href (this page) and a `?query` or `#hash` alone stay relative to the page.
   if (/^(?:[?#]|$)/u.test(head)) return head;
-  if (HTTP_URL_RE.test(head)) {
+  if (HTTP_URL_RE.test(pathname)) {
     try {
-      const url = new URL(head);
+      const url = new URL(pathname);
       return `${url.origin}${withoutLocale(context, `${url.pathname}${url.search}${url.hash}`)}`;
     } catch {
       // Not a URL after all (`http://[`): read it as a path.
@@ -811,10 +823,10 @@ export function defineLocalizedRoutes<
   const context = buildContext({ locales, defaultLocale, prefixMode, trailingSlash }, routeEntries);
 
   const unsafe = (pathname: string, locale: TLocale, params?: RouteParamValues): string =>
-    withLocale(context, pathname, locale, params);
+    OUTSIDE_LINK_RE.test(pathname) ? pathname : withLocale(context, pathname, locale, params);
   const build: LocalizeFn<TLocale, RouteKey<TPathnames>> = Object.assign(
     (pathname: string, locale: TLocale, params?: RouteParamValues) =>
-      unsafe(pathname, locale, params),
+      withLocale(context, pathname, locale, params),
     { unsafe },
   );
 

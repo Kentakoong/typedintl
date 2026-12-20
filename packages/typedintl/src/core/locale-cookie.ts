@@ -6,8 +6,8 @@ import { assertLocaleCookie } from "./cookie-attributes.js";
 /** Options for the locale `Set-Cookie` header. */
 export interface SetLocaleCookieOptions {
   /**
-   * Cookie name.
-   * @default config.cookieName ?? "locale"
+   * Cookie name. The presets pass their `cookieName`.
+   * @default "locale"
    */
   name?: string | undefined;
   /**
@@ -37,7 +37,9 @@ export interface SetLocaleCookieOptions {
    */
   httpOnly?: boolean | undefined;
   /**
-   * Add the `Secure` attribute.
+   * Add the `Secure` attribute. Off unless set, in every environment (a server cannot tell how the
+   * page was served): pass `true` on an https site, or `location.protocol === "https:"` in the
+   * browser.
    * @default false
    */
   secure?: boolean | undefined;
@@ -114,6 +116,7 @@ export function clearLocaleCookie(options: SetLocaleCookieOptions = {}): string 
  */
 export interface LocaleCookie {
   readonly name: string;
+  /** The locale as given, not encoded: the cookie API encodes it (a locale tag needs none). */
   readonly value: string;
   readonly path: string;
   readonly domain: string | undefined;

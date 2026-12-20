@@ -5,6 +5,7 @@ import {
   getSeoMetadata,
   pathLocale,
 } from "../../src/seo/index.js";
+import { decodeUnreserved, segmentLocaleIndex } from "../../src/server/detect.js";
 
 const locales = [
   "ar",
@@ -63,6 +64,31 @@ describe("getSeoMetadata og:locale", () => {
   });
 });
 
+describe("getSeoMetadata og:locale for und", () => {
+  it("adds no territory to an undetermined language", () => {
+    const und = ["und", "en", "und-Thai"] as const;
+    const routes = defineLocalizedRoutes({
+      locales: und,
+      defaultLocale: "en",
+      prefixMode: "always",
+    });
+    const meta = getSeoMetadata({ origin: "https://x.test", locale: "und", pathname: "/", routes });
+    expect(meta.openGraph).toEqual({ locale: "und", alternateLocale: ["en_US", "und"] });
+  });
+});
+
+/** A tag's own CLDR dialect name, first letter upper-cased, as `getLocaleName` gave it in 0.5.0. */
+const dialect = (tag: string, inLocale = tag) => {
+  const name =
+    new Intl.DisplayNames([inLocale], {
+      type: "language",
+      fallback: "none",
+      languageDisplay: "dialect",
+    }).of(tag) ?? "";
+  const first = String.fromCodePoint(name.codePointAt(0) ?? 0);
+  return `${first.toLocaleUpperCase(inLocale)}${name.slice(first.length)}`;
+};
+
 describe("getLocaleName", () => {
   it("names a regional Chinese locale by its script, as readers pick it", () => {
     expect(getLocaleName("zh-CN")).toBe("简体中文");
@@ -79,6 +105,13 @@ describe("getLocaleName", () => {
     expect(getLocaleName("sr-RS")).toBe("Српски (Србија)");
     expect(getLocaleName("id")).toBe("Indonesia");
     expect(getLocaleName("zh-Hans")).toBe("简体中文");
+  });
+
+  it("names only Chinese by its script: other regional tags keep their 0.5.0 names", () => {
+    for (const tag of ["az-IR", "kk-CN", "uz-AF", "pa-PK", "sd-IN", "ms-ID", "sr-RS"]) {
+      expect({ tag, name: getLocaleName(tag) }).toEqual({ tag, name: dialect(tag) });
+      expect({ tag, name: getLocaleName(tag, "en") }).toEqual({ tag, name: dialect(tag, "en") });
+    }
   });
 });
 
@@ -103,6 +136,54 @@ describe("pathLocale", () => {
     expect(pathLocale("/th#top", { locales })).toBe("th");
   });
 
+  it("reads an alias tag as routing does (/iw is he, /in is id, /tl is fil)", () => {
+    const sets = [
+      ["he", "en"],
+      ["en-US", "en"],
+      ["jbo", "sgn-BE-FR"],
+      ["id", "en"],
+      ["fil", "tl"],
+      ["tl", "fil"],
+      ["iw"],
+      ["en-US", "zh-Hant"],
+    ];
+    const segments = [
+      "iw",
+      "IW",
+      "he",
+      "in",
+      "id",
+      "tl",
+      "fil",
+      "en-us",
+      "EN-US",
+      "zh-hant",
+      "zh-TW",
+      "en_US",
+      "x",
+      "%69w",
+      "",
+      " he",
+      "root",
+      "x-a",
+      "en-x-foo",
+      "EN-latn-us",
+      "sgn-BE-FR",
+      "art-lojban",
+      "jbo",
+    ];
+    for (const set of sets) {
+      for (const segment of segments) {
+        const routed = set[segmentLocaleIndex(decodeUnreserved(segment), set)];
+        expect({ set, segment, locale: pathLocale(`/${segment}/x`, { locales: set }) }).toEqual({
+          set,
+          segment,
+          locale: routed,
+        });
+      }
+    }
+  });
+
   it("names nothing for a segment that is not exactly a locale", () => {
     for (const path of ["", "/", "/courses", "/thai", "/th-TH/x", "//th/x", "/pt"]) {
       expect({ path, locale: pathLocale(path, { locales }) }).toEqual({ path, locale: undefined });
@@ -123,6 +204,42 @@ describe("withoutLocale and withLocale", () => {
     expect(routes.withoutLocale("https://example.com")).toBe("https://example.com/");
     // Any other scheme is a path, never a URL to send someone to.
     expect(routes.withoutLocale("javascript:alert(1)")).toBe("/javascript:alert(1)");
+  });
+
+  it("reads only an input that starts with the scheme as a URL, so a redirect never leaves the site by accident", () => {
+    // A browser drops the tab and reads `https:`; withoutLocale reads a path.
+    for (const input of [
+      "ht\ttps://evil.test/th/x",
+      " https://evil.test/x",
+      "\nhttps://evil.test/x",
+      "https:/\tevil.test",
+    ]) {
+      const out = routes.withoutLocale(input);
+      expect({ input, out, url: /^[a-z]+:/iu.test(out) || out.startsWith("//") }).toEqual({
+        input,
+        out,
+        url: false,
+      });
+      expect(out.startsWith("/")).toBe(true);
+    }
+  });
+
+  it("withLocale.unsafe leaves an outside link as it is, and withLocale stays a path", () => {
+    for (const href of [
+      "https://x.test/c",
+      "HTTP://x.test/th/c?a#b",
+      "mailto:a@x.test",
+      "tel:+6621234567",
+    ]) {
+      expect(routes.withLocale.unsafe(href, "th")).toBe(href);
+    }
+    // Script schemes, and a scheme spelled with a tab, are paths, never links.
+    expect(routes.withLocale.unsafe("javascript:alert(1)", "th")).toBe("/th/javascript:alert(1)");
+    expect(routes.withLocale.unsafe("java\tscript:alert(1)", "th").startsWith("/th/")).toBe(true);
+    expect(routes.withLocale.unsafe("data:text/html,x", "th").startsWith("/th/")).toBe(true);
+    expect(routes.withLocale.unsafe("//evil.test/x", "th")).toBe("/th/evil.test/x");
+    const build: (path: string, locale: "th") => string = routes.withLocale;
+    expect(build("https://x.test/c", "th").startsWith("/th/")).toBe(true);
   });
 
   it("keeps an empty href, and a query or hash alone, as they are", () => {

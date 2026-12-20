@@ -252,6 +252,15 @@ export function defineLocalizedRoutes<TLocale extends string>(
   };
 
   const unsafe = (pathname: string, locale: TLocale, params?: RouteParamValues): string => {
+    // An outside link, spelled with its scheme first (no control character in it), stays as it is.
+    const scheme = /^([a-z]+):/iu.exec(pathname)?.[1]?.toLowerCase();
+    if (
+      scheme === "mailto" ||
+      scheme === "tel" ||
+      (/^https?$/u.test(scheme ?? "") && pathname.slice(scheme?.length).startsWith("://"))
+    ) {
+      return pathname;
+    }
     const head = pathname.replaceAll(CONTROL_CHARS_RE, "").trimStart();
     if (head.startsWith("#") || head.startsWith("?")) return encodeSuffix(head);
     const { suffix, stripped, found } = resolve(pathname);
@@ -300,6 +309,21 @@ export function defineLocalizedRoutes<TLocale extends string>(
     withoutLocale: (pathname: string): string => {
       const head = pathname.replaceAll(CONTROL_CHARS_RE, "").trimStart();
       if (head === "" || head.startsWith("?") || head.startsWith("#")) return head;
+      // Only an input that starts with `http://` or `https://` itself is a URL: `ht\ttps:` is a path.
+      const lower = pathname.slice(0, 8).toLowerCase();
+      if (lower.startsWith("http://") || lower.startsWith("https://")) {
+        let url: URL | undefined;
+        try {
+          url = new URL(pathname);
+        } catch {
+          url = undefined;
+        }
+        if (url !== undefined) {
+          const rest = `${url.pathname}${url.search}${url.hash}`;
+          const { suffix, stripped, found } = resolve(rest);
+          return `${url.origin}${found ? found.canonicalPath : stripped}${suffix}`;
+        }
+      }
       const { suffix, stripped, found } = resolve(pathname);
       return `${found ? found.canonicalPath : stripped}${suffix}`;
     },

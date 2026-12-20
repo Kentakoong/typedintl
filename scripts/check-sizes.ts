@@ -365,14 +365,16 @@ const BUDGETS: readonly SizeBudget[] = [
     // table size, and decoded comparison of non-ASCII pathnames.
     // +~120 B: `getLocaleName` (a locale's name in its own language, one `Intl.DisplayNames` per language). Measured 3930 B + 1%.
     // +513 B: `pathLocale` (~410 B alone, see below), `getLocaleName` names a regional Chinese locale by its script (~150 B), `og:locale` adds a likely territory, `withoutLocale` keeps an absolute URL's origin and an empty or query-only href, and repeated slashes collapse. Measured 4446 B + 1%.
-    maxGzipBytes: 4490,
+    // +76 B: `pathLocale` reads alias tags as routing does, `withLocale.unsafe` leaves outside links as they are, `og:locale` adds no territory to `und`, and only Chinese is named by its script. Measured 4520 B + ~1%.
+    maxGzipBytes: 4565,
   },
   {
-    // The locale of a pathname without the route table: no `defineLocalizedRoutes`, no `Intl`.
+    // The locale of a pathname without the route table: no `defineLocalizedRoutes`. Tags compare
+    // canonical (`Intl.getCanonicalLocales`), as routing compares them. Measured 454 B + ~1%.
     name: "@typedintl/core/seo (pathLocale)",
     entry: "packages/typedintl/dist/seo/index.js",
     exports: ["pathLocale"],
-    maxGzipBytes: 420,
+    maxGzipBytes: 460,
   },
   {
     name: "@typedintl/core/providers/next/client",
@@ -460,7 +462,8 @@ const BUDGETS: readonly SizeBudget[] = [
     // 0.6.0, +~190 B: the store loads a route's reads in the locale the route asks for, and hands back a load that has yet to settle (a route's code outside components, which the plugin hands `routeReads`/`withReads`; those live in their own module, not counted here); a set tells its locales to them; a render replays on a load another path finished. Measured 10890 B + 1%.
     // +158 B over the 10666 B measured before, no margin: a render and a route wait only for a load that brings words still missing (33 B); a route's reads get the default locale, for a path without its optional locale param (20 B); a namespace is complete only once its words are merged (52 B), remembered per namespace and locale, with the check in a function of its own (53 B). Measured 10824 B.
     // +33 B: `persist.initial` (a start that never writes the store). Measured 10857 B, no margin.
-    maxGzipBytes: 10860,
+    // +25 B: a language the user picks while `ready()` loads the first locale is stored once that load settles. Measured 10882 B, no margin.
+    maxGzipBytes: 10885,
   },
   {
     // A server renders the hints from the build's chunk map: browser bundles import the stub

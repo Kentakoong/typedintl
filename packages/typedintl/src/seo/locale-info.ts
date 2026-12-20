@@ -121,14 +121,15 @@ function nameOf(tag: string, inLocale: string, dialect: boolean): string | undef
 }
 
 /**
- * The tag to name `locale` by: its script (`zh-Hans` for `zh-CN`) when the region is the one that
- * script is likely written in and CLDR has a name of its own for the script form (`简体中文`), as a
- * reader picks Chinese by script. Any other tag is named as it is.
+ * The tag to name `locale` by: for Chinese, its script (`zh-Hans` for `zh-CN`) when the region is
+ * the one that script is likely written in and CLDR has a name of its own for the script form
+ * (`简体中文`), as a reader picks Chinese by script. Any other tag is named as it is.
  */
 function namedTag(locale: string, inLocale: string): string {
   const parsed = new Intl.Locale(locale);
   const { language, script, region } = parsed;
-  if (script !== undefined || region === undefined) return locale;
+  // Chinese only: readers pick it by script, while `az-IR` or `kk-CN` keep their regional names.
+  if (language !== "zh" || script !== undefined || region === undefined) return locale;
   const scripted = `${language}-${parsed.maximize().script ?? ""}`;
   const special = (tag: string): boolean =>
     nameOf(tag, inLocale, true) !== nameOf(tag, inLocale, false);

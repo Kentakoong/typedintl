@@ -160,7 +160,10 @@ const REGION_SUBTAG_RE = /^(?:[a-z]{2}|\d{3})$/iu;
  * `EG`.
  */
 function likelyRegion(tag: string, language: string): string | undefined {
-  if (language.toLowerCase() === "ar") return "AR";
+  const lower = language.toLowerCase();
+  if (lower === "ar") return "AR";
+  // An undetermined language has no likely territory of its own (CLDR's `und` → `en-US` is a default).
+  if (lower === "und") return undefined;
   try {
     return new Intl.Locale(tag).maximize().region;
   } catch {
@@ -170,7 +173,7 @@ function likelyRegion(tag: string, language: string): string | undefined {
 
 /**
  * Converts a locale to Open Graph's `language_TERRITORY` form: `en-US` → `en_US`, and a tag
- * without a region gets its likely territory (`en` → `en_US`, `zh-Hant` → `zh_TW`). Script and
+ * without a region gets its likely territory (`en` → `en_US`, `zh-Hant` → `zh_TW`; `und` gets none). Script and
  * variant subtags are dropped (`zh-Hant-TW` → `zh_TW`).
  */
 function toOgLocale(locale: string): string {

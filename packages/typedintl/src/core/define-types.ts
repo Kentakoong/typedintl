@@ -218,7 +218,9 @@ export interface PersistOptions {
   /**
    * Store the locale `ready()` starts in (the stored one, the browser's, or the default). `false`
    * stores only later changes (`setLocale`, a language the user picks), so a visitor who never
-   * picks one keeps following the browser's languages.
+   * picks one keeps following the browser's languages. A pick made while `ready()` still loads
+   * its first locale is stored once that load settles (also when it fails), unless it is that
+   * same first locale.
    * @default true
    */
   readonly initial?: boolean | undefined;

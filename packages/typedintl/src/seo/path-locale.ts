@@ -56,7 +56,8 @@ export interface PathLocaleOptions<TLocale extends string = string> {
 /**
  * The locale a pathname's first segment after the base path names, read as the server's routing
  * reads it: ignoring case, with escapes of unreserved characters decoded (`/TH/x` and `/%74h/x` are
- * `th`). Small and browser-safe: no route table, no `Intl`, no server code. For the page a shell,
+ * `th`), and an alias tag as the tag it stands for (`/iw` is `he`). Small and browser-safe: no route
+ * table, no server code. For the page a shell,
  * an error page or a link is drawn in, on the server or in the browser.
  *
  * @param pathname - A pathname (`/admin/th/courses`); a `?query` or `#hash` is ignored.
@@ -79,8 +80,19 @@ export function pathLocale<const TLocale extends string>(
     path.startsWith("/") ? path : `/${path}`,
     normalizeBasePath(options.basePath),
   );
-  const segment = inner === undefined ? undefined : firstSegment(inner)?.toLowerCase();
-  return segment === undefined
+  const segment = inner === undefined ? undefined : firstSegment(inner);
+  // Compared canonical, as routing compares tags: case aside, an alias is the tag it stands for.
+  const canonical = segment === undefined ? "" : canonicalTag(segment.trim());
+  return canonical === ""
     ? undefined
-    : options.locales.find((locale) => locale.toLowerCase() === segment);
+    : options.locales.find((locale) => canonicalTag(locale) === canonical);
+}
+
+/** `tag` in canonical form (`iw` → `he`, `tl` → `fil`), as routing compares tags; "" when it is none. */
+function canonicalTag(tag: string): string {
+  try {
+    return Intl.getCanonicalLocales(tag)[0] ?? "";
+  } catch {
+    return "";
+  }
 }

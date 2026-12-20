@@ -1,6 +1,11 @@
 import { describe, expect, expectTypeOf, it, vi } from "vitest";
 import { defineI18n } from "../../src/core/index.js";
-import { LOCALE_HEADER, localeStep } from "../../src/providers/tanstack-start/index.js";
+import {
+  LOCALE_HEADER,
+  localeMiddleware,
+  localeStep,
+  type LocaleMiddlewareOptions,
+} from "../../src/providers/tanstack-start/index.js";
 import { createLocaleMiddleware, getRequestLocale } from "../../src/server/index.js";
 
 const i18n = defineI18n({
@@ -105,5 +110,106 @@ describe("TanStack Start localeStep", () => {
     const fromStep = await step({ request: incoming() });
     expect(fromStep.redirect?.status).toBe(fromNode.status);
     expect(fromStep.redirect?.headers.get("Location")).toBe(fromNode.headers.get("Location"));
+  });
+});
+
+/** What the request comes to: the redirect sent, or the locale and `Vary` the rest ran with. */
+const outcomeOf = (
+  response: Response | undefined,
+  ran?: { readonly response: Response; readonly locale: string | undefined },
+) =>
+  response === undefined
+    ? { locale: ran?.locale, vary: ran?.response.headers.get("Vary") }
+    : {
+        status: response.status,
+        location: response.headers.get("Location"),
+        cache: response.headers.get("Cache-Control"),
+        vary: response.headers.get("Vary"),
+      };
+
+const OPTION_SETS: readonly LocaleMiddlewareOptions[] = [
+  {},
+  { redirect: true },
+  { redirect: true, basePath: "/admin" },
+  { redirect: true, ignoredPaths: ["/api"] },
+  { path: false },
+  { cookie: false, redirect: true },
+  { redirect: true, preferred: () => "th" },
+  { redirect: true, preferred: (sent) => Promise.resolve(sent.headers.get("x-pref")) },
+];
+const PATHS = [
+  "/",
+  "/x",
+  "/en/x",
+  "/th/x",
+  "/TH/x",
+  "/%74h/x",
+  "/admin",
+  "/admin/th/x",
+  "/admin/x",
+  "/api/x",
+  "/admin/api/x",
+  "/favicon.ico",
+  "/th/a.png",
+  "/_serverFn/abc",
+];
+const HEADER_SETS: readonly Record<string, string>[] = [
+  {},
+  { cookie: "locale=th" },
+  { "accept-language": "th" },
+  { cookie: "locale=en", "accept-language": "th" },
+  { cookie: "locale=xx" },
+  { "x-pref": "th", [LOCALE_HEADER]: "th" },
+];
+
+/** One request through `localeMiddleware` and through `localeStep`, as the two outcomes. */
+async function both(
+  options: LocaleMiddlewareOptions,
+  make: () => Request,
+  handlerType: string | undefined,
+) {
+  const fromMiddleware = await localeMiddleware(i18n, options)
+    .options.server({ request: make(), next, handlerType })
+    .then(
+      (ran) => outcomeOf(undefined, ran),
+      (thrown: unknown) => {
+        if (thrown instanceof Response) return outcomeOf(thrown);
+        throw thrown;
+      },
+    );
+  const route = await localeStep(i18n, options)({ request: make(), handlerType });
+  const fromStep =
+    route.redirect === undefined
+      ? outcomeOf(undefined, await route.run(next))
+      : outcomeOf(route.redirect);
+  return { fromMiddleware, fromStep };
+}
+
+describe("localeStep against localeMiddleware", () => {
+  it("decides every request alike: redirect, locale and Vary", { timeout: 60_000 }, async () => {
+    const cases = OPTION_SETS.flatMap((options) =>
+      PATHS.flatMap((path) =>
+        HEADER_SETS.flatMap((headers) =>
+          ["GET", "POST"].flatMap((method) =>
+            [undefined, "router", "serverFn", "server"].map((handlerType) => ({
+              options,
+              path,
+              headers,
+              method,
+              handlerType,
+            })),
+          ),
+        ),
+      ),
+    );
+    expect(cases).toHaveLength(5376);
+    await Promise.all(
+      cases.map(async (where) => {
+        const { options, path, headers, method, handlerType } = where;
+        const make = () => new Request(`http://x${path}`, { method, headers });
+        const { fromMiddleware, fromStep } = await both(options, make, handlerType);
+        expect({ ...where, outcome: fromStep }).toEqual({ ...where, outcome: fromMiddleware });
+      }),
+    );
   });
 });
