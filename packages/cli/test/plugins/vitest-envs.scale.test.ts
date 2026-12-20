@@ -188,6 +188,24 @@ describe.skipIf(!built)("Vitest with the plugin in its config", () => {
     TIMEOUT,
   );
 
+  it.each(["node", "jsdom"] as const)(
+    "%s environment: a module Vitest does not transform, mocked afresh in each test, wraps the real module, cold",
+    async (environment) => {
+      // Cold only: a warm run does not transform the test file again, so nothing is hoisted.
+      const outcome = await runVitest(fixtureCopy("vitest-mock-actual"), environment);
+      expect(outcome.errors).toEqual([]);
+      expect(outcome.tests).toEqual(
+        ["../libs/kit/index.mjs", "../vendor/clock.mjs", "magic-string"].flatMap((specifier) =>
+          [1, 2, 3].map(
+            (n) =>
+              `test/mock-actual.spec.ts > ${specifier}, mocked afresh in each test > test ${n}: importActual in the doMock factory is the real module: passed`,
+          ),
+        ),
+      );
+    },
+    TIMEOUT,
+  );
+
   it(
     "vitest related: an edit to any locale's file of a namespace runs the tests that use it",
     async () => {
