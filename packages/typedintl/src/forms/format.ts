@@ -92,7 +92,8 @@ function translateCode(
  * @param options - Issue mapping options (`prefix`, `namespace`, `has`, `untranslated`,
  *   `onUntranslated`).
  * @returns The display message; for an error with no translation, what `onUntranslated` returns,
- *   else (`untranslated: "show"`) the library message, then the code.
+ *   else (`untranslated: "show"`, the default outside production) the library message, then the
+ *   code, and in production (`"hide"`) an empty string.
  * @example
  * ```ts
  * formatError({ code: "too_small", path: ["name"], minimum: 3, message: "Too short" }, intl.t);
@@ -117,20 +118,28 @@ function directText(error: unknown, direct: DirectText, options?: IssueMapOption
     return untranslated(options, { error, code: undefined, text: direct.text });
   }
   if (direct.text.length > 0) return direct.text;
-  // An encoded key with no translation shows nothing, whatever `untranslated` says.
-  return untranslated(options, { error, code: direct.code, text: direct.code }, true);
+  // An encoded key with no translation follows `untranslated` like any other error: its key in
+  // development, nothing in production.
+  return untranslated(options, { error, code: direct.code, text: direct.code });
 }
 
 /**
  * The text of an error with no translation: what `onUntranslated` returns, else its text unless
  * `hidden` (`untranslated: "hide"`).
  */
-function untranslated(
-  options: IssueMapOptions | undefined,
-  found: UntranslatedFormError,
-  hidden = options?.untranslated === "hide",
-): string {
-  return options?.onUntranslated?.(found) ?? (hidden ? "" : found.text);
+function untranslated(options: IssueMapOptions | undefined, found: UntranslatedFormError): string {
+  return options?.onUntranslated?.(found) ?? (hidesUntranslated(options) ? "" : found.text);
+}
+
+/**
+ * Whether untranslated errors show nothing: `untranslated: "hide"`, or no `untranslated` in a
+ * production build (`process.env.NODE_ENV === "production"`, read literally so bundlers fold it).
+ */
+function hidesUntranslated(options: IssueMapOptions | undefined): boolean {
+  const mode = options?.untranslated;
+  if (mode !== undefined) return mode === "hide";
+  if (typeof process === "undefined") return false;
+  return process.env.NODE_ENV === "production";
 }
 
 /**
