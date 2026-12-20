@@ -33,8 +33,9 @@
  * Windows may not honour the child's small stack. There, one more process start per process
  * (not per file) parses a nest known to crash on that stack, before the first file the gate is not
  * sure of. If that survives, a child's parse proves nothing, and such a file is parsed only when
- * its score, with what the gate cannot read counted at the heaviest weight, is under the cap;
- * otherwise it is refused, with the reason.
+ * its score is under the cap with what the gate cannot read counted at the heaviest weight, and
+ * everything after the first such thing counted as code, in a string or a comment too, with no
+ * bracket closing; otherwise it is refused, with the reason.
  */
 import { spawnSync, type SpawnSyncReturns } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -121,6 +122,11 @@ interface Scan {
   readonly jsx: boolean;
   /** Counts what the gate cannot read exactly, at the heaviest weight, instead of giving up. */
   readonly lenient: boolean;
+  /**
+   * Past the first thing it cannot read, a lenient scan cannot tell code from a string or a
+   * comment: it counts every character as code, and no bracket ever closes.
+   */
+  blind: boolean;
   /** Open brackets, innermost last; `$` for a template's `${`. */
   readonly open: string[];
   deepest: number;
@@ -176,6 +182,7 @@ const LENIENT_WEIGHT = 7;
 /** Where the gate cannot read on: unsure, or, when lenient, counted at its heaviest, then `next`. */
 function giveUp(scan: Scan, next: number): number {
   if (!scan.lenient) throw new Unsure();
+  scan.blind = true;
   operator(scan, LENIENT_WEIGHT);
   return next;
 }
@@ -299,8 +306,24 @@ function unreadable(scan: Scan, char: string, at: number): boolean {
   return char === "-" && source.startsWith("->", at + 1);
 }
 
+/** Past the character at `at`, read as code whatever it is part of (see {@link Scan.blind}). */
+function blindStep(scan: Scan, at: number): number {
+  const { source } = scan;
+  const code = codeAt(source, at);
+  const char = source[at] ?? "";
+  if (code > 127) return at + (code > 0xff_ff ? 2 : 1);
+  if (isWordCode(code)) return word(scan, at);
+  if (char === "(" || char === "[" || char === "{") openBracket(scan, char);
+  else if (char === "\\" || char === "#") operator(scan, LENIENT_WEIGHT);
+  else if (!(char === ")" || char === "]" || char === "}" || code <= 32)) {
+    operator(scan, PUNCTUATOR_WEIGHTS[char] ?? 1);
+  }
+  return at + 1;
+}
+
 /** Past the token at `at`. */
 function step(scan: Scan, at: number): number {
+  if (scan.blind) return blindStep(scan, at);
   const { source } = scan;
   const code = codeAt(source, at);
   if (code > 127) {
@@ -332,7 +355,7 @@ function literal(scan: Scan, char: string, at: number): number {
  * @param source - The module's source.
  * @param jsx - Whether the parser reads JSX in it.
  * @param lenient - Whether to count what the gate cannot read exactly (each at the heaviest
- *   weight, a non-ASCII character as a space) instead of giving up on it.
+ *   weight) instead of giving up on it, and, past the first, every character as code.
  * @returns `true` when it may parse in-process.
  */
 export function isSureToParse(source: string, jsx: boolean, lenient = false): boolean {
@@ -340,6 +363,7 @@ export function isSureToParse(source: string, jsx: boolean, lenient = false): bo
     source,
     jsx,
     lenient,
+    blind: false,
     open: [],
     deepest: 0,
     operators: 0,

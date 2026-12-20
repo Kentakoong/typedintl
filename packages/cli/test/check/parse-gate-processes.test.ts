@@ -30,37 +30,41 @@ const reset = (): void => {
 };
 
 describe("the parse gate's processes", { timeout: 60_000 }, () => {
-  it("starts one process per file and content, whatever options a reader passes", async () => {
-    reset();
-    const source = unsure("one");
-    parseCatalogModule("en.ts", source);
-    expect(readCatalogFile("en.ts", source).words).toEqual({ a: "one" });
-    expect(starts()).toBe(1);
-    // Another file, or another content, is another start.
-    parseCatalogModule("en.tsx", source);
-    expect(starts()).toBe(2);
-    parseCatalogModule("en.ts", unsure("two"));
-    expect(starts()).toBe(3);
-    // A catalog checked end to end: read for its words, and for the locale rules.
-    reset();
-    const catalog = unsure("three");
-    await checkProject(
-      createMemorySourceProvider({
-        "package.json": "{}",
-        "src/locales/x/en.ts": catalog,
-        "src/locales/x/th.ts": unsure("four"),
-        "src/a.ts": "export {};\n",
-      }),
-      {
-        defaultLocale: "en",
-        locales: ["en", "th"],
-        catalogs: "src/locales/{namespace}/{locale}.ts",
-        include: ["src/**/*.ts"],
-        workers: false,
-      },
-    );
-    expect(starts()).toBe(2);
-  });
+  // Where the small stack is not honoured (Windows), these files are not tried in a child at all.
+  it.skipIf(process.platform === "win32")(
+    "starts one process per file and content, however a reader reads",
+    async () => {
+      reset();
+      const source = unsure("one");
+      parseCatalogModule("en.ts", source);
+      expect(readCatalogFile("en.ts", source).words).toEqual({ a: "one" });
+      expect(starts()).toBe(1);
+      // Another file, or another content, is another start.
+      parseCatalogModule("en.tsx", source);
+      expect(starts()).toBe(2);
+      parseCatalogModule("en.ts", unsure("two"));
+      expect(starts()).toBe(3);
+      // A catalog checked end to end: read for its words, and for the locale rules.
+      reset();
+      const catalog = unsure("three");
+      await checkProject(
+        createMemorySourceProvider({
+          "package.json": "{}",
+          "src/locales/x/en.ts": catalog,
+          "src/locales/x/th.ts": unsure("four"),
+          "src/a.ts": "export {};\n",
+        }),
+        {
+          defaultLocale: "en",
+          locales: ["en", "th"],
+          catalogs: "src/locales/{namespace}/{locale}.ts",
+          include: ["src/**/*.ts"],
+          workers: false,
+        },
+      );
+      expect(starts()).toBe(2);
+    },
+  );
 
   it("does not trust a child whose stack is not small", () => {
     reset();
@@ -72,6 +76,14 @@ describe("the parse gate's processes", { timeout: 60_000 }, () => {
       words(`${"new\u00A0".repeat(60_000)}X`),
       words(`${String.raw`n\u0065w `.repeat(60_000)}X`),
       `// x\r${words(bang)}`,
+      // What opens a comment the parser reads to the line's end, hiding a backtick from a reader
+      // that does not know it.
+      `#!\`\n${words(bang)}//\`\n`,
+      `1 <!-- \`\n${words(bang)}<!-- \`\n`,
+      `\n--> \`\n${words(bang)}--> \`\n`,
+      `if (1) /"/;\nexport default ${'{a:"}",b:'.repeat(6000)}"x"${"}".repeat(6000)};\n`,
+      // Closers in a comment cannot close what the gate counts.
+      `${words('"A"')}const \u00FC = 1;\n/* ${"]".repeat(9000)} */\n${"[".repeat(900)}${"]".repeat(900)};\n`,
       `${words('"A"')}const \u00FC = [${"[".repeat(5000)}${"]".repeat(5000)}];\n`,
     ]) {
       const result = parseCatalogModule("en.ts", deep, undefined, noSmallStack);

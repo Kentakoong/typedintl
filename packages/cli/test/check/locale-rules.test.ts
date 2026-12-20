@@ -587,7 +587,7 @@ describe("language-file-form: a language file holds words, nothing that runs", (
     expect(invalid.map((d) => d.file)).toEqual([th]);
     expect(invalid[0]?.message).toMatch(
       new RegExp(
-        `^Cannot parse catalog ${th}: (nested too deep to parse safely: .*|timed out after \\d+ s parsing in a separate process)\\. Its messages were skipped\\.$`,
+        `^Cannot parse catalog ${th}: (nested too deep to parse safely: .*|could not be checked for nesting that crashes the parser: .*|timed out after \\d+ s parsing in a separate process)\\. Its messages were skipped\\.$`,
         "u",
       ),
     );

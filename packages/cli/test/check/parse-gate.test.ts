@@ -238,7 +238,7 @@ describe("the parse gate", { timeout: 60_000 }, () => {
     // macOS's crash reporter can hold a crashed child for a minute; the child is then stopped as
     // timed out, and the catalog is still refused.
     expect(crash.errors[0]?.message).toMatch(
-      /^(nested too deep to parse safely: the parser crashed on it \((SIG\w+|exit code \d+)\)|timed out after \d+ s parsing in a separate process)$/u,
+      /^(nested too deep to parse safely: the parser crashed on it \((SIG\w+|exit code \d+)\)|could not be checked for nesting that crashes the parser: .+|timed out after \d+ s parsing in a separate process)$/u,
     );
     // Not a crash: the child names the error it stopped on. Without raw transfer, this file's tree
     // as JSON is longer than a string can be.
@@ -276,7 +276,9 @@ describe("the parse gate", { timeout: 60_000 }, () => {
     );
     expect(refused.map((d) => d.file)).toEqual(["src/locales/x/en.ts", "src/locales/x/th.ts"]);
     for (const d of refused) {
-      expect(d.message).toMatch(/nested too deep to parse safely|timed out after \d+ s parsing/u);
+      expect(d.message).toMatch(
+        /nested too deep to parse safely|could not be checked for nesting|timed out after \d+ s parsing/u,
+      );
     }
   });
 });
