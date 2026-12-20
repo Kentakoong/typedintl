@@ -19,8 +19,11 @@ const toDate = (value: unknown, plain?: boolean): Date | undefined => {
   return date && !Number.isNaN(date.getTime()) ? date : undefined;
 };
 
-/** Date options shared by `plainDate` and `formatDateTime`: Gregorian, Latin digits. */
-const DATE_OPTIONS = { dateStyle: "medium", calendar: "gregory", numberingSystem: "latn" } as const;
+/**
+ * Date options shared by `plainDate` and `formatDateTime`, in the locale's own calendar and digits
+ * as `{d, date}` writes them in a message (a Thai date in the Buddhist era).
+ */
+const DATE_OPTIONS = { dateStyle: "medium" } as const;
 
 /**
  * Param formatter: byte count to a short size, e.g. `1536` (or `"1536"`) becomes "1.5 kB".

@@ -267,7 +267,8 @@ const RULE_DESCRIPTIONS: Readonly<Record<CheckRuleId, string>> = {
   "error-param-optional-in-message": "An error message uses an optional param.",
   "error-param-type-mismatch":
     "An error message formats a param in a way its declared type does not allow.",
-  "error-enum-label-missing": "A registry enum value has no label in a locale.",
+  "error-enum-label-missing":
+    "A registry enum that a locale's error messages print has no label for one of its values there.",
   "error-generic-missing":
     "The generic error copy (generic.client/server/network, support) is missing.",
   "error-title-has-params":

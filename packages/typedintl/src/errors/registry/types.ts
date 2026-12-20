@@ -283,7 +283,10 @@ type InputRecord<P, E> = Prettify<
   }
 >;
 
-/** What ICU sees for one param: numbers stay numbers, booleans become `"true" | "false"`, the rest are pre-formatted strings. */
+/**
+ * What ICU sees for one param: numbers stay numbers, booleans become `"true" | "false"`, enums
+ * their label (printed) or wire value (selected on), the rest are pre-formatted strings.
+ */
 export type MessageArg<D> = D extends { readonly type: "integer" | "number" }
   ? number
   : D extends { readonly type: "string" }
@@ -302,6 +305,26 @@ export type ParamDefsOf<R extends RegistryLike, C extends CodeOf<R>> = R["codes"
   ? P
   : // oxlint-disable-next-line typescript/no-generated-empty-object-type -- Codes without params have an empty param map.
     Record<never, never>;
+
+/**
+ * The `xCount` argument each list param `x` gives messages (its length), unless a param has that
+ * name: an integer, optional when the list is.
+ */
+type ListCounts<P> = {
+  readonly [
+    K in keyof P as P[K] extends { readonly type: "list" }
+      ? `${K & string}Count` extends keyof P
+        ? never
+        : `${K & string}Count`
+      : never
+  ]: IsOptional<P[K]> extends true
+    ? { readonly type: "integer"; readonly optional: true }
+    : { readonly type: "integer" };
+};
+
+/** Param definitions a message of code `C` may use: its params plus each list's `xCount`. */
+export type MessageParamDefsOf<R extends RegistryLike, C extends CodeOf<R>> = ParamDefsOf<R, C> &
+  ListCounts<ParamDefsOf<R, C>>;
 
 /** Decoded params of code `C`: JSON-native values, required keys required. */
 export type ParamsOf<R extends RegistryLike, C extends CodeOf<R>> = DecodedRecord<
@@ -338,10 +361,13 @@ export type HasContext<R extends RegistryLike> = [ContextNameOf<R>] extends [nev
  */
 export type ContextInputOf<R extends RegistryLike> = InputRecord<ContextDefsOf<R>, R["enums"]>;
 
-/** Message arguments of code `C`: required params only, formatted by type, plus context params. */
+/**
+ * Message arguments of code `C`: required params only, formatted by type, each list's `xCount`,
+ * plus context params.
+ */
 export type MessageArgsOf<R extends RegistryLike, C extends CodeOf<R>> = Prettify<
   {
-    readonly [K in RequiredKeys<ParamDefsOf<R, C>>]: MessageArg<ParamDefsOf<R, C>[K]>;
+    readonly [K in RequiredKeys<MessageParamDefsOf<R, C>>]: MessageArg<MessageParamDefsOf<R, C>[K]>;
   } & { readonly [K in ContextNameOf<R>]: MessageArg<ContextDefsOf<R>[K]> }
 >;
 

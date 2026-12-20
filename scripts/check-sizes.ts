@@ -467,7 +467,8 @@ const BUDGETS: readonly SizeBudget[] = [
     name: "@typedintl/core/errors",
     entry: "packages/typedintl/dist/errors/index.js",
     // +~530 B: context params, error namespace lists and `messageKey` (see the client budget).
-    maxGzipBytes: 18220,
+    // +~210 B: enum params a message only selects on, list counts and `formatters`.
+    maxGzipBytes: 18290,
   },
   {
     name: "typedintl/errors (1 adapter)",
@@ -485,7 +486,9 @@ const BUDGETS: readonly SizeBudget[] = [
     // unknown-enum fallback (~190 B).
     // +~465 B: context params (and the fallback when one is missing), error namespace lists (first
     // non-empty match wins) and `presentation.messageKey`.
-    maxGzipBytes: 6980,
+    // +~230 B: an enum param a message only selects on keeps its wire value (told apart by two
+    // probe renders), `{<list>Count}` and the `formatters` replacements.
+    maxGzipBytes: 7205,
   },
   {
     name: "typedintl/errors (contract)",
@@ -653,7 +656,8 @@ const BUDGETS: readonly SizeBudget[] = [
     entry: "packages/typedintl/dist/errors/index.js",
     exports: ["bindErrors", "createErrorClient", "errorMessages"],
     // +~470 B: context params, error namespace lists and `presentation.messageKey`.
-    maxGzipBytes: 7015,
+    // +~220 B: enum selects, list counts and `formatters` (see the client budget).
+    maxGzipBytes: 7245,
   },
 ];
 

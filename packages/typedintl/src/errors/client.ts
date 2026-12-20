@@ -34,6 +34,7 @@ import {
   isTransportCode,
   matchesParam,
   type CodeDef,
+  type ErrorParamFormatters,
   type ErrorRegistry,
   type FormatEnv,
   type HasContext,
@@ -51,6 +52,7 @@ interface Env extends DecodeEnv {
   /** Every namespace holding error messages, in lookup order (`""` for none). */
   readonly namespaces: readonly string[];
   readonly timeZone: string | undefined;
+  readonly formatters: ErrorParamFormatters | undefined;
   /** Raw context values (`undefined` when the option is missing or its function threw). */
   readonly readContext: () => unknown;
 }
@@ -88,16 +90,26 @@ function translate(env: Env, key: string, params?: Record<string, unknown>): str
   return invokeTranslate(env.intl.t, key, params);
 }
 
-function formatEnv(env: Env, enumLabelOf: FormatEnv["enumLabel"]): FormatEnv {
-  return { locale: env.intl.getLocale(), timeZone: env.timeZone, enumLabel: enumLabelOf };
+function formatEnv(env: Env): FormatEnv {
+  return {
+    locale: env.intl.getLocale(),
+    timeZone: env.timeZone,
+    formatters: env.formatters,
+    enumLabel: (enumName, value) => enumLabel(env, enumName, value),
+  };
+}
+
+/** Message arguments, enum params at their wire value, with the labels of those values. */
+interface Args {
+  readonly args: Record<string, unknown>;
+  readonly labels?: ReadonlyMap<string, string | undefined>;
 }
 
 /**
  * The context params of one render: the arguments the `context` option gave, formatted by their
  * declared types, and the names it did not give (missing, of the wrong type, or it threw).
  */
-interface ContextArgs {
-  readonly args: Record<string, unknown>;
+interface ContextArgs extends Args {
   readonly missing: readonly string[];
 }
 
@@ -110,31 +122,20 @@ function contextFor(env: Env): ContextArgs | undefined {
   if (defs === undefined) return undefined;
   const raw = env.readContext();
   const values = isObj(raw) ? raw : {};
-  const formatted = formatArgs(env.registry, { params: defs }, values, {
-    ...formatEnv(env, (enumName, value) => enumLabel(env, enumName, value) ?? ""),
-  });
+  const formatted = formatArgs(env.registry, { params: defs }, values, formatEnv(env));
   const given: Record<string, unknown> = {};
   const missing: string[] = [];
   for (const [name, def] of Object.entries(defs)) {
     const value = values[name];
     if (value !== undefined && matchesParam(env.registry, def, value))
-      given[name] = formatted[name];
+      given[name] = formatted.args[name];
     else missing.push(name);
   }
   if (missing.length > 0) env.report({ kind: "invalid-context", invalid: missing });
-  return { args: given, missing };
+  return { args: given, labels: formatted.labels, missing };
 }
 
-/** `params` with the context arguments on top (a server never sends a context param). */
-function withContext(
-  params: Record<string, unknown> | undefined,
-  context: ContextArgs | undefined,
-): Record<string, unknown> | undefined {
-  if (context === undefined) return params;
-  return params === undefined ? context.args : { ...params, ...context.args };
-}
-
-/** One of two different values for a context param, to tell whether a message prints it. */
+/** One of two different values for a param, to tell whether a message prints it. */
 function probe(env: Env, name: string, index: number): unknown {
   const type = env.registry.context?.[name]?.type;
   if (type === "integer" || type === "number") return index + 1;
@@ -142,25 +143,49 @@ function probe(env: Env, name: string, index: number): unknown {
 }
 
 /**
- * The text of `key` with `params` and the context arguments; `undefined` when it uses a context
- * param the context lacks, so the caller falls back instead of showing a raw `{placeholder}`.
- * Without missing context params it renders once; with some, twice, with two different values
- * for them: a message that does not use them renders the same both times.
+ * The text of `key` with `values` when it prints none of `names`, else `undefined`: it renders
+ * twice, with two different values for them, and a message that does not print them renders the
+ * same both times.
+ */
+function unprinted(
+  env: Env,
+  key: string,
+  values: Record<string, unknown>,
+  names: readonly string[],
+): string | undefined {
+  const at = (index: number): string =>
+    translate(env, key, {
+      ...values,
+      ...Object.fromEntries(names.map((name) => [name, probe(env, name, index)])),
+    });
+  const first = at(0);
+  return first === at(1) ? first : undefined;
+}
+
+/**
+ * The text of `key` with `params` and the context arguments; `undefined` when it prints an enum
+ * value that has no label, or uses a context param the context lacks, so the caller falls back
+ * instead of showing a raw value or `{placeholder}`. An enum param the message prints gets its
+ * label; one it only selects on keeps its wire value, so an unknown value reaches `other`.
+ * Without enum params or missing context params it renders once.
  */
 function renderKey(
   env: Env,
   key: string,
-  params: Record<string, unknown> | undefined,
+  params: Args | undefined,
   context: ContextArgs | undefined,
 ): string | undefined {
-  const values = withContext(params, context);
+  if (params === undefined && context === undefined) return translate(env, key);
+  const values: Record<string, unknown> = { ...params?.args, ...context?.args };
+  for (const labels of [params?.labels, context?.labels]) {
+    for (const [name, label] of labels ?? []) {
+      if (unprinted(env, key, values, [name]) !== undefined) continue;
+      if (label === undefined) return undefined;
+      values[name] = label;
+    }
+  }
   if (context === undefined || context.missing.length === 0) return translate(env, key, values);
-  const probes = (index: number): Record<string, unknown> => ({
-    ...values,
-    ...Object.fromEntries(context.missing.map((name) => [name, probe(env, name, index)])),
-  });
-  const first = translate(env, key, probes(0));
-  return first === translate(env, key, probes(1)) ? first : undefined;
+  return unprinted(env, key, values, context.missing);
 }
 
 /**
@@ -176,24 +201,10 @@ function enumLabel(env: Env, enumName: string, value: string): string | undefine
   return env.registry.enums[enumName]?.includes(value) === true ? value : undefined;
 }
 
-/** Message arguments, or `undefined` when an enum value in them has no label. */
-function args(
-  env: Env,
-  def: CodeDef,
-  params: Readonly<Record<string, unknown>>,
-): Record<string, unknown> | undefined {
-  let unlabeled = false;
-  const out = formatArgs(
-    env.registry,
-    def,
-    params,
-    formatEnv(env, (enumName, value) => {
-      const label = enumLabel(env, enumName, value);
-      unlabeled ||= label === undefined;
-      return label ?? "";
-    }),
-  );
-  return unlabeled ? undefined : out;
+/** Message arguments, or `undefined` when an enum item of a list in them has no label. */
+function args(env: Env, def: CodeDef, params: Readonly<Record<string, unknown>>): Args | undefined {
+  const formatted = formatArgs(env.registry, def, params, formatEnv(env));
+  return formatted.complete ? formatted : undefined;
 }
 
 /** `client` / `server` / `network` copy class of a problem. */
@@ -225,7 +236,7 @@ interface Rendered {
 function renderPath(
   env: Env,
   path: string,
-  params: Record<string, unknown> | undefined,
+  params: Args | undefined,
   context: ContextArgs | undefined,
 ): Rendered | undefined {
   for (const namespace of env.namespaces) {
@@ -254,7 +265,7 @@ function codeMessage(
     }
     return undefined;
   }
-  // An unknown enum value without an `_other` label falls through to the title or generic copy.
+  // A printed enum value without a label falls through to the title or generic copy.
   const params = args(env, def, problem.params);
   return params === undefined ? undefined : renderPath(env, path, params, context);
 }
@@ -323,7 +334,7 @@ function present(env: Env, problem: AnyProblem): Shown {
   const showSupport = needsSupport(problem.code, problem.kind, problem.status);
   const supportText =
     showSupport && problem.supportId !== undefined
-      ? renderPath(env, "support", { id: problem.supportId }, context)?.text
+      ? renderPath(env, "support", { args: { id: problem.supportId } }, context)?.text
       : undefined;
   const message = render(env, renderable(problem), context);
   return {
@@ -415,7 +426,7 @@ function createTranslator(env: Env): Translator {
       // one that uses a context param the context lacks renders nothing, never a `{placeholder}`.
       const inErrors = env.namespaces.some((namespace) => key.startsWith(`${namespace}.`));
       return inErrors
-        ? (renderKey(env, key, own, contextFor(env)) ?? "")
+        ? (renderKey(env, key, own && { args: own }, contextFor(env)) ?? "")
         : translate(env, key, own);
     }
     const decoded = decodeCode(env, code, params);
@@ -483,6 +494,7 @@ export function createErrorClient<
     namespaces: namespaceNames(options.intl, options.namespace),
     adapters: options.adapters ?? DEFAULT_ADAPTERS,
     timeZone: options.timeZone,
+    formatters: options.formatters,
     // User callbacks never break decoding (a throwing `supportId` falls back to the default).
     // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Erase the registry generic for the untyped internals.
     supportId: guarded(options.supportId as Env["supportId"] | undefined),

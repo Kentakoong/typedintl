@@ -1,6 +1,7 @@
 import type { Namespace } from "../core/types.js";
 import type { ApiErrorPayload, ApiFieldErrorInput, FieldMap } from "../forms/types.js";
 import type { ProblemError } from "./problem-error.js";
+import type { ErrorParamFormatters } from "./registry/format.js";
 import type {
   CodeOf,
   ContextInputOf,
@@ -316,6 +317,26 @@ export interface ErrorClientBaseOptions<TRegistry extends ErrorRegistry> {
   readonly namespace?: ErrorNamespaces | undefined;
   /** Time zone for `datetime` params. @default the viewer's */
   readonly timeZone?: string | undefined;
+  /**
+   * Formatters replacing the built-in ones, by param type (`datetime`, `date`,
+   * `duration_seconds`, `money`, `bytes`, `currency`, `list`), so an error writes values as the
+   * rest of the app does: a 24-hour clock, minutes rounded, another calendar. Each gets the
+   * decoded value plus the locale and time zone; one that throws falls back to the built-in.
+   * The built-in dates use the locale's own calendar and digits, as `{d, date}` in a message does.
+   *
+   * @example
+   * ```ts
+   * createErrorClient(apiErrors, {
+   *   intl,
+   *   formatters: {
+   *     datetime: (value, { locale, timeZone }) =>
+   *       new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "short", hourCycle: "h23", timeZone })
+   *         .format(new Date(value)),
+   *   },
+   * });
+   * ```
+   */
+  readonly formatters?: ErrorParamFormatters | undefined;
   /**
    * Support id for a problem.
    *
