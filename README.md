@@ -1,44 +1,27 @@
 # typedintl
 
-Type-safe, lightweight internationalization for TypeScript, React and Next.js, with no code generation step.
+Type-safe internationalization for TypeScript, React and Next.js. No code generation.
 
-Your catalogs are plain `as const` objects. TypeScript infers every key and every parameter from them, so a misspelled key, a missing parameter or a wrong argument type fails `tsc` instead of reaching production.
+## Why typedintl
+
+- **Typos fail the build.** Your messages are plain objects. TypeScript infers every key and every param from them, so a wrong key or a missing param fails `tsc`.
+- **No codegen.** No generated `.d.ts` files and no watch process. Types come from your code, never from the optional build plugins.
+- **Small.** The core (`createIntl`) is <!-- size:core -->4.3 KB<!-- /size:core --> gzipped, and every feature is a separate import.
+- **Pluggable syntax.** Simple `{name}` placeholders by default, or ICU MessageFormat, or i18next style.
 
 ```text
 error TS2769: No overload matches this call.
   Argument of type '"nav.hom"' is not assignable to parameter of type '"cart" | "greeting" | "nav.home"'.
 ```
 
-- **No codegen.** No `.d.ts` generation and no watch process: types come from your catalog objects. The optional Vite and Next.js plugins precompile ICU messages and load each namespace in the page's locale; types never depend on them.
-- **Pluggable message syntax.** Simple `{name}` placeholders by default, ICU MessageFormat 1.0 through `@typedintl/core/syntax/icu`, or i18next-style `{{name}}` and plural suffixes through `@typedintl/core/syntax/i18next`.
-- **Rich text** with typed tag renderers: `"Read the <a>terms</a>"` requires an `a` renderer.
-- **Small.** The core (`createIntl`) is <!-- size:core -->4.3 KB<!-- /size:core --> gzipped, and every feature is a separate subpath import.
-- **Framework providers.** React hooks, a Next.js App Router integration with a server and a client entry, localized `Link` and navigation.
-- **Server utilities.** Locale detection from the path, cookie and `Accept-Language`, `Vary` headers, localized routes, `hreflang` metadata and sitemap entries.
-- **Typed errors.** Turn RFC 9457, GraphQL, gRPC-Web, tRPC/Zod and plain `{ code }` API errors into translated messages and form errors.
-- **A CLI** (`@typedintl/cli`) that checks catalogs for missing, unused and inconsistent keys and migrates from i18next and next-intl, plus a [GitHub Action](https://github.com/Kentakoong/typedintl-action) that turns its findings into pull request annotations.
-
 ## Install
 
 ```bash
 pnpm add @typedintl/core
-# optional: the CI checker and migrator
-pnpm add -D @typedintl/cli
+pnpm add -D @typedintl/cli # optional: the checker, migrator and build plugins
 ```
 
-`react`, `next` and `zod` are optional peer dependencies. Install them only if you use the matching subpath.
-
-### Requirements
-
-| Requirement        | Version                                                                                                                                            |
-| ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Node.js            | 22.12 or newer (22.18+ for the CLI to load `typedintl.config.ts`). CommonJS code can `require()` the packages on these versions                    |
-| TypeScript         | 5.4 or newer (the published types use `NoInfer`); CI type-checks them with 5.4 and 7.0. `lib` of `es2022` or newer                                 |
-| `moduleResolution` | `bundler`, `node16` or `nodenext`. The legacy `node` (`node10`) resolver cannot resolve subpath imports such as `@typedintl/core/providers/react`  |
-| Modules            | ESM only (`"type": "module"` or a bundler); no CommonJS build                                                                                      |
-| React              | 18 or 19 (optional). The types are checked with 18 and 19; the tests and examples run on 19. `useTranslations(promise)` needs React 19 (`use`)     |
-| Next.js            | 14, 15 or 16 (optional); the example builds with 16.5 on both webpack and Turbopack. The CLI's `withTypedintl()` build plugin needs 15.5+ or 16.4+ |
-| Zod                | 4 (optional, only for the Zod error maps)                                                                                                          |
+It needs Node.js 22.12+ and TypeScript 5.4+, and it is ESM only. `react`, `next` and `zod` are optional peers. See [all requirements](packages/typedintl/README.md#requirements).
 
 ## Quick example
 
@@ -46,7 +29,7 @@ pnpm add -D @typedintl/cli
 // i18n.ts
 import { defineI18n } from "@typedintl/core/providers/react";
 export const { IntlProvider, useTranslations, useLocale } = defineI18n({
-  messages: { hello: "Hello, {name}!" }, // default locale "en", built-in simple syntax
+  messages: { hello: "Hello, {name}!" }, // the default locale, "en"
   load: { de: { hello: "Hallo, {name}!" } },
 });
 
@@ -63,23 +46,50 @@ export const App = () => (
 );
 ```
 
-That is the whole setup: `t("hello")` without `name` is a compile error, and so is a misspelled key. Add a `typedintl.config.ts` for more locales (the CLI reads it too), `syntax: icuSyntax` for ICU plurals, and `errors: bindErrors(apiErrors)` for a typed error contract shared by your server and client. See [Getting started](https://github.com/Kentakoong/typedintl/wiki/Getting-Started), the [error contract guide](https://github.com/Kentakoong/typedintl/wiki/Error-Contract) and the [examples](examples), and the [FAQ](https://github.com/Kentakoong/typedintl/wiki/FAQ#why-do-i-have-to-write-as-const).
+That is the whole setup. `t("hello")` without `name` is a compile error, and so is a misspelled key. Next, read [Getting started](https://github.com/Kentakoong/typedintl/wiki/Getting-Started).
 
-An ICU app can import `defineI18n` (or `createIntl`) from `@typedintl/core/syntax/icu` instead: its `syntax` defaults to `icuSyntax`, so the built-in simple syntax stays out of the bundle (about 0.6 KB gzip less). With React, `createReactI18n` adds the bound hooks that `defineI18n` from `@typedintl/core/providers/react` returns:
+## Features
 
-```tsx
-import { createReactI18n } from "@typedintl/core/providers/react";
-import { defineI18n } from "@typedintl/core/syntax/icu";
+- **React** hooks, a provider and a `<T>` component.
+- **Next.js App Router** with server and client entries, a localized `Link` and a `proxy.ts`.
+- **TanStack Start and Node servers**, with locale detection and SEO helpers.
+- **Namespaces**, so each page loads only the words it renders.
+- **Rich text with typed tags**: `"Read the <a>terms</a>"` requires an `a` renderer.
+- **Formatters** for numbers, dates, relative time and lists.
+- **Typed API errors and form errors** for RFC 9457, GraphQL, gRPC-Web, tRPC, Zod and more.
+- **Test helpers**: translation mocks and a test instance that records misses.
+- **A CLI** that checks catalogs in CI, migrates from i18next and next-intl, and precompiles ICU, plus a [GitHub Action](https://github.com/Kentakoong/typedintl-action).
 
-export const i18n = createReactI18n(
-  defineI18n({ messages: { items: "{count, plural, one {# item} other {# items}}" } }),
-);
-export const { IntlProvider, useTranslations } = i18n;
-```
+## Documentation
+
+The [wiki](https://github.com/Kentakoong/typedintl/wiki) has every guide and reference.
+
+- **Start:** [Getting started](https://github.com/Kentakoong/typedintl/wiki/Getting-Started), [FAQ](https://github.com/Kentakoong/typedintl/wiki/FAQ), [Troubleshooting](https://github.com/Kentakoong/typedintl/wiki/Troubleshooting), [Migrating](https://github.com/Kentakoong/typedintl/wiki/Migrating-to-typedintl) from next-intl, i18next, react-i18next and react-intl
+- **Guides:** [Organizing translations](https://github.com/Kentakoong/typedintl/wiki/Organizing-Translations), [Message syntax](https://github.com/Kentakoong/typedintl/wiki/Message-Syntax), [Type safety](https://github.com/Kentakoong/typedintl/wiki/Type-Safety), [Formatting](https://github.com/Kentakoong/typedintl/wiki/Formatting), [Locale detection and routing](https://github.com/Kentakoong/typedintl/wiki/Locale-Detection-and-Routing), [Testing](https://github.com/Kentakoong/typedintl/wiki/Testing), [Error contract](https://github.com/Kentakoong/typedintl/wiki/Error-Contract), [CI](https://github.com/Kentakoong/typedintl/wiki/CI)
+- **Integrations:** [React](https://github.com/Kentakoong/typedintl/wiki/Integrating-with-React), [React with Vite](https://github.com/Kentakoong/typedintl/wiki/Integrating-with-React-and-Vite), [Next.js](https://github.com/Kentakoong/typedintl/wiki/Integrating-with-Next.js), [TanStack Start](https://github.com/Kentakoong/typedintl/wiki/Integrating-with-TanStack-Start), [Node servers](https://github.com/Kentakoong/typedintl/wiki/Integrating-with-Node-Servers), [Forms](https://github.com/Kentakoong/typedintl/wiki/Integrating-with-Forms), [API errors](https://github.com/Kentakoong/typedintl/wiki/Integrating-with-API-Errors)
+- **Reference:** [Core](https://github.com/Kentakoong/typedintl/wiki/Core-Reference), [Formatters](https://github.com/Kentakoong/typedintl/wiki/Formatters-Reference), [Server](https://github.com/Kentakoong/typedintl/wiki/Server-Reference), [SEO](https://github.com/Kentakoong/typedintl/wiki/SEO-Reference), [Syntaxes](https://github.com/Kentakoong/typedintl/wiki/Syntax-Reference), [React](https://github.com/Kentakoong/typedintl/wiki/React-Reference), [Next.js](https://github.com/Kentakoong/typedintl/wiki/Next.js-Reference), [Errors](https://github.com/Kentakoong/typedintl/wiki/Errors-Reference), [Forms](https://github.com/Kentakoong/typedintl/wiki/Forms-Reference), [CLI](https://github.com/Kentakoong/typedintl/wiki/CLI-Reference)
+
+## Packages
+
+| Package                                 | What it is                                                                        |
+| --------------------------------------- | --------------------------------------------------------------------------------- |
+| [`@typedintl/core`](packages/typedintl) | The library. Its README lists every import with its size.                         |
+| [`@typedintl/cli`](packages/cli)        | The `typedintl` command (check, compile, migrate, and more) and the build plugins |
+
+`@typedintl/shared` is an internal package. It is bundled into both and never published.
+
+## Examples
+
+Runnable apps: [Next.js App Router](examples/nextjs-app-router), [TanStack Start](examples/tanstack-start), [React with Vite](examples/react-vite) and a [Hono API](examples/node-hono).
 
 ## Subpath exports
 
-Sizes are minified plus gzip, measured by `pnpm check:sizes` on the built output and enforced as budgets in CI; the table is generated from those measurements. A dash means the entry adds no runtime code to an app bundle (a build-time helper or a JSON Schema).
+Every feature is its own import, with a size budget that CI enforces.
+
+<details>
+<summary>Every import and its size</summary>
+
+Minified and gzipped, measured on the built output. A dash means the import adds no runtime code.
 
 <!-- sizes:start -->
 
@@ -109,9 +119,14 @@ Sizes are minified plus gzip, measured by `pnpm check:sizes` on the built output
 
 <!-- sizes:end -->
 
-`@typedintl/core/providers/next` resolves to a server build under the `react-server` export condition and to a client build everywhere else. Both return the same shape, so one shared `i18n.ts` works in both module graphs.
+</details>
 
-## How it compares
+## Benchmarks
+
+The [benchmarks](benchmarks/README.md) compare typedintl with i18next, @formatjs/intl, use-intl, Lingui, Paraglide JS, typesafe-i18n and rosetta. Every library must produce the same output before it is timed. For help choosing, read [How typedintl compares](https://github.com/Kentakoong/typedintl/wiki/How-typedintl-Compares).
+
+<details>
+<summary>Summary table</summary>
 
 <!-- comparison:start -->
 
@@ -130,60 +145,23 @@ Measured on 2026-12-19 at `aa65ece` with Node v24.22.0 (5 rounds). Compare rows 
 
 <!-- comparison:end -->
 
-The runtime size includes a minimal catalog. The [full results](benchmarks/README.md) also measure 200 messages in two locales, memory use and cold starts. See [How typedintl compares](https://github.com/Kentakoong/typedintl/wiki/How-typedintl-Compares) for guidance on choosing a library.
+The runtime size includes a minimal catalog. The [full results](benchmarks/README.md) also cover 200 messages in two locales, memory and cold starts.
 
-## Benchmarks
-
-typedintl is compared with i18next, @formatjs/intl, use-intl, Lingui, Paraglide JS, typesafe-i18n and rosetta on runtime speed, bundle size, memory and type-checking cost. Every library must produce identical output before it is timed. The [benchmarks](benchmarks/README.md) page has the bundle, memory and type-checking charts, the methodology, and the limits of each measurement.
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="benchmarks/charts/runtime-dark.svg">
-  <img alt="Runtime speed of each library in each scenario, as a heatmap labelled with calls per second" src="benchmarks/charts/runtime-light.svg" width="100%">
-</picture>
+</details>
 
 ## Security
 
-- **Params are inserted verbatim.** `t("greeting", { name })` does not escape `name`. React escapes text it renders, but when you build HTML yourself (a string for `innerHTML`, an email template, server-rendered markup outside React), escape the params, or the result, for HTML.
-- **Don't call `setLocale` per request on a server.** An intl instance is shared by every request in the process, so `setLocale` in one request changes the locale of the others. Use `i18n.forLocale(locale)` (immutable, cached views), an instance per request, or `<IntlProvider locale>`.
-- **Never pass request input as a namespace to a custom `load`.** Namespaces name modules or files your loader imports or fetches; take them from your code, not from a URL, header or body.
+Read the [security notes](packages/typedintl/README.md#security) before you put params into HTML or serve many requests from one instance. To report a vulnerability, see [SECURITY.md](SECURITY.md).
 
-## Documentation
-
-Start with [Getting started](https://github.com/Kentakoong/typedintl/wiki/Getting-Started). The full index is [wiki home](https://github.com/Kentakoong/typedintl/wiki).
-
-- **Guides:** [Organizing translations](https://github.com/Kentakoong/typedintl/wiki/Organizing-Translations), [Message syntax](https://github.com/Kentakoong/typedintl/wiki/Message-Syntax), [Type safety](https://github.com/Kentakoong/typedintl/wiki/Type-Safety), [Formatting](https://github.com/Kentakoong/typedintl/wiki/Formatting), [Locale detection and routing](https://github.com/Kentakoong/typedintl/wiki/Locale-Detection-and-Routing), [Testing](https://github.com/Kentakoong/typedintl/wiki/Testing), [Error contract](https://github.com/Kentakoong/typedintl/wiki/Error-Contract)
-- **Integrations:** [React](https://github.com/Kentakoong/typedintl/wiki/Integrating-with-React), [React with Vite](https://github.com/Kentakoong/typedintl/wiki/Integrating-with-React-and-Vite), [Next.js](https://github.com/Kentakoong/typedintl/wiki/Integrating-with-Next.js), [TanStack Start](https://github.com/Kentakoong/typedintl/wiki/Integrating-with-TanStack-Start), [Node servers](https://github.com/Kentakoong/typedintl/wiki/Integrating-with-Node-Servers), [Forms](https://github.com/Kentakoong/typedintl/wiki/Integrating-with-Forms), [API errors](https://github.com/Kentakoong/typedintl/wiki/Integrating-with-API-Errors)
-- **Reference:** [Core](https://github.com/Kentakoong/typedintl/wiki/Core-Reference), [Formatters](https://github.com/Kentakoong/typedintl/wiki/Formatters-Reference), [Server](https://github.com/Kentakoong/typedintl/wiki/Server-Reference), [SEO](https://github.com/Kentakoong/typedintl/wiki/SEO-Reference), [Syntaxes](https://github.com/Kentakoong/typedintl/wiki/Syntax-Reference), [React](https://github.com/Kentakoong/typedintl/wiki/React-Reference), [Next.js](https://github.com/Kentakoong/typedintl/wiki/Next.js-Reference), [Errors](https://github.com/Kentakoong/typedintl/wiki/Errors-Reference), [Forms](https://github.com/Kentakoong/typedintl/wiki/Forms-Reference), [CLI](https://github.com/Kentakoong/typedintl/wiki/CLI-Reference)
-- **Tooling:** [CI](https://github.com/Kentakoong/typedintl/wiki/CI) and the [GitHub Action](https://github.com/Kentakoong/typedintl-action)
-- **Help:** [FAQ](https://github.com/Kentakoong/typedintl/wiki/FAQ), [Troubleshooting](https://github.com/Kentakoong/typedintl/wiki/Troubleshooting), [Migrating](https://github.com/Kentakoong/typedintl/wiki/Migrating-to-typedintl) from next-intl, i18next and react-i18next, react-intl
-
-## Examples
-
-| Example                                                    | What it shows                                                                                                                      |
-| ---------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
-| [`examples/nextjs-app-router`](examples/nextjs-app-router) | Next.js App Router with localized routes, a `proxy.ts`, namespaces in server and client components, and a sitemap                  |
-| [`examples/tanstack-start`](examples/tanstack-start)       | TanStack Start with SSR, namespaces hydrated with the page and their preload hints, locale-aware server functions and typed routes |
-| [`examples/react-vite`](examples/react-vite)               | A client-rendered React app with namespaces loaded per locale, a lazy component and its words, and forms                           |
-| [`examples/node-hono`](examples/node-hono)                 | A Hono API with locale detection, namespaces on Node and translated errors                                                         |
-
-## Packages
-
-| Package                                 | Description                                                                                                                                |
-| --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
-| [`@typedintl/core`](packages/typedintl) | The library                                                                                                                                |
-| [`@typedintl/cli`](packages/cli)        | `typedintl check`, `compile`, `migrate`, `export`, `import`, `gen errors`, `contract`, `import-registry`, and the Vite and Next.js plugins |
-
-`@typedintl/shared` is an internal package that is bundled into both and is never published.
-
-## Development
+## Contributing
 
 ```bash
-corepack enable   # uses the pnpm version pinned in package.json
+corepack enable # uses the pnpm version pinned in package.json
 pnpm install
-pnpm verify       # format, build, lint, typecheck, tests, type tests, size budgets
+pnpm verify # format, build, lint, typecheck, tests, type tests, size budgets
 ```
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for the full workflow and [SECURITY.md](SECURITY.md) to report a vulnerability.
+See [CONTRIBUTING.md](CONTRIBUTING.md) for the full workflow.
 
 ## License
 
