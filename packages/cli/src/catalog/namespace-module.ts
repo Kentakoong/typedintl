@@ -635,7 +635,11 @@ function codeIn(stmt: Statement | NamedDeclaration): string | undefined {
   const declared = CODE_DECLARATIONS[stmt.type];
   if (declared !== undefined) return declared;
   if (stmt.type === "VariableDeclaration") {
-    return stmt.kind === "const" ? undefined : `a \`${stmt.kind}\` declaration`;
+    if (stmt.kind !== "const") return `a \`${stmt.kind}\` declaration`;
+    // Destructuring runs defaults, computed keys and getters; words never need it.
+    return stmt.declarations.every((decl) => decl.id.type === "Identifier")
+      ? undefined
+      : "a destructuring `const`";
   }
   if (stmt.type === "ExportNamedDeclaration" || stmt.type === "ExportAllDeclaration") {
     return exportCodeIn(stmt);
