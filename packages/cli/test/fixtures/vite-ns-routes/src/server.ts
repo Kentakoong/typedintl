@@ -27,9 +27,11 @@ export async function render(locale: "en" | "de") {
     // oxlint-disable-next-line no-await-in-loop -- From the root down, one at a time, as TanStack does.
     await beforeLoadOf(route)?.({ params, context, matches });
   }
-  const data = checkout.options.loader({ params });
+  // The loader and the heads wait for their own reads (the plugin wraps them): TanStack awaits each.
+  const data = await Promise.resolve(checkout.options.loader({ params }));
   const match = { context };
-  const page = [root.options.head({ match }), checkout.options.head({ match }), data.note];
+  const heads = [root.options.head({ match }), checkout.options.head({ match })];
+  const page = [...(await Promise.all(heads.map((head) => Promise.resolve(head)))), data.note];
   const lang = { lang: locale };
   // React Router runs `loader` on the server and `clientLoader` in the browser.
   const load = import.meta.env.SSR ? orders.loader : orders.clientLoader;

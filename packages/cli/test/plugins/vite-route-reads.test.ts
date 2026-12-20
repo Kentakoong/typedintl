@@ -52,6 +52,7 @@ const sorted = (sent: Rendered["sent"]) =>
 
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.unstubAllEnvs();
 });
 
 /** Renders each locale (German first, on a cold app), with no warning of a read before its load. */
@@ -96,8 +97,12 @@ describe.skipIf(!existsSync(coreDist))("a route's reads outside components (vite
         alias: stubs(root),
       });
       const entry = run.files.get("server.js") ?? "";
-      // `__typedintl_routeReads(Route, [checkout], [account])`, with the handles' local names.
-      const call = /routeReads\(Route\$?\d*, \[([\w$]+)\], \[([\w$]+)\]\)/u.exec(entry);
+      // `__typedintl_routeReads(Route, { loader: [checkout], head: [checkout] }, [account])`, with
+      // the handles' local names: each option waits for its own.
+      const call =
+        /routeReads\(Route\$?\d*,\s*\{\s*loader:\s*\[([\w$]+)\],\s*head:\s*\[[\w$]+\]\s*\},\s*\[([\w$]+)\]\)/u.exec(
+          entry,
+        );
       expect(call).not.toBeNull();
       const ids = idsOf(root);
       expect(definitionOf(entry, call?.[1])).toContain(JSON.stringify(ids.checkout));
@@ -121,8 +126,20 @@ describe.skipIf(!existsSync(coreDist))("a route's reads outside components (vite
     async () => {
       const root = fixtureCopy("vite-ns-routes");
       const alias = stubs(root);
+      // `TYPEDINTL_DEBUG_ROUTES`: each route's reads, by option, in Vite's log.
+      vi.stubEnv("TYPEDINTL_DEBUG_ROUTES", "1");
+      const logged: string[] = [];
+      const customLogger = {
+        info: (message: string) => logged.push(message),
+        warn: () => undefined,
+        warnOnce: () => undefined,
+        error: () => undefined,
+        clearScreen: () => undefined,
+        hasErrorLogged: () => false,
+        hasWarned: false,
+      };
       const server = await serveApp("vite", root, {
-        plugins: [{ name: "test:stubs", config: () => ({ resolve: { alias } }) }],
+        plugins: [{ name: "test:stubs", config: () => ({ resolve: { alias }, customLogger }) }],
       });
       const module = await server.ssrLoadModule("/src/server.ts");
       const render: unknown = module["render"];
@@ -135,12 +152,17 @@ describe.skipIf(!existsSync(coreDist))("a route's reads outside components (vite
 
       const client = await server.environments.client.transformRequest("/src/routes/checkout.ts");
       expect(client?.code).toMatch(
-        /__typedintl_routeReads\(Route, \[__typedintl_ns\d\], \[__typedintl_ns\d\]\);/u,
+        /__typedintl_routeReads\(Route, \{ loader: \[__typedintl_ns\d\], head: \[__typedintl_ns\d\] \}, \[__typedintl_ns\d\]\);/u,
       );
       const orders = await server.environments.client.transformRequest("/src/routes/orders.ts");
       expect(orders?.code).toContain("__typedintl_withReads(clientLoader, [__typedintl_ns0]);");
       expect(orders?.code).toContain("export { __typedintl_route0 as clientLoader };");
       expect(orders?.code).not.toContain("withReads(loader");
+      // Its reads start as the browser evaluates it, so `meta` finds them sooner.
+      expect(orders?.code).toContain("__typedintl_preload([__typedintl_ns0]);");
+      const checkoutLine = logged.find((line) => line.includes("routes/checkout.ts"));
+      expect(checkoutLine).toMatch(/loader: .*checkout\.ts; head: .*checkout\.ts/u);
+      expect(checkoutLine).not.toContain("account");
     },
     TIMEOUT,
   );

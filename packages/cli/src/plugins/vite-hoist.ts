@@ -10,7 +10,13 @@ import {
   type NamespaceHost,
   type NamespaceIndex,
 } from "./namespace-index.js";
-import { analyzeRoute, type RouteAnalysis } from "./route-reads.js";
+import {
+  analyzeRoute,
+  reactRouterRouteFiles,
+  type RouteAnalysis,
+  TANSTACK_OPTIONS,
+  type TanstackOption,
+} from "./route-reads.js";
 
 // Namespaces loaded ahead of the code that reads them: hoisted beside each `import()` (started with
 // the chunk), and a route's reads outside components (loaded before that code runs).
@@ -328,6 +334,35 @@ function routeWalkContext(
   return isDevEnvironment(context.environment) ? devWalkContext(context.environment) : undefined;
 }
 
+/**
+ * A route module's analysis, the walk of its reads and the bundle it is for; `undefined` for any
+ * other module.
+ */
+function routeOf(
+  context: Parameters<typeof routeWalkContext>[0] & Parameters<typeof serverBundle>[0],
+  code: string,
+  id: string,
+  state: {
+    readonly serving: boolean;
+    readonly testing: boolean;
+    readonly routeFiles: ReadonlySet<string> | undefined;
+  },
+):
+  | {
+      readonly route: RouteAnalysis;
+      readonly walk: WalkContext;
+      readonly server: boolean | undefined;
+    }
+  | undefined {
+  if (!ROUTE_RE.test(code)) return undefined;
+  const walk = routeWalkContext(context, state.serving);
+  if (walk === undefined) return undefined;
+  const server = serverBundle(context, state.testing);
+  const reactRouterRoute = state.routeFiles?.has(cleanModuleId(id));
+  const route = analyzeRoute(code, id, { reactRouterRoute, server });
+  return route === undefined ? undefined : { route, walk, server };
+}
+
 /** Whether a transform is for a server bundle; `undefined` under Vitest, which runs both. */
 const serverBundle = (
   context: { readonly environment: { readonly config: { readonly consumer: string } } },
@@ -354,12 +389,22 @@ export function hoistPlugin(host: NamespaceHost, index: Pick<NamespaceIndex, "is
    * before a file change is still running after it, and a walk after the change may reach it.
    */
   const busy = new Map<string, Promise<readonly string[]>>();
-  let walker = createWalker(busy);
+  /** A walker per environment: a browser's graph and a server's differ (externals, conditions). */
+  let walkers = new Map<string, ReturnType<typeof createWalker>>();
+  const walkerOf = (environment: string): ReturnType<typeof createWalker> => {
+    let walker = walkers.get(environment);
+    if (walker === undefined) walkers.set(environment, (walker = createWalker(busy)));
+    return walker;
+  };
   let serving = false;
   let testing = false;
-  /** Whether the app uses React Router's Vite plugin: its route modules need not import it. */
-  let reactRouter = false;
-  /** The modules whose code hoists (dev): served again after a change, their graph may differ. */
+  /** React Router's route modules, when its Vite plugin lists them (`app/routes.ts`). */
+  let routeFiles: Set<string> | undefined;
+  let logger: { readonly info: (message: string) => void } | undefined;
+  /**
+   * The modules whose code hoists or that define a route (dev): served again after a change,
+   * their graph (a route's helpers included) may differ.
+   */
   const hoisting = new Set<string>();
   return {
     name: "typedintl:hoist-namespaces",
@@ -367,19 +412,21 @@ export function hoistPlugin(host: NamespaceHost, index: Pick<NamespaceIndex, "is
 
     configResolved(config) {
       serving = config.command === "serve";
-      // Vitest's own server (a dev server made in a test is not one).
-      testing = config.mode === "test";
-      // A config made by hand (a test's) may have no plugins.
-      reactRouter = (config.plugins ?? []).some((plugin) => plugin.name.startsWith("react-router"));
+      // Vitest's own server: `VITEST` is set, and its mode is "test" (not a dev server made in a
+      // test, and not `vite build --mode test`).
+      testing = config.mode === "test" && process.env["VITEST"] !== undefined;
+      routeFiles = reactRouterRouteFiles(config);
+      // `TYPEDINTL_DEBUG_ROUTES=1`: each route's reads, as the plugin hands them to the route.
+      logger = process.env["TYPEDINTL_DEBUG_ROUTES"] === undefined ? undefined : config.logger;
     },
 
     buildStart() {
-      walker = createWalker(busy);
+      walkers = new Map();
     },
 
     watchChange() {
       if (!serving) return;
-      walker = createWalker(busy);
+      walkers = new Map();
       invalidateHoisting(this, hoisting);
     },
 
@@ -392,20 +439,16 @@ export function hoistPlugin(host: NamespaceHost, index: Pick<NamespaceIndex, "is
         const hoistContext = serving
           ? devWalkContextOf(this.environment, testing)
           : buildWalkContext(this);
-        const routeContext = routeWalkContext(this, serving);
-        const route =
-          routeContext !== undefined && ROUTE_RE.test(code)
-            ? analyzeRoute(code, id, { reactRouter, server: serverBundle(this, testing) })
-            : undefined;
+        const found = routeOf(this, code, id, { serving, testing, routeFiles });
         let parsed: ReturnType<typeof parseSync> | undefined;
         const parse = () => (parsed ??= parseSync(`${cleanModuleId(id)}.js`, code, { lang: "js" }));
         const requests =
           hoistContext !== undefined && DYNAMIC_IMPORT_RE.test(code)
             ? literalImports(parse().module.dynamicImports, code, testing)
             : [];
-        if (requests.length === 0 && route === undefined) return null;
+        if (requests.length === 0 && found === undefined) return null;
         await host.ready();
-        const { reached } = walker;
+        const { reached } = walkerOf(this.environment.name);
         const walkIn =
           (context: WalkContext) =>
           (root: string): Promise<string[]> =>
@@ -417,9 +460,11 @@ export function hoistPlugin(host: NamespaceHost, index: Pick<NamespaceIndex, "is
           if (hoistContext !== undefined) {
             await hoistImports({ context: this, id, edits }, requests, walkIn(hoistContext));
           }
-          if (route !== undefined && routeContext !== undefined) {
-            const files = await routeReadsOf(this, id, route, walkIn(routeContext));
-            addRouteReads(edits, route, files, testing);
+          if (found !== undefined) {
+            if (serving) hoisting.add(id);
+            const files = await routeReadsOf(this, id, found.route, walkIn(found.walk));
+            logger?.info(`[typedintl] ${this.environment.name} ${id}: ${describeReads(files)}`);
+            addRouteReads(edits, found.route, files, { testing, server: found.server });
           }
           const result = edits.result();
           if (result !== null && serving) hoisting.add(id);
@@ -435,14 +480,26 @@ export function hoistPlugin(host: NamespaceHost, index: Pick<NamespaceIndex, "is
 
 /** The namespace files a route's code outside components reads, and those of the rest of its module. */
 interface RouteFiles {
+  /** Every namespace file the route's code outside components reaches. */
   readonly reads: readonly string[];
+  /** TanStack: by option (`undefined` when the options could not be read: all in `beforeLoad`). */
+  readonly options?: Readonly<Partial<Record<TanstackOption, readonly string[]>>> | undefined;
   readonly uses: readonly string[];
 }
 
+/** A route's reads for a debug line. */
+const describeReads = (files: RouteFiles): string =>
+  files.options === undefined
+    ? `reads ${files.reads.join(", ") || "nothing"}`
+    : Object.entries(files.options)
+        .map(([option, reads]) => `${option}: ${reads.join(", ") || "nothing"}`)
+        .join("; ");
+
 /**
  * The namespace files of a route's code outside components: each import it reaches is a namespace
- * (a use module) or a module whose static imports are walked. The rest of the module's namespaces
- * (its components') are `uses`.
+ * (a use module) or a module whose static imports are walked, whole (a helper module's every
+ * export counts, not only the one the route calls). The rest of the module's namespaces (its
+ * components') are `uses`.
  */
 async function routeReadsOf(
   context: Resolver,
@@ -452,22 +509,37 @@ async function routeReadsOf(
 ): Promise<RouteFiles> {
   const all = await walk(id);
   if (route.specifiers === undefined) return { reads: all, uses: [] };
-  const reads = new Set<string>();
-  await Promise.all(
-    route.specifiers.map(async (specifier) => {
-      const resolved = await context.resolve(specifier, id);
-      if (resolved === null || Boolean(resolved.external)) return;
-      const used = fileOfUseModule(resolved.id);
-      if (used !== undefined) {
-        if (all.includes(used)) reads.add(used);
-        return;
-      }
-      if (!path.isAbsolute(resolved.id) || NODE_MODULES_RE.test(resolved.id)) return;
-      for (const file of await walk(resolved.id)) reads.add(file);
-    }),
-  );
-  const sorted = [...reads].toSorted();
-  return { reads: sorted, uses: all.filter((file) => !reads.has(file)) };
+  const bySpecifier = new Map<string, Promise<readonly string[]>>();
+  const filesOf = async (specifier: string): Promise<readonly string[]> => {
+    const resolved = await context.resolve(specifier, id);
+    if (resolved === null || Boolean(resolved.external)) return [];
+    const used = fileOfUseModule(resolved.id);
+    if (used !== undefined) return all.includes(used) ? [used] : [];
+    if (!path.isAbsolute(resolved.id) || NODE_MODULES_RE.test(resolved.id)) return [];
+    return walk(resolved.id);
+  };
+  const readsOf = async (specifiers: readonly string[]): Promise<string[]> => {
+    const found = await Promise.all(
+      specifiers.map((specifier) => {
+        let files = bySpecifier.get(specifier);
+        if (files === undefined) bySpecifier.set(specifier, (files = filesOf(specifier)));
+        return files;
+      }),
+    );
+    return [...new Set(found.flat())].toSorted();
+  };
+  const reads = await readsOf(route.specifiers);
+  const options: Partial<Record<TanstackOption, readonly string[]>> = {};
+  for (const option of [...TANSTACK_OPTIONS, "other"] as const) {
+    const specifiers = route.options?.[option];
+    // oxlint-disable-next-line no-await-in-loop -- Each option shares the walks of the ones before.
+    if (specifiers !== undefined) options[option] = await readsOf(specifiers);
+  }
+  return {
+    reads,
+    options: route.options === undefined ? undefined : options,
+    uses: all.filter((file) => !reads.includes(file)),
+  };
 }
 
 /** What a module's transform resolves its imports with. */
@@ -538,36 +610,56 @@ async function hoistImports(
   }
 }
 
+/** What a route module's transform is for. */
+interface RouteMode {
+  readonly testing: boolean;
+  /** `true` for a server bundle, `false` for a browser one, `undefined` under Vitest (both). */
+  readonly server: boolean | undefined;
+}
+
 /**
- * Hands a route its reads: TanStack's `Route` goes through `routeReads`, React Router's loaders
- * and actions through `withReads` (each export's declaration loses `export`, its wrapper takes the
- * name). Under Vitest, a test reads the route's code without a router: its words load as the
- * module is imported.
+ * Hands a route its reads. TanStack's `Route` goes through `routeReads`, with the reads of each
+ * option (all in `beforeLoad` when its options could not be read). React Router's loaders and
+ * actions go through `withReads`: each export's declaration loses `export` (or its `export { }`
+ * specifier names the wrapper), the wrapper takes the name; in a browser bundle its reads also
+ * start as the module evaluates, so `meta` finds them sooner. Under Vitest, a test reads the
+ * route's code without a router: its words load as the module is imported.
  */
 function addRouteReads(
   edits: Edits,
   route: RouteAnalysis,
   files: RouteFiles,
-  testing: boolean,
+  mode: RouteMode,
 ): void {
   if (files.reads.length === 0) return;
-  const reads = `[${files.reads.map((file) => edits.nameOf(file)).join(", ")}]`;
+  const list = (reads: readonly string[]): string =>
+    `[${reads.map((file) => edits.nameOf(file)).join(", ")}]`;
+  const reads = list(files.reads);
   const lines: string[] = [];
   if (route.kind === "tanstack" && route.route !== undefined) {
-    const uses = files.uses.map((file) => edits.nameOf(file));
-    const rest = uses.length > 0 ? `, [${uses.join(", ")}]` : "";
+    const byOption = Object.entries(files.options ?? { beforeLoad: files.reads })
+      .filter(([, optionReads]) => optionReads.length > 0)
+      .map(([option, optionReads]) => `${option}: ${list(optionReads)}`);
+    const uses = files.uses.length > 0 ? `, ${list(files.uses)}` : "";
     edits.runtime.add("routeReads as __typedintl_routeReads");
-    lines.push(`__typedintl_routeReads(${route.route}, ${reads}${rest});`);
+    lines.push(`__typedintl_routeReads(${route.route}, { ${byOption.join(", ")} }${uses});`);
   }
   for (const [at, entry] of (route.wrap ?? []).entries()) {
-    edits.output.remove(entry.exportStart, entry.declarationStart);
+    const wrapper = `__typedintl_route${at}`;
     edits.runtime.add("withReads as __typedintl_withReads");
-    lines.push(
-      `const __typedintl_route${at} = __typedintl_withReads(${entry.name}, ${reads});`,
-      `export { __typedintl_route${at} as ${entry.name} };`,
-    );
+    lines.push(`const ${wrapper} = __typedintl_withReads(${entry.local}, ${reads});`);
+    if (entry.specifier) {
+      edits.output.overwrite(entry.cut[0], entry.cut[1], `${wrapper} as ${entry.name}`);
+    } else {
+      edits.output.remove(entry.cut[0], entry.cut[1]);
+      lines.push(`export { ${wrapper} as ${entry.name} };`);
+    }
   }
-  if (testing) {
+  if (route.kind === "react-router" && mode.server === false) {
+    edits.runtime.add("preloadNamespaces as __typedintl_preload");
+    lines.push(`__typedintl_preload(${reads});`);
+  }
+  if (mode.testing) {
     edits.runtime.add("readsLoaded as __typedintl_readsLoaded");
     lines.push(`await __typedintl_readsLoaded(${reads});`);
   }

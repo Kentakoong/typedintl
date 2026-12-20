@@ -1,3 +1,4 @@
+import path from "node:path";
 import { parseSync } from "oxc-parser";
 import { cleanModuleId } from "../precompile/transform.js";
 
@@ -41,13 +42,50 @@ const nameOf = (value: unknown): string | undefined => {
 export const ROUTE_HANDLERS = ["loader", "clientLoader", "action", "clientAction"] as const;
 export type RouteHandler = (typeof ROUTE_HANDLERS)[number];
 
-/** A React Router export the plugin wraps: its declaration loses `export`, a wrapper takes its name. */
+/**
+ * The route modules React Router's Vite plugin lists (`app/routes.ts`), as absolute paths, from the
+ * context it leaves on Vite's config; `undefined` without it.
+ *
+ * @param config - Vite's resolved config.
+ * @returns The files, or `undefined`.
+ */
+export function reactRouterRouteFiles(config: object): Set<string> | undefined {
+  const context: unknown = Reflect.get(config, "__reactRouterPluginContext");
+  const routerConfig: unknown = isObject(context)
+    ? Reflect.get(context, "reactRouterConfig")
+    : undefined;
+  if (!isObject(routerConfig)) return undefined;
+  const appDirectory: unknown = Reflect.get(routerConfig, "appDirectory");
+  const routes: unknown = Reflect.get(routerConfig, "routes");
+  if (typeof appDirectory !== "string" || !isObject(routes)) return undefined;
+  const files = new Set<string>();
+  for (const route of Object.values(routes)) {
+    const file: unknown = isObject(route) ? Reflect.get(route, "file") : undefined;
+    if (typeof file === "string") files.add(path.resolve(appDirectory, file));
+  }
+  return files;
+}
+
+const isObject = (value: unknown): value is object => typeof value === "object" && value !== null;
+
+/**
+ * A React Router export the plugin wraps, under a wrapper that takes its name: `export const
+ * loader = ...` loses its `export ` (the span `cut`); in `export { loader }` the specifier (`cut`)
+ * names the wrapper instead.
+ */
 export interface WrappedExport {
   readonly name: RouteHandler;
-  /** Where its `export ` keyword starts and its declaration starts (the span to remove). */
-  readonly exportStart: number;
-  readonly declarationStart: number;
+  /** The module's own binding of it. */
+  readonly local: string;
+  readonly cut: readonly [start: number, end: number];
+  /** Whether `cut` is an export specifier (`export { loader }`), else the `export ` keyword. */
+  readonly specifier: boolean;
 }
+
+/** The TanStack route options whose reads a route waits for before running them. */
+export const TANSTACK_OPTIONS = ["beforeLoad", "loader", "head", "scripts", "headers"] as const;
+/** TanStack's buckets of reads: one per {@link TANSTACK_OPTIONS}, and `other` (started only). */
+export type TanstackOption = (typeof TANSTACK_OPTIONS)[number] | "other";
 
 /** What {@link analyzeRoute} finds in a route module. */
 export interface RouteAnalysis {
@@ -55,10 +93,13 @@ export interface RouteAnalysis {
   /**
    * Specifiers of the module's imports (and literal `import()`s) its code outside components
    * reaches; `undefined` when that code could not be told from its components (every import).
+   * TanStack: by option, in {@link options}; this is their union.
    */
   readonly specifiers: readonly string[] | undefined;
   /** TanStack: the local name of the exported `Route`. */
   readonly route?: string | undefined;
+  /** TanStack: the specifiers each option's code reaches (`undefined` with {@link specifiers}). */
+  readonly options?: Readonly<Partial<Record<TanstackOption, readonly string[]>>> | undefined;
   /** React Router: the exports to wrap. */
   readonly wrap?: readonly WrappedExport[] | undefined;
 }
@@ -162,6 +203,8 @@ interface TopLevel {
   readonly exported: Map<string, string>;
   /** Local name → its exported declaration statement, with its `export` span. */
   readonly exports: Map<string, { readonly statement: Node; readonly declaration: Node }>;
+  /** Exported name → its specifier in `export { local as name }` (of a local binding). */
+  readonly specifiers: Map<string, Node>;
 }
 
 function declare(statement: Node, top: TopLevel): void {
@@ -205,7 +248,9 @@ function exportOf(statement: Node, top: TopLevel): void {
   for (const specifier of nodesOf(statement["specifiers"])) {
     const exported = nameOf(specifier["exported"]);
     const local = nameOf(specifier["local"]);
-    if (exported !== undefined && local !== undefined) top.exported.set(exported, local);
+    if (exported === undefined || local === undefined) continue;
+    top.exported.set(exported, local);
+    top.specifiers.set(exported, specifier);
   }
 }
 
@@ -216,11 +261,13 @@ function topLevelOf(body: readonly unknown[]): TopLevel {
     bare: [],
     exported: new Map(),
     exports: new Map(),
+    specifiers: new Map(),
   };
   for (const statement of nodesOf(body)) {
     if (statement.type === "ImportDeclaration") importOf(statement, top);
     else if (statement.type === "ExportNamedDeclaration") exportOf(statement, top);
     else if (statement.type === "ExportDefaultDeclaration") {
+      top.exported.set("default", "default");
       const declaration = statement["declaration"];
       if (isNode(declaration)) declare(declaration, top);
     } else declare(statement, top);
@@ -233,8 +280,13 @@ function topLevelOf(body: readonly unknown[]): TopLevel {
  * they name, the imports that one names, and so on. `skip` names are never followed (the route's
  * own binding: its components refer to it).
  */
-function reachedSpecifiers(top: TopLevel, roots: readonly unknown[], skip: string): string[] {
-  const out = new Set<string>(top.bare);
+function reachedSpecifiers(
+  top: TopLevel,
+  roots: readonly unknown[],
+  skip: string,
+  bare = true,
+): string[] {
+  const out = new Set<string>(bare ? top.bare : []);
   const seen = new Set<string>([skip]);
   const names = new Set<string>();
   const dynamic = new Set<string>();
@@ -272,54 +324,101 @@ function keyName(property: Node): string | undefined {
   return nameOf(property["key"]);
 }
 
+/** The function a route is made with: `createFileRoute` of `createFileRoute("/")({...})`. */
+function factoryOf(init: unknown): string | undefined {
+  if (!isNode(init) || init.type !== "CallExpression") return undefined;
+  const callee = init["callee"];
+  if (isNode(callee) && callee.type === "CallExpression") return nameOf(callee["callee"]);
+  return nameOf(callee);
+}
+
+/**
+ * Factories whose `Route` is no route to wrap: a lazy route's options (its `beforeLoad` would
+ * replace the real one, an auth guard included) and a route's API.
+ */
+const NOT_A_ROUTE_RE = /^(?:createLazy|getRouteApi$)/u;
+
+/** The option a property of a route's options is: a known one, `other`, or a component. */
+function optionOf(property: Node): TanstackOption | "component" {
+  // A spread may hold any option: its reads are waited for first, as `beforeLoad`'s.
+  if (property.type !== "Property") return "beforeLoad";
+  const key = keyName(property);
+  if (key === undefined) return "beforeLoad";
+  if (isComponentKey(key)) return "component";
+  return TANSTACK_OPTIONS.find((option) => option === key) ?? "other";
+}
+
+/**
+ * A TanStack route module (`export const Route = createFileRoute(...)({...})`, a root route): the
+ * reads of each option but its components. A code-based route exported under another name is not
+ * seen.
+ */
 function tanstackRoute(top: TopLevel, specifiers: readonly string[]): RouteAnalysis | undefined {
   const local = top.exported.get("Route");
   if (local === undefined || !top.declared.has(local)) return undefined;
   if (!specifiers.some((specifier) => TANSTACK_RE.test(specifier))) return undefined;
   const init = top.declared.get(local);
+  if (NOT_A_ROUTE_RE.test(factoryOf(init) ?? "")) return undefined;
   const options = optionsOf(init);
   if (options === undefined) {
     return { kind: "tanstack", route: local, specifiers: undefined };
   }
-  const roots = nodesOf(options["properties"]).filter((property) => {
-    if (property.type !== "Property") return true;
-    const key = keyName(property);
-    return key === undefined || !isComponentKey(key);
-  });
-  return { kind: "tanstack", route: local, specifiers: reachedSpecifiers(top, roots, local) };
+  const roots = new Map<TanstackOption, Node[]>();
+  for (const property of nodesOf(options["properties"])) {
+    const option = optionOf(property);
+    if (option === "component") continue;
+    roots.set(option, [...(roots.get(option) ?? []), property]);
+  }
+  const byOption: Partial<Record<TanstackOption, readonly string[]>> = {};
+  for (const [option, nodes] of roots) {
+    byOption[option] = reachedSpecifiers(top, nodes, local, option === "beforeLoad");
+  }
+  const union = [...new Set([...top.bare, ...Object.values(byOption).flat()])];
+  return { kind: "tanstack", route: local, specifiers: union, options: byOption };
+}
+
+/** A React Router handler the module exports, and how to wrap it; `undefined` when it cannot be. */
+function handlerOf(top: TopLevel, name: RouteHandler): WrappedExport | undefined {
+  const entry = top.exports.get(name);
+  if (entry !== undefined) {
+    const { statement, declaration } = entry;
+    // `export const loader = ..., other = ...` and patterns stay as they are.
+    const declarators = nodesOf(declaration["declarations"]);
+    if (declaration.type === "VariableDeclaration" && declarators.length !== 1) return undefined;
+    return { name, local: name, cut: [statement.start, declaration.start], specifier: false };
+  }
+  // `export { load as loader }` of the module's own binding (not `export { loader } from "..."`).
+  const specifier = top.specifiers.get(name);
+  const local = top.exported.get(name);
+  if (specifier === undefined || local === undefined || !top.declared.has(local)) return undefined;
+  return { name, local, cut: [specifier.start, specifier.end], specifier: true };
 }
 
 function reactRouterRoute(top: TopLevel, server: boolean | undefined): RouteAnalysis | undefined {
   const wrap: WrappedExport[] = [];
   const roots: unknown[] = [];
   for (const name of ROUTE_HANDLERS) {
-    const entry = top.exports.get(name);
-    if (entry === undefined) continue;
-    const { statement, declaration } = entry;
-    // `export const loader = ..., other = ...` and patterns stay as they are.
-    if (
-      declaration.type === "VariableDeclaration" &&
-      nodesOf(declaration["declarations"]).length !== 1
-    ) {
-      continue;
-    }
-    roots.push(top.declared.get(name));
+    const handler = handlerOf(top, name);
+    if (handler === undefined) continue;
+    roots.push(top.declared.get(handler.local));
     // A browser bundle has no server `loader` (React Router removes it): only its client ones.
     const serverOnly = name === "loader" || name === "action";
-    if (server === undefined || server === serverOnly) {
-      wrap.push({ name, exportStart: statement.start, declarationStart: declaration.start });
-    }
+    if (server === undefined || server === serverOnly) wrap.push(handler);
   }
-  if (roots.length === 0) return undefined;
   const meta = top.exported.get("meta");
   if (meta !== undefined && top.declared.has(meta)) roots.push(top.declared.get(meta));
+  if (roots.length === 0) return undefined;
   return { kind: "react-router", wrap, specifiers: reachedSpecifiers(top, roots, "") };
 }
 
 /** Options for {@link analyzeRoute}. */
 export interface AnalyzeOptions {
-  /** Whether the app uses React Router's Vite plugin (its route modules import nothing of it). */
-  readonly reactRouter: boolean;
+  /**
+   * Whether the module is a React Router route module: `true` or `false` when React Router's Vite
+   * plugin lists the app's routes; `undefined` when unknown (then: a module that imports React
+   * Router and has a default export, a meta, or a handler).
+   */
+  readonly reactRouterRoute: boolean | undefined;
   /** `true` for a server bundle, `false` for a browser one, `undefined` for both (Vitest). */
   readonly server: boolean | undefined;
 }
@@ -347,8 +446,9 @@ export function analyzeRoute(
   const specifiers = [...new Set(top.imports.values()), ...top.bare];
   const tanstack = tanstackRoute(top, specifiers);
   if (tanstack !== undefined) return tanstack;
-  if (!options.reactRouter && !specifiers.some((specifier) => REACT_ROUTER_RE.test(specifier))) {
-    return undefined;
-  }
-  return reactRouterRoute(top, options.server);
+  const routeFile =
+    options.reactRouterRoute ??
+    (specifiers.some((specifier) => REACT_ROUTER_RE.test(specifier)) &&
+      top.exported.has("default"));
+  return routeFile ? reactRouterRoute(top, options.server) : undefined;
 }

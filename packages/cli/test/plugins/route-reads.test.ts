@@ -1,10 +1,14 @@
 import { describe, expect, it } from "vitest";
-import { analyzeRoute, type AnalyzeOptions } from "../../src/plugins/route-reads.js";
+import {
+  analyzeRoute,
+  type AnalyzeOptions,
+  reactRouterRouteFiles,
+} from "../../src/plugins/route-reads.js";
 
 // Which imports a route module's code outside components reaches: the plugin loads the namespaces
 // behind them before that code runs. Components are left out: `useTranslations` waits for its own.
 
-const BOTH: AnalyzeOptions = { reactRouter: false, server: undefined };
+const BOTH: AnalyzeOptions = { reactRouterRoute: undefined, server: undefined };
 const analyze = (code: string, options = BOTH) => analyzeRoute(code, "/app/route.js", options);
 
 describe("analyzeRoute: TanStack routes", () => {
@@ -31,6 +35,37 @@ describe("analyzeRoute: TanStack routes", () => {
     );
     expect(route?.specifiers).not.toContain("#locales/account");
     expect(route?.specifiers).not.toContain("./badge");
+    // By option: the loader and the head wait for their own.
+    expect(route?.options?.loader).toEqual(["./notice"]);
+    expect(route?.options?.head).toEqual(expect.arrayContaining(["#locales/checkout", "./i18n"]));
+  });
+
+  it("puts what other options reach under other, and a spread's under beforeLoad", () => {
+    const route = analyze(`
+      import { createFileRoute } from "@tanstack/react-router";
+      import { search } from "./search";
+      import { shared } from "./shared";
+      export const Route = createFileRoute("/a")({ validateSearch: search, ...shared });
+    `);
+    expect(route?.options).toEqual({ other: ["./search"], beforeLoad: ["./shared"] });
+  });
+
+  it("skips a lazy route's options and a route API (createLazyFileRoute, getRouteApi)", () => {
+    for (const factory of ["createLazyFileRoute", "createLazyRoute"]) {
+      expect(
+        analyze(`
+          import { ${factory} } from "@tanstack/react-router";
+          import common from "#locales/common";
+          export const Route = ${factory}("/a")({ pendingComponent: () => common });
+        `),
+      ).toBeUndefined();
+    }
+    expect(
+      analyze(`
+        import { getRouteApi } from "@tanstack/react-router";
+        export const Route = getRouteApi("/a");
+      `),
+    ).toBeUndefined();
   });
 
   it("counts a split loader's import() (TanStack's code splitting of the loader)", () => {
@@ -103,7 +138,7 @@ const MODULE = `
 
 /** The exports wrapped in a server or a browser bundle of {@link MODULE}. */
 const names = (server: boolean) =>
-  analyze(MODULE, { reactRouter: false, server })?.wrap?.map((entry) => entry.name);
+  analyze(MODULE, { reactRouterRoute: undefined, server })?.wrap?.map((entry) => entry.name);
 
 describe("analyzeRoute: React Router route modules", () => {
   it("follows the loaders, the actions and meta, and wraps each loader and action", () => {
@@ -126,20 +161,59 @@ describe("analyzeRoute: React Router route modules", () => {
     expect(names(false)).toEqual(["clientLoader", "clientAction"]);
   });
 
-  it("needs React Router: an import of it, or its Vite plugin in the app", () => {
+  it("wraps only route modules: those React Router lists, else a module of it with a default export", () => {
     const plain = "export async function loader() { return 1; }";
     expect(analyze(plain)).toBeUndefined();
+    // A helper of React Router's that exports a loader is no route module.
+    expect(analyze(`import { data } from "react-router"; ${plain}`)).toBeUndefined();
     expect(
-      analyze(plain, { reactRouter: true, server: true })?.wrap?.map((entry) => entry.name),
+      analyze(plain, { reactRouterRoute: true, server: true })?.wrap?.map((entry) => entry.name),
     ).toEqual(["loader"]);
+    expect(analyze(MODULE, { reactRouterRoute: false, server: true })).toBeUndefined();
+  });
+
+  it("wraps a handler exported by name, and leaves a re-export from another module", () => {
+    const route = analyze(
+      `
+        import orders from "#locales/orders";
+        const load = () => orders;
+        export { load as clientLoader };
+        export { action } from "./actions.server";
+      `,
+      { reactRouterRoute: true, server: false },
+    );
+    expect(route?.wrap).toEqual([
+      expect.objectContaining({ name: "clientLoader", local: "load", specifier: true }),
+    ]);
+    expect(route?.specifiers).toEqual(["#locales/orders"]);
+  });
+
+  it("follows a module with meta alone (its reads start in the browser as it evaluates)", () => {
+    const route = analyze(
+      `import page from "#locales/page"; export const meta = () => [{ title: page }];`,
+      { reactRouterRoute: true, server: false },
+    );
+    expect(route).toMatchObject({ kind: "react-router", wrap: [], specifiers: ["#locales/page"] });
   });
 
   it("leaves a declaration of several bindings as it is", () => {
     expect(
-      analyze(`import "react-router"; export const loader = 1, other = 2;`, {
-        reactRouter: true,
-        server: true,
-      }),
+      analyze(`export const loader = 1, other = 2;`, { reactRouterRoute: true, server: true }),
     ).toBeUndefined();
+  });
+
+  it("reads the route modules React Router's plugin lists from Vite's config", () => {
+    const config = {
+      __reactRouterPluginContext: {
+        reactRouterConfig: {
+          appDirectory: "/app",
+          routes: { root: { file: "root.tsx" }, orders: { file: "routes/orders.tsx" } },
+        },
+      },
+    };
+    expect(reactRouterRouteFiles(config)).toEqual(
+      new Set(["/app/root.tsx", "/app/routes/orders.tsx"]),
+    );
+    expect(reactRouterRouteFiles({})).toBeUndefined();
   });
 });

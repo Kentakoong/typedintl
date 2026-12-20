@@ -23,9 +23,16 @@ for (const locale of process.argv.slice(2)) {
 }
 
 // A TanStack route whose head reads `shop`, run as the router runs it, with the request's set.
-const route = routeReads({ id: "/$locale/cart", options: {} }, [shop]);
+const route = routeReads(
+  {
+    id: "/$locale/cart",
+    options: { head: () => i18n.forLocale("de").t.scope(shop, "cart")("title") },
+  },
+  { head: [shop] },
+);
 const set = createNamespaceSet(i18n);
-await route.options.beforeLoad({ params: { locale: "de" }, context: { namespaces: set } });
-out["head"] = i18n.forLocale("de").t.scope(shop, "cart")("title");
+const context = { params: { locale: "de" }, context: { namespaces: set } };
+await route.options.beforeLoad(context);
+out["head"] = await Promise.resolve(route.options.head(context));
 out["sent"] = Object.keys(set.dehydrate());
 console.log(JSON.stringify(out));
