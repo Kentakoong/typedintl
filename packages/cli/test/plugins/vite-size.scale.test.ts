@@ -41,12 +41,15 @@ const V031 = { rootFiles: 1, tablesGzip: 3190 };
  * the chain (the development param check leaves nothing). Measured on Linux 11439 on Vite 8, 11942
  * on Vite 6, 11716 on Vite 7. 0.6.0, +~335 B: `ready()` reads `zh-TW, zh` in Traditional Chinese,
  * and writes the `persist` cookie's attributes after checking them at setup as the server does.
- * Measured locally 11773 on Vite 8, 12312 on Vite 6, 12078 on Vite 7.
+ * Measured locally 11773 on Vite 8, 12312 on Vite 6, 12078 on Vite 7. 0.6.0, +~130 B: the store
+ * loads a route's reads in the locale the route asks for and hands back a load that has yet to
+ * settle, and a set tells its locales to them. Measured locally 11904 on Vite 8, 12445 on Vite 6,
+ * 12204 on Vite 7.
  */
 const ENTRY_CEILING: Readonly<Record<ViteName, number>> = {
-  vite: 11_805,
-  vite6: 12_345,
-  vite7: 12_110,
+  vite: 11_935,
+  vite6: 12_475,
+  vite7: 12_235,
 };
 /** The 20 definitions, gzipped in the entry: 282 to 292 B measured (0.3.1's map: 3190). */
 const TABLES_CEILING = 320;

@@ -6,9 +6,9 @@ import { i18n, useTranslations } from "../../i18n";
 import { seoHead } from "../../i18n/seo";
 
 export const Route = createFileRoute("/$locale/")({
-  // `head` reads the page's words: load them first (`head` runs after the loader).
-  loader: ({ context }) => context.namespaces.preload(context.locale, [home]),
   // `head` runs on the server and the client: `forLocale` is the instance fixed to that locale.
+  // It reads the page's words outside React; the route loads them before it runs (the plugin
+  // sees the import), so nothing preloads them here.
   head: ({ match }) => {
     const locale = match.context.locale;
     const t = i18n.forLocale(locale).t.scope(home);

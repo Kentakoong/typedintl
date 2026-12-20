@@ -249,6 +249,8 @@ export interface AppBuildOptions {
   readonly bundled?: boolean | undefined;
   /** Vite's `experimental.renderBuiltUrl`. */
   readonly renderBuiltUrl?: ((file: string) => string | { relative: true } | undefined) | undefined;
+  /** Vite's `resolve.alias` (a package the fixture stubs). */
+  readonly alias?: Readonly<Record<string, string>> | undefined;
 }
 
 export interface AppBuild {
@@ -306,6 +308,7 @@ export async function buildApp(
     ...(options.renderBuiltUrl === undefined
       ? {}
       : { experimental: { renderBuiltUrl: options.renderBuiltUrl } }),
+    ...(options.alias === undefined ? {} : { resolve: { alias: { ...options.alias } } }),
     build: {
       outDir,
       emptyOutDir: true,

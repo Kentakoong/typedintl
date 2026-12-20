@@ -7,6 +7,7 @@ export default {
     left: "Nur noch {count, plural, one {# Kartenleser} other {# Kartenleser}} übrig.",
   },
   title: "Kasse",
+  delivery: "Versand in {days, plural, one {# Tag} other {# Tagen}}.",
   summary: {
     items: "{count, plural, one {# Artikel} other {# Artikel}} im Warenkorb",
     total: "Summe: {amount, number}",

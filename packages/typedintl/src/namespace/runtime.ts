@@ -457,6 +457,8 @@ interface Hooks {
   readonly ensure: (locale: string, namespace: string) => Promise<void> | undefined;
   /** Starts (or joins) the load of `namespace` in `locale`. */
   readonly request: (locale: string, namespace: string) => Promise<void>;
+  /** The load of what `namespace` in `locale` reads while it has yet to settle, else `undefined`. */
+  readonly loading: (locale: string, namespace: string) => Promise<void> | undefined;
   /**
    * Starts (or joins) what a render of `namespace` in `locale` waits for: the load of the locale
    * whose module serves it (its first fallback with one, for a locale that has none), so a load
@@ -520,6 +522,10 @@ function warnMissLoad(event: MissingTranslationEvent, locale: string, namespace:
   }
 }
 
+/** The key of the load that serves `namespace` in `locale`: its source locale's. */
+const sourceKey = (modules: Pick<Modules, "sourceOf">, locale: string, namespace: string): string =>
+  `${modules.sourceOf(locale, namespace)}\0${namespace}`;
+
 function createHooks(
   modules: Modules,
   instance: () => Instance | undefined,
@@ -577,15 +583,16 @@ function createHooks(
   return {
     request,
     start: (locale, namespace) => request(modules.sourceOf(locale, namespace), namespace),
+    loading: (locale, namespace) => ensuring.get(sourceKey(modules, locale, namespace)),
     ensure: (locale, namespace) => {
       // A name no module defined has nothing to wait for (a string scope, read as a plain key).
       if (!modules.known(namespace)) return undefined;
-      const source = modules.sourceOf(locale, namespace);
-      const key = `${source}\0${namespace}`;
-      if (modules.isComplete(locale, namespace)) return settled.get(key);
+      const key = sourceKey(modules, locale, namespace);
+      // Loaded by another path (a route's reads) while the render's load settles: replay with it.
+      if (modules.isComplete(locale, namespace)) return settled.get(key) ?? ensuring.get(key);
       // Words the page carried load with no request: nothing loads during the render.
       if (!ensuring.has(key) && seeded()?.has(key) !== true) onRenderLoad(locale, namespace);
-      return request(source, namespace);
+      return request(modules.sourceOf(locale, namespace), namespace);
     },
     onMissing: (report) => (event) => {
       const namespace = notLoaded(event);
@@ -705,15 +712,36 @@ export const tracked = new WeakMap<
 const isBrowser = (): boolean => typeof window !== "undefined";
 
 /**
+ * Loads `id` in `locales` for a route's reads, `undefined` when nothing is left to wait for.
+ * Fallbacks as a render has them: a server's load holds them, a browser's defers them. A load that
+ * ended may still be settling (its words not read yet): it is waited for too.
+ */
+function loadPicked(
+  hooks: Pick<Hooks, "loading" | "start">,
+  modules: Pick<Modules, "isComplete">,
+  id: string,
+  locales: readonly string[],
+): Promise<void> | undefined {
+  const loads = locales.flatMap((target) => {
+    const loading = modules.isComplete(target, id)
+      ? hooks.loading(target, id)
+      : hooks.start(target, id);
+    return loading === undefined ? [] : [loading];
+  });
+  return loads.length === 0 ? undefined : Promise.all(loads).then(() => undefined);
+}
+
+/**
  * Starts loads in the browser as namespaces are asked for ahead (`import()`) or expected by the
  * page (each as soon as its module defines it): in the page's locale once it is known (a locale
  * switch, a render, or the server's list), queued until then so a visitor of another locale does
  * not download the default's words first.
  */
 function createStarter(
-  hooks: Pick<Hooks, "start">,
-  drop: Modules["drop"],
+  hooks: Pick<Hooks, "loading" | "start">,
+  modules: Pick<Modules, "drop" | "isComplete">,
   getLocale: () => string,
+  allLocales: () => readonly string[],
 ): NamespaceWatcher & {
   readonly settle: (locale: string) => void;
   readonly expect: (locale: string, ids: readonly string[]) => Promise<void>;
@@ -759,8 +787,11 @@ function createStarter(
     preload: (state) => (isBrowser() ? start(state.id) : undefined),
     replace: (state) => {
       dropCarried(state.id);
-      for (const target of drop(state.id)) hooks.start(target, state.id).catch(() => undefined);
+      for (const target of modules.drop(state.id)) {
+        hooks.start(target, state.id).catch(() => undefined);
+      }
     },
+    load: (state, pick) => loadPicked(hooks, modules, state.id, pick(allLocales(), getLocale())),
     settle: (next) => {
       if (locale === next) return;
       locale = next;
@@ -815,6 +846,12 @@ function watchWeakly(target: NamespaceWatcher): void {
     define: forward((live) => live.define),
     preload: forward((live) => live.preload),
     replace: forward((live) => live.replace),
+    load: (state, pick) => {
+      const live = ref.deref();
+      if (live !== undefined) return live.load?.(state, pick);
+      watchers.delete(watcher);
+      return undefined;
+    },
   };
   watchers.add(watcher);
   unwatch ??= new FinalizationRegistry((collected) => {
@@ -962,7 +999,8 @@ export function namespaceSource(
           },
         },
       );
-      const starter = createStarter(hooks, modules.drop, base.getLocale);
+      const localeNames = (): string[] => Object.keys(intlOptions.locales);
+      const starter = createStarter(hooks, modules, base.getLocale, localeNames);
       const intl = wrapViews({
         // `setLocale`, and `prepare` (a render in a new locale starts its loads).
         ...createLocaleSwitch({

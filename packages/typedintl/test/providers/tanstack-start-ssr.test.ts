@@ -3,6 +3,7 @@ import {
   HeadContent,
   Outlet,
   Scripts,
+  createMemoryHistory,
   createRootRouteWithContext,
   createRoute,
   createRouter,
@@ -15,6 +16,7 @@ import {
   namespacePreloadLinks,
   type NamespaceSet,
   namespaces as namespaceModulesLoad,
+  routeReads,
 } from "../../src/namespace/index.js";
 import { defineI18n } from "../../src/providers/react/index.js";
 import {
@@ -358,5 +360,90 @@ describe("routeChunks", () => {
     expect(namespacePreloadLinks(chunks, {}, { code: routeChunks(router), locale: "th" })).toEqual([
       { rel: "modulepreload", href: "/assets/checkout-th.js" },
     ]);
+  });
+});
+
+const localeOf = (value: string): "en" | "th" => (value === "th" ? "th" : "en");
+
+/** A page's document: its head (with the route's `head()`), and the route. */
+function Document(): ReactNode {
+  return createElement(
+    "html",
+    null,
+    createElement("head", null, createElement(HeadContent)),
+    createElement("body", null, createElement(Outlet), createElement(Scripts)),
+  );
+}
+
+/** What a page's loader returned, when it is a title. */
+const titleOf = (data: unknown): string => {
+  const title: unknown =
+    typeof data === "object" && data !== null ? Reflect.get(data, "title") : undefined;
+  return typeof title === "string" ? title : "";
+};
+
+/** A `$locale` page whose loader and head translate, tagged as the plugin tags it. */
+function readingRouter(app: App, isServer: boolean) {
+  const { home, i18n } = app;
+  const namespaces = createNamespaceSet(i18n);
+  const rootRoute = createRootRouteWithContext<{
+    readonly namespaces: NamespaceSet<"en" | "th">;
+  }>()({ component: Document });
+  const page = createRoute({
+    getParentRoute: () => rootRoute,
+    path: "/$locale",
+    // Neither preloads: `routeReads` (the plugin's call) loads `home` before they run.
+    loader: ({ params }) => ({
+      title: i18n.forLocale(localeOf(params.locale)).t.scope(home)("title"),
+    }),
+    head: ({ params }) => ({
+      meta: [{ title: i18n.forLocale(localeOf(params.locale)).t.scope(home)("title") }],
+    }),
+    component: function Page(): ReactNode {
+      const data: unknown = page.useLoaderData();
+      return createElement("p", null, titleOf(data));
+    },
+  });
+  routeReads(page, { loader: [home], head: [home] });
+  const router = createRouter({
+    routeTree: rootRoute.addChildren([page]),
+    context: { namespaces },
+    isServer,
+    ...(isServer ? {} : { history: createMemoryHistory({ initialEntries: ["/"] }) }),
+  });
+  setupNamespaceHydration(router, { i18n, namespaces });
+  return { router, namespaces };
+}
+
+describe("a route's reads outside components, with TanStack Router's own loading", () => {
+  it("server: the loader and the head render words on a cold server, and the page sends them", async () => {
+    const warn = vi.spyOn(console, "warn");
+    const app = namespaceApp();
+    const response = await createRequestHandler({
+      createRouter: () => readingRouter(app, true).router,
+      request: new Request("http://localhost/th"),
+    })(defaultStreamHandler);
+    const html = await response.text();
+    expect(html).toContain("<p>หน้าแรก</p>");
+    expect(html).toContain("<title>หน้าแรก</title>");
+    expect(dehydratedDataOf(html)).toMatchObject({
+      typedintlNamespaces: { preloaded: { th: [app.id("home")] } },
+    });
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it("browser: a navigation's loader and head read words loaded before they ran", async () => {
+    const warn = vi.spyOn(console, "warn");
+    vi.stubGlobal("window", {});
+    const app = namespaceApp();
+    const { router } = readingRouter(app, false);
+    await router.navigate({ to: "/$locale", params: { locale: "th" } });
+    const match = router.state.matches.at(-1);
+    expect(match?.loaderData).toEqual({ title: "หน้าแรก" });
+    expect(match?.meta).toEqual([{ title: "หน้าแรก" }]);
+    // The hover preload of another locale loads its words too, ahead of the click.
+    await router.preloadRoute({ to: "/$locale", params: { locale: "en" } });
+    expect(app.calls).toContain("home/en");
+    expect(warn).not.toHaveBeenCalled();
   });
 });

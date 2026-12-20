@@ -100,7 +100,24 @@ export interface LocaleMiddlewareConfig<TLocale extends string = string>
   headerName?: string | undefined;
 }
 
-const localeStorage = /*#__PURE__*/ new AsyncLocalStorage<string>();
+/**
+ * `globalThis[LOCALE_STORAGE]`: the request locale's store, one per realm (`Symbol.for`), so every
+ * copy of typedintl in it (a server bundle and a linked package) and a route's reads, in
+ * `@typedintl/core/namespace`, read the same one.
+ */
+const LOCALE_STORAGE = Symbol.for("typedintl.localeStorage");
+
+const isLocaleStorage = (value: unknown): value is AsyncLocalStorage<string> =>
+  value instanceof AsyncLocalStorage;
+
+/** The realm's request locale store, made on first use. */
+function localeStorage(): AsyncLocalStorage<string> {
+  const shared: unknown = Reflect.get(globalThis, LOCALE_STORAGE);
+  if (isLocaleStorage(shared)) return shared;
+  const made = new AsyncLocalStorage<string>();
+  Object.defineProperty(globalThis, LOCALE_STORAGE, { value: made });
+  return made;
+}
 
 /**
  * Runs `fn` within an isolated `AsyncLocalStorage` request locale scope.
@@ -113,7 +130,7 @@ export function runWithLocale<const TLocale extends string, TResult>(
   locale: TLocale,
   fn: (locale: TLocale) => TResult,
 ): TResult {
-  return localeStorage.run(locale, () => fn(locale));
+  return localeStorage().run(locale, () => fn(locale));
 }
 
 /**
@@ -135,7 +152,7 @@ export function getRequestLocale<const TLocale extends string>(
   locales: readonly TLocale[],
 ): TLocale | undefined;
 export function getRequestLocale(locales?: readonly string[]): string | undefined {
-  const locale = localeStorage.getStore();
+  const locale = localeStorage().getStore();
   return locales === undefined ? locale : locales.find((candidate) => candidate === locale);
 }
 

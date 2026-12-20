@@ -8,6 +8,7 @@ export default defineMessages({
     left: "Only {count, plural, one {# card reader} other {# card readers}} left.",
   },
   title: "Checkout",
+  delivery: "Ships in {days, plural, one {# day} other {# days}}.",
   summary: {
     items: "{count, plural, one {# item} other {# items}} in your cart",
     total: "Total: {amount, number}",

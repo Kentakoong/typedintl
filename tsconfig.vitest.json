@@ -12,6 +12,7 @@
     // 0.3 apps the codemod migrates: they type-check after the migration, not before.
     "packages/cli/test/fixtures/ns-monorepo/**",
     "packages/cli/test/fixtures/convert-*/**",
-    "packages/cli/test/fixtures/vite-ns-workspace/**"
+    "packages/cli/test/fixtures/vite-ns-workspace/**",
+    "packages/cli/test/fixtures/vite-ns-routes/**"
   ]
 }

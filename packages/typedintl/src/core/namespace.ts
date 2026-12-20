@@ -59,6 +59,15 @@ export interface NamespaceWatcher {
   readonly preload: (state: HandleState) => Promise<void> | undefined;
   /** A namespace was defined again (hot update): drop what was loaded of it. */
   readonly replace: (state: HandleState) => void;
+  /**
+   * Code about to run reads the namespace (a route's loader or head): load it, in the locales
+   * `pick` chooses from the instance's locales and its active one, and resolve once it loaded.
+   * `undefined` when there is nothing to wait for.
+   */
+  readonly load?: (
+    state: HandleState,
+    pick: (locales: readonly string[], active: string) => readonly string[],
+  ) => Promise<void> | undefined;
 }
 
 /** @internal */

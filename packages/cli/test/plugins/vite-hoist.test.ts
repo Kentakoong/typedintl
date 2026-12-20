@@ -1,5 +1,5 @@
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { hoistPlugin } from "../../src/plugins/vite-namespaces.js";
 import { loadBuildSetup } from "../../src/precompile/setup.js";
 import { fixtures } from "../helpers/namespace-build.js";
@@ -178,6 +178,10 @@ async function hoistUnderVitest(
   return typeof result === "string" ? result : undefined;
 }
 
+afterEach(() => {
+  vi.unstubAllEnvs();
+});
+
 describe("hoisting under Vitest", () => {
   const test = 'export const load = () => import("./page.ts");\n';
 
@@ -208,5 +212,10 @@ describe("hoisting under Vitest", () => {
 
   it("leaves a dev server's own code (not under Vitest) as it is", async () => {
     await expect(hoistUnderVitest("server", "development", test)).resolves.toBeUndefined();
+  });
+
+  it("takes `--mode test` outside Vitest (no VITEST) for no Vitest run", async () => {
+    vi.stubEnv("VITEST", undefined);
+    await expect(hoistUnderVitest("server", "test", test)).resolves.toBeUndefined();
   });
 });
