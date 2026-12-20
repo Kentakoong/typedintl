@@ -40,6 +40,12 @@ export interface CatalogDuplicateKey extends CatalogPosition {
    * cannot tell their words apart. `previous` is then that namespace's file.
    */
   readonly namespace?: string | undefined;
+  /**
+   * With `namespace`: the key collides at runtime, where namespaces merge into one tree (a message
+   * where the other has words, or below one of its messages), so whichever loads last wins. Keys
+   * beside each other both survive.
+   */
+  readonly collides?: boolean | undefined;
 }
 
 /** Where a flattened catalog tree is written: the source file and the catalog being built. */

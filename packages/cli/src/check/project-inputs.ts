@@ -16,6 +16,7 @@ import {
   resolveTypedKeys,
   type KeyTypeSession,
   type TypedKeyResult,
+  type UnreadKeyTypes,
 } from "./key-types.js";
 import { linkNamespaces, type NamespaceFinding } from "./namespaces.js";
 import {
@@ -29,6 +30,7 @@ import type { FileScanResult } from "./scanner.js";
 
 export type { NamespaceFinding };
 export type { DynamicKeyFinding, ExtractedKeyRef, FileScanResult } from "./scanner.js";
+export type { UnreadKeyTypes } from "./key-types.js";
 
 /** Runtime options of a check that reading its inputs uses. */
 export interface InputOptions {
@@ -125,8 +127,8 @@ export interface ProjectInputs {
   readonly catalogIndex: CatalogIndex;
   /** TypeScript types were read for the keys built from variables (or none needed them). */
   readonly keyTypesRead: boolean;
-  /** Why the types those keys needed were not read (see `TypedKeyResult.unread`). */
-  readonly keyTypesUnread?: string | undefined;
+  /** Why the types those keys needed were not read, and where (see `TypedKeyResult.unread`). */
+  readonly keyTypesUnread?: UnreadKeyTypes | undefined;
 }
 
 /** The catalog modules a check reads, by file and by namespace and locale, and the locales' parents. */

@@ -1278,10 +1278,37 @@ function overlappedNamespace(
   return ancestors.get(key);
 }
 
+/** Every proper dotted prefix of the keys of `leaves` (`a` and `a.b` of `a.b.c`). */
+function containersOf(leaves: Iterable<string>): Set<string> {
+  const containers = new Set<string>();
+  for (const key of leaves) {
+    for (let at = key.indexOf("."); at !== -1; at = key.indexOf(".", at + 1)) {
+      containers.add(key.slice(0, at));
+    }
+  }
+  return containers;
+}
+
+/**
+ * Whether the leaf `key` collides at runtime, where namespaces merge into one tree: it holds a
+ * message where other words are (`containers` has it), or lies below another message.
+ */
+function collides(
+  key: string,
+  leaves: ReadonlyMap<string, unknown>,
+  containers: ReadonlySet<string>,
+): boolean {
+  if (containers.has(key)) return true;
+  for (let at = key.indexOf("."); at !== -1; at = key.indexOf(".", at + 1)) {
+    if (leaves.has(key.slice(0, at))) return true;
+  }
+  return false;
+}
+
 /**
  * Keys of `listed` that lie where a deeper namespace of their locale is, or a message on its way
  * (`payment.title` of `checkout` beside `checkout.payment`), as duplicates with their `namespace`:
- * one per file and namespace.
+ * one per file and namespace, the first key that collides at runtime (`collides`) if one does.
  */
 function reportNamespaceOverlaps(
   listed: readonly ListedCatalogFile[],
@@ -1293,18 +1320,20 @@ function reportNamespaceOverlaps(
     // No namespace below another: nothing can overlap.
     if (catalog === undefined || !hasNested(namespaces)) continue;
     const ancestors = ancestorsOf([...namespaces.keys()].filter((namespace) => namespace !== ""));
-    const reported = new Set<string>();
+    const containers = containersOf(catalog.leaves.keys());
+    const found = new Map<string, CatalogDuplicateKey>();
     for (const [key, leaf] of catalog.leaves) {
       const own = namespaceOf.get(leaf.file);
       const namespace =
         own === undefined ? undefined : overlappedNamespace(key, own, namespaces, ancestors);
       const file = namespace === undefined ? undefined : namespaces.get(namespace);
-      const id = `${leaf.file}\0${namespace ?? ""}`;
-      if (namespace === undefined || file === undefined || file === leaf.file || reported.has(id)) {
-        continue;
-      }
-      reported.add(id);
-      acc.duplicates.push({
+      if (namespace === undefined || file === undefined || file === leaf.file) continue;
+      const id = `${leaf.file}\0${namespace}`;
+      const earlier = found.get(id);
+      if (earlier?.collides === true) continue;
+      const clash = collides(key, catalog.leaves, containers);
+      if (earlier !== undefined && !clash) continue;
+      found.set(id, {
         locale,
         key,
         file: leaf.file,
@@ -1312,8 +1341,10 @@ function reportNamespaceOverlaps(
         column: leaf.column,
         previous: { file, line: 1, column: 1 },
         namespace,
+        collides: clash,
       });
     }
+    acc.duplicates.push(...found.values());
   }
 }
 

@@ -253,6 +253,12 @@ const TRANSLATOR_PARAMS: Tree = {
     "  }",
     "}",
     "",
+    "export class Fields {",
+    "  constructor(readonly t: T) {}",
+    '  readonly kind: "add" | "remove" = "add";',
+    "  readonly label = this.t(this.kind);",
+    "}",
+    "",
     "declare function useScoped(): { t: T };",
     "",
     'export function Scoped(kind: "add" | "remove"): string {',
@@ -292,6 +298,28 @@ const MODULE_TRANSLATORS: Tree = {
     "  const { t } = intl;",
     "  // @ts-expect-error -- the bug `check` reports.",
     "  return t(`nav.${kind}`);",
+    "}",
+  ],
+  // Nothing is handed in at the top of a module, and typedintl's factories make root translators.
+  "src/factories.ts": [
+    "declare function createIntl(options: object): { t: (key: string) => string };",
+    "declare function defineI18n(options: object): { intl: { t: (key: string) => string } };",
+    "",
+    "export const { t } = createIntl({});",
+    "",
+    'export function topLevel(kind: "home" | "away"): string {',
+    "  return t(`nav.${kind}`);",
+    "}",
+    "",
+    'export function created(kind: "about" | "far"): string {',
+    "  const intl = createIntl({});",
+    "  return intl.t(`nav.${kind}`);",
+    "}",
+    "",
+    'export function defined(kind: "home" | "near"): string {',
+    "  const i18n = defineI18n({});",
+    "  const { intl } = i18n;",
+    "  return [i18n.intl.t(`nav.${kind}`), intl.t(`nav.${kind}`)].join();",
     "}",
   ],
 };
@@ -684,19 +712,23 @@ describe.each(COMPILERS)(
       expect(summary(result.diagnostics)).toEqual(summary(untyped.result.diagnostics));
       expect(summary(result.diagnostics)).toContain("info:dynamic-key:");
       // `props.t(…)`, `const { t } = props`, `this.t(…)` and `t` from a function that is no hook.
-      expect(result.diagnostics.filter((d) => d.rule === "dynamic-key")).toHaveLength(5);
+      expect(result.diagnostics.filter((d) => d.rule === "dynamic-key")).toHaveLength(6);
     });
 
-    it("reads keys by type through the `t` of an imported or module-level object", async () => {
+    it("reads keys by type through the `t` of an imported, module-level or factory-made object", async () => {
       const { result } = await check("module-translators");
       expect(
         result.diagnostics
           .filter((d) => d.severity === "error")
-          .map((d) => `${d.rule}:${d.key}:${d.line}`),
+          .map((d) => `${d.rule}:${d.file}:${d.key}:${d.line}`),
       ).toEqual([
-        "undefined-typed-key:nav.missing:8",
-        "undefined-typed-key:nav.gone:13",
-        "undefined-typed-key:nav.lost:19",
+        "undefined-typed-key:src/factories.ts:nav.away:7",
+        "undefined-typed-key:src/factories.ts:nav.far:12",
+        "undefined-typed-key:src/factories.ts:nav.near:18",
+        "undefined-typed-key:src/factories.ts:nav.near:18",
+        "undefined-typed-key:src/objects.ts:nav.missing:8",
+        "undefined-typed-key:src/objects.ts:nav.gone:13",
+        "undefined-typed-key:src/objects.ts:nav.lost:19",
       ]);
     });
 
@@ -731,7 +763,11 @@ describe.each(COMPILERS)(
       const unread = { ...quiet, tsconfig: "tsconfig.none.json" };
       const plain = await check("broken", unread);
       const unreadFindings = plain.result.diagnostics.filter((d) => d.rule === "key-types-unread");
-      expect(unreadFindings.map((d) => d.severity)).toEqual(["warning"]);
+      // One per file with a key built from variables, so `--files` keeps those of a listed file.
+      expect(unreadFindings.map((d) => `${d.severity}:${d.file}:${d.line}`)).toEqual([
+        "warning:src/app.test.ts:19",
+        "warning:src/broken.ts:6",
+      ]);
       expect(unreadFindings[0]?.message).toContain("tsconfig.none.json");
       expect(plain.result.passed).toBe(true);
       // Without types `broken` has no error and no warning: only the unread types fail it.
@@ -741,9 +777,17 @@ describe.each(COMPILERS)(
       expect(warned.result.passed).toBe(false);
       const strict = await check("broken", { ...unread, strict: true });
       expect(strict.result.diagnostics.filter((d) => d.rule === "key-types-unread")).toMatchObject([
-        { severity: "error" },
+        { severity: "error", file: "src/app.test.ts" },
+        { severity: "error", file: "src/broken.ts" },
       ]);
       expect(strict.result.passed).toBe(false);
+      // `--files` keeps it for a listed file with a key built from variables, and only for one.
+      const { restrictToFiles } = await import("../../src/check/cli-extras.js");
+      const listed = restrictToFiles(strict.result, new Set(["src/broken.ts"]), () => false);
+      expect(listed.diagnostics.map((d) => d.rule)).toContain("key-types-unread");
+      expect(listed.passed).toBe(false);
+      const other = restrictToFiles(strict.result, new Set(["src/constants.ts"]), () => false);
+      expect(other.passed).toBe(true);
     });
 
     it("resolves keys read through a namespace translator (useTranslations, getTranslations)", async () => {
@@ -981,8 +1025,8 @@ describe.each(COMPILERS)(
           );
           expect(strict.passed).toBe(false);
           expect(strict.diagnostics.filter((d) => d.rule === "key-types-unread")).toMatchObject([
-            { severity: "error", file: "apps/admin/typedintl.config.json" },
-            { severity: "error", file: "apps/web/typedintl.config.json" },
+            { severity: "error", file: "apps/admin/src/role.ts" },
+            { severity: "error", file: "apps/web/src/plan.ts" },
           ]);
         } finally {
           Reflect.set(childProcess, "spawn", spawn);

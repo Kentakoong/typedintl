@@ -1230,9 +1230,17 @@ export interface TypedKeyResult {
   readonly read: boolean;
   /**
    * Why the types were not read, when keys built from variables needed them and the config asks
-   * for them (a missing named tsconfig, a compiler that failed or exited): `check` reports it.
+   * for them (a missing named tsconfig, a compiler that failed or exited), and the first such key
+   * of each file: `check` reports it in each of those files.
    */
-  readonly unread?: string | undefined;
+  readonly unread?: UnreadKeyTypes | undefined;
+}
+
+/** See {@link TypedKeyResult.unread}. */
+export interface UnreadKeyTypes {
+  readonly reason: string;
+  /** The first key built from variables of each file that has one. */
+  readonly at: readonly { readonly file: string; readonly line: number; readonly column: number }[];
 }
 
 type Shapes = Map<string, (readonly string[] | undefined)[]>;
@@ -1324,6 +1332,16 @@ function resolveScan(
   };
 }
 
+/** The first key left to the types in each scan that has one. */
+function firstTypedKeys(scans: readonly FileScanResult[]): UnreadKeyTypes["at"] {
+  return scans.flatMap((scan) => {
+    const first = scan.typedKeys?.[0]?.ref;
+    return first === undefined
+      ? []
+      : [{ file: first.file, line: first.line, column: first.column }];
+  });
+}
+
 /**
  * Resolve the key arguments the scanner left for the type checker
  * ({@link FileScanResult.typedKeys}): a key whose expressions have finite string types becomes
@@ -1368,6 +1386,6 @@ export async function resolveTypedKeys(
   return {
     scans: resolved,
     read: shapes !== undefined,
-    ...(unread === undefined ? {} : { unread }),
+    ...(unread === undefined ? {} : { unread: { reason: unread, at: firstTypedKeys(scans) } }),
   };
 }

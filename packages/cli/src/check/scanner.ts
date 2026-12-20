@@ -626,7 +626,8 @@ type Binding =
   | { readonly kind: "function"; readonly fn: number }
   | ({ readonly kind: "param" } & EncoderParamRef)
   | { readonly kind: "opaque" }
-  | { readonly kind: "shadow"; readonly parameter?: true };
+  | { readonly kind: "shadow"; readonly parameter?: true }
+  | { readonly kind: "root-object" };
 
 const ROOT_TRANSLATOR: Binding = { kind: "translator", prefix: "" };
 /**
@@ -635,6 +636,18 @@ const ROOT_TRANSLATOR: Binding = { kind: "translator", prefix: "" };
  */
 const PARAMETER_TRANSLATOR: Binding = { kind: "translator", prefix: "", parameter: true };
 const OPAQUE: Binding = { kind: "opaque" };
+/** An object a typedintl factory made, or part of one: its `t` is the root translator. */
+const ROOT_OBJECT: Binding = { kind: "root-object" };
+/** typedintl's factories: the `t` of what they return (`createIntl(…).t`, `defineI18n(…).intl.t`) is the root translator. */
+const ROOT_FACTORIES: ReadonlySet<string> = new Set([
+  "createIntl",
+  "createIntlWith",
+  "defineI18n",
+  "defineI18nWith",
+  "createReactIntl",
+  "createReactI18n",
+  "createNextIntl",
+]);
 const DESCRIPTOR: Binding = { kind: "descriptor" };
 const SHADOW: Binding = { kind: "shadow" };
 /** A parameter of a function that is not named (`(namespace) => …` as a property). */
@@ -1167,26 +1180,45 @@ function translatorBinding(expr: Expression, bindings: Bindings): Binding | unde
 /**
  * The translator an object's `t` is: the hook's namespace when the object is a hook call (awaited
  * or not), `useTranslations("auth")` or `getTranslations({ namespace })`; the root translator when
- * the object is an import or a module-level binding (`intl.t`). Any other object (`props.t`,
- * `this.t`, the result of a function that is no hook) holds a translator handed in, whose
- * namespace is the caller's: its keys are not read by type.
+ * the object is read at the top of a module (nothing is handed in there), or is an import, a
+ * module-level binding or what a typedintl factory made (`intl.t`, `createIntl(…).t`). Any other
+ * object (`props.t`, `this.t`, the result of a function that is no hook) holds a translator handed
+ * in, whose namespace is the caller's: its keys are not read by type.
  */
 function translatorOfObject(object: Expression, bindings: Bindings): Binding {
   let node = unwrapExpr(object);
   if (node.type === "AwaitExpression") node = unwrapExpr(node.argument);
   const base = node.type === "CallExpression" ? callBinding(node, bindings) : undefined;
   if (base?.kind === "translator" || base?.kind === "opaque") return base;
-  return isModuleObject(node, bindings) ? ROOT_TRANSLATOR : PARAMETER_TRANSLATOR;
+  const root = memberRoot(node);
+  // A class field initializer is read at the top too, but its `this.t` is handed in.
+  if (root.type === "ThisExpression" || root.type === "Super") return PARAMETER_TRANSLATOR;
+  return bindings.scopes.length === 1 || isRootObject(root, bindings)
+    ? ROOT_TRANSLATOR
+    : PARAMETER_TRANSLATOR;
 }
 
-/** `intl` or `app.intl`, when its root name is the module's own (no inner scope hides it). */
-function isModuleObject(node: Expression, bindings: Bindings): boolean {
-  let root = node;
+/** The object a member chain starts from (`app` of `app.intl`, `await x` unwrapped). */
+function memberRoot(node: Expression): Expression {
+  let root = unwrapExpr(node);
   while (root.type === "MemberExpression" && !root.computed) root = unwrapExpr(root.object);
+  return root.type === "AwaitExpression" ? unwrapExpr(root.argument) : root;
+}
+
+/**
+ * Whether `root` (see {@link memberRoot}) holds a root translator: a typedintl factory call, a
+ * name bound to what one made, or a name of the module's own (no inner scope hides it).
+ */
+function isRootObject(root: Expression, bindings: Bindings): boolean {
+  if (root.type === "CallExpression") {
+    const callee = unwrapExpr(root.callee);
+    return callee.type === "Identifier" && ROOT_FACTORIES.has(callee.name);
+  }
   if (root.type !== "Identifier") return false;
   const { scopes } = bindings;
   for (let i = scopes.length - 1; i > 0; i--) {
-    if (scopes[i]?.has(root.name) === true) return false;
+    const found = scopes[i]?.get(root.name);
+    if (found !== undefined) return found.kind === "root-object";
   }
   return scopes[0]?.has(root.name) === true || bindings.moduleNames.has(root.name);
 }
@@ -1206,6 +1238,8 @@ function bindingOfInit(
   if (isMsgCall(init)) return DESCRIPTOR;
   const encoder = encoderOfInit(init, bindings);
   if (encoder !== undefined) return encoder;
+  // `const intl = createIntl(…)`, `const { intl } = i18n`: its `t` is the root translator.
+  if (bindings.scopes.length > 1 && isRootObject(memberRoot(init), bindings)) return ROOT_OBJECT;
   if (!isConst) return undefined;
   const fn = unwrapExpr(init);
   if (fn.type === "ArrowFunctionExpression" || fn.type === "FunctionExpression") {
@@ -2510,7 +2544,8 @@ function recordTranslatorEscape(
 /**
  * `const { t } = intl` / `const { t: translate } = useTranslation()`: the root translator, or the
  * hook's namespace for `const { t } = useTranslations("auth")`. From any other object
- * (`const { t } = props`) it is a translator handed in (see {@link translatorOfObject}).
+ * (`const { t } = props`) it is a translator handed in (see {@link translatorOfObject}). The other
+ * names of a typedintl factory's result (`const { intl } = i18n`) hold root translators too.
  */
 function bindDestructuredTranslators(
   state: ScanState,
@@ -2518,14 +2553,18 @@ function bindDestructuredTranslators(
   init: Expression,
 ): void {
   const binding = translatorOfObject(init, state);
+  const rootObject = state.scopes.length > 1 && isRootObject(memberRoot(init), state);
   for (const prop of pattern.properties) {
     if (prop.type !== "Property" || prop.computed || prop.key.type !== "Identifier") continue;
-    const name = prop.key.name;
-    if (name !== "t" && !state.translationFunctions.has(name)) continue;
     const target = prop.value.type === "AssignmentPattern" ? prop.value.left : prop.value;
-    if (target.type === "Identifier") {
+    if (target.type !== "Identifier") continue;
+    const name = prop.key.name;
+    if (name === "t" || state.translationFunctions.has(name)) {
       state.scopes.at(-1)?.set(target.name, binding);
       state.translatorNames.add(target.name);
+    } else if (rootObject) {
+      // `const { intl } = i18n`: part of what a typedintl factory made.
+      state.scopes.at(-1)?.set(target.name, ROOT_OBJECT);
     }
   }
 }
