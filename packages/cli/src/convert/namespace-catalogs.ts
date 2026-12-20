@@ -26,7 +26,7 @@ const CODE_EXT_RE = /\.(?:[cm]?[jt]sx?)$/u;
  * @returns The patterns, or `undefined`.
  */
 export async function namespaceCatalogs(
-  config: Pick<CliConfig, "catalogs" | "catalogPatterns" | "defaultLocale" | "exclude" | "locales">,
+  config: CliConfig,
   sources: SourceProvider,
 ): Promise<readonly CompiledCatalogPattern[] | undefined> {
   const patterns = config.catalogPatterns;
