@@ -128,19 +128,42 @@ let revision = 0;
  * defeat V8's `split` cache), and every translator keeps one per key `t()` reads. With it, a key
  * costs one `Map` lookup, on a namespace as on a whole catalog, and a message the syntax outputs
  * as it is (`PLAIN`) is not formatted again. The rest is found again when the active locale or
- * a stored catalog changes (see `createFormatEntry`): the {@link revision} and active locale it
- * was found for, the index in that locale's chain of the first locale holding a string at the
- * key (`-1`: none), that locale, its template, and whether the syntax outputs it as it is.
+ * a stored catalog changes (see `createFormatEntry`), and what was found for the locale before
+ * is kept too, so switching back and forth between two locales finds nothing again.
  */
 interface KeyEntry {
   readonly key: string;
-  rev: number;
-  loc: string;
-  idx: number;
-  at: string;
-  tpl: string;
-  plain: boolean;
+  cur: Found;
+  old: Found;
 }
+
+/**
+ * What a key resolved to: the {@link revision} and active locale it was found for, the index in
+ * that locale's chain of the first locale holding a string at the key (`-1`: none), that locale,
+ * its template, and whether the syntax outputs it as it is.
+ */
+interface Found {
+  readonly rev: number;
+  readonly loc: string;
+  readonly idx: number;
+  readonly at: string;
+  readonly tpl: string;
+  readonly plain: boolean;
+}
+
+/** Every `Found` from one literal, so V8 sees one shape where `t()` reads them. */
+// oxlint-disable-next-line eslint/max-params -- one positional literal per field: no options object to allocate
+const newFound = (rev: number, loc: string, idx = -1, at = "", tpl = "", plain = false): Found => ({
+  rev,
+  loc,
+  idx,
+  at,
+  tpl,
+  plain,
+});
+
+/** Found for no locale yet. */
+const UNRESOLVED = /*#__PURE__*/ newFound(-1, "");
 
 /** The catalog {@link hasCandidate} reads, set before each `resolveKey` call (no closure per call). */
 let probeRoot: Catalog | undefined;
@@ -397,38 +420,38 @@ function createFormatEntry(
   if (syntax.resolveKey !== undefined) return (entry, params) => formatMessage(entry.key, params);
   const format: unknown = Reflect.get(syntax, "format");
   const plain: unknown = isFn(format) ? Reflect.get(format, PLAIN) : undefined;
-  const resolve = (entry: KeyEntry, locale: string): void => {
+  const resolve = (key: string, locale: string): Found => {
     const chain = chainFor(locale);
-    const { key } = entry;
-    entry.rev = revision;
-    entry.loc = locale;
-    entry.idx = -1;
-    for (let index = 0; index < chain.length; index++) {
-      const found = chain[index] ?? "";
-      const catalog = catalogs.get(found);
+    for (let idx = 0; idx < chain.length; idx++) {
+      const at = chain[idx] ?? "";
+      const catalog = catalogs.get(at);
       walkRoot = catalog;
-      const value = own(catalog, key) ?? walk(key);
-      if (typeof value === "string") {
-        entry.idx = index;
-        entry.at = found;
-        entry.tpl = value;
-        entry.plain = isFn(plain) && plain(value) === true;
-        return;
+      const tpl = own(catalog, key) ?? walk(key);
+      if (typeof tpl === "string") {
+        return newFound(revision, locale, idx, at, tpl, isFn(plain) && plain(tpl) === true);
       }
     }
+    return newFound(revision, locale);
   };
   return (entry, params) => {
     const locale = getLocale();
-    if (entry.rev !== revision || entry.loc !== locale) resolve(entry, locale);
-    const { key, idx: index } = entry;
-    if (index < 0) return missingValue(key);
-    const result = entry.plain ? entry.tpl : tryFormat(key, entry.tpl, params, entry.at, false);
+    let cur = entry.cur;
+    if (cur.rev !== revision || cur.loc !== locale) {
+      const { old } = entry;
+      entry.old = cur;
+      cur = old.rev === revision && old.loc === locale ? old : resolve(entry.key, locale);
+      entry.cur = cur;
+    }
+    const { key } = entry;
+    const { idx, at } = cur;
+    if (idx < 0) return missingValue(key);
+    const result = cur.plain ? cur.tpl : tryFormat(key, cur.tpl, params, at, false);
     if (result === FORMAT_FAILED) {
       // The later locales, as `formatAfter` tries them after a failure.
-      const rest = formatAfter(key, params, entry.at);
+      const rest = formatAfter(key, params, at);
       return rest === FORMAT_FAILED ? missingValue(key) : rest;
     }
-    if (index > 0 && onMissing !== undefined) reportMissing(key, { fallbackLocale: entry.at });
+    if (idx > 0 && onMissing !== undefined) reportMissing(key, { fallbackLocale: at });
     return result;
   };
 }
@@ -631,15 +654,7 @@ const cached = <TValue>(
 };
 
 /** Every field set here, so entries share one shape and hold their fields in the object. */
-const newEntry = (key: string): KeyEntry => ({
-  key,
-  rev: -1,
-  loc: "",
-  idx: -1,
-  at: "",
-  tpl: "",
-  plain: false,
-});
+const newEntry = (key: string): KeyEntry => ({ key, cur: UNRESOLVED, old: UNRESOLVED });
 
 /** What every translator of an instance shares. */
 interface TranslatorLookups {
