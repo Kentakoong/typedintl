@@ -312,6 +312,46 @@ describe("language-file-import", () => {
     ]);
     expect(imports[0]?.message).toContain('import "@acme/ui/locales/button" instead');
   });
+
+  it("accepts the relative path to a namespace another package closes with null", async () => {
+    // `migrate` keeps the relative path: the subpath it would suggest cannot resolve.
+    const files = workspace({});
+    files["packages/ui/package.json"] = JSON.stringify({
+      name: "@acme/ui",
+      imports: UI_IMPORTS,
+      exports: { "./locales/*": "./locales/*/en.ts", "./locales/button": null },
+    });
+    files["apps/web/package.json"] = JSON.stringify({
+      name: "web",
+      dependencies: { "@acme/ui": "workspace:*" },
+    });
+    files["apps/web/src/App.tsx"] = [
+      'import button from "../../../packages/ui/locales/button/en";',
+      'export const ok = useTranslations(button)("ok");',
+      "",
+    ].join("\n");
+    const result = await checkWorkspace(createMemorySourceProvider(files));
+    expect(result.diagnostics.filter((d) => d.rule === "language-file-import")).toEqual([]);
+  });
+
+  it("still reports the relative path when only the namespace's folder is closed", async () => {
+    // `"./locales/*"` still opens `@acme/ui/locales/button`: that is the name to import.
+    const files = workspace({});
+    files["packages/ui/package.json"] = JSON.stringify({
+      name: "@acme/ui",
+      imports: UI_IMPORTS,
+      exports: { "./locales/*": "./locales/*/en.ts", "./locales/button/*": null },
+    });
+    files["apps/web/src/App.tsx"] = [
+      'import button from "../../../packages/ui/locales/button/en";',
+      'export const ok = useTranslations(button)("ok");',
+      "",
+    ].join("\n");
+    const result = await checkWorkspace(createMemorySourceProvider(files));
+    const imports = result.diagnostics.filter((d) => d.rule === "language-file-import");
+    expect(imports.map((d) => at(d))).toEqual(["language-file-import:apps/web/src/App.tsx:1:20"]);
+    expect(imports[0]?.message).toContain('import "@acme/ui/locales/button" instead');
+  });
 });
 
 describe("language-file-form", () => {
