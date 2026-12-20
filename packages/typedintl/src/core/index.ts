@@ -34,6 +34,7 @@ export {
   type MissingReport,
   type MissingReporterOptions,
 } from "./missing-reporter.js";
+export { escapingSyntax } from "./escape.js";
 export { simpleSyntax } from "./syntax.js";
 export { trustedCatalog } from "./trust.js";
 export type {
