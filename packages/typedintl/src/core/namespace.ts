@@ -234,12 +234,22 @@ export function preloadNamespaces(namespaces: readonly unknown[]): void {
 let collecting: Promise<void>[] | undefined;
 
 /**
+ * Whether a caller waits for the loads being started, under Vitest (`loadWithWords` running its
+ * callback): they load in the active locale then, as a test may never know a page's locale.
+ *
+ * @internal
+ */
+export const awaitedInTest = (): boolean =>
+  collecting !== undefined && globalThis.process?.env["VITEST"] !== undefined;
+
+/**
  * Loads a module with `import()` and resolves once the words of the namespaces it reaches loaded
  * too, for code that reads them outside React right after (a route loader, a store, a command).
  * The `typedintl()` plugins start those namespaces' loads beside each `import()` they see (they
  * hoist `preloadNamespaces([...])` into it); this waits for the loads that `load` started. In the
- * browser only, in the page's locale (once it is known); on a server, or without the plugin, it is
- * the `import()` alone (load words there with `i18n.preload(locale, { namespaces })`).
+ * browser only, in the page's locale (once it is known; under Vitest, in the active one until then:
+ * a test that renders no provider and sets no locale gets the default's); on a server, or without
+ * the plugin, it is the `import()` alone (load words there with `i18n.preload(locale, { namespaces })`).
  *
  * @param load - `() => import("./module")`, written as is so the plugin sees the `import()`.
  * @returns The module, once its namespaces loaded; rejects when one fails to load.

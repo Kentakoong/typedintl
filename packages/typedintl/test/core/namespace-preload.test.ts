@@ -18,6 +18,7 @@ import { ensure, flush, inBrowser, namespaceModules } from "../helpers/namespace
 afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
   // Each test's instances only: `preloadNamespaces` reaches every instance of the realm.
   registry().watchers.clear();
 });
@@ -110,14 +111,42 @@ describe("loadWithWords", () => {
     expect(i18n.intl.t.scope(chart)("title")).toBe("แผนภูมิ");
   });
 
-  it("waits for the page's locale when it is not known yet", async () => {
-    const { chart, i18n } = browserApp();
+  it("under Vitest, loads in the active locale while the page's is not known, never waiting", async () => {
+    // A test that renders no provider and never sets a locale: no page locale will be known.
+    const { calls, chart, i18n } = browserApp();
     vi.stubGlobal("window", {});
     const module = loadWithWords(importChart(chart));
+    expect(await settles(module)).toBe(true);
+    await module;
+    expect(calls).toEqual(["chart/en"]);
+    expect(i18n.intl.t.scope(chart)("title")).toBe("Chart");
+    // The page's locale, once known, still loads.
+    await i18n.intl.setLocale("th");
+    await flush();
+    expect(calls).toEqual(["chart/en", "chart/th"]);
+    expect(i18n.intl.t.scope(chart)("title")).toBe("แผนภูมิ");
+  });
+
+  it("waits for the page's locale outside Vitest (a real browser), loading no default words first", async () => {
+    const { calls, chart, i18n } = browserApp();
+    vi.stubGlobal("window", {});
+    vi.stubEnv("VITEST", undefined);
+    const module = loadWithWords(importChart(chart));
     expect(await settles(module)).toBe(false);
+    expect(calls).toEqual([]);
     await i18n.intl.setLocale("th");
     await module;
+    expect(calls).toEqual(["chart/th"]);
     expect(i18n.intl.t.scope(chart)("title")).toBe("แผนภูมิ");
+  });
+
+  it("leaves a preload no caller waits for queued until the page's locale is known", async () => {
+    const { calls, chart } = browserApp();
+    vi.stubGlobal("window", {});
+    await loadWithWords(() => Promise.resolve(1));
+    preloadNamespaces([chart]);
+    await flush();
+    expect(calls).toEqual([]);
   });
 
   it("resolves with the module alone where nothing is hoisted, or on a server", async () => {

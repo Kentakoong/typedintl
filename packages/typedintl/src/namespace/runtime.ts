@@ -3,6 +3,7 @@ import type { NamespacesSource } from "../core/define-types.js";
 import type { ResolvedSource } from "../core/glob.js";
 import { createChainResolver, createIntlWith } from "../core/intl.js";
 import {
+  awaitedInTest,
   freezeWords,
   type HandleState,
   handleState,
@@ -700,6 +701,18 @@ function createStarter(
   const start = (id: string): Promise<void> => {
     if (locale === undefined) {
       if (queued.size < MAX_PATHS) queued.add(id);
+      // Under Vitest, a caller waiting for the words (`loadWithWords`) gets them in the active
+      // locale now: a test with no provider and no `setLocale` never knows the page's. Still queued,
+      // so the page's locale loads too once it is. A browser waits for it (hydration sets it), so a
+      // visitor of another locale never downloads the default's first. Inline (a helper call is not
+      // folded) so production bundles drop it.
+      if (
+        typeof process !== "undefined" &&
+        process.env.NODE_ENV !== "production" &&
+        awaitedInTest()
+      ) {
+        return hooks.start(getLocale(), id);
+      }
       known ??= new Promise<string>((resolve) => {
         settleKnown = resolve;
       });
