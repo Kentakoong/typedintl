@@ -22,8 +22,7 @@ concurrency:
 
 jobs:
   version-pr:
-    # AWS CodeBuild project typedintl-runner (one fresh runner per job).
-    runs-on: codebuild-typedintl-runner-${{ github.run_id }}-${{ github.run_attempt }}
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
       contents: write # push the version branch
