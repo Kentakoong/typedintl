@@ -370,6 +370,10 @@ async function checkBundles(appDir: string): Promise<void> {
   }
 }
 
+/** A catalog module of `words`. */
+const catalog = (words: Record<string, string>): string =>
+  `export default ${JSON.stringify(words)};\n`;
+
 /** Check 3: the CLI binary reports the right version and `check` runs on a tiny project. */
 function checkCli(appDir: string, cliVersion: string): void {
   const cliBin = installedBin(appDir, "@typedintl/cli", "typedintl");
@@ -382,21 +386,21 @@ function checkCli(appDir: string, cliVersion: string): void {
 
   mkdirSync(join(appDir, "locales"), { recursive: true });
   mkdirSync(join(appDir, "src"), { recursive: true });
-  writeFileSync(join(appDir, "locales/en.json"), JSON.stringify({ hello: "Hello" }));
-  writeFileSync(join(appDir, "locales/th.json"), JSON.stringify({ hello: "สวัสดี" }));
+  writeFileSync(join(appDir, "locales/en.ts"), catalog({ hello: "Hello" }));
+  writeFileSync(join(appDir, "locales/th.ts"), catalog({ hello: "สวัสดี" }));
   writeFileSync(join(appDir, "src/App.tsx"), `export const App = () => <div>{t("hello")}</div>;\n`);
   writeFileSync(
     join(appDir, "typedintl.config.json"),
     JSON.stringify({
       defaultLocale: "en",
       locales: ["en", "th"],
-      catalogs: ["locales/*.json"],
+      catalogs: ["locales/*.ts"],
       include: ["src/**/*.tsx"],
     }),
   );
   run(cliBin, ["check", "--format", "json"], appDir);
-  writeFileSync(join(appDir, "locales/en.json"), JSON.stringify({ hello: "Hello {name}" }));
-  writeFileSync(join(appDir, "locales/th.json"), JSON.stringify({ hello: "สวัสดี {name}" }));
+  writeFileSync(join(appDir, "locales/en.ts"), catalog({ hello: "Hello {name}" }));
+  writeFileSync(join(appDir, "locales/th.ts"), catalog({ hello: "สวัสดี {name}" }));
   run(cliBin, ["compile", "--out", "src/icu.compiled.ts"], appDir);
   run(cliBin, ["compile", "--out", "src/icu.compiled.ts", "--check"], appDir);
 }
