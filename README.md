@@ -130,7 +130,7 @@ The [benchmarks](benchmarks/README.md) compare typedintl with i18next, @formatjs
 
 <!-- comparison:start -->
 
-Measured on 2026-12-20 at `a01bdf8` with Node v24.24.0 (5 rounds). Compare rows within this run. A dash means the benchmark has no result for that cell.
+Measured on 2026-12-20 at `a01bdf8` with Node v24.24.0 (5 rounds). Compare rows within a column: each column comes from one machine. A dash means the benchmark has no result for that cell.
 
 | Library                           | Plural calls/s | Interpolation calls/s | Runtime gzip | Extra tsc time, 2,000 keys |
 | --------------------------------- | -------------: | --------------------: | -----------: | -------------------------: |
