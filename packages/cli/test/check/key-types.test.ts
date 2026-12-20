@@ -311,6 +311,27 @@ const MODULE_TRANSLATORS: Tree = {
     "export declare function createIntl(options: object): { t: (key: string) => string };",
     "export declare function defineI18n(options: object): { intl: { t: (key: string) => string } };",
   ],
+  // What a factory made, imported from another module, and a factory read off a namespace import.
+  "src/app-i18n.ts": [
+    'import { defineI18n } from "./intl-factories";',
+    "",
+    "export const i18n = defineI18n({});",
+  ],
+  "src/imported.ts": [
+    'import { i18n } from "./app-i18n";',
+    'import * as core from "@typedintl/core";',
+    "",
+    'export function fromImport(kind: "home" | "west"): string {',
+    "  const { intl } = i18n;",
+    "  const app = i18n.intl;",
+    "  return [intl.t(`nav.${kind}`), app.t(`nav.${kind}`)].join();",
+    "}",
+    "",
+    'export function fromNamespace(kind: "about" | "east"): string {',
+    "  const intl = core.createIntl({});",
+    "  return intl.t(`nav.${kind}`);",
+    "}",
+  ],
   // Nothing is handed in at the top of a module, and typedintl's factories make root translators.
   "src/factories.ts": [
     'import { createIntl, defineI18n as makeI18n } from "./intl-factories";',
@@ -744,6 +765,9 @@ describe.each(COMPILERS)(
         "undefined-typed-key:src/factories.ts:nav.near:18",
         "undefined-typed-key:src/factories.ts:nav.near:18",
         "undefined-typed-key:src/factories.ts:nav.beyond:23",
+        "undefined-typed-key:src/imported.ts:nav.west:7",
+        "undefined-typed-key:src/imported.ts:nav.west:7",
+        "undefined-typed-key:src/imported.ts:nav.east:12",
         "undefined-typed-key:src/objects.ts:nav.missing:8",
         "undefined-typed-key:src/objects.ts:nav.gone:13",
         "undefined-typed-key:src/objects.ts:nav.lost:19",

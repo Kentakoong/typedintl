@@ -627,7 +627,8 @@ type Binding =
   | ({ readonly kind: "param" } & EncoderParamRef)
   | { readonly kind: "opaque" }
   | { readonly kind: "shadow"; readonly parameter?: true }
-  | { readonly kind: "root-object" };
+  | { readonly kind: "root-object" }
+  | { readonly kind: "module-namespace"; readonly source: string };
 
 const ROOT_TRANSLATOR: Binding = { kind: "translator", prefix: "" };
 /**
@@ -636,7 +637,10 @@ const ROOT_TRANSLATOR: Binding = { kind: "translator", prefix: "" };
  */
 const PARAMETER_TRANSLATOR: Binding = { kind: "translator", prefix: "", parameter: true };
 const OPAQUE: Binding = { kind: "opaque" };
-/** An object a typedintl factory made, or part of one: its `t` is the root translator. */
+/**
+ * An object a typedintl factory made, part of one, or a local copy of an imported or module-level
+ * object (`const { intl } = i18n`): its `t` is the root translator.
+ */
 const ROOT_OBJECT: Binding = { kind: "root-object" };
 /**
  * typedintl's factories: the `t` of what they return (`createIntl(…).t`, `defineI18n(…).intl.t`) is
@@ -1210,10 +1214,23 @@ function memberRoot(node: Expression): Expression {
   return root.type === "AwaitExpression" ? unwrapExpr(root.argument) : root;
 }
 
-/** `createIntl(…)`, or `make(…)` after `import { createIntl as make }`, from a typedintl factory source. */
+/**
+ * `createIntl(…)`, `make(…)` after `import { createIntl as make }`, or `core.createIntl(…)` after
+ * `import * as core`, from a typedintl factory source.
+ */
 function isFactoryCall(node: Expression, bindings: Bindings): boolean {
   if (node.type !== "CallExpression") return false;
   const callee = unwrapExpr(node.callee);
+  if (callee.type === "MemberExpression") {
+    const object = unwrapExpr(callee.object);
+    if (callee.computed || object.type !== "Identifier") return false;
+    const module = lookupBinding(bindings, object.name);
+    return (
+      module?.kind === "module-namespace" &&
+      ROOT_FACTORIES.has(callee.property.name) &&
+      FACTORY_SOURCE_RE.test(module.source)
+    );
+  }
   if (callee.type !== "Identifier") return false;
   const bound = lookupBinding(bindings, callee.name);
   return (
@@ -1221,12 +1238,6 @@ function isFactoryCall(node: Expression, bindings: Bindings): boolean {
     ROOT_FACTORIES.has(bound.imported) &&
     FACTORY_SOURCE_RE.test(bound.source)
   );
-}
-
-/** A typedintl factory call, or a name bound to what one made (see {@link ROOT_OBJECT}). */
-function isFactoryObject(root: Expression, bindings: Bindings): boolean {
-  if (root.type !== "Identifier") return isFactoryCall(root, bindings);
-  return lookupBinding(bindings, root.name)?.kind === "root-object";
 }
 
 /**
@@ -1266,8 +1277,9 @@ function bindingOfInit(
     const value = staticString(init, bindings);
     if (value !== undefined) return { kind: "literal", value };
   }
-  // `const intl = createIntl(…)`, `const app = i18n.intl`: its `t` is the root translator.
-  return isFactoryObject(memberRoot(init), bindings) ? ROOT_OBJECT : undefined;
+  // `const intl = createIntl(…)`, `const app = i18n.intl` (with `i18n` imported, module-level or
+  // made by a factory): its `t` is the root translator. A `const` string is a literal first.
+  return isRootObject(memberRoot(init), bindings) ? ROOT_OBJECT : undefined;
 }
 
 /** The `@typedintl/core/forms` factory whose type argument types an encoder's codes. */
@@ -2574,7 +2586,7 @@ function bindDestructuredTranslators(
   init: Expression,
 ): void {
   const binding = translatorOfObject(init, state);
-  const rootObject = isFactoryObject(memberRoot(init), state);
+  const rootObject = isRootObject(memberRoot(init), state);
   for (const prop of pattern.properties) {
     if (prop.type !== "Property" || prop.computed || prop.key.type !== "Identifier") continue;
     const target = prop.value.type === "AssignmentPattern" ? prop.value.left : prop.value;
@@ -3068,6 +3080,14 @@ function bindImports(state: ScanState, node: Extract<Node, { type: "ImportDeclar
   for (const spec of node.specifiers) {
     if (spec.type === "ImportDefaultSpecifier") {
       bindDefaultImport(state, spec.local.name, node.source.value);
+      continue;
+    }
+    if (spec.type === "ImportNamespaceSpecifier") {
+      // `import * as core from "@typedintl/core"`: `core.createIntl(…)` is a factory call.
+      const name = spec.local.name;
+      if (!isTranslatorName(state, name)) {
+        state.scopes[0]?.set(name, { kind: "module-namespace", source: node.source.value });
+      }
       continue;
     }
     if (spec.type !== "ImportSpecifier" || spec.importKind === "type") continue;
