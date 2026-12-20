@@ -712,6 +712,26 @@ export const tracked = new WeakMap<
 const isBrowser = (): boolean => typeof window !== "undefined";
 
 /**
+ * Loads `id` in `locales` for a route's reads, `undefined` when nothing is left to wait for.
+ * Fallbacks as a render has them: a server's load holds them, a browser's defers them. A load that
+ * ended may still be settling (its words not read yet): it is waited for too.
+ */
+function loadPicked(
+  hooks: Pick<Hooks, "loading" | "start">,
+  modules: Pick<Modules, "isComplete">,
+  id: string,
+  locales: readonly string[],
+): Promise<void> | undefined {
+  const loads = locales.flatMap((target) => {
+    const loading = modules.isComplete(target, id)
+      ? hooks.loading(target, id)
+      : hooks.start(target, id);
+    return loading === undefined ? [] : [loading];
+  });
+  return loads.length === 0 ? undefined : Promise.all(loads).then(() => undefined);
+}
+
+/**
  * Starts loads in the browser as namespaces are asked for ahead (`import()`) or expected by the
  * page (each as soon as its module defines it): in the page's locale once it is known (a locale
  * switch, a render, or the server's list), queued until then so a visitor of another locale does
@@ -771,17 +791,7 @@ function createStarter(
         hooks.start(target, state.id).catch(() => undefined);
       }
     },
-    // Fallbacks as a render has them: a server's load holds them, a browser's defers them.
-    load: (state, pick) => {
-      // A load that ended may still be settling (its words not read yet): it is waited for too.
-      const loads = pick(allLocales(), getLocale()).flatMap((target) => {
-        const loading = modules.isComplete(target, state.id)
-          ? hooks.loading(target, state.id)
-          : hooks.start(target, state.id);
-        return loading === undefined ? [] : [loading];
-      });
-      return loads.length === 0 ? undefined : Promise.all(loads).then(() => undefined);
-    },
+    load: (state, pick) => loadPicked(hooks, modules, state.id, pick(allLocales(), getLocale())),
     settle: (next) => {
       if (locale === next) return;
       locale = next;
