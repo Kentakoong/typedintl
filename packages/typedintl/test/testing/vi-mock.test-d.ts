@@ -44,6 +44,15 @@ vi.mock(import("@typedintl/core/providers/react"), async (orig) => ({
     return createUseLocaleMock<"en" | "th">(state.locale);
   },
 }));
+// A function that answers the locale: no getter, and it fits the unbound and the bound hook.
+vi.mock(import("@typedintl/core/providers/react"), async (orig) => ({
+  ...(await orig()),
+  useLocale: createUseLocaleMock<"en" | "th">(() => state.locale),
+}));
+vi.mock(import("./app-i18n.js"), async (orig) => ({
+  ...(await orig()),
+  useLocale: createUseLocaleMock(() => state.locale),
+}));
 vi.mock(import("./app-i18n.js"), async (orig) => ({
   ...(await orig()),
   get useLocale() {

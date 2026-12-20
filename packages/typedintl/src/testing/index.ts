@@ -507,16 +507,18 @@ export interface UseLocaleMock<TLocale extends string> {
 type MockedLocale<TLocale extends string> = string extends TLocale ? RegisteredLocale : TLocale;
 
 /**
+/**
  * A stand-in for an app's `useLocale` hook: the `[locale, setLocale]` tuple. `setLocale` resolves at
- * once and calls `onChange` when given; the tuple keeps its identity between calls, as the real
- * hook's does. It fits the unbound `useLocale<TLocale>()` as well as a bound hook (`createReactIntl`,
- * `defineI18n`, `createNextIntl`).
+ * once and calls `onChange` when given; the tuple keeps its identity between calls while the locale
+ * is the same, as the real hook's does. It fits the unbound `useLocale<TLocale>()` as well as a
+ * bound hook (`createReactIntl`, `defineI18n`, `createNextIntl`).
  *
  * `locale` and `onChange` are typed by the locales of the bound hook it goes in, else by the
  * registered ones. An app that augments no `Register` names its own where nothing says them (a mock
  * stored first, or for the unbound hook): `createUseLocaleMock<Locale>("en")`.
  *
- * @param locale - The locale the hook answers.
+ * @param locale - The locale the hook answers, or a function that answers it: the hook calls it
+ *   each time a component calls the hook, so a test can change the locale while it runs.
  * @param onChange - Called with each locale the component asks for.
  * @returns The mocked hook.
  * @example
@@ -526,37 +528,38 @@ type MockedLocale<TLocale extends string> = string extends TLocale ? RegisteredL
  *   useLocale: createUseLocaleMock("en"),
  * }));
  * ```
- * @example A locale the test changes while it runs: a getter, as a wrapper function does not fit the
- * unbound hook's type parameter. Each read is a new mock.
+ * @example A locale the test changes while it runs: a function, read at each call of the hook.
  * ```ts
  * const state = vi.hoisted((): { locale: Locale } => ({ locale: "en" }));
- * vi.mock(import("@typedintl/core/providers/react"), async (importOriginal) => ({
- *   ...(await importOriginal()),
- *   get useLocale() {
- *     return createUseLocaleMock<Locale>(state.locale);
- *   },
- * }));
+ * vi.mock(import("@typedintl/core/providers/react"), async (importOriginal) => {
+ *   const { createUseLocaleMock } = await import("@typedintl/core/testing");
+ *   return { ...(await importOriginal()), useLocale: createUseLocaleMock<Locale>(() => state.locale) };
+ * });
  * // In a test: state.locale = "th", then render again.
  * ```
  */
 export function createUseLocaleMock<TLocale extends string = RegisteredLocale>(
-  locale: NoInfer<MockedLocale<TLocale>>,
+  locale: NoInfer<MockedLocale<TLocale>> | (() => NoInfer<MockedLocale<TLocale>>),
   onChange?: (locale: MockedLocale<TLocale>) => void,
 ): UseLocaleMock<MockedLocale<TLocale>>;
 // For an unbound hook named by an annotation: TypeScript reads `TLocale` above as that hook's own
 // type parameter, which no locale is assignable to, and takes this one.
 export function createUseLocaleMock(
-  locale: RegisteredLocale,
+  locale: RegisteredLocale | (() => RegisteredLocale),
   onChange?: (locale: RegisteredLocale) => void,
 ): UseLocaleMock<RegisteredLocale>;
 export function createUseLocaleMock<TLocale extends string>(
-  locale: TLocale,
+  locale: TLocale | (() => TLocale),
   onChange?: (locale: TLocale) => void,
 ): UseLocaleMock<TLocale> {
   const setLocale = (next: TLocale): Promise<void> => {
     onChange?.(next);
     return Promise.resolve();
   };
-  const tuple = [locale, setLocale] as const;
-  return () => tuple;
+  let tuple: readonly [TLocale, typeof setLocale] | undefined;
+  return () => {
+    const current = typeof locale === "function" ? locale() : locale;
+    if (tuple?.[0] !== current) tuple = [current, setLocale] as const;
+    return tuple;
+  };
 }
