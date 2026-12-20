@@ -60,7 +60,8 @@ const BUDGETS: readonly SizeBudget[] = [
     // 0.4.0, +~310 B: namespace values in every instance: `t.scope(checkout)`, `loadNamespace(checkout)` and the words a `defineMessages` handle carries (merged into the default locale on first use). Measured 4164 B + 1%.
     // 0.4.0 review, +~55 B: a namespace scoped from a scoped translator scopes from the root (its words are at its id). Measured 4222 B + 1%.
     // 0.4.0, +~135 B: a scoped translator keeps each joined key's value per locale, so `t` of a namespace finds a message with one lookup, as on a whole catalog (it was ~2x slower per call). Measured 4404 B + 1%.
-    maxGzipBytes: 4450,
+    // 0.6.0, +~145 B: `t()` contains a throwing `onMissing` or `missing` function (~70 B), the `guard` hook (~55 B), and `t.map` items leave out `then` (~20 B). Measured 4583 B + 1%.
+    maxGzipBytes: 4630,
   },
   {
     name: "typedintl (defineI18n)",
@@ -77,7 +78,8 @@ const BUDGETS: readonly SizeBudget[] = [
     // 0.2.1, +~60 B: `t()` hands the syntax a context that reports an argument the call did not pass as `missing-params` (`onMissing`). Measured 6907 B + 1%.
     // 0.4.0, +~350 B: namespace values in every instance: `t.scope(checkout)`, `loadNamespace(checkout)` and the words a `defineMessages` handle carries (merged into the default locale on first use). Measured 7258 B + 1%.
     // 0.4.0, +~140 B: a scoped translator keeps each joined key's value per locale, so `t` of a namespace finds a message with one lookup, as on a whole catalog (it was ~2x slower per call). Measured 7474 B + 1%.
-    maxGzipBytes: 7550,
+    // 0.6.0, +~145 B: `t()` contains a throwing `onMissing` or `missing` function (~70 B), the `guard` hook (~55 B), and `t.map` items leave out `then` (~20 B). Measured 7650 B + 1%.
+    maxGzipBytes: 7730,
   },
   {
     // defineI18n only bundles the simple syntax; the ICU parser is opt-in (`syntax: icuSyntax`).
@@ -93,7 +95,22 @@ const BUDGETS: readonly SizeBudget[] = [
     // 0.4.0 review, +~110 B: `defaultWords(namespace)` (~85 B, the default-locale words, synchronously) and the loads `loadWithWords` collects (~25 B). Measured 8054 B + 1%.
     // 0.4.0, -~27 B: development warnings no longer leave code behind in production (the render-load warning, the `errors` and undeclared-locale checks). Measured 8027 B + 1%.
     // 0.4.0, +~140 B: a scoped translator keeps each joined key's value per locale, so `t` of a namespace finds a message with one lookup, as on a whole catalog (it was ~2x slower per call). Measured 8197 B + 1%.
-    maxGzipBytes: 8280,
+    // 0.6.0, +~700 B: the `createIntl` additions (~145 B), and the new exports `createMissingReporter` (~400 B) and `guardValues` (~155 B with the core bundled). Measured 8926 B + 1%.
+    maxGzipBytes: 9015,
+  },
+  {
+    // An opt-in `onMissing`: bundled only by an app that imports it.
+    name: "typedintl (createMissingReporter)",
+    entry: "packages/typedintl/dist/core/index.js",
+    exports: ["createMissingReporter"],
+    maxGzipBytes: 460,
+  },
+  {
+    // An opt-in `guard`: bundled only by an app that imports it.
+    name: "typedintl (guardValues)",
+    entry: "packages/typedintl/dist/core/index.js",
+    exports: ["guardValues"],
+    maxGzipBytes: 445,
   },
   {
     name: "@typedintl/core/config",
@@ -171,6 +188,17 @@ const BUDGETS: readonly SizeBudget[] = [
     ],
   },
   {
+    // One message outside an instance (an error page, a Worker), as the build plugins alias it.
+    name: "typedintl/syntax/icu/precompiled (formatMessage)",
+    entry: "packages/typedintl/dist/syntax/icu/precompiled/index.js",
+    exports: ["formatMessage"],
+    maxGzipBytes: 3905,
+    forbidInputs: [
+      "node_modules/@formatjs/icu-messageformat-parser/",
+      "node_modules/@formatjs/icu-skeleton-parser/",
+    ],
+  },
+  {
     // `icuSyntax` is a `/*#__PURE__*/` instance: a constant alone bundles no runtime.
     name: "typedintl/syntax/icu/precompiled (constant)",
     entry: "packages/typedintl/dist/syntax/icu/precompiled/index.js",
@@ -205,7 +233,8 @@ const BUDGETS: readonly SizeBudget[] = [
     // 0.4.0, +~320 B: namespace values in every instance: `t.scope(checkout)`, `loadNamespace(checkout)` and the words a `defineMessages` handle carries (merged into the default locale on first use). Measured 4246 B + 1%.
     // 0.4.0 review, +~55 B: a namespace scoped from a scoped translator scopes from the root (its words are at its id). Measured 4302 B + 1%.
     // 0.4.0, +~135 B: a scoped translator keeps each joined key's value per locale, so `t` of a namespace finds a message with one lookup, as on a whole catalog (it was ~2x slower per call). Measured 4481 B + 1%.
-    maxGzipBytes: 4530,
+    // 0.6.0, +~145 B: `t()` contains a throwing `onMissing` or `missing` function (~70 B), the `guard` hook (~55 B), and `t.map` items leave out `then` (~20 B). Measured 4663 B + 1%.
+    maxGzipBytes: 4710,
   },
   {
     name: "@typedintl/core/syntax/i18next",
@@ -234,7 +263,8 @@ const BUDGETS: readonly SizeBudget[] = [
     // 0.2.1, +~30 B: `useTranslations` reports the namespaces mounted components read, which a split locale switch loads. Measured 1427 B + 1%.
     // 0.4.0, +~80 B: `useTranslations(namespace, subtree)` and the hook that waits for a namespace-valued errors binding. Measured 1513 B + 1%.
     // 0.4.0 review, +~75 B: `useTranslations` calls `use()` on every render, a settled thenable when nothing loads (~45 B), and a new controlled locale starts its words before the render (~30 B). Measured 1589 B + 1%.
-    maxGzipBytes: 1605,
+    // 0.6.0, +~80 B: one React context per realm, under a `Symbol.for` key, shared by every copy of the package. Measured 1637 B + 1%.
+    maxGzipBytes: 1655,
   },
   {
     name: "typedintl/providers/react (defineI18n)",
@@ -254,7 +284,8 @@ const BUDGETS: readonly SizeBudget[] = [
     // 0.4.0 review, +~90 B: `use()` on every render (~55 B) and a new controlled locale starting its words before the render (~35 B). Measured 7515 B + 1%.
     // 0.4.0, -~30 B: development warnings no longer leave code behind in production (the render-load warning, the `errors` and undeclared-locale checks). Measured 7485 B + 1%.
     // 0.4.0, +~140 B: a scoped translator keeps each joined key's value per locale, so `t` of a namespace finds a message with one lookup, as on a whole catalog (it was ~2x slower per call). Measured 7658 B + 1%.
-    maxGzipBytes: 7740,
+    // 0.6.0, +~220 B: the `createIntl` additions (~145 B) and one React context per realm (~80 B). Measured 7881 B + 1%.
+    maxGzipBytes: 7960,
     forbidInputs: ["dist/testing/"],
   },
   {
@@ -283,7 +314,8 @@ const BUDGETS: readonly SizeBudget[] = [
     // 0.4.0, +~540 B: namespace values in every instance, and `createNextIntl`'s namespace mode (`getTranslations(checkout)`, request-pinned views of the one namespace store). Measured 10139 B + 1%.
     // 0.4.0 review, +~75 B: `use()` on every render (~45 B) and a new controlled locale starting its words before the render (~30 B). Measured 10263 B + 1%.
     // 0.4.0, +~130 B: a scoped translator keeps each joined key's value per locale, so `t` of a namespace finds a message with one lookup, as on a whole catalog (it was ~2x slower per call). Measured 10451 B + 1%.
-    maxGzipBytes: 10560,
+    // 0.6.0, +~220 B: the `createIntl` additions (~145 B) and one React context per realm (~80 B). Measured 10685 B + 1%.
+    maxGzipBytes: 10790,
   },
   {
     name: "@typedintl/core/providers/next/server",
@@ -299,7 +331,8 @@ const BUDGETS: readonly SizeBudget[] = [
     // 0.4.0, +~550 B: namespace values in every instance, and `createNextIntl`'s namespace mode (`getTranslations(checkout)`, request-pinned views of the one namespace store). Measured 10390 B + 1%.
     // 0.4.0, +~700 B: `withRouteWords`, which `withTypedintl` wraps App Router segments with to send their Client Components' words (and precompiled ICU) with the RSC payload. Measured 11088 B + 1%.
     // 0.4.0, +~140 B: a scoped translator keeps each joined key's value per locale, so `t` of a namespace finds a message with one lookup, as on a whole catalog (it was ~2x slower per call). Measured 11321 B + 1%.
-    maxGzipBytes: 11440,
+    // 0.6.0, +~140 B: the `createIntl` additions. Measured 11504 B + 1%.
+    maxGzipBytes: 11620,
     allowImports: ["node:*"],
   },
   {
@@ -333,7 +366,8 @@ const BUDGETS: readonly SizeBudget[] = [
     // 0.4.0, -~175 B: development warnings no longer leave code behind in production (the render-load warning, the `errors` and undeclared-locale checks). Measured 9756 B + 1%.
     // 0.4.0, +~155 B: words a Next.js route carried load with no request (and warn of no render-time load), and a load's fulfilled promise for a render React replays. Measured 9911 B + 1%.
     // 0.4.0, +~125 B: a scoped translator keeps each joined key's value per locale, so `t` of a namespace finds a message with one lookup, as on a whole catalog (it was ~2x slower per call). Measured 10071 B + 1%.
-    maxGzipBytes: 10180,
+    // 0.6.0, +~150 B: the `createIntl` additions. Measured 10295 B + 1%.
+    maxGzipBytes: 10400,
   },
   {
     // A server renders the hints from the build's chunk map: browser bundles import the stub
@@ -450,7 +484,8 @@ const BUDGETS: readonly SizeBudget[] = [
     // 0.4.0 review, +~55 B: a namespace scoped from a scoped translator scopes from the root (its words are at its id). Measured 5203 B + 1%.
     // 0.4.0 review, +~75 B: `use()` on every render (~45 B) and a new controlled locale starting its words before the render (~30 B). Measured 5293 B + 1%.
     // 0.4.0, +~125 B: a scoped translator keeps each joined key's value per locale, so `t` of a namespace finds a message with one lookup, as on a whole catalog (it was ~2x slower per call). Measured 5462 B + 1%.
-    maxGzipBytes: 5520,
+    // 0.6.0, +~215 B: the `createIntl` additions (~145 B) and one React context per realm (~80 B). Measured 5684 B + 1%.
+    maxGzipBytes: 5740,
   },
   {
     // An ICU app that passes the precompiled `icuSyntax` to `createIntl` from the core entry: the
@@ -468,7 +503,8 @@ const BUDGETS: readonly SizeBudget[] = [
     // 0.2.0 combined (#77 + #78 + #79): measured 7080 B, ~1% headroom.
     // 0.4.0, +~380 B: namespace values in every instance: `t.scope(checkout)`, `loadNamespace(checkout)` and the words a `defineMessages` handle carries (merged into the default locale on first use). Measured 7474 B + 1%.
     // 0.4.0, +~130 B: a scoped translator keeps each joined key's value per locale, so `t` of a namespace finds a message with one lookup, as on a whole catalog (it was ~2x slower per call). Measured 7700 B + 1%.
-    maxGzipBytes: 7780,
+    // 0.6.0, +~140 B: the `createIntl` additions. Measured 7879 B + 1%.
+    maxGzipBytes: 7960,
   },
   {
     // `createIntl` from the ICU entry defaults to its `icuSyntax`: no simple syntax (~0.6 KB less).
@@ -480,7 +516,8 @@ const BUDGETS: readonly SizeBudget[] = [
     // 0.2.1, +~20 B: `t()` hands the syntax a context that reports an argument the call did not pass as `missing-params` (`onMissing`). Measured 6535 B + 1%.
     // 0.4.0, +~300 B: namespace values in every instance: `t.scope(checkout)`, `loadNamespace(checkout)` and the words a `defineMessages` handle carries (merged into the default locale on first use). Measured 6842 B + 1%.
     // 0.4.0, +~140 B: a scoped translator keeps each joined key's value per locale, so `t` of a namespace finds a message with one lookup, as on a whole catalog (it was ~2x slower per call). Measured 7087 B + 1%.
-    maxGzipBytes: 7160,
+    // 0.6.0, +~145 B: the `createIntl` additions. Measured 7271 B + 1%.
+    maxGzipBytes: 7345,
     forbidInputs: [
       "node_modules/@formatjs/icu-messageformat-parser/",
       "node_modules/@formatjs/icu-skeleton-parser/",
@@ -509,7 +546,8 @@ const BUDGETS: readonly SizeBudget[] = [
     // 0.4.0 review, +~85 B: `use()` on every render (~55 B) and a new controlled locale starting its words before the render (~30 B). Measured 10135 B + 1%.
     // 0.4.0, -~77 B: development warnings no longer leave code behind in production (the render-load warning, the `errors` and undeclared-locale checks). Measured 10112 B + 1%.
     // 0.4.0, +~140 B: a scoped translator keeps each joined key's value per locale, so `t` of a namespace finds a message with one lookup, as on a whole catalog (it was ~2x slower per call). Measured 10283 B + 1%.
-    maxGzipBytes: 10390,
+    // 0.6.0, +~225 B: the `createIntl` additions (~145 B) and one React context per realm (~80 B). Measured 10503 B + 1%.
+    maxGzipBytes: 10610,
     forbidInputs: ["dist/testing/"],
   },
   {
@@ -534,7 +572,8 @@ const BUDGETS: readonly SizeBudget[] = [
     // 0.4.0 review, +~95 B: `use()` on every render (~60 B) and a new controlled locale starting its words before the render (~35 B). Measured 10759 B + 1%.
     // 0.4.0, -~82 B: development warnings no longer leave code behind in production (the render-load warning, the `errors` and undeclared-locale checks). Measured 10730 B + 1%.
     // 0.4.0, +~135 B: a scoped translator keeps each joined key's value per locale, so `t` of a namespace finds a message with one lookup, as on a whole catalog (it was ~2x slower per call). Measured 10899 B + 1%.
-    maxGzipBytes: 11010,
+    // 0.6.0, +~230 B: the `createIntl` additions (~145 B) and one React context per realm (~80 B). Measured 11132 B + 1%.
+    maxGzipBytes: 11245,
   },
   {
     name: "app: errors client + bindErrors",
