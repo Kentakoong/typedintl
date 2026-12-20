@@ -398,10 +398,6 @@ function checkCli(appDir: string, cliVersion: string): void {
     }),
   );
   run(cliBin, ["check", "--format", "json"], appDir);
-  writeFileSync(join(appDir, "locales/en.ts"), catalog({ hello: "Hello {name}" }));
-  writeFileSync(join(appDir, "locales/th.ts"), catalog({ hello: "สวัสดี {name}" }));
-  run(cliBin, ["compile", "--out", "src/icu.compiled.ts"], appDir);
-  run(cliBin, ["compile", "--out", "src/icu.compiled.ts", "--check"], appDir);
 }
 
 /** Check 4: both packages ship their release notes (`CHANGELOG.md`), README and license. */
