@@ -9,6 +9,7 @@ import { legacyNumberIssues } from "./import-registry.js";
 import {
   DERIVED_VERSION_HASH_BASE,
   derivedVersionMark,
+  isVersionDerived,
   fileHash,
   normalizeEol,
   registryHash,
@@ -800,8 +801,15 @@ async function checkAgainst(
   const against = await againstSource(sources, options, compared.lock);
   if (against === undefined) return { diff: undefined };
   const { vendored } = compared;
-  // What a pull would vendor now: a version derived as the pull derives it.
-  const source = withDerivedVersion(await loadRegistrySource(sources, against, options), vendored, {
+  // What a pull would vendor now: a version derived as the pull derives it, or, for a copy
+  // vendored at an explicit version (--contract-version), the source read at that version.
+  const explicit = isObj(vendored) && !isVersionDerived(vendored) ? vendored["version"] : undefined;
+  const loaded = await loadRegistrySource(sources, against, {
+    ...options,
+    fallbackContractVersion:
+      typeof explicit === "string" && SEMVER_RE.test(explicit) ? explicit : undefined,
+  });
+  const source = withDerivedVersion(loaded, vendored, {
     lock: compared.lock,
     out: options.out,
     onWarning: undefined,

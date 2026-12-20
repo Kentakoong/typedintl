@@ -23,6 +23,14 @@ const SECOND = text({
   codes: { ...REGISTRY.codes, "auth.locked": { status: 423 } },
 });
 const FILE = "contracts/errors.json";
+/** A code list without contractVersion, committed next to {@link FILE}. */
+const CODE_LIST_FILE = "contracts/codes.json";
+const CODE_LIST = text({
+  version: 3,
+  name: "errors",
+  domains: [{ id: "team" }],
+  codes: [{ code: "team.denied", status: 403, title: "Denied" }],
+});
 /** The https URL the test git config rewrites to a local bare repository. */
 const REMOTE = "https://git.example.test/acme/api.git";
 
@@ -50,6 +58,7 @@ beforeAll(async () => {
   git(upstream, "init", "--quiet", "-b", "main");
   await mkdir(path.join(upstream, "contracts"));
   await writeFile(path.join(upstream, FILE), FIRST);
+  await writeFile(path.join(upstream, CODE_LIST_FILE), CODE_LIST);
   git(upstream, "add", ".");
   git(upstream, "commit", "--quiet", "-m", "first");
   first = git(upstream, "rev-parse", "HEAD");
@@ -148,6 +157,25 @@ describe("git sources pinned to a commit", () => {
     await expect(
       pullContract(sources, { from: `git+${REMOTE}#${missing}:${FILE}` }),
     ).rejects.toThrow(/Cannot read .*: /u);
+  });
+});
+
+describe("a code list pulled at --contract-version from git", () => {
+  it("stays in sync in check --against, from the remote and from a checkout", async () => {
+    const { dir, trusted: sources } = await project();
+    const relative = path.relative(dir, upstream).replaceAll("\\", "/");
+    for (const from of [
+      `git+${REMOTE}#main:${CODE_LIST_FILE}`,
+      `${relative}#main:${CODE_LIST_FILE}`,
+    ]) {
+      // oxlint-disable-next-line no-await-in-loop -- One source after the other.
+      const pulled = await pullContract(sources, { from, contractVersion: "2.3.0" });
+      expect(pulled.lock?.version).toBe("2.3.0");
+      // oxlint-disable-next-line no-await-in-loop -- One source after the other.
+      expect((await checkContract(sources, { against: from })).findings).toEqual([]);
+      // oxlint-disable-next-line no-await-in-loop -- One source after the other.
+      expect((await checkContract(sources)).findings).toEqual([]);
+    }
   });
 });
 

@@ -46,6 +46,13 @@ export interface RegistrySourceOptions {
    * registry has none of its own (see {@link LoadedRegistrySource.versioned}).
    */
   readonly contractVersion?: string | undefined;
+  /**
+   * Contract version of a converted code-list source that has none of its own, when
+   * {@link contractVersion} is not given: a source's own `contractVersion` wins. `contract check`
+   * passes the version a vendored copy was pulled at with `--contract-version`, so the source is
+   * read as that pull read it.
+   */
+  readonly fallbackContractVersion?: string | undefined;
   /** `fetch` implementation. @default globalThis.fetch */
   readonly fetch?: typeof fetch | undefined;
   /** Largest accepted registry, in bytes. @default 10 MB */
@@ -504,6 +511,10 @@ function convertSource(loaded: ReadSource, options: RegistrySourceOptions): Load
   let result: ReturnType<typeof importCodeListV3>;
   try {
     result = importCodeListV3(loaded.raw, { version: options.contractVersion });
+    const fallback = options.fallbackContractVersion;
+    if (!result.versioned && fallback !== undefined) {
+      result = importCodeListV3(loaded.raw, { version: fallback });
+    }
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
     throw new Error(`Registry "${loaded.spec}" is not a code-list-v3 registry: ${reason}`, {

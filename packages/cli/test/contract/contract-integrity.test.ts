@@ -356,6 +356,29 @@ describe("contract versions of code lists without contractVersion", () => {
     ).not.toBe(0);
   });
 
+  it("check stays in sync with a code list pulled at --contract-version", async () => {
+    const run = cli({ [UPSTREAM]: text(codeList()) });
+    expect(
+      await run.run("contract", "pull", "--from", UPSTREAM, "--contract-version", "2.3.0"),
+    ).toBe(0);
+    expect(await run.run("contract", "check")).toBe(0);
+    expect(await run.run("contract", "check", "--against", UPSTREAM)).toBe(0);
+    expect(run.stdout.at(-1)).toBe("Error contract is in sync with its lock.");
+    // A real change is still drift, at the pulled version, not as a derived one.
+    await run.sources.writeFile(
+      UPSTREAM,
+      text(
+        codeList((codes) => {
+          codes.push({ code: "team.gone", status: 410 });
+        }),
+      ),
+    );
+    expect(await run.run("contract", "check")).toBe(1);
+    const output = run.stdout.at(-1) ?? "";
+    expect(output).toContain("[contract-drift]");
+    expect(output).not.toContain("versionDerived");
+  });
+
   it("pull derives the version from the changes since the vendored copy", async () => {
     const sources = createMemorySourceProvider({ [UPSTREAM]: text(codeList()) });
     const pull = async () => (await pullContract(sources, { from: UPSTREAM })).lock?.version;
