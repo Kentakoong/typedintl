@@ -149,6 +149,54 @@ describe("scanner: conditional, logical and const keys (CLI-06)", () => {
     ]);
   });
 
+  it("lets a comment above a multi-line call, or above its key, silence a dynamic key", () => {
+    const scan = scanSourceFile(
+      "src/App.tsx",
+      `
+        // typedintl-ignore-next-line -- above the call
+        t(
+          aboveCall,
+        );
+        t(
+          // typedintl-ignore-next-line -- above the key
+          aboveKey,
+        );
+        t(
+          reported,
+        );
+      `,
+    );
+    expect(scan.dynamicKeys.map((finding) => finding.expression)).toEqual(["t( reported, )"]);
+    expect(scan.suppressions?.map((comment) => comment.used)).toEqual([true, true]);
+  });
+
+  it("follows a module-level const copied into a local, for a key, a prefix and a namespace", async () => {
+    const result = await checkProject(
+      createMemorySourceProvider({
+        "locales/en.ts": catalogModule({ a: { x: "X" } }),
+        "src/App.tsx": [
+          'import { useTranslations } from "@typedintl/core/providers/react";',
+          'const MISSING = "a.missing";',
+          'const BASE = "a";',
+          'const NS = "a";',
+          "export function App() {",
+          "  const key = MISSING;",
+          "  const prefix = BASE;",
+          "  const ns = NS;",
+          "  const tn = useTranslations(ns);",
+          '  return [t(key), t(`${prefix}.gone`), tn("lost"), tn("x")];',
+          "}",
+        ].join("\n"),
+      }),
+      {},
+    );
+    expect(
+      result.diagnostics
+        .filter((d) => d.rule === "undefined-key" || d.rule === "dynamic-key")
+        .map((d) => `${d.rule}:${d.key ?? ""}`),
+    ).toEqual(["undefined-key:a.missing", "undefined-key:a.gone", "undefined-key:a.lost"]);
+  });
+
   it("catches undefined keys inside conditionals and marks both branches used", async () => {
     const result = await checkProject(
       createMemorySourceProvider({

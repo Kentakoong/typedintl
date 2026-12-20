@@ -394,12 +394,13 @@ describe("a parent namespace's key over a child namespace (D2)", () => {
     );
   });
 
-  it("check reports it", async () => {
+  it("check reports it: a warning, since both keys survive at runtime", async () => {
     const { run, stdout } = makeIo(createMemorySourceProvider(overlapping()));
-    expect(await run(["check", "--format", "json"])).toBe(1);
+    await run(["check", "--format", "json"]);
     const out = stdout.join("\n");
     expect(out).toContain('"rule": "duplicate-key"');
     expect(out).toContain("checkout.payment.title");
+    expect(out).toContain("both load, but export and import cannot tell their words apart");
   });
 });
 

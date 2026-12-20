@@ -1076,24 +1076,34 @@ export function prepareKeyTypes(
   openReaders(session, found, onDebug);
 }
 
+/** A project's reader, or why its types cannot be read; neither for a project with no tsconfig. */
+interface OpenedReader {
+  readonly reader?: KeyTypeReader | undefined;
+  readonly failure?: string | undefined;
+}
+
 async function openReader(
   session: KeyTypeSession,
   root: string,
   tsconfig: string | undefined,
   sinks: Sinks,
-): Promise<KeyTypeReader | undefined> {
+): Promise<OpenedReader> {
   const configFile = configFileOf(root, tsconfig);
   if (configFile === undefined || !existsSync(configFile)) {
     // A project with no tsconfig is not a TypeScript project; a named one that is missing is a mistake.
-    if (tsconfig === undefined) sinks.onDebug?.(`Key types: no tsconfig.json for ${root}.`);
-    else notice(session, sinks.onNotice, `"tsconfig" names ${tsconfig}, which does not exist`);
-    return undefined;
+    if (tsconfig === undefined) {
+      sinks.onDebug?.(`Key types: no tsconfig.json for ${root}.`);
+      return {};
+    }
+    const failure = `"tsconfig" names ${tsconfig}, which does not exist`;
+    notice(session, sinks.onNotice, failure);
+    return { failure };
   }
   openReaders(session, [{ root, configFile }], sinks.onDebug);
   session.loads.get(configFile)?.();
   const opened = await session.readers.get(configFile);
   if (opened?.failure !== undefined) notice(session, sinks.onNotice, opened.failure);
-  return opened?.reader;
+  return { reader: opened?.reader, failure: opened?.failure };
 }
 
 // ── Resolving the requests ──────────────────────────────────────────────────
@@ -1161,9 +1171,9 @@ function requestShapes(
 function typedReference(request: TypedKeyRequest, text: string): ExtractedKeyRef {
   const { finding } = request;
   const key = joinPrefix(request.prefix, text);
-  return finding?.suppressed === true
-    ? { ...request.ref, key, typed: true, silenced: finding.line }
-    : { ...request.ref, key, typed: true };
+  return finding?.suppressed === undefined
+    ? { ...request.ref, key, typed: true }
+    : { ...request.ref, key, typed: true, silenced: finding.suppressed };
 }
 
 /** Add what `request` resolves to, given the shapes of its expressions (none: all unknown). */
@@ -1195,8 +1205,9 @@ function resolveRequest(
   }
   const { finding } = request;
   if (!unresolved || finding === undefined) return;
-  if (finding.suppressed === true) out.silencedLines.add(finding.line);
-  else out.dynamicKeys.set(`${finding.line}:${finding.column}`, finding);
+  if (finding.suppressed === undefined) {
+    out.dynamicKeys.set(`${finding.line}:${finding.column}`, finding);
+  } else out.silencedLines.add(finding.suppressed);
 }
 
 const byPosition = (left: DynamicKeyFinding, right: DynamicKeyFinding): number =>
@@ -1217,6 +1228,19 @@ export interface TypedKeyResult {
   readonly scans: readonly FileScanResult[];
   /** Types were read: a key that stays dynamic is one no type bounds. */
   readonly read: boolean;
+  /**
+   * Why the types were not read, when keys built from variables needed them and the config asks
+   * for them (a missing named tsconfig, a compiler that failed or exited), and the first such key
+   * of each file: `check` reports it in each of those files.
+   */
+  readonly unread?: UnreadKeyTypes | undefined;
+}
+
+/** See {@link TypedKeyResult.unread}. */
+export interface UnreadKeyTypes {
+  readonly reason: string;
+  /** The first key built from variables of each file that has one. */
+  readonly at: readonly { readonly file: string; readonly line: number; readonly column: number }[];
 }
 
 type Shapes = Map<string, (readonly string[] | undefined)[]>;
@@ -1237,25 +1261,26 @@ function queriesOf(requests: readonly TypedKeyRequest[]): TypeQuery[] {
   return [...seen.values()];
 }
 
-/** The shapes of `queries`, read with the project's compiler; `undefined` when none can be. */
+/** The shapes of `queries`, read with the project's compiler, or why none can be. */
 async function readShapes(
   queries: ReadonlyMap<string, readonly TypeQuery[]>,
   root: string,
   options: KeyTypeOptions,
-): Promise<Shapes | undefined> {
+): Promise<{ readonly shapes?: Shapes | undefined; readonly failure?: string | undefined }> {
   const session = options.session ?? createKeyTypeSession();
   try {
-    const reader = await openReader(session, root, options.tsconfig, options);
-    if (reader === undefined) return undefined;
+    const { reader, failure } = await openReader(session, root, options.tsconfig, options);
+    if (reader === undefined) return { failure };
     const started = performance.now();
     const shapes = await reader.shapes(queries);
     options.onDebug?.(
       `Key types: read ${queries.size} file(s) in ${Math.round(performance.now() - started)} ms.`,
     );
-    return shapes;
+    return { shapes };
   } catch (error) {
-    notice(session, options.onNotice, `reading them failed: ${messageOf(error)}`);
-    return undefined;
+    const failure = `reading them failed: ${messageOf(error)}`;
+    notice(session, options.onNotice, failure);
+    return { failure };
   } finally {
     if (options.session === undefined) await session.close();
   }
@@ -1307,6 +1332,16 @@ function resolveScan(
   };
 }
 
+/** The first key left to the types in each scan that has one. */
+function firstTypedKeys(scans: readonly FileScanResult[]): UnreadKeyTypes["at"] {
+  return scans.flatMap((scan) => {
+    const first = scan.typedKeys?.[0]?.ref;
+    return first === undefined
+      ? []
+      : [{ file: first.file, line: first.line, column: first.column }];
+  });
+}
+
 /**
  * Resolve the key arguments the scanner left for the type checker
  * ({@link FileScanResult.typedKeys}): a key whose expressions have finite string types becomes
@@ -1331,11 +1366,12 @@ export async function resolveTypedKeys(
     root === undefined ? scan.file : path.resolve(root, scan.file).replaceAll("\\", "/");
   const queries = new Map<string, TypeQuery[]>();
   let shapes: Shapes | undefined;
+  let unread: string | undefined;
   if (options.enabled && root !== undefined) {
     for (const scan of scans) {
       if (scan.typedKeys !== undefined) queries.set(fileOf(scan), queriesOf(scan.typedKeys));
     }
-    shapes = await readShapes(queries, root, options);
+    ({ shapes, failure: unread } = await readShapes(queries, root, options));
   }
   const resolved = scans.map((scan) =>
     scan.typedKeys === undefined
@@ -1347,5 +1383,9 @@ export async function resolveTypedKeys(
           shapes?.get(fileOf(scan)),
         ),
   );
-  return { scans: resolved, read: shapes !== undefined };
+  return {
+    scans: resolved,
+    read: shapes !== undefined,
+    ...(unread === undefined ? {} : { unread: { reason: unread, at: firstTypedKeys(scans) } }),
+  };
 }

@@ -17,6 +17,7 @@ export const RULE_INPUTS: Readonly<Record<CheckRuleId, "source" | "catalog">> = 
   "unused-key": "source",
   "unused-dynamic-key": "source",
   "redundant-dynamic-prefix": "source",
+  "key-types-unread": "source",
   "dynamic-key": "source",
   "indirect-namespace": "source",
   "unused-namespace": "source",

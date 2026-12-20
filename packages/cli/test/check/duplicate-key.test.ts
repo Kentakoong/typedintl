@@ -12,6 +12,23 @@ async function duplicateDiagnostics(files: Record<string, string>): Promise<Diag
   return result.diagnostics.filter((diag) => diag.rule === "duplicate-key");
 }
 
+/** The `duplicate-key` findings of a `checkout` namespace beside its child `checkout.payment`. */
+async function overlap(parent: string, child: string): Promise<string[]> {
+  const result = await checkProject(
+    createMemorySourceProvider({
+      "locales/checkout/en.ts": `export default ${parent};\n`,
+      "locales/checkout/payment/en.ts": `export default ${child};\n`,
+    }),
+    {
+      catalogs: "locales/{namespace}/{locale}.ts",
+      rules: { "unused-key": "off", "no-files": "off" },
+    },
+  );
+  return result.diagnostics
+    .filter((diag) => diag.rule === "duplicate-key")
+    .map((diag) => `${diag.severity}:${diag.key}`);
+}
+
 describe("duplicate-key (CLI-10)", () => {
   it("reports a dotted key next to the nested one, at both locations", async () => {
     const diags = await duplicateDiagnostics({
@@ -49,5 +66,23 @@ describe("duplicate-key (CLI-10)", () => {
         "locales/en/home.ts": 'export default { title: "From TS" };\n',
       }),
     ).toEqual([]);
+  });
+
+  it("errs on a namespace's key that collides with a deeper namespace, and warns on a disjoint one", async () => {
+    // Both load into one tree and both survive: only export and import cannot tell them apart.
+    expect(await overlap('{ payment: { foo: "Foo" } }', '{ bar: "Bar" }')).toEqual([
+      "warning:checkout.payment.foo",
+    ]);
+    // A message where the other has words: whichever loads last hides the other.
+    expect(await overlap('{ payment: "Pay" }', '{ bar: "Bar" }')).toEqual([
+      "error:checkout.payment",
+    ]);
+    expect(await overlap('{ payment: { bar: { deep: "Deep" } } }', '{ bar: "Bar" }')).toEqual([
+      "error:checkout.payment.bar.deep",
+    ]);
+    // The same key in both: the later one replaces the other.
+    expect(await overlap('{ payment: { bar: "Mine" } }', '{ bar: "Bar" }')).toContain(
+      "error:checkout.payment.bar",
+    );
   });
 });

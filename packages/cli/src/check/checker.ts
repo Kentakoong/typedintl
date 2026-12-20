@@ -49,6 +49,7 @@ import {
   type FileScanResult,
   type InputOptions,
   type NamespaceFinding,
+  type UnreadKeyTypes,
 } from "./project-inputs.js";
 import {
   createTextRules,
@@ -1147,13 +1148,17 @@ function reportDuplicateKeys(emit: Emit, duplicates: readonly CatalogDuplicateKe
   for (const duplicate of duplicates) {
     const { key, locale, previous } = duplicate;
     if (duplicate.namespace !== undefined) {
-      emit("duplicate-key", "error", {
+      const where = `"${key}" in locale "${locale}" lies where the namespace "${duplicate.namespace}" (${previous.file}) is`;
+      emit("duplicate-key", duplicate.collides === true ? "error" : "warning", {
         locale,
         key,
         file: duplicate.file,
         line: duplicate.line,
         column: duplicate.column,
-        message: `"${key}" in locale "${locale}" lies where the namespace "${duplicate.namespace}" (${previous.file}) is: export and import cannot tell their words apart. Rename the key, or move it into that namespace.`,
+        message:
+          duplicate.collides === true
+            ? `${where}, and one of them has a message where the other has words: the app merges both into one tree, so whichever loads last hides the other, and export and import cannot tell their words apart. Rename the key, or move it into that namespace.`
+            : `${where}: both load, but export and import cannot tell their words apart. Rename the key, or move it into that namespace.`,
       });
       continue;
     }
@@ -1257,6 +1262,21 @@ function reportNoFiles(emit: Emit, config: CliConfig, codeFiles: readonly string
   emit("no-files", "warning", {
     message: `No source files matched include patterns (${config.include.join(", ")}). Nothing was checked for code references.`,
   });
+}
+
+/**
+ * Types that keys built from variables needed and that could not be read: those keys were resolved
+ * by their syntax alone, so a key their types allow and the catalog lacks may have gone unreported.
+ * Reported at the first such key of each file, so `--files` keeps it for a listed file.
+ */
+function reportUnreadKeyTypes(emit: Emit, unread: UnreadKeyTypes | undefined): void {
+  if (unread === undefined) return;
+  for (const at of unread.at) {
+    emit("key-types-unread", "warning", {
+      ...at,
+      message: `TypeScript types were not read (${unread.reason}): the keys built from variables in this file were resolved by their syntax alone, so undefined-typed-key was not checked. Fix the cause, or set "keyTypes": false to check without types.`,
+    });
+  }
 }
 
 /** The `errors.registry` contracts that are configured and load. */
@@ -1410,6 +1430,7 @@ export async function checkProjectCached(
 
   reportUnsupportedSources(emit, unsupported);
   reportNoFiles(emit, config, codeFiles);
+  reportUnreadKeyTypes(emit, inputs.keyTypesUnread);
   const usage = collectUsage(ctx, scans, options.onReferences);
   reportNamespaceFindings(emit, inputs.namespaceFindings);
   const contracts = await loadContracts(sources, config, emit);
