@@ -192,9 +192,11 @@ jobs:
       - run: pnpm build
       - run: pnpm pack:smoke
       # Hosted Windows and macOS runners load modules slowly, and the first test of a file pays
-      # for it, so Vitest's default 5 s per test is too tight here. These tests check correctness
-      # only; the timing budgets live in the scale job.
-      - run: pnpm vitest run packages/cli --testTimeout=30000
+      # for it, so Vitest's default 5 s per test is too tight here. Hooks get the same budget: a
+      # hosted Windows runner sometimes stalls every worker at once for 10-15 s, and a hook caught
+      # in it (one mkdtemp, normally a few ms) failed at Vitest's default 10 s. These tests check
+      # correctness only; the timing budgets live in the scale job.
+      - run: pnpm vitest run packages/cli --testTimeout=30000 --hookTimeout=30000
 
   examples:
     needs: reuse
