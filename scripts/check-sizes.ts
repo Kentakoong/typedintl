@@ -456,7 +456,7 @@ const BUDGETS: readonly SizeBudget[] = [
     // bundles it.
     name: "@typedintl/core/errors",
     entry: "packages/typedintl/dist/errors/index.js",
-    // +~530 B: context params, error namespace lists and `actionHint` (see the client budget).
+    // +~530 B: context params, error namespace lists and `messageKey` (see the client budget).
     maxGzipBytes: 18220,
   },
   {
@@ -473,7 +473,8 @@ const BUDGETS: readonly SizeBudget[] = [
     // `ProblemError` wire form and `toFormErrors` prefixes + `unmatched` (~290 B), and the wire
     // hardening: linear field-path parsing with caps, id checks, `money` field filtering and
     // unknown-enum fallback (~190 B).
-    // +~420 B: context params, error namespace lists (first match wins) and the `actionHint` hook.
+    // +~465 B: context params (and the fallback when one is missing), error namespace lists (first
+    // non-empty match wins) and `presentation.messageKey`.
     maxGzipBytes: 6980,
   },
   {
@@ -502,14 +503,16 @@ const BUDGETS: readonly SizeBudget[] = [
     // Includes the non-issue object guard in formatError (~20 B), and `onUntranslated` with the
     // error, code and text it receives (~60 B). Measured 2181 B + 1%.
     // 0.2.1, +~20 B: several translators tried in order (`createFormErrorFormatter([t, tShared])`). Measured 2220 B + 1%.
-    maxGzipBytes: 2250,
+    // +~30 B: untranslated errors render the generic `<prefix>.invalid` message in production.
+    maxGzipBytes: 2300,
   },
   {
     // Every export: the Zod, Valibot, TanStack Form, React Hook Form and Conform helpers.
     name: "@typedintl/core/forms",
     entry: "packages/typedintl/dist/forms/index.js",
     // 0.2.1, +~10 B: several translators tried in order (`createFormErrorFormatter([t, tShared])`). Measured 4692 B + 1%.
-    maxGzipBytes: 4740,
+    // +~30 B: untranslated errors render the generic `<prefix>.invalid` message in production.
+    maxGzipBytes: 4790,
   },
   {
     // A typical React SPA: createIntl with the built-in simple syntax plus the provider and hooks.
@@ -637,7 +640,7 @@ const BUDGETS: readonly SizeBudget[] = [
     name: "app: errors client + bindErrors",
     entry: "packages/typedintl/dist/errors/index.js",
     exports: ["bindErrors", "createErrorClient", "errorMessages"],
-    // +~420 B: context params, error namespace lists and `actionHint`.
+    // +~470 B: context params, error namespace lists and `presentation.messageKey`.
     maxGzipBytes: 7015,
   },
 ];

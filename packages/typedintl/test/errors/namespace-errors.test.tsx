@@ -161,6 +161,17 @@ describe("bindErrors(registry, { namespace: [handle, handle] })", () => {
       syntax: icuSyntax,
       errors: bindErrors(apiErrors, { namespace: [errors, errorWords] }),
     });
+    // A key both namespaces have is the first one's: the later copy does not clash with it.
+    const words = namespaceModules().namespace("wordsAndMore", {
+      en: { ...split(enErrors).words, auth: { email_taken: { message: "Taken: {email}." } } },
+      th: { ...split(enErrors).words, auth: { email_taken: { message: "Taken: {email}." } } },
+    });
+    defineI18n({
+      load: namespaces(),
+      locales: ["en", "th"],
+      syntax: icuSyntax,
+      errors: bindErrors(apiErrors, { namespace: [errors, words] }),
+    });
     // @ts-expect-error -- the generic copy, support text and enum labels are in neither namespace
     defineI18n({
       load: namespaces(),

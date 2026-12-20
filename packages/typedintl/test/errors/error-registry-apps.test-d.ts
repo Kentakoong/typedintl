@@ -103,20 +103,9 @@ describe("context params", () => {
   });
 });
 
-describe("action hint", () => {
-  it("is typed by the registry, and its hint lands on the presentation", () => {
-    createErrorClient(serverErrors, {
-      intl,
-      actionHint: ({ problem, messageKey, namespace, presentation }) => {
-        expectTypeOf(messageKey).toEqualTypeOf<string | undefined>();
-        expectTypeOf(namespace).toEqualTypeOf<string | undefined>();
-        expectTypeOf(presentation.message).toEqualTypeOf<string>();
-        if (problem.kind === "known" && problem.code === "cart.full") {
-          expectTypeOf(problem.params.taken).toEqualTypeOf<number>();
-        }
-        return { hint: "reload" };
-      },
-    });
-    expectTypeOf<Presentation["hint"]>().toEqualTypeOf<string | undefined>();
+describe("presentation", () => {
+  it("tells which catalog key and namespace the message came from", () => {
+    expectTypeOf<Presentation["messageKey"]>().toEqualTypeOf<string | undefined>();
+    expectTypeOf<Presentation["namespace"]>().toEqualTypeOf<string | undefined>();
   });
 });

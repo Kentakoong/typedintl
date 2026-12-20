@@ -24,9 +24,6 @@ export const i18n = createReactI18n(
       namespace: [errors, errorWords],
       // The registry's context params: any error message may use {appName}.
       context: { appName: "Typed Shop" },
-      // Tag a problem shown with the generic server message: the form offers to retry.
-      actionHint: ({ messageKey }) =>
-        messageKey === "generic.server" ? { hint: "retry" } : undefined,
     }),
   }),
 );

@@ -219,9 +219,12 @@ export interface IssueMapOptions {
    * What `formatError` does with an error no translator has: a plain string, a library issue whose
    * code has no translation, or an encoded key the catalog lacks. `"show"` returns its library
    * message, string or key, so a developer sees what is missing; `"hide"` returns `""`, so a user
-   * never sees untranslated text (`""` reads as "no error to show").
+   * never sees untranslated text (`""` reads as "no error to show"). Unset, it shows in
+   * development and tests; in a production build (`process.env.NODE_ENV === "production"`, or no
+   * `process` and no bundler replacement) it returns the translated `<prefix>.invalid` message,
+   * else `""`.
    *
-   * @default "show" in development and tests, "hide" in production builds (`process.env.NODE_ENV`)
+   * @default "show" in development and tests; the generic `<prefix>.invalid` message in production
    */
   readonly untranslated?: "hide" | "show" | undefined;
   /**

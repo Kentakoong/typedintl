@@ -141,7 +141,12 @@ export type ErrorClientIssue =
   /** The server's `Typedintl-Contract` header differs from the client registry. */
   | { readonly kind: "contract-skew"; readonly server: string; readonly client: string }
   /** The catalog has no message for a code. */
-  | { readonly kind: "missing-message"; readonly code: string; readonly key: string };
+  | { readonly kind: "missing-message"; readonly code: string; readonly key: string }
+  /**
+   * The `context` option did not give a context param of the registry (missing, of the wrong
+   * type, or the function threw). A message that uses one renders its title or generic copy.
+   */
+  | { readonly kind: "invalid-context"; readonly invalid: readonly string[] };
 
 /** What a UI needs to render a problem. */
 export interface Presentation<TRegistry extends RegistryLike = ErrorRegistry> {
@@ -160,10 +165,13 @@ export interface Presentation<TRegistry extends RegistryLike = ErrorRegistry> {
   /** `errors.support` with `{id}` for 5xx, unknown and `internal.unexpected` problems. */
   readonly supportText?: string | undefined;
   /**
-   * What the `actionHint` option tagged this problem with (`"reload"`, say), so a UI can offer
-   * that action, or another one, in place of the message's advice. Absent without a hint.
+   * The catalog key `message` came from, without its namespace: `<code>.message`, `<code>.title`
+   * or `generic.<class>`. Absent for the registry title or the built-in fallback. For advice that
+   * depends on the screen: say, a message that asks to reload, on a screen where that loses work.
    */
-  readonly hint?: string | undefined;
+  readonly messageKey?: string | undefined;
+  /** The error namespace `messageKey` was read from (`""` for none). Absent with it. */
+  readonly namespace?: string | undefined;
   /** Field errors with localized messages. */
   readonly fields: readonly {
     readonly path: FieldPath;
@@ -274,37 +282,6 @@ export type ErrorNamespace = string | Namespace;
  */
 export type ErrorNamespaces = ErrorNamespace | readonly ErrorNamespace[];
 
-/** What the `actionHint` option of an error client reads for one presented problem. */
-export interface ActionHintInput<TRegistry extends RegistryLike = ErrorRegistry> {
-  /** The decoded problem. */
-  readonly problem: Problem<TRegistry>;
-  /**
-   * The catalog key the message came from, without its namespace: `<code>.message`,
-   * `<code>.title` or `generic.<class>`. `undefined` when the message is the registry title or the
-   * built-in fallback.
-   */
-  readonly messageKey: string | undefined;
-  /** The namespace `messageKey` was read from (`undefined` with it). */
-  readonly namespace: string | undefined;
-  /** The presentation as it stands, before the hint. */
-  readonly presentation: Presentation<TRegistry>;
-  /**
-   * The client's translator in the active locale, for any full key of its catalog (with the
-   * registry's context params): the text to show instead, from a namespace of its own.
-   */
-  readonly t: (key: string, values?: Readonly<Record<string, unknown>>) => string;
-}
-
-/** What the `actionHint` option returns: a hint for the UI, and text to show in place of the catalog's. */
-export interface ActionHint {
-  /** Tag for the UI, kept as `presentation.hint` (`"reload"`, say). */
-  readonly hint?: string | undefined;
-  /** Message to show instead (an empty string keeps the catalog's). */
-  readonly message?: string | undefined;
-  /** Action to show instead (an empty string keeps the catalog's). */
-  readonly action?: string | undefined;
-}
-
 /** Context values of a registry: the values, or a function read on every message. */
 export type ErrorContextOption<TRegistry extends RegistryLike> =
   | ContextInputOf<TRegistry>
@@ -351,23 +328,6 @@ export interface ErrorClientBaseOptions<TRegistry extends ErrorRegistry> {
    * messages). A throwing `onIssue` (or `supportId`) is ignored: decoding never throws.
    */
   readonly onIssue?: ((issue: ErrorClientIssue) => void) | undefined;
-  /**
-   * Hook on `present()`: tag a problem for the UI and replace its message or action, from the
-   * catalog key the message came from. For advice that depends on the screen, such as a message
-   * that asks the user to reload on a screen where reloading loses unsaved work. A throwing hook
-   * is ignored.
-   *
-   * @param input - The problem, the message's catalog key and namespace, and the presentation.
-   * @returns The hint, or `undefined` for none.
-   * @example
-   * ```ts
-   * actionHint: ({ messageKey, t }) =>
-   *   messageKey !== undefined && asksToReload.has(messageKey)
-   *     ? { hint: "reload", message: unsavedWork() ? t("editor.saveFirst") : undefined }
-   *     : undefined,
-   * ```
-   */
-  readonly actionHint?: ((input: ActionHintInput<TRegistry>) => ActionHint | undefined) | undefined;
 }
 
 /** Options for `createErrorClient`: the base options plus `context` when the registry has context params. */

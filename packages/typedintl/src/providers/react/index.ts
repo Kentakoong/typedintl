@@ -744,7 +744,8 @@ function useErrorNamespaces(values: readonly Namespace[]): void {
   const retain: unknown = Reflect.get(intl, RETAIN_NAMESPACE);
   useEffect(() => {
     if (!isFn(retain)) return undefined;
-    const releases: unknown[] = joined.split("\n").map((key) => retain(key));
+    // No namespace keys (none resolved): nothing to keep loaded.
+    const releases: unknown[] = joined === "" ? [] : joined.split("\n").map((key) => retain(key));
     return () => {
       for (const release of releases) if (isFn(release)) release();
     };

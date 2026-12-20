@@ -28,8 +28,6 @@ export type {
 export { formatPath, parseFieldPath, toBracketPath, toDotPath } from "@typedintl/shared";
 export { bindErrors, createErrorClient } from "./client.js";
 export type {
-  ActionHint,
-  ActionHintInput,
   ClientProblemError,
   CreateErrorClientOptions,
   DegradedProblem,

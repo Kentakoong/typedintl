@@ -214,7 +214,11 @@ const configShape = {
 };
 
 /** The catalog namespace of error messages, or several tried in order. */
-const ErrorNamespaceSchema = zod.union([zod.string(), zod.array(zod.string())]);
+/** One error namespace, or a non-empty list read in order. */
+const ErrorNamespaceSchema = zod.union([
+  zod.string(),
+  zod.array(zod.string()).check(zod.minLength(1, "must name at least one namespace")),
+]);
 
 const errorsShape = {
   registry: zod.optional(zod.string()),

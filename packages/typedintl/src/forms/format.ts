@@ -93,7 +93,8 @@ function translateCode(
  *   `onUntranslated`).
  * @returns The display message; for an error with no translation, what `onUntranslated` returns,
  *   else (`untranslated: "show"`, the default outside production) the library message, then the
- *   code, and in production (`"hide"`) an empty string.
+ *   code; with `"hide"` an empty string; by default in production the translated
+ *   `<prefix>.invalid` message, else an empty string.
  * @example
  * ```ts
  * formatError({ code: "too_small", path: ["name"], minimum: 3, message: "Too short" }, intl.t);
@@ -105,41 +106,58 @@ export function formatError(error: unknown, t: FormTranslators, options?: IssueM
   if (Array.isArray(error)) return formatError(error[0], t, options);
   const translators: readonly unknown[] = Array.isArray(t) ? t : [t];
   const direct = formatDirect(error, translators, options?.has);
-  if (direct !== undefined) return directText(error, direct, options);
+  if (direct !== undefined) return directText(error, direct, translators, options);
   if (isObj(error) && !isIssueLike(error)) return "";
   return formatMapped(error, translators, options);
 }
 
 /** The text of an error {@link formatDirect} read: untranslated when it is plain or a missing key. */
-function directText(error: unknown, direct: DirectText, options?: IssueMapOptions): string {
+function directText(
+  error: unknown,
+  direct: DirectText,
+  translators: readonly unknown[],
+  options: IssueMapOptions | undefined,
+): string {
   if (direct.kind === "final") return direct.text;
   if (direct.kind === "plain") {
     if (direct.text.length === 0) return "";
-    return untranslated(options, { error, code: undefined, text: direct.text });
+    return untranslated(translators, options, { error, code: undefined, text: direct.text });
   }
   if (direct.text.length > 0) return direct.text;
   // An encoded key with no translation follows `untranslated` like any other error: its key in
-  // development, nothing in production.
-  return untranslated(options, { error, code: direct.code, text: direct.code });
+  // development, the generic message in production.
+  return untranslated(translators, options, { error, code: direct.code, text: direct.code });
 }
 
 /**
- * The text of an error with no translation: what `onUntranslated` returns, else its text unless
- * `hidden` (`untranslated: "hide"`).
+ * The text of an error with no translation: what `onUntranslated` returns, else its own text
+ * (`untranslated: "show"`, the default outside production), `""` (`"hide"`), or by default in
+ * production the translated `<prefix>.invalid` message, `""` when there is none.
  */
-function untranslated(options: IssueMapOptions | undefined, found: UntranslatedFormError): string {
-  return options?.onUntranslated?.(found) ?? (hidesUntranslated(options) ? "" : found.text);
-}
-
-/**
- * Whether untranslated errors show nothing: `untranslated: "hide"`, or no `untranslated` in a
- * production build (`process.env.NODE_ENV === "production"`, read literally so bundlers fold it).
- */
-function hidesUntranslated(options: IssueMapOptions | undefined): boolean {
+function untranslated(
+  translators: readonly unknown[],
+  options: IssueMapOptions | undefined,
+  found: UntranslatedFormError,
+): string {
+  const custom = options?.onUntranslated?.(found);
+  if (custom !== undefined) return custom;
   const mode = options?.untranslated;
-  if (mode !== undefined) return mode === "hide";
-  if (typeof process === "undefined") return false;
-  return process.env.NODE_ENV === "production";
+  if (mode === "show" || (mode === undefined && !isProduction())) return found.text;
+  if (mode === "hide") return "";
+  return translateCodeIn(translators, `${options?.prefix ?? "validation"}.invalid`, {}, options);
+}
+
+/**
+ * Whether this is a production build. `process.env.NODE_ENV` is read as written, so bundlers
+ * replace it on every platform (a browser build has no `process`); where nothing replaced it and
+ * there is no `process`, the build counts as production, so a user never sees untranslated text.
+ */
+function isProduction(): boolean {
+  try {
+    return process.env.NODE_ENV === "production";
+  } catch {
+    return true;
+  }
 }
 
 /**
@@ -168,7 +186,7 @@ function formatMapped(
   if (translated.length > 0) return translated;
   const text =
     mapped.message !== undefined && mapped.message.length > 0 ? mapped.message : mapped.code;
-  return untranslated(options, { error, code: mapped.code, text });
+  return untranslated(translators, options, { error, code: mapped.code, text });
 }
 
 /** A `render` entry's text for `code` (own entries only); `undefined` when there is none. */

@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import { createIntl } from "../../src/core/index.js";
 import {
   bindErrors,
@@ -7,8 +7,7 @@ import {
   p,
   toRegistryJson,
   validateRegistry,
-  type ActionHint,
-  type ActionHintInput,
+  type ErrorClientIssue,
 } from "../../src/errors/index.js";
 import { icuSyntax } from "../../src/syntax/icu/index.js";
 
@@ -70,7 +69,7 @@ function intlFor() {
   return createIntl({ defaultLocale: "en", locales: messages, syntax: icuSyntax });
 }
 
-function client(options: { readonly actionHint?: (input: ActionHintInput) => unknown } = {}) {
+function client(onIssue?: (issue: ErrorClientIssue) => void) {
   const intl = intlFor();
   let productName = "Acme";
   const errors = createErrorClient(appErrors, {
@@ -78,8 +77,7 @@ function client(options: { readonly actionHint?: (input: ActionHintInput) => unk
     timeZone: "UTC",
     namespace: ["errors", "shared"],
     context: () => ({ productName, seatLimit: 5, launchedOn: "2026-09-30" }),
-    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Tests pass hooks that return odd values on purpose.
-    actionHint: options.actionHint as never,
+    onIssue,
   });
   return {
     intl,
@@ -89,6 +87,9 @@ function client(options: { readonly actionHint?: (input: ActionHintInput) => unk
     },
   };
 }
+
+/** A context with no productName and a seatLimit of the wrong type. */
+const wrongContext = (): unknown => ({ seatLimit: "5", launchedOn: "2026-09-30" });
 
 describe("context params in the registry", () => {
   it("are merged from extends, validated and kept out of codes", () => {
@@ -205,58 +206,75 @@ describe("error client with context params, several namespaces and an action hin
     );
   });
 
-  it("lets the action hint tag a problem and replace its message by the key it came from", () => {
-    const actionHint = vi.fn<(input: ActionHintInput) => unknown>(({ messageKey, namespace, t }) =>
-      messageKey === "cart.stale.message" && namespace === "errors"
-        ? { hint: "reload", message: t("editor.saveFirst") }
-        : undefined,
-    );
-    const { errors } = client({ actionHint });
+  it("tells which key and namespace the message came from, as message() renders it", () => {
+    const { errors } = client();
     const stale = errors.from({ status: 409, code: "cart.stale" });
     expect(errors.present(stale)).toMatchObject({
-      hint: "reload",
-      message: "Your work is kept. Save it before you reload.",
-      title: "Changed in Acme",
+      messageKey: "cart.stale.message",
+      namespace: "errors",
+      message: errors.message(stale),
     });
-    const [first] = actionHint.mock.calls[0] ?? [];
-    expect(first).toMatchObject({ messageKey: "cart.stale.message", namespace: "errors" });
-    expect(first?.presentation.message).toContain("Reload");
-    // Not in `message()`: the hook is for `present()`.
-    expect(errors.message(stale)).toContain("Reload the page");
     const generic = errors.from({ status: 500, code: "cart.gone" });
-    errors.present(generic);
-    expect(actionHint).toHaveBeenLastCalledWith(
-      expect.objectContaining({ messageKey: "generic.server", namespace: "shared" }),
-    );
-    expect(errors.present(generic)).not.toHaveProperty("hint");
+    expect(errors.present(generic)).toMatchObject({
+      messageKey: "generic.server",
+      namespace: "shared",
+      message: errors.message(generic),
+    });
+    // No key for the registry title fallback.
+    const intl = createIntl({ defaultLocale: "en", locales: { en: {} }, syntax: icuSyntax });
+    const bare = createErrorClient(serverErrors, { intl });
+    const shown = bare.present(bare.from({ status: 409, code: "cart.stale" }));
+    expect(shown.message).toBe("Cart changed");
+    expect(shown).not.toHaveProperty("messageKey");
+    expect(shown).not.toHaveProperty("namespace");
   });
 
-  it("ignores a throwing hook, an empty message and a value that is not an object", () => {
-    const thrown = client({
-      actionHint: () => {
-        throw new Error("boom");
+  it("reports a missing, wrong-typed or throwing context and never shows a raw placeholder", () => {
+    const intl = intlFor();
+    const issues: ErrorClientIssue[] = [];
+    let context: () => unknown = wrongContext;
+    const errors = createErrorClient(appErrors, {
+      intl,
+      timeZone: "UTC",
+      namespace: ["errors", "shared"],
+      // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- A context of the wrong shape on purpose.
+      context: (() => context()) as () => never,
+      onIssue: (issue) => {
+        issues.push(issue);
       },
     });
-    const stale = thrown.errors.from({ status: 409, code: "cart.stale" });
-    expect(thrown.errors.present(stale).message).toContain("Reload the page");
-    const empty = client({ actionHint: () => ({ hint: "", message: "", action: "Retry" }) });
-    expect(empty.errors.present(stale).message).toContain("Reload");
-    expect(empty.errors.present(stale).action).toBe("Retry");
-    expect(empty.errors.present(stale)).not.toHaveProperty("hint");
-    const odd = client({ actionHint: () => "reload" });
-    expect(odd.errors.present(stale).message).toContain("Reload the page");
-  });
-
-  it("passes no messageKey for the registry title fallback", () => {
-    const actionHint = vi.fn<(input: ActionHintInput) => ActionHint | undefined>(() => undefined);
-    const intl = createIntl({ defaultLocale: "en", locales: { en: {} }, syntax: icuSyntax });
-    const errors = createErrorClient(serverErrors, { intl, actionHint });
-    expect(errors.present(errors.from({ status: 409, code: "cart.stale" })).message).toBe(
-      "Cart changed",
-    );
-    expect(actionHint).toHaveBeenCalledWith(
-      expect.objectContaining({ messageKey: undefined, namespace: undefined }),
-    );
+    const stale = errors.from({ status: 409, code: "cart.stale" });
+    const shown = errors.present(stale);
+    // The message, title and action use {productName}: the generic copy uses it too, so the
+    // registry title is left.
+    expect(shown.message).toBe("Cart changed");
+    expect(shown.title).toBeUndefined();
+    expect(shown.action).toBeUndefined();
+    expect(issues).toContainEqual({
+      kind: "invalid-context",
+      invalid: ["productName", "seatLimit"],
+    });
+    // A message that does not use the missing params still renders.
+    const missing = errors.from({
+      status: 422,
+      code: "cart.step_missing",
+      params: { step: "about" },
+    });
+    expect(errors.message(missing)).toBe("Finish the About step first.");
+    // A message that uses a missing param falls back to the generic copy, once it renders.
+    const full = errors.from({ status: 409, code: "seats.full", params: { taken: 2 } });
+    expect(errors.message(full)).not.toContain("{");
+    context = () => ({ productName: "Acme", launchedOn: "2026-09-30" });
+    expect(errors.message(full)).toBe("Acme could not do that.");
+    context = () => {
+      throw new Error("boom");
+    };
+    expect(errors.message(stale)).toBe("Cart changed");
+    expect(errors.t("shared.generic.client")).toBe("");
+    expect(issues.at(-1)).toEqual({
+      kind: "invalid-context",
+      invalid: ["productName", "seatLimit", "launchedOn"],
+    });
   });
 
   it("binds context and namespaces with bindErrors", () => {

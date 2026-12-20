@@ -429,13 +429,43 @@ type ErrorSection<TCatalog, TNamespace> =
       ? LookupPath<TCatalog, TNamespace>
       : never;
 
-/** The words of several error namespaces as one section (the namespaces the catalog lacks left out). */
+/** Plain objects (sections of words), not strings or other leaves. */
+type IsSection<TValue> = TValue extends string ? false : TValue extends object ? true : false;
+
+/**
+ * `TFirst` with what only `TLater` has, key by key: a key both have is `TFirst`'s (sections are
+ * merged the same way), as the client reads the first namespace that has a key.
+ */
+type FirstWins<TFirst, TLater> = unknown extends TFirst
+  ? TLater
+  : unknown extends TLater
+    ? TFirst
+    : {
+        readonly [TKey in keyof TFirst | keyof TLater]: TKey extends keyof TFirst
+          ? TKey extends keyof TLater
+            ? IsSection<TFirst[TKey]> extends true
+              ? IsSection<TLater[TKey]> extends true
+                ? FirstWins<TFirst[TKey], TLater[TKey]>
+                : TFirst[TKey]
+              : TFirst[TKey]
+            : TFirst[TKey]
+          : TKey extends keyof TLater
+            ? TLater[TKey]
+            : never;
+      };
+
+/**
+ * The words of several error namespaces as one section, each key from the first namespace that
+ * has it (the namespaces the catalog lacks left out).
+ */
 type MergedSections<TCatalog, TNamespaces> = TNamespaces extends readonly [
   infer THead,
   ...infer TRest,
 ]
-  ? ([ErrorSection<TCatalog, THead>] extends [never] ? unknown : ErrorSection<TCatalog, THead>) &
+  ? FirstWins<
+      [ErrorSection<TCatalog, THead>] extends [never] ? unknown : ErrorSection<TCatalog, THead>,
       MergedSections<TCatalog, TRest>
+    >
   : unknown;
 
 /** {@link ErrorsRequirement} for a binding that spreads its messages over several namespaces. */

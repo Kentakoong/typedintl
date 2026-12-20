@@ -63,8 +63,10 @@ export function SignUpForm() {
       </label>
       <p role="alert">{formatFieldError(formErrors.password, errors.t)}</p>
       <p role="alert">{formatFieldError(formErrors.root?.["serverError"], errors.t)}</p>
-      {/* The actionHint of the i18n setup tags server errors "retry". */}
-      {shown?.hint === "retry" ? <p role="status">{t("retry")}</p> : null}
+      {/* `messageKey` says which message was shown: the generic server one invites a retry. */}
+      {shown !== undefined && (shown.retryable || shown.messageKey === "generic.server") ? (
+        <p role="status">{t("retry")}</p>
+      ) : null}
       <button type="submit">{t("submit")}</button>
       {done === null ? null : <p>{t("success", { email: done })}</p>}
     </form>

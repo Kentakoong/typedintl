@@ -15,8 +15,6 @@ import {
   type DecodeEnv,
 } from "./client-decode.js";
 import type {
-  ActionHint,
-  ActionHintInput,
   CreateErrorClientOptions,
   ErrorBinding,
   ErrorClient,
@@ -50,12 +48,11 @@ const FALLBACK_MESSAGE = "Something went wrong.";
 
 interface Env extends DecodeEnv {
   readonly intl: ErrorClientIntl;
-  /** `<namespace>.` of every namespace holding error messages, in lookup order. */
-  readonly prefixes: readonly string[];
+  /** Every namespace holding error messages, in lookup order (`""` for none). */
+  readonly namespaces: readonly string[];
   readonly timeZone: string | undefined;
-  /** Raw context values (never throws; `undefined` when the option is missing or throws). */
-  readonly context: () => unknown;
-  readonly actionHint: (input: ActionHintInput) => ActionHint | undefined;
+  /** Raw context values (`undefined` when the option is missing or its function threw). */
+  readonly readContext: () => unknown;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -68,10 +65,21 @@ function has(env: Env, key: string): boolean {
   return text.length > 0 && text !== key;
 }
 
-/** Full key of `path` in the first error namespace that has it. */
-function find(env: Env, path: string): string | undefined {
-  for (const prefix of env.prefixes) {
-    if (has(env, prefix + path)) return prefix + path;
+/** `path` in `namespace` as a full key. */
+const fullKey = (namespace: string, path: string): string =>
+  namespace === "" ? path : `${namespace}.${path}`;
+
+/** A key `find` found: the full key and the error namespace it is in. */
+interface Found {
+  readonly key: string;
+  readonly namespace: string;
+}
+
+/** `path` in the first error namespace that has it. */
+function find(env: Env, path: string): Found | undefined {
+  for (const namespace of env.namespaces) {
+    const key = fullKey(namespace, path);
+    if (has(env, key)) return { key, namespace };
   }
   return undefined;
 }
@@ -85,35 +93,74 @@ function formatEnv(env: Env, enumLabelOf: FormatEnv["enumLabel"]): FormatEnv {
 }
 
 /**
- * Context params as message arguments, formatted by their declared types; `undefined` when the
- * registry has none. Only declared names are kept, and a value of the wrong type is left out.
+ * The context params of one render: the arguments the `context` option gave, formatted by their
+ * declared types, and the names it did not give (missing, of the wrong type, or it threw).
  */
-function contextArgs(env: Env): Record<string, unknown> | undefined {
+interface ContextArgs {
+  readonly args: Record<string, unknown>;
+  readonly missing: readonly string[];
+}
+
+/**
+ * Read the context once for a render; `undefined` when the registry has no context params.
+ * Context params the option did not give are reported as `invalid-context`.
+ */
+function contextFor(env: Env): ContextArgs | undefined {
   const defs = env.registry.context;
   if (defs === undefined) return undefined;
-  const raw = env.context();
+  const raw = env.readContext();
   const values = isObj(raw) ? raw : {};
   const formatted = formatArgs(env.registry, { params: defs }, values, {
     ...formatEnv(env, (enumName, value) => enumLabel(env, enumName, value) ?? ""),
   });
-  const out: Record<string, unknown> = {};
-  for (const name of Object.keys(defs)) {
+  const given: Record<string, unknown> = {};
+  const missing: string[] = [];
+  for (const [name, def] of Object.entries(defs)) {
     const value = values[name];
-    if (value !== undefined && defs[name] && matchesParam(env.registry, defs[name], value)) {
-      out[name] = formatted[name];
-    }
+    if (value !== undefined && matchesParam(env.registry, def, value))
+      given[name] = formatted[name];
+    else missing.push(name);
   }
-  return out;
+  if (missing.length > 0) env.report({ kind: "invalid-context", invalid: missing });
+  return { args: given, missing };
 }
 
 /** `params` with the context arguments on top (a server never sends a context param). */
 function withContext(
-  env: Env,
   params: Record<string, unknown> | undefined,
+  context: ContextArgs | undefined,
 ): Record<string, unknown> | undefined {
-  const context = contextArgs(env);
   if (context === undefined) return params;
-  return params === undefined ? context : { ...params, ...context };
+  return params === undefined ? context.args : { ...params, ...context.args };
+}
+
+/** One of two different values for a context param, to tell whether a message prints it. */
+function probe(env: Env, name: string, index: number): unknown {
+  const type = env.registry.context?.[name]?.type;
+  if (type === "integer" || type === "number") return index + 1;
+  return index === 0 ? "\u0001" : "\u0002";
+}
+
+/**
+ * The text of `key` with `params` and the context arguments; `undefined` when it uses a context
+ * param the context lacks, so the caller falls back instead of showing a raw `{placeholder}`.
+ * Without missing context params it renders once; with some, twice, with two different values
+ * for them: a message that does not use them renders the same both times.
+ */
+function renderKey(
+  env: Env,
+  key: string,
+  params: Record<string, unknown> | undefined,
+  context: ContextArgs | undefined,
+): string | undefined {
+  const values = withContext(params, context);
+  if (context === undefined || context.missing.length === 0) return translate(env, key, values);
+  const probes = (index: number): Record<string, unknown> => ({
+    ...values,
+    ...Object.fromEntries(context.missing.map((name) => [name, probe(env, name, index)])),
+  });
+  const first = translate(env, key, probes(0));
+  return first === translate(env, key, probes(1)) ? first : undefined;
 }
 
 /**
@@ -123,9 +170,9 @@ function withContext(
 function enumLabel(env: Env, enumName: string, value: string): string | undefined {
   const base = `enums.${enumName}.`;
   const own = find(env, base + value);
-  if (own !== undefined) return translate(env, own);
+  if (own !== undefined) return translate(env, own.key);
   const other = find(env, `${base}_other`);
-  if (other !== undefined) return translate(env, other, { value });
+  if (other !== undefined) return translate(env, other.key, { value });
   return env.registry.enums[enumName]?.includes(value) === true ? value : undefined;
 }
 
@@ -146,7 +193,7 @@ function args(
       return label ?? "";
     }),
   );
-  return unlabeled ? undefined : withContext(env, out);
+  return unlabeled ? undefined : out;
 }
 
 /** `client` / `server` / `network` copy class of a problem. */
@@ -156,14 +203,6 @@ function genericClass(code: string | undefined, status: number | undefined): str
   return "server";
 }
 
-interface KeyRef {
-  /** Full catalog key. */
-  readonly key: string;
-  /** The key without its namespace: `<code>.message`, `<code>.title`, `generic.<class>`. */
-  readonly path: string;
-  readonly params?: Record<string, unknown> | undefined;
-}
-
 interface Renderable {
   readonly kind: AnyProblem["kind"];
   readonly code: string | undefined;
@@ -171,44 +210,77 @@ interface Renderable {
   readonly status?: number | undefined;
 }
 
-/** A found key as a {@link KeyRef}. */
-function ref(env: Env, path: string, params?: Record<string, unknown>): KeyRef | undefined {
-  const key = find(env, path);
-  return key === undefined ? undefined : { key, path, params };
+/** A rendered message and where it came from (no key for the registry title or the fallback). */
+interface Rendered {
+  readonly text: string;
+  /** The key without its namespace: `<code>.message`, `<code>.title`, `generic.<class>`. */
+  readonly path?: string | undefined;
+  readonly found?: Found | undefined;
 }
 
-/** Catalog key and args that render `problem` (see the A5 rendering order). */
-function messageRef(env: Env, problem: Renderable): KeyRef | undefined {
-  const { code, kind } = problem;
+/**
+ * `path` rendered from the first error namespace with a non-empty message for it; `undefined`
+ * when none has one, or the message uses a context param the context lacks.
+ */
+function renderPath(
+  env: Env,
+  path: string,
+  params: Record<string, unknown> | undefined,
+  context: ContextArgs | undefined,
+): Rendered | undefined {
+  for (const namespace of env.namespaces) {
+    const key = fullKey(namespace, path);
+    if (!has(env, key)) continue;
+    const text = renderKey(env, key, params, context);
+    if (text === undefined) return undefined;
+    if (text.length > 0) return { text, path, found: { key, namespace } };
+  }
+  return undefined;
+}
+
+/** The code's own message, when the catalog has it and its params render. */
+function codeMessage(
+  env: Env,
+  problem: Renderable,
+  context: ContextArgs | undefined,
+): Rendered | undefined {
+  const { code } = problem;
   const def = codeDef(env, code);
-  if (kind === "known" && def && code !== undefined) {
-    const path = `${code}.message`;
-    const key = find(env, path);
-    if (key !== undefined) {
-      // An unknown enum value without an `_other` label falls through to the title or generic copy.
-      const params = args(env, def, problem.params);
-      if (params !== undefined) return { key, path, params };
-    } else if (!isTransportCode(code)) {
-      env.report({ kind: "missing-message", code, key: (env.prefixes[0] ?? "") + path });
+  if (problem.kind !== "known" || !def || code === undefined) return undefined;
+  const path = `${code}.message`;
+  if (find(env, path) === undefined) {
+    if (!isTransportCode(code)) {
+      env.report({ kind: "missing-message", code, key: fullKey(env.namespaces[0] ?? "", path) });
     }
+    return undefined;
   }
-  if (kind !== "unknown" && code !== undefined) {
-    const title = ref(env, `${code}.title`, contextArgs(env));
-    if (title !== undefined) return title;
-  }
-  return ref(env, `generic.${genericClass(code, problem.status ?? def?.status)}`, contextArgs(env));
+  // An unknown enum value without an `_other` label falls through to the title or generic copy.
+  const params = args(env, def, problem.params);
+  return params === undefined ? undefined : renderPath(env, path, params, context);
 }
 
-/** The message of `problem` and the key it came from (none for the registry title or fallback). */
-function render(env: Env, problem: Renderable): { text: string; ref: KeyRef | undefined } {
-  const found = messageRef(env, problem);
-  const text = found ? translate(env, found.key, found.params) : "";
-  if (text.length > 0) return { text, ref: found };
-  return { text: codeDef(env, problem.code)?.title ?? FALLBACK_MESSAGE, ref: undefined };
+/**
+ * The message of `problem` (see the A5 rendering order): its code's message, its title, the
+ * generic copy, then the registry title or the built-in fallback.
+ */
+function render(env: Env, problem: Renderable, context: ContextArgs | undefined): Rendered {
+  const { code } = problem;
+  const title =
+    problem.kind !== "unknown" && code !== undefined
+      ? renderPath(env, `${code}.title`, undefined, context)
+      : undefined;
+  const status = problem.status ?? codeDef(env, code)?.status;
+  return (
+    codeMessage(env, problem, context) ??
+    title ??
+    renderPath(env, `generic.${genericClass(code, status)}`, undefined, context) ?? {
+      text: codeDef(env, code)?.title ?? FALLBACK_MESSAGE,
+    }
+  );
 }
 
-function renderMessage(env: Env, problem: Renderable): string {
-  return render(env, problem).text;
+function renderMessage(env: Env, problem: Renderable, context = contextFor(env)): string {
+  return render(env, problem, context).text;
 }
 
 function isResponse(value: unknown): value is Response {
@@ -232,61 +304,36 @@ function surfaceOf(problem: AnyProblem): string {
   return problem.kind === "unknown" ? "toast" : problem.surface;
 }
 
-function optionalText(env: Env, problem: AnyProblem, part: "title" | "action"): string | undefined {
+function optionalText(
+  env: Env,
+  problem: AnyProblem,
+  part: "title" | "action",
+  context: ContextArgs | undefined,
+): string | undefined {
   if (problem.kind === "unknown" || problem.code === undefined) return undefined;
-  const key = find(env, `${problem.code}.${part}`);
-  return key === undefined ? undefined : translate(env, key, contextArgs(env));
+  return renderPath(env, `${problem.code}.${part}`, undefined, context)?.text;
 }
-
-/** Namespace of a full key that `find` returned (the matching prefix without its dot). */
-function namespaceOf(env: Env, key: string): string | undefined {
-  const prefix = env.prefixes.find((candidate) => key.startsWith(candidate));
-  return prefix === undefined ? undefined : prefix.slice(0, -1);
-}
-
-const nonEmpty = (value: unknown): value is string => typeof value === "string" && value !== "";
 
 /** A presentation before its surface is narrowed to the registry's. */
 type Shown = Omit<Presentation, "surface"> & { surface: string };
 
-/** `presentation` with the `actionHint` hook's hint, message and action (empty text is ignored). */
-function hinted(
-  env: Env,
-  problem: AnyProblem,
-  found: KeyRef | undefined,
-  presentation: Shown,
-): Shown {
-  const hint = env.actionHint({
-    problem,
-    messageKey: found?.path,
-    namespace: found === undefined ? undefined : namespaceOf(env, found.key),
-    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- The surface is the registry's; the erased internals type it as a string.
-    presentation: presentation as Presentation,
-    t: (key, values) => translate(env, key, withContext(env, { ...values })),
-  });
-  if (hint === undefined || typeof hint !== "object") return presentation;
-  return {
-    ...presentation,
-    ...(nonEmpty(hint.hint) ? { hint: hint.hint } : {}),
-    ...(nonEmpty(hint.message) ? { message: hint.message } : {}),
-    ...(nonEmpty(hint.action) ? { action: hint.action } : {}),
-  };
-}
-
 function present(env: Env, problem: AnyProblem): Shown {
+  // The context is read once for the whole presentation.
+  const context = contextFor(env);
   const showSupport = needsSupport(problem.code, problem.kind, problem.status);
-  const supportKey =
-    showSupport && problem.supportId !== undefined ? find(env, "support") : undefined;
   const supportText =
-    supportKey === undefined || problem.supportId === undefined
-      ? undefined
-      : translate(env, supportKey, withContext(env, { id: problem.supportId }));
-  const message = render(env, renderable(problem));
-  return hinted(env, problem, message.ref, {
+    showSupport && problem.supportId !== undefined
+      ? renderPath(env, "support", { id: problem.supportId }, context)?.text
+      : undefined;
+  const message = render(env, renderable(problem), context);
+  return {
     surface: surfaceOf(problem),
-    title: optionalText(env, problem, "title"),
+    title: optionalText(env, problem, "title", context),
     message: message.text,
-    action: optionalText(env, problem, "action"),
+    ...(message.found === undefined
+      ? {}
+      : { messageKey: message.path, namespace: message.found.namespace }),
+    action: optionalText(env, problem, "action", context),
     retryable: problem.retryable,
     retryAfterSeconds: problem.retryAfterSeconds,
     supportText,
@@ -294,9 +341,9 @@ function present(env: Env, problem: AnyProblem): Shown {
       path: field.path,
       dotPath: field.field,
       code: field.code ?? "",
-      message: renderMessage(env, renderable(field)),
+      message: renderMessage(env, renderable(field), context),
     })),
-  });
+  };
 }
 
 /** Form entry: registry code plus JSON params for known problems, a catalog key otherwise. */
@@ -309,7 +356,8 @@ function formEntry(
       ? { code: problem.code, params: { ...problem.params } }
       : { code: problem.code };
   }
-  return { code: messageRef(env, problem)?.key ?? `${env.prefixes[0] ?? ""}generic.client` };
+  const found = render(env, problem, contextFor(env)).found;
+  return { code: found?.key ?? fullKey(env.namespaces[0] ?? "", "generic.client") };
 }
 
 function toFormErrors(
@@ -342,7 +390,8 @@ function toFormErrors(
 function codeFromKey(env: Env, key: string): string | undefined {
   if (codeDef(env, key)) return key;
   if (!key.endsWith(".message")) return undefined;
-  for (const prefix of env.prefixes) {
+  for (const namespace of env.namespaces) {
+    const prefix = fullKey(namespace, "");
     if (!key.startsWith(prefix)) continue;
     const code = key.slice(prefix.length, -".message".length);
     if (codeDef(env, code)) return code;
@@ -362,9 +411,12 @@ function createTranslator(env: Env): Translator {
     const code = codeFromKey(env, key);
     if (code === undefined) {
       const own = params === undefined ? undefined : { ...params };
-      // Error-namespace keys (a generic message from `toFormErrors`) get the context params too.
-      const inErrors = env.prefixes.some((prefix) => prefix !== "" && key.startsWith(prefix));
-      return translate(env, key, inErrors ? withContext(env, own) : own);
+      // Error-namespace keys (a generic message from `toFormErrors`) get the context params too;
+      // one that uses a context param the context lacks renders nothing, never a `{placeholder}`.
+      const inErrors = env.namespaces.some((namespace) => key.startsWith(`${namespace}.`));
+      return inErrors
+        ? (renderKey(env, key, own, contextFor(env)) ?? "")
+        : translate(env, key, own);
     }
     const decoded = decodeCode(env, code, params);
     return renderMessage(env, { kind: decoded.kind, code, params: decoded.params });
@@ -375,26 +427,23 @@ function createTranslator(env: Env): Translator {
   });
 }
 
-/** `<name>.` of one error namespace: a name, or a namespace value read under its id. */
-function namespacePrefix(intl: ErrorClientIntl, named: ErrorNamespace): string {
+/** The name of one error namespace: a name, or a namespace value read under its id. */
+function namespaceName(intl: ErrorClientIntl, named: ErrorNamespace): string {
+  if (typeof named === "string") return named;
   // A namespace value reads under the key the instance stores it at (its id).
   const keyOf: unknown = Reflect.get(intl, NAMESPACE_KEY);
-  const name =
-    typeof named === "string"
-      ? named
-      : String(isFn(keyOf) ? Reflect.apply(keyOf, intl, [named]) : "");
-  return name.length > 0 ? `${name}.` : "";
+  return String(isFn(keyOf) ? Reflect.apply(keyOf, intl, [named]) : "");
 }
 
-/** Prefixes of the `namespace` option, in lookup order (`errors.` when it is not set). */
-function namespacePrefixes(
+/** The error namespaces of the `namespace` option, in lookup order (`errors` when not set). */
+function namespaceNames(
   intl: ErrorClientIntl,
   namespace: ErrorNamespaces | undefined,
 ): readonly string[] {
   const list: readonly ErrorNamespace[] = Array.isArray(namespace)
     ? namespace
     : [namespace ?? "errors"];
-  return list.map((named) => namespacePrefix(intl, named));
+  return list.map((named) => namespaceName(intl, named));
 }
 
 /**
@@ -405,7 +454,7 @@ function namespacePrefixes(
  *
  * @param registry - Registry from `defineErrors`.
  * @param options - `intl` plus optional adapters, namespace(s), time zone, support ids, `onIssue`
- *   and `actionHint`, and `context` (required when the registry declares context params).
+ *   and `context` (required when the registry declares context params).
  * @returns The error client.
  * @example
  * ```ts
@@ -431,18 +480,17 @@ export function createErrorClient<
   const env: Env = {
     registry,
     intl: options.intl,
-    prefixes: namespacePrefixes(options.intl, options.namespace),
+    namespaces: namespaceNames(options.intl, options.namespace),
     adapters: options.adapters ?? DEFAULT_ADAPTERS,
     timeZone: options.timeZone,
     // User callbacks never break decoding (a throwing `supportId` falls back to the default).
     // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Erase the registry generic for the untyped internals.
     supportId: guarded(options.supportId as Env["supportId"] | undefined),
     report: guarded(options.onIssue),
-    context: guarded(() => {
+    readContext: guarded(() => {
       const { context } = options;
       return isFn(context) ? context() : context;
     }),
-    actionHint: guarded(options.actionHint as Env["actionHint"] | undefined),
   };
   const client = {
     registry,
@@ -474,7 +522,7 @@ export function createErrorClient<
  *
  * @param registry - Registry from `defineErrors`.
  * @param options - Error-client options (adapters, namespace, time zone, support ids, `onIssue`,
- *   `context`, `actionHint`); required when the registry declares context params.
+ *   `context`); required when the registry declares context params.
  * @returns The binding.
  * @example
  * ```ts

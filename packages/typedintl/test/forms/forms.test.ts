@@ -651,6 +651,14 @@ describe("typedintl/forms formErrors and untranslated errors", () => {
       expect(formatError(issues, t, options)).toBe("");
       expect(formatError(missing, intl.t, options)).toBe("");
       expect(createFormErrorFormatter(t, options)("Required")).toBe("");
+      // The generic message, when the catalog has one, before nothing; "hide" means nothing.
+      const withGeneric = createIntl({
+        defaultLocale: "en",
+        locales: { en: { validation: { invalid: "Check this field." } } },
+      });
+      expect(formatError("Required", withGeneric.t)).toBe("Check this field.");
+      expect(formatError(msg("signup.gone"), withGeneric.t)).toBe("Check this field.");
+      expect(formatError("Required", withGeneric.t, { untranslated: "hide" })).toBe("");
       // Translated errors show either way, and an explicit option still wins.
       expect(formatError(error("name.required"), t, options)).toBe("Enter a name");
       expect(formatError("Required", t, { ...options, untranslated: "show" })).toBe("Required");

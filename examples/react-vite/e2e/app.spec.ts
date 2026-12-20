@@ -79,7 +79,7 @@ test.describe("English visitor", () => {
     await expect(page.getByText("Muss mindestens 8 Zeichen lang sein.")).toBeVisible();
 
     // A server error: the generic message from the second error namespace, with the {appName}
-    // context param the browser fills in, and the retry action the action hint adds.
+    // context param the browser fills in, and the retry words the form shows for that message.
     await password.fill("server-error");
     await page.getByRole("button", { name: "Registrieren" }).click();
     await expect(page.getByText("Bei Typed Shop ist etwas schiefgelaufen.")).toBeVisible();

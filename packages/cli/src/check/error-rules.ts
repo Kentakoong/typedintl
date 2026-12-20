@@ -211,6 +211,10 @@ function sectionFile(catalog: LocaleCatalog, prefix: string): string | undefined
 /** `<namespace>.` (`""` for the whole catalog). */
 const prefixOf = (namespace: string): string => (namespace.length > 0 ? `${namespace}.` : "");
 
+/** Whether `catalog` has a non-empty message at `key` (an empty one counts as missing, as at run time). */
+const hasText = (catalog: LocaleCatalog, key: string): boolean =>
+  (catalog.leaves.get(key)?.value ?? "") !== "";
+
 /** Full key of `path` in the first of the contract's namespaces that `catalog` has it in. */
 function locate(
   contract: ErrorContract,
@@ -220,7 +224,7 @@ function locate(
   if (catalog === undefined) return undefined;
   for (const namespace of contract.namespaces) {
     const key = prefixOf(namespace) + path;
-    if (catalog.leaves.has(key)) return key;
+    if (hasText(catalog, key)) return key;
   }
   return undefined;
 }
@@ -360,10 +364,7 @@ function orphanReason(contract: ErrorContract, key: string, rest: string): strin
     : `"${key}" is not a message, title or action of error code "${code}".`;
 }
 
-/**
- * A key under an error namespace that no registry reading that namespace knows, and a key that a
- * contract's earlier namespace also has (so it is never shown).
- */
+/** A key under an error namespace that no registry reading that namespace knows. */
 function checkOrphans(ctx: ErrorRuleContext, contracts: readonly ErrorContract[]): void {
   const base = ctx.catalogs.get(ctx.defaultLocale);
   if (base === undefined) return;
@@ -387,32 +388,42 @@ function checkOrphans(ctx: ErrorRuleContext, contracts: readonly ErrorContract[]
       if (!key.startsWith(prefix)) continue;
       const rest = key.slice(prefix.length);
       const reasons = list.map((contract) => orphanReason(contract, key, rest));
-      const reason = reasons.includes(undefined)
-        ? shadowReason(base, list, namespace, rest)
-        : reasons[0];
+      const reason = reasons.includes(undefined) ? undefined : reasons[0];
       if (reason !== undefined)
         ctx.emit("error-message-orphan", "warning", { ...at, message: reason });
     }
   }
 }
 
-/** Why `<namespace>.<rest>` is never read: a namespace before it has the same key. */
-function shadowReason(
-  base: LocaleCatalog,
-  contracts: readonly ErrorContract[],
-  namespace: string,
-  rest: string,
-): string | undefined {
+/**
+ * A message, in any locale, that an earlier namespace of a contract also has: the client reads
+ * the earlier one, so it is never shown.
+ */
+function checkShadows(ctx: ErrorRuleContext, contracts: readonly ErrorContract[]): void {
+  const reported = new Set<string>();
   for (const contract of contracts) {
-    const index = contract.namespaces.indexOf(namespace);
-    const earlier = contract.namespaces
-      .slice(0, Math.max(index, 0))
-      .find((name) => base.leaves.has(prefixOf(name) + rest));
-    if (earlier !== undefined) {
-      return `"${prefixOf(namespace) + rest}" is never shown: "${prefixOf(earlier) + rest}" comes first in the error namespaces.`;
+    const prefixes = contract.namespaces.map(prefixOf);
+    for (const locale of ctx.locales) {
+      const catalog = ctx.catalogs.get(locale);
+      if (catalog === undefined) continue;
+      for (const [key, leaf] of catalog.leaves) {
+        const index = prefixes.findIndex((prefix) => prefix !== "" && key.startsWith(prefix));
+        if (index <= 0 || leaf.value === "" || reported.has(`${locale}\0${key}`)) continue;
+        const rest = key.slice(prefixes[index]?.length ?? 0);
+        const earlier = prefixes.slice(0, index).find((prefix) => hasText(catalog, prefix + rest));
+        if (earlier === undefined) continue;
+        reported.add(`${locale}\0${key}`);
+        ctx.emit("error-message-orphan", "warning", {
+          locale,
+          key,
+          file: leaf.file,
+          line: leaf.line,
+          column: leaf.column,
+          message: `"${key}" (${locale}) is never shown: "${earlier + rest}" comes first in the error namespaces.`,
+        });
+      }
     }
   }
-  return undefined;
 }
 
 function checkArgTypes(
@@ -515,9 +526,21 @@ export function checkErrorMessages(
   parsedByLocale: ReadonlyMap<string, ReadonlyMap<string, MessageParams>>,
 ): void {
   checkOrphans(ctx, contracts);
+  checkShadows(ctx, contracts);
+  // Registries that share the namespace of their generic copy need it once.
+  const generic = new Set<string>();
+  const genericCtx: ErrorRuleContext = {
+    ...ctx,
+    emit: (rule, severity, diagnostic) => {
+      const id = `${diagnostic.locale ?? ""}\0${diagnostic.key ?? ""}`;
+      if (generic.has(id)) return;
+      generic.add(id);
+      ctx.emit(rule, severity, diagnostic);
+    },
+  };
   for (const contract of contracts) {
     checkMissing(ctx, contract);
-    checkGeneric(ctx, contract);
+    checkGeneric(genericCtx, contract);
     checkActionParity(ctx, contract);
     for (const [locale, meta] of parsedByLocale) {
       checkLocaleParams(ctx, contract, locale, meta);
