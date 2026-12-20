@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { loadRegistrySource, parseGitSource } from "../../src/contract/source.js";
 import { checkContract, pullContract } from "../../src/contract/vendor.js";
@@ -66,7 +67,7 @@ beforeAll(async () => {
   const config = path.join(await temp(), "gitconfig");
   await writeFile(
     config,
-    `[url "file://${bare}"]\n\tinsteadOf = ${REMOTE}\n[protocol "file"]\n\tallow = always\n`,
+    `[url "${pathToFileURL(bare).href}"]\n\tinsteadOf = ${REMOTE}\n[protocol "file"]\n\tallow = always\n`,
   );
   vi.stubEnv("GIT_CONFIG_GLOBAL", config);
   vi.stubEnv("GIT_CONFIG_NOSYSTEM", "1");
@@ -191,8 +192,14 @@ describe("a local checkout as a source", () => {
     );
     const linked = await temp();
     git(linked, "init", "--quiet", "-b", "main");
-    execFileSync("ln", ["-s", "/etc/hosts", path.join(linked, "errors.json")]);
-    git(linked, "add", ".");
+    // A symlink entry (mode 120000) written straight into the index: no symlink on disk, so it
+    // works on Windows too.
+    const target = execFileSync("git", ["hash-object", "-w", "--stdin"], {
+      cwd: linked,
+      input: "/etc/hosts",
+      encoding: "utf8",
+    }).trim();
+    git(linked, "update-index", "--add", "--cacheinfo", `120000,${target},errors.json`);
     git(linked, "commit", "--quiet", "-m", "link");
     await expect(
       pullContract(sources, { from: `${path.relative(dir, linked)}#main:errors.json` }),
