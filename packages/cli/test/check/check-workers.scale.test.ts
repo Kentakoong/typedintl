@@ -1,3 +1,4 @@
+/* oxlint-disable import/max-dependencies -- the scanner is loaded from the build, beside the CLI */
 /**
  * The real `worker_threads` scan pool, from the built CLI (`pnpm build` first): from src the
  * worker bootstrap cannot load the TypeScript scanner and falls back to in-thread scanning.
