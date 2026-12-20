@@ -192,10 +192,10 @@ const BUDGETS: readonly SizeBudget[] = [
     // +~190 B: the range `separator` option; +~100 B: per-unit duration widths, and zero written
     // in the smallest unit given. +~80 B: `joinRange`; +~75 B: plain spaces with a separator, and
     // `formatDuration`'s native path reading a malformed locale tag as the getters do.
-    // +~446 B: `rangeSeparator` (also read by `joinRange`, which got ~40 B smaller), the hour padding of
+    // +~507 B: `rangeSeparator` (also read by `joinRange`, which got ~40 B smaller), the hour padding of
     // a range in the digits of its numbering system, and a label for each end across a
-    // daylight-saving change. Measured 2672 B.
-    maxGzipBytes: 2672,
+    // daylight-saving change. Measured 2733 B.
+    maxGzipBytes: 2733,
   },
   {
     name: "@typedintl/core/server",

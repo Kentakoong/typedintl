@@ -511,3 +511,34 @@ describe("formatDateRange label on the transition day", () => {
     );
   });
 });
+
+describe("formatDateRange keeps what Intl writes", () => {
+  const zoned = {
+    hour: "numeric",
+    minute: "2-digit",
+    timeZoneName: "short",
+    timeZone: "America/New_York",
+  } as const;
+
+  it("keeps the dates Intl adds to a time-only range across two zone labels", () => {
+    for (const [from, to] of [
+      [Date.UTC(2025, 0, 5, 6), Date.UTC(2025, 6, 10, 8)],
+      [Date.UTC(2025, 2, 8, 23), Date.UTC(2025, 2, 10, 4)],
+    ] as const) {
+      expect(formatDateRange("en", from, to, zoned)).toBe(
+        new Intl.DateTimeFormat("en", zoned).formatRange(from, to),
+      );
+    }
+    expect(
+      formatDateRange("en", Date.UTC(2025, 0, 5, 6), Date.UTC(2025, 6, 10, 8), zoned),
+    ).toContain("7/10/2025");
+  });
+
+  it("writes a collapsed range as Intl does, not as its parts", () => {
+    const options = { hour: "numeric", timeZone: "UTC" } as const;
+    const at = Date.UTC(2025, 0, 5, 3);
+    expect(formatDateRange("en", at, at, options)).toBe(
+      new Intl.DateTimeFormat("en", options).formatRange(at, at),
+    );
+  });
+});

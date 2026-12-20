@@ -303,7 +303,7 @@ Both defaults read `process.env.NODE_ENV`, so production must say it is producti
 
 ## Ranges and durations
 
-`@typedintl/core/intl` also has standalone functions (`formatDateRange`, `formatNumberRange`, `formatDuration`, `joinRange`, `rangeSeparator`), so an app that does not write a range ships none of them. Each takes the locale first, like `createIntlFormatters`:
+`@typedintl/core/intl` also has standalone functions (`formatDateRange`, `formatNumberRange`, `formatDuration`, `joinRange`, `rangeSeparator`), so an app that does not write a range ships none of them. All but `rangeSeparator` take the locale first, like `createIntlFormatters`; `rangeSeparator` takes the format:
 
 ```ts
 import { formatDateRange, formatDuration, formatNumberRange } from "@typedintl/core/intl";

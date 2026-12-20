@@ -225,10 +225,26 @@ function padDigit(format: Intl.DateTimeFormat): string {
   return digit;
 }
 
-/** A date's time zone name, and the rest of what its format writes. */
-const zoneAndRest = (format: Intl.DateTimeFormat, date: Date): readonly [string, string] => {
-  const zone = format.formatToParts(date).find(({ type }) => type === "timeZoneName")?.value ?? "";
-  return [zone, format.format(date).replace(zone, "")];
+/**
+ * Whether the zone offset changes between the ends, so one label would be wrong for one end and
+ * each carries its own. Ends that read the same apart from the label (a date alone, on the day of
+ * the change) keep Intl's one, and so does a range to which Intl added fields (the dates of a
+ * time-only range over days), which it labels at both ends.
+ */
+const labelsEachEnd = (
+  format: Intl.DateTimeFormat,
+  [from, to]: readonly [Date, Date],
+  parts: readonly { type: string }[],
+): boolean => {
+  const read = (date: Date): readonly [string, string] => {
+    const zone =
+      format.formatToParts(date).find(({ type }) => type === "timeZoneName")?.value ?? "";
+    return [zone, format.format(date).replace(zone, "")];
+  };
+  const [zoneFrom, restFrom] = read(from);
+  const [zoneTo, restTo] = read(to);
+  const single = new Set<string>(format.formatToParts(from).map(({ type }) => type));
+  return zoneFrom !== zoneTo && restFrom !== restTo && parts.every(({ type }) => single.has(type));
 };
 
 /** Parts with their one-digit hours padded with `digit`. */
@@ -296,21 +312,16 @@ export function formatDateRange(
     ...base,
     timeZone: plain ? "UTC" : (options.timeZone ?? "UTC"),
   });
-  if (!plain && options.timeZoneName !== undefined) {
-    const [zoneFrom, restFrom] = zoneAndRest(format, from);
-    const [zoneTo, restTo] = zoneAndRest(format, to);
-    // The offset changes between the ends (a daylight-saving change): one label would be wrong for
-    // one end, so each end carries its own. Ends that read the same apart from the label (a date
-    // alone, on the day of the change) keep Intl's one.
-    if (zoneFrom !== zoneTo && restFrom !== restTo) {
-      return format.format(from) + rangeSeparator(format, separator) + format.format(to);
-    }
-  }
   const parts = format.formatRangeToParts(from, to);
+  if (options.timeZoneName !== undefined && labelsEachEnd(format, [from, to], parts)) {
+    return format.format(from) + rangeSeparator(format, separator) + format.format(to);
+  }
   const digit = parts.some(({ type, value }) => type === "hour" && value.length === 1)
     ? padDigit(getDateTimeFormat(locale, { ...base, timeZone: "UTC" }))
     : "";
-  return separated(digit === "" ? parts : padded(parts, digit), separator);
+  return separator === undefined && digit === ""
+    ? format.formatRange(from, to)
+    : separated(digit === "" ? parts : padded(parts, digit), separator);
 }
 
 /** Units of {@link DurationParts}, largest first, with the `Intl.NumberFormat` unit each is written in. */
