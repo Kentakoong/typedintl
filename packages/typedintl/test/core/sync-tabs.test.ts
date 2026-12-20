@@ -53,11 +53,17 @@ function listener(name = "locale") {
   };
 }
 
-/** Runs `make` with `syncTabs` as another tab has it: its own copy of the module, its own tab id. */
-async function inAnotherTab<T>(make: (sync: typeof syncTabs) => T): Promise<T> {
+/** `syncTabs` from another copy of the module (a second bundle of the library in the page). */
+async function fromAnotherCopy(): Promise<typeof syncTabs> {
   vi.resetModules();
   const copy = await import("../../src/tabs/index.js");
-  return make(copy.syncTabs);
+  return copy.syncTabs;
+}
+
+/** Runs `make` with `syncTabs` as another tab has it: a tab is known by an id kept on its realm. */
+async function inAnotherTab<T>(make: (sync: typeof syncTabs) => T): Promise<T> {
+  Reflect.deleteProperty(globalThis, Symbol.for("typedintl.tab"));
+  return make(await fromAnotherCopy());
 }
 
 /** Lets messages and loads in flight land. */
@@ -235,6 +241,78 @@ describe("syncTabs", () => {
     sameTab.close();
     other.close();
   });
+
+  it("two copies of the library in one tab do not follow each other", async () => {
+    const page1 = tab();
+    const page2 = tab();
+    const options = { name: "copies", announce: "manual" } as const;
+    // Two bundles of the library, loaded one after the other in the same page.
+    const saver = (await fromAnotherCopy())(page1, options);
+    const copy = (await fromAnotherCopy())(page2, options);
+    saver.announce("th");
+    await settle();
+    expect(page2.intl.getLocale()).toBe("en");
+    saver.close();
+    copy.close();
+  });
+
+  it("a follow that switches the locale after it resolved is not announced back", async () => {
+    const i18n = tab();
+    const ears = listener("late");
+    const tabs = syncTabs(i18n, {
+      name: "late",
+      // It starts a navigation and returns: the locale changes once the page arrives.
+      follow: (locale) => {
+        setTimeout(() => {
+          i18n.intl.setLocale(locale).catch(() => undefined);
+        }, 5);
+      },
+    });
+    click();
+    const other = new BroadcastChannel("typedintl:late");
+    const switched = reaches(i18n, "de");
+    // oxlint-disable-next-line unicorn/require-post-message-target-origin -- A BroadcastChannel has no target origin
+    other.postMessage("de");
+    expect(await switched).toBe("de");
+    await settle();
+    expect(ears.heard).toEqual(["de"]);
+    // The user's next change is announced as ever.
+    await i18n.intl.setLocale("th");
+    await settle();
+    expect(ears.heard).toEqual(["de", "th"]);
+    tabs.close();
+    other.close();
+    ears.close();
+  });
+
+  it.each(["never switches", "throws"] as const)(
+    "a follow that %s, then the user picks that locale: announced",
+    async (kind) => {
+      const i18n = tab();
+      const ears = listener(kind);
+      const tabs = syncTabs(i18n, {
+        name: kind,
+        follow: () => {
+          if (kind === "throws") throw new Error("no page");
+        },
+        onLoadError: () => undefined,
+      });
+      click();
+      const other = new BroadcastChannel(`typedintl:${kind}`);
+      // oxlint-disable-next-line unicorn/require-post-message-target-origin -- A BroadcastChannel has no target origin
+      other.postMessage("de");
+      await settle();
+      expect(i18n.intl.getLocale()).toBe("en");
+      // Later the user picks that locale in this tab: the other tabs are told.
+      click();
+      await i18n.intl.setLocale("de");
+      await settle();
+      expect(ears.heard).toEqual(["de", "de"]);
+      tabs.close();
+      other.close();
+      ears.close();
+    },
+  );
 
   it("follow replaces the switch: one at a time, the newest announcement wins", async () => {
     const i18n = tab();

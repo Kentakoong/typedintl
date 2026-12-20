@@ -55,8 +55,13 @@ export interface TabSync<TLocale extends string = string> {
 
 const USER_INPUT = ["pointerdown", "keydown"] as const;
 
-/** This tab's id: sent with each announcement, so a tab's own handles do not follow each other. */
-const TAB = Math.random();
+/** The realm, as a holder of this tab's id under `Symbol.for("typedintl.tab")`. */
+const realm: { [id: symbol]: unknown } = globalThis;
+/**
+ * This tab's id, the same for every copy of this module in the page: sent with each announcement,
+ * so a tab's own handles do not follow each other.
+ */
+const TAB = (realm[Symbol.for("typedintl.tab")] ??= Math.random());
 
 /**
  * Applies a locale the user picks in one tab to the site's other tabs: each tab that calls it
@@ -101,19 +106,28 @@ export function syncTabs<TLocale extends string>(
     // oxlint-disable-next-line unicorn/require-post-message-target-origin -- A BroadcastChannel has no target origin
     if (!closed && known(locale) !== undefined) channel.postMessage([locale, TAB]);
   };
-  let interacted = false;
-  const interact = (): void => {
-    interacted = true;
-  };
-  for (const type of USER_INPUT) addEventListener(type, interact, { capture: true, once: true });
   // The last locale this tab announced, followed or settled on; a switch notifies with the old
   // locale too while the new one's words load, and that notification is no change.
   let current: string = intl.getLocale();
+  /** The locale being followed, marked until the instance reaches it: it is not announced back. */
   let following: string | undefined;
+  /** A `follow` is running. */
+  let running = false;
+  let interacted = false;
+  // For the handle's life: what the user does after a `follow` ended is the user's own change, so
+  // the mark of a `follow` that never switched cannot hide it. A bounce is harmless; a lost
+  // announcement is not.
+  const interact = (): void => {
+    interacted = true;
+    if (!running) following = undefined;
+  };
+  for (const type of USER_INPUT) addEventListener(type, interact, { capture: true });
   const unsubscribe = intl.subscribe((locale) => {
     if (locale === current) return;
     current = locale;
-    if (locale === following || !interacted || options.announce === "manual") return;
+    const followed = locale === following;
+    following = undefined;
+    if (followed || !interacted || options.announce === "manual") return;
     announce(locale);
   });
   /** The newest announcement, and the `follow` calls before it (one runs at a time). */
@@ -123,12 +137,17 @@ export function syncTabs<TLocale extends string>(
     // Closed, or a newer announcement arrived while a `follow` ran.
     if (id !== newest) return;
     following = locale;
+    running = true;
     try {
       await (custom === undefined ? intl.setLocale(locale) : custom(locale));
     } catch (error) {
+      following = undefined;
       options.onLoadError?.(error, { locale });
     } finally {
-      if (following === locale) following = undefined;
+      running = false;
+      // A `follow` of the app's may switch after it resolved (a navigation): that switch is the
+      // followed one, so the locale stays marked until the instance reaches it.
+      if (custom === undefined && following === locale) following = undefined;
     }
   };
   const onMessage = (event: MessageEvent<unknown>): void => {

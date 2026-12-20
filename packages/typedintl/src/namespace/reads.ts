@@ -59,8 +59,9 @@ function hasOptionalLocale(context: ReadContext, deepest: unknown): boolean {
 }
 
 /**
- * The deepest match of the pages `beforeLoad` ran for last, by `location.href`: TanStack hands a
- * loader no `matches`, so a root or pathless route's loader finds the page's route here.
+ * The deepest match of the pages `beforeLoad` ran for last in the browser, by `location.href`:
+ * TanStack hands a loader no `matches`, so a root or pathless route's loader finds the page's
+ * route here.
  */
 const pages = new Map<string, unknown>();
 /** Pages remembered at once: navigations and link preloads in flight. */
@@ -79,7 +80,9 @@ function deepestOf(context: ReadContext): unknown {
   const href = hrefOf(context);
   if (!Array.isArray(matches)) return href === undefined ? undefined : pages.get(href);
   const deepest: unknown = matches.at(-1);
-  if (href !== undefined && pages.get(href) !== deepest) {
+  // In the browser only: a server keeps no request's matches (their params and context) for the
+  // next one, and its loaders read the request's locale.
+  if (typeof window !== "undefined" && href !== undefined && pages.get(href) !== deepest) {
     if (pages.size >= MAX_PAGES) pages.clear();
     pages.set(href, deepest);
   }
