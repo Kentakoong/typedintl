@@ -72,6 +72,17 @@ test("a page whose path names no locale redirects to the detected locale's URL",
     "/de/checkout",
   );
 
+  // The server function header, which any client can send, does not make a page skip the redirect:
+  // Start itself says which requests are server function calls.
+  const spoofed = await request.get("/checkout", {
+    headers: { "x-tsr-serverFn": "true", "Accept-Language": "de" },
+    maxRedirects: 0,
+  });
+  expect(spoofed.status()).toBe(307);
+  expect(new URL(spoofed.headers()["location"] ?? "", "http://localhost").pathname).toBe(
+    "/de/checkout",
+  );
+
   // A path that names its locale is served, and the browser lands on the redirect's target.
   expect((await request.get("/de/checkout", { maxRedirects: 0 })).status()).toBe(200);
   await page.goto("/checkout");

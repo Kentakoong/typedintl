@@ -43,9 +43,11 @@ export interface LocaleRoutingOptions {
    * A prefix covers itself and everything under it, ignoring case (`"/api"` covers `/api`, `/API`
    * and `/api/users`, not `/apis`). List what is not a page: the API, health checks.
    *
-   * Files are skipped without being listed: a path whose last segment has a dot (`/favicon.ico`,
-   * `/robots.txt`, `/assets/app.js`) or that starts with `/.well-known/`. A function replaces that
-   * rule: it gets the path and decides alone.
+   * Files are skipped without being listed: a path that ends in a static file's extension
+   * (`/favicon.ico`, `/robots.txt`, `/assets/app.js`, images, fonts, audio and video, archives,
+   * `.html`, `.csv`, `.json`, `.xml`, `.map`, `.webmanifest`) or that starts with `/.well-known/`. Any other dot is part of a page path
+   * (`/users/john.doe`), which is redirected. A function replaces that rule: it gets the path and
+   * decides alone.
    * @default [] (every page path but files)
    */
   ignoredPaths?: IgnoredPaths | undefined;
@@ -85,10 +87,14 @@ export function isIgnoredPath(pathname: string, ignored: IgnoredPaths | undefine
   });
 }
 
-/** A file, not a page: a last segment with a dot, or a path under `/.well-known`. */
+/**
+ * A file, not a page: a static asset's extension (`/favicon.ico`, `/assets/app.js`), or a path
+ * under `/.well-known`. Any other dot is a page's (`/users/john.doe`, `/blog/node.js-tips`).
+ */
 const isFilePath = (pathname: string): boolean =>
-  pathname.slice(pathname.lastIndexOf("/") + 1).includes(".") ||
-  /^\/\.well-known(?:\/|$)/iu.test(pathname);
+  /\.(?:a?png|avif|bmp|c?js|css|csv|eot|flac|gif|gz|html?|ico|jfif|jpe?g|json|m4a|map|mjs|mp[34]|ogg|opus|otf|pdf|svg|tar|tgz|ttf|txt|wasm|wav|webm|webmanifest|webp|woff2?|xml|zip)$|^\/\.well-known(?:\/|$)/iu.test(
+    pathname,
+  );
 
 /** What {@link locate} reads of the routing config. */
 type RoutePathConfig = Pick<
@@ -128,6 +134,34 @@ export function isIgnoredRequest(request: Request, config: RoutePathConfig): boo
   return locate(request, config)?.ignored ?? true;
 }
 
+const asPreference = (value: unknown): string | undefined =>
+  typeof value === "string" ? value : undefined;
+
+const noPreference = (error: unknown): undefined => {
+  console.error("[typedintl] preferred threw:", error);
+  return undefined;
+};
+
+/**
+ * `ask()`, an app's `preferred`, as a string or nothing (internal): one that throws, rejects or
+ * answers anything else is no preference, so detection decides instead of the request failing.
+ * A promise only when `ask` answered a thenable.
+ */
+export function askPreferred(
+  ask: () => string | null | undefined | PromiseLike<string | null | undefined>,
+): string | undefined | Promise<string | undefined> {
+  try {
+    const chosen = ask();
+    // A thenable, not `instanceof`: a promise from another realm (a `vm` context, an iframe) counts.
+    return typeof chosen === "object" && typeof chosen?.then === "function"
+      ? Promise.resolve(chosen).then(asPreference, noPreference)
+      : asPreference(chosen);
+  } catch (error) {
+    noPreference(error);
+    return undefined;
+  }
+}
+
 /**
  * `ask()`, the preset's `preferred`, unless routing leaves the request alone (internal: so a
  * session lookup never runs for `/favicon.ico` or the API).
@@ -135,9 +169,9 @@ export function isIgnoredRequest(request: Request, config: RoutePathConfig): boo
 export function preferredFor(
   request: Request,
   config: RoutePathConfig,
-  ask: (() => string | null | undefined | PromiseLike<string | null | undefined>) | undefined,
-): string | null | undefined | PromiseLike<string | null | undefined> {
-  return ask === undefined || isIgnoredRequest(request, config) ? undefined : ask();
+  ask: Parameters<typeof askPreferred>[0] | undefined,
+): string | undefined | Promise<string | undefined> {
+  return ask === undefined || isIgnoredRequest(request, config) ? undefined : askPreferred(ask);
 }
 
 /** The localized path: base, locale, then the rest, with no repeated slashes. */

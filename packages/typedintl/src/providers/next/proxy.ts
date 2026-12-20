@@ -6,7 +6,7 @@ import {
   type SetLocaleCookieOptions,
 } from "../../server/context.js";
 import { detectLocaleDetails, matchLocale } from "../../server/detect.js";
-import { type IgnoredPaths, isIgnoredPath } from "../../server/route.js";
+import { askPreferred, type IgnoredPaths, isIgnoredPath } from "../../server/route.js";
 
 const ONE_YEAR = 31_536_000;
 
@@ -257,8 +257,9 @@ export function createProxy<TLocale extends string>(
   return (request) => {
     const { pathname } = request.nextUrl ?? new URL(request.url);
     if (isIgnoredPath(pathname, ignoredPaths)) return passThrough();
-    const chosen = preferred?.(request);
-    if (chosen == null || typeof chosen === "string") return respond(request, pathname, chosen);
-    return Promise.resolve(chosen).then((value) => respond(request, pathname, value));
+    const chosen = preferred && askPreferred(() => preferred(request));
+    return typeof chosen === "object"
+      ? chosen.then((value) => respond(request, pathname, value))
+      : respond(request, pathname, chosen);
   };
 }
