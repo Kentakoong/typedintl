@@ -1192,6 +1192,45 @@ describe("namespaces in React", () => {
     });
   });
 
+  it("a locale switch to words that loaded already renders them in the same render", async () => {
+    const { createRoot } = await import("react-dom/client");
+    const { calls, about, home, i18n, Title } = namespaceApp();
+    await i18n.preload("en", { namespaces: [home, about] });
+    await i18n.preload("th", { namespaces: [home, about] });
+    const loaded = [...calls];
+    const page = (locale: "en" | "th"): React.ReactNode =>
+      createElement(
+        i18n.IntlProvider,
+        { locale },
+        createElement(
+          Suspense,
+          { fallback: createElement("span", null, "…") },
+          createElement(Title, { ns: "home" }),
+          createElement(Title, { ns: "about" }),
+        ),
+      );
+    const root = createRoot(asRootContainer(dom.container));
+    React.act(() => {
+      root.render(page("en"));
+    });
+    expect(dom.container.toHTML()).toBe("<div><p>Home</p><p>About</p></div>");
+    // No awaited `act`: nothing may wait, the words of both locales are here.
+    React.act(() => {
+      root.render(page("th"));
+    });
+    expect(dom.container.toHTML()).toBe("<div><p>หน้าแรก</p><p>เกี่ยวกับ</p></div>");
+    React.act(() => {
+      root.render(page("en"));
+    });
+    expect(dom.container.toHTML()).toBe("<div><p>Home</p><p>About</p></div>");
+    expect(calls).toEqual(loaded);
+    const logged = errorSpy.mock.calls.flat().map(String).join("\n");
+    expect(logged).not.toMatch(/suspended|use\(\)|uncached promise/u);
+    React.act(() => {
+      root.unmount();
+    });
+  });
+
   it("useTranslations(namespace).scope(other) reads the other namespace's words", () => {
     const page = defineMessages({ title: "Page" });
     const common = defineMessages({ hello: "Hello" });
