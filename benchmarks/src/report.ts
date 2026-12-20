@@ -7,6 +7,7 @@ import type { FirstLoadResults } from "./firstload.ts";
 import type { HydrationResults } from "./hydration.ts";
 import { ROOT } from "./paths.ts";
 import { SCENARIO_LABELS, SCENARIOS, type ScenarioId } from "./scenarios.ts";
+import { type Stage, type StageRun, STAGES } from "./stages.ts";
 import { TYPED_LABELS, TYPED_NOTES, UNTYPED_NOTES } from "./typecheck.ts";
 import type { TypecostResults } from "./typecost.ts";
 
@@ -28,7 +29,12 @@ interface Size {
   brotli: number;
 }
 export interface Results {
-  meta: Record<string, unknown> & { versions: Record<string, string> };
+  meta: Record<string, unknown> & {
+    versions: Record<string, string>;
+    /** Each stage's machine, load and duration (absent in results from before stages were split). */
+    stages?: Partial<Record<Stage, StageRun>>;
+  };
+  correctness?: Record<string, unknown> | undefined;
   adapters: Record<
     string,
     {
@@ -317,17 +323,32 @@ function hydrationTable(r: Results): string[] {
   ];
 }
 
+const host = (m: Record<string, unknown>): string =>
+  `${String(m["cpu"])} (${String(m["cores"])} cores, ${String(m["memoryGiB"])} GiB) · ${String(m["platform"])}`;
+
 function metaBlock(r: Results): string[] {
   const m = r.meta;
   const versions = Object.entries(m.versions)
     .map(([name, v]) => `\`${name}@${v}\``)
     .join(", ");
-  return [
-    `Last run: ${String(m["date"]).slice(0, 10)} · ${String(m["cpu"])} (${String(m["cores"])} cores, ${String(m["memoryGiB"])} GiB) · ${String(m["platform"])} · Node ${String(m["node"])} · typedintl \`${String(m["typedintlCommit"])}\` · ${String(m["rounds"])} rounds · load average ${JSON.stringify(m["loadAverageAtStart"])} → ${JSON.stringify(m["loadAverageAtEnd"])}`,
-    "",
-    `Versions: ${versions}.`,
-    "",
-  ];
+  const stages = STAGES.flatMap((stage) => {
+    const run = m.stages?.[stage];
+    return run === undefined ? [] : [[stage, run] as const];
+  });
+  const head =
+    Number(m["partials"] ?? 1) <= 1
+      ? [
+          `Last run: ${String(m["date"]).slice(0, 10)} · ${host(m)} · Node ${String(m["node"])} · typedintl \`${String(m["typedintlCommit"])}\` · ${String(m["rounds"])} rounds · load average ${JSON.stringify(m["loadAverageAtStart"])} → ${JSON.stringify(m["loadAverageAtEnd"])}`,
+        ]
+      : [
+          `Last run: ${String(m["date"]).slice(0, 10)} · typedintl \`${String(m["typedintlCommit"])}\` · ${String(m["rounds"])} rounds. The stages ran on ${String(m["partials"])} machines, every library of a stage on the same one: compare rows within a table, not numbers across tables.`,
+          "",
+          ...stages.map(
+            ([stage, run]) =>
+              `- ${stage}: ${host(run as unknown as Record<string, unknown>)} · Node ${run.node} · load average ${JSON.stringify(run.loadAverageAtStart)} → ${JSON.stringify(run.loadAverageAtEnd)} · ${Math.round(run.durationSec)} s`,
+          ),
+        ];
+  return [...head, "", `Versions: ${versions}.`, ""];
 }
 
 export function renderResults(r: Results, charts: readonly string[] = []): string {
@@ -348,7 +369,7 @@ export function renderResults(r: Results, charts: readonly string[] = []): strin
 function renderComparison(r: Results): string {
   const { date, typedintlCommit, rounds, node } = r.meta;
   const lines = [
-    `Measured on ${String(date).slice(0, 10)} at \`${typedintlCommit}\` with Node ${node} (${rounds} rounds). Compare rows within this run. A dash means the benchmark has no result for that cell.`,
+    `Measured on ${String(date).slice(0, 10)} at \`${typedintlCommit}\` with Node ${node} (${rounds} rounds). Compare rows within a column: each column comes from one machine. A dash means the benchmark has no result for that cell.`,
     "",
     "| Library | Plural calls/s | Interpolation calls/s | Runtime gzip | Extra tsc time, 2,000 keys |",
     "| --- | ---: | ---: | ---: | ---: |",

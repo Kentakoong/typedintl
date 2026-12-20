@@ -1,0 +1,127 @@
+name: Bench run
+
+# The comparison with other i18n libraries (benchmarks/), split across GitHub-hosted runners and
+# merged. Called by bench.yml (on demand) and version.yml (on the version pull request, which then
+# commits the merged results). Uploads the merged results, tables and charts as `bench-results`.
+#
+# Each matrix job runs a group of whole stages on its own runner (BENCH_STAGES) and uploads its
+# partial results; every library of a stage runs on the same runner, so each table still compares
+# libraries on one machine. The combine job merges the partials (`report --merge`), which records
+# each stage's machine, and regenerates the READMEs and charts.
+#
+# Stage durations on ubuntu-latest (2026-12-20): runtime 490 s, typecost 114 s, typecheck 23 s,
+# memory 11 s, size 3 s, firstload 3 s, hydration 1 s; job setup about 20 s, and the library
+# stages share 12 s of catalog preparation. Runtime sets the wall time; the short stages are
+# grouped where a job's setup would cost more than the stage. Runtime is not split by scenario:
+# its summary table and chart show every scenario side by side, so they would mix machines.
+
+on:
+  workflow_call:
+    inputs:
+      ref:
+        description: Commit or branch to benchmark (checked out by every job)
+        type: string
+        required: true
+      commit:
+        description: Commit recorded as `typedintlCommit` (BENCH_COMMIT)
+        type: string
+        required: true
+      rounds:
+        description: Runtime rounds (BENCH_ROUNDS)
+        type: string
+        default: "5"
+      only:
+        description: Comma-separated library ids and/or stages (BENCH_ONLY, empty = all)
+        type: string
+        default: ""
+      skip:
+        description: Comma-separated stages (BENCH_SKIP)
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  stages:
+    name: bench (${{ matrix.group }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      matrix:
+        include:
+          - group: runtime
+            stages: runtime
+          - group: libraries
+            stages: size,memory,typecheck
+          - group: namespaces
+            stages: typecost,firstload,hydration
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      # pnpm version comes from the packageManager field in package.json.
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: package.json
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      # The benchmarks import the built packages: `@typedintl/cli...` also builds its workspace
+      # dependencies (a fresh checkout has no dist); firstload builds an app with the cli's plugin.
+      - run: pnpm --filter "@typedintl/cli..." build
+      - run: pnpm --filter @typedintl/benchmarks typecheck
+      - run: pnpm bench:compare
+        env:
+          BENCH_STAGES: ${{ matrix.stages }}
+          BENCH_OUT: ${{ runner.temp }}/bench-part/latest.json
+          BENCH_ROUNDS: ${{ inputs.rounds }}
+          BENCH_ONLY: ${{ inputs.only }}
+          BENCH_SKIP: ${{ inputs.skip }}
+          BENCH_COMMIT: ${{ inputs.commit }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bench-part-${{ matrix.group }}
+          path: ${{ runner.temp }}/bench-part/latest.json
+          # BENCH_ONLY or BENCH_SKIP can leave a group nothing to run.
+          if-no-files-found: ignore
+          retention-days: 7
+
+  combine:
+    needs: stages
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: package.json
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: bench-part-*
+          path: ${{ runner.temp }}/bench-parts
+      # Merges the partials into results/latest.json, logs the rank changes against the results it
+      # replaces, and regenerates the README tables and charts.
+      - run: pnpm --filter @typedintl/benchmarks report --merge "$RUNNER_TEMP/bench-parts"
+      - run: pnpm check:benchmarks
+      - name: Tables to the job summary
+        run: sed -n '/bench:results:start/,/bench:results:end/p' benchmarks/README.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bench-results
+          # Paths relative to the repository root, so a download into a checkout overlays them.
+          path: |
+            benchmarks/results/latest.json
+            benchmarks/charts/
+            benchmarks/README.md
+            README.md
+            packages/typedintl/README.md
+            packages/cli/README.md
+          if-no-files-found: error

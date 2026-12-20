@@ -7,6 +7,12 @@
  * BENCH_ONLY (comma-separated library ids and/or stage names: only those run),
  * BENCH_SKIP (comma-separated stage names). Stages: runtime, size, memory, typecheck (the library
  * comparison), typecost, firstload, hydration (typedintl's namespace benches).
+ *
+ * For a run split across machines (the release workflow runs stage groups on separate runners):
+ * BENCH_STAGES (comma-separated stage names) is the share of this process, narrowed further by
+ * BENCH_ONLY and BENCH_SKIP; BENCH_OUT is a file to write the partial results to, leaving
+ * `results/latest.json` and the README alone. `pnpm --filter @typedintl/benchmarks report --merge
+ * <dir>` then merges every partial under <dir> (see merge.ts).
  */
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, realpathSync } from "node:fs";
@@ -20,6 +26,7 @@ import { compileParaglide, prepareCatalogs } from "./prepare.ts";
 import { rankChanges, writeReadme } from "./report.ts";
 import { SCENARIOS, type ScenarioId } from "./scenarios.ts";
 import { measureSizes } from "./sizes.ts";
+import { isStage, LIBRARY_STAGES, type Stage, type StageRun, STAGES } from "./stages.ts";
 import {
   projectDir,
   runTsc,
@@ -37,16 +44,7 @@ const env = (name: string, fallback: number): number => {
 const ROUNDS = env("BENCH_ROUNDS", 5);
 const MEMORY_RUNS = 3;
 const TSC_RUNS = 3;
-export const STAGES = [
-  "runtime",
-  "size",
-  "memory",
-  "typecheck",
-  "typecost",
-  "firstload",
-  "hydration",
-] as const;
-type Stage = (typeof STAGES)[number];
+export { STAGES } from "./stages.ts";
 const list = (name: string): string[] =>
   (process.env[name] ?? "")
     .split(",")
@@ -54,19 +52,21 @@ const list = (name: string): string[] =>
     .filter(Boolean);
 const skip = new Set(list("BENCH_SKIP"));
 const only = list("BENCH_ONLY");
-for (const item of [...skip, ...only]) {
-  if (!STAGES.includes(item as Stage) && !ADAPTERS.includes(item as AdapterId)) {
+const share = list("BENCH_STAGES");
+for (const item of [...skip, ...only, ...share]) {
+  if (!isStage(item) && (share.includes(item) || !ADAPTERS.includes(item as AdapterId))) {
     throw new Error(`unknown stage or library "${item}" (stages: ${STAGES.join(", ")})`);
   }
 }
-const onlyStages = only.filter((item) => STAGES.includes(item as Stage));
+const onlyStages = only.filter(isStage);
 const onlyLibs = only.filter((item) => ADAPTERS.includes(item as AdapterId));
 const runs = (stage: Stage): boolean =>
-  !skip.has(stage) && (onlyStages.length === 0 || onlyStages.includes(stage));
+  !skip.has(stage) &&
+  (share.length === 0 || share.includes(stage)) &&
+  (onlyStages.length === 0 || onlyStages.includes(stage));
 const LIBS: readonly AdapterId[] =
   onlyLibs.length > 0 ? ADAPTERS.filter((id) => onlyLibs.includes(id)) : ADAPTERS;
-/** Stages that need every library's catalogs, workers and output check. */
-const LIBRARY_STAGES: readonly Stage[] = ["runtime", "size", "memory", "typecheck"];
+const OUT = process.env["BENCH_OUT"] ?? "";
 
 const log = (line: string): void => {
   process.stderr.write(`[bench] ${line}\n`);
@@ -293,7 +293,38 @@ async function typecheck(): Promise<
   );
 }
 
+const loadAverage = (): number[] => os.loadavg().map((n) => Math.round(n * 100) / 100);
+
+/** Every stage that ran, with its machine, load and duration (`meta.stages`). */
+const stageRuns: Partial<Record<Stage, StageRun>> = {};
+
+/** Runs a stage when it is selected and records where and how long it ran. */
+async function stage<T, F>(name: Stage, measure: () => T | Promise<T>, skipped: F): Promise<T | F> {
+  if (!runs(name)) return skipped;
+  const loadAverageAtStart = loadAverage();
+  const started = performance.now();
+  const result = await measure();
+  const cpus = os.cpus();
+  stageRuns[name] = {
+    date: new Date().toISOString(),
+    cpu: cpus[0]?.model ?? "unknown",
+    cores: cpus.length,
+    memoryGiB: Math.round(os.totalmem() / 2 ** 30),
+    platform: `${os.platform()} ${os.release()} (${os.arch()})`,
+    node: process.version,
+    loadAverageAtStart,
+    loadAverageAtEnd: loadAverage(),
+    durationSec: Math.round((performance.now() - started) / 100) / 10,
+  };
+  log(`stage ${name} done in ${stageRuns[name].durationSec}s`);
+  return result;
+}
+
 async function main(): Promise<void> {
+  if (!STAGES.some(runs)) {
+    log("no stage selected (BENCH_STAGES, BENCH_ONLY, BENCH_SKIP): nothing to run");
+    return;
+  }
   const started = performance.now();
   const latest = join(RESULTS, "latest.json");
   const previous: unknown = existsSync(latest)
@@ -311,31 +342,46 @@ async function main(): Promise<void> {
 
   if (libraries) log("correctness check");
   const checks = libraries ? correctness() : {};
+  if (libraries) log(`prepared in ${Math.round((performance.now() - started) / 1000)}s`);
   const results = {
     meta: { ...meta, versions },
     adapters: await adapterMeta(),
     correctness: checks,
-    runtime: runs("runtime") ? runtime(checks) : {},
-    sizes: runs("size") ? await measureSizes() : {},
-    memory: runs("memory") ? memory() : {},
-    typecheck: runs("typecheck") ? await typecheck() : {},
-    typecost: runs("typecost") ? (await import("./typecost.ts")).measureTypecost(log) : undefined,
-    firstload: runs("firstload")
-      ? await (await import("./firstload.ts")).measureFirstLoad()
-      : undefined,
-    hydration: runs("hydration")
-      ? await (await import("./hydration.ts")).measureHydration(log)
-      : undefined,
+    runtime: await stage("runtime", () => runtime(checks), {}),
+    sizes: await stage("size", measureSizes, {}),
+    memory: await stage("memory", memory, {}),
+    typecheck: await stage("typecheck", typecheck, {}),
+    typecost: await stage(
+      "typecost",
+      async () => (await import("./typecost.ts")).measureTypecost(log),
+      undefined,
+    ),
+    firstload: await stage(
+      "firstload",
+      async () => (await import("./firstload.ts")).measureFirstLoad(),
+      undefined,
+    ),
+    hydration: await stage(
+      "hydration",
+      async () => (await import("./hydration.ts")).measureHydration(log),
+      undefined,
+    ),
   };
   log("stages done");
   const finished = {
     ...results,
     meta: {
       ...results.meta,
-      loadAverageAtEnd: os.loadavg().map((n) => Math.round(n * 100) / 100),
+      loadAverageAtEnd: loadAverage(),
       durationSec: Math.round((performance.now() - started) / 1000),
+      stages: stageRuns,
     },
   };
+  if (OUT !== "") {
+    writeFile(OUT, `${JSON.stringify(finished, null, 2)}\n`);
+    log(`wrote the partial results to ${OUT} in ${finished.meta.durationSec}s`);
+    return;
+  }
   writeFile(latest, `${JSON.stringify(finished, null, 2)}\n`);
   writeReadme(finished);
   if (previous !== undefined) {

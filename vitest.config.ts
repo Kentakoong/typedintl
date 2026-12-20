@@ -68,7 +68,11 @@ export default defineConfig({
     ],
   },
   test: {
-    include: ["packages/*/test/**/*.test.{ts,tsx}", "scripts/**/*.test.ts"],
+    include: [
+      "packages/*/test/**/*.test.{ts,tsx}",
+      "scripts/**/*.test.ts",
+      "benchmarks/src/**/*.test.ts",
+    ],
     // Heavy scaling, memory, soak and multi-worker tests run with `pnpm test:scale`.
     // A fixture's own tests run inside the tests that use the fixture, under its config.
     exclude: [

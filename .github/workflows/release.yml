@@ -8,7 +8,8 @@ name: Release
 #    itself; the version bump is reviewed and tested like any other pull request.
 # 2. The pull request is merged into main. This workflow starts only after CI has passed on that
 #    exact commit (workflow_run), so publishing waits on every CI job: examples, minimum Node,
-#    Windows/macOS, codegen.
+#    Windows/macOS, codegen. When the merged commit has the tree of the pull request's head and
+#    CI passed there, CI on main reuses that run (its `reuse` job) and concludes success at once.
 # 3. `build` (read-only token, no secrets) plans the release with scripts/release-plan.ts: every
 #    package whose version is not on npm yet, or whose GitHub release is missing (so a re-run
 #    finishes a partial release), with its npm dist-tag (prereleases never go to `latest`). It
