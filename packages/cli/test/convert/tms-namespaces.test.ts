@@ -171,6 +171,73 @@ describe("export and import on TypeScript namespace catalogs", () => {
       project()["locales/checkout/de.ts"],
     );
   });
+
+  it("refuses --out into a language file of another locale than the one --in declares", async () => {
+    const files = project();
+    const { io, memory, stderr } = makeIo(files);
+    const one = ["-l", "de", "--in", "locales/checkout/de.ts"];
+    expect(await run(io, ["export", ...one, "--out", "de.po"])).toBe(0);
+    const po = await memory.readFile("de.po");
+    await memory.writeFile("fr.po", po.replace('"Language: de\\n"', '"Language: fr\\n"'));
+    const into = ["import", "--in", "fr.po", "--out", "locales/checkout/de.ts"];
+    expect(await run(io, into)).toBe(2);
+    expect(stderr.at(-1)).toContain(
+      'fr.po translates into "fr", not "de", the locale of locales/checkout/de.ts.',
+    );
+    expect(await memory.readFile("locales/checkout/de.ts")).toBe(files["locales/checkout/de.ts"]);
+
+    expect(await run(io, ["export", "-f", "xliff", ...one, "--out", "de.xlf"])).toBe(0);
+    const xliff = await memory.readFile("de.xlf");
+    await memory.writeFile("fr.xlf", xliff.replace('target-language="de"', 'target-language="fr"'));
+    expect(await run(io, ["import", "--in", "fr.xlf", "--out", "locales/checkout/de.ts"])).toBe(2);
+    expect(stderr.at(-1)).toContain('translates into "fr", not "de"');
+    expect(await memory.readFile("locales/checkout/de.ts")).toBe(files["locales/checkout/de.ts"]);
+  });
+
+  it("matches the declared locale without regard to case or _ and -", async () => {
+    const files = project();
+    const { io, memory } = makeIo(files);
+    const upper = async (args: string[], file: string): Promise<void> => {
+      expect(await run(io, ["export", "-l", "de", ...args, "--out", file])).toBe(0);
+      const po = await memory.readFile(file);
+      await memory.writeFile(file, po.replace('"Language: de\\n"', '"Language: DE\\n"'));
+    };
+    await upper([], "all.po");
+    await upper(["--in", "locales/checkout/de.ts"], "one.po");
+    expect(await run(io, ["import", "--in", "all.po", "-l", "de"])).toBe(0);
+    expect(await run(io, ["import", "--in", "one.po", "--out", "locales/checkout/de.ts"])).toBe(0);
+    expect(await memory.readFile("locales/checkout/de.ts")).toBe(files["locales/checkout/de.ts"]);
+
+    const config = { locales: ["en", "pt-BR"], catalogs: "locales/{namespace}/{locale}.ts" };
+    await memory.writeFile("typedintl.config.json", JSON.stringify(config));
+    await memory.writeFile(
+      "pt.po",
+      (await memory.readFile("all.po")).replace("Language: DE", "Language: pt_br"),
+    );
+    expect(await run(io, ["import", "--in", "pt.po", "-l", "pt-BR"])).toBe(0);
+    expect(await memory.readFile("locales/checkout/pt-BR.ts")).toContain("Kasse");
+  });
+
+  it("reads the format from the extension of --in, and of export's --out", async () => {
+    const files = project();
+    const { io, memory, stderr } = makeIo(files);
+    for (const file of ["de.xliff", "de.xlf", "de.json", "de.po"]) {
+      // oxlint-disable-next-line no-await-in-loop -- Each file is exported, then imported, in order.
+      expect(await run(io, ["export", "-l", "de", "--out", file])).toBe(0);
+      // oxlint-disable-next-line no-await-in-loop -- Each file is exported, then imported, in order.
+      expect(await run(io, ["import", "--in", file, "-l", "de"])).toBe(0);
+    }
+    expect(await memory.readFile("de.xlf")).toContain('<xliff version="1.2"');
+    expect(await memory.readFile("de.json")).toMatch(/^\{/u);
+    expect(await memory.readFile("locales/checkout/de.ts")).toBe(files["locales/checkout/de.ts"]);
+
+    await memory.writeFile("de.txt", await memory.readFile("de.po"));
+    expect(await run(io, ["import", "--in", "de.txt", "-l", "de"])).toBe(2);
+    expect(stderr.at(-1)).toContain(
+      'Cannot tell the format of de.txt from its extension: pass --format "json" | "po" | "xliff".',
+    );
+    expect(await run(io, ["import", "-f", "po", "--in", "de.txt", "-l", "de"])).toBe(0);
+  });
 });
 
 /** A locale-first app whose language files are written by hand. */

@@ -183,9 +183,10 @@ function withRemoved(
   if (paths.length === 0) return { content: code, removed: [] };
   const parsed = parse(file, code);
   const object = parsed.ok ? wordsExpression(parsed.program) : undefined;
-  if (object?.type !== "ObjectExpression")
+  if (object?.type !== "ObjectExpression" || !parsed.ok)
     throw new Error(`${file} does not parse after the import.`);
-  const result = removeWords({ code, file, object, paths });
+  const consts = topLevelConsts(parsed.program);
+  const result = removeWords({ code, file, object, consts, paths });
   return { content: result.code, removed: result.removed };
 }
 

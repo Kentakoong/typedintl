@@ -221,7 +221,11 @@ const MAX_HOPS = 8;
  * The keys a spread's value holds, read from the source (an object literal, or a top-level const
  * naming one), or `undefined` when they cannot be known (an import, a call, a computed key).
  */
-function spreadKeys(ctx: MergeContext, expr: Expression, hops = 0): Set<string> | undefined {
+function spreadKeys(
+  ctx: Pick<MergeContext, "consts">,
+  expr: Expression,
+  hops = 0,
+): Set<string> | undefined {
   const node = unwrap(expr);
   if (hops > MAX_HOPS) return undefined;
   if (node.type === "Identifier") {
@@ -719,7 +723,6 @@ function refuseRemoval(file: string, path: readonly string[], why: string): neve
   );
 }
 
-/** Record the properties that write `path` (from `depth` on) below `object`; whether it was there. */
 /** Where `key` is written in `object` (each property naming it), or in a list (its item). */
 function indicesOf(file: string, at: FindAt): number[] {
   const { object, path, depth } = at;
@@ -746,6 +749,8 @@ function indicesOf(file: string, at: FindAt): number[] {
 
 /** Where {@link findRemoval} looks: an object or list, how it is held, and the path. */
 interface FindAt {
+  /** The file's top-level constants, to read what a spread holds. */
+  readonly consts: ReadonlyMap<string, Expression>;
   readonly object: Holder;
   readonly parent?: Removals["parent"];
   readonly path: readonly string[];
@@ -781,6 +786,23 @@ function findRemoval(file: string, found: Map<Holder, Removals>, at: FindAt): bo
     return false;
   }
   if (depth === path.length - 1) {
+    // A spread (before the key or after it) or a computed key may give the key too: removing the
+    // written one would leave theirs.
+    const key = path[depth];
+    const given =
+      object.type === "ObjectExpression" &&
+      object.properties.some((prop) => {
+        if (prop.type !== "SpreadElement") return propertyName(prop) === undefined;
+        const keys = spreadKeys({ consts: at.consts }, prop.argument);
+        return keys === undefined || (key !== undefined && keys.has(key));
+      });
+    if (given) {
+      refuseRemoval(
+        file,
+        path,
+        "a spread in its object supplies it (or may), so removing the written key would leave the spread's value",
+      );
+    }
     const entry = found.get(object) ?? { indices: new Set<number>(), depth, parent: at.parent };
     for (const index of indices) entry.indices.add(index);
     found.set(object, entry);
@@ -792,7 +814,7 @@ function findRemoval(file: string, found: Map<Holder, Removals>, at: FindAt): bo
     refuseRemoval(file, path.slice(0, depth + 1), `it is written as ${what}, not as an object`);
   }
   const parent = { object, index: lastIndex };
-  return findRemoval(file, found, { object: value, parent, path, depth: depth + 1 });
+  return findRemoval(file, found, { ...at, object: value, parent, depth: depth + 1 });
 }
 
 /** An object left with no property is removed whole (but the words object itself). */
@@ -841,19 +863,22 @@ function removalEdits(code: string, found: Map<Holder, Removals>): Edit[] {
  *
  * @param input - The file (`code`, `file` for messages), its words object, the paths.
  * @returns The new source, and the paths removed.
- * @throws When a key is not written in its object as a key (a spread or a computed key may give
- *   it), or a key on its path is written as something other than an object literal.
+ * @throws When a key is not written in its object as a key, or is written but a spread or a
+ *   computed key in its object may give it too (removing it would leave theirs), or a key on its
+ *   path is written as something other than an object literal.
  */
 export function removeWords(input: {
   readonly code: string;
   readonly file: string;
   readonly object: ObjectExpression;
+  /** The file's top-level constants, to read what a spread holds. */
+  readonly consts: ReadonlyMap<string, Expression>;
   readonly paths: readonly (readonly string[])[];
 }): { readonly code: string; readonly removed: readonly (readonly string[])[] } {
-  const { code, file } = input;
+  const { code, file, consts } = input;
   const found = new Map<Holder, Removals>();
   const removed = input.paths.filter((path) =>
-    findRemoval(file, found, { object: input.object, path, depth: 0 }),
+    findRemoval(file, found, { consts, object: input.object, path, depth: 0 }),
   );
   collapse(found);
   return { code: applyEdits(code, removalEdits(code, found)), removed };

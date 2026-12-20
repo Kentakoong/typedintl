@@ -747,7 +747,7 @@ function flatDottedKeys(flat: Record<string, string>): Record<string, string> {
  * @returns The parsed object.
  * @throws When `raw` is not JSON or not an object.
  */
-export function parseJsonObject(raw: string, label: string): Record<string, unknown> {
+function parseJsonObject(raw: string, label: string): Record<string, unknown> {
   const parsed: unknown = JSON.parse(raw.replace(/^\uFEFF/u, ""));
   if (!isObj(parsed)) {
     throw new Error(`Expected JSON object in ${label}`);

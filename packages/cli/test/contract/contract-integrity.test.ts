@@ -363,7 +363,7 @@ describe("contract versions of code lists without contractVersion", () => {
     ).toBe(0);
     expect(await run.run("contract", "check")).toBe(0);
     expect(await run.run("contract", "check", "--against", UPSTREAM)).toBe(0);
-    expect(run.stdout.at(-1)).toBe("Error contract is in sync with its lock.");
+    expect(run.stdout.at(-1)).toBe("The contract is in sync with its lock.");
     // A real change is still drift, at the pulled version, not as a derived one.
     await run.sources.writeFile(
       UPSTREAM,

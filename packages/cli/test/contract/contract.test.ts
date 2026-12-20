@@ -495,7 +495,7 @@ describe("typedintl contract check", () => {
   it("passes when the vendored registry and generated files match the lock", async () => {
     const { run, stdout } = await pulled();
     expect(await run("contract", "check")).toBe(0);
-    expect(stdout.join("\n")).toBe("Error contract is in sync with its lock.");
+    expect(stdout.join("\n")).toBe("The contract is in sync with its lock.");
   });
 
   it("ignores documentation edits but fails on contract edits", async () => {

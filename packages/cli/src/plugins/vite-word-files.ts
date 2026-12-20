@@ -38,9 +38,9 @@ export { chunksPlugin, type WordsEntry } from "./vite-chunks.js";
 // imports something, or whose words are not plain data, stays code, loaded with `import()` as before.
 
 /** The module whose default export defines a namespace from its words files. */
-export const FILES_LOADER_ID = "\0typedintl-words-files";
+const FILES_LOADER_ID = "\0typedintl-words-files";
 /** Matches {@link FILES_LOADER_ID}. */
-export const FILES_LOADER_RE = /^\0typedintl-words-files$/u;
+const FILES_LOADER_RE = /^\0typedintl-words-files$/u;
 
 /** Stands for the words folder as the chunk holding the loader reaches it, until chunks render. */
 const DIR_TOKEN = "__typedintl_words_dir__";

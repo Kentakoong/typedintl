@@ -593,7 +593,7 @@ export function hoistPlugin(
         const own = staticImportsOf(this, id, parse().module);
         busy.set(id, own);
         try {
-          const edits = createEdits(code);
+          const edits = createEdits(code, prologueEnd(parse().program));
           if (hoistContext !== undefined) {
             const waits = loaders.waits(calls);
             await hoistImports({ context: this, id, edits, waits }, requests, walkIn(hoistContext));
@@ -721,8 +721,24 @@ interface Resolver {
 /** The runtime names that live on the internal entry. */
 const INTERNAL_RUNTIME_RE = /^(?:routeReads|withReads|readsLoaded) as /u;
 
-/** A module's edits: its code, the namespace handles it imports, and the runtime it calls. */
-function createEdits(code: string) {
+/**
+ * Where a module's own prologue ends: after its hashbang and its directives (`"use client"`), which
+ * must stay first. `0` for a module with neither.
+ */
+function prologueEnd(program: ReturnType<typeof parseSync>["program"]): number {
+  let end = program.hashbang?.end ?? 0;
+  for (const statement of program.body) {
+    if (statement.type !== "ExpressionStatement" || typeof statement.directive !== "string") break;
+    end = statement.end;
+  }
+  return end;
+}
+
+/**
+ * A module's edits: its code, the namespace handles it imports, and the runtime it calls. The
+ * imports it adds go at `importsAt` (the end of the prologue), or first when that is `0`.
+ */
+function createEdits(code: string, importsAt: number) {
   const output = new MagicString(code);
   const handles = new Map<string, string>();
   const runtime = new Set<string>();
@@ -752,7 +768,9 @@ function createEdits(code: string) {
         ? []
         : [`import { ${internal.join(", ")} } from ${JSON.stringify(INTERNAL_SPECIFIER)};\n`]),
     ];
-    output.prepend(`${lines.join("")}${imports.join("")}`);
+    const added = `${lines.join("")}${imports.join("")}`;
+    if (importsAt === 0) output.prepend(added);
+    else output.appendLeft(importsAt, `\n${added}`);
     return { code: output.toString(), map: output.generateMap({ hires: "boundary" }) };
   };
   return { code, output, runtime, nameOf, result };

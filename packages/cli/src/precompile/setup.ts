@@ -171,7 +171,7 @@ export function resolveConfigFile(root: string, configPath?: string): string | u
  * @param setup - Config, root and workspace root.
  * @returns `true` when the transforms cover it.
  */
-export function isCoveredCatalog(
+function isCoveredCatalog(
   file: string,
   setup: Pick<BuildSetup, "config" | "root" | "workspaceRoot">,
 ): boolean {

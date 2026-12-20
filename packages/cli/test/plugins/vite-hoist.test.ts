@@ -329,6 +329,17 @@ describe("loaderFunctions", () => {
     expect(code).toContain(`React.lazy(() => ${waited}.then((m) => m))`);
   });
 
+  it("puts its imports after a hashbang and a directive prologue, not before them", async () => {
+    const body = 'export const load = () => import("./page.ts");\n';
+    const hoisted = await hoistLoaders(
+      `#!/usr/bin/env node\n"use client";\n'use strict';\n${body}`,
+    );
+    expect(hoisted).toMatch(/^#!\/usr\/bin\/env node\n"use client";\n'use strict';\nimport /u);
+    const plain = await hoistLoaders(`"use server"\n${body}`);
+    expect(plain).toMatch(/^"use server"\nimport /u);
+    expect(await hoistLoaders(`// note\n${body}`)).toMatch(/^import /u);
+  });
+
   it("only starts the words of an import() outside a listed call, or in another function's call", async () => {
     const code = await hoistLoaders(
       [

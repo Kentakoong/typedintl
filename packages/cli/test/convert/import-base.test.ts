@@ -216,6 +216,23 @@ const TARGET_ROW = [
   "",
 ].join("\n");
 
+/** A language file whose `preview` object spreads `spread`, given the `consts` it reads. */
+const spreadFile = (spread: string, consts: string): string =>
+  [
+    'import { defineMessages } from "@typedintl/core";',
+    "",
+    consts,
+    "",
+    "const en = {",
+    `  pageScript: ${JSON.stringify(PAGE_SCRIPT_TARGET)},`,
+    '  save: "Save",',
+    `  preview: { ${spread}, title: "Preview", body: "Shown as it prints" },`,
+    "};",
+    "",
+    "export default defineMessages(en);",
+    "",
+  ].join("\n");
+
 describe("import --base --prune, review fixes", () => {
   it("removes neighbouring keys on one line into source that parses", async () => {
     const base = {
@@ -313,6 +330,34 @@ describe("import --base --prune, review fixes", () => {
     const { run, stderr } = cli(dir);
     expect(await run([...importArgs, "--base", "base", "--prune"])).toBe(2);
     expect(stderr.join("\n")).toContain("editor.preview.body");
+  });
+
+  it("refuses to prune a key a spread in its object supplies, or may supply", async () => {
+    // The branch removed preview.body only.
+    const branch = { editor: { ...baseWords.editor, preview: { title: "Preview" } } };
+    const cases = [
+      ["...shared", 'const shared = { body: "Shared text" };'],
+      ["...more", 'import { more } from "./more";'],
+    ] as const;
+    for (const [spread, consts] of cases) {
+      const before = spreadFile(spread, consts);
+      // oxlint-disable-next-line no-await-in-loop -- Two repositories.
+      const dir = await repository(branch, { files: { "locales/editor/en.ts": before } });
+      const { run, stderr } = cli(dir);
+      // oxlint-disable-next-line no-await-in-loop -- Two repositories.
+      expect(await run([...importArgs, "--base", "base", "--prune"])).toBe(2);
+      expect(stderr.join("\n")).toContain(
+        'Cannot remove "preview.body" from locales/editor/en.ts: a spread in its object supplies it (or may), so removing the written key would leave the spread\'s value.',
+      );
+      // oxlint-disable-next-line no-await-in-loop -- Two repositories.
+      expect(await read(dir)).toBe(before);
+    }
+    // A spread whose keys are read and lack it is no reason to keep it.
+    const other = spreadFile("...shared", 'const shared = { hint: "Hint" };');
+    const dir = await repository(branch, { files: { "locales/editor/en.ts": other } });
+    expect(await cli(dir).run([...importArgs, "--base", "base", "--prune"])).toBe(0);
+    expect(await read(dir)).not.toContain("Shown as it prints");
+    expect(await read(dir)).toContain("...shared");
   });
 
   it("takes a list both sides changed as one conflict, and the branch's list whole with theirs", async () => {

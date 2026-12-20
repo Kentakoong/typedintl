@@ -58,7 +58,7 @@ export function formatContractCheck(
     }
     return lines.join("\n");
   }
-  if (result.findings.length === 0) return "Error contract is in sync with its lock.";
+  if (result.findings.length === 0) return "The contract is in sync with its lock.";
   const lines = result.findings.map(
     (finding) => `✖ [${finding.rule}] ${escapeControls(finding.message)}`,
   );
