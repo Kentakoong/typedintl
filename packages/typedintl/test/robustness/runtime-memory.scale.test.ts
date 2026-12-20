@@ -154,7 +154,7 @@ describe("lookups that allocate nothing per call", () => {
   });
 });
 
-// Review finding 69-1: before, one translator retained 205 MB for 2000 bases x 1000 values, and
+// Before, one translator retained 205 MB for 2000 bases x 1000 values, and
 // 4096 values of 20k characters were kept twice (157 MB).
 describe("t.match key cache stays bounded", () => {
   it("retains little for many bases x many values", { timeout: TIMEOUT }, () => {

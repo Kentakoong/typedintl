@@ -59,7 +59,7 @@ const KEPT_BARREL =
 const withoutBarrel = (findings: readonly string[]): string[] =>
   findings.filter((line) => line !== KEPT_BARREL);
 
-describe("migrate --to namespaces review findings", () => {
+describe("migrate --to namespaces edge cases", () => {
   it("#3: makes a type-only import of a namespace a value import before reading it as a value", async () => {
     const { root, findings } = await migrated("convert-type-only-import");
     // An exported type of the words is the namespace's now.

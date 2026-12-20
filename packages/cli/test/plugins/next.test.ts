@@ -338,7 +338,7 @@ describe("next loader modes", () => {
     expect(run.content).toBe(source);
   });
 
-  // Review finding L1: the key check and the mark do not depend on the syntax or precompile.
+  // The key check and the mark do not depend on the syntax or precompile.
   it("checks keys and marks catalogs for a non-ICU config", async () => {
     write(
       "simpleapp/typedintl.config.json",

@@ -13,7 +13,7 @@ A param formatter can return `null` to hide a value it cannot show: a message th
 
 The `errorMessages` types now refuse a `select` case that is not a value of its enum, as `typedintl check` does, and find a param both printed and selected on however its braces are spaced (`{ reason }`).
 
-To declare context params for a registry pulled from a server, extend it in a client registry (`defineErrors({ name, version, domains: [], extends: [apiErrors], codes: {}, context })`) and point `errors.registry` at that module: the CLI README shows how. A registry that extends exactly one other and has no `extensions` of its own keeps that one's, in its type too, so `contract diff` sees the server's contract and `codeFromLegacyNumber` and `codeListField` still infer codes on the wrapper. The `errorMessages` types also check unquoted status keys (`generic: { 404: … }`) and boolean `select` cases, and `typedintl check` tells a 0.5 string at `generic.client` to move under `.message`.
+The `errorMessages` types also check unquoted status keys (`generic: { 404: … }`) and boolean `select` cases, and `typedintl check` tells a 0.5 string at `generic.client` to move under `.message`.
 
 Behaviour change: generic copy is `generic.<class>.message` (and an optional `.title`), not a string at `generic.<class>`. Move each string under `message`: `generic: { client: { message: "Check and try again." }, … }`. `typedintl check` reports the old form as `error-message-orphan` and the missing message as `error-generic-missing`; `messageKey` and `toFormErrors` name `generic.<…>.message`.
 

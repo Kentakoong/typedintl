@@ -51,7 +51,7 @@ describe("defineI18n from the ICU entries", () => {
     );
   });
 
-  // Review finding M4: the fix for a "simple" config is not "pass icuSyntax" (the entry already does).
+  // The fix for a "simple" config is not "pass icuSyntax" (the entry already does).
   it("names the right fix when config.syntax is simple", () => {
     const config: I18nConfig = { locales: ["en"], syntax: "simple" };
     let message = "";

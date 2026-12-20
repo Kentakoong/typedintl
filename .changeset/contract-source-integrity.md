@@ -1,5 +1,4 @@
 ---
-"@typedintl/core": minor
 "@typedintl/cli": minor
 ---
 
@@ -14,7 +13,6 @@
 - **A legacy number mapped to two codes** is an issue: the conversion, `contract pull`, `contract check` and `contract diff` reject it.
 - **The pull message counts the codes written** to the vendored file, without the transport codes typedintl merges on read.
 - **A JSON file that is not a registry** now says what a typedintl registry and a code-list v3 registry look like, and that a registry kept only in code must be exported as JSON first.
-- `@typedintl/core/errors` exports `codeFromLegacyNumber(registry, n)` and `codeListField(registry, code, field)`, which read what the conversion keeps in `extensions["x-code-list"]` (a legacy number to its code; `sessionEffect`, the original `origin` and any other kept field of a code), typed from a registry defined `as const` such as the `--gen ts` module, plus the types `LegacyNumberCode`, `CodeListFieldName`, `CodeListFieldValue` and `RegistryWithExtensions`. `defineErrors` keeps the literal type of `extensions`.
 
 Behaviour change: a converted code list (`contract pull`, `import-registry`) lists only the codes the source defines, without the transport codes typedintl merges into every registry it reads, and keeps the source's order of enum values. The contract hash does not change. `import-registry --from typedintl` no longer writes the transport codes either.
 

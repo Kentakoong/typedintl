@@ -1,5 +1,4 @@
 ---
-"@typedintl/core": minor
 "@typedintl/cli": minor
 ---
 
@@ -11,9 +10,7 @@ A rule with options takes `[severity, options]` in `rules`; `overrides` set a se
 
 - `untranslated` (info): a translation equal to the default locale's text, from two words up, reading each locale's script (kana is Japanese only; Han shared by Chinese and Japanese is skipped); options `allow`, `ignore`, `minWords`.
 - `hand-formatted-value` (info): in the default locale, a range of two dates joined by a dash, a currency sign or common code beside an argument, a unit after a number, a literal date, time or grouped number.
-- `space-joined-translations` (info): two translations joined with a typed space (`t(a) + " " + t(b)`, a template, `join(" ")`, JSX), only in a project with a locale written without spaces, and not in test files.
+- `space-joined-translations` (info): two translations joined with a typed space (`t(a) + " " + t(b)`, a template, `join(" ")`, JSX), or a translation joined by a space to prose (`[t("a"), note].join(" ")`, `t("a") + " " + description`, a template that appends a translation after a space), and points to `joinSentences`. It reports only in a project with Chinese or Japanese, the locales `sentenceSeparator` writes without a space, and not in test files. A value, a class name or a spread is no sentence.
 - `suppression-without-reason` and `stale-suppression` (info): write `// typedintl-ignore-next-line -- reason`; a comment that silences nothing, such as one above a key the types now resolve, is reported.
 - `stale-config-entry` (info): an `ignoreUnused`, `dynamicPrefixes` or `untranslated` `ignore` entry that matches nothing.
 - `cjk-latin-spacing`, `key-case` and `namespace-size` (off): spacing between CJK and Latin text per locale (`words` by default), key casing (i18next suffixes are no part of the key), and oversized namespaces.
-
-`@typedintl/core` adds the rule IDs and the custom-rule types (`CustomCheckRule`, `CheckMessage`, `CheckFinding`) to its config types. `ParamFreeKeyOf<typeof ns, "section">` gives the param-free keys under one section, relative to it.

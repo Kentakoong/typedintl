@@ -163,7 +163,7 @@ const chain = (depth: number): Record<string, unknown> => {
   return node;
 };
 
-// Review finding 68-4: no unbounded recursion on loader results.
+// No unbounded recursion on loader results.
 describe("isSafeTree / mergeObj depth and cycles", () => {
   it("treats a tree deeper than MAX_TREE_DEPTH (or cyclic) as unsafe, without overflowing", () => {
     expect(isSafeTree(chain(MAX_TREE_DEPTH))).toBe(true);

@@ -161,7 +161,7 @@ describe("trusted catalogs", () => {
       expect(transformModule(source)?.code ?? "").not.toContain(TRUST_CALL);
   });
 
-  // Review finding 68-1: an unused `const` still runs when the module loads.
+  // An unused `const` still runs when the module loads.
   it("does not mark a module whose unused const initializer runs code", () => {
     const sources = [
       'const en = { a: { b: "x" } };\nconst _ = Object.defineProperty(en.a, "__proto__", { value: 1, enumerable: true });\nexport default en;\n',
@@ -181,7 +181,7 @@ describe("trusted catalogs", () => {
     expect(transformModule(ok)?.code).toContain(TRUST_CALL);
   });
 
-  // Review finding 68-3: past 64 levels the keys were not checked, so "no unsafe key" is unknown.
+  // Past 64 levels the keys were not checked, so "no unsafe key" is unknown.
   it("does not mark a static value nested deeper than it verifies", () => {
     const deep = JSON.parse(nestedJson(70, '{"m":"hi"}')) as unknown;
     expect(firstUnsafeKey(deep)).toBe(NOT_VERIFIED);
@@ -210,7 +210,7 @@ describe("trusted catalogs", () => {
     }
   });
 
-  // Review finding L1: named-export catalogs are marked too.
+  // Named-export catalogs are marked too.
   it("marks the exported const objects of a static module", async () => {
     const out = transformModule(
       'export const home = { title: "Hallo {name}" };\nconst about = { body: "B" };\nexport { about };\nexport const label = "x";\n',
@@ -252,7 +252,7 @@ describe("trusted catalogs", () => {
   });
 });
 
-// Review finding L1: the key check and the mark do not depend on the syntax.
+// The key check and the mark do not depend on the syntax.
 describe("other syntaxes", () => {
   it.each(["simple", "i18next"] as const)(
     "refuses unsafe keys and marks static catalogs (%s)",
