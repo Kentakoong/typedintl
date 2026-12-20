@@ -44,6 +44,36 @@ describe("defineConfig", () => {
     const pattern = "locales/{namespace}/{locale}.ts";
     defineConfig({ locales: ["en"], catalogs: [{ pattern }] });
   });
+
+  it("leaves locales, and every other field, to the bases a config extends", () => {
+    const pattern = "locales/{namespace}/{locale}.ts";
+    const config = defineConfig({ extends: "./base.ts", catalogs: [{ pattern }] });
+    expectTypeOf(config.extends).toEqualTypeOf<"./base.ts">();
+    defineConfig({ extends: ["./a.json", "./b.json"] });
+    // A default locale the base's locales hold, which this file cannot see.
+    defineConfig({ extends: "./base.ts", defaultLocale: "th" });
+    // Locales of its own still bound its default locale.
+    // @ts-expect-error -- "fr" is not one of locales
+    defineConfig({ extends: "./base.ts", locales: ["en"], defaultLocale: "fr" });
+    // @ts-expect-error -- no locales and no base to take them from
+    defineConfig({ catalogs: [{ pattern }] });
+    // A config that leaves locales to its base is the CLI's: the app's runtime cannot read it.
+    // @ts-expect-error -- defineI18n needs locales
+    defineI18n({ config, messages: en });
+    // Bases listed elsewhere, as a plain string array.
+    const bases: string[] = ["./a.json"];
+    defineConfig({ extends: bases, defaultLocale: "th" });
+  });
+
+  it("refuses a field a config does not have, such as a misspelt one", () => {
+    // @ts-expect-error -- `local` is not a config field
+    defineConfig({ locales: ["en"], local: "en" });
+    // @ts-expect-error -- `catalog` is not a config field
+    defineConfig({ extends: "./base.ts", catalog: "locales/{locale}.ts" });
+    expectTypeOf(defineConfig({ locales: ["en"], defaultLocale: "en" }).locales).toEqualTypeOf<
+      readonly ["en"]
+    >();
+  });
 });
 
 describe("defineI18n (core)", () => {

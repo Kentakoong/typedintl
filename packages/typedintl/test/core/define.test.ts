@@ -36,6 +36,15 @@ describe("defineI18n: setup", () => {
     expect(() => defineConfig({ locales: ["en"], defaultLocale: "fr" })).toThrow(/defaultLocale/u);
   });
 
+  it("leaves locales, and the check of the default locale, to the bases a config extends", () => {
+    const config = { extends: "./base.ts", defaultLocale: "th" } as const;
+    expect(defineConfig(config)).toBe(config);
+    expect(() =>
+      // @ts-expect-error -- not one of locales
+      defineConfig({ extends: "./base.ts", locales: ["en"], defaultLocale: "fr" }),
+    ).toThrow(/defaultLocale/u);
+  });
+
   it("accepts inline locales and a syntax adapter", () => {
     const i18n = defineI18n({
       locales: ["fr", "en"],

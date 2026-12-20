@@ -1,3 +1,4 @@
+import path from "node:path";
 import { parentLocales } from "@typedintl/shared";
 import {
   listCatalogFiles,
@@ -238,6 +239,11 @@ export async function scanProjectInputs(
   if (scans.status === "rejected") throw scans.reason;
   const typed = resolveTypedKeys(scans.value, {
     root,
+    // As the compilers name them: absolute, with forward slashes on Windows too.
+    catalogFiles:
+      root === undefined
+        ? undefined
+        : new Set([...catalogFiles].map((file) => path.resolve(root, file).replaceAll("\\", "/"))),
     enabled: config.keyTypes,
     tsconfig: config.tsconfig,
     session: options.keyTypeSession,
