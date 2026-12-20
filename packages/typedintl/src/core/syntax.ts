@@ -1,4 +1,5 @@
 import { isFn, isSafeKey, own, primitiveStr } from "@typedintl/shared";
+import { withPlain } from "./plain.js";
 import type { MessagePart, ParamKind, SyntaxAdapter } from "./types.js";
 
 /** Deno's global, read with `typeof` only: Deno runs as production (its `process.env` throws without `--allow-env`). */
@@ -200,10 +201,14 @@ function simpleParamKinds(template: string): Record<string, ParamKind> {
  */
 export const simpleSyntax: SyntaxAdapter<"simple"> = {
   id: "simple",
-  format: (template, params) =>
-    template.includes("<")
-      ? finalizeParts(renderTags(template, params))
-      : interpolate(template, params),
+  format: /*#__PURE__*/ withPlain(
+    (template: string, params?: Record<string, unknown>) =>
+      template.includes("<")
+        ? finalizeParts(renderTags(template, params))
+        : interpolate(template, params),
+    // Without `{` or `<` the template is the output.
+    (template) => !template.includes("{") && !template.includes("<"),
+  ),
   formatToParts: (template, params) => renderTagParts(template, params),
 };
 // Development only, added after: production builds drop the statement whole (with

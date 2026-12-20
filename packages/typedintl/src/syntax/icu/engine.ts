@@ -14,6 +14,7 @@ import {
   memoSet,
   type NumberMemo,
 } from "../../intl/plural.js";
+import { withPlain } from "../../core/plain.js";
 import { ICUSyntaxError } from "./errors.js";
 import type { ICUNamedStyles, IRMatch, IRMessage, IRPart } from "./ir.js";
 
@@ -156,6 +157,9 @@ const DEFAULT_DATE: FormatPart = { type: "format", name: "", kind: "date", parse
 
 /** `{<…>}`, quotes and stray `}` all need the parser (a stray `}` must raise, not pass through). */
 const NEEDS_PARSE_RE = /[<{}'\\]/u;
+
+/** Without these, the template is the output (see `PLAIN`). */
+const isPlain = (template: string): boolean => !NEEDS_PARSE_RE.test(template);
 
 const isPartList = (val: unknown): val is readonly IRPart[] => Array.isArray(val);
 const isTagPart = (val: unknown): val is MessagePart => isObj(val) && val["type"] === "tag";
@@ -502,10 +506,11 @@ export function createICUAdapter(
 
   const adapter: SyntaxAdapter<"icu"> = {
     id: "icu",
-    format(template, params, locale, context) {
-      if (!NEEDS_PARSE_RE.test(template)) return template;
-      return finish(run(template, params, locale, context, false));
-    },
+    format: withPlain(
+      (template: string, params: Params, locale: string, context?: FormatContext) =>
+        isPlain(template) ? template : finish(run(template, params, locale, context, false)),
+      isPlain,
+    ),
     formatToParts(template, params, locale, context) {
       if (!NEEDS_PARSE_RE.test(template)) {
         return template.length > 0 ? [{ type: "text", value: template }] : [];
