@@ -200,14 +200,14 @@ function labels(
 }
 ```
 
-Unions, template literal types, `keyof typeof` a const object, indexed access, generics with a constraint and function return types are all followed. `check` loads your project's own `typescript` (5, 6 or 7) and your `tsconfig.json`, and only when a file has such a key, so a project with written-out keys only pays nothing.
+Unions, template literal types, `keyof typeof` a const object, indexed access, generics with a constraint and function return types are all followed. `check` loads your project's own `typescript` (5, 6 or 7) and your `tsconfig.json`, and only when a file has such a key, so a project with written-out keys only pays nothing. A project with such keys pays for loading its types: about 0.3 s on 2,000 files, and about 5 s on a workspace of 8,900 files in seven packages.
 
-- A key the type allows that the catalog lacks is `undefined-key`, an error: the call can ask for it.
+- A key the type allows that the catalog lacks is `undefined-typed-key`, an error: the call can ask for it. It is a rule of its own, so `rules` can set it apart from `undefined-key`.
 - A plain `string`, or a variable that can be any key at all (a helper that passes its `key` parameter on), stays `dynamic-key`. A template with static text before the variable (`` `status.${name}` ``) still counts every key under that text as used.
 - A key under such a template that the types never give (a `status.archived` above) is `unused-dynamic-key`, at info.
 - `dynamicPrefixes` still marks every key under a prefix as used. An entry the types now cover is `redundant-dynamic-prefix`, at info.
 
-`keyTypes: false` (or `--no-key-types`) turns the types off. `tsconfig` names a tsconfig other than the nearest `tsconfig.json`.
+`keyTypes: false` (or `--no-key-types`) turns the types off. `tsconfig` names a tsconfig other than the nearest `tsconfig.json`. When the types cannot be read (no `typescript` installed, a named tsconfig that does not exist), `check` says so once on stderr and resolves keys by their syntax alone.
 
 <details>
 <summary>All rules</summary>
