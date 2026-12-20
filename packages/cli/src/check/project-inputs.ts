@@ -10,6 +10,7 @@ import {
 import type { CliConfig } from "../project/config.js";
 import { diskWorkspace, type CheckWorkspace } from "../project/workspace-packages.js";
 import type { SourceProvider } from "../types.js";
+import { resolveTypedKeys, type KeyTypeSession } from "./key-types.js";
 import { linkNamespaces, type NamespaceFinding } from "./namespaces.js";
 import {
   FILE_READ_CONCURRENCY,
@@ -39,6 +40,12 @@ export interface InputOptions {
    * imports its namespace reads it. A check of fewer projects cannot see every reader.
    */
   readonly wholeWorkspace?: boolean | undefined;
+  /**
+   * The TypeScript programs keys built from variables are resolved with (see
+   * `createKeyTypeSession`); `checkWorkspace` shares one across packages. Without it a check that
+   * needs types loads the compiler and stops it again.
+   */
+  readonly keyTypes?: KeyTypeSession | undefined;
 }
 
 /** Single-file components the scanner cannot parse (it reads JavaScript and TypeScript). */
@@ -69,6 +76,7 @@ async function scanCode(
     ignoreComponents: config.ignoreComponents,
     translationFunctions: config.translationFunctions,
     translationHooks: config.translationHooks,
+    deferKeyTypes: true,
     useWorkers,
     maxWorkers,
     onDebug,
@@ -187,11 +195,18 @@ export async function loadProjectInputs(
   ]);
   if (loaded.status === "rejected") throw loaded.reason;
   if (scans.status === "rejected") throw scans.reason;
+  const typed = await resolveTypedKeys(scans.value, {
+    root: sources.kind === "disk" ? sources.root : undefined,
+    enabled: config.keyTypes,
+    tsconfig: config.tsconfig,
+    session: options.keyTypes,
+    onDebug: options.onDebug,
+  });
   const link = await linkNamespaces({
     sources,
     config,
     loaded: loaded.value,
-    scans: scans.value,
+    scans: typed,
     workspace: options.workspace ?? diskWorkspace(sources),
   });
   const foreign = link.foreign.map((file) => file.file);

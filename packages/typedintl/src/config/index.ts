@@ -12,6 +12,8 @@ export type CheckRuleId =
   | "undefined-key"
   | "unused-key"
   | "dynamic-key"
+  | "unused-dynamic-key"
+  | "redundant-dynamic-prefix"
   | "indirect-namespace"
   | "unused-namespace"
   | "namespace-member-read"
@@ -62,6 +64,13 @@ export interface TypedintlConfig extends I18nConfig {
   readonly exclude?: readonly string[] | undefined;
   /** Key prefixes built at runtime (never reported as unused). */
   readonly dynamicPrefixes?: readonly string[] | undefined;
+  /**
+   * Resolve keys built from variables by their TypeScript types (`t(item.labelKey)`,
+   * `` t(`status.${status}`) ``), with the project's own `typescript`. @default true
+   */
+  readonly keyTypes?: boolean | undefined;
+  /** The tsconfig `keyTypes` reads, relative to the root. Default: the nearest `tsconfig.json`. */
+  readonly tsconfig?: string | undefined;
   /** Key globs never reported as unused. */
   readonly ignoreUnused?: readonly string[] | undefined;
   /** Literal strings allowed in JSX. */

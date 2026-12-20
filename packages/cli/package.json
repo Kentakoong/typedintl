@@ -78,6 +78,7 @@
     "acorn": "^8.19.0",
     "jsdom": "^31.2.0",
     "miniflare": "^5.20261208.1",
+    "typescript-5.9": "npm:typescript@5.9.3",
     "vite": "^8.4.1",
     "vite6": "npm:vite@^6.4.0",
     "vite7": "npm:vite@^7.3.0"

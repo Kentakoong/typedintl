@@ -300,8 +300,17 @@ interface UsageInfo {
   readonly usedExactKeys: Set<string>;
   readonly usedContainers: Set<string>;
   readonly dynamicPrefixes: Set<string>;
+  /** The prefixes among them that the source files give (not the config's `dynamicPrefixes`). */
+  readonly scannedPrefixes: Set<string>;
   /** Templates read through an imported namespace (`checkout.steps.*.title`), compiled. */
   readonly dynamicPatterns: Map<string, RegExp>;
+  /**
+   * Prefixes and patterns of templates whose variables have finite types: a scan alone takes the
+   * keys under them for used, so one the types do not give is `unused-dynamic-key`, not
+   * `unused-key`.
+   */
+  readonly narrowedPrefixes: Set<string>;
+  readonly narrowedPatterns: Map<string, RegExp>;
   readonly allRefs: ExtractedKeyRef[];
 }
 
@@ -336,7 +345,7 @@ function markUsed(usage: UsageInfo, ref: ExtractedKeyRef, syntax: CliConfig["syn
 }
 
 const DYNAMIC_KEY_HINT =
-  'list their prefix in "dynamicPrefixes" (or the keys in "ignoreUnused") so they are not reported as unused.';
+  'type the variable as a union of keys, or list their prefix in "dynamicPrefixes" (or the keys in "ignoreUnused") so they are not reported as unused.';
 
 const DYNAMIC_KEY_WHAT: Readonly<
   Record<DynamicKeyFinding["reason"], (expression: string) => string>
@@ -400,15 +409,27 @@ function collectUsage(ctx: CheckContext, scanResults: readonly FileScanResult[])
     dynamicPrefixes: new Set(
       config.dynamicPrefixes.map((prefix) => (prefix.endsWith(".") ? prefix : `${prefix}.`)),
     ),
+    scannedPrefixes: new Set(),
     dynamicPatterns: new Map(),
+    narrowedPrefixes: new Set(),
+    narrowedPatterns: new Map(),
     allRefs: [],
   };
   for (const scan of scanResults) {
     reportScanProblems(emit, scan);
-    for (const prefix of scan.dynamicPrefixes) usage.dynamicPrefixes.add(prefix);
+    for (const prefix of scan.dynamicPrefixes) {
+      usage.dynamicPrefixes.add(prefix);
+      usage.scannedPrefixes.add(prefix);
+    }
     for (const pattern of scan.dynamicPatterns) {
       if (!usage.dynamicPatterns.has(pattern)) {
         usage.dynamicPatterns.set(pattern, patternRegExp(pattern));
+      }
+    }
+    for (const prefix of scan.narrowedPrefixes ?? []) usage.narrowedPrefixes.add(prefix);
+    for (const pattern of scan.narrowedPatterns ?? []) {
+      if (!usage.narrowedPatterns.has(pattern)) {
+        usage.narrowedPatterns.set(pattern, patternRegExp(pattern));
       }
     }
     for (const ref of scan.references) recordReference(usage, ref, config.syntax);
@@ -479,7 +500,10 @@ function checkUndefinedKeys(
       line: ref.line,
       column: ref.column,
       key: ref.key,
-      message: `Undefined translation key "${ref.key}" not found in "${ctx.config.defaultLocale}" catalog.`,
+      message:
+        ref.typed === true
+          ? `Undefined translation key "${ref.key}" not found in "${ctx.config.defaultLocale}" catalog: the type of the key argument allows it.`
+          : `Undefined translation key "${ref.key}" not found in "${ctx.config.defaultLocale}" catalog.`,
     });
   }
 }
@@ -501,6 +525,48 @@ function countUsedKeys(baseCatalog: LocaleCatalog | undefined, usage: UsageInfo)
   return used;
 }
 
+/**
+ * `dynamicPrefixes` entries the check no longer needs: every key below one is read from source
+ * anyway (by name, through a container, or by a key the types of a variable resolve).
+ */
+function checkRedundantPrefixes(
+  ctx: CheckContext,
+  baseCatalog: LocaleCatalog,
+  usage: UsageInfo,
+): void {
+  const { config } = ctx;
+  if (config.dynamicPrefixes.length === 0) return;
+  const dotted = new Set<string>();
+  const others: string[] = [];
+  for (const prefix of usage.scannedPrefixes) {
+    if (prefix.endsWith(".")) dotted.add(prefix.slice(0, -1));
+    else others.push(prefix);
+  }
+  const patterns = [...usage.dynamicPatterns.values()];
+  const covered = (key: string): boolean =>
+    usage.usedExactKeys.has(key) ||
+    isCoveredByUsage(key, usage.usedContainers, dotted, others) ||
+    patterns.some((pattern) => pattern.test(key));
+  for (const entry of new Set(config.dynamicPrefixes)) {
+    const prefix = entry.endsWith(".") ? entry : `${entry}.`;
+    let keys = 0;
+    let needed = false;
+    for (const key of baseCatalog.leaves.keys()) {
+      if (!key.startsWith(prefix)) continue;
+      keys++;
+      if (!covered(key)) {
+        needed = true;
+        break;
+      }
+    }
+    if (needed || keys === 0) continue;
+    ctx.emit("redundant-dynamic-prefix", "info", {
+      key: entry,
+      message: `"dynamicPrefixes" entry "${entry}" is no longer needed: the ${keys} key(s) under it are all read from source without it. Remove it from the config.`,
+    });
+  }
+}
+
 /** Check 4: Unused / dead keys in defaultLocale. */
 function checkUnusedKeys(ctx: CheckContext, baseCatalog: LocaleCatalog, usage: UsageInfo): void {
   const { config } = ctx;
@@ -512,6 +578,9 @@ function checkUnusedKeys(ctx: CheckContext, baseCatalog: LocaleCatalog, usage: U
     else dynamicPrefixesOther.push(prefix);
   }
   const patterns = [...usage.dynamicPatterns.values()];
+  const narrowedPatterns = [...usage.narrowedPatterns.values()];
+  const narrowedPrefixes = [...usage.narrowedPrefixes];
+  const none: ReadonlySet<string> = new Set();
   for (const [key, leaf] of baseCatalog.leaves) {
     if (usage.usedExactKeys.has(key)) continue;
     if (isCoveredByUsage(key, usage.usedContainers, dynamicPrefixSet, dynamicPrefixesOther)) {
@@ -529,6 +598,18 @@ function checkUnusedKeys(ctx: CheckContext, baseCatalog: LocaleCatalog, usage: U
       if (isKeyIgnoredAsUnused(local, config.ignoreUnused, ignoreGlobs)) continue;
     }
 
+    if (
+      isCoveredByUsage(key, none, none, narrowedPrefixes) ||
+      narrowedPatterns.some((pattern) => pattern.test(key))
+    ) {
+      ctx.emit("unused-dynamic-key", "info", {
+        locale: config.defaultLocale,
+        key,
+        ...positionOf(leaf),
+        message: `Translation key "${key}" in "${config.defaultLocale}" catalog is not read: it is under a key built from variables, and their types never give it.`,
+      });
+      continue;
+    }
     ctx.emit("unused-key", "warning", {
       locale: config.defaultLocale,
       key,
@@ -1205,6 +1286,7 @@ export async function checkProjectCached(
     checkCrossLocaleKeys(ctx, baseCatalog);
     checkUndefinedKeys(ctx, baseCatalog, usage.allRefs);
     checkUnusedKeys(ctx, baseCatalog, usage);
+    checkRedundantPrefixes(ctx, baseCatalog, usage);
     checkDuplicateValues(ctx, baseCatalog);
   } else {
     reportMissingBaseCatalog(ctx, usage.allRefs);

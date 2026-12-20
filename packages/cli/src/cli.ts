@@ -59,6 +59,7 @@ Options:
       --strict              Report dynamic-key, hardcoded-text, hardcoded-zod-message and
                             translator-escape as errors (config "rules" entries still win)
       --no-workers          Scan files on the main thread
+      --no-key-types        Do not read TypeScript types to resolve keys built from variables
       --allow-empty         Do not fail when no source files match the include patterns
       --verbose             Print debug lines (worker pool, fallbacks) to stderr
       --render-errors       Render every error code in every locale with sample params
@@ -417,6 +418,7 @@ async function runCheck(ctx: CommandContext): Promise<number> {
         "default-locale": { type: "string" },
         "fail-on-warnings": { type: "boolean", default: false },
         "no-workers": { type: "boolean", default: false },
+        "no-key-types": { type: "boolean", default: false },
         "allow-empty": { type: "boolean", default: false },
         verbose: { type: "boolean", default: false },
         "render-errors": { type: "boolean", default: false },
@@ -474,6 +476,7 @@ interface CheckOverrides {
   readonly "default-locale"?: string | undefined;
   readonly "fail-on-warnings"?: boolean | undefined;
   readonly "no-workers"?: boolean | undefined;
+  readonly "no-key-types"?: boolean | undefined;
   readonly "allow-empty"?: boolean | undefined;
   readonly strict?: boolean | undefined;
   readonly config?: string | undefined;
@@ -499,6 +502,7 @@ function applyOverrides(loaded: CliConfig, values: CheckOverrides): CliConfigInp
     ...(values["default-locale"] === undefined ? {} : { defaultLocale: values["default-locale"] }),
     ...(values["fail-on-warnings"] === true ? { failOnWarnings: true } : {}),
     ...(values["no-workers"] === true ? { workers: false } : {}),
+    ...(values["no-key-types"] === true ? { keyTypes: false } : {}),
     ...(values.strict === true ? { strict: true } : {}),
     ...(values["allow-empty"] === true ? { rules: { ...loaded.rules, "no-files": "off" } } : {}),
   };

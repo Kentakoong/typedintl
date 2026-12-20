@@ -74,6 +74,8 @@ const configShape = {
   ]),
   syntax: zod.prefault(SyntaxKindSchema, "icu"),
   dynamicPrefixes: zod.prefault(zod.array(zod.string()), []),
+  keyTypes: zod.prefault(zod.boolean(), true),
+  tsconfig: zod.optional(zod.string()),
   ignoreUnused: zod.prefault(zod.array(zod.string()), []),
   allowedStrings: zod.prefault(zod.array(zod.string()), []),
   ignoreComponents: zod.prefault(zod.array(zod.string()), ["Code", "Pre", "Icon", "Svg"]),

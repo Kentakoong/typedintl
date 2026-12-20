@@ -6,5 +6,4 @@ export default defineConfig({
   syntax: "icu",
   catalogs: "src/i18n/locales/{locale}/{namespace}.ts",
   include: ["src/**/*.{ts,tsx}"],
-  dynamicPrefixes: ["common.language."],
 });

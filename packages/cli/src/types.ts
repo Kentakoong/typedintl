@@ -13,6 +13,8 @@ export const CHECK_RULE_IDS = [
   "undefined-key",
   "unused-key",
   "dynamic-key",
+  "unused-dynamic-key",
+  "redundant-dynamic-prefix",
   "indirect-namespace",
   "unused-namespace",
   "namespace-member-read",
