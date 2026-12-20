@@ -9,8 +9,9 @@ name: Version
 # split across runners and merged (bench-run.yml), and bench-commit commits the results, tables and
 # charts there, so every release carries fresh numbers.
 #
-# A pull request or push made with GITHUB_TOKEN starts no workflows, so the bench job dispatches
-# CI on the version branch itself; the required checks then report on the pull request's head commit.
+# A pull request or push made with GITHUB_TOKEN starts no CI run of its own (its pull_request run
+# waits for approval), so bench-commit dispatches CI on the version branch itself; the required
+# checks then report on the pull request's head commit.
 
 on:
   push:
