@@ -255,6 +255,37 @@ interface Step {
   readonly star: boolean;
 }
 
+/**
+ * The "export" of a step for the code a module runs as it is imported, and none of its exports:
+ * each module a module imports runs as it does.
+ */
+const EVALUATED = "\0evaluated";
+
+/** The modules a module imports by name, re-exports, or exports all of (not its bare imports). */
+function importedSources(shape: ModuleShape): Set<string> {
+  const sources = new Set(shape.stars);
+  for (const ref of shape.imports.values()) sources.add(ref.source);
+  for (const ref of shape.reexports.values()) sources.add(ref.source);
+  return sources;
+}
+
+/**
+ * The code a module runs as it is imported: its statements and initializers that run code, its
+ * bare imports (whole), and the code each module it imports runs in turn.
+ */
+function evaluatedPart(shape: ModuleShape): {
+  readonly roots: readonly unknown[];
+  readonly refs: readonly (ImportRef & { readonly star: boolean })[];
+} {
+  const refs: (ImportRef & { readonly star: boolean })[] = shape.bare.map((source) => ({
+    source,
+    name: undefined,
+    star: false,
+  }));
+  for (const source of importedSources(shape)) refs.push({ source, name: EVALUATED, star: false });
+  return { roots: shape.evaluated, refs };
+}
+
 /** What the walk does with a step: the imports to follow, or the whole module. */
 type StepPlan =
   | { readonly kind: "whole" }
@@ -265,6 +296,15 @@ type StepPlan =
       readonly refs: readonly (ImportRef & { readonly star: boolean })[];
     };
 
+/** The plan for the code a module runs as it is imported (once per module). */
+function planEvaluated(shape: ModuleShape, withEvaluated: boolean): StepPlan {
+  if (!withEvaluated) return { kind: "skip" };
+  const part = evaluatedPart(shape);
+  const refs = [...part.refs];
+  for (const ref of importsReached(shape, part.roots)) refs.push({ ...ref, star: false });
+  return { kind: "follow", refs };
+}
+
 /**
  * The plan for export `name` of a module (`shape`): what that export refers to, plus the code the
  * module runs as it is imported (`withEvaluated`, once per module).
@@ -272,6 +312,7 @@ type StepPlan =
 function planStep(shape: ModuleShape | undefined, step: Step, withEvaluated: boolean): StepPlan {
   const { name } = step;
   if (shape === undefined || name === undefined) return { kind: "whole" };
+  if (name === EVALUATED) return planEvaluated(shape, withEvaluated);
   const local = shape.exported.get(name);
   const reexport = shape.reexports.get(name);
   const defaults = name === "default" ? shape.defaults : [];
@@ -283,12 +324,9 @@ function planStep(shape: ModuleShape | undefined, step: Step, withEvaluated: boo
       refs: shape.stars.map((source) => ({ source, name, star: true })),
     };
   }
-  const roots: unknown[] = [...defaults];
-  const refs: (ImportRef & { star: boolean })[] = [];
-  if (withEvaluated) {
-    roots.push(...shape.evaluated);
-    refs.push(...shape.bare.map((source) => ({ source, name: undefined, star: false })));
-  }
+  const part = withEvaluated ? evaluatedPart(shape) : { roots: [], refs: [] };
+  const roots: unknown[] = [...defaults, ...part.roots];
+  const refs: (ImportRef & { star: boolean })[] = [...part.refs];
   if (local !== undefined) roots.push({ type: "Identifier", start: 0, end: 0, name: local });
   if (reexport !== undefined) refs.push({ ...reexport, star: false });
   for (const ref of importsReached(shape, roots)) refs.push({ ...ref, star: false });
@@ -303,6 +341,37 @@ export interface ExportReadsHost {
   ) => Promise<{ id: string; external: unknown } | null>;
   /** The namespace files a module reaches whole (every static import, transitively). */
   readonly whole: (id: string) => Promise<readonly string[]>;
+  /**
+   * The ids a module's code imports as the build loads it or the server serves it (after every
+   * transform), resolved: an import a plugin adds is in that code, not in the source.
+   */
+  readonly importsOf: (id: string) => Promise<readonly string[]>;
+}
+
+/**
+ * The namespace files of the imports a module's loaded or served code has and its source does not
+ * (a plugin added them): which export uses them is unknown, so they count for every export, as the
+ * code the module runs does.
+ */
+async function addedFiles(
+  host: ExportReadsHost,
+  id: string,
+  shape: ModuleShape,
+): Promise<string[]> {
+  const sources = [...importedSources(shape), ...shape.bare];
+  const [loaded, resolved] = await Promise.all([
+    host.importsOf(id),
+    Promise.all(sources.map((source) => host.resolve(source, id))),
+  ]);
+  const own = new Set(resolved.map((entry) => entry?.id));
+  const added = loaded.filter((imported) => !own.has(imported));
+  const files = await Promise.all(
+    added.map(
+      async (imported) =>
+        settled({ id: imported, name: undefined, star: false }) ?? (await host.whole(imported)),
+    ),
+  );
+  return files.flat();
 }
 
 /** Reads and parses a module's source, once per id: only the plain module of a source file. */
@@ -328,7 +397,8 @@ function shapeCache(): (id: string) => Promise<ModuleShape | undefined> {
 /** The namespace files a step adds by itself, or `undefined` when its module is read. */
 function settled(step: Step): string[] | undefined {
   const used = fileOfUseModule(step.id);
-  if (used !== undefined) return [used];
+  // Importing a namespace reads none of its words: the code that uses it does.
+  if (used !== undefined) return step.name === EVALUATED ? [] : [used];
   // A dependency's imports are never namespaces (as the whole walk).
   return NODE_MODULES_RE.test(step.id) ? [] : undefined;
 }
@@ -345,6 +415,12 @@ export function createExportReads(): {
   ) => Promise<string[]>;
 } {
   const shapeOfId = shapeCache();
+  const added = new Map<string, Promise<readonly string[]>>();
+  const addedOf = (host: ExportReadsHost, id: string, shape: ModuleShape) => {
+    let files = added.get(id);
+    if (files === undefined) added.set(id, (files = addedFiles(host, id, shape)));
+    return files;
+  };
   const filesOf = async (
     host: ExportReadsHost,
     root: string,
@@ -364,13 +440,16 @@ export function createExportReads(): {
         for (const file of files) found.add(file);
         return [];
       }
-      const plan = planStep(await shapeOfId(step.id), step, !evaluated.has(step.id));
+      const shape = await shapeOfId(step.id);
+      const first = !evaluated.has(step.id);
+      const plan = planStep(shape, step, first);
       if (plan.kind === "whole") {
         for (const file of await host.whole(step.id)) found.add(file);
         return [];
       }
-      if (plan.kind === "skip") return [];
+      if (plan.kind === "skip" || shape === undefined) return [];
       evaluated.add(step.id);
+      if (first) for (const file of await addedOf(host, step.id, shape)) found.add(file);
       return Promise.all(plan.refs.map((ref) => follow(step.id, ref)));
     };
     let queue: Step[] = names.map((name) => ({ id: root, name, star: false }));

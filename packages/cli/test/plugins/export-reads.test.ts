@@ -15,8 +15,15 @@ afterAll(() => {
 
 const USE_PREFIX = "\0typedintl-ns:";
 
-/** Writes the modules, and a host that resolves `./x` in `dir` and `#ns/x` to a use module. */
-function project(files: Readonly<Record<string, string>>) {
+/**
+ * Writes the modules, and a host that resolves `./x` in `dir` and `#ns/x` to a use module. A
+ * module's loaded code imports what its source does, plus what `added` lists for it (as a plugin
+ * that adds imports would).
+ */
+function project(
+  files: Readonly<Record<string, string>>,
+  added: Readonly<Record<string, readonly string[]>> = {},
+) {
   const root = mkdtempSync(path.join(dir, "p-"));
   for (const [name, code] of Object.entries(files)) writeFileSync(path.join(root, name), code);
   const resolve = (source: string) => {
@@ -33,9 +40,24 @@ function project(files: Readonly<Record<string, string>>) {
     const code = files[path.basename(id)] ?? "";
     return Promise.resolve([...code.matchAll(/#ns\/(\w+)/gu)].map((match) => match[1] ?? ""));
   };
+  const importsOf = async (id: string): Promise<string[]> => {
+    const name = path.basename(id);
+    const code = files[name] ?? "";
+    // Type-only imports are gone from the code a build loads.
+    const sources = code
+      .split("\n")
+      .filter((line) => !line.startsWith("import type "))
+      .flatMap((line) =>
+        [...line.matchAll(/(?:from|import) "([^"]+)"/gu)].map((match) => match[1] ?? ""),
+      );
+    const resolved = await Promise.all(
+      [...sources, ...(added[name] ?? [])].map((source) => resolve(source)),
+    );
+    return resolved.filter((entry) => !entry.external).map((entry) => entry.id);
+  };
   const reads = createExportReads();
   return (file: string, ...names: string[]) =>
-    reads.filesOf({ resolve, whole }, path.join(root, file), names);
+    reads.filesOf({ resolve, whole, importsOf }, path.join(root, file), names);
 }
 
 describe("a module's reads by export", () => {
@@ -80,14 +102,46 @@ describe("a module's reads by export", () => {
     expect(await reads("registry.ts", "DATA")).toEqual(["plain", "toast"]);
   });
 
+  it("counts the code each module it imports runs, used or not", async () => {
+    const reads = project({
+      "head.ts": [
+        'import { unused } from "./setup.ts";',
+        'import title from "#ns/title";',
+        "export const head = () => title;",
+      ].join("\n"),
+      "setup.ts": [
+        'import toast from "#ns/toast";',
+        'import other from "#ns/other";',
+        'import { register } from "./register.ts";',
+        "register(() => toast);",
+        "export const unused = () => other;",
+      ].join("\n"),
+      "register.ts": "export const register = (fn: () => unknown) => fn;\n",
+    });
+    expect(await reads("head.ts", "head")).toEqual(["title", "toast"]);
+  });
+
+  it("counts an import its loaded code has and its source does not for every export", async () => {
+    const reads = project(
+      {
+        "head.ts": [
+          'import title from "#ns/title";',
+          "export const head = () => title;",
+          "export const other = () => 1;",
+        ].join("\n"),
+        "injected.ts": 'import orders from "#ns/orders";\nexport const line = () => orders;\n',
+      },
+      { "head.ts": ["./injected.ts", "#ns/banner"] },
+    );
+    expect(await reads("head.ts", "head")).toEqual(["banner", "orders", "title"]);
+    expect(await reads("head.ts", "other")).toEqual(["banner", "orders"]);
+  });
+
   it("reads the whole module for a namespace import, a missing export, or a file it cannot read", async () => {
     const reads = project({
-      "uses.ts": [
-        'import * as all from "./all.ts";',
-        'import { anything } from "./page.vue";',
-        "export const viaNamespace = () => all.one;",
-        "export const viaVue = () => anything;",
-      ].join("\n"),
+      "namespace.ts":
+        'import * as all from "./all.ts";\nexport const viaNamespace = () => all.one;\n',
+      "vue.ts": 'import { anything } from "./page.vue";\nexport const viaVue = () => anything;\n',
       "all.ts": [
         'import one from "#ns/one";',
         'import two from "#ns/two";',
@@ -96,8 +150,8 @@ describe("a module's reads by export", () => {
       ].join("\n"),
       "page.vue": '<script>import vue from "#ns/vue";</script>',
     });
-    expect(await reads("uses.ts", "viaNamespace")).toEqual(["one", "two"]);
-    expect(await reads("uses.ts", "viaVue")).toEqual(["vue"]);
+    expect(await reads("namespace.ts", "viaNamespace")).toEqual(["one", "two"]);
+    expect(await reads("vue.ts", "viaVue")).toEqual(["vue"]);
     expect(await reads("all.ts", "nope")).toEqual(["one", "two"]);
   });
 });

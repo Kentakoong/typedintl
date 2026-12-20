@@ -1,5 +1,6 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import type { Plugin } from "vite";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { namespaceId } from "../../src/plugins/namespace-index.js";
 import {
@@ -39,7 +40,12 @@ const isRender = (value: unknown): value is RenderRoutes => typeof value === "fu
 /** The ids of the namespaces of `root`, by name. */
 const idsOf = (root: string) => {
   const id = (name: string): string => namespaceId({ root, workspaceRoot: repository }, name);
-  return { common: id("common"), checkout: id("checkout"), account: id("account") };
+  return {
+    common: id("common"),
+    checkout: id("checkout"),
+    account: id("account"),
+    orders: id("orders"),
+  };
 };
 
 /** The line of a bundle that defines `name` (a namespace handle). */
@@ -251,6 +257,76 @@ describe.skipIf(!existsSync(coreDist))("a route's reads follow the exports it im
       if (!isRender(render)) throw new TypeError("no renderer");
       const { de } = await renderBoth(render);
       expect(de.page).toBe(PAGES.de);
+    },
+    TIMEOUT,
+  );
+});
+
+/**
+ * A plugin that adds an import to the helper module as it serves or builds it (`enforce: "pre"`):
+ * `deliveryNote` then also reads orders' words, through a module its source never imports.
+ */
+function injectingOrders(root: string): Plugin {
+  writeFileSync(
+    path.join(root, "src/orders-line.ts"),
+    [
+      'import orders from "#locales/orders";',
+      'import { i18n, type Locale } from "./i18n";',
+      "export const ordersLine = (locale: Locale): string =>",
+      '  i18n.forLocale(locale).t.scope(orders)("title");',
+      "",
+    ].join("\n"),
+  );
+  return {
+    name: "test:inject-orders",
+    enforce: "pre",
+    transform(code, id) {
+      if (!id.endsWith("/src/words.ts")) return null;
+      return `import { ordersLine } from "./orders-line";\n${code.replace(
+        '("delivery", { days: 2 })',
+        '("delivery", { days: 2 }) + ordersLine(locale)',
+      )}`;
+    },
+  };
+}
+
+describe.skipIf(!existsSync(coreDist))("an import a transform adds to a helper module", () => {
+  it(
+    "dev: counts in the route's reads",
+    async () => {
+      const root = fixtureCopy("vite-ns-routes");
+      const server = await serveApp("vite", root, {
+        plugins: [
+          { name: "test:stubs", config: () => ({ resolve: { alias: stubs(root) } }) },
+          injectingOrders(root),
+        ],
+      });
+      const client = await server.environments.client.transformRequest("/src/routes/checkout.ts");
+      expect(client?.code).toMatch(
+        /__typedintl_routeReads\(Route, \{ loader: \[__typedintl_ns\d, __typedintl_ns\d\], head: \[__typedintl_ns\d\] \}/u,
+      );
+      expect(client?.code).toContain("locales/en/orders.ts");
+    },
+    TIMEOUT,
+  );
+
+  it(
+    "browser build: counts in the route's reads",
+    async () => {
+      const root = fixtureCopy("vite-ns-routes");
+      const run = await buildApp(root, {
+        name: "client",
+        entry: "src/server.ts",
+        alias: stubs(root),
+        plugins: [injectingOrders(root)],
+      });
+      const entry = run.files.get("server.js") ?? "";
+      const call = /routeReads\(Route\$?\d*,\s*\{\s*loader:\s*\[([\w$]+), ([\w$]+)\]/u.exec(entry);
+      expect(call).not.toBeNull();
+      const ids = idsOf(root);
+      const loader = [definitionOf(entry, call?.[1]), definitionOf(entry, call?.[2])].join("\n");
+      expect(loader).toContain(JSON.stringify(ids.checkout));
+      expect(loader).toContain(JSON.stringify(ids.orders));
     },
     TIMEOUT,
   );

@@ -160,6 +160,9 @@ async function hoistUnderVitest(
     return path.posix.join(ROOT, url);
   };
   const context = {
+    warn: (message: string) => {
+      warned.push(message);
+    },
     environment: {
       config: { root: ROOT, base: "/", consumer },
       transformRequest: (url: string) => {
@@ -186,7 +189,7 @@ async function hoistUnderVitest(
         external: false,
       }),
   };
-  hookOf(plugin.configResolved)(context, { command: "serve", mode });
+  hookOf(plugin.configResolved)(context, { command: "serve", mode, root: ROOT });
   if (project !== undefined) {
     hookOf(Reflect.get(plugin, "configureVitest"))(context, { project: { config: project } });
   }
@@ -287,6 +290,18 @@ describe("hoisting under Vitest", () => {
 const hoistLoaders = (code: string, loaderFunctions?: readonly string[]) =>
   hoistUnderVitest("client", "test", code, [], undefined, loaderFunctions);
 
+/** A hoist plugin made with `loaderFunctions`, whatever a JavaScript config may pass. */
+const hoistWith = (loaderFunctions: unknown) => () =>
+  hoistPlugin(
+    { ready: () => setup },
+    { isBundled: () => Promise.resolve(false) },
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- What a JavaScript config may pass.
+    { loaderFunctions: loaderFunctions as readonly string[] },
+  );
+
+/** The transform's warnings (`this.warn`), of every test of the file. */
+const warned: string[] = [];
+
 describe("loaderFunctions", () => {
   const waited =
     '__typedintl_loadWithWords(() => (__typedintl_preload([__typedintl_ns0]), import("./page.ts")))';
@@ -350,6 +365,54 @@ describe("loaderFunctions", () => {
       ["createModuleLoader"],
     );
     expect(code).toContain(`createModuleLoader(() => loadWithWords(() => ${waited}))`);
+  });
+
+  it("warns, with the file and line, of a listed call with no literal import() in its arguments", async () => {
+    warned.length = 0;
+    const code = await hoistLoaders(
+      [
+        'const load = () => import("./page.ts");',
+        "export const named = createModuleLoader(load);",
+        "export const computed = createModuleLoader(() => import(path));",
+        'export const written = createModuleLoader(() => import("./page.ts"));',
+      ].join("\n"),
+      ["createModuleLoader"],
+    );
+    expect(code).toContain(`export const written = createModuleLoader(() => ${waited});`);
+    expect(warned).toEqual([
+      expect.stringMatching(/^test\.ts:2: createModuleLoader\(\) has no import\("\.\.\."\) /u),
+      expect.stringMatching(/^test\.ts:3: createModuleLoader\(\) has no import\("\.\.\."\) /u),
+    ]);
+  });
+
+  it("reads a module whose only listed call has no import() at all, to warn of it", async () => {
+    const plugin = hoistPlugin(
+      { ready: () => setup },
+      { isBundled: () => Promise.resolve(false) },
+      { loaderFunctions: ["createModuleLoader", "React.lazy", "$load"] },
+    );
+    const { transform } = plugin;
+    const filter: unknown =
+      typeof transform === "object" ? Reflect.get(transform.filter ?? {}, "code") : undefined;
+    if (!(filter instanceof RegExp)) throw new TypeError("no code filter");
+    expect(filter.test("export const page = createModuleLoader(load);")).toBe(true);
+    expect(filter.test("const Page = React.lazy(load);")).toBe(true);
+    expect(filter.test("const page = $load(load);")).toBe(true);
+    expect(filter.test("const page = ReactXlazy(load);")).toBe(false);
+    warned.length = 0;
+    await hoistLoaders("export const page = createModuleLoader(load);\n", ["createModuleLoader"]);
+    expect(warned).toHaveLength(1);
+  });
+
+  it("refuses loaderFunctions that are not a list of function names", () => {
+    const make = hoistWith;
+    expect(make("createModuleLoader")).toThrow(TypeError);
+    expect(make("createModuleLoader")).toThrow(/loaderFunctions must be a list of function names/u);
+    expect(make([1])).toThrow(TypeError);
+    expect(make(["a b"])).toThrow(/"a b"/u);
+    expect(make([""])).toThrow(TypeError);
+    expect(make(["createModuleLoader", "React.lazy"])).not.toThrow();
+    expect(make(undefined)).not.toThrow();
   });
 });
 

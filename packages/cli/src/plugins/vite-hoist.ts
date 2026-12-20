@@ -4,6 +4,7 @@ import { parseSync, Visitor } from "oxc-parser";
 import type { Environment, Plugin } from "vite";
 import { cleanModuleId } from "../precompile/transform.js";
 import { createExportReads } from "./export-reads.js";
+import { type LoaderFunctions, loaderFunctionsOf } from "./loader-functions.js";
 import {
   DEFINE_PREFIX,
   INTERNAL_SPECIFIER,
@@ -286,6 +287,7 @@ function devWalkContext(
  */
 function createWalker(busy: ReadonlyMap<string, Promise<readonly string[]>>): {
   readonly reached: (context: WalkContext, root: string) => Promise<string[]>;
+  readonly importsOf: (context: WalkContext, id: string) => Promise<readonly string[]>;
   readonly exportReads: ReturnType<typeof createExportReads>;
 } {
   const imports = new Map<string, readonly string[]>();
@@ -324,6 +326,7 @@ function createWalker(busy: ReadonlyMap<string, Promise<readonly string[]>>): {
   };
   return {
     exportReads: createExportReads(),
+    importsOf,
     reached: async (context, root) => {
       const known = byRoot.get(root);
       if (known !== undefined) return known;
@@ -387,52 +390,6 @@ function literalImports<
     if (quote !== '"' && quote !== "'") return false;
     return !testing || !MOCK_CALL_RE.test(code.slice(Math.max(0, entry.start - 64), entry.start));
   });
-}
-
-/** A call's callee as written: `name`, or `a.b` for a member of plain names; `undefined` otherwise. */
-function calleeText(node: unknown): string | undefined {
-  const type: unknown = propertyOf(node, "type");
-  if (type === "Identifier") {
-    const name: unknown = propertyOf(node, "name");
-    return typeof name === "string" ? name : undefined;
-  }
-  if (type !== "MemberExpression" || propertyOf(node, "computed") === true) return undefined;
-  const object = calleeText(propertyOf(node, "object"));
-  const property = calleeText(propertyOf(node, "property"));
-  return object === undefined || property === undefined ? undefined : `${object}.${property}`;
-}
-
-/**
- * Whether an `import()` (by its start) is in the arguments of a call to one of `names`
- * (`loaderFunctions`): it resolves once its words loaded too.
- */
-function waitingImports(
-  names: ReadonlySet<string>,
-  program: () => ReturnType<typeof parseSync>["program"],
-): (start: number) => boolean {
-  if (names.size === 0) return () => false;
-  const spans = loaderArgumentSpans(program(), names);
-  return (start) => spans.some(([from, to]) => start >= from && start < to);
-}
-
-/** The spans of the arguments of each call to one of `names`. */
-function loaderArgumentSpans(
-  program: ReturnType<typeof parseSync>["program"],
-  names: ReadonlySet<string>,
-): (readonly [number, number])[] {
-  const spans: (readonly [number, number])[] = [];
-  new Visitor({
-    CallExpression(node) {
-      const name = calleeText(node.callee);
-      const first = node.arguments[0];
-      const last = node.arguments.at(-1);
-      if (name === undefined || !names.has(name) || first === undefined || last === undefined) {
-        return;
-      }
-      spans.push([first.start, last.end]);
-    },
-  }).visit(program);
-  return spans;
 }
 
 /**
@@ -522,6 +479,23 @@ function walkersOf(busy: ReadonlyMap<string, Promise<readonly string[]>>): {
   };
 }
 
+/** A walk from a context, of the namespace files of each root minus bundled ones. */
+const walkInOf =
+  (
+    reached: (context: WalkContext, root: string) => Promise<string[]>,
+    index: Pick<NamespaceIndex, "isBundled">,
+    testing: boolean,
+  ) =>
+  (context: WalkContext) =>
+  (root: string): Promise<string[]> =>
+    hoistedFiles(reached(context, root), index, testing);
+
+/** The modules the transform reads: not a dependency's or a virtual module. */
+const transformFilter = (loaders: LoaderFunctions) => ({
+  code: loaders.codeFilter(TRANSFORM_RE),
+  id: { exclude: [NODE_MODULES_RE, /^\0/u] },
+});
+
 /** Options of {@link hoistPlugin}. */
 export interface HoistOptions {
   /**
@@ -550,7 +524,7 @@ export function hoistPlugin(
   index: Pick<NamespaceIndex, "isBundled">,
   options: HoistOptions = {},
 ): Plugin {
-  const loaderFunctions = new Set(options.loaderFunctions ?? []);
+  const loaders = loaderFunctionsOf(options.loaderFunctions);
   /**
    * The static imports of each module whose transform is running, for the walks that reach it (the
    * server would wait for that transform). The plugin's, not a walker's: a transform that started
@@ -598,7 +572,7 @@ export function hoistPlugin(
     shouldTransformCachedModule: hoistAgain,
 
     transform: {
-      filter: { code: TRANSFORM_RE, id: { exclude: [NODE_MODULES_RE, /^\0/u] } },
+      filter: transformFilter(loaders),
       async handler(code, id) {
         const hoistContext = serving
           ? devWalkContextOf(this.environment, testing, unwalked)
@@ -610,25 +584,27 @@ export function hoistPlugin(
           hoistContext !== undefined && DYNAMIC_IMPORT_RE.test(code)
             ? literalImports(parse().module.dynamicImports, code, testing)
             : [];
+        const module = { id, code, program: () => parse().program };
+        const calls = hoistContext === undefined ? [] : await loaders.check(this, module, requests);
         if (requests.length === 0 && found === undefined) return null;
         await host.ready();
-        const { reached, exportReads } = walkers.of(this.environment.name);
-        const walkIn =
-          (context: WalkContext) =>
-          (root: string): Promise<string[]> =>
-            hoistedFiles(reached(context, root), index, testing);
+        const { reached, importsOf, exportReads } = walkers.of(this.environment.name);
+        const walkIn = walkInOf(reached, index, testing);
         const own = staticImportsOf(this, id, parse().module);
         busy.set(id, own);
         try {
           const edits = createEdits(code);
           if (hoistContext !== undefined) {
-            const waits = waitingImports(loaderFunctions, () => parse().program);
+            const waits = loaders.waits(calls);
             await hoistImports({ context: this, id, edits, waits }, requests, walkIn(hoistContext));
           }
           if (found !== undefined) {
             if (serving) hoisting.add(id);
-            const walks = { whole: walkIn(found.walk), exportReads };
-            const files = await routeReadsOf(this, id, found.route, walks);
+            const files = await routeReadsOf(this, id, found.route, {
+              whole: walkIn(found.walk),
+              importsOf: (file: string) => importsOf(found.walk, file),
+              exportReads,
+            });
             logger?.info(`[typedintl] ${this.environment.name} ${id}: ${describeReads(files)}`);
             addRouteReads(edits, found.route, files, { testing, server: found.server });
           }
@@ -675,9 +651,11 @@ async function routeReadsOf(
   route: RouteAnalysis,
   {
     whole: walk,
+    importsOf,
     exportReads,
   }: {
     readonly whole: (root: string) => Promise<string[]>;
+    readonly importsOf: (id: string) => Promise<readonly string[]>;
     readonly exportReads: ReturnType<typeof createExportReads>;
   },
 ): Promise<RouteFiles> {
@@ -688,6 +666,7 @@ async function routeReadsOf(
   const host = {
     resolve: (source: string, importer: string) => context.resolve(source, importer),
     whole: walk,
+    importsOf,
   };
   const cache = new Map<string, Promise<readonly string[]>>();
   const filesOf = async (
