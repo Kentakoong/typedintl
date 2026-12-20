@@ -457,6 +457,8 @@ interface Hooks {
   readonly ensure: (locale: string, namespace: string) => Promise<void> | undefined;
   /** Starts (or joins) the load of `namespace` in `locale`. */
   readonly request: (locale: string, namespace: string) => Promise<void>;
+  /** The load of what `namespace` in `locale` reads while it has yet to settle, else `undefined`. */
+  readonly loading: (locale: string, namespace: string) => Promise<void> | undefined;
   /**
    * Starts (or joins) what a render of `namespace` in `locale` waits for: the load of the locale
    * whose module serves it (its first fallback with one, for a locale that has none), so a load
@@ -520,6 +522,10 @@ function warnMissLoad(event: MissingTranslationEvent, locale: string, namespace:
   }
 }
 
+/** The key of the load that serves `namespace` in `locale`: its source locale's. */
+const sourceKey = (modules: Pick<Modules, "sourceOf">, locale: string, namespace: string): string =>
+  `${modules.sourceOf(locale, namespace)}\0${namespace}`;
+
 function createHooks(
   modules: Modules,
   instance: () => Instance | undefined,
@@ -577,17 +583,16 @@ function createHooks(
   return {
     request,
     start: (locale, namespace) => request(modules.sourceOf(locale, namespace), namespace),
+    loading: (locale, namespace) => ensuring.get(sourceKey(modules, locale, namespace)),
     ensure: (locale, namespace) => {
       // A name no module defined has nothing to wait for (a string scope, read as a plain key).
       if (!modules.known(namespace)) return undefined;
-      const source = modules.sourceOf(locale, namespace);
-      const key = `${source}\0${namespace}`;
-      // Loaded, while the load a render suspended on has yet to settle (another path finished
-      // the same load first: a route's reads): that render replays with the same promise.
+      const key = sourceKey(modules, locale, namespace);
+      // Loaded by another path (a route's reads) while the render's load settles: replay with it.
       if (modules.isComplete(locale, namespace)) return settled.get(key) ?? ensuring.get(key);
       // Words the page carried load with no request: nothing loads during the render.
       if (!ensuring.has(key) && seeded()?.has(key) !== true) onRenderLoad(locale, namespace);
-      return request(source, namespace);
+      return request(modules.sourceOf(locale, namespace), namespace);
     },
     onMissing: (report) => (event) => {
       const namespace = notLoaded(event);
@@ -713,7 +718,7 @@ const isBrowser = (): boolean => typeof window !== "undefined";
  * not download the default's words first.
  */
 function createStarter(
-  hooks: Pick<Hooks, "start">,
+  hooks: Pick<Hooks, "loading" | "start">,
   modules: Pick<Modules, "drop" | "isComplete">,
   getLocale: () => string,
   allLocales: () => readonly string[],
@@ -768,9 +773,13 @@ function createStarter(
     },
     // Fallbacks as a render has them: a server's load holds them, a browser's defers them.
     load: (state, pick) => {
-      const loads = pick(allLocales(), getLocale())
-        .filter((target) => !modules.isComplete(target, state.id))
-        .map((target) => hooks.start(target, state.id));
+      // A load that ended may still be settling (its words not read yet): it is waited for too.
+      const loads = pick(allLocales(), getLocale()).flatMap((target) => {
+        const loading = modules.isComplete(target, state.id)
+          ? hooks.loading(target, state.id)
+          : hooks.start(target, state.id);
+        return loading === undefined ? [] : [loading];
+      });
       return loads.length === 0 ? undefined : Promise.all(loads).then(() => undefined);
     },
     settle: (next) => {

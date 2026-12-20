@@ -404,7 +404,7 @@ function readingRouter(app: App, isServer: boolean) {
       return createElement("p", null, titleOf(data));
     },
   });
-  routeReads(page, [home]);
+  routeReads(page, { loader: [home], head: [home] });
   const router = createRouter({
     routeTree: rootRoute.addChildren([page]),
     context: { namespaces },

@@ -42,7 +42,8 @@ interface FakeRoute {
   readonly id: string;
   readonly options: {
     beforeLoad?: (context: object) => unknown;
-    head?: () => string;
+    loader?: ((context: object) => unknown) | { readonly handler: (context: object) => unknown };
+    head?: (context: object) => unknown;
   };
 }
 
@@ -56,7 +57,10 @@ describe("routeReads (TanStack routes)", () => {
   it("loads what the route's head reads in its $locale before it runs, recorded on the request's set", async () => {
     const { calls, checkout, i18n } = serverApp();
     const set = createNamespaceSet(i18n);
-    const route = routeReads<FakeRoute>({ id: "/$locale/checkout", options: {} }, [checkout]);
+    const route = routeReads<FakeRoute>(
+      { id: "/$locale/checkout", options: {} },
+      { beforeLoad: [checkout] },
+    );
     const title = await navigate(
       route,
       { params: { locale: "th" }, context: { namespaces: set } },
@@ -84,7 +88,7 @@ describe("routeReads (TanStack routes)", () => {
           },
         },
       },
-      [checkout],
+      { beforeLoad: [checkout] },
     );
     const result = await route.options.beforeLoad?.({ params: { locale: "th" }, context: {} });
     expect(seen).toEqual(["ชำระเงิน"]);
@@ -94,24 +98,28 @@ describe("routeReads (TanStack routes)", () => {
   it("returns at once, with no promise, once the words loaded (a warm server, a revisit)", async () => {
     const { checkout, i18n } = serverApp();
     await i18n.preload("th", { namespaces: [checkout] });
-    const route = routeReads<FakeRoute>({ id: "/a", options: { beforeLoad: () => "same" } }, [
-      checkout,
-    ]);
+    const route = routeReads<FakeRoute>(
+      { id: "/a", options: { beforeLoad: () => "same" } },
+      { beforeLoad: [checkout] },
+    );
     expect(route.options.beforeLoad?.({ params: { locale: "th" } })).toBe("same");
   });
 
   it("wraps once, however often the module defines the route again", () => {
     const { checkout } = serverApp();
-    const route = routeReads<FakeRoute>({ id: "/a", options: {} }, [checkout]);
+    const route = routeReads<FakeRoute>({ id: "/a", options: {} }, { beforeLoad: [checkout] });
     const first = route.options.beforeLoad;
-    routeReads(route, [checkout]);
+    routeReads(route, { beforeLoad: [checkout] });
     expect(route.options.beforeLoad).toBe(first);
   });
 
   it("loads in the request's locale (localeMiddleware) when no param names one", async () => {
     const { calls, checkout, i18n } = serverApp();
     const set = createNamespaceSet(i18n);
-    const route = routeReads<FakeRoute>({ id: "/checkout", options: {} }, [checkout]);
+    const route = routeReads<FakeRoute>(
+      { id: "/checkout", options: {} },
+      { beforeLoad: [checkout] },
+    );
     await runWithLocale("th", () =>
       route.options.beforeLoad?.({ params: {}, context: { namespaces: set } }),
     );
@@ -120,7 +128,7 @@ describe("routeReads (TanStack routes)", () => {
 
   it("loads in the locale a parent's beforeLoad put in the context", async () => {
     const { calls, checkout, i18n } = serverApp();
-    const route = routeReads<FakeRoute>({ id: "/x", options: {} }, [checkout]);
+    const route = routeReads<FakeRoute>({ id: "/x", options: {} }, { beforeLoad: [checkout] });
     await route.options.beforeLoad?.({ params: { q: "x" }, context: { locale: "th" } });
     expect(of(calls, "th")).toEqual(["checkout/th"]);
     expect(i18n.forLocale("th").t.scope(checkout)("title")).toBe("ชำระเงิน");
@@ -128,7 +136,7 @@ describe("routeReads (TanStack routes)", () => {
 
   it("without a set (a router with no hydration), loads in every instance, in the active locale", async () => {
     const { calls, checkout, i18n } = serverApp();
-    const route = routeReads<FakeRoute>({ id: "/a", options: {} }, [checkout]);
+    const route = routeReads<FakeRoute>({ id: "/a", options: {} }, { beforeLoad: [checkout] });
     await route.options.beforeLoad?.({ params: {} });
     expect(calls).toEqual(["checkout/en"]);
     expect(i18n.intl.t.scope(checkout)("title")).toBe("Checkout");
@@ -136,8 +144,8 @@ describe("routeReads (TanStack routes)", () => {
 
   it("starts the reads of the deeper matched routes from the first beforeLoad", async () => {
     const { calls, account, checkout } = serverApp();
-    const root = routeReads<FakeRoute>({ id: "__root__", options: {} }, [account]);
-    routeReads<FakeRoute>({ id: "/$locale/checkout", options: {} }, [checkout]);
+    const root = routeReads<FakeRoute>({ id: "__root__", options: {} }, { beforeLoad: [account] });
+    routeReads<FakeRoute>({ id: "/$locale/checkout", options: {} }, { beforeLoad: [checkout] });
     const context = {
       params: { locale: "th" },
       matches: [{ routeId: "__root__" }, { routeId: "/$locale/checkout" }],
@@ -153,7 +161,9 @@ describe("routeReads (TanStack routes)", () => {
     const i18n = inBrowser(() => defineI18n({ load: namespaces(), locales: ["en", "th"] }));
     vi.stubGlobal("window", {});
     await i18n.intl.setLocale("th");
-    const route = routeReads<FakeRoute>({ id: "/a", options: {} }, [checkout], [account]);
+    const route = routeReads<FakeRoute>({ id: "/a", options: {} }, { beforeLoad: [checkout] }, [
+      account,
+    ]);
     await route.options.beforeLoad?.({ params: { locale: "th" } });
     await flush();
     expect(modules.calls.toSorted()).toEqual(["account/th", "checkout/th"]);
@@ -163,16 +173,98 @@ describe("routeReads (TanStack routes)", () => {
     const { checkout, intercept } = serverApp();
     intercept(() => Promise.reject(new Error("offline")));
     vi.spyOn(console, "warn").mockImplementation(() => undefined);
-    const route = routeReads<FakeRoute>({ id: "/a", options: { beforeLoad: () => "ran" } }, [
-      checkout,
-    ]);
+    const route = routeReads<FakeRoute>(
+      { id: "/a", options: { beforeLoad: () => "ran" } },
+      { beforeLoad: [checkout] },
+    );
     await expect(route.options.beforeLoad?.({ params: { locale: "th" } })).resolves.toBe("ran");
   });
 
-  it("leaves a value that is no route as it is", () => {
-    expect(routeReads<unknown>(undefined, [])).toBeUndefined();
+  it("leaves a value that is no route, or a frozen one, as it is", () => {
+    expect(routeReads<unknown>(undefined, { beforeLoad: [] })).toBeUndefined();
     const frozen = Object.freeze({ options: Object.freeze({}) });
-    expect(() => routeReads(frozen, [])).toThrow(TypeError);
+    expect(routeReads(frozen, { beforeLoad: [] })).toBe(frozen);
+  });
+
+  it("waits in beforeLoad only for its own reads: the loader and head wait for theirs", async () => {
+    const { account, checkout, i18n, intercept } = serverApp();
+    const gate = Promise.withResolvers<void>();
+    intercept((path) =>
+      path === "account/th" ? gate.promise.then(() => ({ default: { title: "บัญชี" } })) : undefined,
+    );
+    const route = routeReads<FakeRoute>(
+      {
+        id: "/$locale",
+        options: {
+          loader: () => i18n.forLocale("th").t.scope(account)("title"),
+          head: () => i18n.forLocale("th").t.scope(checkout)("title"),
+        },
+      },
+      { loader: [account], head: [checkout] },
+    );
+    const context = { params: { locale: "th" } };
+    // beforeLoad starts every read but waits for none of the loader's (its data loads meanwhile).
+    await route.options.beforeLoad?.(context);
+    const { loader, head } = route.options;
+    if (typeof loader !== "function" || head === undefined) throw new TypeError("not wrapped");
+    const data = loader(context);
+    let loaded = false;
+    void Promise.resolve(data).then(() => {
+      loaded = true;
+      return undefined;
+    });
+    await flush();
+    expect(loaded).toBe(false);
+    gate.resolve();
+    await expect(data).resolves.toBe("บัญชี");
+    await expect(Promise.resolve(head(context))).resolves.toBe("ชำระเงิน");
+  });
+
+  it("wraps a loader given as { handler }", async () => {
+    const { checkout, i18n } = serverApp();
+    const route = routeReads<FakeRoute>(
+      {
+        id: "/a",
+        options: { loader: { handler: () => i18n.forLocale("th").t.scope(checkout)("title") } },
+      },
+      { loader: [checkout] },
+    );
+    const { loader } = route.options;
+    if (typeof loader !== "object") throw new TypeError("no handler");
+    await expect(loader.handler({ params: { locale: "th" } })).resolves.toBe("ชำระเงิน");
+  });
+
+  it("does not run the route's beforeLoad once the navigation was cancelled", async () => {
+    const { checkout } = serverApp();
+    const original = vi.fn<() => void>();
+    const route = routeReads<FakeRoute>(
+      { id: "/a", options: { beforeLoad: original } },
+      { beforeLoad: [checkout] },
+    );
+    const abortController = new AbortController();
+    const pending = route.options.beforeLoad?.({ params: { locale: "th" }, abortController });
+    abortController.abort();
+    await pending;
+    expect(original).not.toHaveBeenCalled();
+  });
+
+  it("loads in the locale param alone: not also the context's or the request's", async () => {
+    const { calls, checkout, i18n } = serverApp();
+    const set = createNamespaceSet(i18n);
+    const route = routeReads<FakeRoute>(
+      { id: "/$locale", options: {} },
+      { beforeLoad: [checkout] },
+    );
+    await runWithLocale("en", () =>
+      route.options.beforeLoad?.({
+        // The deepest match holds every param of the page.
+        matches: [{ routeId: "__root__", params: { locale: "th" } }],
+        params: {},
+        context: { namespaces: set, locale: "en" },
+      }),
+    );
+    expect(of(calls, "th")).toEqual(["checkout/th"]);
+    expect(Object.keys(set.dehydrate())).toEqual(["th"]);
   });
 });
 
@@ -194,6 +286,12 @@ describe("withReads (React Router loaders and actions)", () => {
     const { checkout } = serverApp();
     const loader = withReads(() => 1, [checkout]);
     expect(withReads(loader, [checkout])).toBe(loader);
+  });
+
+  it("keeps the function's own properties: clientLoader.hydrate", () => {
+    const { checkout } = serverApp();
+    const clientLoader = Object.assign(() => 1, { hydrate: true as const });
+    expect(withReads(clientLoader, [checkout])).toHaveProperty("hydrate", true);
   });
 });
 
