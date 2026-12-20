@@ -104,3 +104,11 @@ export function retain(intl: object, id: string): () => void {
     if (typeof release === "function") Reflect.apply(release, undefined, []);
   };
 }
+
+const PREPARE = Symbol.for("typedintl.prepareLocale");
+
+/** `intl[PREPARE](locale)`: what `<IntlProvider locale>` calls when it renders in a new locale. */
+export function prepare(intl: object, locale: string): void {
+  const hook: unknown = Reflect.get(intl, PREPARE);
+  if (typeof hook === "function") Reflect.apply(hook, undefined, [locale]);
+}

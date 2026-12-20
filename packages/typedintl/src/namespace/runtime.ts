@@ -537,6 +537,8 @@ function createHooks(
    * that suspended on it and replays (a load that ends within a tick) is handed the same promise.
    */
   const settled = new Map<string, Promise<void>>();
+  /** Loads of words that were complete already (a locale switch's, of what is mounted). */
+  const again = new WeakSet<Promise<void>>();
   const failedAt = new Map<string, number>();
   /** Snapshot at the last `not-loaded` report, by `locale\0namespace`: one report per change. */
   const reported = new Map<string, number>();
@@ -563,6 +565,7 @@ function createHooks(
         },
       );
       pending = loading;
+      if (modules.isComplete(locale, namespace)) again.add(loading);
       if (ensuring.size >= MAX_PATHS) {
         ensuring.clear();
         failedAt.clear();
@@ -580,16 +583,19 @@ function createHooks(
     request(locale, namespace).catch(() => undefined);
     return namespace;
   };
+  /** The running load of `key` that a render or a route waits for: one whose words are missing. */
+  const missing = (key: string, pending = ensuring.get(key)): Promise<void> | undefined =>
+    pending !== undefined && again.has(pending) ? undefined : pending;
   return {
     request,
     start: (locale, namespace) => request(modules.sourceOf(locale, namespace), namespace),
-    loading: (locale, namespace) => ensuring.get(sourceKey(modules, locale, namespace)),
+    loading: (locale, namespace) => missing(sourceKey(modules, locale, namespace)),
     ensure: (locale, namespace) => {
       // A name no module defined has nothing to wait for (a string scope, read as a plain key).
       if (!modules.known(namespace)) return undefined;
       const key = sourceKey(modules, locale, namespace);
       // Loaded by another path (a route's reads) while the render's load settles: replay with it.
-      if (modules.isComplete(locale, namespace)) return settled.get(key) ?? ensuring.get(key);
+      if (modules.isComplete(locale, namespace)) return settled.get(key) ?? missing(key);
       // Words the page carried load with no request: nothing loads during the render.
       if (!ensuring.has(key) && seeded()?.has(key) !== true) onRenderLoad(locale, namespace);
       return request(modules.sourceOf(locale, namespace), namespace);

@@ -7,7 +7,14 @@ import {
   type MissingTranslationEvent,
 } from "../../src/core/index.js";
 import { createNamespaceSet, hydrateNamespaces, namespaces } from "../../src/namespace/index.js";
-import { ensure, flush, namespaceModules } from "../helpers/namespaces.js";
+import {
+  ensure,
+  flush,
+  inBrowser,
+  namespaceModules,
+  prepare,
+  retain,
+} from "../helpers/namespaces.js";
 
 interface AppOptions {
   /** Imports of `common/th` that fail first. */
@@ -218,6 +225,51 @@ describe("namespace runtime: locale switch", () => {
     expect(ensure(i18n.forLocale("th"), id("common"))).toBeUndefined();
     expect(i18n.intl.t.scope(common)("ok")).toBe("TH-OK");
     expect(i18n.intl.t.scope(home)("title")).toBe("TH-Home");
+  });
+
+  it("a render in a new locale does not wait when that locale's words loaded already", async () => {
+    const { calls, common, home, i18n, id } = app();
+    await i18n.preload("en", { namespaces: [home, common] });
+    await i18n.preload("th", { namespaces: [home, common] });
+    const mounted = [retain(i18n.intl, id("home")), retain(i18n.intl, id("common"))];
+    const loaded = [...calls];
+    // `<IntlProvider locale="th">` on a page in `en`: the switch's loads start, the render reads.
+    inBrowser(() => {
+      prepare(i18n.intl, "th");
+      expect(ensure(i18n.forLocale("th"), id("home"))).toBeUndefined();
+      expect(ensure(i18n.forLocale("th"), id("common"))).toBeUndefined();
+    });
+    await flush();
+    expect(ensure(i18n.forLocale("th"), id("home"))).toBeUndefined();
+    // Nothing was imported again either.
+    expect(calls).toEqual(loaded);
+    for (const release of mounted) release();
+  });
+
+  it("a render in a new locale waits for the words its switch is still loading", async () => {
+    const { common, home, i18n, id } = app();
+    await i18n.preload("en", { namespaces: [home, common] });
+    const release = retain(i18n.intl, id("home"));
+    inBrowser(() => {
+      prepare(i18n.intl, "th");
+    });
+    const th = i18n.forLocale("th");
+    const waiting = ensure(th, id("home"));
+    expect(waiting).toBeInstanceOf(Promise);
+    // A replay at any moment of the load is handed the same promise until the words can be read:
+    // also between the import's end and the merge of its words.
+    const replays = new Set<unknown>();
+    const read = new Set<string>();
+    for (let tick = 0; tick < 20; tick++) {
+      const replay = ensure(th, id("home"));
+      if (replay === undefined) read.add(th.t.scope(home)("title"));
+      else replays.add(replay);
+      // oxlint-disable-next-line no-await-in-loop -- one microtask at a time
+      await Promise.resolve();
+    }
+    expect(replays).toEqual(new Set([waiting]));
+    expect(read).toEqual(new Set(["TH-Home"]));
+    release();
   });
 
   it("the newest setLocale wins even when an older one's namespaces load slower", async () => {
