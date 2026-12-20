@@ -2845,9 +2845,12 @@ function isTranslationCall(state: ScanState, expr: Node | null | undefined): boo
   );
 }
 
-/** A name that holds prose: `note`, `description`, `errorMessage`, `props.hint`. */
+/**
+ * A name that holds prose: `note`, `description`, `errorMessage`, `props.hint`. Not `title`: a
+ * record's title (`user.title`, `course.title`) is a name, not a sentence.
+ */
 const PROSE_NAME_RE =
-  /(?:text|note|message|description|label|title|reason|hint|detail|summary|sentence|body|help|caption|subtitle|content|copy|notice|explanation|paragraph|tooltip|prompt)s?$/iu;
+  /(?:text|note|message|description|label|reason|hint|detail|summary|sentence|body|help|caption|subtitle|content|copy|notice|explanation|paragraph|tooltip|prompt)s?$/iu;
 /** An object of class names or styles (`styles.title` is a class, not a title). */
 const CLASS_OBJECT_RE = /^(?:styles?|classes|classNames?|css|cx|cn|tw|theme)$/iu;
 

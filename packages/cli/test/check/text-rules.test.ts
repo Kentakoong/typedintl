@@ -1105,6 +1105,7 @@ export const h = () => (
     const quiet = {
       styles: 'const text = [styles.base, t("a")].join(" ");',
       stylesTitle: 'const text = [styles.title, t("a")].join(" ");',
+      userTitle: 'const text = [t("a"), user.title].join(" ");',
       className: 'const text = [t("a"), className].join(" ");',
       spread: 'const text = [t("a"), ...rest].join(" ");',
       count: 'const text = [t("a"), count].join(" ");',
