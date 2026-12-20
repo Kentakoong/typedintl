@@ -333,8 +333,7 @@ const BUDGETS: readonly SizeBudget[] = [
     // 0.4.0, -~175 B: development warnings no longer leave code behind in production (the render-load warning, the `errors` and undeclared-locale checks). Measured 9756 B + 1%.
     // 0.4.0, +~155 B: words a Next.js route carried load with no request (and warn of no render-time load), and a load's fulfilled promise for a render React replays. Measured 9911 B + 1%.
     // 0.4.0, +~125 B: a scoped translator keeps each joined key's value per locale, so `t` of a namespace finds a message with one lookup, as on a whole catalog (it was ~2x slower per call). Measured 10071 B + 1%.
-    // 0.5.1, +~20 B: under Vitest, `loadWithWords` loads in the active locale while the page's is not known (a test with no provider and no `setLocale` no longer hangs). Measured 10195 B + 1%.
-    maxGzipBytes: 10300,
+    maxGzipBytes: 10180,
   },
   {
     // A server renders the hints from the build's chunk map: browser bundles import the stub

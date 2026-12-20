@@ -3,6 +3,7 @@ import type { NamespacesSource } from "../core/define-types.js";
 import type { ResolvedSource } from "../core/glob.js";
 import { createChainResolver, createIntlWith } from "../core/intl.js";
 import {
+  awaitedInTest,
   freezeWords,
   type HandleState,
   handleState,
@@ -676,9 +677,6 @@ export const tracked = new WeakMap<
 
 const isBrowser = (): boolean => typeof window !== "undefined";
 
-/** Whether this runs under Vitest (it sets `VITEST` in its workers, jsdom ones included). */
-const underVitest = (): boolean => globalThis.process?.env["VITEST"] !== undefined;
-
 /**
  * Starts loads in the browser as namespaces are asked for ahead (`import()`) or expected by the
  * page (each as soon as its module defines it): in the page's locale once it is known (a locale
@@ -700,14 +698,21 @@ function createStarter(
   let settleKnown: ((locale: string) => void) | undefined;
   /** Expected by the page but not defined yet: id → locales. */
   const expected = new Map<string, Set<string>>();
-  const start = (id: string, awaited: boolean): Promise<void> => {
+  const start = (id: string): Promise<void> => {
     if (locale === undefined) {
       if (queued.size < MAX_PATHS) queued.add(id);
       // Under Vitest, a caller waiting for the words (`loadWithWords`) gets them in the active
-      // locale now: a test with no provider and no `setLocale` never knows the page's. Still
-      // queued, so the page's locale loads too once it is. A browser waits for the page's locale
-      // (hydration sets it), so a visitor of another locale never downloads the default's first.
-      if (awaited && underVitest()) return hooks.start(getLocale(), id);
+      // locale now: a test with no provider and no `setLocale` never knows the page's. Still queued,
+      // so the page's locale loads too once it is. A browser waits for it (hydration sets it), so a
+      // visitor of another locale never downloads the default's first. Inline (a helper call is not
+      // folded) so production bundles drop it.
+      if (
+        typeof process !== "undefined" &&
+        process.env.NODE_ENV !== "production" &&
+        awaitedInTest()
+      ) {
+        return hooks.start(getLocale(), id);
+      }
       known ??= new Promise<string>((resolve) => {
         settleKnown = resolve;
       });
@@ -724,7 +729,7 @@ function createStarter(
       expected.delete(state.id);
       for (const target of locales) hooks.start(target, state.id).catch(() => undefined);
     },
-    preload: (state, awaited = false) => (isBrowser() ? start(state.id, awaited) : undefined),
+    preload: (state) => (isBrowser() ? start(state.id) : undefined),
     replace: (state) => {
       dropCarried(state.id);
       for (const target of drop(state.id)) hooks.start(target, state.id).catch(() => undefined);
@@ -781,12 +786,7 @@ function watchWeakly(target: NamespaceWatcher): void {
     };
   const watcher: NamespaceWatcher = {
     define: forward((live) => live.define),
-    preload: (state, awaited) => {
-      const live = ref.deref();
-      if (live !== undefined) return live.preload(state, awaited);
-      watchers.delete(watcher);
-      return undefined;
-    },
+    preload: forward((live) => live.preload),
     replace: forward((live) => live.replace),
   };
   watchers.add(watcher);
