@@ -10,6 +10,8 @@ export default defineConfig({
     bin: "src/bin.ts",
     // Scan workers import this entry alone, not the whole CLI index.
     scanner: "src/check/scanner.ts",
+    // Not in the package `exports`: the scale tests import it by path to drive the worker pool.
+    "scan-worker": "src/check/scan-worker.ts",
     vite: "src/plugins/vite.ts",
     next: "src/plugins/next.ts",
     "next-loader": "src/plugins/next-loader.ts",

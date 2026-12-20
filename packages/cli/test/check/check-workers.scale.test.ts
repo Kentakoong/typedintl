@@ -10,9 +10,8 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { Worker } from "node:worker_threads";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { inSequence } from "../../../typedintl/test/helpers/complexity.js";
-import { scanSourceFiles } from "../../src/check/scan-worker.js";
+import type * as ScanModule from "../../src/check/scan-worker.js";
 import type * as CliModule from "../../src/index.js";
-// oxlint-disable-next-line import/max-dependencies -- the scanner is no longer in the package entry
 import { generateProject, generateWorkspace, readJsonObject } from "../helpers/project-gen.js";
 
 const DIST = fileURLToPath(new URL("../../dist/", import.meta.url));
@@ -22,6 +21,7 @@ const TIMEOUT = 180_000;
 
 let root = "";
 let cli: typeof CliModule;
+let scanSourceFiles: typeof ScanModule.scanSourceFiles;
 
 /** `typedintl check` in a child process; a hang (pool not shut down) hits the spawn timeout. */
 function runCheck(args: readonly string[]): {
@@ -81,6 +81,9 @@ const items = (count: number) =>
 const isCliModule = (value: unknown): value is typeof CliModule =>
   typeof value === "object" && value !== null && "checkProject" in value;
 
+const isScanModule = (value: unknown): value is typeof ScanModule =>
+  typeof value === "object" && value !== null && "scanSourceFiles" in value;
+
 beforeAll(async () => {
   if (!existsSync(BIN) || !existsSync(path.join(DIST, "index.js"))) {
     throw new Error("packages/cli/dist is missing: run `pnpm build` before `pnpm test:scale`");
@@ -88,6 +91,10 @@ beforeAll(async () => {
   const loaded: unknown = await import(pathToFileURL(path.join(DIST, "index.js")).href);
   if (!isCliModule(loaded)) throw new TypeError("packages/cli/dist/index.js is not the CLI module");
   cli = loaded;
+  const scan: unknown = await import(pathToFileURL(path.join(DIST, "scan-worker.js")).href);
+  if (!isScanModule(scan))
+    throw new TypeError("packages/cli/dist/scan-worker.js is not the scanner");
+  ({ scanSourceFiles } = scan);
   root = mkdtempSync(path.join(tmpdir(), "typedintl-workers-"));
   generateProject(root, {
     files: FILES,
