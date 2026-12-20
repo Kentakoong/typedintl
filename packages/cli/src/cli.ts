@@ -245,9 +245,10 @@ Options:
                             language files (a three-way comparison). <path> names the copy at the
                             revision, from the repository root (needed for an --in outside it)
       --prune               With --base, also remove the keys --in held at that revision and lacks
-      --on-conflict <how>   A key both the language files and --in changed since the revision:
-                            fail (default: stop, write nothing), ours (keep the language files'
-                            text) or theirs (take --in's). A key whose type changed is refused
+      --on-conflict <how>   A key both the language files (edited, deleted or retyped) and --in
+                            changed since the revision: fail (default: stop, write nothing), ours
+                            (keep the language files' version) or theirs (take --in's). A list
+                            is one value
       --cwd <dir>           Project root (default: current directory)
   -h, --help                Print this help
 
@@ -1319,8 +1320,18 @@ interface ImportSinceOptions {
   readonly onConflict: "fail" | "ours" | "theirs";
   readonly read: (text: string) => {
     readonly messages: Record<string, unknown>;
-    readonly skipped: Readonly<Record<string, readonly string[]>>;
+    readonly listed: readonly (readonly string[])[];
   };
+}
+
+/** `count` and `noun`, plural but for one: "1 key", "2 keys". */
+const counted = (count: number, noun: string): string =>
+  `${count} ${noun}${count === 1 ? "" : "s"}`;
+
+/** `counted`, with the verb that agrees: "1 key is", "2 keys are" (or was/were). */
+function countedAre(count: number, noun: string, past = false): string {
+  const verbs = past ? (["was", "were"] as const) : (["is", "are"] as const);
+  return `${counted(count, noun)} ${count === 1 ? verbs[0] : verbs[1]}`;
 }
 
 /**
@@ -1374,6 +1385,7 @@ async function importIntoModules(
   }
   const { importSince } = await import("./convert/import-since.js");
   const found = await importSince(sources, config, { ...since, locale, segments });
+  if (found.notice !== undefined) ctx.io.stderr(`${ERROR_PREFIX} notice: ${shown(found.notice)}`);
   const conflicts = reportConflicts(ctx, since, found.conflicts);
   if (conflicts !== 0) return conflicts;
   const written = await writeProjectWords(sources, config, locale, {
@@ -1381,7 +1393,8 @@ async function importIntoModules(
     remove: found.remove,
     removedObjects: found.removedObjects,
   });
-  return reportWritten(ctx, written, since);
+  const kept = since.onConflict === "ours" ? found.conflicts.length : 0;
+  return reportWritten(ctx, written, { options: since, kept });
 }
 
 /** Keys the language files and `--in` both changed: an error by default, else a warning. */
@@ -1391,7 +1404,7 @@ function reportConflicts(
   conflicts: readonly string[],
 ): number {
   if (conflicts.length === 0) return 0;
-  const what = `${conflicts.length} keys changed both in the language files and in ${shown(since.file)} since "${shown(since.base)}" (${sample(conflicts)})`;
+  const what = `${counted(conflicts.length, "key")} changed both in the language files (edited, deleted or written as another type) and in ${shown(since.file)} since "${shown(since.base)}" (${sample(conflicts)})`;
   if (since.onConflict === "fail") {
     return ctx.fail(
       `${what}. Nothing was written. Pass --on-conflict ours to keep the language files' text, or --on-conflict theirs to take ${shown(since.file)}'s.`,
@@ -1414,12 +1427,12 @@ function reportPrune(ctx: CommandContext, written: Parameters<typeof reportWritt
   }
   if (written.kept.length > 0) {
     ctx.io.stderr(
-      `${ERROR_PREFIX} warning: ${written.kept.length} keys were kept below an object the branch removed, as the language files added them since (${sample(written.kept)}). Remove them by hand if they go too.`,
+      `${ERROR_PREFIX} warning: ${countedAre(written.kept.length, "key", true)} kept below an object the branch removed, as the language files added or changed them since (${sample(written.kept)}). Remove them by hand if they go too.`,
     );
   }
   if (written.elsewhere.length > 0) {
     ctx.io.stderr(
-      `${ERROR_PREFIX} warning: ${written.elsewhere.length} keys removed from the default locale are still in other locales (${sample(written.elsewhere)}): prune those locales too, or remove them by hand.`,
+      `${ERROR_PREFIX} warning: ${counted(written.elsewhere.length, "key")} removed from the default locale ${written.elsewhere.length === 1 ? "is" : "are"} still in other locales (${sample(written.elsewhere)}): prune those locales too, or remove them by hand.`,
     );
   }
 }
@@ -1441,44 +1454,66 @@ function reportWritten(
     }[];
     readonly elsewhere: readonly string[];
   },
-  since?: ImportSinceOptions,
+  since?: { readonly options: ImportSinceOptions; readonly kept: number },
 ): number {
   for (const file of written.files) ctx.io.stdout(`-> ${shown(file)}`);
   if (written.removed.length > 0) {
-    ctx.io.stdout(`Removed ${written.removed.length} keys: ${sample(written.removed)}.`);
+    ctx.io.stdout(`Removed ${counted(written.removed.length, "key")}: ${sample(written.removed)}.`);
   }
   reportPrune(ctx, written);
-  if (since !== undefined && written.placed === 0 && written.removed.length === 0) {
-    ctx.io.stdout(
-      `Nothing to do: the language files already hold what ${shown(since.file)} changed since "${shown(since.base)}".`,
-    );
-    return 0;
-  }
-  if (written.extra.length > 0) {
-    ctx.io.stderr(
-      `${ERROR_PREFIX} warning: ${written.extra.length} keys are not in the default locale (${sample(written.extra)}): they were not written, as its language files define the keys. Add them there first.`,
-    );
-  }
-  if (written.partial.length > 0) {
-    ctx.io.stderr(
-      `${ERROR_PREFIX} warning: ${written.partial.length} lists are translated only in part, and their language file holds no items to fill the rest (${sample(written.partial)}): they were not written. Translate every item.`,
-    );
-  }
-  if (written.placed === 0 && written.removed.length === 0) {
-    return ctx.fail(
-      written.unplaced.length > 0
-        ? `Nothing was imported: none of the ${written.unplaced.length} keys is in a namespace of the project (${sample(written.unplaced)}).`
-        : "Nothing was imported: the file holds no translation.",
-    );
-  }
+  reportLeftOut(ctx, written);
+  if (written.placed === 0 && written.removed.length === 0)
+    return nothingWritten(ctx, written, since);
   if (written.unplaced.length > 0) {
     ctx.io.stderr(
-      `${ERROR_PREFIX} warning: ${written.unplaced.length} keys are in no namespace of the project (${sample(written.unplaced)}): they were not written.`,
+      `${ERROR_PREFIX} warning: ${countedAre(written.unplaced.length, "key")} in no namespace of the project (${sample(written.unplaced)}): ${written.unplaced.length === 1 ? "it was" : "they were"} not written.`,
     );
   }
   if (written.files.length === 0) {
     ctx.io.stdout("The language files already hold these translations.");
   }
+  return 0;
+}
+
+/** Keys the import left out of the language files, though they are in a namespace. */
+function reportLeftOut(ctx: CommandContext, written: Parameters<typeof reportWritten>[1]): void {
+  if (written.extra.length > 0) {
+    ctx.io.stderr(
+      `${ERROR_PREFIX} warning: ${countedAre(written.extra.length, "key")} not in the default locale (${sample(written.extra)}): not written, as its language files define the keys. Add them there first.`,
+    );
+  }
+  if (written.partial.length > 0) {
+    ctx.io.stderr(
+      `${ERROR_PREFIX} warning: ${countedAre(written.partial.length, "list")} translated only in part, and their language file holds no items to fill the rest (${sample(written.partial)}): not written. Translate every item.`,
+    );
+  }
+}
+
+/**
+ * An import that wrote and removed nothing: an error when keys were left out (or there were none),
+ * "Nothing to do" for `--base` when the language files already hold the branch's changes.
+ */
+function nothingWritten(
+  ctx: CommandContext,
+  written: Parameters<typeof reportWritten>[1],
+  since: Parameters<typeof reportWritten>[2],
+): number {
+  if (written.unplaced.length > 0) {
+    return ctx.fail(
+      `Nothing was imported: ${written.unplaced.length === 1 ? "its one key is" : `all ${written.unplaced.length} keys are`} in no namespace of the project (${sample(written.unplaced)}).`,
+    );
+  }
+  if (written.extra.length > 0 || written.partial.length > 0) {
+    return ctx.fail("Nothing was imported: every key was left out (see the warnings above).");
+  }
+  if (since === undefined) return ctx.fail("Nothing was imported: the file holds no translation.");
+  const { file, base } = since.options;
+  const rest = `the language files already hold what ${shown(file)} changed since "${shown(base)}"`;
+  ctx.io.stdout(
+    since.kept > 0
+      ? `Nothing to do: kept the language files' text for ${counted(since.kept, "key")} (--on-conflict ours), and ${rest}.`
+      : `Nothing to do: ${rest}.`,
+  );
   return 0;
 }
 

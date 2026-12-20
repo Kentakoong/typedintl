@@ -653,22 +653,48 @@ function runRemoval(code: string, object: Holder, first: number, last: number): 
   const properties = partsOf(object);
   const at = (index: number): { start: number; end: number } | undefined =>
     properties[index] ?? undefined;
-  const [from, to] = [at(first), at(last)];
-  if (from === undefined || to === undefined) throw new Error("No such property.");
+  const from = properties[first];
+  const to = properties[last];
+  if (!from || !to) throw new Error("No such property.");
   const next = at(last + 1);
   const previous = at(first - 1);
   const close = object.end - 1;
   const comma = LEADING_COMMA_RE.exec(code.slice(to.end, next?.start ?? close));
   const afterComma = to.end + (comma?.[0].length ?? 0);
-  const lines = ownLines(code, { start: from.start, afterComma, close });
+  const lead = withBlockComments(code, from.start, previous?.end ?? object.start + 1);
+  const lines = ownLines(code, { start: lead, afterComma, close });
   if (lines !== undefined) {
     const start = withLeadingLines(code, lines.start, previous?.end ?? object.start);
     const atEnd = next === undefined && comma === null;
     return lineRemoval(code, { start, end: lines.end }, atEnd ? previous : undefined);
   }
-  if (next !== undefined) return { start: from.start, end: next.start, text: "" };
-  if (previous !== undefined) return { start: previous.end, end: to.end, text: "" };
-  return { start: from.start, end: afterComma, text: "" };
+  return inlineRemoval({ lead, end: to.end, afterComma, previous, next });
+}
+
+/** The edit that deletes properties written inline (beside others on their lines). */
+function inlineRemoval(at: {
+  readonly lead: number;
+  readonly end: number;
+  readonly afterComma: number;
+  readonly previous: { readonly end: number } | undefined;
+  readonly next: { readonly start: number } | undefined;
+}): Edit {
+  if (at.next !== undefined) return { start: at.lead, end: at.next.start, text: "" };
+  if (at.previous !== undefined) return { start: at.previous.end, end: at.end, text: "" };
+  return { start: at.lead, end: at.afterComma, text: "" };
+}
+
+/** A block comment, with the space after it, that ends a text. */
+const TRAILING_BLOCK_COMMENT_RE = /\/\*(?:(?!\*\/)[\s\S])*\*\/\s*$/u;
+
+/** Where a property at `start` begins with the block comments (`/* … *\/`) right before it. */
+function withBlockComments(code: string, start: number, limit: number): number {
+  let at = start;
+  for (;;) {
+    const found = TRAILING_BLOCK_COMMENT_RE.exec(code.slice(limit, at));
+    if (found === null) return at;
+    at = limit + found.index;
+  }
 }
 
 /** An object literal, or a list (whose items are removed by index). */
@@ -775,7 +801,10 @@ function collapse(found: Map<Holder, Removals>): void {
   for (let depth = Math.max(0, ...depths); depth > 0; depth--) {
     for (const [object, entry] of Array.from(found)) {
       const { parent } = entry;
-      if (entry.depth !== depth || parent === undefined) continue;
+      // A list emptied stays, as an empty list: only an object goes whole.
+      if (entry.depth !== depth || parent === undefined || object.type !== "ObjectExpression") {
+        continue;
+      }
       if (entry.indices.size < partsOf(object).length) continue;
       found.delete(object);
       const above = found.get(parent.object) ?? {

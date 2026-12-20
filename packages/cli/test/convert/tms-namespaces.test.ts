@@ -130,7 +130,7 @@ describe("export and import on TypeScript namespace catalogs", () => {
     // Nothing placed: an error, not a silent success.
     expect(await run(io, ["import", "-f", "json", "--in", "stray.json", "-l", "fr"])).toBe(2);
     expect(stderr.at(-1)).toContain(
-      "Nothing was imported: none of the 1 keys is in a namespace of the project (shop.title)",
+      "Nothing was imported: its one key is in no namespace of the project (shop.title)",
     );
   });
 

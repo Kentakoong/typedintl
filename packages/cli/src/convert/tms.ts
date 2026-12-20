@@ -48,6 +48,8 @@ export interface ImportCatalogResult {
   };
   /** Entries filled with their source text (`sourceFallback`). */
   readonly fromSource: readonly string[];
+  /** Every key the file lists that `messages` lacks (untranslated, fuzzy, …), as its path. */
+  readonly listed: readonly (readonly string[])[];
 }
 
 /** Options for {@link importCatalog}. */
@@ -176,16 +178,17 @@ const PROTO_KEY = "__proto__";
  * @throws When a value is a number or a boolean: no message, and written as one it fails the type
  *   check.
  */
-function jsonWords(node: unknown, key: string, untranslated: string[]): unknown {
+function jsonWords(node: unknown, path: readonly string[], untranslated: string[][]): unknown {
   if (typeof node === "string") return node;
+  const key = path.join(".");
   if (node === null) {
-    untranslated.push(key);
+    untranslated.push([...path]);
     return undefined;
   }
   const join = (name: string): string => (key === "" ? name : `${key}.${name}`);
   if (isArr(node)) {
     const entries = node.flatMap((item, at) => {
-      const words = jsonWords(item, join(String(at)), untranslated);
+      const words = jsonWords(item, [...path, String(at)], untranslated);
       return words === undefined ? [] : [[String(at), words] as const];
     });
     const whole = entries.every(([name], at) => name === String(at));
@@ -200,7 +203,7 @@ function jsonWords(node: unknown, key: string, untranslated: string[]): unknown 
           `"${join(name)}" is in the imported JSON twice, as a dotted key and nested, so one would be lost: keep one of them.`,
         );
       }
-      const words = jsonWords(item, join(name), untranslated);
+      const words = jsonWords(item, [...path, name], untranslated);
       if (words !== undefined) out[name] = words;
     }
     return out;
@@ -693,12 +696,18 @@ export function importCatalog(
   const unflatten = options.unflatten ?? true;
 
   if (format === "json") {
-    const untranslated: string[] = [];
-    const words = jsonWords(parseJsonObject(content, "the imported JSON"), "", untranslated);
+    const untranslated: string[][] = [];
+    const words = jsonWords(parseJsonObject(content, "the imported JSON"), [], untranslated);
     return {
       messages: isObj(words) ? words : {},
-      skipped: { untranslated, fuzzy: [], inline: [], plural: [] },
+      skipped: {
+        untranslated: untranslated.map((path) => path.join(".")),
+        fuzzy: [],
+        inline: [],
+        plural: [],
+      },
       fromSource: [],
+      listed: untranslated,
     };
   }
 
@@ -717,6 +726,9 @@ export function importCatalog(
       plural: dotted(parsed.plural),
     },
     fromSource: dotted(parsed.fromSource),
+    listed: [...parsed.untranslated, ...parsed.fuzzy, ...parsed.inline, ...parsed.plural].map(
+      (key) => splitExchangeKey(key),
+    ),
   };
 }
 

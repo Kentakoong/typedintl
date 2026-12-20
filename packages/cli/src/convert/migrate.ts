@@ -294,9 +294,16 @@ const NO_CONTEXT: ReadonlySet<string> = new Set([
   "female",
 ]);
 
+/** The message `<base>` of a key `<base>_<value>` that may be a context variant, if any. */
+function contextBase(key: string): string | undefined {
+  const [, base, value] = OTHER_CONTEXT_RE.exec(key) ?? [];
+  return base === undefined || value === undefined || NO_CONTEXT.has(value) ? undefined : base;
+}
+
 /**
  * Note a key that looks like an i18next context variant other than `_male`/`_female` (`greeting_formal`
- * beside `greeting`): it is kept as a plain key, and only those two are converted.
+ * and `greeting_casual` beside `greeting`): it is kept as a plain key, and only those two are
+ * converted.
  */
 function noteOtherContext(
   catalog: Record<string, unknown>,
@@ -304,9 +311,12 @@ function noteOtherContext(
   prefix: string,
   notes: MigrateNotes | undefined,
 ): void {
-  const [, base, value] = OTHER_CONTEXT_RE.exec(key) ?? [];
-  if (base === undefined || value === undefined || NO_CONTEXT.has(value)) return;
-  if (typeof catalog[base] !== "string") return;
+  const base = contextBase(key);
+  if (base === undefined || typeof catalog[base] !== "string") return;
+  // One suffixed sibling (`title_short` beside `title`) is most often its own message: only two or
+  // more (`greeting_formal`, `greeting_casual`) read as context variants.
+  const variants = Object.keys(catalog).filter((other) => contextBase(other) === base);
+  if (variants.length < 2) return;
   notes?.add(
     `"${joinKey(prefix, key)}" may be an i18next context variant of "${joinKey(prefix, base)}"; only _male and _female are converted to {context, select, …}, so it was kept as a separate key. Merge it into a select by hand if it is one.`,
   );

@@ -18,14 +18,13 @@ import { projectWords } from "./tms-project.js";
 /** An exchange file's words, and the entries it lists without a translation to import. */
 export interface ExchangeWords {
   readonly messages: Record<string, unknown>;
-  /** Entries left out of `messages` (dotted keys), as `importCatalog` reports them. */
-  readonly skipped?: Readonly<Record<string, readonly string[]>> | undefined;
+  /** Keys left out of `messages` (untranslated, fuzzy, …), as `importCatalog` reports them. */
+  readonly listed: readonly (readonly string[])[];
 }
 
-/** `--in`'s keys left out of its words, nested at `segments` (dotted). */
-function listedKeys(words: ExchangeWords, segments: readonly string[]): string[] {
-  const prefix = segments.length === 0 ? "" : `${segments.join(".")}.`;
-  return Object.values(words.skipped ?? {}).flatMap((keys) => keys.map((key) => prefix + key));
+/** What {@link importSince} found, and a notice to print when the base had no such file. */
+export interface ImportSince extends SinceBase {
+  readonly notice?: string | undefined;
 }
 
 /** What `import --base` compares. */
@@ -38,7 +37,7 @@ export interface ImportSinceInput {
   readonly onConflict: ConflictChoice;
   /** The locale whose language files are the target. */
   readonly locale: string;
-  /** Reads an exchange file's words, and the keys it lists untranslated (dotted). */
+  /** Reads an exchange file's words, and the keys it lists untranslated. */
   readonly read: (text: string) => ExchangeWords;
   /** The namespace's keys `--out <file.ts>` names, above the file's words (else none). */
   readonly segments: readonly string[];
@@ -58,7 +57,7 @@ export async function importSince(
   sources: SourceProvider,
   config: CliConfig,
   input: ImportSinceInput,
-): Promise<SinceBase> {
+): Promise<ImportSince> {
   const { root } = sources;
   if (root === undefined) throw new Error("--base needs the project on disk, in a git repository.");
   const spec = parseBase(input.base);
@@ -78,13 +77,20 @@ export async function importSince(
       (inner, segment) => ({ [segment]: inner }),
       words,
     );
+  if (before === undefined && spec.path !== undefined) {
+    throw new Error(
+      `--base "${input.base}": ${spec.path} is not at "${spec.ref}". Give the file's path there, from the repository root.`,
+    );
+  }
   const branch = input.read(now);
-  return sinceBase({
+  const found = sinceBase({
     base: nest(before === undefined ? {} : input.read(before).messages),
     branch: nest(branch.messages),
-    listed: listedKeys(branch, input.segments),
+    listed: branch.listed.map((keys) => input.segments.concat(keys)),
     target,
     prune: input.prune,
     onConflict: input.onConflict,
   });
+  if (before !== undefined) return found;
+  return { ...found, notice: `${relative} is not at "${spec.ref}": every key reads as added.` };
 }

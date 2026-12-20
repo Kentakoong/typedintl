@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { runCli } from "../../src/cli.js";
+import { parseBase, sinceBase } from "../../src/convert/base-words.js";
 import { migrateCatalogObject } from "../../src/convert/migrate.js";
 import { languageFile } from "../../src/convert/namespaces/catalogs.js";
 import { createDiskSourceProvider } from "../../src/project/source-provider.js";
@@ -168,11 +169,12 @@ describe("import --base: only what the branch changed", () => {
     const dir = await repository({
       editor: { ...baseWords.editor, preview: { title: "Preview" } },
     });
-    const { run } = cli(dir);
+    const { run, stdout } = cli(dir);
     expect(await run([...importArgs, "--base", "base", "--prune"])).toBe(0);
     const written = await readFile(path.join(dir, "locales/editor/en.ts"), "utf8");
     expect(written).toContain('title: "Preview"');
     expect(written).not.toContain("Shown as it prints");
+    expect(stdout.join("\n")).toContain("Removed 1 key: editor.preview.body.");
   });
 
   it("says when there is nothing to do", async () => {
@@ -313,55 +315,185 @@ describe("import --base --prune, review fixes", () => {
     expect(stderr.join("\n")).toContain("editor.preview.body");
   });
 
-  it("merges a list item by item: the target's item 0 and the branch's item 2", async () => {
+  it("takes a list both sides changed as one conflict, and the branch's list whole with theirs", async () => {
     const base = { editor: { ...baseWords.editor, steps: ["a", "b", "c"] } };
     const dir = await repository(
-      { editor: { ...base.editor, steps: ["a", "b", "C"] } },
+      { editor: { ...base.editor, steps: ["a", "x", "C"] } },
       {
         base,
         files: {
-          "locales/editor/en.ts": main("editor", {
-            ...baseWords.editor,
-            pageScript: PAGE_SCRIPT_TARGET,
-            steps: ["A", "b", "c"],
-          }),
+          "locales/editor/en.ts": main("editor", { ...base.editor, steps: ["A", "b", "c", "d"] }),
         },
       },
+    );
+    const { run, stderr } = cli(dir);
+    expect(await run([...importArgs, "--base", "base"])).toBe(2);
+    expect(stderr.join("\n")).toContain("1 key changed both");
+    expect(stderr.join("\n")).toContain("editor.steps");
+    expect(await run([...importArgs, "--base", "base", "--on-conflict", "theirs"])).toBe(0);
+    expect(await read(dir)).toContain('steps: [\n    "a",\n    "x",\n    "C"\n  ]');
+  });
+
+  it("removes a middle list item without --prune, as the list is one value", async () => {
+    const base = { editor: { ...baseWords.editor, steps: ["a", "b", "c"] } };
+    const dir = await repository(
+      { editor: { ...base.editor, steps: ["a", "c"] } },
+      { base, files: { "locales/editor/en.ts": main("editor", base.editor) } },
     );
     const { run } = cli(dir);
     expect(await run([...importArgs, "--base", "base"])).toBe(0);
-    expect(await read(dir)).toContain('steps: [\n    "A",\n    "b",\n    "C"\n  ]');
+    expect(await read(dir)).toContain('steps: [\n    "a",\n    "c"\n  ]');
   });
 
-  it("shortens a list the branch shortened, keeping the target's edit to a kept item", async () => {
+  it("shortens a list the branch shortened", async () => {
     const base = { editor: { ...baseWords.editor, steps: ["a", "b", "c"] } };
     const dir = await repository(
       { editor: { ...base.editor, steps: ["a", "b"] } },
-      {
-        base,
-        files: {
-          "locales/editor/en.ts": main("editor", {
-            ...baseWords.editor,
-            pageScript: PAGE_SCRIPT_TARGET,
-            steps: ["A", "b", "c"],
-          }),
-        },
-      },
+      { base, files: { "locales/editor/en.ts": main("editor", base.editor) } },
+    );
+    const { run } = cli(dir);
+    expect(await run([...importArgs, "--base", "base"])).toBe(0);
+    expect(await read(dir)).toContain('steps: [\n    "a",\n    "b"\n  ]');
+  });
+
+  it("empties a list the branch emptied, keeping its key", async () => {
+    const base = { editor: { ...baseWords.editor, steps: ["a", "b"] } };
+    const dir = await repository(
+      { editor: { ...base.editor, steps: [] } },
+      { base, files: { "locales/editor/en.ts": main("editor", base.editor) } },
     );
     const { run } = cli(dir);
     expect(await run([...importArgs, "--base", "base", "--prune"])).toBe(0);
-    expect(await read(dir)).toContain('steps: [\n    "A",\n    "b"\n  ]');
+    const written = await read(dir);
+    expect(written).toMatch(/steps: \[\s*\]/u);
+    expect(written).not.toContain('"a"');
+  });
+
+  it("treats a key the target deleted, that the branch changed, as a conflict", async () => {
+    const changed = { editor: { ...baseWords.editor, save: "Save now" } };
+    const { save: _, ...withoutSave } = baseWords.editor;
+    const dir = await repository(changed, {
+      files: { "locales/editor/en.ts": main("editor", withoutSave) },
+    });
+    const { run, stderr } = cli(dir);
+    expect(await run([...importArgs, "--base", "base"])).toBe(2);
+    expect(stderr.join("\n")).toContain("editor.save");
+    expect(await run([...importArgs, "--base", "base", "--on-conflict", "ours"])).toBe(0);
+    expect(await read(dir)).not.toContain("save:");
+    expect(await run([...importArgs, "--base", "base", "--on-conflict", "theirs"])).toBe(0);
+    expect(await read(dir)).toContain('save: "Save now"');
+  });
+
+  it("treats a key below an object the target deleted, that the branch changed, as a conflict", async () => {
+    const changed = {
+      editor: { ...baseWords.editor, preview: { ...baseWords.editor.preview, title: "Print" } },
+    };
+    const { preview: _, ...withoutPreview } = baseWords.editor;
+    const dir = await repository(changed, {
+      files: { "locales/editor/en.ts": main("editor", withoutPreview) },
+    });
+    const { run, stderr } = cli(dir);
+    expect(await run([...importArgs, "--base", "base"])).toBe(2);
+    expect(stderr.join("\n")).toContain("editor.preview.title");
+  });
+
+  it("treats a message the target turned into an object, that the branch edited, as a conflict ours resolves", async () => {
+    const changed = { editor: { ...baseWords.editor, save: "Save now" } };
+    const target = main("editor", { ...baseWords.editor, save: { label: "Save", hint: "Ctrl+S" } });
+    const dir = await repository(changed, { files: { "locales/editor/en.ts": target } });
+    const { run, stderr } = cli(dir);
+    expect(await run([...importArgs, "--base", "base"])).toBe(2);
+    expect(stderr.join("\n")).toContain("editor.save");
+    expect(await run([...importArgs, "--base", "base", "--on-conflict", "ours"])).toBe(0);
+    expect(await read(dir)).toBe(target);
   });
 
   it("reads a file absent at the base revision as empty", async () => {
     const dir = await repository(baseWords, {
       files: { "old/new.json": JSON.stringify({ editor: { download: "Download" } }) },
     });
-    const { run } = cli(dir);
+    const { run, stderr } = cli(dir);
     expect(
       await run(["import", "-f", "json", "--in", "old/new.json", "-l", "en", "--base", "base"]),
     ).toBe(0);
     expect(await read(dir)).toContain('download: "Download"');
+    expect(stderr.join("\n")).toContain('old/new.json is not at "base": every key reads as added');
+  });
+
+  it("refuses a base path that names no file at the revision, and one that names no path", async () => {
+    const dir = await repository(branchWords);
+    const { run, stderr } = cli(dir);
+    for (const base of [
+      "base:old/missing.json",
+      "base:",
+      "base:/old/en.json",
+      "base:C:/old/en.json",
+    ]) {
+      stderr.length = 0;
+      // oxlint-disable-next-line no-await-in-loop -- One refusal at a time.
+      expect(await run([...importArgs, "--base", base])).toBe(2);
+      expect(stderr.join("\n")).toMatch(/--base/u);
+    }
+    expect(stderr.join("\n")).toContain("path from the repository root");
+    expect(await read(dir)).not.toContain("download");
+  });
+
+  it("splits --base after a reflog date that holds colons", () => {
+    expect(parseBase("HEAD@{2026-12-01 10:00:00}")).toEqual({ ref: "HEAD@{2026-12-01 10:00:00}" });
+    expect(parseBase("HEAD@{2026-12-01 10:00:00}:old/en.json")).toEqual({
+      ref: "HEAD@{2026-12-01 10:00:00}",
+      path: "old/en.json",
+    });
+    expect(parseBase("main:old/en.json")).toEqual({ ref: "main", path: "old/en.json" });
+  });
+
+  it("compares listed keys by path, not by dotted text", () => {
+    const found = sinceBase({
+      base: { editor: { a: { b: "B" } } },
+      branch: { editor: {} },
+      listed: [["editor", "a.b"]],
+      target: { editor: { a: { b: "B" } } },
+      prune: true,
+      onConflict: "fail",
+    });
+    expect(found.remove).toEqual([["editor", "a", "b"]]);
+  });
+
+  it("warns about keys it left out instead of saying there is nothing to do", async () => {
+    const dir = await repository({ ...baseWords, billing: { pay: "Pay" } });
+    const { run, stdout, stderr } = cli(dir);
+    expect(await run([...importArgs, "--base", "base"])).toBe(2);
+    expect(stdout.join("\n")).not.toContain("Nothing to do");
+    expect(stderr.join("\n")).toContain("billing.pay");
+  });
+
+  it("says the target's text was kept when ours leaves nothing to do", async () => {
+    const dir = await repository(
+      { editor: { ...baseWords.editor, save: "Save now" } },
+      {
+        files: { "locales/editor/en.ts": main("editor", { ...baseWords.editor, save: "Save it" }) },
+      },
+    );
+    const { run, stdout } = cli(dir);
+    expect(await run([...importArgs, "--base", "base", "--on-conflict", "ours"])).toBe(0);
+    expect(stdout.at(-1)).toContain("kept the language files' text for 1 key");
+  });
+
+  it("removes an inline comment written right before a removed key", async () => {
+    const target = TARGET_ROW.replace(
+      'row: { a: "A", b: "B", c: "C" }',
+      'row: { a: "A", /* bee */ b: "B", c: "C" }',
+    );
+    const base = {
+      editor: { save: "Save", preview: baseWords.editor.preview, row: { a: "A", b: "B", c: "C" } },
+    };
+    const dir = await repository(
+      { editor: { save: "Save", preview: baseWords.editor.preview, row: { a: "A", c: "C" } } },
+      { base, files: { "locales/editor/en.ts": target } },
+    );
+    const { run } = cli(dir);
+    expect(await run([...importArgs, "--base", "base", "--prune"])).toBe(0);
+    expect(await read(dir)).toContain('row: { a: "A", c: "C" }');
   });
 
   it("reads the base copy at another path with --base <ref>:<path>, for --in outside the repository", async () => {
@@ -515,7 +647,13 @@ describe("migrate notes i18next context keys it does not convert", () => {
   it("names a context variant other than _male and _female, kept as a plain key", () => {
     const notes = new Set<string>();
     const migrated = migrateCatalogObject(
-      { greeting: "Hi", greeting_formal: "Good day", friend: "A friend", friend_male: "He" },
+      {
+        greeting: "Hi",
+        greeting_formal: "Good day",
+        greeting_casual: "Hey",
+        friend: "A friend",
+        friend_male: "He",
+      },
       "i18next",
       notes,
     );
@@ -524,5 +662,11 @@ describe("migrate notes i18next context keys it does not convert", () => {
     expect(text).toContain('"greeting_formal"');
     expect(text).toContain("_male and _female");
     expect(text).not.toContain('"friend_male"');
+  });
+
+  it("stays quiet about a single suffixed sibling such as title_short", () => {
+    const notes = new Set<string>();
+    migrateCatalogObject({ title: "Title", title_short: "T" }, "i18next", notes);
+    expect([...notes].join("\n")).not.toContain("context");
   });
 });

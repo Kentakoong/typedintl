@@ -6,7 +6,7 @@
  */
 
 import { execFile } from "node:child_process";
-import { isArr, isObj } from "@typedintl/shared";
+import { isObj } from "@typedintl/shared";
 
 const MAX_FILE_BYTES = 64 * 1024 * 1024;
 /** What git says when a revision has no such path. */
@@ -23,15 +23,37 @@ export interface BaseSpec {
 }
 
 /**
- * `--base <ref>` or `--base <ref>:<path>`. A git ref cannot hold `:`, so the first one splits them.
+ * `--base <ref>` or `--base <ref>:<path>`. A ref name cannot hold `:`, so the first one outside a
+ * `@{...}` (a reflog date such as `HEAD@{2026-12-01 10:00:00}`) splits them.
  *
  * @param value - The option's value.
  * @returns The revision, and the path when given.
+ * @throws When the path is empty or absolute (it is read from the repository root).
  */
 export function parseBase(value: string): BaseSpec {
-  const colon = value.indexOf(":");
-  if (colon === -1) return { ref: value };
-  return { ref: value.slice(0, colon), path: value.slice(colon + 1) };
+  let depth = 0;
+  for (let at = 0; at < value.length; at++) {
+    const char = value[at];
+    if (char === "{" && value[at - 1] === "@") depth++;
+    else if (char === "}" && depth > 0) depth--;
+    else if (char === ":" && depth === 0) return withPath(value.slice(0, at), value.slice(at + 1));
+  }
+  return { ref: value };
+}
+
+/** A base spec with an explicit path, checked. */
+function withPath(ref: string, file: string): BaseSpec {
+  if (file.length === 0) {
+    throw new Error(
+      `--base "${ref}:" names no path: give the file's path from the repository root after the colon, or leave the colon out.`,
+    );
+  }
+  if (/^(?:[/\\]|[A-Za-z]:)/u.test(file)) {
+    throw new Error(
+      `--base "${ref}:${file}" names an absolute path: give the file's path from the repository root.`,
+    );
+  }
+  return { ref, path: file };
 }
 
 function git(
@@ -86,28 +108,24 @@ interface Leaf {
   readonly value: unknown;
 }
 
-/** Every message of `node` by its path (as JSON); lists are walked by index. */
-/** The entries of a list (by index) or an object; `undefined` for a message. */
-function entriesOf(node: unknown): (readonly [string, unknown])[] | undefined {
-  if (isArr(node)) return node.map((item, at) => [String(at), item] as const);
-  return isObj(node) ? Object.entries(node) : undefined;
-}
-
 /** Whether two values are the same words. */
 const same = (left: unknown, right: unknown): boolean =>
   JSON.stringify(left) === JSON.stringify(right);
 
+/**
+ * Every message of `node` by its path (as JSON). A list is one value: its items are compared, taken
+ * and conflict together, as an item's index means nothing once another item is added or removed.
+ */
 function leavesOf(node: unknown, prefix: readonly string[] = [], out = new Map<string, Leaf>()) {
-  const entries = entriesOf(node);
-  if (entries === undefined) {
+  if (!isObj(node)) {
     if (prefix.length > 0) out.set(JSON.stringify(prefix), { path: prefix, value: node });
     return out;
   }
-  for (const [key, item] of entries) leavesOf(item, [...prefix, key], out);
+  for (const [key, item] of Object.entries(node)) leavesOf(item, [...prefix, key], out);
   return out;
 }
 
-/** Set `value` at `path` of `root`, creating objects (list items keyed by index). */
+/** Set `value` at `path` of `root`, creating objects. */
 function setAt(root: Record<string, unknown>, path: readonly string[], value: unknown): void {
   let node = root;
   for (const segment of path.slice(0, -1)) {
@@ -120,62 +138,76 @@ function setAt(root: Record<string, unknown>, path: readonly string[], value: un
   if (last !== undefined) node[last] = value;
 }
 
-/** The objects and lists `base` holds that `current` lacks, topmost only, as paths. */
+/** The objects `base` holds that `current` lacks, topmost only, as paths. */
 function removedContainers(current: unknown, base: unknown, prefix: readonly string[] = []) {
   const paths: string[][] = [];
   if (!isObj(current) || !isObj(base)) return paths;
   for (const [key, value] of Object.entries(base)) {
     const path = [...prefix, key];
     const now = Object.hasOwn(current, key) ? current[key] : undefined;
-    if (now === undefined && (isObj(value) || isArr(value))) paths.push(path);
+    if (now === undefined && isObj(value)) paths.push(path);
     else paths.push(...removedContainers(now, value, path));
   }
   return paths;
-}
-
-/** `changed` with each list the branch holds whole (every item changed) a list again. */
-function relist(changed: unknown, branch: unknown): unknown {
-  if (!isObj(changed)) return changed;
-  const out: Record<string, unknown> = {};
-  const mine = new Map(entriesOf(branch) ?? []);
-  for (const [key, value] of Object.entries(changed)) out[key] = relist(value, mine.get(key));
-  if (!isArr(branch)) return out;
-  const items = branch.map((_, at) => out[String(at)]);
-  const whole = Object.keys(out).length === branch.length && !items.includes(undefined);
-  return whole ? items : out;
 }
 
 /** The messages of the three trees by path, and whether a conflict takes the branch's side. */
 interface Trees {
   readonly base: ReadonlyMap<string, Leaf>;
   readonly branch: ReadonlyMap<string, Leaf>;
-  /** Keys the branch lists untranslated (dotted): kept, not removed. */
-  readonly listed: ReadonlySet<string>;
+  /** Keys the branch lists untranslated, as paths: kept, not removed. */
+  readonly listed: readonly (readonly string[])[];
   readonly target: ReadonlyMap<string, Leaf>;
   readonly theirs: boolean;
 }
 
 /** Whether the branch lists `path`, or a key below it, untranslated. */
-function listedAt(listed: ReadonlySet<string>, path: readonly string[]): boolean {
-  const key = dotted(path);
-  if (listed.has(key)) return true;
-  for (const item of listed) if (item.startsWith(`${key}.`)) return true;
-  return false;
+function listedAt(listed: Trees["listed"], path: readonly string[]): boolean {
+  return listed.some(
+    (item) => item.length >= path.length && path.every((key, at) => item[at] === key),
+  );
 }
 
-/** The messages the branch changed or added, the target lacks in that form, nested. */
+/**
+ * The messages the branch changed or added, nested. One is imported when the target still has the
+ * base's text (or, like the base, lacks it); else, unless the target already has the branch's text,
+ * it is a conflict: the target changed it, deleted it, or wrote it as another type.
+ */
 function changedLeaves(trees: Trees, conflicts: string[]): Record<string, unknown> {
   const changed: Record<string, unknown> = {};
   for (const [key, leaf] of trees.branch) {
-    const before = trees.base.get(key);
-    const now = trees.target.get(key);
-    if (before !== undefined && same(before.value, leaf.value)) continue;
-    if (now !== undefined && same(now.value, leaf.value)) continue;
-    const conflict = now !== undefined && !same(now.value, before?.value);
+    const before = trees.base.get(key)?.value;
+    const now = trees.target.get(key)?.value;
+    if (same(before, leaf.value) || same(now, leaf.value)) continue;
+    const conflict = !same(now, before);
     if (conflict) conflicts.push(dotted(leaf.path));
     if (!conflict || trees.theirs) setAt(changed, leaf.path, leaf.value);
   }
   return changed;
+}
+
+/**
+ * The items past the end of each list `changed` imports, in the target's list: an import writes a
+ * list item by item, so a shorter list loses these too.
+ */
+function trimmedItems(trees: Trees, changed: Record<string, unknown>): string[][] {
+  const paths: string[][] = [];
+  for (const leaf of trees.target.values()) {
+    if (!Array.isArray(leaf.value)) continue;
+    const imported = valueAt(changed, leaf.path);
+    if (!Array.isArray(imported)) continue;
+    for (let at = leaf.value.length - 1; at >= imported.length; at--) {
+      paths.push([...leaf.path, String(at)]);
+    }
+  }
+  return paths;
+}
+
+/** The value at `path` of `words`, if any. */
+function valueAt(words: unknown, path: readonly string[]): unknown {
+  let node = words;
+  for (const segment of path) node = isObj(node) ? node[segment] : undefined;
+  return node;
 }
 
 /** The messages the branch removed that the target still has, as paths. */
@@ -193,7 +225,7 @@ function removedLeaves(trees: Trees, conflicts: string[]): (readonly string[])[]
 
 /** What {@link sinceBase} found. */
 export interface SinceBase {
-  /** The messages to import, nested (list items keyed by index). */
+  /** The messages to import, nested (a list whole). */
   readonly changed: Record<string, unknown>;
   /** The messages to remove (`prune` only), each as its path. */
   readonly remove: readonly (readonly string[])[];
@@ -218,16 +250,16 @@ export function sinceBase(input: {
   readonly base: unknown;
   readonly branch: unknown;
   /**
-   * Keys the branch's file lists without a translation to import (dotted, nested like the trees):
+   * Keys the branch's file lists without a translation to import (paths, nested like the trees):
    * a fuzzy or empty PO entry, an XLIFF unit to translate or review, a `null` JSON value. They are
    * no removed keys.
    */
-  readonly listed?: readonly string[] | undefined;
+  readonly listed?: readonly (readonly string[])[] | undefined;
   readonly target: unknown;
   readonly prune: boolean;
   readonly onConflict: ConflictChoice;
 }): SinceBase {
-  const listed = new Set(input.listed ?? []);
+  const listed = input.listed ?? [];
   const trees: Trees = {
     base: leavesOf(input.base),
     branch: leavesOf(input.branch),
@@ -237,10 +269,12 @@ export function sinceBase(input: {
   };
   const conflicts: string[] = [];
   const changed = changedLeaves(trees, conflicts);
-  const remove = input.prune ? removedLeaves(trees, conflicts) : [];
-  const relisted = relist(changed, input.branch);
+  const remove = [
+    ...(input.prune ? removedLeaves(trees, conflicts) : []),
+    ...trimmedItems(trees, changed),
+  ];
   return {
-    changed: isObj(relisted) ? relisted : {},
+    changed,
     remove,
     removedObjects: input.prune
       ? removedContainers(input.branch, input.base).filter((path) => !listedAt(listed, path))
