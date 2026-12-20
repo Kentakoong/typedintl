@@ -236,7 +236,10 @@ interface CheckContext {
   readonly catalogs: ReadonlyMap<string, LocaleCatalog>;
   readonly locales: readonly string[];
   readonly emit: Emit;
-  /** ICU outcomes by template text, so a message repeated across keys or locales parses once. */
+  /**
+   * ICU outcomes by template text (and `count-without-plural` setting), so a message repeated
+   * across keys, locales or packages parses once.
+   */
   readonly icuCache: Map<string, IcuOutcome>;
   /** The catalog modules by file and by namespace and locale, and the locales' parents. */
   readonly modules: CatalogIndex;
@@ -803,10 +806,13 @@ function analyzeIcuLeaf(
   localeMeta: Map<string, ParsedMessageMeta>,
 ): void {
   const { value } = site.leaf;
-  let outcome = ctx.icuCache.get(value);
+  const withCounts = !isRuleOff(ctx.config, "count-without-plural", "off");
+  // By the rule's setting too: the packages of a workspace share the cache, in no fixed order.
+  const key = withCounts ? value : `\0${value}`;
+  let outcome = ctx.icuCache.get(key);
   if (outcome === undefined) {
-    outcome = parseIcuOutcome(value, !isRuleOff(ctx.config, "count-without-plural", "off"));
-    ctx.icuCache.set(value, outcome);
+    outcome = parseIcuOutcome(value, withCounts);
+    ctx.icuCache.set(key, outcome);
   }
   if ("reason" in outcome) {
     ctx.emit("icu-syntax", "error", {

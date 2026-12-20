@@ -167,6 +167,21 @@ describe("checkWorkspace", () => {
     });
     await expect(checkWorkspace(sources, { packages: ["apps/a"] })).rejects.toThrow(/^apps\/a: /u);
   });
+
+  it("fails with the first package's error, whichever package fails first", async () => {
+    // The packages are scanned and checked side by side: a later one may fail before the first.
+    const sources = createMemorySourceProvider({
+      ...pkg("apps/a", { x: "X" }, { x: "X" }, ["x"]),
+      "apps/a/.typedintlrc.json": JSON.stringify({ defaultLocale: 5 }),
+      ...pkg("apps/b", { x: "X" }, { x: "X" }, ["x"]),
+      ...pkg("apps/c", { x: "X" }, { x: "X" }, ["x"]),
+      "apps/c/.typedintlrc.json": JSON.stringify({ locales: 7 }),
+    });
+    const packages = ["apps/a", "apps/b", "apps/c"];
+    await expect(checkWorkspace(sources, { packages })).rejects.toThrow(/^apps\/a: /u);
+    const later = { packages: ["apps/b", "apps/c"] };
+    await expect(checkWorkspace(sources, later)).rejects.toThrow(/^apps\/c: /u);
+  });
   it("combines more diagnostics than a spread call takes as arguments", async () => {
     const en: Record<string, string> = {};
     for (let index = 0; index < 70_000; index++) en[`k${index}`] = "v";

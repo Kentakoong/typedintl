@@ -10,7 +10,14 @@ import {
 import type { CliConfig } from "../project/config.js";
 import { diskWorkspace, type CheckWorkspace } from "../project/workspace-packages.js";
 import type { SourceProvider } from "../types.js";
-import { resolveTypedKeys, type KeyTypeSession } from "./key-types.js";
+import {
+  createKeyTypeSession,
+  loadKeyTypes,
+  prepareKeyTypes,
+  resolveTypedKeys,
+  type KeyTypeSession,
+  type TypedKeyResult,
+} from "./key-types.js";
 import { linkNamespaces, type NamespaceFinding } from "./namespaces.js";
 import {
   FILE_READ_CONCURRENCY,
@@ -48,12 +55,20 @@ export interface InputOptions {
   readonly onNotice?: ((message: string) => void) | undefined;
   /**
    * The TypeScript programs keys built from variables are resolved with (see
-   * `createKeyTypeSession`); `checkWorkspace` shares one across packages. Without it a check that
-   * needs types loads the compiler and stops it again.
+   * `createKeyTypeSession`); `checkWorkspace` shares one across packages, and starts every
+   * package's (`prepareKeyTypes`). Without it the check starts its own and stops it again.
    *
    * @internal
    */
   readonly keyTypeSession?: KeyTypeSession | undefined;
+  /**
+   * The project's catalogs and scans, read ahead of its check ({@link scanProjectInputs}, with the
+   * same config and options): `checkWorkspace` scans the packages after the one being checked
+   * while it waits for its types.
+   *
+   * @internal
+   */
+  readonly scanned?: Promise<ScannedInputs> | undefined;
 }
 
 /** Single-file components the scanner cannot parse (it reads JavaScript and TypeScript). */
@@ -173,11 +188,77 @@ function indexCatalogs(input: {
   };
 }
 
+/** What a check reads before the keys built from variables are resolved: their types are being read. */
+export interface ScannedInputs {
+  readonly unsupported: readonly string[];
+  readonly catalogFiles: ReadonlySet<string>;
+  readonly codeFiles: readonly string[];
+  /** The project's own catalogs. */
+  readonly loaded: LoadedCatalogs;
+  /** The scans with their keys built from variables resolved, once the types are read. */
+  readonly typed: Promise<TypedKeyResult>;
+}
+
 /**
  * Load catalogs and scan source files at the same time: scan workers run while the main thread
  * parses catalogs. Files are listed in the same order as a sequential run (catalogs first), and a
- * catalog failure wins over a scan failure, as it would sequentially. Then resolve the namespaces
- * the files import, and load those of other projects in this project's locales.
+ * catalog failure wins over a scan failure, as it would sequentially. Then start resolving the
+ * keys built from variables by their types: the compiler answers while the check goes on.
+ *
+ * @param sources - The project's files.
+ * @param config - Its config.
+ * @param options - Scan options, and the run's compilers.
+ * @param parseCache - Parsed catalog files to reuse.
+ * @returns The catalogs and files, and the scans as they will be once the types are read.
+ */
+export async function scanProjectInputs(
+  sources: SourceProvider,
+  config: CliConfig,
+  options: InputOptions,
+  parseCache: CatalogParseCache | undefined,
+): Promise<ScannedInputs> {
+  const catalogFiles = await listCatalogFiles(sources, config);
+  const discovered = await sources.listFiles(config.include, config.exclude);
+  const candidates = discovered.filter((file) => !catalogFiles.has(file));
+  const unsupported = candidates.filter((file) => UNSUPPORTED_SOURCE_RE.test(file));
+  const codeFiles =
+    unsupported.length === 0
+      ? candidates
+      : candidates.filter((file) => !UNSUPPORTED_SOURCE_RE.test(file));
+  const scanning = Promise.allSettled([
+    loadCatalogs(sources, config, parseCache),
+    scanCode(sources, config, codeFiles, options),
+  ]);
+  const root = sources.kind === "disk" ? sources.root : undefined;
+  // TypeScript 5 or 6 loads on the main thread while the scan threads work.
+  if (options.keyTypeSession !== undefined) {
+    loadKeyTypes(options.keyTypeSession, {
+      root,
+      enabled: config.keyTypes,
+      tsconfig: config.tsconfig,
+    });
+  }
+  const [loaded, scans] = await scanning;
+  if (loaded.status === "rejected") throw loaded.reason;
+  if (scans.status === "rejected") throw scans.reason;
+  const typed = resolveTypedKeys(scans.value, {
+    root,
+    enabled: config.keyTypes,
+    tsconfig: config.tsconfig,
+    session: options.keyTypeSession,
+    onDebug: options.onDebug,
+    onNotice: options.onNotice,
+  });
+  // Awaited by the check; a run that stops first must not leave it rejected unhandled.
+  typed.catch(() => undefined);
+  return { unsupported, catalogFiles, codeFiles, loaded: loaded.value, typed };
+}
+
+/**
+ * The inputs of a check: its catalogs and scans ({@link scanProjectInputs}, or those of
+ * `options.scanned`), the keys built from variables resolved by their types, then the namespaces
+ * the files import, and those of other projects loaded in this project's locales. The project's
+ * TypeScript project opens from the start, while the files are listed and scanned.
  *
  * @param sources - The project's files.
  * @param config - Its config.
@@ -191,37 +272,55 @@ export async function loadProjectInputs(
   options: InputOptions,
   parseCache: CatalogParseCache | undefined,
 ): Promise<ProjectInputs> {
-  const catalogFiles = await listCatalogFiles(sources, config);
-  const discovered = await sources.listFiles(config.include, config.exclude);
-  const candidates = discovered.filter((file) => !catalogFiles.has(file));
-  const unsupported = candidates.filter((file) => UNSUPPORTED_SOURCE_RE.test(file));
-  const codeFiles =
-    unsupported.length === 0
-      ? candidates
-      : candidates.filter((file) => !UNSUPPORTED_SOURCE_RE.test(file));
-  const [loaded, scans] = await Promise.allSettled([
-    loadCatalogs(sources, config, parseCache),
-    scanCode(sources, config, codeFiles, options),
-  ]);
-  if (loaded.status === "rejected") throw loaded.reason;
-  if (scans.status === "rejected") throw scans.reason;
-  const typed = await resolveTypedKeys(scans.value, {
-    root: sources.kind === "disk" ? sources.root : undefined,
-    enabled: config.keyTypes,
-    tsconfig: config.tsconfig,
-    session: options.keyTypeSession,
-    onDebug: options.onDebug,
-    onNotice: options.onNotice,
-  });
+  const root = sources.kind === "disk" ? sources.root : undefined;
+  const ownSession =
+    options.scanned === undefined &&
+    options.keyTypeSession === undefined &&
+    config.keyTypes &&
+    root !== undefined
+      ? createKeyTypeSession()
+      : undefined;
+  try {
+    let { scanned } = options;
+    if (scanned === undefined) {
+      const session = options.keyTypeSession ?? ownSession;
+      if (session !== undefined) {
+        prepareKeyTypes(
+          session,
+          [{ root, enabled: config.keyTypes, tsconfig: config.tsconfig }],
+          options.onDebug,
+        );
+      }
+      scanned = scanProjectInputs(
+        sources,
+        config,
+        { ...options, keyTypeSession: session },
+        parseCache,
+      );
+    }
+    return await linkProjectInputs(sources, config, { ...options, parseCache }, await scanned);
+  } finally {
+    await ownSession?.close();
+  }
+}
+
+async function linkProjectInputs(
+  sources: SourceProvider,
+  config: CliConfig,
+  options: InputOptions & { readonly parseCache: CatalogParseCache | undefined },
+  scanned: ScannedInputs,
+): Promise<ProjectInputs> {
+  const { unsupported, catalogFiles, codeFiles, loaded } = scanned;
+  const typed = await scanned.typed;
   const link = await linkNamespaces({
     sources,
     config,
-    loaded: loaded.value,
+    loaded,
     scans: typed.scans,
     workspace: options.workspace ?? diskWorkspace(sources),
   });
   const foreign = link.foreign.map((file) => file.file);
-  const merged = await loadMoreCatalogs(sources, loaded.value, link.foreign, parseCache);
+  const merged = await loadMoreCatalogs(sources, loaded, link.foreign, options.parseCache);
   return {
     unsupported,
     loaded: merged,
@@ -232,7 +331,7 @@ export async function loadProjectInputs(
     keyTypesRead: typed.read,
     namespaceFindings: link.findings,
     catalogIndex: indexCatalogs({
-      modules: [...loaded.value.modules, ...link.foreign],
+      modules: [...loaded.modules, ...link.foreign],
       locales: new Set(merged.catalogs.keys()),
       defaultLocale: config.defaultLocale,
       foreignLocales: link.foreignLocales,

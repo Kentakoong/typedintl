@@ -10,11 +10,12 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { checkProject } from "../../src/check/checker.js";
+import { createKeyTypeSession, prepareKeyTypes } from "../../src/check/key-types.js";
 import { checkWorkspace } from "../../src/check/workspace.js";
-import { loadCliConfig } from "../../src/project/config.js";
-import type { CliConfigInput } from "../../src/project/config.js";
+import { loadCliConfig, type CliConfigInput } from "../../src/project/config.js";
 import { createDiskSourceProvider } from "../../src/project/source-provider.js";
-import type { Diagnostic } from "../../src/types.js";
+
+type Diagnostic = Awaited<ReturnType<typeof checkProject>>["diagnostics"][number];
 
 const require = createRequire(import.meta.url);
 const COMPILERS = [
@@ -306,6 +307,48 @@ const WORKSPACE: Tree = {
   ],
 };
 
+/** A package with a union of keys in a template, under `dir`, its catalog one key wider. */
+const unionPackage = (
+  dir: string,
+  prefix: string,
+  keys: readonly string[],
+  extra: string,
+): Tree => ({
+  [`${dir}/package.json`]: json({
+    name: `@kt/${path.basename(dir)}`,
+    private: true,
+    type: "module",
+  }),
+  [`${dir}/typedintl.config.json`]: json({ ...CONFIG, include: ["src/**/*.ts"] }),
+  [`${dir}/locales/en.ts`]: catalog({
+    [prefix]: Object.fromEntries([...keys, extra].map((key) => [key, key])),
+  }),
+  [`${dir}/src/${prefix}.ts`]: [
+    "declare function useTranslations(): (key: string) => string;",
+    "",
+    `export function label(value: ${keys.map((key) => `"${key}"`).join(" | ")}): string {`,
+    "  const t = useTranslations();",
+    `  return t(\`${prefix}.\${value}\`);`,
+    "}",
+  ],
+});
+
+/**
+ * {@link WORKSPACE} and three more packages: `apps/docs` with its own tsconfig, and two that share
+ * the workspace's root tsconfig. The run opens every project at its start.
+ */
+const WORKSPACE_MANY: Tree = {
+  ...WORKSPACE,
+  ...unionPackage("apps/docs", "page", ["intro", "guide"], "faq"),
+  "apps/docs/tsconfig.json": json({ compilerOptions: BASE_OPTIONS, include: ["src"] }),
+  ...unionPackage("apps/shared-a", "color", ["red", "blue"], "green"),
+  ...unionPackage("apps/shared-b", "size", ["small", "large"], "medium"),
+  "tsconfig.json": json({
+    compilerOptions: BASE_OPTIONS,
+    include: ["apps/shared-a/src", "apps/shared-b/src"],
+  }),
+};
+
 /** A project with namespace modules: the keys of a translator are those of its namespace. */
 const NAMESPACES: Tree = {
   "package.json": json({
@@ -490,6 +533,7 @@ describe.each(COMPILERS)(
       for (const [mode, tree] of Object.entries(MODES)) write(mode, tree);
       write("broken", { ...MODES["vitest"], ...EXTRAS });
       write("workspace", WORKSPACE);
+      write("workspace-many", WORKSPACE_MANY);
       write("namespaces", NAMESPACES);
       write("namespace-bug", { ...NAMESPACES, ...NAMESPACE_BUG });
       write("translator-params", project(PLAIN_TSCONFIG, TRANSLATOR_PARAMS));
@@ -609,6 +653,60 @@ describe.each(COMPILERS)(
       expect(result.packages.map((pkg) => pkg.dir)).toEqual(["apps/admin", "apps/web"]);
       // `Plan` comes from another package: `plan.team` is the one key it never gives.
       expect(summary(result.diagnostics)).toEqual(["info:unused-dynamic-key:plan.team"]);
+    });
+
+    it("opens every package's project before the first scan, a shared tsconfig once", async () => {
+      const debug: string[] = [];
+      const result = await checkWorkspace(
+        createDiskSourceProvider(path.join(root, "workspace-many")),
+        {
+          onDebug: (message) => {
+            debug.push(message);
+          },
+        },
+      );
+      expect(result.packages.map((pkg) => pkg.dir)).toEqual([
+        "apps/admin",
+        "apps/docs",
+        "apps/shared-a",
+        "apps/shared-b",
+        "apps/web",
+      ]);
+      // The same findings as each package's check alone.
+      expect(summary(result.diagnostics)).toEqual([
+        "info:unused-dynamic-key:color.green",
+        "info:unused-dynamic-key:page.faq",
+        "info:unused-dynamic-key:plan.team",
+        "info:unused-dynamic-key:size.medium",
+      ]);
+      const opened = debug.flatMap((message) => {
+        const found = /^Key types: reading (?<file>.+) \(/u.exec(message)?.groups?.["file"];
+        return found === undefined ? [] : [path.relative(path.join(root, "workspace-many"), found)];
+      });
+      expect(opened).toEqual([
+        "apps/admin/tsconfig.json",
+        "apps/docs/tsconfig.json",
+        "tsconfig.json",
+        "apps/web/tsconfig.json",
+      ]);
+      const lastOpened = debug.findLastIndex((message) => message.startsWith("Key types: reading"));
+      expect(debug.findIndex((message) => message.startsWith("Scanning"))).toBeGreaterThan(
+        lastOpened,
+      );
+      const alone = await check("workspace-many/apps/shared-b");
+      expect(summary(alone.result.diagnostics)).toEqual(["info:unused-dynamic-key:size.medium"]);
+    });
+
+    it("closes without waiting for the projects no check needed", async () => {
+      const session = createKeyTypeSession();
+      prepareKeyTypes(session, [
+        { root: path.join(root, "workspace-many/apps/docs"), enabled: true },
+        { root: path.join(root, "vite"), enabled: true, tsconfig: "tsconfig.none.json" },
+      ]);
+      // The native compiler may still be opening its project: closing stops it, unreported.
+      await session.close();
+      expect(session.readers.size).toBe(0);
+      expect(session.natives.size).toBe(0);
     });
   },
 );
