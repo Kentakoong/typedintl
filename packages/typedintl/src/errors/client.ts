@@ -178,9 +178,10 @@ function probeSets(
 }
 
 /**
- * The text of `key` with `values` when it depends on none of the params of `names` (by their
- * probe values), else `undefined`: it renders once per probe value, and a message that does not
- * depend on them renders the same every time.
+ * The text of `key` with `values` when it depends on none of the params of `names`, else
+ * `undefined`: it renders once per probe value and once without the params, and a message that
+ * does not depend on them renders the same every time. A render that throws or returns the key
+ * (a format that cannot take the probe) counts as depending on them.
  */
 function unprinted(
   env: Env,
@@ -190,15 +191,27 @@ function unprinted(
 ): string | undefined {
   const sets = [...names];
   const rounds = Math.max(...sets.map(([, set]) => set.length));
-  const at = (index: number): string =>
-    translate(env, key, {
+  const show = (given: Record<string, unknown>): string | undefined => {
+    try {
+      const text = translate(env, key, given);
+      return text === key ? undefined : text;
+    } catch {
+      return undefined;
+    }
+  };
+  const absent = { ...values };
+  for (const [name] of sets) delete absent[name];
+  const first = show(absent);
+  if (first === undefined) return undefined;
+  for (let index = 0; index < rounds; index++) {
+    const text = show({
       ...values,
       ...Object.fromEntries(
         sets.map(([name, set]) => [name, set[Math.min(index, set.length - 1)]]),
       ),
     });
-  const first = at(0);
-  for (let index = 1; index < rounds; index++) if (at(index) !== first) return undefined;
+    if (text !== first) return undefined;
+  }
   return first;
 }
 

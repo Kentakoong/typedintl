@@ -532,7 +532,8 @@ const BUDGETS: readonly SizeBudget[] = [
     // +~540 B: generic copy by status with titles, context the message uses (see the client budget).
     // +~130 B: a formatter's `null` hides only that param, unknown time zones, wider context probes.
     // -~45 B: an unknown time zone is retried without it, instead of a cache of known zones.
-    maxGzipBytes: 19165,
+    // +~45 B: a degraded problem's own message, and a render without the probed params (measured 19182 B).
+    maxGzipBytes: 19215,
   },
   {
     name: "typedintl/errors (code-list extensions)",
@@ -565,7 +566,8 @@ const BUDGETS: readonly SizeBudget[] = [
     // +~105 B: a formatter's `null` hides only that param, an unknown time zone is the viewer's,
     // and `contextUsed` probes a number's `=0` case and the current value's select case.
     // -~40 B: an unknown time zone is retried without it, instead of a cache of known zones.
-    maxGzipBytes: 7830,
+    // +~45 B: a degraded problem's own message, and a render without the probed params (measured 7849 B).
+    maxGzipBytes: 7880,
   },
   {
     name: "typedintl/errors (contract)",
@@ -742,7 +744,8 @@ const BUDGETS: readonly SizeBudget[] = [
     // +~540 B: generic copy by status, `contextUsed` and the fallbacks (see the client budget).
     // +~105 B: per-param `null` from a formatter, unknown time zones, wider probes (see client).
     // -~45 B: unknown time zones retried without the zone (see the client budget).
-    maxGzipBytes: 7870,
+    // +~40 B: a degraded problem's own message, and a render without the probed params (see client).
+    maxGzipBytes: 7920,
   },
 ];
 

@@ -1,3 +1,4 @@
+/* oxlint-disable typescript/no-unsafe-type-assertion, typescript/consistent-type-assertions -- Catalogs the typed client would refuse (a date format on a string param, a missing message). */
 import { describe, expect, it } from "vitest";
 import { createIntl } from "../../src/core/index.js";
 import {
@@ -19,6 +20,14 @@ const registry = defineErrors({
     "room.print": { status: 409, params: { name: p.string() }, title: "Room full" },
     "room.pick": { status: 409, params: { size: p.enum("size") }, title: "Room unavailable" },
     "room.limit": { status: 409, params: { limit: p.integer() } },
+    "room.flag": { status: 409, params: { v: p.boolean() }, title: "Flag room" },
+    "room.count": { status: 409, params: { n: p.integer() }, title: "Count room" },
+    "room.ordinal": { status: 409, params: { n: p.integer() }, title: "Ordinal room" },
+    "room.any": { status: 409, params: { n: p.integer() } },
+    "room.date_fmt": { status: 409, params: { v: p.string() }, title: "Date room" },
+    "room.cost": { status: 409, params: { n: p.number() }, title: "Cost room" },
+    "room.mix": { status: 409, params: { note: p.string(), tag: p.string() } },
+    "room.nomsg": { status: 409, params: { v: p.string() }, title: "No message" },
   },
 });
 
@@ -37,6 +46,20 @@ const catalog = errorMessages(
       title: "Room unavailable",
     },
     limit: { message: "{limit, plural, other {Over the limit.}}" },
+    flag: { message: "{v, select, true {A} false {A} other {B}}", title: "Flag room" },
+    count: {
+      message: "{n, plural, =0 {A} =1 {A} =2 {A} other {B}}",
+      title: "Count room",
+    },
+    ordinal: {
+      message: "{n, selectordinal, one {1st} two {2nd} few {3rd} other {Nth}}",
+      title: "Ordinal room",
+    },
+    any: { message: "{n, plural, other {Any amount.}}" },
+    date_fmt: { message: "On {v}.", title: "Date room" },
+    cost: { message: "Cost {n, number}.", title: "Cost room" },
+    mix: { message: "{tag, select, x {X} other {Fixed.}}" },
+    nomsg: { message: "Has {v}.", title: "No message" },
   },
   enums: { size: { small: "small", large: "large" } },
   generic: {
@@ -47,15 +70,21 @@ const catalog = errorMessages(
   support: "Error ID: {id}",
 });
 
+// The date format on a string param is something the typed catalog refuses.
+const loose = {
+  ...catalog,
+  room: { ...catalog.room, date_fmt: { message: "On {v, date, short}.", title: "Date room" } },
+};
+
 function setup() {
   const issues: ErrorClientIssue[] = [];
   const intl = createIntl({
     defaultLocale: "en",
-    locales: { en: { errors: catalog } },
+    locales: { en: { errors: loose as never } },
     syntax: icuSyntax,
   });
   const errors = createErrorClient(registry, {
-    intl,
+    intl: intl as never,
     onIssue: (issue) => {
       issues.push(issue);
     },
@@ -132,5 +161,61 @@ describe("degraded problems render their own message", () => {
   it("renders the same through the translator", () => {
     const { errors } = setup();
     expect(errors.t.dynamic("room.fixed")).toBe("This room is fixed.");
+  });
+
+  it("does not render a boolean or number message whose cases differ from its fallback", () => {
+    const { errors } = setup();
+    expect(errors.message(errors.from({ code: "room.flag", status: 409 }))).toBe("Flag room");
+    expect(errors.message(errors.from({ code: "room.count", status: 409 }))).toBe("Count room");
+    expect(errors.message(errors.from({ code: "room.ordinal", status: 409 }))).toBe("Ordinal room");
+  });
+
+  it("renders a plural that only has other", () => {
+    const { errors } = setup();
+    expect(errors.message(errors.from({ code: "room.any", status: 409 }))).toBe("Any amount.");
+  });
+
+  it("falls back, never to a key, when a date or number format cannot take the probe", () => {
+    const { errors } = setup();
+    expect(errors.message(errors.from({ code: "room.date_fmt", status: 409 }))).toBe("Date room");
+    expect(errors.message(errors.from({ code: "room.cost", status: 409 }))).toBe("Cost room");
+  });
+
+  it("never shows html, object or array wire values", () => {
+    const { errors } = setup();
+    for (const tag of ["<b>x</b>", { a: 1 }, ["x"]]) {
+      const problem = errors.from({
+        code: "room.mix",
+        status: 409,
+        params: { note: "<i>n</i>", tag },
+      });
+      const text = errors.message(problem);
+      expect(text).toBe("Fixed.");
+      expect(text).not.toMatch(/[<>]/u);
+    }
+  });
+
+  it("reports a missing message for a degraded code that has none", () => {
+    const issues: ErrorClientIssue[] = [];
+    // A catalog without the code's message, which the typed client would refuse.
+    const bare = createIntl({
+      defaultLocale: "en",
+      locales: {
+        en: { errors: { generic: catalog.generic, support: "Error ID: {id}", room: {} } as never },
+      },
+      syntax: icuSyntax,
+    });
+    const errors = createErrorClient(registry, {
+      intl: bare as never,
+      onIssue: (issue) => {
+        issues.push(issue);
+      },
+    });
+    const problem = errors.from({ code: "room.nomsg", status: 409 });
+    expect(problem.kind).toBe("degraded");
+    expect(errors.message(problem)).toBe("That didn't work.");
+    expect(issues).toContainEqual(
+      expect.objectContaining({ kind: "missing-message", code: "room.nomsg" }),
+    );
   });
 });
