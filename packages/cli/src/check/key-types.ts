@@ -39,9 +39,20 @@ interface TypeQuery {
 
 /** Reads the strings expressions can be: per query, key shapes, or `undefined` when unbounded. */
 interface KeyTypeReader {
+  /**
+   * The shapes of each file's queries. `catalogs` are the project's catalog files, as the
+   * compilers name them: the keys of their words are every key, never a list.
+   */
   shapes(
     files: ReadonlyMap<string, readonly TypeQuery[]>,
+    catalogs: ReadonlySet<string>,
   ): Promise<Map<string, (readonly string[] | undefined)[]>>;
+}
+
+/** What a reader reads: each file's queries, and the project's catalog files. */
+interface ReadRequest {
+  readonly files: ReadonlyMap<string, readonly TypeQuery[]>;
+  readonly catalogs: ReadonlySet<string>;
 }
 
 /** A value, or a promise of it: the native compiler answers asynchronously. */
@@ -87,7 +98,8 @@ async function narrowedFrom<TType>(
 ): Promise<boolean> {
   const [before, after] = await Promise.all([shapesOf(adapter, declared), shapesOf(adapter, type)]);
   if (before === undefined || after === undefined) return false;
-  const keys = before.filter((shape) => !shape.startsWith(NON_KEY));
+  // `""` is not a key: a truthiness check (`if (key)`) drops it without naming the keys.
+  const keys = before.filter((shape) => shape !== "" && !shape.startsWith(NON_KEY));
   if (keys.some((shape) => shape.includes(WILD))) return false;
   const kept = new Set(after);
   return keys.some((shape) => !kept.has(shape));
@@ -248,6 +260,10 @@ interface DeclarationReader {
   declaration(name: AstNode): Awaitable<AstNode | undefined>;
   /** The declaration of the property `name` of what a binding `pattern` destructures. */
   property(pattern: AstNode, name: string): Awaitable<AstNode | undefined>;
+  /** Whether `node`'s type is one literal (`"home"`): a value written in the code. */
+  literal(node: AstNode): Awaitable<boolean>;
+  /** Whether `node` is written in one of the project's catalog files. */
+  inCatalog(node: AstNode): boolean;
 }
 
 const isNode = (value: unknown): value is AstNode =>
@@ -264,16 +280,55 @@ const nameText = (node: unknown): string | undefined => {
 
 async function everyNode(
   items: readonly AstNode[],
-  test: (node: AstNode) => Promise<boolean>,
+  test: (node: AstNode) => Awaitable<boolean>,
 ): Promise<boolean> {
-  return (await Promise.all(items.map((node) => test(node)))).every(Boolean);
+  if (items.length === 0) return false;
+  return (await Promise.all(items.map((node) => Promise.resolve(test(node))))).every(Boolean);
+}
+
+/** The file a node is written in, as its compiler names it. */
+function fileNameOf(node: AstNode): string | undefined {
+  let top: AstNode = node;
+  for (let depth = 0; depth < 1000 && top.parent !== undefined; depth++) top = top.parent;
+  const name = field(top, "fileName");
+  return typeof name === "string" ? name : undefined;
+}
+
+/** `node` without parentheses, `!`, casts and `satisfies`. */
+function unwrapped(node: unknown): unknown {
+  let current = node;
+  for (let depth = 0; depth < MAX_DEPTH; depth++) {
+    const inner = field(current, "expression");
+    if (!isNode(inner) || field(current, "arguments") !== undefined) return current;
+    if (
+      field(current, "name") !== undefined ||
+      field(current, "argumentExpression") !== undefined
+    ) {
+      return current;
+    }
+    current = inner;
+  }
+  return current;
+}
+
+/**
+ * Whether a declaration holds a catalog's words: it is written in a catalog file, or it is
+ * `defineMessages({ ... })` (a namespace's default export, through its import). The keys of
+ * `typeof` such words are every key of the catalog: they list none in particular.
+ */
+function holdsWords(reader: DeclarationReader, declaration: AstNode): boolean {
+  if (reader.inCatalog(declaration)) return true;
+  const value = unwrapped(field(declaration, "initializer") ?? field(declaration, "expression"));
+  const callee = field(value, "expression");
+  if (field(value, "arguments") === undefined || !isNode(callee)) return false;
+  return nameText(field(callee, "name") ?? callee) === "defineMessages";
 }
 
 /**
  * Whether a type written in the code lists its strings: literals, templates and unions of them,
  * a const's own (`(typeof KEYS)[number]`, `keyof typeof NAV`), or an alias of one. A type a
- * generic computes (`LeafPaths<Catalog>`), a type parameter, `string` or one not read here lists
- * none.
+ * generic computes (`LeafPaths<Catalog>`), a type parameter, `string`, the keys of a catalog's
+ * words (`keyof typeof words`) or one not read here lists none.
  */
 async function listsType(reader: DeclarationReader, node: unknown, depth = 0): Promise<boolean> {
   if (!isNode(node) || depth > MAX_DEPTH) return false;
@@ -285,31 +340,122 @@ async function listsType(reader: DeclarationReader, node: unknown, depth = 0): P
   if (members !== undefined) {
     return everyNode(nodeList(members), (member) => listsType(reader, member, depth + 1));
   }
-  if (field(node, "literal") !== undefined || field(node, "exprName") !== undefined) return true;
+  if (field(node, "literal") !== undefined) return true;
+  const queried = field(node, "exprName");
+  if (isNode(queried)) {
+    const right = field(queried, "right");
+    const declaration = await reader.declaration(isNode(right) ? right : queried);
+    return declaration !== undefined && !holdsWords(reader, declaration);
+  }
   const object = field(node, "objectType");
   if (object !== undefined) return listsType(reader, object, depth + 1);
   const typeName = field(node, "typeName");
-  if (isNode(typeName)) {
-    if (nodeList(field(node, "typeArguments")).length > 0) return false;
-    const right = field(typeName, "right");
-    const declaration = await reader.declaration(isNode(right) ? right : typeName);
-    // `as const` names no declaration.
-    if (declaration === undefined) return nameText(typeName) === "const";
-    return field(declaration, "members") === undefined
-      ? listsType(reader, field(declaration, "type"), depth + 1)
-      : false;
-  }
+  if (isNode(typeName)) return listsNamed(reader, node, typeName, depth);
   // Parentheses, `keyof`, `readonly`.
   return listsType(reader, field(node, "type"), depth + 1);
 }
 
+/** {@link listsType} of a type reference: an alias the code lists, or `as const`. */
+async function listsNamed(
+  reader: DeclarationReader,
+  node: AstNode,
+  typeName: AstNode,
+  depth: number,
+): Promise<boolean> {
+  if (nodeList(field(node, "typeArguments")).length > 0) return false;
+  const right = field(typeName, "right");
+  const declaration = await reader.declaration(isNode(right) ? right : typeName);
+  // `as const` names no declaration.
+  if (declaration === undefined) return nameText(typeName) === "const";
+  return field(declaration, "members") === undefined
+    ? listsType(reader, field(declaration, "type"), depth + 1)
+    : false;
+}
+
+/** The element types a written type holds: `K[]`, `readonly K[]`, `Array<K>`, `Record<_, K>`, a tuple. */
+function elementTypes(node: unknown, depth = 0): unknown[] | undefined {
+  if (!isNode(node) || depth > MAX_DEPTH) return undefined;
+  const element = field(node, "elementType");
+  if (element !== undefined) return [element];
+  const elements = field(node, "elements");
+  if (elements !== undefined) return nodeList(elements).map((item) => field(item, "type") ?? item);
+  const typeName = field(node, "typeName");
+  if (isNode(typeName)) {
+    const args = nodeList(field(node, "typeArguments"));
+    const named = nameText(typeName);
+    if ((named === "Array" || named === "ReadonlyArray") && args.length === 1) return args;
+    return named === "Record" && args.length === 2 ? args.slice(1) : undefined;
+  }
+  return elementTypes(field(node, "type"), depth + 1);
+}
+
+/** The declaration of an identifier or of a property access's property. */
+function declarationOfName(
+  reader: DeclarationReader,
+  node: AstNode,
+): Awaitable<AstNode | undefined> {
+  const name = field(node, "name");
+  return reader.declaration(isNode(field(node, "expression")) && isNode(name) ? name : node);
+}
+
+/** Whether a written type's elements are all types the code lists. */
+function listsElements(reader: DeclarationReader, type: unknown): Promise<boolean> {
+  const items = (elementTypes(type) ?? []).filter((item) => isNode(item));
+  return everyNode(items, (item) => listsType(reader, item));
+}
+
+/**
+ * Whether the items of `object` (`KEYS[0]`, `MAP[status]`, what `KEYS.map` passes) have a type the
+ * code lists: by the element type it is declared or cast with, or the items of the literal it is.
+ */
+async function listsElement(
+  reader: DeclarationReader,
+  object: unknown,
+  depth: number,
+): Promise<boolean> {
+  if (!isNode(object) || depth > MAX_DEPTH) return false;
+  const inner = field(object, "expression");
+  const cast = field(object, "type");
+  if (isNode(inner) && isNode(cast)) {
+    // `[...] as const` keeps the literal's items; another cast gives its element type.
+    return nameText(field(cast, "typeName")) === "const"
+      ? listsElement(reader, inner, depth + 1)
+      : listsElements(reader, cast);
+  }
+  const elements = field(object, "elements") ?? field(object, "properties");
+  if (elements !== undefined) {
+    return everyNode(nodeList(elements), (item) =>
+      listsKeys(reader, field(item, "initializer") ?? item, depth + 1),
+    );
+  }
+  if (field(object, "arguments") !== undefined) return false;
+  // Parentheses and `!`.
+  if (isNode(inner) && !isNode(field(object, "name")))
+    return listsElement(reader, inner, depth + 1);
+  const declaration = await declarationOfName(reader, object);
+  if (declaration === undefined) return false;
+  const declared = field(declaration, "type");
+  if (isNode(declared)) return listsElements(reader, declared);
+  return listsElement(reader, field(declaration, "initializer"), depth + 1);
+}
+
+/** The return type a callee is declared with: `(): K`, `pick: () => K`, `get(): K`. */
+function returnTypeOf(declaration: AstNode): unknown {
+  if (field(declaration, "parameters") !== undefined) return field(declaration, "type");
+  const own = field(declaration, "type");
+  if (isNode(own)) return field(own, "parameters") === undefined ? undefined : field(own, "type");
+  const value = field(declaration, "initializer");
+  return field(value, "parameters") === undefined ? undefined : field(value, "type");
+}
+
 /**
  * Whether the key expression `node` has a type the code lists (see {@link listsType}): by its
- * cast, or the type its variable, parameter or property is declared with. A value with no such
- * type (a literal, a call, an item of a const array) is the code's own, so it lists its keys.
+ * cast, the type its variable, parameter or property is declared with, the return type of the
+ * function it calls, or the element type of what it indexes. A literal is the code's own. What
+ * cannot be read lists nothing: its key stays dynamic.
  */
 async function listsKeys(reader: DeclarationReader, node: unknown, depth = 0): Promise<boolean> {
-  if (!isNode(node) || depth > MAX_DEPTH) return true;
+  if (!isNode(node) || depth > MAX_DEPTH) return false;
   const expression = field(node, "expression");
   const cast = field(node, "type");
   if (isNode(expression) && isNode(cast)) return listsType(reader, cast);
@@ -319,28 +465,69 @@ async function listsKeys(reader: DeclarationReader, node: unknown, depth = 0): P
       listsKeys(reader, field(span, "expression"), depth + 1),
     );
   }
-  const name = field(node, "name");
-  const access = isNode(expression) && isNode(name);
-  if (
-    isNode(expression) &&
-    !access &&
-    field(node, "arguments") === undefined &&
-    field(node, "argumentExpression") === undefined
-  ) {
-    // Parentheses and `!`.
-    return listsKeys(reader, expression, depth + 1);
+  const whenTrue = field(node, "whenTrue");
+  if (whenTrue !== undefined) {
+    const branches = [whenTrue, field(node, "whenFalse")].filter((branch) => isNode(branch));
+    return everyNode(branches, (branch) => listsKeys(reader, branch, depth + 1));
   }
-  if (!access && nameText(node) === undefined) return true;
-  return listsDeclared(reader, await reader.declaration(access ? name : node), depth);
+  if (isNode(expression)) return listsOperand(reader, node, expression, depth);
+  const declaration = await declarationOfName(reader, node);
+  if (declaration === undefined) return reader.literal(node);
+  return listsDeclared(reader, declaration, depth);
+}
+
+/** {@link listsKeys} of a call, an element access, a property access, parentheses or `!`. */
+async function listsOperand(
+  reader: DeclarationReader,
+  node: AstNode,
+  expression: AstNode,
+  depth: number,
+): Promise<boolean> {
+  if (field(node, "arguments") !== undefined) {
+    const callee = await declarationOfName(reader, expression);
+    return callee !== undefined && listsType(reader, returnTypeOf(callee));
+  }
+  if (field(node, "argumentExpression") !== undefined) {
+    return listsElement(reader, expression, depth + 1);
+  }
+  // Parentheses and `!`.
+  if (!isNode(field(node, "name"))) return listsKeys(reader, expression, depth + 1);
+  const declaration = await declarationOfName(reader, node);
+  return declaration !== undefined && listsDeclared(reader, declaration, depth);
+}
+
+/**
+ * The array whose items a callback's parameter takes: `KEYS` for the `key` of
+ * `KEYS.map((key) => t(key))` (and `forEach`, `filter`, `flatMap`, `some`, `every`, `find`).
+ */
+const ITEM_CALLBACKS: ReadonlySet<string> = new Set([
+  "map",
+  "forEach",
+  "filter",
+  "flatMap",
+  "some",
+  "every",
+  "find",
+]);
+function itemsPassedTo(parameter: AstNode): AstNode | undefined {
+  const callback = parameter.parent;
+  if (callback === undefined || nodeList(field(callback, "parameters"))[0] !== parameter) {
+    return undefined;
+  }
+  const call = callback.parent;
+  if (call === undefined || nodeList(field(call, "arguments"))[0] !== callback) return undefined;
+  const callee = field(call, "expression");
+  const items = field(callee, "expression");
+  const method = nameText(field(callee, "name"));
+  return isNode(items) && method !== undefined && ITEM_CALLBACKS.has(method) ? items : undefined;
 }
 
 /** Whether a variable, parameter or property is declared with a type the code lists. */
 async function listsDeclared(
   reader: DeclarationReader,
-  declaration: AstNode | undefined,
+  declaration: AstNode,
   depth: number,
 ): Promise<boolean> {
-  if (declaration === undefined) return true;
   const declared = field(declaration, "type");
   if (isNode(declared)) return listsType(reader, declared);
   const pattern = declaration.parent;
@@ -349,8 +536,10 @@ async function listsDeclared(
     const key = nameText(field(declaration, "propertyName") ?? field(declaration, "name"));
     const property = key === undefined ? undefined : await reader.property(pattern, key);
     const type = field(property, "type");
-    return isNode(type) ? listsType(reader, type) : true;
+    return isNode(type) && listsType(reader, type);
   }
+  const items = itemsPassedTo(declaration);
+  if (items !== undefined) return listsElement(reader, items, depth + 1);
   return listsKeys(reader, field(declaration, "initializer"), depth + 1);
 }
 
@@ -495,7 +684,7 @@ async function readProgram(
   ts: ClassicTs,
   program: ClassicProgram,
   names: readonly string[],
-  files: ReadonlyMap<string, readonly TypeQuery[]>,
+  { files, catalogs }: ReadRequest,
 ): Promise<[string, (readonly string[] | undefined)[]][]> {
   const checker = program.getTypeChecker();
   const adapter = classicAdapter(ts, checker);
@@ -511,6 +700,8 @@ async function readProgram(
     declaration: (name) => declarationOf(checker.getSymbolAtLocation(name)),
     property: (pattern, name) =>
       declarationOf(checker.getPropertyOfType(checker.getTypeAtLocation(pattern), name)),
+    literal: (node) => adapter.literal(checker.getTypeAtLocation(node)) !== undefined,
+    inCatalog: (node) => catalogs.has(fileNameOf(node) ?? ""),
   };
   const takesAll = (node: AstNode, type: ClassicType): Promise<boolean> => {
     const argument = firstArgument(node);
@@ -596,7 +787,7 @@ function classicReader(ts: ClassicTs, configFile: string, shared: ClassicShared)
     return files;
   };
   return {
-    async shapes(files) {
+    async shapes(files, catalogs) {
       const out = new Map<string, (readonly string[] | undefined)[]>();
       const groups = new Map<ClassicConfig, string[]>();
       for (const file of files.keys()) {
@@ -617,7 +808,7 @@ function classicReader(ts: ClassicTs, configFile: string, shared: ClassicShared)
         });
         shared.program = program;
         // oxlint-disable-next-line eslint/no-await-in-loop -- one program at a time, each reusing the last
-        for (const [name, shapes] of await readProgram(ts, program, names, files)) {
+        for (const [name, shapes] of await readProgram(ts, program, names, { files, catalogs })) {
           out.set(name, shapes);
         }
       }
@@ -763,8 +954,9 @@ async function readNativeFile(
   mod: NativeModule,
   project: NativeProject,
   name: string,
-  queries: readonly TypeQuery[],
+  { files, catalogs }: ReadRequest,
 ): Promise<(readonly string[] | undefined)[] | undefined> {
+  const queries = files.get(name) ?? [];
   const sourceFile = await project.program.getSourceFile(name);
   if (sourceFile === undefined) return undefined;
   const { checker } = project;
@@ -785,6 +977,11 @@ async function readNativeFile(
         type === undefined ? undefined : await checker.getPropertyOfType(type, key),
       );
     },
+    async literal(node) {
+      const [type] = await checker.getTypeAtLocation([node]);
+      return type !== undefined && adapter.literal(type) !== undefined;
+    },
+    inCatalog: (node) => catalogs.has(fileNameOf(node) ?? ""),
   };
   const nodes = nodesAt(
     sourceFile,
@@ -856,7 +1053,7 @@ function nativeReader(
   configFile: string,
 ): KeyTypeReader {
   return {
-    async shapes(files) {
+    async shapes(files, catalogs) {
       const opened = await unlessDied(compiler, snapshot);
       if (compiler.closed) throw new Error("The run is done.");
       const projects = [configFile, ...referencedConfigs(configFile)].flatMap(
@@ -864,10 +1061,10 @@ function nativeReader(
       );
       const out = new Map<string, (readonly string[] | undefined)[]>();
       // The files are read at once: the compiler answers them together.
-      const reads = [...files].map(async ([name, queries]) => {
+      const reads = [...files.keys()].map(async (name) => {
         for (const project of projects) {
           // oxlint-disable-next-line eslint/no-await-in-loop -- the first project with the file
-          const shapes = await readNativeFile(compiler.mod, project, name, queries);
+          const shapes = await readNativeFile(compiler.mod, project, name, { files, catalogs });
           if (shapes === undefined) continue;
           out.set(name, shapes);
           return;
@@ -1424,6 +1621,11 @@ const byPosition = (left: DynamicKeyFinding, right: DynamicKeyFinding): number =
 
 /** Options of {@link resolveTypedKeys}. */
 export interface KeyTypeOptions extends KeyTypeProject {
+  /**
+   * The project's catalog files, absolute: the keys of their words (`keyof typeof words`) are
+   * every key of the catalog, so a variable of that type reads no key in particular.
+   */
+  readonly catalogFiles?: ReadonlySet<string> | undefined;
   /** The run's compilers (see {@link prepareKeyTypes}); without one the call loads and stops its own. */
   readonly session?: KeyTypeSession | undefined;
   readonly onDebug?: Debug;
@@ -1481,7 +1683,7 @@ async function readShapes(
     const { reader, failure } = await openReader(session, root, options.tsconfig, options);
     if (reader === undefined) return { failure };
     const started = performance.now();
-    const shapes = await reader.shapes(queries);
+    const shapes = await reader.shapes(queries, options.catalogFiles ?? new Set());
     options.onDebug?.(
       `Key types: read ${queries.size} file(s) in ${Math.round(performance.now() - started)} ms.`,
     );

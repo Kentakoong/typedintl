@@ -339,7 +339,12 @@ export interface TypedintlConfig extends I18nConfig {
  * config the app reads combines its base with `extendConfig`.
  */
 export type ExtendingConfig = ConfigBase & {
-  readonly extends: string | readonly [string, ...string[]];
+  readonly extends: string | readonly string[];
+};
+
+/** `never` for each field of `TConfig` a config does not have: a misspelt one is a type error. */
+type OnlyConfigFields<TConfig> = {
+  readonly [TKey in Exclude<keyof TConfig, keyof TypedintlConfig>]: never;
 };
 
 /** The locales a config's `defaultLocale` may name: its own, or any when its base has them. */
@@ -370,10 +375,14 @@ type DefaultLocaleIn<TConfig> = TConfig extends {
  * ```
  */
 export function defineConfig<const TConfig extends ExtendingConfig>(
-  config: TConfig & { readonly defaultLocale?: DefaultLocaleIn<TConfig> | undefined },
+  config: TConfig &
+    OnlyConfigFields<TConfig> & { readonly defaultLocale?: DefaultLocaleIn<TConfig> | undefined },
 ): TConfig;
 export function defineConfig<const TConfig extends TypedintlConfig>(
-  config: TConfig & { readonly defaultLocale?: TConfig["locales"][number] | undefined },
+  config: TConfig &
+    OnlyConfigFields<TConfig> & {
+      readonly defaultLocale?: TConfig["locales"][number] | undefined;
+    },
 ): TConfig;
 export function defineConfig(
   config: TypedintlConfig | ExtendingConfig,

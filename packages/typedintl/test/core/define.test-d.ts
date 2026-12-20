@@ -60,6 +60,19 @@ describe("defineConfig", () => {
     // A config that leaves locales to its base is the CLI's: the app's runtime cannot read it.
     // @ts-expect-error -- defineI18n needs locales
     defineI18n({ config, messages: en });
+    // Bases listed elsewhere, as a plain string array.
+    const bases: string[] = ["./a.json"];
+    defineConfig({ extends: bases, defaultLocale: "th" });
+  });
+
+  it("refuses a field a config does not have, such as a misspelt one", () => {
+    // @ts-expect-error -- `local` is not a config field
+    defineConfig({ locales: ["en"], local: "en" });
+    // @ts-expect-error -- `catalog` is not a config field
+    defineConfig({ extends: "./base.ts", catalog: "locales/{locale}.ts" });
+    expectTypeOf(defineConfig({ locales: ["en"], defaultLocale: "en" }).locales).toEqualTypeOf<
+      readonly ["en"]
+    >();
   });
 });
 
