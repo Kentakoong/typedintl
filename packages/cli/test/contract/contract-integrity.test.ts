@@ -404,6 +404,92 @@ describe("contract versions of code lists without contractVersion", () => {
     expect(explicit.lock?.sha256).not.toBe(elsewhere?.sha256);
   });
 
+  it("gives the generated header, the lock and --expect-sha256 one hash with a derived version", async () => {
+    const changed = text(
+      codeList((codes) => {
+        codes.push({ code: "team.gone", status: 410, title: "Gone" });
+      }),
+    );
+    const gen = [
+      { lang: "ts" as const, file: "src/errors.ts" },
+      { lang: "go" as const, file: "api/errors.go" },
+    ];
+    const sources = createMemorySourceProvider({ [UPSTREAM]: text(codeList()) });
+    await pullContract(sources, { from: UPSTREAM, gen });
+    await sources.writeFile(UPSTREAM, changed);
+    const { lock } = await pullContract(sources, { from: UPSTREAM });
+    expect(lock?.version).toBe("1.1.0");
+    for (const file of ["src/errors.ts", "api/errors.go"]) {
+      // oxlint-disable-next-line no-await-in-loop -- Two small files.
+      const header = /sha256:([0-9a-f]{64})/u.exec(await sources.readFile(file))?.[1];
+      expect(header).toBe(lock?.sha256);
+    }
+    // The header's hash pins the same source in another project, whose version is 1.0.0.
+    const fresh = createMemorySourceProvider({ [UPSTREAM]: changed });
+    const pinned = await pullContract(fresh, { from: UPSTREAM, expectSha256: lock?.sha256 ?? "" });
+    expect(pinned.issues).toEqual([]);
+    expect(pinned.lock?.version).toBe("1.0.0");
+  });
+
+  it("raises the lock's version when the vendored file is gone and the source changed", async () => {
+    // The warnings about the version (the unknown-field one is not what this test is about).
+    const warnings: string[] = [];
+    const warn = (warning: string) => {
+      if (warning.includes("is missing")) warnings.push(warning);
+    };
+    const repull = async (next: string) => {
+      const sources = createMemorySourceProvider({ [UPSTREAM]: text(codeList()) });
+      await pullContract(sources, { from: UPSTREAM, contractVersion: "1.4.2" });
+      // The lock's version is explicit here; a re-pull without one derives from it.
+      const lock = await sources.readFile("errors.registry.lock.json");
+      const restored = createMemorySourceProvider({
+        [UPSTREAM]: next,
+        "errors.registry.lock.json": lock,
+      });
+      return (await pullContract(restored, { onWarning: warn })).lock?.version;
+    };
+    const derived = async (next: string) => {
+      const sources = createMemorySourceProvider({ [UPSTREAM]: text(codeList()) });
+      await pullContract(sources, { from: UPSTREAM });
+      const restored = createMemorySourceProvider({
+        [UPSTREAM]: next,
+        "errors.registry.lock.json": await sources.readFile("errors.registry.lock.json"),
+      });
+      return (await pullContract(restored, { onWarning: warn })).lock?.version;
+    };
+    // Unchanged: the lock's version as is.
+    expect(await derived(text(codeList()))).toBe("1.0.0");
+    expect(warnings).toEqual([]);
+    // Documentation only (the contract hash is the same): a patch.
+    expect(
+      await derived(
+        text(
+          codeList((codes) => {
+            const [denied] = codes;
+            if (denied !== undefined) denied["title"] = "Refused";
+          }),
+        ),
+      ),
+    ).toBe("1.0.1");
+    expect(warnings).toEqual([]);
+    // The contract changed, and nothing is left to classify it against: a major bump, said so.
+    const added = text(
+      codeList((codes) => {
+        codes.push({ code: "team.gone", status: 410 });
+      }),
+    );
+    expect(await derived(added)).toBe("2.0.0");
+    expect(warnings).toEqual([
+      expect.stringContaining("errors.registry.json is missing, so the changes since 1.0.0"),
+    ]);
+    expect(await repull(added)).toBe("2.0.0");
+
+    // With the vendored copy there: the derived-version mark alone is not a change.
+    const kept = createMemorySourceProvider({ [UPSTREAM]: text(codeList()) });
+    await pullContract(kept, { from: UPSTREAM, contractVersion: "1.4.2" });
+    expect((await pullContract(kept, {})).lock?.version).toBe("1.4.2");
+  });
+
   it("diff --require-bump explains a code list without versions instead of passing or guessing", async () => {
     const run = cli({
       "old.json": text(codeList()),

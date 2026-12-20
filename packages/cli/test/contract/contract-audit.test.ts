@@ -2,12 +2,8 @@ import { defineErrors, toRegistryJson } from "@typedintl/core/errors";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { runCli } from "../../src/cli.js";
 import { diffRegistries } from "../../src/contract/diff.js";
-import {
-  checkContract,
-  formatContractCheck,
-  pullContract,
-  registryHash,
-} from "../../src/contract/vendor.js";
+import { formatContractCheck } from "../../src/contract/format.js";
+import { checkContract, pullContract, registryHash } from "../../src/contract/vendor.js";
 import { createMemorySourceProvider } from "../../src/project/source-provider.js";
 
 afterEach(() => {

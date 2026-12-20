@@ -115,9 +115,8 @@ export async function resolveProjectFile(
 ): Promise<string> {
   if (sources.root === undefined) return file;
   const resolved = path.resolve(sources.root, file);
-  if (sources.allowOutsideRoot === true) return resolved;
-  const [boundary, realFile] = await Promise.all([findBoundary(sources.root), realOr(resolved)]);
-  if (!isInside(boundary.dir, realFile)) {
+  const boundary = await outsideRoot(sources, file);
+  if (boundary !== undefined) {
     throw new Error(
       `${what} "${file}" resolves outside the ${boundary.kind} root ${boundary.dir}. The CLI ` +
         "imports and runs config and registry modules, so it only loads them from inside the " +
@@ -125,6 +124,25 @@ export async function resolveProjectFile(
     );
   }
   return resolved;
+}
+
+/**
+ * The workspace (or project) root that `file` resolves outside of, through symlinks; `undefined`
+ * when it is inside, when `allowOutsideRoot` is set (`--allow-outside-root`), or for an in-memory
+ * provider.
+ *
+ * @param sources - Project file access.
+ * @param file - Path relative to the project root.
+ * @returns The root and its kind, when `file` is outside it.
+ */
+export async function outsideRoot(
+  sources: SourceProvider,
+  file: string,
+): Promise<{ readonly dir: string; readonly kind: string } | undefined> {
+  if (sources.root === undefined || sources.allowOutsideRoot === true) return undefined;
+  const resolved = path.resolve(sources.root, file);
+  const [boundary, realFile] = await Promise.all([findBoundary(sources.root), realOr(resolved)]);
+  return isInside(boundary.dir, realFile) ? undefined : boundary;
 }
 
 /** Options for {@link writeProjectFile}. */

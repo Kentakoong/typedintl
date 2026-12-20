@@ -5,7 +5,7 @@ import path from "node:path";
 import { toRegistryJson } from "@typedintl/core/errors";
 import { isObj } from "@typedintl/shared";
 import { loadRegistryFile } from "../codegen/generate.js";
-import { resolveProjectFile } from "../project/project-path.js";
+import { outsideRoot, resolveProjectFile } from "../project/project-path.js";
 import type { SourceProvider } from "../types.js";
 import { importCodeListV3, isCodeListV3 } from "./import-registry.js";
 
@@ -442,7 +442,15 @@ async function readLocalGit(
   if (sources.root === undefined) {
     throw new Error(`"${spec}": a local repository source needs a project on disk.`);
   }
-  const dir = await resolveProjectFile(sources, repo, "Repository");
+  const boundary = await outsideRoot(sources, repo);
+  if (boundary !== undefined) {
+    throw new Error(
+      `Checkout "${repo}" is outside the ${boundary.kind} root ${boundary.dir}. The CLI reads a ` +
+        `local checkout source only from inside the ${boundary.kind}: pass --allow-outside-root ` +
+        "if you trust it.",
+    );
+  }
+  const dir = path.resolve(sources.root, repo);
   await assertGitAvailable();
   let top: string;
   try {

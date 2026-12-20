@@ -216,9 +216,11 @@ describe("a local checkout as a source", () => {
   it("refuses a checkout outside the workspace root without --allow-outside-root, from the lock too", async () => {
     const { dir, sources, trusted } = await project();
     const relative = path.relative(dir, upstream).replaceAll("\\", "/");
-    await expect(pullContract(sources, { from: `${relative}#main:${FILE}` })).rejects.toThrow(
-      /outside the workspace root.*--allow-outside-root/su,
+    const outside = pullContract(sources, { from: `${relative}#main:${FILE}` });
+    await expect(outside).rejects.toThrow(
+      /^Checkout ".*" is outside the workspace root .*\. The CLI reads a local checkout source only from inside the workspace: pass --allow-outside-root if you trust it\.$/su,
     );
+    await expect(outside).rejects.not.toThrow(/registry modules|Move the file/u);
     const repo = await temp();
     git(repo, "init", "--quiet", "-b", "main");
     await writeFile(path.join(repo, "errors.json"), FIRST);

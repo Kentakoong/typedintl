@@ -1,19 +1,18 @@
-// oxlint-disable import/max-dependencies -- pull, check and diff share this module's checks
 import { toRegistryJson, validateRegistry, type RegistryIssue } from "@typedintl/core/errors";
 import { isObj } from "@typedintl/shared";
-import {
-  escapeControls,
-  escapeGithubMessage,
-  escapeGithubProp,
-  toReportPath,
-} from "../check/formatters.js";
 import { generateErrors, type GenErrorsLang } from "../codegen/generate.js";
 import { isGoPackageName } from "../codegen/go/generate.js";
 import { checkProjectOutput, resolveProjectFile } from "../project/project-path.js";
 import type { SourceProvider } from "../types.js";
 import { diffRegistries, type ChangeClass, type RegistryDiff } from "./diff.js";
 import { legacyNumberIssues } from "./import-registry.js";
-import { fileHash, normalizeEol, registryHash, textSha256 } from "./registry-hash.js";
+import {
+  DERIVED_VERSION_HASH_BASE,
+  fileHash,
+  normalizeEol,
+  registryHash,
+  textSha256,
+} from "./registry-hash.js";
 import {
   isUrlSpec,
   loadRegistrySource,
@@ -48,15 +47,11 @@ export interface ContractLock {
   /** Registry `version`. */
   readonly version: string;
   /**
-   * `true` when `version` was derived (a converted code list without a contract version of its
-   * own): it depends on the vendored copy it replaced, so `sha256` leaves it out.
-   */
-  readonly versionDerived?: true | undefined;
-  /**
    * {@link registryHash} of the vendored registry: the contract hash, of its wire contract only
-   * (no titles, descriptions or extensions), as in the headers of generated files. With
-   * `versionDerived`, computed with the placeholder version `1.0.0`, so pulling the same source
-   * gives the same hash on every machine.
+   * (no titles, descriptions or extensions), as in the headers of generated files and as
+   * `--expect-sha256` takes it. A version `contract pull` derived (marked
+   * `extensions["x-code-list"].versionDerived` in the vendored file) is hashed as `1.0.0`, so
+   * pulling the same source gives the same hash on every machine.
    */
   readonly sha256: string;
   /**
@@ -114,7 +109,6 @@ function parseLock(text: string, file: string): ContractLock {
     sourceSha256: optional("sourceSha256"),
     sourceFile: optional("sourceFile"),
     fileSha256: optional("fileSha256"),
-    versionDerived: raw["versionDerived"] === true ? true : undefined,
     name: String(raw["name"]),
     version: String(raw["version"]),
     sha256: String(raw["sha256"]),
@@ -349,19 +343,6 @@ function pinIssues(
   return issues;
 }
 
-/** The placeholder version a derived version is replaced with in the contract hash. */
-const PLACEHOLDER_VERSION = "1.0.0";
-
-/**
- * The contract hash of a registry: a derived version (see {@link ContractLock.versionDerived})
- * is replaced with the placeholder, so the hash depends on the source alone.
- */
-function contractHash(raw: unknown, versionDerived: boolean): string {
-  return registryHash(
-    versionDerived && isObj(raw) ? { ...raw, version: PLACEHOLDER_VERSION } : raw,
-  );
-}
-
 /** `version` raised by the strictest class of change, as semver (and, before 1.0.0, one place lower) asks. */
 function bumpVersion(version: string, level: ChangeClass | "none"): string {
   const match = SEMVER_RE.exec(version);
@@ -376,25 +357,71 @@ function bumpVersion(version: string, level: ChangeClass | "none"): string {
   return version;
 }
 
+/** `raw` at `version`, marked as derived in `extensions["x-code-list"]` (keys kept sorted). */
+function markedDerived(raw: Record<string, unknown>, version: string): Record<string, unknown> {
+  const extensions = isObj(raw["extensions"]) ? raw["extensions"] : {};
+  const codeList = isObj(extensions["x-code-list"]) ? extensions["x-code-list"] : {};
+  const marked = Object.fromEntries(
+    Object.entries({ ...codeList, versionDerived: true }).toSorted(([left], [right]) =>
+      left < right ? -1 : 1,
+    ),
+  );
+  return { ...raw, version, extensions: { ...extensions, "x-code-list": marked } };
+}
+
+const jsonText = (raw: unknown): string => `${JSON.stringify(raw, null, 2)}\n`;
+
+/**
+ * How a source changed since a lock whose vendored file is gone: only the lock's hashes are left,
+ * so `none` (the same file), `patch` (the same contract, another file) or `unknown`.
+ */
+function changeSinceLock(
+  raw: Record<string, unknown>,
+  lock: ContractLock,
+): "none" | "patch" | "unknown" {
+  // The lock's file was written either with a derived version or with an explicit one.
+  const candidates = [markedDerived(raw, lock.version), { ...raw, version: lock.version }];
+  if (!candidates.some((candidate) => registryHash(candidate) === lock.sha256)) return "unknown";
+  const files = candidates.map((candidate) => textSha256(normalizeEol(jsonText(candidate))));
+  return lock.fileSha256 === undefined || files.includes(lock.fileSha256) ? "none" : "patch";
+}
+
 /**
  * A converted code list without a contract version of its own gets one derived from the vendored
- * copy it replaces: that copy's version, raised by the class of the changes since. Without a
- * vendored copy, the lock's version (`fallback`) as is, else `1.0.0`. Pulling the same source
- * again keeps the version.
+ * copy it replaces: that copy's version, raised by the class of the changes since, and marked
+ * derived (see {@link isVersionDerived}). Without a vendored copy, the lock's version: as is when
+ * the lock's hashes match, a patch above when only the file changed, and a major above when the
+ * contract changed (nothing is left to classify it against; `onWarning` says so). Else `1.0.0`.
+ * Pulling the same source again keeps the version.
  */
 function withDerivedVersion(
   loaded: LoadedRegistrySource,
   previous: unknown,
-  fallback?: string,
+  context: {
+    readonly lock: ContractLock | undefined;
+    readonly out: string;
+    readonly onWarning: ((message: string) => void) | undefined;
+  },
 ): LoadedRegistrySource {
   if (loaded.versioned || !isObj(loaded.raw)) return loaded;
   const prior = isObj(previous) ? previous["version"] : undefined;
-  let version = fallback !== undefined && SEMVER_RE.test(fallback) ? fallback : PLACEHOLDER_VERSION;
-  if (typeof prior === "string" && SEMVER_RE.test(prior)) {
-    version = bumpVersion(prior, diffRegistries(previous, { ...loaded.raw, version: prior }).level);
+  const { lock } = context;
+  let version = DERIVED_VERSION_HASH_BASE;
+  if (isObj(previous) && typeof prior === "string" && SEMVER_RE.test(prior)) {
+    // Both sides marked: the mark alone (a copy vendored at an explicit version) is no change.
+    const before = markedDerived(previous, prior);
+    version = bumpVersion(prior, diffRegistries(before, markedDerived(loaded.raw, prior)).level);
+  } else if (lock !== undefined && SEMVER_RE.test(lock.version)) {
+    const change = changeSinceLock(loaded.raw, lock);
+    version = bumpVersion(lock.version, change === "unknown" ? "major" : change);
+    if (change === "unknown") {
+      context.onWarning?.(
+        `${context.out} is missing, so the changes since ${lock.version} cannot be classified: the contract changed (its sha256 is not the lock's), so the version is raised to ${version}. Restore ${context.out} first, or pass --contract-version.`,
+      );
+    }
   }
-  const raw = { ...loaded.raw, version };
-  return { ...loaded, raw, text: `${JSON.stringify(raw, null, 2)}\n` };
+  const raw = markedDerived(loaded.raw, version);
+  return { ...loaded, raw, text: jsonText(raw) };
 }
 
 /** The vendored registry, parsed; `undefined` when it is missing, unreadable or not JSON. */
@@ -503,7 +530,7 @@ export async function pullContract(
   const json = toRegistryJson(loaded.raw);
   const issues = registryIssues(loaded.raw, json);
   if (issues.length > 0) return { issues, lock: undefined, codes: 0, written: [] };
-  const hash = contractHash(loaded.raw, !loaded.versioned);
+  const hash = registryHash(loaded.raw);
   const fileSha256 = textSha256(normalizeEol(loaded.text));
   const sourceSha256 = sourceHash(loaded);
   const refused = pinIssues({ hash, fileSha256, commit: loaded.commit, sourceSha256 }, options, {
@@ -532,7 +559,6 @@ export async function pullContract(
     ...sourceFields(loaded, keepSource),
     name: typeof json["name"] === "string" ? json["name"] : "",
     version: typeof json["version"] === "string" ? json["version"] : "",
-    ...(loaded.versioned ? {} : { versionDerived: true }),
     sha256: hash,
     fileSha256,
     targets,
@@ -582,11 +608,11 @@ async function loadForPull(
     );
   }
   if (loaded.versioned) return loaded;
-  return withDerivedVersion(
-    loaded,
-    await readVendored(sources, files.out),
-    files.previous?.version,
-  );
+  return withDerivedVersion(loaded, await readVendored(sources, files.out), {
+    lock: files.previous,
+    out: files.out,
+    onWarning: options.onWarning,
+  });
 }
 
 /** The lock fields that say where the registry came from, in lock order. */
@@ -743,7 +769,11 @@ async function checkAgainst(
   if (against === undefined) return { diff: undefined };
   const { vendored } = compared;
   // What a pull would vendor now: a version derived as the pull derives it.
-  const source = withDerivedVersion(await loadRegistrySource(sources, against, options), vendored);
+  const source = withDerivedVersion(await loadRegistrySource(sources, against, options), vendored, {
+    lock: compared.lock,
+    out: options.out,
+    onWarning: undefined,
+  });
   const invalid = registryIssues(source.raw, toRegistryJson(source.raw));
   if (invalid.length > 0) {
     // A diff of what the projection could read would hide the broken parts.
@@ -893,7 +923,7 @@ export async function checkContract(
   }
   if (findings.length > 0) return { findings, diff: undefined };
   checkHashes(
-    { text: registryText, hash: contractHash(vendored, lock.versionDerived === true) },
+    { text: registryText, hash: registryHash(vendored) },
     { lock, lockFile, out },
     report,
   );
@@ -913,139 +943,4 @@ export async function checkContract(
     report,
   );
   return { findings, ...compared };
-}
-
-/** Output format of the contract commands. */
-export type ContractFormat = "pretty" | "json" | "github";
-
-/** One line per change: `  major  codes.auth.x.params.y: added required param`. */
-export function formatDiffLines(diff: RegistryDiff): string[] {
-  return diff.changes.map(
-    (change) =>
-      `  ${change.class.padEnd(9)} ${escapeControls(change.path)}: ${escapeControls(change.message)}`,
-  );
-}
-
-function githubLine(
-  level: "error" | "warning" | "notice",
-  file: string | undefined,
-  message: string,
-): string {
-  const props = file === undefined ? "" : ` file=${escapeGithubProp(file)}`;
-  return `::${level}${props}::${escapeGithubMessage(message)}`;
-}
-
-/**
- * Render `contract check` results.
- *
- * @param result - Findings and diff.
- * @param format - `pretty`, `json` or `github`.
- * @param options - `pathPrefix`: prepended to `github` file paths (see `resolveReportPaths`).
- * @returns The report.
- */
-export function formatContractCheck(
-  result: ContractCheckResult,
-  format: ContractFormat,
-  options?: { readonly pathPrefix?: string | undefined },
-): string {
-  if (format === "json") {
-    return JSON.stringify({ passed: result.findings.length === 0, ...result }, null, 2);
-  }
-  if (format === "github") {
-    const lines = result.findings.map((finding) =>
-      githubLine(
-        "error",
-        toReportPath(finding.file, options?.pathPrefix),
-        `[${finding.rule}] ${finding.message}`,
-      ),
-    );
-    for (const change of result.diff?.changes ?? []) {
-      lines.push(
-        githubLine("notice", undefined, `[${change.class}] ${change.path}: ${change.message}`),
-      );
-    }
-    return lines.join("\n");
-  }
-  if (result.findings.length === 0) return "Error contract is in sync with its lock.";
-  const lines = result.findings.map(
-    (finding) => `✖ [${finding.rule}] ${escapeControls(finding.message)}`,
-  );
-  if (result.diff !== undefined) lines.push("Changes:", ...formatDiffLines(result.diff));
-  return lines.join("\n");
-}
-
-/**
- * Whether `contract diff --require-bump` fails: on a forbidden change, on a bump smaller than the
- * changes, and on any change when an input has no contract version (a code list without
- * `contractVersion`), since no version of it can show a bump.
- *
- * @param diff - The classified changes.
- * @param unversioned - Inputs without a contract version of their own.
- * @returns `true` when the bump is not covered.
- */
-export function bumpMissing(diff: RegistryDiff, unversioned: readonly string[]): boolean {
-  if (unversioned.length > 0) return diff.level !== "none";
-  return !diff.bumpOk;
-}
-
-/** Why `--require-bump` fails, if it does. */
-function bumpVerdict(diff: RegistryDiff, unversioned: readonly string[]): string | undefined {
-  if (!bumpMissing(diff, unversioned)) return undefined;
-  if (unversioned.length === 0) {
-    return `version ${diff.fromVersion} -> ${diff.toVersion} is a ${diff.bump} bump, but the changes are ${diff.level}.`;
-  }
-  const which =
-    unversioned.length === 1 ? `${unversioned[0] ?? ""} has` : `${unversioned.join(" and ")} have`;
-  const needed =
-    diff.level === "forbidden"
-      ? "no bump can cover them (forbidden)"
-      : `the changes need a ${diff.level} bump`;
-  return `${which} no contract version (contractVersion): ${needed}. Add contractVersion to the source, or diff the vendored copies, whose versions contract pull derives.`;
-}
-
-/**
- * Render `contract diff` results.
- *
- * @param diff - The classified changes.
- * @param format - `pretty`, `json` or `github`.
- * @param requireBump - Whether the bump is enforced (adds the verdict).
- * @param unversioned - Inputs without a contract version of their own (code lists without
- * `contractVersion`): with `requireBump`, any change fails, with the bump it needs.
- * @returns The report.
- */
-export function formatContractDiff(
-  diff: RegistryDiff,
-  format: ContractFormat,
-  requireBump: boolean,
-  unversioned: readonly string[] = [],
-): string {
-  if (format === "json") return JSON.stringify(diff, null, 2);
-  const verdict = requireBump ? bumpVerdict(diff, unversioned) : undefined;
-  const forbidden =
-    diff.level === "forbidden"
-      ? "forbidden changes: codes are never renamed or reused."
-      : undefined;
-  if (format === "github") {
-    const lines = diff.changes.map((change) =>
-      githubLine(
-        change.class === "forbidden" ? "error" : "notice",
-        undefined,
-        `[${change.class}] ${change.path}: ${change.message}`,
-      ),
-    );
-    if (verdict !== undefined) lines.push(githubLine("error", undefined, verdict));
-    return lines.join("\n");
-  }
-  if (diff.changes.length === 0) {
-    return escapeControls(`No contract changes (${diff.fromVersion} -> ${diff.toVersion}).`);
-  }
-  return [
-    escapeControls(
-      `${diff.changes.length} change(s), ${diff.level} (${diff.fromVersion} -> ${diff.toVersion}, ${diff.bump} bump):`,
-    ),
-    ...formatDiffLines(diff),
-    ...[forbidden, verdict]
-      .filter((line): line is string => line !== undefined)
-      .map((line) => escapeControls(`✖ ${line}`)),
-  ].join("\n");
 }

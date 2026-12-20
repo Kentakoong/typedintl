@@ -18,6 +18,7 @@ const apiErrors = defineErrors({
   extensions: {
     "x-code-list": {
       schemaVersion: 3,
+      versionDerived: true,
       origin: { "team.denied": "auth" },
       legacyNumericCodes: { "team.denied": [3000, 3001], "billing.card_declined": [4020] },
       fields: { "team.denied": { sessionEffect: "refused" } },
@@ -40,6 +41,12 @@ describe("code-list extension types", () => {
     expectTypeOf<
       LegacyNumberCode<{ extensions: Record<string, unknown> }>
     >().toEqualTypeOf<string>();
+  });
+
+  it("leave the registry-wide entries out of the field names", () => {
+    expectTypeOf<CodeListFieldName<Api>>().toEqualTypeOf<
+      "sessionEffect" | "origin" | "legacyNumericCodes"
+    >();
   });
 
   it("infer a code's kept fields and their values", () => {
