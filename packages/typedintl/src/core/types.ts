@@ -807,7 +807,9 @@ export interface CreateIntlOptions<
    */
   readonly load?: CatalogLoader<keyof TLocales & string> | undefined;
   /**
-   * Called for every fallback, miss and format error. Must not throw if `t()` must never throw.
+   * Called for every fallback, miss and format error. An error it throws never reaches `t()`: each
+   * distinct error is logged once (up to 10), and the call goes on. `createMissingReporter()` builds one that
+   * deduplicates and rate-limits what it sends.
    *
    * @default undefined
    */
@@ -823,7 +825,8 @@ export interface CreateIntlOptions<
   readonly timeZone?: string | undefined;
   /**
    * Result of `t()` / `t.match()` when no locale can produce the message. `t.list()` returns `[]`
-   * and `t.map()` returns `{}` regardless.
+   * and `t.map()` returns `{}` regardless. A function that throws answers the key (each
+   * distinct error is logged once, up to 10).
    *
    * @default "key"
    */

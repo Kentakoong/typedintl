@@ -203,6 +203,36 @@ function mergeAtPath(
   return node;
 }
 
+/**
+ * The handler errors already logged, as `name` and message: each distinct error is logged once,
+ * and at most {@link MAX_LOGGED} of them in all (a handler that throws on every miss stays quiet).
+ */
+const loggedErrors = new Set<string>();
+const MAX_LOGGED = 10;
+
+/**
+ * `handler`, never throwing: `t()` must not fail because `onMissing` or a `missing` function did.
+ * Each distinct error is logged once, and a failed call answers the key.
+ */
+function contain<TResult>(
+  handler: (event: MissingTranslationEvent) => TResult,
+  name: string,
+): (event: MissingTranslationEvent) => TResult | string {
+  return (event) => {
+    try {
+      return handler(event);
+    } catch (error) {
+      // `typeof`, not `String()`: a thrown object's own `toString` could throw again.
+      const id = `${name}\0${error instanceof Error ? error.message : typeof error}`;
+      if (!loggedErrors.has(id) && loggedErrors.size < MAX_LOGGED) {
+        loggedErrors.add(id);
+        console.error(`[typedintl] ${name} threw:`, error);
+      }
+      return event.key;
+    }
+  };
+}
+
 function resolveMissing(behavior: MissingBehavior, event: MissingTranslationEvent): string {
   if (typeof behavior === "function") return behavior(event);
   return behavior === "empty" ? "" : event.key;
@@ -833,7 +863,8 @@ function createNamespaceKeyOf(
  * Create a lightweight, isolated translation instance with zero global mutable state.
  *
  * Lookups walk the chain: active locale → its BCP 47 parents present in `locales` (`fr-CA` → `fr`)
- * → `fallbackLocale` → `defaultLocale`. `t()` never throws (unless `onMissing` / `missing` do).
+ * → `fallbackLocale` → `defaultLocale`. `t()` never throws, not even when `onMissing` or a
+ * `missing` function does (each distinct error is logged once, up to 10).
  * The active locale starts at `options.locale` (when it is a key of `locales`), else `defaultLocale`.
  *
  * @param options - Locales, syntax, loader and missing-message behaviour.
@@ -881,11 +912,14 @@ export function createIntlWith<
     fallbackLocale,
     defaultLocale,
     load,
-    onMissing,
     locales,
-    missing = "key",
     timeZone,
   } = options;
+  const onMissing = options.onMissing && contain(options.onMissing, "onMissing");
+  const missing: MissingBehavior =
+    typeof options.missing === "function"
+      ? contain(options.missing, "missing")
+      : (options.missing ?? "key");
   const isKnown = (locale: string): locale is TLocale => Object.hasOwn(locales, locale);
 
   let activeLocale: TLocale =

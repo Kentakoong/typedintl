@@ -28,6 +28,12 @@ export { catalogFromGlob, glob, type CatalogPattern, type GlobOptions } from "./
 export { composeCatalogs, msg, variableList } from "./helpers.js";
 export { createIntl } from "./intl.js";
 export { messagesOf } from "./messages.js";
+export {
+  createMissingReporter,
+  type DroppedMissingReports,
+  type MissingReport,
+  type MissingReporterOptions,
+} from "./missing-reporter.js";
 export { simpleSyntax } from "./syntax.js";
 export { trustedCatalog } from "./trust.js";
 export type {
