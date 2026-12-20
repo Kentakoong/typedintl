@@ -1,5 +1,5 @@
 import path from "node:path";
-import { parseSync, type Program } from "oxc-parser";
+import type { Program } from "oxc-parser";
 import {
   programCatalog,
   type ListedCatalogFile,
@@ -10,11 +10,12 @@ import {
 } from "../catalog/catalog.js";
 import {
   type FormProblem,
+  parseCatalogModule,
   languageFileProblems,
   languageFileShape,
   languageFileWordProblems,
 } from "../catalog/namespace-module.js";
-import { buildLineStarts, nestsTooDeep, offsetToLineCol } from "../catalog/value-tree.js";
+import { buildLineStarts, offsetToLineCol } from "../catalog/value-tree.js";
 import { getRuleOptions, type CliConfig } from "../project/config.js";
 import {
   entryTarget,
@@ -313,11 +314,7 @@ async function readLanguageFile(
   } catch {
     return undefined;
   }
-  // Reading the catalogs reports a file nested too deep to parse safely.
-  if (nestsTooDeep(code)) return undefined;
-  const parsed = parseSync(module.file, code, {
-    lang: module.file.endsWith("x") ? "tsx" : "ts",
-  });
+  const parsed = parseCatalogModule(module.file, code);
   return parsed.errors.length > 0 ? undefined : { module, program: parsed.program, code };
 }
 

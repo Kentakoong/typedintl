@@ -16,7 +16,7 @@ import {
   type CatalogDuplicateKey,
   type MutableLocaleCatalog,
 } from "./flatten.js";
-import { isNamespaceSource } from "./namespace-module.js";
+import { isNamespaceSource, parseCatalogModule } from "./namespace-module.js";
 
 /** Re-exported for the checker, which reads duplicates and positions with the loaded catalogs. */
 export type { CatalogDuplicateKey, CatalogPosition } from "./flatten.js";
@@ -32,8 +32,6 @@ import {
   type DuplicateObjectKey,
   offsetToLineCol,
   buildLineStarts,
-  MAX_SOURCE_NESTING,
-  nestsTooDeep,
   type ParsedValueNode,
 } from "./value-tree.js";
 
@@ -551,13 +549,7 @@ class ModuleParseError extends SyntaxError {
 }
 
 function parseProgram(filePath: string, source: string, starts: readonly number[]): Program {
-  if (nestsTooDeep(source)) {
-    throw new ModuleParseError(
-      `nested deeper than ${MAX_SOURCE_NESTING} brackets, more than a catalog needs and more than is read safely`,
-      undefined,
-    );
-  }
-  const parsed = parseModule(filePath, source);
+  const parsed = parseCatalogModule(filePath, source, () => parseModule(filePath, source));
   const [firstError] = parsed.errors;
   if (firstError !== undefined) {
     const offset = firstError.labels[0]?.start;

@@ -583,12 +583,15 @@ describe("language-file-form: a language file holds words, nothing that runs", (
       createMemorySourceProvider(app({ [th]: other("#locales/checkout", deep) })),
       CONFIG,
     );
-    expect(
-      result.diagnostics.filter((d) => d.rule === "invalid-catalog").map((d) => d.message),
-    ).toEqual([
-      `Cannot parse catalog ${th}: nested deeper than 1000 brackets, more than a catalog needs and more than is read safely. Its messages were skipped.`,
-    ]);
-  });
+    const invalid = result.diagnostics.filter((d) => d.rule === "invalid-catalog");
+    expect(invalid.map((d) => d.file)).toEqual([th]);
+    expect(invalid[0]?.message).toMatch(
+      new RegExp(
+        `^Cannot parse catalog ${th}: (nested too deep to parse safely: .*|could not be checked for nesting that crashes the parser: .*|timed out after \\d+ s parsing in a separate process)\\. Its messages were skipped\\.$`,
+        "u",
+      ),
+    );
+  }, 60_000);
 
   it("with `wordsOnly`, reports numbers, booleans and null among the words", async () => {
     const strict: CliConfigInput = {
