@@ -28,7 +28,12 @@
  * may open an element: one not right after a name, a literal or `]`), or one past the score. When
  * the child's parse returns, the parse in-process has the same threefold margin and runs; when it
  * crashes, the module is refused with a parse error naming the file. A file costs at most one
- * process start per file and content, however often and by whichever reader it is parsed.
+ * process start per file and content, however often and by whichever reader it is parsed; and a
+ * reader that has many files at hand ({@link prepareCatalogModules}) has the ones the gate is not
+ * sure of tried together, in one child that parses them one after the other, on the same small
+ * stack, each with its own time limit, and reports each as it finishes. When that child crashes,
+ * the files it reported keep their answers; the one it was on is tried alone, as it would be
+ * without the batch, so the refusal names it and no other; and the rest go on in a new child.
  *
  * Windows may not honour the child's small stack. There, one more process start per process
  * (not per file) parses a nest known to crash on that stack, before the first file the gate is not
@@ -490,7 +495,7 @@ const CANARY_DEPTH = 2000;
 
 /** The child's answer by file, dialect and content, so a file costs one child however often it is read. */
 const childAnswers = new Map<string, string>();
-const MAX_CHILD_ANSWERS = 1000;
+const MAX_CHILD_ANSWERS = 100_000;
 
 /** What the parser reads `file` as: the language from the options, else from the extension. */
 function dialectOf(file: string, options: ParserOptions): string {
@@ -499,13 +504,9 @@ function dialectOf(file: string, options: ParserOptions): string {
   return `${lang ?? ""}:${options.sourceType ?? ""}`;
 }
 
-/** {@link childProblem}, asked once per file, dialect and content. */
-function cachedChildProblem(
-  file: string,
-  source: string,
-  options: ParserOptions,
-): string | undefined {
-  const key = createHash("sha256")
+/** What {@link childAnswers} keys a file by: its name, dialect and content. */
+function answerKey(file: string, source: string, options: ParserOptions): string {
+  return createHash("sha256")
     .update(file)
     .update("\0")
     .update(dialectOf(file, options))
@@ -514,20 +515,54 @@ function cachedChildProblem(
     .update("\0")
     .update(source)
     .digest("hex");
+}
+
+/** Keeps the child's `answer` (`""` for none) for `key`, forgetting the oldest at the limit. */
+function remember(key: string, answer: string): void {
+  if (childAnswers.size >= MAX_CHILD_ANSWERS) {
+    const [oldest] = childAnswers.keys();
+    if (oldest !== undefined) childAnswers.delete(oldest);
+  }
+  childAnswers.set(key, answer);
+}
+
+/** {@link childProblem}, asked once per file, dialect and content. */
+function cachedChildProblem(
+  file: string,
+  source: string,
+  options: ParserOptions,
+): string | undefined {
+  const key = answerKey(file, source, options);
   let answer = childAnswers.get(key);
   if (answer === undefined) {
     answer = childProblem(file, source, options) ?? "";
-    if (childAnswers.size >= MAX_CHILD_ANSWERS) {
-      const [oldest] = childAnswers.keys();
-      if (oldest !== undefined) childAnswers.delete(oldest);
-    }
-    childAnswers.set(key, answer);
+    remember(key, answer);
   }
   return answer === "" ? undefined : answer;
 }
 
 /** Whether a POSIX shell is there to drop the core-dump limit before the child starts. */
 const NO_CORE_DUMP = process.platform !== "win32" && existsSync("/bin/sh");
+
+/** Starts `node` on `args` with `input` on its stdin, and waits for it. */
+function spawnChild(
+  args: readonly string[],
+  input: string,
+  timeout: number,
+): SpawnSyncReturns<string> {
+  // A crash the child exists to survive must not write a core file (gigabytes, seconds each, where
+  // the system dumps cores): the shell drops the limit, then becomes the child.
+  const [command, argv] = NO_CORE_DUMP
+    ? ["/bin/sh", ["-c", 'ulimit -c 0 2>/dev/null; exec "$0" "$@"', process.execPath, ...args]]
+    : [process.execPath, args];
+  return spawnSync(command, argv, {
+    input,
+    encoding: "utf8",
+    stdio: ["pipe", "pipe", "pipe"],
+    timeout,
+    env: childEnvironment(),
+  });
+}
 
 /** Parses `source` in a child process on {@link CHILD_STACK_MB}. */
 function runChild(
@@ -537,26 +572,11 @@ function runChild(
   timeout: number,
 ): SpawnSyncReturns<string> {
   oxcEntry ??= createRequire(import.meta.url).resolve("oxc-parser");
-  const args = [
-    "-e",
-    CHILD_SCRIPT,
-    oxcEntry,
-    file,
-    JSON.stringify(options),
-    String(CHILD_STACK_MB),
-  ];
-  // A crash the child exists to survive must not write a core file (gigabytes, seconds each, where
-  // the system dumps cores): the shell drops the limit, then becomes the child.
-  const [command, argv] = NO_CORE_DUMP
-    ? ["/bin/sh", ["-c", 'ulimit -c 0 2>/dev/null; exec "$0" "$@"', process.execPath, ...args]]
-    : [process.execPath, args];
-  return spawnSync(command, argv, {
-    input: source,
-    encoding: "utf8",
-    stdio: ["pipe", "ignore", "pipe"],
+  return spawnChild(
+    ["-e", CHILD_SCRIPT, oxcEntry, file, JSON.stringify(options), String(CHILD_STACK_MB)],
+    source,
     timeout,
-    env: childEnvironment(),
-  });
+  );
 }
 
 /** Whether the child died of a crash: a signal, or a status Windows gives a crashed process. */
@@ -579,6 +599,10 @@ function smallStackHonoured(): boolean {
   return honoured;
 }
 
+/** What a file is refused with when its child outlasts `timeout` ms. */
+const timedOutMessage = (timeout: number): string =>
+  `timed out after ${String(timeout / 1000)} s parsing in a separate process`;
+
 /**
  * Tries the parse in a child process on a small stack. `undefined` when it parsed there, so the
  * parse in-process is safe; else why it may not be done.
@@ -588,7 +612,7 @@ function childProblem(file: string, source: string, options: ParserOptions): str
   const child = runChild(file, source, options, timeout);
   if (child.status === 0) return undefined;
   if (child.error !== undefined && "code" in child.error && child.error.code === "ETIMEDOUT") {
-    return `timed out after ${String(timeout / 1000)} s parsing in a separate process`;
+    return timedOutMessage(timeout);
   }
   if (child.error !== undefined) {
     const code = "code" in child.error ? String(child.error.code) : child.error.name;
@@ -599,6 +623,153 @@ function childProblem(file: string, source: string, options: ParserOptions): str
   }
   const reason = child.stderr.trim().split("\n").at(-1) ?? "";
   return `could not be parsed in a separate process (exit code ${String(child.status)}${reason === "" ? "" : `: ${reason}`})`;
+}
+
+/**
+ * What the batch child's worker does with each file it is sent: the parse {@link CHILD_SCRIPT}'s
+ * worker does, then a message back.
+ */
+const BATCH_WORKER = `
+const { parentPort, workerData: { oxc } } = require("node:worker_threads");
+const { parseSync, rawTransferSupported } = require(oxc);
+parentPort.on("message", ({ file, source, options }) => {
+  let raw = process.env.TYPEDINTL_NO_RAW_TRANSFER !== "1" && rawTransferSupported();
+  if (raw) { try { parseSync(file, source, { ...options, experimentalRawTransfer: true, experimentalLazy: true }); } catch { raw = false; } }
+  if (!raw) parseSync(file, source, options).errors.length;
+  parentPort.postMessage(0);
+});
+`;
+
+/**
+ * The batch child's script: read the files from stdin (`[{ file, source, options, timeout }]`), and
+ * parse them one after the other in one worker thread whose stack is `argv[3]` MB. Each file's
+ * answer is written the moment it is known, on its own line: `K n` for a parse that returned, `T n`
+ * for one that outlasted its `timeout`, `E n` for one that threw. Only `K` goes on to the next file;
+ * a crash ends the child with a signal, after the answers before it.
+ */
+const BATCH_SCRIPT = `
+const { Worker } = require("node:worker_threads");
+const fs = require("node:fs");
+const [, oxc, stackMb] = process.argv;
+const files = JSON.parse(fs.readFileSync(0, "utf8"));
+const worker = new Worker(${JSON.stringify(BATCH_WORKER)}, { eval: true, workerData: { oxc }, resourceLimits: { stackSizeMb: Number(stackMb) } });
+let at = 0;
+let timer;
+const end = (answer, status) => { fs.writeSync(1, answer + " " + at + "\\n"); process.exit(status); };
+const next = () => {
+  if (at === files.length) process.exit(0);
+  const { file, source, options, timeout } = files[at];
+  timer = setTimeout(() => end("T", 3), timeout);
+  worker.postMessage({ file, source, options });
+};
+worker.on("message", () => { clearTimeout(timer); fs.writeSync(1, "K " + at + "\\n"); at++; next(); });
+worker.once("error", () => end("E", 2));
+worker.once("exit", () => end("E", 2));
+next();
+`;
+
+/** The most source, in characters, one batch child is given at once (past one file). */
+const MAX_BATCH_CHARS = 16_000_000;
+
+/** A file the gate is not sure of, waiting for its child's answer. */
+interface Pending {
+  readonly key: string;
+  readonly file: string;
+  readonly source: string;
+  readonly options: ParserOptions;
+  readonly timeout: number;
+}
+
+/**
+ * One batch child over `files`: the answers it gave, in order, up to the first file it did not
+ * finish (`""` for a parse that returned), and whether it ended on one that outlasted its time
+ * limit. A file it did not finish, by a crash or an error, gets no answer here.
+ */
+function runBatch(files: readonly Pending[]): { answers: string[]; timedOut: boolean } {
+  oxcEntry ??= createRequire(import.meta.url).resolve("oxc-parser");
+  const input = JSON.stringify(
+    files.map(({ file, source, options, timeout }) => ({ file, source, options, timeout })),
+  );
+  // Each file's own limit ends the child at that file; this only stops a child that hangs besides.
+  const limit = files.reduce((sum, { timeout }) => sum + timeout, 10_000);
+  const child = spawnChild(["-e", BATCH_SCRIPT, oxcEntry, String(CHILD_STACK_MB)], input, limit);
+  const answers: string[] = [];
+  for (const line of child.stdout.split("\n")) {
+    const [kind, index] = line.split(" ");
+    const file = files[answers.length];
+    if (file === undefined || index !== String(answers.length)) break;
+    if (kind === "K") answers.push("");
+    else if (kind === "T")
+      return { answers: [...answers, timedOutMessage(file.timeout)], timedOut: true };
+    else break;
+  }
+  return { answers, timedOut: false };
+}
+
+/**
+ * Settles `files` (what {@link childProblem} does for each, in few children): they go in batches to
+ * a child that parses them one after the other. The file a batch ends on, by a crash or an error, is
+ * tried alone, so its answer is the one it has without a batch, whatever ran before it; the files
+ * after it go on in a new child.
+ */
+function settle(files: readonly Pending[]): void {
+  let from = 0;
+  while (from < files.length) {
+    let to = from + 1;
+    let chars = files[from]?.source.length ?? 0;
+    while (to < files.length && chars + (files[to]?.source.length ?? 0) <= MAX_BATCH_CHARS) {
+      chars += files[to]?.source.length ?? 0;
+      to++;
+    }
+    const batch = files.slice(from, to);
+    const { answers, timedOut } = runBatch(batch);
+    const stuck = batch[answers.length];
+    if (stuck !== undefined && !timedOut) {
+      answers.push(childProblem(stuck.file, stuck.source, stuck.options) ?? "");
+    }
+    for (const [index, answer] of answers.entries()) {
+      const done = batch[index];
+      if (done !== undefined) remember(done.key, answer);
+    }
+    from += answers.length;
+  }
+}
+
+/** Whether the parser reads JSX in `file` (see {@link parseCatalogModule}). */
+const readsJsx = (file: string, options: ParserOptions): boolean =>
+  options.lang === undefined ? !NO_JSX_RE.test(file) : options.lang === "jsx";
+
+/**
+ * Has the child answers ready for `modules`, so that parsing each of them with
+ * {@link parseCatalogModule} starts no process: the ones the gate is not sure of are tried in as few
+ * children as there is room for (see the module comment), not one child each. A reader that is
+ * about to parse many catalogs calls it once with all of them; a module it leaves out is tried by
+ * itself when it is parsed.
+ *
+ * @param modules - The modules about to be parsed: their file names and sources.
+ * @param smallStack - Whether the child's small stack is honoured (see {@link smallStackHonoured}).
+ * @param timeoutOf - How long, in ms, the child may take on a source (see {@link childTimeout}).
+ */
+export function prepareCatalogModules(
+  modules: Iterable<{ readonly file: string; readonly source: string }>,
+  smallStack: () => boolean = smallStackHonoured,
+  timeoutOf: (source: string) => number = childTimeout,
+): void {
+  const pending = new Map<string, Pending>();
+  for (const { file, source } of modules) {
+    const options = dialectOptions(file) ?? {};
+    if (isSureToParse(source, readsJsx(file, options))) continue;
+    const key = answerKey(file, source, options);
+    if (childAnswers.has(key) || pending.has(key)) continue;
+    pending.set(key, { key, file, source, options, timeout: timeoutOf(source) });
+  }
+  // Where the child's stack is not small it proves nothing, and no child is started.
+  if (pending.size === 0 || !smallStack()) return;
+  const files = [...pending.values()];
+  const [only] = files;
+  if (files.length === 1 && only !== undefined) {
+    cachedChildProblem(only.file, only.source, only.options);
+  } else settle(files);
 }
 
 /**
@@ -619,7 +790,7 @@ export function parseCatalogModule(
   smallStack: () => boolean = smallStackHonoured,
 ): GatedParse {
   const options = dialectOptions(file) ?? {};
-  const jsx = options.lang === undefined ? !NO_JSX_RE.test(file) : options.lang === "jsx";
+  const jsx = readsJsx(file, options);
   if (isSureToParse(source, jsx)) return inProcess(parse);
   if (!smallStack()) {
     // The child's parse proves nothing here, so the nesting that is certain is all the gate has.
