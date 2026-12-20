@@ -31,7 +31,7 @@ Usage:
   typedintl export [--format <json|po|xliff>] [--locale <loc>] [--in <file>] [--source <file>] [--out <file>]
   typedintl import --in <file> [--format <json|po|xliff>] [--locale <loc>] [--out <file>] [--flat] [--include-fuzzy] [--source-fallback] [--base <ref>[:<path>] [--prune] [--on-conflict <fail|ours|theirs>]]
   typedintl gen errors --lang <ts|json|go|py> --registry <file> [--out <file>] [--public] [--check]
-  typedintl contract pull [--from <path|https URL|git+https URL>] [--from-format <auto|typedintl|code-list-v3>] [--gen <ts|json|go|py>:<file>] [--frozen] [--expect-sha256 <hex>]
+  typedintl contract pull [--from <path|https URL|git+https URL|repo#ref:path>] [--from-format <auto|typedintl|code-list-v3>] [--gen <ts|json|go|py>:<file>] [--keep-source <file>] [--contract-version <semver>] [--frozen] [--expect-sha256 <hex>]
   typedintl contract check [--against <path|URL>] [--from-format <auto|typedintl|code-list-v3>] [--format <pretty|json|github>] [--path-prefix <dir>]
   typedintl contract diff <old> <new> [--require-bump] [--format <pretty|json|github>]
   typedintl import-registry --from <code-list-v3|typedintl> <file> [--out <file>]
@@ -273,36 +273,49 @@ Share an error registry across repositories: vendor it with a lock, check it for
 classify changes between versions.
 
   typedintl contract pull [--from <src>] [--out <file>] [--lock <file>] [--gen <lang>:<file>]
-    Copy (path) or fetch (https:// URL, or git+https://host/repo.git#[ref:]path with git) the
-    registry, validate it, write it to --out, generate --gen files from it and write the lock
-    (with the hash of every generated file, Go runtime files included). --from defaults to the
-    lock's source. A code-list v3 registry (schema "version": 3, codes as a list) is converted
-    first (see --from-format); the lock records "sourceFormat": "code-list-v3". In CI, --frozen
-    (the lock's hash) or --expect-sha256 pins the registry: one with another hash is refused and
-    nothing is written.
+    Copy (path) or fetch the registry, validate it, write it to --out, generate --gen files from
+    it and write the lock. Sources: a path; an https:// URL; git+https://host/repo.git#[ref:]path
+    (ref: a branch, a tag or a full commit SHA; needs git); or a local checkout,
+    <repo path>#[ref:]path, read from the commit (never the working tree; outside the workspace
+    root only with --allow-outside-root) and recorded as its https origin at that commit.
+    --from defaults to the lock's source. The lock records the commit a git source
+    resolved to, the SHA-256 of the source file (sourceSha256), of the vendored file (fileSha256)
+    and of the contract (sha256), and the hash of every generated file. A code-list v3 registry
+    (schema "version": 3, codes as a list) is converted first (see --from-format): only its own
+    codes, enum values in its order, its other fields in extensions["x-code-list"]; without
+    contractVersion its version is derived from the changes since the vendored copy, or set with
+    --contract-version. --keep-source also vendors the source file byte for byte. In CI, --frozen
+    (the lock's commit and hashes) or --expect-sha256 pins the registry: one that differs is
+    refused and nothing is written.
 
   typedintl contract check [--out <file>] [--lock <file>] [--against <src>] [--format <f>]
-    CI: exit 1 when --out does not match the lock hash, generated files are missing or stale, or
-    the source differs from the vendored copy (the changes are classified). --against defaults to
-    the lock's source when it is a local path that exists; URLs are only fetched with --against.
+    CI: exit 1 when --out (or the --keep-source file) differs from its hash in the lock by any
+    byte, generated files are missing or stale, or the source would vendor another file (the
+    changes are classified). --against defaults to the lock's source when it is a local path
+    that exists; URLs and checkouts are only read with --against.
 
   typedintl contract diff <old> <new> [--require-bump] [--format <f>]
-    Classify every change (patch | minor | major | forbidden). Exit 1 on forbidden changes and,
-    with --require-bump, when the version bump of <new> is smaller than the changes.
+    Classify every change (patch | minor | major | forbidden), extensions field by field. Exit 1
+    on forbidden changes and, with --require-bump, when the version bump of <new> is smaller than
+    the changes (or, for a code list without contractVersion, on any change).
 
-Each subcommand refuses options it does not read. pull: --from --out --lock --gen --frozen
---expect-sha256 --from-format. check: --out --lock --against --format --from-format
---path-prefix. diff: --require-bump --format --from-format. All take --cwd.
+Each subcommand refuses options it does not read. pull: --from --out --lock --gen --keep-source
+--contract-version --frozen --expect-sha256 --from-format. check: --out --lock --against --format
+--from-format --path-prefix. diff: --require-bump --format --from-format. All take --cwd.
 
 Options:
-      --from <src>          Source: a path (.json or a registry module), https:// or git+https://
+      --from <src>          Source: a path (.json or a registry module), https://, git+https:// or
+                            a local checkout, <repo path>#[ref:]path
       --out <file>          Vendored registry (default: errors.registry.json)
       --lock <file>         Lock file (default: errors.registry.lock.json)
       --gen <lang>:<file>   Generate from the vendored registry (repeatable): ts:<file>, json:<file>,
                             go:<file>[,package=<name>] (default package apierrors) or py:<file>
       --against <src>       Compare the vendored registry with this source (check; default: the
                             lock's source when it is a local path)
-      --frozen              Refuse a registry whose hash differs from the lock's sha256 (pull)
+      --keep-source <file>  Also vendor the source file byte for byte at <file> (pull)
+      --contract-version <v>  Version of a converted code list without contractVersion (pull;
+                            default: derived from the changes since the vendored copy)
+      --frozen              Refuse a source whose commit or hashes differ from the lock's (pull)
       --expect-sha256 <hex> Refuse a registry whose hash is not <hex> (pull; the lock's sha256)
       --from-format <f>     Format of --from, --against and the diff inputs: auto | typedintl |
                             code-list-v3 (default: auto, which converts a code-list v3 registry,
@@ -318,6 +331,7 @@ Example:
   typedintl contract pull --from git+https://github.com/acme/api.git#contract/errors.registry.json --gen ts:src/errors.registry.ts
   typedintl contract check --format github
   typedintl contract pull --from git+https://github.com/acme/api.git#contracts/registry.public.json --from-format code-list-v3
+  typedintl contract pull --from ../api#main:contracts/registry.public.json --keep-source vendor/registry.public.json
   typedintl contract diff base/errors.registry.json errors.registry.json --require-bump
 `;
 
@@ -1577,6 +1591,8 @@ interface ContractValues {
   readonly "require-bump": boolean;
   readonly frozen: boolean;
   readonly "expect-sha256"?: string | undefined;
+  readonly "keep-source"?: string | undefined;
+  readonly "contract-version"?: string | undefined;
   readonly format: "pretty" | "json" | "github";
   /** `--from-format`: format of `--from`, `--against` and the `diff` inputs. */
   readonly sourceFormat: "auto" | "typedintl" | "code-list-v3";
@@ -1601,6 +1617,8 @@ async function runContractPull(
     ...values,
     gen,
     expectSha256: values["expect-sha256"],
+    keepSource: values["keep-source"],
+    contractVersion: values["contract-version"],
   });
   if (result.lock === undefined) {
     ctx.io.stderr(
@@ -1613,7 +1631,7 @@ async function runContractPull(
   const { name, version, source, sourceFormat } = result.lock;
   const converted = sourceFormat === undefined ? "" : ` (converted from ${sourceFormat})`;
   ctx.io.stdout(
-    `Pulled ${name}@${version} (${result.codes} codes) from ${source}${converted} -> ${result.written.join(", ")}`,
+    `Pulled ${name}@${version} (${result.codes} ${result.codes === 1 ? "code" : "codes"}) from ${source}${converted} -> ${result.written.join(", ")}`,
   );
   return 0;
 }
@@ -1630,7 +1648,8 @@ async function runContractDiff(
   }
   const { loadRegistrySource } = await import("./contract/source.js");
   const { diffRegistries } = await import("./contract/diff.js");
-  const { formatContractDiff, loadedRegistryIssues } = await import("./contract/vendor.js");
+  const { bumpMissing, formatContractDiff, loadedRegistryIssues } =
+    await import("./contract/vendor.js");
   const [old, next] = await Promise.all([
     loadRegistrySource(sources, before, values),
     loadRegistrySource(sources, after, values),
@@ -1642,14 +1661,26 @@ async function runContractDiff(
   if (invalid.length > 0) return ctx.fail(invalid.join("\n"));
   const diff = diffRegistries(old.raw, next.raw);
   const requireBump = values["require-bump"];
-  const rendered = formatContractDiff(diff, values.format, requireBump);
+  const unversioned = [...(old.versioned ? [] : [before]), ...(next.versioned ? [] : [after])];
+  const rendered = formatContractDiff(diff, values.format, requireBump, unversioned);
   if (rendered.length > 0) ctx.io.stdout(rendered);
-  return diff.level === "forbidden" || (requireBump && !diff.bumpOk) ? 1 : 0;
+  return diff.level === "forbidden" || (requireBump && bumpMissing(diff, unversioned)) ? 1 : 0;
 }
 
 /** The flags each `contract` subcommand reads; any other flag is refused. */
 const CONTRACT_FLAGS: Readonly<Record<string, ReadonlySet<string>>> = {
-  pull: new Set(["from", "out", "lock", "gen", "frozen", "expect-sha256", "from-format", "cwd"]),
+  pull: new Set([
+    "from",
+    "out",
+    "lock",
+    "gen",
+    "keep-source",
+    "contract-version",
+    "frozen",
+    "expect-sha256",
+    "from-format",
+    "cwd",
+  ]),
   check: new Set(["out", "lock", "against", "format", "from-format", "path-prefix", "cwd"]),
   diff: new Set(["require-bump", "format", "from-format", "cwd"]),
 };
@@ -1670,6 +1701,8 @@ async function runContract(ctx: CommandContext): Promise<number> {
         "path-prefix": { type: "string" },
         frozen: { type: "boolean", default: false },
         "expect-sha256": { type: "string" },
+        "keep-source": { type: "string" },
+        "contract-version": { type: "string" },
         cwd: { type: "string" },
       },
       allowPositionals: true,

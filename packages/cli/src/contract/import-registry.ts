@@ -1,6 +1,8 @@
 import {
+  TRANSPORT_CODES,
   toRegistryJson,
   validateRegistry,
+  type JsonValue,
   type RegistryIssue,
   type RegistryJson,
 } from "@typedintl/core/errors";
@@ -28,7 +30,10 @@ export interface ImportRegistryOptions {
 
 /** Result of {@link importRegistry}. */
 export interface ImportRegistryResult {
-  /** Canonical `typedintl/errors-registry@1` projection of the imported registry. */
+  /**
+   * The imported registry in canonical form (sorted keys, defaults filled in), but as the source
+   * has it: only the codes it defines (no transport codes added) and enum values in its order.
+   */
   readonly registry: RegistryJson;
   /** Validation issues of the result; nothing should be written when there are any. */
   readonly issues: readonly RegistryIssue[];
@@ -36,6 +41,11 @@ export interface ImportRegistryResult {
   readonly warnings: readonly string[];
   /** Number of codes imported (duplicates dropped). */
   readonly codes: number;
+  /**
+   * `false` when the registry has no contract version of its own (a code list without
+   * `contractVersion` and no `version` option): its `version` is then `"1.0.0"`, a placeholder.
+   */
+  readonly versioned: boolean;
 }
 
 type Json = Record<string, unknown>;
@@ -97,6 +107,8 @@ const KNOWN_PARAM_FIELDS = new Set(["type", "optional", "enum", "description", "
 
 interface MapContext {
   readonly warnings: string[];
+  /** Unknown code fields kept in `x-code-list.fields`, with the number of codes that have each. */
+  readonly unknownFields: Map<string, number>;
   readonly ext: Extensions;
   /** Surfaces declared by the input (or the defaults). */
   readonly surfaces: readonly string[];
@@ -214,12 +226,18 @@ function mapExtras(code: string, def: Json, ctx: MapContext): void {
     (key) => !KNOWN_CODE_FIELDS.has(key) || (key === "deprecated" && badDeprecated),
   );
   if (unknown.length > 0) ctx.ext.fields.set(code, pick(def, unknown));
-  const reported = unknown.filter((key) => key !== "deprecated");
-  if (reported.length > 0) {
-    ctx.warnings.push(
-      `codes.${code}: kept unknown fields ${reported.join(", ")} in extensions["x-code-list"].fields`,
-    );
+  for (const key of unknown) {
+    if (key !== "deprecated") ctx.unknownFields.set(key, (ctx.unknownFields.get(key) ?? 0) + 1);
   }
+}
+
+/** One warning for every unknown code field kept, with how many codes have it. */
+function unknownFieldsWarning(unknownFields: ReadonlyMap<string, number>): string[] {
+  if (unknownFields.size === 0) return [];
+  const fields = [...unknownFields].map(
+    ([field, count]) => `${field} (${count} ${count === 1 ? "code" : "codes"})`,
+  );
+  return [`kept unknown code fields in extensions["x-code-list"].fields: ${fields.join(", ")}`];
 }
 
 function mapCode(code: string, def: Json, ctx: MapContext): Json {
@@ -287,6 +305,73 @@ function contractVersion(input: Json): string | undefined {
   return undefined;
 }
 
+type JsonMap = { readonly [key: string]: JsonValue };
+const isJsonMap = (value: JsonValue | undefined): value is JsonMap =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+/** Enum values in the source's order (the canonical form sorts them). */
+function sourceEnumOrder(enums: JsonValue | undefined, sourceEnums: unknown): JsonValue {
+  if (!isJsonMap(enums)) return enums ?? {};
+  const source: Json = isObj(sourceEnums) ? sourceEnums : {};
+  const out: Record<string, JsonValue> = {};
+  for (const [name, sorted] of Object.entries(enums)) {
+    const values: unknown = source[name];
+    const strings = Array.isArray(values)
+      ? values.filter((value): value is string => typeof value === "string")
+      : [];
+    out[name] = Array.isArray(values) && strings.length === values.length ? strings : sorted;
+  }
+  return out;
+}
+
+/** Codes a registry's deprecations point at. */
+function replacements(codes: JsonMap): Set<string> {
+  const out = new Set<string>();
+  for (const def of Object.values(codes)) {
+    const deprecated = isJsonMap(def) ? def["deprecated"] : undefined;
+    const target = isJsonMap(deprecated) ? deprecated["replacedBy"] : undefined;
+    if (typeof target === "string") out.add(target);
+  }
+  return out;
+}
+
+/**
+ * The canonical form of an imported registry as the source has it: the transport codes (and
+ * their domains) the canonical form merges in are left out unless the source defines them (or
+ * a deprecation names one), and enum values keep the source's order. Every typedintl reader merges
+ * the transport codes again, so the contract (and its hash) is the same.
+ */
+function asTheSourceHasIt(
+  registry: RegistryJson,
+  source: {
+    readonly codes: ReadonlySet<string>;
+    readonly domains: unknown;
+    readonly enums: unknown;
+  },
+): RegistryJson {
+  const all = isJsonMap(registry["codes"]) ? registry["codes"] : {};
+  const named = replacements(all);
+  const codes = Object.fromEntries(
+    Object.entries(all).filter(
+      ([code]) =>
+        !Object.hasOwn(TRANSPORT_CODES, code) || source.codes.has(code) || named.has(code),
+    ),
+  );
+  const declared = new Set(
+    (Array.isArray(source.domains) ? source.domains : []).map((domain: unknown) =>
+      isObj(domain) ? domain["id"] : domain,
+    ),
+  );
+  const used = new Set(Object.keys(codes).map((code) => code.split(".", 1)[0]));
+  const domainList = registry["domains"];
+  const domains = (Array.isArray(domainList) ? domainList : []).filter((domain: JsonValue) => {
+    const id = isJsonMap(domain) ? domain["id"] : undefined;
+    return typeof id === "string" && (declared.has(id) || used.has(id));
+  });
+  // Same key order as the canonical form: `enums` keeps its place.
+  return { ...registry, codes, domains, enums: sourceEnumOrder(registry["enums"], source.enums) };
+}
+
 function codeListExtensions(input: Json, ext: Extensions): Json {
   const out: Json = { schemaVersion: input["version"] };
   for (const [key, value] of Object.entries(ext)) {
@@ -294,6 +379,36 @@ function codeListExtensions(input: Json, ext: Extensions): Json {
   }
   const extensions: Json = isObj(input["extensions"]) ? input["extensions"] : {};
   return { ...extensions, "x-code-list": out };
+}
+
+/**
+ * A legacy number listed for two codes in `extensions["x-code-list"].legacyNumericCodes`: a
+ * legacy number must name one code, or the old API's `{ "code": 3000 }` reads as either. The
+ * first code (in map order) keeps it; every later one is an issue.
+ *
+ * @param registry - A registry (converted, or vendored).
+ * @returns One issue per code that repeats an earlier code's legacy number.
+ */
+export function legacyNumberIssues(registry: unknown): RegistryIssue[] {
+  const extensions = isObj(registry) ? registry["extensions"] : undefined;
+  const codeList = isObj(extensions) ? extensions["x-code-list"] : undefined;
+  const legacy = isObj(codeList) ? codeList["legacyNumericCodes"] : undefined;
+  const owners = new Map<number, string>();
+  const issues: RegistryIssue[] = [];
+  for (const [code, numbers] of Object.entries(isObj(legacy) ? legacy : {})) {
+    for (const number of Array.isArray(numbers) ? numbers : []) {
+      if (typeof number !== "number") continue;
+      const owner = owners.get(number);
+      if (owner === undefined) owners.set(number, code);
+      else if (owner !== code) {
+        issues.push({
+          path: `extensions.x-code-list.legacyNumericCodes.${code}`,
+          message: `legacy number ${number} is also mapped to "${owner}"`,
+        });
+      }
+    }
+  }
+  return issues;
 }
 
 /**
@@ -335,6 +450,7 @@ export function importCodeListV3(
   }
   const ctx: MapContext = {
     warnings: [],
+    unknownFields: new Map(),
     ext: {
       origin: new Map(),
       status: new Map(),
@@ -362,12 +478,8 @@ export function importCodeListV3(
   }
   const codes = Object.fromEntries(byCode);
   const version = options.version ?? contractVersion(input);
-  if (version === undefined) {
-    ctx.warnings.push(
-      'code-list-v3 has no contract version (contractVersion): using "1.0.0". Pass --contract-version, or "contract diff --require-bump" cannot tell imports apart',
-    );
-  }
-  const registry = toRegistryJson({
+  ctx.warnings.push(...unknownFieldsWarning(ctx.unknownFields));
+  const canonical = toRegistryJson({
     name: options.name ?? (typeof input["name"] === "string" ? input["name"] : "errors"),
     version: version ?? "1.0.0",
     typeBase: typeof input["typeBase"] === "string" ? input["typeBase"] : undefined,
@@ -378,13 +490,23 @@ export function importCodeListV3(
     retired: mapRetired(input["retired"]),
     extensions: codeListExtensions(input, ctx.ext),
   });
+  const registry = asTheSourceHasIt(canonical, {
+    codes: new Set(byCode.keys()),
+    domains: mapDomains(input["domains"]),
+    enums: input["enums"],
+  });
   return {
     registry,
-    issues: validateRegistry(registry),
+    issues: [...validateRegistry(registry), ...legacyNumberIssues(registry)],
     warnings: ctx.warnings,
     codes: byCode.size,
+    versioned: version !== undefined,
   };
 }
+
+/** The warning of a code list imported without a contract version. */
+const UNVERSIONED_WARNING =
+  'code-list-v3 has no contract version (contractVersion): using "1.0.0". Pass --contract-version, or "contract diff --require-bump" cannot tell imports apart';
 
 /**
  * Convert a registry from another format (`code-list-v3`), or normalize a typedintl registry
@@ -398,17 +520,23 @@ export function importRegistry(
   input: unknown,
   options: ImportRegistryOptions,
 ): ImportRegistryResult {
-  if (options.from === "code-list-v3") return importCodeListV3(input, options);
+  if (options.from === "code-list-v3") {
+    const result = importCodeListV3(input, options);
+    return result.versioned
+      ? result
+      : { ...result, warnings: [...result.warnings, UNVERSIONED_WARNING] };
+  }
   const source = isObj(input) ? input : {};
-  const registry = toRegistryJson({
-    ...source,
-    ...(options.name === undefined ? {} : { name: options.name }),
-    ...(options.version === undefined ? {} : { version: options.version }),
-  });
-  // Codes the input defines (as for code-list-v3), not the transport codes the projection adds.
+  const sourceCodes = new Set(Object.keys(isObj(source["codes"]) ? source["codes"] : {}));
+  const registry = asTheSourceHasIt(
+    toRegistryJson({
+      ...source,
+      ...(options.name === undefined ? {} : { name: options.name }),
+      ...(options.version === undefined ? {} : { version: options.version }),
+    }),
+    { codes: sourceCodes, domains: source["domains"], enums: source["enums"] },
+  );
   const output = isObj(registry["codes"]) ? registry["codes"] : {};
-  const codes = Object.keys(isObj(source["codes"]) ? source["codes"] : {}).filter((code) =>
-    Object.hasOwn(output, code),
-  ).length;
-  return { registry, issues: validateRegistry(registry), warnings: [], codes };
+  const codes = [...sourceCodes].filter((code) => Object.hasOwn(output, code)).length;
+  return { registry, issues: validateRegistry(registry), warnings: [], codes, versioned: true };
 }

@@ -67,6 +67,15 @@ export const normalizeEol = (text: string): string => text.replaceAll(CRLF_RE, "
 export const fileHash = (content: string): string => `sha256:${sha256(normalizeEol(content))}`;
 
 /**
+ * SHA-256 (hex) of a file's text as is: what `sha256sum` prints for it. The lock's `sourceSha256`
+ * (the source as fetched) and, with line endings normalized, its `fileSha256` (the vendored file).
+ *
+ * @param text - The file's text.
+ * @returns The hex digest.
+ */
+export const textSha256 = (text: string): string => sha256(text);
+
+/**
  * SHA-256 (hex) of a registry's canonical JSON (sorted keys, defaults filled in) without
  * documentation fields (`title`, `description`, domain `owner`, `extensions`): two registries hash
  * the same exactly when their wire contract is the same.

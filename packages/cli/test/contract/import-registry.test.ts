@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { toRegistryJson, validateRegistry } from "@typedintl/core/errors";
+import { TRANSPORT_CODES, toRegistryJson, validateRegistry } from "@typedintl/core/errors";
 import { afterAll, describe, expect, it } from "vitest";
 import { runCli } from "../../src/cli.js";
 import { generateErrors } from "../../src/codegen/generate.js";
@@ -10,6 +10,27 @@ import { importRegistry } from "../../src/contract/import-registry.js";
 import { createMemorySourceProvider } from "../../src/project/source-provider.js";
 
 const FIXTURE = join(import.meta.dirname, "../fixtures/import-registry/code-list-v3.json");
+
+/**
+ * `registry` is canonical (sorted keys, defaults filled in) apart from what every reader merges or
+ * sorts: the transport codes it lacks and the order of enum values.
+ */
+function notCanonical(registry: unknown): string[] {
+  const own = codesOf(isJson(registry) ? registry : {});
+  const canonical = toRegistryJson(registry);
+  const all = codesOf(canonical);
+  const problems: string[] = [];
+  if (Object.keys(isJson(registry) ? registry : {}).join() !== Object.keys(canonical).join()) {
+    problems.push("key order");
+  }
+  for (const code of Object.keys(all)) {
+    const differs = Object.hasOwn(own, code)
+      ? JSON.stringify(own[code]) !== JSON.stringify(all[code])
+      : !Object.hasOwn(TRANSPORT_CODES, code);
+    if (differs) problems.push(code);
+  }
+  return [...problems, ...Object.keys(own).filter((code) => !Object.hasOwn(all, code))];
+}
 const REPO = join(import.meta.dirname, "../../../..");
 /**
  * A real code-list v3 `registry.public.json`, read in place (it belongs to another repository and
@@ -170,8 +191,10 @@ describe("import-registry --from code-list-v3 (synthetic fixture)", () => {
     });
   });
 
-  it("is already canonical (round-trips through toRegistryJson)", () => {
-    expect(toRegistryJson(result.registry)).toEqual(result.registry);
+  it("is canonical as the source has it: no transport codes added, enum values in its order", () => {
+    expect(notCanonical(result.registry)).toEqual([]);
+    expect(codes).not.toHaveProperty(["network.offline"]);
+    expect(codes).toHaveProperty(["internal.unexpected"]);
   });
 
   it("warns about unknown fields and types instead of dropping them silently", () => {
@@ -186,7 +209,7 @@ describe("import-registry --from code-list-v3 (synthetic fixture)", () => {
     expect(imported.warnings).toEqual([
       'codes.internal.unexpected.origin: unknown origin "edge", imported as "server"',
       'codes.internal.unexpected.params.x: unknown param type "geo", imported as "string" (the original is kept in extensions["x-code-list"].paramTypes)',
-      'codes.internal.unexpected: kept unknown fields owner in extensions["x-code-list"].fields',
+      'kept unknown code fields in extensions["x-code-list"].fields: owner (1 code)',
       'code-list-v3 has no contract version (contractVersion): using "1.0.0". Pass --contract-version, or "contract diff --require-bump" cannot tell imports apart',
     ]);
     expect(imported.registry["name"]).toBe("errors");
@@ -301,14 +324,18 @@ describe.skipIf(CODE_LIST_REGISTRY === "" || !existsSync(CODE_LIST_REGISTRY))(
       expect(input.codes.length).toBeGreaterThan(800);
       const codes = codesOf(result.registry);
       for (const entry of input.codes) expect(codes).toHaveProperty([String(entry["code"])]);
-      expect(result.warnings.filter((warning) => !warning.includes("contract version"))).toEqual(
-        [],
+      // Unknown code fields are kept losslessly in extensions, with one warning for all of them.
+      const lossy = result.warnings.filter(
+        (warning) =>
+          !warning.includes("contract version") && !warning.startsWith("kept unknown code fields"),
       );
+      expect(lossy).toEqual([]);
     });
 
-    it("round-trips through toRegistryJson", () => {
-      expect(toRegistryJson(result.registry)).toEqual(result.registry);
-      expect(toRegistryJson(JSON.parse(JSON.stringify(result.registry)))).toEqual(result.registry);
+    it("is canonical as the source has it", () => {
+      expect(notCanonical(result.registry)).toEqual([]);
+      const parsed: unknown = JSON.parse(JSON.stringify(result.registry));
+      expect(notCanonical(parsed)).toEqual([]);
     });
 
     it("gen errors --lang ts output type-checks", async () => {

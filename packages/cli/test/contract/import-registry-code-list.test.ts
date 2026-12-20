@@ -163,11 +163,9 @@ describe("contract pull / check / diff from a code-list-v3 registry", () => {
       importRegistry(JSON.parse(FIXTURE_TEXT), { from: "code-list-v3" }).registry,
     );
     expect(JSON.parse(loaded.text)).toEqual(loaded.raw);
-    expect(warnings).toEqual([
-      expect.stringMatching(
-        /^upstream\/registry\.public\.json: code-list-v3 has no contract version/u,
-      ),
-    ]);
+    // No version warning: the converted registry is unversioned, and pull derives a version.
+    expect(warnings).toEqual([]);
+    expect(loaded.versioned).toBe(false);
 
     const forced = loadRegistrySource(
       createMemorySourceProvider({ "r.json": JSON.stringify({ name: "a", version: "1.0.0" }) }),
@@ -187,7 +185,7 @@ describe("contract pull / check / diff from a code-list-v3 registry", () => {
       gen: [{ lang: "ts", file: "src/errors.ts" }],
     });
     expect(pulled.issues).toEqual([]);
-    expect(pulled.codes).toBe(11);
+    expect(pulled.codes).toBe(7);
     expect(pulled.lock).toMatchObject({
       source: upstream,
       sourceFormat: "code-list-v3",
@@ -221,9 +219,9 @@ describe("contract pull / check / diff from a code-list-v3 registry", () => {
       await run.run("contract", "pull", "--from", upstream, "--from-format", "code-list-v3"),
     ).toBe(0);
     expect(run.stdout.at(-1)).toMatch(
-      /^Pulled errors@1\.0\.0 \(11 codes\) from upstream\/registry\.public\.json \(converted from code-list-v3\) -> /u,
+      /^Pulled errors@1\.0\.0 \(7 codes\) from upstream\/registry\.public\.json \(converted from code-list-v3\) -> /u,
     );
-    expect(run.stderr.join("\n")).toContain("code-list-v3 has no contract version");
+    expect(run.stderr.join("\n")).not.toContain("code-list-v3 has no contract version");
     const lock = obj(JSON.parse(await run.sources.readFile("errors.registry.lock.json")));
     expect(lock["sourceFormat"]).toBe("code-list-v3");
 

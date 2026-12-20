@@ -84,13 +84,21 @@ export type MergedSurfaces<TRegistry extends RegistryInput> =
   | SurfacesOf<TRegistry, DefaultSurface>
   | SurfacesOf<ExtendsOf<TRegistry>[number], never>;
 
+/** `extensions` of a registry input as written (`as const` keeps them literal), else nothing. */
+type ExtensionsOf<TRegistry> = TRegistry extends {
+  readonly extensions: infer TExtensions extends Readonly<Record<string, unknown>>;
+}
+  ? { readonly extensions: TExtensions }
+  : unknown;
+
 /** Registry type produced by `defineErrors(TRegistry)`. */
 export type DefinedRegistry<TRegistry extends RegistryInput> = ErrorRegistry<
   MergedCodes<TRegistry> extends CodesRecord ? MergedCodes<TRegistry> : CodesRecord,
   MergedEnums<TRegistry> extends EnumsRecord ? MergedEnums<TRegistry> : EnumsRecord,
   MergedSurfaces<TRegistry>,
   MergedContext<TRegistry> extends ContextRecord ? MergedContext<TRegistry> : ContextRecord
->;
+> &
+  ExtensionsOf<TRegistry>;
 
 type DomainId<TDomain> = TDomain extends string
   ? TDomain

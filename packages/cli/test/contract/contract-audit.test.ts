@@ -67,15 +67,16 @@ describe("contract hash and drift are order- and locale-independent", () => {
     expect(diffRegistries(REGISTRY, REORDERED).changes).toEqual([]);
   });
 
-  it("contract check reports no drift for a reorder-only upstream", async () => {
+  it("contract check reports a reorder-only upstream as order drift, with no contract change", async () => {
     const { sources, run, stdout } = memory({
       "upstream/errors.registry.json": JSON.stringify(REGISTRY),
     });
     expect(await run("contract", "pull", "--from", "upstream/errors.registry.json")).toBe(0);
     await sources.writeFile("upstream/errors.registry.json", JSON.stringify(REORDERED));
     stdout.length = 0;
-    expect(await run("contract", "check")).toBe(0);
-    expect(stdout.join("\n")).not.toContain("contract-drift");
+    // The vendored file is a copy of the source: a pull would rewrite it, so check says so.
+    expect(await run("contract", "check")).toBe(1);
+    expect(stdout.join("\n")).toContain("(formatting or order only)");
     // A version bump with no contract change is still drift (the vendored copy is outdated).
     await sources.writeFile(
       "upstream/errors.registry.json",
