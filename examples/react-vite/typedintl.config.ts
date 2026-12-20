@@ -8,6 +8,8 @@ export default defineConfig({
   syntax: "icu",
   catalogs: "src/i18n/locales/{locale}/{namespace}.ts",
   include: ["src/**/*.{ts,tsx}"],
+  // The shop's name reads the same in every locale: `untranslated` skips it.
+  rules: { untranslated: ["warning", { allow: ["Typed Shop"] }] },
   // `errors.*` messages are looked up by code: `check` matches them against the registry instead.
   // A sibling package of the workspace: the CLI loads modules from anywhere inside the workspace.
   errors: { registry: "../api-contract/src/errors.ts" },
