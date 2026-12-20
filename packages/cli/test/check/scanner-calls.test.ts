@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { checkProject } from "../../src/check/checker.js";
 import { scanSourceFile, type ScanOptions } from "../../src/check/scanner.js";
 import { createMemorySourceProvider } from "../../src/project/source-provider.js";
+import { catalogModule } from "../helpers/catalog-module.js";
 
 function refs(code: string, options?: ScanOptions): string[] {
   return scanSourceFile("src/App.tsx", code, options).references.map(
@@ -136,7 +137,7 @@ describe("scanner: TypeScript syntax around calls", () => {
 describe("check with member-call translators", () => {
   it("reports missing params, undefined keys and no false unused-key", async () => {
     const sources = createMemorySourceProvider({
-      "locales/en.json": JSON.stringify({
+      "locales/en.ts": catalogModule({
         greet: "Hi {name}",
         used: "Used",
         nav: { home: "Home" },

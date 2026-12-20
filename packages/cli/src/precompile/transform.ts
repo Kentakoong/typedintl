@@ -3,7 +3,6 @@ import { createRequire } from "node:module";
 import path from "node:path";
 import { MagicString, SourceMap, type DecodedSourceMap } from "magic-string";
 import {
-  extractJsonCatalog,
   extractModuleCatalog,
   type CatalogString,
   type ModuleCatalogExtraction,
@@ -20,8 +19,8 @@ import {
   type PackInput,
   type RegistryPayload,
 } from "./compiler.js";
-import { defaultExportIsJson, isExportName, trustedExports } from "./json-module.js";
 import { chooseRefs, DEFAULT_BINDING, refCandidates, refRoot, type RefCandidate } from "./refs.js";
+import { trustedExports } from "./static-exports.js";
 
 export { bundledCompiler, type IcuCompiler, type PackInput, type RegistryPayload };
 
@@ -56,8 +55,6 @@ const MODULE_EXTENSIONS = [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs",
 const MAX_CACHED = 20_000;
 /** Per-module result cache bound (client, SSR and edge builds transform the same modules). */
 const MAX_CACHED_MODULES = 1000;
-/** The binding `transformJsonCatalog` declares for the JSON value of a module it creates. */
-const JSON_BINDING = "__typedintl_json";
 
 /** A catalog message that is not valid ICU, with its position in the catalog module. */
 export class CatalogTransformError extends Error {
@@ -176,21 +173,7 @@ export interface TransformCatalogOptions extends CatalogScopeOptions {
   readonly onWarning?: ((message: string) => void) | undefined;
 }
 
-/** Options for {@link transformJsonCatalog}. */
-export interface TransformJsonCatalogOptions extends CatalogScopeOptions {
-  /** The catalog's JSON text. */
-  readonly json: string;
-  /** Module id: an absolute `.json` path, optionally with a `?query`. */
-  readonly id: string;
-  /**
-   * The JavaScript module a bundler already made of the JSON (Vite's `vite:json` output): the
-   * registration is appended to it. When omitted, the result is a new ES module with the JSON as
-   * its default export and a named export per identifier-safe top-level key (as webpack does).
-   */
-  readonly module?: string | undefined;
-}
-
-/** Output of {@link transformCatalogModule} and {@link transformJsonCatalog}. */
+/** Output of {@link transformCatalogModule}. */
 export interface TransformCatalogResult {
   /** Module source with the registration appended. */
   readonly code: string;
@@ -611,23 +594,7 @@ interface ModuleAnalysis {
   unregistered?: TransformCatalogResult | undefined;
 }
 
-/** A JSON catalog's strings, IR and result, for one JSON text and bundler module. */
-interface JsonAnalysis {
-  readonly json: string;
-  readonly module: string | undefined;
-  /** The ICU messages were compiled (an ICU config). */
-  readonly icu: boolean;
-  readonly strings: readonly CatalogString[];
-  /** `undefined` when the JSON does not parse. */
-  readonly messages: ReadonlyMap<string, unknown> | undefined;
-  /** The module's default export is provably the JSON's value (keys verified): marked trusted. */
-  readonly trusted: boolean;
-  result?: TransformCatalogResult | undefined;
-  unregistered?: TransformCatalogResult | undefined;
-}
-
 const moduleCaches = new WeakMap<IcuCompiler, Map<string, ModuleAnalysis>>();
-const jsonCaches = new WeakMap<IcuCompiler, Map<string, JsonAnalysis>>();
 
 function cacheFor<TEntry>(
   caches: WeakMap<IcuCompiler, Map<string, TEntry>>,
@@ -860,221 +827,6 @@ function staticResult(
     bindDefault(output, content, defaultExport);
   }
   if (trusted.length > 0) output.append(trustCode(trusted));
-  if (registered !== undefined) output.append(registered.code);
-  return toResult(output, file);
-}
-
-/**
- * `const __typedintl_json = JSON.parse("…");` with a default export and identifier-safe named
- * exports. The module holds the parsed value re-serialized as a string literal, never the file's
- * text: a file that is not JSON throws instead of becoming JavaScript that runs at build time.
- */
-function jsonModule(json: string, file: string): MagicString {
-  let parsed: unknown;
-  try {
-    // A leading BOM is whitespace to a JavaScript parser, not to `JSON.parse`.
-    parsed = JSON.parse(json.startsWith("\uFEFF") ? json.slice(1) : json);
-  } catch (error) {
-    const reason = error instanceof Error ? error.message : String(error);
-    throw new SyntaxError(`[typedintl] ${toPosix(file)} is not valid JSON: ${reason}`, {
-      cause: error,
-    });
-  }
-  const output = new MagicString(json);
-  const data = `JSON.parse(${JSON.stringify(JSON.stringify(parsed))})`;
-  if (json.length > 0) output.overwrite(0, json.length, data);
-  output.prepend(`const ${JSON_BINDING} = `);
-  output.append(`;\nexport default ${JSON_BINDING};\n`);
-  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return output;
-  for (const key of Object.keys(parsed)) {
-    if (isExportName(key)) {
-      output.append(`export const ${key} = ${JSON_BINDING}[${JSON.stringify(key)}];\n`);
-    }
-  }
-  return output;
-}
-
-/**
- * A JSON file as an ES module: the JSON as the default export, plus a named export per
- * identifier-safe top-level key (what webpack offers for JSON). For loaders that must emit
- * JavaScript for a JSON file that turned out not to be a catalog.
- *
- * @param json - JSON text.
- * @param file - File path (for the source map and the error).
- * @returns The module and source map.
- * @throws SyntaxError naming `file` when `json` is not valid JSON.
- */
-export function jsonToModule(json: string, file: string): TransformCatalogResult {
-  return toResult(jsonModule(json, file), file);
-}
-
-/**
- * Precompile the ICU messages of a JSON catalog: parse each template of `json` once and append
- * `registerCompiled({...IR})` to `module` (the bundler's JavaScript for the JSON), or emit a new
- * ES module holding the JSON plus the registration. Whatever the syntax, and with
- * `register: false`: keys named `__proto__`, `constructor` or `prototype`, at any depth, throw;
- * otherwise the default export is marked with `trustedCatalog` (for `module`, when its default
- * export is provably the JSON's value), so the runtime stores it without its key scan.
- *
- * @param options - JSON text, the bundler's module (optional), id, config and root.
- * @returns The JavaScript module and source map, or `null` when `id` is not a JSON catalog module,
- * the JSON does not parse (the bundler reports it), or (with `module`) nothing is registered and
- * nothing can be marked trusted.
- * @throws CatalogTransformError for a message that is not valid ICU, and its subclass
- * UnsafeCatalogKeyError for an unsafe key.
- */
-export function transformJsonCatalog(
-  options: TransformJsonCatalogOptions,
-): TransformCatalogResult | null {
-  const file = plainModulePath(options.id);
-  if (file === undefined || !file.endsWith(".json") || catalogKind(file, options) !== "catalog") {
-    return null;
-  }
-  const icu = options.config.syntax === "icu";
-  const compiler = options.compiler ?? bundledCompiler;
-  const { json, module } = options;
-  const label = labelOf(options, file);
-  const analysis = memoized(
-    cacheFor(jsonCaches, compiler),
-    file,
-    (entry) => entry.json === json && entry.module === module && entry.icu === icu,
-    () => analyzeJson(json, module, icu ? compiler : undefined, { file, label }),
-  );
-  const { messages } = analysis;
-  if (messages === undefined) return null;
-  const registers = icu && options.register !== false && messages.size > 0;
-  if (module !== undefined && !registers && !analysis.trusted) return null;
-  return cachedOutput(analysis, registers, (withIr) =>
-    jsonResult(analysis, withIr ? compiler : undefined, file),
-  );
-}
-
-function analyzeJson(
-  json: string,
-  module: string | undefined,
-  compiler: IcuCompiler | undefined,
-  where: { readonly file: string; readonly label: string },
-): JsonAnalysis {
-  const icu = compiler !== undefined;
-  let strings: CatalogString[];
-  const unsafeKeys: UnsafeCatalogKey[] = [];
-  try {
-    strings = extractJsonCatalog(json, module === undefined ? JSON_BINDING : undefined, unsafeKeys);
-  } catch {
-    return { json, module, icu, strings: [], messages: undefined, trusted: false };
-  }
-  refuseUnsafeKeys(unsafeKeys, where);
-  const messages = icu ? compileStrings(strings, compiler, where) : new Map<string, unknown>();
-  // A module this transform writes holds the JSON's value; a bundler's must provably export it.
-  const trusted = module === undefined || defaultExportIsJson(where.file, module, json);
-  return { json, module, icu, strings, messages, trusted };
-}
-
-/** Refs into the bundler's module for a JSON file, by template (none when it is not static). */
-function bundlerModuleRefs(file: string, module: string): ModuleCatalogExtraction | undefined {
-  try {
-    return extractModuleCatalog(`${file}.js`, module, { refs: true });
-  } catch {
-    return undefined;
-  }
-}
-
-/**
- * Templates with no ref in the bundler's module (Vite's `JSON.parse("…")` form for JSON over
- * 10 kB holds them in no string literal) get refs into the default export by the JSON's own paths,
- * when that export is provably the JSON's value. Without them the registration repeats every
- * template.
- */
-function addDefaultPathRefs(
-  refs: Map<string, RefCandidate>,
-  input: {
-    readonly messages: ReadonlyMap<string, unknown>;
-    readonly json: string;
-    readonly module: string;
-    readonly file: string;
-  },
-): void {
-  const { messages, json, module, file } = input;
-  if ([...messages.keys()].every((template) => refs.has(template))) return;
-  if (!defaultExportIsJson(file, module, json)) return;
-  let strings: CatalogString[];
-  try {
-    strings = extractJsonCatalog(json, DEFAULT_BINDING);
-  } catch {
-    return;
-  }
-  for (const [template, candidate] of refCandidates(strings, json)) {
-    if (!refs.has(template)) refs.set(template, candidate);
-  }
-}
-
-/** The JSON catalog's module, marked trusted, with the registration appended given `compiler`. */
-function jsonResult(
-  analysis: JsonAnalysis,
-  compiler: IcuCompiler | undefined,
-  file: string,
-): TransformCatalogResult {
-  const { json, module, trusted } = analysis;
-  const messages =
-    compiler === undefined
-      ? new Map<string, unknown>()
-      : (analysis.messages ?? new Map<string, unknown>());
-  if (module !== undefined) {
-    return bundlerJsonResult({ json, module, messages, trusted }, compiler, file);
-  }
-  const output = jsonModule(json, file);
-  output.append(trustCode([JSON_BINDING]));
-  if (compiler !== undefined && messages.size > 0) {
-    output.append(registration(messages, compiler, refCandidates(analysis.strings, json)).code);
-  }
-  return toResult(output, file);
-}
-
-/** {@link jsonResult} for the bundler's JavaScript of a JSON catalog. */
-/** The registration for a bundler's JSON module, with refs into it where it can. */
-function bundlerRegistration(
-  input: {
-    readonly json: string;
-    readonly module: string;
-    readonly messages: ReadonlyMap<string, unknown>;
-    readonly extraction: ModuleCatalogExtraction | undefined;
-    readonly file: string;
-  },
-  compiler: IcuCompiler,
-): Registration {
-  const { json, module, messages, extraction, file } = input;
-  const refs = refCandidates(extraction?.strings ?? [], module);
-  if (extraction?.defaultExport !== undefined) {
-    addDefaultPathRefs(refs, { messages, json, module, file });
-  }
-  return registration(messages, compiler, refs);
-}
-
-function bundlerJsonResult(
-  input: {
-    readonly json: string;
-    readonly module: string;
-    readonly messages: ReadonlyMap<string, unknown>;
-    /** The default export is provably the JSON's value. */
-    readonly trusted: boolean;
-  },
-  compiler: IcuCompiler | undefined,
-  file: string,
-): TransformCatalogResult {
-  const { module, messages, trusted } = input;
-  const output = new MagicString(module);
-  if (messages.size === 0 && !trusted) return toResult(output, file);
-  const extraction = bundlerModuleRefs(file, module);
-  const defaultExport = extraction?.defaultExport;
-  const registered =
-    compiler === undefined || messages.size === 0
-      ? undefined
-      : bundlerRegistration({ ...input, extraction, file }, compiler);
-  const trust = trusted && defaultExport !== undefined;
-  if (defaultExport !== undefined && (trust || registered?.readsDefault === true)) {
-    bindDefault(output, module, defaultExport);
-  }
-  if (trust) output.append(trustCode([DEFAULT_BINDING]));
   if (registered !== undefined) output.append(registered.code);
   return toResult(output, file);
 }

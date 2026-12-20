@@ -1,5 +1,6 @@
 import { createICUSyntax, parseICU } from "@typedintl/core/syntax/icu";
 import { describe, expect, it } from "vitest";
+import { compileCatalogPattern } from "../../src/catalog/patterns.js";
 import { runCli } from "../../src/cli.js";
 import { migrateCatalogObject, migrateCatalogs } from "../../src/convert/migrate.js";
 import { createMemorySourceProvider } from "../../src/project/source-provider.js";
@@ -185,18 +186,15 @@ describe("migrate --from i18next: ICU correctness", () => {
     );
   });
 
-  it("gives reserved-word locales and namespaces a binding name", async () => {
+  it("gives reserved-word namespaces a binding name", async () => {
     const sources = createMemorySourceProvider({
-      "locales/import/en.json": '{"t":"Imp"}',
-      "locales/delete/en.json": '{"t":"Del"}',
+      "locales/en/import.json": '{"t":"Imp"}',
+      "locales/th/import.json": '{"t":"Imp"}',
     });
-    await migrateCatalogs({ from: "json", to: "ts" }, sources);
-    const barrel = await sources.readFile("locales/index.ts");
-    expect(barrel).toContain('import import_ from "./import/en.js";');
-    expect(barrel).toContain('import delete_ from "./delete/en.js";');
-    const flat = createMemorySourceProvider({ "locales/default.json": '{"a":"b"}' });
-    await migrateCatalogs({ from: "json", to: "ts", defaultLocale: "default" }, flat);
-    expect(await flat.readFile("locales/default.ts")).toContain("export const default_ = ");
+    await migrateCatalogs({ from: "json" }, sources);
+    expect(await sources.readFile("locales/th/import.ts")).toContain(
+      'import type namespace from "#locales/import";',
+    );
   });
 
   it("does not let a plural group silently replace a plain message with the same key", () => {
@@ -249,7 +247,7 @@ describe("migrate output paths", () => {
 
   it("keeps {lng}/{ns}.json paths under --out instead of colliding on the basename", async () => {
     const sources = createMemorySourceProvider(files);
-    const result = await migrateCatalogs({ from: "i18next", outDir: "out" }, sources);
+    const result = await migrateCatalogs({ from: "i18next", to: "icu", outDir: "out" }, sources);
     expect(result.files.map((file) => [file.targetPath, file.locale])).toEqual([
       ["out/en/auth.json", "en"],
       ["out/en/common.json", "en"],
@@ -261,28 +259,101 @@ describe("migrate output paths", () => {
     expect(JSON.parse(await sources.readFile("out/en/common.json"))).toEqual({ hi: "Hi {name}" });
   });
 
-  it("infers the locale from the {lng} directory for --to ts and imports the default-locale namespace", async () => {
+  it("writes {lng}/{ns}.json as namespace language files, the default locale defining them", async () => {
     const sources = createMemorySourceProvider(files);
     const result = await migrateCatalogs(
-      { from: "i18next", to: "ts", outDir: "src/i18n", defaultLocale: "en" },
+      { from: "i18next", outDir: "src/i18n", defaultLocale: "en" },
       sources,
     );
     expect(result.warnings).toEqual([]);
-    const th = await sources.readFile("src/i18n/th/common.ts");
-    expect(th).toContain('import type en from "../en/common.js";');
-    expect(th).toContain("export const th = ");
-    expect(th).toContain("satisfies LocaleShape<typeof en>");
-    expect(await sources.readFile("src/i18n/en/common.ts")).toContain("export const en = ");
+    expect(result.patterns).toEqual(["src/i18n/{locale}/{namespace}.ts"]);
+    expect(await sources.readFile("src/i18n/th/common.ts")).toBe(
+      [
+        'import type { TranslationOf } from "@typedintl/core";',
+        'import type common from "#locales/common";',
+        "",
+        "export default {",
+        '  hi: "สวัสดี {name}"',
+        "} satisfies TranslationOf<typeof common>;",
+        "",
+      ].join("\n"),
+    );
+    expect(await sources.readFile("src/i18n/en/common.ts")).toBe(
+      [
+        'import { defineMessages } from "@typedintl/core";',
+        "",
+        "export default defineMessages({",
+        '  hi: "Hi {name}"',
+        "});",
+        "",
+      ].join("\n"),
+    );
   });
 
-  it("keeps the flat {lng}.json layout and in-place outputs", async () => {
+  it("splits a whole-locale {lng}.json into a namespace per top-level object", async () => {
     const sources = createMemorySourceProvider({
-      "locales/en.json": JSON.stringify({ a: "A" }),
-      "locales/fr.json": JSON.stringify({ a: "A" }),
+      "messages/en.json": JSON.stringify({
+        title: "App",
+        HomePage: { hi: "Hi" },
+        Nav: { home: "Home" },
+      }),
+      "messages/de.json": JSON.stringify({
+        title: "App",
+        HomePage: { hi: "Hallo" },
+        Nav: { home: "Start" },
+      }),
     });
-    const result = await migrateCatalogs({ from: "json", to: "ts" }, sources);
-    expect(result.files.map((file) => file.targetPath)).toEqual(["locales/en.ts", "locales/fr.ts"]);
-    expect(await sources.readFile("locales/fr.ts")).toContain('import type en from "./en.js";');
+    const result = await migrateCatalogs(
+      { from: "next-intl", inputPatterns: ["messages/*.json"] },
+      sources,
+    );
+    expect(result.files.map((file) => `${file.locale}:${file.targetPath}`)).toEqual([
+      "de:messages/de/HomePage.ts",
+      "de:messages/de/Nav.ts",
+      "de:messages/de/common.ts",
+      "en:messages/en/HomePage.ts",
+      "en:messages/en/Nav.ts",
+      "en:messages/en/common.ts",
+    ]);
+    expect(result.patterns).toEqual(["messages/{locale}/{namespace}.ts"]);
+    expect(result.warnings).toEqual([
+      'messages/de.json: title are not below a namespace: written to the namespace "common".',
+      'messages/en.json: title are not below a namespace: written to the namespace "common".',
+    ]);
+    expect(await sources.readFile("messages/de/HomePage.ts")).toContain(
+      'import type homePage from "#locales/HomePage";',
+    );
+  });
+
+  it("takes a config pattern's namespace where it matches the output", async () => {
+    const sources = createMemorySourceProvider({
+      "src/locales/fr/shop/cart.json": JSON.stringify({ total: "Total" }),
+    });
+    const result = await migrateCatalogs(
+      {
+        from: "json",
+        inputPatterns: ["src/locales/**/*.json"],
+        defaultLocale: "en",
+        namespaces: [compileCatalogPattern("src/locales/{locale}/shop/{namespace}.ts")],
+      },
+      sources,
+    );
+    expect(result.patterns).toEqual([]);
+    expect(await sources.readFile("src/locales/fr/shop/cart.ts")).toContain(
+      "satisfies TranslationOf<typeof cart>;",
+    );
+    expect(result.warnings).toEqual([
+      'src/locales/fr/shop/cart.ts: no en file of the namespace "cart" is migrated with it; its TranslationOf<typeof cart> needs one.',
+    ]);
+  });
+
+  it("refuses a locale-first file nested below its namespace", async () => {
+    const sources = createMemorySourceProvider({
+      "locales/en/pages/auth.json": JSON.stringify({ a: "A" }),
+    });
+    await expect(
+      migrateCatalogs({ from: "json", layout: "locale-first" }, sources),
+    ).rejects.toThrow(/holds one namespace per locale folder, not pages\/auth\.json/u);
   });
 
   it("takes the locale from the directory of a single namespaced file", async () => {
@@ -300,7 +371,7 @@ describe("migrate output paths", () => {
     expect(result.files[0]?.locale).toBe("th");
   });
 
-  it("migrates the namespace-first layout and writes the default-locale barrel", async () => {
+  it("migrates the namespace-first layout, the folders naming the namespace", async () => {
     const sources = createMemorySourceProvider({
       "locales/pages/auth/en.json": JSON.stringify({ title: "Sign in" }),
       "locales/pages/auth/th.json": JSON.stringify({ title: "เข้าสู่ระบบ" }),
@@ -308,7 +379,7 @@ describe("migrate output paths", () => {
       "locales/pages/courses/[courseId]/edit/en.json": JSON.stringify({ save: "Save" }),
       "locales/pages/courses/[courseId]/edit/th.json": JSON.stringify({ save: "บันทึก" }),
     });
-    const result = await migrateCatalogs({ from: "json", to: "ts" }, sources);
+    const result = await migrateCatalogs({ from: "json" }, sources);
     expect(result.warnings).toEqual([]);
     expect(result.files.map((file) => `${file.locale}:${file.targetPath}`)).toEqual([
       "en:locales/pages/auth/en.ts",
@@ -316,29 +387,14 @@ describe("migrate output paths", () => {
       "en:locales/pages/courses/[courseId]/edit/en.ts",
       "th:locales/pages/courses/[courseId]/edit/th.ts",
       "en:locales/pages/courses/en.ts",
-      "en:locales/index.ts",
     ]);
+    expect(result.patterns).toEqual(["locales/{namespace}/{locale}.ts"]);
     expect(await sources.readFile("locales/pages/auth/th.ts")).toContain(
-      'import type en from "./en.js";',
+      'import type auth from "#locales/pages/auth";',
     );
-    const barrel = await sources.readFile("locales/index.ts");
-    expect(barrel).toContain('import pagesAuth from "./pages/auth/en.js";');
-    expect(barrel).toContain(
-      'import pagesCoursesCourseIdEdit from "./pages/courses/[courseId]/edit/en.js";',
+    expect(await sources.readFile("locales/pages/courses/[courseId]/edit/th.ts")).toContain(
+      'import type edit from "#locales/pages/courses/[courseId]/edit";',
     );
-    expect(barrel).toContain('"courses": {\n      ...pagesCourses,\n      "[courseId]": {');
-    expect(barrel).toContain("} as const;");
-  });
-
-  it("orders the barrel by code unit, not by the host's locale", async () => {
-    const sources = createMemorySourceProvider({
-      "locales/a/en.json": JSON.stringify({ x: "A" }),
-      "locales/B/en.json": JSON.stringify({ x: "B" }),
-    });
-    await migrateCatalogs({ from: "json", to: "ts" }, sources);
-    const barrel = await sources.readFile("locales/index.ts");
-    expect(barrel.indexOf('from "./B/en.js"')).toBeGreaterThan(-1);
-    expect(barrel.indexOf('from "./B/en.js"')).toBeLessThan(barrel.indexOf('from "./a/en.js"'));
   });
 
   it("names the file a JSON parse error comes from", async () => {
@@ -351,28 +407,6 @@ describe("migrate output paths", () => {
     );
   });
 
-  it("keeps a namespace's own keys under a folder that a child namespace also nests in", async () => {
-    const sources = createMemorySourceProvider({
-      "locales/pages/[id]/en.json": JSON.stringify({
-        components: { Card: { title: "Card" } },
-        heading: "Item",
-      }),
-      "locales/pages/[id]/components/Price/en.json": JSON.stringify({ total: "Total" }),
-    });
-    await migrateCatalogs({ from: "json", to: "ts" }, sources);
-    const barrel = await sources.readFile("locales/index.ts");
-    expect(barrel).toContain(
-      [
-        '    "[id]": {',
-        "      ...pagesId,",
-        '      "components": {',
-        "        ...pagesId.components,",
-        '        "Price": {',
-        "          ...pagesIdComponentsPrice,",
-      ].join("\n"),
-    );
-  });
-
   it("tells a short namespace folder from a locale folder in the auto layout", async () => {
     const uiFiles = { "locales/ui/button/en.json": JSON.stringify({ ok: "OK" }) };
     const auto = await migrateCatalogs(
@@ -382,7 +416,6 @@ describe("migrate output paths", () => {
     // "ui" is no language CLDR knows, "en" is: namespace-first.
     expect(auto.files.map((file) => `${file.locale}:${file.targetPath}`)).toEqual([
       "en:locales/ui/button/en.ts",
-      "en:locales/index.ts",
     ]);
     const faq = await migrateCatalogs(
       { from: "json", to: "icu", dryRun: true },
@@ -405,7 +438,6 @@ describe("migrate output paths", () => {
     );
     expect(forced.files.map((file) => `${file.locale}:${file.targetPath}`)).toEqual([
       "en:locales/ui/button/en.ts",
-      "en:locales/index.ts",
     ]);
     const { io, stderr } = makeIo(uiFiles);
     expect(
@@ -440,7 +472,26 @@ describe("migrate CLI: explicit output mode", () => {
     expect(await runCli(["migrate", "--from", "i18next", "--out", "o", "--in-place"], io)).toBe(2);
     expect(await runCli(["migrate", "--from", "i18next", "--dry-run"], io)).toBe(0);
     expect(await memory.readFile("locales/en.json")).toBe(original);
-    expect(await runCli(["migrate", "--from", "i18next", "--in-place"], io)).toBe(0);
+    expect(await runCli(["migrate", "--from", "i18next", "--to", "icu", "--in-place"], io)).toBe(0);
     expect(JSON.parse(await memory.readFile("locales/en.json"))).toEqual({ hello: "Hello {name}" });
+  });
+
+  it("goes from i18next JSON to namespace modules in one run, and prints the setup they need", async () => {
+    const { io, stdout, memory } = makeIo({
+      "public/locales/en/common.json": JSON.stringify({ hi: "Hi {{name}}" }),
+      "public/locales/de/common.json": JSON.stringify({ hi: "Hallo {{name}}" }),
+    });
+    const args = ["migrate", "--from", "i18next", "--in", "public/locales", "--out", "src/locales"];
+    expect(await runCli(args, io)).toBe(0);
+    expect(await memory.readFile("src/locales/en/common.ts")).toContain("defineMessages({");
+    expect(await memory.readFile("src/locales/de/common.ts")).toContain(
+      "satisfies TranslationOf<typeof common>;",
+    );
+    expect(stdout).toEqual([
+      "public/locales/de/common.json -> src/locales/de/common.ts",
+      "public/locales/en/common.json -> src/locales/en/common.ts",
+      'Set "catalogs": "src/locales/{locale}/{namespace}.ts" in the typedintl config.',
+      'Set "imports": { "#locales/*": "./src/locales/en/*.ts" } in package.json, so code imports a namespace as "#locales/<namespace>".',
+    ]);
   });
 });

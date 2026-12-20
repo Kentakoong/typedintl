@@ -4,12 +4,12 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { trustedCatalogs } from "../../../typedintl/src/core/trust.js";
-import { firstUnsafeKey, NOT_VERIFIED, staticExports } from "../../src/precompile/json-module.js";
 import {
-  transformCatalogModule,
-  transformJsonCatalog,
-  UnsafeCatalogKeyError,
-} from "../../src/precompile/transform.js";
+  firstUnsafeKey,
+  NOT_VERIFIED,
+  staticExports,
+} from "../../src/precompile/static-exports.js";
+import { transformCatalogModule, UnsafeCatalogKeyError } from "../../src/precompile/transform.js";
 import { parseCliConfig } from "../../src/project/config.js";
 
 const config = parseCliConfig({
@@ -17,13 +17,11 @@ const config = parseCliConfig({
   syntax: "icu",
   catalogs: "src/i18n/locales/{locale}/{namespace}.ts",
 });
-const jsonConfig = parseCliConfig({ syntax: "icu", catalogs: ["locales/*.json"] });
 const TRUST_CALL = "__typedintl_trustedCatalog(";
 const fixtures = fileURLToPath(new URL("../fixtures/", import.meta.url));
 
 let root = "";
 const moduleId = (): string => path.join(root, "src/i18n/locales/de/home.ts");
-const jsonId = (): string => path.join(root, "locales/de.json");
 
 beforeAll(() => {
   root = mkdtempSync(path.join(tmpdir(), "typedintl-trusted-"));
@@ -109,27 +107,6 @@ describe("build-time key check", () => {
     }
   });
 
-  it("refuses them in JSON catalogs at any depth, with or without the bundler's module", () => {
-    const poisoned: readonly (readonly [json: string, key: string])[] = [
-      ['{"a":{"b":{"__proto__":{"x":"y"}}}}', "__proto__"],
-      ['{"constructor":"x"}', "constructor"],
-      ['{"a":[{"b":{"prototype":"Hallo {name}"}}]}', "prototype"],
-    ];
-    const runs = poisoned.flatMap(([json, key]) =>
-      [undefined, `export default ${json};\n`].flatMap((module) =>
-        [true, false].map((register) => ({ json, key, module, register })),
-      ),
-    );
-    for (const { json, key, module, register } of runs) {
-      const options = { json, module, id: jsonId(), config: jsonConfig, root, register };
-      const error = thrown(() => transformJsonCatalog(options));
-      expect(error).toBeInstanceOf(UnsafeCatalogKeyError);
-      expect(error instanceof Error ? error.message : "").toContain(
-        `Unsafe catalog key "${key}" at locales/de.json:`,
-      );
-    }
-  });
-
   it("accepts keys that only look like the unsafe ones", () => {
     const out = transformModule(
       'export default { proto: "a", constructors: "b", Prototype: "{n}", __proto: "c" };\n',
@@ -204,13 +181,6 @@ describe("trusted catalogs", () => {
     expect(transformModule(ok)?.code).toContain(TRUST_CALL);
   });
 
-  it("does not mark the bundler's JSON module when an unused const runs code", () => {
-    const json = '{ "home": { "title": "Hallo {name}" } }';
-    const module = `const home = { title: "Hallo {name}" };\nconst _ = Object.assign(home, globalThis.extra);\nexport default { home };\n`;
-    const out = transformJsonCatalog({ json, module, id: jsonId(), config: jsonConfig, root });
-    expect(out?.code ?? "").not.toContain(TRUST_CALL);
-  });
-
   // Review finding 68-3: past 64 levels the keys were not checked, so "no unsafe key" is unknown.
   it("does not mark a static value nested deeper than it verifies", () => {
     const deep = JSON.parse(nestedJson(70, '{"m":"hi"}')) as unknown;
@@ -225,17 +195,13 @@ describe("trusted catalogs", () => {
     const tooDeep = nestedJson(65, '{"m":"hi"}');
     const deepest = nestedJson(64, '{"m":"hi"}');
     for (const register of [true, false]) {
-      const json = { id: jsonId(), config: jsonConfig, root, register };
-      const jsonError = thrown(() => transformJsonCatalog({ ...json, json: tooDeep }));
-      expect(jsonError).toBeInstanceOf(UnsafeCatalogKeyError);
-      expect(jsonError instanceof Error ? jsonError.message : "").toContain(
-        "Catalog nests deeper than 64 levels",
-      );
-      expect(transformJsonCatalog({ ...json, json: deepest })?.code ?? "").toContain(TRUST_CALL);
       const moduleError = thrown(() => transformModule(`export default ${tooDeep};\n`, register));
       expect(moduleError).toBeInstanceOf(UnsafeCatalogKeyError);
       expect(moduleError instanceof Error ? moduleError.message : "").toContain(
         "src/i18n/locales/de/home.ts:1:",
+      );
+      expect(moduleError instanceof Error ? moduleError.message : "").toContain(
+        "Catalog nests deeper than 64 levels",
       );
       // Accepted (the static evaluator's own limit may leave it unmarked: the runtime scan then runs).
       expect(
@@ -264,37 +230,17 @@ describe("trusted catalogs", () => {
     }
   });
 
-  it("marks a JSON catalog module it emits", async () => {
-    const json = '{ "home": { "title": "Hallo {name}" } }';
-    const out = transformJsonCatalog({ json, id: jsonId(), config: jsonConfig, root });
-    expect(out?.code).toContain(`${TRUST_CALL}__typedintl_json)`);
-    const value = await importCode(out?.code ?? "", "trusted-json");
-    expect(typeof value === "object" && value !== null && trustedCatalogs.has(value)).toBe(true);
-  });
-
-  it("marks the bundler's JSON module only when its default export is provably the JSON", () => {
-    const json = '{ "home": { "title": "Hallo {name}", "plain": "Hallo" } }';
-    const exact =
-      'export const home = { title: "Hallo {name}", plain: "Hallo" };\nexport default { home };\n';
-    const out = transformJsonCatalog({
-      json,
-      module: exact,
-      id: jsonId(),
-      config: jsonConfig,
-      root,
-    });
-    expect(out?.code).toContain(`${TRUST_CALL}__typedintl_default)`);
-    const parsed = `export default JSON.parse(${JSON.stringify(json)});\n`;
-    expect(
-      transformJsonCatalog({ json, module: parsed, id: jsonId(), config: jsonConfig, root })?.code,
-    ).toContain(TRUST_CALL);
-    for (const module of [
-      "export default { home: {} };\n",
-      "export default globalThis.catalog;\n",
+  // The build cannot see these keys, so it leaves them to the runtime scan.
+  it("does not mark a module whose default export is JSON.parse, of unsafe keys or runtime data", () => {
+    const poisoned = ['{"a":{"b":{"__proto__":{"x":"y"}}}}', '{"a":[{"b":{"prototype":"x"}}]}'];
+    const sources = [
+      ...poisoned.map((json) => `export default JSON.parse(${JSON.stringify(json)});\n`),
       'export default JSON.parse(localStorage.getItem("catalog"));\n',
-    ]) {
-      const other = transformJsonCatalog({ json, module, id: jsonId(), config: jsonConfig, root });
-      expect(other?.code ?? "").not.toContain(TRUST_CALL);
+    ];
+    for (const source of sources) {
+      for (const register of [true, false]) {
+        expect(transformModule(source, register)?.code ?? "").not.toContain(TRUST_CALL);
+      }
     }
   });
 
@@ -303,15 +249,6 @@ describe("trusted catalogs", () => {
     expect(out?.code).toContain(TRUST_CALL);
     expect(out?.code).not.toContain("registerCompiled");
     expect(transformModule("export default makeCatalog();\n", false)).toBeNull();
-    const json = transformJsonCatalog({
-      json: '{ "title": "Hallo {name}" }',
-      id: jsonId(),
-      config: jsonConfig,
-      root,
-      register: false,
-    });
-    expect(json?.code).toContain(TRUST_CALL);
-    expect(json?.code).not.toContain("registerCompiled");
   });
 });
 
@@ -325,7 +262,6 @@ describe("other syntaxes", () => {
         syntax,
         catalogs: "src/i18n/locales/{locale}/{namespace}.ts",
       });
-      const json = parseCliConfig({ syntax, catalogs: ["locales/*.json"] });
 
       expect(
         thrown(() =>
@@ -335,24 +271,6 @@ describe("other syntaxes", () => {
       const out = transformModule('export default { hi: "Hi {name}" };\n', true, moduleConfig);
       expect(out?.code).toContain(TRUST_CALL);
       expect(out?.code).not.toContain("registerCompiled");
-      expect(
-        thrown(() =>
-          transformJsonCatalog({
-            json: '{"a":{"prototype":"x"}}',
-            id: jsonId(),
-            config: json,
-            root,
-          }),
-        ),
-      ).toBeInstanceOf(UnsafeCatalogKeyError);
-      const fromJson = transformJsonCatalog({
-        json: '{"hi":"Hi {{name}}"}',
-        id: jsonId(),
-        config: json,
-        root,
-      });
-      expect(fromJson?.code).toContain(TRUST_CALL);
-      expect(fromJson?.code).not.toContain("registerCompiled");
     },
   );
 });

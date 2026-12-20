@@ -19,6 +19,9 @@ import { compileGlobs, matchesAnyGlob } from "./source-provider.js";
 const RuleSeveritySchema = zod.enum(["off", "info", "warning", "error"]);
 const SyntaxKindSchema = zod.enum(["icu", "simple", "i18next"]);
 
+/** Where catalogs are looked for without a `catalogs` setting: TypeScript and JavaScript modules. */
+export const DEFAULT_CATALOGS_GLOB = "locales/**/*.{ts,mts,js,mjs}";
+
 const LOCALE_TOKEN = "{locale}";
 const NAMESPACE_TOKEN = "{namespace}";
 
@@ -185,7 +188,7 @@ const configShape = {
   defaultLocale: zod.prefault(zod.string(), "en"),
   locales: zod.optional(zod.array(zod.string())),
   requiredLocales: zod.optional(zod.array(zod.string())),
-  catalogs: zod.prefault(CatalogsSchema, ["locales/**/*.{json,ts,mts,js,mjs}"]),
+  catalogs: zod.prefault(CatalogsSchema, [DEFAULT_CATALOGS_GLOB]),
   include: zod.prefault(zod.array(zod.string()), ["src/**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}"]),
   exclude: zod.prefault(zod.array(zod.string()), [
     "**/node_modules/**",
@@ -914,4 +917,25 @@ export async function loadCliConfigFiles(
 export async function findConfigFile(sources: SourceProvider): Promise<string | undefined> {
   const found = await sources.listFiles(DEFAULT_CONFIG_PATHS);
   return DEFAULT_CONFIG_PATHS.find((candidate) => found.includes(candidate));
+}
+
+/**
+ * How to convert a project's JSON catalogs: with a `{namespace}` catalogs pattern, the namespace
+ * migration (which also points the config and the code at the new modules); else `migrate --from
+ * json`, which writes a namespace module per file (per top-level key for a whole-locale file).
+ *
+ * @param config - The project's config.
+ * @param files - Its JSON catalogs.
+ * @returns The sentence to show.
+ */
+export function jsonCatalogHint(config: CliConfig, files: readonly string[]): string {
+  if (config.catalogPatterns?.some((entry) => entry.pattern.includes("{namespace}")) === true) {
+    return "Convert them to TypeScript namespace modules with `typedintl migrate --to namespaces`";
+  }
+  const dirs = files.map((file) => file.split("/").slice(0, -1));
+  const [first = []] = dirs;
+  let depth = 0;
+  while (depth < first.length && dirs.every((dir) => dir[depth] === first[depth])) depth++;
+  const input = first.slice(0, depth).join("/") || ".";
+  return `Convert them to TypeScript namespace modules with \`typedintl migrate --from json --in ${input} --in-place\` (--from i18next or next-intl for those formats), then set "catalogs" to the pattern it prints`;
 }

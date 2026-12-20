@@ -11,9 +11,7 @@ import {
   cleanModuleId,
   isCatalogModule,
   isPrecompileTarget,
-  jsonToModule,
   transformCatalogModule,
-  transformJsonCatalog,
 } from "../../src/precompile/transform.js";
 import { parseCliConfig } from "../../src/project/config.js";
 
@@ -24,7 +22,6 @@ const config = parseCliConfig({
 });
 
 let root = "";
-const jsonCatalog = (): string => path.join(root, "locales/de.json");
 const catalog = (locale: string, ns: string): string =>
   path.join(root, "src/i18n/locales", locale, `${ns}.ts`);
 
@@ -153,6 +150,11 @@ describe("transformCatalogModule", () => {
     expect(
       transformCatalogModule({ code, id: path.join(root, "src/App.ts"), config, root }),
     ).toBeNull();
+    // JSON is no catalog, even where the catalogs globs match it.
+    const withJson = parseCliConfig({ syntax: "icu", catalogs: ["locales/*.{json,ts}"] });
+    const json = '{ "greet": "Hi {name}" }';
+    const jsonId = path.join(root, "locales/de.json");
+    expect(transformCatalogModule({ code: json, id: jsonId, config: withJson, root })).toBeNull();
     const simple = parseCliConfig({ ...config, syntax: "simple" });
     expect(
       onlyMarked(transformCatalogModule({ code, id: catalog("en", "a"), config: simple, root })),
@@ -431,60 +433,6 @@ describe("extraction misses", () => {
     expect(out?.code).toContain(
       `__typedintl_compileValues([m], ${JSON.stringify({ "Seen {name}": parseICU("Seen {name}").ir })}), ${ICU_COMPILED_VERSION});`,
     );
-  });
-});
-
-describe("transformJsonCatalog", () => {
-  const jsonConfig = parseCliConfig({ syntax: "icu", catalogs: ["locales/*.json"] });
-  const json = '{\n  "home": { "title": "Hallo {name}", "plain": "Hallo" },\n  "a-b": "x"\n}\n';
-
-  it("appends the registration to the bundler's module", () => {
-    const module = "export default { home: {} };\n";
-    const out = transformJsonCatalog({ json, module, id: jsonCatalog(), config: jsonConfig, root });
-    expect(out?.code.startsWith(module)).toBe(true);
-    expect(Object.keys(registered(out?.code ?? ""))).toEqual(["Hallo {name}"]);
-  });
-
-  it("emits a module with a default export and identifier-safe named exports", async () => {
-    const out = transformJsonCatalog({ json, id: jsonCatalog(), config: jsonConfig, root });
-    const code = out?.code ?? "";
-    expect(code).toContain("export default __typedintl_json;");
-    expect(code).toContain('export const home = __typedintl_json["home"];');
-    expect(code).not.toContain("a-b =");
-    expect(Object.keys(registered(code))).toEqual(["Hallo {name}"]);
-    const file = fileURLToPath(new URL("../fixtures/json-module.tmp.ts", import.meta.url));
-    writeFileSync(file, code);
-    try {
-      const mod: unknown = await import(pathToFileURL(file).href);
-      expect(
-        typeof mod === "object" && mod !== null ? Reflect.get(mod, "home") : undefined,
-      ).toEqual({
-        title: "Hallo {name}",
-        plain: "Hallo",
-      });
-    } finally {
-      rmSync(file, { force: true });
-    }
-    expect(hasCompiled("Hallo {name}")).toBe(true);
-  });
-
-  it("throws at the JSON line and column; skips non-catalogs; register: false only marks", () => {
-    const bad = '{\n  "title": "Hallo {name"\n}\n';
-    expect(() =>
-      transformJsonCatalog({ json: bad, id: jsonCatalog(), config: jsonConfig, root }),
-    ).toThrow("locales/de.json:2:12");
-    const other = path.join(root, "src/data.json");
-    expect(transformJsonCatalog({ json, id: other, config: jsonConfig, root })).toBeNull();
-    const unregistered = transformJsonCatalog({
-      json,
-      id: jsonCatalog(),
-      config: jsonConfig,
-      root,
-      register: false,
-    });
-    expect(unregistered?.code).toContain("__typedintl_trustedCatalog(__typedintl_json)");
-    expect(unregistered?.code).not.toContain("registerCompiled");
-    expect(jsonToModule("[1]", jsonCatalog()).code).toContain("export default __typedintl_json;");
   });
 });
 

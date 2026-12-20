@@ -13,6 +13,7 @@ import {
   createMemorySourceProvider,
 } from "../../src/project/source-provider.js";
 import type { SourceProvider } from "../../src/types.js";
+import { catalogModule } from "../helpers/catalog-module.js";
 
 const CONFIG = JSON.stringify({ defaultLocale: "en", include: ["src/**/*.ts"] });
 
@@ -26,8 +27,8 @@ function pkg(
   return {
     [`${dir}/package.json`]: JSON.stringify({ name: dir }),
     [`${dir}/.typedintlrc.json`]: CONFIG,
-    [`${dir}/locales/en.json`]: JSON.stringify(en),
-    [`${dir}/locales/th.json`]: JSON.stringify(th),
+    [`${dir}/locales/en.ts`]: catalogModule(en),
+    [`${dir}/locales/th.ts`]: catalogModule(th),
     [`${dir}/src/app.ts`]: used.map((key) => `t("${key}");`).join("\n"),
   };
 }
@@ -67,7 +68,7 @@ function captureIo(sources: SourceProvider): { io: CliIo; stdout: string[]; stde
 const catalogOnly = (dir: string, rules: Record<string, string>): Record<string, string> => ({
   [`${dir}/package.json`]: "{}",
   [`${dir}/.typedintlrc.json`]: JSON.stringify({ defaultLocale: "en", rules }),
-  [`${dir}/locales/en.json`]: JSON.stringify({ x: "X" }),
+  [`${dir}/locales/en.ts`]: catalogModule({ x: "X" }),
 });
 
 describe("parseWorkspaceYaml", () => {
@@ -150,8 +151,8 @@ describe("checkWorkspace", () => {
       ["packages/ui", true],
     ]);
     const found = result.diagnostics.map((d) => `${d.rule}:${d.key ?? ""}:${d.file ?? ""}`);
-    expect(found).toContain("missing-key:extra:apps/auth/locales/th.json");
-    expect(found).toContain("unused-key:extra:apps/auth/locales/en.json");
+    expect(found).toContain("missing-key:extra:apps/auth/locales/th.ts");
+    expect(found).toContain("unused-key:extra:apps/auth/locales/en.ts");
     expect(found).toContain("undefined-key:nope:apps/learner/src/app.ts");
     expect(found.some((entry) => entry.includes("packages/legacy"))).toBe(false);
     expect(result.passed).toBe(false);
@@ -174,12 +175,12 @@ describe("checkWorkspace", () => {
       "apps/a/package.json": "{}",
       "apps/a/typedintl.config.json": JSON.stringify({
         locales: ["en", "de", "fr"],
-        catalogs: "locales/{locale}.json",
+        catalogs: "locales/{locale}.ts",
         rules: { "unused-key": "off", "no-files": "off" },
       }),
-      "apps/a/locales/en.json": JSON.stringify(en),
-      "apps/a/locales/de.json": "{}",
-      "apps/a/locales/fr.json": "{}",
+      "apps/a/locales/en.ts": catalogModule(en),
+      "apps/a/locales/de.ts": catalogModule({}),
+      "apps/a/locales/fr.ts": catalogModule({}),
     });
     const result = await checkWorkspace(sources);
     expect(result.diagnostics).toHaveLength(140_000);
@@ -206,7 +207,7 @@ describe("typedintl check --workspace", () => {
     });
     const { io, stdout } = captureIo(sources);
     expect(await runCli(["check", "-w", "--format", "github"], io)).toBe(0);
-    expect(stdout.join("\n")).toContain("file=apps/b/locales/en.json");
+    expect(stdout.join("\n")).toContain("file=apps/b/locales/en.ts");
   });
 
   it("decides an empty run per package from its no-files rule, and names the package", async () => {
@@ -243,7 +244,7 @@ describe("typedintl check --workspace", () => {
 
 /** A shared catalog with a used key, an unused one and an invalid message. */
 const sharedCatalog = (th: boolean): string =>
-  JSON.stringify({ used: th ? "ใช้" : "Used", idle: "Idle", bad: "{x" }, null, 2);
+  catalogModule({ used: th ? "ใช้" : "Used", idle: "Idle", bad: "{x" }, 2);
 
 describe("workspace edge cases", () => {
   it("reads an unindented block list", () => {
@@ -267,8 +268,8 @@ describe("workspace edge cases", () => {
         "packages/i18n/.typedintlrc.json",
         JSON.stringify({ defaultLocale: "en", rules: { "no-files": "off" } }),
       );
-      write("packages/i18n/locales/en.json", sharedCatalog(false));
-      write("packages/i18n/locales/th.json", sharedCatalog(true));
+      write("packages/i18n/locales/en.ts", sharedCatalog(false));
+      write("packages/i18n/locales/th.ts", sharedCatalog(true));
       for (const dir of ["apps/a", "apps/b"]) {
         write(`${dir}/package.json`, "{}");
         write(
@@ -276,7 +277,7 @@ describe("workspace edge cases", () => {
           JSON.stringify({
             defaultLocale: "en",
             include: ["src/**/*.ts"],
-            catalogs: "../../packages/i18n/locales/{locale}.json",
+            catalogs: "../../packages/i18n/locales/{locale}.ts",
           }),
         );
         write(`${dir}/src/a.ts`, 't("used"); t("bad");');
@@ -287,10 +288,10 @@ describe("workspace edge cases", () => {
           .filter((d) => d.rule === rule)
           .map((d) => `${d.file}:${d.locale ?? ""}:${d.key ?? ""}`);
       expect(of("icu-syntax")).toEqual([
-        "packages/i18n/locales/en.json:en:bad",
-        "packages/i18n/locales/th.json:th:bad",
+        "packages/i18n/locales/en.ts:en:bad",
+        "packages/i18n/locales/th.ts:th:bad",
       ]);
-      expect(of("unused-key")).toEqual(["packages/i18n/locales/en.json:en:idle"]);
+      expect(of("unused-key")).toEqual(["packages/i18n/locales/en.ts:en:idle"]);
       expect(result.errors).toBe(2);
     } finally {
       rmSync(root, { recursive: true, force: true });
@@ -303,14 +304,14 @@ describe("workspace edge cases", () => {
       "pnpm-workspace.yaml": "packages:\n  - apps/*\n  - apps/*/*\n",
       "apps/web/package.json": "{}",
       "apps/web/.typedintlrc.json": JSON.stringify({ defaultLocale: "en", include: ["**/*.ts"] }),
-      "apps/web/locales/en.json": JSON.stringify({ a: "A" }),
+      "apps/web/locales/en.ts": catalogModule({ a: "A" }),
       "apps/web/a.ts": 't("a");',
       "apps/web/admin/package.json": "{}",
       "apps/web/admin/.typedintlrc.json": JSON.stringify({
         defaultLocale: "en",
         include: ["**/*.ts"],
       }),
-      "apps/web/admin/locales/en.json": JSON.stringify({ b: "B" }),
+      "apps/web/admin/locales/en.ts": catalogModule({ b: "B" }),
       "apps/web/admin/b.ts": 't("b"); t("missing");',
     });
     const result = await checkWorkspace(sources);
@@ -504,16 +505,16 @@ function sharedCatalogApps(
     "pnpm-workspace.yaml": "packages: [a, b, shared]\n",
     "shared/package.json": "{}",
     "shared/src/index.ts": "export {};\n",
-    "shared/locales/en/card.json": '{ "title": "Title" }',
-    "shared/locales/th/card.json": "{}",
+    "shared/locales/en/card.ts": catalogModule({ title: "Title" }),
+    "shared/locales/th/card.ts": catalogModule({}),
   };
   if (owner !== undefined) {
-    files["shared/.typedintlrc.json"] = inTwoLocales("locales/{locale}/{namespace}.json", owner);
+    files["shared/.typedintlrc.json"] = inTwoLocales("locales/{locale}/{namespace}.ts", owner);
   }
   for (const [name, extra] of Object.entries(apps)) {
     files[`${name}/package.json`] = "{}";
     files[`${name}/.typedintlrc.json`] = inTwoLocales(
-      "../shared/locales/{locale}/{namespace}.json",
+      "../shared/locales/{locale}/{namespace}.ts",
       extra,
     );
     files[`${name}/src/a.ts`] =

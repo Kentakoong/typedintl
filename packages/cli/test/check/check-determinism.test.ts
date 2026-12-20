@@ -20,7 +20,7 @@ import {
   runCli,
   type SourceProvider,
 } from "../../src/index.js";
-import { transformCatalogModule, transformJsonCatalog } from "../../src/precompile/transform.js";
+import { transformCatalogModule } from "../../src/precompile/transform.js";
 import { generateProject, readJsonObject } from "../helpers/project-gen.js";
 
 /** Deterministic PRNG (mulberry32). */
@@ -160,8 +160,8 @@ describe("typedintl check is deterministic", () => {
         codes: 0,
         seed: 3,
       });
-      writeFileSync(path.join(dir, "locales/de/ns0.json"), "{ not json");
-      writeFileSync(path.join(dir, "locales/de/ns1.json"), '{"a": ');
+      writeFileSync(path.join(dir, "locales/de/ns0.ts"), "export default { not valid");
+      writeFileSync(path.join(dir, "locales/de/ns1.ts"), 'export default {"a": ');
       const runs = await inSequence(5, (seed) =>
         check(["--format", "json", "--cwd", dir], (cwd) => shuffledDisk(cwd ?? dir, seed + 1)),
       );
@@ -241,20 +241,12 @@ describe("build plugin transforms in parallel", () => {
         return {
           id: path.join(dir, "locales", index % 2 === 0 ? "en" : "de", `ns${index}.ts`),
           code: `export default {\n${entries.join("\n")}\n};\n`,
-          json: JSON.stringify({ a: `${templates[index % templates.length] ?? ""} ${index}` }),
         };
       });
-      const transformOne = (mod: (typeof modules)[number]) => ({
-        module: transformCatalogModule({ code: mod.code, id: mod.id, config, root: dir }),
-        json: transformJsonCatalog({
-          json: mod.json,
-          id: mod.id.replace(/\.ts$/u, ".json"),
-          config,
-          root: dir,
-        }),
-      });
+      const transformOne = (mod: (typeof modules)[number]) =>
+        transformCatalogModule({ code: mod.code, id: mod.id, config, root: dir });
       const serial = modules.map((mod) => transformOne(mod));
-      expect(serial.every((out) => out.module !== null)).toBe(true);
+      expect(serial.every((out) => out !== null)).toBe(true);
       const order = modules.map((_, index) => index).toSorted(() => random() - 0.5);
       const parallel = await Promise.all(
         [...order, ...order].map(async (index) => {

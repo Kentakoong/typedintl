@@ -1,6 +1,6 @@
 import { isArr, isObj, isSafeKey } from "@typedintl/shared";
 import type { CatalogLeaf } from "./catalog.js";
-import type { ParsedValueNode } from "./json-source-map.js";
+import type { ParsedValueNode } from "./value-tree.js";
 
 export interface MutableLocaleCatalog {
   readonly locale: string;
@@ -23,8 +23,8 @@ export interface CatalogPosition {
 }
 
 /**
- * One key defined twice for a locale: a duplicate JSON object key, a dotted key next to the nested
- * one (`"a.b"` and `{ "a": { "b" } }`), or two catalog files for the same namespace. The later
+ * One key defined twice for a locale: a key written twice in one object literal, a dotted key next
+ * to the nested one (`"a.b"` and `{ "a": { "b" } }`), or two catalog files for the same namespace. The later
  * definition (`file`/`line`/`column`) replaces the earlier one (`previous`).
  */
 export interface CatalogDuplicateKey extends CatalogPosition {

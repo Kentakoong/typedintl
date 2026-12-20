@@ -64,12 +64,11 @@ interface Loader {
 }
 
 /**
- * One loader per job: catalog modules, JSON catalogs, `exclude`d importers, imports of namespace
- * modules, and the modules those imports name.
+ * One loader per job: catalog modules, `exclude`d importers, imports of namespace modules, and the
+ * modules those imports name.
  */
 interface Loaders {
   readonly catalog: Loader;
-  readonly json: Loader | undefined;
   readonly redirect: Loader | undefined;
   readonly importer: Loader;
   readonly namespace: Loader;
@@ -202,10 +201,6 @@ function conditionRules(
       },
     ],
   ];
-  if (loaders.json !== undefined) {
-    const condition = within({ not: "foreign" }, catalogs);
-    rules.push(["*.json", { condition, loaders: [loaders.json], as: "*.js" }]);
-  }
   if (loaders.redirect !== undefined) {
     if (setup.exclude.length > 0) {
       rules.push([
@@ -268,9 +263,9 @@ function conditionRuleSets(
 /**
  * Next 15 matches a rule key with a `/` against the path relative to the project, written with a
  * leading `./` (`./src/...`); keys without it never match. The glob is normalized as the CLI reads
- * it first (`/locales/*.json` and `./locales/*.json` both become `./locales/*.json`).
+ * it first (`/locales/*.ts` and `./locales/*.ts` both become `./locales/*.ts`).
  *
- * A glob above the project (`../shared/locales/*.json`, a monorepo package) keeps its `../`: the
+ * A glob above the project (`../shared/locales/*.ts`, a monorepo package) keeps its `../`: the
  * relative path Turbopack matches is written the same way for a file above the project, and
  * Turbopack only reads such a file when `turbopack.root` contains it (Next's docs: files outside
  * the root are not resolved). Next 16 uses {@link pathPattern} instead, which drops the leading
@@ -287,20 +282,13 @@ function ruleKey(glob: string): string {
  */
 function globRules(globs: readonly string[], setup: BuildSetup, loaders: Loaders) {
   const rules: [string, object][] = [];
-  const add = (glob: string, json: boolean): void => {
-    if (!json) rules.push([glob, { loaders: [loaders.catalog] }]);
-    else if (loaders.json !== undefined) {
-      rules.push([glob, { loaders: [loaders.json], as: "*.js" }]);
-    }
+  const add = (glob: string): void => {
+    rules.push([glob, { loaders: [loaders.catalog] }]);
   };
   for (const glob of globs.flatMap((pattern) => expandBraces(pattern))) {
     const key = ruleKey(glob);
-    if (JSON_PATH_RE.test(key)) add(key, true);
-    else if (CODE_EXT_RE.test(key)) add(key, false);
-    else {
-      add(`${key}.${CODE_EXTENSIONS}`, false);
-      add(`${key}.json`, true);
-    }
+    if (JSON_PATH_RE.test(key)) continue;
+    add(CODE_EXT_RE.test(key) ? key : `${key}.${CODE_EXTENSIONS}`);
   }
   // Next 15 has no `foreign` or `content` condition: `node_modules` importers get the alias there.
   const { redirect } = loaders;
@@ -394,13 +382,6 @@ function addWebpackRules(
     enforce: "pre",
     use: [loaders.catalog],
   });
-  if (loaders.json !== undefined) {
-    out.module.rules.push({
-      test: (file: string) => file.endsWith(".json") && isWorkspaceCatalogModule(setup, file),
-      type: "javascript/auto",
-      use: [loaders.json],
-    });
-  }
   if (loaders.redirect !== undefined) {
     out.module.rules.push({
       test: (file: string) => keepsParserImporter(file, root, setup.exclude),
@@ -474,8 +455,6 @@ function loadersOf(
   };
   return {
     catalog: { loader, options: base },
-    // Every syntax: keys are checked and verified catalogs marked trusted, precompiled or not.
-    json: { loader, options: { ...base, mode: "json" } },
     redirect: register
       ? { loader, options: { ...base, mode: "redirect", exclude: setup.exclude } }
       : undefined,
@@ -498,10 +477,10 @@ function loadersFor(setup: BuildSetup, options: TypedintlBuildOptions): NextLoad
  * (`next build --webpack`) and Turbopack (the default), server and client compilations alike.
  *
  * - A loader appends `registerCompiled({...IR})` to each catalog module (the `catalogs` globs of
- *   `typedintl.config.ts`, `.ts`/`.js` or `.json`) and fails the build on an invalid ICU message.
+ *   `typedintl.config.ts`, `.ts`/`.js` modules) and fails the build on an invalid ICU message.
  * - For every syntax, and with `precompile: false`: a catalog key named `__proto__`,
- *   `constructor` or `prototype` fails the build, and verified catalogs (JSON, or modules built
- *   only from literal `const`s and exports) are marked with `trustedCatalog`, so loading them skips
+ *   `constructor` or `prototype` fails the build, and verified catalogs (modules built only from
+ *   literal `const`s and exports) are marked with `trustedCatalog`, so loading them skips
  *   the runtime key scan.
  * - `@typedintl/core/syntax/icu` resolves to `@typedintl/core/syntax/icu/precompiled` (webpack
  *   `resolve.alias` with an exact `$` key, Turbopack `resolveAlias`), so no parser ships. The

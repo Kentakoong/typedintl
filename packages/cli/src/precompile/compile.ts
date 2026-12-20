@@ -147,7 +147,7 @@ async function findUnresolved(
   sources: SourceProvider,
   catalogFiles: ReadonlySet<string>,
 ): Promise<CompileUnresolved[]> {
-  const modules = [...catalogFiles].filter((file) => !file.endsWith(".json")).toSorted();
+  const modules = [...catalogFiles].toSorted();
   const contents = await Promise.all(modules.map((file) => sources.readFile(file)));
   const found: CompileUnresolved[] = [];
   for (const [index, file] of modules.entries()) {

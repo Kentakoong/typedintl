@@ -5,6 +5,7 @@ import {
   type CatalogParseCache,
   type CatalogLoadError,
   type CatalogPosition,
+  jsonCatalogFiles,
   type LocaleCatalog,
   placeholdersOf,
 } from "../catalog/catalog.js";
@@ -13,6 +14,7 @@ import {
   errorContractSettings,
   getRuleSeverity,
   isRuleOff,
+  jsonCatalogHint,
   parseCliConfig,
   type CliConfig,
   type CliConfigInput,
@@ -1323,6 +1325,8 @@ export async function checkProjectCached(
   cache: CheckCache,
 ): Promise<CachedCheck> {
   const config = parseCliConfig(rawConfig ?? {});
+  const json = await jsonCatalogFiles(sources, config);
+  if (json.length > 0) return { result: jsonCatalogsResult(config, json), catalogFiles: new Set() };
   const inputs = await loadProjectInputs(sources, config, options, cache.catalogs);
   const { unsupported, catalogFiles, codeFiles, loaded, scans } = inputs;
   const { catalogs } = loaded;
@@ -1409,6 +1413,42 @@ function countSeverities(diagnostics: readonly Diagnostic[]): {
     else infos++;
   }
   return { errors, warnings, infos };
+}
+
+/** Results that stopped at JSON catalogs: no code was scanned, though files matched. */
+const stoppedAtJson = new WeakSet<CheckResult>();
+
+/**
+ * Whether `result` stopped at the project's JSON catalogs before scanning code (so an empty scan
+ * says nothing about the include patterns).
+ *
+ * @param result - A check result.
+ * @returns `true` when it holds only the JSON catalog errors.
+ */
+export const stoppedAtJsonCatalogs = (result: CheckResult): boolean => stoppedAtJson.has(result);
+
+/**
+ * The result for a project whose catalogs are JSON files: one error each, whatever the rules say,
+ * and nothing else checked (every key would be undefined without them).
+ */
+function jsonCatalogsResult(config: CliConfig, files: readonly string[]): CheckResult {
+  const hint = jsonCatalogHint(config, files);
+  const diagnostics: Diagnostic[] = files.map((file) => ({
+    rule: "invalid-catalog",
+    severity: "error",
+    file,
+    message: `${file} is a JSON catalog: typedintl loads only TypeScript or JavaScript catalog modules. ${hint}. Nothing else was checked.`,
+  }));
+  const result: CheckResult = {
+    diagnostics,
+    errors: diagnostics.length,
+    warnings: 0,
+    infos: 0,
+    passed: false,
+    stats: { filesScanned: 0, locales: [], totalKeys: 0, usedKeys: 0 },
+  };
+  stoppedAtJson.add(result);
+  return result;
 }
 
 function reportNamespaceFindings(emit: Emit, findings: readonly NamespaceFinding[]): void {

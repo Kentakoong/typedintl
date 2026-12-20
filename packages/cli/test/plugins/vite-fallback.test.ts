@@ -7,7 +7,7 @@ import type * as SetupModule from "../../src/precompile/setup.js";
 
 const fixture = fileURLToPath(new URL("../fixtures/vite-app/", import.meta.url));
 /** A listed catalog the narrowed filters cannot reach (a stand-in for any glob form they miss). */
-const stray = path.join(path.parse(fixture).root, "elsewhere/locales/de.json");
+const stray = path.join(path.parse(fixture).root, "elsewhere/locales/de.ts");
 
 vi.mock("../../src/precompile/setup.js", async (importOriginal) => {
   const actual = await importOriginal<typeof SetupModule>();
@@ -41,14 +41,14 @@ const filterMatches = (plugin: Plugin | undefined, file: string): boolean => {
 
 describe("typedintl() hook filters: safety net", () => {
   it("stay broad, with a debug line, when a listed catalog would not pass them", async () => {
-    const [main, json] = typedintl({ precompile: false });
+    const [main] = typedintl({ precompile: false });
     await hook(main, "config")({ root: fixture }, { command: "build", mode: "production" });
-    expect(filterMatches(json, stray)).toBe(true);
+    expect(filterMatches(main, stray)).toBe(true);
     expect(filterMatches(main, path.join(fixture, "src/entry.ts"))).toBe(true);
-    expect(filterMatches(json, path.join(fixture, "node_modules/x/en.json"))).toBe(true);
-    const exclude = get(get(get(get(json, "transform"), "filter"), "id"), "exclude");
+    // Broad, but dependencies stay out.
+    const exclude = get(get(get(get(main, "transform"), "filter"), "id"), "exclude");
     expect(exclude).toBeInstanceOf(RegExp);
-    expect(exclude instanceof RegExp && exclude.test("/app/node_modules/x/en.json")).toBe(true);
+    expect(exclude instanceof RegExp && exclude.test("/app/node_modules/x/en.ts")).toBe(true);
     await hook(main, "buildStart")();
     expect(debug.mock.calls[0]?.[0]).toContain(`the catalog ${stray} is outside`);
   });

@@ -214,7 +214,7 @@ const RULE_DESCRIPTIONS: Readonly<Record<CheckRuleId, string>> = {
   "orphan-language-file":
     "A language file of another locale checks itself against its namespace (satisfies TranslationOf) but the namespace has no main-language file: nothing loads or checks its words.",
   "duplicate-key":
-    "A catalog defines the same key twice (a duplicate JSON key, a dotted key next to the nested one, or two files for one namespace); one message is lost.",
+    "A catalog defines the same key twice (a dotted key next to the nested one, or two files for one namespace); one message is lost.",
   "icu-syntax": "A message is not valid ICU MessageFormat.",
   "icu-parity": "A translation's placeholders or tags differ from the default locale.",
   "plural-completeness": "A plural message lacks CLDR categories the locale uses.",
@@ -253,7 +253,8 @@ const RULE_DESCRIPTIONS: Readonly<Record<CheckRuleId, string>> = {
     "A config entry matches nothing: an ignoreUnused or dynamicPrefixes entry no default-locale key falls under, or an untranslated key glob that matches no key. Info.",
   "missing-param": "A call does not pass a param the message uses.",
   "unknown-param": "A call passes a param the message does not use.",
-  "invalid-catalog": "A catalog file could not be parsed.",
+  "invalid-catalog":
+    "A catalog file could not be parsed, or is a JSON file (convert it with `typedintl migrate`).",
   "source-parse-error":
     "A source file has a syntax error, so its translation calls were not (all) checked.",
   "no-files": "No source files matched the include patterns.",

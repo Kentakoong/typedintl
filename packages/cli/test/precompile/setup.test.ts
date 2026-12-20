@@ -79,6 +79,22 @@ describe("loadBuildSetup", () => {
     expect(setup.warnings).toEqual([]);
   });
 
+  it("ignores JSON files the catalogs globs match, with a warning, and keeps precompiling", async () => {
+    write("ws/json/locales/en.ts", 'export default { hi: "Hi {name}" };\n');
+    write("ws/json/locales/de.json", '{ "hi": "Hallo {name}" }\n');
+    write("ws/json/typedintl.config.json", icuConfig(["locales/*.{ts,json}"]));
+    const setup = await loadBuildSetup({}, path.join(tmp, "ws/json"));
+    expect(setup.precompile).toBe(true);
+    expect(setup.catalogFiles).toEqual([path.join(setup.root, "locales/en.ts")]);
+    expect(setup.warnings).toHaveLength(1);
+    expect(setup.warnings[0]).toContain("locales/de.json");
+    expect(setup.warnings[0]).toContain("typedintl no longer loads JSON catalogs");
+    expect(setup.warnings[0]).toContain("typedintl migrate --from json --in locales --in-place");
+    expect(setup.warnings[0]).not.toContain("Precompilation is OFF");
+    // A JSON file added in dev is no catalog either, so it does not turn precompilation off.
+    expect(isUncoveredCatalog(path.join(setup.root, "locales/fr.json"), setup)).toBe(false);
+  });
+
   it("a root under a symlinked directory behaves like its real path", async () => {
     write("real-ws/.git/HEAD", "ref: refs/heads/main\n");
     write("real-ws/shared/en.ts", 'export const a = { hi: "Hi {name}" };\n');

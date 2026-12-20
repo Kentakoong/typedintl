@@ -11,6 +11,7 @@ import { runCli } from "../../src/cli.js";
 import { compileProject } from "../../src/precompile/compile.js";
 import { createMemorySourceProvider } from "../../src/project/source-provider.js";
 import type { SourceProvider } from "../../src/types.js";
+import { catalogModule } from "../helpers/catalog-module.js";
 
 const EN: Readonly<Record<string, string>> = {
   plain: "Hello",
@@ -57,8 +58,8 @@ const PARAMS: readonly Record<string, unknown>[] = [
 
 function project(extra: Record<string, string> = {}): SourceProvider {
   return createMemorySourceProvider({
-    "locales/en.json": JSON.stringify(EN),
-    "locales/fr.json": JSON.stringify(FR),
+    "locales/en.ts": catalogModule(EN),
+    "locales/fr.ts": catalogModule(FR),
     ...extra,
   });
 }
@@ -162,7 +163,7 @@ describe("typedintl compile", () => {
     expect(await runCli(["compile", "--check"], io)).toBe(0);
     expect(stdout.at(-1)).toContain("up to date");
 
-    await sources.writeFile("locales/en.json", JSON.stringify({ ...EN, added: "New {thing}" }));
+    await sources.writeFile("locales/en.ts", catalogModule({ ...EN, added: "New {thing}" }));
     const before = await sources.readFile("src/i18n/icu.compiled.ts");
     expect(await runCli(["compile", "--check"], io)).toBe(1);
     expect(stderr.at(-1)).toContain("stale: src/i18n/icu.compiled.ts");
@@ -190,10 +191,10 @@ describe("typedintl compile", () => {
   });
 
   it("reports an unparsable catalog with its path and writes nothing", async () => {
-    const sources = project({ "locales/de.json": '{ "a": "x", }' });
+    const sources = project({ "locales/de.ts": 'export default { a: "x", ' });
     const { io, stderr } = captureIo(sources);
     expect(await runCli(["compile"], io)).toBe(1);
-    expect(stderr.join("\n")).toMatch(/locales\/de\.json:1:\d+ Cannot parse catalog/u);
+    expect(stderr.join("\n")).toMatch(/locales\/de\.ts:1:\d+ Cannot parse catalog/u);
     await expect(sources.readFile("src/i18n/icu.compiled.ts")).rejects.toThrow(
       /Virtual file not found/u,
     );
@@ -220,12 +221,12 @@ describe("typedintl compile", () => {
 
   it("reports ICU syntax errors with locations and writes nothing", async () => {
     const sources = project({
-      "locales/de.json": JSON.stringify({ broken: "{n, plural, one {x}}" }),
+      "locales/de.ts": catalogModule({ broken: "{n, plural, one {x}}" }),
     });
     const { io, stderr } = captureIo(sources);
     expect(await runCli(["compile"], io)).toBe(1);
     expect(stderr.join("\n")).toMatch(
-      /locales\/de\.json:1:\d+ Invalid ICU syntax in "broken" \(de\)/u,
+      /locales\/de\.ts:1:\d+ Invalid ICU syntax in "broken" \(de\)/u,
     );
     expect(stderr.join("\n").match(/\[typedintl\]/gu)).toHaveLength(1);
     await expect(sources.readFile("src/i18n/icu.compiled.ts")).rejects.toThrow(
@@ -279,11 +280,11 @@ describe("typedintl compile", () => {
 
   it("fails when no catalog matches instead of writing an empty module", async () => {
     const sources = createMemorySourceProvider({
-      "typedintl.config.json": JSON.stringify({ catalogs: ["locale/*.json"] }),
+      "typedintl.config.json": JSON.stringify({ catalogs: ["locale/*.ts"] }),
     });
     const { io, stderr } = captureIo(sources);
     expect(await runCli(["compile"], io)).toBe(2);
-    expect(stderr.at(-1)).toContain('No catalog files match ["locale/*.json"]');
+    expect(stderr.at(-1)).toContain('No catalog files match ["locale/*.ts"]');
     await expect(sources.readFile("src/i18n/icu.compiled.ts")).rejects.toThrow(
       /Virtual file not found/u,
     );

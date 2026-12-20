@@ -9,6 +9,7 @@ import { checkWorkspace } from "../../src/check/workspace.js";
 import type { CliConfigInput } from "../../src/project/config.js";
 import { createMemorySourceProvider } from "../../src/project/source-provider.js";
 import type { Diagnostic } from "../../src/types.js";
+import { catalogModule } from "../helpers/catalog-module.js";
 
 const CONFIG: CliConfigInput = {
   defaultLocale: "en",
@@ -253,10 +254,10 @@ describe("namespaces passed by value", () => {
 
   it("leaves projects without namespace modules as they were", async () => {
     const sources = createMemorySourceProvider({
-      "locales/en.json": JSON.stringify({ home: { title: "Home" } }),
-      "locales/th.json": JSON.stringify({ home: { title: "หน้าแรก" } }),
+      "locales/en.ts": catalogModule({ home: { title: "Home" } }),
+      "locales/th.ts": catalogModule({ home: { title: "หน้าแรก" } }),
       "src/App.tsx": [
-        'import en from "../locales/en.json";',
+        'import en from "../locales/en";',
         'import i18n from "./i18n";',
         'import ns from "./ns";',
         "export const words = en.home;",
@@ -270,7 +271,7 @@ describe("namespaces passed by value", () => {
     });
     const result = await checkProject(sources, {
       locales: ["en", "th"],
-      catalogs: "locales/{locale}.json",
+      catalogs: "locales/{locale}.ts",
       include: ["src/**/*.{ts,tsx}"],
       workers: false,
     });
@@ -417,15 +418,15 @@ describe("namespace-first catalogs with a shared package", () => {
       ...sharedUi(["en", "th"]),
       "apps/web/typedintl.config.json": JSON.stringify({
         locales: ["en", "th"],
-        catalogs: [{ pattern: "locales/{namespace}/{locale}.{ts,json}" }],
+        catalogs: [{ pattern: "locales/{namespace}/{locale}.ts" }],
         include: ["src/**/*.tsx"],
         workers: false,
       }),
       "apps/web/locales/pages/auth/en.ts":
         'export default { title: "Sign in", extra: "x" } as const;\n',
       "apps/web/locales/pages/auth/th.ts": 'export default { title: "เข้าสู่ระบบ" };\n',
-      "apps/web/locales/pages/courses/[courseId]/edit/en.json": '{ "save": "Save" }',
-      "apps/web/locales/pages/courses/[courseId]/edit/th.json": '{ "save": "บันทึก" }',
+      "apps/web/locales/pages/courses/[courseId]/edit/en.ts": catalogModule({ save: "Save" }),
+      "apps/web/locales/pages/courses/[courseId]/edit/th.ts": catalogModule({ save: "บันทึก" }),
       "apps/web/src/App.tsx": [
         'import button from "@acme/ui/locales/button/en";',
         'import ui from "../../../packages/ui/locales/en";',

@@ -1,17 +1,15 @@
 import path from "node:path";
 import { parseICU } from "@typedintl/core/syntax/icu";
 import { isArr, isObj } from "@typedintl/shared";
-import { compareCodeUnits } from "../compare.js";
+import { type CompiledCatalogPattern, matchCatalogEntry } from "../catalog/patterns.js";
+import { localeSpecifier } from "../project/locale-imports.js";
 import { normalizePosixPath } from "../project/source-provider.js";
-import { RESERVED_WORDS } from "../reserved-words.js";
 import type { SourceProvider } from "../types.js";
-import { type CompiledCatalogPattern, namespaceLanguageFile } from "./namespace-catalogs.js";
-
-export { namespaceCatalogs } from "./namespace-catalogs.js";
+import { languageFile } from "./namespaces/catalogs.js";
 
 /** Catalog format to migrate from. */
 export type MigrateSource = "i18next" | "next-intl" | "json";
-/** Output format: ICU JSON catalogs, or typed `.ts` catalog modules. */
+/** Output format: TypeScript namespace modules, or ICU JSON catalogs. */
 export type MigrateTarget = "icu" | "ts";
 
 /**
@@ -27,9 +25,9 @@ export type MigrateLayout = "auto" | "locale-first" | "namespace-first";
 export interface MigrateOptions {
   /** Source catalog format. */
   readonly from: MigrateSource;
-  /** Output format; defaults to `"ts"` for `json` sources and `"icu"` otherwise. */
+  /** Output format. @default "ts" */
   readonly to?: MigrateTarget | undefined;
-  /** Locale whose catalog types the others in `.ts` output. @default "en" */
+  /** The main language: its modules define the namespaces the others are checked against. @default "en" */
   readonly defaultLocale?: string | undefined;
   /** Globs of JSON catalogs to migrate. @default ["locales/**\/*.json"] */
   readonly inputPatterns?: readonly string[] | undefined;
@@ -49,10 +47,8 @@ export interface MigrateOptions {
    */
   readonly locales?: readonly string[] | undefined;
   /**
-   * The project's `catalogs` patterns, when its namespaces are modules (see
-   * {@link namespaceCatalogs}): `.ts` output then takes the form of its siblings, each catalog a
-   * language file of the namespace its path names, and no barrel is written (nothing would import
-   * it).
+   * The config's `catalogs` patterns: a `.ts` output whose path one of them matches with a
+   * `{namespace}` takes its locale and namespace from it. Other outputs take them from the layout.
    */
   readonly namespaces?: readonly CompiledCatalogPattern[] | undefined;
 }
@@ -75,6 +71,11 @@ export interface MigrateResult {
   readonly files: readonly MigratedFile[];
   /** Conversions to review, e.g. renamed placeholders (`{{user.name}}` → `{user_name}`). */
   readonly warnings: readonly string[];
+  /**
+   * The `catalogs` patterns the `.ts` outputs follow, when `namespaces` matched none of them: what
+   * the config should name.
+   */
+  readonly patterns: readonly string[];
 }
 
 const PLURAL_CATEGORIES = ["zero", "one", "two", "few", "many", "other"] as const;
@@ -102,10 +103,7 @@ const I18NEXT_TO_ICU_FORMAT: Readonly<Record<string, string>> = {
   datetime: "date",
   time: "time",
 };
-const NON_IDENT_RE = /[^a-zA-Z0-9_$]/gu;
-const IDENT_START_RE = /^[a-zA-Z_$]/u;
 const JSON_EXT_RE = /\.json$/iu;
-const TS_EXT_RE = /\.ts$/u;
 const GLOB_META_RE = /[*?[{]/u;
 /** BCP 47-ish language tag (`en`, `pt-BR`, `zh_Hant`), to tell `locales/en.json` from `en/common.json`. */
 const LOCALE_TAG_RE = /^[a-z]{2,3}(?:[-_][a-z0-9]{2,8})*$/iu;
@@ -447,43 +445,6 @@ export function migrateCatalogObject(
   return migrated;
 }
 
-function toSafeIdentifier(locale: string): string {
-  const cleaned = locale.replaceAll(NON_IDENT_RE, "_");
-  return IDENT_START_RE.test(cleaned) ? cleaned : `_${cleaned}`;
-}
-
-/** {@link toSafeIdentifier}, then `_` after a reserved word (`default` gives `default_`). */
-function toBindingName(name: string): string {
-  const ident = toSafeIdentifier(name);
-  return RESERVED_WORDS.has(ident) ? `${ident}_` : ident;
-}
-
-/** Serialize a catalog object as a zero-codegen `.ts` module using `as const` / `LocaleShape`. */
-export function formatTsCatalog(
-  locale: string,
-  data: Record<string, unknown>,
-  defaultLocale = "en",
-  defaultLocaleImportPath = `./${toSafeIdentifier(defaultLocale)}.js`,
-): string {
-  const ident = toBindingName(locale);
-  const defaultIdent = toBindingName(defaultLocale);
-  const body = JSON.stringify(data, null, 2);
-
-  if (locale === defaultLocale) {
-    return `export const ${ident} = ${body} as const;\n\nexport default ${ident};\n`;
-  }
-
-  return [
-    `import type { LocaleShape } from "@typedintl/core";`,
-    `import type ${defaultIdent} from ${JSON.stringify(defaultLocaleImportPath)};`,
-    "",
-    `export const ${ident} = ${body} as const satisfies LocaleShape<typeof ${defaultIdent}>;`,
-    "",
-    `export default ${ident};`,
-    "",
-  ].join("\n");
-}
-
 /** The static directory of a glob (`locales/**\/*.json` → `locales/`), `""` for the root. */
 function globRoot(pattern: string): string {
   const norm = normalizePosixPath(pattern);
@@ -568,26 +529,11 @@ function inferLocale({ root, rel, namespaceFirst }: CatalogPath): string {
   return name;
 }
 
-/** `rel` with the locale segment (or file name) replaced by `locale`. */
-function counterpartRel({ rel, namespaceFirst }: CatalogPath, locale: string): string {
-  if (namespaceFirst === true) {
-    return path.posix.join(path.posix.dirname(rel), `${locale}${path.posix.extname(rel)}`);
-  }
-  const segments = rel.split("/");
-  if (segments.length > 1) return [locale, ...segments.slice(1)].join("/");
-  return `${locale}${path.posix.extname(rel)}`;
-}
-
 function outputPath(file: CatalogPath, outDir: string | undefined, ext: string): string {
   const rel = file.rel.replace(JSON_EXT_RE, ext);
   return outDir !== undefined && outDir.length > 0
     ? path.posix.join(normalizePosixPath(outDir), rel)
     : `${file.root}${rel}`;
-}
-
-function relativeImport(fromFile: string, toFile: string): string {
-  const rel = path.posix.relative(path.posix.dirname(fromFile), toFile).replace(TS_EXT_RE, ".js");
-  return rel.startsWith(".") ? rel : `./${rel}`;
 }
 
 function assertNoCollisions(files: readonly MigratedFile[]): void {
@@ -610,112 +556,6 @@ interface PlannedFile {
   readonly migrated: Record<string, unknown>;
 }
 
-function renderTs(
-  planned: PlannedFile,
-  ctx: {
-    readonly defaultLocale: string;
-    readonly inputs: ReadonlySet<string>;
-    readonly outDir: string | undefined;
-    readonly warnings: string[];
-  },
-): MigratedFile {
-  const locale = inferLocale(planned.file);
-  const targetPath = outputPath(planned.file, ctx.outDir, ".ts");
-  const nested = planned.file.rel.includes("/");
-  let importPath: string | undefined;
-  if (locale !== ctx.defaultLocale && (nested || LOCALE_TAG_RE.test(locale))) {
-    const counterpart = {
-      root: planned.file.root,
-      rel: counterpartRel(planned.file, ctx.defaultLocale),
-    };
-    if (!ctx.inputs.has(`${counterpart.root}${counterpart.rel}`)) {
-      ctx.warnings.push(
-        `${planned.sourcePath}: ${counterpart.root}${counterpart.rel} (${ctx.defaultLocale}) is not migrated with it; its LocaleShape import resolves only once that catalog is migrated too.`,
-      );
-    }
-    importPath = relativeImport(targetPath, outputPath(counterpart, ctx.outDir, ".ts"));
-  }
-  return {
-    sourcePath: planned.sourcePath,
-    targetPath,
-    locale,
-    content: formatTsCatalog(locale, planned.migrated, ctx.defaultLocale, importPath),
-  };
-}
-
-/** A JS identifier for a namespace path, unique within `taken`. */
-function namespaceIdent(namespace: readonly string[], taken: Set<string>): string {
-  const base = toBindingName(
-    namespace
-      .map((segment) => segment.replaceAll(NON_IDENT_RE, ""))
-      .filter((segment) => segment.length > 0)
-      .map((segment, index) =>
-        index === 0 ? segment : `${segment.charAt(0).toUpperCase()}${segment.slice(1)}`,
-      )
-      .join("") || "catalog",
-  );
-  let ident = base;
-  for (let suffix = 2; taken.has(ident); suffix++) ident = `${base}${suffix}`;
-  taken.add(ident);
-  return ident;
-}
-
-interface BarrelNode {
-  ident?: string;
-  /** The module's catalog, to find which of its objects a child namespace extends. */
-  data?: Record<string, unknown>;
-  readonly children: Map<string, BarrelNode>;
-}
-
-/** An object some module already holds at a node's path, spread before the node's own keys. */
-interface BarrelSource {
-  readonly expression: string;
-  readonly data: Record<string, unknown>;
-}
-
-const IDENTIFIER_RE = /^[A-Za-z_$][\w$]*$/u;
-
-const isPlainRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
-
-const memberAccess = (expression: string, key: string): string =>
-  IDENTIFIER_RE.test(key) ? `${expression}.${key}` : `${expression}[${JSON.stringify(key)}]`;
-
-/**
- * One barrel object. A module whose catalog has a key that a child namespace also nests under
- * (`pages/item/en.json` with `components.Card`, beside `pages/item/components/Price/en.json`)
- * keeps its own keys there: the child's object spreads the module's object at that key first.
- */
-function renderBarrelNode(
-  node: BarrelNode,
-  indent: string,
-  inherited: readonly BarrelSource[] = [],
-): string {
-  const inner = `${indent}  `;
-  const sources =
-    node.ident === undefined || node.data === undefined
-      ? inherited
-      : [...inherited, { expression: node.ident, data: node.data }];
-  const parts = [
-    ...sources.map((source) => `${inner}...${source.expression},`),
-    ...[...node.children].map(([key, child]) => {
-      const childSources = sources.flatMap((source) => {
-        const value = source.data[key];
-        return isPlainRecord(value)
-          ? [{ expression: memberAccess(source.expression, key), data: value }]
-          : [];
-      });
-      return `${inner}${JSON.stringify(key)}: ${renderBarrelNode(child, inner, childSources)},`;
-    }),
-  ];
-  return `{\n${parts.join("\n")}\n${indent}}`;
-}
-
-/**
- * For namespace-first `.ts` output, one barrel per input root (`<root>/index.ts`) that nests the
- * default locale's modules by namespace path: the typed catalog to pass as `messages`. The
- * runtime glob and the CLI skip `index` barrels.
- */
 /** `JSON.parse`, with the file named in the error. */
 function parseJsonFile(text: string, file: string): unknown {
   try {
@@ -726,83 +566,167 @@ function parseJsonFile(text: string, file: string): unknown {
   }
 }
 
-function renderBarrels(
-  planned: readonly PlannedFile[],
-  defaultLocale: string,
-  outDir: string | undefined,
-): MigratedFile[] {
-  const byRoot = new Map<string, PlannedFile[]>();
-  for (const entry of planned) {
-    if (entry.file.namespaceFirst !== true || inferLocale(entry.file) !== defaultLocale) continue;
-    byRoot.set(entry.file.root, [...(byRoot.get(entry.file.root) ?? []), entry]);
+/** A namespace's words in one language, and the file they are written to. */
+interface LanguageTarget {
+  readonly sourcePath: string;
+  readonly targetPath: string;
+  readonly locale: string;
+  readonly namespace: string;
+  readonly words: Record<string, unknown>;
+  /** The `catalogs` pattern the file follows, when the config's patterns matched none. */
+  readonly pattern?: string | undefined;
+}
+
+const isPlainRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+/** The namespace that holds a whole-locale file's top-level messages. */
+const LOOSE_NAMESPACE = "common";
+const NAMESPACE_KEY_RE = /^[^./\\]+$/u;
+
+/**
+ * A whole-locale file (`en.json`) as one namespace per top-level object (next-intl's
+ * `useTranslations("HomePage")` names them so); top-level messages go to {@link LOOSE_NAMESPACE}.
+ */
+function splitWholeLocale(
+  planned: PlannedFile,
+  dir: string,
+  locale: string,
+  warnings: string[],
+): LanguageTarget[] {
+  const groups = new Map<string, Record<string, unknown>>();
+  const loose: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(planned.migrated)) {
+    if (!isPlainRecord(value)) loose[key] = value;
+    else if (NAMESPACE_KEY_RE.test(key)) groups.set(key, value);
+    else throw new Error(`${planned.sourcePath}: "${key}" cannot name a namespace file.`);
   }
-  return [...byRoot].map(([root, entries]) => {
-    const targetPath = outputPath({ root, rel: "index.json" }, outDir, ".ts");
-    const taken = new Set<string>();
-    const tree: BarrelNode = { children: new Map() };
-    const imports: string[] = [];
-    for (const entry of entries.toSorted((left, right) =>
-      compareCodeUnits(left.file.rel, right.file.rel),
-    )) {
-      const namespace = path.posix.dirname(entry.file.rel).split("/");
-      const ident = namespaceIdent(namespace, taken);
-      const from = relativeImport(targetPath, outputPath(entry.file, outDir, ".ts"));
-      imports.push(`import ${ident} from ${JSON.stringify(from)};`);
-      let node = tree;
-      for (const segment of namespace) {
-        let child = node.children.get(segment);
-        if (child === undefined) {
-          child = { children: new Map() };
-          node.children.set(segment, child);
-        }
-        node = child;
-      }
-      node.ident = ident;
-      node.data = entry.migrated;
+  const looseKeys = Object.keys(loose);
+  if (looseKeys.length > 0) {
+    if (groups.has(LOOSE_NAMESPACE)) {
+      throw new Error(
+        `${planned.sourcePath}: ${looseKeys.join(", ")} are not below a namespace, and "${LOOSE_NAMESPACE}" is taken; move them below one.`,
+      );
     }
-    const content = [
-      ...imports,
-      "",
-      `export const messages = ${renderBarrelNode(tree, "")} as const;`,
-      "",
-      "export default messages;",
-      "",
-    ].join("\n");
-    return { sourcePath: `${root}*`, targetPath, locale: defaultLocale, content };
-  });
+    groups.set(LOOSE_NAMESPACE, loose);
+    warnings.push(
+      `${planned.sourcePath}: ${looseKeys.join(", ")} are not below a namespace: written to the namespace "${LOOSE_NAMESPACE}".`,
+    );
+  }
+  return [...groups].map(([namespace, words]) => ({
+    sourcePath: planned.sourcePath,
+    targetPath: `${dir}${locale}/${namespace}.ts`,
+    locale,
+    namespace,
+    words,
+    pattern: `${dir}{locale}/{namespace}.ts`,
+  }));
 }
 
 /**
- * The language file of a namespace a catalog becomes in a project of namespace modules (see
- * {@link namespaceLanguageFile}); `undefined` when the config's patterns name no namespace at its
- * path.
+ * The namespace language files a catalog becomes: where a config pattern names a namespace at
+ * its output path, that one; else by the layout: the folders of a namespace-first file, the file
+ * name below a locale folder, every top-level object of a whole-locale file.
  */
-function renderLanguageFile(
+function languageTargets(
   planned: PlannedFile,
   ctx: {
-    readonly defaultLocale: string;
     readonly outDir: string | undefined;
-    readonly patterns: readonly CompiledCatalogPattern[];
+    readonly patterns: readonly CompiledCatalogPattern[] | undefined;
     readonly locales: readonly string[] | undefined;
+    readonly warnings: string[];
   },
-): MigratedFile | undefined {
-  const targetPath = outputPath(planned.file, ctx.outDir, ".ts");
-  const file = namespaceLanguageFile(targetPath, planned.migrated, ctx);
-  return file === undefined ? undefined : { sourcePath: planned.sourcePath, targetPath, ...file };
+): LanguageTarget[] {
+  const { file, sourcePath } = planned;
+  const targetPath = outputPath(file, ctx.outDir, ".ts");
+  const found =
+    ctx.patterns === undefined
+      ? undefined
+      : matchCatalogEntry(targetPath, ctx.patterns, ctx.locales);
+  if (found !== undefined && found.namespace.length > 0) {
+    const { locale, namespace } = found;
+    return [{ sourcePath, targetPath, locale, namespace, words: planned.migrated }];
+  }
+  const locale = inferLocale(file);
+  const segments = file.rel.split("/");
+  const words = planned.migrated;
+  // The output's folder at the input root: `locales/` of `locales/en/common.ts`.
+  const dir = targetPath.slice(0, targetPath.length - file.rel.replace(JSON_EXT_RE, ".ts").length);
+  const at = (pattern: string, namespace: string): LanguageTarget => ({
+    sourcePath,
+    targetPath,
+    locale,
+    namespace,
+    words,
+    pattern: `${dir}${pattern}`,
+  });
+  if (file.namespaceFirst === true) {
+    const namespace = segments.slice(0, -1).join(".");
+    return [at("{namespace}/{locale}.ts", namespace)];
+  }
+  if (segments.length > 2) {
+    throw new Error(
+      `${sourcePath}: a locale-first catalogs pattern ({locale}/{namespace}) holds one namespace per locale folder, not ${segments.slice(1).join("/")}. Move it up, or pass --layout namespace-first for {namespace}/{locale}.json.`,
+    );
+  }
+  if (segments.length === 2) return [at("{locale}/{namespace}.ts", fileStem(file.rel))];
+  // `--in locales/en/common.json`: the locale is the folder, the file the namespace.
+  if (fileStem(file.rel) !== locale) {
+    return [
+      {
+        ...at("", fileStem(file.rel)),
+        pattern: `${path.posix.dirname(dir)}/{locale}/{namespace}.ts`,
+      },
+    ];
+  }
+  return splitWholeLocale(planned, dir, locale, ctx.warnings);
+}
+
+/** The module of a language target: the main language defines the namespace. */
+function renderLanguage(target: LanguageTarget, defaultLocale: string): MigratedFile {
+  const { sourcePath, targetPath, locale, namespace, words } = target;
+  const content = languageFile(words, {
+    main: locale === defaultLocale,
+    namespace,
+    specifier: localeSpecifier(namespace),
+  });
+  return { sourcePath, targetPath, locale, content };
+}
+
+/** Languages whose namespace has no main-language file among `targets`. */
+function missingMains(
+  targets: readonly LanguageTarget[],
+  defaultLocale: string,
+  warnings: string[],
+): void {
+  const defined = new Set(
+    targets.filter((target) => target.locale === defaultLocale).map((target) => target.namespace),
+  );
+  for (const target of targets) {
+    if (target.locale === defaultLocale || defined.has(target.namespace)) continue;
+    warnings.push(
+      `${target.targetPath}: no ${defaultLocale} file of the namespace "${target.namespace}" is migrated with it; its TranslationOf<typeof ${target.namespace}> needs one.`,
+    );
+  }
 }
 
 /**
- * Migrate i18next, next-intl or plain JSON catalogs to typedintl ICU JSON or typed `.ts` modules.
+ * Migrate i18next, next-intl or plain JSON catalogs to typedintl namespace modules (`.ts`) or ICU
+ * JSON.
  *
  * Output paths keep each input's path below its input root, so i18next's `{lng}/{ns}.json` layout
- * survives `outDir`; the locale of `.ts` output comes from that `{lng}` directory (or the file name
- * for `{lng}.json`). Two inputs mapping to one output throw before anything is written.
+ * survives `outDir`. Each `.ts` output is a language file of a namespace: the default locale's
+ * `defineMessages({ ... })`, every other one's words `satisfies TranslationOf<typeof ns>`. The
+ * namespace is the file name below a locale folder (`{lng}/{ns}.json`), the folders of a
+ * namespace-first file (`pages/auth/en.json`), or each top-level object of a whole-locale file
+ * (`en.json` becomes `en/<key>.ts`). Two inputs mapping to one output throw before anything is
+ * written.
  *
  * @param options - Source/target formats, input globs, output directory and `dryRun`.
  * @param sources - Provider catalogs are read from and written to.
  * @returns The migrated files (also written unless `dryRun`).
- * @throws When two catalogs would be written to the same output file, or an input is not valid JSON
- *   (the message names the file).
+ * @throws When two catalogs would be written to the same output file, an input is not valid JSON
+ *   (the message names the file), or its path names no namespace.
  * @example
  * ```ts
  * const { files } = await migrateCatalogs(
@@ -816,7 +740,7 @@ export async function migrateCatalogs(
   sources: SourceProvider,
 ): Promise<MigrateResult> {
   const defaultLocale = options.defaultLocale ?? "en";
-  const targetFormat: MigrateTarget = options.to ?? (options.from === "json" ? "ts" : "icu");
+  const targetFormat: MigrateTarget = options.to ?? "ts";
   const patterns = options.inputPatterns ?? ["locales/**/*.json"];
   const layout = options.layout ?? "auto";
   const roots = patterns.map((pattern) => globRoot(pattern));
@@ -836,39 +760,33 @@ export async function migrateCatalogs(
     planned.push({ file, sourcePath, migrated });
   }
 
-  const inputs = new Set(planned.map((entry) => `${entry.file.root}${entry.file.rel}`));
-  const namespaces = targetFormat === "ts" ? options.namespaces : undefined;
-  const files: MigratedFile[] = planned.map((entry): MigratedFile => {
-    if (targetFormat !== "ts") {
-      return {
-        sourcePath: entry.sourcePath,
-        targetPath: outputPath(entry.file, options.outDir, ".json"),
-        locale: inferLocale(entry.file),
-        content: `${JSON.stringify(entry.migrated, null, 2)}\n`,
-      };
+  const outputs: string[] = [];
+  let files: MigratedFile[];
+  if (targetFormat === "ts") {
+    const ctx = {
+      outDir: options.outDir,
+      patterns: options.namespaces,
+      locales: options.locales,
+      warnings,
+    };
+    const targets = planned.flatMap((entry) => languageTargets(entry, ctx));
+    missingMains(targets, defaultLocale, warnings);
+    files = targets.map((target) => renderLanguage(target, defaultLocale));
+    for (const target of targets) {
+      if (target.pattern !== undefined && !outputs.includes(target.pattern))
+        outputs.push(target.pattern);
     }
-    if (namespaces !== undefined) {
-      const ctx = {
-        defaultLocale,
-        outDir: options.outDir,
-        patterns: namespaces,
-        locales: options.locales,
-      };
-      const file = renderLanguageFile(entry, ctx);
-      if (file !== undefined) return file;
-      warnings.push(
-        `${entry.sourcePath}: the config's catalogs pattern names no namespace at ${outputPath(entry.file, options.outDir, ".ts")}: written as plain words, not as a language file of a namespace.`,
-      );
-    }
-    return renderTs(entry, { defaultLocale, inputs, outDir: options.outDir, warnings });
-  });
-  // A project of namespace modules passes no `messages`: a barrel would be imported by nothing.
-  if (targetFormat === "ts" && namespaces === undefined) {
-    files.push(...renderBarrels(planned, defaultLocale, options.outDir));
+  } else {
+    files = planned.map((entry) => ({
+      sourcePath: entry.sourcePath,
+      targetPath: outputPath(entry.file, options.outDir, ".json"),
+      locale: inferLocale(entry.file),
+      content: `${JSON.stringify(entry.migrated, null, 2)}\n`,
+    }));
   }
   assertNoCollisions(files);
   if (options.dryRun !== true) {
     await Promise.all(files.map((file) => sources.writeFile(file.targetPath, file.content)));
   }
-  return { files, warnings };
+  return { files, warnings, patterns: outputs };
 }

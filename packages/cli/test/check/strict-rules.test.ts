@@ -4,6 +4,7 @@ import { scanSourceFile } from "../../src/check/scanner.js";
 import { runCli } from "../../src/cli.js";
 import { createMemorySourceProvider } from "../../src/project/source-provider.js";
 import type { CheckRuleId, Diagnostic } from "../../src/types.js";
+import { catalogModule } from "../helpers/catalog-module.js";
 
 const zodTexts = (source: string, file = "src/schema.ts"): string[] =>
   scanSourceFile(file, source).zodMessages.map((finding) => finding.text);
@@ -126,7 +127,7 @@ describe("translator-escape (scanner)", () => {
 function project(config: Record<string, unknown>) {
   return createMemorySourceProvider({
     ".typedintlrc.json": JSON.stringify({ defaultLocale: "en", ...config }),
-    "locales/en.json": JSON.stringify({ title: "Title" }),
+    "locales/en.ts": catalogModule({ title: "Title" }),
     "src/page.tsx": [
       "const t = useTranslations();",
       't("title"); t(name);',
@@ -204,7 +205,7 @@ describe("strict preset", () => {
 const overridesProject = () =>
   createMemorySourceProvider({
     ".typedintlrc.json": JSON.stringify({ defaultLocale: "en" }),
-    "locales/en.json": JSON.stringify({ title: "Title", a: "Same words", b: "Same words" }),
+    "locales/en.ts": catalogModule({ title: "Title", a: "Same words", b: "Same words" }),
     "src/page.tsx":
       'const t = useTranslations();\nt("title");\nexport const el = <p>Hello there</p>;',
     "src/admin/panel.tsx": "export const el = <p>Admin only</p>;",
@@ -227,7 +228,7 @@ function invalidConfig(config: object) {
       createProvider: () =>
         createMemorySourceProvider({
           ".typedintlrc.json": JSON.stringify(config),
-          "locales/en.json": "{}",
+          "locales/en.ts": catalogModule({}),
         }),
     },
   };
@@ -240,13 +241,13 @@ describe("overrides", () => {
       overrides: [
         { files: ["src/admin/**"], rules: { "hardcoded-text": "warning" } },
         { files: ["src/admin/*.tsx"], rules: { "hardcoded-text": "off" } },
-        { files: ["locales/*.json"], rules: { "unused-key": "info" } },
+        { files: ["locales/*.ts"], rules: { "unused-key": "info" } },
       ],
     });
     expect(found(result.diagnostics, "hardcoded-text")).toEqual(["src/page.tsx:error"]);
     expect(found(result.diagnostics, "unused-key")).toEqual([
-      "locales/en.json:info",
-      "locales/en.json:info",
+      "locales/en.ts:info",
+      "locales/en.ts:info",
     ]);
   });
 

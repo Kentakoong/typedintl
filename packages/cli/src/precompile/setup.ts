@@ -5,6 +5,7 @@ import { pathToFileURL } from "node:url";
 import {
   attemptedConfigFiles,
   DEFAULT_CONFIG_PATHS,
+  jsonCatalogHint,
   loadCliConfigFiles,
   loadCliConfig,
   type CliConfig,
@@ -147,7 +148,7 @@ async function loadWorkspaceProjects(
 }
 
 /** Catalog file types the transforms precompile (not CommonJS `.cjs`: they append ES imports). */
-const COVERED_EXT_RE = /\.(?:m?[jt]sx?|cts|json)$/u;
+const COVERED_EXT_RE = /\.(?:m?[jt]sx?|cts)$/u;
 
 /**
  * Absolute path of the config file `loadCliConfig` reads: `configPath`, else the first default
@@ -195,7 +196,9 @@ export function isUncoveredCatalog(
   // The setup's root is a real path; a watcher may report the file under a symlinked one.
   const real = realPathOf(file);
   const rel = path.relative(setup.root, real).replaceAll("\\", "/");
+  // A JSON file is no catalog (the check reports one where catalogs are looked for).
   return (
+    !rel.endsWith(".json") &&
     matchesAnyGlob(rel, compileGlobs(catalogGlobs(setup.config))) &&
     !matchesAnyGlob(rel, compileGlobs(setup.config.exclude)) &&
     !isCoveredCatalog(real, setup)
@@ -286,7 +289,7 @@ function uncoveredWarning(
   if (uncovered.length === 0) return undefined;
   const shown = uncovered.slice(0, 3).join(", ") + (uncovered.length > 3 ? ", ..." : "");
   return escapeControls(
-    `[typedintl] These catalogs cannot be precompiled: ${shown} (outside the workspace root ${setup.workspaceRoot}, a CommonJS .cjs module, or not a .ts/.js/.json module). Precompilation is OFF: \`@typedintl/core/syntax/icu\` keeps the ICU parser so their messages still format. Move them inside the workspace to precompile.`,
+    `[typedintl] These catalogs cannot be precompiled: ${shown} (outside the workspace root ${setup.workspaceRoot}, a CommonJS .cjs module, or not a .ts/.js module). Precompilation is OFF: \`@typedintl/core/syntax/icu\` keeps the ICU parser so their messages still format. Move them inside the workspace to precompile.`,
   );
 }
 
@@ -364,7 +367,16 @@ export async function loadBuildSetup(
   base.projects = await loadWorkspaceProjects(workspaceRoot, root, warnings);
   // Other syntaxes are not precompiled; their catalogs are still checked and marked trusted.
   if (config.syntax !== "icu") return { ...base, workspaceRoot };
-  const files = await sources.listFiles(catalogGlobs(config), config.exclude);
+  const listed = await sources.listFiles(catalogGlobs(config), config.exclude);
+  const files = listed.filter((file) => !file.endsWith(".json"));
+  if (files.length < listed.length) {
+    const json = listed.filter((file) => file.endsWith(".json"));
+    warnings.push(
+      escapeControls(
+        `[typedintl] JSON files match the catalogs globs (${json.slice(0, 3).join(", ")}${json.length > 3 ? ", ..." : ""}), and typedintl no longer loads JSON catalogs. ${jsonCatalogHint(config, json)}.`,
+      ),
+    );
+  }
   const catalogFiles = files.map((file) => path.resolve(root, file));
   const uncovered = uncoveredWarning(files, { config, root, workspaceRoot });
   if (uncovered !== undefined && options.precompile !== false) warnings.push(uncovered);

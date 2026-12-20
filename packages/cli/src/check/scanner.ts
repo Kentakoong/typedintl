@@ -17,8 +17,8 @@ import {
   type TemplateElement,
   type TSType,
 } from "oxc-parser";
-import { buildLineStarts, offsetToLineCol } from "../catalog/json-source-map.js";
 import { parseModule } from "../catalog/parse-module.js";
+import { buildLineStarts, offsetToLineCol } from "../catalog/value-tree.js";
 import { hasNamespaceToken, namespaceToken } from "./namespace-token.js";
 
 /**
