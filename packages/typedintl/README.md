@@ -148,6 +148,20 @@ export const i18n = defineI18n({
 
 A language without a file has its parent's words (`de` for `de-CH`), then the main language's. Messages are as written, placeholders included; `useTranslations(fatal)` formats them, and neither it, `t.scope`, `loadNamespace` nor `defaultWords` ever waits for a bundled namespace. The cost: **every module that imports it ships every language's words**, so a page that reads one locale downloads them all. Keep such a namespace to the few messages that need it, and split one that a page also uses for its ordinary copy. `bundledWords` takes only a bundled namespace (another one is a type error), and it throws where the import was not compiled by the plugin or Node's register hook, rather than answer with the main language alone. The words it returns are frozen, in production too. A language file whose default export is not an object throws as it is imported, naming the namespace and the language; only a language with no file falls back. Keep a language file free of imports that lead back to a module that reads the namespace: in such an import cycle that module runs first, and `bundledWords` throws, naming the cycle (or the engine does, "before initialization").
 
+`ParamFreeKeyOf<typeof checkout>` (from `@typedintl/core`) is the union of a namespace's keys whose message needs no params, the ones `t(key)` takes as they are. It types a prop that names a message; a message with a placeholder or a tag is left out. It reads params by the registered syntax; `ParamFreeKeyOf<typeof checkout, "icu">` names another.
+
+```ts nocheck
+import type { ParamFreeKeyOf } from "@typedintl/core";
+import checkout from "#locales/checkout";
+
+type CheckoutKey = ParamFreeKeyOf<typeof checkout>; // "title" | "payment.card.label" | ...
+
+export function Label({ labelKey }: { labelKey: CheckoutKey }) {
+  const t = useTranslations(checkout);
+  return <span>{t(labelKey)}</span>;
+}
+```
+
 In development, typedintl also warns once per message about:
 
 - a message read before its namespace loaded in its own locale, which renders its key until the load ends;

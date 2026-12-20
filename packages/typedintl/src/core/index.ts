@@ -61,6 +61,7 @@ export type {
   MessagePart,
   MissingBehavior,
   MissingTranslationEvent,
+  ParamFreeKeyOf,
   ParamsArgs,
   ParseSimpleParams,
   Register,
