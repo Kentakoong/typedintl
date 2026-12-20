@@ -278,7 +278,7 @@ describe("error-param-type-mismatch", () => {
       `"errors.billing.bad.message" (en): {on} is a date param, passed to messages as a formatted string: use {on}, not {on, time}.`,
       `"errors.billing.bad.message" (en): {s} is a string param: use {s} or select, not {s, plural}.`,
       `"errors.billing.bad.message" (en): {n} is an integer param: use {n}, {n, number}, plural or selectordinal, not {n, date}.`,
-      `"errors.billing.bad.message" (en): {flag} is a boolean param: use a select over true, false and other, not {flag}.`,
+      `"errors.billing.bad.message" (en) uses {flag} but boolean params arrive as "true" | "false": write {flag, select, true {…} false {…} other {…}}.`,
       `"errors.billing.bad.message" (en): {b} is a boolean param: use a select over true, false and other, not the case(s) yes.`,
       `"errors.billing.bad.message" (en): {tier} is an enum param: a select over it takes the values of enum "tier" and other, not the case(s) gold.`,
       `"errors.billing.bad.message" (en): {size} is a bytes param, passed to messages as a formatted string: use {size}, not {size, number}.`,
@@ -479,6 +479,27 @@ describe("generic copy by status", () => {
       `"errors.generic.410.title" (en): {theme} is an enum param: a select over it takes the values of enum "theme" and other, not the case(s) bogus.`,
     ]);
   });
+  it("reports a boolean context param printed as {flag}, worded as the types word it", async () => {
+    const result = await checkProject(
+      createMemorySourceProvider({
+        "errors.registry.json": JSON.stringify(REG),
+        "locales/en/errors.ts": catalog({
+          generic: `${CLASSES}, 409: { message: "Unsaved: {unsavedWork}" }`,
+        }).replace(
+          'steps: { message: "Finish {steps}." },',
+          'steps: { message: "Finish {steps}.", title: "Unsaved: {unsavedWork}" },',
+        ),
+        "src/app.ts": "export const app = 1;",
+      }),
+      { ...CONFIG, locales: ["en"] },
+    );
+    const write = "write {unsavedWork, select, true {…} false {…} other {…}}.";
+    expect(errorRules(result.diagnostics).map((d) => d.message)).toEqual([
+      `"errors.generic.409.message" (en) uses {unsavedWork} but boolean params arrive as "true" | "false": ${write}`,
+      `"errors.template.steps.title" (en) uses {unsavedWork} but boolean params arrive as "true" | "false": ${write}`,
+    ]);
+  });
+
   it("reports a select case a context param cannot take in a code's title or action", async () => {
     const result = await checkProject(
       createMemorySourceProvider({

@@ -15,6 +15,7 @@ import {
   type ParamPattern,
   type ParseResult,
   type Program,
+  type SpreadElement,
   type TemplateElement,
   type TSType,
 } from "oxc-parser";
@@ -45,6 +46,11 @@ export interface ExtractedKeyRef {
   readonly params?: readonly string[] | undefined;
   /** The key is one the TypeScript type of the argument allows, not one written in the call. */
   readonly typed?: true | undefined;
+  /**
+   * The argument is asserted to a type (`as`, `<T>`, `satisfies`): a key its types give that the
+   * catalog lacks is not reported, since the code says it is a key.
+   */
+  readonly asserted?: true | undefined;
   /**
    * The line a `typedintl-ignore-next-line` comment silences, when one is above the call or above
    * its key (typed keys only): the key is not reported as undefined, and the comment counts as
@@ -497,6 +503,19 @@ function isCodeToken(text: string): boolean {
     DOTTED_IDENT_RE.test(text) ||
     PASCAL_CASE_RE.test(text) ||
     (HOST_OR_PATH_CHARS_RE.test(text) && HOST_OR_PATH_MARK_RE.test(text))
+  );
+}
+
+/** Whether `expr` is asserted to a type at its top (`k as Key`, `<Key>k`, `k satisfies Key`). */
+function isAsserted(expr: Expression | SpreadElement): boolean {
+  let curr = expr;
+  while (curr.type === "ParenthesizedExpression" || curr.type === "TSNonNullExpression") {
+    curr = curr.expression;
+  }
+  return (
+    curr.type === "TSAsExpression" ||
+    curr.type === "TSSatisfiesExpression" ||
+    curr.type === "TSTypeAssertion"
   );
 }
 
@@ -1657,6 +1676,7 @@ function resolveKeyArg(
   if (candidates.typed !== undefined && candidates.typed.length > 0) {
     const loc = offsetToLineCol(state.starts, ref.offset);
     const finding = dynamicKeyFinding(state, call, "key", { deferred: true, key: arg0 });
+    const asserted = isAsserted(arg0);
     for (const branch of candidates.typed) {
       state.typedKeys?.push({
         prefix,
@@ -1668,6 +1688,7 @@ function resolveKeyArg(
           file: state.file,
           line: loc.line,
           column: loc.column,
+          ...(asserted ? { asserted: true } : {}),
         },
         ...(finding === undefined ? {} : { finding }),
       });
@@ -2390,9 +2411,30 @@ const ZOD_PARAMS_KEEPERS: ReadonlySet<string> = new Set([
   "check",
 ]);
 
-/** The `params` property of an object-literal argument, if any. */
-function paramsProperty(args: CallExpression["arguments"]): Node | undefined {
-  for (const arg of args) {
+/**
+ * `z.*` functions whose leading arguments are data, not options: a shape (`z.object({ params })`),
+ * enum values, or a schema and its mask (`z.pick(schema, { params: true })`). Each maps to how
+ * many leading arguments to skip before an options object can come.
+ */
+const ZOD_DATA_ARGS: ReadonlyMap<string, number> = new Map([
+  ...[
+    "object",
+    "strictObject",
+    "looseObject",
+    "interface",
+    "strictInterface",
+    "looseInterface",
+  ].map((name) => [name, 1] as const),
+  ["enum", 1],
+  ["nativeEnum", 1],
+  ...["extend", "safeExtend", "merge", "pick", "omit", "partial", "required"].map(
+    (name) => [name, Number.POSITIVE_INFINITY] as const,
+  ),
+]);
+
+/** The `params` property of an object-literal options argument, if any. */
+function paramsProperty(args: CallExpression["arguments"], skip: number): Node | undefined {
+  for (const arg of args.slice(skip)) {
     if (arg.type !== "ObjectExpression") continue;
     for (const prop of arg.properties) {
       if (prop.type === "Property" && !prop.computed && propertyName(prop) === "params") {
@@ -2434,7 +2476,7 @@ function recordZodCheckParams(
   onZ: boolean,
 ): void {
   if (onZ ? ZOD_PARAMS_KEEPERS.has(method) : !ZOD_CHECK_METHODS.has(method)) return;
-  const prop = paramsProperty(call.arguments);
+  const prop = paramsProperty(call.arguments, onZ ? (ZOD_DATA_ARGS.get(method) ?? 0) : 0);
   if (prop === undefined) return;
   const loc = offsetToLineCol(state.starts, prop.start);
   if (state.ignoreLines.has(loc.line)) return;

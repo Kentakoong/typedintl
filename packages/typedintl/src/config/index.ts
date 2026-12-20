@@ -78,7 +78,7 @@ export interface UntranslatedOptions {
    */
   readonly allow?: readonly string[] | undefined;
   /** Key globs never reported (`"legal.*"`); each must match a key, or `stale-config-entry` reports it. */
-  readonly keys?: readonly string[] | undefined;
+  readonly ignore?: readonly string[] | undefined;
   /** Fewest words the visible text must have to be reported (single words are often cognates). @default 2 */
   readonly minWords?: number | undefined;
 }

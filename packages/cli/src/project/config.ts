@@ -61,7 +61,7 @@ const StringListSchema = zod.array(zod.string());
 const RULE_OPTION_SHAPES = {
   untranslated: {
     allow: zod.optional(StringListSchema),
-    keys: zod.optional(StringListSchema),
+    ignore: zod.optional(StringListSchema),
     minWords: zod.optional(zod.number()),
   },
   "cjk-latin-spacing": {

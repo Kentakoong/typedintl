@@ -10,7 +10,9 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { Worker } from "node:worker_threads";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { inSequence } from "../../../typedintl/test/helpers/complexity.js";
+import { scanSourceFiles } from "../../src/check/scan-worker.js";
 import type * as CliModule from "../../src/index.js";
+// oxlint-disable-next-line import/max-dependencies -- the scanner is no longer in the package entry
 import { generateProject, generateWorkspace, readJsonObject } from "../helpers/project-gen.js";
 
 const DIST = fileURLToPath(new URL("../../dist/", import.meta.url));
@@ -77,10 +79,7 @@ const items = (count: number) =>
   }));
 
 const isCliModule = (value: unknown): value is typeof CliModule =>
-  typeof value === "object" &&
-  value !== null &&
-  "scanSourceFiles" in value &&
-  "checkProject" in value;
+  typeof value === "object" && value !== null && "checkProject" in value;
 
 beforeAll(async () => {
   if (!existsSync(BIN) || !existsSync(path.join(DIST, "index.js"))) {
@@ -152,7 +151,7 @@ describe("scan worker pool robustness", () => {
     const tracker = trackWorkers();
     const debug: string[] = [];
     try {
-      const results = await cli.scanSourceFiles(items(FILES), {
+      const results = await scanSourceFiles(items(FILES), {
         root,
         useWorkers: true,
         maxWorkers: 4,
@@ -173,11 +172,11 @@ describe("scan worker pool robustness", () => {
     "falls back to in-thread scanning when a worker dies, with identical results",
     { timeout: TIMEOUT },
     async () => {
-      const inThread = await cli.scanSourceFiles(items(FILES), { root });
+      const inThread = await scanSourceFiles(items(FILES), { root });
       const tracker = trackWorkers(true);
       const debug: string[] = [];
       try {
-        const results = await cli.scanSourceFiles(items(FILES), {
+        const results = await scanSourceFiles(items(FILES), {
           root,
           useWorkers: true,
           maxWorkers: 4,
@@ -260,8 +259,8 @@ describe("scan worker pool robustness", () => {
       );
       writeFileSync(path.join(root, "src/blob.ts"), binary);
       const list = [...items(FILES), { file: "src/huge.ts" }, { file: "src/blob.ts" }];
-      const inThread = await cli.scanSourceFiles(list, { root });
-      const pooled = await cli.scanSourceFiles(list, { root, useWorkers: true, maxWorkers: 4 });
+      const inThread = await scanSourceFiles(list, { root });
+      const pooled = await scanSourceFiles(list, { root, useWorkers: true, maxWorkers: 4 });
       expect(pooled).toEqual(inThread);
       expect(pooled.at(-2)?.references).toHaveLength(60_000);
       rmSync(path.join(root, "src/huge.ts"));

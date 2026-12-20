@@ -69,9 +69,9 @@ typedintl check --report-file report.txt                # also write the report 
 
 - `--files` reports, and fails on, only the findings in the files you name, for a pre-commit or pre-write hook. The whole project is still read. A catalog also reports its namespace's files in the other languages (a changed English file puts missing keys in them) and the sources that read the namespace (a removed key is undefined there). A source file also reports the catalogs of the namespaces it reads (a key it stopped reading is unused); one that reads no key now (it may have read some) reports every catalog its project loads. A catalog that other packages load (`catalogs: "../web/locales/..."`) counts for each of them, so its readers there are reported too. A catalog path that no longer exists counts as one, so its other languages are checked. A directory names its files; a path that matches nothing, or lies outside the project, is warned about on stderr. Findings that name no file are left out. Paths are relative to `--cwd`, or to the workspace root with `--workspace` (each package expands as it does alone). A catalog layout given as a per-locale map is matched by the files it lists only.
 - `--catalogs-only` scans no source file and turns off the rules that read sources. It is for a package that holds only copy (a docs or legal site's text), or a hook where translators edit catalogs.
-- `--print-inputs` prints the config files (and the configs they extend), `package.json`, the workspace root's `package.json` and `pnpm-workspace.yaml`, the catalogs and the sources the check reads, then the excluded globs as `!` entries, one per line (`--format json` for a list). Paths are relative to `--cwd`, or the workspace root with `--workspace`. Without `--workspace`, the workspace packages the project lists as dependencies follow, written `../../packages/ui/...`: their catalogs are what it checks against. A config file that a package brought (in `node_modules`) is listed, and no exclusion drops it.
+- `--print-inputs` prints the config files (and the configs they extend), the files the error registries and the `customRules` module import, the tsconfig files key types read (and what they `extends` or `references`), `package.json`, the workspace root's `package.json` and `pnpm-workspace.yaml`, the catalogs and the sources the check reads, then the excluded globs as `!` entries, one per line (`--format json` for a list). Paths are relative to `--cwd`, or the workspace root with `--workspace`. Without `--workspace`, the workspace packages the project lists as dependencies follow, written `../../packages/ui/...`: their catalogs are what it checks against. A config file that a package brought (in `node_modules`) is listed, and no exclusion drops it.
 
-  `--print-inputs=turbo` or `=nx` prints the entries of that runner's `inputs`, ready to paste: paths in the project stay plain (`{projectRoot}/...` for nx) and paths outside it are anchored at the root (`$TURBO_ROOT$/packages/ui/...`, `{workspaceRoot}/packages/ui/...`), since neither takes a `../` path. A persistent result cache is the task runner's job: keyed on these inputs, a changed catalog or source reruns the check and an unchanged one is replayed.
+  `--print-inputs=turbo` prints the entries of a `turbo.json` task's `inputs`, ready to paste: paths in the project stay plain and paths outside it are anchored at the root (`$TURBO_ROOT$/packages/ui/...`), since turbo takes no `../` path. A persistent result cache is the task runner's job: keyed on these inputs, a changed catalog or source reruns the check and an unchanged one is replayed.
 
 - `--report-file <file>` writes the report as printed (the same `--format`, no colors), whether the check passes or fails.
 
@@ -291,7 +291,7 @@ export default defineConfig({
 });
 ```
 
-A rule with options takes `[severity, options]` in `rules`: `untranslated` (`allow`, `keys`, `minWords`), `hand-formatted-value` (`locales`, `pluralUnits`, `ignore`), `cjk-latin-spacing` (`style`, `locales`, `allow`, `latinArgs`, `ignore`), `key-case` (`style`, `ignore`), `namespace-size` (`max`) and `language-file-form` (`wordsOnly`). A misspelt option is an error. `overrides` set a severity only. A key glob of `keys` or `ignore` that matches no key is reported by `stale-config-entry`.
+A rule with options takes `[severity, options]` in `rules`: `untranslated` (`allow`, `ignore`, `minWords`), `hand-formatted-value` (`locales`, `pluralUnits`, `ignore`), `cjk-latin-spacing` (`style`, `locales`, `allow`, `latinArgs`, `ignore`), `key-case` (`style`, `ignore`), `namespace-size` (`max`) and `language-file-form` (`wordsOnly`). A misspelt option is an error. `overrides` set a severity only. A key glob of `ignore` that matches no key is reported by `stale-config-entry`.
 
 `hand-formatted-value` reads the default locale only, as a translation copies its message; `locales` lists the ones to read. Thai units, the `น.` clock suffix and the `พ.ศ.` era are read wherever Thai is read: when `th` is listed, or is the default locale. A plural branch that agrees an English unit word with its count (`# minutes`) is fine unless `pluralUnits` is set, for a project that passes every duration and relative time formatted. In `cjk-latin-spacing`, `latinArgs` names the placeholders whose value is always a Latin word (a product name, a code, an address): under `words` they take a space like a Latin word (`{appName} の`), where other placeholders take none. A digit inside a Latin word is part of the word (`3D`, `360p`, `slate-900`), and a word that ends in a digit meets the CJK text after it as a number does, with no space needed (`h6に`, `UTF-8で`).
 
@@ -302,7 +302,7 @@ import { defineConfig } from "@typedintl/core/config";
 export default defineConfig({
   locales: ["en", "ja"],
   rules: {
-    untranslated: ["warning", { allow: ["GitHub", "OK"], keys: ["legal.*"] }],
+    untranslated: ["warning", { allow: ["GitHub", "OK"], ignore: ["legal.*"] }],
     "cjk-latin-spacing": [
       "warning",
       { style: { ja: "words", zh: "space" }, latinArgs: ["appName"] },
@@ -439,7 +439,7 @@ A rule that throws is reported once, at the first message it threw on, with its 
 - `space-joined-translations`: A translation is joined to another sentence with a typed space (another translation, or prose such as a note or description, with +, in a template, in an array joined by a space or between JSX children; or appended as ` ${t(x)}`), which is wrong where sentences take no space between them (Chinese, Japanese); join them with joinSentences from @typedintl/core/intl. Reported only when the project has such a locale, and not in test files. Info.
 - `suppression-without-reason`: A typedintl-ignore-next-line comment gives no reason (write it after two dashes: // typedintl-ignore-next-line -- why). Info.
 - `stale-suppression`: A typedintl-ignore-next-line comment silences no finding on its next line. Info.
-- `stale-config-entry`: A config entry matches nothing: an ignoreUnused or dynamicPrefixes entry no default-locale key falls under, a rule option's key glob (untranslated keys, an ignore list) that matches no key, or a custom rule's allow entry that lets no finding through. Info.
+- `stale-config-entry`: A config entry matches nothing: an ignoreUnused or dynamicPrefixes entry no default-locale key falls under, a rule option's key glob (an ignore list) that matches no key, or a custom rule's allow entry that lets no finding through. Info.
 - `missing-param`: A call does not pass a param the message uses.
 - `unknown-param`: A call passes a param the message does not use.
 - `invalid-catalog`: A catalog file could not be parsed, or is a JSON file (convert it with `typedintl migrate`).

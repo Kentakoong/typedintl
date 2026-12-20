@@ -81,16 +81,18 @@ Options:
                             scan no source file, and turn off the rules that read sources
       --report-file <file>  Also write the report to this file, as printed to stdout (no colors),
                             whether the check passes or fails
-      --print-inputs[=turbo|nx]
+      --print-inputs[=turbo]
                             Print the globs the check reads, one per line (or a JSON list with
                             --format json), and exit without checking: the config files and the
-                            configs they extend, package.json, the workspace root's package.json
-                            and pnpm-workspace.yaml, the catalogs, the sources, then the excluded
+                            configs they extend, the files the registries and the customRules
+                            module import, the tsconfig files and what they extend or reference,
+                            package.json, the workspace root's package.json and
+                            pnpm-workspace.yaml, the catalogs, the sources, then the excluded
                             globs as "!" entries. Paths are relative to --cwd (to the workspace
                             root with --workspace). Without --workspace, the packages this
                             project depends on follow, as ../../packages/<name>/... With
-                            =turbo or =nx, print them as the entries of that task runner's
-                            "inputs" ($TURBO_ROOT$/... or {workspaceRoot}/... outside the project)
+                            =turbo, print them as the entries of a turbo.json task's
+                            "inputs" ($TURBO_ROOT$/... outside the project)
       --path-prefix <dir>   Prefix github/sarif paths with <dir>, the project root relative to the
                             repository root (default: from GITHUB_WORKSPACE when set, else none)
   -h, --help                Print this help
@@ -503,7 +505,7 @@ function referenceCollector(wanted: boolean): {
 async function runCheck(ctx: CommandContext): Promise<number> {
   const { values, positionals } = withArgsErrors("check", () =>
     parseArgs({
-      // `--print-inputs=turbo|nx` names the task runner: parsed as a flag and its value.
+      // `--print-inputs=turbo` names the task runner: parsed as a flag and its value.
       args: ctx.args.flatMap((arg) =>
         arg.startsWith("--print-inputs=")
           ? ["--print-inputs", `--inputs-as=${arg.slice("--print-inputs=".length)}`]
@@ -719,8 +721,8 @@ async function printInputs(
   format: DiagnosticFormat,
 ): Promise<number> {
   const runner = values["inputs-as"];
-  if (runner !== undefined && runner !== "turbo" && runner !== "nx") {
-    return ctx.fail(`Invalid --print-inputs value "${shown(runner)}". Expected: turbo | nx.`);
+  if (runner !== undefined && runner !== "turbo") {
+    return ctx.fail(`Invalid --print-inputs value "${shown(runner)}". Expected: turbo.`);
   }
   if (format !== "pretty" && format !== "json") {
     return ctx.fail("--print-inputs prints text or JSON: use --format pretty or --format json.");
@@ -738,7 +740,7 @@ async function printInputs(
   });
   if (runner !== undefined) {
     // The entries of a task's `inputs`, anchored where a task runner reads them.
-    ctx.io.stdout(JSON.stringify(inputsFor(inputs, runner), null, 2));
+    ctx.io.stdout(JSON.stringify(inputsFor(inputs), null, 2));
     return 0;
   }
   ctx.io.stdout(

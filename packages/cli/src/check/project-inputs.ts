@@ -37,8 +37,6 @@ export type { UnreadKeyTypes } from "./key-types.js";
 export interface InputOptions {
   /** Receives debug lines (worker pool size, fallbacks), e.g. for `typedintl check --verbose`. */
   readonly onDebug?: ((message: string) => void) | undefined;
-  /** Scan threads to reuse (see `createScanPool`); `checkWorkspace` shares one across packages. */
-  readonly pool?: ScanPool | undefined;
   /**
    * The workspace around the project, whose packages' namespaces the project may import. Default:
    * found from the root of a disk provider (none for an in-memory one).
@@ -55,20 +53,22 @@ export interface InputOptions {
    * the config's `keyTypes`) could not be.
    */
   readonly onNotice?: ((message: string) => void) | undefined;
+}
+
+/** {@link InputOptions} and what only the CLI and `checkWorkspace` use (internal, not exported from the package). */
+export interface InputRunOptions extends InputOptions {
+  /** Scan threads to reuse (see `createScanPool`); `checkWorkspace` shares one across packages. */
+  readonly pool?: ScanPool | undefined;
   /**
    * The TypeScript programs keys built from variables are resolved with (see
    * `createKeyTypeSession`); `checkWorkspace` shares one across packages, and starts every
    * package's (`prepareKeyTypes`). Without it the check starts its own and stops it again.
-   *
-   * @internal
    */
   readonly keyTypeSession?: KeyTypeSession | undefined;
   /**
    * The project's catalogs and scans, read ahead of its check ({@link scanProjectInputs}, with the
    * same config and options): `checkWorkspace` scans the packages after the one being checked
    * while it waits for its types.
-   *
-   * @internal
    */
   readonly scanned?: Promise<ScannedInputs> | undefined;
 }
@@ -81,7 +81,7 @@ async function scanCode(
   sources: SourceProvider,
   config: CliConfig,
   codeFiles: readonly string[],
-  { onDebug, pool }: InputOptions,
+  { onDebug, pool }: InputRunOptions,
 ): Promise<readonly FileScanResult[]> {
   const workerOption = config.workers;
   const useWorkers = sources.kind === "disk" && workerOption !== false && workerOption !== 0;
@@ -218,7 +218,7 @@ export interface ScannedInputs {
 export async function scanProjectInputs(
   sources: SourceProvider,
   config: CliConfig,
-  options: InputOptions,
+  options: InputRunOptions,
   parseCache: CatalogParseCache | undefined,
 ): Promise<ScannedInputs> {
   const catalogFiles = await listCatalogFiles(sources, config);
@@ -270,7 +270,7 @@ export async function scanProjectInputs(
 export async function loadProjectInputs(
   sources: SourceProvider,
   config: CliConfig,
-  options: InputOptions,
+  options: InputRunOptions,
   parseCache: CatalogParseCache | undefined,
 ): Promise<ProjectInputs> {
   const root = sources.kind === "disk" ? sources.root : undefined;
@@ -308,7 +308,7 @@ export async function loadProjectInputs(
 async function linkProjectInputs(
   sources: SourceProvider,
   config: CliConfig,
-  options: InputOptions & { readonly parseCache: CatalogParseCache | undefined },
+  options: InputRunOptions & { readonly parseCache: CatalogParseCache | undefined },
   scanned: ScannedInputs,
 ): Promise<ProjectInputs> {
   const { unsupported, catalogFiles, codeFiles, loaded } = scanned;

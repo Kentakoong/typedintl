@@ -80,6 +80,27 @@ type PrintsPlain<
     : false
   : false;
 
+/**
+ * The issue of a boolean param (definition `TDef`) that message `TMessage` (at catalog path
+ * `TWhere`) prints as `{TKey}`: it shows "true" or "false". ICU only, as in `typedintl check`: a
+ * syntax without select has no other way to use one.
+ */
+type PrintedBooleanIssue<
+  TWhere extends string,
+  TKey extends string,
+  TDef,
+  TMessage extends string,
+  TSyntax extends string,
+> = [TSyntax] extends ["icu"]
+  ? TDef extends { readonly optional: true }
+    ? never
+    : TDef extends { readonly type: "boolean" }
+      ? PrintsPlain<TMessage, TKey> extends true
+        ? `${Prefix}${TWhere} uses {${TKey}} but boolean params arrive as "true" | "false": write {${TKey}, select, true {…} false {…} other {…}}`
+        : never
+      : never
+  : never;
+
 /** The case names of a `select`'s ICU value type (`"a" | "b" | AnyString`: `"a" | "b"`). */
 type CaseNames<TValue> = TValue extends string ? (string extends TValue ? never : TValue) : never;
 
@@ -186,15 +207,27 @@ type PlaceholderIssues<
   TMessage extends string,
   TSyntax extends string,
 > = {
-  [TKey in ExpectedPlaceholderKeys<TMessage, TSyntax>]: ArgIssue<
-    TCode,
-    TKey,
-    ParamDefsOf<TRegistry, TCode>,
-    IcuValue<TSyntax, TMessage, TKey>,
-    ContextDefsOf<TRegistry>,
-    TMessage,
-    TRegistry["enums"]
-  >;
+  [TKey in ExpectedPlaceholderKeys<TMessage, TSyntax>]:
+    | ArgIssue<
+        TCode,
+        TKey,
+        ParamDefsOf<TRegistry, TCode>,
+        IcuValue<TSyntax, TMessage, TKey>,
+        ContextDefsOf<TRegistry>,
+        TMessage,
+        TRegistry["enums"]
+      >
+    | PrintedBooleanIssue<
+        `${TCode}.message`,
+        TKey,
+        TKey extends keyof ParamDefsOf<TRegistry, TCode>
+          ? ParamDefsOf<TRegistry, TCode>[TKey]
+          : TKey extends keyof ContextDefsOf<TRegistry>
+            ? ContextDefsOf<TRegistry>[TKey]
+            : never,
+        TMessage,
+        TSyntax
+      >;
 }[ExpectedPlaceholderKeys<TMessage, TSyntax>];
 
 type MessageIssues<
@@ -221,15 +254,31 @@ type MessageIssues<
  * `{id}`): a boolean or enum one formatted as a number or date (`{flag, selectordinal, …}`), a
  * select case it cannot take, a context enum both printed and selected on. Printed enums (their
  * labels) are collected apart. Each needs a formatted argument (`{x, …}`), so a message without one
- * costs next to nothing.
+ * costs next to nothing. A boolean one printed as `{flag}` is an issue too (ICU only).
  */
 type ContextUseIssues<
   TRegistry extends RegistryLike,
   TPath extends string,
   TMessage extends string,
   TSyntax extends string,
-> = TMessage extends `${string}{${string},${string}}${string}`
-  ? ContextSelectIssues<TRegistry, TPath, TMessage, TSyntax>
+> =
+  | (TMessage extends `${string}{${string},${string}}${string}`
+      ? ContextSelectIssues<TRegistry, TPath, TMessage, TSyntax>
+      : never)
+  | ContextPrintedBooleans<ContextDefsOf<TRegistry>, TPath, TMessage, TSyntax>;
+
+/** The boolean context params message `TMessage` (at `TPath`) prints as `{flag}` (ICU only). */
+type ContextPrintedBooleans<
+  TContext,
+  TPath extends string,
+  TMessage extends string,
+  TSyntax extends string,
+> = [TSyntax] extends ["icu"]
+  ? {
+      [
+        TKey in ExpectedPlaceholderKeys<TMessage, TSyntax> & keyof TContext & string
+      ]: PrintedBooleanIssue<TPath, TKey, TContext[TKey], TMessage, TSyntax>;
+    }[ExpectedPlaceholderKeys<TMessage, TSyntax> & keyof TContext & string]
   : never;
 
 type ContextSelectIssues<

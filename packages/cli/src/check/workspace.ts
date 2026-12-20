@@ -59,10 +59,7 @@ export interface WorkspaceCheckResult extends CheckResult {
 }
 
 /** Options for {@link checkWorkspace}. */
-export interface WorkspaceCheckOptions extends Omit<
-  CheckOptions,
-  "pool" | "workspace" | "scanned"
-> {
+export interface WorkspaceCheckOptions extends Omit<CheckOptions, "workspace"> {
   /** Package directories to check, relative to the root. @default every workspace package with a config */
   readonly packages?: readonly string[] | undefined;
   /** Adjusts each package's loaded config before its check (the CLI's flag overrides). */
@@ -361,6 +358,7 @@ export function checkWorkspace(
 /** {@link WorkspaceCheckOptions} and what only the CLI uses (internal). */
 export interface WorkspaceRunOptions extends WorkspaceCheckOptions {
   readonly onReferences?: CheckRunOptions["onReferences"];
+  readonly keyTypeSession?: CheckRunOptions["keyTypeSession"];
 }
 
 /** {@link checkWorkspace} with the options only the CLI uses (internal). */
@@ -394,7 +392,7 @@ export async function checkWorkspaceRun(
     // A package's notices come out at its turn, as its references do: none of a package after
     // the one that fails the run.
     const notices = inOrder(setups.length, options.onNotice);
-    const optionsOf = (dir: string, index: number): CheckOptions => ({
+    const optionsOf = (dir: string, index: number): CheckRunOptions => ({
       ...options,
       onNotice: notices.collect(index),
       pool,

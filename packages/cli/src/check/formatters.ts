@@ -252,7 +252,7 @@ const RULE_DESCRIPTIONS: Readonly<Record<CheckRuleId, string>> = {
   "stale-suppression":
     "A typedintl-ignore-next-line comment silences no finding on its next line. Info.",
   "stale-config-entry":
-    "A config entry matches nothing: an ignoreUnused or dynamicPrefixes entry no default-locale key falls under, a rule option's key glob (untranslated keys, an ignore list) that matches no key, or a custom rule's allow entry that lets no finding through. Info.",
+    "A config entry matches nothing: an ignoreUnused or dynamicPrefixes entry no default-locale key falls under, a rule option's key glob (an ignore list) that matches no key, or a custom rule's allow entry that lets no finding through. Info.",
   "missing-param": "A call does not pass a param the message uses.",
   "unknown-param": "A call passes a param the message does not use.",
   "invalid-catalog":
