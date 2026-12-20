@@ -3,11 +3,13 @@
  * enough to crash the process never reaches the in-process parser: what the gate is not sure of
  * parses in a child process, where a crash becomes a clean error.
  */
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { Worker } from "node:worker_threads";
-import { parseSync } from "oxc-parser";
 import { describe, expect, it } from "vitest";
-import { isSureToParse, SURE_SCORE } from "../../src/catalog/parse-gate.js";
+import { isSureToParse, parseCatalogModule } from "../../src/catalog/parse-gate.js";
 import { checkProject } from "../../src/check/checker.js";
 import { readCatalogFile } from "../../src/index.js";
 import { createMemorySourceProvider } from "../../src/project/source-provider.js";
@@ -66,6 +68,13 @@ const DEEP: readonly (readonly [string, string, string])[] = [
   ],
 ];
 
+/** A catalog with a 10-million-item array beside it, behind a name outside ASCII. */
+const wideArray = `${words('"A"')}const \u00FC = [${"1,".repeat(10_000_000)}];\n`;
+
+/** Type arguments `levels` deep. */
+const generics = (levels: number): string =>
+  `type X = ${"A<".repeat(levels)}1${">".repeat(levels)};\n`;
+
 /** What reading `source` gives: its words, or the error it throws. */
 function read(file: string, source: string): unknown {
   try {
@@ -91,7 +100,6 @@ describe("the parse gate", { timeout: 60_000 }, () => {
       ["en.ts", `#!/usr/bin/env node\n${words('"A"')}`],
       ["en.ts", `${imports.join("\n")}\n${words('"A"')}`],
       ["en.ts", `${words('"A"')}const ü = 1;\n`],
-      ["en.tsx", `${words('"A"')}export type T = Record<string, string>;\n`],
     ] as const) {
       expect(isSureToParse(source, file.endsWith("x"))).toBe(false);
       expect(read(file, source)).toEqual({ a: "A" });
@@ -118,6 +126,13 @@ describe("the parse gate", { timeout: 60_000 }, () => {
       "",
     ].join("\n");
     expect(isSureToParse(source, false)).toBe(true);
+    // In a .tsx file, a `<` after a name or a value compares or opens type arguments.
+    const tsx = `${words('"A"')}export type T = Record<string, Array<string>>;\nconst b = 1 < 2;\n`;
+    expect(isSureToParse(tsx, true)).toBe(true);
+    expect(readCatalogFile("en.tsx", tsx).words).toEqual({ a: "A" });
+    for (const element of ["const e = <div />;", "if (1) <div />;", "{} <div />;"]) {
+      expect(isSureToParse(`${words('"A"')}${element}\n`, true)).toBe(false);
+    }
     expect(readCatalogFile("en.ts", source).words).toEqual({
       a: "it's {count, plural, one {# item} other {# items}} – ünïcode",
       b: "x/y",
@@ -126,33 +141,94 @@ describe("the parse gate", { timeout: 60_000 }, () => {
     });
   });
 
-  it("is sure only of what parses in this thread and in a worker thread, whose stack is smaller", async () => {
-    // The deepest constructs per point of score, just under the score the gate is sure of.
-    const levels = Math.floor(SURE_SCORE / 2) - 5;
-    const sure = [
-      words(`${"`${".repeat(levels)}x${"}`".repeat(levels)}`),
-      `${"a: ".repeat(levels)};\n${words('"A"')}`,
-      words(`${"[".repeat(levels)}${"]".repeat(levels)}`),
-      words(`${"{ a: ".repeat(levels - 1)}"x"${" }".repeat(levels - 1)}`),
-      words(`${"1?1:".repeat(SURE_SCORE - 10)}1`),
+  it("is sure only of what parses with a threefold margin on a 1 MB stack", async () => {
+    // Each construct that costs the stack most per point of score, at the most levels the gate is
+    // sure of. Each must parse on a worker thread with 0.4 MB of stack, 2.5 times less than 1 MB.
+    const constructs: readonly ((levels: number) => string)[] = [
+      (n) => `${"a: if (1) ".repeat(n)};\n`,
+      (n) => words(`${"function(){return ".repeat(n)}1${"}".repeat(n)}`),
+      (n) => words(`${"`${".repeat(n)}x${"}`".repeat(n)}`),
+      (n) => `type X = ${"A<".repeat(n)}1;\n`,
+      (n) => `type X = ${"{a:".repeat(n)}A${"}".repeat(n)};\n`,
+      (n) => words(`${"[".repeat(n)}${"]".repeat(n)}`),
+      (n) => `${"a: ".repeat(n)};\n`,
+      (n) => `${"if (1) ".repeat(n)};\n`,
+      (n) => `${"do ".repeat(n)};${" while (1);".repeat(n)}\n`,
+      (n) => words(`${"a=>".repeat(n)}1`),
+      (n) => words(`${"1?1:".repeat(n)}1`),
+      (n) => words(`${"a=".repeat(n)}1`),
+      (n) => words(`${"new ".repeat(n)}X`),
+      (n) => `type X = ${"keyof ".repeat(n)}A;\n`,
     ];
-    for (const source of sure) {
-      expect(isSureToParse(source, false)).toBe(true);
-      // In this thread too, whatever its platform's stack.
-      expect(parseSync("en.ts", source).errors).toEqual([]);
-    }
+    const deepestSure = constructs.map((construct) => {
+      let levels = 1;
+      while (isSureToParse(construct(levels + 1), false)) levels++;
+      return ["en.ts", construct(levels)];
+    });
+    // Type arguments in a .tsx file, where the gate reads a `<` after a name as an operator.
+    let levels = 1;
+    while (isSureToParse(generics(levels + 1), true)) levels++;
+    deepestSure.push(["en.tsx", generics(levels)]);
     const oxc = createRequire(import.meta.url).resolve("oxc-parser");
     const parsed = await new Promise<number>((resolve, reject) => {
       const worker = new Worker(
         `const { parseSync } = require(${JSON.stringify(oxc)});
          const { parentPort, workerData } = require("node:worker_threads");
-         parentPort.postMessage(workerData.filter((source) => parseSync("en.ts", source).errors.length === 0).length);`,
-        { eval: true, workerData: sure },
+         for (const [file, source] of workerData) parseSync(file, source).errors.length;
+         parentPort.postMessage(workerData.length);`,
+        { eval: true, workerData: deepestSure, resourceLimits: { stackSizeMb: 0.4 } },
       );
       worker.once("message", resolve);
       worker.once("error", reject);
     });
-    expect(parsed).toBe(sure.length);
+    expect(parsed).toBe(constructs.length + 1);
+  });
+
+  it("parses in a child that loads nothing from NODE_OPTIONS, and reads large files", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "typedintl-gate-"));
+    const noisy = path.join(dir, "noisy.cjs");
+    writeFileSync(noisy, 'process.stdout.write("loaded\\n");\nthrow new Error("loaded");\n');
+    const before = process.env["NODE_OPTIONS"];
+    process.env["NODE_OPTIONS"] = `--require ${JSON.stringify(noisy)}`;
+    try {
+      expect(read("en.ts", `#!/usr/bin/env node\n${words('"A"')}`)).toEqual({ a: "A" });
+    } finally {
+      if (before === undefined) delete process.env["NODE_OPTIONS"];
+      else process.env["NODE_OPTIONS"] = before;
+      rmSync(dir, { recursive: true, force: true });
+    }
+    // About 40 MB, which the gate is not sure of (an identifier outside ASCII): the child must
+    // take it as the parse in-process does.
+    const entries = Array.from({ length: 400_000 }, (_, at) => `  k${at}: "${"x".repeat(80)}",`);
+    const large = `export default {\n${entries.join("\n")}\n};\nconst \u00FC = 1;\n`;
+    expect(isSureToParse(large, false)).toBe(false);
+    expect(Object.keys(readCatalogFile("en.ts", large).words)).toHaveLength(400_000);
+    // About 20 MB whose tree as JSON is longer than a string can be: the child, like the reader,
+    // parses it with raw transfer.
+    expect(isSureToParse(wideArray, false)).toBe(false);
+    expect(readCatalogFile("en.ts", wideArray).words).toEqual({ a: "A" });
+  });
+
+  it("names why a parse in a child failed", () => {
+    const crash = parseCatalogModule("en.ts", words(bang));
+    // macOS's crash reporter can hold a crashed child for a minute; the child is then stopped as
+    // timed out, and the catalog is still refused.
+    expect(crash.errors[0]?.message).toMatch(
+      /^(nested too deep to parse safely: the parser crashed on it \((SIG\w+|exit code \d+)\)|timed out after \d+ s parsing in a separate process)$/u,
+    );
+    // Not a crash: the child names the error it stopped on. Without raw transfer, this file's tree
+    // as JSON is longer than a string can be.
+    const before = process.env["TYPEDINTL_NO_RAW_TRANSFER"];
+    process.env["TYPEDINTL_NO_RAW_TRANSFER"] = "1";
+    try {
+      const failure = parseCatalogModule("en.ts", wideArray);
+      expect(failure.errors[0]?.message).toMatch(
+        /^could not be parsed in a separate process \(exit code 2: .+\)$/u,
+      );
+    } finally {
+      if (before === undefined) delete process.env["TYPEDINTL_NO_RAW_TRANSFER"];
+      else process.env["TYPEDINTL_NO_RAW_TRANSFER"] = before;
+    }
   });
 
   it("lets check report a refused catalog and go on", async () => {
@@ -175,6 +251,8 @@ describe("the parse gate", { timeout: 60_000 }, () => {
       (d) => d.rule === "invalid-catalog" && d.message.startsWith("Cannot parse"),
     );
     expect(refused.map((d) => d.file)).toEqual(["src/locales/x/en.ts", "src/locales/x/th.ts"]);
-    for (const d of refused) expect(d.message).toContain("nested too deep to parse safely");
+    for (const d of refused) {
+      expect(d.message).toMatch(/nested too deep to parse safely|timed out after \d+ s parsing/u);
+    }
   });
 });
