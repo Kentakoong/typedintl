@@ -205,6 +205,27 @@ describe("select cases on context params in titles and actions", () => {
     expectTypeOf<Good>().toEqualTypeOf<never>();
   });
 
+  it("refuses such a case in the support text too", () => {
+    type Support = ErrorCatalogIssues<
+      typeof themed,
+      {
+        cart: { stale: { message: "Changed." } };
+        generic: typeof generic;
+        support: "{theme, select, dark {Ref} bogus {Bogus} other {Error ID}}: {id}";
+      },
+      "icu"
+    >;
+    expectTypeOf<Support>().toEqualTypeOf<'[typedintl] errors.support selects on {theme} with case "bogus", which is not a value of enum "theme"'>();
+    type Part = CheckErrorMessagePart<
+      typeof themed,
+      { support: "{unsavedWork, select, ture {Saved} other {Error ID}}: {id}" },
+      "icu"
+    >;
+    expectTypeOf<
+      keyof Part
+    >().toEqualTypeOf<'[typedintl] errors.support selects on {unsavedWork} with case "ture", which is not true, false or other'>();
+  });
+
   it("checks generic copy in one part of a catalog spread over namespaces", () => {
     type Part = CheckErrorMessagePart<
       typeof themed,

@@ -495,4 +495,21 @@ describe("generic copy by status", () => {
       `"errors.template.steps.title" (en): {unsavedWork} is a boolean param: use a select over true, false and other, not the case(s) ture.`,
     ]);
   });
+
+  it("reports a select case a context param cannot take in the support text", async () => {
+    const result = await checkProject(
+      createMemorySourceProvider({
+        "errors.registry.json": JSON.stringify(REG),
+        "locales/en/errors.ts": catalog({ generic: CLASSES }).replace(
+          'support: "{id}",',
+          'support: "{theme, select, dark {Ref} bogus {Bogus} other {Error ID}}: {id}",',
+        ),
+        "src/app.ts": "export const app = 1;",
+      }),
+      { ...CONFIG, locales: ["en"] },
+    );
+    expect(errorRules(result.diagnostics).map((d) => d.message)).toEqual([
+      `"errors.support" (en): {theme} is an enum param: a select over it takes the values of enum "theme" and other, not the case(s) bogus.`,
+    ]);
+  });
 });

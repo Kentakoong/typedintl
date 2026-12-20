@@ -472,7 +472,7 @@ function checkGenericParams(
 }
 
 /**
- * The context params of a title, action or generic message, each as its type allows (a select on a
+ * The context params of a title, action, generic message or support text, each as its type allows (a select on a
  * boolean or enum takes only its values).
  */
 function checkContextArgs(
@@ -504,6 +504,11 @@ function checkTitleParams(
 ): void {
   checkGenericParams(ctx, contract, locale, meta);
   const catalog = ctx.catalogs.get(locale);
+  // The support text takes `{id}` and context params; the context ones as their types allow.
+  for (const key of keysOf(contract, "support")) {
+    const leaf = catalog?.leaves.get(key);
+    if (leaf !== undefined) checkContextArgs(ctx, contract, { locale, key, leaf, meta });
+  }
   for (const code of contract.codes.keys()) {
     for (const part of ["title", "action"]) {
       for (const key of keysOf(contract, `${code}.${part}`)) {

@@ -358,10 +358,13 @@ type SectionIssue<TCatalog, TKey extends string> = TKey extends unknown
       : `${Prefix}${TKey} must be a string`
   : never;
 
-type SupportIssue<TCatalog, TSyntax extends string, TContext extends string> =
+/** A support text that uses a param other than `{id}` and context params, or one of those badly. */
+type SupportIssue<TRegistry extends RegistryLike, TCatalog, TSyntax extends string> =
   LookupPath<TCatalog, "support"> extends infer TMessage extends string
-    ? [Exclude<ExpectedPlaceholderKeys<TMessage, TSyntax>, "id" | TContext>] extends [never]
-      ? never
+    ? [
+        Exclude<ExpectedPlaceholderKeys<TMessage, TSyntax>, "id" | ContextNameOf<TRegistry>>,
+      ] extends [never]
+      ? ContextUseIssues<TRegistry, "support", TMessage, TSyntax>
       : `${Prefix}support may only use {id}`
     : never;
 
@@ -405,7 +408,7 @@ type GenericIssue<
 /** Issues of the generic copy and support text a catalog section (or part of one) has. */
 type SharedIssues<TRegistry extends RegistryLike, TCatalog, TSyntax extends string> =
   | GenericIssue<TRegistry, TCatalog, `generic.${GenericKeyOf<TCatalog>}.${GenericPart}`, TSyntax>
-  | SupportIssue<TCatalog, TSyntax, ContextNameOf<TRegistry>>;
+  | SupportIssue<TRegistry, TCatalog, TSyntax>;
 
 type SectionIssues<TRegistry extends RegistryLike, TCatalog, TSyntax extends string> =
   | SectionIssue<TCatalog, `generic.${GenericClass}.message`>
