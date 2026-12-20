@@ -694,7 +694,7 @@ function runBatch(files: readonly Pending[]): { answers: string[]; timedOut: boo
   const limit = files.reduce((sum, { timeout }) => sum + timeout, 10_000);
   const child = spawnChild(["-e", BATCH_SCRIPT, oxcEntry, String(CHILD_STACK_MB)], input, limit);
   const answers: string[] = [];
-  for (const line of child.stdout.split("\n")) {
+  for (const line of (child.stdout ?? "").split("\n")) {
     const [kind, index] = line.split(" ");
     const file = files[answers.length];
     if (file === undefined || index !== String(answers.length)) break;

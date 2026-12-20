@@ -1346,7 +1346,16 @@ async function mergeCatalogFiles(
   // into the merge step, so merges run in listing order (the output must not depend on which read
   // finishes first).
   const contents = await Promise.all(listed.map((it) => sources.readFile(it.file)));
-  prepareCatalogModules(listed.map((it, at) => ({ file: it.file, source: contents[at] ?? "" })));
+  // A file whose parse the cache holds for this very content needs no answer from a child.
+  prepareCatalogModules(
+    listed.flatMap((it, at) => {
+      const source = contents[at] ?? "";
+      const key = parseCache?.keyOf(sources, it.file);
+      return key !== undefined && parseCache?.entries.get(key)?.content === source
+        ? []
+        : [{ file: it.file, source }];
+    }),
+  );
   const load = (file: string, locale: string, namespace: string, content: string): (() => void) => {
     if (isNamespaceModuleSource(content, file)) acc.handles.add(file);
     let root: ParsedValueNode;

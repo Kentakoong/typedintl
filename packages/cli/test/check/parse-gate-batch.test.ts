@@ -14,6 +14,19 @@ vi.mock("node:child_process", async (importOriginal) => {
   return { ...original, spawnSync: vi.fn<typeof spawnSync>(original.spawnSync) };
 });
 
+// Where the system cannot start a process, `spawnSync` gives no output at all.
+const failure = (): ReturnType<typeof spawnSync> => ({
+  status: null,
+  signal: null,
+  // @ts-expect-error the shape `spawnSync` has when the child never started
+  stdout: undefined,
+  // @ts-expect-error the shape `spawnSync` has when the child never started
+  stderr: undefined,
+  output: [],
+  pid: 0,
+  error: Object.assign(new Error("spawn EAGAIN"), { code: "EAGAIN" }),
+});
+
 const honoured = (): boolean => true;
 const starts = (): number => vi.mocked(spawnSync).mock.calls.length;
 const bang = `${"!".repeat(70_000)}1`;
@@ -113,6 +126,22 @@ describe.skipIf(process.platform === "win32")(
       expect(starts()).toBe(3);
       for (const item of items) expect(parse(item).errors).toEqual([]);
       expect(starts()).toBe(3);
+    });
+
+    it("refuses with the reason, and does not throw, where a child cannot be started", () => {
+      vi.mocked(spawnSync).mockClear();
+      const items = ["u0", "u1", "u2"].map((tag) => entry(tag, unsure(tag)));
+      vi.mocked(spawnSync).mockImplementation(failure);
+      try {
+        prepareCatalogModules(items, honoured);
+      } finally {
+        vi.mocked(spawnSync).mockReset();
+      }
+      for (const item of items) {
+        expect(parse(item).errors[0]?.message).toBe(
+          "could not be parsed in a separate process (EAGAIN)",
+        );
+      }
     });
 
     it("gives a file its own time limit and goes on after one that outlasts it", () => {
