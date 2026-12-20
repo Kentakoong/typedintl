@@ -152,6 +152,7 @@ async function hoistUnderVitest(
     environment: {
       config: { root: ROOT, base: "/", consumer },
       transformRequest: (url: string) => {
+        if (url === "/broken.ts") return Promise.reject(new Error("cannot resolve"));
         const source = RUNNER[path.posix.join(ROOT, url)];
         return Promise.resolve(source === undefined ? null : { code: source });
       },
@@ -190,6 +191,20 @@ describe("hoisting under Vitest", () => {
       expect(code).not.toContain("__typedintl_ns1");
     },
   );
+
+  it("leaves the import() that names a module to vi.mock as it is", async () => {
+    const mocked =
+      'vi.mock(import("./page.ts"), () => ({}));\nexport const load = () => import("./other.ts");\n';
+    const code = await hoistUnderVitest("client", "test", mocked);
+    expect(code).toContain('vi.mock(import("./page.ts"), () => ({}));');
+    expect(code).toContain('(__typedintl_preload([__typedintl_ns0]), import("./other.ts"))');
+    expect(code).not.toContain("cart.ts");
+  });
+
+  it("starts nothing for an import() whose module fails to load, and still transforms", async () => {
+    const broken = 'export const load = () => import("./broken.ts");\n';
+    await expect(hoistUnderVitest("client", "test", broken)).resolves.toBeUndefined();
+  });
 
   it("leaves a dev server's own code (not under Vitest) as it is", async () => {
     await expect(hoistUnderVitest("server", "development", test)).resolves.toBeUndefined();

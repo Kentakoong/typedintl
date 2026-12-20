@@ -510,6 +510,42 @@ const hoistAgain = {
     DYNAMIC_IMPORT_RE.test(code) && !NODE_MODULES_RE.test(id) && !id.startsWith("\0") ? true : null,
 } as const;
 
+/** The Vitest calls whose first argument names a module rather than importing it. */
+const MOCK_CALL_RE =
+  /\b(?:vi|vitest)\s*\.\s*(?:mock|doMock|unmock|doUnmock|importActual|importMock)\s*\(\s*$/u;
+
+/**
+ * The `import()`s of a literal specifier. Under Vitest (`testing`), not the one that names a module
+ * to `vi.mock` and the like (`vi.mock(import("./x"), ...)`): Vitest never runs that import.
+ */
+function literalImports<
+  Entry extends { readonly start: number; readonly moduleRequest: { readonly start: number } },
+>(imports: readonly Entry[], code: string, testing: boolean): Entry[] {
+  return imports.filter((entry) => {
+    const quote = code[entry.moduleRequest.start];
+    if (quote !== '"' && quote !== "'") return false;
+    return !testing || !MOCK_CALL_RE.test(code.slice(Math.max(0, entry.start - 64), entry.start));
+  });
+}
+
+/**
+ * The namespace files of a walk, minus bundled ones. Under Vitest (`testing`) a walk that fails
+ * (a module the test mocks may not even resolve) starts nothing: the `import()` reports its own
+ * error if it runs, and the test file still loads.
+ */
+async function hoistedFiles(
+  walk: Promise<string[]>,
+  index: Pick<NamespaceIndex, "isBundled">,
+  testing: boolean,
+): Promise<string[]> {
+  if (!testing) return withoutBundled(await walk, index);
+  try {
+    return await withoutBundled(await walk, index);
+  } catch {
+    return [];
+  }
+}
+
 /**
  * Hoists namespaces across `import()`: each dynamic import with a literal specifier starts loading,
  * in the browser's locale, the namespaces of the module graph it imports, so the words request
@@ -567,10 +603,7 @@ export function hoistPlugin(host: NamespaceHost, index: Pick<NamespaceIndex, "is
         if (context === undefined) return null;
         await host.ready();
         const result = parseSync(`${cleanModuleId(id)}.js`, code, { lang: "js" });
-        const requests = result.module.dynamicImports.filter((entry) => {
-          const quote = code[entry.moduleRequest.start];
-          return quote === '"' || quote === "'";
-        });
+        const requests = literalImports(result.module.dynamicImports, code, testing);
         if (requests.length === 0) return null;
         const { reached } = walker;
         const own = staticImportsOf(this, id, result.module);
@@ -588,7 +621,7 @@ export function hoistPlugin(host: NamespaceHost, index: Pick<NamespaceIndex, "is
             const resolved = await this.resolve(specifier, id);
             if (resolved === null || resolved.external === true) continue;
             // oxlint-disable-next-line no-await-in-loop -- Each walk may share modules with the one before.
-            const files = await withoutBundled(await reached(context, resolved.id), index);
+            const files = await hoistedFiles(reached(context, resolved.id), index, testing);
             if (files.length === 0) continue;
             const names = files.map((file) => {
               let name = handles.get(file);
