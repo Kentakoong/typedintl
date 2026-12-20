@@ -559,19 +559,22 @@ describe("language-file-form: a language file holds words, nothing that runs", (
     ]);
   });
 
-  it("reads what a destructured constant runs, though the words do not use it", async () => {
+  it("reports a destructuring constant as code: words never need one", async () => {
     const result = await messages({
       [en]: [
         'import { defineMessages } from "@typedintl/core";',
         'const { a } = fetch("x");',
-        'const [b] = ["B"];',
+        'const { b = fetch("x") } = {};',
+        'const [c = fetch("x")] = [];',
+        'const { [fetch("x")]: d } = {};',
+        'export const [e] = ["E"];',
         'export default defineMessages({ title: "Checkout" });',
         "",
       ].join("\n"),
     });
-    expect(result).toEqual([
-      `2:15 ${en} (the main language, en) holds a value typedintl cannot read without running the file (call that is not composeCatalogs/errorMessages/variableList): its words are not checked. Write the words themselves.`,
-    ]);
+    const code = (line: number): string =>
+      `${line}:1 ${en} (the main language, en) holds code, not words (a destructuring \`const\`): a language file holds imports, constants, types and its default export.`;
+    expect(result).toEqual([code(2), code(3), code(4), code(5), code(6)]);
   });
 
   it("refuses a language file nested too deep to parse safely, and goes on", async () => {

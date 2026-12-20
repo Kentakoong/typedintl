@@ -67,8 +67,9 @@ export function offsetToLineCol(
 /** Brackets a source may nest before its parser is not asked to read it (it can crash deeper). */
 export const MAX_SOURCE_NESTING = 1000;
 /**
- * Brackets a source may nest counting every one, also in strings, comments and regexes: a bound no
- * misreading of where a string ends can get around.
+ * Brackets a source may nest counting every one, also in strings, comments and regexes: a second,
+ * looser bound for when the first scan misreads where a string or regex ends. It is a heuristic,
+ * not a guarantee: closing brackets inside strings lower its count.
  */
 const MAX_RAW_NESTING = 2500;
 
