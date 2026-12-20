@@ -30,6 +30,9 @@ import { setWireForm } from "./trust.js";
 import type { FieldPath } from "./types.js";
 import { mapIssueToCode } from "./zod-codes.js";
 
+/** Deno's global, read with `typeof` only: Deno runs as production (its `process.env` throws without `--allow-env`). */
+declare const Deno: unknown;
+
 /** Field codes a server may send (origin `server` or `both`). */
 type ServerFieldCodeOf<TRegistry extends ErrorRegistry> = FieldCodeOf<TRegistry> &
   ServerCodeOf<TRegistry>;

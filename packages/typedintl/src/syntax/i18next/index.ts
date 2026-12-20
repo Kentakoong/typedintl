@@ -9,6 +9,12 @@ import { isSafeKey, own, primitiveStr } from "@typedintl/shared";
 import type { Prettify, Trim } from "../../core/types.js";
 import { selectPlural } from "../../intl/plural.js";
 
+/** Deno's global, read with `typeof` only: Deno runs as production (its `process.env` throws without `--allow-env`). */
+declare const Deno: unknown;
+/** `true` on the Vite plugin's dev server, whose browser code has no `process`; read with `typeof` only. */
+// oxlint-disable-next-line no-underscore-dangle -- build-time `define` constant
+declare const __TYPEDINTL_DEV__: boolean | undefined;
+
 /** Every `{{…}}` placeholder body of `S`, untrimmed (`" price, currency "`). */
 type RawPlaceholders<S extends string> = S extends `${string}{{${infer K}}}${infer Rest}`
   ? (K extends `${string}{{${string}` ? never : K) | RawPlaceholders<Rest>

@@ -1,6 +1,12 @@
 import { isFn, isSafeKey, own, primitiveStr } from "@typedintl/shared";
 import type { MessagePart, ParamKind, SyntaxAdapter } from "./types.js";
 
+/** Deno's global, read with `typeof` only: Deno runs as production (its `process.env` throws without `--allow-env`). */
+declare const Deno: unknown;
+/** `true` on the Vite plugin's dev server, whose browser code has no `process`; read with `typeof` only. */
+// oxlint-disable-next-line no-underscore-dangle -- build-time `define` constant
+declare const __TYPEDINTL_DEV__: boolean | undefined;
+
 /** The name of the placeholder `text[start - 1 .. end]`, spaces trimmed (`{ name }`) as the types do. */
 const paramName = (text: string, start: number, end: number): string => {
   let from = start;

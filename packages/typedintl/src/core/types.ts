@@ -892,9 +892,9 @@ export interface CreateIntlOptions<
    * count belongs, whatever the types said. A bad value is reported through `onMissing`
    * (`reason: "invalid-param"`, or `"missing-params"` for an absent one) and then, by this
    * option, warned once per message or thrown. It runs where `process.env.NODE_ENV` is not
-   * `"production"` and `process` exists (Node, Vitest, server rendering, Next.js) or the Vite
-   * plugin's dev server serves the page; Deno runs as production. Production builds drop it
-   * entirely.
+   * `"production"` and `process` exists (Node, Vitest, server rendering), or on the dev servers of
+   * the Vite plugin and `withTypedintl` (Next.js), browser included; Deno runs as production.
+   * Production builds drop it entirely.
    *
    * @default "warn"
    */

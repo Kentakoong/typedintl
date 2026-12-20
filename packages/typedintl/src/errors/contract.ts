@@ -16,6 +16,9 @@ import {
   type RegistryIssue,
 } from "./registry/validate.js";
 
+/** Deno's global, read with `typeof` only: Deno runs as production (its `process.env` throws without `--allow-env`). */
+declare const Deno: unknown;
+
 type Flatten<TType> = { [TKey in keyof TType]: TType[TKey] };
 // oxlint-disable-next-line typescript/no-generated-empty-object-type -- Neutral element of the code/enum intersections below.
 type Empty = Record<never, never>;

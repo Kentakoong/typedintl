@@ -1,5 +1,8 @@
 import type { PersistOption } from "./define-types.js";
 
+/** Deno's global, read with `typeof` only: Deno runs as production (its `process.env` throws without `--allow-env`). */
+declare const Deno: unknown;
+
 const ONE_YEAR = 31_536_000;
 
 /** Reads and writes the chosen locale; every access is guarded (storage can be blocked). */

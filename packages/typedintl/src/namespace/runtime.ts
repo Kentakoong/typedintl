@@ -24,6 +24,9 @@ import type {
   MissingTranslationEvent,
 } from "../core/types.js";
 
+/** Deno's global, read with `typeof` only: Deno runs as production (its `process.env` throws without `--allow-env`). */
+declare const Deno: unknown;
+
 /** Most namespaces tracked per locale, and other per-instance bounds. */
 export const MAX_PATHS = 4096;
 

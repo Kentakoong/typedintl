@@ -180,6 +180,23 @@ describe("withTypedintl", () => {
     expect(rule?.use[0]?.options).toEqual({ root: fixture.replace(/[/\\]$/u, ""), register: true });
   });
 
+  it("marks the dev server for typedintl's development checks, and only the dev server", async () => {
+    const make = withTypedintl(
+      { compiler: { define: { MINE: "x" }, removeConsole: false } },
+      { root: fixture },
+    );
+    const dev = await make("phase-development-server", ctx);
+    expect(get(dev, "compiler")).toEqual({
+      define: { MINE: "x", __TYPEDINTL_DEV__: true },
+      removeConsole: false,
+    });
+    const build = await make("phase-production-build", ctx);
+    expect(get(build, "compiler")).toEqual({ define: { MINE: "x" }, removeConsole: false });
+    expect(
+      get(await withTypedintl({}, { root: fixture })("phase-production-build", ctx), "compiler"),
+    ).toBeUndefined();
+  });
+
   it("adds a Turbopack rule (JSON options, path condition) and an exact resolveAlias", async () => {
     const make = withTypedintl(
       {

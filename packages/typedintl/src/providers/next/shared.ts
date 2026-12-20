@@ -24,6 +24,9 @@ import type {
   NextNavigationAdapter,
 } from "./types.js";
 
+/** Deno's global, read with `typeof` only: Deno runs as production (its `process.env` throws without `--allow-env`). */
+declare const Deno: unknown;
+
 const EXTERNAL_HREF_RE = /^(?:[a-z][a-z\d+.-]*:|\/\/)/iu;
 const URL_SCHEME_RE = /^[a-z][a-z\d+.-]*$/u;
 const NAVIGABLE_SCHEMES: ReadonlySet<string> = new Set(["http", "https", "mailto", "tel"]);

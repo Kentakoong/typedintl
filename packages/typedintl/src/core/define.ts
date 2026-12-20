@@ -22,6 +22,12 @@ import { createReady } from "./persist.js";
 import { simpleSyntax } from "./syntax.js";
 import type { CatalogLoader, CatalogObject, IntlInstance, SyntaxAdapter } from "./types.js";
 
+/** Deno's global, read with `typeof` only: Deno runs as production (its `process.env` throws without `--allow-env`). */
+declare const Deno: unknown;
+/** `true` on the Vite plugin's dev server, whose browser code has no `process`; read with `typeof` only. */
+// oxlint-disable-next-line no-underscore-dangle -- build-time `define` constant
+declare const __TYPEDINTL_DEV__: boolean | undefined;
+
 /** The catalog type of an app without `messages`: no string keys, namespaces typed by import. */
 // oxlint-disable-next-line typescript/no-generated-empty-object-type -- No keys on purpose: string scopes are not typed
 type NoCatalog = Record<never, never>;

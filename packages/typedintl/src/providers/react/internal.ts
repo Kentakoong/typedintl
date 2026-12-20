@@ -1,6 +1,9 @@
 import { createElement, Fragment, type ReactNode } from "react";
 import type { CatalogObject, IntlInstance, TranslationFn } from "../../core/index.js";
 
+/** Deno's global, read with `typeof` only: Deno runs as production (its `process.env` throws without `--allow-env`). */
+declare const Deno: unknown;
+
 /**
  * An intl instance with its catalog, locale, and syntax generics erased. This is the shape
  * stored in React context and in the Next.js per-locale caches.

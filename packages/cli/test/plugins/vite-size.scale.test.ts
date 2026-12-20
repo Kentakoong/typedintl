@@ -36,12 +36,15 @@ const V031 = { rootFiles: 1, tablesGzip: 3190 };
  * 11666 on Vite 6, 11446 to 11447 on Vite 7; the same build varies by up to ~25 B, so each ceiling
  * keeps ~30 B over the largest reading. 0.6.0, +~145 B: the runtime contains a throwing
  * `onMissing` (logging each distinct error once) and leaves `then` out of `t.map` items. Measured
- * 11321 to 11324 on Vite 8, 11810 on Vite 6, 11589 on Vite 7.
+ * 11321 to 11324 on Vite 8, 11810 on Vite 6, 11589 on Vite 7. 0.6.0, +~110 B: the default
+ * `missing` reads `NODE_ENV` at run time ("" in production), and `t.list()` items fall back along
+ * the chain (the development param check leaves nothing). Measured on Linux 11439 on Vite 8, 11942
+ * on Vite 6, 11716 on Vite 7.
  */
 const ENTRY_CEILING: Readonly<Record<ViteName, number>> = {
-  vite: 11_355,
-  vite6: 11_840,
-  vite7: 11_620,
+  vite: 11_470,
+  vite6: 11_975,
+  vite7: 11_750,
 };
 /** The 20 definitions, gzipped in the entry: 282 to 292 B measured (0.3.1's map: 3190). */
 const TABLES_CEILING = 320;

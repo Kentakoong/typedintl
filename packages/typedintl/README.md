@@ -265,7 +265,7 @@ Both defaults read `process.env.NODE_ENV`, so production must say it is producti
 
 - **Runtimes with no bundler.** Bun and Node read `NODE_ENV` from the environment. A Cloudflare Worker deployed unbundled with `nodejs_compat` has a `process` but no `NODE_ENV` unless you set it.
 - **Server and client must agree.** The server's `NODE_ENV` must match the client build's, or a miss renders the key on one side and `""` on the other and hydration fails. Set `missing` explicitly to rule it out.
-- **Where the check does not run.** Deno runs as production, since its `process.env` throws without `--allow-env`. In the browser, the check needs `process` or the Vite plugin's dev server, so it skips web workers in Vite dev and plain webpack setups that define no `process`. Server rendering and tests still check.
+- **Where the check does not run.** Deno runs as production, since its `process.env` throws without `--allow-env`. Browsers have no `process`, so the check runs in the browser only on the dev servers of the Vite plugin and `withTypedintl` (Next.js), which mark themselves. It skips web workers in Vite dev, a Next.js client without `withTypedintl`, and plain webpack setups. Server rendering and tests still check.
 
 ## Testing
 

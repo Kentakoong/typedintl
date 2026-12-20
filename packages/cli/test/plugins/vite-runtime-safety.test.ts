@@ -45,6 +45,9 @@ function distFileWith(text: string): string {
   return path.join(dist, file);
 }
 
+/** Vite's dev-server URL of a file outside the root (`/@fs/C:/…` on Windows). */
+const fsUrl = (file: string): string => `/@fs/${file.replaceAll("\\", "/").replace(/^\//u, "")}`;
+
 describe.skipIf(!existsSync(coreDist)).each(["vite", "vite7", "vite6"] as const)(
   "runtime safety under %s",
   (name) => {
@@ -93,7 +96,7 @@ describe.skipIf(!existsSync(coreDist)).each(["vite", "vite7", "vite6"] as const)
         vi.stubEnv("NODE_ENV", "development");
         const server = await serveApp(name, fixtureCopy("vite-runtime-safety"));
         const file = distFileWith("function defaultMissing");
-        const served = (await server.transformRequest(`/@fs${file}`))?.code ?? "";
+        const served = (await server.transformRequest(fsUrl(file)))?.code ?? "";
         const body = /function defaultMissing\(\) \{[\s\S]*?\n\}/u.exec(served)?.[0] ?? "";
         expect(body).not.toContain("process");
         // Run as a page runs it: no `process` anywhere.
@@ -101,7 +104,7 @@ describe.skipIf(!existsSync(coreDist)).each(["vite", "vite7", "vite6"] as const)
         // The param check's guard, as the browser reads it: the plugin's `define` reaches the
         // page through `/@vite/env`, so the guard holds with no `process`.
         const formats = (
-          await server.transformRequest(`/@fs${distFileWith("function createFormats")}`)
+          await server.transformRequest(fsUrl(distFileWith("function createFormats")))
         )?.code;
         const guard =
           /function createFormats[^{]*\{[^]*?\n\s*if \((.*)\) return createCheckedFormat/u.exec(

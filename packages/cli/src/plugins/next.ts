@@ -25,6 +25,20 @@ export type { TypedintlBuildOptions as WithTypedintlOptions } from "../precompil
 export interface NextConfigLike {
   webpack?: ((config: never, context: never) => unknown) | null | undefined;
   turbopack?: object | undefined;
+  compiler?: { readonly define?: Record<string, unknown> | undefined } | undefined;
+}
+
+/**
+ * `compiler` with `__TYPEDINTL_DEV__` defined on the dev server: a Next.js client has no `process`
+ * for typedintl's development checks to see, and the mark turns them on there (webpack and
+ * Turbopack both read `compiler.define`; Next serializes each value). Builds get nothing.
+ */
+function compilerFor(
+  compiler: NextConfigLike["compiler"],
+  phase: string,
+): NextConfigLike["compiler"] {
+  if (phase !== "phase-development-server") return compiler;
+  return { ...compiler, define: { ...compiler?.define, __TYPEDINTL_DEV__: true } };
 }
 
 /** A Next.js config object, or the function form `(phase, { defaultConfig }) => config`. */
@@ -541,8 +555,10 @@ export function withTypedintl<Config extends object>(
       namespaces: names.size,
     });
     if (warning !== undefined) console.warn(warning);
+    const compiler = compilerFor(like.compiler, phase);
     return {
       ...base,
+      ...(compiler === undefined ? {} : { compiler }),
       webpack: webpackFor(like.webpack, setup, loaders, names.size > 0),
       turbopack: turbopackConfig(like.turbopack ?? {}, setup, loaders, names),
     };

@@ -1,5 +1,8 @@
 import { createBoundedCache, type BoundedCache } from "@typedintl/shared";
 
+/** Deno's global, read with `typeof` only: Deno runs as production (its `process.env` throws without `--allow-env`). */
+declare const Deno: unknown;
+
 export { createBoundedCache, type BoundedCache };
 
 /** Shared cache used when callers do not pass their own. */

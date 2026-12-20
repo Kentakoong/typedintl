@@ -1,5 +1,11 @@
 import { isFn, UNCHECKED_PARAMS } from "@typedintl/shared";
 
+/** Deno's global, read with `typeof` only: Deno runs as production (its `process.env` throws without `--allow-env`). */
+declare const Deno: unknown;
+/** `true` on the Vite plugin's dev server, whose browser code has no `process`; read with `typeof` only. */
+// oxlint-disable-next-line no-underscore-dangle -- build-time `define` constant
+declare const __TYPEDINTL_DEV__: boolean | undefined;
+
 /**
  * Calls an untyped translate function and coerces any non-string result to `""`. Outside
  * production the params are marked unchecked: the error module checks an API's params itself and

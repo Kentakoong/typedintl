@@ -152,12 +152,17 @@ export function createCheckedFormat(options: {
   let checkedKey: string | undefined;
   let checkedParams: Params;
 
+  /** Whether a bad param of `key` has nothing more to say (it warned once; throwing always says). */
+  const warnedAlready = (key: string): boolean => strict !== "throw" && warned.has(key);
+
   /** Checks one call: reports, then warns or throws. */
   const check = (key: string, template: string, params: Params, locale: string): void => {
     const entries = kindsOf(template);
     if (entries === UNREADABLE) return;
     checkedKey = key;
     checkedParams = params;
+    // Warned already, with no one to hear events: nothing left to say, so nothing to allocate.
+    if (!reportsEvents && warnedAlready(key)) return;
     let problems: string[] | undefined;
     for (let index = 0; index < entries.length; index += 2) {
       const name = entries[index] ?? "";
@@ -166,18 +171,19 @@ export function createCheckedFormat(options: {
       if (acceptsParam(kind, value)) continue;
       // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- `acceptsParam` accepts every unknown kind, so `kind` is a ParamKind here
       const expected = kind as ParamKind;
-      report(
-        key,
-        value == null
-          ? { locale, reason: "missing-params", param: name }
-          : { locale, reason: "invalid-param", param: name, expected },
-      );
+      if (reportsEvents) {
+        report(
+          key,
+          value == null
+            ? { locale, reason: "missing-params", param: name }
+            : { locale, reason: "invalid-param", param: name, expected },
+        );
+      }
       (problems ??= []).push(`"${name}" needs ${EXPECTED[expected]}, got ${describe(value)}`);
     }
-    if (problems === undefined) return;
+    if (problems === undefined || warnedAlready(key)) return;
     const message = `[typedintl] t("${key}") in "${locale}": param ${problems.join(", param ")}. The types cannot check values that come from outside the program (an API, storage).`;
     if (strict === "throw") throw new TypeError(message);
-    if (warned.has(key)) return;
     if (warned.size >= DEFAULT_CACHE_SIZE) warned.clear();
     warned.add(key);
     console.warn(message);

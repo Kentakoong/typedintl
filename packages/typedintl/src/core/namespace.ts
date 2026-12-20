@@ -1,6 +1,9 @@
 import { isFn, isObj } from "@typedintl/shared";
 import type { BundledNamespace, CatalogObject, Namespace } from "./types.js";
 
+/** Deno's global, read with `typeof` only: Deno runs as production (its `process.env` throws without `--allow-env`). */
+declare const Deno: unknown;
+
 /**
  * The words of a bundled namespace (`./bundled.ts`), in every locale.
  *
