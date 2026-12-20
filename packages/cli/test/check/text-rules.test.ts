@@ -68,6 +68,24 @@ const sites = (result: CheckResult, rule: string): string[] =>
     .map((d) => `${d.locale ?? ""}:${d.key ?? ""}`)
     .toSorted();
 
+/** Each message `rule` reports, once however many findings it has. */
+const reported = (result: CheckResult, rule = "hand-formatted-value"): string[] => [
+  ...new Set(sites(result, rule)),
+];
+
+/** `cjk-latin-spacing` with `words` for `ja`, over Japanese messages and English stand-ins. */
+const spacing = (options: Record<string, unknown>, ja: Record<string, string>) =>
+  run(
+    { en: Object.fromEntries(Object.keys(ja).map((key) => [key, key])), ja },
+    {
+      rules: {
+        untranslated: "off",
+        "icu-parity": "off",
+        "cjk-latin-spacing": ["error", { style: { ja: "words" }, ...options }],
+      },
+    },
+  );
+
 const loadRules = (rules: unknown): Promise<unknown> =>
   loadCliConfig(createMemorySourceProvider({ "typedintl.config.json": JSON.stringify({ rules }) }));
 
@@ -222,6 +240,7 @@ describe("hand-formatted-value", () => {
         "euro",
         "grouped",
         "hour",
+        "literalPrice",
         "namedRange",
         "price",
         "range",
@@ -258,6 +277,122 @@ describe("hand-formatted-value", () => {
     expect(sites(i18next, "hand-formatted-value")).toEqual(["en:a"]);
     const off = await run({ en: messages }, { rules: { "hand-formatted-value": "off" } });
     expect(of(off, "hand-formatted-value")).toEqual([]);
+  });
+
+  // A real app's own scanner, ported: what it finds, and the copy it leaves alone.
+  const en = {
+    minutesLeft: "{minutes} Minutes left",
+    hoursTight: "{hours}hrs",
+    hoursMinutes: "{h}h {m}m",
+    daysAgo: "{count} days ago",
+    copyright: "© 2026 Acme",
+    copyrightTight: "©2025",
+    perMonth: "$5 a month",
+    costs: "Costs 5$.",
+    signAfter: "{amount} $",
+    pluralSign: "{count, plural, one {# $} other {# $}}",
+    pluralDollar: "{count, plural, other {$# a month}}",
+    codeAfterNumber: "5 USD",
+    pluralMinutes: "{count, plural, one {# minute} other {# minutes}}",
+    pluralAgo: "{count, plural, one {# day ago} other {# days ago}}",
+    ...Object.fromEntries(
+      [
+        "{date}",
+        "Starts {date} at {time}",
+        "{period}",
+        "Takes {duration}",
+        "Updated {relativeTime}",
+        "Page {page} of {total}",
+        "{current} of {duration}",
+        "{count} items",
+        "{count} messages",
+        "{figure} classroom minutes",
+        "Create an account in {minutes, number} minutes",
+        "{count, number} days ago",
+        "{height}p",
+        "{rate}×",
+        "© {year} {organization}",
+        "Minimum",
+        "{name} joined a while ago",
+        "USDT",
+        "{priceUSD}",
+        "usd",
+        "TRY again",
+        "THBX",
+        "{price} a month",
+        "{currency}",
+        "!@#$%^&*",
+        "Use a symbol (!@#$%)",
+        "Tag#$",
+        "!@$#%",
+      ].map((text, index) => [`fine${index}`, text]),
+    ),
+  };
+  const th = {
+    thMinutes: "{count} นาที",
+    thMinutesInClass: "{count} นาทีในห้องเรียน",
+    thHours: "{hours} ชม.",
+    thHoursTight: "{hours}ชั่วโมง",
+    thPluralSeconds: "{count, plural, other {# วินาที}}",
+    thClock: "เริ่ม {time} น.",
+    thEra: "ปี พ.ศ. {year}",
+    thDaysAgo: "{count} วันที่ผ่านมา",
+    thWeeksAgo: "{count} สัปดาห์ที่แล้ว",
+    thRole: "บทบาท: {role}",
+    thMembers: "จัดการสมาชิก บทบาท และสิทธิ์",
+  };
+
+  const found = [
+    "copyright",
+    "copyrightTight",
+    "costs",
+    "daysAgo",
+    "hoursMinutes",
+    "hoursTight",
+    "minutesLeft",
+    "perMonth",
+    "pluralDollar",
+    "pluralSign",
+    "signAfter",
+    "codeAfterNumber",
+  ];
+
+  it("reads unit words, relative times, years and literal prices, and leaves values passed formatted alone", async () => {
+    const result = await run({ en, th: { ...en, ...th } }, { rules: { untranslated: "off" } });
+    expect(reported(result)).toEqual(found.map((key) => `en:${key}`).toSorted());
+  });
+
+  it("reads a plural's unit words with pluralUnits, and the Thai units in the locales listed", async () => {
+    const result = await run(
+      { en, th: { ...en, ...th } },
+      {
+        rules: {
+          untranslated: "off",
+          "hand-formatted-value": ["info", { locales: ["en", "th"], pluralUnits: true }],
+        },
+      },
+    );
+    const english = [...found, "pluralAgo", "pluralMinutes"];
+    expect(reported(result)).toEqual(
+      [
+        ...english.map((key) => `en:${key}`),
+        ...english.map((key) => `th:${key}`),
+        ...Object.keys(th)
+          .filter((key) => key !== "thRole" && key !== "thMembers")
+          .map((key) => `th:${key}`),
+      ].toSorted(),
+    );
+  });
+
+  it("skips ignored keys, and reports an ignore entry that matches no key", async () => {
+    const result = await run(
+      { en: { copyright: "© 2026", minutes: "{n} minutes" } },
+      { rules: { "hand-formatted-value": ["info", { ignore: ["copyright", "legal.*"] }] } },
+    );
+    expect(sites(result, "hand-formatted-value")).toEqual(["en:minutes"]);
+    expect(of(result, "stale-config-entry").map((d) => d.message)).toEqual([
+      'The "ignore" entry "legal.*" of rule "hand-formatted-value" matches no key: remove it.',
+    ]);
   });
 });
 
@@ -336,6 +471,111 @@ describe("cjk-latin-spacing", () => {
       },
     });
     expect(sites(allowed, "cjk-latin-spacing")).toEqual([]);
+  });
+
+  // A real app's Japanese copy tests, ported: its Latin-word placeholders are spaced like words.
+  const latinArgs = [
+    "app",
+    "chargeCurrency",
+    "cueName",
+    "emailAddress",
+    "maxQuality",
+    "provider",
+    "quality",
+    "settlementCurrency",
+    "tier",
+    "url",
+  ];
+  const faulty = [
+    "QRコード",
+    "商品IDを",
+    "C++を使う",
+    "有効なURL",
+    "パートナーID",
+    "{n, plural, other {受講者 #人}}",
+    "{n, plural, other {# 件}}",
+    "{name} さん",
+    "期限は {date}",
+    "上限 {count, plural, other {#人}}",
+    "{count, plural, other {#件}} を選択",
+    "{cueName}の設定",
+    "{url}へのリンクを追加",
+    "対応する{provider}",
+    "1 回あたり最大# AI ユニット",
+    "最大 5 件",
+    "0 より大きい",
+    "1,000 円",
+    "<medium>{name}</medium> の承認",
+    "を <medium>{academy}</medium>",
+    "このページは{app}のアプリ内ブラウザー",
+    "{tier}をリクエスト済み",
+    "{chargeCurrency}から{settlementCurrency}への為替レート",
+    "最大{maxQuality}で再生",
+    "{quality}で{duration}の授業",
+    "{os} で {browser} を使用",
+  ];
+  const right = [
+    "QR コード",
+    "商品 ID を",
+    "Stripe、PromptPay",
+    "3件",
+    "{n, plural, other {受講者#人}}",
+    "{name}さん",
+    "期限は{date}",
+    "上限{count, plural, other {#人}}に",
+    "{cueName} の設定",
+    "対応する {provider} の",
+    "{count}個の QR コード",
+    "残り：{share}",
+    "1回あたり最大# AI ユニット",
+    "1,000円",
+    "容量は1 GB",
+    "DRM 保護動画は 360p で再生",
+    "ゲーム 3D モデル",
+    "slate-900 のような",
+    "UTF-8 で書く",
+    // A Latin word ending in a digit meets Japanese as a number does: no space.
+    "UTF-8で書く",
+    "h1～h6に",
+    "ver2に更新",
+    "x1に設定",
+    "<medium>{name}</medium>の承認",
+    "<key>{modifier}</key> <key>↵</key> で保存",
+    "このページは {app} のアプリ内ブラウザー",
+    "{tier} をリクエスト済み",
+    "{chargeCurrency} から {settlementCurrency} への為替レート",
+    "{emailAddress} 宛てのメールボタンを追加",
+    "このページに {url} を埋め込む",
+    "{address}に電話をかけるボタンを追加する",
+    "最大 {maxQuality} で再生",
+    "{quality} で{duration}の授業",
+    "納税者番号{taxId}",
+    "{os}で{browser}を使用",
+  ];
+
+  it("spaces latinArgs like a Latin word, and reads a digit inside a Latin word as part of it", async () => {
+    const messages = Object.fromEntries(
+      [...faulty, ...right].map((text, index) => [`m${String(index).padStart(2, "0")}`, text]),
+    );
+    const result = await spacing({ latinArgs }, messages);
+    expect(reported(result, "cjk-latin-spacing")).toEqual(
+      faulty.map((_, index) => `ja:m${String(index).padStart(2, "0")}`),
+    );
+    const named = await spacing({ latinArgs }, { a: "{cueName}の設定" });
+    expect(of(named, "cjk-latin-spacing").map((d) => d.message)).toEqual([
+      '"a" (ja) has no space beside a Latin-word placeholder in "{cueName}の設定" (style "words").',
+    ]);
+  });
+
+  it("skips ignored keys, and reports an ignore entry that matches no key", async () => {
+    const result = await spacing(
+      { ignore: ["search.keywords.*", "terms.gone"] },
+      { "search.keywords.limit": "受講者 1日の上限", other: "受講者 1日の上限" },
+    );
+    expect(sites(result, "cjk-latin-spacing")).toEqual(["ja:other"]);
+    expect(of(result, "stale-config-entry").map((d) => d.message)).toEqual([
+      'The "ignore" entry "terms.gone" of rule "cjk-latin-spacing" matches no key: remove it.',
+    ]);
   });
 });
 
@@ -433,6 +673,9 @@ describe("custom rules", () => {
     check: ({ key, text }: CheckMessage) =>
       key !== "billing.poweredBy" && /\bStripe\b/u.test(text) ? "names a vendor" : undefined,
   } satisfies CustomCheckRule;
+  const withAllow = (allow: unknown): CheckOptions => ({
+    customRules: [invalidRule({ ...vendor, allow })],
+  });
   const catalogs = {
     en: { pay: "Pay with Stripe", billing: { poweredBy: "Powered by Stripe" }, ok: "Pay {amount}" },
     de: { pay: "Mit Stripe zahlen", billing: { poweredBy: "Mit Stripe" }, ok: "Zahle {amount}" },
@@ -592,9 +835,55 @@ describe("custom rules", () => {
     ).rejects.toThrow('0.id: expected a custom rule ID "scope/name"');
     await expect(
       run(catalogs, {}, { customRules: [invalidRule({ ...vendor, keys: ["a"] })] }),
-    ).rejects.toThrow('0: unknown key "keys"; valid keys: id, severity, locales, check');
+    ).rejects.toThrow('0: unknown key "keys"; valid keys: id, severity, locales, allow, check');
     await expect(run(catalogs, {}, { customRules: [vendor, vendor] })).rejects.toThrow(
       '1.id: the custom rule "app/no-vendor-names" is declared twice',
+    );
+  });
+
+  // A real app's vendor-name guard, ported: an allow list, each entry with keys, names and a
+  // reason, and every key glob that allows nothing reported.
+  it("lets an allow entry's findings through by key and match, and reports a key glob that lets none", async () => {
+    const names = {
+      id: "app/vendor-names",
+      allow: [
+        { keys: ["billing.stripe*"], matches: ["Stripe"], reason: "The academy's own account." },
+        { keys: ["pay", "gone.*"], matches: ["Stripe"], reason: "Paying through Stripe." },
+        { keys: ["ok"], reason: "Nothing here names a vendor any more." },
+      ],
+      check: ({ text }: CheckMessage) =>
+        [...text.matchAll(/Stripe|Google/gu)].map(([name]) => ({
+          message: `names ${name}`,
+          match: name,
+        })),
+    } satisfies CustomCheckRule;
+    const result = await run(
+      {
+        en: {
+          pay: "Pay with Stripe",
+          billing: { stripeConnect: "Connect Stripe or Google", card: "Stripe card" },
+          ok: "Pay {amount}",
+        },
+      },
+      { rules: { "stale-config-entry": "warning" } },
+      { customRules: [names] },
+    );
+    expect(of(result, "app/vendor-names").map((d) => `${d.key}: ${d.message}`)).toEqual([
+      'billing.stripeConnect: "billing.stripeConnect" (en): names Google',
+      'billing.card: "billing.card" (en): names Stripe',
+    ]);
+    expect(of(result, "stale-config-entry").map((d) => d.message)).toEqual([
+      'The "allow" entry "gone.*" of rule "app/vendor-names" lets no finding through: remove it.',
+      'The "allow" entry "ok" of rule "app/vendor-names" lets no finding through: remove it.',
+    ]);
+  });
+
+  it("asks every allow entry for its keys and a reason", async () => {
+    await expect(run(catalogs, {}, withAllow([{ keys: ["pay"], reason: " " }]))).rejects.toThrow(
+      "0.allow.0.reason: say why the entry allows its findings",
+    );
+    await expect(run(catalogs, {}, withAllow([{ keys: [], reason: "why" }]))).rejects.toThrow(
+      "0.allow.0.keys: list at least one key",
     );
   });
 

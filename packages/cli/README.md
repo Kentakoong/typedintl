@@ -266,7 +266,9 @@ export default defineConfig({
 });
 ```
 
-A rule with options takes `[severity, options]` in `rules`: `untranslated` (`allow`, `keys`, `minWords`), `cjk-latin-spacing` (`style`, `locales`, `allow`), `key-case` (`style`, `ignore`) and `namespace-size` (`max`). A misspelt option is an error. `overrides` set a severity only.
+A rule with options takes `[severity, options]` in `rules`: `untranslated` (`allow`, `keys`, `minWords`), `hand-formatted-value` (`locales`, `pluralUnits`, `ignore`), `cjk-latin-spacing` (`style`, `locales`, `allow`, `latinArgs`, `ignore`), `key-case` (`style`, `ignore`) and `namespace-size` (`max`). A misspelt option is an error. `overrides` set a severity only. A key glob of `keys` or `ignore` that matches no key is reported by `stale-config-entry`.
+
+`hand-formatted-value` reads the default locale only, as a translation copies its message; `locales` lists the ones to read. Thai units, the `น.` clock suffix and the `พ.ศ.` era are read wherever Thai is read: when `th` is listed, or is the default locale. A plural branch that agrees an English unit word with its count (`# minutes`) is fine unless `pluralUnits` is set, for a project that passes every duration and relative time formatted. In `cjk-latin-spacing`, `latinArgs` names the placeholders whose value is always a Latin word (a product name, a code, an address): under `words` they take a space like a Latin word (`{appName} の`), where other placeholders take none. A digit inside a Latin word is part of the word (`3D`, `360p`, `slate-900`), and a word that ends in a digit meets the CJK text after it as a number does, with no space needed (`h6に`, `UTF-8で`).
 
 ```ts
 // typedintl.config.ts
@@ -276,7 +278,11 @@ export default defineConfig({
   locales: ["en", "ja"],
   rules: {
     untranslated: ["warning", { allow: ["GitHub", "OK"], keys: ["legal.*"] }],
-    "cjk-latin-spacing": ["warning", { style: { ja: "words", zh: "space" } }],
+    "cjk-latin-spacing": [
+      "warning",
+      { style: { ja: "words", zh: "space" }, latinArgs: ["appName"] },
+    ],
+    "hand-formatted-value": ["info", { locales: ["en", "th"] }],
     "key-case": "warning",
   },
 });
@@ -324,7 +330,7 @@ Unions, template literal types, `keyof typeof` a const object, indexed access, g
 
 ### Custom rules
 
-`customRules` names a module of your own message rules, relative to the config. Only the CLI imports it (an ES or CommonJS module, TypeScript through Node's type stripping), so the rules never reach your app's bundle, though the app imports the same config. `check` calls each rule with every message: its locale, key, namespace, text, arguments, the default locale's message and its position. `check` is synchronous: it returns nothing, a message, a list of them, or `{ message, severity }`. A rule's ID is `scope/name`; set it in `rules` and `overrides` like a built-in one. `locales` limits the locales it reads; to skip keys, test `key` in `check`. A base from a package cannot set `customRules`; set it in your own config (see [One base for every package](#one-base-for-every-package)).
+`customRules` names a module of your own message rules, relative to the config. Only the CLI imports it (an ES or CommonJS module, TypeScript through Node's type stripping), so the rules never reach your app's bundle, though the app imports the same config. `check` calls each rule with every message: its locale, key, namespace, text, arguments, the default locale's message and its position. `check` is synchronous: it returns nothing, a message, a list of them, or `{ message, severity, match }`. A rule's ID is `scope/name`; set it in `rules` and `overrides` like a built-in one. `locales` limits the locales it reads; to skip keys, test `key` in `check`, or list them in `allow`: each entry gives keys (exact, a prefix ending in `.` or `*`, or a glob), optionally the finding `match`es it lets through, and a reason, which is required. A key glob that lets no finding through any more is reported by `stale-config-entry`, so the list never outlives the copy. A base from a package cannot set `customRules`; set it in your own config (see [One base for every package](#one-base-for-every-package)).
 
 ```ts
 // typedintl.config.ts
@@ -348,6 +354,17 @@ export default [
     severity: "warning",
     check: ({ key, text }) =>
       text.includes("!") && !SIGNED_OFF.has(key) ? "drop the exclamation mark" : undefined,
+  },
+  {
+    id: "app/no-vendor-names",
+    allow: [
+      { keys: ["billing.connect*"], matches: ["Stripe"], reason: "The account they connect." },
+    ],
+    check: ({ text }) =>
+      [...text.matchAll(/\b(?:Stripe|PayPal)\b/gu)].map(([name]) => ({
+        message: `names ${name}: say what happens, not who does it`,
+        match: name,
+      })),
   },
 ] satisfies CustomCheckRule[];
 ```
@@ -382,11 +399,11 @@ A rule that throws is reported once, at the first message it threw on, with its 
 - `plural-completeness`: A plural message lacks CLDR categories the locale uses.
 - `plural-invalid-category`: A plural uses a category the locale does not have (few in English), so that branch is never chosen.
 - `plural-parity`: The default locale's message uses plural (or selectordinal) on an argument and a translation prints it as a plain value, though its locale has plural forms.
-- `count-without-plural`: Off by default. A count (count, max, min, total, n, num, *Count) is printed as a plain number beside a word in a locale with plural forms, so the word cannot agree with it.
+- `count-without-plural`: Off by default. A count (count, max, min, total, n, num, *Count) is printed as a plain number beside a word in a locale with plural forms, so the word cannot agree with it; a translation is reported only where its default-locale message is.
 - `empty-message`: A translation is empty or whitespace only, so it renders as blank text.
 - `untranslated`: A translation's text is the same as the default locale's, so readers of that locale see the default language. Info; rule options allow texts (brand names, codes) and keys, and set the fewest words reported (2).
-- `hand-formatted-value`: A default-locale message writes a value by hand that a format argument should render for the locale: a range of two dates or times joined by a dash, a currency sign or common code beside an argument, a unit abbreviation after a number, a literal date, time or grouped number. Info.
-- `cjk-latin-spacing`: Japanese or Chinese text spaces Latin words, numbers or placeholders against the style set for its locale (words, the default: one space beside a Latin word only; space: beside each; none: no space). Off by default.
+- `hand-formatted-value`: A default-locale message writes a value by hand that a format argument should render for the locale: a range of two dates or times joined by a dash, a currency sign or common code beside an amount, a unit after a number, a relative time (days ago), a year after a copyright sign, a literal date, time or grouped number. Info; rule options read more locales, plural branches, and ignore keys.
+- `cjk-latin-spacing`: Japanese or Chinese text spaces Latin words, numbers or placeholders against the style set for its locale (words, the default: one space beside a Latin word only; space: beside each; none: no space). Off by default; latinArgs names the placeholders spaced like a Latin word.
 - `key-case`: A key segment is not in the configured case (camelCase by default); the namespace part of a key is not read. Off by default.
 - `namespace-size`: A namespace (or a catalog file, without namespaces) holds more messages than the configured maximum (300). Off by default.
 - `duplicate-value`: Several default-locale keys share the same text.
@@ -397,7 +414,7 @@ A rule that throws is reported once, at the first message it threw on, with its 
 - `space-joined-translations`: Two translations are joined with a typed space (with +, in a template, by join or between JSX children), which is wrong in a locale written without spaces (ja, zh, th); reported only when the project has one, and not in test files. Info.
 - `suppression-without-reason`: A typedintl-ignore-next-line comment gives no reason (write it after two dashes: // typedintl-ignore-next-line -- why). Info.
 - `stale-suppression`: A typedintl-ignore-next-line comment silences no finding on its next line. Info.
-- `stale-config-entry`: A config entry matches nothing: an ignoreUnused or dynamicPrefixes entry no default-locale key falls under, or an untranslated key glob that matches no key. Info.
+- `stale-config-entry`: A config entry matches nothing: an ignoreUnused or dynamicPrefixes entry no default-locale key falls under, a rule option's key glob (untranslated keys, an ignore list) that matches no key, or a custom rule's allow entry that lets no finding through. Info.
 - `missing-param`: A call does not pass a param the message uses.
 - `unknown-param`: A call passes a param the message does not use.
 - `invalid-catalog`: A catalog file could not be parsed, or is a JSON file (convert it with `typedintl migrate`).
@@ -424,7 +441,7 @@ The first three are warnings by default, so they never fail a correct app on a r
 - `empty-message` (warning): an empty or whitespace-only translation, in any locale and syntax. A blank string can be meant (a suffix a locale leaves out): turn the rule off for that file with `overrides`.
 - `plural-invalid-category` (ICU only, warning): a branch the locale never picks (`zero` or `few` in English: the author meant a form that never shows, so use `=0`; a dead `one` in Japanese). The categories come from the runtime's ICU data, which changes between Node versions (Node 24 dropped Hebrew `many`). An exact `=N` branch is always allowed. A locale code the runtime has no plural data for (`jp`, `cn`) is skipped.
 - `plural-parity` (ICU only, warning): the default locale's message uses `plural` or `selectordinal` on an argument and a translation prints it as a plain `{count}` right next to a word (`{count} Artikel`). A noun with one form for every count (German `Fehler`) is still reported: only a reader can tell. Not reported: a locale with only the `other` category (ja, zh, th, ko; for ordinals also ru, de, ar), a language whose nouns stay singular after a number (tr, az, kk, ky, uz, tk, hu, ka), an ordinal indicator after the number (`{n}º`), a rephrase that drops the noun (`Элементов: {count}`), a dropped argument (that is `icu-parity`), and an unknown locale code.
-- `count-without-plural` (ICU only, **off by default**; enable with `rules: { "count-without-plural": "warning" }`): a heuristic. The argument is named `count`, `max`, `min`, `total`, `n`, `num` or ends in `Count` (`itemCount`, not `account`), is a plain `{arg}` or `{arg, number}` with no style, and a word follows it directly, in a locale with more than one plural category. Not reported: a language whose nouns stay singular after a number (as for `plural-parity`), the word before a number (`Page {n}`), an argument inside a `plural` or `selectordinal` branch, an argument the message or the default locale's message already pluralises, units and qualifiers after it (`MB`, `USD`, `x`, `more`, `or less`, `found`, `done`, `failed`, `active`, `off`), and `{n} of {total}`. Expect some false positives even then.
+- `count-without-plural` (ICU only, **off by default**; enable with `rules: { "count-without-plural": "warning" }`): a heuristic. The argument is named `count`, `max`, `min`, `total`, `n`, `num` or ends in `Count` (`itemCount`, not `account`), is a plain `{arg}` or `{arg, number}` with no style, and a word follows it directly, in a locale with more than one plural category. Not reported: a language whose nouns stay singular after a number (as for `plural-parity`), the word before a number (`Page {n}`), an argument inside a `plural` or `selectordinal` branch, an argument the message or the default locale's message already pluralises, units and qualifiers after it (`MB`, `USD`, `x`, `percent`, `more`, `or less`, `in stock`, `new`, `found`, `done`, `failed`, `active`, `off`), an English participle (`{count} selected`, `{count} missing`), `{n} of {total}`, and a translation whose default-locale message is not reported (it follows that message: `{count} ausgewählt` for `{count} selected`). Expect some false positives even then.
 
 </details>
 

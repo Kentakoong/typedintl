@@ -245,15 +245,38 @@ const UNIT_AFTER_ARG_RE = new RegExp(
   `${ARG}[ \\u00A0]?(?:h|hr|hrs|min|mins|sec|secs|ms)(?![\\p{L}\\p{N}])`,
   "gu",
 );
-/** A currency sign beside an argument: `${price}`, `{amount} €`. */
-const CURRENCY_SIGN_RE = new RegExp(`\\p{Sc}[ \\u00A0]?${ARG}|${ARG}[ \\u00A0]?\\p{Sc}`, "u");
+/**
+ * A unit word right after an argument: `{n} minutes`, `{n} Hours`, and the Thai units, which no
+ * plural form agrees (`{n} นาที`, `{n} ชม.`).
+ */
+const UNIT_WORD_AFTER_ARG_RE = new RegExp(
+  `${ARG}[ \\u00A0]?(?:(?:minutes?|hours?|seconds?)(?![\\p{L}\\p{N}])|นาที|ชั่วโมง|ชม\\.|วินาที)`,
+  "giu",
+);
+/** A relative time built after an argument: `{n} days ago`, `{n} วันที่แล้ว`. */
+const AGO_AFTER_ARG_RE = new RegExp(
+  `${ARG}[ \\u00A0]?(?:(?:(?:second|minute|hour|day|week|month|year)s?[ \\u00A0]+)?ago(?![\\p{L}\\p{N}])|(?:วินาที|นาที|ชั่วโมง|วัน|สัปดาห์|เดือน|ปี)[ \\u00A0]?(?:ที่ผ่านมา|ที่แล้ว))`,
+  "giu",
+);
+const THAI_RE = /\p{Script=Thai}/u;
+/** A Thai clock suffix after a time: `{time} น.` (the th locale writes its times without it). */
+const THAI_CLOCK_SUFFIX_RE = new RegExp(`${ARG}[ \\u00A0]?น\\.`, "gu");
+/** A year by hand: after a copyright sign (`© 2026`), or the Buddhist era (`พ.ศ. {year}`). */
+const LITERAL_YEAR_RE = new RegExp(
+  `©[ \\u00A0]?\\d{4}(?!\\d)|พ\\.ศ\\.[ \\u00A0]?(?:\\d|${ARG})`,
+  "u",
+);
+/** An amount: an argument or a literal number. */
+const AMOUNT = `(?:${ARG}|\\d)`;
+/** A currency sign beside an amount: `${price}`, `{amount} €`, `$5`, `5$`. */
+const CURRENCY_SIGN_RE = new RegExp(`\\p{Sc}[ \\u00A0]?${AMOUNT}|${AMOUNT}[ \\u00A0]?\\p{Sc}`, "u");
 /**
  * Common currency codes beside an argument: `{amount} USD`, `EUR {amount}`. A short list, so a
  * code that is also a word or a name (`TOP`, `PHP`, `ALL`) is not read as one.
  */
 const CURRENCY_CODE = String.raw`(?<![\p{L}\p{N}])(?:USD|EUR|GBP|JPY|CNY|RMB|THB|AUD|CAD|CHF|HKD|SGD|INR|KRW|IDR|VND|MYR|NZD|TWD|BRL|MXN|SEK|NOK|DKK|PLN|ZAR)(?![\p{L}\p{N}])`;
 const CURRENCY_CODE_RE = new RegExp(
-  `${CURRENCY_CODE}[ \\u00A0]?${ARG}|${ARG}[ \\u00A0]?${CURRENCY_CODE}`,
+  `${CURRENCY_CODE}[ \\u00A0]?${AMOUNT}|${AMOUNT}[ \\u00A0]?${CURRENCY_CODE}`,
   "u",
 );
 /** A literal date: `2024-01-15`, `1/15/2024`, `15.01.2024`. */
@@ -280,11 +303,13 @@ const quoted = (match: string): string =>
  * @param runs - The message's {@link icuRuns} (or {@link templateRuns}).
  * @param argKinds - How each argument is formatted (`date`, `number`, `plain`), by name.
  * @param locale - The message's locale (`9am` is read as a time in English only).
+ * @param pluralUnits - Also a unit word or relative time after a plural's `#` (`# minutes`).
  */
 export function handFormattedValues(
   runs: readonly string[],
   argKinds: ReadonlyMap<string, ReadonlySet<string>>,
   locale: string,
+  pluralUnits = false,
 ): string[] {
   const found: string[] = [];
   const hasCount = [...argKinds.keys()].some((name) => COUNT_NAME_RE.test(name));
@@ -302,9 +327,27 @@ export function handFormattedValues(
         `a range ${quoted(text)} built from two values: pass one value formatted as a range (Intl.DateTimeFormat formatRange)`,
       );
     }
-    for (const match of run.matchAll(UNIT_AFTER_ARG_RE)) {
+    // A word after a formatted number (`{n, number} minutes`) is left to the message's author.
+    // A plural branch agrees an English unit word with its count: reported on request only.
+    // An abbreviation, or a Thai word, agrees with no count, so it is read after `#` too.
+    const read = ({ 0: text, 1: name = "" }: RegExpMatchArray): boolean =>
+      name === "#"
+        ? pluralUnits || THAI_RE.test(text)
+        : [...(argKinds.get(name) ?? [])].every((kind) => kind === "plain");
+    const unit = (match: RegExpMatchArray): string =>
+      `a unit written after a number, ${quoted(match[0])}: format it with {${match[1] ?? ""}, number, ::unit/…} or pass a formatted duration`;
+    for (const match of run.matchAll(UNIT_AFTER_ARG_RE)) found.push(unit(match));
+    for (const match of run.matchAll(UNIT_WORD_AFTER_ARG_RE))
+      if (read(match)) found.push(unit(match));
+    for (const match of run.matchAll(AGO_AFTER_ARG_RE)) {
+      if (!read(match)) continue;
       found.push(
-        `a unit written after a number, ${quoted(match[0])}: format it with {${match[1] ?? ""}, number, ::unit/…} or pass a formatted duration`,
+        `a relative time built by hand, ${quoted(match[0])}: pass it formatted (Intl.RelativeTimeFormat)`,
+      );
+    }
+    for (const match of run.matchAll(THAI_CLOCK_SUFFIX_RE)) {
+      found.push(
+        `a clock suffix written after a time, ${quoted(match[0])}: pass the time formatted, as the locale writes it`,
       );
     }
     found.push(...literalValues(run, languageOf(locale) === "en"));
@@ -322,6 +365,12 @@ function literalValues(run: string, english: boolean): string[] {
     );
   }
   const text = run.replaceAll(ARG_RE, (arg) => (arg === POUND_ARG ? "#" : arg));
+  const year = LITERAL_YEAR_RE.exec(run);
+  if (year !== null) {
+    found.push(
+      `a year written by hand, ${quoted(year[0])}: pass the year (formatted in the locale's calendar), so it never goes stale`,
+    );
+  }
   const date = LITERAL_DATE_RE.exec(text);
   if (date !== null) {
     found.push(`a literal date "${date[0]}": pass it as {date, date} so each locale orders it`);
@@ -344,18 +393,39 @@ function literalValues(run: string, english: boolean): string[] {
 // --- cjk-latin-spacing --------------------------------------------------------------------------
 
 const CJK = String.raw`\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}ー`;
-const LATIN_WORD_THEN_CJK_RE = new RegExp(`[A-Za-z][A-Za-z0-9]*(?=[${CJK}])`, "gu");
+/**
+ * A Latin letter, with the `+` signs that end a name (`C++`), before CJK text. A word that ends
+ * in a digit (`h6に`, `UTF-8で`) meets the CJK text as a number does, which takes no space.
+ */
+const LATIN_WORD_THEN_CJK_RE = new RegExp(`[A-Za-z]\\+*(?=[${CJK}])`, "gu");
 const CJK_THEN_LATIN_RE = new RegExp(`(?<=[${CJK}])[A-Za-z]`, "gu");
+/**
+ * A number on its own: digits, with `,` `.` or `:` between groups, that are no part of a Latin
+ * word (`3D`, `UTF-8`, `360p`, `slate-900` are words).
+ */
+const NUMBER = String.raw`(?<![\w#.,:-])\d+(?:[.,:]\d+)*(?!\w)`;
+/** Stands in for an argument whose value is a Latin word (see `latinArgs`). */
+const LATIN_ARG = "\uE003";
 const ARG_ANY = `${ARG_OPEN}[^${ARG_CLOSE}]*${ARG_CLOSE}`;
 const SPACED_NUMBER_RE = new RegExp(
-  `[${CJK}][ \\u00A0]+(?:\\d|${ARG_ANY})|(?:\\d|${ARG_ANY})[ \\u00A0]+[${CJK}]`,
+  `[${CJK}][ \\u00A0]+(?:${NUMBER}|${ARG_ANY})|(?:${NUMBER}|${ARG_ANY})[ \\u00A0]+[${CJK}]`,
   "gu",
 );
 const TIGHT_NUMBER_RE = new RegExp(
-  `[${CJK}](?:\\d|${ARG_OPEN})|(?:\\d|${ARG_CLOSE})[${CJK}]`,
+  `[${CJK}](?:\\d|${ARG_OPEN}|${LATIN_ARG})|(?:\\d|${ARG_CLOSE}|${LATIN_ARG})[${CJK}]`,
   "gu",
 );
-const SPACED_LATIN_RE = new RegExp(`[${CJK}][ \\u00A0]+[A-Za-z]|[A-Za-z][ \\u00A0]+[${CJK}]`, "gu");
+const SPACED_LATIN_RE = new RegExp(
+  `[${CJK}][ \\u00A0]+[A-Za-z${LATIN_ARG}]|[A-Za-z${LATIN_ARG}][ \\u00A0]+[${CJK}]`,
+  "gu",
+);
+/** For `none`: a space between CJK text and a digit or any placeholder. */
+const SPACED_DIGIT_RE = new RegExp(
+  `[${CJK}][ \\u00A0]+(?:\\d|${ARG_OPEN})|(?:\\d|${ARG_CLOSE})[ \\u00A0]+[${CJK}]`,
+  "gu",
+);
+/** A Latin-word argument against CJK text. */
+const TIGHT_LATIN_ARG_RE = new RegExp(`[${CJK}]${LATIN_ARG}|${LATIN_ARG}[${CJK}]`, "gu");
 /** Stands in for an allowed substring: neither CJK nor Latin. */
 const NEUTRAL = "\uE002";
 const ALLOW_ARG_RE = /\{([^{}]*)\}/gu;
@@ -382,35 +452,54 @@ export type SpacingStyle = "space" | "words" | "none";
  * @param style - `space`: one space beside a Latin word, a number or a placeholder; `words`: one
  * space beside a Latin word, none beside a number or placeholder; `none`: no space beside any.
  * @param allow - Substrings never reported; `{name}` stands for an argument.
+ * @param latinArgs - Arguments whose value is a Latin word: spaced like one.
  */
 export function spacingFaults(
   runs: readonly string[],
   style: SpacingStyle,
   allow: readonly string[],
+  latinArgs: readonly string[] = [],
 ): string[] {
   const allowed = allow.map((entry) =>
     entry.replaceAll(ALLOW_ARG_RE, (_, name: string) => `${ARG_OPEN}${name}${ARG_CLOSE}`),
   );
+  const latin = latinArgs.map((name) => `${ARG_OPEN}${name}${ARG_CLOSE}`);
   const found = new Set<string>();
   for (const raw of runs) {
     let run = raw;
     for (const entry of allowed) if (entry.length > 0) run = run.replaceAll(entry, NEUTRAL);
-    const near = (index: number, length: number): string =>
-      quoted(around(run, index, length).replaceAll(NEUTRAL, "…"));
+    // Each Latin-word argument stands as one character, so the patterns read it as a word.
+    const names: string[] = [];
+    for (const arg of latin) {
+      run = run.replaceAll(arg, () => {
+        names.push(arg);
+        return LATIN_ARG;
+      });
+    }
+    const near = (index: number, length: number): string => {
+      // The Latin-word arguments before the excerpt are skipped, so each shows its own name.
+      const before = run.slice(0, Math.max(0, index - 4)).split(LATIN_ARG).length - 1;
+      const text = around(run, index, length);
+      let at = before;
+      return quoted(text.replaceAll(NEUTRAL, "…").replaceAll(LATIN_ARG, () => names[at++] ?? ""));
+    };
     const report = (re: RegExp, what: string): void => {
       for (const match of run.matchAll(re))
         found.add(`${what} in ${near(match.index, match[0].length)}`);
     };
     if (style === "none") {
       report(SPACED_LATIN_RE, "a space between CJK and Latin text");
-      report(SPACED_NUMBER_RE, "a space between CJK text and a number or placeholder");
+      report(SPACED_DIGIT_RE, "a space between CJK text and a number or placeholder");
       continue;
     }
     report(LATIN_WORD_THEN_CJK_RE, "no space after a Latin word");
     report(CJK_THEN_LATIN_RE, "no space before Latin text");
     if (style === "space")
       report(TIGHT_NUMBER_RE, "no space between CJK text and a number or placeholder");
-    else report(SPACED_NUMBER_RE, "a space beside a number or placeholder");
+    else {
+      report(SPACED_NUMBER_RE, "a space beside a number or placeholder");
+      report(TIGHT_LATIN_ARG_RE, "no space beside a Latin-word placeholder");
+    }
   }
   return [...found];
 }

@@ -73,6 +73,13 @@ const RULE_OPTION_SHAPES = {
     ),
     locales: zod.optional(StringListSchema),
     allow: zod.optional(StringListSchema),
+    latinArgs: zod.optional(StringListSchema),
+    ignore: zod.optional(StringListSchema),
+  },
+  "hand-formatted-value": {
+    locales: zod.optional(StringListSchema),
+    pluralUnits: zod.optional(zod.boolean()),
+    ignore: zod.optional(StringListSchema),
   },
   "key-case": {
     style: zod.optional(zod.enum(["camelCase", "PascalCase", "snake_case", "kebab-case"])),
@@ -167,6 +174,22 @@ export const CustomRuleSchema = zod.strictObject({
   ),
   severity: zod.optional(zod.enum(["info", "warning", "error"])),
   locales: zod.optional(StringListSchema),
+  allow: zod.optional(
+    zod.array(
+      zod.strictObject({
+        keys: StringListSchema.check(zod.minLength(1, "list at least one key")),
+        matches: zod.optional(StringListSchema),
+        reason: zod
+          .string()
+          .check(
+            zod.refine(
+              (reason) => reason.trim().length > 0,
+              "say why the entry allows its findings",
+            ),
+          ),
+      }),
+    ),
+  ),
   check: zod.custom<(message: CheckMessage) => CheckResultOf>(isFunction, {
     message: "expected a function",
   }),
