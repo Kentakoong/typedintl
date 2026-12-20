@@ -5,8 +5,11 @@ name: Version
 # `changeset-release/main` branch and opens or updates the pull request. Merging it is the release:
 # CI passes on main, then release.yml publishes to npm and creates the tags and GitHub releases.
 #
-# A pull request or push made with GITHUB_TOKEN starts no workflows, so this job dispatches CI on
-# the version branch itself; the required checks then report on the pull request's head commit.
+# The bench job then runs the comparison with other libraries (benchmarks/) on the version branch
+# and commits its results, tables and charts there, so every release carries fresh numbers.
+#
+# A pull request or push made with GITHUB_TOKEN starts no workflows, so the bench job dispatches
+# CI on the version branch itself; the required checks then report on the pull request's head commit.
 
 on:
   push:
@@ -28,6 +31,8 @@ jobs:
       contents: write # push the version branch
       pull-requests: write # open or update the pull request
       actions: write # dispatch CI on the version branch
+    outputs:
+      pr-number: ${{ steps.changesets.outputs.pr-number }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -47,8 +52,51 @@ jobs:
           version-script: pnpm version-packages
           commit-message: "chore(release): version packages"
           pr-title: "chore(release): version packages"
+
+  bench:
+    # Results record the runner's CPU, OS and load; compare ratios between libraries, not
+    # absolute numbers across machines.
+    needs: version-pr
+    if: needs.version-pr.outputs.pr-number != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: write # commit the results to the version branch
+      actions: write # dispatch CI on the version branch
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: changeset-release/main
+          # Pushes the results commit with GITHUB_TOKEN.
+          persist-credentials: true
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: package.json
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @typedintl/benchmarks typecheck
+      # Builds @typedintl/cli and its workspace dependencies, then runs every stage.
+      - run: pnpm bench:compare
+        env:
+          BENCH_COMMIT: ${{ github.sha }}
+      - run: pnpm check:benchmarks
+      - name: Commit the results to the version branch
+        run: |
+          git add benchmarks README.md packages/typedintl/README.md packages/cli/README.md
+          if git diff --cached --quiet; then
+            echo "No result changed."
+            exit 0
+          fi
+          git -c user.name="github-actions[bot]" \
+            -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit -m "chore(bench): results for the release"
+          git push origin HEAD:changeset-release/main
+      - name: Tables to the job summary
+        run: sed -n '/bench:results:start/,/bench:results:end/p' benchmarks/README.md >> "$GITHUB_STEP_SUMMARY"
       - name: Run CI on the version pull request
-        if: steps.changesets.outputs.pr-number != ''
+        # Also after a failed bench, so the pull request still gets its checks.
+        if: always()
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
