@@ -24,24 +24,24 @@
 <path d="M196,148h37.91652511526328v14h-37.91652511526328z" fill="#898781"/>
 <path d="M235.91652511526328,148h49.29507401116234a4,4 0 0 1 4,4v6a4,4 0 0 1 -4,4h-49.29507401116234z" fill="#d6d5ce"/>
 <text x="295.21159912642565" y="159" font-size="12" font-weight="400" fill="#52514e">2.6 kB + 3.6 kB</text>
-<rect x="0" y="173" width="3" height="16" rx="1.5" fill="#2a78d6"/>
-<text x="10" y="185" font-size="12.5" font-weight="600" fill="#0b0b0b">typedintl · simple</text>
-<path d="M196,174h72.82916767774812v14h-72.82916767774812z" fill="#2a78d6"/>
-<path d="M270.8291676777481,174h49.47706867265227a4,4 0 0 1 4,4v6a4,4 0 0 1 -4,4h-49.47706867265227z" fill="#9ec5f4"/>
-<text x="330.30623635040035" y="185" font-size="12" font-weight="600" fill="#52514e">4.9 kB + 3.6 kB</text>
-<text x="0" y="211" font-size="12.5" font-weight="400" fill="#0b0b0b">Paraglide JS</text>
-<path d="M196,200h68.44612958019898v14h-68.44612958019898z" fill="#898781"/>
-<path d="M266.446129580199,200h56.377699587478766a4,4 0 0 1 4,4v6a4,4 0 0 1 -4,4h-56.377699587478766z" fill="#d6d5ce"/>
-<text x="332.8238291676778" y="211" font-size="12" font-weight="400" fill="#52514e">4.6 kB + 4.0 kB</text>
+<text x="0" y="185" font-size="12.5" font-weight="400" fill="#0b0b0b">Paraglide JS</text>
+<path d="M196,174h68.44612958019898v14h-68.44612958019898z" fill="#898781"/>
+<path d="M266.446129580199,174h56.377699587478766a4,4 0 0 1 4,4v6a4,4 0 0 1 -4,4h-56.377699587478766z" fill="#d6d5ce"/>
+<text x="332.8238291676778" y="185" font-size="12" font-weight="400" fill="#52514e">4.6 kB + 4.0 kB</text>
+<rect x="0" y="199" width="3" height="16" rx="1.5" fill="#2a78d6"/>
+<text x="10" y="211" font-size="12.5" font-weight="600" fill="#0b0b0b">typedintl · simple</text>
+<path d="M196,200h88.04088813394807v14h-88.04088813394807z" fill="#2a78d6"/>
+<path d="M286.0408881339481,200h50.00788643533123a4,4 0 0 1 4,4v6a4,4 0 0 1 -4,4h-50.00788643533123z" fill="#9ec5f4"/>
+<text x="346.0487745692793" y="211" font-size="12" font-weight="600" fill="#52514e">5.9 kB + 3.6 kB</text>
 <text x="0" y="237" font-size="12.5" font-weight="400" fill="#0b0b0b">@formatjs/intl precompiled</text>
 <path d="M196,226h91.49878670225674v14h-91.49878670225674z" fill="#898781"/>
 <path d="M289.4987867022567,226h52.55581169619024a4,4 0 0 1 4,4v6a4,4 0 0 1 -4,4h-52.55581169619024z" fill="#d6d5ce"/>
 <text x="352.05459839844696" y="237" font-size="12" font-weight="400" fill="#52514e">6.1 kB + 3.8 kB</text>
 <rect x="0" y="251" width="3" height="16" rx="1.5" fill="#2a78d6"/>
 <text x="10" y="263" font-size="12.5" font-weight="600" fill="#0b0b0b">typedintl · ICU precompiled</text>
-<path d="M196,252h122.40754671196312v14h-122.40754671196312z" fill="#2a78d6"/>
-<path d="M320.4075467119631,252h57.833656879398205a4,4 0 0 1 4,4v6a4,4 0 0 1 -4,4h-57.833656879398205z" fill="#9ec5f4"/>
-<text x="388.24120359136134" y="263" font-size="12" font-weight="600" fill="#52514e">8.1 kB + 4.1 kB</text>
+<path d="M196,252h137.98325649114292v14h-137.98325649114292z" fill="#2a78d6"/>
+<path d="M335.9832564911429,252h58.25831108954137a4,4 0 0 1 4,4v6a4,4 0 0 1 -4,4h-58.25831108954137z" fill="#9ec5f4"/>
+<text x="404.2415675806843" y="263" font-size="12" font-weight="600" fill="#52514e">9.2 kB + 4.2 kB</text>
 <text x="0" y="289" font-size="12.5" font-weight="400" fill="#0b0b0b">@formatjs/intl</text>
 <path d="M196,278h202.83402086872118v14h-202.83402086872118z" fill="#898781"/>
 <path d="M400.83402086872115,278h50.00788643533123a4,4 0 0 1 4,4v6a4,4 0 0 1 -4,4h-50.00788643533123z" fill="#d6d5ce"/>
@@ -50,20 +50,20 @@
 <path d="M196,304h224.06673137587964v14h-224.06673137587964z" fill="#898781"/>
 <path d="M422.0667313758796,304h50.751031303081774a4,4 0 0 1 4,4v6a4,4 0 0 1 -4,4h-50.751031303081774z" fill="#d6d5ce"/>
 <text x="482.8177626789614" y="315" font-size="12" font-weight="400" fill="#52514e">14.8 kB + 3.7 kB</text>
-<rect x="0" y="329" width="3" height="16" rx="1.5" fill="#2a78d6"/>
-<text x="10" y="341" font-size="12.5" font-weight="600" fill="#0b0b0b">typedintl · ICU</text>
-<path d="M196,330h241.64438243144866v14h-241.64438243144866z" fill="#2a78d6"/>
-<path d="M439.64438243144866,330h51.09985440427081a4,4 0 0 1 4,4v6a4,4 0 0 1 -4,4h-51.09985440427081z" fill="#9ec5f4"/>
-<text x="500.74423683571945" y="341" font-size="12" font-weight="600" fill="#52514e">16.0 kB + 3.7 kB</text>
-<text x="0" y="367" font-size="12.5" font-weight="400" fill="#0b0b0b">i18next</text>
-<path d="M196,356h250.2587964086387v14h-250.2587964086387z" fill="#898781"/>
-<path d="M448.25879640863866,356h53.07146323707838a4,4 0 0 1 4,4v6a4,4 0 0 1 -4,4h-53.07146323707838z" fill="#d6d5ce"/>
-<text x="511.33025964571704" y="367" font-size="12" font-weight="400" fill="#52514e">16.6 kB + 3.8 kB</text>
+<text x="0" y="341" font-size="12.5" font-weight="400" fill="#0b0b0b">i18next</text>
+<path d="M196,330h250.2587964086387v14h-250.2587964086387z" fill="#898781"/>
+<path d="M448.25879640863866,330h53.07146323707838a4,4 0 0 1 4,4v6a4,4 0 0 1 -4,4h-53.07146323707838z" fill="#d6d5ce"/>
+<text x="511.33025964571704" y="341" font-size="12" font-weight="400" fill="#52514e">16.6 kB + 3.8 kB</text>
+<rect x="0" y="355" width="3" height="16" rx="1.5" fill="#2a78d6"/>
+<text x="10" y="367" font-size="12.5" font-weight="600" fill="#0b0b0b">typedintl · ICU</text>
+<path d="M196,356h257.96323707837905v14h-257.96323707837905z" fill="#2a78d6"/>
+<path d="M455.96323707837905,356h51.16051929143412a4,4 0 0 1 4,4v6a4,4 0 0 1 -4,4h-51.16051929143412z" fill="#9ec5f4"/>
+<text x="517.1237563698132" y="367" font-size="12" font-weight="600" fill="#52514e">17.1 kB + 3.7 kB</text>
 <rect x="0" y="381" width="3" height="16" rx="1.5" fill="#2a78d6"/>
 <text x="10" y="393" font-size="12.5" font-weight="600" fill="#0b0b0b">typedintl · namespaces</text>
-<path d="M196,382h326.2264013588935v14h-326.2264013588935z" fill="#2a78d6"/>
-<path d="M524.2264013588936,382h61.928536762921624a4,4 0 0 1 4,4v6a4,4 0 0 1 -4,4h-61.928536762921624z" fill="#9ec5f4"/>
-<text x="596.1549381218151" y="393" font-size="12" font-weight="600" fill="#52514e">21.6 kB + 4.4 kB</text>
+<path d="M196,382h351.00800776510556v14h-351.00800776510556z" fill="#2a78d6"/>
+<path d="M549.0080077651055,382h62.292526085901486a4,4 0 0 1 4,4v6a4,4 0 0 1 -4,4h-62.292526085901486z" fill="#9ec5f4"/>
+<text x="621.300533851007" y="393" font-size="12" font-weight="600" fill="#52514e">23.2 kB + 4.4 kB</text>
 <text x="0" y="419" font-size="12.5" font-weight="400" fill="#0b0b0b">i18next + ICU</text>
 <path d="M196,408h445.2812424168891v14h-445.2812424168891z" fill="#898781"/>
 <path d="M643.2812424168891,408h48.7187575831109a4,4 0 0 1 4,4v6a4,4 0 0 1 -4,4h-48.7187575831109z" fill="#d6d5ce"/>
