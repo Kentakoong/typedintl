@@ -7,9 +7,11 @@ import { seoHead } from "../../i18n/seo";
 import { getStockNote } from "../../server-fns";
 
 export const Route = createFileRoute("/$locale/checkout")({
-  // The page title needs the words before the component renders: load them (and record them for
-  // the page). `undefined`, not a promise, once they have loaded.
-  loader: ({ context }) => context.namespaces.preload(context.locale, [checkout]),
+  // The loader and the head read the page's words outside React. Nothing loads them by hand: the
+  // typedintl() plugin sees what this code reads, and the route loads it before the loader runs.
+  loader: ({ context }) => ({
+    delivery: i18n.forLocale(context.locale).t.scope(checkout)("delivery", { days: 2 }),
+  }),
   head: ({ match }) => {
     const locale = match.context.locale;
     const t = i18n.forLocale(locale).t.scope(checkout);
@@ -21,12 +23,14 @@ export const Route = createFileRoute("/$locale/checkout")({
 
 function Checkout() {
   const t = useTranslations(checkout);
+  const { delivery } = Route.useLoaderData();
   const [stock, setStock] = useState<string | null>(null);
   return (
     <section>
       <h1>{t("title")}</h1>
       <p>{t("summary.items", { count: 3 })}</p>
       <p>{t("summary.total", { amount: 59.9 })}</p>
+      <p>{delivery}</p>
       <h2>{t("payment.title")}</h2>
       <label>
         {t("payment.card.label")}

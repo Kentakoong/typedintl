@@ -144,6 +144,30 @@ test("a client navigation loads the route's words beside its code", async ({ pag
   }
 });
 
+test("a route's head and loader read their words with no preload, on the server and in the browser", async ({
+  page,
+  request,
+}) => {
+  // The first request of a locale: the route loads what its head and loader read before they run.
+  for (const [path, title, delivery] of [
+    ["/de/checkout", "Kasse", "Versand in 2 Tagen."],
+    ["/en/checkout", "Checkout", "Ships in 2 days."],
+  ] as const) {
+    const html = await (await request.get(path)).text();
+    expect(html).toContain(`<title>${title}</title>`);
+    expect(html).toContain(delivery);
+    expect(html).not.toMatch(/checkout\.delivery/u);
+  }
+  // A client navigation runs the loader and the head in the browser, which has no checkout words
+  // yet: they load before the loader runs.
+  await page.goto("/de");
+  await hydrated(page);
+  await expect(page).toHaveTitle("Willkommen zurück, Ada");
+  await page.getByRole("link", { name: "Zur Kasse" }).click();
+  await expect(page.getByText("Versand in 2 Tagen.")).toBeVisible();
+  await expect(page).toHaveTitle("Kasse");
+});
+
 test("a server function loads a namespace in the page's locale", async ({ page }) => {
   await page.goto("/de/checkout");
   await hydrated(page);
@@ -177,6 +201,9 @@ test("a cold server's first page hints the page's words chunks, in its locale on
     encoding: "utf8",
   });
   const head = html.slice(0, html.indexOf("</head>"));
+  // What the route's head and loader read outside React, on the first request: no key.
+  expect(head).toContain("<title>Kasse</title>");
+  expect(html).toContain("Versand in 2 Tagen.");
   const hrefs = [...head.matchAll(/<link rel="preload" as="fetch"[^>]* href="([^"]+)"/gu)].map(
     (match) => match[1] ?? "",
   );
